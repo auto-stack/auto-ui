@@ -6,7 +6,7 @@
 //! 作者不写 slot/pair/scene ID。本模块只承载类型判定与解析后的绑定表；
 //! 档装配与生成在 lower_components3d_bindings。
 
-use auto_parser_api::ast::Type;
+use auto_ui_dialect::ir::Type;
 
 /// 名义引用参数类别（含 017 血统 msg 事件端口）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

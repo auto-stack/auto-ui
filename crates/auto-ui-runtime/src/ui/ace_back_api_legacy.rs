@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use ace_core::source::packages::PackageModuleInput;
-use auto_lang_core::api::{ApiEndpoint, ApiExtractor, ApiModule, ApiType, ResponseKind};
+use auto_api_contract::{ApiEndpoint, ApiExtractor, ApiModule, ApiType, ResponseKind};
 
 pub(super) const PACKAGE: &str = "back";
 pub(super) const MODULE: &str = "api";
@@ -22,7 +22,7 @@ pub(super) fn back_api_entry(app_at: &std::path::Path) -> Option<std::path::Path
         .ancestors()
         .skip(1)
         .take(3)
-        .find_map(auto_lang_core::config::resolve_back_api)
+        .find_map(auto_ace_config::config::resolve_back_api)
 }
 
 /// 按导入符号生成**合同源**（记录类型声明 + 绑定函数），供 prep 内联进消费单元。
@@ -37,10 +37,9 @@ pub(super) fn contract_source(
     let error = |message: String| format!("source.age.back-api: {}: {message}", api_at.display());
     let source = crate::ui::ace_package_bridge::cache::read_watched_string(api_at)
         .map_err(|err| error(err.to_string()))?;
-    let ast = auto_lang_core::Parser::from(source.as_str())
-        .parse()
-        .map_err(|err| error(err.to_string()))?;
-    let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+    let api = ApiExtractor::new()
+        .extract_from_source(MODULE, source.as_str())
+        .map_err(error)?;
     let mut contracts = ContractTypes::default();
     let mut bindings = String::new();
     for name in names {
@@ -100,15 +99,14 @@ pub(super) fn legacy_append_contract(
         .ancestors()
         .skip(1)
         .take(3)
-        .find_map(auto_lang_core::config::resolve_back_api)
+        .find_map(auto_ace_config::config::resolve_back_api)
         .ok_or_else(|| "source.age.back-api: missing back/api.at".to_string())?;
     let error = |message: String| format!("source.age.back-api: {}: {message}", path.display());
     let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path)
         .map_err(|err| error(err.to_string()))?;
-    let ast = auto_lang_core::Parser::from(source.as_str())
-        .parse()
-        .map_err(|err| error(err.to_string()))?;
-    let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+    let api = ApiExtractor::new()
+        .extract_from_source(MODULE, source.as_str())
+        .map_err(error)?;
     let mut contracts = ContractTypes::default();
     let mut bindings = String::new();
     for name in names {

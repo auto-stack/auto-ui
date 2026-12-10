@@ -209,7 +209,7 @@ fn run_internal_vm_session(entry: &str) -> i32 {
         std::env::set_var("AUTO_UI_TOOL_VM_CHILD", "1");
     }
     // 上下文装配（请求衍生 env）。
-    let mut backend_keepalive: Option<auto_lang_core::host_runtime::backend_abi::LoadedBackend> = None;
+    let mut backend_keepalive: Option<auto_host_runtime::host_runtime::backend_abi::LoadedBackend> = None;
     if let Ok(back_root) = std::env::var("AUTO_UI_TOOL_VM_BACK_ROOT") {
         match auto_ui_tools::run_vm::prepare_external_backend_from_root(std::path::Path::new(
             &back_root,
@@ -377,7 +377,7 @@ fn run_internal_vm_http_server(entry: &str) -> i32 {
         .stack_size(32 * 1024 * 1024)
         .name("managed-vm-http-server".into())
         .spawn(move || {
-            auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(
+            auto_host_runtime::host_runtime::http_service_launch::with_http_service_launch(
                 Some(launch),
                 || auto_ui_tools::run_vm::run_entry_file(&api),
             )

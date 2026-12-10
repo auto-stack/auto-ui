@@ -11,7 +11,7 @@ use ace_core::source::packages::{
     parse_package_source_age, project_age_package_unit, PackageModuleInput, PackageSyntax,
     PACKAGES_CAPABILITY,
 };
-use auto_lang_core::use_scanner::scan_use_statements;
+use auto_host_runtime::use_scanner::scan_use_statements;
 
 /// PLAN-1097 T-03b P-01: the page's **reachable** sibling modules.
 ///

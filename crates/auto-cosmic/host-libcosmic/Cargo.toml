@@ -6,7 +6,7 @@ description = "Plan 365 W3: libcosmic host backend (VTree → libcosmic Element)
 
 [dependencies]
 # ui-headless gives us the fallback path (headless::run_headless) on non-Linux.
-auto-lang-core = { path = "../../../../auto-lang/crates/auto-lang-core" }
+auto-host-runtime = { path = "../../../../auto-lang/crates/auto-host-runtime" }
 auto-ui-runtime = { path = "../../auto-ui-runtime", features = ["ui-headless"] }
 auto-cosmic-ports = { path = "../ports" }
 

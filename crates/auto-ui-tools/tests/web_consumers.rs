@@ -25,7 +25,7 @@ fn ui_vm_entry_installs_web_and_preserves_launch_across_worker() {
         let config = auto_web::contract::resolve_service_config(
             &format!(r#"{{"profile":"development","listen":{{"port":{port}}},"limits":{{"drain_timeout_ms":100}}}}"#), None).unwrap();
         let launch = auto_web::service_launch(std::sync::Arc::new(config));
-        auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(
+        auto_host_runtime::host_runtime::http_service_launch::with_http_service_launch(
             Some(launch),
             || {
                 auto_ui_tools::run_vm::run_entry_file(path.to_str().unwrap()).unwrap();

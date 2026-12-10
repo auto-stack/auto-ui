@@ -34,7 +34,7 @@ fn repo_root() -> PathBuf {
 fn gallery_pages_dir() -> Option<PathBuf> {
     // 基准 = 仓根父目录(其 auto-os 子目录 = 兄弟候选;主检出兜底见 resolver)
     let sibling_base = repo_root().join("..");
-    auto_lang_core::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
+    auto_host_runtime::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
         .map(|g| g.join("src/front/pages"))
 }
 

@@ -15,7 +15,7 @@ use ace_av_core::CancelFlag;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::compile_age_package_widget_runtime;
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
-use auto_lang_core::api::{
+use auto_api_contract::{
     ApiContract, ApiExtractor, ApiType, EndpointContract, ParamSource, ResponseKind,
 };
 use serde_json::{Map, Value};
@@ -83,10 +83,7 @@ impl Backend {
     fn load(api: &Path) -> Result<Self, String> {
         let source =
             std::fs::read_to_string(api).map_err(|error| format!("{}: {error}", api.display()))?;
-        let ast = auto_lang_core::Parser::from(source.as_str())
-            .parse()
-            .map_err(|error| error.to_string())?;
-        let module = ApiExtractor::new().extract("api", &ast.stmts);
+        let module = ApiExtractor::new().extract_from_source("api", source.as_str())?;
         let routes = ApiContract::build(&module).endpoints;
         let mut used_host_operations = BTreeSet::new();
         let mut entry = host::adapt(&strip_api_attributes(&source), &mut used_host_operations)?;
@@ -276,7 +273,7 @@ fn bind_request(
     request: &ProxyRequest,
     path: Map<String, Value>,
 ) -> Result<Value, String> {
-    use auto_lang_core::api::ParamKind;
+    use auto_api_contract::ParamKind;
     let body: Value = if request.body.is_empty() {
         Value::Null
     } else {

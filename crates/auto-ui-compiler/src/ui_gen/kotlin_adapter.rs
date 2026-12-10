@@ -17,7 +17,7 @@
 //! - FStr → Kotlin string templates `"${expr}"`
 //! - Long-tail unrecognized variants → `/* TODO(kotlin): {variant} */`
 
-use auto_lang_core::ast::*;
+use auto_ui_dialect::ir::*;
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -710,7 +710,7 @@ fn expr_kind(expr: &Expr) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auto_lang_core::ast::{Arg, Args, Call, Expr, For, Iter, Name, Stmt, Store, StoreKind};
+    use auto_ui_dialect::ir::{Arg, Args, Call, Expr, For, Iter, Name, Stmt, Store, StoreKind};
 
     fn ctx_empty() -> KotlinAdapterCtx {
         KotlinAdapterCtx::empty()

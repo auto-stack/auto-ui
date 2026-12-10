@@ -4,7 +4,7 @@
 //! coin/hazard 模板停靠在玩法区外（实例从模板 spawn，杜绝 born-overlap）。
 //! 行为绑定 = triggers2d + 生成源（sha256/byte_length 精确绑定）。
 
-use auto_parser_api::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use auto_ui_dialect::node2d::View2dElement;
 
 use crate::load::{node_of, Project, ResourceKind};
@@ -335,7 +335,7 @@ fn position_component(
     match e {
         Expr::Float(x, _) => Ok(*x),
         Expr::Int(x) => Ok(*x as f64),
-        Expr::Unary(auto_parser_api::ast::Op::Sub, inner) => {
+        Expr::Unary(auto_ui_dialect::ir::Op::Sub, inner) => {
             Ok(-position_component(inner, inst_props)?)
         }
         // `.param`（self 成员）与裸参数名等价：查实例数值参数字面量。

@@ -6,7 +6,7 @@
 //! is owned by the pilot validator; missing modules resolve to `None` so
 //! the pilot can raise positioned diagnostics before execution.
 //! Run: cargo test -p auto-ui-compiler --test node2d_pilot
-use auto_lang_core::use_scanner::scan_use_statements;
+use auto_host_runtime::use_scanner::scan_use_statements;
 use auto_ui_compiler::ui_ast::{resolve_use_module, UseModuleResolution};
 use std::path::Path;
 

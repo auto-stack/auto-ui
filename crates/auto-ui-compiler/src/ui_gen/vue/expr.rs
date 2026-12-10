@@ -4,8 +4,8 @@ use super::*;
 
 impl VueGenerator {
     /// Convert AuraExpr to Auto source code string
-    pub(super) fn expr_to_auto_string(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn expr_to_auto_string(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
             Expr::Int(n) => n.to_string(),
@@ -52,8 +52,8 @@ impl VueGenerator {
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .map(|a| self.expr_to_auto_string(&a))
@@ -77,8 +77,8 @@ impl VueGenerator {
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .map(|a| self.expr_to_auto_string(&a))
@@ -343,8 +343,8 @@ impl VueGenerator {
 
 impl VueGenerator {
     /// Plan 100: Infer TypeScript type from AuraExpr
-    pub(super) fn expr_to_ts_type(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn expr_to_ts_type(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Int(_)
             | Expr::I64(_)
@@ -361,7 +361,7 @@ impl VueGenerator {
             // expression's type (the value `transpile_body_as_return`
             // returns) — previously every block computed fell to `<any>`.
             Expr::Block(body) => match body.stmts.last() {
-                Some(auto_lang_core::ast::Stmt::Expr(tail)) => self.expr_to_ts_type(tail),
+                Some(auto_ui_dialect::ir::Stmt::Expr(tail)) => self.expr_to_ts_type(tail),
                 _ => "any".to_string(),
             },
             Expr::Ident(name) => {
@@ -455,7 +455,7 @@ impl VueGenerator {
             Expr::Object(pairs) => {
                 let all_str_keys = pairs
                     .iter()
-                    .all(|p| matches!(p.key, auto_lang_core::ast::Key::StrKey(_)));
+                    .all(|p| matches!(p.key, auto_ui_dialect::ir::Key::StrKey(_)));
                 if all_str_keys && !pairs.is_empty() {
                     let value_types: Vec<String> = pairs
                         .iter()
@@ -540,9 +540,9 @@ impl VueGenerator {
     /// ternary branch value. Returns None for multi-statement bodies (which
     /// need the IIFE block+return form) or when the expression fails to
     /// transpile (falls back to IIFE).
-    pub(super) fn single_body_expr_js(&self, stmts: &[auto_lang_core::ast::Stmt]) -> Option<String> {
+    pub(super) fn single_body_expr_js(&self, stmts: &[auto_ui_dialect::ir::Stmt]) -> Option<String> {
         if stmts.len() == 1 {
-            if let auto_lang_core::ast::Stmt::Expr(e) = &stmts[0] {
+            if let auto_ui_dialect::ir::Stmt::Expr(e) = &stmts[0] {
                 return self.expr_to_js(e).ok();
             }
         }
@@ -640,8 +640,8 @@ impl VueGenerator {
     }
 
     /// Convert AuraExpr to JS value string
-    pub(super) fn expr_to_js(&self, expr: &auto_lang_core::ast::Expr) -> GenResult<String> {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn expr_to_js(&self, expr: &auto_ui_dialect::ir::Expr) -> GenResult<String> {
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
             Expr::Str(s) | Expr::CStr(s) => Ok(format!("'{}'", Self::escape_js_string(s.as_str()))),
@@ -685,7 +685,7 @@ impl VueGenerator {
                 // (`!= null` covers both null and undefined). Strict `!== null`
                 // would let `undefined` through; `!== undefined` (the old output)
                 // flipped semantics when a parent explicitly passes null.
-                let nullish = |e: &auto_lang_core::ast::Expr| {
+                let nullish = |e: &auto_ui_dialect::ir::Expr| {
                     matches!(e, Expr::Null | Expr::Nil | Expr::None)
                 };
                 if matches!(op, Op::Eq | Op::Neq) && (nullish(left) || nullish(right)) {
@@ -699,7 +699,7 @@ impl VueGenerator {
                 // 误判为 true（`undefined !== ''`），导致 hasError/hasThinking 等
                 // 守卫永远成立（渲染空的 error/thinking 占位）。镜像 `!!x` 语义。
                 let empty_str =
-                    |e: &auto_lang_core::ast::Expr| matches!(e, Expr::Str(s) if s.is_empty());
+                    |e: &auto_ui_dialect::ir::Expr| matches!(e, Expr::Str(s) if s.is_empty());
                 if matches!(op, Op::Eq | Op::Neq) && (empty_str(left) || empty_str(right)) {
                     let other = if empty_str(left) { right } else { left };
                     let other_js = self.expr_to_js(other)?;
@@ -844,10 +844,10 @@ impl VueGenerator {
                     let mut obj_fields: Vec<String> = Vec::new();
                     for a in &call.args.args {
                         match a {
-                            auto_lang_core::ast::Arg::Pos(e) => {
+                            auto_ui_dialect::ir::Arg::Pos(e) => {
                                 call_args.push(self.expr_to_js(e)?);
                             }
-                            auto_lang_core::ast::Arg::Pair(k, v) => {
+                            auto_ui_dialect::ir::Arg::Pair(k, v) => {
                                 obj_fields.push(format!("{}: {}", k, self.expr_to_js(v)?));
                             }
                             _ => {}
@@ -869,7 +869,7 @@ impl VueGenerator {
                             if n.as_str().starts_with("List") {
                                 return match call.args.args.first() {
                                     None => Ok("[]".to_string()),
-                                    Some(auto_lang_core::ast::Arg::Pos(e)) => {
+                                    Some(auto_ui_dialect::ir::Arg::Pos(e)) => {
                                         self.expr_to_js(e)
                                     }
                                     Some(_) => Ok("[]".to_string()),
@@ -881,13 +881,13 @@ impl VueGenerator {
                 // The call's name may be a Dot(object, method) — a method call.
                 if let Expr::Dot(object, method) = call.name.as_ref() {
                     let method = method.clone();
-                    let args: Vec<auto_lang_core::ast::Expr> = call
+                    let args: Vec<auto_ui_dialect::ir::Expr> = call
                         .args
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .collect();
@@ -978,7 +978,7 @@ impl VueGenerator {
                     if object_js == "Regex" {
                         let str_arg = |i: usize| -> Option<String> {
                             args.get(i).and_then(|a| match a {
-                                auto_lang_core::ast::Expr::Str(s) => Some(s.as_str().to_string()),
+                                auto_ui_dialect::ir::Expr::Str(s) => Some(s.as_str().to_string()),
                                 _ => None,
                             })
                         };
@@ -1064,8 +1064,8 @@ impl VueGenerator {
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .map(|a| self.expr_to_js(&a))
@@ -1088,7 +1088,7 @@ impl VueGenerator {
                     .map(|p| {
                         let v_js = self.expr_to_js(&p.value)?;
                         let key = match &p.key {
-                            auto_lang_core::ast::Key::StrKey(s) => {
+                            auto_ui_dialect::ir::Key::StrKey(s) => {
                                 format!("'{}'", s.as_str().replace('\'', "\\'"))
                             }
                             other => other.to_astr().to_string(),
@@ -1099,7 +1099,7 @@ impl VueGenerator {
                 Ok(format!("{{{}}}", pairs_js.join(", ")))
             }
             Expr::Node(node) if node.name.as_str().starts_with(|letter: char| letter.is_ascii_uppercase())
-                && node.args.args.iter().all(|arg| matches!(arg, auto_lang_core::ast::Arg::Pair(..) | auto_lang_core::ast::Arg::Name(_))) => {
+                && node.args.args.iter().all(|arg| matches!(arg, auto_ui_dialect::ir::Arg::Pair(..) | auto_ui_dialect::ir::Arg::Name(_))) => {
                 // Named data records have the same representation in model initializers and handlers.
                 use super::super::ts_adapter::{transpile_expr_pub, AuraTsContext};
                 let mut output = Vec::new();
@@ -1273,12 +1273,12 @@ impl VueGenerator {
                     inner = format!("({})", inner);
                 }
                 match target_type {
-                    auto_lang_core::ast::Type::Int
-                    | auto_lang_core::ast::Type::I64
-                    | auto_lang_core::ast::Type::Uint
-                    | auto_lang_core::ast::Type::U64
-                    | auto_lang_core::ast::Type::USize
-                    | auto_lang_core::ast::Type::Byte => Ok(format!("Math.trunc({})", inner)),
+                    auto_ui_dialect::ir::Type::Int
+                    | auto_ui_dialect::ir::Type::I64
+                    | auto_ui_dialect::ir::Type::Uint
+                    | auto_ui_dialect::ir::Type::U64
+                    | auto_ui_dialect::ir::Type::USize
+                    | auto_ui_dialect::ir::Type::Byte => Ok(format!("Math.trunc({})", inner)),
                     _ => Ok(inner),
                 }
             }
@@ -1287,10 +1287,10 @@ impl VueGenerator {
     }
 
     pub(super) fn format_js_fstring(
-        parts: &[auto_lang_core::ast::Expr],
-        mut render: impl FnMut(&auto_lang_core::ast::Expr) -> GenResult<String>,
+        parts: &[auto_ui_dialect::ir::Expr],
+        mut render: impl FnMut(&auto_ui_dialect::ir::Expr) -> GenResult<String>,
     ) -> GenResult<String> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         let mut output = String::from("`");
         for part in parts {
             match part {

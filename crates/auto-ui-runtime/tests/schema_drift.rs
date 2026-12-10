@@ -687,7 +687,7 @@ fn scan_vue_imports(src: &str) -> BTreeMap<String, String> {
 fn gallery_dir() -> Option<PathBuf> {
     // 基准 = 仓根父目录(其 auto-os 子目录 = 兄弟候选;主检出兜底见 resolver)
     let sibling_base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    auto_lang_core::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
+    auto_host_runtime::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
 }
 
 fn scan_gallery_tags() -> BTreeSet<String> {

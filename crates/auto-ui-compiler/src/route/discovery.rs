@@ -29,7 +29,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use crate::route::{RouteDef, RouteSource};
-use auto_lang_core::error::{AutoError, AutoResult};
+use auto_diagnostics::error::{AutoError, AutoResult};
 
 /// Error type for route discovery
 #[derive(Debug, Clone, PartialEq, Eq)]

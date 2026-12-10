@@ -19,7 +19,7 @@ use crate::ui::desktop_protocol::message::{
 };
 use crate::ui::desktop_protocol::shm::SharedFrameBuffer;
 use crate::ui::desktop_protocol::transport::{self, Transport};
-use auto_lang_core::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use auto_ui_compiler::aura::{aura_events_get_base, AuraNode, AuraPropValue, AuraTextContent};
 
 // ---------------------------------------------------------------------------

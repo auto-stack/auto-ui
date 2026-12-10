@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use ace_core::source::packages::PackageModuleInput;
-use auto_lang_core::api::{
+use auto_api_contract::{
     ApiContract, ApiExtractor, ApiType, EndpointContract, ParamSource, ResponseKind,
 };
 
@@ -41,17 +41,16 @@ pub(super) fn project_store_http_lists(app_at: &Path, units: &mut [PackageModule
         .ancestors()
         .skip(1)
         .take(3)
-        .find_map(auto_lang_core::config::resolve_back_api)
+        .find_map(auto_ace_config::config::resolve_back_api)
     else {
         return;
     };
     let Ok(source) = crate::ui::ace_package_bridge::cache::read_watched_string(&path) else {
         return;
     };
-    let Ok(ast) = auto_lang_core::Parser::from(source.as_str()).parse() else {
+    let Ok(api) = ApiExtractor::new().extract_from_source(MODULE, source.as_str()) else {
         return;
     };
-    let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
     let contract = ApiContract::build(&api);
 
     // Map unique 0-arg GET paths -> (fn_name, record_name) when returning `[]Record`.
@@ -401,15 +400,14 @@ pub(super) fn append_contract(
         .ancestors()
         .skip(1)
         .take(3)
-        .find_map(auto_lang_core::config::resolve_back_api)
+        .find_map(auto_ace_config::config::resolve_back_api)
         .ok_or_else(|| "source.age.back-api: missing back/api.at".to_string())?;
     let error = |message: String| format!("source.age.back-api: {}: {message}", path.display());
     let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path)
         .map_err(|err| error(err.to_string()))?;
-    let ast = auto_lang_core::Parser::from(source.as_str())
-        .parse()
-        .map_err(|err| error(err.to_string()))?;
-    let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+    let api = ApiExtractor::new()
+        .extract_from_source(MODULE, source.as_str())
+        .map_err(error)?;
     let contract = ApiContract::build(&api);
     if !module_aliases.is_empty() {
         for endpoint in &contract.endpoints {
@@ -1142,10 +1140,9 @@ mod tests {
     use super::*;
 
     fn bindings(source: &str, names: &[&str]) -> String {
-        let ast = auto_lang_core::Parser::from(source)
-            .parse()
+        let api = ApiExtractor::new()
+            .extract_from_source(MODULE, source)
             .expect("parse back/api.at");
-        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
         let contract = ApiContract::build(&api);
         let mut out = String::new();
         let mut records = BTreeSet::new();
@@ -1531,18 +1528,18 @@ pub fn update_tags(id int, tags []str) ?Note {
 
     #[test]
     fn plan1146_a_text_list_outside_the_body_is_still_unsupported() {
-        let ast = auto_lang_core::Parser::from(
-            r#"
+        let api = ApiExtractor::new()
+            .extract_from_source(
+                MODULE,
+                r#"
 pub type Note = { id: int }
 #[api(method = "GET", path = "/api/notes/search")]
 pub fn search_notes(query []str) []Note {
     return []
 }
 "#,
-        )
-        .parse()
-        .unwrap();
-        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+            )
+            .unwrap();
         let contract = ApiContract::build(&api);
         let err = write_binding(
             &mut String::new(),
@@ -1572,8 +1569,7 @@ pub fn find_notes(pinned bool) []Note {
     return []
 }
 "#;
-        let ast = auto_lang_core::Parser::from(api).parse().unwrap();
-        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let api = ApiExtractor::new().extract_from_source(MODULE, api).unwrap();
         let contract = ApiContract::build(&api);
         let bind = |name: &str| {
             let mut out = String::new();
@@ -1612,8 +1608,9 @@ pub fn find_notes(pinned bool) []Note {
 
     #[test]
     fn plan111_a_parameter_outside_the_checked_shapes_is_still_unsupported() {
-        let ast = auto_lang_core::Parser::from(META_API).parse().unwrap();
-        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let api = ApiExtractor::new()
+            .extract_from_source(MODULE, META_API)
+            .unwrap();
         let contract = ApiContract::build(&api);
         let err = write_binding(
             &mut String::new(),

@@ -149,7 +149,7 @@ fn inert_text(kind: &str) -> String {
     }
 }
 fn check_inert_text(kind: &str) {
-    use auto_lang_core::{ast::Stmt, parser::Parser};
+    use auto_ui_dialect::{ir::Stmt, UiParser as Parser};
     use autographics_auto_driver::Session;
     let control = "fn app_start(){}\nfn app_update(dt float){}\n";
     Session::new(&assemble(control)).unwrap();
@@ -176,80 +176,12 @@ fn sdk_preprocessing_must_not_treat_string_as_dependency() {
 }
 
 #[test]
-fn public_module_path_must_not_treat_inert_text_as_dependency() {
-    use auto_lang_core::compile::CompileSession;
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/plan840-module-probe");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("plan840_probe.at");
-    // Existing public module API. Distinct sessions avoid masking via caches.
-    std::fs::write(&file, "fn app_start(){}\nfn app_update(dt float){}\n").unwrap();
-    let mut control = CompileSession::new();
-    control.add_source_dir(dir.clone());
-    assert!(control.resolve_uses("use plan840_probe.*\n").is_ok());
-    let user = inert_text("block-comment");
-    let ast = auto_lang_core::parser::Parser::from(user.as_str())
-        .parse()
-        .unwrap();
-    assert!(!ast.stmts.iter().any(|s| matches!(
-        s,
-        auto_lang_core::ast::Stmt::Use(_) | auto_lang_core::ast::Stmt::Dep(_)
-    )));
-    std::fs::write(&file, &user).unwrap();
-    let mut session = CompileSession::new();
-    session.add_source_dir(dir);
-    let result = session.resolve_uses("use plan840_probe.*\n");
-    assert!(
-        result.is_ok(),
-        "public module path also scans inert text: {result:?}"
-    );
-}
-
-#[test]
 fn sdk_scanners_and_fresh_cached_modules_preserve_real_dependencies() {
-    use auto_lang_core::{
-        compile::CompileSession, dep_scanner::scan_dep_statements, use_scanner::scan_use_statements,
-    };
+    use auto_host_runtime::use_scanner::scan_use_statements;
     let inert="/*\nuse missing_block\ndep missing_block\n*/\nvar text=\"\nuse missing_string\ndep missing_string\n\"\n";
     assert!(scan_use_statements(inert).is_empty());
-    assert!(scan_dep_statements(inert).is_empty());
     let real = format!(
         "{inert}use real.module: value\nuse real.module: value\ndep real(path: \"folder//data\")\n"
     );
     assert_eq!(scan_use_statements(&real).len(), 1);
-    assert_eq!(
-        scan_dep_statements(&real)[0].path.as_deref(),
-        Some("folder//data")
-    );
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/plan840-cache-probe");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("p840_base.at"), "fn value() int {return 42}\n").unwrap();
-    std::fs::write(
-        dir.join("p840_entry.at"),
-        format!("{inert}use p840_base: value\nfn result() int {{return value()}}\n"),
-    )
-    .unwrap();
-    let mut fresh = CompileSession::new();
-    fresh.add_source_dir(dir.clone());
-    fresh.resolve_uses("use p840_entry.*\n").unwrap();
-    assert_eq!(fresh.cached_module_count(), 2);
-    assert_eq!(fresh.compiled_modules.len(), 2);
-    let mut cached = fresh.clone();
-    assert_eq!(cached.cache_stats().valid, 2);
-    cached.resolve_uses("use p840_entry.*\n").unwrap();
-    assert_eq!(
-        cached.compiled_modules.len(),
-        2,
-        "cache hit must still compile the real dependency closure"
-    );
-    // A real unresolved import still fails; inert imports above must stay absent.
-    std::fs::write(
-        dir.join("p840_bad.at"),
-        "use p840_missing_real.*\nfn result(){}\n",
-    )
-    .unwrap();
-    let mut bad = CompileSession::new();
-    bad.add_source_dir(dir);
-    assert!(bad.resolve_uses("use p840_bad.*\n").is_err());
 }

@@ -5,7 +5,7 @@ use ace_core::source::{
     age_package::{AgePackageCompilation, AgePackageComponent, FILE_LIST_BINDING},
     ast::{Expr, ExprKind, Ident, Item, NamedCtorField, TypeAnn, TypeRef, TypeWord},
 };
-use auto_lang_core::file_session::{DirectoryEntry, DirectoryListing, FileSession};
+use auto_host_runtime::file_session::{DirectoryEntry, DirectoryListing, FileSession};
 use std::path::Path;
 
 use super::AceStateValue;

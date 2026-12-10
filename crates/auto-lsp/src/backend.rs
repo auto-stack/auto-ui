@@ -47,7 +47,7 @@ pub struct Backend {
     /// Workspace root directory (detected from initialize params)
     workspace_root: Arc<RwLock<Option<PathBuf>>>,
     /// Filesystem resolver for cross-file module resolution
-    resolver: Arc<RwLock<Option<auto_lang_core::resolver::FilesystemResolver>>>,
+    resolver: Arc<RwLock<Option<auto_host_runtime::resolver::FilesystemResolver>>>,
     /// PLAN-971 V-08: monotonic counter backing the per-document content
     /// generations.
     generation_counter: Arc<AtomicU64>,
@@ -666,12 +666,12 @@ impl LanguageServer for Backend {
                         let name = meta.name.as_str();
                         if query.is_empty() || name.to_lowercase().contains(&query) {
                             let kind = match meta.kind {
-                                auto_lang_core::database::FragKind::Function => SymbolKind::FUNCTION,
-                                auto_lang_core::database::FragKind::Struct => SymbolKind::STRUCT,
-                                auto_lang_core::database::FragKind::Enum => SymbolKind::ENUM,
-                                auto_lang_core::database::FragKind::Const => SymbolKind::CONSTANT,
-                                auto_lang_core::database::FragKind::Spec => SymbolKind::INTERFACE,
-                                auto_lang_core::database::FragKind::Impl => SymbolKind::METHOD,
+                                crate::index::FragKind::Function => SymbolKind::FUNCTION,
+                                crate::index::FragKind::Struct => SymbolKind::STRUCT,
+                                crate::index::FragKind::Enum => SymbolKind::ENUM,
+                                crate::index::FragKind::Const => SymbolKind::CONSTANT,
+                                crate::index::FragKind::Spec => SymbolKind::INTERFACE,
+                                crate::index::FragKind::Impl => SymbolKind::METHOD,
                             };
 
                             let file_path = db
@@ -1021,14 +1021,14 @@ impl Backend {
 
 /// Extract document symbols from source code using the compiler's Indexer + Database
 fn extract_document_symbols(content: &str) -> Vec<DocumentSymbol> {
-    use auto_lang_core::database::{Database, FragKind};
-    use auto_lang_core::indexer::Indexer;
+    use crate::index::{Database, FragKind};
+    use crate::index::Indexer;
     use auto_val::AutoStr;
 
     let mut symbols = Vec::new();
 
     // Parse the code
-    let mut parser = auto_lang_core::Parser::from(content);
+    let mut parser = auto_ui_dialect::UiParser::from(content);
     let ast = match parser.parse() {
         Ok(ast) => ast,
         Err(_) => {

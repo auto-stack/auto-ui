@@ -484,7 +484,7 @@ pub(super) fn highlight_code(
             let (dark, accent) = crate::ui::code_editor::theme::theme_source();
             crate::ui::code_editor::core::highlight::highlight_segments(l, code, dark, &accent)
         }
-        _ => auto_lang_core::host_runtime::shell_bridge::highlight_rgb(code),
+        _ => auto_host_runtime::host_runtime::shell_bridge::highlight_rgb(code),
     };
     colored
         .into_iter()

@@ -5,7 +5,7 @@
 use colored::Colorize;
 
 pub(crate) fn file_manager_write_permissions(
-) -> auto_lang_core::AutoResult<auto_lang_core::file_session::FileWritePermissions> {
+) -> auto_diagnostics::error::AutoResult<auto_host_runtime::file_session::FileWritePermissions> {
     match std::env::var_os("AUTO_FILE_MANAGER_WRITES") {
         Some(value) => value
             .to_str()

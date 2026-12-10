@@ -30,18 +30,25 @@
 pub mod ast;
 pub mod codec;
 pub mod declarations;
+pub mod frontend;
 pub mod grammar;
+pub mod ir;
 pub mod model;
 pub mod node2d;
+pub mod p980_fields;
+pub mod port;
 pub mod preferences;
 pub mod route;
-// PLAN-980（IF-980-FIELDS）：WidgetDecl 完整字段分母的可执行清单 + 穷尽出现集抽取。
-pub mod p980_fields;
+pub mod token;
 pub mod validation;
 
 pub use ast::*;
 pub use codec::{decode_ui_code, encode_ui_code, UI_AST_DOMAIN, UI_AST_SCHEMA_VERSION};
+pub use frontend::{parse_core_code, parse_ui_code, parse_ui_code_with_session, UiParser};
 pub use model::{UiCode, UiStmt};
+pub use port::{
+    DomainCode, DomainDialect, DomainParseContext, DomainStmt, ParseCheckpoint, ParseContext,
+};
 pub use route::{RouteDef, RoutesBlock};
 pub use validation::validate_ui;
 // PLAN-814 R3-03b：UI 文法依赖回归测试组（随迁自 auto-lang-core 门控测试；

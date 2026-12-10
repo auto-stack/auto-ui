@@ -686,7 +686,7 @@ impl<M: Clone + std::fmt::Debug + 'static> Widget<M, Theme, iced::Renderer> for 
                         .unwrap();
                     if published.get(&self.key).copied() != Some((cols, rows)) {
                         published.insert(self.key.clone(), (cols, rows));
-                        auto_lang_core::host_runtime::storage::storage_host_publish(
+                        auto_host_runtime::host_runtime::storage::storage_host_publish(
                             &format!("vm.term_probe.{}", self.key),
                             format!("{}x{}", cols, rows),
                         );
@@ -1001,7 +1001,7 @@ impl<M: Clone + std::fmt::Debug + 'static> Widget<M, Theme, iced::Renderer> for 
                 if fresh {
                     let now = std::time::Instant::now();
                     let read = |k: String| -> i64 {
-                        auto_lang_core::host_runtime::storage::storage_host_read_fresh(&k)
+                        auto_host_runtime::host_runtime::storage::storage_host_read_fresh(&k)
                             .and_then(|s| s.trim().parse::<i64>().ok())
                             .unwrap_or(-1)
                     };
@@ -1792,7 +1792,7 @@ mod virtual_scroll_tests {
         use crate::ui::iced::renderer::IntoIcedElement;
         use crate::ui::terminal::terminal_dispose;
         use crate::ui::view::View;
-        use auto_lang_core::host_runtime::storage::{lock_storage_for_test, storage_host_read_fresh};
+        use auto_host_runtime::host_runtime::storage::{lock_storage_for_test, storage_host_read_fresh};
         use iced_test::simulator;
         let _serial = lock_storage_for_test();
         let path =

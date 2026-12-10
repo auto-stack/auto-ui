@@ -394,7 +394,7 @@ pub fn run_vue_flow(
         }).transpose()?
     } else if checked_viewer {
         std::env::var_os("AUTO_IMAGE_VIEWER_ROOT").as_deref().map(Path::new).map(|root| {
-            let back_entry = auto_lang_core::config::resolve_back_api(root_dir)
+            let back_entry = auto_ace_config::config::resolve_back_api(root_dir)
                 .ok_or_else(|| AutoError::from("Image Viewer requires its back/api.at"))?;
             auto_ui_runtime::native_proxy::start_file_viewer(
                 auto_ui_runtime::native_proxy::SessionSpec { app_id: project.name.clone(), back_entry },
@@ -465,7 +465,7 @@ fn start_file_browser(
 ) -> AutoResult<auto_ui_runtime::native_proxy::BrowserFileServer> {
     use auto_ui_runtime::native_proxy::{start_file_browser_with_writes, SessionSpec};
 
-    let back_entry = auto_lang_core::config::resolve_back_api(project)
+    let back_entry = auto_ace_config::config::resolve_back_api(project)
         .ok_or_else(|| AutoError::from("File Manager requires its back/api.at"))?;
     let writes = crate::util::file_manager_write_permissions()?;
     let server = start_file_browser_with_writes(

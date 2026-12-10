@@ -17,7 +17,7 @@
 //! full expression transpiler here).
 
 use super::ts_emit::TsEmitter;
-use auto_lang_core::ast::*;
+use auto_ui_dialect::ir::*;
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -745,7 +745,7 @@ fn try_transpile_builtin_field(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auto_lang_core::ast::{Arg, Args, Call, Expr, For, Iter, Name, Stmt, Store, StoreKind};
+    use auto_ui_dialect::ir::{Arg, Args, Call, Expr, For, Iter, Name, Stmt, Store, StoreKind};
 
     fn ctx_empty() -> ArkAdapterCtx {
         ArkAdapterCtx::empty()

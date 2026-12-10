@@ -44,7 +44,7 @@ fn hover_workspace_impl(
 }
 
 /// Get documentation from TypeStore directly (for workspace-level lookups)
-fn get_typestore_docs_direct(store: &auto_lang_core::types::TypeStore, name: &str) -> Option<String> {
+fn get_typestore_docs_direct(store: &auto_ui_dialect::frontend::types::TypeStore, name: &str) -> Option<String> {
     if let Some(fn_decl) = store.lookup_fn_decl_str(name) {
         let sig = format_function_signature(fn_decl);
         return Some(format!("**Function**\n\n```auto\n{}\n```", sig));
@@ -244,9 +244,9 @@ fn infer_variable_type_from_parser_with_scope(
     _position: Position,
     var_name: &str,
 ) -> Option<String> {
-    use auto_lang_core::scope::Meta;
+    use auto_ui_dialect::frontend::scope::Meta;
 
-    let mut parser = auto_lang_core::Parser::from(content);
+    let mut parser = auto_ui_dialect::UiParser::from(content);
     let _ = parser.parse();
     let infer_ctx = &parser.infer_ctx;
 
@@ -306,7 +306,7 @@ fn infer_variable_type_heuristic(content: &str, var_name: &str) -> Option<String
 
 /// Get documentation for user-defined types and functions in the current file
 fn get_user_defined_docs(content: &str, name: &str) -> Option<String> {
-    let mut parser = auto_lang_core::Parser::from(content);
+    let mut parser = auto_ui_dialect::UiParser::from(content);
     let ast = parser.parse().ok()?;
 
     // Try TypeStore lookup first (most accurate for types, functions, specs)
@@ -320,7 +320,7 @@ fn get_user_defined_docs(content: &str, name: &str) -> Option<String> {
 
 /// Get documentation from the parser's TypeStore
 fn get_typestore_docs(
-    type_store: &std::sync::Arc<std::sync::RwLock<auto_lang_core::types::TypeStore>>,
+    type_store: &std::sync::Arc<std::sync::RwLock<auto_ui_dialect::frontend::types::TypeStore>>,
     name: &str,
 ) -> Option<String> {
     let store = type_store.read().ok()?;
@@ -403,16 +403,16 @@ fn get_typestore_docs(
 }
 
 /// Get documentation from AST traversal (for local variables and parameters)
-fn get_ast_docs(ast: &auto_ast::ast::Code, name: &str) -> Option<String> {
-    use auto_ast::ast::Stmt;
+fn get_ast_docs(ast: &auto_ui_dialect::ir::Code, name: &str) -> Option<String> {
+    use auto_ui_dialect::ir::Stmt;
     for stmt in ast.stmts.iter() {
         // Check top-level variables
         if let Stmt::Store(store) = stmt {
             if store.name.as_str() == name {
                 let ty_str = store.ty.unique_name().to_string();
                 let kind_str = match store.kind {
-                    auto_ast::ast::StoreKind::Let => "let",
-                    auto_ast::ast::StoreKind::Var => "var",
+                    auto_ui_dialect::ir::StoreKind::Let => "let",
+                    auto_ui_dialect::ir::StoreKind::Var => "var",
                     _ => "variable",
                 };
                 return Some(format!(
@@ -429,8 +429,8 @@ fn get_ast_docs(ast: &auto_ast::ast::Code, name: &str) -> Option<String> {
                     if store.name.as_str() == name {
                         let ty_str = store.ty.unique_name().to_string();
                         let kind_str = match store.kind {
-                            auto_ast::ast::StoreKind::Let => "let",
-                            auto_ast::ast::StoreKind::Var => "var",
+                            auto_ui_dialect::ir::StoreKind::Let => "let",
+                            auto_ui_dialect::ir::StoreKind::Var => "var",
                             _ => "variable",
                         };
                         return Some(format!(
@@ -458,7 +458,7 @@ fn get_ast_docs(ast: &auto_ast::ast::Code, name: &str) -> Option<String> {
 }
 
 /// Format a function signature
-fn format_function_signature(fn_decl: &auto_ast::ast::Fn) -> String {
+fn format_function_signature(fn_decl: &auto_ui_dialect::ir::Fn) -> String {
     let mut sig = format!("fn {}(", fn_decl.name);
 
     // Format parameters

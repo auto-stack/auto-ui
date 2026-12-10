@@ -22,8 +22,8 @@ use std::fmt::Debug;
 
 use crate::ui::event_router::DynamicMessage;
 use crate::ui::syslog::SyslogLevel;
-use auto_lang_core::parser::Parser;
-use auto_lang_core::session::CompilerSession;
+use auto_ui_dialect::UiParser;
+use auto_host_runtime::session::CompilerSession;
 use auto_ui_compiler::aura::{AuraNodeId, SpanInfo};
 
 // Thread-local storage for the last input text value.

@@ -2,9 +2,9 @@
 //! （PLAN-810 T-03/T-04 逐字迁移；端口映射见 contract-baseline §2）。
 
 use crate::ast::*;
-use auto_parser_api::ast::*;
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use crate::ir::*;
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 /// Get the primary (major) property name for a view element tag.
 /// This is used for the shorthand syntax: `tag "value"` → `tag (primary_prop: "value")`

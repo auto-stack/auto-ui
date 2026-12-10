@@ -15,7 +15,7 @@
 //!   `/api/media/scan` 与 HTTP 206 的 `/api/media/stream/:id`——并把前端源里的
 //!   相对 `/api/…` 地址在内存态前缀化，语料文件不动。）
 
-use auto_lang_core::file_session::FileWritePermissions;
+use auto_host_runtime::file_session::FileWritePermissions;
 use auto_ui_runtime::ui::ace_node_desktop::{
     install_bridge, AceNodeDesktopWindow, NodeDesktopBridge, PenPhase, ScriptStep, SendValue,
 };
@@ -23,7 +23,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 fn main() {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
 
     let mut source: Option<String> = None;
@@ -101,7 +101,7 @@ fn main() {
             .as_ref()
             .and_then(|app| std::path::Path::new(app).parent().and_then(|front| front.parent()))
             .expect("split topology needs a project directory above the entry");
-        let api = auto_lang_core::config::resolve_back_api(project)
+        let api = auto_ace_config::config::resolve_back_api(project)
             .expect("split topology requires src/back/api.at");
         let proxy = auto_ui_runtime::native_proxy::start(auto_ui_runtime::native_proxy::BackProxyConfig {
             sessions: vec![auto_ui_runtime::native_proxy::SessionSpec {
@@ -159,7 +159,7 @@ fn main() {
                     proxy.base_url_for(id)
                 );
                 media_proxy = Some(proxy);
-                Box::new(move |source| auto_lang_core::back_prefix::prefix_api_url_literals(source, &origin, id))
+                Box::new(move |source| auto_host_runtime::back_prefix::prefix_api_url_literals(source, &origin, id))
             }
             // PLAN-1153: under the split topology the relative `/api/…` literals
             // point at the checked back proxy that this process just started
@@ -232,7 +232,7 @@ fn main() {
         // PLAN-105 T-02：真实工程源（带 `use`/依赖样式/类型化列表数据字段）先过
         // 组件面源准备（工程根=最近的 `pac.at` 祖先）；无 `pac.at` 的源原样装载
         // （104 的简单源行为不变）。
-        let prepared = if auto_lang_core::use_scanner::scan_use_statements(&src)
+        let prepared = if auto_host_runtime::use_scanner::scan_use_statements(&src)
             .iter().any(|import| import.module == "back.api")
         {
             // Checked backend imports bind to the authored contract in the

@@ -1,9 +1,9 @@
 use crate::ast::{ExtImport, ExtImportKind};
 use crate::UiStmt;
-use auto_parser_api::ast::{Expr, Name, Type};
-use auto_parser_api::error::{pos_to_span, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use crate::ir::{Expr, Name, Type};
+use auto_diagnostics::error::{pos_to_span, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 use auto_val::AutoStr;
 
 pub fn looks_like_use_web(cx: &mut dyn DomainParseContext) -> AutoResult<bool> {

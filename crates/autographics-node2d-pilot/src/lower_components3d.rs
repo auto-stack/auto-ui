@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use auto_parser_api::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use auto_ui_dialect::node2d::{EventPattern, Prop, PropValue, View3dElement};
 
 use crate::load::{node_of, Project, ResourceKind};
@@ -3149,16 +3149,16 @@ fn expr_text_3d(
         let lt = expr_text_3d(l, world, def, is_root, index)?;
         let rt = expr_text_3d(r, world, def, is_root, index)?;
         let op_text = match op {
-            auto_parser_api::ast::Op::Add => "+",
-            auto_parser_api::ast::Op::Sub => "-",
-            auto_parser_api::ast::Op::Mul => "*",
-            auto_parser_api::ast::Op::Div => "/",
-            auto_parser_api::ast::Op::Lt => "<",
-            auto_parser_api::ast::Op::Gt => ">",
-            auto_parser_api::ast::Op::Le => "<=",
-            auto_parser_api::ast::Op::Ge => ">=",
-            auto_parser_api::ast::Op::Eq => "==",
-            auto_parser_api::ast::Op::Neq => "!=",
+            auto_ui_dialect::ir::Op::Add => "+",
+            auto_ui_dialect::ir::Op::Sub => "-",
+            auto_ui_dialect::ir::Op::Mul => "*",
+            auto_ui_dialect::ir::Op::Div => "/",
+            auto_ui_dialect::ir::Op::Lt => "<",
+            auto_ui_dialect::ir::Op::Gt => ">",
+            auto_ui_dialect::ir::Op::Le => "<=",
+            auto_ui_dialect::ir::Op::Ge => ">=",
+            auto_ui_dialect::ir::Op::Eq => "==",
+            auto_ui_dialect::ir::Op::Neq => "!=",
             other => {
                 return Err(at(
                     &def.module,

@@ -2143,7 +2143,7 @@ pub struct NodeDesktopBridge {
 }
 
 struct AcFileBindings {
-    sessions: Vec<auto_lang_core::file_session::FileSession>,
+    sessions: Vec<auto_host_runtime::file_session::FileSession>,
     root_reply: Option<String>,
     directory: Option<super::ace_package_bridge::file_directory::FileDirectoryBinding>,
     mutation: Option<super::ace_package_bridge::file_mutation::FileMutationBinding>,
@@ -3354,12 +3354,12 @@ fn mark_leaf_visibility(
 /// AV 外调执行器：`use.rs ui980_native` 前门 + run_ace（同步、调用者线程）。
 fn av_call(body: &str) -> Result<i32, String> {
     let src = format!("use.rs ui980_native\nfn main() int {{ return {body} }}");
-    let mut request = auto_lang_core::AceRequest::simple(&src);
+    let mut request = auto_host_runtime::AceRequest::simple(&src);
     request.provider = Some(UI980_PROVIDER_NAME);
-    let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+    let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
     match &report.outcome {
-        auto_lang_core::AceOutcome::Success {
-            value: auto_lang_core::AceValue::I32(n),
+        auto_host_runtime::AceOutcome::Success {
+            value: auto_host_runtime::AceValue::I32(n),
             ..
         } => Ok(*n),
         other => Err(format!("ui980 av call `{body}` failed: {other:?}")),
@@ -4729,7 +4729,7 @@ impl NodeDesktopBridge {
             || ac_file_open.is_some())
         .then(|| AcFileBindings {
             sessions: (0..instances)
-                .map(|_| auto_lang_core::file_session::FileSession::default())
+                .map(|_| auto_host_runtime::file_session::FileSession::default())
                 .collect(),
             root_reply: ac_file_root,
             directory: ac_file_dir,
@@ -5024,7 +5024,7 @@ impl NodeDesktopBridge {
     pub fn open_with_file_access(
         &mut self,
         root: &std::path::Path,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<i32, String> {
         let session = self.open()?;
         for instance in 0..self.instances {
@@ -5492,7 +5492,7 @@ impl NodeDesktopBridge {
         &mut self,
         instance: usize,
         root: &std::path::Path,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         match self.engine.as_mut() {
             Some(BridgeEngine::Ac(engine)) => {
@@ -6263,7 +6263,7 @@ impl NodeDesktopBridge {
         &self,
         instance: usize,
         root: &std::path::Path,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         let (engine, identity) = self.file_instance(instance)?;
         engine.grant_file_access(identity, root, writes)
@@ -8651,7 +8651,7 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     instances: usize,
     access: Option<(
         &std::path::Path,
-        auto_lang_core::file_session::FileWritePermissions,
+        auto_host_runtime::file_session::FileWritePermissions,
     )>,
 ) -> Result<(), String> {
     // Prepare real project sources (e.g. `use themes.themes:` in 001/002/005/010)
@@ -8662,7 +8662,7 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .unwrap_or(instances);
-    let single_file_app_pkg = !auto_lang_core::use_scanner::scan_use_statements(src)
+    let single_file_app_pkg = !auto_host_runtime::use_scanner::scan_use_statements(src)
         .iter()
         .any(|import| import.module == "back.api")
         && ace_core::source::age_component::project_component_candidates(src).is_ok_and(|nodes| {
@@ -8676,7 +8676,7 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     let bridge = if single_file_app_pkg {
         NodeDesktopBridge::load_single_file_app_package(src, path, effective_instances)?
     } else {
-        let prepared = if auto_lang_core::use_scanner::scan_use_statements(src)
+        let prepared = if auto_host_runtime::use_scanner::scan_use_statements(src)
             .iter()
             .any(|import| import.module == "back.api")
         {
@@ -8928,7 +8928,7 @@ fn start_pac_media_proxy_with_env_root(
     );
     let rewrite_app_id = app_id.clone();
     let rewrite: Box<dyn Fn(&str) -> String + Sync> = Box::new(move |source| {
-        auto_lang_core::back_prefix::prefix_api_url_literals(source, &origin, &rewrite_app_id)
+        auto_host_runtime::back_prefix::prefix_api_url_literals(source, &origin, &rewrite_app_id)
     });
     Ok(Some((PacMediaProxyGuard { proxy, app_id }, rewrite)))
 }
@@ -8944,7 +8944,7 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
     instances: usize,
     access: Option<(
         &std::path::Path,
-        auto_lang_core::file_session::FileWritePermissions,
+        auto_host_runtime::file_session::FileWritePermissions,
     )>,
 ) -> Result<(), String> {
     let effective_instances = std::env::var("AUTO_UI_INSTANCES")
@@ -8993,7 +8993,7 @@ fn run_node_desktop_window(
     mut bridge: NodeDesktopBridge,
     access: Option<(
         &std::path::Path,
-        auto_lang_core::file_session::FileWritePermissions,
+        auto_host_runtime::file_session::FileWritePermissions,
     )>,
 ) -> Result<(), String> {
     if let Ok(spec) = std::env::var("AUTO_UI_SCRIPT") {

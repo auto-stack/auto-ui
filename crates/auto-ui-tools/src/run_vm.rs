@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use auto_lang_core::file_session::FileWritePermissions;
+use auto_host_runtime::file_session::FileWritePermissions;
 use colored::Colorize;
 
 use auto_val::{AutoError, AutoResult};
@@ -25,21 +25,21 @@ use crate::rust_ui::{probe_service_ready, start_api_server, stop_api_server, Pac
 /// 1MB 默认栈）。
 /// T-05 R2（R2-01）：内部 VM 会话执行臂的入口（bin --internal-vm-exec
 /// 消费）；legacy CLI 与宿主钩子同走本口。
-pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
+pub fn run_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<String> {
     auto_web::install_http_service_host_if_absent();
     // PLAN-112: VM 合并模式的结束进程授权门——必须在解释器（=VM 构造期
     // 快照宿主能力）之前按宿主策略登记。非法策略具名中止，不静默退回无门；
     // 未设置/allow-all = 迁移前无门行为逐字不变。
     auto_ui_runtime::native_proxy::install_vm_sys_kill_gate_from_env().map_err(|error| {
-        auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
+        auto_diagnostics::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;
-    let launch = auto_lang_core::host_runtime::http_service_launch::current_http_service_launch();
+    let launch = auto_host_runtime::host_runtime::http_service_launch::current_http_service_launch();
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
     if auto_ui_runtime::has_ui_keywords(&code) {
         return execute_vm_entry(&code, Some(path));
     }
     let _ = (launch, path);
-    Err(auto_lang_core::error::AutoError::Msg(
+    Err(auto_diagnostics::error::AutoError::Msg(
         "ace.ui/vm-retired: legacy AutoVM non-UI script execution retired by PLAN-1317".into(),
     ))
 }
@@ -61,9 +61,9 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
 /// 不并入 [`run_entry_file`]：那条通用入口还被后端启动路径
 /// （`start_vm_server`、受管 VM HTTP 后端）用来跑非 UI 的 `api.at`，它们继承
 /// 进程环境；在那里放宽会把后端错误地送进 ACE UI 车道。
-pub fn run_ace_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
+pub fn run_ace_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<String> {
     auto_ui_runtime::native_proxy::install_vm_sys_kill_gate_from_env().map_err(|error| {
-        auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
+        auto_diagnostics::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
     if !ace_desktop_selected() {
@@ -77,7 +77,7 @@ pub fn run_ace_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
 
 /// 执行动态 UI 入口：托管时交宿主主线程，未托管在当前线程（= CLI 的
 /// OS 主线程，迁移前行为）。
-fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResult<String> {
+fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_diagnostics::error::AutoResult<String> {
     // The hosted worker dispatches both engines to the session child's main
     // thread. The child inherits AUTO_UI_ENGINE and selects its engine there.
     if let Some(hook) = proc_host::vm_main_hook() {
@@ -183,7 +183,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
                 "loader_entered",
                 None,
             );
-            let result: auto_lang_core::AutoResult<String> =
+            let result: auto_diagnostics::error::AutoResult<String> =
                 auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(resolved_entry, access)
                     .map_err(|error| format!("ace node desktop app lane: {error}").into());
             match &result {
@@ -231,7 +231,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
             None,
         );
         let resolved_path_str = resolved_entry.to_string_lossy();
-        let result: auto_lang_core::AutoResult<String> =
+        let result: auto_diagnostics::error::AutoResult<String> =
             auto_ui_runtime::run_ace_node_desktop_entry_with_access(
                 code,
                 resolved_path_str.as_ref(),
@@ -544,7 +544,7 @@ fn parse_photo_root_from_manifest(
     }
     let mut probe = auto_val::Obj::new();
     probe.set("port", auto_val::Value::Str(auto_val::AutoStr::from("win32")));
-    let config = auto_lang_core::config::AutoConfig::from_file(pac_path, &probe).map_err(|err| {
+    let config = auto_ace_config::config::AutoConfig::from_file(pac_path, &probe).map_err(|err| {
         format!(
             "invalid package manifest {}: {err}",
             pac_path.display()
@@ -629,7 +629,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                     ));
                 }
                 let photo_root = parse_photo_root_from_manifest(&pac_path, dir, &descriptor)?;
-                let back_api = auto_lang_core::config::resolve_back_api(dir);
+                let back_api = auto_ace_config::config::resolve_back_api(dir);
                 if back_api.is_none() {
                     if let Some(ext) = descriptor.external_backend.as_deref() {
                         return Err(format!(
@@ -665,7 +665,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
         if !entry_matches_project_front(&abs_entry, dir, None) {
             continue;
         }
-        if let Some(api) = auto_lang_core::config::resolve_back_api(dir) {
+        if let Some(api) = auto_ace_config::config::resolve_back_api(dir) {
             return Ok(AceDesktopPackagePlan {
                 entry: abs_entry,
                 project_root: Some(dir.clone()),
@@ -851,7 +851,7 @@ fn prepare_checked_back_topology_for_plan(
             // 清掉前一次同进程会话的残留照片登记，再按本次包意图登记。
             auto_ui_runtime::native_proxy::unregister_checked_photos(CHECKED_DESKTOP_APP_ID);
             if should_register_photos {
-                let resolved_base = auto_lang_core::host_runtime::http_shims::resolve_http_base_url("/");
+                let resolved_base = auto_host_runtime::host_runtime::http_shims::resolve_http_base_url("/");
                 let base = resolved_base.trim_end_matches('/');
                 auto_ui_runtime::native_proxy::register_checked_photos(
                     CHECKED_DESKTOP_APP_ID,
@@ -980,7 +980,7 @@ fn ace_desktop_selected() -> bool {
 
 fn desktop_file_manager_access(
     entry: &Path,
-) -> auto_lang_core::AutoResult<Option<(PathBuf, FileWritePermissions)>> {
+) -> auto_diagnostics::error::AutoResult<Option<(PathBuf, FileWritePermissions)>> {
     let Some(root) = std::env::var_os("AUTO_FILE_MANAGER_ROOT") else {
         return Ok(None);
     };
@@ -1112,9 +1112,9 @@ pub fn start_vm_server(project_dir: &Path, front_dir: Option<&Path>) -> bool {
 /// 事件回流复用 renderer 的 SSE 注入通道(与 ash-runner 手写宿主同构)。
 struct VmHostRegistry;
 
-impl auto_lang_core::host_runtime::backend_abi::BackendRegistry for VmHostRegistry {
-    fn host_call(&self, name: &str, f: auto_lang_core::host_runtime::backend_abi::BackendHostCallFn) {
-        auto_lang_core::host_runtime::host_bridge::register_host_call(name, f);
+impl auto_host_runtime::host_runtime::backend_abi::BackendRegistry for VmHostRegistry {
+    fn host_call(&self, name: &str, f: auto_host_runtime::host_runtime::backend_abi::BackendHostCallFn) {
+        auto_host_runtime::host_runtime::host_bridge::register_host_call(name, f);
     }
     fn inject_event(&self, tag: &str, json: &str) -> bool {
         auto_ui_runtime::ui::iced::renderer::inject_shell_event(tag, json)
@@ -1130,9 +1130,9 @@ impl auto_lang_core::host_runtime::backend_abi::BackendRegistry for VmHostRegist
 /// 返回 keepalive——调用方必须持有到会话结束。
 pub fn prepare_external_backend_from_root(
     backend_dir: &Path,
-) -> Result<auto_lang_core::host_runtime::backend_abi::LoadedBackend, String> {
+) -> Result<auto_host_runtime::host_runtime::backend_abi::LoadedBackend, String> {
     if backend_dir.join("api.at").is_file() {
-        auto_lang_core::set_external_back_root(backend_dir.to_path_buf());
+        auto_host_runtime::set_external_back_root(backend_dir.to_path_buf());
         println!(
             "  {} external backend linked: back.* -> {}",
             "✓".bright_green(),
@@ -1153,13 +1153,13 @@ pub fn prepare_external_backend_from_root(
 /// `libx.dylib` / Linux `libx.so`);缺失时给出"先构建后端"的明确指引。
 fn load_external_backend(
     backend_dir: &Path,
-) -> Result<auto_lang_core::host_runtime::backend_abi::LoadedBackend, String> {
+) -> Result<auto_host_runtime::host_runtime::backend_abi::LoadedBackend, String> {
     use auto_val::{AutoStr, Obj, Value};
     let pac_path = backend_dir.join("pac.at");
     let lib_stem = if pac_path.is_file() {
         let mut probe = Obj::new();
         probe.set("port", Value::Str(AutoStr::from("win32")));
-        auto_lang_core::config::AutoConfig::from_file(&pac_path, &probe)
+        auto_ace_config::config::AutoConfig::from_file(&pac_path, &probe)
             .ok()
             .map(|c| c.name().to_string())
             .filter(|n| !n.is_empty())
@@ -1202,7 +1202,7 @@ fn load_external_backend(
             backend_dir.display()
         ));
     };
-    auto_lang_core::host_runtime::backend_abi::load_backend_cdylib(
+    auto_host_runtime::host_runtime::backend_abi::load_backend_cdylib(
         &lib_path,
         std::sync::Arc::new(VmHostRegistry),
     )
@@ -1614,7 +1614,7 @@ pub fn run_vm_ui_flow(
     // 后端根,前端无需本地 back/,零复制);② libloading 装载 cdylib +
     // ABI 校验 + 注册进宿主桥(vm::host_bridge,与 ash-runner 同表)。
     // 无 back.project 配置时零行为变化(本地 back/ 现状)。
-    let mut _backend_keepalive: Option<auto_lang_core::host_runtime::backend_abi::LoadedBackend> = None;
+    let mut _backend_keepalive: Option<auto_host_runtime::host_runtime::backend_abi::LoadedBackend> = None;
     // T-05 R4（F-815-T05-R4-01）：托管形态下后端/主题上下文不再写宿主
     // 进程全局 env（None/无效根不清理 → 串行下一请求沿用上一后端的
     // 根因），改为**每请求精确条目**经 RunIo 传给会话子进程 spawn：
@@ -1671,7 +1671,7 @@ pub fn run_vm_ui_flow(
                 // (lib.rs resolve_module_path 的 EXTERNAL_BACK_ROOT 钩子),
                 // 前端无需本地 back/ 目录,零复制。
                 if backend_dir.join("api.at").is_file() {
-                    auto_lang_core::set_external_back_root(backend_dir.clone());
+                    auto_host_runtime::set_external_back_root(backend_dir.clone());
                     println!(
                         "  {} external backend linked: back.* -> {}",
                         "✓".bright_green(),
@@ -2846,7 +2846,7 @@ mod plan146_package_entry_tests {
                 .ancestors()
                 .skip(1)
                 .take(3)
-                .find_map(auto_lang_core::config::resolve_back_api)
+                .find_map(auto_ace_config::config::resolve_back_api)
                 .is_some(),
             "resolved entry must allow downstream load_app ancestors walk to locate back/api.at"
         );

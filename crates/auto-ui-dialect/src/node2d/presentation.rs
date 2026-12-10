@@ -45,9 +45,9 @@
 //!   任意 float 表达式（[0,1] 域由运行时 `_ag_audio_put` fault 54 强制）。
 //! - 槽 owner：恰一根视图组件实例；同实例不得绑定两槽（具名拒绝）。
 
-use auto_parser_api::error::{pos_to_span, span_from, AutoError, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use auto_diagnostics::error::{pos_to_span, span_from, AutoError, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 use super::ast::{LightSpan, Prop, PropValue};
 use super::game::{parse_audio, parse_cue, Game2dAudio, Game2dCue, Game2dShape};
@@ -121,8 +121,8 @@ fn cursor_err<T>(cx: &mut dyn DomainParseContext, message: String) -> AutoResult
 
 fn ident_of(pr: &Prop) -> AutoResult<String> {
     match &pr.value {
-        PropValue::One(auto_parser_api::ast::Expr::Ident(n)) => Ok(n.to_string()),
-        PropValue::One(auto_parser_api::ast::Expr::Str(s)) => Ok(s.to_string()),
+        PropValue::One(crate::ir::Expr::Ident(n)) => Ok(n.to_string()),
+        PropValue::One(crate::ir::Expr::Str(s)) => Ok(s.to_string()),
         _ => Err(prop_err(
             pr,
             format!("presentation2d prop '{}' must be a name", pr.name),

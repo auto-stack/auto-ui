@@ -7,7 +7,7 @@
 
 use crate::load::{node_of, Project};
 use crate::translate::{translate_stmts, Ctx, LowerError, Target};
-use auto_parser_api::ast::{Expr, Stmt};
+use auto_ui_dialect::ir::{Expr, Stmt};
 use auto_ui_dialect::node2d::{EventPattern, NodeDecl, PropValue, View2dElement};
 use std::collections::BTreeMap;
 
@@ -287,7 +287,7 @@ pub fn numeric_lit(e: &Expr) -> Option<f64> {
     match e {
         Expr::Float(v, _) => Some(*v),
         Expr::Int(v) => Some(*v as f64),
-        Expr::Unary(op, inner) if matches!(op, auto_parser_api::ast::Op::Sub) => {
+        Expr::Unary(op, inner) if matches!(op, auto_ui_dialect::ir::Op::Sub) => {
             numeric_lit(inner).map(|v| -v)
         }
         _ => None,
@@ -313,7 +313,7 @@ pub fn def_fields(node: &NodeDecl) -> Vec<(String, bool)> {
     }
     if let Some(model) = &node.model {
         for f in &model.fields {
-            let is_int = matches!((&f.ty, &f.init), (auto_parser_api::ast::Type::Int, _))
+            let is_int = matches!((&f.ty, &f.init), (auto_ui_dialect::ir::Type::Int, _))
                 || matches!(f.init, Expr::Int(_));
             fields.push((f.name.to_string(), is_int));
         }
@@ -631,7 +631,7 @@ fn instance_emit_hook<'a>(
             let mut args = Vec::new();
             for a in &c.args.args {
                 match a {
-                    auto_parser_api::ast::Arg::Pos(e) => args.push(e.clone()),
+                    auto_ui_dialect::ir::Arg::Pos(e) => args.push(e.clone()),
                     other => {
                         return Err(LowerError::Unsupported {
                             what: format!("binding arg {other:?}"),

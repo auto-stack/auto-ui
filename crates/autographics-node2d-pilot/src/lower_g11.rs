@@ -15,7 +15,7 @@
 //!   → `round.request()`（ag_round_request），宿主 accepted 后开新 Run。
 //! 玩法规则（计数/守卫/胜负/巡逻公式/重开条件）全部在生成的 Auto 源。
 
-use auto_parser_api::ast::{Expr, Stmt, Type};
+use auto_ui_dialect::ir::{Expr, Stmt, Type};
 use auto_ui_dialect::node2d::{EventPattern, NodeDecl, Prop, PropValue, View2dElement};
 
 use crate::load::{node_of, Project};
@@ -125,7 +125,7 @@ fn resolve_prop_value(value: &PropValue) -> Result<ResolvedProp, LowerError> {
                     let mut args = Vec::new();
                     for a in &c.args.args {
                         match a {
-                            auto_parser_api::ast::Arg::Pos(x) => args.push(x.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(x) => args.push(x.clone()),
                             other => return Err(unsupported(format!("binding arg {other:?}"))),
                         }
                     }
@@ -158,7 +158,7 @@ fn g11_fields(node: &NodeDecl) -> Vec<(String, bool)> {
     }
     if let Some(model) = &node.model {
         for f in &model.fields {
-            let is_int = matches!((&f.ty, &f.init), (auto_parser_api::ast::Type::Int, _))
+            let is_int = matches!((&f.ty, &f.init), (auto_ui_dialect::ir::Type::Int, _))
                 || matches!(f.init, Expr::Int(_));
             fields.push((f.name.to_string(), is_int));
         }
@@ -189,14 +189,14 @@ fn trigger_shape(props: &[Prop]) -> Result<(i64, f64), LowerError> {
     }
     for a in &c.args.args {
         match a {
-            auto_parser_api::ast::Arg::Pair(n, v) if n.as_str() == "radius" => {
+            auto_ui_dialect::ir::Arg::Pair(n, v) if n.as_str() == "radius" => {
                 let r = numeric_lit(v).ok_or_else(|| unsupported("shape radius literal"))?;
                 if r <= 0.0 {
                     return Err(unsupported("shape radius must be > 0"));
                 }
                 return Ok((1, r));
             }
-            auto_parser_api::ast::Arg::Pos(v) => {
+            auto_ui_dialect::ir::Arg::Pos(v) => {
                 let r = numeric_lit(v).ok_or_else(|| unsupported("shape radius literal"))?;
                 if r <= 0.0 {
                     return Err(unsupported("shape radius must be > 0"));
@@ -416,7 +416,7 @@ fn const_arg_text(project: &Project, e: &Expr) -> Result<String, LowerError> {
                 Err(unsupported(format!("binding arg {e:?}")))
             }
         }
-        Expr::Unary(auto_parser_api::ast::Op::Sub, inner) => {
+        Expr::Unary(auto_ui_dialect::ir::Op::Sub, inner) => {
             Ok(format!("-{}", const_arg_text(project, inner)?))
         }
         other => Err(unsupported(format!(

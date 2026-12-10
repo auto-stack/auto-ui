@@ -4,8 +4,8 @@
 //! positioned diagnostics. The production UiDialect path stays opt-out:
 //! `node` never parses through it.
 //! Run: cargo test -p auto-ui-dialect --test node2d_pilot
-use auto_lang_core::parser::Parser;
-use auto_parser_api::{CompilerSession, DomainStmt, Scenario};
+use auto_host_runtime::session::{CompilerSession, Scenario};
+use auto_ui_dialect::{DomainStmt, UiParser as Parser};
 use auto_ui_dialect::node2d::View2dElement as Node2DElement;
 use auto_ui_dialect::node2d::{Node2DDialect, Node2DStmt};
 use auto_ui_dialect::UiDialect;
@@ -156,7 +156,7 @@ fn hazard_view2d_uses_leading_dot_members_and_call() {
     // second member is a real call of the imported pure function.
     let exprs = position.value.exprs();
     assert_eq!(exprs.len(), 2);
-    assert!(matches!(exprs[1], auto_parser_api::ast::Expr::Call(_)));
+    assert!(matches!(exprs[1], auto_ui_dialect::ir::Expr::Call(_)));
 
     let on = hazard.on.as_ref().expect("on block");
     assert_eq!(on.handlers.len(), 2);
@@ -209,7 +209,7 @@ fn production_ui_dialect_stays_opt_out_for_research_surface() {
     // guarantee is that the RESEARCH surface is not reachable through the
     // production dialect: `node` is not a UiDialect dispatch keyword, and the
     // view-2d domain marker has no production arm.
-    use auto_parser_api::DomainDialect;
+    use auto_ui_dialect::DomainDialect;
     assert!(!UiDialect.keywords().contains(&"node"));
     let mut parser = Parser::from("widget T {\n view-2d { }\n}\n").with_session(CompilerSession {
         scenario: Scenario::UI,

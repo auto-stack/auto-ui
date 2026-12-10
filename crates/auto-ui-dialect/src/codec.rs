@@ -1,5 +1,5 @@
 use crate::{UiCode, UiStmt, ViewNode};
-use auto_parser_api::DomainStmt;
+use crate::port::DomainStmt;
 use serde::Deserialize;
 
 pub const UI_AST_SCHEMA_VERSION: u32 = 1;
@@ -48,7 +48,7 @@ pub fn decode_ui_code(input: &[u8]) -> Result<UiCode, String> {
 
 pub trait UiAstVisitor {
     fn visit_ui_stmt(&mut self, _stmt: &UiStmt) {}
-    fn visit_core_stmt(&mut self, _stmt: &auto_ast::ast::Stmt) {}
+    fn visit_core_stmt(&mut self, _stmt: &crate::ir::Stmt) {}
     fn visit_view_node(&mut self, _node: &ViewNode) {}
 }
 
@@ -118,8 +118,8 @@ pub fn walk_view_node<V: UiAstVisitor>(node: &ViewNode, visitor: &mut V) {
 mod tests {
     use super::*;
     use crate::{ModelBlock, ModelField, MsgDecl, ViewBlock, ViewText, WidgetDecl};
-    use auto_ast::ast::{Expr, Fn, Stmt, Type};
-    use auto_parser_api::DomainCode;
+    use crate::ir::{Expr, Fn, Stmt, Type};
+    use crate::port::DomainCode;
 
     fn sample() -> UiCode {
         let widget = WidgetDecl {
@@ -189,8 +189,8 @@ mod tests {
             "    print(1)\n",
             "}\n"
         );
-        let mut parser = auto_lang_core::parser::Parser::from(src)
-            .with_session(auto_lang_core::session::CompilerSession::ui());
+        let mut parser = crate::UiParser::from(src)
+            .with_session(auto_host_runtime::session::CompilerSession::ui());
         let ui = UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -246,8 +246,8 @@ mod tests {
                         "col { ".repeat(depth),
                         " }".repeat(depth)
                     );
-                    let mut parser = auto_lang_core::parser::Parser::from(&source)
-                        .with_session(auto_lang_core::session::CompilerSession::ui());
+                    let mut parser = crate::UiParser::from(&source)
+                        .with_session(auto_host_runtime::session::CompilerSession::ui());
                     let ui = UiCode(
                         parser
                             .parse_domain(&crate::UiDialect)
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn codec_clone_and_decode_have_bounded_last_owner_lifetimes() {
-        let shared = auto_val::shared(auto_ast::ast::Tag::new("Owned".into(), vec![]));
+        let shared = auto_val::shared(crate::ir::Tag::new("Owned".into(), vec![]));
         let original_weak = std::rc::Rc::downgrade(&shared);
         let original = UiCode::from_domain(vec![UiStmt::ModelBlock(ModelBlock {
             fields: vec![ModelField {
@@ -403,7 +403,7 @@ mod tests {
             fn visit_ui_stmt(&mut self, _stmt: &UiStmt) {
                 self.ui += 1;
             }
-            fn visit_core_stmt(&mut self, _stmt: &auto_ast::ast::Stmt) {
+            fn visit_core_stmt(&mut self, _stmt: &crate::ir::Stmt) {
                 self.core += 1;
             }
             fn visit_view_node(&mut self, _node: &ViewNode) {

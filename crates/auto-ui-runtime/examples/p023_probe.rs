@@ -60,7 +60,7 @@ fn push(stk: iced::widget::Stack<'static, u32>, el: Element<'static, u32>, w: &W
 }
 
 fn main() {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
     real_main();
     real_vehicle();

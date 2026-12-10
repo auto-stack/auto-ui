@@ -2,7 +2,7 @@
 //!
 //! The legacy parser walk that used to live here is gone: every publish is a
 //! **compile-only project check** through
-//! `auto_lang_core::check_ace_project` (`AceEngineChoice::AceAV`), with no
+//! `auto_host_runtime::check_ace_project` (`AceEngineChoice::AceAV`), with no
 //! fallback to the legacy parser. A document the ACE check cannot serve keeps
 //! exactly the producer's answer (a diagnostic, or the named host/deny state
 //! surfaced as one) — never a legacy parse as a backstop.
@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use auto_lang_core::{
+use auto_host_runtime::{
     check_ace_project, packages_capabilities, AceCheckOutcome, AceCheckRequest, AceDiagnostic,
     AceEngineChoice, AceModuleSpec, AceSpan,
 };

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 /// 未解析(solo 检出)→ None,golden 主体 SKIP(不炸)。
 fn gallery_dir() -> Option<PathBuf> {
     let sibling_base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    auto_lang_core::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery").map(|g| g.join("src"))
+    auto_host_runtime::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery").map(|g| g.join("src"))
 }
 
 fn collect_at_files(dir: &Path, out: &mut Vec<PathBuf>) {

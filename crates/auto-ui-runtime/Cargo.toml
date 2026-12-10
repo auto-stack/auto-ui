@@ -41,7 +41,7 @@ ui-iced = [
 ]
 # code-editor 双 owner 语义保持：SDK 侧 a2r diff 双轨（auto-lang-core/
 # code-editor）+ 本包 editor 注册表/provider（ui/code_editor）。
-code-editor = ["ui", "auto-lang-core/code-editor", "dep:auto-ape"]
+code-editor = ["ui", "auto-host-runtime/code-editor", "dep:auto-ape"]
 ape-av = ["code-editor", "auto-ape/av"]
 highlight-treesitter = [
     "code-editor",
@@ -91,7 +91,11 @@ native-dnd = ["dep:windows-core"]
 doc-surface = ["dep:wry"]
 
 [dependencies]
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+# PLAN-1320 Wave 2B: cut over from legacy auto-lang-core / auto-parser-api to neutral crates + auto-ui-dialect.
+auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-api-contract = { path = "../../../auto-lang/crates/auto-api-contract" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
 auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }
 # PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
 # 既有摘要算法；registry 依赖已在本 workspace 图内，无新增传递闭包）。
@@ -127,8 +131,6 @@ inventory = "0.3"
 auto-ui-compiler = { path = "../auto-ui-compiler" }
 # PLAN-841 T-05: runtime consumes the UI-owned domain model (UiCode/UiStmt)
 auto-ui-dialect = { path = "../auto-ui-dialect" }
-# PLAN-841 T-05: DomainStmt/DomainCode path for the domain-port walks
-auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
 auto-val = { path = "../../../auto-lang/crates/auto-val", features = ["serde"] }
 # PLAN-811: media foundation（image_pipeline/photo_service 门面语义随迁——
 # blake3-only 服务恒在，codec 走 image-pipeline feature）。

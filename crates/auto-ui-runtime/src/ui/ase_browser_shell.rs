@@ -26,7 +26,7 @@
 //!   呈现后释放旧会话；容量不足具名拒并保留已提交页面。
 //! - **收藏/配置**：`~/.config/autoos/apps/autoscape/bookmarks.json`
 //!   （env `AUTOSCAPE_HOME` 覆盖根，隔离测试），原子写经既有
-//!   `auto_lang_core::state_file::atomic_write`；读写失败向外壳报告并
+//!   `auto_host_runtime::state_file::atomic_write`；读写失败向外壳报告并
 //!   保留最后有效配置。
 //!
 //! 本模块不复制 FFI/解析/窗口，不修改 980/981 模块；观察口与负控共用
@@ -298,7 +298,7 @@ impl BookmarkStore {
         std::fs::create_dir_all(&self.root)?;
         let bytes = serde_json::to_string_pretty(bookmarks)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        auto_lang_core::state_file::atomic_write(&self.path(), bytes.as_bytes())
+        auto_host_runtime::state_file::atomic_write(&self.path(), bytes.as_bytes())
     }
 }
 

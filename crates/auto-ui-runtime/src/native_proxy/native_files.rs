@@ -4,7 +4,7 @@ use super::{
     open_file_session, route_request, FileBackendSession, ParsedRequest, ProxyReply, ProxyShared,
     SessionSpec, MAX_BODY_BYTES,
 };
-use auto_lang_core::file_session::FileSession;
+use auto_host_runtime::file_session::FileSession;
 use auto_media_core::image_pipeline::{parse_media_path, MediaAssetId, MediaSurfaceStatus};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};

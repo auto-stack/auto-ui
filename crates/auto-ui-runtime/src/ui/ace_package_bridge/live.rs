@@ -13,7 +13,7 @@ use ace_core::source::age_package::{
     WIDGET_CONTEXT_BINDING,
 };
 use ace_core::source::packages::PACKAGES_CAPABILITY;
-use auto_lang_core::file_session::FileSession;
+use auto_host_runtime::file_session::FileSession;
 
 use super::{
     file_open, frame, frame_limits, AceStateValue, CheckedFileDialogIo, FileDirectoryBinding, FileMutationBinding, FileOpenBinding,

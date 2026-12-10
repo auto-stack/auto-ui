@@ -7,10 +7,11 @@
 //! （`Life.*` 系统事件 / 前导点业务事件）为研究域自有解析，handler
 //! 体复用共享 `parse_body`（`emit`/前导点语句由 Core 体文法接受）。
 
-use auto_parser_api::ast::Type;
-use auto_parser_api::error::{pos_to_span, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::{CompilerSession, DomainDialect, DomainParseContext, DomainStmt, Scenario};
+use crate::ir::Type;
+use auto_diagnostics::error::{pos_to_span, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::{DomainDialect, DomainParseContext, DomainStmt};
+use auto_host_runtime::session::{CompilerSession, Scenario};
 
 use super::ast::{
     Camera3dBlock, Character3dBlock, EventPattern, Handler, LightSpan, NameListBlock, Node2DStmt,

@@ -607,8 +607,8 @@ fn is_param_handler(event: &AuraEvent) -> bool {
 }
 
 /// 从 prop 表达式收集 style 串的样式类（`style: "p-8 gap-4"` 之类）。
-fn collect_style_tokens(expr: &auto_lang_core::ast::Expr, scan: &mut ViewScan) {
-    if let auto_lang_core::ast::Expr::Str(s) = expr {
+fn collect_style_tokens(expr: &auto_ui_dialect::ir::Expr, scan: &mut ViewScan) {
+    if let auto_ui_dialect::ir::Expr::Str(s) = expr {
         for token in s.split_whitespace() {
             scan.style_tokens.insert(token.to_string());
         }

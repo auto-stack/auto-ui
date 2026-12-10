@@ -10,7 +10,7 @@
 //! - `refs.body.move(x, y)` → `ag_object_move(<实例 handle>, x, y, 0.0)`
 //! - `emit .Ev(args)` → 绑定表投递（lower 层注入目标调用文本）
 
-use auto_parser_api::ast::{Arg, Expr, Op, Stmt};
+use auto_ui_dialect::ir::{Arg, Expr, Op, Stmt};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -415,13 +415,13 @@ fn translate_stmt(s: &Stmt, ctx: &Ctx, out: &mut String, indent: usize) -> Resul
         Stmt::Store(v) => {
             pad(out, indent);
             let kw = match v.kind {
-                auto_parser_api::ast::StoreKind::Var => "var",
+                auto_ui_dialect::ir::StoreKind::Var => "var",
                 _ => "let",
             };
             // PLAN-021：typed 查询结果只允许 `let q = query2d.…` 绑定；
             // var 形态具名拒绝（结果不是可复制持有的普通 int）。
             if let Some(kind) = query_call_kind(&v.expr) {
-                if matches!(v.kind, auto_parser_api::ast::StoreKind::Var) {
+                if matches!(v.kind, auto_ui_dialect::ir::StoreKind::Var) {
                     return Err(unsupported(
                         "query results bind with 'let' only ('var' would claim mutable ownership of a shared latest-slot token)",
                         &v.expr,
@@ -2058,7 +2058,7 @@ fn translate_space3_call(
         Expr::Call(c) => c,
         _ => return Err(unsupported("refs.<elem> non-call", e)),
     };
-    let axis_arg = |call: &auto_parser_api::ast::Call| -> Result<String, LowerError> {
+    let axis_arg = |call: &auto_ui_dialect::ir::Call| -> Result<String, LowerError> {
         if call.args.args.len() != 1 {
             return Err(unsupported(
                 format!("{op} arity {}", call.args.args.len()),
@@ -2181,7 +2181,7 @@ fn translate_query_call(
     three_d: bool,
     m: &str,
     e: &Expr,
-    call: &auto_parser_api::ast::Call,
+    call: &auto_ui_dialect::ir::Call,
     ctx: &Ctx,
     out: &mut String,
 ) -> Result<(), LowerError> {
@@ -2315,12 +2315,12 @@ fn translate_query_getter(
     base: &str,
     m: &str,
     e: &Expr,
-    call: &auto_parser_api::ast::Call,
+    call: &auto_ui_dialect::ir::Call,
     ctx: &Ctx,
     out: &mut String,
     kind: QueryKind,
 ) -> Result<(), LowerError> {
-    let axis_arg = |call: &auto_parser_api::ast::Call| -> Result<Option<String>, LowerError> {
+    let axis_arg = |call: &auto_ui_dialect::ir::Call| -> Result<Option<String>, LowerError> {
         match call.args.args.len() {
             0 => Ok(None),
             1 => match &call.args.args[0] {
@@ -2374,7 +2374,7 @@ fn translate_query_getter(
 fn translate_self_row_op(
     m: &str,
     e: &Expr,
-    call: &auto_parser_api::ast::Call,
+    call: &auto_ui_dialect::ir::Call,
     ctx: &Ctx,
     out: &mut String,
 ) -> Result<(), LowerError> {
@@ -2464,7 +2464,7 @@ fn translate_self_row_op(
 fn translate_render_call(
     m: &str,
     e: &Expr,
-    call: &auto_parser_api::ast::Call,
+    call: &auto_ui_dialect::ir::Call,
     ctx: &Ctx,
     out: &mut String,
 ) -> Result<(), LowerError> {
@@ -2554,7 +2554,7 @@ fn translate_events_call(
     base: &str,
     m: &str,
     e: &Expr,
-    call: &auto_parser_api::ast::Call,
+    call: &auto_ui_dialect::ir::Call,
     ctx: &Ctx,
     out: &mut String,
 ) -> Result<(), LowerError> {

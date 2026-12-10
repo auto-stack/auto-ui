@@ -2,7 +2,7 @@
 //! 消费的 UI 分析便利面）。旧包经 lib.rs 再导出保持
 //! `auto_lang::extract_store_deps_from_file` 路径。
 
-use auto_lang_core::ast;
+use auto_ui_dialect::ir as ast;
 
 /// Check if a use statement targets a `store` module.
 ///
@@ -83,7 +83,7 @@ pub fn extract_store_deps_from_file(path: &str) -> Vec<String> {
     deps
 }
 
-pub use auto_lang_core::strip_line_block_comments;
+pub use auto_host_runtime::strip_line_block_comments;
 
 #[cfg(test)]
 mod store_deps_scan_tests {

@@ -30,7 +30,7 @@ use super::state::{
 use crate::aura::{AuraNode, AuraPropValue, AuraTextContent, AuraWidget, LogicPayload};
 use crate::ui_gen::widget::WidgetRegistry;
 use crate::ui_gen::{BackendGenerator, GenResult};
-use auto_lang_core::ast::Type;
+use auto_ui_dialect::ir::Type;
 use std::collections::{HashMap, HashSet};
 
 /// ArkTS code generator for HarmonyOS
@@ -426,7 +426,7 @@ pub struct TabItem {
 /// Extract string from AuraPropValue (handles Expr(Literal) pattern)
 fn extract_string_from_prop(value: &AuraPropValue) -> String {
     match value {
-        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => s.to_string(),
+        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => s.to_string(),
         _ => String::new(),
     }
 }
@@ -434,7 +434,7 @@ fn extract_string_from_prop(value: &AuraPropValue) -> String {
 /// Extract optional string from AuraPropValue
 fn extract_optional_string_from_prop(value: &AuraPropValue) -> Option<String> {
     match value {
-        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.to_string()),
+        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.to_string()),
         _ => None,
     }
 }
@@ -1424,7 +1424,7 @@ impl ArkGenerator {
                 if !merged_props.contains_key(key) {
                     merged_props.insert(
                         key.clone(),
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(value.as_str().into())),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(value.as_str().into())),
                     );
                 }
             }
@@ -1685,7 +1685,7 @@ impl ArkGenerator {
     /// Extract style string from AuraPropValue
     fn extract_style_string(&self, value: &AuraPropValue) -> Option<String> {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.to_string()),
             AuraPropValue::StyleBinding(bindings) => {
                 // Combine all style names
                 Some(
@@ -1709,8 +1709,8 @@ impl ArkGenerator {
     }
 
     /// Convert Expr to modifier
-    fn expr_to_modifier(&self, key: &str, expr: &auto_lang_core::ast::Expr) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+    fn expr_to_modifier(&self, key: &str, expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(s) | Expr::CStr(s) => prop_to_modifier(key, s.as_str(), None),
             Expr::Int(n) => prop_to_modifier(key, &n.to_string(), None),
@@ -1950,7 +1950,7 @@ impl ArkGenerator {
     /// Generate ArkTS interface definition from TypeDecl
     fn generate_type_definition(
         &self,
-        type_decl: &auto_lang_core::ast::TypeDecl,
+        type_decl: &auto_ui_dialect::ir::TypeDecl,
     ) -> Option<String> {
         // Only generate for user types (not built-in types)
         let name = type_decl.name.as_str();
@@ -2065,8 +2065,8 @@ impl ArkGenerator {
     }
 
     /// Convert Expr to ArkTS code string
-    fn expr_to_ark_string(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn expr_to_ark_string(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(value) | Expr::CStr(value) => {
                 // Check if it's a resource reference like $r('app.media.xxx')
@@ -2240,7 +2240,7 @@ impl ArkGenerator {
     fn generate_component(
         &mut self,
         name: &str,
-        props: &Vec<(String, auto_lang_core::ast::Expr)>,
+        props: &Vec<(String, auto_ui_dialect::ir::Expr)>,
         events: &HashMap<String, crate::aura::AuraEvent>,
     ) -> GenResult<String> {
         let mut lines = Vec::new();
@@ -2407,7 +2407,7 @@ impl BackendGenerator for ArkGenerator {
 mod tests {
     use super::*;
     use crate::aura::{AuraMessage, AuraMsgVariant, AuraNode, AuraStateDef, Type};
-    use auto_lang_core::ast::Expr;
+    use auto_ui_dialect::ir::Expr;
     use std::collections::HashMap;
 
     #[test]
@@ -2428,8 +2428,8 @@ mod tests {
             "    view { col { button \"+\" { onclick: () => {.count += 1} } } }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -2502,7 +2502,7 @@ mod tests {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             computed: vec![],
@@ -3044,8 +3044,8 @@ mod tests {
         println!("Source:\n{}", src);
 
         // Parse the AURA source file with UI scenario (required for widget syntax)
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src.as_str());
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str());
         parser = parser.with_session(session);
         let ast = crate::parse_ui(&src)?;
 

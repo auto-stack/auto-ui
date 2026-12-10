@@ -1582,7 +1582,7 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         let mut url = if scoped {
             url.to_owned()
         } else {
-            auto_lang_core::host_runtime::http_shims::resolve_http_base_url(url)
+            auto_host_runtime::host_runtime::http_shims::resolve_http_base_url(url)
         };
         // PLAN-1156 (029 `ReloadDir`): a path that is still relative names the
         // page's own backend. The VM lane resolves it against the base above;

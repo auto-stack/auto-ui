@@ -52,7 +52,7 @@
 //!   （min/max 世界坐标）会把平移重复计入、静默平移每个触发/几何——
 //!   020 probe_session 曾以绝对盒供参（只影响 CPU 侧触发测试，GPU 门
 //!   不受影响）；T-02 探针与 PLAN-023 t03 门均按相对半边长供参。
-use auto_parser_api::ast::{Expr, Stmt, Type};
+use auto_ui_dialect::ir::{Expr, Stmt, Type};
 use auto_ui_dialect::node2d::{
     EventPattern, NodeDecl, Prop, PropValue, View2dElement, View3dElement,
 };
@@ -325,7 +325,7 @@ pub(crate) fn model_field_is_int(
     match &f.init {
         Expr::Int(_) => Ok(true),
         Expr::Float(..) => Ok(false),
-        Expr::Unary(auto_parser_api::ast::Op::Sub, inner) => Ok(matches!(&**inner, Expr::Int(_))),
+        Expr::Unary(auto_ui_dialect::ir::Op::Sub, inner) => Ok(matches!(&**inner, Expr::Int(_))),
         Expr::Ident(p) => param_int(project, module, line, params, &f.name.to_string(), p),
         Expr::Dot(inner, p) => {
             if matches!(&**inner, Expr::Ident(b) if b == "self") {
@@ -355,7 +355,7 @@ pub(crate) fn param_int(
     line: usize,
     params: &[(String, PType)],
     field: &str,
-    pname: &auto_parser_api::ast::Name,
+    pname: &auto_ui_dialect::ir::Name,
 ) -> Result<bool, LowerError> {
     let pt = params
         .iter()
@@ -844,7 +844,7 @@ pub(crate) fn model_init_value(
     match &f.init {
         Expr::Int(v) => Ok(*v as f64),
         Expr::Float(v, _) => Ok(*v),
-        Expr::Unary(auto_parser_api::ast::Op::Sub, inner) => numeric_lit(inner)
+        Expr::Unary(auto_ui_dialect::ir::Op::Sub, inner) => numeric_lit(inner)
             .map(|v| -v)
             .ok_or_else(|| at(&def.module, def.line, field, "model init must be numeric")),
         Expr::Ident(p) => world.param_value(def, inst, p.as_str()),
@@ -1508,7 +1508,7 @@ pub(crate) fn walk_stmts(
             Stmt::Store(v) => {
                 // PLAN-021：let 查询绑定先于其后的 getter 读取。
                 if let Some(kind) = query_call_kind(&v.expr) {
-                    if matches!(v.kind, auto_parser_api::ast::StoreKind::Var) {
+                    if matches!(v.kind, auto_ui_dialect::ir::StoreKind::Var) {
                         out.query_events.push(QEvent::VarBind {
                             name: v.name.to_string(),
                             line,
@@ -1558,14 +1558,14 @@ pub(crate) fn walk_expr_q(e: &Expr, line: usize, out: &mut WalkOut, queries: boo
                         "render2d" => {
                             let target = match ev.as_str() {
                                 "spawn" => c.args.args.first().and_then(|a| match a {
-                                    auto_parser_api::ast::Arg::Pos(Expr::Str(n)) => {
+                                    auto_ui_dialect::ir::Arg::Pos(Expr::Str(n)) => {
                                         Some(n.to_string())
                                     }
                                     _ => None,
                                 }),
                                 // frame：记录图像名（帧表生成面）。
                                 "frame" => c.args.args.get(1).and_then(|a| match a {
-                                    auto_parser_api::ast::Arg::Pos(Expr::Str(n)) => {
+                                    auto_ui_dialect::ir::Arg::Pos(Expr::Str(n)) => {
                                         Some(n.to_string())
                                     }
                                     _ => None,
@@ -1610,22 +1610,22 @@ pub(crate) fn walk_expr_q(e: &Expr, line: usize, out: &mut WalkOut, queries: boo
                         && matches!(m.as_str(), "segment" | "sweep")
                     {
                         let handle = match c.args.args.first() {
-                            Some(auto_parser_api::ast::Arg::Pos(Expr::Int(v))) if *v == -1 => {
+                            Some(auto_ui_dialect::ir::Arg::Pos(Expr::Int(v))) if *v == -1 => {
                                 QHandle::MinusOne
                             }
                             // `-1` 解析为一元负号字面量。
-                            Some(auto_parser_api::ast::Arg::Pos(Expr::Unary(
-                                auto_parser_api::ast::Op::Sub,
+                            Some(auto_ui_dialect::ir::Arg::Pos(Expr::Unary(
+                                auto_ui_dialect::ir::Op::Sub,
                                 inner,
                             ))) if matches!(&**inner, Expr::Int(v) if *v == 1) => QHandle::MinusOne,
-                            Some(auto_parser_api::ast::Arg::Pos(Expr::Dot(dn, dn2))) => {
+                            Some(auto_ui_dialect::ir::Arg::Pos(Expr::Dot(dn, dn2))) => {
                                 if matches!(&**dn, Expr::Ident(r) if r == "refs") {
                                     QHandle::Named(dn2.to_string())
                                 } else {
                                     QHandle::Named(String::new())
                                 }
                             }
-                            Some(auto_parser_api::ast::Arg::Pos(Expr::Call(cc))) => {
+                            Some(auto_ui_dialect::ir::Arg::Pos(Expr::Call(cc))) => {
                                 if matches!(
                                     &*cc.name,
                                     Expr::Dot(dn, dm)
@@ -1639,10 +1639,10 @@ pub(crate) fn walk_expr_q(e: &Expr, line: usize, out: &mut WalkOut, queries: boo
                             _ => QHandle::Named(String::new()),
                         };
                         let vo_ok = match c.args.args.get(1) {
-                            Some(auto_parser_api::ast::Arg::Pos(Expr::Int(v))) => {
+                            Some(auto_ui_dialect::ir::Arg::Pos(Expr::Int(v))) => {
                                 *v == 0 || *v == 1
                             }
-                            Some(auto_parser_api::ast::Arg::Pos(Expr::Bool(_))) => true,
+                            Some(auto_ui_dialect::ir::Arg::Pos(Expr::Bool(_))) => true,
                             _ => false,
                         };
                         out.query_events.push(QEvent::QueryCall {
@@ -1691,7 +1691,7 @@ pub(crate) fn walk_expr_q(e: &Expr, line: usize, out: &mut WalkOut, queries: boo
                 }
             }
             for a in &c.args.args {
-                if let auto_parser_api::ast::Arg::Pos(x) = a {
+                if let auto_ui_dialect::ir::Arg::Pos(x) = a {
                     walk_expr_q(x, line, out, queries, sprites);
                 }
             }
@@ -1718,7 +1718,7 @@ pub(crate) fn walk_expr_q(e: &Expr, line: usize, out: &mut WalkOut, queries: boo
             // 同）。仅检 Asn 左侧——右侧是读取（`.ticks = .phase0` 合法，
             // .phase0 为参数）；嵌套写入（let x = (.p = v)、
             // if (.p = v) == v {…}）由递归进入内层 Asn 同样命中。
-            if matches!(op, auto_parser_api::ast::Op::Asn) {
+            if matches!(op, auto_ui_dialect::ir::Op::Asn) {
                 if let Expr::Dot(inner, name) = &**l {
                     if matches!(&**inner, Expr::Ident(b) if b == "self") {
                         out.assign_targets.push((name.to_string(), line));

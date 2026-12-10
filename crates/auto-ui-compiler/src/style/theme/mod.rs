@@ -239,7 +239,7 @@ thread_local! {
     > = std::cell::RefCell::new(std::collections::BTreeMap::new());
     /// 应用 design 块（根 widget）——theme/mode 数据绑定（C-06/07/08）。
     static APP_DESIGN_ENTRIES: std::cell::RefCell<
-        Vec<(String, auto_parser_api::ast::Expr)>,
+        Vec<(String, auto_ui_dialect::ir::Expr)>,
     > = std::cell::RefCell::new(Vec::new());
 }
 
@@ -260,11 +260,11 @@ pub fn lookup_theme_tree(
 }
 
 /// 记录应用 design 块条目（theme/mode 绑定表达式；每帧在视图构建期求值）。
-pub fn set_app_design_entries(entries: Vec<(String, auto_parser_api::ast::Expr)>) {
+pub fn set_app_design_entries(entries: Vec<(String, auto_ui_dialect::ir::Expr)>) {
     APP_DESIGN_ENTRIES.with(|d| *d.borrow_mut() = entries);
 }
 
-pub fn app_design_entries() -> Vec<(String, auto_parser_api::ast::Expr)> {
+pub fn app_design_entries() -> Vec<(String, auto_ui_dialect::ir::Expr)> {
     if let Some(s) = current_scope() {
         return s.design_entries();
     }

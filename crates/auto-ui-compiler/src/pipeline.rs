@@ -8,8 +8,8 @@
 //! `auto_ui_compiler::ui_gen::generate_component_from_file`，本模块为
 //! 组合层完整落位。
 
-use auto_lang_core::error::AutoResult;
-use auto_lang_core::parser::Parser;
+use auto_diagnostics::error::AutoResult;
+use auto_ui_dialect::UiParser as Parser;
 
 /// Build UI components from Auto files using AURA pipeline
 ///
@@ -27,7 +27,7 @@ pub fn ui_build(
     output: Option<&str>,
 ) -> AutoResult<String> {
     use crate::ui_gen::{BackendGenerator, JetGenerator, RustGenerator, VueGenerator};
-    use auto_lang_core::session::CompilerSession;
+    use auto_host_runtime::session::CompilerSession;
 
     // Parse scenario
     let session = match scenario {
@@ -167,7 +167,7 @@ pub fn ui_build(
 /// with shadcn-vue support enabled.
 pub fn ui_build_shadcn(path: &str, output: Option<&str>) -> AutoResult<String> {
     use crate::ui_gen::{BackendGenerator, VueGenerator, VueMode};
-    use auto_lang_core::session::CompilerSession;
+    use auto_host_runtime::session::CompilerSession;
 
     // Read input file
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;

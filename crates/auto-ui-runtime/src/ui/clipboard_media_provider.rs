@@ -20,14 +20,14 @@
 // - `VmBridge` 两构造（UI 组件桥）
 // - auto CLI main（cfg ui-iced）
 
-use auto_lang_core::host_runtime::host_capabilities::ClipboardImage;
+use auto_host_runtime::host_runtime::host_capabilities::ClipboardImage;
 use std::sync::Arc;
 
 /// Win32 桥的 provider 形态（无状态读写——与 `ui::clipboard_native`
 /// 现实现一致）。
 pub struct NativeClipboardMediaProvider;
 
-impl auto_lang_core::host_runtime::host_capabilities::ClipboardMediaProvider
+impl auto_host_runtime::host_runtime::host_capabilities::ClipboardMediaProvider
     for NativeClipboardMediaProvider
 {
     fn files_get(&self) -> Vec<std::path::PathBuf> {
@@ -63,7 +63,7 @@ impl auto_lang_core::host_runtime::host_capabilities::ClipboardMediaProvider
 /// 3. 实例级 `AutoVM::set_clipboard_media_provider` 在 1/2 之上按 VM 独立
 ///    生效（构造期快照 + 实例覆盖，不受后续进程默认变化影响）。
 pub fn install_process_default() {
-    auto_lang_core::host_runtime::host_capabilities::set_process_default_clipboard_media_provider_if_absent(
+    auto_host_runtime::host_runtime::host_capabilities::set_process_default_clipboard_media_provider_if_absent(
         Arc::new(NativeClipboardMediaProvider),
     );
 }
@@ -71,7 +71,7 @@ pub fn install_process_default() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auto_lang_core::host_runtime::host_capabilities::ClipboardMediaProvider;
+    use auto_host_runtime::host_runtime::host_capabilities::ClipboardMediaProvider;
     use std::sync::Mutex;
 
     /// F779-R2-01 优先关系镜像锚（785 文本族同款纪律）：兼容安装不覆盖
@@ -102,29 +102,29 @@ mod tests {
             }
         }
 
-        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let _slot = auto_host_runtime::host_runtime::host_capabilities::test_default_slot_lock();
         let saved =
-            auto_lang_core::host_runtime::host_capabilities::process_default_clipboard_media_provider();
+            auto_host_runtime::host_runtime::host_capabilities::process_default_clipboard_media_provider();
 
         // 空槽 → 补缺成功（仅入槽，不触 OS）。
-        auto_lang_core::host_runtime::host_capabilities::clear_process_default_clipboard_media_provider();
+        auto_host_runtime::host_runtime::host_capabilities::clear_process_default_clipboard_media_provider();
         install_process_default();
         assert!(
-            auto_lang_core::host_runtime::host_capabilities::process_default_clipboard_media_provider()
+            auto_host_runtime::host_runtime::host_capabilities::process_default_clipboard_media_provider()
                 .is_some(),
             "空槽时兼容默认须补缺"
         );
 
         // 显式默认 → 兼容安装不覆盖（sentinel 路径可区分）。
         let sentinel = std::path::PathBuf::from("C:\\plan790-explicit\\哨兵 🎉.png");
-        auto_lang_core::host_runtime::host_capabilities::set_process_default_clipboard_media_provider(
+        auto_host_runtime::host_runtime::host_capabilities::set_process_default_clipboard_media_provider(
             Arc::new(Fake {
                 files: vec![sentinel.clone()],
                 received: Mutex::new(Vec::new()),
             }),
         );
         install_process_default();
-        let cur = auto_lang_core::host_runtime::host_capabilities::process_default_clipboard_media_provider()
+        let cur = auto_host_runtime::host_runtime::host_capabilities::process_default_clipboard_media_provider()
             .unwrap();
         assert_eq!(
             ClipboardMediaProvider::files_get(&*cur),
@@ -135,9 +135,9 @@ mod tests {
         // 还原。
         match saved {
             Some(p) => {
-                auto_lang_core::host_runtime::host_capabilities::set_process_default_clipboard_media_provider(p)
+                auto_host_runtime::host_runtime::host_capabilities::set_process_default_clipboard_media_provider(p)
             }
-            None => auto_lang_core::host_runtime::host_capabilities::clear_process_default_clipboard_media_provider(),
+            None => auto_host_runtime::host_runtime::host_capabilities::clear_process_default_clipboard_media_provider(),
         }
     }
 }

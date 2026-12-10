@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use crate::ui::render_support::{self, SupportLevel};
 use crate::ui::style::BoxLayout;
-use auto_lang_core::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use auto_ui_compiler::aura::{AuraNode, AuraPropValue, AuraTextContent};
 
 /// Type alias for layout bounds map: widget ID → (x, y, width, height).

@@ -3,7 +3,7 @@
 //! Generates @State declarations and dispatch functions.
 
 use crate::aura::{AuraWidget, LogicPayload};
-use auto_lang_core::ast::Type;
+use auto_ui_dialect::ir::Type;
 use std::collections::HashMap;
 
 /// Extracted interface definition for array of objects
@@ -19,12 +19,12 @@ pub struct InterfaceDef {
 #[allow(dead_code)]
 pub fn extract_interface_from_array(
     name: &str,
-    expr: &auto_lang_core::ast::Expr,
+    expr: &auto_ui_dialect::ir::Expr,
 ) -> Option<InterfaceDef> {
-    if let auto_lang_core::ast::Expr::Array(elems) = expr {
+    if let auto_ui_dialect::ir::Expr::Array(elems) = expr {
         // Find first object element to extract structure
         for elem in elems {
-            if let auto_lang_core::ast::Expr::Object(pairs) = elem {
+            if let auto_ui_dialect::ir::Expr::Object(pairs) = elem {
                 let interface_name = to_pascal_case(name);
                 let mut interface_fields = HashMap::new();
 
@@ -51,14 +51,14 @@ pub fn extract_interface_from_array(
 pub fn extract_all_interfaces_from_array(
     parent_name: &str,
     name: &str,
-    expr: &auto_lang_core::ast::Expr,
+    expr: &auto_ui_dialect::ir::Expr,
 ) -> Vec<InterfaceDef> {
     let mut interfaces = Vec::new();
 
-    if let auto_lang_core::ast::Expr::Array(elems) = expr {
+    if let auto_ui_dialect::ir::Expr::Array(elems) = expr {
         // Find first object element to extract structure
         for elem in elems {
-            if let auto_lang_core::ast::Expr::Object(pairs) = elem {
+            if let auto_ui_dialect::ir::Expr::Object(pairs) = elem {
                 let interface_name = format!("{}{}", parent_name, to_pascal_case(name));
                 let mut interface_fields = HashMap::new();
 
@@ -69,11 +69,11 @@ pub fn extract_all_interfaces_from_array(
                     let key = p.key.to_astr().to_string();
                     let value = &p.value;
                     // Check if this field is an array of objects (nested)
-                    if let auto_lang_core::ast::Expr::Array(nested_elems) = value.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Array(nested_elems) = value.as_ref() {
                         // Check if array contains objects
                         let has_objects = nested_elems
                             .iter()
-                            .any(|e| matches!(e, auto_lang_core::ast::Expr::Object(_)));
+                            .any(|e| matches!(e, auto_ui_dialect::ir::Expr::Object(_)));
                         if has_objects {
                             // Generate nested interface name
                             let nested_interface_name = format!("{}Item", interface_name);
@@ -133,9 +133,9 @@ pub fn to_pascal_case(name: &str) -> String {
 }
 
 /// Infer ArkTS type from an expression
-fn infer_arkts_type_from_expr(expr: &auto_lang_core::ast::Expr) -> String {
+fn infer_arkts_type_from_expr(expr: &auto_ui_dialect::ir::Expr) -> String {
     match expr {
-        auto_lang_core::ast::Expr::Str(s) | auto_lang_core::ast::Expr::CStr(s) => {
+        auto_ui_dialect::ir::Expr::Str(s) | auto_ui_dialect::ir::Expr::CStr(s) => {
             // Check if it's a resource reference
             if s.starts_with("$r(") {
                 "ResourceStr".to_string()
@@ -143,12 +143,12 @@ fn infer_arkts_type_from_expr(expr: &auto_lang_core::ast::Expr) -> String {
                 "string".to_string()
             }
         }
-        auto_lang_core::ast::Expr::Int(_)
-        | auto_lang_core::ast::Expr::Float(_, _)
-        | auto_lang_core::ast::Expr::Double(_, _) => "number".to_string(),
-        auto_lang_core::ast::Expr::Bool(_) => "boolean".to_string(),
-        auto_lang_core::ast::Expr::Array(_) => "Object[]".to_string(),
-        auto_lang_core::ast::Expr::Object(_) => "Object".to_string(),
+        auto_ui_dialect::ir::Expr::Int(_)
+        | auto_ui_dialect::ir::Expr::Float(_, _)
+        | auto_ui_dialect::ir::Expr::Double(_, _) => "number".to_string(),
+        auto_ui_dialect::ir::Expr::Bool(_) => "boolean".to_string(),
+        auto_ui_dialect::ir::Expr::Array(_) => "Object[]".to_string(),
+        auto_ui_dialect::ir::Expr::Object(_) => "Object".to_string(),
         _ => "Object".to_string(),
     }
 }
@@ -215,8 +215,8 @@ pub fn generate_state_declarations_with_prefix(widget: &AuraWidget, widget_name:
 
         // Check if we can get type from constructor when type is Unknown
         let type_from_constructor = match &state_var.initial {
-            auto_lang_core::ast::Expr::Call(call) => {
-                if let auto_lang_core::ast::Expr::Ident(type_name) = call.name.as_ref() {
+            auto_ui_dialect::ir::Expr::Call(call) => {
+                if let auto_ui_dialect::ir::Expr::Ident(type_name) = call.name.as_ref() {
                     Some(type_name.to_string())
                 } else {
                     None
@@ -239,7 +239,7 @@ pub fn generate_state_declarations_with_prefix(widget: &AuraWidget, widget_name:
 
         // Use actual initial value if it's an Array or Object, otherwise use type default
         let default_value = match &state_var.initial {
-            auto_lang_core::ast::Expr::Array(elems) => {
+            auto_ui_dialect::ir::Expr::Array(elems) => {
                 // Check if this array has an interface (array of objects)
                 let has_interface = interfaces.iter().any(|i| i.name == prefixed_interface_name);
                 let elems_code: Vec<String> = elems
@@ -248,7 +248,7 @@ pub fn generate_state_declarations_with_prefix(widget: &AuraWidget, widget_name:
                     .map(|(idx, e)| {
                         if has_interface {
                             // Add id field to objects
-                            if let auto_lang_core::ast::Expr::Object(pairs) = e {
+                            if let auto_ui_dialect::ir::Expr::Object(pairs) = e {
                                 let mut pairs_sorted: Vec<_> = pairs.iter().collect();
                                 pairs_sorted.sort_by_key(|p| p.key.to_astr().to_string());
                                 let mut pairs_code: Vec<String> = vec![format!("id: '{}'", idx)];
@@ -270,14 +270,14 @@ pub fn generate_state_declarations_with_prefix(widget: &AuraWidget, widget_name:
                     .collect();
                 format!("[{}]", elems_code.join(", "))
             }
-            auto_lang_core::ast::Expr::Object(pairs) => {
+            auto_ui_dialect::ir::Expr::Object(pairs) => {
                 let pairs: Vec<String> = pairs
                     .iter()
                     .map(|p| format!("{}: {}", p.key.to_astr(), expr_to_arkts(&p.value)))
                     .collect();
                 format!("{{{}}}", pairs.join(", "))
             }
-            auto_lang_core::ast::Expr::Str(s) | auto_lang_core::ast::Expr::CStr(s) => {
+            auto_ui_dialect::ir::Expr::Str(s) | auto_ui_dialect::ir::Expr::CStr(s) => {
                 // Check if it's a resource reference - don't quote it
                 if s.starts_with("$r(") {
                     s.to_string()
@@ -288,12 +288,12 @@ pub fn generate_state_declarations_with_prefix(widget: &AuraWidget, widget_name:
                     format!("'{}'", s)
                 }
             }
-            auto_lang_core::ast::Expr::Int(n) => n.to_string(),
-            auto_lang_core::ast::Expr::Float(f, _) | auto_lang_core::ast::Expr::Double(f, _) => {
+            auto_ui_dialect::ir::Expr::Int(n) => n.to_string(),
+            auto_ui_dialect::ir::Expr::Float(f, _) | auto_ui_dialect::ir::Expr::Double(f, _) => {
                 f.to_string()
             }
-            auto_lang_core::ast::Expr::Bool(b) => b.to_string(),
-            auto_lang_core::ast::Expr::Call(call) => {
+            auto_ui_dialect::ir::Expr::Bool(b) => b.to_string(),
+            auto_ui_dialect::ir::Expr::Call(call) => {
                 // Constructor call: TypeName(args) -> new TypeName(args)
                 let type_name = call.name.repr().to_string();
                 let args_code: Vec<String> = call
@@ -501,8 +501,8 @@ pub fn generate_handler_body(payload: &LogicPayload) -> String {
 }
 
 /// Convert AURA expression to ArkTS code
-fn expr_to_arkts(expr: &auto_lang_core::ast::Expr) -> String {
-    use auto_lang_core::ast::Expr;
+fn expr_to_arkts(expr: &auto_ui_dialect::ir::Expr) -> String {
+    use auto_ui_dialect::ir::Expr;
     use auto_val::Op;
     match expr {
         Expr::Str(s) | Expr::CStr(s) => {
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn test_extract_interface_from_array() {
-        use auto_lang_core::ast::{Expr, Key, Pair};
+        use auto_ui_dialect::ir::{Expr, Key, Pair};
 
         // Test with array of objects
         let array_expr = Expr::Array(vec![Expr::Object(vec![

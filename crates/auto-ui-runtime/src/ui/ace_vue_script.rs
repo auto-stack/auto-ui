@@ -740,8 +740,8 @@ pub fn generate_sfc_with_lane(
     // 变）。返回值=首个 SFC + 全部 widget 的 bodies/absent 聚合。
     // PLAN-1072 刀A：style 配方 prepare→parse→replay（见函数 doc）。
     let recipe_imports = prepare_file_style_recipes(src, path)?;
-    let session = auto_parser_api::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)
@@ -918,8 +918,8 @@ fn generate_widget_with_lane_stores(
     /// 整个 lane 编译打成 Err，兄弟 handler 全体缺席——#6p 的裁定意图是「豁免
     /// 含调用 handler、保全兄弟」。覆盖主 composite 变体递归；未列出的叶/罕见
     /// 变体默认无调用（欠豁免=旧行为，不过度豁免）。
-    fn expr_contains_call(e: &auto_lang_core::ast::Expr) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn expr_contains_call(e: &auto_ui_dialect::ir::Expr) -> bool {
+        use auto_ui_dialect::ir::Expr;
         match e {
             Expr::Call(_) => true,
             Expr::View(inner)
@@ -957,8 +957,8 @@ fn generate_widget_with_lane_stores(
         }
     }
 
-    fn stmt_contains_call(s: &auto_lang_core::ast::Stmt) -> bool {
-        use auto_lang_core::ast::Stmt;
+    fn stmt_contains_call(s: &auto_ui_dialect::ir::Stmt) -> bool {
+        use auto_ui_dialect::ir::Stmt;
         match s {
             Stmt::Expr(e) => expr_contains_call(e),
             Stmt::Store(st) => expr_contains_call(&st.expr),
@@ -980,8 +980,8 @@ fn generate_widget_with_lane_stores(
     /// verb ∈ ts_adapter 受检映射的闭合集——get/get_msg/get/post/post_json/
     /// put/put_json/patch/patch_json/delete）。具名承载（carried）判定的唯一
     /// 有效原因；其它域外调用仍=具名缺席硬拒。
-    fn expr_contains_http_effect(e: &auto_lang_core::ast::Expr) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn expr_contains_http_effect(e: &auto_ui_dialect::ir::Expr) -> bool {
+        use auto_ui_dialect::ir::Expr;
         const HTTP_VERBS: &[&str] = &[
             "get",
             "get_json",
@@ -1045,8 +1045,8 @@ fn generate_widget_with_lane_stores(
 
     /// PLAN-108/PLAN-1073：expr 树内**域外**调用检测——承载判定的闭合集：
     /// Http 效应族与契约 API 导入调用之外的任何调用都不可承载（具名缺席硬拒）。
-    fn expr_contains_foreign_call(e: &auto_lang_core::ast::Expr, api: &[String]) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn expr_contains_foreign_call(e: &auto_ui_dialect::ir::Expr, api: &[String]) -> bool {
+        use auto_ui_dialect::ir::Expr;
         const HTTP_VERBS: &[&str] = &[
             "get",
             "get_json",
@@ -1125,8 +1125,8 @@ fn generate_widget_with_lane_stores(
         }
     }
 
-    fn stmt_contains_foreign_call(s: &auto_lang_core::ast::Stmt, api: &[String]) -> bool {
-        use auto_lang_core::ast::Stmt;
+    fn stmt_contains_foreign_call(s: &auto_ui_dialect::ir::Stmt, api: &[String]) -> bool {
+        use auto_ui_dialect::ir::Stmt;
         match s {
             Stmt::Expr(e) => expr_contains_foreign_call(e, api),
             Stmt::Store(st) => expr_contains_foreign_call(&st.expr, api),
@@ -1153,8 +1153,8 @@ fn generate_widget_with_lane_stores(
     }
 
     /// PLAN-1073：expr 树内契约 API 导入调用（承载的有效原因）。
-    fn expr_contains_contract_call(e: &auto_lang_core::ast::Expr, api: &[String]) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn expr_contains_contract_call(e: &auto_ui_dialect::ir::Expr, api: &[String]) -> bool {
+        use auto_ui_dialect::ir::Expr;
         match e {
             Expr::Call(call) => {
                 matches!(
@@ -1207,8 +1207,8 @@ fn generate_widget_with_lane_stores(
         }
     }
 
-    fn stmt_contains_contract_call(s: &auto_lang_core::ast::Stmt, api: &[String]) -> bool {
-        use auto_lang_core::ast::Stmt;
+    fn stmt_contains_contract_call(s: &auto_ui_dialect::ir::Stmt, api: &[String]) -> bool {
+        use auto_ui_dialect::ir::Stmt;
         match s {
             Stmt::Expr(e) => expr_contains_contract_call(e, api),
             Stmt::Store(st) => expr_contains_contract_call(&st.expr, api),
@@ -1234,8 +1234,8 @@ fn generate_widget_with_lane_stores(
         }
     }
 
-    fn stmt_contains_http_effect(s: &auto_lang_core::ast::Stmt) -> bool {
-        use auto_lang_core::ast::Stmt;
+    fn stmt_contains_http_effect(s: &auto_ui_dialect::ir::Stmt) -> bool {
+        use auto_ui_dialect::ir::Stmt;
         match s {
             Stmt::Expr(e) => expr_contains_http_effect(e),
             Stmt::Store(st) => expr_contains_http_effect(&st.expr),
@@ -1628,8 +1628,8 @@ pub fn generate_sfcs_with_lane_product_stores(
     use auto_ui_dialect::UiStmt;
     // PLAN-1072 刀A：style 配方 prepare→parse→replay（产品道与测试道同序）。
     let recipe_imports = prepare_file_style_recipes(src, path)?;
-    let session = auto_parser_api::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)
@@ -1667,7 +1667,7 @@ pub fn generate_sfcs_with_lane_product_stores(
     let same_file_fns: Vec<auto_ui_compiler::aura::AuraModuleFn> = ast
         .core_stmts()
         .filter_map(|stmt| match stmt {
-            auto_lang_core::ast::Stmt::Fn(fn_decl) => {
+            auto_ui_dialect::ir::Stmt::Fn(fn_decl) => {
                 auto_ui_compiler::aura::extract_module_fn(fn_decl)
             }
             _ => None,
@@ -1824,8 +1824,8 @@ pub fn generate_sfc_with_lane_product(src: &str, path: &str) -> Result<LaneSfcPr
 /// 复刻，供单文件 lane 生成道重挂；PLAN-075 的裸生成器丢顶层 fn 同病）。
 /// 解析/降级失败返回 None（不猜、不阻断——生成继续走裸道，调用方诊断）。
 fn same_file_module_fns(src: &str) -> Option<Vec<auto_ui_compiler::aura::AuraModuleFn>> {
-    let session = auto_lang_core::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)
@@ -1834,7 +1834,7 @@ fn same_file_module_fns(src: &str) -> Option<Vec<auto_ui_compiler::aura::AuraMod
     Some(
         ast.core_stmts()
             .filter_map(|s| match s {
-                auto_lang_core::ast::Stmt::Fn(f) => auto_ui_compiler::aura::extract_module_fn(f),
+                auto_ui_dialect::ir::Stmt::Fn(f) => auto_ui_compiler::aura::extract_module_fn(f),
                 _ => None,
             })
             .collect(),

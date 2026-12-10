@@ -7,7 +7,7 @@ use crate::aura::{
     AuraEvent, AuraNode, AuraPropValue, AuraStateDef, AuraTextContent, AuraWidget, LogicPayload,
     Type,
 };
-use auto_lang_core::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use std::collections::HashMap;
 
 /// Import an A2UI message into an AuraWidget.

@@ -473,7 +473,7 @@ pub const DEFAULT_DESKTOP_ICONS: [&str; 11] = [
 /// 不再触发）。有键非空 = 用户/预置态，no-op。`shell.desktop.hidden`
 /// 空串是合法用户态（PLAN-012 W4 缺省空），**不**播种。
 pub fn ensure_desktop_icons_seeded() {
-    use auto_lang_core::host_runtime::storage::{storage_host_publish, storage_host_read};
+    use auto_host_runtime::host_runtime::storage::{storage_host_publish, storage_host_read};
     if let Some(v) = storage_host_read("shell.desktop.icons") {
         if !v.trim().is_empty() {
             return;
@@ -521,7 +521,7 @@ fn apply_per_theme_wallpaper_slots(cfg: &mut DesktopConfig) {
 pub fn load() -> DesktopConfig {
     let src = desktop_config_path().and_then(|p| std::fs::read_to_string(p).ok());
     let (mut cfg, migrated) = load_from(src.as_deref(), &mut |k| {
-        auto_lang_core::host_runtime::storage::storage_host_read(k)
+        auto_host_runtime::host_runtime::storage::storage_host_read(k)
     });
     if migrated {
         let _ = save(&cfg);
@@ -640,16 +640,16 @@ fn apply_field(cfg: &mut DesktopConfig, name: &str, from: &DesktopConfig) {
 /// `auto_lang::state_file` 模块头）→ 锁内重读盘上最新值做**字段级合并**
 /// （仅调用方内存相对快照变过的字段采纳调用方值，其余字段取盘上现值
 /// ——daemon 在两次轮询间刚写的字段不再被陈旧快照整体冲掉）→
-/// [`auto_lang_core::state_file::atomic_write`] 原子替换。锁超时 best-effort 降级
+/// [`auto_host_runtime::state_file::atomic_write`] 原子替换。锁超时 best-effort 降级
 /// 放行但合并照做。无快照基线（boot 迁移首写）或盘上无文件 → 调用方
 /// 整份为准（历史行为）。
 pub fn save(cfg: &DesktopConfig) -> std::io::Result<()> {
     let path = desktop_config_path().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "home directory unavailable")
     })?;
-    let merged = auto_lang_core::state_file::with_lock(
+    let merged = auto_host_runtime::state_file::with_lock(
         &path,
-        auto_lang_core::state_file::LOCK_TIMEOUT,
+        auto_host_runtime::state_file::LOCK_TIMEOUT,
         || -> DesktopConfig {
             let disk = std::fs::read_to_string(&path)
                 .ok()
@@ -672,7 +672,7 @@ pub fn save(cfg: &DesktopConfig) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let result =
-        auto_lang_core::state_file::atomic_write(&path, serialize_config(&merged).as_bytes());
+        auto_host_runtime::state_file::atomic_write(&path, serialize_config(&merged).as_bytes());
     if result.is_ok() {
         *LAST_SNAPSHOT.lock().unwrap() = Some(merged);
     }
@@ -685,7 +685,7 @@ pub fn save_to(path: &std::path::Path, cfg: &DesktopConfig) -> std::io::Result<(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    auto_lang_core::state_file::atomic_write(path, serialize_config(cfg).as_bytes())
+    auto_host_runtime::state_file::atomic_write(path, serialize_config(cfg).as_bytes())
 }
 
 /// bool → "1"/"0"（.at 控件选中态判定约定）。
@@ -747,7 +747,7 @@ mod tests {
     /// 有键（用户自定义面）no-op。
     #[test]
     fn desktop_icons_seed_only_when_missing() {
-        use auto_lang_core::host_runtime::storage::{lock_storage_for_test, storage_host_read};
+        use auto_host_runtime::host_runtime::storage::{lock_storage_for_test, storage_host_read};
         let _ser = lock_storage_for_test();
         let dir = std::env::temp_dir().join(format!("auto-t04-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -763,7 +763,7 @@ mod tests {
         );
 
         // 有键（用户自定义面）→ no-op
-        auto_lang_core::host_runtime::storage::storage_host_publish(
+        auto_host_runtime::host_runtime::storage::storage_host_publish(
             "shell.desktop.icons",
             "011-calculator,auto-term".into(),
         );
@@ -774,7 +774,7 @@ mod tests {
         );
 
         // 空串（损坏态）→ 重新播种
-        auto_lang_core::host_runtime::storage::storage_host_publish("shell.desktop.icons", String::new());
+        auto_host_runtime::host_runtime::storage::storage_host_publish("shell.desktop.icons", String::new());
         ensure_desktop_icons_seeded();
         assert_eq!(
             storage_host_read("shell.desktop.icons").as_deref(),

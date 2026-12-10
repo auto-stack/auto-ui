@@ -14,10 +14,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use auto_lang_core::api::types::{ApiEndpoint, ApiModule};
+use auto_api_contract::types::{ApiEndpoint, ApiModule};
 
-use auto_lang_core::session::CompilerSession;
-use auto_lang_core::Parser;
+use auto_host_runtime::session::CompilerSession;
+use auto_ui_dialect::UiParser as Parser;
 use auto_ui_compiler::ui_gen::rust::RustGenerator;
 use auto_ui_compiler::ui_gen::BackendGenerator;
 use colored::Colorize;
@@ -130,14 +130,14 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
                             let mut prop_tys = std::collections::HashMap::new();
                             for pd in &widget_decl.props {
                                 let kind = match pd.ty {
-                                    auto_lang_core::ast::Type::Int
-                                    | auto_lang_core::ast::Type::I64
-                                    | auto_lang_core::ast::Type::Uint
-                                    | auto_lang_core::ast::Type::U64 => "int",
-                                    auto_lang_core::ast::Type::Bool => "bool",
-                                    auto_lang_core::ast::Type::StrFixed(_)
-                                    | auto_lang_core::ast::Type::StrOwned
-                                    | auto_lang_core::ast::Type::StrSlice => "str",
+                                    auto_ui_dialect::ir::Type::Int
+                                    | auto_ui_dialect::ir::Type::I64
+                                    | auto_ui_dialect::ir::Type::Uint
+                                    | auto_ui_dialect::ir::Type::U64 => "int",
+                                    auto_ui_dialect::ir::Type::Bool => "bool",
+                                    auto_ui_dialect::ir::Type::StrFixed(_)
+                                    | auto_ui_dialect::ir::Type::StrOwned
+                                    | auto_ui_dialect::ir::Type::StrSlice => "str",
                                     _ => "",
                                 };
                                 if !kind.is_empty() {
@@ -360,24 +360,24 @@ fn collect_component_state_fields(
                                     .iter()
                                     .filter_map(|v| {
                                         let ty = match v.ty {
-                                            auto_lang_core::ast::Type::Bool => Some("bool"),
-                                            auto_lang_core::ast::Type::Int => Some("i32"),
-                                            auto_lang_core::ast::Type::Float
-                                            | auto_lang_core::ast::Type::Double => Some("f64"),
-                                            auto_lang_core::ast::Type::StrOwned
-                                            | auto_lang_core::ast::Type::StrFixed(_) => {
+                                            auto_ui_dialect::ir::Type::Bool => Some("bool"),
+                                            auto_ui_dialect::ir::Type::Int => Some("i32"),
+                                            auto_ui_dialect::ir::Type::Float
+                                            | auto_ui_dialect::ir::Type::Double => Some("f64"),
+                                            auto_ui_dialect::ir::Type::StrOwned
+                                            | auto_ui_dialect::ir::Type::StrFixed(_) => {
                                                 Some("String")
                                             }
                                             _ => None,
                                         };
                                         let ty = ty.or_else(|| match &v.init {
-                                            auto_lang_core::ast::Expr::Bool(_) => Some("bool"),
-                                            auto_lang_core::ast::Expr::Int(_) => Some("i32"),
-                                            auto_lang_core::ast::Expr::Float(_, _)
-                                            | auto_lang_core::ast::Expr::Double(_, _) => {
+                                            auto_ui_dialect::ir::Expr::Bool(_) => Some("bool"),
+                                            auto_ui_dialect::ir::Expr::Int(_) => Some("i32"),
+                                            auto_ui_dialect::ir::Expr::Float(_, _)
+                                            | auto_ui_dialect::ir::Expr::Double(_, _) => {
                                                 Some("f64")
                                             }
-                                            auto_lang_core::ast::Expr::Str(_) => Some("String"),
+                                            auto_ui_dialect::ir::Expr::Str(_) => Some("String"),
                                             _ => None,
                                         });
                                         ty.map(|t| (v.name.to_string(), t.to_string()))
@@ -455,11 +455,11 @@ pub fn collect_component_semantics(
 /// Matches `self.<prop>.<field> = rhs` (two-level Dot on left, Op::Asn),
 /// where `<prop>` is one of the widget's declared props.
 fn scan_written_props(
-    body: &auto_lang_core::ast::Body,
+    body: &auto_ui_dialect::ir::Body,
     prop_names: &std::collections::HashSet<String>,
     out: &mut Vec<String>,
 ) {
-    use auto_lang_core::ast::{Expr, Stmt};
+    use auto_ui_dialect::ir::{Expr, Stmt};
     use auto_val::Op;
     for stmt in &body.stmts {
         match stmt {
@@ -967,7 +967,7 @@ fn extract_api_imports_from_ast(ast: &auto_ui_dialect::UiCode, at_path: &Path) -
     let mut imports = Vec::new();
     let mut module_form = false;
     for stmt in ast.core_stmts() {
-        if let auto_lang_core::ast::Stmt::Use(ref use_stmt) = stmt {
+        if let auto_ui_dialect::ir::Stmt::Use(ref use_stmt) = stmt {
             if is_api_use(use_stmt) {
                 if use_stmt.items.is_empty() {
                     module_form = true;
@@ -977,7 +977,7 @@ fn extract_api_imports_from_ast(ast: &auto_ui_dialect::UiCode, at_path: &Path) -
         }
     }
     if module_form {
-        for name in auto_lang_core::config::api_contract_fn_names_for_front(at_path) {
+        for name in auto_ace_config::config::api_contract_fn_names_for_front(at_path) {
             if !imports.contains(&name) {
                 imports.push(name);
             }
@@ -987,7 +987,7 @@ fn extract_api_imports_from_ast(ast: &auto_ui_dialect::UiCode, at_path: &Path) -
 }
 
 /// Check if a `use` statement targets `back.api`
-fn is_api_use(use_stmt: &auto_lang_core::ast::Use) -> bool {
+fn is_api_use(use_stmt: &auto_ui_dialect::ir::Use) -> bool {
     if use_stmt.paths.len() == 2
         && use_stmt.paths[0].as_str() == "back"
         && use_stmt.paths[1].as_str() == "api"
@@ -1218,7 +1218,7 @@ fn compile_at_file(
     auto_ui_compiler::aura::extract::clear_view_fragments();
     for stmt in ast.domain_stmts() {
         if let auto_ui_dialect::UiStmt::ViewFragmentDecl(frag) = stmt {
-            auto_ui_compiler::aura::extract::register_view_fragment(frag);
+            auto_ui_compiler::aura::extract::register_view_fragment(&frag);
         }
     }
 
@@ -1235,7 +1235,7 @@ fn compile_at_file(
     auto_ui_compiler::ui_gen::rust::RustGenerator::clear_store_names();
     let mut imported_stores: Vec<(String, String)> = Vec::new();
     for stmt in ast.core_stmts() {
-        if let auto_lang_core::ast::Stmt::Use(u) = stmt {
+        if let auto_ui_dialect::ir::Stmt::Use(u) = stmt {
             let alias = u
                 .paths
                 .last()
@@ -1329,7 +1329,7 @@ fn compile_at_file(
     // Extract AURA widgets from AST
     for stmt in ast.domain_stmts() {
         if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
-            let mut aura_widget = auto_ui_compiler::aura::extract_widget_from_decl(widget_decl)
+            let mut aura_widget = auto_ui_compiler::aura::extract_widget_from_decl(&widget_decl)
                 .map_err(|e| e.to_string())?;
             aura_widget.api_imports = api_imports.clone();
 
@@ -1349,24 +1349,24 @@ fn compile_at_file(
     // 直编为实体 struct（typed store/点访问语义的依赖面）——同名再发
     // Value alias 会撞 E0428/E0117；api 型名集合内的 TypeDecl 跳过。
     for stmt in ast.core_stmts() {
-        if let auto_lang_core::ast::Stmt::TypeDecl(type_decl) = stmt {
+        if let auto_ui_dialect::ir::Stmt::TypeDecl(type_decl) = stmt {
             if api_type_names.contains(type_decl.name.as_str()) {
                 continue;
             }
-            output.push_str(&generate_type_struct(type_decl));
+            output.push_str(&generate_type_struct(&type_decl));
             output.push('\n');
         }
     }
 
-    // PLAN-039 T-12（批次 E）：store 文件级自由 fn 的 rust 轨发射（vue
+    // PLAN-039 T-12（批次 E）：store 文件级自由 fn 的 rust 轨发射（vue 
     // 轨 module_fns 通道 parity）——`fn esc(s str) str` 株（kanban 写端点
     // body JSON 转义）此前静默丢弃，生成 handler 报 cannot find function。
     // #[api]/test fn 由 extract_module_fn 门跳过；参数/返回按声明型直译，
     // 函数体复用 handler 语句翻译链（join/postprocess 全含）。
     for stmt in ast.core_stmts() {
-        if let auto_lang_core::ast::Stmt::Fn(fn_decl) = stmt {
-            if auto_ui_compiler::aura::extract::extract_module_fn(fn_decl).is_some() {
-                output.push_str(&generate_module_fn_rust(&mut generator, fn_decl));
+        if let auto_ui_dialect::ir::Stmt::Fn(fn_decl) = stmt {
+            if auto_ui_compiler::aura::extract::extract_module_fn(&fn_decl).is_some() {
+                output.push_str(&generate_module_fn_rust(&mut generator, &fn_decl));
                 output.push('\n');
             }
         }
@@ -1413,7 +1413,7 @@ enum MergedRouteAOutcome {
 
 fn merged_route_a_impl(
     project_dir: &Path,
-    module: &auto_lang_core::api::ApiModule,
+    module: &auto_api_contract::ApiModule,
 ) -> MergedRouteAOutcome {
     if auto_api_gen::api_gen::primary_type_name_pub(module).is_some() {
         return MergedRouteAOutcome::Inapplicable;
@@ -1597,7 +1597,7 @@ fn crate_refs(code: &str) -> std::collections::BTreeSet<String> {
 
 fn merged_absorb(
     project_dir: &Path,
-    module: &auto_lang_core::api::ApiModule,
+    module: &auto_api_contract::ApiModule,
 ) -> Option<MergedAbsorb> {
     // Full module absorption supplies structural API return types. Scalar-only
     // contracts retain the established db-first/explicit demo fallback path.
@@ -1839,7 +1839,7 @@ fn split_top_level_args(s: &str) -> Vec<String> {
 /// PLAN-060 T-04：跨命名空间类型垫片。db 侧结构字段是 i64（a2r int 宽），
 /// front 侧是 i32；同名结构各存一份（front 根 + `types` 模块），边界按字段
 /// 生成双向转换，避免污染 UI 侧处处 as。
-fn merged_shim_fns(module: &auto_lang_core::api::ApiModule) -> String {
+fn merged_shim_fns(module: &auto_api_contract::ApiModule) -> String {
     let mut code = String::new();
     let known: std::collections::HashSet<&str> =
         module.types.iter().map(|t| t.name.as_str()).collect();
@@ -1900,7 +1900,7 @@ fn merged_shim_fns(module: &auto_lang_core::api::ApiModule) -> String {
 }
 
 fn ty_of_field<'a>(
-    module: &'a auto_lang_core::api::ApiModule,
+    module: &'a auto_api_contract::ApiModule,
     tname: &str,
     field: &str,
 ) -> Option<&'a str> {
@@ -1919,8 +1919,8 @@ fn ty_of_field<'a>(
 /// String↔&str 适配；参数个数不一致即放弃，落既有臂）。
 fn merged_db_delegate_typed(
     absorb: &MergedAbsorb,
-    module: &auto_lang_core::api::ApiModule,
-    endpoint: &auto_lang_core::api::ApiEndpoint,
+    module: &auto_api_contract::ApiModule,
+    endpoint: &auto_api_contract::ApiEndpoint,
 ) -> Option<String> {
     let (target_mod, sig) = if let Some(s) = absorb
         .api_impl_fns
@@ -1996,7 +1996,7 @@ fn merged_db_delegate_typed(
 }
 fn merged_db_impl(
     project_dir: &Path,
-    module: &auto_lang_core::api::ApiModule,
+    module: &auto_api_contract::ApiModule,
 ) -> Option<MergedDbImpl> {
     let db_file = project_dir.join("src").join("back").join("db.at");
     let content = std::fs::read_to_string(db_file).ok()?;
@@ -2032,7 +2032,7 @@ fn merged_scalar_rust_ty(ty: &str) -> Option<&'static str> {
 /// db 吸收的 endpoint 委托 fn;不可覆盖(无同名 db fn / 非标量面)→ None。
 fn merged_db_delegate(
     db: &MergedDbImpl,
-    endpoint: &auto_lang_core::api::ApiEndpoint,
+    endpoint: &auto_api_contract::ApiEndpoint,
 ) -> Option<String> {
     if !db.fns.contains(endpoint.fn_name.as_str()) {
         return None;
@@ -2412,7 +2412,7 @@ fn generate_delete_fn_body(url_expr: String) -> String {
 fn generate_write_fn_body(
     method: String,
     url_expr: String,
-    body_params: &[&auto_lang_core::api::types::ApiParam],
+    body_params: &[&auto_api_contract::types::ApiParam],
     is_void: bool,
     return_type: &str,
 ) -> String {
@@ -2570,7 +2570,7 @@ fn generate_api_stubs(api_imports: &[String]) -> String {
 /// Plan 347: Generate JSON initial data for the merged-mode global store.
 /// Returns a string like `[json!({"id":0,"title":"Welcome",...}), ...]`
 /// (without the outer `vec![]` wrapper).
-fn generate_json_initial_data(module: &auto_lang_core::api::ApiModule) -> String {
+fn generate_json_initial_data(module: &auto_api_contract::ApiModule) -> String {
     let primary_type = auto_api_gen::api_gen::primary_type_name_pub(module);
     let primary_type = match primary_type {
         Some(t) => t,
@@ -2664,7 +2664,7 @@ fn generate_json_initial_data(module: &auto_lang_core::api::ApiModule) -> String
 /// merged_api_client_db_absorption_wins_over_crud /
 /// merged_api_client_crud_fallback_for_uncovered_endpoints。
 fn generate_merged_api_client(
-    module: &auto_lang_core::api::ApiModule,
+    module: &auto_api_contract::ApiModule,
     project_dir: &Path,
     api_type_structs: &str,
 ) -> String {
@@ -3198,7 +3198,7 @@ fn generate_merged_api_client(
 mod merged_string_index;
 
 fn adapt_merged_string_index(code: &str) -> String {
-    const CALL: &str = "auto_lang_core::a2r_std::str_find_from(";
+    const CALL: &str = "auto_host_runtime::a2r_std::str_find_from(";
     let mask = auto_api_gen::api_gen::code_region_mask_text(code);
     let mut out = String::with_capacity(code.len());
     let mut cursor = 0;
@@ -3834,7 +3834,7 @@ const __AT_HTTP_BASE: &str = {http_base:?};
 // Explicitly connect the SDK to the UI provider owner. The generated app no
 // longer links the legacy auto-lang package or its inventory fallback.
 fn install_generated_ui_host() {{
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
 }}
 
@@ -4069,7 +4069,7 @@ fn collect_dep_fn_imports(
             continue;
         };
         for stmt in ast.core_stmts() {
-            if let auto_lang_core::ast::Stmt::Use(ref use_stmt) = stmt {
+            if let auto_ui_dialect::ir::Stmt::Use(ref use_stmt) = stmt {
                 if let Some(first) = use_stmt.paths.first() {
                     if dep_names.iter().any(|d| d == first.as_str()) && use_stmt.paths.len() > 1 {
                         let segs: Vec<String> = use_stmt
@@ -4488,7 +4488,7 @@ impl<'a> PacSource<'a> {
             Some(r) => r.runtime.api.as_deref() == Some("rust"),
             None => {
                 pac_path.is_file() && {
-                    auto_lang_core::config::AutoConfig::from_file(pac_path, &auto_val::Obj::new())
+                    auto_ace_config::config::AutoConfig::from_file(pac_path, &auto_val::Obj::new())
                         .ok()
                         .map(|c| c.root.get_prop("api").to_astr() == "rust")
                         .unwrap_or(false)
@@ -4649,9 +4649,9 @@ default = ["ui-iced"]
 # 接线）：rust 生成组件只 import `auto_ui_runtime::ui`/`auto_lang_core`，
 # 成员须直依赖两包（auto-ui-runtime default 含 ui-iced）。
 auto-ui-runtime.workspace = true
-auto-lang-core.workspace = true
+auto-host-runtime.workspace = true
 # PLAN-052：VM 命名空间调用面直依（Http/Env/json → ::a2r_std 同步帮手
-# ——auto_lang_core::a2r_std::http 仅 async 面，sync 帮手在独立
+# ——auto_host_runtime::a2r_std::http 仅 async 面，sync 帮手在独立
 # a2r-std crate；workspace 已带 path 映射）。
 a2r-std.workspace = true
 # PLAN-811：viewer 桥函数直调媒体基础公开入口（auto_media_core::）。
@@ -4681,7 +4681,11 @@ fn prepare_generated_components(components: &str) -> String {
     let mut cleaned = components
         .trim()
         .replace("use auto_ui_runtime::ui::{Component, View};\n", "")
-        .replace("use auto_ui_runtime::ui::{Component, View};", "");
+        .replace("use auto_ui_runtime::ui::{Component, View};", "")
+        .replace(
+            "auto_host_runtime::host_runtime::storage::",
+            "auto_host_runtime::host_runtime::storage::",
+        );
 
     // a2r fix: computed properties are generated as methods (fn name(&self)),
     // but all code accesses them as fields. Scan for `pub fn NAME(&self)` to
@@ -4780,7 +4784,7 @@ struct ShellFaceInfo {
 /// 不生成写臂（typed 集合等非常用形态——运行时 write 返 false，parity
 /// 冒烟可见；不误配字段类型）。
 fn shell_state_rust_type(state: &auto_ui_compiler::aura::AuraStateDef) -> Option<String> {
-    use auto_lang_core::ast::{Expr, Type};
+    use auto_ui_dialect::ir::{Expr, Type};
     if matches!(state.type_info, Type::Unknown) {
         return match &state.initial {
             Expr::Array(_) => Some("Vec<serde_json::Value>".into()),
@@ -4804,7 +4808,7 @@ fn shell_state_rust_type(state: &auto_ui_compiler::aura::AuraStateDef) -> Option
         Type::Bool => Some("bool".into()),
         // 未定形元素集合（List/Array/Slice 的 Unknown 内型）→ 生成器实际
         // 产出 Vec<serde_json::Value>（auto_type_to_rust 递归 Unknown 臂）。
-        Type::List(inner) | Type::Array(auto_lang_core::ast::ArrayType { elem: inner, .. }) => {
+        Type::List(inner) | Type::Array(auto_ui_dialect::ir::ArrayType { elem: inner, .. }) => {
             match inner.as_ref() {
                 Type::Unknown => Some("Vec<serde_json::Value>".into()),
                 _ => None,
@@ -5012,6 +5016,7 @@ pub fn generate_shell_pack_lib_sources(pack_dir: &Path) -> AutoResult<(String, S
 name = "shell-pack"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 # PLAN-036 T-02：a2r 生成物（入库——027 §5.1 D5）；真编译门 = workspace
 # 成员编译（每次 cargo build）+ auto-man `test_shell_pack_lib_freshness`
 # 字节对拍。lib.rs 为生成物（DO NOT EDIT）；tests.rs 手写（冒烟/写覆盖/
@@ -5020,8 +5025,8 @@ edition = "2021"
 [dependencies]
 # PLAN-814 T-05：shell-pack 生成物 canonical import（lib.rs 同步再生）。
 auto-ui-runtime = { path = "../auto-ui-runtime", features = ["ui-iced"] }
-auto-lang-core = { path = "../auto-lang-core" }
-serde_json.workspace = true
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+serde_json = { version = "1.0", features = ["preserve_order"] }
 # a2r 全局 List 字面量（once_cell::Lazy 形态——generate_cargo_toml 同注）。
 once_cell = "1"
 "#
@@ -5037,7 +5042,7 @@ pub fn generate_shell_pack_lib(output_dir: &Path) -> AutoResult<()> {
         "{}",
         "Generating shell-pack lib crate (a2r windowless target)".bright_cyan()
     );
-    let pack_dir = auto_lang_core::os_paths::resolve_os_top_dir(
+    let pack_dir = auto_host_runtime::os_paths::resolve_os_top_dir(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
         "shell",
     )
@@ -5087,25 +5092,35 @@ pub fn generate_shell_pack_lib(output_dir: &Path) -> AutoResult<()> {
 
 /// 交付闭包内受管源码 crate（相对 crates/；含 auto-lang 全库——语言源码
 /// 尚未拆完，属如实披露的受管包含，非"纯 core/独立 UI 仓"）。
-pub const DELIVERY_CRATES: [&str; 28] = [
+pub const DELIVERY_CRATES: [&str; 49] = [
     "auto-lang",
     "auto-val",
     "auto-atom",
-    "auto-lex",
-    // PLAN-793 落地后 auto-lang 的必需 path 依赖（诊断基础；其自身依赖
-    // auto-val/auto-lex 已在闭包）——merge 整合期闭包追踪（R5 预警兑现）。
     "auto-diagnostics",
-    // PLAN-799 落地后 auto-lang 的必需 path 依赖（AST 模型单一来源；其
-    // 自身依赖 auto-val/auto-lex 已在闭包）——后合入者按合流合同窄接线
-    //（docs/plans/reports/model-decoupling-parallel-order-20261016.md）。
-    "auto-ast",
-    // PLAN-801 落地后 auto-lang 的必需 path 依赖（方言端口 API；其自身
-    // 依赖 auto-ast/auto-lex/auto-diagnostics 已在闭包）——沿 792 合流
-    // 合同窄接线（extraction-next-parallel-order-20261017 §文件所有权）。
-    "auto-parser-api",
-    // PLAN-806 落地后 auto-lang 的必需 path 依赖（UI msg/model 声明文法
-    // 单一份实现；其自身依赖 auto-parser-api 已在闭包）——沿 792 合流
-    // 合同窄接线。
+    "auto-host-runtime",
+    "auto-ace-config",
+    "auto-ace-session",
+    "auto-stdlib-assembly",
+    "auto-api-contract",
+    "auto-s2s",
+    "auto-ape",
+    "a2x-core",
+    "a2x-rust",
+    "artifacts",
+    "av",
+    "av-core",
+    "core",
+    "foreign-contract",
+    "lowering",
+    "semantics",
+    "semantics-contract",
+    "source-cte",
+    "source-query",
+    "stdlib-native",
+    "syntax-artifacts",
+    "syntax-core",
+    "syntax-grammar",
+    "syntax-runtime",
     "auto-ui-dialect",
     // PLAN-807 落地后 auto-lang 的必需 path 依赖（文本基础：rope/分页/
     // 快照/diff 单一来源；其唯一三方依赖 imara-diff 走 registry）——沿
@@ -5124,12 +5139,6 @@ pub const DELIVERY_CRATES: [&str; 28] = [
     "auto-bindgen",
     "auto-macros",
     "a2r-std",
-    // PLAN-814 T-02 落地后 auto-lang 的必需 path 依赖（纯语言 SDK：非 UI
-    // 语言栈单源；闭包与上述成员同构）——沿 792 合流合同窄接线。
-    "auto-lang-core",
-    // PLAN-814 T-03 落地后 auto-lang 的必需 path 依赖（UI 编译域：style/
-    // aura/a2ui/四生成器/registry；其依赖 auto-lang-core 已在闭包）——沿
-    // 792 合流合同窄接线，不登记则交付根 fresh 解析红。
     "auto-ui-compiler",
     // PLAN-814 T-01 骨架起 auto-lang 的必需 path 依赖（UI 运行域骨架——
     // B/T-04 迁入真实 renderer/宿主 adapter；当前为文档骨架，闭包零额外面）。
@@ -5149,16 +5158,17 @@ pub const DELIVERY_CRATES: [&str; 28] = [
     "auto-api-gen",
     "auto-project-model",
     // PLAN-901：语言仓测试 feature 拍平——auto-test-case 自 optional+feature
-    // 门转 auto-lang/auto-lang-core 常驻依赖，随包交付（其 vendored parser
+    // 门转 auto-lang 常驻依赖，随包交付（其 vendored parser
     // 见 DELIVERY_VENDOR_TREES，非 crates/ 成员）。
     "auto-test-case",
+    "auto-test-cases",
     // PLAN-901 r2/§5.5：交付闭包补全（890 谱系缺口修复）——auto-ui-tools/
-    // auto-api-gen/auto-lang/auto-lang-core 自 PLAN-890 起硬依赖 auto-web
+    // auto-api-gen/auto-lang 自 PLAN-890 起硬依赖 auto-web
     // 家族（非 optional），auto-api-gen/auto-web 另依赖 auto-generation-core
     // （共享生成/来源owner单源）；闭包缺位则交付根 fresh metadata 必红，
     // staging 边界自检对 "../../../auto-web/..." 判"越出交付根"。web 两
     // crate 源=组内兄弟 auto-web 仓（ui_crate_source web 类别），投影见
-    // PROJECTION_AUTO_API_GEN / PROJECTION_AUTO_WEB / AUTO_LANG(_CORE)
+    // PROJECTION_AUTO_API_GEN / PROJECTION_AUTO_WEB / AUTO_LANG
     // 补充前缀。
     "auto-generation-core",
     "auto-web-contract",
@@ -5168,25 +5178,8 @@ pub const DELIVERY_CRATES: [&str; 28] = [
 /// PLAN-901：随包交付的 producer 仓根级树（源=语言仓相对路径 → 交付根
 /// 同形路径；auto-test-case 的 ../../vendor/autodown-test-parser 依赖在
 /// 交付根 crates/auto-test-case 处自然解析到本拷贝，零 path 改写）。
-const DELIVERY_VENDOR_TREES: [(&str, &str); 3] = [
+const DELIVERY_VENDOR_TREES: [(&str, &str); 1] = [
     ("vendor/autodown-test-parser", "vendor/autodown-test-parser"),
-    // PLAN-1003 T-03（关闭 D-942-P1，受限修复）：auto-lang-core 自 PLAN-944
-    // 起非 optional 依赖 ace-semantics-contract（叶子 crate，仅 registry 依赖、
-    // 无 workspace 继承）；交付闭包缺它使原根/移根 `cargo build --locked`
-    // 101 红（预存生产回归，2026-11-06 立项）。同形镜像随包——
-    // crates/auto-lang-core 的 `../../experimental/...` 相对依赖零改写。
-    (
-        "crates/semantics-contract",
-        "crates/semantics-contract",
-    ),
-    // PLAN-980 RUST（driver V01 显形，非 980 引入）：auto-bindgen 自 967/973
-    // 起非 optional 依赖 ace-foreign-contract（叶子 crate，依赖=已随包的
-    // semantics-contract + registry）——同形镜像随包，bindgen 的
-    // `../foreign-contract` 相对依赖零改写。
-    (
-        "crates/foreign-contract",
-        "crates/foreign-contract",
-    ),
 ];
 
 /// 随包发行的本地 patch（相对 crates/patches/）。
@@ -5273,12 +5266,20 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     strip_deps: &[
         "autodown-core = { path = \"../../../auto-down/autodown/packages/engine/rust\", optional = true }",
         "ace-av = { path = \"../../../auto-lang/crates/av\", optional = true }",
+        "ace-av-core = { path = \"../../../auto-lang/crates/av-core\", optional = true }",
+        "ase-m0 = { path = \"../../../auto-lang/experimental/ase-m0\", optional = true }",
+        "ace-core = { path = \"../../../auto-lang/crates/core\", optional = true }",
+        "ace-native = { path = \"../../../auto-lang/crates/native\", optional = true }",
+        "ace-a2x-ts = { path = \"../../../auto-lang/crates/a2x-ts\", optional = true }",
         "auto-lang-ace-host = { path = \"../../../auto-lang/crates/auto-lang-ace-host\", optional = true }",
         "ace-abi = { path = \"../../../auto-lang/crates/abi\", optional = true }",
         "ace-a2x-core = { path = \"../../../auto-lang/crates/a2x-core\", optional = true }",
         "ace-a2x-rust = { path = \"../../../auto-lang/crates/a2x-rust\", optional = true }",
         "ace-source-query = { path = \"../../../auto-lang/crates/source-query\", optional = true }",
+        "ace-syntax-runtime = { path = \"../../../auto-lang/crates/syntax-runtime\", optional = true }",
         "ace-foreign-contract = { path = \"../../../auto-lang/crates/foreign-contract\", optional = true }",
+        "agp = { path = \"../autographics-prototype\", optional = true }",
+        "autographics-auto-driver = { path = \"../autographics-auto-driver\", optional = true }",
     ],
     strip_dev_deps: &[
         "ace-av = { path = \"../../../auto-lang/crates/av\" }",
@@ -5289,8 +5290,12 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     feature_rewrites: &[
         ("autodown = [\"dep:autodown-core\"]", "autodown = []"),
         (
-            "ace-bridge = [\"dep:ace-av\", \"dep:auto-lang-ace-host\", \"dep:ace-abi\", \"dep:ace-a2x-core\", \"dep:ace-a2x-rust\", \"dep:ace-source-query\", \"dep:ace-foreign-contract\"]",
+            "ace-bridge = [\"dep:ace-av\", \"dep:auto-lang-ace-host\", \"dep:ace-abi\", \"dep:ace-a2x-core\", \"dep:ace-a2x-rust\", \"dep:ace-source-query\", \"dep:ace-syntax-runtime\", \"dep:ace-foreign-contract\", \"dep:ace-core\", \"dep:ace-av-core\", \"dep:ace-native\", \"dep:ace-a2x-ts\", \"dep:ase-m0\", \"dep:libloading\", \"autodown\"]",
             "ace-bridge = []",
+        ),
+        (
+            "age-renderqueue = [\"dep:agp\", \"dep:autographics-auto-driver\", \"dep:glam\", \"dep:winit\", \"dep:iced_wgpu\"]",
+            "age-renderqueue = [\"dep:glam\", \"dep:winit\", \"dep:iced_wgpu\"]",
         ),
     ],
     installed_rewrites: &[],
@@ -5299,19 +5304,6 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
         ("../../../auto-lang/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
     ],
-};
-
-const PROJECTION_AUTO_LANG_CORE: DeliveryProjectionSpec = DeliveryProjectionSpec {
-    // PLAN-901：Core 清单 test-cases feature 退出、auto-test-case 常驻——
-    // spec 收敛为恒等投影（与 PROJECTION_AUTO_LANG 同理）。PLAN-901 r2/
-    // §5.5：Core 对 web 仓 auto-web-contract 的硬 path 依赖（890 谱系）
-    // → 交付根包内兄弟。
-    strip_deps: &[],
-    strip_dev_deps: &[],
-    feature_rewrites: &[],
-    installed_rewrites: &[],
-    dep_rewrites: &[],
-    path_rewrites: &[("../../../auto-web/crates/", "../")],
 };
 
 /// PLAN-831 T-06 起 UI 仓侧受管 crate 的通用投影：跨仓语言基础 path 前缀
@@ -5909,7 +5901,7 @@ default = ["ui-iced"]
 # 随包；缺此两行则 fresh/locked 真实构建 E0433，792 driver V01 在案）。
 # auto-ui-runtime default 含 ui-iced，无需 feature 转发。
 auto-ui-runtime = {{ path = "../crates/auto-ui-runtime" }}
-auto-lang-core = {{ path = "../crates/auto-lang-core" }}
+auto-host-runtime = {{ path = "../crates/auto-host-runtime" }}
 # PLAN-811：viewer 桥函数直接消费媒体基础公开入口（同交付根内源闭包）。
 auto-media-core = {{ path = "../crates/auto-media-core" }}
 serde_json = "1"
@@ -6941,7 +6933,7 @@ fn generate_rust_ui_delivery_inner(
     let mut total_files: u64 = 0;
     let mut total_bytes: u64 = 0;
     let mut projection_edits: Vec<String> = Vec::new();
-    let mut projection_edits_core: Vec<String> = Vec::new();
+    let projection_edits_core: Vec<String> = Vec::new();
     let mut projection_edits_runtime: Vec<String> = Vec::new();
     for name in DELIVERY_CRATES {
         let src = delivery_crate_source(&producer_root, name)?;
@@ -6987,9 +6979,6 @@ fn generate_rust_ui_delivery_inner(
         if name == "auto-lang" {
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_LANG)?;
             projection_edits = edits.clone();
-        } else if name == "auto-lang-core" {
-            edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_LANG_CORE)?;
-            projection_edits_core = edits.clone();
         } else if name == "auto-ui-runtime" {
             edits =
                 delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_RUNTIME)?;
@@ -7448,7 +7437,7 @@ fn start_api_server_inner(
     // `back: { project }` 均无）的纯前端 app 直接跳过服务端——此前靠
     // 旧主检出预生成工作区成员兜底，新检出（示例归 auto-ui 后）纯前端
     // app 全数误败。有契约的 app 走下方 ensure + generate 常规链。
-    if auto_lang_core::config::resolve_back_api(project_dir).is_none() {
+    if auto_ace_config::config::resolve_back_api(project_dir).is_none() {
         eprintln!(
             "[PLAN-007-DBG] no back contract under {} — skipping backend",
             project_dir.display()
@@ -7457,7 +7446,7 @@ fn start_api_server_inner(
     }
     eprintln!(
         "[PLAN-007-DBG] back contract = {:?}",
-        auto_lang_core::config::resolve_back_api(project_dir)
+        auto_ace_config::config::resolve_back_api(project_dir)
     );
     // Backend lives in the resolved workspace ({name}-{id8}-back/ member;
     // Stage B P-2 landing + PLAN-910 collision-free identity).
@@ -8293,7 +8282,7 @@ fn build_rust_ui_inner(project_dir: &Path, source: &PacSource) -> AutoResult<()>
     // start_api_server 触发，back 源变更在 build 下只再生成 front 成员，
     // 陈旧空体桩照常编译绿（消费方 back 停 9-21 桩版实证）。该入口自注
     // idempotent；无契约纯前工程经 resolve_back_api 门控跳过。
-    if auto_lang_core::config::resolve_back_api(project_dir).is_some() {
+    if auto_ace_config::config::resolve_back_api(project_dir).is_some() {
         println!(
             "{}",
             "Refreshing Rust backend crate (idempotent)...".bright_cyan()
@@ -8512,7 +8501,7 @@ fn external_backend_of(project_dir: &Path) -> AutoResult<Option<auto_val::AutoSt
     }
     let mut probe = Obj::new();
     probe.set("port", Value::Str(AutoStr::from("win32")));
-    let config = auto_lang_core::config::AutoConfig::from_file(&pac_path, &probe)?;
+    let config = auto_ace_config::config::AutoConfig::from_file(&pac_path, &probe)?;
     // PLAN-815 T-04/831 T-05：提取规则单源在 auto_project_model::pac_display
     // （Pac::new 对 external_backend 是 decl 字段直拷——冻结 oracle 不变；不引 Man 实现）。
     let decl = auto_project_model::pac_display::external_backend_from_root(&config.root);
@@ -8528,7 +8517,7 @@ fn external_backend_of(project_dir: &Path) -> AutoResult<Option<auto_val::AutoSt
 fn apply_pac_theme_decl(project_dir: &Path) -> Option<String> {
     let pac_path = project_dir.join("pac.at");
     let config =
-        match auto_lang_core::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()) {
+        match auto_ace_config::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()) {
             Ok(c) => c,
             Err(_) => return None,
         };
@@ -8562,7 +8551,7 @@ fn apply_pac_theme_decl(project_dir: &Path) -> Option<String> {
 /// Generate a Rust type alias from an Auto TypeDecl.
 /// Uses serde_json::Value as the underlying type to maintain compatibility
 /// with the dynamic-typing code generator (field access via ["field"]).
-fn generate_type_struct(type_decl: &auto_lang_core::ast::TypeDecl) -> String {
+fn generate_type_struct(type_decl: &auto_ui_dialect::ir::TypeDecl) -> String {
     format!("pub type {} = serde_json::Value;\n", type_decl.name)
 }
 
@@ -8632,9 +8621,9 @@ fn __at_idx<T: Clone + Default>(v: &[T], i: i64) -> T {
 /// 链（generate_handler_body：join_stmt_block + postprocess 全含）。
 fn generate_module_fn_rust(
     generator: &mut auto_ui_compiler::ui_gen::rust::RustGenerator,
-    fn_decl: &auto_lang_core::ast::Fn,
+    fn_decl: &auto_ui_dialect::ir::Fn,
 ) -> String {
-    use auto_lang_core::ast::{Stmt, Type};
+    use auto_ui_dialect::ir::{Stmt, Type};
     // PLAN-052：模块 fn 体局部收格先行——`nd = stack[top]` Value 元素
     // 局部的 `nd.children/nd.kind/nd.id` 直发字段访问（tree_util
     // flatten_tree 族 E0609 no-field-on-Value ×22 株）：widget 语境由
@@ -8697,8 +8686,8 @@ fn generate_module_fn_rust(
 /// PLAN-052：模块 fn 返回型微型推断——首条 `return expr` 的类型解析：
 /// 字面量直判；标识符/索引查体局部声明表（`var x = []` → Vec<Value>、
 /// `let names [12]str = [...]` → Vec<String>、串接 → String）。
-fn infer_module_fn_ret(fn_decl: &auto_lang_core::ast::Fn) -> Option<String> {
-    use auto_lang_core::ast::{Expr, Stmt};
+fn infer_module_fn_ret(fn_decl: &auto_ui_dialect::ir::Fn) -> Option<String> {
+    use auto_ui_dialect::ir::{Expr, Stmt};
     let mut locals: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for st in &fn_decl.body.stmts {
         if let Stmt::Store(store) = st {
@@ -8712,7 +8701,7 @@ fn infer_module_fn_ret(fn_decl: &auto_lang_core::ast::Fn) -> Option<String> {
             let declared = match &store.ty {
                 // PLAN-052b：Unknown（缺省注解）与 Void 同为无类型——
                 // `var cells = []` 的 Array 字面量推断才有生效位。
-                auto_lang_core::ast::Type::Void | auto_lang_core::ast::Type::Unknown => None,
+                auto_ui_dialect::ir::Type::Void | auto_ui_dialect::ir::Type::Unknown => None,
                 t => Some(type_to_rust_str(t)),
             };
             if let Some(t) = declared.or(inferred) {
@@ -8724,8 +8713,8 @@ fn infer_module_fn_ret(fn_decl: &auto_lang_core::ast::Fn) -> Option<String> {
     Some(expr_ret_type(&ret_expr, &locals))
 }
 
-fn self_find_return(stmts: &[auto_lang_core::ast::Stmt]) -> Option<auto_lang_core::ast::Expr> {
-    use auto_lang_core::ast::{Expr, Stmt};
+fn self_find_return(stmts: &[auto_ui_dialect::ir::Stmt]) -> Option<auto_ui_dialect::ir::Expr> {
+    use auto_ui_dialect::ir::{Expr, Stmt};
     for st in stmts {
         match st {
             Stmt::Return(e) if !matches!(e.as_ref(), Expr::Nil) => return Some((**e).clone()),
@@ -8753,10 +8742,10 @@ fn self_find_return(stmts: &[auto_lang_core::ast::Stmt]) -> Option<auto_lang_cor
 }
 
 fn expr_ret_type(
-    e: &auto_lang_core::ast::Expr,
+    e: &auto_ui_dialect::ir::Expr,
     locals: &std::collections::HashMap<String, String>,
 ) -> String {
-    use auto_lang_core::ast::Expr;
+    use auto_ui_dialect::ir::Expr;
     match e {
         Expr::Int(_) => "i32".to_string(),
         Expr::Bool(_) => "bool".to_string(),
@@ -8796,8 +8785,8 @@ fn expr_ret_type(
 }
 
 /// Convert an Auto Type to a Rust type string (standalone, mirrors RustGenerator::auto_type_to_rust).
-fn type_to_rust_str(ty: &auto_lang_core::ast::Type) -> String {
-    use auto_lang_core::ast::Type;
+fn type_to_rust_str(ty: &auto_ui_dialect::ir::Type) -> String {
+    use auto_ui_dialect::ir::Type;
     match ty {
         Type::Int => "i32".to_string(),
         Type::Uint => "u32".to_string(),
@@ -9170,7 +9159,7 @@ fn main() {{
             assert_eq!(matches.len(), 1, "resolve exact current dependency: {name}");
             matches[0].clone()
         };
-        let core = library("auto_lang_core", "auto-lang-core");
+        let core = library("auto_host_runtime", "auto-host-runtime");
         let serde = library("serde_json", "serde_json");
         let exe = tmp.path().join(if cfg!(windows) {
             "coalesce.exe"
@@ -9210,7 +9199,7 @@ fn main() {{
             .arg("-L")
             .arg(format!("dependency={}", deps.display()))
             .arg("--extern")
-            .arg(format!("auto_lang_core={}", core.display()))
+            .arg(format!("auto_host_runtime={}", core.display()))
             .arg("--extern")
             .arg(format!("serde_json={}", serde.display()));
         for native in &native_paths {
@@ -9413,7 +9402,6 @@ fn main() {{
             // 仓外 auto-down）不经交付解析，无需随包。
             let stripped: Vec<&str> = [
                 PROJECTION_AUTO_LANG.strip_deps,
-                PROJECTION_AUTO_LANG_CORE.strip_deps,
                 PROJECTION_AUTO_UI_RUNTIME.strip_deps,
             ]
             .into_iter()
@@ -10561,7 +10549,7 @@ pub fn create_work(title str) Work {
                 for start in [-2, 0, 1, 4, 100] {
                     assert_eq!(
                         find(text, needle, i64::from(start)),
-                        auto_lang_core::a2r_std::str_find_from(text, needle, start)
+                        auto_host_runtime::a2r_std::str_find_from(text, needle, start)
                     );
                 }
             }
@@ -10573,7 +10561,7 @@ pub fn create_work(title str) Work {
         assert_eq!(find("中文文", "文", 1i64), 3);
         assert_eq!(find("中文文", "文", 4i64), 6);
         assert_eq!(find("😀x😀", "x", 1i64), 4);
-        let source = "// auto_lang_core::a2r_std::str_find_from(\nlet label = \"auto_lang_core::a2r_std::str_find_from(\";\nlet n = auto_lang_core::a2r_std::str_find_from(text, needle, start);\n";
+        let source = "// auto_host_runtime::a2r_std::str_find_from(\nlet label = \"auto_host_runtime::a2r_std::str_find_from(\";\nlet n = auto_host_runtime::a2r_std::str_find_from(text, needle, start);\n";
         let adapted = super::adapt_merged_string_index(source);
         assert!(adapted.starts_with(source.split("let n = ").next().unwrap()));
         assert!(adapted.contains("let n = crate::__merged_str_find_from(text, needle, start);"));
@@ -10754,7 +10742,7 @@ pub fn create_work(title str) Work {
     fn test_w1_write_and_delete_bodies_use_reqwest_client() {
         // POST/PUT fire-and-forget + blocking bodies, and DELETE, must use
         // _http_client() and reqwest .json(&body)/.send().
-        let params: Vec<&auto_lang_core::api::types::ApiParam> = vec![];
+        let params: Vec<&auto_api_contract::types::ApiParam> = vec![];
         let void = generate_write_fn_body("post".into(), "\"http://x\"".into(), &params, true, "");
         assert!(
             void.contains("_http_client().post(&url).json(&body).send()"),
@@ -11051,7 +11039,7 @@ pub fn create_work(title str) Work {
     /// 本门红。
     #[test]
     fn test_shell_pack_lib_freshness() {
-        let Some(pack_dir) = auto_lang_core::os_paths::resolve_os_top_dir(
+        let Some(pack_dir) = auto_host_runtime::os_paths::resolve_os_top_dir(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
             "shell",
         ) else {
@@ -11256,20 +11244,6 @@ pub fn create_work(title str) Work {
         assert!(!text.contains("test-cases"), "无测试 feature 面");
         delivery_apply_projection(&m, &PROJECTION_AUTO_LANG).unwrap();
         assert_eq!(std::fs::read_to_string(&m).unwrap(), original, "幂等");
-        // Core spec：同恒等语义。
-        let core = dir.path().join("core.toml");
-        let core_input = "[dependencies]
-auto-test-case = { path = \"../auto-test-case\" }
-";
-        std::fs::write(&core, core_input).unwrap();
-        assert!(delivery_apply_projection(&core, &PROJECTION_AUTO_LANG_CORE)
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            std::fs::read_to_string(&core).unwrap(),
-            core_input,
-            "Core 恒等幂等"
-        );
         // PLAN-815 T-05: runtime spec — cross-repo autodown-core strip + feature
         // rewrite (the shape moved over from auto-lang by 814-T-04), idempotent,
         // drift-red, each holding on its own.
@@ -11452,7 +11426,6 @@ test-cases = []
         // 2) producer 新清单：auto-test-case 为非 optional 依赖、无测试 feature。
         for manifest in [
             root.join("crates/auto-lang/Cargo.toml"),
-            root.join("crates/auto-lang-core/Cargo.toml"),
         ] {
             let text = std::fs::read_to_string(&manifest).unwrap();
             assert!(
@@ -11729,7 +11702,7 @@ test-cases = []
         assert!(
             web_manifest
                 .lines()
-                .any(|l| l.contains("path = \"../auto-lang-core\"")),
+                .any(|l| l.contains("path = \"../auto-host-runtime\"")),
             "web 跨仓语言 path 投影为包内兄弟：{web_manifest}"
         );
         assert!(
@@ -12472,8 +12445,8 @@ test-cases = []
             "canonical 双直依赖须 workspace 继承形态: {ui_cargo}"
         );
         assert!(
-            ui_cargo.contains("auto-lang-core.workspace = true"),
-            "SDK 直依赖（auto_lang_core:: import）: {ui_cargo}"
+            ui_cargo.contains("auto-host-runtime.workspace = true"),
+            "SDK 直依赖（auto_host_runtime:: import）: {ui_cargo}"
         );
         let delivery_cargo = generate_delivery_app_manifest(
             "image-ui",
@@ -12486,7 +12459,7 @@ test-cases = []
             "交付 app 直依赖 canonical runtime: {delivery_cargo}"
         );
         assert!(
-            delivery_cargo.contains("auto-lang-core = { path = \"../crates/auto-lang-core\" }"),
+            delivery_cargo.contains("auto-host-runtime = { path = \"../crates/auto-host-runtime\" }"),
             "交付 app 直依赖 canonical SDK: {delivery_cargo}"
         );
     }

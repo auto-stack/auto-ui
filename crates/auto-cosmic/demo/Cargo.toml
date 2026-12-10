@@ -5,6 +5,6 @@ edition = "2021"
 description = "Plan 365 W2: demo clock+battery applet driven by mock system ports"
 
 [dependencies]
-auto-lang-core = { path = "../../../../auto-lang/crates/auto-lang-core" }
+auto-host-runtime = { path = "../../../../auto-lang/crates/auto-host-runtime" }
 auto-ui-runtime = { path = "../../auto-ui-runtime", features = ["ui-headless"] }
 auto-cosmic-ports = { path = "../ports" }

@@ -7,10 +7,10 @@
 
 use crate::ast::*;
 use crate::{UiCode, UiStmt};
-use auto_lang_core::ast::*;
-use auto_lang_core::error::{pos_to_span, AutoResult, SyntaxError, Warning};
-use auto_lang_core::parser::Parser;
-use auto_parser_api::DomainStmt;
+use crate::ir::*;
+use auto_diagnostics::error::{pos_to_span, AutoResult, SyntaxError, Warning};
+use crate::UiParser as Parser;
+use crate::port::DomainStmt;
 
 #[cfg(test)]
 mod tests {
@@ -39,7 +39,7 @@ mod tests {
     fn plan046_parse_root_for(src: &str) -> ViewNode {
         let code = format!("widget App {{\n  view {{\n{}\n  }}\n}}", src);
         let mut parser =
-            Parser::from(&code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(&code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = crate::UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -66,7 +66,7 @@ mod tests {
             src
         );
         let mut parser =
-            Parser::from(&code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(&code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = crate::UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -82,75 +82,24 @@ mod tests {
         widget.view.as_ref().unwrap().root.clone()
     }
 
-    /// 恒 Err 的方言：复现旧缺陷锚（mem::take 整表 + `?` 提前退出会丢整张
-    /// 方言表）。Err 后三段注册必须原位。
-    struct Plan778FailModelDialect;
-
-    impl auto_lang_core::dialect::Dialect for Plan778FailModelDialect {
-        fn matches(&self, s: &auto_lang_core::session::CompilerSession) -> bool {
-            s.scenario == auto_lang_core::session::Scenario::UI
-        }
-        fn keywords(&self) -> &'static [&'static str] {
-            &["model"]
-        }
-        fn try_parse_stmt(
-            &self,
-            _bridge: &mut auto_lang_core::parser_bridge::ParserBridge<'_, '_>,
-            _keyword: &str,
-        ) -> AutoResult<Option<Stmt>> {
-            Err(SyntaxError::Generic {
-                message: "plan778 intentional failure".to_string(),
-                span: pos_to_span(auto_lang_core::token::Pos {
-                    line: 0,
-                    at: 0,
-                    pos: 0,
-                    len: 0,
-                }),
-            }
-            .into())
-        }
-    }
-
-    /// 消费 token 后返回 None 的方言：派发器必须在 None 后强制回滚游标，
-    /// 内建方言从语句原位接管。
-    struct Plan778ConsumeThenNoneDialect;
-
-    impl auto_lang_core::dialect::Dialect for Plan778ConsumeThenNoneDialect {
-        fn matches(&self, s: &auto_lang_core::session::CompilerSession) -> bool {
-            s.scenario == auto_lang_core::session::Scenario::UI
-        }
-        fn keywords(&self) -> &'static [&'static str] {
-            &["model"]
-        }
-        fn try_parse_stmt(
-            &self,
-            bridge: &mut auto_lang_core::parser_bridge::ParserBridge<'_, '_>,
-            _keyword: &str,
-        ) -> AutoResult<Option<Stmt>> {
-            bridge.advance(); // 吞 "model"
-            bridge.advance(); // 吞 "{"
-            Ok(None) // 未迁形态让行——游标必须被派发器回滚
-        }
-    }
-
     /// PLAN-841 T-02：领域端口（parse_domain）版"消费后让行"方言——
     /// None 后派发器必须回滚游标，Core 语句路径从原位接管。
     struct Plan778ConsumeThenNoneDomainDialect;
 
-    impl auto_parser_api::DomainDialect for Plan778ConsumeThenNoneDomainDialect {
+    impl crate::port::DomainDialect for Plan778ConsumeThenNoneDomainDialect {
         type Output = UiStmt;
 
-        fn matches(&self, s: &auto_lang_core::session::CompilerSession) -> bool {
-            s.scenario == auto_lang_core::session::Scenario::UI
+        fn matches(&self, s: &auto_host_runtime::session::CompilerSession) -> bool {
+            s.scenario == auto_host_runtime::session::Scenario::UI
         }
         fn keywords(&self) -> &'static [&'static str] {
             &["fn"]
         }
         fn try_parse_stmt(
             &self,
-            cx: &mut dyn auto_parser_api::DomainParseContext,
+            cx: &mut dyn crate::port::DomainParseContext,
             _keyword: &str,
-        ) -> AutoResult<Option<auto_parser_api::DomainStmt<UiStmt>>> {
+        ) -> AutoResult<Option<crate::port::DomainStmt<UiStmt>>> {
             cx.advance(); // 吞 "fn"
             cx.advance(); // 吞函数名
             Ok(None) // 让行——游标必须被派发器回滚
@@ -161,7 +110,7 @@ mod tests {
     #[test]
     fn test_actions_block_parse() {
         setup();
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "widget App {
     actions {
         action (id: \"file.new\", handler: .ActNew, title: \"新建\", icon: \"file-plus\", shortcut: \"Ctrl+N\")
@@ -217,7 +166,7 @@ mod tests {
     #[test]
     fn test_top_level_actions_decl() {
         setup();
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "actions {
     action (id: \"file.new\", handler: .ActNew, title: \"新建\", shortcut: \"Ctrl+N\")
     menubar { menu (id: \"file\", title: \"文件\") { item (action: \"file.new\") } }
@@ -247,7 +196,7 @@ widget App {
         assert!(block.menubar.is_some());
 
         // `actions` 后非 `{`（表达式/调用形态）不受接管——仍按原语句解析。
-        let session2 = auto_lang_core::session::CompilerSession::ui();
+        let session2 = auto_host_runtime::session::CompilerSession::ui();
         let src2 = "let actions = 1
 widget App { view { col { text \"hi\" {} } } }
 ";
@@ -269,7 +218,7 @@ widget App { view { col { text \"hi\" {} } } }
     #[test]
     fn test_actions_cond_bare_expression() {
         setup();
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "widget App {
     actions {
         action (id: \"a\", handler: .ActA, title: \"x\", enabled_if: .n > 0)
@@ -301,7 +250,7 @@ widget App { view { col { text \"hi\" {} } } }
     #[test]
     fn test_widget_block_keyword_near_miss_warning() {
         setup();
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "widget App {
     veiw { col { text \"hi\" { } } }
 }
@@ -329,7 +278,7 @@ widget App { view { col { text \"hi\" {} } } }
             parser.warnings.len()
         );
 
-        let session2 = auto_lang_core::session::CompilerSession::ui();
+        let session2 = auto_host_runtime::session::CompilerSession::ui();
         let src2 = "widget App {
     col { text \"hi\" { } }
 }
@@ -352,26 +301,10 @@ widget App { view { col { text \"hi\" {} } } }
     #[test]
     fn test_with_session_registers_ui_dialect() {
         setup();
-        // PLAN-841 T-02：内建 UI 方言不再经旧三段注册表装配（表恒空）；
-        // UI 文法只在显式领域端口（parse_domain(&UiDialect)）下生效。
-        let ui_parser =
-            Parser::from("x = 1").with_session(auto_lang_core::session::CompilerSession::ui());
-        assert_eq!(ui_parser.dialect_section_len(0), 0, "pre 段为空");
-        assert_eq!(
-            ui_parser.dialect_section_len(1),
-            0,
-            "builtin 段无内建 UI 方言"
-        );
-        assert_eq!(ui_parser.dialect_section_len(2), 0, "post 段为空");
-
-        let core_parser = Parser::from("x = 1");
-        assert_eq!(core_parser.dialect_section_len(1), 0);
-
-        // 端口语义等价断言：UI session + 显式领域端口仍解析 widget；
-        // 无端口（纯 parse）下 UI 语句不再是合法 Core 输入。
+        // PLAN-1320: UI 文法只在显式领域端口（parse_domain(&UiDialect)）下生效。
         let ui = UiCode(
             Parser::from("widget App { view { text \"x\" {} } }")
-                .with_session(auto_lang_core::session::CompilerSession::ui())
+                .with_session(auto_host_runtime::session::CompilerSession::ui())
                 .parse_domain(&crate::UiDialect)
                 .expect("domain port parses widget"),
         );
@@ -381,30 +314,13 @@ widget App { view { col { text \"hi\" {} } } }
     }
 
     #[test]
-    fn test_plan778_err_keeps_dialect_registration() {
-        setup();
-        let mut parser = Parser::from("model 123")
-            .with_session(auto_lang_core::session::CompilerSession::ui())
-            .with_dialect(
-                Box::new(Plan778FailModelDialect),
-                auto_lang_core::dialect::DialectPriority::Override,
-            );
-        assert!(parser.parse_stmt().is_err(), "方言恒 Err");
-        // 旧缺陷下此处三段全空（Err 提前 return 未移回）。
-        // PLAN-841 T-02：builtin 段不再含内建 UI 方言（恒 0），外部注册不变量保留。
-        assert_eq!(parser.dialect_section_len(0), 1, "Err 后 pre 段注册不丢");
-        assert_eq!(parser.dialect_section_len(1), 0, "builtin 段无内建方言");
-        assert_eq!(parser.dialect_section_len(2), 0);
-    }
-
-    #[test]
     fn test_plan778_none_rolls_back_cursor_for_next_dialect() {
         setup();
         // PLAN-841 T-02：经领域端口复现不变量——方言消费 token 后让行（None），
         // 派发器必须回滚游标，Core 语句路径从语句原位接管解析。
         let ast = UiCode(
             Parser::from("fn main() int { 42 }")
-                .with_session(auto_lang_core::session::CompilerSession::ui())
+                .with_session(auto_host_runtime::session::CompilerSession::ui())
                 .parse_domain(&Plan778ConsumeThenNoneDomainDialect)
                 .expect("None 回滚后 Core 路径必须从原位接管"),
         );
@@ -415,35 +331,12 @@ widget App { view { col { text \"hi\" {} } } }
     }
 
     #[test]
-    fn test_plan778_with_session_preserves_external_registration() {
-        setup();
-        // 先注册、后 with_session：pre 段保留，builtin 段按新 session 重建。
-        // PLAN-841 T-02：重建后的 builtin 段恒空（内建 UI 方言已移入领域端口）。
-        let parser = Parser::from("x = 1")
-            .with_dialect(
-                Box::new(Plan778ConsumeThenNoneDialect),
-                auto_lang_core::dialect::DialectPriority::Append,
-            )
-            .with_session(auto_lang_core::session::CompilerSession::ui());
-        assert_eq!(
-            parser.dialect_section_len(2),
-            1,
-            "with_session 不清外部注册"
-        );
-        assert_eq!(
-            parser.dialect_section_len(1),
-            0,
-            "builtin 段按 session 重建（现恒空）"
-        );
-    }
-
-    #[test]
     fn test_top_level_view_block_now_parses_in_ui_scenario() {
         setup();
         // PR-2 修复：UI 场景下顶层 `view { }` 块现在可正确解析（原先落到 expr_stmt）。
         // view 树用小写标签语法（col/text 等），与现有 widget view 测试一致。
         let mut parser = Parser::from("view {\n  col {\n    text \"hello\"\n  }\n}")
-            .with_session(auto_lang_core::session::CompilerSession::ui());
+            .with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let last = ast.domain_stmts().last().unwrap();
         assert!(
@@ -476,7 +369,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code_b).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code_b).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         assert!(ast
             .domain_stmts()
@@ -495,7 +388,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code_c).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code_c).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         assert!(ast
             .domain_stmts()
@@ -530,7 +423,7 @@ widget App { view { col { text \"hi\" {} } } }
         );
         let count = |code: &str| -> usize {
             let mut parser =
-                Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+                Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
             let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
             let widget = ast
                 .domain_stmts()
@@ -552,7 +445,7 @@ widget App { view { col { text \"hi\" {} } } }
         assert_eq!(count(&with_semi), 2, "semi-terminated: two stmts");
         assert_eq!(count(&no_semi), 2, "newline-terminated: two stmts");
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -574,9 +467,9 @@ widget App { view { col { text \"hi\" {} } } }
             stmts
         );
         assert!(
-            matches!(&stmts[0], auto_lang_core::ast::Stmt::Store(st)
-                if matches!(st.kind, auto_lang_core::ast::StoreKind::Let)
-                    && matches!(st.expr, auto_lang_core::ast::Expr::Object(_))),
+            matches!(&stmts[0], crate::ir::Stmt::Store(st)
+                if matches!(st.kind, crate::ir::StoreKind::Let)
+                    && matches!(st.expr, crate::ir::Expr::Object(_))),
             "let value must stay a plain object literal: {:#?}",
             stmts[0]
         );
@@ -588,7 +481,7 @@ widget App { view { col { text \"hi\" {} } } }
         // PR-2: widget 经 UiDialect 派发，UI 场景下解析为 WidgetDecl。
         let code = "widget App {\n  model { count int = 0 }\n  view { text \"hello\" }\n}";
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let last = ast.domain_stmts().last().unwrap();
         assert!(matches!(last, UiStmt::WidgetDecl(_)));
@@ -612,7 +505,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -663,7 +556,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -704,7 +597,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -753,7 +646,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -799,7 +692,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -860,7 +753,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}\n"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = crate::UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -885,7 +778,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut p2 =
-            Parser::from(code2).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code2).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast2 = UiCode(
             p2.parse_domain(&crate::UiDialect)
                 .expect("stmt after try/catch in on-body must parse"),
@@ -925,7 +818,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -967,7 +860,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -1009,7 +902,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -1050,7 +943,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -1089,7 +982,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         let widget = ast
             .domain_stmts()
@@ -1124,10 +1017,10 @@ widget App { view { col { text \"hi\" {} } } }
             "}\n",
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(parser.parse_domain(&crate::UiDialect).unwrap());
         // Traverse: StoreDecl → on → handlers[0] → body stmts → the var Store.
-        use auto_lang_core::ast::{Expr, Stmt};
+        use crate::ir::{Expr, Stmt};
         let stmt = ast
             .domain_stmts()
             .find(|s| matches!(s, UiStmt::StoreDecl(_)))
@@ -1210,7 +1103,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}\n",
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -1226,7 +1119,7 @@ widget App { view { col { text \"hi\" {} } } }
             .expect("RenderT view fn decl");
         let root = view_fn.body.clone();
         // Root → col element → for loop → text element with a Dot primary prop.
-        fn collect_text_primary(node: &ViewNode, out: &mut Vec<auto_lang_core::ast::Expr>) {
+        fn collect_text_primary(node: &ViewNode, out: &mut Vec<crate::ir::Expr>) {
             match node {
                 ViewNode::Element {
                     tag,
@@ -1269,8 +1162,8 @@ widget App { view { col { text \"hi\" {} } } }
         assert!(
             primaries.iter().any(|e| matches!(
                 e,
-                auto_lang_core::ast::Expr::Dot(obj, f)
-                    if matches!(obj.as_ref(), auto_lang_core::ast::Expr::Ident(n) if n.as_str() == "cell")
+                crate::ir::Expr::Dot(obj, f)
+                    if matches!(obj.as_ref(), crate::ir::Expr::Ident(n) if n.as_str() == "cell")
                         && f.as_str() == "Text"
             )),
             "cell.Text parsed as field access (Dot), got: {:?}",
@@ -1279,13 +1172,13 @@ widget App { view { col { text \"hi\" {} } } }
         assert!(
             primaries.iter().any(|e| matches!(
                 e,
-                auto_lang_core::ast::Expr::Dot(inner, f)
+                crate::ir::Expr::Dot(inner, f)
                     if f.as_str() == "text"
                         && matches!(
                             inner.as_ref(),
-                            auto_lang_core::ast::Expr::Dot(o, ff)
+                            crate::ir::Expr::Dot(o, ff)
                                 if ff.as_str() == "Tagged"
-                                    && matches!(o.as_ref(), auto_lang_core::ast::Expr::Ident(n) if n.as_str() == "cell")
+                                    && matches!(o.as_ref(), crate::ir::Expr::Ident(n) if n.as_str() == "cell")
                         )
             )),
             "cell.Tagged.text parsed as nested Dot, got: {:?}",
@@ -1314,7 +1207,7 @@ widget App { view { col { text \"hi\" {} } } }
             "    }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut p = Parser::from(code).with_session(session);
         let ast = UiCode(
             p.parse_domain(&crate::UiDialect)
@@ -1423,7 +1316,7 @@ widget App { view { col { text \"hi\" {} } } }
             "    }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut p = Parser::from(code).with_session(session);
         let ast = UiCode(
             p.parse_domain(&crate::UiDialect)
@@ -1569,7 +1462,7 @@ widget App { view { col { text \"hi\" {} } } }
             "    }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut p = Parser::from(code).with_session(session);
         let ast = UiCode(
             p.parse_domain(&crate::UiDialect)
@@ -1613,7 +1506,7 @@ widget App { view { col { text \"hi\" {} } } }
         // 对照：真实解析 `(open: .show)` 的表达式形态。
         let bound_code = "widget B { view { dialog (open: .show) { } } }";
         let mut p2 =
-            Parser::from(bound_code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(bound_code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast2 = UiCode(
             p2.parse_domain(&crate::UiDialect)
                 .expect("bound dialog parses"),
@@ -1741,7 +1634,7 @@ widget App { view { col { text \"hi\" {} } } }
             "    }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut p = Parser::from(code).with_session(session);
         let ast = UiCode(
             p.parse_domain(&crate::UiDialect)
@@ -1859,7 +1752,7 @@ widget App { view { col { text \"hi\" {} } } }
             "}\n"
         );
         let mut p2 =
-            Parser::from(bound_code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(bound_code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast2 = UiCode(
             p2.parse_domain(&crate::UiDialect)
                 .expect("bound hovercard parses"),
@@ -1908,7 +1801,7 @@ widget App { view { col { text \"hi\" {} } } }
             "    on { .Inc -> { .count = .count + 1 } }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut p = Parser::from(code).with_session(session);
         let ast = UiCode(
             p.parse_domain(&crate::UiDialect)
@@ -1929,7 +1822,7 @@ widget App { view { col { text \"hi\" {} } } }
         assert_eq!(msg.variants[2].payload.len(), 1);
 
         let legacy = concat!("widget Counter {\n", "    msg Msg { Inc }\n", "}\n");
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut p2 = Parser::from(legacy).with_session(session);
         let ast2 = UiCode(
             p2.parse_domain(&crate::UiDialect)
@@ -1969,7 +1862,7 @@ widget Counter {
 "#;
         // Create parser with UI scenario enabled
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2020,7 +1913,7 @@ widget W {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2073,7 +1966,7 @@ widget W {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2117,7 +2010,7 @@ widget App {
 "#;
         // Create parser with UI scenario enabled
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2168,7 +2061,7 @@ widget T {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let ast = crate::UiCode(parser.parse_domain(&crate::UiDialect).expect("parse"));
         let mut variants = vec![];
@@ -2206,7 +2099,7 @@ widget Test {
 "#;
         // Create parser with UI scenario enabled
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2238,7 +2131,7 @@ widget Test {
         // h1 "Title" → h1 (text: "Title")
         let code = r#"widget Test { view { col { h1 "ContextMenu" } } }"#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result.is_ok());
@@ -2266,7 +2159,7 @@ widget Test {
         // text "content" creates a text element with primary prop
         let code = r#"widget Test { view { col { text "Hello World" } } }"#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result.is_ok());
@@ -2295,7 +2188,7 @@ widget Test {
         // String with em dash and other special characters should work
         let code = r#"widget Test { view { text "Displays a menu — such as a set of actions" } }"#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result.is_ok());
@@ -2308,7 +2201,7 @@ widget Test {
         let code =
             r#"widget Test { view { button "Click me" (class: "btn") { onclick: .Test } } }"#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result.is_ok());
@@ -2339,7 +2232,7 @@ widget Test {
         // Test: `> "text"` should be parsed as element with tag ">" and no primary prop
         let code = r#"widget Test { view { col { > "Hello" } } }"#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2374,7 +2267,7 @@ widget Test {
         // Verify the correct pipe syntax works for text
         let code = r#"widget Test { view { col { | "Hello" } } }"#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result.is_ok(), "Pipe syntax should work for text nodes");
@@ -2405,7 +2298,7 @@ widget Counter {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2469,7 +2362,7 @@ widget Test {
 
         // Test mutable field
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(mutable_code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result.is_ok());
@@ -2483,7 +2376,7 @@ widget Test {
 
         // Test immutable field (default)
         let session2 =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser2 = Parser::from(immutable_code).with_session(session2);
         let result2 = parser2.parse_domain(&crate::UiDialect).map(UiCode);
         assert!(result2.is_ok());
@@ -2513,7 +2406,7 @@ widget Shell {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
 
@@ -2574,7 +2467,7 @@ store S {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let result = parser.parse_domain(&crate::UiDialect).map(UiCode);
         let ast = result.expect("full shell_store msg should parse");
@@ -2625,7 +2518,7 @@ widget W {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let ast = crate::UiCode(
             parser
@@ -2652,7 +2545,7 @@ store S {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let ast = UiCode(
             parser
@@ -2670,7 +2563,7 @@ widget W {
 }
 "#;
         let session2 =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser2 = Parser::from(code2).with_session(session2);
         let _ = UiCode(
             parser2
@@ -2688,8 +2581,8 @@ widget W {
     fn test_on_handler_multi_param_binding() {
         setup();
         fn handler_params(code: &str) -> Vec<String> {
-            let session = auto_lang_core::session::CompilerSession::new(
-                auto_lang_core::session::Scenario::UI,
+            let session = auto_host_runtime::session::CompilerSession::new(
+                auto_host_runtime::session::Scenario::UI,
             );
             let mut parser = Parser::from(code).with_session(session);
             let ast = crate::UiCode(
@@ -2779,7 +2672,7 @@ widget Counter {
 }
 "#;
         let session =
-            auto_lang_core::session::CompilerSession::new(auto_lang_core::session::Scenario::UI);
+            auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
         let mut parser = Parser::from(code).with_session(session);
         let ast = UiCode(
             parser
@@ -2836,7 +2729,7 @@ pub style brand_btn = "bg-brand text-white"
 style = 123
 "#;
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let code_ast = UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -3073,7 +2966,7 @@ style = 123
             "}"
         );
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = crate::UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -3103,7 +2996,7 @@ style = 123
   }
 }";
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = crate::UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -3128,7 +3021,7 @@ style = 123
   }
 }";
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         let ast = crate::UiCode(
             parser
                 .parse_domain(&crate::UiDialect)
@@ -3153,7 +3046,7 @@ style = 123
   }
 }";
         let mut parser =
-            Parser::from(code).with_session(auto_lang_core::session::CompilerSession::ui());
+            Parser::from(code).with_session(auto_host_runtime::session::CompilerSession::ui());
         assert!(
             parser.parse_domain(&crate::UiDialect).is_err(),
             "non-memo outlet header must error"

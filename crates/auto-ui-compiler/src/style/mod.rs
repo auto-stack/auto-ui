@@ -1053,9 +1053,9 @@ mod plan095_tests {
             matches!(Color::from_css("rgba(59,130,246,0.12)"), Ok(Color::Rgba { a, .. } ) if a > 0 && a < 40)
         );
     }
-    use auto_lang_core::ast::Expr;
-    use auto_lang_core::parser::Parser;
-    use auto_lang_core::session::CompilerSession;
+    use auto_ui_dialect::ir::Expr;
+    use auto_ui_dialect::UiParser as Parser;
+    use auto_host_runtime::session::CompilerSession;
 
     /// PLAN-814 R3-05：T-02 大迁移时被丢的回归（203e2ce91 在册，V-05
     /// 勘误——测 design_tokens 配方注册与 aura 提取集成，归属

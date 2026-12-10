@@ -211,7 +211,7 @@ fn runtime_no_span_and_managed_region_never_map() {
     let closure = map.closure_sources(closure_dir).unwrap();
 
     // runtime 无 span 错误：映射层在场也不编造。
-    let no_span = auto_lang_core::error::AutoError::Msg("runtime boom".into());
+    let no_span = auto_diagnostics::error::AutoError::Msg("runtime boom".into());
     let d = snap.sdk_diagnostic_mapped("runtime", &no_span, Some(&map), Some(&closure));
     assert!(
         d.contains("SDK supplied no mapped line"),
@@ -225,8 +225,8 @@ fn runtime_no_span_and_managed_region_never_map() {
         .iter()
         .find(|r| r.file != "world.at")
         .expect("a managed region exists");
-    let managed = auto_lang_core::error::AutoError::MsgWithSource(
-        auto_lang_core::error::MsgWithSource {
+    let managed = auto_diagnostics::error::AutoError::MsgWithSource(
+        auto_diagnostics::error::MsgWithSource {
             source: miette::NamedSource::new("<script>", snap.source.clone()),
             message: "managed failure".into(),
             span: miette::SourceSpan::new(
@@ -312,7 +312,7 @@ fn fake_line_text_and_multi_occurrence_symbol_never_map() {
     let closure = map.closure_sources(closure_dir).unwrap();
 
     // ① 伪造行号文本 + 无 span → 原样回退，不产生 mapped 前缀。
-    let fake = auto_lang_core::error::AutoError::Msg(
+    let fake = auto_diagnostics::error::AutoError::Msg(
         "failure at main.at:3:1 (reported by plugin)".into(),
     );
     let d = snap.sdk_diagnostic_mapped("runtime", &fake, Some(&map), Some(&closure));
@@ -369,8 +369,8 @@ fn mapped_diagnostic_truncates_at_8kib() {
         .unwrap();
     let sym = WORLD[seg.start..seg.end].find("absent_helper").unwrap() + seg.start;
     let big = "x".repeat(20 * 1024);
-    let err = auto_lang_core::error::AutoError::MsgWithSource(
-        auto_lang_core::error::MsgWithSource {
+    let err = auto_diagnostics::error::AutoError::MsgWithSource(
+        auto_diagnostics::error::MsgWithSource {
             source: miette::NamedSource::new("<script>", snap.source.clone()),
             message: format!("Undefined symbol: absent_helper in module <main>: {big}"),
             span: miette::SourceSpan::new((region.start + sym).into(), 1usize.into()),

@@ -8,8 +8,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use auto_lang_core::database::{UIArtifact, UIBackend, UICache};
-use auto_lang_core::Parser;
+use auto_host_runtime::database::{UIArtifact, UIBackend, UICache};
+use auto_ui_dialect::UiParser as Parser;
 use auto_ui_compiler::ui_gen::jet::{JetGenerator, JetProjectConfig, ProjectGenerator};
 use auto_ui_compiler::ui_gen::BackendGenerator;
 use colored::Colorize;
@@ -365,7 +365,7 @@ impl JetProject {
 
         // Load cache
         // 生成器源 + UI AST schema 身份在 cache load/dirty 判定前注入。
-        auto_lang_core::database::set_generator_fingerprint(
+        auto_host_runtime::database::set_generator_fingerprint(
             auto_ui_compiler::ui_cache_fingerprint(),
         );
         let mut cache = UICache::load(root_dir);
@@ -615,7 +615,7 @@ impl JetProject {
             .map_err(|e| format!("Failed to read {}: {}", at_path.display(), e))?;
 
         // Parse with UI scenario
-        use auto_lang_core::session::CompilerSession;
+        use auto_host_runtime::session::CompilerSession;
         let session = CompilerSession::ui().with_backend("jet");
         let mut parser = Parser::from(code.as_str());
         parser = parser.with_session(session);
@@ -629,7 +629,7 @@ impl JetProject {
         let mut widgets = Vec::new();
         for stmt in ast.domain_stmts() {
             if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
-                let aura_widget = auto_ui_compiler::aura::extract_widget_from_decl(widget_decl)
+                let aura_widget = auto_ui_compiler::aura::extract_widget_from_decl(&widget_decl)
                     .map_err(|e| e.to_string())?;
                 widgets.push(aura_widget);
             }

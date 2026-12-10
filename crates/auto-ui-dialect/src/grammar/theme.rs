@@ -12,9 +12,9 @@
 
 use crate::ast::ThemeDataDecl;
 use crate::UiStmt;
-use auto_parser_api::error::AutoResult;
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use auto_diagnostics::error::AutoResult;
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 /// 解析 `theme <Name> = <expr>`（`pub` 前缀已由 dialect pub 臂消费）。
 /// 非 `theme Name =` 形态回退 `Ok(None)`（调用方恢复/走 Core 解析）。

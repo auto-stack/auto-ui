@@ -4166,7 +4166,7 @@ widget Browser {
 
 #[test]
 fn checked_file_manager_preferences_restore_and_save_committed_state() {
-    use auto_lang_core::host_runtime::storage::{
+    use auto_host_runtime::host_runtime::storage::{
         storage_host_publish, storage_host_read_fresh, storage_raw_remove,
     };
     use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
@@ -4239,7 +4239,7 @@ fn checked_file_manager_preferences_restore_and_save_committed_state() {
 
 #[test]
 fn original_file_action_handlers_use_the_scoped_file_session() {
-    use auto_lang_core::file_session::FileWritePermissions;
+    use auto_host_runtime::file_session::FileWritePermissions;
     use auto_ui_runtime::ui::{ace_node_desktop::StepOutcome, ace_state_bridge::AceStateValue};
 
     let original = include_str!("../../../examples/ui/027-file-manager/src/front/app.at");
@@ -4732,7 +4732,7 @@ fn checked_file_open_rejects_forged_replies_and_released_mounts() {
 
 #[test]
 fn checked_file_mutation_commits_only_a_live_authorized_event() {
-    use auto_lang_core::file_session::FileWritePermissions;
+    use auto_host_runtime::file_session::FileWritePermissions;
     use auto_ui_runtime::ui::{ace_node_desktop::StepOutcome, ace_state_bridge::AceStateValue};
 
     let source = r#"widget FileAction {

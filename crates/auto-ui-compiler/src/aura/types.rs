@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 // Re-export Type from ast for convenience
-pub use auto_lang_core::ast::Type;
+pub use auto_ui_dialect::ir::Type;
 use auto_ui_dialect::{ExtImport, RouteDef, RoutesBlock};
 
 /// An opt-in model field containing the caller's supplied named slots as JSON.
@@ -88,7 +88,7 @@ pub struct AuraWidget {
     /// PLAN-031 F-03：widget 级 `design { … }` 的原始条目（theme/mode 等）。
     /// 此前只在 VM 侧经线程局部读取，Vue 生成器拿不到；随 widget 携带后，
     /// 生成器可把 `design.theme`/`design.mode` 投影为组件内的 computed。
-    pub design: Vec<(String, auto_lang_core::ast::Expr)>,
+    pub design: Vec<(String, auto_ui_dialect::ir::Expr)>,
 
     /// Event handlers: mapped by event pattern (e.g., "Msg::Inc")
     pub handlers: std::collections::BTreeMap<String, LogicPayload>,
@@ -280,8 +280,8 @@ impl AuraWidget {
 /// fills (`slot(name: "x") { … }`) against widget-view outlets.
 pub fn slot_element_name(props: &HashMap<String, AuraPropValue>) -> String {
     match props.get("name") {
-        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => s.to_string(),
-        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(s))) => s.to_string(),
+        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => s.to_string(),
+        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(s))) => s.to_string(),
         _ => String::new(),
     }
 }
@@ -305,8 +305,8 @@ impl SlotOutlets {
 /// named fill with a field or other expression in its own scope.
 pub fn slot_outlet_name_expr(
     props: &HashMap<String, AuraPropValue>,
-) -> Option<&auto_lang_core::ast::Expr> {
-    use auto_lang_core::ast::Expr;
+) -> Option<&auto_ui_dialect::ir::Expr> {
+    use auto_ui_dialect::ir::Expr;
     match props.get("name") {
         Some(AuraPropValue::Expr(expr @ Expr::Ident(name))) if name.starts_with('.') => Some(expr),
         Some(AuraPropValue::Expr(Expr::Str(_) | Expr::Ident(_))) => None,
@@ -520,7 +520,7 @@ pub struct AuraModuleFn {
     /// TS return type ("" for no return value / unit).
     pub ret_ts: String,
     /// Raw AST body statements (transpiled via the ts_adapter).
-    pub body: Vec<auto_lang_core::ast::Stmt>,
+    pub body: Vec<auto_ui_dialect::ir::Stmt>,
 }
 
 /// Plan 028 F9: an `on stream sse(url[, "event"])` subscription in a store's
@@ -763,7 +763,7 @@ pub struct AuraStateDef {
     pub type_info: Type,
 
     /// Initial value expression
-    pub initial: auto_lang_core::ast::Expr,
+    pub initial: auto_ui_dialect::ir::Expr,
 
     /// Decorators for state management (e.g., @Consume, @Provide)
     pub decorators: Vec<AuraDecorator>,
@@ -779,7 +779,7 @@ pub struct AuraProp {
     pub type_info: Type,
 
     /// Default value (if any)
-    pub default: Option<auto_lang_core::ast::Expr>,
+    pub default: Option<auto_ui_dialect::ir::Expr>,
 }
 
 // ============================================================================
@@ -793,7 +793,7 @@ pub struct AuraComputed {
     pub name: String,
 
     /// Computation expression
-    pub expr: auto_lang_core::ast::Expr,
+    pub expr: auto_ui_dialect::ir::Expr,
 }
 
 // ============================================================================
@@ -894,7 +894,7 @@ pub fn aura_events_get_base<'a>(
 #[derive(Debug, Clone)]
 pub enum AuraPropValue {
     /// Regular expression value
-    Expr(auto_lang_core::ast::Expr),
+    Expr(auto_ui_dialect::ir::Expr),
 
     /// Style binding: { completed: todo.done }
     StyleBinding(Vec<AuraStyleBinding>),
@@ -907,7 +907,7 @@ pub struct AuraStyleBinding {
     pub style_name: String,
 
     /// Condition expression
-    pub condition: auto_lang_core::ast::Expr,
+    pub condition: auto_ui_dialect::ir::Expr,
 }
 
 /// View node: element or text
@@ -951,7 +951,7 @@ pub enum AuraNode {
         /// PLAN-046: optional keyed-for clause expression (`key: .id`).
         /// Evaluated per item with loop bindings active; `None` = keyless
         /// loop, item evaluation unchanged.
-        key_expr: Option<auto_lang_core::ast::Expr>,
+        key_expr: Option<auto_ui_dialect::ir::Expr>,
 
         /// Loop body nodes
         body: Vec<AuraNode>,
@@ -987,7 +987,7 @@ pub enum AuraNode {
         name: String,
 
         /// Properties passed to component (Vec preserves insertion order)
-        props: Vec<(String, auto_lang_core::ast::Expr)>,
+        props: Vec<(String, auto_ui_dialect::ir::Expr)>,
 
         /// Event handlers
         events: HashMap<String, AuraEvent>,
@@ -1019,7 +1019,7 @@ pub enum AuraNode {
     /// 全同才命中复用。
     MemoBlock {
         /// Declared dependency expressions (value-fingerprinted per check)
-        deps: Vec<auto_lang_core::ast::Expr>,
+        deps: Vec<auto_ui_dialect::ir::Expr>,
 
         /// Pure-deps trust mode (staleness risk borne by the corpus author)
         exact: bool,
@@ -1092,7 +1092,7 @@ impl AuraNode {
     }
 
     /// Add a prop
-    pub fn with_prop(mut self, key: impl Into<String>, value: auto_lang_core::ast::Expr) -> Self {
+    pub fn with_prop(mut self, key: impl Into<String>, value: auto_ui_dialect::ir::Expr) -> Self {
         if let AuraNode::Element { props, .. } = &mut self {
             props.insert(key.into(), AuraPropValue::Expr(value));
         }
@@ -1136,7 +1136,7 @@ pub enum LogicPayload {
     /// Original AutoLang AST statements for handler bodies.
     /// This is the only payload variant produced by extract_on_block.
     /// Consumed by: Vue (ts_adapter), Rust (ast_stmt_to_rust), Jet/Ark (TODO stubs).
-    AstStmts(Vec<auto_lang_core::ast::Stmt>),
+    AstStmts(Vec<auto_ui_dialect::ir::Stmt>),
 
     /// Bytecode for AutoVM dynamic execution (GPUI)
     /// Pre-compiled bytecode that can be executed at runtime
@@ -1148,7 +1148,7 @@ pub enum LogicPayload {
 // ============================================================================
 
 // PR-5: AuraStmt / AuraUpdateOp removed — handlers now use LogicPayload::AstStmts
-// (base auto_lang_core::ast::Stmt) exclusively. See docs/design/dialect-extension-diagnosis.md §6.4.
+// (base auto_ui_dialect::ir::Stmt) exclusively. See docs/design/dialect-extension-diagnosis.md §6.4.
 
 // ============================================================================
 // AURA Module
@@ -1217,7 +1217,7 @@ mod tests {
     #[test]
     fn test_aura_node_element() {
         let node = AuraNode::element("col")
-            .with_prop("gap", auto_lang_core::ast::Expr::Int(16))
+            .with_prop("gap", auto_ui_dialect::ir::Expr::Int(16))
             .with_child(AuraNode::text("Hello"));
 
         match node {
@@ -1252,7 +1252,7 @@ mod tests {
         let state = AuraStateDef {
             name: "count".to_string(),
             type_info: Type::Int,
-            initial: auto_lang_core::ast::Expr::Int(0),
+            initial: auto_ui_dialect::ir::Expr::Int(0),
             decorators: vec![],
         };
 
@@ -1292,7 +1292,7 @@ mod tests {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             computed: vec![],
@@ -1400,7 +1400,7 @@ mod tests {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             computed: vec![],

@@ -17,7 +17,7 @@
 //! 读取沿受信 character3d/1 与 runtime_camera3d/1 单元）。相机 target/
 //! 重复注册/预算等运行时拒绝仍由受信单元在真实 Run 内执行（V-S03）。
 
-use auto_parser_api::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use auto_ui_dialect::node2d::{Camera3dBlock, PropValue};
 
 use crate::load::{node_of, Project};

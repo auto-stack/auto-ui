@@ -5,10 +5,10 @@
 //! 执行前给出带文件/行号的拒绝：缺模块、错导出、未知实例/属性、
 //! 未声明事件、重复定义。Rust 不实现任何玩法规则。
 
-use auto_lang_core::parser::Parser;
-use auto_lang_core::use_scanner::UseStatement;
-use auto_parser_api::ast::{Expr, Stmt};
-use auto_parser_api::{CompilerSession, DomainStmt, Scenario};
+use auto_host_runtime::session::{CompilerSession, Scenario};
+use auto_host_runtime::use_scanner::UseStatement;
+use auto_ui_dialect::ir::{Expr, Stmt};
+use auto_ui_dialect::{DomainStmt, UiParser as Parser};
 use auto_ui_dialect::node2d::{Node2DStmt, NodeDecl, PropValue, View2dElement};
 use auto_ui_dialect::{ModelBlock, MsgDecl};
 use std::collections::BTreeMap;
@@ -309,7 +309,7 @@ fn resource_from_store(
 /// 亦具名拒绝（不静默回退）。
 fn resource_from_store_glb(
     name: &str,
-    args: &[auto_parser_api::ast::Arg],
+    args: &[auto_ui_dialect::ir::Arg],
     base: &Path,
 ) -> Result<Option<ResourceDef>, ProjectError> {
     let err = |message: String| ProjectError {
@@ -321,7 +321,7 @@ fn resource_from_store_glb(
         return Ok(None);
     }
     let file = match &args[0] {
-        auto_parser_api::ast::Arg::Pos(Expr::Str(s)) => s.to_string(),
+        auto_ui_dialect::ir::Arg::Pos(Expr::Str(s)) => s.to_string(),
         _ => return Ok(None),
     };
     if !file.to_ascii_lowercase().ends_with(".glb") {
@@ -362,7 +362,7 @@ fn resource_from_store_present3d(
     name: &str,
     label: &str,
     animated: bool,
-    args: &[auto_parser_api::ast::Arg],
+    args: &[auto_ui_dialect::ir::Arg],
     base: &Path,
 ) -> Result<Option<ResourceDef>, ProjectError> {
     let err = |message: String| ProjectError {
@@ -374,7 +374,7 @@ fn resource_from_store_present3d(
         return Ok(None);
     }
     let file = match &args[0] {
-        auto_parser_api::ast::Arg::Pos(Expr::Str(s)) => s.to_string(),
+        auto_ui_dialect::ir::Arg::Pos(Expr::Str(s)) => s.to_string(),
         _ => return Ok(None),
     };
     if !file.to_ascii_lowercase().ends_with(".glb") {
@@ -419,13 +419,13 @@ fn resource_from_store_present3d(
 fn resource_from_store_legacy(
     name: &str,
     ctor: &str,
-    args: &[auto_parser_api::ast::Arg],
+    args: &[auto_ui_dialect::ir::Arg],
 ) -> Option<ResourceDef> {
     let nums: Vec<f64> = args
         .iter()
         .map(|a| match a {
-            auto_parser_api::ast::Arg::Pos(Expr::Float(v, _)) => Some(*v),
-            auto_parser_api::ast::Arg::Pos(Expr::Int(v)) => Some(*v as f64),
+            auto_ui_dialect::ir::Arg::Pos(Expr::Float(v, _)) => Some(*v),
+            auto_ui_dialect::ir::Arg::Pos(Expr::Int(v)) => Some(*v as f64),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -445,7 +445,7 @@ fn resource_from_store_legacy(
 /// PLAN-022：`image2d.png("file.png")` —— 缺文件/坏签名具名拒绝。
 fn resource_from_store_png(
     name: &str,
-    args: &[auto_parser_api::ast::Arg],
+    args: &[auto_ui_dialect::ir::Arg],
     base: &Path,
 ) -> Result<Option<ResourceDef>, ProjectError> {
     let err = |message: String| ProjectError {
@@ -457,7 +457,7 @@ fn resource_from_store_png(
         return Ok(None);
     }
     let file = match &args[0] {
-        auto_parser_api::ast::Arg::Pos(Expr::Str(s)) => s.to_string(),
+        auto_ui_dialect::ir::Arg::Pos(Expr::Str(s)) => s.to_string(),
         _ => return Ok(None),
     };
     let path = base.join(&file);
@@ -487,12 +487,12 @@ fn resource_from_store_png(
 }
 
 /// PLAN-022：`frame2d.at(resources.<img>, x, y, w, h)`。
-fn resource_from_store_at(name: &str, args: &[auto_parser_api::ast::Arg]) -> Option<ResourceDef> {
+fn resource_from_store_at(name: &str, args: &[auto_ui_dialect::ir::Arg]) -> Option<ResourceDef> {
     if args.len() != 5 {
         return None;
     }
     let image = match &args[0] {
-        auto_parser_api::ast::Arg::Pos(Expr::Dot(outer, m)) => {
+        auto_ui_dialect::ir::Arg::Pos(Expr::Dot(outer, m)) => {
             if matches!(&**outer, Expr::Ident(b) if b == "resources") {
                 m.to_string()
             } else {
@@ -504,7 +504,7 @@ fn resource_from_store_at(name: &str, args: &[auto_parser_api::ast::Arg]) -> Opt
     let nums: Vec<u32> = args[1..5]
         .iter()
         .map(|a| match a {
-            auto_parser_api::ast::Arg::Pos(Expr::Int(v)) if *v >= 0 => Some(*v as u32),
+            auto_ui_dialect::ir::Arg::Pos(Expr::Int(v)) if *v >= 0 => Some(*v as u32),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -522,7 +522,7 @@ fn resource_from_store_at(name: &str, args: &[auto_parser_api::ast::Arg]) -> Opt
 fn resource_from_store_sprites(
     name: &str,
     ctor: &str,
-    args: &[auto_parser_api::ast::Arg],
+    args: &[auto_ui_dialect::ir::Arg],
     base: &Path,
 ) -> Option<ResourceDef> {
     let kind = match ctor {
@@ -530,7 +530,7 @@ fn resource_from_store_sprites(
         // driver 资源服务；生成器只读 IHDR 元数据）。
         "png" if args.len() == 1 => {
             let file = match &args[0] {
-                auto_parser_api::ast::Arg::Pos(Expr::Str(s)) => s.to_string(),
+                auto_ui_dialect::ir::Arg::Pos(Expr::Str(s)) => s.to_string(),
                 _ => return None,
             };
             let path = base.join(&file);
@@ -547,7 +547,7 @@ fn resource_from_store_sprites(
         // 具名帧表项，rect 整数像素；边界关系在 lower 层按 IHDR 尺寸核。
         "at" if args.len() == 5 => {
             let image = match &args[0] {
-                auto_parser_api::ast::Arg::Pos(Expr::Dot(outer, m)) => {
+                auto_ui_dialect::ir::Arg::Pos(Expr::Dot(outer, m)) => {
                     if matches!(&**outer, Expr::Ident(b) if b == "resources") {
                         m.to_string()
                     } else {
@@ -559,7 +559,7 @@ fn resource_from_store_sprites(
             let nums: Vec<u32> = args[1..5]
                 .iter()
                 .map(|a| match a {
-                    auto_parser_api::ast::Arg::Pos(Expr::Int(v)) if *v >= 0 => Some(*v as u32),
+                    auto_ui_dialect::ir::Arg::Pos(Expr::Int(v)) if *v >= 0 => Some(*v as u32),
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -1071,11 +1071,11 @@ pub fn resolve_instance_props(
             }
         };
         match pty {
-            auto_parser_api::ast::Type::Unknown if pname == "on_collect" => {
+            auto_ui_dialect::ir::Type::Unknown if pname == "on_collect" => {
                 // 事件端口不在数值表内；由绑定表承载。
                 continue;
             }
-            auto_parser_api::ast::Type::Unknown if pname == "target" => {
+            auto_ui_dialect::ir::Type::Unknown if pname == "target" => {
                 // actor 引用由实例图承载。
                 continue;
             }

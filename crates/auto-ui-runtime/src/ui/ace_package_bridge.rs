@@ -39,7 +39,7 @@ mod todo_service;
 pub use frame::{PackageAction, PackageFrame, PackageViewport};
 pub(crate) use file_dialog_io::CheckedFileDialogIo;
 pub(crate) use frame::{MediaKey, PackageFocusNotice, PackageQueuedAction};
-use auto_lang_core::file_session::{FileSession, FileWritePermissions};
+use auto_host_runtime::file_session::{FileSession, FileWritePermissions};
 use file_directory::FileDirectoryBinding;
 use file_mutation::{FileMutationBinding, MutationRequest};
 use file_open::FileOpenBinding;

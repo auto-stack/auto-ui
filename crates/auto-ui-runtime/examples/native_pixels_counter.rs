@@ -50,7 +50,7 @@ impl Component for NativeCounter {
 }
 
 fn main() {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
     let pipe = std::env::var(PIPE_ENV).expect("env AUTO_020_NATIVE_PIXELS_PIPE");
     let end = transport::connect(&pipe, 10_000).expect("connect");

@@ -110,10 +110,10 @@ use super::{BackendGenerator, GenError, GenResult, WidgetRegistry};
 /// used to key the fallback v-for wrapper div (container-level keys are fine
 /// on vue but kill the vm subtree, so keys live on branch-first texts).
 /// Dot 链扁平化:a.b.c(根须为 Ident;否则 None)。
-fn dot_chain_path(expr: &auto_lang_core::ast::Expr) -> Option<String> {
+fn dot_chain_path(expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
     match expr {
-        auto_lang_core::ast::Expr::Ident(n) => Some(n.to_string()),
-        auto_lang_core::ast::Expr::Dot(inner, name) => {
+        auto_ui_dialect::ir::Expr::Ident(n) => Some(n.to_string()),
+        auto_ui_dialect::ir::Expr::Dot(inner, name) => {
             Some(format!("{}.{}", dot_chain_path(inner)?, name))
         }
         _ => None,
@@ -157,16 +157,16 @@ fn find_loop_child_key(body: &[AuraNode]) -> Option<String> {
             } => {
                 for (k, v) in props {
                     if k == "key" {
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(n)) = v {
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(n)) = v {
                             return Some(n.to_string());
                         }
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(sv)) = v {
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(sv)) = v {
                             return Some(sv.to_string());
                         }
                         // key: e.key — Dot field access (Plan 008)
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(inner, name)) = v
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(inner, name)) = v
                         {
-                            if let auto_lang_core::ast::Expr::Ident(base) = inner.as_ref() {
+                            if let auto_ui_dialect::ir::Expr::Ident(base) = inner.as_ref() {
                                 return Some(format!("{}.{}", base, name));
                             }
                             // Plan 041a(musk 041 Phase 5 R006 收口): 嵌套 Dot
@@ -207,10 +207,10 @@ fn find_loop_child_key(body: &[AuraNode]) -> Option<String> {
             AuraNode::Element { props, .. } => {
                 for (k, v) in props {
                     if k == "key" {
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(n)) = v {
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(n)) = v {
                             return Some(n.to_string());
                         }
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(sv)) = v {
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(sv)) = v {
                             return Some(sv.to_string());
                         }
                     }
@@ -220,10 +220,10 @@ fn find_loop_child_key(body: &[AuraNode]) -> Option<String> {
             AuraNode::Component { props, .. } => {
                 for (k, v) in props {
                     if k == "key" {
-                        if let auto_lang_core::ast::Expr::Ident(n) = v {
+                        if let auto_ui_dialect::ir::Expr::Ident(n) = v {
                             return Some(n.to_string());
                         }
-                        if let auto_lang_core::ast::Expr::Str(sv) = v {
+                        if let auto_ui_dialect::ir::Expr::Str(sv) = v {
                             return Some(sv.to_string());
                         }
                     }
@@ -429,7 +429,7 @@ pub struct VueGenerator {
 
     /// PLAN-031 F-03：本 widget 的 `design { … }` 条目（theme/mode 等），
     /// 供生成器把 design 表达式投影为组件内 computed（此前只有保留名约定）。
-    design_entries: Vec<(String, auto_lang_core::ast::Expr)>,
+    design_entries: Vec<(String, auto_ui_dialect::ir::Expr)>,
 
     /// PLAN-031 T-03：widget 模板根是否已挂 `ref="__autoThemeRoot"`——
     /// 主题/强调色运行时据此把 CSS vars 写到本 App 容器子树（多 App 同
@@ -764,7 +764,7 @@ pub struct VueGenerator {
     /// Plan 426: current widget's setup statements (stashed in generate_sfc
     /// for generate_script — the generator methods receive the widget
     /// piecemeal).
-    current_setup_stmts: Option<Vec<auto_lang_core::ast::Stmt>>,
+    current_setup_stmts: Option<Vec<auto_ui_dialect::ir::Stmt>>,
     /// Plan 451 P2: current widget's `actions {}` block (stashed in
     /// generate_sfc). The `menubar {}`/`toolbar {}` placeholder tags in the
     /// view synthesize their component trees from it.
@@ -787,7 +787,7 @@ pub struct VueGenerator {
     /// computed/handler 体引用的合法入口门(与 vm import_aliases 同口径;
     /// 池内闭包拉取不受此门限)。
     pub use_imported_names: std::collections::HashSet<String>,
-    use_module_records: std::collections::BTreeMap<String, auto_lang_core::ast::TypeDecl>,
+    use_module_records: std::collections::BTreeMap<String, auto_ui_dialect::ir::TypeDecl>,
 }
 
 /// A Vue component declared in a widget-level `use { component: ... }` block.
@@ -1093,7 +1093,7 @@ impl VueGenerator {
 
     pub fn with_use_module_records(
         mut self,
-        records: std::collections::BTreeMap<String, auto_lang_core::ast::TypeDecl>,
+        records: std::collections::BTreeMap<String, auto_ui_dialect::ir::TypeDecl>,
     ) -> Self {
         self.use_module_records = records;
         self
@@ -1201,8 +1201,8 @@ impl VueGenerator {
         // 就把全部 `on_*: msg` prop 计入名册——声明而未调用的 prop 让父侧
         // 名册谎报（`@Delete` 永不发射，真发射名=消息变体 `DeleteBlock`，
         // cap_444_callback_channel_pass_through 的 pass-through 断言红）。
-        fn walk_expr_calls(expr: &auto_lang_core::ast::Expr, calls: &mut Vec<String>) {
-            use auto_lang_core::ast::Expr;
+        fn walk_expr_calls(expr: &auto_ui_dialect::ir::Expr, calls: &mut Vec<String>) {
+            use auto_ui_dialect::ir::Expr;
             match expr {
                 Expr::Call(call) => {
                     if let Some(n) = call.get_name_text_safe() {
@@ -1240,8 +1240,8 @@ impl VueGenerator {
                 _ => {}
             }
         }
-        fn walk_stmt_calls(stmt: &auto_lang_core::ast::Stmt, calls: &mut Vec<String>) {
-            use auto_lang_core::ast::Stmt;
+        fn walk_stmt_calls(stmt: &auto_ui_dialect::ir::Stmt, calls: &mut Vec<String>) {
+            use auto_ui_dialect::ir::Stmt;
             match stmt {
                 Stmt::Expr(e) => walk_expr_calls(e, calls),
                 Stmt::Store(st) => walk_expr_calls(&st.expr, calls),
@@ -1728,7 +1728,7 @@ impl VueGenerator {
     /// Plan 482: prop → attr 片段。字符串字面量 → 静态属性；其余表达式 →
     /// `:key="expr"` 绑定（bound_value_or_warn 通道，保操作符）。
     fn nav_attr_fragment(&self, key: &str, value: &AuraPropValue) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         match value {
             AuraPropValue::Expr(Expr::Str(s)) | AuraPropValue::Expr(Expr::CStr(s)) => Some(
                 format!("{}=\"{}\"", key, Self::escape_html_attr(s.as_str())),
@@ -1868,7 +1868,7 @@ impl VueGenerator {
                         widget.name, name
                     )));
                 }
-                if let auto_lang_core::ast::Stmt::Store(store) = stmt {
+                if let auto_ui_dialect::ir::Stmt::Store(store) = stmt {
                     let name = store.name.as_str();
                     if widget.state_vars.iter().any(|sv| sv.name == name) {
                         return Err(crate::ui_gen::GenError::InvalidStateRef(format!(
@@ -2657,8 +2657,8 @@ widget EditorDemo {
         let src = std::fs::read_to_string(&src_path)
             .map_err(|e| format!("read {}: {}", src_path.display(), e))?;
 
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src)?;
 
         let mut widgets = Vec::new();
@@ -3010,7 +3010,7 @@ widget IconStateLarge {
     /// 生成的 fn 必须标 async 且省略返回注解；纯同步 fn 保持原样。
     #[test]
     fn test_fn_module_async_when_await() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = r#"
 fn sync_fn(x int) int { return x + 1 }
 
@@ -3023,12 +3023,12 @@ fn fetch_things() []Value {
     }
 }
 "#;
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("fn module must parse");
         let fns: Vec<crate::aura::AuraModuleFn> = ast
             .core_stmts()
             .filter_map(|s| match s {
-                auto_lang_core::ast::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
+                auto_ui_dialect::ir::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
                 _ => None,
             })
             .collect();
@@ -3056,7 +3056,7 @@ fn fetch_things() []Value {
     /// platform: → `@/platform/x.vue`、本地 → `@/ext/...`)。
     #[test]
     fn test_fn_module_reexport_component_composable() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = r#"
 use.web format_rel from "./time_fmt.ts"
 use.web component MessageSquare, ListTodo from "lucide-vue-next"
@@ -3068,12 +3068,12 @@ fn rel_time(ts int) str {
     return format_rel(ts)
 }
 "#;
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("port module must parse");
         let fns: Vec<crate::aura::AuraModuleFn> = ast
             .core_stmts()
             .filter_map(|s| match s {
-                auto_lang_core::ast::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
+                auto_ui_dialect::ir::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
                 _ => None,
             })
             .collect();
@@ -3140,17 +3140,17 @@ fn rel_time(ts int) str {
     /// 照常发射 re-export(fns 为空不报错;auto-man 侧同步放宽)。
     #[test]
     fn test_fn_module_pure_forwarding_port() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = r#"
 use.web component MessageSquare, ListTodo from "lucide-vue-next"
 use.web composable useT from "./i18n.ts"
 "#;
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("pure port must parse");
         let fns: Vec<crate::aura::AuraModuleFn> = ast
             .core_stmts()
             .filter_map(|s| match s {
-                auto_lang_core::ast::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
+                auto_ui_dialect::ir::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
                 _ => None,
             })
             .collect();
@@ -3231,7 +3231,7 @@ widget Toolbar {
     /// Plan 029 T17: dom 内建模块转译（主题/快捷键/剪贴板/外链最小 DOM 面）。
     #[test]
     fn test_fn_module_dom_builtins() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = r#"
 fn apply_theme(dark bool) {
     dom.set_dark(dark)
@@ -3261,12 +3261,12 @@ fn new_session() {
     dom.click_first(".sidebar-new-btn")
 }
 "#;
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("dom fn module must parse");
         let fns: Vec<crate::aura::AuraModuleFn> = ast
             .core_stmts()
             .filter_map(|s| match s {
-                auto_lang_core::ast::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
+                auto_ui_dialect::ir::Stmt::Fn(f) => crate::aura::extract_module_fn(f),
                 _ => None,
             })
             .collect();
@@ -3950,7 +3950,7 @@ widget Child(blocks: []Block, on_pick: msg, on_stop: msg) {
         // is what test_msg_prop_signature_and_custom_type_import asserts).
         // The `blocks: Block[]` assertion below locks the post-resolution
         // behavior, so the struct literal stays.
-        use auto_lang_core::ast::{Type, TypeDecl, TypeDeclKind};
+        use auto_ui_dialect::ir::{Type, TypeDecl, TypeDeclKind};
         let user = |name: &str| {
             Type::User(TypeDecl {
                 consts: Vec::new(),
@@ -4015,16 +4015,16 @@ widget Child(blocks: []Block, on_pick: msg, on_stop: msg) {
         let gen = VueGenerator::new();
 
         assert_eq!(
-            gen.expr_to_js(&auto_lang_core::ast::Expr::Int(42)).unwrap(),
+            gen.expr_to_js(&auto_ui_dialect::ir::Expr::Int(42)).unwrap(),
             "42"
         );
         assert_eq!(
-            gen.expr_to_js(&auto_lang_core::ast::Expr::Bool(true))
+            gen.expr_to_js(&auto_ui_dialect::ir::Expr::Bool(true))
                 .unwrap(),
             "true"
         );
         assert_eq!(
-            gen.expr_to_js(&auto_lang_core::ast::Expr::Str("hello".into()))
+            gen.expr_to_js(&auto_ui_dialect::ir::Expr::Str("hello".into()))
                 .unwrap(),
             "'hello'"
         );
@@ -4036,14 +4036,14 @@ widget Child(blocks: []Block, on_pick: msg, on_stop: msg) {
     #[test]
     fn test_as_cast_int_lowers_to_math_trunc() {
         let gen = VueGenerator::new();
-        let cast = |t: auto_lang_core::ast::Type| auto_lang_core::ast::Expr::Cast {
-            expr: Box::new(auto_lang_core::ast::Expr::Float(3.7, "".into())),
+        let cast = |t: auto_ui_dialect::ir::Type| auto_ui_dialect::ir::Expr::Cast {
+            expr: Box::new(auto_ui_dialect::ir::Expr::Float(3.7, "".into())),
             target_type: t,
         };
         for t in [
-            auto_lang_core::ast::Type::Int,
-            auto_lang_core::ast::Type::I64,
-            auto_lang_core::ast::Type::Uint,
+            auto_ui_dialect::ir::Type::Int,
+            auto_ui_dialect::ir::Type::I64,
+            auto_ui_dialect::ir::Type::Uint,
         ] {
             assert_eq!(
                 gen.expr_to_js(&cast(t.clone())).unwrap(),
@@ -4058,18 +4058,18 @@ widget Child(blocks: []Block, on_pick: msg, on_stop: msg) {
         }
         // 浮点目标:JS 原生 f64,直通不截断。
         assert_eq!(
-            gen.expr_to_js(&cast(auto_lang_core::ast::Type::Double))
+            gen.expr_to_js(&cast(auto_ui_dialect::ir::Type::Double))
                 .unwrap(),
             "3.7"
         );
         // 二元内层保持括号:Math.trunc((a / b))。
-        let bin = auto_lang_core::ast::Expr::Cast {
-            expr: Box::new(auto_lang_core::ast::Expr::Bina(
-                Box::new(auto_lang_core::ast::Expr::Ident("a".into())),
+        let bin = auto_ui_dialect::ir::Expr::Cast {
+            expr: Box::new(auto_ui_dialect::ir::Expr::Bina(
+                Box::new(auto_ui_dialect::ir::Expr::Ident("a".into())),
                 auto_val::Op::Div,
-                Box::new(auto_lang_core::ast::Expr::Ident("b".into())),
+                Box::new(auto_ui_dialect::ir::Expr::Ident("b".into())),
             )),
-            target_type: auto_lang_core::ast::Type::Int,
+            target_type: auto_ui_dialect::ir::Type::Int,
         };
         assert_eq!(gen.expr_to_js(&bin).unwrap(), "Math.trunc((a / b))");
     }
@@ -4910,7 +4910,7 @@ widget W {
         // Test button with text
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Click me".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Click me".into())),
         );
         let (attrs, _slot_content, slot_children) =
             gen.generate_shadcn_attrs("button", &props, &events);
@@ -4996,7 +4996,7 @@ widget W {
     /// 逻辑尺寸。
     #[test]
     fn p656_scroll_pane_vue_codegen() {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         // plain: axis 三值 → overflow 类。
         let mut gen = VueGenerator::new();
         let cls = |axis: &str, sb: Option<&str>| {
@@ -5175,7 +5175,7 @@ widget Test {
         let mut props = HashMap::new();
         props.insert(
             "scroll-anchor".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p40".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p40".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("col", &props, &HashMap::new());
         let hits = attrs.iter().filter(|a| a.contains("scroll-anchor")).count();
@@ -5587,7 +5587,7 @@ widget Test {
         // Test scroll area with orientation
         props.insert(
             "orientation".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("vertical".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("vertical".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("scroll", &props, &events);
 
@@ -5603,7 +5603,7 @@ widget Test {
         // Test tabs with default value
         props.insert(
             "default".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("tab1".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("tab1".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("tabs", &props, &events);
 
@@ -5642,11 +5642,11 @@ widget W {
         // Test tab trigger with value and text
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("tab1".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("tab1".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("First Tab".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("First Tab".into())),
         );
         let (attrs, slot_content, _) = gen.generate_shadcn_attrs("tab", &props, &events);
 
@@ -5664,11 +5664,11 @@ widget W {
         // Test card with variant and title
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("outline".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("outline".into())),
         );
         props.insert(
             "title".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Card Title".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Card Title".into())),
         );
         let (attrs, slot_content, _) = gen.generate_shadcn_attrs("card", &props, &events);
 
@@ -5686,7 +5686,7 @@ widget W {
         // Test separator with orientation
         props.insert(
             "orientation".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("vertical".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("vertical".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("divider", &props, &events);
 
@@ -5702,7 +5702,7 @@ widget W {
         // Test decorative separator
         props.insert(
             "decorative".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("divider", &props, &events);
 
@@ -5950,11 +5950,11 @@ widget OverlayDemo {
         // Test tooltip with content and side
         props.insert(
             "content".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Help text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Help text".into())),
         );
         props.insert(
             "side".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("right".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("right".into())),
         );
         let (attrs, slot_content, _) = gen.generate_shadcn_attrs("tooltip", &props, &events);
 
@@ -5972,7 +5972,7 @@ widget OverlayDemo {
         // Test spinner/skeleton
         props.insert(
             "class".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("w-10 h-10".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("w-10 h-10".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("spinner", &props, &events);
 
@@ -6008,7 +6008,7 @@ widget OverlayDemo {
         // Test table
         props.insert(
             "class".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("w-full".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("w-full".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("table", &props, &events);
 
@@ -6024,7 +6024,7 @@ widget OverlayDemo {
         // Test th with colspan
         props.insert(
             "colspan".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(2)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(2)),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("th", &props, &events);
 
@@ -6040,7 +6040,7 @@ widget OverlayDemo {
         // Test tree
         props.insert(
             "class".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("pl-4".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("pl-4".into())),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("tree", &props, &events);
 
@@ -6056,7 +6056,7 @@ widget OverlayDemo {
         // Test tree_item with text
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Node 1".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Node 1".into())),
         );
         let (attrs, slot_content, _) = gen.generate_shadcn_attrs("tree_item", &props, &events);
 
@@ -6117,11 +6117,11 @@ widget W {
         // Test radio with value and label
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("option1".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("option1".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Option 1".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Option 1".into())),
         );
         let (attrs, slot_content, _) = gen.generate_shadcn_attrs("radio", &props, &events);
 
@@ -6139,11 +6139,11 @@ widget W {
         // Test disabled radio
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("option2".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("option2".into())),
         );
         props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
         let (attrs, _, _) = gen.generate_shadcn_attrs("radio", &props, &events);
 
@@ -6422,8 +6422,8 @@ widget Icon(language: str) {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("widget computed with bare ident/call must parse");
 
         let decl = ast
@@ -6740,11 +6740,11 @@ widget App {
     /// (async setup needs a Suspense boundary — registered as future work).
     #[test]
     fn test_plan426_setup_rejects_await() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "widget App {\n    setup {\n        let x = load().wait\n    }\n    view { col { text \"x\" } }\n}\n";
         // PLAN-841: UI sources enter through the explicit domain port;
         // plain parse() no longer carries the UI grammar.
-        let err = auto_lang_core::parser::Parser::from(src)
+        let err = auto_ui_dialect::UiParser::from(src)
             .with_session(session)
             .parse_domain(&auto_ui_dialect::UiDialect)
             .err()
@@ -6904,8 +6904,8 @@ store S {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -7230,8 +7230,8 @@ widget App {
     }
 
     fn gen_sfc_from_widget_src(src: &str) -> String {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -7249,8 +7249,8 @@ widget App {
     /// force-enabled via the explicit builder（不走 env——单进程档串扰，
     /// 见 with_select_markers 注）。
     fn gen_sfc_from_widget_src_markers(src: &str) -> String {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -7379,8 +7379,8 @@ widget SelectMarkers {
     /// compile with `render: "vue"` + shadcn enabled; dialog/input arms only
     /// run in this mode).
     fn gen_sfc_from_widget_src_shadcn(src: &str) -> String {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -9635,8 +9635,8 @@ widget Icon(language: str) {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("widget use block must parse");
         let decl = ast
             .domain_stmts()
@@ -10423,8 +10423,8 @@ widget App {
     /// entries with the right kind/symbols/path (refs for composable).
     #[test]
     fn test_use_web_stmt_four_forms() {
-        use auto_lang_core::ast::Stmt;
-        let session = auto_lang_core::session::CompilerSession::ui();
+        use auto_ui_dialect::ir::Stmt;
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = r#"
 use.web agentAvatarData from "src/front/forge_helpers.at"
 use.web component MessageSquare, ListTodo from "lucide-vue-next"
@@ -10432,7 +10432,7 @@ use.web composable useT from "src/front/composables/useT.ts"
 use.web composable useI18n refs: [locale] from "vue-i18n"
 widget App { view { col { text "x" { } } } }
 "#;
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let entries: Vec<&auto_ui_dialect::ast::ExtImport> = ast
             .domain_stmts()
@@ -10467,14 +10467,14 @@ widget App { view { col { text "x" { } } } }
     /// v-model:key; the same channel fed an expression is a hard error.
     #[test]
     fn test_model_channel_addressing_vmodel() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = r#"
 widget App {
     model { var draft str = "" }
     view { col { BindChild(value: .draft) text .draft { } } }
 }
 "#;
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -10498,14 +10498,14 @@ widget App {
         );
 
         // Non-slot target on the same channel must fail generation.
-        let session2 = auto_lang_core::session::CompilerSession::ui();
+        let session2 = auto_host_runtime::session::CompilerSession::ui();
         let src2 = r#"
 widget App {
     model { var draft str = "" }
     view { col { BindChild(value: .draft + "!") text .draft { } } }
 }
 "#;
-        let mut parser2 = auto_lang_core::parser::Parser::from(src2).with_session(session2);
+        let mut parser2 = auto_ui_dialect::UiParser::from(src2).with_session(session2);
         let ast2 = crate::parse_ui(src2).expect("parse");
         let decl2 = ast2
             .domain_stmts()
@@ -10537,8 +10537,8 @@ widget App {
     }
 
     fn gen_sfc_with_sub_widgets(src: &str, subs: &[&str]) -> String {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -11974,8 +11974,8 @@ store Files {
     /// project type info (the `consume ~Stream<T>` pattern) — so the two SSE
     /// tests below legitimately keep hand-built AuraStore literals.
     fn store_from_src(src: &str) -> crate::aura::AuraStore {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("store source must parse");
         let decl = ast
             .domain_stmts()
@@ -11999,14 +11999,14 @@ store Files {
         // parse path cannot do (extract_store_from_decl leaves both empty;
         // the full build fills them from project type info).
         use crate::aura::{AuraStateDef, AuraStore};
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         use std::collections::HashMap;
 
         let store = AuraStore {
             name: "ShellStore".to_string(),
             state_vars: vec![AuraStateDef {
                 name: "blocks".to_string(),
-                type_info: auto_lang_core::ast::Type::Unknown,
+                type_info: auto_ui_dialect::ir::Type::Unknown,
                 initial: Expr::Array(vec![]),
                 decorators: vec![],
             }],
@@ -12082,14 +12082,14 @@ store Files {
     #[test]
     fn test_store_composable_sse_multi_variant_data_driven() {
         use crate::aura::{AuraStateDef, AuraStore};
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         use std::collections::HashMap;
 
         let store = AuraStore {
             name: "ForgeStore".to_string(),
             state_vars: vec![AuraStateDef {
                 name: "messages".to_string(),
-                type_info: auto_lang_core::ast::Type::Unknown,
+                type_info: auto_ui_dialect::ir::Type::Unknown,
                 initial: Expr::Array(vec![]),
                 decorators: vec![],
             }],
@@ -12574,8 +12574,8 @@ widget CodeView {
     fn gen_sfc_and_warnings(
         src: &str,
     ) -> (String, Vec<crate::ui_gen::validators::ValidationWarning>) {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -13554,9 +13554,9 @@ widget A1Probe {
     /// 命名 facade 上游项。
     #[test]
     fn test_a1_qualified_store_call_emits_facade() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut parser =
-            auto_lang_core::parser::Parser::from(A1_STORE_QUAL_SRC).with_session(session);
+            auto_ui_dialect::UiParser::from(A1_STORE_QUAL_SRC).with_session(session);
         let ast = crate::parse_ui(A1_STORE_QUAL_SRC).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -13690,9 +13690,9 @@ widget App {
     /// regen 布局，此前恒 @/stores → vue-tsc TS2307）。
     #[test]
     fn test_g1_store_import_prefix_configurable() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut parser =
-            auto_lang_core::parser::Parser::from(A1_STORE_QUAL_SRC).with_session(session);
+            auto_ui_dialect::UiParser::from(A1_STORE_QUAL_SRC).with_session(session);
         let ast = crate::parse_ui(A1_STORE_QUAL_SRC).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -14481,9 +14481,9 @@ widget NullProbe {
             env!("CARGO_MANIFEST_DIR"),
             "/../auto-ui-runtime/assets/desktop.at"
         ));
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut parser =
-            auto_lang_core::parser::Parser::from(DESKTOP_SURFACE_AT).with_session(session);
+            auto_ui_dialect::UiParser::from(DESKTOP_SURFACE_AT).with_session(session);
         let ast = crate::parse_ui(DESKTOP_SURFACE_AT).expect("desktop.at 解析");
         let mut widgets = Vec::new();
         for stmt in ast.domain_stmts() {
@@ -14726,8 +14726,8 @@ widget ClickZone {
   }
 }
 ";
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).unwrap();
         let widget = ast
             .domain_stmts()
@@ -14777,8 +14777,8 @@ widget ClickZone {
         let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let src_path = d.join("test/a2vue/002_markdown/input.at");
         let src = std::fs::read_to_string(&src_path).unwrap();
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).unwrap();
         let widget = ast
             .domain_stmts()
@@ -14813,8 +14813,8 @@ widget ClickZone {
         let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let src_path = d.join("test/a2vue/003_fn_call_prop/input.at");
         let src = std::fs::read_to_string(&src_path).unwrap();
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).unwrap();
         let widget = ast
             .domain_stmts()
@@ -14985,8 +14985,8 @@ widget CompWithComposable {
     on { }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).unwrap();
         let widget = ast
             .domain_stmts()
@@ -15399,8 +15399,8 @@ widget TestSpacer {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).unwrap();
         let widget = ast
             .domain_stmts()
@@ -15434,8 +15434,8 @@ widget TestGap {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).unwrap();
         let widget = ast
             .domain_stmts()
@@ -15478,8 +15478,8 @@ widget TestGap {
         module_src: &str,
         imported: &[&str],
     ) -> (String, Vec<crate::ui_gen::validators::ValidationWarning>) {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(widget_src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(widget_src).with_session(session);
         let ast = crate::parse_ui(widget_src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -15494,7 +15494,7 @@ widget TestGap {
         let pool: Vec<crate::aura::AuraModuleFn> = mast
             .core_stmts()
             .filter_map(|s| {
-                if let auto_lang_core::ast::Stmt::Fn(f) = s {
+                if let auto_ui_dialect::ir::Stmt::Fn(f) = s {
                     crate::aura::extract_module_fn(f)
                 } else {
                     None
@@ -16099,14 +16099,14 @@ fn facade_var_for(dep: &str) -> String {
 /// widget 体引用。覆盖 handler/fn 体可能出现的复合表达式形态;未列变体
 /// 走 `_ => {}`(与 ts_adapter 既有 walker 的口径一致)。
 pub(crate) fn collect_called_bare_names_expr(
-    expr: &auto_lang_core::ast::Expr,
+    expr: &auto_ui_dialect::ir::Expr,
     out: &mut std::collections::HashSet<String>,
 ) {
-    use auto_lang_core::ast::Expr;
+    use auto_ui_dialect::ir::Expr;
     match expr {
         Expr::Call(call) => {
-            if let auto_lang_core::ast::Expr::Ident(name)
-            | auto_lang_core::ast::Expr::GenName(name) = call.name.as_ref()
+            if let auto_ui_dialect::ir::Expr::Ident(name)
+            | auto_ui_dialect::ir::Expr::GenName(name) = call.name.as_ref()
             {
                 out.insert(name.to_string());
             }
@@ -16188,7 +16188,7 @@ pub(crate) fn collect_called_bare_names_expr(
 }
 
 fn collect_if_called_names(
-    if_expr: &auto_lang_core::ast::If,
+    if_expr: &auto_ui_dialect::ir::If,
     out: &mut std::collections::HashSet<String>,
 ) {
     for branch in &if_expr.branches {
@@ -16202,10 +16202,10 @@ fn collect_if_called_names(
 
 /// 语句序列的裸名调用收集(handler 体 / helper fn 体共用)。
 pub(crate) fn collect_called_bare_names_stmts(
-    stmts: &[auto_lang_core::ast::Stmt],
+    stmts: &[auto_ui_dialect::ir::Stmt],
     out: &mut std::collections::HashSet<String>,
 ) {
-    use auto_lang_core::ast::Stmt;
+    use auto_ui_dialect::ir::Stmt;
     for stmt in stmts {
         match stmt {
             Stmt::Expr(e) => collect_called_bare_names_expr(e, out),
@@ -16228,17 +16228,17 @@ pub(crate) fn collect_called_bare_names_stmts(
                 collect_called_bare_names_expr(&is.target, out);
                 for branch in &is.branches {
                     match branch {
-                        auto_lang_core::ast::IsBranch::EqBranch(patterns, body) => {
+                        auto_ui_dialect::ir::IsBranch::EqBranch(patterns, body) => {
                             for p in patterns {
                                 collect_called_bare_names_expr(p, out);
                             }
                             collect_called_bare_names_stmts(&body.stmts, out);
                         }
-                        auto_lang_core::ast::IsBranch::IfBranch(cond, body) => {
+                        auto_ui_dialect::ir::IsBranch::IfBranch(cond, body) => {
                             collect_called_bare_names_expr(cond, out);
                             collect_called_bare_names_stmts(&body.stmts, out);
                         }
-                        auto_lang_core::ast::IsBranch::ElseBranch(body) => {
+                        auto_ui_dialect::ir::IsBranch::ElseBranch(body) => {
                             collect_called_bare_names_stmts(&body.stmts, out);
                         }
                     }
@@ -16256,8 +16256,8 @@ pub(crate) fn collect_called_bare_names_stmts(
 /// Plan 522 v1 转译边界预扫描:fn 体含模式匹配(`is`/cover 族)或借用/堆
 /// 语义表达式时不发射(R013 警告 + 回退现状)。返回命中的原因描述。
 /// 纯算术/字符串/列表 fn 不触发 —— 这正是 v1 保证支持的形态。
-fn use_fn_body_unsupported(stmts: &[auto_lang_core::ast::Stmt]) -> Option<&'static str> {
-    use auto_lang_core::ast::{Expr, Stmt};
+fn use_fn_body_unsupported(stmts: &[auto_ui_dialect::ir::Stmt]) -> Option<&'static str> {
+    use auto_ui_dialect::ir::{Expr, Stmt};
 
     fn expr_unsupported(expr: &Expr) -> Option<&'static str> {
         match expr {

@@ -16,8 +16,8 @@ fn main() {
         _ => auto_ui_compiler::ui_gen::vue::VueMode::Shadcn,
     };
     let code = std::fs::read_to_string(&args[1]).expect("read .at");
-    let session = auto_parser_api::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(code.as_str()).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(code.as_str()).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)

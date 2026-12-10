@@ -10,7 +10,7 @@
 //! style pill_danger = pill(bg: "bg-destructive", fg: "text-destructive-foreground")
 //! ```
 
-use auto_lang_core::ast::{Arg, Expr};
+use auto_ui_dialect::ir::{Arg, Expr};
 use auto_ui_dialect::ast::{StyleRecipeDecl, StyleRecipeParam};
 use auto_val::Op;
 use std::collections::{HashMap, HashSet};
@@ -258,7 +258,7 @@ pub fn load_and_validate_style_recipes(
 /// (e.g. `style: chip_on`) parse again exactly as before the grammar-table
 /// retirement; the registry stays owned here.
 pub fn install_recipe_ident_checker() {
-    auto_lang_core::set_external_ident_checker(has_style_recipe);
+    auto_host_runtime::set_external_ident_checker(has_style_recipe);
 }
 
 pub fn prepare_style_recipe_imports(
@@ -268,7 +268,7 @@ pub fn prepare_style_recipe_imports(
     install_recipe_ident_checker();
     let mut imports: Vec<(StyleRecipeDecl, String)> = Vec::new();
     let mut visited = std::collections::HashSet::new();
-    let uses = auto_lang_core::use_scanner::scan_use_statements(code);
+    let uses = auto_host_runtime::use_scanner::scan_use_statements(code);
     collect_style_recipe_imports(base_dir, &uses, &mut visited, &mut imports)?;
 
     clear_style_recipes();
@@ -314,7 +314,7 @@ pub fn load_and_validate_style_recipes_with_imports(
 /// they may name widgets/fns/stores).
 fn collect_style_recipe_imports(
     base_dir: &std::path::Path,
-    uses: &[auto_lang_core::use_scanner::UseStatement],
+    uses: &[auto_host_runtime::use_scanner::UseStatement],
     visited: &mut std::collections::HashSet<std::path::PathBuf>,
     imports: &mut Vec<(StyleRecipeDecl, String)>,
 ) -> Result<(), StyleRecipeError> {
@@ -327,7 +327,7 @@ fn collect_style_recipe_imports(
             continue;
         }
         let module = u.module.clone();
-        let Some(module_path) = auto_lang_core::resolve_module_path(base_dir, &module) else {
+        let Some(module_path) = auto_host_runtime::resolve_module_path(base_dir, &module) else {
             // Module not resolvable from here (may be a facade/external form);
             // its recipes are simply not importable — undefined references
             // surface at desugar time as in the single-unit v1.
@@ -381,7 +381,7 @@ fn collect_style_recipe_imports(
 
         // Transitive: the imported module's own use imports contribute their
         // recipes too (e.g. common.styles re-exporting base tokens).
-        let module_uses = auto_lang_core::use_scanner::scan_use_statements(&code);
+        let module_uses = auto_host_runtime::use_scanner::scan_use_statements(&code);
         let module_dir = module_path
             .parent()
             .unwrap_or(std::path::Path::new("."))
@@ -518,14 +518,14 @@ fn collect_recipe_dependencies(
         Expr::If(if_expr) => {
             for b in &if_expr.branches {
                 for s in &b.body.stmts {
-                    if let auto_lang_core::ast::Stmt::Expr(e) = s {
+                    if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
                         collect_recipe_dependencies(e, params, known_recipes, out)?;
                     }
                 }
             }
             if let Some(eb) = &if_expr.else_ {
                 for s in &eb.stmts {
-                    if let auto_lang_core::ast::Stmt::Expr(e) = s {
+                    if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
                         collect_recipe_dependencies(e, params, known_recipes, out)?;
                     }
                 }
@@ -644,14 +644,14 @@ pub fn desugar_style_expr(expr: &Expr) -> Result<Expr, StyleRecipeError> {
             let mut new_if = if_expr.clone();
             for branch in &mut new_if.branches {
                 for stmt in &mut branch.body.stmts {
-                    if let auto_lang_core::ast::Stmt::Expr(e) = stmt {
+                    if let auto_ui_dialect::ir::Stmt::Expr(e) = stmt {
                         *e = desugar_style_expr(e)?;
                     }
                 }
             }
             if let Some(ref mut else_body) = new_if.else_ {
                 for stmt in &mut else_body.stmts {
-                    if let auto_lang_core::ast::Stmt::Expr(e) = stmt {
+                    if let auto_ui_dialect::ir::Stmt::Expr(e) = stmt {
                         *e = desugar_style_expr(e)?;
                     }
                 }
@@ -688,7 +688,7 @@ pub fn desugar_style_expr(expr: &Expr) -> Result<Expr, StyleRecipeError> {
             for p in &fstr.parts {
                 new_parts.push(desugar_style_expr(p)?);
             }
-            Ok(Expr::FStr(auto_lang_core::ast::fstr::FStr {
+            Ok(Expr::FStr(auto_ui_dialect::ir::fstr::FStr {
                 parts: new_parts,
             }))
         }
@@ -994,14 +994,14 @@ fn collect_strings_from_expr(expr: &Expr, out: &mut Vec<String>) {
         Expr::If(if_expr) => {
             for b in &if_expr.branches {
                 for stmt in &b.body.stmts {
-                    if let auto_lang_core::ast::Stmt::Expr(e) = stmt {
+                    if let auto_ui_dialect::ir::Stmt::Expr(e) = stmt {
                         collect_strings_from_expr(e, out);
                     }
                 }
             }
             if let Some(eb) = &if_expr.else_ {
                 for stmt in &eb.stmts {
-                    if let auto_lang_core::ast::Stmt::Expr(e) = stmt {
+                    if let auto_ui_dialect::ir::Stmt::Expr(e) = stmt {
                         collect_strings_from_expr(e, out);
                     }
                 }
@@ -1014,8 +1014,8 @@ fn collect_strings_from_expr(expr: &Expr, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auto_lang_core::parser::Parser;
-    use auto_lang_core::session::CompilerSession;
+    use auto_ui_dialect::UiParser;
+    use auto_host_runtime::session::CompilerSession;
 
     // ========================================================================
     // PLAN-635: cross-package style recipe imports (use symbol form)

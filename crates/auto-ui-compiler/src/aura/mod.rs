@@ -24,7 +24,7 @@
 //!
 //! ```rust,ignore
 //! use auto_ui_compiler::aura::{AuraWidget, AuraNode, AuraStateDef, AuraMessage, AuraMsgVariant, LogicPayload};
-//! use auto_lang_core::ast::{Type, Expr};
+//! use auto_ui_dialect::ir::{Type, Expr};
 //!
 //! // Create a simple widget
 //! let widget = AuraWidget {

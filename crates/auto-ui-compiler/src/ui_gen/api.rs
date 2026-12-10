@@ -112,7 +112,7 @@ pub fn transpile_vue_aura(source: &str, output_path: Option<&str>) -> Result<Str
 pub fn resolve_stream_endpoints_for_project(root_dir: &str) -> Vec<crate::aura::StreamEndpoint> {
     let root = std::path::Path::new(root_dir);
     // Plan 061:统一契约定位(本地 back/ 或 pac.at back.project 外部后端)
-    let api_file = match auto_lang_core::config::resolve_back_api(root) {
+    let api_file = match auto_ace_config::config::resolve_back_api(root) {
         Some(f) => f,
         None => return Vec::new(),
     };
@@ -477,7 +477,7 @@ fn collect_use_module_actions(
     code: &str,
 ) -> Option<auto_ui_dialect::ast::ActionsBlock> {
     let base_dir = at_path.parent().unwrap_or(std::path::Path::new("."));
-    for use_stmt in auto_lang_core::use_scanner::scan_use_statements(code) {
+    for use_stmt in auto_host_runtime::use_scanner::scan_use_statements(code) {
         if use_stmt.is_c_import || use_stmt.is_rust_import {
             continue;
         }
@@ -515,7 +515,7 @@ fn collect_use_module_actions(
 pub fn collect_store_siblings(at_path: &std::path::Path, code: &str) -> Vec<String> {
     let base_dir = at_path.parent().unwrap_or(std::path::Path::new("."));
     let mut out: Vec<String> = Vec::new();
-    for use_stmt in auto_lang_core::use_scanner::scan_use_statements(code) {
+    for use_stmt in auto_host_runtime::use_scanner::scan_use_statements(code) {
         if use_stmt.is_c_import || use_stmt.is_rust_import {
             continue;
         }
@@ -569,7 +569,7 @@ pub fn collect_use_module_fns(
     let mut fns: Vec<crate::aura::AuraModuleFn> = Vec::new();
     let mut imported_names: Vec<String> = Vec::new();
     let base_dir = at_path.parent().unwrap_or(std::path::Path::new("."));
-    for use_stmt in auto_lang_core::use_scanner::scan_use_statements(code) {
+    for use_stmt in auto_host_runtime::use_scanner::scan_use_statements(code) {
         if use_stmt.is_c_import || use_stmt.is_rust_import || use_stmt.is_python_import {
             continue;
         }
@@ -600,7 +600,7 @@ pub fn collect_use_module_fns(
             continue;
         };
         for stmt in mod_ast.core_stmts() {
-            if let auto_lang_core::ast::Stmt::Fn(fn_decl) = stmt {
+            if let auto_ui_dialect::ir::Stmt::Fn(fn_decl) = stmt {
                 if let Some(mfn) = crate::aura::extract_module_fn(fn_decl) {
                     // 跨模块同名去重:use 顺序先到先得。
                     if !fns.iter().any(|f| f.name == mfn.name) {
@@ -618,10 +618,10 @@ pub fn collect_use_module_fns(
 pub fn collect_use_module_records(
     at_path: &Path,
     code: &str,
-) -> std::collections::BTreeMap<String, auto_lang_core::ast::TypeDecl> {
+) -> std::collections::BTreeMap<String, auto_ui_dialect::ir::TypeDecl> {
     let base_dir = at_path.parent().unwrap_or(Path::new("."));
     let mut records = std::collections::BTreeMap::new();
-    for import in auto_lang_core::use_scanner::scan_use_statements(code) {
+    for import in auto_host_runtime::use_scanner::scan_use_statements(code) {
         if import.items.is_empty() || import.module.starts_with("back.") {
             continue;
         }
@@ -632,7 +632,7 @@ pub fn collect_use_module_records(
         let Ok(source) = std::fs::read_to_string(path) else { continue };
         let Ok(ast) = crate::parse_validated_ui(&source) else { continue };
         let declarations: Vec<_> = ast.core_stmts().filter_map(|stmt| match stmt {
-            auto_lang_core::ast::Stmt::TypeDecl(record) if record.generic_params.is_empty()
+            auto_ui_dialect::ir::Stmt::TypeDecl(record) if record.generic_params.is_empty()
                 && record.parent.is_none() && record.has.is_empty() && !record.members.is_empty() => Some(record),
             _ => None,
         }).collect();
@@ -663,7 +663,7 @@ pub fn validate_ui_file_with_modules(at_path: &Path) -> Result<(), String> {
 fn validate_use_modules(at_path: &Path, code: &str) -> Result<(), String> {
     let base_dir = at_path.parent().unwrap_or(Path::new("."));
     let mut validated = HashSet::new();
-    for use_stmt in auto_lang_core::use_scanner::scan_use_statements(code) {
+    for use_stmt in auto_host_runtime::use_scanner::scan_use_statements(code) {
         if use_stmt.is_c_import || use_stmt.is_rust_import || use_stmt.is_python_import {
             continue;
         }
@@ -787,11 +787,11 @@ pub fn generate_component_from_file(
     opts: ComponentGenOptions,
 ) -> Result<GeneratedComponent, String> {
     // UICache 身份由生成器源与 UI AST schema 组成，在 load/dirty 判定前注入。
-    auto_lang_core::database::set_generator_fingerprint(crate::ui_cache_fingerprint());
+    auto_host_runtime::database::set_generator_fingerprint(crate::ui_cache_fingerprint());
     use crate::aura::extract_store_from_decl;
     use crate::aura::extract_widget_from_decl;
     use crate::ui_gen::{BackendGenerator, VueGenerator, VueMode};
-    use auto_lang_core::session::CompilerSession;
+    use auto_host_runtime::session::CompilerSession;
 
     let code = std::fs::read_to_string(at_path)
         .map_err(|e| format!("Failed to read {}: {}", at_path.display(), e))?;
@@ -833,7 +833,7 @@ pub fn generate_component_from_file(
     // routable 臂同病）。
     {
         if let Ok(raw) = std::fs::read_to_string(at_path) {
-            let scan_text = auto_lang_core::strip_line_block_comments(&raw);
+            let scan_text = auto_host_runtime::strip_line_block_comments(&raw);
             let mut cur = String::new();
             let mut extra: Vec<String> = Vec::new();
             for ch in scan_text.chars() {
@@ -863,7 +863,7 @@ pub fn generate_component_from_file(
 
     // Extract store declarations → generate composables
     // Clear thread-local first to avoid cross-test contamination
-    auto_lang_core::STORE_EXTRA_FILES.with(|cell| {
+    auto_host_runtime::STORE_EXTRA_FILES.with(|cell| {
         cell.borrow_mut().clear();
     });
     let mut store_composables: Vec<(String, String)> = Vec::new();
@@ -874,7 +874,7 @@ pub fn generate_component_from_file(
     let module_fns: Vec<crate::aura::AuraModuleFn> = ast
         .core_stmts()
         .filter_map(|stmt| {
-            if let auto_lang_core::ast::Stmt::Fn(fn_decl) = stmt {
+            if let auto_ui_dialect::ir::Stmt::Fn(fn_decl) = stmt {
                 crate::aura::extract_module_fn(fn_decl)
             } else {
                 None
@@ -912,7 +912,7 @@ pub fn generate_component_from_file(
             // Also stash via thread-local for callers that use STORE_EXTRA_FILES
             //（PLAN-671 ③：stash 复用同一份生成串——主路/线程局部双写路径
             // 字节一致，否则 drain 落盘会覆盖掉池拉取内联体）。
-            auto_lang_core::STORE_EXTRA_FILES.with(|cell| {
+            auto_host_runtime::STORE_EXTRA_FILES.with(|cell| {
                 cell.borrow_mut().push((filename, composable));
             });
         }
@@ -929,7 +929,7 @@ pub fn generate_component_from_file(
             if !already {
                 let ctx_src = AUTO_STORE_CONTEXT_TS;
                 store_composables.push((ctx_path.clone(), ctx_src.to_string()));
-                auto_lang_core::STORE_EXTRA_FILES.with(|cell| {
+                auto_host_runtime::STORE_EXTRA_FILES.with(|cell| {
                     cell.borrow_mut().push((ctx_path, ctx_src.to_string()));
                 });
             }
@@ -1324,7 +1324,7 @@ pub fn extract_api_imports_from_ast(
     let mut imports = Vec::new();
     let mut module_form = false;
     for stmt in ast.core_stmts() {
-        if let auto_lang_core::ast::Stmt::Use(ref use_stmt) = stmt {
+        if let auto_ui_dialect::ir::Stmt::Use(ref use_stmt) = stmt {
             if is_api_use_stmt(use_stmt) {
                 if use_stmt.items.is_empty() {
                     // PLAN-627: 模块形态 `use back.api`（无符号清单）——
@@ -1338,7 +1338,7 @@ pub fn extract_api_imports_from_ast(
     }
     if module_form {
         if let Some(path) = front_at {
-            for name in auto_lang_core::config::api_contract_fn_names_for_front(path) {
+            for name in auto_ace_config::config::api_contract_fn_names_for_front(path) {
                 if !imports.contains(&name) {
                     imports.push(name);
                 }
@@ -1349,7 +1349,7 @@ pub fn extract_api_imports_from_ast(
 }
 
 /// Check if a `use` statement targets `back.api` (same logic as lib.rs::is_api_use_stmt).
-fn is_api_use_stmt(use_stmt: &auto_lang_core::ast::Use) -> bool {
+fn is_api_use_stmt(use_stmt: &auto_ui_dialect::ir::Use) -> bool {
     if use_stmt.paths.len() == 2
         && use_stmt.paths[0].as_str() == "back"
         && use_stmt.paths[1].as_str() == "api"
@@ -1367,7 +1367,7 @@ fn is_api_use_stmt(use_stmt: &auto_lang_core::ast::Use) -> bool {
 fn extract_store_imports_from_ast(ast: &auto_ui_dialect::UiCode) -> Vec<String> {
     let mut deps = Vec::new();
     for stmt in ast.core_stmts() {
-        if let auto_lang_core::ast::Stmt::Use(use_stmt) = stmt {
+        if let auto_ui_dialect::ir::Stmt::Use(use_stmt) = stmt {
             let is_store = use_stmt.paths.len() == 1
                 && (use_stmt.paths[0].as_str() == "store"
                     || use_stmt.paths[0].as_str().contains("store"))
@@ -1516,9 +1516,9 @@ widget App {
 }
 "#;
         use crate::ui_gen::{BackendGenerator, VueGenerator, VueMode};
-        use auto_lang_core::session::CompilerSession;
+        use auto_host_runtime::session::CompilerSession;
         let session = CompilerSession::ui().with_backend("vue");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_validated_ui(src).expect("parse");
         let mut generated = None;
         for stmt in ast.domain_stmts() {
@@ -1995,7 +1995,7 @@ store BetaStore {
 
         // The thread-local (drained by auto-man's incremental path) must hold
         // the same two files.
-        let drained = auto_lang_core::drain_store_extra_files();
+        let drained = auto_host_runtime::drain_store_extra_files();
         let drained_names: Vec<&str> = drained.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(drained_names, names, "thread-local must match return value");
 
@@ -2029,7 +2029,7 @@ widget HostApp {
         std::fs::write(&p1, host_no_block).expect("write host");
         let result = generate_component_from_file(&p1, ComponentGenOptions::default())
             .expect("top-level actions + widget must generate");
-        auto_lang_core::drain_store_extra_files();
+        auto_host_runtime::drain_store_extra_files();
         assert!(
             result.vue_code.contains("'Ctrl+n': ActNew"),
             "same-file top-level actions reach the SFC keymap:\n{}",
@@ -2057,7 +2057,7 @@ widget OwnApp {
         std::fs::write(&p2, host_own).expect("write host with own block");
         let result2 = generate_component_from_file(&p2, ComponentGenOptions::default())
             .expect("widget with own actions must generate");
-        auto_lang_core::drain_store_extra_files();
+        auto_host_runtime::drain_store_extra_files();
         assert!(
             result2.vue_code.contains("'Ctrl+r': ActNew")
                 && !result2.vue_code.contains("top.decoy"),
@@ -2075,7 +2075,7 @@ actions {
         std::fs::write(&p3, actions_only).expect("write actions-only module");
         let result3 = generate_component_from_file(&p3, ComponentGenOptions::default())
             .expect("actions-only file must not error");
-        auto_lang_core::drain_store_extra_files();
+        auto_host_runtime::drain_store_extra_files();
         assert!(result3.vue_code.is_empty() && result3.widgets.is_empty());
 
         // ④ use 引入模块的顶层声明拾取：宿主无自带块、本文件无顶层声明。
@@ -2091,7 +2091,7 @@ widget UseApp {
         std::fs::write(&p4, host_uses).expect("write use host");
         let result4 = generate_component_from_file(&p4, ComponentGenOptions::default())
             .expect("use-module actions merge must generate");
-        auto_lang_core::drain_store_extra_files();
+        auto_host_runtime::drain_store_extra_files();
         assert!(
             result4.vue_code.contains("'Ctrl+m': ActMod"),
             "use'd module actions reach the host SFC keymap:\n{}",
@@ -2124,7 +2124,7 @@ store NotesLikeStore {
 
         let result = generate_component_from_file(&path, ComponentGenOptions::default())
             .expect("store file must generate");
-        auto_lang_core::drain_store_extra_files(); // keep thread-local clean for other tests
+        auto_host_runtime::drain_store_extra_files(); // keep thread-local clean for other tests
 
         // PLAN-041 T-03: store file + context module.
         assert_eq!(result.store_composables.len(), 2);
@@ -2170,7 +2170,7 @@ store TagsStore {
 
         let result = generate_component_from_file(&path, ComponentGenOptions::default())
             .expect("declared all_tags placeholder must still compile");
-        auto_lang_core::drain_store_extra_files();
+        auto_host_runtime::drain_store_extra_files();
 
         let (_, code) = &result.store_composables[0];
         let occurrences = code.matches("get all_tags()").count();
@@ -2232,7 +2232,7 @@ store Cart {
 
         let result = generate_component_from_file(&consumer_path, ComponentGenOptions::default())
             .expect("consumer store must generate");
-        auto_lang_core::drain_store_extra_files(); // keep thread-local clean for other tests
+        auto_host_runtime::drain_store_extra_files(); // keep thread-local clean for other tests
 
         // PLAN-041 T-03: store file + context module.
         assert_eq!(result.store_composables.len(), 2);

@@ -1,4 +1,4 @@
-use auto_parser_api::DomainParseContext;
+use crate::port::DomainParseContext;
 
 pub mod actions;
 pub mod helpers;
@@ -9,10 +9,11 @@ pub mod view;
 pub mod widget;
 
 use crate::UiStmt;
-use auto_parser_api::ast::Stmt;
-use auto_parser_api::error::AutoResult;
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::{CompilerSession, DomainDialect, DomainStmt, Scenario};
+use crate::ir::Stmt;
+use auto_diagnostics::error::AutoResult;
+use crate::token::TokenKind;
+use crate::port::{DomainDialect, DomainStmt};
+use auto_host_runtime::session::{CompilerSession, Scenario};
 
 pub struct UiDialect;
 

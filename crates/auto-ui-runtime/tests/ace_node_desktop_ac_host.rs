@@ -595,7 +595,7 @@ fn file_services_follow_the_checked_grant_of_the_instance() {
     if skip_if_unprepared() {
         return;
     }
-    use auto_lang_core::file_session::FileWritePermissions;
+    use auto_host_runtime::file_session::FileWritePermissions;
     use auto_ui_runtime::ui::ace_ac_host::{default_grants, UiAcHostProvider};
     let fixture = tempfile::tempdir().expect("fixture root");
     let root = fixture.path();

@@ -29,7 +29,7 @@
 //! - 场景 id 1 起、对象/组共享命名空间、按声明序深度优先；对象数组即
 //!   2D 绘制序；生成 ID 不必等于旧示例 ID（具名 roles 映射定位）。
 
-use auto_parser_api::ast::{Expr, Type};
+use auto_ui_dialect::ir::{Expr, Type};
 use auto_ui_dialect::node2d::{NodeDecl, Prop, PropValue, View2dElement};
 
 use crate::load::{node_of, Project, ResourceKind};

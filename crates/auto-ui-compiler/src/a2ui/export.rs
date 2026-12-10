@@ -9,7 +9,7 @@ use super::{
 use crate::aura::{
     aura_events_get_base, AuraEvent, AuraNode, AuraPropValue, AuraTextContent, AuraWidget,
 };
-use auto_lang_core::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use std::collections::HashMap;
 
 /// Export an AuraWidget to an A2UI SurfaceUpdate message.
@@ -480,7 +480,7 @@ fn parse_options(_value: &A2UIValue) -> Option<Vec<super::A2UISelectOption>> {
 mod tests {
     use super::*;
     use crate::aura::{AuraNode, AuraPropValue, AuraStateDef, Type};
-    use auto_lang_core::ast::Expr;
+    use auto_ui_dialect::ir::Expr;
     use std::collections::HashMap;
 
     fn make_counter_widget() -> AuraWidget {

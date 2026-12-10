@@ -326,12 +326,12 @@ fn p980_node_desktop_byte_len_lane_is_not_ui_dispatch() {
     )
     .expect("PREPARATION_REQUIRED: run ace_hello_window --prep-only --provider p980_nd_bytelen");
     let av = "use.rs f0_text\nfn main() int { return text_byte_len(\"1\") }";
-    let mut request = auto_lang_core::AceRequest::simple(av);
+    let mut request = auto_host_runtime::AceRequest::simple(av);
     request.provider = Some("p980_nd_bytelen");
-    let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+    let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
     match &report.outcome {
-        auto_lang_core::AceOutcome::Success {
-            value: auto_lang_core::AceValue::I32(n),
+        auto_host_runtime::AceOutcome::Success {
+            value: auto_host_runtime::AceValue::I32(n),
             ..
         } => assert_eq!(*n, 1, "byte_len lane itself succeeds"),
         other => panic!("byte_len control dispatch failed: {other:?}"),
@@ -419,11 +419,11 @@ fn p980_node_desktop_permission_revocation_refuses_before_dispatch() {
     assert!(auto_lang_ace_host::revoke_provider(UI980_PROVIDER_NAME));
     let av =
         format!("use.rs ui980_native\nfn main() int {{ return ui_apply_int({session}, 0, 0, 7) }}");
-    let mut request = auto_lang_core::AceRequest::simple(&av);
+    let mut request = auto_host_runtime::AceRequest::simple(&av);
     request.provider = Some(UI980_PROVIDER_NAME);
-    let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+    let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
     match &report.outcome {
-        auto_lang_core::AceOutcome::Denied { code, .. } => {
+        auto_host_runtime::AceOutcome::Denied { code, .. } => {
             assert!(code.contains("revoked"), "named revocation refusal: {code}")
         }
         other => panic!("revoked provider must refuse before dispatch, got {other:?}"),
@@ -588,12 +588,12 @@ fn raw_poll(session: i32) -> i32 {
 
 fn raw_ui980_call(body: &str) -> i32 {
     let src = format!("use.rs ui980_native\nfn main() int {{ return {body} }}");
-    let mut request = auto_lang_core::AceRequest::simple(&src);
+    let mut request = auto_host_runtime::AceRequest::simple(&src);
     request.provider = Some(UI980_PROVIDER_NAME);
-    let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+    let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
     match &report.outcome {
-        auto_lang_core::AceOutcome::Success {
-            value: auto_lang_core::AceValue::I32(n),
+        auto_host_runtime::AceOutcome::Success {
+            value: auto_host_runtime::AceValue::I32(n),
             ..
         } => *n,
         other => panic!("raw ui980 call `{body}` failed: {other:?}"),

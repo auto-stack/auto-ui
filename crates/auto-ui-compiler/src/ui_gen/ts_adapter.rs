@@ -28,7 +28,7 @@ pub const VM_ONLY_OBJECT_NATIVES: &[&str] =
 pub(super) const VUE_TRACK_VALUE: &str = "String('vue')";
 
 use super::ts_emit::TsEmitter;
-use auto_lang_core::ast::*;
+use auto_ui_dialect::ir::*;
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -759,8 +759,8 @@ fn transpile_stmt(stmt: &Stmt, ctx: &AuraTsContext, out: &mut Vec<u8>) {
             }
             // Plan 015 P1#7: track `let x = nil` locals so later
             // `.contains`/`.remove` calls on them pass through unmapped.
-            let nil_init = matches!(store.ty, auto_lang_core::ast::Type::Unknown)
-                && matches!(store.expr, auto_lang_core::ast::Expr::Nil);
+            let nil_init = matches!(store.ty, auto_ui_dialect::ir::Type::Unknown)
+                && matches!(store.expr, auto_ui_dialect::ir::Expr::Nil);
             if nil_init {
                 ctx.null_init_locals.borrow_mut().insert(local_name.clone());
             }
@@ -1203,14 +1203,14 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                 let mut fields: Vec<u8> = Vec::new();
                 for arg in &call.args.args {
                     match arg {
-                        auto_lang_core::ast::Arg::Pos(e) => {
+                        auto_ui_dialect::ir::Arg::Pos(e) => {
                             if wrote_pos {
                                 write!(out, ", ").ok();
                             }
                             transpile_expr(e, ctx, out);
                             wrote_pos = true;
                         }
-                        auto_lang_core::ast::Arg::Pair(k, v) => {
+                        auto_ui_dialect::ir::Arg::Pair(k, v) => {
                             if !fields.is_empty() {
                                 write!(&mut fields, ", ").ok();
                             }
@@ -1256,7 +1256,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                     //    语义一致；gen 产物不入库，不泄漏机器值）。
                     // PLAN-671 的诚实抛错裁定不变：非字面量键与其余
                     // Env.*/Process.* 仍走 __vmOnly。
-                    if let auto_lang_core::ast::Expr::Ident(recv) = object.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Ident(recv) = object.as_ref() {
                         let native_extension = recv.as_str() == "path"
                             && method.as_str() == "extension"
                             && ctx.local_ident(recv.as_str()).is_none()
@@ -1272,10 +1272,10 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                                     return;
                                 }
                                 if method.as_str() == "get" {
-                                    if let Some(auto_lang_core::ast::Arg::Pos(e)) =
+                                    if let Some(auto_ui_dialect::ir::Arg::Pos(e)) =
                                         call.args.args.first()
                                     {
-                                        if let auto_lang_core::ast::Expr::Str(key) = e {
+                                        if let auto_ui_dialect::ir::Expr::Str(key) = e {
                                             let value =
                                                 std::env::var(key.as_str()).unwrap_or_default();
                                             let escaped = value
@@ -1363,7 +1363,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                     // 场景（无 facade 时 `store.X()`）不受影响。facade 变量解析
                     // 先于 await（多 store 裸 `store.X` 走 PLAN-010 归属路由）。
                     let facade_head: Option<String> = match object.as_ref() {
-                        auto_lang_core::ast::Expr::Ident(head) => {
+                        auto_ui_dialect::ir::Expr::Ident(head) => {
                             if ctx.store_facade_from.is_some()
                                 && (head.as_str() == "store"
                                     || Some(head.as_str()) == ctx.store_facade_from.as_deref())
@@ -1406,7 +1406,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                     // store's own bodies emits as a bare local call. Same
                     // shape as the is_self arm; the head just arrives spelled
                     // as the store name instead of `.`/`self`.
-                    if let auto_lang_core::ast::Expr::Ident(head) = object.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Ident(head) = object.as_ref() {
                         if ctx.store_bare_heads.contains(head.as_str()) {
                             if try_transpile_builtin_call(
                                 object,
@@ -1695,7 +1695,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                     // The emitted `await` makes the enclosing action fn async
                     // (store codegen detects it in the transpiled body).
                     if matches!(object.as_ref(), Expr::Ident(n) if n.as_str() == "Http") {
-                        let pos_args: Vec<auto_lang_core::ast::Expr> = call
+                        let pos_args: Vec<auto_ui_dialect::ir::Expr> = call
                             .args
                             .args
                             .iter()
@@ -1722,7 +1722,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
                             // widget 层跨 store 调用 VM 专有）。TDZ 无虞：调用
                             // 发生在 fetch 回收之后，全部 const 已初始化。
                             "get_msg" if pos_args.len() == 2 => {
-                                if let auto_lang_core::ast::Expr::Str(ev) = &pos_args[1] {
+                                if let auto_ui_dialect::ir::Expr::Str(ev) = &pos_args[1] {
                                     let handler = match ev.as_str().split_once('.') {
                                         Some((_, h)) if !h.is_empty() => h.to_string(),
                                         _ => ev.as_str().to_string(),
@@ -3894,10 +3894,10 @@ mod tests {
     /// noImplicitAny. User-defined types must NOT be annotated.
     #[test]
     fn d4_store_array_gets_builtin_annotation() {
-        use auto_lang_core::ast::SliceType;
+        use auto_ui_dialect::ir::SliceType;
         // var result []str = []  →  let result: string[] = [];
-        let store_array = Stmt::Store(auto_lang_core::ast::Store {
-            kind: auto_lang_core::ast::StoreKind::Var,
+        let store_array = Stmt::Store(auto_ui_dialect::ir::Store {
+            kind: auto_ui_dialect::ir::StoreKind::Var,
             name: "result".into(),
             ty: Type::Slice(SliceType {
                 elem: Box::new(Type::StrSlice),
@@ -3914,8 +3914,8 @@ mod tests {
         );
 
         // User-type var (Type::User) must NOT be annotated — TS erases it.
-        let store_user_int = Stmt::Store(auto_lang_core::ast::Store {
-            kind: auto_lang_core::ast::StoreKind::Let,
+        let store_user_int = Stmt::Store(auto_ui_dialect::ir::Store {
+            kind: auto_ui_dialect::ir::StoreKind::Let,
             name: "x".into(),
             ty: Type::Int, // builtin → annotated
             expr: Expr::Int(0),
@@ -3939,7 +3939,7 @@ mod tests {
     /// os-003：Time.now_ms/now_sec 的 vue 桥（时间类 app 双端能力）。
     #[test]
     fn time_module_bridges_to_date_now() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "fn now_secs() int {
     return Time.now_sec()
 }
@@ -3947,11 +3947,11 @@ fn stamp() int {
     return Time.now_ms()
 }
 ";
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("must parse");
         let mut mods = Vec::new();
         for s in ast.core_stmts() {
-            if let auto_lang_core::ast::Stmt::Fn(f) = s {
+            if let auto_ui_dialect::ir::Stmt::Fn(f) = s {
                 mods.push(crate::aura::extract_module_fn(f).unwrap());
             }
         }
@@ -3974,17 +3974,17 @@ fn stamp() int {
 
     #[test]
     fn t21_dynamic_regex_pattern_transpiles() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "fn extract(content str, label str) str {
     let m = Regex.match(content, \"\\\\*\\\\*\" + label + \":\\\\*\\\\*\")
     if m.length > 1 { return m[1] }
     return \"\"
 }
 ";
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("must parse");
         for s in ast.core_stmts() {
-            if let auto_lang_core::ast::Stmt::Fn(f) = s {
+            if let auto_ui_dialect::ir::Stmt::Fn(f) = s {
                 let m = crate::aura::extract_module_fn(f).unwrap();
                 let code = crate::ui_gen::vue::VueGenerator::generate_fn_module(&[m]);
                 // 断言无歧义核心片段(反斜杠星号的逐字比对脆弱,交由
@@ -4015,17 +4015,17 @@ fn stamp() int {
 
     #[test]
     fn let_type_annotation_not_shadowed_by_same_name_var() {
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let src = "fn relayPreviewLines(entries Value) Value {
     let list = entries ?? []
     let out list = []
     return out
 }
 ";
-        let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("must parse");
         for s in ast.core_stmts() {
-            if let auto_lang_core::ast::Stmt::Fn(f) = s {
+            if let auto_ui_dialect::ir::Stmt::Fn(f) = s {
                 let m = crate::aura::extract_module_fn(f).unwrap();
                 let code = crate::ui_gen::vue::VueGenerator::generate_fn_module(&[m]);
                 assert!(
@@ -4045,7 +4045,7 @@ fn stamp() int {
     /// descends into all three bodies so the handler is still marked async.
     #[test]
     fn p2_try_catch_finally_emitted_and_walked() {
-        use auto_lang_core::ast::{Body, Try};
+        use auto_ui_dialect::ir::{Body, Try};
         let try_stmt = Stmt::Try(Try {
             body: Body {
                 stmts: vec![Stmt::Expr(bare_call("saveWiki"))],

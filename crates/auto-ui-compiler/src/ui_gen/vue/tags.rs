@@ -318,8 +318,8 @@ impl VueGenerator {
     /// Plan 442 A4: literal expr → static SVG attribute value (strings
     /// raw-escaped, numbers/bools as-is). Anything dynamic returns None and
     /// keeps the v-bind path below.
-    pub(super) fn svg_static_attr_value(expr: &auto_lang_core::ast::Expr) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn svg_static_attr_value(expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(s) | Expr::CStr(s) => Some(s.to_string().replace('"', "&quot;")),
             Expr::Bool(b) => Some(b.to_string()),

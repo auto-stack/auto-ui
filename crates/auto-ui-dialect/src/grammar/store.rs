@@ -6,9 +6,9 @@ use super::widget::{parse_computed_block_inner, parse_on_block, parse_watch_bloc
 use crate::ast as ui_ast;
 use crate::ast::*;
 use crate::UiStmt;
-use auto_parser_api::error::{pos_to_span, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use auto_diagnostics::error::{pos_to_span, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 /// Parse a `store` declaration (Plan 351 / Design 18).
 /// A store is a view-less widget: `store Name { model{} msg{} on{} }`.

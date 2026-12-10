@@ -1,8 +1,8 @@
-use auto_lang_core::ast::Code;
-use auto_lang_core::error::{AutoError, AutoResult};
-use auto_lang_core::parser::Parser;
-use auto_lang_core::session::CompilerSession;
-use auto_parser_api::DomainStmt;
+use auto_ui_dialect::ir::Code;
+use auto_diagnostics::error::{AutoError, AutoResult};
+use auto_ui_dialect::UiParser as Parser;
+use auto_host_runtime::session::CompilerSession;
+use auto_ui_dialect::DomainStmt;
 use auto_ui_dialect::{UiCode, UiDialect, UiStmt};
 
 pub use auto_ui_dialect::UI_AST_SCHEMA_VERSION;
@@ -51,9 +51,9 @@ pub enum UseModuleResolution {
 
 pub fn resolve_use_module(
     base_dir: &std::path::Path,
-    use_stmt: &auto_lang_core::use_scanner::UseStatement,
+    use_stmt: &auto_host_runtime::use_scanner::UseStatement,
 ) -> UseModuleResolution {
-    if let Some(path) = auto_lang_core::resolve_module_path(base_dir, &use_stmt.module) {
+    if let Some(path) = auto_host_runtime::resolve_module_path(base_dir, &use_stmt.module) {
         return UseModuleResolution::Module(path);
     }
     if use_stmt.module == "store" && !use_stmt.items.is_empty() {
@@ -61,13 +61,13 @@ pub fn resolve_use_module(
     }
     if !use_stmt.items.is_empty() {
         for item in &use_stmt.items {
-            let mut candidates = vec![auto_lang_core::store_name_snake(item)];
+            let mut candidates = vec![auto_host_runtime::store_name_snake(item)];
             if *candidates.last().unwrap() != *item {
                 candidates.push(item.clone());
             }
             for candidate in candidates {
                 let dotted = format!("{}.{}", use_stmt.module, candidate);
-                if let Some(path) = auto_lang_core::resolve_module_path(base_dir, &dotted) {
+                if let Some(path) = auto_host_runtime::resolve_module_path(base_dir, &dotted) {
                     return UseModuleResolution::Module(path);
                 }
             }
@@ -85,7 +85,7 @@ pub fn find_store_decl_files(
     let mut found = HashMap::new();
     let mut missing = Vec::new();
     for name in names {
-        let snake = auto_lang_core::store_name_snake(name);
+        let snake = auto_host_runtime::store_name_snake(name);
         let mut hit = None;
         for candidate in [
             format!("{}.at", snake),
@@ -134,7 +134,7 @@ pub fn find_store_decl_files(
                     let Ok(source) = std::fs::read_to_string(&path) else {
                         continue;
                     };
-                    let source = auto_lang_core::back_prefix::apply(&path, source);
+                    let source = auto_host_runtime::back_prefix::apply(&path, source);
                     let Ok(ast) = parse_validated_ui(&source) else {
                         continue;
                     };
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use crate::aura::extract_widget_from_decl;
     use crate::ui_gen::{BackendGenerator, JetGenerator};
-    use auto_lang_core::ast::Stmt;
+    use auto_ui_dialect::ir::Stmt;
 
     const REPRESENTATIVE: &str = r#"
 style card = "bg-card"
@@ -214,7 +214,7 @@ fn main() {
                 .core
                 .stmts
                 .iter()
-                .any(|s| matches!(s, auto_lang_core::ast::Stmt::Fn(f) if f.name == "main")),
+                .any(|s| matches!(s, auto_ui_dialect::ir::Stmt::Fn(f) if f.name == "main")),
             "lowered core statements should contain `main`"
         );
 

@@ -445,7 +445,7 @@ pub(crate) fn app_window_px_for_test() -> (f32, f32) {
 /// Install the UI adapter as the process-default terminal provider (only when
 /// the slot is empty — explicit registration wins, 779 discipline).
 pub fn install_process_default() {
-    auto_lang_core::host_runtime::host_capabilities::set_process_default_terminal_host_provider_if_absent(
+    auto_host_runtime::host_runtime::host_capabilities::set_process_default_terminal_host_provider_if_absent(
         Arc::new(TerminalUiProvider::new(auto_terminal_core::shared())),
     );
 }
@@ -527,22 +527,22 @@ mod tests {
     /// Adapter assembly: explicit process default wins over compat install.
     #[test]
     fn compat_install_never_overrides_explicit_default() {
-        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_terminal_host_provider();
-        auto_lang_core::host_runtime::host_capabilities::clear_process_default_terminal_host_provider();
+        let _slot = auto_host_runtime::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_host_runtime::host_runtime::host_capabilities::process_default_terminal_host_provider();
+        auto_host_runtime::host_runtime::host_capabilities::clear_process_default_terminal_host_provider();
         install_process_default();
         assert!(
-            auto_lang_core::host_runtime::host_capabilities::process_default_terminal_host_provider()
+            auto_host_runtime::host_runtime::host_capabilities::process_default_terminal_host_provider()
                 .is_some(),
             "empty slot gets the compat adapter"
         );
-        auto_lang_core::host_runtime::host_capabilities::clear_process_default_terminal_host_provider();
+        auto_host_runtime::host_runtime::host_capabilities::clear_process_default_terminal_host_provider();
         match saved {
             Some(p) => {
-                auto_lang_core::host_runtime::host_capabilities::set_process_default_terminal_host_provider(p)
+                auto_host_runtime::host_runtime::host_capabilities::set_process_default_terminal_host_provider(p)
             }
             None => {
-                auto_lang_core::host_runtime::host_capabilities::clear_process_default_terminal_host_provider(
+                auto_host_runtime::host_runtime::host_capabilities::clear_process_default_terminal_host_provider(
                 )
             }
         }

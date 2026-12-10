@@ -90,13 +90,13 @@ fn p980_hello_rejections_are_named_with_zero_callee() {
 
     // 错 provider 名：宿主安装 + 未注册名 → E0 具名拒绝（无 dispatch）。
     auto_lang_ace_host::install().expect("ace host installs");
-    let mut request = auto_lang_core::AceRequest::simple(
+    let mut request = auto_host_runtime::AceRequest::simple(
         "use.rs f0_text\nfn main() int { return text_byte_len(\"x\") }",
     );
     request.provider = Some("p980_no_such_provider");
-    let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+    let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
     match &report.outcome {
-        auto_lang_core::AceOutcome::HostFailure { code, .. } => {
+        auto_host_runtime::AceOutcome::HostFailure { code, .. } => {
             assert_eq!(code, "ace.provider/unknown");
         }
         other => panic!("expected named provider refusal, got {other:?}"),
@@ -124,14 +124,14 @@ fn p980_hello_twenty_round_lifecycle_and_teardown_refusal() {
     // teardown：旧代分派入口具名失效（不再有新 dispatch）。桥的 run_f0 会按
     // 幂等语义重新注册（=新代恢复），故旧名失效用直连门面验证。
     assert!(auto_lang_ace_host::teardown_provider("p980_hello_life"));
-    let mut request = auto_lang_core::AceRequest::simple(
+    let mut request = auto_host_runtime::AceRequest::simple(
         "use.rs f0_text
 fn main() int { return text_byte_len(\"x\") }",
     );
     request.provider = Some("p980_hello_life");
-    let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+    let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
     match &report.outcome {
-        auto_lang_core::AceOutcome::HostFailure { code, .. } => {
+        auto_host_runtime::AceOutcome::HostFailure { code, .. } => {
             assert_eq!(code, "ace.provider/unknown");
         }
         other => panic!("torn-down provider must refuse by name, got {other:?}"),

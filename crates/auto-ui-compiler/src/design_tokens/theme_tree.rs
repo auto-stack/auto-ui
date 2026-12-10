@@ -18,7 +18,7 @@
 //! 31 键 CSS/VM 单源投影（不变），本模块是新增树状扩展面。
 
 use super::registry::{self, TokenName};
-use auto_parser_api::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use std::collections::BTreeMap;
 
 // ── 树值模型 ──────────────────────────────────────────────────────────
@@ -171,8 +171,8 @@ fn flatten_dot(expr: &Expr, path: &str) -> Result<Vec<String>, ThemeError> {
     }
 }
 
-fn pair_key(pair: &auto_parser_api::ast::Pair, path: &str) -> Result<String, ThemeError> {
-    use auto_parser_api::ast::Key;
+fn pair_key(pair: &auto_ui_dialect::ir::Pair, path: &str) -> Result<String, ThemeError> {
+    use auto_ui_dialect::ir::Key;
     let text = match &pair.key {
         Key::NamedKey(name) => name.to_string(),
         Key::StrKey(s) => s.to_string(),
@@ -587,7 +587,7 @@ pub fn collect_theme_trees_with_dep_roots(
     // 本应用源自身的声明（先于 use 导入 ingest 前注册？不——extend base
     // 可引用导入主题，也可被后声明引用；逐序 ingest：先 use 模块，再本源，
     // 保持源内声明顺序即可覆盖「后声明引用先声明」）。
-    for use_stmt in auto_lang_core::use_scanner::scan_use_statements(code) {
+    for use_stmt in auto_host_runtime::use_scanner::scan_use_statements(code) {
         if use_stmt.is_c_import || use_stmt.is_rust_import || use_stmt.is_python_import {
             continue;
         }

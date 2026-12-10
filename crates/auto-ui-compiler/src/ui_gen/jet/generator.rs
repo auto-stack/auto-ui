@@ -255,8 +255,8 @@ fun {}Preview() {{
     }
 
     /// Convert Type to string representation
-    fn type_to_string(ty: &auto_lang_core::ast::Type) -> String {
-        use auto_lang_core::ast::Type;
+    fn type_to_string(ty: &auto_ui_dialect::ir::Type) -> String {
+        use auto_ui_dialect::ir::Type;
         match ty {
             Type::Int => "int".to_string(),
             Type::Uint => "uint".to_string(),
@@ -273,8 +273,8 @@ fun {}Preview() {{
     }
 
     /// Convert Expr to default value string
-    fn expr_to_default(expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn expr_to_default(expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Int(n) => n.to_string(),
             Expr::Float(n, _) | Expr::Double(n, _) => {
@@ -323,13 +323,13 @@ fun {}Preview() {{
                 if let Some(payload_type) = variant.payload.first() {
                     // Variant with payload
                     let kotlin_type = match payload_type {
-                        auto_lang_core::ast::Type::Int => "Int".to_string(),
-                        auto_lang_core::ast::Type::Float => "Float".to_string(),
-                        auto_lang_core::ast::Type::Double => "Double".to_string(),
-                        auto_lang_core::ast::Type::Bool => "Boolean".to_string(),
-                        auto_lang_core::ast::Type::StrFixed(_)
-                        | auto_lang_core::ast::Type::StrOwned => "String".to_string(),
-                        auto_lang_core::ast::Type::User(decl) => decl.name.as_str().to_string(),
+                        auto_ui_dialect::ir::Type::Int => "Int".to_string(),
+                        auto_ui_dialect::ir::Type::Float => "Float".to_string(),
+                        auto_ui_dialect::ir::Type::Double => "Double".to_string(),
+                        auto_ui_dialect::ir::Type::Bool => "Boolean".to_string(),
+                        auto_ui_dialect::ir::Type::StrFixed(_)
+                        | auto_ui_dialect::ir::Type::StrOwned => "String".to_string(),
+                        auto_ui_dialect::ir::Type::User(decl) => decl.name.as_str().to_string(),
                         _ => "Any".to_string(),
                     };
                     variants.push(format!(
@@ -662,13 +662,13 @@ fun {}Preview() {{
                 if !merged_props.contains_key("align") {
                     merged_props.insert(
                         "align".to_string(),
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("center".into())),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("center".into())),
                     );
                 }
                 if !merged_props.contains_key("arrange") {
                     merged_props.insert(
                         "arrange".to_string(),
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("center".into())),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("center".into())),
                     );
                 }
                 self.layout_generator
@@ -865,9 +865,9 @@ fun {}Preview() {{
     /// Extract string value from AuraPropValue
     fn extract_string_value(&self, value: &AuraPropValue) -> Option<String> {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))
-            | AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s)) => Some(s.to_string()),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))
+            | AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(s)) => Some(s.to_string()),
             _ => None,
         }
     }
@@ -1017,8 +1017,8 @@ fun {}Preview() {{
     }
 
     /// Convert Expr to Kotlin expression string
-    fn expr_to_kotlin(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn expr_to_kotlin(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
             Expr::Str(s) | Expr::CStr(s) => format!("\"{}\"", s),
@@ -1136,7 +1136,7 @@ fun {}Preview() {{
     fn component_to_compose(
         &mut self,
         name: &str,
-        props: &Vec<(String, auto_lang_core::ast::Expr)>,
+        props: &Vec<(String, auto_ui_dialect::ir::Expr)>,
         events: &HashMap<String, AuraEvent>,
         indent: usize,
     ) -> GenResult<String> {
@@ -1929,13 +1929,13 @@ fun {}Preview() {{
                 if !merged_props.contains_key("align") {
                     merged_props.insert(
                         "align".to_string(),
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("center".into())),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("center".into())),
                     );
                 }
                 if !merged_props.contains_key("arrange") {
                     merged_props.insert(
                         "arrange".to_string(),
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("center".into())),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("center".into())),
                     );
                 }
                 self.layout_generator
@@ -2380,8 +2380,8 @@ mod tests {
             "    view { col { button \"+\" { onclick: () => {.count += 1} } } }\n",
             "}\n"
         );
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -2481,7 +2481,7 @@ mod tests {
     #[test]
     fn test_full_generation_workflow() {
         use crate::aura::{AuraNode, AuraStateDef, AuraWidget};
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
 
         // Create a simple Counter widget
         let widget = AuraWidget {
@@ -2492,7 +2492,7 @@ mod tests {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             computed: vec![],
@@ -2531,7 +2531,7 @@ mod tests {
     #[test]
     fn test_full_generation_with_multiple_states() {
         use crate::aura::{AuraNode, AuraStateDef, AuraWidget};
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
 
         // Create a widget with multiple state variables
         let widget = AuraWidget {
@@ -2544,19 +2544,19 @@ mod tests {
                 AuraStateDef {
                     name: "name".to_string(),
                     type_info: Type::StrFixed(0),
-                    initial: auto_lang_core::ast::Expr::Str("Guest".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("Guest".into()),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "age".to_string(),
                     type_info: Type::Int,
-                    initial: auto_lang_core::ast::Expr::Int(25),
+                    initial: auto_ui_dialect::ir::Expr::Int(25),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "enabled".to_string(),
                     type_info: Type::Bool,
-                    initial: auto_lang_core::ast::Expr::Bool(true),
+                    initial: auto_ui_dialect::ir::Expr::Bool(true),
                     decorators: vec![],
                 },
             ],
@@ -2773,7 +2773,7 @@ mod tests {
 
     #[test]
     fn test_type_to_string_conversion() {
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
 
         // Test type conversion via the generator
         assert_eq!(JetGenerator::type_to_string(&Type::Int), "int");
@@ -2788,27 +2788,27 @@ mod tests {
     fn test_expr_to_default_conversion() {
         // Test expression conversion
         assert_eq!(
-            JetGenerator::expr_to_default(&auto_lang_core::ast::Expr::Int(42)),
+            JetGenerator::expr_to_default(&auto_ui_dialect::ir::Expr::Int(42)),
             "42"
         );
         assert_eq!(
-            JetGenerator::expr_to_default(&auto_lang_core::ast::Expr::Bool(true)),
+            JetGenerator::expr_to_default(&auto_ui_dialect::ir::Expr::Bool(true)),
             "true"
         );
         assert_eq!(
-            JetGenerator::expr_to_default(&auto_lang_core::ast::Expr::Bool(false)),
+            JetGenerator::expr_to_default(&auto_ui_dialect::ir::Expr::Bool(false)),
             "false"
         );
         assert_eq!(
-            JetGenerator::expr_to_default(&auto_lang_core::ast::Expr::Str("hello".into())),
+            JetGenerator::expr_to_default(&auto_ui_dialect::ir::Expr::Str("hello".into())),
             "\"hello\""
         );
         assert_eq!(
-            JetGenerator::expr_to_default(&auto_lang_core::ast::Expr::Float(3.14, "".into())),
+            JetGenerator::expr_to_default(&auto_ui_dialect::ir::Expr::Float(3.14, "".into())),
             "3.14"
         );
         assert_eq!(
-            JetGenerator::expr_to_default(&auto_lang_core::ast::Expr::Float(5.0, "".into())),
+            JetGenerator::expr_to_default(&auto_ui_dialect::ir::Expr::Float(5.0, "".into())),
             "5.0"
         );
     }
@@ -2863,15 +2863,15 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("email".into())),
         );
         props.insert(
             "placeholder".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Enter email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Enter email".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Email".into())),
         );
 
         let result = gen.generate_form_element("input", &props);
@@ -2897,11 +2897,11 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("agree".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("agree".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("I agree".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("I agree".into())),
         );
 
         let result = gen.generate_form_element("checkbox", &props);
@@ -2921,11 +2921,11 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("enabled".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("enabled".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Enable feature".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Enable feature".into())),
         );
 
         let result = gen.generate_form_element("switch", &props);
@@ -2945,15 +2945,15 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("volume".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("volume".into())),
         );
         props.insert(
             "min".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(0)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(0)),
         );
         props.insert(
             "max".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(100)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(100)),
         );
 
         let result = gen.generate_form_element("slider", &props);
@@ -2972,7 +2972,7 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("toggle".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("toggle".into())),
         );
 
         // Test that "toggle" is an alias for "switch"
@@ -3148,23 +3148,23 @@ mod tests {
         let mut input_props = HashMap::new();
         input_props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("text".into())),
         );
         input_props.insert(
             "placeholder".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Enter text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Enter text".into())),
         );
         input_props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Text Field".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Text Field".into())),
         );
         input_props.insert(
             "type".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("email".into())),
         );
         input_props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_form_element("input", &input_props);
@@ -3208,15 +3208,15 @@ mod tests {
         // gap: 4 means 4 Tailwind units = 16dp (4 * 4 = 16)
         props.insert(
             "gap".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(4)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(4)),
         );
         props.insert(
             "align".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("center".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("center".into())),
         );
         props.insert(
             "class".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(
                 "px-4 py-2 bg-white rounded-lg".into(),
             )),
         );
@@ -3239,15 +3239,15 @@ mod tests {
 
         props.insert(
             "items".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("users".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("users".into())),
         );
         props.insert(
             "key".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("{item.id}".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("{item.id}".into())),
         );
         props.insert(
             "columns".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(2)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(2)),
         );
 
         let result = gen.generate_list_element("grid", &props, "UserCard(user = item)");
@@ -3353,11 +3353,11 @@ mod tests {
         let mut card_props: HashMap<String, AuraPropValue> = HashMap::new();
         card_props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("elevated".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("elevated".into())),
         );
         card_props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4".into())),
         );
 
         let card_node = AuraNode::Element {
@@ -3421,11 +3421,11 @@ mod tests {
         let mut card_props: HashMap<String, AuraPropValue> = HashMap::new();
         card_props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("outlined".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("outlined".into())),
         );
         card_props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4".into())),
         );
 
         let card_node = AuraNode::Element {
@@ -3486,7 +3486,7 @@ mod tests {
         let mut card_props: HashMap<String, AuraPropValue> = HashMap::new();
         card_props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4".into())),
         );
 
         let card_node = AuraNode::Element {
@@ -3554,8 +3554,8 @@ mod tests {
     #[test]
     fn test_card_variant_full_e2e_from_source() {
         use crate::aura::extract_widget_from_decl;
-        use auto_lang_core::session::CompilerSession;
-        use auto_lang_core::Parser;
+        use auto_host_runtime::session::CompilerSession;
+        use auto_ui_dialect::UiParser as Parser;
 
         // AURA source code with Card variant
         let source = r#"
@@ -3632,11 +3632,11 @@ widget TestCardVariant {
         let mut outer_card_props: HashMap<String, AuraPropValue> = HashMap::new();
         outer_card_props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("elevated".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("elevated".into())),
         );
         outer_card_props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(
                 "rounded-2xl w-full p-5".into(),
             )),
         );
@@ -3646,7 +3646,7 @@ widget TestCardVariant {
             let mut props = HashMap::new();
             props.insert(
                 "style".to_string(),
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4 rounded-lg".into())),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4 rounded-lg".into())),
             );
             props
         };
@@ -3655,11 +3655,11 @@ widget TestCardVariant {
         let mut outlined_card_props: HashMap<String, AuraPropValue> = HashMap::new();
         outlined_card_props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("outlined".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("outlined".into())),
         );
         outlined_card_props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4 rounded-lg".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4 rounded-lg".into())),
         );
 
         // Build nested structure: Outer Card > Col > [Inner Cards]
@@ -3781,7 +3781,7 @@ fn test_text_with_flex_style() {
     let mut text_props: HashMap<String, AuraPropValue> = HashMap::new();
     text_props.insert(
         "style".to_string(),
-        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("flex-1".into())),
+        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("flex-1".into())),
     );
 
     let text_node = AuraNode::Element {
@@ -3839,8 +3839,8 @@ fn test_text_with_flex_style() {
 #[test]
 fn test_text_with_flex_style_e2e() {
     use crate::aura::extract_widget_from_decl;
-    use auto_lang_core::session::CompilerSession;
-    use auto_lang_core::Parser;
+    use auto_host_runtime::session::CompilerSession;
+    use auto_ui_dialect::UiParser as Parser;
 
     // Parse from source - correct syntax: Text "content" (style: "flex-1")
     let source = r#"

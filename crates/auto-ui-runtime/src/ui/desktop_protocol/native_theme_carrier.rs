@@ -69,8 +69,8 @@ impl<C: Component> NativeThemeCarrier<C> {
     /// 解析/校验失败 = 具名 Err（生成 exe 启动退出留痕，不静默降级）。
     pub fn with_package(inner: C, pkg: &'static EmbeddedThemePackage) -> Result<Self, String> {
         let ast = {
-            let session = auto_lang_core::session::CompilerSession::ui();
-            let mut parser = auto_lang_core::Parser::from(pkg.themes_source).with_session(session);
+            let session = auto_host_runtime::session::CompilerSession::ui();
+            let mut parser = auto_ui_dialect::UiParser::from(pkg.themes_source).with_session(session);
             parser
                 .parse_domain(&auto_ui_dialect::UiDialect)
                 .map(auto_ui_dialect::UiCode)

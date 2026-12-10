@@ -4,8 +4,8 @@
 //! view+view-2d/view-3d 共存在任何 dialect 下具名拒绝（039 有限 marker
 //! 档身份不扩大）。
 //! Run: cargo test -p auto-ui-dialect --test node_mixed_embed_parse
-use auto_lang_core::parser::Parser;
-use auto_parser_api::{CompilerSession, DomainDialect, DomainStmt, Scenario};
+use auto_host_runtime::session::{CompilerSession, Scenario};
+use auto_ui_dialect::{DomainDialect, DomainStmt, UiParser as Parser};
 use auto_ui_dialect::node2d::{Node2DDialect, Node2DMixedDialect, Node2DStmt};
 
 fn parse_with<D: DomainDialect<Output = Node2DStmt>>(

@@ -30,7 +30,7 @@ pub fn startup_window_size() -> iced::Size {
     // PLAN-046-B (auto-musk T7): baseline height lands in session KV so .at
     // code (`platformViewportHeight`) reads a real value from frame one;
     // OS-actual corrections flow through both __window_resized funnels.
-    auto_lang_core::host_runtime::storage::storage_host_publish(
+    auto_host_runtime::host_runtime::storage::storage_host_publish(
         "vm.window_inner_height",
         format!("{}", resolved.height),
     );

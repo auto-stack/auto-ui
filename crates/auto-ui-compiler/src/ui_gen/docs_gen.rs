@@ -115,7 +115,7 @@ pub fn load_elements() -> Vec<ElemInfo> {
 pub fn gallery_page_stems(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
     // 基准 = 仓根父目录(其 auto-os 子目录 = 兄弟候选;主检出兜底见 resolver)
     let sibling_base = root.join("..");
-    let dir = auto_lang_core::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
+    let dir = auto_host_runtime::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
         .map(|g| g.join("src/front/pages"));
     let mut out = std::collections::BTreeMap::new();
     if let Some(dir) = dir {

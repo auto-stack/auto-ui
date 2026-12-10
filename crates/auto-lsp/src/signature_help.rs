@@ -10,7 +10,7 @@ pub fn get_signature_help(content: &str, position: Position) -> Option<Signature
     let (func_name, active_param) = extract_function_call(before_cursor)?;
 
     // Parse the document to get TypeStore
-    let mut parser = auto_lang_core::Parser::from(content);
+    let mut parser = auto_ui_dialect::UiParser::from(content);
     let _ = parser.parse();
 
     let store = parser.type_store.read().ok()?;
@@ -43,7 +43,7 @@ pub fn get_signature_help_workspace(
 }
 
 /// Build a SignatureHelp from a function declaration
-fn build_signature_help(fn_decl: &auto_ast::ast::Fn, active_param: u32) -> Option<SignatureHelp> {
+fn build_signature_help(fn_decl: &auto_ui_dialect::ir::Fn, active_param: u32) -> Option<SignatureHelp> {
     let mut params = Vec::new();
     for param in &fn_decl.params {
         params.push(ParameterInformation {

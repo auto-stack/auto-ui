@@ -87,7 +87,7 @@ impl VueGenerator {
                 .get("class")
                 .or_else(|| props.get("style"))
                 .map_or(false, |v| {
-                    if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                    if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                         s.split_whitespace()
                             .any(|tok| tok.starts_with("gap-") || tok == "gap")
                     } else {
@@ -96,7 +96,7 @@ impl VueGenerator {
                 });
         let gap_class = if let Some(value) = props.get("gap") {
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => format!(" gap-{}", s),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => format!(" gap-{}", s),
                 _ => " gap-4".to_string(),
             }
         } else if user_style_has_gap {
@@ -291,7 +291,7 @@ impl VueGenerator {
                         .collect();
                     dynamic_class = Some(format!("{{ {} }}", binding_strs.join(", ")));
                 }
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                     // Plan 496 M5：插值 class 拆分（静态段 + :class 表达式）。
                     if let Some((statics, expr)) = Self::interpolated_class_parts(s) {
                         for c in statics {
@@ -326,7 +326,7 @@ impl VueGenerator {
                         classes.push(s.to_string());
                     }
                 }
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::If(if_stmt)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::If(if_stmt)) => {
                     // Plan 346 + 043 M5 #tag-coloring: conditional style →
                     // Vue :class ternary. Full if/else-if/else chains become
                     // nested ternaries (if_expr_to_style_ternary).
@@ -339,7 +339,7 @@ impl VueGenerator {
                 // :class join: literals quoted, conditionals as ternaries,
                 // state refs as bound values; empty parts filtered at
                 // runtime so optional classes never double-space.
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Array(elems)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Array(elems)) => {
                     let parts: Vec<String> = elems
                         .iter()
                         .map(|e| self.style_array_part_js(e))
@@ -419,7 +419,7 @@ impl VueGenerator {
         // Process 'class' prop (static Tailwind classes)
         if let Some(value) = props.get("class") {
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                     // Plan 496 M5：插值 class 拆分（style 分支同型）。
                     if let Some((statics, expr)) = Self::interpolated_class_parts(s) {
                         for c in statics {
@@ -458,7 +458,7 @@ impl VueGenerator {
                 // here (`_ => {}`), emitting the bare element with no class at
                 // all. Bind it dynamically instead — same treatment as the
                 // dynamic `style:` prop (ternary for If, :class expr otherwise).
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::If(if_stmt)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::If(if_stmt)) => {
                     let ternary = self.if_expr_to_style_ternary(if_stmt);
                     dynamic_class = Some(match dynamic_class {
                         Some(existing) => format!("[{}, {}]", existing, ternary),

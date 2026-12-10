@@ -1,7 +1,7 @@
 //! Self-contained AutoLang AST -> TypeScript fragment emitter for UI adapters.
 //! Replaces legacy `TypeScriptTrans` delegation in `ts_adapter` and `ark_adapter` (PLAN-1315 Wave 4).
 
-use auto_lang_core::ast::*;
+use auto_ui_dialect::ir::*;
 use auto_val::{AutoStr, Op};
 use std::fmt::Write as _;
 
@@ -237,14 +237,14 @@ impl TsEmitter {
 
     fn write_is_cond(&mut self, target: &str, pat: &Expr, out: &mut String) {
         match pat {
-            Expr::Cover(auto_lang_core::ast::Cover::Tag(tag_cover)) => {
+            Expr::Cover(auto_ui_dialect::ir::Cover::Tag(tag_cover)) => {
                 let _ = write!(out, "{target}._tag === \"{}\"", tag_cover.tag);
             }
             Expr::OptionPattern(cover) => match cover.variant {
-                auto_lang_core::ast::cover::OptionVariant::Some => {
+                auto_ui_dialect::ir::cover::OptionVariant::Some => {
                     let _ = write!(out, "{target} !== null");
                 }
-                auto_lang_core::ast::cover::OptionVariant::None => {
+                auto_ui_dialect::ir::cover::OptionVariant::None => {
                     let _ = write!(out, "{target} === null");
                 }
             },
@@ -483,7 +483,7 @@ impl TsEmitter {
                 self.write_expr(&closure.body, out);
             }
             Expr::Block(block) => self.write_body(block, out),
-            Expr::Cover(auto_lang_core::ast::Cover::Tag(tag_cover)) => {
+            Expr::Cover(auto_ui_dialect::ir::Cover::Tag(tag_cover)) => {
                 let _ = write!(out, "{}.{}(", tag_cover.kind, tag_cover.tag);
                 let real: Vec<&AutoStr> = tag_cover
                     .bindings
@@ -563,24 +563,24 @@ impl TsEmitter {
                 out.push_str(")()");
             }
             Expr::OptionPattern(c) => match c.variant {
-                auto_lang_core::ast::cover::OptionVariant::Some => {
+                auto_ui_dialect::ir::cover::OptionVariant::Some => {
                     if let Some(ref b) = c.binding {
                         let _ = write!(out, "{{ _tag: \"Some\", value: {b} }}");
                     } else {
                         out.push_str("{ _tag: \"Some\" }");
                     }
                 }
-                auto_lang_core::ast::cover::OptionVariant::None => out.push_str("null"),
+                auto_ui_dialect::ir::cover::OptionVariant::None => out.push_str("null"),
             },
             Expr::ResultPattern(c) => match c.variant {
-                auto_lang_core::ast::cover::ResultVariant::Ok => {
+                auto_ui_dialect::ir::cover::ResultVariant::Ok => {
                     if let Some(ref b) = c.binding {
                         let _ = write!(out, "{{ _tag: \"Ok\", value: {b} }}");
                     } else {
                         out.push_str("{ _tag: \"Ok\" }");
                     }
                 }
-                auto_lang_core::ast::cover::ResultVariant::Err => {
+                auto_ui_dialect::ir::cover::ResultVariant::Err => {
                     if let Some(ref b) = c.binding {
                         let _ = write!(out, "{{ _tag: \"Err\", value: {b} }}");
                     } else {

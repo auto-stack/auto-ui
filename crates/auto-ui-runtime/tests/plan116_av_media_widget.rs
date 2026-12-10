@@ -188,7 +188,7 @@ static BRIDGE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn p116_av_node_desktop_projects_video_and_progress_seek() {
     let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
 
     let mut bridge = NodeDesktopBridge::load(SAMPLE_VIDEO_WIDGET, "video_deck.at", 1)
@@ -282,7 +282,7 @@ const CONDITIONAL_MEDIA_WIDGET: &str = r#"widget MediaCondDeck {
 #[test]
 fn p116_av_node_desktop_handles_conditional_video_branch() {
     let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
 
     let mut bridge = NodeDesktopBridge::load(CONDITIONAL_MEDIA_WIDGET, "media_cond.at", 1)

@@ -17,7 +17,9 @@ path = "src/bin/age-game-player.rs"
 ace-av = { path = "../../../auto-lang/crates/av" }
 ace-core = { path = "../../../auto-lang/crates/core" }
 ace-av-core = { path = "../../../auto-lang/crates/av-core" }
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+auto-ui-dialect = { path = "../auto-ui-dialect" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 
 serde_json = "1"

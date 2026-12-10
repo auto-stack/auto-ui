@@ -373,8 +373,8 @@ fn serialize_node(node: &AuraNode, output: &mut String, indent: usize) {
 }
 
 /// Serialize an expression
-fn serialize_expr(expr: &auto_lang_core::ast::Expr, output: &mut String) {
-    use auto_lang_core::ast::Expr;
+fn serialize_expr(expr: &auto_ui_dialect::ir::Expr, output: &mut String) {
+    use auto_ui_dialect::ir::Expr;
     match expr {
         Expr::Str(s) | Expr::CStr(s) => {
             output.push_str(&format!("\"{}\"", escape_string(s.as_str())))
@@ -400,13 +400,13 @@ fn serialize_expr(expr: &auto_lang_core::ast::Expr, output: &mut String) {
                 output.push_str("MethodCall(");
                 serialize_expr(object, output);
                 output.push_str(&format!(", \"{}\", [", method));
-                let args: Vec<&auto_lang_core::ast::Expr> =
+                let args: Vec<&auto_ui_dialect::ir::Expr> =
                     call.args
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e),
                             _ => None,
                         })
                         .collect();
@@ -421,13 +421,13 @@ fn serialize_expr(expr: &auto_lang_core::ast::Expr, output: &mut String) {
                 output.push_str("Call(");
                 serialize_expr(&call.name, output);
                 output.push_str(", [");
-                let args: Vec<&auto_lang_core::ast::Expr> =
+                let args: Vec<&auto_ui_dialect::ir::Expr> =
                     call.args
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e),
                             _ => None,
                         })
                         .collect();
@@ -498,11 +498,11 @@ fn serialize_expr(expr: &auto_lang_core::ast::Expr, output: &mut String) {
                 serialize_expr(&branch.cond, output);
                 output.push_str(", ");
                 // Body - serialize first return statement's expr if present
-                if let Some(auto_lang_core::ast::Stmt::Return(e)) = branch.body.stmts.first() {
+                if let Some(auto_ui_dialect::ir::Stmt::Return(e)) = branch.body.stmts.first() {
                     serialize_expr(e, output);
                 }
                 if let Some(else_body) = &if_stmt.else_ {
-                    if let Some(auto_lang_core::ast::Stmt::Return(e)) = else_body.stmts.first() {
+                    if let Some(auto_ui_dialect::ir::Stmt::Return(e)) = else_body.stmts.first() {
                         output.push_str(", ");
                         serialize_expr(e, output);
                     }
@@ -578,7 +578,7 @@ mod tests {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             computed: vec![],

@@ -20,12 +20,13 @@ sha2 = "0.10"
 # PLAN-814 T-01/T-02 probe skeleton: the UI analysis/generator surface
 # (aura/ui_gen/design_tokens validators + widget registry) migrates in T-03.
 # The compiler may use the SDK; it must NOT be depended on by the SDK.
-# UI owned AST 与显式领域文法组合（PLAN-841）。
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+# PLAN-1320 Wave 2B: cut over from legacy auto-lang-core / auto-parser-api to self-contained auto-ui-dialect + neutral crates.
+auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
 # PLAN-910: generated front member receipt discovery (published exe path).
 auto-generation-core = { path = "../../../auto-lang/crates/auto-generation-core" }
 auto-ui-dialect = { path = "../auto-ui-dialect" }
-auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
 # PLAN-814 T-03 Batch 1：action_config 解析消费的轻前端 crate（与 SDK 同源）。
 auto-atom = { path = "../../../auto-lang/crates/auto-atom" }
 auto-val = { path = "../../../auto-lang/crates/auto-val", features = ["serde"] }

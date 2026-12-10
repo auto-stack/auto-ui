@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use auto_lang_core::database::{UIArtifact, UIBackend, UICache};
+use auto_host_runtime::database::{UIArtifact, UIBackend, UICache};
 use auto_ui_compiler::aura::{AuraRoute, AuraWidget};
 use auto_ui_compiler::ui_gen::{BackendGenerator, VueGenerator};
 use colored::Colorize;
@@ -3087,7 +3087,7 @@ fn ensure_natives_layer(output_dir: &Path) {
     let src = output_dir.join("src");
     let lib = src.join("lib");
     let reg_set: std::collections::HashSet<&str> =
-        auto_lang_core::host_runtime::native_intrinsics::BARE_NATIVE_INTRINSIC_NAMES
+        auto_host_runtime::host_runtime::native_intrinsics::BARE_NATIVE_INTRINSIC_NAMES
             .iter()
             .copied()
             .collect();
@@ -3980,7 +3980,7 @@ impl VueReads {
     pub fn scan(_root_dir: &Path, pac_path: &Path, pac_content: &str) -> Self {
         // theme{} 声明 → 合成（PLAN-601；AutoConfig 臂保留给 legacy 路径）
         let composed_theme: Option<auto_ui_compiler::design_tokens::decl::ComposedTheme> =
-            match auto_lang_core::config::AutoConfig::from_file(pac_path, &auto_val::Obj::new()) {
+            match auto_ace_config::config::AutoConfig::from_file(pac_path, &auto_val::Obj::new()) {
                 Ok(config) => {
                     // PLAN-815 T-04/831 T-05：声明读取单源在
                     // auto_project_model::pac_display（Pac::new 对 theme_decl
@@ -4612,9 +4612,9 @@ fn expand_at_module_web_imports(root_dir: &Path, ext_set: &mut std::collections:
         let Ok(source) = fs::read_to_string(&resolved) else {
             continue;
         };
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut parser =
-            auto_lang_core::parser::Parser::from(source.as_str()).with_session(session);
+            auto_ui_dialect::UiParser::from(source.as_str()).with_session(session);
         let Ok(ast) = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -4976,7 +4976,7 @@ export default router
     /// 不物化不建链接；全缺 → None（solo 检出静默不炸）。
     fn resolve_dep_os_mirror(root_dir: &Path, dep_name: &str, declared: &str) -> Option<PathBuf> {
         let parent = root_dir.parent()?;
-        let apps = auto_lang_core::os_paths::resolve_os_top_dir(parent, "apps")?;
+        let apps = auto_host_runtime::os_paths::resolve_os_top_dir(parent, "apps")?;
         let declared_path = Path::new(declared);
         if declared_path.is_absolute() || declared.contains("..\\") {
             return None;
@@ -6303,9 +6303,9 @@ export default router
                 e
             )
         })?;
-        let session = auto_lang_core::session::CompilerSession::ui();
+        let session = auto_host_runtime::session::CompilerSession::ui();
         let mut parser =
-            auto_lang_core::parser::Parser::from(source.as_str()).with_session(session);
+            auto_ui_dialect::UiParser::from(source.as_str()).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -6314,7 +6314,7 @@ export default router
         let fns: Vec<auto_ui_compiler::aura::AuraModuleFn> = ast
             .core_stmts()
             .filter_map(|s| match s {
-                auto_lang_core::ast::Stmt::Fn(f) => auto_ui_compiler::aura::extract_module_fn(f),
+                auto_ui_dialect::ir::Stmt::Fn(f) => auto_ui_compiler::aura::extract_module_fn(f),
                 _ => None,
             })
             .collect();
@@ -7466,7 +7466,7 @@ export default router
         //（iced/renderer.rs load_desktop_wallpaper 同源 storage）；vue 侧
         // 无 storage 桥，生成期注入（运行期改动经下次生成生效）。
         let wallpaper =
-            auto_lang_core::host_runtime::storage::storage_host_read("shell.desktop.wallpaper")
+            auto_host_runtime::host_runtime::storage::storage_host_read("shell.desktop.wallpaper")
                 .unwrap_or_default();
         fs::write(src_dir.join("App.vue"), generate_host_app_vue(&wallpaper))
             .map_err(|e| format!("Failed to write host App.vue: {}", e))?;
@@ -8259,7 +8259,7 @@ fn prepare_vue_sources(
     }
 
     // Plan 351: drain stashed store composable files and write them
-    for (filename, content) in auto_lang_core::drain_store_extra_files() {
+    for (filename, content) in auto_host_runtime::drain_store_extra_files() {
         let stores_dir = project.output_dir.join("src").join("stores");
         fs::create_dir_all(&stores_dir).ok();
         let clean_name = filename.strip_prefix("stores/").unwrap_or(&filename);
@@ -8527,7 +8527,7 @@ pub fn incremental_compile_changed(
     let default_classes = project_default_classes(root_dir);
 
     // 生成器源 + UI AST schema 身份在 cache load/dirty 判定前注入。
-    auto_lang_core::database::set_generator_fingerprint(auto_ui_compiler::ui_cache_fingerprint());
+    auto_host_runtime::database::set_generator_fingerprint(auto_ui_compiler::ui_cache_fingerprint());
     // Load cache for incremental compilation
     let mut cache = UICache::load(root_dir);
     // Plan 015 P0#2: snapshot of previously-owned artifact outputs — used at
@@ -9228,7 +9228,7 @@ pub fn incremental_compile_changed(
     // entries (e.g. stashed by the Phase-1 cached-branch recompile) merge in
     // first; the explicitly-collected content wins on name conflicts.
     let mut store_map: std::collections::BTreeMap<String, String> =
-        auto_lang_core::drain_store_extra_files()
+        auto_host_runtime::drain_store_extra_files()
             .into_iter()
             .collect();
     store_map.extend(store_files);
@@ -9250,7 +9250,7 @@ pub fn incremental_compile_changed(
 }
 
 /// Check if a `use` statement imports from the API module (`back.api`)
-fn is_api_use(use_stmt: &auto_lang_core::ast::Use) -> bool {
+fn is_api_use(use_stmt: &auto_ui_dialect::ir::Use) -> bool {
     // Check legacy paths: ["back", "api"]
     if use_stmt.paths.len() == 2
         && use_stmt.paths[0].as_str() == "back"
@@ -9429,8 +9429,8 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             return Ok(None);
         }
         let source = fs::read_to_string(&app_at)?;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::parser::Parser::from(&source).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(&source).with_session(session);
         let syntax = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .ok()
@@ -9881,8 +9881,8 @@ fn ace_vue_sfcs(
 }
 
 fn same_file_module_fns(code: &str) -> Vec<auto_ui_compiler::aura::AuraModuleFn> {
-    let session = auto_lang_core::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(code).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(code).with_session(session);
     let Ok(ast) = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)
@@ -9892,7 +9892,7 @@ fn same_file_module_fns(code: &str) -> Vec<auto_ui_compiler::aura::AuraModuleFn>
     };
     ast.core_stmts()
         .filter_map(|s| match s {
-            auto_lang_core::ast::Stmt::Fn(f) => auto_ui_compiler::aura::extract_module_fn(f),
+            auto_ui_dialect::ir::Stmt::Fn(f) => auto_ui_compiler::aura::extract_module_fn(f),
             _ => None,
         })
         .collect()
@@ -10011,7 +10011,7 @@ fn gallery_proxy_root() -> Option<String> {
 /// PLAN-658 T-02 → PLAN-037 T-02: `/api/` 字面量子前缀化已迁
 /// auto-lang `ui::back_provision::prefix_api_url_literals`（桌面宿主与
 /// auto-man 双消费；精确性依据与改写面边界注记见彼处）。
-use auto_lang_core::back_prefix::prefix_api_url_literals;
+use auto_host_runtime::back_prefix::prefix_api_url_literals;
 
 /// PLAN-658 T-04: 从 `use <module>: a, b, c` 行剔除指定 item（流端点 fn
 /// 不进 client——流消费走 Tick 注入）。非匹配行原样保留。
@@ -10122,7 +10122,7 @@ fn inject_sse_tick(source: &str, stream_url: &str) -> String {
 fn build_back_client_module(
     root: &str,
     app_id: &str,
-    api_mod: &auto_lang_core::api::ApiModule,
+    api_mod: &auto_api_contract::ApiModule,
     api_content: &str,
 ) -> String {
     let mut out = String::from("// PLAN-658 T-04: gallery back-proxy client (generated, 勿手改)\n");
@@ -10153,7 +10153,7 @@ fn build_back_client_module(
         let method = ep.method().to_uppercase();
         let path = ep.path();
         let url = format!("{root}/apps/{app_id}{}", path);
-        let params: Vec<&auto_lang_core::api::ApiParam> = ep.params.iter().collect();
+        let params: Vec<&auto_api_contract::ApiParam> = ep.params.iter().collect();
         let void = matches!(ep.return_type.as_str(), "void" | "" | "()");
         let params_sig: Vec<String> = params
             .iter()
@@ -10166,7 +10166,7 @@ fn build_back_client_module(
         };
         // 路径参数拼接（{p}/:p 占位）。v1 语料无路径参数形态——命中时保守
         // 走整 URL 字面量（拼参形态留待实装语料出现时补）。
-        let body_params: Vec<&&auto_lang_core::api::ApiParam> = params
+        let body_params: Vec<&&auto_api_contract::ApiParam> = params
             .iter()
             .filter(|p| !path.contains(&format!(":{}", p.name)))
             .collect();
@@ -11091,8 +11091,8 @@ fn emit_gallery_vm_demos_inner(
                 for (m, c) in back_modules.iter() {
                     let rc =
                         qualify_native_ns_receivers(&rewrite_use_modules(c, &renames, &back_names));
-                    let mut parser = auto_lang_core::Parser::from(rc.as_str())
-                        .with_session(auto_lang_core::session::CompilerSession::core());
+                    let mut parser = auto_ui_dialect::UiParser::from(rc.as_str())
+                        .with_session(auto_host_runtime::session::CompilerSession::core());
                     if let Err(e) = parser.parse() {
                         println!(
                             "  {} gallery back module `{}` parse failed — demo skipped: {e}",
@@ -15147,8 +15147,8 @@ widget App {
     view { div { "hi" } }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -16782,11 +16782,9 @@ mod gallery_registry_at_tests {
             .join("back")
             .join("api.at");
         let content = std::fs::read_to_string(&path).expect("read 018 api.at");
-        let mut parser = auto_lang_core::Parser::from(content.as_str());
-        let ast = parser
-            .parse()
-            .unwrap_or_else(|e| panic!("018 api.at parse failed: {e:?}"));
-        let module = auto_lang_core::api::ApiExtractor::new().extract("api", &ast.stmts);
+        let module = auto_api_contract::ApiExtractor::new()
+            .extract_from_source("api", content.as_str())
+            .unwrap_or_else(|e| panic!("018 api.at extract failed: {e}"));
         assert!(
             !module.endpoints.is_empty() && !module.types.is_empty(),
             "018 api extraction empty: endpoints={} types={}",

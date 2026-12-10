@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use auto_lang_core::host_runtime::async_http::{
+use auto_host_runtime::host_runtime::async_http::{
     alloc_async_id, cancel_live_op, register_live_op, resolve_http_base_url, submit_client_job,
     take_live_op, AsyncResult,
 };

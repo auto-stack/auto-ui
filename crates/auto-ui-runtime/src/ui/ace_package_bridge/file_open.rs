@@ -3,7 +3,7 @@ use std::{io, path::Path};
 use ace_av::age_component::{InitialValue, ScenarioOp};
 use ace_core::atom_text::Span;
 use ace_core::source::age_package::{AgePackageComponent, FILE_OPEN_BINDING};
-use auto_lang_core::file_session::FileSession;
+use auto_host_runtime::file_session::FileSession;
 
 use super::AceStateValue;
 

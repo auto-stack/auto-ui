@@ -10,7 +10,7 @@
 //! - **Separation**: Handlers are extracted as LogicPayload
 
 use super::types::*;
-use auto_lang_core::ast::{Expr, Key, Type};
+use auto_ui_dialect::ir::{Expr, Key, Type};
 use auto_ui_dialect::ast::{ViewEvent, ViewPropValue};
 use std::collections::HashMap;
 
@@ -121,7 +121,7 @@ pub type ExtractResult<T> = Result<T, ExtractError>;
 // ============================================================================
 
 // PR-5: extract_stmt removed — AuraStmt eliminated. Handler bodies now use
-// LogicPayload::AstStmts (base auto_lang_core::ast::Stmt) directly. See
+// LogicPayload::AstStmts (base auto_ui_dialect::ir::Stmt) directly. See
 // docs/design/dialect-extension-diagnosis.md §6.4.
 
 // ============================================================================
@@ -214,7 +214,7 @@ pub fn extract_view_tree(expr: &Expr) -> ExtractResult<AuraNode> {
             // Process arguments as props/children
             for arg in &call.args.args {
                 match arg {
-                    auto_lang_core::ast::Arg::Pos(expr) => {
+                    auto_ui_dialect::ir::Arg::Pos(expr) => {
                         // Check if it's an object (props) or another node (child)
                         if let Expr::Object(pairs) = expr {
                             for pair in pairs {
@@ -315,7 +315,7 @@ pub fn extract_view_tree(expr: &Expr) -> ExtractResult<AuraNode> {
 /// PLAN-050 T9 (C7): t("k") / i18n.t("k") 形态识别——名字为裸 `t` 或
 /// 方法 `t`（任意接收者，i18n/composables 的 useI18n 实例），首参为
 /// 字符串字面量时返回该 key。其他调用形态一律 None（走原臂）。
-fn call_name_t_key(call: &auto_lang_core::ast::Call) -> Option<String> {
+fn call_name_t_key(call: &auto_ui_dialect::ir::Call) -> Option<String> {
     let is_t_name = match call.name.as_ref() {
         Expr::Ident(name) => name.as_str() == "t",
         Expr::Dot(_, method) => method.as_str() == "t",
@@ -325,7 +325,7 @@ fn call_name_t_key(call: &auto_lang_core::ast::Call) -> Option<String> {
         return None;
     }
     match call.args.args.first()? {
-        auto_lang_core::ast::Arg::Pos(Expr::Str(s)) => Some(s.to_string()),
+        auto_ui_dialect::ir::Arg::Pos(Expr::Str(s)) => Some(s.to_string()),
         _ => None,
     }
 }
@@ -409,7 +409,7 @@ fn extract_event_handler(expr: &Expr) -> ExtractResult<AuraEvent> {
                 .args
                 .iter()
                 .filter_map(|arg| {
-                    if let auto_lang_core::ast::Arg::Pos(expr) = arg {
+                    if let auto_ui_dialect::ir::Arg::Pos(expr) = arg {
                         Some(expr_to_string(expr))
                     } else {
                         None
@@ -644,7 +644,7 @@ pub fn extract_store_from_decl(decl: &StoreDecl) -> ExtractResult<AuraStore> {
 /// Extract a plain module-level function into an `AuraModuleFn` for the vue
 /// store composable. Skips `#[api]` handlers (those belong to the HTTP layer,
 /// not the frontend) and test functions.
-pub fn extract_module_fn(fn_decl: &auto_lang_core::ast::Fn) -> Option<AuraModuleFn> {
+pub fn extract_module_fn(fn_decl: &auto_ui_dialect::ir::Fn) -> Option<AuraModuleFn> {
     if fn_decl.api_attrs.is_some() || fn_decl.is_test {
         return None;
     }
@@ -654,19 +654,19 @@ pub fn extract_module_fn(fn_decl: &auto_lang_core::ast::Fn) -> Option<AuraModule
         .map(|p| p.name.as_str().to_string())
         .collect();
     let ret_ts = match &fn_decl.ret {
-        auto_lang_core::ast::Type::Void => "".to_string(),
-        auto_lang_core::ast::Type::StrSlice
-        | auto_lang_core::ast::Type::StrOwned
-        | auto_lang_core::ast::Type::StrFixed(_)
-        | auto_lang_core::ast::Type::CStrLit => "string".to_string(),
-        auto_lang_core::ast::Type::Int
-        | auto_lang_core::ast::Type::Uint
-        | auto_lang_core::ast::Type::USize
-        | auto_lang_core::ast::Type::I64
-        | auto_lang_core::ast::Type::U64
-        | auto_lang_core::ast::Type::Float
-        | auto_lang_core::ast::Type::Double => "number".to_string(),
-        auto_lang_core::ast::Type::Bool => "boolean".to_string(),
+        auto_ui_dialect::ir::Type::Void => "".to_string(),
+        auto_ui_dialect::ir::Type::StrSlice
+        | auto_ui_dialect::ir::Type::StrOwned
+        | auto_ui_dialect::ir::Type::StrFixed(_)
+        | auto_ui_dialect::ir::Type::CStrLit => "string".to_string(),
+        auto_ui_dialect::ir::Type::Int
+        | auto_ui_dialect::ir::Type::Uint
+        | auto_ui_dialect::ir::Type::USize
+        | auto_ui_dialect::ir::Type::I64
+        | auto_ui_dialect::ir::Type::U64
+        | auto_ui_dialect::ir::Type::Float
+        | auto_ui_dialect::ir::Type::Double => "number".to_string(),
+        auto_ui_dialect::ir::Type::Bool => "boolean".to_string(),
         _ => "any".to_string(),
     };
     Some(AuraModuleFn {
@@ -843,7 +843,7 @@ pub fn extract_widget_from_decl(decl: &WidgetDecl) -> ExtractResult<AuraWidget> 
     }
 
     // PLAN-031 F-03：design 块随 widget 携带（theme/mode 等），供 Vue 生成器投影。
-    let design: Vec<(String, auto_lang_core::ast::Expr)> = decl
+    let design: Vec<(String, auto_ui_dialect::ir::Expr)> = decl
         .design
         .as_ref()
         .map(|d| {
@@ -954,7 +954,7 @@ fn extract_view_block(view: &ViewBlock) -> ExtractResult<AuraNode> {
 // before extraction (per widget — handlers/variants are per-widget), drained
 // by the injection step after extraction.
 thread_local! {
-    static INLINE_MINTS: std::cell::RefCell<(u32, Vec<(String, Vec<auto_lang_core::ast::Stmt>)>)> =
+    static INLINE_MINTS: std::cell::RefCell<(u32, Vec<(String, Vec<auto_ui_dialect::ir::Stmt>)>)> =
         std::cell::RefCell::new((0, Vec::new()));
 }
 
@@ -962,7 +962,7 @@ fn reset_inline_mints() {
     INLINE_MINTS.with(|c| *c.borrow_mut() = (0, Vec::new()));
 }
 
-fn take_inline_mints() -> Vec<(String, Vec<auto_lang_core::ast::Stmt>)> {
+fn take_inline_mints() -> Vec<(String, Vec<auto_ui_dialect::ir::Stmt>)> {
     INLINE_MINTS.with(|c| std::mem::take(&mut c.borrow_mut().1))
 }
 
@@ -1519,7 +1519,7 @@ fn expand_fragment_node(node: &ViewNode, subs: &HashMap<String, Expr>) -> Extrac
 /// Replaces `.param_name` (Expr::Dot(Ident("self"), "param_name")) with the
 /// actual expression from the call site.
 fn substitute_expr(expr: &Expr, subs: &HashMap<String, Expr>) -> Expr {
-    use auto_lang_core::ast::Expr;
+    use auto_ui_dialect::ir::Expr;
     match expr {
         // Bare ident parameter reference. View fn bodies use params as bare
         // idents (e.g. `if active`, or the `note` in `note.title`), not just as
@@ -1562,11 +1562,11 @@ fn substitute_expr(expr: &Expr, subs: &HashMap<String, Expr>) -> Expr {
                 .args
                 .iter()
                 .map(|a| match a {
-                    auto_lang_core::ast::Arg::Pos(e) => {
-                        auto_lang_core::ast::Arg::Pos(substitute_expr(e, subs))
+                    auto_ui_dialect::ir::Arg::Pos(e) => {
+                        auto_ui_dialect::ir::Arg::Pos(substitute_expr(e, subs))
                     }
-                    auto_lang_core::ast::Arg::Pair(n, e) => {
-                        auto_lang_core::ast::Arg::Pair(n.clone(), substitute_expr(e, subs))
+                    auto_ui_dialect::ir::Arg::Pair(n, e) => {
+                        auto_ui_dialect::ir::Arg::Pair(n.clone(), substitute_expr(e, subs))
                     }
                     other => other.clone(),
                 })
@@ -1717,7 +1717,7 @@ fn find_submit_onclick(node: &AuraNode) -> Option<crate::aura::types::AuraEvent>
     {
         if tag.eq_ignore_ascii_case("button") {
             let is_submit = props.get("variant").is_some_and(|v| {
-                matches!(v, crate::aura::types::AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) if s.as_str() == "submit")
+                matches!(v, crate::aura::types::AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) if s.as_str() == "submit")
             });
             if is_submit {
                 return events.get("onclick").cloned();
@@ -1805,7 +1805,7 @@ fn assign_node_ids_recursive(
             *debug_id = Some(id);
             // Extract user_id from props if present
             let user_id = props.get("id").and_then(|v| match v {
-                crate::aura::types::AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                crate::aura::types::AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                     Some(s.as_str().to_string())
                 }
                 _ => None,
@@ -1961,7 +1961,7 @@ fn extract_on_block(
             format!("{}({})", handler.pattern, handler.params.join(", "))
         };
         // Keep original AST stmts for a2ts delegation
-        let original_stmts: Vec<auto_lang_core::ast::Stmt> = handler.body.stmts.clone();
+        let original_stmts: Vec<auto_ui_dialect::ir::Stmt> = handler.body.stmts.clone();
         handlers.insert(pattern.clone(), LogicPayload::AstStmts(original_stmts));
         if !handler.params.is_empty() {
             handler_params.insert(pattern, handler.params.clone());
@@ -2012,8 +2012,8 @@ mod tests {
 
     /// Parse a widget source (real parser pipeline) and extract its AuraWidget.
     fn extract_widget_from_src(src: &str) -> AuraWidget {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("widget source must parse");
         let decl = ast
             .domain_stmts()
@@ -2105,8 +2105,8 @@ widget App {
     view { col { RowBtns } }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("parse");
         for stmt in ast.domain_stmts() {
             if let auto_ui_dialect::UiStmt::ViewFragmentDecl(f) = stmt {

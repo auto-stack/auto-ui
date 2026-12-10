@@ -20,6 +20,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ace-av-core"
+version = "0.1.0"
+dependencies = [
+ "ace-foreign-contract",
+ "ace-stdlib-native",
+ "serde_json",
+]
+
+[[package]]
+name = "ace-core"
+version = "0.1.0"
+dependencies = [
+ "ace-foreign-contract",
+ "ace-syntax-grammar",
+ "ace-syntax-runtime",
+ "anyhow",
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "ace-foreign-contract"
 version = "0.1.0"
 dependencies = [
@@ -30,12 +52,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "ace-lowering"
+version = "0.1.0"
+dependencies = [
+ "ace-av-core",
+ "ace-core",
+]
+
+[[package]]
 name = "ace-semantics-contract"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ace-stdlib-native"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ace-syntax-grammar"
+version = "0.1.0"
+dependencies = [
+ "ace-syntax-runtime",
+ "auto-atom",
+ "auto-val",
+ "blake3",
+]
+
+[[package]]
+name = "ace-syntax-runtime"
+version = "0.1.0"
+dependencies = [
+ "blake3",
 ]
 
 [[package]]
@@ -276,8 +331,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "auto-ace-config"
+version = "0.1.0"
+dependencies = [
+ "ace-av-core",
+ "ace-core",
+ "ace-lowering",
+ "auto-atom",
+ "auto-host-runtime",
+ "auto-val",
+ "serde_json",
+]
+
+[[package]]
 name = "auto-ace-session"
 version = "0.1.0"
+
+[[package]]
+name = "auto-api-contract"
+version = "0.1.0"
+dependencies = [
+ "auto-diagnostics",
+ "auto-val",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "auto-ast"
@@ -330,9 +408,9 @@ dependencies = [
 name = "auto-diagnostics"
 version = "0.1.0"
 dependencies = [
- "auto-lex",
  "auto-val",
  "miette",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -340,14 +418,56 @@ dependencies = [
 name = "auto-generation-core"
 version = "0.1.0"
 dependencies = [
+ "auto-api-contract",
+ "auto-bindgen",
+ "auto-host-runtime",
  "auto-lang-core",
  "auto-project-model",
  "auto-val",
+ "lazy_static",
+ "miette",
  "regex",
  "semver",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "toml",
+]
+
+[[package]]
+name = "auto-host-runtime"
+version = "0.1.0"
+dependencies = [
+ "a2r-std",
+ "auto-ace-session",
+ "auto-atom",
+ "auto-bindgen",
+ "auto-diagnostics",
+ "auto-media-core",
+ "auto-terminal-core",
+ "auto-text-core",
+ "auto-val",
+ "auto-web-contract",
+ "cap-fs-ext",
+ "cap-std",
+ "dirs",
+ "fastrand",
+ "futures",
+ "inventory",
+ "lazy_static",
+ "libloading",
+ "log",
+ "normalize-path",
+ "regex",
+ "reqwest",
+ "roxmltree",
+ "rustix",
+ "same-file",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -358,17 +478,20 @@ dependencies = [
  "ace-semantics-contract",
  "ansi_term",
  "auto-ace-session",
+ "auto-api-contract",
  "auto-ast",
  "auto-atom",
  "auto-bindgen",
  "auto-cache",
  "auto-diagnostics",
+ "auto-host-runtime",
  "auto-lex",
  "auto-macros",
  "auto-media-core",
  "auto-parser-api",
+ "auto-s2s",
+ "auto-stdlib-assembly",
  "auto-terminal-core",
- "auto-test-case",
  "auto-text-core",
  "auto-tool-execution",
  "auto-val",
@@ -433,6 +556,7 @@ dependencies = [
 name = "auto-lex"
 version = "0.1.0"
 dependencies = [
+ "auto-diagnostics",
  "auto-val",
  "miette",
  "serde",
@@ -467,6 +591,7 @@ version = "0.1.0"
 dependencies = [
  "auto-ast",
  "auto-diagnostics",
+ "auto-host-runtime",
  "auto-lex",
  "serde",
 ]
@@ -480,17 +605,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-s2s"
+version = "0.1.0"
+dependencies = [
+ "auto-ast",
+ "auto-diagnostics",
+ "auto-val",
+ "serde",
+]
+
+[[package]]
+name = "auto-stdlib-assembly"
+version = "0.1.0"
+dependencies = [
+ "a2r-std",
+ "ace-semantics-contract",
+ "auto-diagnostics",
+ "auto-host-runtime",
+ "auto-val",
+ "dirs",
+ "miette",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "toml",
+ "walkdir",
+]
+
+[[package]]
 name = "auto-terminal-core"
 version = "0.1.0"
 dependencies = [
  "libloading",
-]
-
-[[package]]
-name = "auto-test-case"
-version = "0.1.0"
-dependencies = [
- "autodown-test-parser",
 ]
 
 [[package]]
@@ -509,10 +655,11 @@ version = "0.1.0"
 name = "auto-ui-compiler"
 version = "0.1.0"
 dependencies = [
+ "auto-ace-config",
  "auto-atom",
+ "auto-diagnostics",
  "auto-generation-core",
- "auto-lang-core",
- "auto-parser-api",
+ "auto-host-runtime",
  "auto-ui-dialect",
  "auto-val",
  "log",
@@ -530,12 +677,17 @@ dependencies = [
 name = "auto-ui-dialect"
 version = "0.2.0"
 dependencies = [
- "auto-ast",
- "auto-parser-api",
+ "auto-diagnostics",
+ "auto-host-runtime",
  "auto-val",
+ "ecow",
+ "miette",
  "serde",
  "serde_json",
  "serde_stacker",
+ "stacker",
+ "strum",
+ "strum_macros",
 ]
 
 [[package]]
@@ -566,15 +718,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "autodown-test-parser"
-version = "0.1.0"
-
-[[package]]
 name = "autographics-node2d-pilot"
 version = "0.1.0"
 dependencies = [
- "auto-lang-core",
- "auto-parser-api",
+ "auto-diagnostics",
+ "auto-host-runtime",
  "auto-ui-compiler",
  "auto-ui-dialect",
  "serde",

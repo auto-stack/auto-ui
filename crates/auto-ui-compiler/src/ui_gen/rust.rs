@@ -248,7 +248,7 @@ thread_local! {
     /// *_store.at 分文件编译且字母序 app 在前 → 表须 build 入口预填
     /// （STORE_FIELD_TYPES 同款纪律，register_store_msg_payloads）。
     pub static STORE_MSG_PAYLOADS: std::cell::RefCell<
-        std::collections::HashMap<String, Vec<auto_lang_core::ast::Type>>,
+        std::collections::HashMap<String, Vec<auto_ui_dialect::ir::Type>>,
     > = std::cell::RefCell::new(std::collections::HashMap::new());
     /// PLAN-039 T-12（批次 E）：store 字段类型表（store 名 → 字段 → Rust 型）。
     /// app.at 与 *_store.at 分文件编译（collect_at_files 字母序 app 在前），
@@ -583,10 +583,10 @@ impl RustGenerator {
     /// PLAN-052：递归收集 handler 语句内的 `Dot(Ident, Method)` 调用名
     /// （`store.X` / `ArticleStore.Y` 形态）。
     fn collect_store_call_owners(
-        stmts: &[auto_lang_core::ast::Stmt],
+        stmts: &[auto_ui_dialect::ir::Stmt],
         out: &mut Vec<String>,
     ) {
-        use auto_lang_core::ast::{Expr, Stmt};
+        use auto_ui_dialect::ir::{Expr, Stmt};
         fn walk_expr(e: &Expr, out: &mut Vec<String>) {
             match e {
                 Expr::Call(call) => {
@@ -699,15 +699,15 @@ impl RustGenerator {
         let mut shapes = std::collections::HashMap::new();
         if let Some(model) = &decl.model {
             for field in &model.fields {
-                let ty = if matches!(field.ty, auto_lang_core::ast::Type::Unknown) {
+                let ty = if matches!(field.ty, auto_ui_dialect::ir::Type::Unknown) {
                     match &field.init {
-                        auto_lang_core::ast::Expr::Array(_) => "Vec<serde_json::Value>".to_string(),
-                        auto_lang_core::ast::Expr::Object(_) => "serde_json::Value".to_string(),
-                        auto_lang_core::ast::Expr::Str(_) => "String".to_string(),
-                        auto_lang_core::ast::Expr::Int(_) => "i32".to_string(),
-                        auto_lang_core::ast::Expr::Float(_, _)
-                        | auto_lang_core::ast::Expr::Double(_, _) => "f64".to_string(),
-                        auto_lang_core::ast::Expr::Bool(_) => "bool".to_string(),
+                        auto_ui_dialect::ir::Expr::Array(_) => "Vec<serde_json::Value>".to_string(),
+                        auto_ui_dialect::ir::Expr::Object(_) => "serde_json::Value".to_string(),
+                        auto_ui_dialect::ir::Expr::Str(_) => "String".to_string(),
+                        auto_ui_dialect::ir::Expr::Int(_) => "i32".to_string(),
+                        auto_ui_dialect::ir::Expr::Float(_, _)
+                        | auto_ui_dialect::ir::Expr::Double(_, _) => "f64".to_string(),
+                        auto_ui_dialect::ir::Expr::Bool(_) => "bool".to_string(),
                         _ => "serde_json::Value".to_string(),
                     }
                 } else {
@@ -733,8 +733,8 @@ impl RustGenerator {
         > = std::collections::HashMap::new();
         if let Some(model) = &decl.model {
             for field in &model.fields {
-                if let auto_lang_core::ast::Expr::Array(elems) = &field.init {
-                    if let Some(auto_lang_core::ast::Expr::Object(_)) = elems.first() {
+                if let auto_ui_dialect::ir::Expr::Array(elems) = &field.init {
+                    if let Some(auto_ui_dialect::ir::Expr::Object(_)) = elems.first() {
                         if let Some(shape) = self.object_literal_shape(elems.first().unwrap()) {
                             list_elem_shapes.insert(field.name.as_str().to_string(), shape);
                         }
@@ -891,15 +891,15 @@ impl RustGenerator {
     /// 非记录字面量返回 None。
     fn object_literal_shape(
         &self,
-        expr: &auto_lang_core::ast::Expr,
+        expr: &auto_ui_dialect::ir::Expr,
     ) -> Option<std::collections::HashMap<String, String>> {
-        if let auto_lang_core::ast::Expr::Object(pairs) = expr {
+        if let auto_ui_dialect::ir::Expr::Object(pairs) = expr {
             let shape: std::collections::HashMap<String, String> = pairs
                 .iter()
                 .filter_map(|p| {
                     let key = match &p.key {
-                        auto_lang_core::ast::Key::NamedKey(n) => n.as_str().to_string(),
-                        auto_lang_core::ast::Key::StrKey(s) => s.to_string(),
+                        auto_ui_dialect::ir::Key::NamedKey(n) => n.as_str().to_string(),
+                        auto_ui_dialect::ir::Key::StrKey(s) => s.to_string(),
                         _ => return None,
                     };
                     // PLAN-039 T-14（E-D2）：非字面量值按声明/态型推
@@ -909,15 +909,15 @@ impl RustGenerator {
                     // （嵌套列表字段,如 tree 记录的 children——迭代语境
                     // 按表型走 as_array 形）。
                     let kind = match p.value.as_ref() {
-                        auto_lang_core::ast::Expr::Int(_) | auto_lang_core::ast::Expr::I64(_) => {
+                        auto_ui_dialect::ir::Expr::Int(_) | auto_ui_dialect::ir::Expr::I64(_) => {
                             "int"
                         }
-                        auto_lang_core::ast::Expr::Bool(_) => "bool",
-                        auto_lang_core::ast::Expr::Array(_) => "list",
-                        auto_lang_core::ast::Expr::Str(_)
-                        | auto_lang_core::ast::Expr::CStr(_)
-                        | auto_lang_core::ast::Expr::FStr(_) => "str",
-                        auto_lang_core::ast::Expr::Ident(n) => {
+                        auto_ui_dialect::ir::Expr::Bool(_) => "bool",
+                        auto_ui_dialect::ir::Expr::Array(_) => "list",
+                        auto_ui_dialect::ir::Expr::Str(_)
+                        | auto_ui_dialect::ir::Expr::CStr(_)
+                        | auto_ui_dialect::ir::Expr::FStr(_) => "str",
+                        auto_ui_dialect::ir::Expr::Ident(n) => {
                             let nm = n.as_str();
                             let nm = nm.strip_prefix('.').unwrap_or(nm);
                             if let Some(k) = self.declared_locals.get(nm) {
@@ -935,7 +935,7 @@ impl RustGenerator {
                                 "str"
                             }
                         }
-                        auto_lang_core::ast::Expr::Bina(_, op, _)
+                        auto_ui_dialect::ir::Expr::Bina(_, op, _)
                             if matches!(
                                 op,
                                 auto_val::Op::Add
@@ -1016,7 +1016,7 @@ impl RustGenerator {
         let Ok(ast) = crate::parse_validated_ui(code) else {
             return;
         };
-        use auto_lang_core::ast::{Expr, Stmt, Type};
+        use auto_ui_dialect::ir::{Expr, Stmt, Type};
         // Auto 型 → 形参/局部 kind。
         let ty_kind = |ty: &Type| -> String {
             match ty {
@@ -1027,8 +1027,8 @@ impl RustGenerator {
             }
         };
 /// PLAN-052：模块 fn 体首条 `return expr`（非 Nil）查找。
-fn first_return_expr(stmts: &[auto_lang_core::ast::Stmt]) -> Option<auto_lang_core::ast::Expr> {
-    use auto_lang_core::ast::{Expr, Stmt};
+fn first_return_expr(stmts: &[auto_ui_dialect::ir::Stmt]) -> Option<auto_ui_dialect::ir::Expr> {
+    use auto_ui_dialect::ir::{Expr, Stmt};
     for st in stmts {
         match st {
             Stmt::Return(e) if !matches!(e.as_ref(), Expr::Nil) => return Some((**e).clone()),
@@ -1058,10 +1058,10 @@ fn first_return_expr(stmts: &[auto_lang_core::ast::Stmt]) -> Option<auto_lang_co
 /// PLAN-052：局部数组声明的元素 Rust 型（`let names [12]str = [...]` →
 /// Some("String")；`var cells = []` → None（动态 Value 桶））。
 fn collect_local_elems(
-    stmts: &[auto_lang_core::ast::Stmt],
+    stmts: &[auto_ui_dialect::ir::Stmt],
     out: &mut std::collections::HashMap<String, Option<String>>,
 ) {
-    use auto_lang_core::ast::{Expr, Stmt, Type};
+    use auto_ui_dialect::ir::{Expr, Stmt, Type};
     fn ty_to_rust(ty: &Type) -> Option<String> {
         match ty {
             Type::StrFixed(_) | Type::StrOwned | Type::StrSlice => Some("String".to_string()),
@@ -1113,27 +1113,27 @@ fn collect_local_elems(
         // 递归收集 fn 体内声明局部的 kind（`var d int` 族——记录字面量
         // 值形态推型的依据；while 糖解为 Iter::Cond 的 For,同程覆盖）。
         fn collect_local_kinds(
-            stmts: &[auto_lang_core::ast::Stmt],
+            stmts: &[auto_ui_dialect::ir::Stmt],
             out: &mut std::collections::HashMap<String, String>,
         ) {
-            use auto_lang_core::ast::{Expr, Stmt};
+            use auto_ui_dialect::ir::{Expr, Stmt};
             for stmt in stmts {
                 match stmt {
                     Stmt::Store(s) => {
                         let k = match &s.ty {
-                            auto_lang_core::ast::Type::Int
-                            | auto_lang_core::ast::Type::I64
-                            | auto_lang_core::ast::Type::Uint
-                            | auto_lang_core::ast::Type::U64
-                            | auto_lang_core::ast::Type::USize => "int",
-                            auto_lang_core::ast::Type::Bool => "bool",
-                            auto_lang_core::ast::Type::List(_)
-                            | auto_lang_core::ast::Type::Array(_) => "list",
+                            auto_ui_dialect::ir::Type::Int
+                            | auto_ui_dialect::ir::Type::I64
+                            | auto_ui_dialect::ir::Type::Uint
+                            | auto_ui_dialect::ir::Type::U64
+                            | auto_ui_dialect::ir::Type::USize => "int",
+                            auto_ui_dialect::ir::Type::Bool => "bool",
+                            auto_ui_dialect::ir::Type::List(_)
+                            | auto_ui_dialect::ir::Type::Array(_) => "list",
                             // PLAN-052b：无类型数组字面量初始（`var cells
                             // = []`——Unknown 同 Void）→ list 格；缺位时
                             // `return cells` 推断落 String 兜底（calendar
                             // build_month_grid → days() iter-on-String 株）。
-                            auto_lang_core::ast::Type::Void | auto_lang_core::ast::Type::Unknown
+                            auto_ui_dialect::ir::Type::Void | auto_ui_dialect::ir::Type::Unknown
                                 if matches!(s.expr, Expr::Array(_)) =>
                             {
                                 "list"
@@ -1206,21 +1206,21 @@ fn collect_local_elems(
             value_kind: &dyn Fn(&Expr, &std::collections::HashMap<String, String>) -> String,
             out: &mut std::collections::HashMap<String, String>,
         ) {
-            use auto_lang_core::ast::Stmt;
+            use auto_ui_dialect::ir::Stmt;
             for stmt in stmts {
                 match stmt {
                     Stmt::Expr(Expr::Call(c)) => {
                         if let Expr::Dot(_, m) = c.name.as_ref() {
                             if m.as_str() == "push" {
-                                if let Some(auto_lang_core::ast::Arg::Pos(Expr::Object(pairs))) =
+                                if let Some(auto_ui_dialect::ir::Arg::Pos(Expr::Object(pairs))) =
                                     c.args.args.first()
                                 {
                                     for p in pairs {
                                         let key = match &p.key {
-                                            auto_lang_core::ast::Key::NamedKey(n) => {
+                                            auto_ui_dialect::ir::Key::NamedKey(n) => {
                                                 n.as_str().to_string()
                                             }
-                                            auto_lang_core::ast::Key::StrKey(s) => s.to_string(),
+                                            auto_ui_dialect::ir::Key::StrKey(s) => s.to_string(),
                                             _ => continue,
                                         };
                                         if out.contains_key(&key) {
@@ -1355,9 +1355,9 @@ fn collect_local_elems(
     /// PLAN-039 T-13（E-D2）：同程返回记录形状表（F 的子字段型）。
     fn dot_chain_store_value_base(
         &self,
-        obj: &auto_lang_core::ast::Expr,
+        obj: &auto_ui_dialect::ir::Expr,
     ) -> Option<(String, Option<std::collections::HashMap<String, String>>)> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         if let Expr::Dot(mid, f) = obj {
             let base_is_store = match mid.as_ref() {
                 Expr::Dot(base, b) => {
@@ -1559,8 +1559,8 @@ fn collect_local_elems(
     }
 
     /// Check if an expression accesses a field on the given prop name
-    fn expr_accesses_field(&self, expr: &auto_lang_core::ast::Expr, prop_name: &str) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn expr_accesses_field(&self, expr: &auto_ui_dialect::ir::Expr, prop_name: &str) -> bool {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Dot(object, _field) => {
                 if let Expr::Ident(name) = object.as_ref() {
@@ -1582,8 +1582,8 @@ fn collect_local_elems(
             Expr::Call(call) => {
                 self.expr_accesses_field(&call.name, prop_name)
                     || call.args.args.iter().any(|a| {
-                        if let auto_lang_core::ast::Arg::Pos(e)
-                        | auto_lang_core::ast::Arg::Pair(_, e) = a
+                        if let auto_ui_dialect::ir::Arg::Pos(e)
+                        | auto_ui_dialect::ir::Arg::Pair(_, e) = a
                         {
                             self.expr_accesses_field(e, prop_name)
                         } else {
@@ -1690,16 +1690,16 @@ fn collect_local_elems(
 
         // Populate state_types for handler generation
         for state in &widget.state_vars {
-            let ty = if matches!(state.type_info, auto_lang_core::ast::Type::Unknown) {
+            let ty = if matches!(state.type_info, auto_ui_dialect::ir::Type::Unknown) {
                 // Infer type from initial expression for untyped state vars
                 match &state.initial {
-                    auto_lang_core::ast::Expr::Array(_) => "Vec<serde_json::Value>".to_string(),
-                    auto_lang_core::ast::Expr::Object(_) => "serde_json::Value".to_string(),
-                    auto_lang_core::ast::Expr::Str(_) => "String".to_string(),
-                    auto_lang_core::ast::Expr::Int(_) => "i32".to_string(),
-                    auto_lang_core::ast::Expr::Float(_, _)
-                    | auto_lang_core::ast::Expr::Double(_, _) => "f64".to_string(),
-                    auto_lang_core::ast::Expr::Bool(_) => "bool".to_string(),
+                    auto_ui_dialect::ir::Expr::Array(_) => "Vec<serde_json::Value>".to_string(),
+                    auto_ui_dialect::ir::Expr::Object(_) => "serde_json::Value".to_string(),
+                    auto_ui_dialect::ir::Expr::Str(_) => "String".to_string(),
+                    auto_ui_dialect::ir::Expr::Int(_) => "i32".to_string(),
+                    auto_ui_dialect::ir::Expr::Float(_, _)
+                    | auto_ui_dialect::ir::Expr::Double(_, _) => "f64".to_string(),
+                    auto_ui_dialect::ir::Expr::Bool(_) => "bool".to_string(),
                     _ => self.auto_type_to_rust(&state.type_info),
                 }
             } else {
@@ -1711,8 +1711,8 @@ fn collect_local_elems(
             // widget 内 `state[i].field` 访问器选型；store 态另经
             // STORE_LIST_ELEM_SHAPES 跨 widget 可见（prime_store_field_
             // types 同源登记）。
-            if let auto_lang_core::ast::Expr::Array(elems) = &state.initial {
-                if let Some(auto_lang_core::ast::Expr::Object(_)) = elems.first() {
+            if let auto_ui_dialect::ir::Expr::Array(elems) = &state.initial {
+                if let Some(auto_ui_dialect::ir::Expr::Object(_)) = elems.first() {
                     if let Some(shape) = self.object_literal_shape(elems.first().unwrap()) {
                         self.array_element_shapes.insert(state.name.clone(), shape);
                     }
@@ -1740,7 +1740,7 @@ fn collect_local_elems(
             // PLAN-052：back api.at 实体型 prop 已直编 struct——同型名豁免
             // Value 格（todo `self.item["done"]` 的 E0609 株：typed prop
             // 走点访问）。
-            if let auto_lang_core::ast::Type::User(td) = &prop.type_info {
+            if let auto_ui_dialect::ir::Type::User(td) = &prop.type_info {
                 let is_api_typed = API_TYPE_NAMES.with(|s| s.borrow().contains(td.name.as_str()));
                 if !is_api_typed {
                     self.value_prop_names.insert(prop.name.clone());
@@ -1764,8 +1764,8 @@ fn collect_local_elems(
             // 的循环变量字段读按表型选访问器;返回 Vec<Value> 的 computed
             // 名另入 computed_value_rets（Value 格判定）。机制通用,零消费
             // 方标识符。
-            if let auto_lang_core::ast::Expr::Call(c) = &computed.expr {
-                if let auto_lang_core::ast::Expr::Ident(fname) = c.name.as_ref() {
+            if let auto_ui_dialect::ir::Expr::Call(c) = &computed.expr {
+                if let auto_ui_dialect::ir::Expr::Ident(fname) = c.name.as_ref() {
                     if let Some(sig) = self.bare_fn_sig(fname.as_str()) {
                         if sig.ret_rust_type == "Vec<serde_json::Value>" {
                             self.computed_value_rets.insert(computed.name.clone());
@@ -1974,7 +1974,7 @@ fn collect_local_elems(
                 self.message_variants.push(AuraMsgVariant {
                     name: "__MenubarToggle".to_string(),
                     quoted: false,
-                    payload: vec![auto_lang_core::ast::Type::StrOwned],
+                    payload: vec![auto_ui_dialect::ir::Type::StrOwned],
                     payload_names: vec![Some("id".to_string())],
                 });
             }
@@ -2311,16 +2311,16 @@ fn collect_local_elems(
             // 型不可推 E0282,tree_nodes 初始式 children: [] 株）。
             let init = if self.state_rust_type(state) == "Vec<serde_json::Value>" {
                 match &state.initial {
-                    auto_lang_core::ast::Expr::Array(elems) => format!(
+                    auto_ui_dialect::ir::Expr::Array(elems) => format!(
                         "vec![{}]",
                         elems
                             .iter()
                             .map(|e| match e {
-                                auto_lang_core::ast::Expr::Object(_) => {
+                                auto_ui_dialect::ir::Expr::Object(_) => {
                                     // ast_expr_to_json_value 已产单层 json!(…)。
                                     self.ast_expr_to_json_value(e)
                                 }
-                                auto_lang_core::ast::Expr::Array(_) => format!(
+                                auto_ui_dialect::ir::Expr::Array(_) => format!(
                                     "serde_json::json!({})",
                                     self.ast_expr_to_json_value(e)
                                 ),
@@ -2337,10 +2337,10 @@ fn collect_local_elems(
             } else if matches!(self.state_rust_type(state).as_str(), "f32" | "f64")
                 && matches!(
                     &state.initial,
-                    auto_lang_core::ast::Expr::Int(_)
-                        | auto_lang_core::ast::Expr::I64(_)
-                        | auto_lang_core::ast::Expr::Uint(_)
-                        | auto_lang_core::ast::Expr::U64(_)
+                    auto_ui_dialect::ir::Expr::Int(_)
+                        | auto_ui_dialect::ir::Expr::I64(_)
+                        | auto_ui_dialect::ir::Expr::Uint(_)
+                        | auto_ui_dialect::ir::Expr::U64(_)
                 )
             {
                 // PLAN-681 T-05（F3）：float 态整数字面量初始式
@@ -3017,14 +3017,14 @@ fn collect_local_elems(
                         arm_names = self.extract_payload_names(pattern, vi);
                         for (n, ty) in arm_names.iter().zip(vi.payload.iter()) {
                             let kind = match ty {
-                                auto_lang_core::ast::Type::StrFixed(_)
-                                | auto_lang_core::ast::Type::StrOwned
-                                | auto_lang_core::ast::Type::StrSlice => Some("str"),
-                                auto_lang_core::ast::Type::Int
-                                | auto_lang_core::ast::Type::I64
-                                | auto_lang_core::ast::Type::Uint
-                                | auto_lang_core::ast::Type::U64 => Some("int"),
-                                auto_lang_core::ast::Type::Bool => Some("bool"),
+                                auto_ui_dialect::ir::Type::StrFixed(_)
+                                | auto_ui_dialect::ir::Type::StrOwned
+                                | auto_ui_dialect::ir::Type::StrSlice => Some("str"),
+                                auto_ui_dialect::ir::Type::Int
+                                | auto_ui_dialect::ir::Type::I64
+                                | auto_ui_dialect::ir::Type::Uint
+                                | auto_ui_dialect::ir::Type::U64 => Some("int"),
+                                auto_ui_dialect::ir::Type::Bool => Some("bool"),
                                 _ => None,
                             };
                             if let Some(k) = kind {
@@ -3047,14 +3047,14 @@ fn collect_local_elems(
                     for (name, ty) in binding_names.iter().zip(payload_tys.iter()) {
                         if matches!(
                             ty,
-                            auto_lang_core::ast::Type::Int
-                                | auto_lang_core::ast::Type::Uint
-                                | auto_lang_core::ast::Type::USize
-                                | auto_lang_core::ast::Type::I64
-                                | auto_lang_core::ast::Type::U64
-                                | auto_lang_core::ast::Type::Float
-                                | auto_lang_core::ast::Type::Double
-                                | auto_lang_core::ast::Type::Bool
+                            auto_ui_dialect::ir::Type::Int
+                                | auto_ui_dialect::ir::Type::Uint
+                                | auto_ui_dialect::ir::Type::USize
+                                | auto_ui_dialect::ir::Type::I64
+                                | auto_ui_dialect::ir::Type::U64
+                                | auto_ui_dialect::ir::Type::Float
+                                | auto_ui_dialect::ir::Type::Double
+                                | auto_ui_dialect::ir::Type::Bool
                         ) {
                             typed.insert(name.clone());
                         }
@@ -3107,9 +3107,9 @@ fn collect_local_elems(
                         if matches!(
                             vi.payload.first(),
                             Some(
-                                auto_lang_core::ast::Type::StrOwned
-                                    | auto_lang_core::ast::Type::StrSlice
-                                    | auto_lang_core::ast::Type::StrFixed(_)
+                                auto_ui_dialect::ir::Type::StrOwned
+                                    | auto_ui_dialect::ir::Type::StrSlice
+                                    | auto_ui_dialect::ir::Type::StrFixed(_)
                             )
                         ) {
                             if let Some(first) = arm_names.first() {
@@ -3597,14 +3597,14 @@ fn collect_local_elems(
             // 判定（bare List → Vec<Value>;元素形状已在 generate_rust 的
             // computed 扫描处登记 array_element_shapes）。
             let bare_fn_ret = match &computed_prop.expr {
-                auto_lang_core::ast::Expr::Call(c)
-                    if matches!(c.name.as_ref(), auto_lang_core::ast::Expr::Ident(_))
+                auto_ui_dialect::ir::Expr::Call(c)
+                    if matches!(c.name.as_ref(), auto_ui_dialect::ir::Expr::Ident(_))
                         && c.args
                             .args
                             .iter()
-                            .all(|a| matches!(a, auto_lang_core::ast::Arg::Pos(_))) =>
+                            .all(|a| matches!(a, auto_ui_dialect::ir::Arg::Pos(_))) =>
                 {
-                    if let auto_lang_core::ast::Expr::Ident(fname) = c.name.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Ident(fname) = c.name.as_ref() {
                         self.bare_fn_sig(fname.as_str())
                     } else {
                         None
@@ -3689,20 +3689,20 @@ fn collect_local_elems(
     /// `Vec<serde_json::Value>`，emit 侧同判）入 array_locals；体局部
     /// `nd = stack[top]` 的 assign_kind 判据（state_types/array_locals）
     /// 才有命中位（widget 语境无形参面，模块 fn 专属）。
-    pub fn seed_module_fn_params(&mut self, params: &[auto_lang_core::ast::Param]) {
+    pub fn seed_module_fn_params(&mut self, params: &[auto_ui_dialect::ir::Param]) {
         for p in params {
             match &p.ty {
-                auto_lang_core::ast::Type::List(inner) => {
-                    if matches!(**inner, auto_lang_core::ast::Type::Unknown) {
+                auto_ui_dialect::ir::Type::List(inner) => {
+                    if matches!(**inner, auto_ui_dialect::ir::Type::Unknown) {
                         self.array_locals.insert(p.name.as_str().to_string());
                     }
                 }
                 // PLAN-052：str 形参入 declared_locals——比较面 stringy
                 // 判定（`selected == nd.id` E0277 String vs i32 访问器株：
                 // 形参 String 恒串侧，配合 as_i64 形 .to_string() 收口）。
-                auto_lang_core::ast::Type::StrFixed(_)
-                | auto_lang_core::ast::Type::StrOwned
-                | auto_lang_core::ast::Type::StrSlice => {
+                auto_ui_dialect::ir::Type::StrFixed(_)
+                | auto_ui_dialect::ir::Type::StrOwned
+                | auto_ui_dialect::ir::Type::StrSlice => {
                     self.declared_locals
                         .insert(p.name.as_str().to_string(), "str".to_string());
                 }
@@ -3724,10 +3724,10 @@ fn collect_local_elems(
     /// PLAN-052：动态 List 声明收集（裸 List 元素缺省 = Value 桶）——
     /// scan 前置 pass（assign_kinds 判据先行可用）。
     fn collect_dynamic_list_decls(
-        stmts: &[auto_lang_core::ast::Stmt],
+        stmts: &[auto_ui_dialect::ir::Stmt],
         out: &mut std::collections::HashSet<String>,
     ) {
-        use auto_lang_core::ast::{Stmt, Type};
+        use auto_ui_dialect::ir::{Stmt, Type};
         for stmt in stmts {
             match stmt {
                 Stmt::Store(s2) => {
@@ -3754,20 +3754,20 @@ fn collect_local_elems(
 
     fn collect_assign_kinds(
         &self,
-        stmts: &[auto_lang_core::ast::Stmt],
+        stmts: &[auto_ui_dialect::ir::Stmt],
         out: &mut std::collections::HashMap<String, std::collections::HashSet<&'static str>>,
         declared: &std::collections::HashSet<String>,
     ) {
-        use auto_lang_core::ast::{Expr, Stmt};
+        use auto_ui_dialect::ir::{Expr, Stmt};
         for stmt in stmts {
             match stmt {
                 Stmt::Store(store)
                     if matches!(
                         store.kind,
-                        auto_lang_core::ast::StoreKind::Let
-                            | auto_lang_core::ast::StoreKind::Const
-                            | auto_lang_core::ast::StoreKind::Var
-                    ) && matches!(store.ty, auto_lang_core::ast::Type::Unknown) =>
+                        auto_ui_dialect::ir::StoreKind::Let
+                            | auto_ui_dialect::ir::StoreKind::Const
+                            | auto_ui_dialect::ir::StoreKind::Var
+                    ) && matches!(store.ty, auto_ui_dialect::ir::Type::Unknown) =>
                 {
                     let name = store.name.as_str().trim_start_matches('.');
                     out.entry(name.to_string())
@@ -3819,19 +3819,19 @@ fn collect_local_elems(
     /// PLAN-039 T-14（E-D3）：递归收集显式声明局部名（联合格的排除面）。
     fn collect_declared_names(
         &self,
-        stmts: &[auto_lang_core::ast::Stmt],
+        stmts: &[auto_ui_dialect::ir::Stmt],
         out: &mut std::collections::HashSet<String>,
     ) {
-        use auto_lang_core::ast::Stmt;
+        use auto_ui_dialect::ir::Stmt;
         for stmt in stmts {
             match stmt {
                 Stmt::Store(store)
                     if matches!(
                         store.kind,
-                        auto_lang_core::ast::StoreKind::Let
-                            | auto_lang_core::ast::StoreKind::Const
-                            | auto_lang_core::ast::StoreKind::Var
-                    ) && !matches!(store.ty, auto_lang_core::ast::Type::Unknown) =>
+                        auto_ui_dialect::ir::StoreKind::Let
+                            | auto_ui_dialect::ir::StoreKind::Const
+                            | auto_ui_dialect::ir::StoreKind::Var
+                    ) && !matches!(store.ty, auto_ui_dialect::ir::Type::Unknown) =>
                 {
                     out.insert(store.name.as_str().trim_start_matches('.').to_string());
                 }
@@ -3861,8 +3861,8 @@ fn collect_local_elems(
     /// PLAN-039 T-14（E-D3 第二轨）：赋值 RHS 的形态格——value/int/str/
     /// bool/arr/other 六态（Index on Value 集合、非标量 Call、记录字面量
     /// → value；数值/串/布字面量 → 标量；名字形态查 state/局部格）。
-    fn assign_kind(&self, expr: &auto_lang_core::ast::Expr) -> &'static str {
-        use auto_lang_core::ast::Expr;
+    fn assign_kind(&self, expr: &auto_ui_dialect::ir::Expr) -> &'static str {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Int(_) | Expr::I64(_) | Expr::Float(_, _) | Expr::Double(_, _) => "int",
             Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => "str",
@@ -3880,7 +3880,7 @@ fn collect_local_elems(
                         return "value";
                     }
                 }
-                if let auto_lang_core::ast::Expr::Ident(n) = target.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Ident(n) = target.as_ref() {
                     let s = n.as_str();
                     if s.starts_with(".store.") {
                         let f = &s[".store.".len()..];
@@ -3906,7 +3906,7 @@ fn collect_local_elems(
                         return "other";
                     }
                 }
-                if let auto_lang_core::ast::Expr::Dot(_, m) = call.name.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Dot(_, m) = call.name.as_ref() {
                     match m.as_str() {
                         "len" | "str" => return "int",
                         "slice" | "lower" | "upper" | "trim" | "replace" | "to_string"
@@ -3938,7 +3938,7 @@ fn collect_local_elems(
     }
 
     /// Recursively scan AST statements for value-typed locals and loop vars
-    fn scan_ast_stmts_for_value_locals(&mut self, stmts: &[auto_lang_core::ast::Stmt]) {
+    fn scan_ast_stmts_for_value_locals(&mut self, stmts: &[auto_ui_dialect::ir::Stmt]) {
         // PLAN-710 G-A：coalesce 接收者根名预收集（`c.same ?? 0` → "c"）
         // ——无类型 Dot-on-Value 初始局部的 Value 格判定键。
         for st in stmts {
@@ -3980,16 +3980,16 @@ fn collect_local_elems(
     /// `rows[i].lo` 的根 Ident 名）。只收 Ident 根（envelope 接收者形态；
     /// Dot/Index 链剥层后取基座）。
     fn collect_coalesce_receivers(
-        st: &auto_lang_core::ast::Stmt,
+        st: &auto_ui_dialect::ir::Stmt,
         out: &mut std::collections::HashSet<String>,
     ) {
         match st {
-            auto_lang_core::ast::Stmt::Store(s) => {
+            auto_ui_dialect::ir::Stmt::Store(s) => {
                 Self::collect_coalesce_receivers_expr(&s.expr, out)
             }
-            auto_lang_core::ast::Stmt::Expr(e) => Self::collect_coalesce_receivers_expr(e, out),
-            auto_lang_core::ast::Stmt::Return(e) => Self::collect_coalesce_receivers_expr(e, out),
-            auto_lang_core::ast::Stmt::If(i) => {
+            auto_ui_dialect::ir::Stmt::Expr(e) => Self::collect_coalesce_receivers_expr(e, out),
+            auto_ui_dialect::ir::Stmt::Return(e) => Self::collect_coalesce_receivers_expr(e, out),
+            auto_ui_dialect::ir::Stmt::If(i) => {
                 for b in &i.branches {
                     Self::collect_coalesce_receivers_expr(&b.cond, out);
                     for s in &b.body.stmts {
@@ -4002,13 +4002,13 @@ fn collect_local_elems(
                     }
                 }
             }
-            auto_lang_core::ast::Stmt::For(f) => {
+            auto_ui_dialect::ir::Stmt::For(f) => {
                 Self::collect_coalesce_receivers_expr(&f.range, out);
                 for s in &f.body.stmts {
                     Self::collect_coalesce_receivers(s, out);
                 }
             }
-            auto_lang_core::ast::Stmt::Try(t) => {
+            auto_ui_dialect::ir::Stmt::Try(t) => {
                 for s in &t.body.stmts {
                     Self::collect_coalesce_receivers(s, out);
                 }
@@ -4021,7 +4021,7 @@ fn collect_local_elems(
                     }
                 }
             }
-            auto_lang_core::ast::Stmt::Block(b) => {
+            auto_ui_dialect::ir::Stmt::Block(b) => {
                 for s in &b.stmts {
                     Self::collect_coalesce_receivers(s, out);
                 }
@@ -4033,10 +4033,10 @@ fn collect_local_elems(
     /// 表达式侧收集：NullCoalesce 链根 + 复合形态递归（Object 对/调用
     /// 实参/二元两侧/一元内层/索引偶/块尾）。
     fn collect_coalesce_receivers_expr(
-        e: &auto_lang_core::ast::Expr,
+        e: &auto_ui_dialect::ir::Expr,
         out: &mut std::collections::HashSet<String>,
     ) {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         match e {
             Expr::NullCoalesce(left, right) => {
                 let mut cur = left.as_ref();
@@ -4073,7 +4073,7 @@ fn collect_local_elems(
             }
             Expr::Call(c) => {
                 for a in &c.args.args {
-                    if let auto_lang_core::ast::Arg::Pos(e) | auto_lang_core::ast::Arg::Pair(_, e) =
+                    if let auto_ui_dialect::ir::Arg::Pos(e) | auto_ui_dialect::ir::Arg::Pair(_, e) =
                         a
                     {
                         Self::collect_coalesce_receivers_expr(e, out);
@@ -4082,7 +4082,7 @@ fn collect_local_elems(
             }
             Expr::Node(n) => {
                 for a in &n.args.args {
-                    if let auto_lang_core::ast::Arg::Pos(e) | auto_lang_core::ast::Arg::Pair(_, e) =
+                    if let auto_ui_dialect::ir::Arg::Pos(e) | auto_ui_dialect::ir::Arg::Pair(_, e) =
                         a
                     {
                         Self::collect_coalesce_receivers_expr(e, out);
@@ -4099,15 +4099,15 @@ fn collect_local_elems(
     }
 
     /// 单遍收格（scan 的原逻辑体）——联合段由顶层统一先行。
-    fn scan_stmts_no_union(&mut self, stmts: &[auto_lang_core::ast::Stmt]) {
+    fn scan_stmts_no_union(&mut self, stmts: &[auto_ui_dialect::ir::Stmt]) {
         for stmt in stmts {
             match stmt {
-                auto_lang_core::ast::Stmt::Store(store) => {
+                auto_ui_dialect::ir::Stmt::Store(store) => {
                     if matches!(
                         store.kind,
-                        auto_lang_core::ast::StoreKind::Let
-                            | auto_lang_core::ast::StoreKind::Const
-                            | auto_lang_core::ast::StoreKind::Var
+                        auto_ui_dialect::ir::StoreKind::Let
+                            | auto_ui_dialect::ir::StoreKind::Const
+                            | auto_ui_dialect::ir::StoreKind::Var
                     ) {
                         let name = store.name.as_str();
                         // PLAN-039 T-12（批次 E，E-D3 第一轨）：显式声明型
@@ -4115,7 +4115,7 @@ fn collect_local_elems(
                         // 格（minesweeper `var cx int = stack.pop()` 回归株：
                         // 误收致数值使用点错包 __at_num(&i32)）。只有无类型
                         // （Type::Unknown）局部按初始式形态收格。
-                        let untyped = matches!(store.ty, auto_lang_core::ast::Type::Unknown);
+                        let untyped = matches!(store.ty, auto_ui_dialect::ir::Type::Unknown);
                         // PLAN-052：裸 List/Array 声明（元素缺省 = 动态
                         // Value 桶——`var stack List = []`、tree_util 参数
                         // 列表族）→ array_locals 登记：assign_kind/访问器
@@ -4124,8 +4124,8 @@ fn collect_local_elems(
                         //（`List<str>`）不收——typed 元素面照旧。
                         if !untyped {
                             let is_dynamic_list = match &store.ty {
-                                auto_lang_core::ast::Type::List(inner) => {
-                                    matches!(**inner, auto_lang_core::ast::Type::Unknown)
+                                auto_ui_dialect::ir::Type::List(inner) => {
+                                    matches!(**inner, auto_ui_dialect::ir::Type::Unknown)
                                 }
                                 _ => false,
                             };
@@ -4137,14 +4137,14 @@ fn collect_local_elems(
                         // PLAN-039 T-14（E-D3 第一轨）：显式声明局部型记录。
                         if !untyped {
                             let kind = match &store.ty {
-                                auto_lang_core::ast::Type::Int
-                                | auto_lang_core::ast::Type::I64
-                                | auto_lang_core::ast::Type::Uint
-                                | auto_lang_core::ast::Type::U64 => "int",
-                                auto_lang_core::ast::Type::Bool => "bool",
-                                auto_lang_core::ast::Type::StrFixed(_)
-                                | auto_lang_core::ast::Type::StrOwned
-                                | auto_lang_core::ast::Type::StrSlice => "str",
+                                auto_ui_dialect::ir::Type::Int
+                                | auto_ui_dialect::ir::Type::I64
+                                | auto_ui_dialect::ir::Type::Uint
+                                | auto_ui_dialect::ir::Type::U64 => "int",
+                                auto_ui_dialect::ir::Type::Bool => "bool",
+                                auto_ui_dialect::ir::Type::StrFixed(_)
+                                | auto_ui_dialect::ir::Type::StrOwned
+                                | auto_ui_dialect::ir::Type::StrSlice => "str",
                                 _ => "",
                             };
                             if !kind.is_empty() {
@@ -4164,12 +4164,12 @@ fn collect_local_elems(
                         // 时序空而侥幸免包）。取 Dot 尾段方法名同判。
                         if untyped {
                             let call_name: Option<String> = match &store.expr {
-                                auto_lang_core::ast::Expr::Call(call) => {
+                                auto_ui_dialect::ir::Expr::Call(call) => {
                                     match call.name.as_ref() {
-                                        auto_lang_core::ast::Expr::Ident(n) => {
+                                        auto_ui_dialect::ir::Expr::Ident(n) => {
                                             Some(n.as_str().to_string())
                                         }
-                                        auto_lang_core::ast::Expr::Dot(_, m) => {
+                                        auto_ui_dialect::ir::Expr::Dot(_, m) => {
                                             Some(m.as_str().to_string())
                                         }
                                         _ => None,
@@ -4194,7 +4194,7 @@ fn collect_local_elems(
                         // Plan 547: `names()` is a native `Vec<String>` API result,
                         // so it must retain ordinary Rust field/index syntax.
                         if untyped {
-                            if let auto_lang_core::ast::Expr::Call(call) = &store.expr {
+                            if let auto_ui_dialect::ir::Expr::Call(call) = &store.expr {
                                 let call_name =
                                     call.get_name_text_safe().map(|n| n.as_str().to_string());
                                 // PLAN-039 T-13（E-D5-A 配套）：返回类型化
@@ -4246,7 +4246,7 @@ fn collect_local_elems(
                                 // 返回标量/串（`var napps int = .xs.len()` 株：
                                 // 误收致数值使用点错包 __at_num(&i32)）。内建
                                 // 之外的调用（storage.get 等）维持 Value 收格。
-                                if let auto_lang_core::ast::Expr::Dot(_, m) = call.name.as_ref() {
+                                if let auto_ui_dialect::ir::Expr::Dot(_, m) = call.name.as_ref() {
                                     if matches!(
                                         m.as_str(),
                                         "len"
@@ -4273,14 +4273,14 @@ fn collect_local_elems(
                         // `row.category`、`scored[i].score` 编译断。
                         // （显式声明型不收——E-D3 第一轨门。）
                         if untyped {
-                            if let auto_lang_core::ast::Expr::Object(_) = &store.expr {
+                            if let auto_ui_dialect::ir::Expr::Object(_) = &store.expr {
                                 self.value_locals.insert(name.to_string());
                                 // E-D2：局部记录形状（row.score 访问器选型）。
                                 if let Some(shape) = self.object_literal_shape(&store.expr) {
                                     self.local_record_shapes.insert(name.to_string(), shape);
                                 }
                             }
-                            if let auto_lang_core::ast::Expr::Array(elems) = &store.expr {
+                            if let auto_ui_dialect::ir::Expr::Array(elems) = &store.expr {
                                 self.array_locals.insert(name.to_string());
                                 // E-D2：字面量数组的元素形状（记录元素首位推）。
                                 if let Some(first) = elems.first() {
@@ -4292,7 +4292,7 @@ fn collect_local_elems(
                             // PLAN-710 G-A：无类型 Dot-on-Value 初始 + 本地是
                             // coalesce 接收者（`var c = v.counts` + `c.same ?? 0`
                             // 族）→ Value 格收格（对象型成员不落标量投影）。
-                            if let auto_lang_core::ast::Expr::Dot(..) = &store.expr {
+                            if let auto_ui_dialect::ir::Expr::Dot(..) = &store.expr {
                                 if self.coalesce_receivers.contains(name)
                                     && self.expr_is_value_typed(&store.expr)
                                 {
@@ -4301,8 +4301,8 @@ fn collect_local_elems(
                                 // PLAN-710 D-6：无类型 Vec<Value> 态字段直读
                                 // （`var src = .diff_rows` 族）→ array_locals
                                 // 格（原生索引/迭代面；元素拷贝判据）。
-                                if let auto_lang_core::ast::Expr::Dot(inner, field) = &store.expr {
-                                    if let auto_lang_core::ast::Expr::Ident(n) = inner.as_ref() {
+                                if let auto_ui_dialect::ir::Expr::Dot(inner, field) = &store.expr {
+                                    if let auto_ui_dialect::ir::Expr::Ident(n) = inner.as_ref() {
                                         let ns = n.as_str().trim_start_matches('.');
                                         let is_self = ns == "self" || ns.is_empty();
                                         if is_self
@@ -4320,17 +4320,17 @@ fn collect_local_elems(
                         }
                         // Check if the value is an index into a state Vec<Value>
                         if untyped {
-                            if let auto_lang_core::ast::Expr::Index(target, _idx) = &store.expr {
+                            if let auto_ui_dialect::ir::Expr::Index(target, _idx) = &store.expr {
                                 // Plan 407 R4a: resolve collection name from Ident or Dot patterns.
                                 let coll_stripped: Option<&str> = match target.as_ref() {
-                                    auto_lang_core::ast::Expr::Ident(collection) => {
+                                    auto_ui_dialect::ir::Expr::Ident(collection) => {
                                         let s = collection.as_str();
                                         Some(s.strip_prefix('.').unwrap_or(s))
                                     }
-                                    auto_lang_core::ast::Expr::Dot(inner, field) => {
+                                    auto_ui_dialect::ir::Expr::Dot(inner, field) => {
                                         if matches!(
                                             inner.as_ref(),
-                                            auto_lang_core::ast::Expr::Ident(_)
+                                            auto_ui_dialect::ir::Expr::Ident(_)
                                         ) {
                                             // PLAN-039 T-13：任意 Ident 基座
                                             // （r.cards 局部集合 → "cards"，
@@ -4358,20 +4358,20 @@ fn collect_local_elems(
                         }
                     }
                 }
-                auto_lang_core::ast::Stmt::For(for_stmt) => {
+                auto_ui_dialect::ir::Stmt::For(for_stmt) => {
                     // Register loop variable as value var if iterating over a Value collection
                     // PLAN-039 T-13（E-D5-A）：收窄为 Vec<serde_json::Value>
                     // 专属——typed Vec（Vec<Card>，back 型发射后）的循环变量
                     // 是 typed，`c.column` 直达字段（此前 starts_with("Vec<")
                     // 误收致 typed 元素被索引访问 ×42）。
                     match &for_stmt.iter {
-                        auto_lang_core::ast::Iter::Named(name) => {
+                        auto_ui_dialect::ir::Iter::Named(name) => {
                             // `for todo in .todos` — check if .todos is Vec<Value>
                             // PLAN-052：loop_var_collections 无条件登记
                             // （typed 比较面消费）；value_loop_vars 维持
                             // Vec<Value> 专属判定。
-                            if let auto_lang_core::ast::Expr::Dot(obj, field) = &for_stmt.range {
-                                if let auto_lang_core::ast::Expr::Ident(obase) = obj.as_ref() {
+                            if let auto_ui_dialect::ir::Expr::Dot(obj, field) = &for_stmt.range {
+                                if let auto_ui_dialect::ir::Expr::Ident(obase) = obj.as_ref() {
                                     // PLAN-052：非 self/. 基座登记完整点链
                                     // （`for t in n.tags` → "n.tags"——api 链
                                     // 比较判定消费）。
@@ -4392,7 +4392,7 @@ fn collect_local_elems(
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
                                 }
-                            } else if let auto_lang_core::ast::Expr::Ident(name_expr) =
+                            } else if let auto_ui_dialect::ir::Expr::Ident(name_expr) =
                                 &for_stmt.range
                             {
                                 let coll = name_expr.as_str();
@@ -4408,9 +4408,9 @@ fn collect_local_elems(
                                 }
                             }
                         }
-                        auto_lang_core::ast::Iter::Indexed(_idx, name) => {
-                            if let auto_lang_core::ast::Expr::Dot(obj, field) = &for_stmt.range {
-                                if let auto_lang_core::ast::Expr::Ident(_) = obj.as_ref() {
+                        auto_ui_dialect::ir::Iter::Indexed(_idx, name) => {
+                            if let auto_ui_dialect::ir::Expr::Dot(obj, field) = &for_stmt.range {
+                                if let auto_ui_dialect::ir::Expr::Ident(_) = obj.as_ref() {
                                     if self
                                         .state_types
                                         .get(field.as_str())
@@ -4420,7 +4420,7 @@ fn collect_local_elems(
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
                                 }
-                            } else if let auto_lang_core::ast::Expr::Ident(name_expr) =
+                            } else if let auto_ui_dialect::ir::Expr::Ident(name_expr) =
                                 &for_stmt.range
                             {
                                 let coll = name_expr.as_str();
@@ -4439,7 +4439,7 @@ fn collect_local_elems(
                     // Recurse into for loop body
                     self.scan_stmts_no_union(&for_stmt.body.stmts);
                 }
-                auto_lang_core::ast::Stmt::If(if_stmt) => {
+                auto_ui_dialect::ir::Stmt::If(if_stmt) => {
                     for branch in &if_stmt.branches {
                         self.scan_stmts_no_union(&branch.body.stmts);
                     }
@@ -4451,7 +4451,7 @@ fn collect_local_elems(
                 // 包在 try 内；此前不扫描致循环变量 Value 格（`for m in
                 // .messages` 的 m.client_msg_id 直发 &Value 字段）与集合
                 // 形状登记整体缺席。
-                auto_lang_core::ast::Stmt::Try(t) => {
+                auto_ui_dialect::ir::Stmt::Try(t) => {
                     self.scan_stmts_no_union(&t.body.stmts);
                     self.scan_stmts_no_union(&t.catch_body.stmts);
                     if let Some(fb) = &t.finally_body {
@@ -4462,16 +4462,16 @@ fn collect_local_elems(
                 // 形状登记——实参是记录字面量或已知形状局部时，数组的
                 // 元素字段访问（scored[i].score）按形状选访问器
                 // （launcher ranked 行收集株：score 启发式名单外恒 as_str）。
-                auto_lang_core::ast::Stmt::Expr(expr) => {
-                    if let auto_lang_core::ast::Expr::Call(call) = expr {
-                        if let auto_lang_core::ast::Expr::Dot(obj, m) = call.name.as_ref() {
+                auto_ui_dialect::ir::Stmt::Expr(expr) => {
+                    if let auto_ui_dialect::ir::Expr::Call(call) = expr {
+                        if let auto_ui_dialect::ir::Expr::Dot(obj, m) = call.name.as_ref() {
                             if m.as_str() == "push" {
-                                if let auto_lang_core::ast::Expr::Ident(n) = obj.as_ref() {
+                                if let auto_ui_dialect::ir::Expr::Ident(n) = obj.as_ref() {
                                     let arr = n.as_str().trim_start_matches('.').to_string();
                                     if let Some(arg0) = call.args.args.first() {
                                         let e = arg0.get_expr();
                                         let shape = self.object_literal_shape(&e).or_else(|| {
-                                            if let auto_lang_core::ast::Expr::Ident(an) = e {
+                                            if let auto_ui_dialect::ir::Expr::Ident(an) = e {
                                                 let an = an.as_str().trim_start_matches('.');
                                                 self.local_record_shapes.get(an).cloned()
                                             } else {
@@ -4506,9 +4506,9 @@ fn collect_local_elems(
             if stmts.len() != 1 {
                 return;
             }
-            if let auto_lang_core::ast::Stmt::Expr(expr) = &stmts[0] {
+            if let auto_ui_dialect::ir::Stmt::Expr(expr) = &stmts[0] {
                 // Pattern: Bina(Dot(self, field), Asn, Call(func))
-                if let auto_lang_core::ast::Expr::Bina(left, op, right) = expr {
+                if let auto_ui_dialect::ir::Expr::Bina(left, op, right) = expr {
                     use auto_val::Op;
                     if !matches!(op, Op::Asn) {
                         return;
@@ -4520,9 +4520,9 @@ fn collect_local_elems(
                     // the import list, so async-Init takes the same
                     // __InitLoaded shape (byte-for-byte) as the bare name.
                     let fn_name = extract_call_name(right).or_else(|| match right.as_ref() {
-                        auto_lang_core::ast::Expr::Call(call) => match call.name.as_ref() {
-                            auto_lang_core::ast::Expr::Dot(obj, method) => {
-                                if matches!(obj.as_ref(), auto_lang_core::ast::Expr::Ident(n) if n.as_str() == "api")
+                        auto_ui_dialect::ir::Expr::Call(call) => match call.name.as_ref() {
+                            auto_ui_dialect::ir::Expr::Dot(obj, method) => {
+                                if matches!(obj.as_ref(), auto_ui_dialect::ir::Expr::Ident(n) if n.as_str() == "api")
                                     && api_imports.iter().any(|f| f == method.as_str())
                                 {
                                     Some(method.as_str().to_string())
@@ -4560,7 +4560,7 @@ fn collect_local_elems(
                         .get("key")
                         .or_else(|| props.get("id"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -4571,12 +4571,12 @@ fn collect_local_elems(
                         .get("content")
                         .or_else(|| props.get("value"))
                     {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) => {
                             Some(name.to_string())
                         }
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field))) => {
                             let is_direct_self = match obj.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(name) => {
+                                auto_ui_dialect::ir::Expr::Ident(name) => {
                                     name.as_str() == "self" || name.as_str() == "."
                                 }
                                 _ => false,
@@ -4614,7 +4614,7 @@ fn collect_local_elems(
                     // code only matched Expr::Ident, missing `.field` bindings
                     // (Plan 371 T5c: edit_title input had no last_input_text injection).
                     let value_field: Option<String> = match props.get("value") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) => {
                             // PLAN-039 T-03④：点链拍平形（`.store.edit_x`）
                             // 不注册——写回由 handler 自持；点链名注入会落
                             // f64 缺省写编译断。
@@ -4625,10 +4625,10 @@ fn collect_local_elems(
                         // dots like self.store.edit_text should NOT trigger field
                         // injection — the value comes from the store, not a local
                         // state var, so injecting self.edit_text = ... would fail.
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field))) => {
                             // Check it's a direct self.field, not self.store.field
                             let is_direct_self = match obj.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(name) => {
+                                auto_ui_dialect::ir::Expr::Ident(name) => {
                                     name.as_str() == "self" || name.as_str() == "."
                                 }
                                 _ => false,
@@ -4967,7 +4967,7 @@ fn collect_local_elems(
                     .get("variant")
                     .and_then(|v| {
                         if let crate::aura::AuraPropValue::Expr(
-                            auto_lang_core::ast::Expr::Str(s),
+                            auto_ui_dialect::ir::Expr::Str(s),
                         ) = v
                         {
                             Some(s.as_str().to_string())
@@ -5068,7 +5068,7 @@ fn collect_local_elems(
         const MAX_SUB_DEPTH: usize = 4;
         let str_lit = |v: Option<&AuraPropValue>| -> Option<String> {
             match v {
-                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => Some(s.to_string()),
+                Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => Some(s.to_string()),
                 _ => None,
             }
         };
@@ -5153,10 +5153,10 @@ fn collect_local_elems(
                         });
                     let enabled_off = matches!(
                         iprops.get("enabled"),
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(false)))
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false)))
                     ) || matches!(
                         iprops.get("disabled"),
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)))
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)))
                     );
                     let child_expr =
                         emit_item_button(&title, icon, shortcut, prefix_expr, enabled_off, handler);
@@ -5215,10 +5215,10 @@ fn collect_local_elems(
                         });
                     let enabled_off = matches!(
                         iprops.get("enabled"),
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(false)))
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false)))
                     ) || matches!(
                         iprops.get("disabled"),
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)))
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)))
                     );
                     let child_expr =
                         emit_item_button(&title, icon, shortcut, prefix_expr, enabled_off, handler);
@@ -5420,7 +5420,7 @@ fn collect_local_elems(
                             .get("style")
                             .or_else(|| props.get("class"))
                             .and_then(|v| {
-                                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                     Some(s.to_string())
                                 } else {
                                     None
@@ -5448,8 +5448,8 @@ fn collect_local_elems(
                     // level: Int 或可 parse 的 Str 字面量 → 静态选样式(grid 特例
                     // 同款 parse);其他表达式 → 发射全臂 match(纯表达式形态)。
                     let level_static = props.get("level").and_then(|v| match v {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n),
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                             s.trim().parse::<i32>().ok()
                         }
                         _ => None,
@@ -5487,7 +5487,7 @@ fn collect_local_elems(
                 }
                 if tag == "callout" {
                     let kind_static = props.get("kind").and_then(|v| {
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                             Some(s.to_string())
                         } else {
                             None
@@ -5782,7 +5782,7 @@ fn collect_local_elems(
                             .get("style")
                             .or_else(|| props.get("class"))
                             .and_then(|v| {
-                                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                     Some(s.to_string())
                                 } else {
                                     None
@@ -5829,7 +5829,7 @@ fn collect_local_elems(
                     let extent = props
                         .get("coords")
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 s.split_once(['x', 'X']).and_then(|(w, hh)| {
                                     match (w.trim().parse::<f32>(), hh.trim().parse::<f32>()) {
                                         (Ok(w), Ok(hh)) if w > 0.0 && hh > 0.0 => {
@@ -5883,10 +5883,10 @@ fn collect_local_elems(
                     let cols_prop = props.get("cols").or_else(|| props.get("columns"));
                     let cols_static: Option<usize> = cols_prop
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => {
                                 Some(*n as usize)
                             }
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 s.trim().parse::<usize>().ok()
                             }
                             _ => None,
@@ -5896,18 +5896,18 @@ fn collect_local_elems(
                         Some(c) => c.to_string(),
                         None => cols_prop
                             .and_then(|v| match v {
-                                AuraPropValue::Expr(e @ auto_lang_core::ast::Expr::Dot(..)) => {
+                                AuraPropValue::Expr(e @ auto_ui_dialect::ir::Expr::Dot(..)) => {
                                     Some(format!(
                                         "({}) as usize",
                                         self.ast_expr_to_rust(e).replace("self..", "self.")
                                     ))
                                 }
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))
                                     if name.as_str().starts_with('.') =>
                                 {
                                     Some(format!(
                                         "({}) as usize",
-                                        self.ast_expr_to_rust(&auto_lang_core::ast::Expr::Ident(
+                                        self.ast_expr_to_rust(&auto_ui_dialect::ir::Expr::Ident(
                                             name.clone()
                                         ))
                                         .replace("self..", "self.")
@@ -5920,10 +5920,10 @@ fn collect_local_elems(
                     let gap = props
                         .get("gap")
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => {
                                 Some(*n as u16)
                             }
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 s.trim().parse::<u16>().ok()
                             }
                             _ => None,
@@ -5933,7 +5933,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -5982,10 +5982,10 @@ fn collect_local_elems(
                     // 原样;Ident → self.field 克隆(lines 臂同款);其余回落
                     // "main"。
                     let key_expr = match props.get("key") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             format!("\"{s}\".to_string()")
                         }
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                             format!("self.{}.clone()", id.as_str())
                         }
                         Some(AuraPropValue::Expr(expr)) => {
@@ -6002,10 +6002,10 @@ fn collect_local_elems(
                     };
                     let geom = |name: &str, dft: u16| -> String {
                         match props.get(name) {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) => {
                                 format!("{n}u16")
                             }
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                                 format!("self.{} as u16", id.as_str())
                             }
                             // `.field` 实际解析为 FieldAccess(lines 同款回退);
@@ -6022,7 +6022,7 @@ fn collect_local_elems(
                         }
                     };
                     let lines = match props.get("lines") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                             format!("self.{}.clone()", id.as_str())
                         }
                         Some(AuraPropValue::Expr(expr)) => {
@@ -6038,7 +6038,7 @@ fn collect_local_elems(
                     // PLAN-019:scheme 同款——.field FieldAccess 绑定支持
                     // (仅认 Ident 时动态绑定静默回落 0)。
                     let scroll = match props.get("scroll_offset") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                             format!("self.{} as u16", id.as_str())
                         }
                         Some(AuraPropValue::Expr(expr)) => {
@@ -6054,10 +6054,10 @@ fn collect_local_elems(
                     // 014 光标格:字面量或 .field 绑定(缺省 0,0 = 占位)。
                     let cursor = |name: &str| -> String {
                         match props.get(name) {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) => {
                                 format!("{n}u16")
                             }
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                                 format!("self.{} as u16", id.as_str())
                             }
                             Some(AuraPropValue::Expr(expr)) => {
@@ -6074,10 +6074,10 @@ fn collect_local_elems(
                     // PLAN-028 T-05:回滚历史行数(字面量或 .field 绑定;
                     // 缺省 0 = 未喂入占位)。
                     let history = match props.get("history") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) => {
                             format!("{n}i32")
                         }
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                             format!("self.{} as i32", id.as_str())
                         }
                         Some(AuraPropValue::Expr(expr)) => {
@@ -6126,10 +6126,10 @@ fn collect_local_elems(
                     // FieldAccess(geom/lines 同款回退)——仅认 Ident 时动态
                     // 绑定静默回落 -1,scheme 按钮失效(app.at 实测)。
                     let scheme = match props.get("scheme") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) => {
                             format!("{n}i32")
                         }
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(id))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(id))) => {
                             format!("self.{} as i32", id.as_str())
                         }
                         Some(AuraPropValue::Expr(expr)) => {
@@ -6180,11 +6180,11 @@ fn collect_local_elems(
                 // For text elements with a "text" prop and no extra styling/events,
                 // emit View::text("content") or View::text(format!(...)) directly.
                 let literal_text_style = props.get("style").or_else(|| props.get("class"))
-                    .map_or(true, |style| matches!(style, AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(_))));
+                    .map_or(true, |style| matches!(style, AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(_))));
                 if tag == "text" && children.is_empty() && events.is_empty() && literal_text_style {
                     let style_count = props.keys().filter(|k| *k != "text").count();
                     if style_count == 0 {
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                             props.get("text")
                         {
                             if s.contains("${") {
@@ -6192,7 +6192,7 @@ fn collect_local_elems(
                             }
                             return format!("View::text(\"{}\".to_string())", s);
                         }
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
                             props.get("text")
                         {
                             let name_str = name.as_str();
@@ -6207,14 +6207,14 @@ fn collect_local_elems(
                             .get("style")
                             .or_else(|| props.get("class"))
                             .and_then(|v| {
-                                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                     Some(s.to_string())
                                 } else {
                                     None
                                 }
                             })
                             .unwrap_or_default();
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
                             props.get("text")
                         {
                             let name_str = name.as_str();
@@ -6229,7 +6229,7 @@ fn collect_local_elems(
                                 name_str, class_str
                             );
                         }
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                             props.get("text")
                         {
                             if s.contains("${") {
@@ -6252,7 +6252,7 @@ fn collect_local_elems(
                     let placeholder = props
                         .get("placeholder")
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -6272,16 +6272,16 @@ fn collect_local_elems(
                     // ——build_rust_ui 提取路径产 Dot 形，缺臂曾致 003
                     // 真源 value 绑定整段丢失）。
                     let value_field = props.get("value").and_then(|v| match v {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                             let f = name.as_str().trim_start_matches('.');
                             // PLAN-039 T-03④：单级才可作 input_fields 写回
                             // 注册名（多级点链拍平形 `.store.edit_title` 走
                             // 下方通用求值臂——注册点链名会落 f64 缺省写）。
                             (!f.is_empty() && !f.contains('.')).then(|| f.to_string())
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field)) => {
                             match obj.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(base)
+                                auto_ui_dialect::ir::Expr::Ident(base)
                                     if base.as_str() == "." || base.as_str() == "self" =>
                                 {
                                     Some(field.as_str().to_string())
@@ -6293,7 +6293,7 @@ fn collect_local_elems(
                     });
                     if let Some(name) = &value_field {
                         builder = format!("{}.value(format!(\"{{}}\", self.{}))", builder, name);
-                    } else if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                    } else if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                         props.get("value")
                     {
                         builder = format!("{}.value(\"{}\".to_string())", builder, s);
@@ -6309,7 +6309,7 @@ fn collect_local_elems(
                     }
 
                     // Password mode: type: "password"
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                         props.get("type")
                     {
                         if s == "password" {
@@ -6343,9 +6343,9 @@ fn collect_local_elems(
                                         v.payload.first().map_or(false, |t| {
                                             matches!(
                                                 t,
-                                                auto_lang_core::ast::Type::StrOwned
-                                                    | auto_lang_core::ast::Type::StrSlice
-                                                    | auto_lang_core::ast::Type::StrFixed(_)
+                                                auto_ui_dialect::ir::Type::StrOwned
+                                                    | auto_ui_dialect::ir::Type::StrSlice
+                                                    | auto_ui_dialect::ir::Type::StrFixed(_)
                                             )
                                         })
                                     })
@@ -6386,7 +6386,7 @@ fn collect_local_elems(
                     let placeholder = props
                         .get("placeholder")
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -6409,10 +6409,10 @@ fn collect_local_elems(
                     // :1896-1907 同口径——store 源值的写回由 handler 自持，
                     // 注入点链名会落 f64 缺省写编译断）。
                     let ta_value_expr: Option<String> = match props.get("value") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             Some(format!("\"{}\".to_string()", s))
                         }
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) => {
                             let f = name.as_str().trim_start_matches('.');
                             (!f.is_empty()).then(|| format!("format!(\"{{}}\", self.{})", f))
                         }
@@ -6429,13 +6429,13 @@ fn collect_local_elems(
                     // 登记 input_fields——输入文本回写（last_input_text）与
                     // 载荷覆盖依赖它；此前只有 input 分支登记。
                     let ta_value_field: Option<String> = props.get("value").and_then(|v| match v {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                             let f = name.as_str().trim_start_matches('.');
                             (!f.is_empty() && !f.contains('.')).then(|| f.to_string())
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field)) => {
                             match obj.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(base)
+                                auto_ui_dialect::ir::Expr::Ident(base)
                                     if base.as_str() == "." || base.as_str() == "self" =>
                                 {
                                     Some(field.as_str().to_string())
@@ -6471,9 +6471,9 @@ fn collect_local_elems(
                                         v.payload.first().map_or(false, |t| {
                                             matches!(
                                                 t,
-                                                auto_lang_core::ast::Type::StrOwned
-                                                    | auto_lang_core::ast::Type::StrSlice
-                                                    | auto_lang_core::ast::Type::StrFixed(_)
+                                                auto_ui_dialect::ir::Type::StrOwned
+                                                    | auto_ui_dialect::ir::Type::StrSlice
+                                                    | auto_ui_dialect::ir::Type::StrFixed(_)
                                             )
                                         })
                                     })
@@ -6489,7 +6489,7 @@ fn collect_local_elems(
                                 }
                                 self.input_variants.insert(variant.clone());
                                 if let Some(AuraPropValue::Expr(
-                                    auto_lang_core::ast::Expr::Ident(name),
+                                    auto_ui_dialect::ir::Expr::Ident(name),
                                 )) = props.get("value")
                                 {
                                     self.input_fields
@@ -6521,14 +6521,14 @@ fn collect_local_elems(
                     let key_prop = props.get("key").or_else(|| props.get("id"));
                     let dynamic_key = match key_prop {
                         Some(AuraPropValue::Expr(e))
-                            if !matches!(e, auto_lang_core::ast::Expr::Str(_)) =>
+                            if !matches!(e, auto_ui_dialect::ir::Expr::Str(_)) =>
                         {
                             Some(self.ast_expr_to_rust(e))
                         }
                         _ => None,
                     };
                     let key_id = match key_prop {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             s.to_string()
                         }
                         _ => "editor".to_string(),
@@ -6540,18 +6540,18 @@ fn collect_local_elems(
 
                     // Value binding: content: .field | value: .field (or literal).
                     let value_prop = props.get("content").or_else(|| props.get("value"));
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
                         value_prop
                     {
                         builder = format!("{}.value(self.{}.clone())", builder, name);
-                    } else if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                    } else if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                         value_prop
                     {
                         builder = format!("{}.value(\"{}\".to_string())", builder, s);
                     }
 
                     // Config props.
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(lang))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(lang))) =
                         props.get("lang")
                     {
                         builder = format!("{}.lang(\"{}\")", builder, lang);
@@ -6560,7 +6560,7 @@ fn collect_local_elems(
                                      name: &str|
                      -> Option<bool> {
                         match props.get(name) {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => {
                                 Some(*b)
                             }
                             _ => None,
@@ -6578,12 +6578,12 @@ fn collect_local_elems(
                     if let Some(b) = bool_prop(props, "highlight_current_line") {
                         builder = format!("{}.highlight_current_line({})", builder, b);
                     }
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) =
                         props.get("tab_width")
                     {
                         builder = format!("{}.tab_width({})", builder, n);
                     }
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(f, _))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _))) =
                         props.get("font_size")
                     {
                         builder = format!("{}.font_size({})", builder, f);
@@ -6591,11 +6591,11 @@ fn collect_local_elems(
 
                     // Plan 413 follow-up: regex search (live highlight).
                     let search_prop = props.get("search");
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(pattern))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(pattern))) =
                         search_prop
                     {
                         builder = format!("{}.search(\"{}\")", builder, pattern);
-                    } else if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(
+                    } else if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(
                         name,
                     ))) = search_prop
                     {
@@ -6627,7 +6627,7 @@ fn collect_local_elems(
                                     .or_default()
                                     .push(key_id.clone());
                                 if let Some(AuraPropValue::Expr(
-                                    auto_lang_core::ast::Expr::Ident(name),
+                                    auto_ui_dialect::ir::Expr::Ident(name),
                                 )) = value_prop
                                 {
                                     self.input_fields
@@ -6689,7 +6689,7 @@ fn collect_local_elems(
                 let text_prop = props
                     .get("text")
                     .and_then(|v| {
-                        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                             Some(s.to_string())
                         } else {
                             None
@@ -6708,7 +6708,7 @@ fn collect_local_elems(
 
                 // Check if text prop is a state reference (text .name)
                 let text_state_ref = props.get("text").and_then(|v| {
-                    if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) = v {
+                    if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) = v {
                         Some(name.clone())
                     } else {
                         None
@@ -6738,7 +6738,7 @@ fn collect_local_elems(
                 // 协议双轨同形，Plan 409 §10 组 A 同款）。
                 if tag == "button" && props.contains_key("icon") {
                     let icon_lit = props.get("icon").and_then(|v| match v {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                             Some(s.to_string())
                         }
                         _ => None,
@@ -6812,13 +6812,13 @@ fn collect_local_elems(
                 // 非静默丢关键 prop 纪律）。
                 if tag == "image" {
                     let src_field = props.get("src").and_then(|v| match v {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                             let f = name.as_str().trim_start_matches('.');
                             (!f.is_empty()).then(|| f.to_string())
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field)) => {
                             match obj.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(base)
+                                auto_ui_dialect::ir::Expr::Ident(base)
                                     if base.as_str() == "." || base.as_str() == "self" =>
                                 {
                                     Some(field.as_str().to_string())
@@ -6833,7 +6833,7 @@ fn collect_local_elems(
                         None => props
                             .get("src")
                             .and_then(|v| {
-                                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                     Some(format!("\"{}\"", s))
                                 } else {
                                     None
@@ -6845,7 +6845,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -6926,7 +6926,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 Some(s.to_string())
                             }
                             _ => None,
@@ -6951,7 +6951,7 @@ fn collect_local_elems(
                             .get("style")
                             .or_else(|| props.get("class"))
                             .and_then(|v| {
-                                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                     Some(s.to_string())
                                 } else {
                                     None
@@ -6976,7 +6976,7 @@ fn collect_local_elems(
                         "ws"
                     };
                     let key_expr = match props.get(key_prop) {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             format!("\"{s}\".to_string()")
                         }
                         Some(AuraPropValue::Expr(e)) => {
@@ -7001,7 +7001,7 @@ fn collect_local_elems(
                         "fallback"
                     };
                     let fallback_expr = match props.get(fb_prop) {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             format!("\"{s}\".to_string()")
                         }
                         Some(AuraPropValue::Expr(e)) => {
@@ -7039,7 +7039,7 @@ fn collect_local_elems(
                 // fallback prop；style 直传（None = 缺省）。
                 if tag == "remote-frame" {
                     let url_expr = match props.get("url") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             format!("\"{s}\".to_string()")
                         }
                         Some(AuraPropValue::Expr(e)) => {
@@ -7070,7 +7070,7 @@ fn collect_local_elems(
                 // w-[Npx] 通道）> 默认 20px（VM DEFAULT_ICON_PX）。
                 if tag == "icon" {
                     let src = match props.get("name") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                             if s.starts_with("iconfile:")
                                 || s.starts_with("hicon:")
                                 || s.starts_with("lucide:")
@@ -7101,15 +7101,15 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(_)) => None,
-                            AuraPropValue::Expr(e @ auto_lang_core::ast::Expr::Dot(..)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(_)) => None,
+                            AuraPropValue::Expr(e @ auto_ui_dialect::ir::Expr::Dot(..)) => {
                                 Some(self.ast_expr_to_rust(e).replace("self..", "self."))
                             }
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))
                                 if name.as_str().starts_with('.') =>
                             {
                                 Some(
-                                    self.ast_expr_to_rust(&auto_lang_core::ast::Expr::Ident(
+                                    self.ast_expr_to_rust(&auto_ui_dialect::ir::Expr::Ident(
                                         name.clone(),
                                     ))
                                     .replace("self..", "self."),
@@ -7121,10 +7121,10 @@ fn collect_local_elems(
                         let px: f32 = props
                             .get("size")
                             .and_then(|v| match v {
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => {
                                     Some(*n as f32)
                                 }
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(f, _)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _)) => {
                                     Some(*f as f32)
                                 }
                                 _ => None,
@@ -7146,10 +7146,10 @@ fn collect_local_elems(
                         let px: Option<f32> = props
                             .get("size")
                             .and_then(|v| match v {
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => {
                                     Some(*n as f32)
                                 }
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(f, _)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _)) => {
                                     Some(*f as f32)
                                 }
                                 _ => None,
@@ -7179,7 +7179,7 @@ fn collect_local_elems(
                         .iter()
                         .find_map(|k| props.get(*k))
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 Some(s.eq_ignore_ascii_case("vertical"))
                             }
                             _ => None,
@@ -7231,7 +7231,7 @@ fn collect_local_elems(
                         let initials: String = props
                             .get("fallback")
                             .and_then(|v| match v {
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                     Some(s.clone())
                                 }
                                 _ => None,
@@ -7266,7 +7266,7 @@ fn collect_local_elems(
                     let variant = props
                         .get("variant")
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 Some(s.clone())
                             }
                             _ => None,
@@ -7428,11 +7428,11 @@ fn collect_local_elems(
                 // Handle progress — View::progress_bar(value / max)
                 if tag == "progress" {
                     let value_expr =
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
                             props.get("value")
                         {
                             format!("self.{}", name)
-                        } else if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                        } else if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                             props.get("value")
                         {
                             s.to_string()
@@ -7440,7 +7440,7 @@ fn collect_local_elems(
                             "0".to_string()
                         };
                     let max_val =
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                             props.get("max")
                         {
                             s.to_string()
@@ -7451,7 +7451,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -7479,19 +7479,19 @@ fn collect_local_elems(
                         .get("checked")
                         .or_else(|| props.get("is_checked"))
                         .map(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => {
                                 b.to_string()
                             }
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                                 format!("self.{}", name)
                             }
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(object, field)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(object, field)) => {
                                 let field = field.clone();
                                 // PLAN-052：接收者为 api 实体集合循环变量时
                                 // 走 struct 点访问（todo `item.done` 的
                                 // Checkbox 株；此前无条件下落 Value 括号）。
                                 let recv_ident: Option<&str> = match object.as_ref() {
-                                    auto_lang_core::ast::Expr::Ident(name) => {
+                                    auto_ui_dialect::ir::Expr::Ident(name) => {
                                         Some(if name.as_str().starts_with('.') {
                                             &name.as_str()[1..]
                                         } else {
@@ -7521,7 +7521,7 @@ fn collect_local_elems(
                                     }
                                 }
                                 let obj_str = match object.as_ref() {
-                                    auto_lang_core::ast::Expr::Ident(name) => {
+                                    auto_ui_dialect::ir::Expr::Ident(name) => {
                                         let resolved = if name.starts_with('.') {
                                             &name[1..]
                                         } else {
@@ -7552,7 +7552,7 @@ fn collect_local_elems(
                         .get("label")
                         .or_else(|| props.get("text"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -7565,7 +7565,7 @@ fn collect_local_elems(
                         .get("class")
                         .or_else(|| props.get("style"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -7619,16 +7619,16 @@ fn collect_local_elems(
                         // f32 实参拒收整数字面量（Rust 整型字面量不向浮点
                         // 收敛）——恒带小数点输出。
                         match v {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(f, _))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _))) => {
                                 format!("{f:.1}")
                             }
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Double(f, _))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Double(f, _))) => {
                                 format!("{f:.1}")
                             }
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(i))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(i))) => {
                                 format!("{i}.0")
                             }
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                                 s.to_string()
                             }
                             _ => format!("{default:.1}"),
@@ -7639,7 +7639,7 @@ fn collect_local_elems(
                     // value 绑定：Ident → self.<field>（f64 字段补 as f32
                     // ——View::slider 载荷恒 f32）；字面量直用。
                     let value_expr = match props.get("value") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) => {
                             if self.state_types.get(name.as_str()).map(|s| s.as_str())
                                 == Some("f64")
                             {
@@ -7685,11 +7685,11 @@ fn collect_local_elems(
                 // 机制承担。
                 if tag == "select" {
                     let options_expr = match props.get("options") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Array(items))) => {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Array(items))) => {
                             let elems: Vec<String> = items
                                 .iter()
                                 .filter_map(|e| match e {
-                                    auto_lang_core::ast::Expr::Str(s) => {
+                                    auto_ui_dialect::ir::Expr::Str(s) => {
                                         Some(format!("\"{s}\".to_string()"))
                                     }
                                     _ => None,
@@ -7700,7 +7700,7 @@ fn collect_local_elems(
                         _ => "Vec::new()".to_string(),
                     };
                     let mut builder = format!("View::select({options_expr})");
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(i))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(i))) =
                         props.get("selected")
                     {
                         builder = format!("{builder}.selected({i})");
@@ -7788,7 +7788,7 @@ fn collect_local_elems(
                             return None;
                         };
                         for key in ["text", "label"] {
-                            if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                            if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                                 props.get(key)
                             {
                                 return Some(s.to_string());
@@ -7816,7 +7816,7 @@ fn collect_local_elems(
                             ) {
                                 return None;
                             }
-                            if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                            if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                                 props.get("text")
                             {
                                 return Some(s.to_string());
@@ -7839,7 +7839,7 @@ fn collect_local_elems(
                                 crate::aura::AuraNode::Element { props, .. } => {
                                     match props.get("value") {
                                         Some(AuraPropValue::Expr(
-                                            auto_lang_core::ast::Expr::Str(s),
+                                            auto_ui_dialect::ir::Expr::Str(s),
                                         )) => s.to_string(),
                                         _ => i.to_string(),
                                     }
@@ -7856,7 +7856,7 @@ fn collect_local_elems(
                                 crate::aura::AuraNode::Element { props, .. } => {
                                     match props.get("value") {
                                         Some(AuraPropValue::Expr(
-                                            auto_lang_core::ast::Expr::Str(s),
+                                            auto_ui_dialect::ir::Expr::Str(s),
                                         )) => s.to_string(),
                                         _ => i.to_string(),
                                     }
@@ -7924,7 +7924,7 @@ fn collect_local_elems(
                     //（同前）→ 0；越界钳制 min（sel.min(n-1) 运行时兜底）。
                     let prop_str_lit = |key: &str| -> Option<String> {
                         match props.get(key) {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                                 Some(s.to_string())
                             }
                             _ => None,
@@ -7941,15 +7941,15 @@ fn collect_local_elems(
                     };
                     let value_binding = |key: &str| -> Option<String> {
                         match props.get(key) {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) => {
                                 let f = name.as_str().trim_start_matches('.');
                                 (!f.is_empty()).then(|| f.to_string())
                             }
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(
                                 obj,
                                 field,
                             ))) => match obj.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(base)
+                                auto_ui_dialect::ir::Expr::Ident(base)
                                     if base.as_str() == "." || base.as_str() == "self" =>
                                 {
                                     Some(field.as_str().to_string())
@@ -7976,11 +7976,11 @@ fn collect_local_elems(
                         .keys()
                         .any(|k| matches!(k.as_str(), "active" | "value"));
                     let selected_expr: Option<String> =
-                        if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(i))) =
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(i))) =
                             props.get("active")
                         {
                             Some(format!("({i} as usize)"))
-                        } else if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) =
+                        } else if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                             props.get("value")
                         {
                             Some(values_match_arm(s, &values))
@@ -8075,7 +8075,7 @@ fn collect_local_elems(
                     let msg_name = self.current_msg_name();
                     let str_lit = |v: Option<&AuraPropValue>| -> Option<String> {
                         match v {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                                 Some(s.to_string())
                             }
                             _ => None,
@@ -8226,7 +8226,7 @@ fn collect_local_elems(
                     && has_styling
                 {
                     if let Some(AuraPropValue::Expr(style)) = props.get("style").or_else(|| props.get("class")) {
-                        if !matches!(style, auto_lang_core::ast::Expr::Str(_)) {
+                        if !matches!(style, auto_ui_dialect::ir::Expr::Str(_)) {
                             let content = if let Some(name) = &text_state_ref {
                                 let reference = if self.is_loop_var(name) { name.to_string() } else { format!("self.{name}") };
                                 Some(format!("format!(\"{{}}\", {reference})"))
@@ -8249,7 +8249,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -8364,7 +8364,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -8404,7 +8404,7 @@ fn collect_local_elems(
                         .get("style")
                         .or_else(|| props.get("class"))
                         .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                                 Some(s.to_string())
                             } else {
                                 None
@@ -8911,7 +8911,7 @@ fn collect_local_elems(
                                     label = s.clone();
                                 }
                                 if let Some(AuraPropValue::Expr(
-                                    auto_lang_core::ast::Expr::Str(s),
+                                    auto_ui_dialect::ir::Expr::Str(s),
                                 )) = props.get("style")
                                 {
                                     style = s.to_string();
@@ -9172,7 +9172,7 @@ fn collect_local_elems(
             panel
         );
         let open_expr = match props.get("open") {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b))) => b.to_string(),
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => b.to_string(),
             Some(AuraPropValue::Expr(e)) => self.ast_expr_to_rust(e),
             _ => "false".to_string(),
         };
@@ -9200,7 +9200,7 @@ fn collect_local_elems(
         children: &[AuraNode],
     ) -> String {
         for key in ["text", "label"] {
-            if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) = props.get(key) {
+            if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) = props.get(key) {
                 return s.to_string();
             }
         }
@@ -9216,7 +9216,7 @@ fn collect_local_elems(
             .get("class")
             .or_else(|| props.get("style"))
             .and_then(|v| {
-                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                     Some(s.to_string())
                 } else {
                     None
@@ -9311,7 +9311,7 @@ fn collect_local_elems(
         let side_val = if is_drawer || Self::sheet_root(tag) {
             Some(
                 match props.get(if is_drawer { "direction" } else { "side" }) {
-                    Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => s.to_string(),
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => s.to_string(),
                     _ => "right".to_string(),
                 },
             )
@@ -9344,7 +9344,7 @@ fn collect_local_elems(
         };
         panel = format!("{}.style(\"{}\").build()", panel, panel_chrome);
         let open_expr = match props.get("open") {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b))) => b.to_string(),
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => b.to_string(),
             Some(AuraPropValue::Expr(e)) => self.ast_expr_to_rust(e),
             _ => "false".to_string(),
         };
@@ -9364,10 +9364,10 @@ fn collect_local_elems(
             && Self::dismissable_dialog_root(tag)
         {
             match props.get("open") {
-                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field)))
+                Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field)))
                     if matches!(
                         obj.as_ref(),
-                        auto_lang_core::ast::Expr::Ident(b) if b.as_str() == "self" || b.as_str() == "."
+                        auto_ui_dialect::ir::Expr::Ident(b) if b.as_str() == "self" || b.as_str() == "."
                     ) && field.to_string().starts_with("__dlg_open_") =>
                 {
                     let n = field
@@ -9425,7 +9425,7 @@ fn collect_local_elems(
         let point_anchor = x_expr.is_some() && y_expr.is_some();
 
         let open_expr = match props.get("open") {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b))) => b.to_string(),
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => b.to_string(),
             Some(AuraPropValue::Expr(e)) => self.ast_expr_to_rust(e),
             _ => "false".to_string(),
         };
@@ -9453,7 +9453,7 @@ fn collect_local_elems(
             }
         };
         let placement_expr = match props.get("placement") {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                 let lit = placement_lit(s).unwrap_or(default_placement);
                 format!("auto_ui_runtime::ui::view::PopoverPlacement::{lit}")
             }
@@ -9511,7 +9511,7 @@ fn collect_local_elems(
             .get("class")
             .or_else(|| props.get("style"))
             .and_then(|v| {
-                if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) = v {
+                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
                     Some(s.trim().to_string())
                 } else {
                     None
@@ -9564,7 +9564,7 @@ fn collect_local_elems(
         }
         fn prop_str(v: Option<&AuraPropValue>) -> Option<&str> {
             match v {
-                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => Some(s),
+                Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => Some(s),
                 _ => None,
             }
         }
@@ -9592,7 +9592,7 @@ fn collect_local_elems(
         // 动态 class/style（非字面量）：无法静态合并，保持现状不注入。
         let literal_class = |v: Option<&AuraPropValue>| -> Option<String> {
             match v {
-                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => Some(s.to_string()),
+                Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => Some(s.to_string()),
                 _ => None,
             }
         };
@@ -9628,7 +9628,7 @@ fn collect_local_elems(
         };
         merged.insert(
             key.to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(auto_val::AutoStr::from(
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(auto_val::AutoStr::from(
                 combined,
             ))),
         );
@@ -9684,8 +9684,8 @@ fn collect_local_elems(
             .get("style")
             .or_else(|| props.get("class"))
             .and_then(|v| match v {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.to_string()),
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s)) => Some(s.to_string()),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.to_string()),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s)) => Some(s.to_string()),
                 _ => None,
             })
             .unwrap_or_default();
@@ -9752,7 +9752,7 @@ fn collect_local_elems(
                     template.push_str("=\\\"");
 
                     match val {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                             let escaped = s
                                 .as_str()
                                 .replace('&', "&amp;")
@@ -9763,7 +9763,7 @@ fn collect_local_elems(
                                 .replace('}', "}}");
                             template.push_str(&escaped);
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s)) => {
                             let escaped = s
                                 .as_str()
                                 .replace('&', "&amp;")
@@ -9774,16 +9774,16 @@ fn collect_local_elems(
                                 .replace('}', "}}");
                             template.push_str(&escaped);
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => {
                             template.push_str(&n.to_string());
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::I64(n)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::I64(n)) => {
                             template.push_str(&n.to_string());
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::U64(n)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::U64(n)) => {
                             template.push_str(&n.to_string());
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(f, _)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _)) => {
                             template.push_str(&f.to_string());
                         }
                         AuraPropValue::Expr(expr) => {
@@ -9807,7 +9807,7 @@ fn collect_local_elems(
                     template.push('>');
                     if let Some(val) = text_prop {
                         match val {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 let escaped = s
                                     .as_str()
                                     .replace('&', "&amp;")
@@ -10010,7 +10010,7 @@ fn collect_local_elems(
     /// to `self.<String_field>` references to avoid move errors (E0507) when
     /// passing state by value into a function or store message constructor.
     /// Shared by store-call rewriting (L4037) and ordinary function calls (L4052).
-    fn rust_call_args_with_clone(&self, call: &auto_lang_core::ast::Call) -> Vec<String> {
+    fn rust_call_args_with_clone(&self, call: &auto_ui_dialect::ir::Call) -> Vec<String> {
         call.args
             .args
             .iter()
@@ -10034,7 +10034,7 @@ fn collect_local_elems(
                 // 调用/索引形态不动；数值参数 clone 冗余但合法（Copy 型）。
                 if matches!(
                     arg_expr,
-                    auto_lang_core::ast::Expr::Ident(_) | auto_lang_core::ast::Expr::Dot(..)
+                    auto_ui_dialect::ir::Expr::Ident(_) | auto_ui_dialect::ir::Expr::Dot(..)
                 ) && !expr.starts_with('"')
                     && !expr.contains('[')
                 {
@@ -10044,7 +10044,7 @@ fn collect_local_elems(
                 // Vec 的 `heads.push(r.cells[h])` 族 E0507 move-out 株
                 ///（Index 恒借位取元，push 按值收需拷贝；Value 索引
                 /// clone 合法，Copy 型冗余但无害）。
-                if matches!(arg_expr, auto_lang_core::ast::Expr::Index(..))
+                if matches!(arg_expr, auto_ui_dialect::ir::Expr::Index(..))
                     && !expr.starts_with('"')
                 {
                     return format!("{}.clone()", expr);
@@ -10117,7 +10117,7 @@ fn collect_local_elems(
     ///   2. Call to a mutating store method (e.g. `store.NewNote()`,
     ///      `store.TogglePin(...)`) — the store's own `.on` handler changes data.
     fn handler_mutates_store_data(&self, payload: &LogicPayload) -> bool {
-        use auto_lang_core::ast::{Expr, Stmt};
+        use auto_ui_dialect::ir::{Expr, Stmt};
         use auto_val::Op;
 
         let stmts = match payload {
@@ -10155,10 +10155,10 @@ fn collect_local_elems(
         let binding = |event: &AuraEvent| {
             if event.params.is_empty() { event.handler.clone() } else { "<callback binding with fixed arguments>".to_string() }
         };
-        let prop_binding = |expr: &auto_lang_core::ast::Expr| {
+        let prop_binding = |expr: &auto_ui_dialect::ir::Expr| {
             match expr {
-                auto_lang_core::ast::Expr::Ident(name) => name.to_string(),
-                auto_lang_core::ast::Expr::Dot(_, name) => name.to_string(),
+                auto_ui_dialect::ir::Expr::Ident(name) => name.to_string(),
+                auto_ui_dialect::ir::Expr::Dot(_, name) => name.to_string(),
                 _ => "<callback binding must be a message reference>".to_string(),
             }
         };
@@ -10368,9 +10368,9 @@ fn collect_local_elems(
     /// （freshness 字节对拍的确定性不变）；声明序外的 prop 稳定垫尾。
     fn order_component_props_by_decl<'a>(
         &self,
-        mut entries: Vec<&'a (String, auto_lang_core::ast::Expr)>,
+        mut entries: Vec<&'a (String, auto_ui_dialect::ir::Expr)>,
         component: &str,
-    ) -> Vec<&'a (String, auto_lang_core::ast::Expr)> {
+    ) -> Vec<&'a (String, auto_ui_dialect::ir::Expr)> {
         let order = WIDGET_PROP_ORDERS.with(|po| po.borrow().get(component).cloned());
         match order {
             Some(order) => {
@@ -10420,10 +10420,10 @@ fn collect_local_elems(
     /// Sorts alphabetically by key for deterministic order.
     fn build_sorted_constructor_args_for_component(
         &self,
-        props: &[(String, auto_lang_core::ast::Expr)],
+        props: &[(String, auto_ui_dialect::ir::Expr)],
         widget_name: &str,
     ) -> String {
-        let entries: Vec<&(String, auto_lang_core::ast::Expr)> = props.iter().collect();
+        let entries: Vec<&(String, auto_ui_dialect::ir::Expr)> = props.iter().collect();
         // PLAN-039 T-14：声明序（未注册回落字母序）。
         let ordered = self.order_component_props_by_decl(entries, widget_name);
         ordered
@@ -10439,7 +10439,7 @@ fn collect_local_elems(
 
     /// Convert an expression to a Rust constructor argument, adding .clone()
     /// for self-references to avoid E0507 (move out of shared reference).
-    fn arg_to_rust(&self, expr: &auto_lang_core::ast::Expr) -> String {
+    fn arg_to_rust(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
         let rust_expr = self.ast_expr_to_rust(expr);
         if rust_expr.starts_with("self.") || rust_expr.starts_with("self[") {
             format!("{}.clone()", rust_expr)
@@ -11071,7 +11071,7 @@ fn collect_local_elems(
                                             Some(shape),
                                         ),
                                         None => format!(
-                                            "auto_lang_core::a2r_std::json::truthy(&({}[\"{}\"]))",
+                                            "auto_host_runtime::a2r_std::json::truthy(&({}[\"{}\"]))",
                                             output_var_name, field_name
                                         ),
                                     }
@@ -11132,7 +11132,7 @@ fn collect_local_elems(
                                 }
                             } else {
                                 output.push_str(&format!(
-                                    "auto_lang_core::a2r_std::json::truthy(&(self.{}[\"{}\"]))",
+                                    "auto_host_runtime::a2r_std::json::truthy(&(self.{}[\"{}\"]))",
                                     var_name, field_name
                                 ));
                             }
@@ -11477,9 +11477,9 @@ fn collect_local_elems(
     /// Returns (collection_path, is_self_prefixed).
     fn resolve_collection_name(
         &self,
-        target: &auto_lang_core::ast::Expr,
+        target: &auto_ui_dialect::ir::Expr,
     ) -> (Option<String>, bool) {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         match target {
             // Simple ident: notes
             Expr::Ident(name) => {
@@ -11523,8 +11523,8 @@ fn collect_local_elems(
     }
 
     /// Convert a simple expression to a dotted string path (best effort).
-    fn expr_to_simple_string(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn expr_to_simple_string(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Ident(name) => name.as_str().to_string(),
             Expr::Dot(obj, field) => {
@@ -11792,7 +11792,7 @@ fn collect_local_elems(
                         // Plan 346: for Literal strings, use .style("literal");
                         // for dynamic expressions (If/Binary/StateRef), use
                         // .style(expr) without quotes (expr already produces String).
-                        if matches!(expr, auto_lang_core::ast::Expr::Str(_)) {
+                        if matches!(expr, auto_ui_dialect::ir::Expr::Str(_)) {
                             let class_str = value_str
                                 .trim_matches('"')
                                 .trim_end_matches(".to_string()")
@@ -11809,7 +11809,7 @@ fn collect_local_elems(
                     "style" => {
                         // Plan 346: same as class — Literal uses quoted string,
                         // dynamic expressions use unquoted Rust expression.
-                        if matches!(expr, auto_lang_core::ast::Expr::Str(_)) {
+                        if matches!(expr, auto_ui_dialect::ir::Expr::Str(_)) {
                             let style_str = value_str
                                 .trim_matches('"')
                                 .trim_end_matches(".to_string()")
@@ -11850,10 +11850,10 @@ fn collect_local_elems(
                             use crate::ui_gen::vocab::ViewPropShape as S;
                             return match shape {
                                 S::Flag => match expr {
-                                    auto_lang_core::ast::Expr::Bool(true) => {
+                                    auto_ui_dialect::ir::Expr::Bool(true) => {
                                         format!("{}.{}()", builder, prop)
                                     }
-                                    auto_lang_core::ast::Expr::Bool(false) => builder.to_string(),
+                                    auto_ui_dialect::ir::Expr::Bool(false) => builder.to_string(),
                                     _ => {
                                         let msg = format!(
                                             "a2r codegen: prop `{key}` on <{kind}> accepts only a literal bool (flag method has no conditional chain face; PLAN-674 vocab gate)"
@@ -11955,19 +11955,19 @@ fn collect_local_elems(
     /// 字段同形治愈）；F32 int 字面量 `as f32`；U16/Usize 数值直发。
     fn coerce_vocab_value(
         &self,
-        expr: &auto_lang_core::ast::Expr,
+        expr: &auto_ui_dialect::ir::Expr,
         shape: crate::ui_gen::vocab::ViewPropShape,
     ) -> String {
         use crate::ui_gen::vocab::ViewPropShape as S;
         let raw = self.ast_expr_to_rust(expr);
         match shape {
             S::Str => match expr {
-                auto_lang_core::ast::Expr::Str(_) => raw,
+                auto_ui_dialect::ir::Expr::Str(_) => raw,
                 _ => format!("format!(\"{{}}\", {})", raw),
             },
             S::Bool => raw,
             S::F32 => match expr {
-                auto_lang_core::ast::Expr::Int(n) => format!("{} as f32", n),
+                auto_ui_dialect::ir::Expr::Int(n) => format!("{} as f32", n),
                 _ => raw,
             },
             S::U16 | S::Usize => raw,
@@ -12252,8 +12252,8 @@ fn collect_local_elems(
         &self,
         pattern: &str,
         payload: &LogicPayload,
-    ) -> Vec<auto_lang_core::ast::Type> {
-        use auto_lang_core::ast::{Arg, Expr, Stmt};
+    ) -> Vec<auto_ui_dialect::ir::Type> {
+        use auto_ui_dialect::ir::{Arg, Expr, Stmt};
         let params = pattern_param_names(pattern);
         if params.is_empty() {
             return Vec::new();
@@ -12357,17 +12357,17 @@ fn collect_local_elems(
             .payload
             .iter()
             .map(|t| match t {
-                auto_lang_core::ast::Type::Int
-                | auto_lang_core::ast::Type::I64
-                | auto_lang_core::ast::Type::Uint
-                | auto_lang_core::ast::Type::U64 => "0".to_string(),
-                auto_lang_core::ast::Type::Float | auto_lang_core::ast::Type::Double => {
+                auto_ui_dialect::ir::Type::Int
+                | auto_ui_dialect::ir::Type::I64
+                | auto_ui_dialect::ir::Type::Uint
+                | auto_ui_dialect::ir::Type::U64 => "0".to_string(),
+                auto_ui_dialect::ir::Type::Float | auto_ui_dialect::ir::Type::Double => {
                     "0.0".to_string()
                 }
-                auto_lang_core::ast::Type::Bool => "false".to_string(),
-                auto_lang_core::ast::Type::StrOwned
-                | auto_lang_core::ast::Type::StrSlice
-                | auto_lang_core::ast::Type::StrFixed(_) => "\"\".to_string()".to_string(),
+                auto_ui_dialect::ir::Type::Bool => "false".to_string(),
+                auto_ui_dialect::ir::Type::StrOwned
+                | auto_ui_dialect::ir::Type::StrSlice
+                | auto_ui_dialect::ir::Type::StrFixed(_) => "\"\".to_string()".to_string(),
                 _ => "Default::default()".to_string(),
             })
             .collect();
@@ -12686,7 +12686,7 @@ fn collect_local_elems(
     /// (auto-term #18 实证);`let` 块尾同理(旧特判只补了 let,此处一并
     /// 取代)。值消费位置(表达式块,`ast_expr_to_rust` 的 If/Block 臂)
     /// 不走本函数,尾表达式语义不受影响。
-    fn join_stmt_block(&self, stmts: &[auto_lang_core::ast::Stmt], sep: &str) -> String {
+    fn join_stmt_block(&self, stmts: &[auto_ui_dialect::ir::Stmt], sep: &str) -> String {
         let bodies: Vec<String> = stmts
             .iter()
             .map(|s| self.ast_stmt_to_rust(s))
@@ -12696,7 +12696,7 @@ fn collect_local_elems(
         if let Some(last) = stmts.last() {
             let emitted = !matches!(
                 last,
-                auto_lang_core::ast::Stmt::Comment(_) | auto_lang_core::ast::Stmt::EmptyLine(_)
+                auto_ui_dialect::ir::Stmt::Comment(_) | auto_ui_dialect::ir::Stmt::EmptyLine(_)
             );
             if emitted && !joined.trim().is_empty() {
                 joined.push(';');
@@ -12705,13 +12705,13 @@ fn collect_local_elems(
         joined
     }
 
-    /// Convert a auto_lang_core::ast::Stmt to Rust code (for on-handler bodies)
+    /// Convert a auto_ui_dialect::ir::Stmt to Rust code (for on-handler bodies)
     ///
     /// 语句转换不带尾分号——块尾是否补 `;` 由 [`Self::join_stmt_block`]
     /// 按"语句位置/表达式位置"统一裁定(PLAN-634 T-03)。
-    fn ast_stmt_to_rust(&self, stmt: &auto_lang_core::ast::Stmt) -> String {
+    fn ast_stmt_to_rust(&self, stmt: &auto_ui_dialect::ir::Stmt) -> String {
         match stmt {
-            auto_lang_core::ast::Stmt::Store(store) => {
+            auto_ui_dialect::ir::Stmt::Store(store) => {
                 let name = store.name.as_str();
                 let resolved = if name.starts_with('.') {
                     &name[1..]
@@ -12722,18 +12722,18 @@ fn collect_local_elems(
                 // Let/Const are local variables — use let binding
                 // Var/Field are state variables — but only if they exist in state_types
                 match store.kind {
-                    auto_lang_core::ast::StoreKind::Let | auto_lang_core::ast::StoreKind::Const => {
+                    auto_ui_dialect::ir::StoreKind::Let | auto_ui_dialect::ir::StoreKind::Const => {
                         // Check if value is an index into a Vec<Value> (e.g., todos[idx])
                         // If so, use &mut borrow so that mutations to todo.field affect the array
-                        if let auto_lang_core::ast::Expr::Index(target, _idx) = &store.expr {
+                        if let auto_ui_dialect::ir::Expr::Index(target, _idx) = &store.expr {
                             // Plan 407 R4a: resolve collection name from Ident or Dot patterns.
                             let coll_stripped: Option<&str> = match target.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(collection) => {
+                                auto_ui_dialect::ir::Expr::Ident(collection) => {
                                     let s = collection.as_str();
                                     Some(s.strip_prefix('.').unwrap_or(s))
                                 }
-                                auto_lang_core::ast::Expr::Dot(inner, field) => {
-                                    if matches!(inner.as_ref(), auto_lang_core::ast::Expr::Ident(_))
+                                auto_ui_dialect::ir::Expr::Dot(inner, field) => {
+                                    if matches!(inner.as_ref(), auto_ui_dialect::ir::Expr::Ident(_))
                                     {
                                         // PLAN-039 T-13：任意 Ident 基座
                                         // （r.cards 局部集合 → "cards"，
@@ -12763,7 +12763,7 @@ fn collect_local_elems(
                             // `il.indexes[i]` 族）恒借位——push/let 收值
                             // 需 clone（E0507 move-out 株；Copy 型冗余）。
                             let dot_base_index =
-                                matches!(target.as_ref(), auto_lang_core::ast::Expr::Dot(..));
+                                matches!(target.as_ref(), auto_ui_dialect::ir::Expr::Dot(..));
                             if state_vec || local_index_rhs || dot_base_index {
                                 return format!("let mut {} = {}.clone()", name, value);
                             }
@@ -12775,8 +12775,8 @@ fn collect_local_elems(
                         //（前述分支）不在此列。
                         let rhs_state_non_copy = matches!(
                             &store.expr,
-                            auto_lang_core::ast::Expr::Ident(_)
-                                | auto_lang_core::ast::Expr::Dot(..)
+                            auto_ui_dialect::ir::Expr::Ident(_)
+                                | auto_ui_dialect::ir::Expr::Dot(..)
                         ) && self
                             .resolve_expr_name(&store.expr)
                             .and_then(|n| self.state_types.get(&n))
@@ -12795,7 +12795,7 @@ fn collect_local_elems(
                         }
                         format!("let {} = {}", name, value)
                     }
-                    auto_lang_core::ast::StoreKind::Var => {
+                    auto_ui_dialect::ir::StoreKind::Var => {
                         // `var x = expr` → mutable local binding
                         // Plan 407: if indexing into a Vec<Value>, clone the element.
                         // PLAN-039 T-12（批次 E，E-D3 第一轨后半）：显式声明
@@ -12808,8 +12808,8 @@ fn collect_local_elems(
                         // （Value 格保形，标量投影不落——投影型见 scan 侧
                         // value_locals 收格）。
                         let mut value = value;
-                        if matches!(store.ty, auto_lang_core::ast::Type::Unknown)
-                            && matches!(&store.expr, auto_lang_core::ast::Expr::Dot(..))
+                        if matches!(store.ty, auto_ui_dialect::ir::Type::Unknown)
+                            && matches!(&store.expr, auto_ui_dialect::ir::Expr::Dot(..))
                             && self.coalesce_receivers.contains(store.name.as_str())
                             && self.expr_is_value_typed(&store.expr)
                         {
@@ -12818,7 +12818,7 @@ fn collect_local_elems(
                         // PLAN-710 D-6：无类型局部 ← state 非 Copy 字段直读
                         // ——拷贝语义（`var src = .diff_rows` 株——Vec 态
                         // move 出借位 E0507；标量态不动）。
-                        if matches!(store.ty, auto_lang_core::ast::Type::Unknown)
+                        if matches!(store.ty, auto_ui_dialect::ir::Type::Unknown)
                             && value.starts_with("self.")
                             && !value.contains('(')
                             && !value.contains('[')
@@ -12840,13 +12840,13 @@ fn collect_local_elems(
                             }
                         }
                         let coerced = self.coerce_typed_local_init(&store.ty, &store.expr, &value);
-                        if let auto_lang_core::ast::Expr::Index(target, _idx) = &store.expr {
+                        if let auto_ui_dialect::ir::Expr::Index(target, _idx) = &store.expr {
                             let coll_stripped: Option<&str> = match target.as_ref() {
-                                auto_lang_core::ast::Expr::Ident(c) => {
+                                auto_ui_dialect::ir::Expr::Ident(c) => {
                                     Some(c.as_str().strip_prefix('.').unwrap_or(c.as_str()))
                                 }
-                                auto_lang_core::ast::Expr::Dot(inner, field) => {
-                                    if matches!(inner.as_ref(), auto_lang_core::ast::Expr::Ident(_))
+                                auto_ui_dialect::ir::Expr::Dot(inner, field) => {
+                                    if matches!(inner.as_ref(), auto_ui_dialect::ir::Expr::Ident(_))
                                     {
                                         // PLAN-039 T-13：任意 Ident 基座
                                         // （r.cards 局部集合 → "cards"，
@@ -12877,7 +12877,7 @@ fn collect_local_elems(
                             // `il.indexes[i]` 族）恒借位——push/let 收值
                             // 需 clone（E0507 move-out 株；Copy 型冗余）。
                             let dot_base_index =
-                                matches!(target.as_ref(), auto_lang_core::ast::Expr::Dot(..));
+                                matches!(target.as_ref(), auto_ui_dialect::ir::Expr::Dot(..));
                             if state_vec || local_index_rhs || dot_base_index {
                                 // 强转形态自带所有权（as_str→to_string 拷贝）；
                                 // 未强转维持 clone（&mut 借用语义，Plan 407）。
@@ -12913,8 +12913,8 @@ fn collect_local_elems(
                             if state_non_copy
                                 && matches!(
                                     &store.expr,
-                                    auto_lang_core::ast::Expr::Ident(_)
-                                        | auto_lang_core::ast::Expr::Dot(..)
+                                    auto_ui_dialect::ir::Expr::Ident(_)
+                                        | auto_ui_dialect::ir::Expr::Dot(..)
                                 )
                                 && !value.contains('[')
                                 && !value.starts_with('"')
@@ -12925,7 +12925,7 @@ fn collect_local_elems(
                             // （blog `self.current_article = get_article(..)`
                             // 的 Option<Article> E0308）——unwrap_or_default
                             // 收口（None → Default 结构体）。
-                            if let auto_lang_core::ast::Expr::Call(call) = &store.expr {
+                            if let auto_ui_dialect::ir::Expr::Call(call) = &store.expr {
                                 if let Some(fname) = call.get_name_text_safe() {
                                     let ret = self.api_fn_ret_type(fname.as_str());
                                     let slot = self.state_types.get(resolved).cloned();
@@ -12946,7 +12946,7 @@ fn collect_local_elems(
                                 .state_types
                                 .get(resolved)
                                 .map_or(false, |t| t == "serde_json::Value")
-                                && matches!(store.expr, auto_lang_core::ast::Expr::Call(_))
+                                && matches!(store.expr, auto_ui_dialect::ir::Expr::Call(_))
                                 && !value.contains("serde_json::to_value")
                                 && !value.starts_with("serde_json::Value::")
                             {
@@ -12960,8 +12960,8 @@ fn collect_local_elems(
                             // PLAN-026 T-03 配套: 登记 handler 局部
                             // List<int> 变量(索引消费窄化依据;同名再绑定
                             // 非 int-list 清出防跨声明误伤)。
-                            if matches!(&store.ty, auto_lang_core::ast::Type::List(inner)
-                                if matches!(**inner, auto_lang_core::ast::Type::Int))
+                            if matches!(&store.ty, auto_ui_dialect::ir::Type::List(inner)
+                                if matches!(**inner, auto_ui_dialect::ir::Type::Int))
                             {
                                 self.handler_int_list_vars
                                     .borrow_mut()
@@ -12982,19 +12982,19 @@ fn collect_local_elems(
                             let rhs = if self.value_locals.contains(name)
                                 && !self.declared_locals.contains_key(name)
                                 && matches!(&store.expr,
-                                    auto_lang_core::ast::Expr::Array(elems) if elems.is_empty())
+                                    auto_ui_dialect::ir::Expr::Array(elems) if elems.is_empty())
                             {
                                 "serde_json::Value::Null".to_string()
                             } else if self.value_locals.contains(name)
                                 && !self.declared_locals.contains_key(name)
                                 && matches!(
                                     &store.expr,
-                                    auto_lang_core::ast::Expr::Int(_)
-                                        | auto_lang_core::ast::Expr::I64(_)
-                                        | auto_lang_core::ast::Expr::Str(_)
-                                        | auto_lang_core::ast::Expr::Bool(_)
-                                        | auto_lang_core::ast::Expr::Float(_, _)
-                                        | auto_lang_core::ast::Expr::Double(_, _)
+                                    auto_ui_dialect::ir::Expr::Int(_)
+                                        | auto_ui_dialect::ir::Expr::I64(_)
+                                        | auto_ui_dialect::ir::Expr::Str(_)
+                                        | auto_ui_dialect::ir::Expr::Bool(_)
+                                        | auto_ui_dialect::ir::Expr::Float(_, _)
+                                        | auto_ui_dialect::ir::Expr::Double(_, _)
                                 ) {
                                 format!(
                                     "serde_json::json!({})",
@@ -13026,8 +13026,8 @@ fn collect_local_elems(
                     }
                 }
             }
-            auto_lang_core::ast::Stmt::Expr(expr) => self.ast_expr_to_rust(expr),
-            auto_lang_core::ast::Stmt::If(if_stmt) => {
+            auto_ui_dialect::ir::Stmt::Expr(expr) => self.ast_expr_to_rust(expr),
+            auto_ui_dialect::ir::Stmt::If(if_stmt) => {
                 let mut parts = Vec::new();
                 for (i, branch) in if_stmt.branches.iter().enumerate() {
                     // PLAN-710 D-6：条件位走 cond_expr_rust（Value 裸读
@@ -13048,11 +13048,11 @@ fn collect_local_elems(
                 }
                 parts.join(" ")
             }
-            auto_lang_core::ast::Stmt::For(for_stmt) => {
+            auto_ui_dialect::ir::Stmt::For(for_stmt) => {
                 // 循环体 = 语句位置:块尾恒补 `;`(join_stmt_block 统一规则)。
                 let body_str = self.join_stmt_block(&for_stmt.body.stmts, "; ");
                 match &for_stmt.iter {
-                    auto_lang_core::ast::Iter::Named(name) => {
+                    auto_ui_dialect::ir::Iter::Named(name) => {
                         // for todo in .todos { ... } → for todo in self.todos.iter() { ... }
                         // If body mutates loop var (value_loop_var), use iter_mut()
                         let iter_name = name.as_str();
@@ -13065,17 +13065,17 @@ fn collect_local_elems(
                             mut_prefix, iter_name, collection, iter_method, body_str
                         )
                     }
-                    auto_lang_core::ast::Iter::Cond => {
+                    auto_ui_dialect::ir::Iter::Cond => {
                         // for i >= 0 { ... } → while i >= 0 { ... }
                         // PLAN-710 D-6：条件位同 D-6 投影。
                         let cond = self.cond_expr_rust(&for_stmt.range);
                         format!("while {} {{ {} }}", cond, body_str)
                     }
-                    auto_lang_core::ast::Iter::Ever => {
+                    auto_ui_dialect::ir::Iter::Ever => {
                         // loop { ... }
                         format!("loop {{ {} }}", body_str)
                     }
-                    auto_lang_core::ast::Iter::Indexed(idx, name) => {
+                    auto_ui_dialect::ir::Iter::Indexed(idx, name) => {
                         // for i, todo in .todos { ... } → for (i, todo) in self.todos.iter().enumerate() { ... }
                         let collection = self.ast_expr_to_rust(&for_stmt.range);
                         format!(
@@ -13086,7 +13086,7 @@ fn collect_local_elems(
                             body_str
                         )
                     }
-                    auto_lang_core::ast::Iter::Destructured(key, val) => {
+                    auto_ui_dialect::ir::Iter::Destructured(key, val) => {
                         let collection = self.ast_expr_to_rust(&for_stmt.range);
                         format!(
                             "for ({}, {}) in {}.iter() {{ {} }}",
@@ -13096,7 +13096,7 @@ fn collect_local_elems(
                             body_str
                         )
                     }
-                    auto_lang_core::ast::Iter::Call(_) => {
+                    auto_ui_dialect::ir::Iter::Call(_) => {
                         // Fallback for Call-based iterators
                         let collection = self.ast_expr_to_rust(&for_stmt.range);
                         format!("for __item in {}.iter() {{ {} }}", collection, body_str)
@@ -13104,29 +13104,29 @@ fn collect_local_elems(
                 }
             }
             // Plan 407: support Break, Continue, Return in handler bodies.
-            auto_lang_core::ast::Stmt::Break => "break".to_string(),
-            auto_lang_core::ast::Stmt::Continue => "continue".to_string(),
-            auto_lang_core::ast::Stmt::Return(expr) => {
+            auto_ui_dialect::ir::Stmt::Break => "break".to_string(),
+            auto_ui_dialect::ir::Stmt::Continue => "continue".to_string(),
+            auto_ui_dialect::ir::Stmt::Return(expr) => {
                 // Plan 407: bare return (Expr::Nil) → `return;` not `return Value::Null`
-                if matches!(expr.as_ref(), auto_lang_core::ast::Expr::Nil) {
+                if matches!(expr.as_ref(), auto_ui_dialect::ir::Expr::Nil) {
                     "return".to_string()
                 } else {
                     // PLAN-052：Vec 元素索引返回值补 clone（String 元素
                     // move 出借位 E0507 株；Copy 型 clone 冗余但合法）。
                     let e = self.ast_expr_to_rust(expr);
-                    if matches!(expr.as_ref(), auto_lang_core::ast::Expr::Index(..)) {
+                    if matches!(expr.as_ref(), auto_ui_dialect::ir::Expr::Index(..)) {
                         format!("return {}.clone()", e)
                     } else {
                         format!("return {}", e)
                     }
                 }
             }
-            auto_lang_core::ast::Stmt::Block(body) => {
+            auto_ui_dialect::ir::Stmt::Block(body) => {
                 // 裸块语句 = 语句位置:块尾恒补 `;`(join_stmt_block)。
                 format!("{{ {} }}", self.join_stmt_block(&body.stmts, "; "))
             }
-            auto_lang_core::ast::Stmt::Comment(_) => String::new(),
-            auto_lang_core::ast::Stmt::EmptyLine(_) => String::new(),
+            auto_ui_dialect::ir::Stmt::Comment(_) => String::new(),
+            auto_ui_dialect::ir::Stmt::EmptyLine(_) => String::new(),
             // PLAN-710 G-B: try/catch 语句臂——catch_unwind 形（back_proxy
             // 先例）。try 块正常路径零语义扰动（闭包体直发，语句序列照
             // join_stmt_block 规则补 `;`）；panic 兜底进 catch 块。变量逃逸
@@ -13137,11 +13137,11 @@ fn collect_local_elems(
             // 错误消息字符串，vm/codegen.rs Stmt::Try STORE_LOCAL 形）。
             // finally 子句跟发（VM 侧偏差——catch 内错误不触发 finally——
             // 两侧同形：a2r catch 块 panic 直接传播，无嵌套 handler）。
-            auto_lang_core::ast::Stmt::Try(t) => {
+            auto_ui_dialect::ir::Stmt::Try(t) => {
                 let body_str = self.join_stmt_block(&t.body.stmts, "; ");
                 let catch_str = self.join_stmt_block(&t.catch_body.stmts, "; ");
                 let catch_bind = match &t.catch_param {
-                    Some(p) => format!("let {p} = auto_lang_core::a2r_std::panic_message(&__p); "),
+                    Some(p) => format!("let {p} = auto_host_runtime::a2r_std::panic_message(&__p); "),
                     None => String::new(),
                 };
                 let catch_arm = if catch_bind.is_empty() && catch_str.is_empty() {
@@ -13172,11 +13172,11 @@ fn collect_local_elems(
     /// 串非空）。
     fn coerce_typed_local_init(
         &self,
-        ty: &auto_lang_core::ast::Type,
-        expr: &auto_lang_core::ast::Expr,
+        ty: &auto_ui_dialect::ir::Type,
+        expr: &auto_ui_dialect::ir::Expr,
         value: &str,
     ) -> String {
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
         // PLAN-710 D-6：state String 字段直读初值——拷贝语义（VM str 值
         // 语义的编译等价；裸直发 = move 出 &mut self 借位 E0507——
         // `var path str = .diff_a` 株）。先于 Value 判定门（String 态读
@@ -13216,7 +13216,7 @@ fn collect_local_elems(
         // String 形，bool 位需从原始链重建）。前置（早退之前）。
         if matches!(ty, Type::Bool) {
             return format!(
-                "auto_lang_core::a2r_std::json::truthy(&({}))",
+                "auto_host_runtime::a2r_std::json::truthy(&({}))",
                 self.value_bracket_chain(expr)
             );
         }
@@ -13258,8 +13258,8 @@ fn collect_local_elems(
     /// PLAN-039 T-12（批次 E）：表达式是否 Value 型——数值使用点包裹
     /// （__at_num）与串接降串（__at_str）的判据。覆盖：Value 局部/循环
     /// 变量、Vec<Value> 元素索引、Value 态字段/prop、`.store.<value 字段>`。
-    fn expr_is_value_typed(&self, expr: &auto_lang_core::ast::Expr) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn expr_is_value_typed(&self, expr: &auto_ui_dialect::ir::Expr) -> bool {
+        use auto_ui_dialect::ir::Expr;
         // PLAN-055 T-01：本臂已知 Rust 型 payload 绑定先行——数值/bool
         // 绑定永不按 Value 降链（同名他臂 Value 局部不遮蔽，clock
         // `.TQuick(secs)` 误包 `__at_num` → E0308 实证）。
@@ -13382,8 +13382,8 @@ fn collect_local_elems(
     /// vec/int/unknown 五态。判据序：state/prop 类型表 → value_locals/
     /// value_loop_vars（Value 局部与循环变量）→ store 字段表（`store.x`
     /// 接收者）→ 字面量。unknown = 局部变量声明面（T-14 类型格补全）。
-    fn builtin_receiver_kind(&self, obj: &auto_lang_core::ast::Expr) -> &'static str {
-        use auto_lang_core::ast::Expr;
+    fn builtin_receiver_kind(&self, obj: &auto_ui_dialect::ir::Expr) -> &'static str {
+        use auto_ui_dialect::ir::Expr;
         // PLAN-039 T-12：集合元素接收者（`xs[i].slice(…)` 形态）——
         // Vec<Value> 索引产出 Value 元素（expr_is_value_typed 同判据）。
         if let Expr::Index(_, _) = obj {
@@ -13484,7 +13484,7 @@ fn collect_local_elems(
         &self,
         base: &str,
         method: &str,
-        call: &auto_lang_core::ast::Call,
+        call: &auto_ui_dialect::ir::Call,
     ) -> Option<String> {
         let one = |i: usize| -> Option<String> {
             call.args
@@ -13526,7 +13526,7 @@ fn collect_local_elems(
             "json" => match method {
                 "to_value" => {
                     return Some(format!(
-                        "auto_lang_core::a2r_std::json::parse(&(({})).to_string())",
+                        "auto_host_runtime::a2r_std::json::parse(&(({})).to_string())",
                         one(0)?
                     ));
                 }
@@ -13535,7 +13535,7 @@ fn collect_local_elems(
                     // str 也有 Value（`json.parse(Http.post(...))` 值形）
                     // ——to_string 对两者皆 JSON 文本保形。
                     return Some(format!(
-                        "auto_lang_core::a2r_std::json::parse(&(({})).to_string())",
+                        "auto_host_runtime::a2r_std::json::parse(&(({})).to_string())",
                         one(0)?
                     ));
                 }
@@ -13548,12 +13548,12 @@ fn collect_local_elems(
 
     fn try_builtin_method_call(
         &self,
-        obj: &auto_lang_core::ast::Expr,
+        obj: &auto_ui_dialect::ir::Expr,
         method: &str,
-        call: &auto_lang_core::ast::Call,
+        call: &auto_ui_dialect::ir::Call,
     ) -> Option<String> {
         // PLAN-052：命名空间点式形态委托（flat 形态在 Call 发射臂）。
-        if let auto_lang_core::ast::Expr::Ident(base) = obj {
+        if let auto_ui_dialect::ir::Expr::Ident(base) = obj {
             if let Some(t) = self.try_namespace_call(base.as_str(), method, call) {
                 return Some(t);
             }
@@ -13579,7 +13579,7 @@ fn collect_local_elems(
                 // 串局部族同收 char_at/substr（字符语义）。
                 "char_at" => {
                     let a = match call.args.args.first() {
-                        Some(auto_lang_core::ast::Arg::Pos(e)) => self.ast_expr_to_rust(e),
+                        Some(auto_ui_dialect::ir::Arg::Pos(e)) => self.ast_expr_to_rust(e),
                         _ => return None,
                     };
                     Some(format!(
@@ -13633,7 +13633,7 @@ fn collect_local_elems(
             "char_at" => match kind {
                 "string" | "int" => {
                     let a = match call.args.args.first() {
-                        Some(auto_lang_core::ast::Arg::Pos(e)) => self.ast_expr_to_rust(e),
+                        Some(auto_ui_dialect::ir::Arg::Pos(e)) => self.ast_expr_to_rust(e),
                         _ => return None,
                     };
                     Some(format!(
@@ -13709,7 +13709,7 @@ fn collect_local_elems(
 
     /// PLAN-039 T-14：接收者是否 Value 集合（无类型集合局部或
     /// Vec<Value> 态字段）——push/pop 的 json!/Null 化判据。
-    fn receiver_is_value_collection(&self, obj: &auto_lang_core::ast::Expr) -> bool {
+    fn receiver_is_value_collection(&self, obj: &auto_ui_dialect::ir::Expr) -> bool {
         if let Some(name) = self.resolve_expr_name(obj) {
             return self.array_locals.contains(&name)
                 || self
@@ -13717,7 +13717,7 @@ fn collect_local_elems(
                     .get(&name)
                     .map_or(false, |t| t == "Vec<serde_json::Value>");
         }
-        if let auto_lang_core::ast::Expr::Ident(n) = obj {
+        if let auto_ui_dialect::ir::Expr::Ident(n) = obj {
             let s = n.as_str();
             if s.starts_with(".store.") {
                 let f = &s[".store.".len()..];
@@ -13727,9 +13727,9 @@ fn collect_local_elems(
                         .map_or(false, |t| t == "Vec<serde_json::Value>");
             }
         }
-        if let auto_lang_core::ast::Expr::Dot(mid, f) = obj {
+        if let auto_ui_dialect::ir::Expr::Dot(mid, f) = obj {
             let base_is_store = match mid.as_ref() {
-                auto_lang_core::ast::Expr::Ident(n) => {
+                auto_ui_dialect::ir::Expr::Ident(n) => {
                     n.as_str() == "store" || n.as_str() == ".store"
                 }
                 _ => false,
@@ -13746,9 +13746,9 @@ fn collect_local_elems(
     /// unknown 接收者按 String 假定发射——错型由编译错误显式拦截）。
     fn try_string_method_call(
         &self,
-        obj: &auto_lang_core::ast::Expr,
+        obj: &auto_ui_dialect::ir::Expr,
         method: &str,
-        call: &auto_lang_core::ast::Call,
+        call: &auto_ui_dialect::ir::Call,
         force_string: bool,
     ) -> Option<String> {
         let kind = self.builtin_receiver_kind(obj);
@@ -13786,7 +13786,7 @@ fn collect_local_elems(
 
     /// slice(a, b) 两参数的 i32 形翻译（数值域统一 i32——生成器 int 倾向
     /// 一致；as 收口，字面量/表达式通用）。
-    fn two_i32_args(&self, call: &auto_lang_core::ast::Call) -> Option<(String, String)> {
+    fn two_i32_args(&self, call: &auto_ui_dialect::ir::Call) -> Option<(String, String)> {
         let a = call.args.args.first()?;
         let b = call.args.args.get(1)?;
         Some((
@@ -13850,13 +13850,13 @@ fn collect_local_elems(
     /// （落 `_` 占位显式拦截——SD-01 边界注记）。
     fn null_coalesce_rust(
         &self,
-        left: &auto_lang_core::ast::Expr,
-        right: &auto_lang_core::ast::Expr,
+        left: &auto_ui_dialect::ir::Expr,
+        right: &auto_ui_dialect::ir::Expr,
     ) -> String {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         enum Seg<'a> {
             Field(String),
-            Index(&'a auto_lang_core::ast::Expr),
+            Index(&'a auto_ui_dialect::ir::Expr),
         }
         // 左链展平（外→内收集后反转：base 先）。
         let mut segs: Vec<Seg> = Vec::new();
@@ -13889,7 +13889,7 @@ fn collect_local_elems(
         let base_is_vec = self.builtin_receiver_kind(cur) == "vec";
         let owned_path = |base: &str, keys: &[String]| {
             keys.iter().fold(base.to_string(), |value, key| {
-                format!("auto_lang_core::a2r_std::json::get_owned(&({value}), {key})")
+                format!("auto_host_runtime::a2r_std::json::get_owned(&({value}), {key})")
             })
         };
         // 逐段构造 Value 基座：成员段聚路径，索引段切段组合。
@@ -13917,7 +13917,7 @@ fn collect_local_elems(
                         base
                     } else {
                         format!(
-                            "auto_lang_core::a2r_std::json::at_owned(&({base}), (({idx_str}) as i64) as usize)"
+                            "auto_host_runtime::a2r_std::json::at_owned(&({base}), (({idx_str}) as i64) as usize)"
                         )
                     });
                     pending.clear();
@@ -13933,12 +13933,12 @@ fn collect_local_elems(
         // 入臂；调用等非字面量缺省走 str-with 变体）。
         let int_default = |n: String| {
             format!(
-                "(auto_lang_core::a2r_std::json::get_int_or(&({subject}), &[{keys_str}], {n}) as i32)"
+                "(auto_host_runtime::a2r_std::json::get_int_or(&({subject}), &[{keys_str}], {n}) as i32)"
             )
         };
         match right {
             Expr::Str(s) => format!(
-                "auto_lang_core::a2r_std::json::get_str_or(&({subject}), &[{keys_str}], \"{}\")",
+                "auto_host_runtime::a2r_std::json::get_str_or(&({subject}), &[{keys_str}], \"{}\")",
                 Self::rust_str_lit_body(s)
             ),
             Expr::Int(n) => int_default(n.to_string()),
@@ -13952,16 +13952,16 @@ fn collect_local_elems(
             }
             Expr::Bool(b) => {
                 format!(
-                    "auto_lang_core::a2r_std::json::get_bool_or(&({subject}), &[{keys_str}], {b})"
+                    "auto_host_runtime::a2r_std::json::get_bool_or(&({subject}), &[{keys_str}], {b})"
                 )
             }
             Expr::Array(_) => {
-                format!("auto_lang_core::a2r_std::json::get_array_or(&({subject}), &[{keys_str}])")
+                format!("auto_host_runtime::a2r_std::json::get_array_or(&({subject}), &[{keys_str}])")
             }
             other => {
                 let d = self.ast_expr_to_rust(other);
                 format!(
-                    "auto_lang_core::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                    "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || ({d}))"
                 )
             }
         }
@@ -13969,12 +13969,12 @@ fn collect_local_elems(
 
     /// PLAN-710 D-6 辅件：整数字面量值提取（负缺省判定用——非整数
     /// 字面量返回 None）。
-    fn int_literal_value(e: &auto_lang_core::ast::Expr) -> Option<String> {
+    fn int_literal_value(e: &auto_ui_dialect::ir::Expr) -> Option<String> {
         match e {
-            auto_lang_core::ast::Expr::Int(n) => Some(n.to_string()),
-            auto_lang_core::ast::Expr::I64(n) => Some(n.to_string()),
-            auto_lang_core::ast::Expr::Uint(n) => Some(n.to_string()),
-            auto_lang_core::ast::Expr::U64(n) => Some(n.to_string()),
+            auto_ui_dialect::ir::Expr::Int(n) => Some(n.to_string()),
+            auto_ui_dialect::ir::Expr::I64(n) => Some(n.to_string()),
+            auto_ui_dialect::ir::Expr::Uint(n) => Some(n.to_string()),
+            auto_ui_dialect::ir::Expr::U64(n) => Some(n.to_string()),
             _ => None,
         }
     }
@@ -13985,15 +13985,15 @@ fn collect_local_elems(
     /// 同源投影（a2r_std::json::truthy——bool 直读/数值>0/串非空/其余
     /// false，auto_val value.rs:682 同语义）；逻辑组合（&&/||/!）逐原子
     /// 递归；比较与其余形态维持通用发射（比较位已有 Eq/Neq 降串归一）。
-    fn cond_expr_rust(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn cond_expr_rust(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
             Expr::Dot(..) | Expr::Index(..) if self.cond_value_read(expr) => {
                 // 原生括号链直构（不复用 ast_expr_to_rust——其访问器会先
                 // 降型 as_str/as_i64，truthy 需原始 Value 形）。
                 let chain = self.value_bracket_chain(expr);
-                format!("auto_lang_core::a2r_std::json::truthy(&({chain}))")
+                format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))")
             }
             // PLAN-710 D-6 延伸：裸局部条件（`if p`——str 串非空/int>0/
             // Value truthy）——VM is_true 同源；bool/未知维持裸发射。
@@ -14009,7 +14009,7 @@ fn collect_local_elems(
                     Some("int") => format!("({s}) > 0"),
                     _ => {
                         if self.value_locals.contains(s) {
-                            format!("auto_lang_core::a2r_std::json::truthy(&({s}))")
+                            format!("auto_host_runtime::a2r_std::json::truthy(&({s}))")
                         } else {
                             s.to_string()
                         }
@@ -14039,8 +14039,8 @@ fn collect_local_elems(
     /// D-6 辅件：Value 裸读的原生括号链（`r.f`→`r["f"]`、`r.a.b`→
     /// `r["a"]["b"]`、`rows[i].f`→`rows[i]["f"]`——基座经 ast_expr_to_rust
     /// 解析（self./store 前缀改写），段内不再降型）。
-    fn value_bracket_chain(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn value_bracket_chain(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         // 段收集（外→内）后反转。
         let mut fields = Vec::new();
         let mut cur = expr;
@@ -14077,8 +14077,8 @@ fn collect_local_elems(
     /// A dynamic JSON read before any field-name scalar projection. Typed
     /// stores/records stay typed; only their known Value fields become bases.
     /// Indexing remains delegated to the ordinary bounds-safe emitter.
-    fn raw_json_read(&self, expr: &auto_lang_core::ast::Expr) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+    fn raw_json_read(&self, expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+        use auto_ui_dialect::ir::Expr;
         if let Some((base, _)) = self.dot_chain_store_value_base(expr) {
             return Some(base);
         }
@@ -14104,8 +14104,8 @@ fn collect_local_elems(
     /// 条件位 Value 裸读判定——根名入 needs_index_access 判定集
     /// （value_locals/value_loop_vars/state Value/prop Value——即会发射
     /// 括号访问器的人群）；Index 形走 expr_is_value_typed。
-    fn cond_value_read(&self, expr: &auto_lang_core::ast::Expr) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn cond_value_read(&self, expr: &auto_ui_dialect::ir::Expr) -> bool {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Index(..) => self.expr_is_value_typed(expr),
             Expr::Dot(..) => {
@@ -14136,12 +14136,12 @@ fn collect_local_elems(
     fn normalize_eq_neq_compare(
         &self,
         op: &auto_val::Op,
-        left: &auto_lang_core::ast::Expr,
-        right: &auto_lang_core::ast::Expr,
+        left: &auto_ui_dialect::ir::Expr,
+        right: &auto_ui_dialect::ir::Expr,
         left_str: &str,
         right_str: &str,
     ) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         if !matches!(op, Op::Eq | Op::Neq) {
             return None;
@@ -14383,8 +14383,8 @@ fn collect_local_elems(
     }
 
     /// Check if an AST expression produces a String type (for detecting string concatenation)
-    fn ast_expr_is_string(&self, expr: &auto_lang_core::ast::Expr) -> bool {
-        use auto_lang_core::ast::Expr;
+    fn ast_expr_is_string(&self, expr: &auto_ui_dialect::ir::Expr) -> bool {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => true,
             Expr::Ident(name) => {
@@ -14424,8 +14424,8 @@ fn collect_local_elems(
 
     /// Resolve an AST expression to a simple field name (for state_types lookup).
     /// Returns None if the expression is not a simple field reference.
-    fn resolve_expr_name(&self, expr: &auto_lang_core::ast::Expr) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+    fn resolve_expr_name(&self, expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Ident(name) => {
                 let s = name.as_str();
@@ -14453,10 +14453,10 @@ fn collect_local_elems(
     /// Used for closures passed to findIndex/.position() where params iterate over &Value.
     fn ast_expr_to_rust_with_value_params(
         &self,
-        expr: &auto_lang_core::ast::Expr,
+        expr: &auto_ui_dialect::ir::Expr,
         value_params: &[String],
     ) -> String {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         // Intercept Dot access on value params
         if let Expr::Dot(obj, field) = expr {
             if let Expr::Ident(name) = obj.as_ref() {
@@ -14536,8 +14536,8 @@ fn collect_local_elems(
     }
 
     /// Same as ast_expr_to_rust but without appending .to_string() to Str literals
-    fn ast_expr_to_rust_no_to_string(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn ast_expr_to_rust_no_to_string(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(s) => format!("\"{}\"", Self::rust_str_lit_body(s)),
             Expr::CStr(s) => format!("\"{}\"", Self::rust_str_lit_body(s)),
@@ -14548,7 +14548,7 @@ fn collect_local_elems(
 
     /// PLAN-681 T-05（F1 内建函数面）：VM 内建函数名 → a2r 宿主调用，
     /// 单源映射表。语义锚 = vm/native.rs 的 shim 族：
-    /// - console_log/lines/clear → `auto_lang_core::host_runtime::ui_console` ring——与 VM
+    /// - console_log/lines/clear → `auto_host_runtime::host_runtime::ui_console` ring——与 VM
     ///   解释轨**同一实现**（newest-first、DEFAULT_LINES=200、push 返回
     ///   bool 的 VM 语义以块表达式 `{ push; true }` 保形）；
     /// - code_editor_* → `auto_ui_runtime::ui::code_editor` 注册表（VM shim 同一
@@ -14563,15 +14563,15 @@ fn collect_local_elems(
     /// 符零硬编码；新内建入表即得双轨覆盖。
     fn vm_builtin_host_call(
         &self,
-        call: &auto_lang_core::ast::Call,
+        call: &auto_ui_dialect::ir::Call,
         fn_name: &str,
     ) -> Option<String> {
-        let pos_args: Vec<&auto_lang_core::ast::Expr> = call
+        let pos_args: Vec<&auto_ui_dialect::ir::Expr> = call
             .args
             .args
             .iter()
             .filter_map(|a| match a {
-                auto_lang_core::ast::Arg::Pos(e) => Some(e),
+                auto_ui_dialect::ir::Arg::Pos(e) => Some(e),
                 _ => None,
             })
             .collect();
@@ -14579,17 +14579,17 @@ fn collect_local_elems(
             |i: usize| -> Option<String> { pos_args.get(i).map(|e| self.ast_expr_to_rust(e)) };
         match fn_name {
             "console_log" => Some(format!(
-                "{{ auto_lang_core::host_runtime::ui_console::ui_console_push(&({})); true }}",
+                "{{ auto_host_runtime::host_runtime::ui_console::ui_console_push(&({})); true }}",
                 arg(0)?
             )),
             "console_lines" => Some(
-                "auto_lang_core::host_runtime::ui_console::ui_console_lines(auto_lang_core::host_runtime::ui_console::DEFAULT_LINES)"
+                "auto_host_runtime::host_runtime::ui_console::ui_console_lines(auto_host_runtime::host_runtime::ui_console::DEFAULT_LINES)"
                     .to_string(),
             ),
             "console_clear" => Some(
-                "{ auto_lang_core::host_runtime::ui_console::ui_console_clear(); true }".to_string(),
+                "{ auto_host_runtime::host_runtime::ui_console::ui_console_clear(); true }".to_string(),
             ),
-            "file_basename" => Some(format!("auto_lang_core::a2r_std::fs::basename(&({}))", arg(0)?)),
+            "file_basename" => Some(format!("auto_host_runtime::a2r_std::fs::basename(&({}))", arg(0)?)),
             "code_editor_select_all" | "code_editor_undo" | "code_editor_redo" => Some(format!(
                 "auto_ui_runtime::ui::code_editor::{}(&({}))",
                 fn_name,
@@ -14658,7 +14658,7 @@ fn collect_local_elems(
             // PLAN-701 供⑥: shell 跳转列表 Recent 一调用（SHAddToRecentDocs；
             // 非 Windows 返 false no-op——实现体单源 vm::native::shell_add_recent）。
             "shell_add_recent" => Some(format!(
-                "auto_lang_core::host_runtime::shell_shims::shell_add_recent(&({}))",
+                "auto_host_runtime::host_runtime::shell_shims::shell_add_recent(&({}))",
                 arg(0)?
             )),
             // PLAN-710 回补（T-00 普查第四类——基线解析期被 G-A 语法占位
@@ -14843,8 +14843,8 @@ fn collect_local_elems(
         }
     }
 
-    fn ast_expr_to_rust(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn ast_expr_to_rust(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
             Expr::Str(s) => format!("\"{}\".to_string()", Self::rust_str_lit_body(s)),
@@ -14876,7 +14876,7 @@ fn collect_local_elems(
             // Expr::Node——kanban store model 初始式株，此前落 `/* expr */`
             // 占位）。字段按 Pair 直发 + `..Default::default()` 兜底
             // （back 型 struct 已 derive Default）；无字段 = ::default()。
-            auto_lang_core::ast::Expr::Node(node) => {
+            auto_ui_dialect::ir::Expr::Node(node) => {
                 if node.args.args.is_empty() {
                     format!("{}::default()", node.name.as_str())
                 } else {
@@ -14885,7 +14885,7 @@ fn collect_local_elems(
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pair(n, e) => {
+                            auto_ui_dialect::ir::Arg::Pair(n, e) => {
                                 Some(format!("{}: {}", n.as_str(), self.ast_expr_to_rust(e)))
                             }
                             _ => None,
@@ -15228,7 +15228,7 @@ fn collect_local_elems(
                 // 结构体恒非 nil（Default 结构体是"空用户"而非 nil，外层
                 // 判定由内层 id==0 承接，blog `.store.me != nil` 族）。
                 if matches!(op, Op::Eq | Op::Neq) {
-                    let is_nil = |e: &auto_lang_core::ast::Expr| {
+                    let is_nil = |e: &auto_ui_dialect::ir::Expr| {
                         matches!(e, Expr::Nil | Expr::Null)
                             || matches!(e, Expr::Ident(n) if n.as_str() == "nil" || n.as_str() == "null")
                     };
@@ -15345,7 +15345,7 @@ fn collect_local_elems(
                             // Dot(Ident("."), "tabs")（self 字段链）——后者此前
                             // 漏网落泛型读链发射（LHS = `…["f"].as_str()…() =`
                             // E0070 ×12 株，auto-edit tabs 族）。
-                            let coll_opt: Option<&auto_lang_core::ast::Name> = match target.as_ref()
+                            let coll_opt: Option<&auto_ui_dialect::ir::Name> = match target.as_ref()
                             {
                                 Expr::Ident(c) => Some(c),
                                 Expr::Dot(base, f)
@@ -15582,7 +15582,7 @@ fn collect_local_elems(
                                     // RHS）is_true 同源投影（la bool 株）。
                                     "bool" => {
                                         value = format!(
-                                            "auto_lang_core::a2r_std::json::truthy(&({}))",
+                                            "auto_host_runtime::a2r_std::json::truthy(&({}))",
                                             self.value_bracket_chain(right)
                                         );
                                     }
@@ -15867,7 +15867,7 @@ fn collect_local_elems(
                     };
                     // 声明 str 局部恒 String——不包（__at_str 需 &Value；
                     // `var e str = …` 串接 e 株）。
-                    let declared_str = |ex: &auto_lang_core::ast::Expr| match ex {
+                    let declared_str = |ex: &auto_ui_dialect::ir::Expr| match ex {
                         Expr::Ident(n) => {
                             self.declared_locals
                                 .get(n.as_str().trim_start_matches('.'))
@@ -16136,8 +16136,8 @@ fn collect_local_elems(
                   // head 为 Ident("api") 且方法名 ∈ 当前 widget 的 api 清单时按
                   // 裸名同发射（命中文件级生成的 api 桩/merged 吸收 fn；清单门
                   // 防用户自建同名 `api` 对象误伤）。
-                if let auto_lang_core::ast::Expr::Dot(obj, method) = call.name.as_ref() {
-                    if let auto_lang_core::ast::Expr::Ident(obj_name) = obj.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Dot(obj, method) = call.name.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Ident(obj_name) = obj.as_ref() {
                         if obj_name.as_str() == "api"
                             && self.api_imports.iter().any(|f| f == method.as_str())
                         {
@@ -16151,8 +16151,8 @@ fn collect_local_elems(
                 // 自指派臂（解释臂 call_handler 的编译等价；SendCmd 总线
                 // 写点 = 消息经自身 handler 落 __desktop_cmd，
                 // drain_desktop_commands 读走同径——027 D3 双轨单源）。
-                if let auto_lang_core::ast::Expr::Dot(obj, method) = call.name.as_ref() {
-                    if matches!(obj.as_ref(), auto_lang_core::ast::Expr::Ident(n) if n.as_str() == "." || n.as_str() == "self")
+                if let auto_ui_dialect::ir::Expr::Dot(obj, method) = call.name.as_ref() {
+                    if matches!(obj.as_ref(), auto_ui_dialect::ir::Expr::Ident(n) if n.as_str() == "." || n.as_str() == "self")
                         && self
                             .message_variants
                             .iter()
@@ -16202,7 +16202,7 @@ fn collect_local_elems(
                 // `ic1["len"].as_str()…()()`）；None 落默认路径不变。
                 // PLAN-052：flat Ident 命名空间调用（`Http.post(...)` 单名
                 // 解析形——name 是含点 Ident，Dot 形态门不达）。
-                if let auto_lang_core::ast::Expr::Ident(flat_name) = call.name.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Ident(flat_name) = call.name.as_ref() {
                     let fname = flat_name.as_str();
                     if !fname.starts_with('.') {
                         if let Some((base, m)) = fname.split_once('.') {
@@ -16212,7 +16212,7 @@ fn collect_local_elems(
                         }
                     }
                 }
-                if let auto_lang_core::ast::Expr::Dot(obj, method) = call.name.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Dot(obj, method) = call.name.as_ref() {
                     if let Some(translated) =
                         self.try_builtin_method_call(obj, method.as_str(), call)
                     {
@@ -16357,29 +16357,29 @@ fn collect_local_elems(
                         args.get(1).cloned().unwrap_or_else(|| "String::new()".to_owned())
                     ),
                     "Time.now_sec" | "time.now_sec" | "time_now_sec" => {
-                        "auto_lang_core::host_runtime::time_shims::shim_time_now_sec() as i32".to_string()
+                        "auto_host_runtime::host_runtime::time_shims::shim_time_now_sec() as i32".to_string()
                     }
                     "Time.now_ms" | "time.now_ms" | "time_now_ms" => {
                         // PLAN-052：int 域统一 i32（与 now_sec 同口径）——
                         // chat `Time.now_ms() > .typing_until`（i32 态）的
                         // i64/i32 比较 E0308 株。
-                        "auto_lang_core::host_runtime::time_shims::shim_time_now_ms() as i32".to_string()
+                        "auto_host_runtime::host_runtime::time_shims::shim_time_now_ms() as i32".to_string()
                     }
                     "Time.now" | "time.now" => {
-                        "auto_lang_core::host_runtime::time_shims::shim_time_now()".to_string()
+                        "auto_host_runtime::host_runtime::time_shims::shim_time_now()".to_string()
                     }
                     "storage.get" | "Storage.get" => {
                         let key = args.first().cloned().unwrap_or_else(|| "\"\"".to_string());
-                        format!("auto_lang_core::host_runtime::storage::shim_storage_get(({}).to_string())", key)
+                        format!("auto_host_runtime::host_runtime::storage::shim_storage_get(({}).to_string())", key)
                     }
                     "storage.set" | "Storage.set" => {
                         let key = args.get(0).cloned().unwrap_or_else(|| "\"\"".to_string());
                         let val = args.get(1).cloned().unwrap_or_else(|| "\"\"".to_string());
-                        format!("auto_lang_core::host_runtime::storage::shim_storage_set(({}).to_string(), ({}).to_string())", key, val)
+                        format!("auto_host_runtime::host_runtime::storage::shim_storage_set(({}).to_string(), ({}).to_string())", key, val)
                     }
                     "storage.remove" | "Storage.remove" => {
                         let key = args.first().cloned().unwrap_or_else(|| "\"\"".to_string());
-                        format!("auto_lang_core::host_runtime::storage::shim_storage_remove(({}).to_string())", key)
+                        format!("auto_host_runtime::host_runtime::storage::shim_storage_remove(({}).to_string())", key)
                     }
                     _ => {
                         // Store emissions on this instance. The parent drains them
@@ -16449,12 +16449,12 @@ fn collect_local_elems(
                     .iter()
                     .map(|p| {
                         let key_str = match &p.key {
-                            auto_lang_core::ast::Key::NamedKey(name) => {
+                            auto_ui_dialect::ir::Key::NamedKey(name) => {
                                 format!("\"{}\"", name.as_str())
                             }
-                            auto_lang_core::ast::Key::IntKey(i) => i.to_string(),
-                            auto_lang_core::ast::Key::BoolKey(b) => b.to_string(),
-                            auto_lang_core::ast::Key::StrKey(s) => format!("\"{}\"", s),
+                            auto_ui_dialect::ir::Key::IntKey(i) => i.to_string(),
+                            auto_ui_dialect::ir::Key::BoolKey(b) => b.to_string(),
+                            auto_ui_dialect::ir::Key::StrKey(s) => format!("\"{}\"", s),
                         };
                         let value = self.ast_expr_to_json_value(&p.value);
                         format!("{}: {}", key_str, value)
@@ -16475,7 +16475,7 @@ fn collect_local_elems(
                 // 走 __at_idx shim（T 由上下文推断）。
                 if !self.expr_is_value_typed(target) {
                     let idx_i64 = format!("({}) as i64", index_str);
-                    if let auto_lang_core::ast::Expr::Ident(n) = target.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Ident(n) = target.as_ref() {
                         if self.handler_int_list_vars.borrow().contains(n.as_str()) {
                             return format!(
                                 "(__at_idx(&({}), {}) as i32)",
@@ -16497,7 +16497,7 @@ fn collect_local_elems(
                 // PLAN-026 T-03 配套: List<int> 局部变量元素窄化 as i32
                 // (db 层 Vec<i64> 惯例;与 i32 模型/字面语境对齐,值域
                 // 终端尺度,截断无损)。
-                if let auto_lang_core::ast::Expr::Ident(n) = target.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Ident(n) = target.as_ref() {
                     if self.handler_int_list_vars.borrow().contains(n.as_str()) {
                         return format!("({}[{}] as i32)", target_str, index_cast);
                     }
@@ -16580,7 +16580,7 @@ fn collect_local_elems(
                         .stmts
                         .iter()
                         .filter_map(|s| {
-                            if let auto_lang_core::ast::Stmt::Expr(e) = s {
+                            if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
                                 Some(self.ast_expr_to_rust(e))
                             } else {
                                 None
@@ -16596,7 +16596,7 @@ fn collect_local_elems(
                         .stmts
                         .iter()
                         .filter_map(|s| {
-                            if let auto_lang_core::ast::Stmt::Expr(e) = s {
+                            if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
                                 Some(self.ast_expr_to_rust(e))
                             } else {
                                 None
@@ -16630,7 +16630,7 @@ fn collect_local_elems(
                 for (i, stmt) in body.stmts.iter().enumerate() {
                     let is_last = i + 1 == n;
                     match stmt {
-                        auto_lang_core::ast::Stmt::Return(expr) if is_last => {
+                        auto_ui_dialect::ir::Stmt::Return(expr) if is_last => {
                             parts.push(self.ast_expr_to_rust(expr));
                         }
                         _ => parts.push(self.ast_stmt_to_rust(stmt)),
@@ -16644,8 +16644,8 @@ fn collect_local_elems(
     }
 
     /// Generate a json!()-compatible value expression (strings without .to_string())
-    fn ast_expr_to_json_value(&self, expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    fn ast_expr_to_json_value(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(s) => format!("\"{}\"", Self::rust_str_lit_body(s)),
             Expr::I64(n) => n.to_string(),
@@ -16690,10 +16690,10 @@ fn collect_local_elems(
                     .iter()
                     .map(|p| {
                         let key_str = match &p.key {
-                            auto_lang_core::ast::Key::NamedKey(name) => {
+                            auto_ui_dialect::ir::Key::NamedKey(name) => {
                                 format!("\"{}\"", name.as_str())
                             }
-                            auto_lang_core::ast::Key::IntKey(i) => i.to_string(),
+                            auto_ui_dialect::ir::Key::IntKey(i) => i.to_string(),
                             _ => String::new(),
                         };
                         let value = self.ast_expr_to_json_value(&p.value);
@@ -16719,8 +16719,8 @@ fn collect_local_elems(
     }
 
     /// Convert Auto type to Rust type
-    fn auto_type_to_rust(&self, ty: &auto_lang_core::ast::Type) -> String {
-        use auto_lang_core::ast::Type;
+    fn auto_type_to_rust(&self, ty: &auto_ui_dialect::ir::Type) -> String {
+        use auto_ui_dialect::ir::Type;
         match ty {
             Type::Int => "i32".to_string(),
             Type::Uint => "u32".to_string(),
@@ -16759,7 +16759,7 @@ fn collect_local_elems(
 
 /// PLAN-052：Auto 类型 → Rust 型串的公开映射（跨文件 prop 型注册表
 /// 预扫用——`[]Contact` → `Vec<Contact>`；与生成器内部同源）。
-pub fn rust_type_of(ty: &auto_lang_core::ast::Type) -> String {
+pub fn rust_type_of(ty: &auto_ui_dialect::ir::Type) -> String {
     RustGenerator::new().auto_type_to_rust(ty)
 }
 
@@ -16889,8 +16889,8 @@ fn route_child_name(route: &crate::aura::AuraRoute) -> String {
 }
 
 /// PLAN-052：语句树是否引用 `router.*`（push/param）——页面件判定。
-fn stmts_use_router(stmts: &[auto_lang_core::ast::Stmt]) -> bool {
-    use auto_lang_core::ast::{Expr, Stmt};
+fn stmts_use_router(stmts: &[auto_ui_dialect::ir::Stmt]) -> bool {
+    use auto_ui_dialect::ir::{Expr, Stmt};
     fn walk_expr(e: &Expr) -> bool {
         match e {
             Expr::Call(c) => {
@@ -16973,9 +16973,9 @@ fn sanitize_rust_ident(name: &str) -> String {
 
 /// Extract field name from `Expr::Dot(Expr::Ident("self"), Name("field"))`.
 /// Returns `None` if the pattern doesn't match.
-fn extract_dot_self_field(expr: &auto_lang_core::ast::Expr) -> Option<String> {
-    if let auto_lang_core::ast::Expr::Dot(obj, field) = expr {
-        if let auto_lang_core::ast::Expr::Ident(name) = obj.as_ref() {
+fn extract_dot_self_field(expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+    if let auto_ui_dialect::ir::Expr::Dot(obj, field) = expr {
+        if let auto_ui_dialect::ir::Expr::Ident(name) = obj.as_ref() {
             if name.as_str() == "self" {
                 return Some(field.as_str().to_string());
             }
@@ -16985,8 +16985,8 @@ fn extract_dot_self_field(expr: &auto_lang_core::ast::Expr) -> Option<String> {
 }
 
 /// Extract function name from `Expr::Call(...)`.
-fn extract_call_name(expr: &auto_lang_core::ast::Expr) -> Option<String> {
-    if let auto_lang_core::ast::Expr::Call(call) = expr {
+fn extract_call_name(expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+    if let auto_ui_dialect::ir::Expr::Call(call) = expr {
         call.get_name_text_safe().map(|s| s.to_string())
     } else {
         None
@@ -17000,8 +17000,8 @@ fn extract_call_name(expr: &auto_lang_core::ast::Expr) -> Option<String> {
 ///   2. A call to a mutating store method via `store.Xxx(...)` — the store's
 ///      `.on` handler changes `notes`/`active_id` internally.
 /// Recurses into control-flow bodies (if/for/block) so nested mutations count.
-fn stmt_mutates_store_data(stmt: &auto_lang_core::ast::Stmt) -> bool {
-    use auto_lang_core::ast::{Expr, Stmt};
+fn stmt_mutates_store_data(stmt: &auto_ui_dialect::ir::Stmt) -> bool {
+    use auto_ui_dialect::ir::{Expr, Stmt};
     use auto_val::Op;
 
     match stmt {
@@ -17063,16 +17063,16 @@ fn bin_op_precedence(op: &auto_val::Op) -> u8 {
     }
 }
 
-fn bin_child_needs_parens(expr: &auto_lang_core::ast::Expr, parent_prec: u8) -> bool {
+fn bin_child_needs_parens(expr: &auto_ui_dialect::ir::Expr, parent_prec: u8) -> bool {
     bin_child_needs_parens_side(expr, parent_prec, false)
 }
 
 fn bin_child_needs_parens_side(
-    expr: &auto_lang_core::ast::Expr,
+    expr: &auto_ui_dialect::ir::Expr,
     parent_prec: u8,
     is_right: bool,
 ) -> bool {
-    use auto_lang_core::ast::Expr;
+    use auto_ui_dialect::ir::Expr;
     use auto_val::Op;
     if let Expr::Bina(_, child_op, _) = expr {
         let child_prec = bin_op_precedence(child_op);
@@ -17123,11 +17123,11 @@ fn collect_value_returning(gen: &mut RustGenerator, widget: &AuraWidget) {
     }
 }
 
-fn scan_return_kind(stmts: &[auto_lang_core::ast::Stmt]) -> Option<&'static str> {
-        use auto_lang_core::ast::Stmt;
+fn scan_return_kind(stmts: &[auto_ui_dialect::ir::Stmt]) -> Option<&'static str> {
+        use auto_ui_dialect::ir::Stmt;
         for stmt in stmts {
             match stmt {
-                Stmt::Return(e) if !matches!(e.as_ref(), auto_lang_core::ast::Expr::Nil) => {
+                Stmt::Return(e) if !matches!(e.as_ref(), auto_ui_dialect::ir::Expr::Nil) => {
                     return Some(infer_expr_ret_kind(e));
                 }
                 Stmt::If(i) => {
@@ -17158,8 +17158,8 @@ fn scan_return_kind(stmts: &[auto_lang_core::ast::Stmt]) -> Option<&'static str>
         None
     }
 
-fn infer_expr_ret_kind(e: &auto_lang_core::ast::Expr) -> &'static str {
-        use auto_lang_core::ast::Expr;
+fn infer_expr_ret_kind(e: &auto_ui_dialect::ir::Expr) -> &'static str {
+        use auto_ui_dialect::ir::Expr;
         match e {
             Expr::Int(_) => "i32",
             Expr::I64(_) => "i64",
@@ -17169,7 +17169,7 @@ fn infer_expr_ret_kind(e: &auto_lang_core::ast::Expr) -> &'static str {
                 // PLAN-052 修正：左结合嵌套串接（`a+b+c`）的外层左操作数
                 // 是 Bina 非 Call/Str——递归探字符串性叶（calendar
                 // __call_FmtDate 误推 i32 株）。
-                fn stringy(e: &auto_lang_core::ast::Expr) -> bool {
+                fn stringy(e: &auto_ui_dialect::ir::Expr) -> bool {
                     match e {
                         Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) | Expr::Call(_) => true,
                         Expr::Bina(il, _, ir) => stringy(il) || stringy(ir),
@@ -17418,7 +17418,7 @@ fn first_indexed_collection(args: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::aura::{AuraMessage, AuraStateDef};
-    use auto_lang_core::ast::Type;
+    use auto_ui_dialect::ir::Type;
     use std::collections::HashMap;
 
     /// PLAN-055 T-01（auto-os 055 载体收口）两连回归：
@@ -17458,8 +17458,8 @@ widget App {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -17522,8 +17522,8 @@ widget App {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -17562,8 +17562,8 @@ widget App {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -17595,8 +17595,8 @@ widget App {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -17628,8 +17628,8 @@ widget App {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = parser
             .parse_domain(&auto_ui_dialect::UiDialect)
             .map(auto_ui_dialect::UiCode)
@@ -17933,25 +17933,25 @@ widget App {
                 AuraStateDef {
                     name: "asset_src".to_string(),
                     type_info: Type::StrOwned,
-                    initial: auto_lang_core::ast::Expr::Str("/media/a".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("/media/a".into()),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "viewport_width".to_string(),
                     type_info: Type::Int,
-                    initial: auto_lang_core::ast::Expr::Int(640),
+                    initial: auto_ui_dialect::ir::Expr::Int(640),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "fit_mode".to_string(),
                     type_info: Type::StrOwned,
-                    initial: auto_lang_core::ast::Expr::Str("contain".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("contain".into()),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "zoom".to_string(),
                     type_info: Type::Float,
-                    initial: auto_lang_core::ast::Expr::Float(1.0, "1.0".into()),
+                    initial: auto_ui_dialect::ir::Expr::Float(1.0, "1.0".into()),
                     decorators: vec![],
                 },
             ],
@@ -17965,14 +17965,14 @@ widget App {
                 ],
             }],
             view_tree: AuraNode::element("imagesurface")
-                .with_prop("src", auto_lang_core::ast::Expr::Ident(".asset_src".into()))
+                .with_prop("src", auto_ui_dialect::ir::Expr::Ident(".asset_src".into()))
                 .with_prop(
                     "width",
-                    auto_lang_core::ast::Expr::Ident(".viewport_width".into()),
+                    auto_ui_dialect::ir::Expr::Ident(".viewport_width".into()),
                 )
-                .with_prop("fit", auto_lang_core::ast::Expr::Ident(".fit_mode".into()))
-                .with_prop("zoom", auto_lang_core::ast::Expr::Ident(".zoom".into()))
-                .with_prop("alt", auto_lang_core::ast::Expr::Str("hero".into()))
+                .with_prop("fit", auto_ui_dialect::ir::Expr::Ident(".fit_mode".into()))
+                .with_prop("zoom", auto_ui_dialect::ir::Expr::Ident(".zoom".into()))
+                .with_prop("alt", auto_ui_dialect::ir::Expr::Str("hero".into()))
                 .with_event("onload", ".ImageLoaded")
                 .with_event("onerror", ".ImageFailed")
                 .with_event("onwheel", ".ZoomAt")
@@ -18127,8 +18127,8 @@ widget App {
     on { .SettleTick -> { .status = "ready" } }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18179,7 +18179,7 @@ widget App {
             watchers: Vec::new(),
             exposes: Vec::new(),
             setup: Some(auto_ui_dialect::ast::SetupBlock {
-                body: auto_lang_core::ast::Body {
+                body: auto_ui_dialect::ir::Body {
                     stmts: vec![],
                     has_new_line: false,
                     source_lines: vec![],
@@ -18206,7 +18206,7 @@ widget App {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             messages: vec![AuraMessage {
@@ -18294,8 +18294,8 @@ widget App {
         // 字面量 level → 静态样式。
         let widget = autodown_panel_widget(
             AuraNode::element("heading")
-                .with_prop("level", auto_lang_core::ast::Expr::Int(2))
-                .with_prop("text", auto_lang_core::ast::Expr::Str("Title".into())),
+                .with_prop("level", auto_ui_dialect::ir::Expr::Int(2))
+                .with_prop("text", auto_ui_dialect::ir::Expr::Str("Title".into())),
         );
         let code = RustGenerator::new().generate(&widget).unwrap();
         assert!(
@@ -18306,8 +18306,8 @@ widget App {
         // Str 数字 level 同样走静态(parse);动态表达式 → 全臂 match。
         let widget = autodown_panel_widget(
             AuraNode::element("heading")
-                .with_prop("level", auto_lang_core::ast::Expr::Ident("lvl".into()))
-                .with_prop("text", auto_lang_core::ast::Expr::Str("T".into())),
+                .with_prop("level", auto_ui_dialect::ir::Expr::Ident("lvl".into()))
+                .with_prop("text", auto_ui_dialect::ir::Expr::Str("T".into())),
         );
         let code = RustGenerator::new().generate(&widget).unwrap();
         assert!(code.contains("match lvl {"), "got:\n{}", code);
@@ -18332,8 +18332,8 @@ widget App {
 
         let widget = autodown_panel_widget(
             AuraNode::element("callout")
-                .with_prop("kind", auto_lang_core::ast::Expr::Str("warning".into()))
-                .with_prop("title", auto_lang_core::ast::Expr::Str("小心".into()))
+                .with_prop("kind", auto_ui_dialect::ir::Expr::Str("warning".into()))
+                .with_prop("title", auto_ui_dialect::ir::Expr::Str("小心".into()))
                 .with_child(AuraNode::text("body")),
         );
         let code = RustGenerator::new().generate(&widget).unwrap();
@@ -18354,7 +18354,7 @@ widget App {
     fn test_autodown_panel_details_and_registry_slots_codegen() {
         let widget = autodown_panel_widget(
             AuraNode::element("details")
-                .with_prop("summary", auto_lang_core::ast::Expr::Str("展开".into()))
+                .with_prop("summary", auto_ui_dialect::ir::Expr::Str("展开".into()))
                 .with_child(AuraNode::text("hidden")),
         );
         let code = RustGenerator::new().generate(&widget).unwrap();
@@ -18372,7 +18372,7 @@ widget App {
 
         let widget = autodown_panel_widget(
             AuraNode::element("embed_block")
-                .with_prop("target", auto_lang_core::ast::Expr::Str("blk-1".into())),
+                .with_prop("target", auto_ui_dialect::ir::Expr::Str("blk-1".into())),
         );
         let code = RustGenerator::new().generate(&widget).unwrap();
         assert!(
@@ -18405,8 +18405,8 @@ widget Counter {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18449,8 +18449,8 @@ widget Counter {
             "/tests/fixtures/025-native-input/slider.at"
         ))
         .expect("read slider fixture");
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18523,8 +18523,8 @@ widget Counter {
             "/tests/fixtures/026-native-display/display.at"
         ))
         .expect("read display fixture");
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18646,8 +18646,8 @@ widget Counter {
             "/tests/fixtures/025-native-input/select.at"
         ))
         .expect("read select fixture");
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18701,8 +18701,8 @@ widget App {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18747,7 +18747,7 @@ widget App {
     /// PLAN-590：画廊迁 auto-os 顶层——解析序定位（solo 检出 SKIP）。
     #[test]
     fn test_gallery_alertdialog_page_codegen_contains_modal() {
-        let Some(path) = auto_lang_core::os_paths::resolve_os_top_dir(
+        let Some(path) = auto_host_runtime::os_paths::resolve_os_top_dir(
             &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
             "widgets-gallery",
         )
@@ -18759,8 +18759,8 @@ widget App {
         };
         let src =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read gallery page: {e}"));
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let mut codes = Vec::new();
         for stmt in ast.domain_stmts() {
@@ -18818,8 +18818,8 @@ widget Demo {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18913,8 +18913,8 @@ widget Probe {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -18981,8 +18981,8 @@ widget Taskbar {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19048,8 +19048,8 @@ widget Probe {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19106,8 +19106,8 @@ widget Probe {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(prop_src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(prop_src).with_session(session);
         let ast = crate::parse_ui(prop_src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19136,8 +19136,8 @@ widget Probe2 {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(event_src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(event_src).with_session(session);
         let ast = crate::parse_ui(event_src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19166,7 +19166,7 @@ widget Probe2 {
     /// 在本表——真实编译门 = T-07 shell-lib crate cargo build。
     #[test]
     fn test_shell_pack_codegen_vocabulary_gate() {
-        let Some(dir) = auto_lang_core::os_paths::resolve_os_top_dir(
+        let Some(dir) = auto_host_runtime::os_paths::resolve_os_top_dir(
             &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
             "shell",
         ) else {
@@ -19319,8 +19319,8 @@ widget Probe2 {
                     continue;
                 }
             };
-            let session = auto_lang_core::session::CompilerSession::ui();
-            let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+            let session = auto_host_runtime::session::CompilerSession::ui();
+            let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
             let ast = match crate::parse_ui(&src) {
                 Ok(a) => a,
                 Err(e) => {
@@ -19402,8 +19402,8 @@ widget Panels {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19500,8 +19500,8 @@ widget DialogDemo {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19581,8 +19581,8 @@ widget MenuDemo {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19640,8 +19640,8 @@ widget LoginForm {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -19687,23 +19687,23 @@ widget LoginForm {
             if let AuraNode::Element { props, events, .. } = &mut element {
                 props.insert(
                     "key".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("src".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("src".into())),
                 );
                 props.insert(
                     "lang".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("rust".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("rust".into())),
                 );
                 props.insert(
                     "content".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("source".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("source".into())),
                 );
                 props.insert(
                     "wrap".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(false)),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false)),
                 );
                 props.insert(
                     "search".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("query".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("query".into())),
                 );
                 events.insert(
                     "oninput".to_owned(),
@@ -19725,13 +19725,13 @@ widget LoginForm {
                 AuraStateDef {
                     name: "source".to_string(),
                     type_info: Type::StrFixed(0),
-                    initial: auto_lang_core::ast::Expr::Str("fn main() {}".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("fn main() {}".into()),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "query".to_string(),
                     type_info: Type::StrFixed(0),
-                    initial: auto_lang_core::ast::Expr::Str("".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("".into()),
                     decorators: vec![],
                 },
             ],
@@ -19748,25 +19748,25 @@ widget LoginForm {
                 let mut h = std::collections::BTreeMap::new();
                 h.insert(
                     "SourceChanged".to_owned(),
-                    LogicPayload::AstStmts(vec![auto_lang_core::ast::Stmt::Expr(
-                        auto_lang_core::ast::Expr::Bina(
-                            Box::new(auto_lang_core::ast::Expr::Dot(
-                                Box::new(auto_lang_core::ast::Expr::Ident("self".into())),
+                    LogicPayload::AstStmts(vec![auto_ui_dialect::ir::Stmt::Expr(
+                        auto_ui_dialect::ir::Expr::Bina(
+                            Box::new(auto_ui_dialect::ir::Expr::Dot(
+                                Box::new(auto_ui_dialect::ir::Expr::Ident("self".into())),
                                 "source".into(),
                             )),
                             auto_val::Op::Asn,
-                            Box::new(auto_lang_core::ast::Expr::Call(auto_lang_core::ast::Call {
-                                name: Box::new(auto_lang_core::ast::Expr::Ident(
+                            Box::new(auto_ui_dialect::ir::Expr::Call(auto_ui_dialect::ir::Call {
+                                name: Box::new(auto_ui_dialect::ir::Expr::Ident(
                                     "code_editor_text".into(),
                                 )),
                                 args: {
-                                    let mut a = auto_lang_core::ast::Args::new();
-                                    a.args.push(auto_lang_core::ast::Arg::Pos(
-                                        auto_lang_core::ast::Expr::Str("src".into()),
+                                    let mut a = auto_ui_dialect::ir::Args::new();
+                                    a.args.push(auto_ui_dialect::ir::Arg::Pos(
+                                        auto_ui_dialect::ir::Expr::Str("src".into()),
                                     ));
                                     a
                                 },
-                                ret: auto_lang_core::ast::Type::StrOwned,
+                                ret: auto_ui_dialect::ir::Type::StrOwned,
                                 type_args: vec![],
                                 generic_args: vec![],
                                 pos: None,
@@ -19836,19 +19836,19 @@ widget LoginForm {
             if let AuraNode::Element { props, events, .. } = &mut element {
                 props.insert(
                     "key".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("src".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("src".into())),
                 );
                 props.insert(
                     "lang".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("rust".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("rust".into())),
                 );
                 props.insert(
                     "content".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("source".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("source".into())),
                 );
                 props.insert(
                     "search".to_owned(),
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("query".into())),
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("query".into())),
                 );
                 events.insert(
                     "oninput".to_owned(),
@@ -19877,13 +19877,13 @@ widget LoginForm {
                 AuraStateDef {
                     name: "source".to_string(),
                     type_info: Type::StrFixed(0),
-                    initial: auto_lang_core::ast::Expr::Str("fn main() {}".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("fn main() {}".into()),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "query".to_string(),
                     type_info: Type::StrFixed(0),
-                    initial: auto_lang_core::ast::Expr::Str("".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("".into()),
                     decorators: vec![],
                 },
             ],
@@ -19950,11 +19950,11 @@ fn main() {{}}
         // PLAN-814 T-05：canonical import 策略（import_policy.rs）——生成物
         // 只 import auto_ui_runtime/auto_lang_core，manifest 双直依赖。
         let runtime_path = root.join("crates").join("auto-ui-runtime");
-        let core_path = root.join("crates").join("auto-lang-core");
+        let core_path = root.join("crates").join("auto-host-runtime");
         std::fs::write(
             tmp.join("Cargo.toml"),
             format!(
-                "[package]\nname = \"code_editor_e2e_playground\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nauto-ui-runtime = {{ path = {:?}, features = [\"ui-iced\"] }}\nauto-lang-core = {{ path = {:?} }}\n\n[workspace]\n",
+                "[package]\nname = \"code_editor_e2e_playground\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nauto-ui-runtime = {{ path = {:?}, features = [\"ui-iced\"] }}\nauto-host-runtime = {{ path = {:?} }}\n\n[workspace]\n",
                 runtime_path.to_string_lossy().replace("\\\\", "/"),
                 core_path.to_string_lossy().replace("\\\\", "/")
             ),
@@ -19999,26 +19999,26 @@ fn main() {{}}
                 AuraStateDef {
                     name: "count".to_string(),
                     type_info: Type::Int,
-                    initial: auto_lang_core::ast::Expr::Int(0),
+                    initial: auto_ui_dialect::ir::Expr::Int(0),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "title".to_string(),
                     type_info: Type::StrFixed(0),
-                    initial: auto_lang_core::ast::Expr::Str("x".into()),
+                    initial: auto_ui_dialect::ir::Expr::Str("x".into()),
                     decorators: vec![],
                 },
                 AuraStateDef {
                     name: "editing".to_string(),
                     type_info: Type::Bool,
-                    initial: auto_lang_core::ast::Expr::Bool(false),
+                    initial: auto_ui_dialect::ir::Expr::Bool(false),
                     decorators: vec![],
                 },
                 // Non-scalar: array literal -> Vec<serde_json::Value>, skipped.
                 AuraStateDef {
                     name: "items".to_string(),
                     type_info: Type::Unknown,
-                    initial: auto_lang_core::ast::Expr::Array(vec![]),
+                    initial: auto_ui_dialect::ir::Expr::Array(vec![]),
                     decorators: vec![],
                 },
             ],
@@ -20093,7 +20093,7 @@ fn main() {{}}
             state_vars: vec![AuraStateDef {
                 name: "items".to_string(),
                 type_info: Type::Unknown,
-                initial: auto_lang_core::ast::Expr::Array(vec![]),
+                initial: auto_ui_dialect::ir::Expr::Array(vec![]),
                 decorators: vec![],
             }],
             messages: vec![AuraMessage {
@@ -20145,7 +20145,7 @@ fn main() {{}}
             state_vars: vec![AuraStateDef {
                 name: "search".to_string(),
                 type_info: Type::StrFixed(0),
-                initial: auto_lang_core::ast::Expr::Str("x".into()),
+                initial: auto_ui_dialect::ir::Expr::Str("x".into()),
                 decorators: vec![],
             }],
             messages: vec![AuraMessage {
@@ -20201,7 +20201,7 @@ fn main() {{}}
             state_vars: vec![AuraStateDef {
                 name: "dark_mode".to_string(),
                 type_info: Type::Bool,
-                initial: auto_lang_core::ast::Expr::Bool(false),
+                initial: auto_ui_dialect::ir::Expr::Bool(false),
                 decorators: vec![],
             }],
             messages: vec![],
@@ -20235,11 +20235,11 @@ fn main() {{}}
         let gen = RustGenerator::new();
 
         assert_eq!(
-            gen.ast_expr_to_rust(&auto_lang_core::ast::Expr::Int(42)),
+            gen.ast_expr_to_rust(&auto_ui_dialect::ir::Expr::Int(42)),
             "42"
         );
         assert_eq!(
-            gen.ast_expr_to_rust(&auto_lang_core::ast::Expr::Bool(true)),
+            gen.ast_expr_to_rust(&auto_ui_dialect::ir::Expr::Bool(true)),
             "true"
         );
     }
@@ -20288,8 +20288,8 @@ widget T {
     on { .Select(t) -> { .s = t } }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -20342,8 +20342,8 @@ widget T {
             "/../../../auto-lang/examples/capability-tests/tabs-variants/src/front/app.at"
         ))
         .expect("read 046 app.at");
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -20369,11 +20369,11 @@ widget T {
         // PLAN-814 T-05：canonical import 策略（import_policy.rs）——同
         // code_editor_e2e 形态：双直依赖（runtime ui-iced + SDK）。
         let runtime_path = root.join("crates").join("auto-ui-runtime");
-        let core_path = root.join("crates").join("auto-lang-core");
+        let core_path = root.join("crates").join("auto-host-runtime");
         std::fs::write(
             tmp.join("Cargo.toml"),
             format!(
-                "[package]\nname = \"tabs_046_e2e\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nauto-ui-runtime = {{ path = {:?}, features = [\"ui-iced\"] }}\nauto-lang-core = {{ path = {:?} }}\n\n[workspace]\n",
+                "[package]\nname = \"tabs_046_e2e\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nauto-ui-runtime = {{ path = {:?}, features = [\"ui-iced\"] }}\nauto-host-runtime = {{ path = {:?} }}\n\n[workspace]\n",
                 runtime_path.to_string_lossy().replace("\\\\", "/"),
                 core_path.to_string_lossy().replace("\\\\", "/")
             ),
@@ -20520,7 +20520,7 @@ widget T {
         // text "Hello, World!" parsed as Element { tag: "text", props: { text: "Hello, World!" } }
         let node = AuraNode::element("text").with_prop(
             "text",
-            auto_lang_core::ast::Expr::Str("Hello, World!".into()),
+            auto_ui_dialect::ir::Expr::Str("Hello, World!".into()),
         );
 
         let mut gen = RustGenerator::new();
@@ -20540,15 +20540,15 @@ widget T {
     #[test]
     fn test_svg_lowering_in_rust_view() {
         let circle = AuraNode::element("circle")
-            .with_prop("cx", auto_lang_core::ast::Expr::Str("120".into()))
-            .with_prop("cy", auto_lang_core::ast::Expr::Str("120".into()))
-            .with_prop("r", auto_lang_core::ast::Expr::Str("114".into()));
+            .with_prop("cx", auto_ui_dialect::ir::Expr::Str("120".into()))
+            .with_prop("cy", auto_ui_dialect::ir::Expr::Str("120".into()))
+            .with_prop("r", auto_ui_dialect::ir::Expr::Str("114".into()));
         let svg_node = AuraNode::element("svg")
             .with_prop(
                 "viewBox",
-                auto_lang_core::ast::Expr::Str("0 0 240 240".into()),
+                auto_ui_dialect::ir::Expr::Str("0 0 240 240".into()),
             )
-            .with_prop("style", auto_lang_core::ast::Expr::Str("w-56 h-56".into()))
+            .with_prop("style", auto_ui_dialect::ir::Expr::Str("w-56 h-56".into()))
             .with_child(circle);
 
         let mut gen = RustGenerator::new();
@@ -20599,7 +20599,7 @@ widget T {
 
     #[test]
     fn test_msg_multi_param_enum_output() {
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
         let widget = widget_with_msg(vec![
             AuraMsgVariant {
                 payload_names: vec![],
@@ -20685,8 +20685,8 @@ widget TermApp {{
 }}
 "#
             );
-            let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-            let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+            let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+            let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
             let ast = crate::parse_ui(&src).expect("parse");
             let decl = ast
                 .domain_stmts()
@@ -20731,8 +20731,8 @@ widget SplitApp {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -20784,8 +20784,8 @@ widget SplitApp {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -20843,8 +20843,8 @@ widget TermApp {
     }
 }
 "#;
-            let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-            let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+            let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+            let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
             let ast = crate::parse_ui(&src).expect("parse");
             let decl = ast
                 .domain_stmts()
@@ -20909,8 +20909,8 @@ widget TermApp {
 "#;
         // 上面的 oninput 引用需要存在,msg 里没有 KeyIn2 —— 用 KeyIn。
         let src = src.replace(".KeyIn2", ".Init");
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src.as_str()).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -20959,8 +20959,8 @@ widget TabBar {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let decl = ast
             .domain_stmts()
@@ -21007,8 +21007,8 @@ widget StorageDemo {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let mut code = String::new();
         for stmt in ast.domain_stmts() {
@@ -21019,19 +21019,19 @@ widget StorageDemo {
             }
         }
         assert!(
-            code.contains("auto_lang_core::host_runtime::storage::shim_storage_set"),
+            code.contains("auto_host_runtime::host_runtime::storage::shim_storage_set"),
             "storage.set lowered:\n{code}"
         );
         assert!(
-            code.contains("auto_lang_core::host_runtime::storage::shim_storage_get"),
+            code.contains("auto_host_runtime::host_runtime::storage::shim_storage_get"),
             "storage.get lowered:\n{code}"
         );
         assert!(
-            code.contains("auto_lang_core::host_runtime::storage::shim_storage_remove"),
+            code.contains("auto_host_runtime::host_runtime::storage::shim_storage_remove"),
             "storage.remove lowered:\n{code}"
         );
         assert!(
-            code.contains("auto_lang_core::host_runtime::time_shims::shim_time_now_sec() as i32"),
+            code.contains("auto_host_runtime::host_runtime::time_shims::shim_time_now_sec() as i32"),
             "Time.now_sec lowered:\n{code}"
         );
     }
@@ -21155,8 +21155,8 @@ mod plan039_a2r_gap_codegen_tests {
     use super::*;
 
     fn gen_first_widget(src: &str) -> String {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let mut code = String::new();
         for stmt in ast.domain_stmts() {
@@ -21831,8 +21831,8 @@ widget Demo {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let mut code = String::new();
         let mut gen = RustGenerator::new();
@@ -21938,8 +21938,8 @@ widget Demo {
     }
 }
 "#;
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(&src).expect("parse");
         let mut code = String::new();
         let mut gen = RustGenerator::new();

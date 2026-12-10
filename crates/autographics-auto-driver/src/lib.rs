@@ -43,7 +43,7 @@ impl Session {
     }
     pub fn new_with_diagnostics(
         source: &str,
-        map: impl Fn(&str, &auto_lang_core::error::AutoError) -> String,
+        map: impl Fn(&str, &auto_diagnostics::error::AutoError) -> String,
     ) -> Result<Self, String> {
         let now = Instant::now();
         // S2：先试 AGE 面（`node …` 声明）。成功即 typed 宿主；普通 scalar 源

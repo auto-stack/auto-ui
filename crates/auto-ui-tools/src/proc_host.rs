@@ -409,7 +409,7 @@ pub struct RunIo {
     /// type matches `auto_ui_runtime::run_file_dynamic_ui` (core
     /// `AutoResult`).
     pub on_vm_main: Mutex<
-        Option<Arc<dyn Fn(&str, Option<&str>) -> auto_lang_core::AutoResult<String> + Send + Sync>>,
+        Option<Arc<dyn Fn(&str, Option<&str>) -> auto_diagnostics::error::AutoResult<String> + Send + Sync>>,
     >,
 }
 
@@ -536,7 +536,7 @@ pub fn current() -> Option<Arc<RunIo>> {
 /// wants to run an iced entry (None when unhosted — the caller runs it on
 /// its own thread, which is the OS main thread in the legacy CLI).
 pub fn vm_main_hook(
-) -> Option<Arc<dyn Fn(&str, Option<&str>) -> auto_lang_core::AutoResult<String> + Send + Sync>> {
+) -> Option<Arc<dyn Fn(&str, Option<&str>) -> auto_diagnostics::error::AutoResult<String> + Send + Sync>> {
     let io = current()?;
     let guard = io.on_vm_main.lock().unwrap();
     guard.clone()

@@ -16,8 +16,8 @@
 //!    gap 56), so full-file snapshots of SFC output would be brittle.
 //!    Single-fragment substring assertions are immune to both.
 
-use auto_lang_core::parser::Parser;
-use auto_parser_api::session::CompilerSession;
+use auto_ui_dialect::UiParser as Parser;
+use auto_host_runtime::session::CompilerSession;
 use auto_ui_compiler::aura::extract_widget_from_decl;
 use auto_ui_compiler::ui_gen::{BackendGenerator, VueGenerator};
 use auto_ui_dialect::UiStmt as Stmt;

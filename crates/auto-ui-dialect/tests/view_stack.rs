@@ -1,6 +1,5 @@
-use auto_lang_core::parser::Parser;
-use auto_parser_api::CompilerSession;
-use auto_ui_dialect::UiDialect;
+use auto_host_runtime::session::CompilerSession;
+use auto_ui_dialect::{UiDialect, UiParser as Parser};
 
 fn parse(source: &str) -> Result<String, String> {
     let mut parser = Parser::from(source).with_session(CompilerSession::ui());

@@ -6,7 +6,7 @@ use super::*;
 impl VueGenerator {
     /// 本 widget 的 `design { theme: … }` → 组件内可求值的 TS 表达式。
     pub(super) fn design_theme_ts(&self) -> Option<String> {
-        use auto_lang_core::ast::Expr as E;
+        use auto_ui_dialect::ir::Expr as E;
         let (_, expr) = self
             .design_entries
             .iter()
@@ -48,8 +48,8 @@ mod plan059_design_gate_tests {
     use super::*;
 
     fn sfc_of(src: &str) -> String {
-        let session = auto_lang_core::session::CompilerSession::ui();
-        let _ = auto_lang_core::Parser::from(src).with_session(session);
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let _ = auto_ui_dialect::UiParser::from(src).with_session(session);
         let ast = crate::parse_ui(src).expect("parse");
         let decl = ast
             .domain_stmts()

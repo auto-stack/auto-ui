@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use auto_parser_api::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 
 use super::{ActiveSpec, ThemeCandidate};
 use crate::design_tokens::registry::TokenName;

@@ -20,7 +20,7 @@ fn main() {
 }
 "#;
 
-    let mut parser = auto_lang_core::Parser::from(code);
+    let mut parser = auto_ui_dialect::UiParser::from(code);
     let result = parser.parse();
     assert!(
         result.is_ok(),
@@ -51,7 +51,7 @@ fn make_box<T>(value T) Box<T> {
 }
 "#;
 
-    let mut parser = auto_lang_core::Parser::from(code);
+    let mut parser = auto_ui_dialect::UiParser::from(code);
     let _ = parser.parse();
     // Even if there are errors, the parser should not panic
     // and should collect errors gracefully
@@ -66,7 +66,7 @@ fn broken() {
 }
 "#;
 
-    let mut parser = auto_lang_core::Parser::from(code);
+    let mut parser = auto_ui_dialect::UiParser::from(code);
     let _ = parser.parse();
     // The parser should collect errors instead of panicking
     // Note: depending on error recovery, this may or may not produce errors

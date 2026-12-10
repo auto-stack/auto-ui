@@ -8,8 +8,8 @@
 //! - store composable 路径无组件根 ref，保持 document bootstrap（具名边界，
 //!   待 T-06 真实 003/010 Vue 运行侧复核）。
 
-use auto_lang_core::parser::Parser;
-use auto_parser_api::session::CompilerSession;
+use auto_ui_dialect::UiParser as Parser;
+use auto_host_runtime::session::CompilerSession;
 use auto_ui_compiler::aura::extract_widget_from_decl;
 use auto_ui_compiler::ui_gen::{BackendGenerator, VueGenerator};
 use auto_ui_dialect::UiStmt as Stmt;

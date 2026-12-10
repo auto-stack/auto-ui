@@ -6,14 +6,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use auto_ast::ast::ModulePath;
-use auto_lang_core::database::Database;
-use auto_lang_core::indexer::Indexer;
-use auto_lang_core::parser::Parser;
-use auto_lang_core::resolver::FilesystemResolver;
-use auto_lang_core::resolver::ModuleResolver;
-use auto_lang_core::types::TypeStore;
-use auto_lang_core::use_scanner::scan_use_statements;
+use auto_host_runtime::resolver::ModulePath;
+use crate::index::Database;
+use crate::index::Indexer;
+use auto_ui_dialect::UiParser as Parser;
+use auto_host_runtime::resolver::FilesystemResolver;
+use auto_host_runtime::resolver::ModuleResolver;
+use auto_ui_dialect::frontend::types::TypeStore;
+use auto_host_runtime::use_scanner::scan_use_statements;
 use auto_val::AutoStr;
 
 /// Build workspace state for a given document
@@ -80,13 +80,13 @@ pub fn build_workspace_state(
 }
 
 /// Register all top-level symbols from an AST into a TypeStore
-fn register_ast_symbols(ast: &auto_ast::ast::Code, store: &mut TypeStore) {
+fn register_ast_symbols(ast: &auto_ui_dialect::ir::Code, store: &mut TypeStore) {
     for stmt in &ast.stmts {
         match stmt {
-            auto_ast::ast::Stmt::Fn(fn_decl) => store.register_fn_decl(fn_decl),
-            auto_ast::ast::Stmt::TypeDecl(type_decl) => store.register_type_decl(type_decl),
-            auto_ast::ast::Stmt::SpecDecl(spec_decl) => store.register_spec_decl(spec_decl),
-            auto_ast::ast::Stmt::Ext(ext) => store.register_ext_methods(ext),
+            auto_ui_dialect::ir::Stmt::Fn(fn_decl) => store.register_fn_decl(fn_decl),
+            auto_ui_dialect::ir::Stmt::TypeDecl(type_decl) => store.register_type_decl(type_decl),
+            auto_ui_dialect::ir::Stmt::SpecDecl(spec_decl) => store.register_spec_decl(spec_decl),
+            auto_ui_dialect::ir::Stmt::Ext(ext) => store.register_ext_methods(ext),
             _ => {}
         }
     }

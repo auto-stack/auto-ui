@@ -17,7 +17,7 @@ use crate::lower_components::at;
 use crate::lower::numeric_lit;
 use crate::translate::LowerError;
 use crate::Project;
-use auto_parser_api::ast::{Expr, Stmt};
+use auto_ui_dialect::ir::{Expr, Stmt};
 use auto_ui_dialect::node2d::{Prop, PropValue, View2dElement};
 
 /// 有限查询世界行为 API（segment-only；G05 segment.at 遗产）。
@@ -327,7 +327,7 @@ fn expr_has_sweep(e: &Expr) -> bool {
                     if matches!(&**inner, Expr::Ident(b) if b == "query3d") && m == "sweep"
             );
             here || c.args.args.iter().any(|a| match a {
-                auto_parser_api::ast::Arg::Pos(x) => expr_has_sweep(x),
+                auto_ui_dialect::ir::Arg::Pos(x) => expr_has_sweep(x),
                 _ => false,
             })
         }

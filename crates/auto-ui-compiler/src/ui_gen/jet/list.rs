@@ -59,8 +59,8 @@ impl ListGenerator {
     /// Extract string value from prop
     fn extract_string(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<String> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.to_string()),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(s)) => Some(s.to_string()),
             _ => None,
         })
     }
@@ -68,7 +68,7 @@ impl ListGenerator {
     /// Extract int value from prop
     fn extract_int(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<i64> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n as i64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n as i64),
             _ => None,
         })
     }
@@ -624,7 +624,7 @@ mod tests {
 
         props.insert(
             "items".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("users".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("users".into())),
         );
 
         let result = gen.generate_lazy_column(&props, "UserItem(user = item)");
@@ -640,11 +640,11 @@ mod tests {
 
         props.insert(
             "items".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("todos".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("todos".into())),
         );
         props.insert(
             "key".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("item.id".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("item.id".into())),
         );
 
         let result = gen.generate_lazy_column(&props, "TodoItem(todo = item)");
@@ -660,7 +660,7 @@ mod tests {
 
         props.insert(
             "gap".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(4)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(4)),
         );
 
         let result = gen.generate_lazy_column(&props, "Text(\"Item\")");
@@ -687,7 +687,7 @@ mod tests {
 
         props.insert(
             "gap".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(2)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(2)),
         );
 
         let result = gen.generate_lazy_row(&props, "Chip(text = item)");
@@ -704,7 +704,7 @@ mod tests {
 
         props.insert(
             "columns".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(3)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(3)),
         );
 
         let result = gen.generate_lazy_grid(&props, "PhotoItem(photo = item)");
@@ -721,11 +721,11 @@ mod tests {
 
         props.insert(
             "columns".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(2)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(2)),
         );
         props.insert(
             "gap".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(4)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(4)),
         );
 
         let result = gen.generate_lazy_grid(&props, "Card { item }");
@@ -765,7 +765,7 @@ mod tests {
 
         props.insert(
             "itemVar".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("user".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("user".into())),
         );
 
         let result = gen.generate_lazy_column(&props, "UserItem(u = user)");
@@ -781,7 +781,7 @@ mod tests {
 
         props.insert(
             "contentType".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("todo-item".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("todo-item".into())),
         );
 
         let result = gen.generate_lazy_column(&props, "Text(item.title)");

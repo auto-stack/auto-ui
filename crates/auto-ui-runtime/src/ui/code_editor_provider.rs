@@ -23,7 +23,7 @@
 // - `run_file_dynamic_ui_inner`（`auto run` UI 入口）
 // - `VmBridge` 两构造（UI 组件桥）
 
-use auto_lang_core::host_runtime::host_capabilities::{
+use auto_host_runtime::host_runtime::host_capabilities::{
     CodeEditorCursorDto, CodeEditorHostProvider, CodeEditorScrollOffsetDto, EditorSnapshotProvider,
 };
 use std::sync::Arc;
@@ -302,12 +302,12 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
 /// 3. 实例级 `AutoVM::set_code_editor_provider` 在 1/2 之上按 VM 独立
 ///    生效（构造期快照 + 实例覆盖，不受后续进程默认变化影响）。
 pub fn install_process_default() {
-    auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider_if_absent(
+    auto_host_runtime::host_runtime::host_capabilities::set_process_default_code_editor_host_provider_if_absent(
         Arc::new(CodeEditorRegistryProvider),
     );
     // PLAN-807: 同点位补装编辑器快照 adapter（独立槽 if-absent——与 22
     // native 槽互不掩盖；diff_snapshots 9916 经此供值）。
-    auto_lang_core::host_runtime::host_capabilities::set_process_default_editor_snapshot_provider_if_absent(
+    auto_host_runtime::host_runtime::host_capabilities::set_process_default_editor_snapshot_provider_if_absent(
         Arc::new(EditorSnapshotRegistryProvider),
     );
 }
@@ -397,26 +397,26 @@ mod tests {
             }
         }
 
-        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let _slot = auto_host_runtime::host_runtime::host_capabilities::test_default_slot_lock();
         let saved =
-            auto_lang_core::host_runtime::host_capabilities::process_default_code_editor_host_provider();
+            auto_host_runtime::host_runtime::host_capabilities::process_default_code_editor_host_provider();
 
         // 空槽 → 补缺成功（仅入槽，不触注册表）。
-        auto_lang_core::host_runtime::host_capabilities::clear_process_default_code_editor_host_provider();
+        auto_host_runtime::host_runtime::host_capabilities::clear_process_default_code_editor_host_provider();
         install_process_default();
         assert!(
-            auto_lang_core::host_runtime::host_capabilities::process_default_code_editor_host_provider()
+            auto_host_runtime::host_runtime::host_capabilities::process_default_code_editor_host_provider()
                 .is_some(),
             "空槽时兼容默认须补缺"
         );
 
         // 显式默认 → 兼容安装不覆盖（哨兵文本可区分）。
-        auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(
+        auto_host_runtime::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(
             Arc::new(Fake("@plan802-explicit:哨兵-🎉")),
         );
         install_process_default();
         let cur =
-            auto_lang_core::host_runtime::host_capabilities::process_default_code_editor_host_provider()
+            auto_host_runtime::host_runtime::host_capabilities::process_default_code_editor_host_provider()
                 .unwrap();
         assert_eq!(
             CodeEditorHostProvider::text(&*cur, "任意键"),
@@ -435,9 +435,9 @@ mod tests {
         // 还原。
         match saved {
             Some(p) => {
-                auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(p)
+                auto_host_runtime::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(p)
             }
-            None => auto_lang_core::host_runtime::host_capabilities::clear_process_default_code_editor_host_provider(),
+            None => auto_host_runtime::host_runtime::host_capabilities::clear_process_default_code_editor_host_provider(),
         }
     }
 }

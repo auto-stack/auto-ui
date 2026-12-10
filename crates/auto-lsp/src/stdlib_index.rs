@@ -1,7 +1,7 @@
 //! Plan 416 5-C: stdlib completion index.
 //!
 //! Parses `stdlib/auto/<mod>.at` declarations once (lazily, via
-//! [`auto_lang_core::util::find_stdlib`]) and serves:
+//! [`auto_host_runtime::util::find_std_lib`]) and serves:
 //!   * module-name completions (`json`, `fs`, …) — [`stdlib_module_completions`]
 //!   * per-module member completions (`json.parse`, …) —
 //!     [`stdlib_member_completions`]
@@ -32,7 +32,7 @@ static INDEX: OnceLock<StdlibIndex> = OnceLock::new();
 
 fn build_index() -> StdlibIndex {
     let mut index = StdlibIndex::default();
-    let std_dir = match auto_lang_core::util::find_std_lib() {
+    let std_dir = match auto_host_runtime::util::find_std_lib() {
         Ok(d) => std::path::PathBuf::from(d.as_str()),
         Err(_) => return index, // stdlib not installed — completions degrade to empty
     };
@@ -58,7 +58,7 @@ fn build_index() -> StdlibIndex {
             Ok(s) => s,
             Err(_) => continue,
         };
-        let mut parser = auto_lang_core::parser::Parser::new(&source);
+        let mut parser = auto_ui_dialect::UiParser::new(&source);
         let code = match parser.parse() {
             Ok(c) => c,
             Err(_) => continue, // unreadable module — skip silently
@@ -66,7 +66,7 @@ fn build_index() -> StdlibIndex {
         let mut decls = Vec::new();
         for stmt in code.stmts {
             match stmt {
-                auto_ast::ast::Stmt::Fn(f) => {
+                auto_ui_dialect::ir::Stmt::Fn(f) => {
                     let params: Vec<String> = f
                         .params
                         .iter()
@@ -83,7 +83,7 @@ fn build_index() -> StdlibIndex {
                         kind: CompletionItemKind::FUNCTION,
                     });
                 }
-                auto_ast::ast::Stmt::TypeDecl(t) => {
+                auto_ui_dialect::ir::Stmt::TypeDecl(t) => {
                     decls.push(StdlibEntry {
                         label: t.name.to_string(),
                         detail: format!("type {}", t.name),
@@ -150,7 +150,7 @@ mod tests {
     /// therefore gated on the directory having been found at all.
     #[test]
     fn test_stdlib_index_modules_and_members() {
-        if auto_lang_core::util::find_std_lib().is_err() {
+        if auto_host_runtime::util::find_std_lib().is_err() {
             eprintln!("stdlib not found — skipping (degraded environment)");
             return;
         }
@@ -196,7 +196,7 @@ mod complete_integration_tests {
     /// keyword baseline contains the authoritative lexer keywords.
     #[test]
     fn test_complete_stdlib_member_and_keywords() {
-        if auto_lang_core::util::find_std_lib().is_err() {
+        if auto_host_runtime::util::find_std_lib().is_err() {
             eprintln!("stdlib not found — skipping (degraded environment)");
             return;
         }

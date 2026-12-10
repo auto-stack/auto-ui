@@ -6,11 +6,11 @@ use super::view::capture_condition_call_args;
 use crate::ast as ui_ast;
 use crate::route::{RouteDef, RoutesBlock};
 use crate::UiStmt;
-use auto_parser_api::ast;
-use auto_parser_api::ast::*;
-use auto_parser_api::error::{pos_to_span, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use crate::ir as ast;
+use crate::ir::*;
+use auto_diagnostics::error::{pos_to_span, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 /// Parse routes block, returning the RoutesBlock directly (Plan 105/106)
 ///

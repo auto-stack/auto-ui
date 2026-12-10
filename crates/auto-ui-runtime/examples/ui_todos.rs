@@ -65,7 +65,7 @@ impl Component for TodoApp {
 }
 
 fn main() -> auto_ui_runtime::ui::AppResult<()> {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
     {
         println!("🎨 Running todo list example with Iced backend");

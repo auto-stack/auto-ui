@@ -10,15 +10,15 @@
 //! 合法 checkpoint/裸元素自动包裹等既有语法行为保持。
 
 use crate::{UiCode, UiStmt};
-use auto_lang_core::ast::Expr;
-use auto_lang_core::error::AutoError;
-use auto_lang_core::parser::Parser;
-use auto_parser_api::DomainStmt;
+use crate::ir::Expr;
+use auto_diagnostics::error::AutoError;
+use crate::UiParser as Parser;
+use crate::port::DomainStmt;
 
 /// 公开消费流程（生产入口形态）：UI 场景 + `Parser::parse_domain(&UiDialect)`。
 fn parse_ui(src: &str) -> Result<UiCode, AutoError> {
     let mut parser =
-        Parser::from(src).with_session(auto_lang_core::session::CompilerSession::ui());
+        Parser::from(src).with_session(auto_host_runtime::session::CompilerSession::ui());
     parser.parse_domain(&crate::UiDialect).map(UiCode)
 }
 

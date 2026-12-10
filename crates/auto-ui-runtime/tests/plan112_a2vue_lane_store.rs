@@ -194,8 +194,8 @@ fn button_label(sfc: &str, click: &str) -> String {
 /// 用给定模式的生成器直接产单个 widget 的 SFC（对照 Plain 与 shadcn 两种模式）。
 fn widget_sfc(src: &str, shadcn: bool) -> String {
     use auto_ui_dialect::UiStmt;
-    let session = auto_parser_api::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)

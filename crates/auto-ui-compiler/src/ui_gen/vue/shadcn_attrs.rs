@@ -42,8 +42,8 @@ impl VueGenerator {
         // here). Native-tag pseudo-mappings (`col` → "div") stay HTMLElement.
         if let Some(value) = props.get("ref") {
             let ref_name = match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(name)) => name.to_string(),
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => name.to_string(),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(name)) => name.to_string(),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => name.to_string(),
                 _ => String::new(),
             };
             if !ref_name.is_empty() {
@@ -181,7 +181,7 @@ impl VueGenerator {
                 }
                 if let Some(AuraPropValue::Expr(expr)) = props.get("id") {
                     match expr {
-                        auto_lang_core::ast::Expr::Str(id) => {
+                        auto_ui_dialect::ir::Expr::Str(id) => {
                             attrs.push(format!("id=\"{}\"", Self::escape_html_attr(id.as_str())));
                         }
                         _ => match self.expr_to_vue_bound_value(expr) {
@@ -725,7 +725,7 @@ impl VueGenerator {
                 // false/indigo = the pre-051 look, byte-for-byte.
                 attrs.push(self.bool_prop_binding(props, "dark_mode", "darkMode", false));
                 match props.get("accent") {
-                    Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                         attrs.push(format!("accent=\"{}\"", s));
                     }
                     Some(AuraPropValue::Expr(expr)) => match self.expr_to_vue_bound_value(expr) {
@@ -778,10 +778,10 @@ impl VueGenerator {
                     attrs.push(self.bool_prop_binding(props, "streaming", "streaming", false));
                 } else if let Some(value) = props.get("final") {
                     match value {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => {
                             attrs.push(format!(":streaming=\"{}\"", !b));
                         }
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                             attrs.push(format!(":streaming=\"{}\"", s != "true"));
                         }
                         AuraPropValue::Expr(expr) => match self.expr_to_vue_bound_value(expr) {
@@ -833,10 +833,10 @@ impl VueGenerator {
                 }
                 // placeholder_height → :placeholder-height（数字/绑定；VM v1 忽略）。
                 match props.get("placeholder_height") {
-                    Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n))) => {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) => {
                         attrs.push(format!(":placeholder-height=\"{}\"", n));
                     }
-                    Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(f, _))) => {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _))) => {
                         attrs.push(format!(":placeholder-height=\"{}\"", f));
                     }
                     Some(AuraPropValue::Expr(expr)) => {
@@ -854,7 +854,7 @@ impl VueGenerator {
                 // false/indigo = the pre-051 look, byte-for-byte.
                 attrs.push(self.bool_prop_binding(props, "dark_mode", "darkMode", false));
                 match props.get("accent") {
-                    Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                         attrs.push(format!("accent=\"{}\"", s));
                     }
                     Some(AuraPropValue::Expr(expr)) => match self.expr_to_vue_bound_value(expr) {
@@ -1051,7 +1051,7 @@ impl VueGenerator {
                      default: bool,
                      props: &HashMap<String, AuraPropValue>| {
                         let on = match props.get(key) {
-                            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b))) => *b,
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => *b,
                             _ => default,
                         };
                         attrs.push(format!(":{}=\"{}\"", prop, on));
@@ -3367,7 +3367,7 @@ impl VueGenerator {
                 attrs.push("data-remote-frame=\"1\"".to_string());
                 if let Some(value) = props.get("url") {
                     match value {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                             attrs.push(format!("data-remote-frame-url=\"{s}\""));
                         }
                         AuraPropValue::Expr(expr) => {
@@ -3605,7 +3605,7 @@ impl VueGenerator {
                             attrs.push(format!(":{}=\"{}\"", key, state_ref));
                         } else if let Ok(val) = self.prop_to_attr_value(value) {
                             match value {
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(_)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(_)) => {
                                     attrs.push(format!("{}={}", key, val));
                                 }
                                 AuraPropValue::Expr(_) => {
@@ -3621,7 +3621,7 @@ impl VueGenerator {
                 // Plan 606: fit prop -> Tailwind object-{fit} class
                 if let Some(fit_val) = props.get("fit") {
                     let fit_str = match fit_val {
-                        AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => s.as_str(),
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => s.as_str(),
                         _ => "",
                     };
                     let object_class = match fit_str {
@@ -3635,7 +3635,7 @@ impl VueGenerator {
                     if !object_class.is_empty() {
                         let mut props_with_fit = props.clone();
                         let existing = self.get_style_class(props).and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                 Some(s.to_string())
                             }
                             _ => None,
@@ -3646,7 +3646,7 @@ impl VueGenerator {
                         };
                         props_with_fit.insert(
                             "class".to_string(),
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(combined.into())),
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(combined.into())),
                         );
                         props_with_fit.remove("style");
                         self.push_style_class(&mut attrs, &props_with_fit);
@@ -3821,7 +3821,7 @@ impl VueGenerator {
     /// `a ? 'x' : (b ? 'y' : 'z')`. Plan 043 M5 #tag-coloring: the previous
     /// implementation only read `branches.first()` + the final `else`, so
     /// else-if chains silently dropped every branch after the first.
-    pub(super) fn if_expr_to_style_ternary(&self, if_stmt: &auto_lang_core::ast::If) -> String {
+    pub(super) fn if_expr_to_style_ternary(&self, if_stmt: &auto_ui_dialect::ir::If) -> String {
         let t = self.build_style_ternary(&if_stmt.branches, &if_stmt.else_);
         // Plan 054 M6: wrap the whole ternary in parens so it's safe inside
         // string concatenation (`'fw:' + (c ? a : b)`). Without the outer
@@ -3833,8 +3833,8 @@ impl VueGenerator {
 
     pub(super) fn build_style_ternary(
         &self,
-        branches: &[auto_lang_core::ast::Branch],
-        else_: &Option<auto_lang_core::ast::Body>,
+        branches: &[auto_ui_dialect::ir::Branch],
+        else_: &Option<auto_ui_dialect::ir::Body>,
     ) -> String {
         if let Some((first, rest)) = branches.split_first() {
             // Plan 012 P0#13 follow-up: an unsupported condition form used
@@ -3879,25 +3879,25 @@ impl VueGenerator {
     /// - `{ if cond { x } else { y } }`    → `Nested("<ternary>")` (recursive)
     /// - anything else                     → `Leaf("")` (fallback, preserves
     ///   the old `style_branch_str` behavior of returning empty)
-    pub(super) fn style_branch_value(&self, stmts: &[auto_lang_core::ast::Stmt]) -> StyleBranch {
+    pub(super) fn style_branch_value(&self, stmts: &[auto_ui_dialect::ir::Stmt]) -> StyleBranch {
         for st in stmts {
             match st {
                 // String leaf: `{ "cls" }` or `{ return "cls" }`
-                auto_lang_core::ast::Stmt::Return(e) => {
-                    if let auto_lang_core::ast::Expr::Str(s) = e.as_ref() {
+                auto_ui_dialect::ir::Stmt::Return(e) => {
+                    if let auto_ui_dialect::ir::Expr::Str(s) = e.as_ref() {
                         return StyleBranch::Leaf(s.to_string());
                     }
                 }
-                auto_lang_core::ast::Stmt::Expr(e) => {
-                    if let auto_lang_core::ast::Expr::Str(s) = e {
+                auto_ui_dialect::ir::Stmt::Expr(e) => {
+                    if let auto_ui_dialect::ir::Expr::Str(s) = e {
                         return StyleBranch::Leaf(s.to_string());
                     }
-                    if let auto_lang_core::ast::Expr::If(if_stmt) = e {
+                    if let auto_ui_dialect::ir::Expr::If(if_stmt) = e {
                         return StyleBranch::Nested(self.if_expr_to_style_ternary(if_stmt));
                     }
                 }
                 // Nested if as a statement: `{ if cond { x } else { y } }`
-                auto_lang_core::ast::Stmt::If(if_stmt) => {
+                auto_ui_dialect::ir::Stmt::If(if_stmt) => {
                     return StyleBranch::Nested(self.if_expr_to_style_ternary(if_stmt));
                 }
                 _ => {}
@@ -3922,13 +3922,13 @@ impl VueGenerator {
     /// because `"color: rgb(" + r + …` is indistinguishable from a class
     /// concat once refs are allowed. Use the array form
     /// `style: ["base", .dynClass]` for dynamic parts.
-    pub(super) fn is_class_safe_concat(expr: &auto_lang_core::ast::Expr) -> bool {
+    pub(super) fn is_class_safe_concat(expr: &auto_ui_dialect::ir::Expr) -> bool {
         match expr {
-            auto_lang_core::ast::Expr::Str(_) => true,
-            auto_lang_core::ast::Expr::If(if_stmt) => {
-                let branch_safe = |b: &auto_lang_core::ast::Branch| {
+            auto_ui_dialect::ir::Expr::Str(_) => true,
+            auto_ui_dialect::ir::Expr::If(if_stmt) => {
+                let branch_safe = |b: &auto_ui_dialect::ir::Branch| {
                     b.body.stmts.iter().all(|st| match st {
-                        auto_lang_core::ast::Stmt::Expr(e) => Self::is_class_safe_concat(e),
+                        auto_ui_dialect::ir::Stmt::Expr(e) => Self::is_class_safe_concat(e),
                         _ => false,
                     })
                 };
@@ -3938,13 +3938,13 @@ impl VueGenerator {
                         .as_ref()
                         .map(|b| {
                             b.stmts.iter().all(|st| match st {
-                                auto_lang_core::ast::Stmt::Expr(e) => Self::is_class_safe_concat(e),
+                                auto_ui_dialect::ir::Stmt::Expr(e) => Self::is_class_safe_concat(e),
                                 _ => false,
                             })
                         })
                         .unwrap_or(true)
             }
-            auto_lang_core::ast::Expr::Bina(l, auto_val::Op::Add, r) => {
+            auto_ui_dialect::ir::Expr::Bina(l, auto_val::Op::Add, r) => {
                 Self::is_class_safe_concat(l) && Self::is_class_safe_concat(r)
             }
             _ => false,
@@ -3956,13 +3956,13 @@ impl VueGenerator {
     /// plain-element and shadcn paths.
     pub(super) fn style_array_part_js(
         &self,
-        e: &auto_lang_core::ast::Expr,
+        e: &auto_ui_dialect::ir::Expr,
     ) -> crate::ui_gen::GenResult<String> {
         match e {
-            auto_lang_core::ast::Expr::Str(s) => {
+            auto_ui_dialect::ir::Expr::Str(s) => {
                 Ok(format!("'{}'", Self::escape_js_string(s.as_str())))
             }
-            auto_lang_core::ast::Expr::If(if_stmt) => Ok(self.if_expr_to_style_ternary(if_stmt)),
+            auto_ui_dialect::ir::Expr::If(if_stmt) => Ok(self.if_expr_to_style_ternary(if_stmt)),
             other => self.expr_to_vue_bound_value(other),
         }
     }
@@ -3971,7 +3971,7 @@ impl VueGenerator {
         if let Some(value) = self.get_style_class(props) {
             let is_explicit_class = props.contains_key("class") && !props.contains_key("style");
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::If(if_stmt)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::If(if_stmt)) => {
                     attrs.push(format!(
                         ":class=\"{}\"",
                         self.if_expr_to_style_ternary(if_stmt)
@@ -3979,7 +3979,7 @@ impl VueGenerator {
                 }
                 // Plan 448 D: array-of-class-parts → :class join (same
                 // semantics as the plain-element path).
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Array(elems)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Array(elems)) => {
                     let parts: Vec<String> = elems
                         .iter()
                         .map(|e| self.style_array_part_js(e))
@@ -4006,7 +4006,7 @@ impl VueGenerator {
                     // CSS declaration string at runtime; emit as :style (not a
                     // Tailwind class). Falls back to no attr if the expr can't
                     // be rendered.
-                    if let auto_lang_core::ast::Expr::Str(_) = other_expr {
+                    if let auto_ui_dialect::ir::Expr::Str(_) = other_expr {
                         // Plain string literal → static class (Tailwind classes).
                         if let Some(s) = self.extract_string_value(value) {
                             if !s.is_empty() {
@@ -4167,7 +4167,7 @@ impl VueGenerator {
     /// Extract string value from AuraPropValue
     pub(super) fn extract_string_value<'a>(&self, value: &'a AuraPropValue) -> Option<&'a str> {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.as_str()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.as_str()),
             _ => None,
         }
     }
@@ -4175,8 +4175,8 @@ impl VueGenerator {
     /// Extract boolean value from AuraPropValue
     pub(super) fn extract_bool_value(&self, value: &AuraPropValue) -> bool {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => *b,
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => s == "true",
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => *b,
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => s == "true",
             _ => false,
         }
     }
@@ -4184,8 +4184,8 @@ impl VueGenerator {
     /// Extract integer value from AuraPropValue
     pub(super) fn extract_int_value(&self, value: &AuraPropValue) -> Option<i64> {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n as i64),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => s.parse().ok(),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n as i64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => s.parse().ok(),
             _ => None,
         }
     }
@@ -4193,9 +4193,9 @@ impl VueGenerator {
     /// Extract float value from AuraPropValue
     pub(super) fn extract_float_value(&self, value: &AuraPropValue) -> Option<f64> {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(n, _)) => Some(*n),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n as f64),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => s.parse().ok(),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(n, _)) => Some(*n),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n as f64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => s.parse().ok(),
             _ => None,
         }
     }
@@ -4212,8 +4212,8 @@ impl VueGenerator {
     /// `store.field` where `store` is a store dep -> Some("store.field").
     /// Anything else (expression, prop, literal) -> None — the caller must
     /// raise the "model channel requires a writable state slot" error.
-    pub(super) fn model_channel_slot(&self, expr: &auto_lang_core::ast::Expr) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn model_channel_slot(&self, expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Dot(obj, field) => {
                 if let Expr::Ident(obj_name) = obj.as_ref() {
@@ -4278,7 +4278,7 @@ impl VueGenerator {
 
     pub(super) fn extract_state_ref(&self, value: &AuraPropValue) -> Option<String> {
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                 let stripped = name.as_str().strip_prefix('.').unwrap_or(name.as_str());
                 if stripped.is_empty() {
                     None
@@ -4286,13 +4286,13 @@ impl VueGenerator {
                     Some(stripped.to_string())
                 }
             }
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field)) => match obj.as_ref() {
-                auto_lang_core::ast::Expr::Ident(obj_name)
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field)) => match obj.as_ref() {
+                auto_ui_dialect::ir::Expr::Ident(obj_name)
                     if obj_name.as_str() == "self" || obj_name.as_str() == "." =>
                 {
                     Some(field.to_string())
                 }
-                auto_lang_core::ast::Expr::Ident(obj_name) => {
+                auto_ui_dialect::ir::Expr::Ident(obj_name) => {
                     let stripped = obj_name
                         .as_str()
                         .strip_prefix('.')
@@ -4303,7 +4303,7 @@ impl VueGenerator {
                         Some(format!("{}.{}", stripped, field))
                     }
                 }
-                auto_lang_core::ast::Expr::Dot(..) => {
+                auto_ui_dialect::ir::Expr::Dot(..) => {
                     let s = self
                         .expr_to_vue_bound_value(match value {
                             AuraPropValue::Expr(e) => e,
@@ -4325,9 +4325,9 @@ impl VueGenerator {
     /// Plan 028 F5: normalize an Index target to its bare state name —
     /// `.answers[k]` parses with the target as either Ident(".answers") or
     /// Dot(Ident("."), "answers"); both yield "answers".
-    pub(super) fn index_target_name(target: &auto_lang_core::ast::Expr) -> Option<String> {
+    pub(super) fn index_target_name(target: &auto_ui_dialect::ir::Expr) -> Option<String> {
         match target {
-            auto_lang_core::ast::Expr::Ident(name) => {
+            auto_ui_dialect::ir::Expr::Ident(name) => {
                 let stripped = name.as_str().strip_prefix('.').unwrap_or(name.as_str());
                 if stripped.is_empty() {
                     None
@@ -4335,8 +4335,8 @@ impl VueGenerator {
                     Some(stripped.to_string())
                 }
             }
-            auto_lang_core::ast::Expr::Dot(obj, field) => match obj.as_ref() {
-                auto_lang_core::ast::Expr::Ident(obj_name)
+            auto_ui_dialect::ir::Expr::Dot(obj, field) => match obj.as_ref() {
+                auto_ui_dialect::ir::Expr::Ident(obj_name)
                     if obj_name.as_str() == "self" || obj_name.as_str() == "." =>
                 {
                     Some(field.to_string())
@@ -4350,7 +4350,7 @@ impl VueGenerator {
     /// Plan 028 F5: `value: .answers[q.id]` — Index-position state ref for a
     /// dynamic-key v-model. Returns `answers[q.id]` or None.
     pub(super) fn extract_state_index_ref(&self, value: &AuraPropValue) -> Option<String> {
-        if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Index(target, index)) = value {
+        if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Index(target, index)) = value {
             let t = Self::index_target_name(target)?;
             let idx = self.expr_to_vue_bound_value(index).ok()?;
             return Some(format!("{}[{}]", t, idx));
@@ -4375,7 +4375,7 @@ impl VueGenerator {
     /// `Expr::If` → 三元；其他 `Expr` → `:class` 表达式。静态 `Expr::Str` 返回 None
     /// （由调用方按字符串追加到 classes）。
     pub(super) fn layout_dynamic_class_attr(&self, value: &AuraPropValue) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         match value {
             AuraPropValue::Expr(Expr::If(if_stmt)) => Some(format!(
                 ":class=\"{}\"",
@@ -4397,7 +4397,7 @@ impl VueGenerator {
     /// 把 style prop 的动态值喂给 layout_dynamic_class_attr → 误产 :class →
     /// 表格 grid 列对齐失效(整个 Table 渲染虽不报错,但 grid 不生效)。
     pub(super) fn layout_dynamic_style_attr(&self, value: &AuraPropValue) -> Option<String> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         match value {
             // Plan 458: `style: if` branches carry Tailwind CLASS lists (the
             // 006/015 theme-switching convention), so they must bind :class —
@@ -4478,10 +4478,10 @@ impl VueGenerator {
             }
         });
         match props.get(snake_key).or_else(|| props.get(camel_key)) {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b))) => {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => {
                 format!(":{}=\"{}\"", kebab_attr, b)
             }
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                 format!(":{}=\"{}\"", kebab_attr, s == "true")
             }
             Some(AuraPropValue::Expr(expr)) => {
@@ -4884,8 +4884,8 @@ impl VueGenerator {
 
     /// Plan 367 P0-4/P1-1: Map an Auto type to its TypeScript equivalent.
     /// Used for emit payload types and prop types.
-    pub(super) fn auto_type_to_ts_type(ty: &auto_lang_core::ast::Type) -> String {
-        use auto_lang_core::ast::Type;
+    pub(super) fn auto_type_to_ts_type(ty: &auto_ui_dialect::ir::Type) -> String {
+        use auto_ui_dialect::ir::Type;
         match ty {
             Type::StrSlice | Type::StrOwned | Type::StrFixed(_) | Type::CStrLit => {
                 "string".to_string()
@@ -4937,8 +4937,8 @@ impl VueGenerator {
     /// the api.ts interface. This is a safe first step: `var input str` →
     /// `ref<string>`, `var next_id int` → `ref<number>`, while `var blocks
     /// List<Block>` stays `ref<any[]>` until imports land.
-    pub(super) fn store_ref_ts_type(ty: &auto_lang_core::ast::Type) -> String {
-        use auto_lang_core::ast::Type;
+    pub(super) fn store_ref_ts_type(ty: &auto_ui_dialect::ir::Type) -> String {
+        use auto_ui_dialect::ir::Type;
         match ty {
             Type::List(inner) => {
                 // Array of user/unknown type → any[] (can't import element yet).
@@ -5025,7 +5025,7 @@ impl VueGenerator {
     /// payload: `Pick(str)` → `(arg0: string) => void`, `Stop` → `() => void`.
     /// Non-msg props fall through to the generic Auto→TS mapping.
     pub(super) fn prop_to_ts_type(prop: &AuraProp, widget: &AuraWidget) -> String {
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
         if let Type::User(decl) = &prop.type_info {
             if decl.name.as_str() == "msg" {
                 // on_pick → Pick; on_run_smart → RunSmart; on_open_path → OpenPath.
@@ -5072,7 +5072,7 @@ impl VueGenerator {
     /// `on_x()` call to `emit('<Pascal>', ...)` (musk-022 / PLAN-037 T3),
     /// so the Pascal event is the one and only delivery channel.
     pub(super) fn prop_is_emitted_callback(prop: &AuraProp, widget: &AuraWidget) -> bool {
-        use auto_lang_core::ast::Type;
+        use auto_ui_dialect::ir::Type;
         let _ = widget;
         if let Type::User(decl) = &prop.type_info {
             if decl.name.as_str() == "msg" {
@@ -5130,8 +5130,8 @@ impl VueGenerator {
     /// `GenericInstance<T, …>`, …). Built-in/pseudo types (`msg`, `str`,
     /// `int`, `List`, `Array`, …) are excluded — they map to TS primitives
     /// or `() => void` and have no api.ts interface.
-    pub(super) fn collect_custom_types(ty: &auto_lang_core::ast::Type, out: &mut Vec<String>) {
-        use auto_lang_core::ast::Type;
+    pub(super) fn collect_custom_types(ty: &auto_ui_dialect::ir::Type, out: &mut Vec<String>) {
+        use auto_ui_dialect::ir::Type;
         match ty {
             Type::User(decl) => {
                 let name = decl.name.as_str().to_string();

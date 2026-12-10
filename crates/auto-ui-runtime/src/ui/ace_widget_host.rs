@@ -755,7 +755,7 @@ impl WidgetHostProvider for UiWidgetHostProvider {
     }
 
     fn shell_add_recent(&mut self, path: &str) -> Result<bool, HostError> {
-        Ok(auto_lang_core::host_runtime::shell_shims::shell_add_recent(path))
+        Ok(auto_host_runtime::host_runtime::shell_shims::shell_add_recent(path))
     }
 
     fn clipboard_set_text(&mut self, text: &str) -> Result<bool, HostError> {
@@ -763,18 +763,18 @@ impl WidgetHostProvider for UiWidgetHostProvider {
     }
 
     fn console_log(&mut self, line: &str) -> Result<(), HostError> {
-        auto_lang_core::host_runtime::ui_console::ui_console_push(line);
+        auto_host_runtime::host_runtime::ui_console::ui_console_push(line);
         Ok(())
     }
 
     fn console_lines(&mut self) -> Result<String, HostError> {
-        Ok(auto_lang_core::host_runtime::ui_console::ui_console_lines(
-            auto_lang_core::host_runtime::ui_console::DEFAULT_LINES,
+        Ok(auto_host_runtime::host_runtime::ui_console::ui_console_lines(
+            auto_host_runtime::host_runtime::ui_console::DEFAULT_LINES,
         ))
     }
 
     fn console_clear(&mut self) -> Result<(), HostError> {
-        auto_lang_core::host_runtime::ui_console::ui_console_clear();
+        auto_host_runtime::host_runtime::ui_console::ui_console_clear();
         Ok(())
     }
 

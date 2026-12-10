@@ -1,7 +1,7 @@
 //! PLAN-1297 Phase 2 (Batch B): High-value UI state, multi-instance,
 //! multi-component, view-exit, and resource regressions migrated from legacy
 //! `auto-ui-runtime/src/ui_tests/` & `tests/` into pure AGE (`age-ace-session`),
-//! with zero legacy `auto_ui_runtime` / `auto_lang_core::vm` dependencies.
+//! with zero legacy `auto_ui_runtime` / legacy VM dependencies.
 
 use ace_core::source::age_package::{AgeViewExit, AgeViewRequest};
 use age_ace_session::AgeSession;

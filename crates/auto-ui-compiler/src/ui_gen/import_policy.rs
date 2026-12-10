@@ -14,7 +14,7 @@
 //! | `auto_lang::ui::style::*` | `auto_ui_runtime::ui::style::*`（runtime 再导出 compiler 单源） | compiler→runtime 面 |
 //! | `auto_lang::ui::code_editor/scroll/action_config/dialog/frame_bench/iced/auto_val::*` | `auto_ui_runtime::ui::*` | runtime |
 //! | `auto_lang::vm::{ffi,native,ui_console}::*` | `auto_lang_core::vm::*` | SDK |
-//! | `auto_lang::a2r_std::*` | `auto_lang_core::a2r_std::*` | SDK |
+//! | `auto_lang::a2r_std::*` | `auto_host_runtime::a2r_std::*` | SDK |
 //!
 //! **生成工程 manifest 约束**：canonical import 要求生成工程 manifest 直接
 //! 依赖 `auto-ui-runtime`（features 含 `ui-iced`）与 `auto-lang-core`（extern
@@ -27,14 +27,14 @@
 /// canonical runtime UI 前缀（生成物 UI 面唯一入口）。
 pub const RUNTIME_UI: &str = "auto_ui_runtime::ui";
 /// canonical SDK crate 名（语言/VM 面）。
-pub const CORE_CRATE: &str = "auto_lang_core";
+pub const CORE_CRATE: &str = "auto_host_runtime";
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::aura::{AuraMessage, AuraStateDef, AuraWidget};
     use crate::ui_gen::rust::RustGenerator;
-    use auto_lang_core::ast::Type;
+    use auto_ui_dialect::ir::Type;
     use std::collections::HashMap;
 
     /// PLAN-814 T-05 路径策略 pin：生成物必须走 canonical 新前缀，且零
@@ -48,13 +48,13 @@ mod tests {
             state_vars: vec![AuraStateDef {
                 name: "count".to_string(),
                 type_info: Type::Int,
-                initial: auto_lang_core::ast::Expr::Int(0),
+                initial: auto_ui_dialect::ir::Expr::Int(0),
                 decorators: vec![],
             }],
             computed: vec![],
             messages: vec![AuraMessage { variants: vec![] }],
             view_tree: crate::aura::AuraNode::element("button")
-                .with_prop("label", auto_lang_core::ast::Expr::Str("ok".into())),
+                .with_prop("label", auto_ui_dialect::ir::Expr::Str("ok".into())),
             named_views: Vec::new(),
             handlers: std::collections::BTreeMap::new(),
             props: vec![],
@@ -85,6 +85,6 @@ mod tests {
         );
         // 常量与发射前缀一致性（策略单源自检）。
         assert_eq!(RUNTIME_UI, "auto_ui_runtime::ui");
-        assert_eq!(CORE_CRATE, "auto_lang_core");
+        assert_eq!(CORE_CRATE, "auto_host_runtime");
     }
 }

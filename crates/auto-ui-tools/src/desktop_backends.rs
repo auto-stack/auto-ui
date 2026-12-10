@@ -40,10 +40,10 @@ pub struct DesktopBackend {
 
 impl DesktopBackend {
     pub fn read(id: &str, root: &Path) -> AutoResult<Option<Self>> {
-        if auto_lang_core::config::resolve_back_api(root).is_none() {
+        if auto_ace_config::config::resolve_back_api(root).is_none() {
             return Ok(None);
         }
-        let config = auto_lang_core::config::AutoConfig::read(&root.join("pac.at"))?;
+        let config = auto_ace_config::config::AutoConfig::read(&root.join("pac.at"))?;
         let profile = config.root.get_prop("api").to_astr().to_string();
         let profile = if profile.is_empty() {
             "vm".to_string()

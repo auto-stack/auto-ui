@@ -30,7 +30,8 @@ const _PLAN_1316_UI_TESTS_RETIRED: () = ();
 
 // ── 根再导出：旧 crate 根路径在 runtime 内保持（迁移引用零改写） ──
 
-pub use auto_lang_core::{AutoResult, Parser};
+pub use auto_diagnostics::error::AutoResult;
+pub use auto_ui_dialect::{UiParser as Parser};
 // PLAN-841: use-module resolution moved with the UI-owned pipeline; old
 // crate-root paths stay valid for in-crate consumers.
 pub use auto_ui_compiler::ui_ast::{resolve_use_module, UseModuleResolution};
@@ -107,7 +108,7 @@ pub fn run_ace_node_desktop_entry(code: &str, path: &str) -> Result<String, Stri
 pub fn run_ace_node_desktop_entry_with_access(
     code: &str,
     path: &str,
-    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+    access: Option<(&std::path::Path, auto_host_runtime::file_session::FileWritePermissions)>,
 ) -> Result<String, String> {
     #[cfg(feature = "ace-bridge")]
     {
@@ -128,7 +129,7 @@ pub fn run_ace_node_desktop_entry_with_access(
 /// 装载（入口 + 兄弟单元 + store 预处理 + 后端契约），再跑同一真窗。
 pub fn run_ace_node_desktop_app_entry_with_access(
     app_at: &std::path::Path,
-    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+    access: Option<(&std::path::Path, auto_host_runtime::file_session::FileWritePermissions)>,
 ) -> Result<String, String> {
     #[cfg(feature = "ace-bridge")]
     {
@@ -148,7 +149,7 @@ pub fn run_ace_node_desktop_app_entry_with_access(
 pub fn install_ui_host_capabilities() {
     // PLAN-814: i18n lookup 钩子注册（原 shim_i18n_t 的 ui 直连边收口；
     // i18n_lookup 模块在 ui-interpreter 门——钩子注册随同门，R9-03 补齐）。
-    auto_lang_core::set_i18n_lookup_hook(crate::ui::i18n_lookup::lookup);
+    auto_host_runtime::set_i18n_lookup_hook(crate::ui::i18n_lookup::lookup);
     {
         crate::ui::frame_provider::install_process_default();
         // PLAN-814 R3-04：autodown 文档引擎（feature 同 owner；SDK 侧
@@ -182,7 +183,7 @@ pub fn install_ui_host_capabilities() {
 // ── PLAN-900 T-03：SDK 装配钩子自注册（原 auto-lang facade 迁入） ──
 //
 // 旧 facade 在 install_ui_host_capabilities 里注册
-// `auto_lang_core::set_ui_host_install_hook` 并 inventory-submit
+// `auto_host_runtime::set_ui_host_install_hook` 并 inventory-submit
 // UiCompatInstaller（plan814_sdk_hook_install / plan814_ui_compat_install）。
 // 依赖方向反转后（facade 零 auto-ui 依赖），装配扇入单点归本 crate：
 // SDK 旧公开入口（create_vm_from_source/abt、eval_config、execute 族等）
@@ -192,8 +193,8 @@ fn plan900_ui_compat_install() {
     // 与旧 facade plan814_ui_compat_install 逐位同语义：注册 SDK 钩子
     //（幂等 OnceLock）并立即装配——inventory 收集点被 SDK
     // install_ui_host_capabilities 迭代到时即生效，首轮直达调用不落空。
-    auto_lang_core::set_ui_host_install_hook(install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(install_ui_host_capabilities);
     install_ui_host_capabilities();
 }
 
-inventory::submit!(auto_lang_core::UiCompatInstaller(plan900_ui_compat_install));
+inventory::submit!(auto_host_runtime::UiCompatInstaller(plan900_ui_compat_install));

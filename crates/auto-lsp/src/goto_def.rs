@@ -1,4 +1,4 @@
-use auto_lang_core::database::FragKind;
+use crate::index::FragKind;
 use tower_lsp_server::ls_types::*;
 
 /// Find the definition location for a symbol at a given position
@@ -27,7 +27,7 @@ fn find_definition_impl(
     let word = get_word_at_position(line, char_offset)?;
 
     // Parse the code to get AST and inference context
-    let mut parser = auto_lang_core::Parser::from(content);
+    let mut parser = auto_ui_dialect::UiParser::from(content);
     let _ = parser.parse();
 
     // First, try AST-based lookup for simple names
@@ -63,12 +63,12 @@ fn find_definition_impl(
 fn find_definition_in_ast(
     content: &str,
     name: &str,
-) -> Option<auto_lang_core::symbols::SymbolLocation> {
-    use auto_lang_core::database::Database;
-    use auto_lang_core::indexer::Indexer;
+) -> Option<auto_ui_dialect::frontend::symbols::SymbolLocation> {
+    use crate::index::Database;
+    use crate::index::Indexer;
     use auto_val::AutoStr;
 
-    let mut parser = auto_lang_core::Parser::from(content);
+    let mut parser = auto_ui_dialect::UiParser::from(content);
     let ast = parser.parse().ok()?;
 
     // Create a Database and index the AST for accurate line numbers
@@ -90,13 +90,13 @@ fn find_definition_in_ast(
                     // Check methods
                     for method in &type_decl.methods {
                         if method.name.as_str() == member_name {
-                            return Some(auto_lang_core::symbols::SymbolLocation::new(0, 0, 0));
+                            return Some(auto_ui_dialect::frontend::symbols::SymbolLocation::new(0, 0, 0));
                         }
                     }
                     // Check fields
                     for member in &type_decl.members {
                         if member.name.as_str() == member_name {
-                            return Some(auto_lang_core::symbols::SymbolLocation::new(0, 0, 0));
+                            return Some(auto_ui_dialect::frontend::symbols::SymbolLocation::new(0, 0, 0));
                         }
                     }
                 }
@@ -109,7 +109,7 @@ fn find_definition_in_ast(
     for frag_id in db.get_fragments_in_file(file_id) {
         if let Some(meta) = db.get_fragment_meta(&frag_id) {
             if meta.name.as_str() == name {
-                return Some(auto_lang_core::symbols::SymbolLocation::new(
+                return Some(auto_ui_dialect::frontend::symbols::SymbolLocation::new(
                     meta.span.line.saturating_sub(1),
                     meta.span.column.saturating_sub(1),
                     meta.span.offset,
@@ -138,7 +138,7 @@ fn find_definition_in_ast(
                     || (trimmed.starts_with("spec ") && trimmed.contains(name))
                     || (trimmed.starts_with("const ") && trimmed.contains(name));
                 if matches {
-                    return Some(auto_lang_core::symbols::SymbolLocation::new(line_num, 0, 0));
+                    return Some(auto_ui_dialect::frontend::symbols::SymbolLocation::new(line_num, 0, 0));
                 }
             }
         }
@@ -252,7 +252,7 @@ pub fn find_definition_workspace(
                             // Return location in current file (type is in current file)
                             return create_location(
                                 uri,
-                                &auto_lang_core::symbols::SymbolLocation::new(0, 0, 0),
+                                &auto_ui_dialect::frontend::symbols::SymbolLocation::new(0, 0, 0),
                             );
                         }
                     }
@@ -307,7 +307,7 @@ pub fn find_definition_workspace(
 /// Create an LSP Location from a SymbolLocation
 fn create_location(
     uri: &str,
-    loc: &auto_lang_core::symbols::SymbolLocation,
+    loc: &auto_ui_dialect::frontend::symbols::SymbolLocation,
 ) -> Option<GotoDefinitionResponse> {
     let uri_parsed: Uri = uri.parse().ok()?;
 
@@ -391,10 +391,10 @@ fn get_variable_before_dot(line: &str, cursor: usize) -> Option<String> {
 /// Infer the type of a variable using the parser's type information
 /// This tries to use the parser's metadata, with a fallback to text-based heuristics
 fn infer_variable_type_from_parser(
-    infer_ctx: &auto_lang_core::infer::InferenceContext,
+    infer_ctx: &auto_ui_dialect::frontend::infer::InferenceContext,
     var_name: &str,
 ) -> Option<String> {
-    use auto_lang_core::scope::Meta;
+    use auto_ui_dialect::frontend::scope::Meta;
 
     // Try to use the parser's type information first
     if let Some(meta) = infer_ctx.lookup_meta(var_name) {

@@ -573,8 +573,8 @@ pub fn host_extra_roots() -> Vec<(String, PathBuf)> {
     let front = PathBuf::from("..").join("auto-os-config").join("auto");
     let apps = PathBuf::from("..").join("auto-os").join("apps");
     let mut roots = extra_roots_from(
-        auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.extra_dirs").as_deref(),
-        auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.scan_siblings").as_deref(),
+        auto_host_runtime::host_runtime::storage::storage_host_read("shell.apps.extra_dirs").as_deref(),
+        auto_host_runtime::host_runtime::storage::storage_host_read("shell.apps.scan_siblings").as_deref(),
         &front,
         &apps,
     );
@@ -596,7 +596,7 @@ pub fn host_extra_roots() -> Vec<(String, PathBuf)> {
 /// （对称 `shell.apps.scan_siblings`）。
 pub fn gallery_extra_roots() -> Vec<(String, PathBuf)> {
     let roots = gallery_extra_roots_from(
-        auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.scan_galleries").as_deref(),
+        auto_host_runtime::host_runtime::storage::storage_host_read("shell.apps.scan_galleries").as_deref(),
         Path::new(".."),
     );
     if std::env::var("AUTO_MEMO_DIAG").ok().as_deref() == Some("1") {
@@ -647,7 +647,7 @@ pub fn resolve_os_manifest_root(parent: &Path) -> Option<PathBuf> {
 /// 迁入 auto-os 顶层/`apps/` 的资产）。实现在 [`auto_lang_core::os_paths`]（无
 /// feature 门——`ui_gen` docs 管线与 CLI 的无 `ui` 构建形态同源消费），
 /// 此处 re-export 维持注册表家族聚合（与 `resolve_os_manifest_root` 同址）。
-pub use auto_lang_core::os_paths::resolve_os_top_dir;
+pub use auto_host_runtime::os_paths::resolve_os_top_dir;
 
 /// auto-os `apps.manifest` 条目（Stage B P-3 定稿 schema；宽容读取——
 /// 未知字段忽略，缺省 kind=repo / status=active，坏条目跳过不阻断启动）。

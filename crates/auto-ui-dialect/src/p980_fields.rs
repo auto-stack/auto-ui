@@ -953,8 +953,8 @@ mod tests {
         let model = ModelBlock {
             fields: vec![ModelField {
                 name: "count".into(),
-                ty: auto_ast::ast::Type::Int,
-                init: auto_ast::ast::Expr::Int(0),
+                ty: crate::ir::Type::Int,
+                init: crate::ir::Expr::Int(0),
                 mutable: true,
                 is_primary: false,
                 decorators: Vec::new(),
@@ -965,7 +965,7 @@ mod tests {
                 tag: "col".into(),
                 props: vec![ViewProp {
                     name: "style".into(),
-                    value: ViewPropValue::Expr(auto_ast::ast::Expr::Str("p-2".into())),
+                    value: ViewPropValue::Expr(crate::ir::Expr::Str("p-2".into())),
                 }],
                 events: Vec::new(),
                 children: vec![ViewNode::Text(ViewText::Literal("hi".into()))],
@@ -977,7 +977,7 @@ mod tests {
                 pattern: ".Inc".into(),
                 params: Vec::new(),
                 span: None,
-                body: auto_ast::ast::Body {
+                body: crate::ir::Body {
                     stmts: Vec::new(),
                     has_new_line: false,
                     source_lines: Vec::new(),

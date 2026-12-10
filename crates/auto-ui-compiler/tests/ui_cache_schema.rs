@@ -1,4 +1,4 @@
-use auto_lang_core::database::UICache;
+use auto_host_runtime::database::UICache;
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -9,7 +9,7 @@ fn ui_ast_schema_survives_reload_and_invalidates_old_cache_identities() {
         "ui-ast-schema-{}",
         auto_ui_compiler::UI_AST_SCHEMA_VERSION
     )));
-    auto_lang_core::database::set_generator_fingerprint(Some(current.clone()));
+    auto_host_runtime::database::set_generator_fingerprint(Some(current.clone()));
 
     let source = PathBuf::from("app.at");
     let mut cache = UICache::new();

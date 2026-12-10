@@ -84,7 +84,7 @@ fn prepare_entry(root: &Path, entry: &Path) -> Result<String, String> {
     reject_sibling_units(entry)?;
     let raw = std::fs::read_to_string(entry)
         .map_err(|e| format!("ace.iced/read-entry {}: {e}", entry.display()))?;
-    if auto_lang_core::use_scanner::scan_use_statements(&raw)
+    if auto_host_runtime::use_scanner::scan_use_statements(&raw)
         .iter()
         .any(|import| import.module == "back.api")
     {

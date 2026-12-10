@@ -14,8 +14,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use auto_lang_core::file_session::{FileAccessError, FileSession};
-use auto_lang_core::host_runtime::host_capabilities::{SysKillDecision, SysKillGate};
+use auto_host_runtime::file_session::{FileAccessError, FileSession};
+use auto_host_runtime::host_runtime::host_capabilities::{SysKillDecision, SysKillGate};
 
 static SERVICE_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
@@ -193,10 +193,10 @@ pub fn install_vm_sys_kill_gate_from_env() -> Result<(), String> {
     let policy = parse_policy(raw.as_deref())?;
     match policy {
         SysKillPolicy::AllowAll => {
-            auto_lang_core::host_runtime::host_capabilities::clear_process_default_sys_kill_gate();
+            auto_host_runtime::host_runtime::host_capabilities::clear_process_default_sys_kill_gate();
         }
         policy => {
-            auto_lang_core::host_runtime::host_capabilities::set_process_default_sys_kill_gate(
+            auto_host_runtime::host_runtime::host_capabilities::set_process_default_sys_kill_gate(
                 gate_from_policy(policy),
             );
         }
@@ -206,7 +206,7 @@ pub fn install_vm_sys_kill_gate_from_env() -> Result<(), String> {
 
 /// 只读查询：当前进程默认是否登记了门。
 pub fn process_default_gate_installed() -> bool {
-    auto_lang_core::host_runtime::host_capabilities::process_default_sys_kill_gate().is_some()
+    auto_host_runtime::host_runtime::host_capabilities::process_default_sys_kill_gate().is_some()
 }
 
 /// proxy 启动配置。
@@ -913,7 +913,7 @@ fn route_shared_resource(
         return Some(reply);
     }
     if sub_path.starts_with("/api/__auto/media/") {
-        return auto_lang_core::host_runtime::http_shims::media_response_for_vm_request(
+        return auto_host_runtime::host_runtime::http_shims::media_response_for_vm_request(
             &req.method,
             sub_path,
             media_validator(req),

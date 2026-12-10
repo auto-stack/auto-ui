@@ -1400,7 +1400,7 @@ pub fn default_sibling_root() -> PathBuf {
 
 /// storage 键 `shell.osconfig.daemon`（G4 发现序第 1 级；缺席/空 = None）。
 pub fn daemon_path_override() -> Option<String> {
-    auto_lang_core::host_runtime::storage::storage_host_read("shell.osconfig.daemon")
+    auto_host_runtime::host_runtime::storage::storage_host_read("shell.osconfig.daemon")
         .filter(|s| !s.trim().is_empty())
 }
 

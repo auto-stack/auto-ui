@@ -43,7 +43,7 @@ use crate::ui_gen::shared::tailwind::{
     ObjectFit, Size, Spacing, TailwindParser, TextAlign,
 };
 
-use auto_lang_core::ast::Type;
+use auto_ui_dialect::ir::Type;
 
 /// ArkTS Modifier DSL - converts Tailwind classes to ArkTS modifiers
 pub struct ArkModifierDsl {

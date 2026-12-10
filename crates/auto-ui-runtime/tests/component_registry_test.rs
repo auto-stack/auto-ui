@@ -13,7 +13,7 @@ use auto_ui_compiler::ui_gen::widget::{ComponentRegistry, ComponentResolution, C
 /// 检出);solo 检出 → None,依赖画廊包的测试整体 SKIP(不炸)。
 fn gallery_components_dir() -> Option<std::path::PathBuf> {
     let sibling_base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    auto_lang_core::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
+    auto_host_runtime::os_paths::resolve_os_top_dir(&sibling_base, "widgets-gallery")
         .map(|g| g.join("src/front/components"))
 }
 
@@ -39,8 +39,8 @@ fn minimal_widget(name: &str) -> auto_ui_compiler::aura::AuraWidget {
         "widget {} {{\n    msg M {{ Go }}\n    model {{ n int = 0 }}\n    on {{ .Go -> {{ }} }}\n    view {{ col {{ text \"x\" {{}} }} }}\n}}\n",
         name
     );
-    let session = auto_parser_api::session::CompilerSession::new(auto_parser_api::session::Scenario::UI);
-    let mut parser = auto_lang_core::Parser::from(code.as_str());
+    let session = auto_host_runtime::session::CompilerSession::new(auto_host_runtime::session::Scenario::UI);
+    let mut parser = auto_ui_dialect::UiParser::from(code.as_str());
     parser = parser.with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)

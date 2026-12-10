@@ -52,8 +52,8 @@ impl FormGenerator {
     /// Extract string value from prop
     fn extract_string(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<String> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.to_string()),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(s)) => Some(s.to_string()),
             _ => None,
         })
     }
@@ -63,7 +63,7 @@ impl FormGenerator {
         props
             .get(key)
             .and_then(|p| match p {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => Some(*b),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => Some(*b),
                 _ => None,
             })
             .unwrap_or(false)
@@ -72,7 +72,7 @@ impl FormGenerator {
     /// Extract int value from prop
     fn extract_int(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<i64> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n as i64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n as i64),
             _ => None,
         })
     }
@@ -80,7 +80,7 @@ impl FormGenerator {
     /// Extract state reference from prop
     fn extract_state_ref(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<String> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(s)) => Some(s.to_string()),
             _ => None,
         })
     }
@@ -414,8 +414,8 @@ impl FormGenerator {
     /// Extract float value from prop
     fn extract_float(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<f64> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(n, _)) => Some(*n),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n as f64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(n, _)) => Some(*n),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n as f64),
             _ => None,
         })
     }
@@ -951,7 +951,7 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("text".into())),
         );
 
         let result = gen.generate_input(&props);
@@ -969,11 +969,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("email".into())),
         );
         props.insert(
             "placeholder".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Enter email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Enter email".into())),
         );
 
         let result = gen.generate_input(&props);
@@ -989,11 +989,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("name".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("name".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Name".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Name".into())),
         );
 
         let result = gen.generate_input(&props);
@@ -1009,11 +1009,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("password".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("password".into())),
         );
         props.insert(
             "type".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("password".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("password".into())),
         );
 
         let result = gen.generate_input(&props);
@@ -1029,11 +1029,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("text".into())),
         );
         props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_input(&props);
@@ -1049,11 +1049,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("content".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("content".into())),
         );
         props.insert(
             "rows".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(5)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(5)),
         );
 
         let result = gen.generate_textarea(&props);
@@ -1069,7 +1069,7 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("done".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("done".into())),
         );
 
         let result = gen.generate_checkbox(&props);
@@ -1087,11 +1087,11 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("agree".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("agree".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("I agree".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("I agree".into())),
         );
 
         let result = gen.generate_checkbox(&props);
@@ -1109,7 +1109,7 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("enabled".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("enabled".into())),
         );
 
         let result = gen.generate_switch(&props);
@@ -1127,11 +1127,11 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("notifications".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("notifications".into())),
         );
         props.insert(
             "label".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(
                 "Enable notifications".into(),
             )),
         );
@@ -1151,7 +1151,7 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("volume".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("volume".into())),
         );
 
         let result = gen.generate_slider(&props);
@@ -1169,15 +1169,15 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("progress".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("progress".into())),
         );
         props.insert(
             "min".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(0)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(0)),
         );
         props.insert(
             "max".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(100)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(100)),
         );
 
         let result = gen.generate_slider(&props);
@@ -1193,19 +1193,19 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("rating".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("rating".into())),
         );
         props.insert(
             "min".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(0)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(0)),
         );
         props.insert(
             "max".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(10)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(10)),
         );
         props.insert(
             "step".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(1)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(1)),
         );
 
         let result = gen.generate_slider(&props);
@@ -1239,11 +1239,11 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("done".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("done".into())),
         );
         props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_checkbox(&props);
@@ -1259,11 +1259,11 @@ mod tests {
 
         props.insert(
             "checked".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("enabled".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("enabled".into())),
         );
         props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_switch(&props);
@@ -1280,7 +1280,7 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("value".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("value".into())),
         );
 
         let result = gen.generate_slider(&props);
@@ -1296,11 +1296,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("text".into())),
         );
         props.insert(
             "type".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("password".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("password".into())),
         );
 
         let _ = gen.generate_input(&props);
@@ -1367,11 +1367,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("email".into())),
         );
         props.insert(
             "type".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("email".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("email".into())),
         );
 
         let result = gen.generate_input(&props);
@@ -1391,11 +1391,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("age".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("age".into())),
         );
         props.insert(
             "type".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("number".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("number".into())),
         );
 
         let result = gen.generate_input(&props);
@@ -1415,11 +1415,11 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("content".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("content".into())),
         );
         props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_textarea(&props);
@@ -1435,7 +1435,7 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("text".into())),
         );
 
         // Generate multiple inputs
@@ -1458,7 +1458,7 @@ mod tests {
 
         props.insert(
             "value".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident("text".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident("text".into())),
         );
 
         let _ = gen.generate_input(&props);
@@ -1479,11 +1479,11 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("assist".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("assist".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Add Item".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Add Item".into())),
         );
 
         let result = gen.generate_chip(&props);
@@ -1501,15 +1501,15 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("assist".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("assist".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Add".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Add".into())),
         );
         props.insert(
             "icon".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("add".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("add".into())),
         );
 
         let result = gen.generate_chip(&props);
@@ -1534,15 +1534,15 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("filter".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("filter".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Filter".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Filter".into())),
         );
         props.insert(
             "selected".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_chip(&props);
@@ -1560,11 +1560,11 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("filter".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("filter".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Option".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Option".into())),
         );
         // No selected prop - defaults to false
 
@@ -1581,15 +1581,15 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("input".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("input".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Tag".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Tag".into())),
         );
         props.insert(
             "onDismiss".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("RemoveChip".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("RemoveChip".into())),
         );
 
         let result = gen.generate_chip(&props);
@@ -1607,11 +1607,11 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("suggestion".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("suggestion".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Suggestion".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Suggestion".into())),
         );
 
         let result = gen.generate_chip(&props);
@@ -1630,7 +1630,7 @@ mod tests {
 
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Default".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Default".into())),
         );
 
         let result = gen.generate_chip(&props);
@@ -1646,15 +1646,15 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("assist".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("assist".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Disabled".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Disabled".into())),
         );
         props.insert(
             "disabled".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)),
         );
 
         let result = gen.generate_chip(&props);
@@ -1671,15 +1671,15 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("assist".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("assist".into())),
         );
         props.insert(
             "text".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("Settings".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("Settings".into())),
         );
         props.insert(
             "icon".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("settings".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("settings".into())),
         );
 
         let result = gen.generate_chip(&props);

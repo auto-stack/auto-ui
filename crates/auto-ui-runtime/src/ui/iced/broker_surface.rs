@@ -143,7 +143,7 @@ fn observed_unresolved() -> &'static Mutex<HashSet<String>> {
 fn observe(line: &str) {
     let full = format!("[drawlist-image] {line}");
     eprintln!("{full}");
-    auto_lang_core::host_runtime::ui_console::ui_console_push(&full);
+    auto_host_runtime::host_runtime::ui_console::ui_console_push(&full);
 }
 
 fn observe_unresolved(src: &str) {

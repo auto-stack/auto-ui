@@ -581,7 +581,7 @@ fn start_work_op<W: Write + Send + 'static, L: Write + Send + 'static>(
                 .map(str::to_string)
                 .unwrap_or_else(|| "src/front/app.at".to_string());
             let exe = std::env::current_exe().map_err(|e| {
-                auto_lang_core::error::AutoError::Msg(format!(
+                auto_diagnostics::error::AutoError::Msg(format!(
                     "vm session exe resolution failed: {e}"
                 ))
             })?;
@@ -606,10 +606,10 @@ fn start_work_op<W: Write + Send + 'static, L: Write + Send + 'static>(
             // sniffing it is R2-03's accurate-URL source.
             spec.pipe_stderr = true;
             let tracked = crate::proc_host::spawn_tracked(spec, "vm-session").map_err(|e| {
-                auto_lang_core::error::AutoError::Msg(format!("vm session spawn failed: {e}"))
+                auto_diagnostics::error::AutoError::Msg(format!("vm session spawn failed: {e}"))
             })?;
             let status = crate::proc_host::wait_tracked(&tracked).map_err(|e| {
-                auto_lang_core::error::AutoError::Msg(format!("vm session wait failed: {e}"))
+                auto_diagnostics::error::AutoError::Msg(format!("vm session wait failed: {e}"))
             })?;
             if status.success() {
                 Ok("vm session closed".to_string())
@@ -618,7 +618,7 @@ fn start_work_op<W: Write + Send + 'static, L: Write + Send + 'static>(
                 // other child-fatal) is named — the child writes a
                 // `VM_SESSION_FATAL:` line its stderr forwarder captured.
                 let reason = crate::proc_host::vm_session_fatal();
-                Err(auto_lang_core::error::AutoError::Msg(match reason {
+                Err(auto_diagnostics::error::AutoError::Msg(match reason {
                     Some(reason) => format!("vm session failed: {reason}"),
                     None => format!("vm session exited with {status}"),
                 }))

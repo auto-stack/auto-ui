@@ -1135,7 +1135,7 @@ impl AcGuestEngine {
         &mut self,
         identity: &str,
         root: &Path,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         let index = self.instance_index(identity)?;
         match self.host.as_mut() {

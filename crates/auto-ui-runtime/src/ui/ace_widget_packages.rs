@@ -11,8 +11,8 @@ use ace_core::source::{
     cst::FrontBudget,
     packages::{project_age_package_unit_skeleton, PackageModuleInput, PACKAGES_CAPABILITY},
 };
-use auto_lang_core::{pac_declares_dep, pac_workspace_member_dir, resolve_module_path};
-use auto_lang_core::use_scanner::{scan_use_statements, UseStatement};
+use auto_host_runtime::{pac_declares_dep, pac_workspace_member_dir, resolve_module_path};
+use auto_host_runtime::use_scanner::{scan_use_statements, UseStatement};
 use auto_ui_dialect::ast::ExtImportKind;
 use auto_ui_compiler::{
     aura::AuraNode,

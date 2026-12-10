@@ -57,7 +57,7 @@ impl Component for StackClickApp {
 }
 
 fn main() -> auto_ui_runtime::ui::AppResult<()> {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
     eprintln!("stack-click probe up");
     auto_ui_runtime::ui::iced::run_app_devtools::<StackClickApp>()

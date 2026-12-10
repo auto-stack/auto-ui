@@ -377,8 +377,8 @@ impl VueGenerator {
                     &ctx,
                 );
                 let body = match stmt {
-                    auto_lang_core::ast::Stmt::Store(store)
-                        if matches!(store.kind, auto_lang_core::ast::StoreKind::Let) =>
+                    auto_ui_dialect::ir::Stmt::Store(store)
+                        if matches!(store.kind, auto_ui_dialect::ir::StoreKind::Let) =>
                     {
                         body.replacen("let ", "const ", 1)
                     }
@@ -636,7 +636,7 @@ impl VueGenerator {
                 // where a literal `{}`/`[]` is shared across every
                 // component instance.
                 let default_expr = match &state.initial {
-                    auto_lang_core::ast::Expr::Object(_) | auto_lang_core::ast::Expr::Array(_) => {
+                    auto_ui_dialect::ir::Expr::Object(_) | auto_ui_dialect::ir::Expr::Array(_) => {
                         format!("() => ({})", init)
                     }
                     _ => init.clone(),
@@ -937,10 +937,10 @@ impl VueGenerator {
             // 位及其父绑定 handler 签名均不符（TS2345/TS2322）。
             {
                 fn count_cb_arity(
-                    stmts: &[auto_lang_core::ast::Stmt],
+                    stmts: &[auto_ui_dialect::ir::Stmt],
                     out: &mut std::collections::HashMap<String, usize>,
                 ) {
-                    use auto_lang_core::ast::{Arg, Expr, Stmt};
+                    use auto_ui_dialect::ir::{Arg, Expr, Stmt};
                     for stmt in stmts {
                         let Stmt::Expr(e) = stmt else { continue };
                         let Expr::Call(call) = e else { continue };
@@ -2854,8 +2854,8 @@ onUnmounted(() => {{ if ({var} !== null) {{ clearInterval({var}); {var} = null }
     /// Plan 014: is this Auto type int-ish? TS type maps collapse int and
     /// float to `number`, so division lowering needs the original `ast::Type`.
     /// Only proven-int operands get `Math.trunc` on `/` and `%`.
-    pub(super) fn is_int_auto_type(ty: &auto_lang_core::ast::Type) -> bool {
-        use auto_lang_core::ast::Type;
+    pub(super) fn is_int_auto_type(ty: &auto_ui_dialect::ir::Type) -> bool {
+        use auto_ui_dialect::ir::Type;
         matches!(
             ty,
             Type::Int | Type::I64 | Type::Uint | Type::U64 | Type::USize
@@ -2880,7 +2880,7 @@ onUnmounted(() => {{ if ({var} !== null) {{ clearInterval({var}); {var} = null }
     /// type maps (state_types/prop_types).
     pub(super) fn method_map_decision_for_expr(
         &self,
-        object: &auto_lang_core::ast::Expr,
+        object: &auto_ui_dialect::ir::Expr,
     ) -> crate::ui_gen::ts_adapter::MethodMapDecision {
         use crate::ui_gen::ts_adapter::MethodMapDecision as D;
         let ty_of = |field: &str| {
@@ -2889,8 +2889,8 @@ onUnmounted(() => {{ if ({var} !== null) {{ clearInterval({var}); {var} = null }
                 .or_else(|| self.prop_types.get(field))
         };
         // `.field` / `self.field` receiver.
-        if let auto_lang_core::ast::Expr::Dot(obj, field) = object {
-            if matches!(obj.as_ref(), auto_lang_core::ast::Expr::Ident(n) if n.as_str() == "self" || n.as_str() == ".")
+        if let auto_ui_dialect::ir::Expr::Dot(obj, field) = object {
+            if matches!(obj.as_ref(), auto_ui_dialect::ir::Expr::Ident(n) if n.as_str() == "self" || n.as_str() == ".")
             {
                 return match ty_of(field.as_str()) {
                     Some(ty) if ty.ends_with("[]") || ty == "string" => D::Map,
@@ -2901,10 +2901,10 @@ onUnmounted(() => {{ if ({var} !== null) {{ clearInterval({var}); {var} = null }
             }
         }
         // `store.*` facade chain.
-        fn chain_root(object: &auto_lang_core::ast::Expr) -> Option<&str> {
+        fn chain_root(object: &auto_ui_dialect::ir::Expr) -> Option<&str> {
             match object {
-                auto_lang_core::ast::Expr::Ident(n) => Some(n.as_str()),
-                auto_lang_core::ast::Expr::Dot(obj, _) => chain_root(obj),
+                auto_ui_dialect::ir::Expr::Ident(n) => Some(n.as_str()),
+                auto_ui_dialect::ir::Expr::Dot(obj, _) => chain_root(obj),
                 _ => None,
             }
         }
@@ -2930,14 +2930,14 @@ onUnmounted(() => {{ if ({var} !== null) {{ clearInterval({var}); {var} = null }
     /// var / computed / prop)? Flags bare `x` identifiers and self/props-based
     /// field access (`.x` / `self.x` / `props.x`); returns the first hit.
     pub(super) fn stmt_references_any(
-        stmt: &auto_lang_core::ast::Stmt,
+        stmt: &auto_ui_dialect::ir::Stmt,
         names: &std::collections::HashSet<&str>,
     ) -> Option<String> {
         fn walk_expr(
-            expr: &auto_lang_core::ast::Expr,
+            expr: &auto_ui_dialect::ir::Expr,
             names: &std::collections::HashSet<&str>,
         ) -> Option<String> {
-            use auto_lang_core::ast::Expr;
+            use auto_ui_dialect::ir::Expr;
             match expr {
                 Expr::Ident(n) if names.contains(n.as_str()) => Some(n.as_str().to_string()),
                 Expr::Dot(obj, field) => {
@@ -2964,8 +2964,8 @@ onUnmounted(() => {{ if ({var} !== null) {{ clearInterval({var}); {var} = null }
             }
         }
         match stmt {
-            auto_lang_core::ast::Stmt::Expr(expr) => walk_expr(expr, names),
-            auto_lang_core::ast::Stmt::Store(store) => walk_expr(&store.expr, names),
+            auto_ui_dialect::ir::Stmt::Expr(expr) => walk_expr(expr, names),
+            auto_ui_dialect::ir::Stmt::Store(store) => walk_expr(&store.expr, names),
             _ => None,
         }
     }
@@ -3012,8 +3012,8 @@ impl VueGenerator {
     }
 
     /// Extract API function calls from raw AST statements (Plan 132)
-    pub(super) fn extract_api_calls_from_ast_stmts(&mut self, stmts: &[auto_lang_core::ast::Stmt]) {
-        use auto_lang_core::ast::{Expr, Stmt};
+    pub(super) fn extract_api_calls_from_ast_stmts(&mut self, stmts: &[auto_ui_dialect::ir::Stmt]) {
+        use auto_ui_dialect::ir::{Expr, Stmt};
 
         fn walk_expr(expr: &Expr, api_fns: &[&str], used: &mut HashSet<String>) {
             match expr {
@@ -3139,8 +3139,8 @@ impl VueGenerator {
     /// matches the specific bare-call name `complete` (a `use back.api:
     /// complete` import), NOT the full api set — we don't want every
     /// API-calling handler debounced (e.g. run_command on Enter stays eager).
-    pub(super) fn stmts_call_complete(stmts: &[auto_lang_core::ast::Stmt]) -> bool {
-        use auto_lang_core::ast::{Expr, Stmt};
+    pub(super) fn stmts_call_complete(stmts: &[auto_ui_dialect::ir::Stmt]) -> bool {
+        use auto_ui_dialect::ir::{Expr, Stmt};
         fn walk_expr(expr: &Expr) -> bool {
             match expr {
                 Expr::Call(call) => {
@@ -3187,8 +3187,8 @@ impl VueGenerator {
     /// native (`fs.*` / `File.*`)? Mirrors the ts_adapter rewrite so lifecycle
     /// bodies (transpiled AFTER the __vmOnly stub emission point) can flip
     /// `needs_vm_only_helper` ahead of time.
-    pub(super) fn stmts_call_vm_only(stmts: &[auto_lang_core::ast::Stmt]) -> bool {
-        use auto_lang_core::ast::{Expr, Stmt};
+    pub(super) fn stmts_call_vm_only(stmts: &[auto_ui_dialect::ir::Stmt]) -> bool {
+        use auto_ui_dialect::ir::{Expr, Stmt};
         fn walk_expr(expr: &Expr) -> bool {
             match expr {
                 Expr::Call(call) => {
@@ -3248,8 +3248,8 @@ impl VueGenerator {
     /// Does this statement list call `toast(...)` (vue-sonner)? If so the
     /// generated <script setup> needs `import { toast } from 'vue-sonner'`.
     /// Same recursive walk as `stmts_call_complete`.
-    pub(super) fn stmts_call_toast(stmts: &[auto_lang_core::ast::Stmt]) -> bool {
-        use auto_lang_core::ast::{Expr, Stmt};
+    pub(super) fn stmts_call_toast(stmts: &[auto_ui_dialect::ir::Stmt]) -> bool {
+        use auto_ui_dialect::ir::{Expr, Stmt};
         fn walk_expr(expr: &Expr) -> bool {
             match expr {
                 Expr::Call(call) => {
@@ -3321,8 +3321,8 @@ impl VueGenerator {
     /// Caller MUST gate results against declared handler names — `.save()` /
     /// `.push()` / `.contains()` etc. share the self-call shape but are
     /// store/builtin calls, not handlers (`mark_self_called_handlers` gates).
-    pub(super) fn collect_self_handler_calls(stmts: &[auto_lang_core::ast::Stmt]) -> Vec<String> {
-        use auto_lang_core::ast::{Expr, Stmt};
+    pub(super) fn collect_self_handler_calls(stmts: &[auto_ui_dialect::ir::Stmt]) -> Vec<String> {
+        use auto_ui_dialect::ir::{Expr, Stmt};
         fn is_self_receiver(object: &Expr) -> bool {
             matches!(object, Expr::Ident(name) if name.as_str() == "." || name.as_str() == "self")
         }
@@ -3368,7 +3368,7 @@ impl VueGenerator {
                 _ => {}
             }
         }
-        fn scan_if(if_stmt: &auto_lang_core::ast::If, out: &mut Vec<String>) {
+        fn scan_if(if_stmt: &auto_ui_dialect::ir::If, out: &mut Vec<String>) {
             for branch in &if_stmt.branches {
                 scan_expr(&branch.cond, out);
                 for s in &branch.body.stmts {
@@ -3464,7 +3464,7 @@ impl VueGenerator {
     /// For static values: produces `"value"`
     /// For dynamic values (StateRef, FieldAccess): produces `"name"` (caller must prefix with `:`)
     pub(super) fn prop_to_attr_value(&self, value: &AuraPropValue) -> GenResult<String> {
-        use auto_lang_core::ast::Expr;
+        use auto_ui_dialect::ir::Expr;
         if let Some(state_ref) = self.extract_state_ref(value) {
             return Ok(format!("\"{}\"", state_ref));
         }
@@ -3507,8 +3507,8 @@ impl VueGenerator {
     /// Convert AuraExpr to Vue template text (handles interpolation)
     /// Convert AuraExpr to raw Vue text (no {{ }} wrapping).
     /// Used internally by expr_to_vue_text for composing nested expressions.
-    pub(super) fn expr_to_vue_text_raw(&self, expr: &auto_lang_core::ast::Expr) -> GenResult<String> {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn expr_to_vue_text_raw(&self, expr: &auto_ui_dialect::ir::Expr) -> GenResult<String> {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(s) | Expr::CStr(s) => {
                 let vue = self.convert_template_to_vue(s.as_str());
@@ -3610,13 +3610,13 @@ impl VueGenerator {
                         obj_str
                     };
                     let is_self = obj_str == "self";
-                    let args: Vec<auto_lang_core::ast::Expr> = call
+                    let args: Vec<auto_ui_dialect::ir::Expr> = call
                         .args
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .collect();
@@ -3676,8 +3676,8 @@ impl VueGenerator {
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .map(|a| self.bound_value_or_warn(&a, "call arg in text position", "null"))
@@ -3708,8 +3708,8 @@ impl VueGenerator {
 
     /// Convert AuraExpr to Vue template text with {{ }} wrapping for display.
     /// Uses expr_to_vue_text_raw internally and wraps the final result.
-    pub(super) fn expr_to_vue_text(&self, expr: &auto_lang_core::ast::Expr) -> GenResult<String> {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn expr_to_vue_text(&self, expr: &auto_ui_dialect::ir::Expr) -> GenResult<String> {
+        use auto_ui_dialect::ir::Expr;
         // Plan 444 (ash-shell-057 ①c): a binary chain (`text "#" + j.id`) is
         // a JS expression — emit it through the bound-value path (string
         // quoting, operators). The text-raw concat used to drop both,
@@ -3743,8 +3743,8 @@ impl VueGenerator {
     /// Convert AuraExpr to Vue bound attribute value (for :prop="..." bindings).
     /// Used for chart props and other complex bindings where we need JavaScript
     /// expressions in Vue templates (state refs are kept bare, no .value).
-    pub(super) fn expr_to_vue_bound_value(&self, expr: &auto_lang_core::ast::Expr) -> GenResult<String> {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn expr_to_vue_bound_value(&self, expr: &auto_ui_dialect::ir::Expr) -> GenResult<String> {
+        use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
             Expr::Str(s) | Expr::CStr(s) => Ok(format!("'{}'", Self::escape_js_string(s.as_str()))),
@@ -3871,8 +3871,8 @@ impl VueGenerator {
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .map(|a| self.expr_to_vue_bound_value(&a))
@@ -3897,8 +3897,8 @@ impl VueGenerator {
                         .args
                         .iter()
                         .filter_map(|a| match a {
-                            auto_lang_core::ast::Arg::Pos(e)
-                            | auto_lang_core::ast::Arg::Pair(_, e) => Some(e.clone()),
+                            auto_ui_dialect::ir::Arg::Pos(e)
+                            | auto_ui_dialect::ir::Arg::Pair(_, e) => Some(e.clone()),
                             _ => None,
                         })
                         .map(|a| self.expr_to_vue_bound_value(&a))
@@ -3930,12 +3930,12 @@ impl VueGenerator {
                     inner = format!("({})", inner);
                 }
                 match target_type {
-                    auto_lang_core::ast::Type::Int
-                    | auto_lang_core::ast::Type::I64
-                    | auto_lang_core::ast::Type::Uint
-                    | auto_lang_core::ast::Type::U64
-                    | auto_lang_core::ast::Type::USize
-                    | auto_lang_core::ast::Type::Byte => Ok(format!("Math.trunc({})", inner)),
+                    auto_ui_dialect::ir::Type::Int
+                    | auto_ui_dialect::ir::Type::I64
+                    | auto_ui_dialect::ir::Type::Uint
+                    | auto_ui_dialect::ir::Type::U64
+                    | auto_ui_dialect::ir::Type::USize
+                    | auto_ui_dialect::ir::Type::Byte => Ok(format!("Math.trunc({})", inner)),
                     _ => Ok(inner),
                 }
             }
@@ -3957,7 +3957,7 @@ impl VueGenerator {
     /// the exact output the old silent `null` catch-all produced there.
     pub(super) fn bound_value_or_warn(
         &self,
-        expr: &auto_lang_core::ast::Expr,
+        expr: &auto_ui_dialect::ir::Expr,
         context: &str,
         fallback: &str,
     ) -> String {
@@ -4107,7 +4107,7 @@ impl VueGenerator {
             );
         };
         match value {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                 if s.is_empty() {
                     unresolvable(self);
                 } else {
@@ -4156,14 +4156,14 @@ impl VueGenerator {
                     continue;
                 }
                 match value {
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                         attrs.push(format!(
                             "{}=\"{}\"",
                             key,
                             Self::escape_js_string(s.as_str())
                         ));
                     }
-                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                         let resolved = if name.starts_with('.') {
                             &name[1..]
                         } else {

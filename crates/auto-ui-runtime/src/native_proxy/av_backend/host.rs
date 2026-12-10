@@ -11,7 +11,7 @@ use ace_syntax_runtime::{
     lexer::lex_all,
     snapshot::{PageStore, Snapshot},
 };
-use auto_lang_core::a2r_std::{fs, re};
+use auto_host_runtime::a2r_std::{fs, re};
 use serde_json::{json, Value};
 
 type Operation = (&'static str, &'static str, &'static str, &'static str);

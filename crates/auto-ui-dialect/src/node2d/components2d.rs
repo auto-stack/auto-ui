@@ -38,9 +38,9 @@
 //! - 触发转发沿 025：pair = trigger 声明序；生成 poll 前奏每回调恰一次
 //!   ag_events_snapshot，事件 i 派发 `<leaf>_<event 小写>(i, phase)`。
 
-use auto_parser_api::error::{pos_to_span, span_from, AutoError, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use auto_diagnostics::error::{pos_to_span, span_from, AutoError, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 use super::ast::{LightSpan, Prop, PropValue};
 use super::game::{parse_audio, parse_cue, Game2dAudio, Game2dCue};
@@ -108,8 +108,8 @@ fn cursor_err<T>(cx: &mut dyn DomainParseContext, message: String) -> AutoResult
 
 fn ident_of(pr: &Prop) -> AutoResult<String> {
     match &pr.value {
-        PropValue::One(auto_parser_api::ast::Expr::Ident(n)) => Ok(n.to_string()),
-        PropValue::One(auto_parser_api::ast::Expr::Str(s)) => Ok(s.to_string()),
+        PropValue::One(crate::ir::Expr::Ident(n)) => Ok(n.to_string()),
+        PropValue::One(crate::ir::Expr::Str(s)) => Ok(s.to_string()),
         _ => Err(SyntaxError::Generic {
             message: format!("components2d prop '{}' must be a name", pr.name),
             span: span_from(pr.span.0, pr.span.1),

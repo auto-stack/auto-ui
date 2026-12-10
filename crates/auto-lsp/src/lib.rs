@@ -3,6 +3,7 @@ pub mod completion;
 pub mod diagnostics;
 pub mod goto_def;
 pub mod hover_info;
+pub mod index;
 pub mod inlay_hints;
 pub mod position;
 pub mod semantic_tokens;

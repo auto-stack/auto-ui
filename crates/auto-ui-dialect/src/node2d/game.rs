@@ -43,10 +43,10 @@
 //! - HUD 文字映射生成 `fn hud_<field>_text(n int) str`（分支选择字面量，
 //!   F-5；运行时 >32 字符是 fault 56，不在降层拒绝）。
 
-use auto_parser_api::ast::Expr;
-use auto_parser_api::error::{pos_to_span, span_from, AutoError, AutoResult, SyntaxError};
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::DomainParseContext;
+use crate::ir::Expr;
+use auto_diagnostics::error::{pos_to_span, span_from, AutoError, AutoResult, SyntaxError};
+use crate::token::TokenKind;
+use crate::port::DomainParseContext;
 
 use super::ast::{LightSpan, Prop, PropValue};
 use super::parse::parse_prop_block;

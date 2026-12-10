@@ -408,7 +408,7 @@ fn selfcheck() {
 }
 
 fn main() {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
     println!("=== PLAN-617 T-15 门控 spike（建于 T-16 引擎之上）| 子命令: {cmd} ===");

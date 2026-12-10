@@ -161,12 +161,12 @@ impl VueGenerator {
         // 解析为 Dot(Ident("self"|"."), field),legacy 裸名/点整体 Ident
         // 兼收;其余形态退化空画布。
         let prefix = match props.get("scene") {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name))) => {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) => {
                 name.trim_start_matches('.').to_string()
             }
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Dot(obj, field))) => {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Dot(obj, field))) => {
                 match obj.as_ref() {
-                    auto_lang_core::ast::Expr::Ident(base)
+                    auto_ui_dialect::ir::Expr::Ident(base)
                         if base.as_str() == "self" || base.as_str() == "." =>
                     {
                         field.to_string()
@@ -300,7 +300,7 @@ impl VueGenerator {
         // 下行表达式 → **脚本域** JS（`.volume` → `volume.value`）。与 handler
         // 体走同一个转译器，保证 props/computed/state 三类绑定的取值方式一致。
         let ctx = self.handler_ts_ctx();
-        let to_script = |expr: &auto_lang_core::ast::Expr| -> String {
+        let to_script = |expr: &auto_ui_dialect::ir::Expr| -> String {
             let mut out: Vec<u8> = Vec::new();
             crate::ui_gen::ts_adapter::transpile_expr_pub(expr, &ctx, &mut out);
             String::from_utf8_lossy(&out).to_string()
@@ -393,7 +393,7 @@ impl VueGenerator {
                 AuraPropValue::StyleBinding(bindings) => {
                     attrs.push(format!(":style=\"{}\"", self.style_obj_to_vue(bindings)));
                 }
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                     attrs.push(format!(":{}=\"{}\"", key, name));
                 }
                 AuraPropValue::Expr(expr) => {
@@ -1303,7 +1303,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
         // `to` target (Vue requires it; without it <Teleport> is a no-op and
         // Vue logs a runtime warning — surface that at codegen time).
         match props.get("to") {
-            Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))) => {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
                 attrs.push(format!("to=\"{}\"", s));
             }
             Some(AuraPropValue::Expr(expr)) => {
@@ -1325,7 +1325,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
         // Optional `disabled` toggle.
         if let Some(value) = props.get("disabled") {
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => {
                     if *b {
                         attrs.push("disabled".to_string());
                     }
@@ -1611,14 +1611,14 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
         // 嵌套 fn——闭包形式在返回借用时生命周期推不动。
         fn prop_str<'a>(props: &'a HashMap<String, AuraPropValue>, name: &str) -> Option<&'a str> {
             props.get(name).and_then(|v| match v {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s2)) => Some(s2.as_str()),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s2)) => Some(s2.as_str()),
                 _ => None,
             })
         }
         fn prop_expr<'a>(
             props: &'a HashMap<String, AuraPropValue>,
             name: &str,
-        ) -> Option<&'a auto_lang_core::ast::Expr> {
+        ) -> Option<&'a auto_ui_dialect::ir::Expr> {
             props.get(name).and_then(|v| match v {
                 AuraPropValue::Expr(e) => Some(e),
                 _ => None,
@@ -1841,7 +1841,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                     }
                     // 静态 disabled 字面量（bool true）→ disabled 属性
                     //（PLAN-695: 族内三项统一）。
-                    if let Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true))) =
+                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true))) =
                         props.get("disabled")
                     {
                         s.push_str("disabled ");
@@ -2014,8 +2014,8 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
         let image_attr = |key: &str, value: Option<&AuraPropValue>| -> GenResult<Option<String>> {
             let Some(value) = value else { return Ok(None) };
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))
-                | AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s))
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))
+                | AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s))
                     if key == "src" =>
                 {
                     Ok(Some(format!(
@@ -2024,8 +2024,8 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                         Self::escape_js_string(s.as_str())
                     )))
                 }
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))
-                | AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s)) => Ok(Some(format!(
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))
+                | AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s)) => Ok(Some(format!(
                     "{}=\"{}\"",
                     key,
                     Self::escape_html_attr(s.as_str())
@@ -2534,7 +2534,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                     let search = props
                         .get("search")
                         .and_then(|v| match v {
-                            AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => Some(*b),
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => Some(*b),
                             _ => None,
                         })
                         .unwrap_or_else(|| props.contains_key("search"));
@@ -2801,10 +2801,10 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                             // Lets handlers call exposed methods via `.canvasRef`.
                             if key == "ref" {
                                 let ref_name: String = match value {
-                                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(name)) => {
+                                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(name)) => {
                                         name.to_string()
                                     }
-                                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                                         name.to_string()
                                     }
                                     _ => continue,
@@ -3203,10 +3203,10 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                             // child's defineExpose surface is unknown here.
                             if key == "ref" {
                                 let ref_name: String = match value {
-                                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(name)) => {
+                                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(name)) => {
                                         name.to_string()
                                     }
-                                    AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) => {
+                                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                                         name.to_string()
                                     }
                                     _ => continue,
@@ -3345,7 +3345,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                             }
 
                             // Use v-bind (:attr) for dynamic values, static quotes for literals
-                            if let AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(name)) =
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) =
                                 value
                             {
                                 // Track value state ref for v-model optimization on input elements
@@ -3367,7 +3367,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                                 if key == "value" && (tag == "input" || tag == "textarea") {
                                     // Handle both Expr::Ident(".xxx") and Expr::Dot(Ident("self"), "xxx")
                                     match expr {
-                                        auto_lang_core::ast::Expr::Ident(name) => {
+                                        auto_ui_dialect::ir::Expr::Ident(name) => {
                                             let resolved = if name.starts_with('.') {
                                                 &name[1..]
                                             } else {
@@ -3375,8 +3375,8 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                                             };
                                             value_state_ref = Some(resolved.to_string());
                                         }
-                                        auto_lang_core::ast::Expr::Dot(obj, field) => {
-                                            if let auto_lang_core::ast::Expr::Ident(obj_name) =
+                                        auto_ui_dialect::ir::Expr::Dot(obj, field) => {
+                                            if let auto_ui_dialect::ir::Expr::Ident(obj_name) =
                                                 obj.as_ref()
                                             {
                                                 if obj_name == "self" {
@@ -3387,7 +3387,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                                         // Plan 028 F5: dynamic-key v-model —
                                         // `value: .answers[q.id]` folds to
                                         // `v-model="answers[q.id]"` (gap G8).
-                                        auto_lang_core::ast::Expr::Index(target, index) => {
+                                        auto_ui_dialect::ir::Expr::Index(target, index) => {
                                             if let Some(t) = Self::index_target_name(target) {
                                                 if let Ok(idx_js) =
                                                     self.expr_to_vue_bound_value(index)
@@ -3553,7 +3553,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                             self.used_handlers
                                 .insert(self.handler_to_function_call(&aura_event.handler));
                             let extent = props.get("coords").and_then(|v| match v {
-                                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => {
+                                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
                                     s.split_once(['x', 'X']).and_then(|(w, h)| {
                                         match (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
                                             (Ok(w), Ok(h)) if w > 0.0 && h > 0.0 => Some((w, h)),
@@ -3586,7 +3586,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                             attrs.push(format!("@mousemove=\"{}\"", arrow));
                             if matches!(
                                 props.get("sample-button-positions"),
-                                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)))
+                                Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)))
                             ) {
                                 // Sample the coordinates before the normal button handler.
                                 attrs.push(format!("@mousedown.capture=\"{}\"", arrow));
@@ -4154,8 +4154,8 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                     // handlers call exposed methods via `.canvasRef`.
                     if key == "ref" {
                         let ref_name = match value {
-                            auto_lang_core::ast::Expr::Str(n)
-                            | auto_lang_core::ast::Expr::Ident(n) => n.to_string(),
+                            auto_ui_dialect::ir::Expr::Str(n)
+                            | auto_ui_dialect::ir::Expr::Ident(n) => n.to_string(),
                             _ => String::new(),
                         };
                         if !ref_name.is_empty() {
@@ -4646,7 +4646,7 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                     &["text", "h1", "h2", "h3", "p", "span", "label"];
                 let primary_literal: Option<String> = if PRIMARY_TEXT_TAGS.contains(&tag.as_str()) {
                     match props.get("text") {
-                        Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)))
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)))
                             if !s.contains('"') && !s.contains('\n') =>
                         {
                             Some(format!(" \"{}\"", s))
@@ -4895,8 +4895,8 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
 /// `radius` → borderRadius；`background` → backgroundColor；
 /// 槽引用（tokens.* 点链）→ `var(--<css-var>)`；字面量 → 具体值
 ///（radius 值 dp→px）。未知槽跳过（试点支持面）。
-pub(crate) fn design_obj_to_vue(expr: &auto_parser_api::ast::Expr) -> Option<String> {
-    use auto_parser_api::ast::{Expr, Key};
+pub(crate) fn design_obj_to_vue(expr: &auto_ui_dialect::ir::Expr) -> Option<String> {
+    use auto_ui_dialect::ir::{Expr, Key};
     let pairs = match expr {
         Expr::Object(pairs) => pairs,
         _ => return None,
@@ -4944,8 +4944,8 @@ fn design_literal(css_prop: &str, s: &str) -> String {
     s.to_string()
 }
 
-fn flatten_design_ref(expr: &auto_parser_api::ast::Expr) -> Option<Vec<String>> {
-    use auto_parser_api::ast::Expr;
+fn flatten_design_ref(expr: &auto_ui_dialect::ir::Expr) -> Option<Vec<String>> {
+    use auto_ui_dialect::ir::Expr;
     match expr {
         Expr::Ident(n) => Some(vec![n.to_string()]),
         Expr::Dot(root, field) => {

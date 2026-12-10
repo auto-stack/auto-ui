@@ -153,9 +153,9 @@ mod native {
     use ace_native::acmod::generated_world::{
         self, Argument, Frame, ScalarKind, World, WORLD_ENTRY,
     };
-    use auto_lang_core::{
-        ast::{Expr, Stmt, StoreKind, Type},
-        parser::Parser,
+    use auto_ui_dialect::{
+        ir::{Expr, Stmt, StoreKind, Type},
+        UiParser as Parser,
     };
     use auto_val::Op;
     use std::collections::{BTreeMap, BTreeSet};

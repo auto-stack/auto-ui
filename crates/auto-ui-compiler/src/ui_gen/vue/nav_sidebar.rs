@@ -94,14 +94,14 @@ impl VueGenerator {
         let static_active = props
             .get("active")
             .and_then(|v| match v {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => Some(*b),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => Some(*b),
                 _ => None,
             })
             .unwrap_or(false);
         let static_disabled = props
             .get("disabled")
             .and_then(|v| match v {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => Some(*b),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => Some(*b),
                 _ => None,
             })
             .unwrap_or(false);
@@ -140,10 +140,10 @@ impl VueGenerator {
         // Plan 482 补:data-active 语义锚(测试/无障碍;os-config e2e 同款用法)。
         if let Some(value) = props.get("active") {
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true)) => {
                     inline_attrs.push("data-active=\"true\"".to_string());
                 }
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(false)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false)) => {
                     inline_attrs.push("data-active=\"false\"".to_string());
                 }
                 AuraPropValue::Expr(expr) => {
@@ -370,7 +370,7 @@ impl VueGenerator {
         let to_value = props.get("to");
         if let Some(value) = props.get("active") {
             match value {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => {
                     attrs.push(format!(":is-active=\"{}\"", b));
                 }
                 AuraPropValue::Expr(expr) => {
@@ -382,8 +382,8 @@ impl VueGenerator {
             }
         } else if let Some(to) = to_value {
             let detect = match to {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s))
-                | AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s)) => {
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))
+                | AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s)) => {
                     let p = Self::escape_js_string(s.as_str());
                     format!(
                         "$route.path === '{0}' || $route.path.startsWith('{0}' + '/')",
@@ -445,8 +445,8 @@ impl VueGenerator {
         if has_to {
             // <Comp as-child ...><RouterLink to="...">content</RouterLink></Comp>
             let to_attr = match to_value {
-                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)))
-                | Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::CStr(s))) => {
+                Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)))
+                | Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::CStr(s))) => {
                     format!("to=\"{}\"", Self::escape_html_attr(s.as_str()))
                 }
                 Some(value) => self
@@ -492,14 +492,14 @@ impl VueGenerator {
         let collapsible = props
             .get("collapsible")
             .and_then(|v| match v {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => Some(*b),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => Some(*b),
                 _ => None,
             })
             .unwrap_or_else(|| props.contains_key("collapsible"));
         let indent_children = props
             .get("indent")
             .and_then(|v| match v {
-                AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(b)) => Some(*b),
+                AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b)) => Some(*b),
                 _ => None,
             })
             .unwrap_or(false);

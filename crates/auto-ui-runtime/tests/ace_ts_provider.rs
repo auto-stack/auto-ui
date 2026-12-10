@@ -509,8 +509,8 @@ fn p980_web_extraction_carried_spans_feed_lane() {
     let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("002 fixture: {e}"));
 
     // 真实解析管线（vue_capabilities 同链）。
-    let session = auto_parser_api::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(src.as_str()).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)
@@ -668,8 +668,8 @@ fn p980_web_sfc_splice() {
     let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("002: {e}"));
 
     // 真实编译器管线出 SFC。
-    let session = auto_parser_api::session::CompilerSession::ui();
-    let mut parser = auto_lang_core::parser::Parser::from(src.as_str()).with_session(session);
+    let session = auto_host_runtime::session::CompilerSession::ui();
+    let mut parser = auto_ui_dialect::UiParser::from(src.as_str()).with_session(session);
     let ast = parser
         .parse_domain(&auto_ui_dialect::UiDialect)
         .map(auto_ui_dialect::UiCode)

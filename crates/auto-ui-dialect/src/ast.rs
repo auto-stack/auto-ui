@@ -4,7 +4,7 @@
 //! They represent widget, msg, model, view, and on blocks as first-class citizens.
 
 use crate::route::RoutesBlock;
-use auto_ast::ast::{Body, Expr, Name, Stmt, Type};
+use crate::ir::{Body, Expr, Name, Stmt, Type};
 use auto_val::AutoStr;
 
 // ============================================================================

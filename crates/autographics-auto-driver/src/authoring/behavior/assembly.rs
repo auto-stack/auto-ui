@@ -1135,7 +1135,7 @@ fn segment_compact(source: &str) -> Result<String, String> {
         return Err("trusted compact unit gained a literal; layout needs explicit review".into());
     }
     Ok(
-        auto_lang_core::strip_line_block_comments(&source.replace("\r\n", "\n"))
+        auto_host_runtime::strip_line_block_comments(&source.replace("\r\n", "\n"))
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())

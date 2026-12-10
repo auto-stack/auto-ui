@@ -97,8 +97,8 @@ impl LayoutGenerator {
     /// Extract string value from prop
     fn extract_string(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<String> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => Some(s.to_string()),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Ident(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => Some(s.to_string()),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(s)) => Some(s.to_string()),
             _ => None,
         })
     }
@@ -106,9 +106,9 @@ impl LayoutGenerator {
     /// Extract int value from prop (handles Int, Float, and String forms)
     fn extract_int(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<i64> {
         props.get(key).and_then(|p| match p {
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(n)) => Some(*n as i64),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Float(n, _)) => Some(*n as i64),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str(s)) => s.parse::<i64>().ok(),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n)) => Some(*n as i64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(n, _)) => Some(*n as i64),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => s.parse::<i64>().ok(),
             _ => None,
         })
     }
@@ -700,7 +700,7 @@ mod tests {
 
         props.insert(
             "gap".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Int(4)),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(4)),
         );
 
         let result = gen.generate_column(&props, "Text(\"Hello\")");
@@ -716,7 +716,7 @@ mod tests {
 
         props.insert(
             "align".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("center".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("center".into())),
         );
 
         let result = gen.generate_column(&props, "Text(\"Hello\")");
@@ -743,7 +743,7 @@ mod tests {
 
         props.insert(
             "justify".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("between".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("between".into())),
         );
 
         let result = gen.generate_row(&props, "Text(\"A\")\n        Text(\"B\")");
@@ -781,7 +781,7 @@ mod tests {
 
         props.insert(
             "class".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4 rounded-lg".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4 rounded-lg".into())),
         );
 
         let result = gen.generate_card(&props, "Text(\"Card\")");
@@ -873,7 +873,7 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("elevated".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("elevated".into())),
         );
 
         let result = gen.generate_card(&props, "Text(\"Content\")");
@@ -894,7 +894,7 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("outlined".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("outlined".into())),
         );
 
         let result = gen.generate_card(&props, "Text(\"Content\")");
@@ -932,7 +932,7 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("filled".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("filled".into())),
         );
 
         let result = gen.generate_card(&props, "Text(\"Content\")");
@@ -953,11 +953,11 @@ mod tests {
 
         props.insert(
             "variant".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("elevated".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("elevated".into())),
         );
         props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("rounded-2xl".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("rounded-2xl".into())),
         );
 
         let result = gen.generate_card(&props, "Text(\"Content\")");
@@ -995,7 +995,7 @@ mod tests {
 
         props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("gap-2".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("gap-2".into())),
         );
 
         let result = gen.generate_flow_row(&props, "Text(\"Item\")");
@@ -1041,7 +1041,7 @@ mod tests {
 
         props.insert(
             "style".to_string(),
-            AuraPropValue::Expr(auto_lang_core::ast::Expr::Str("p-4 gap-2".into())),
+            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str("p-4 gap-2".into())),
         );
 
         let result = gen.generate_flow_row(&props, "Text(\"Item\")");

@@ -1,8 +1,8 @@
 //! Versioned, bounded source snapshots. User bytes are never rewritten.
 use super::{assets, play::SOURCE};
-use auto_lang_core::{
-    ast::{self, Arg, Body, Expr, Stmt, Type},
-    parser::Parser,
+use auto_ui_dialect::{
+    ir::{self as ast, Arg, Body, Expr, Stmt, Type},
+    UiParser as Parser,
 };
 use auto_val::Op;
 use std::{
@@ -456,7 +456,7 @@ pub fn bridge() -> String {
 }
 /// Rename only trusted transport tokens. The user compilation unit is intact.
 fn namespace(source: &str) -> Result<String, String> {
-    let normalized = auto_lang_core::strip_line_block_comments(&source.replace("\r\n", "\n"));
+    let normalized = auto_host_runtime::strip_line_block_comments(&source.replace("\r\n", "\n"));
     let source = normalized.as_str();
     let ast = Parser::from(SOURCE)
         .parse()
@@ -468,13 +468,13 @@ fn namespace(source: &str) -> Result<String, String> {
         .filter(|n| *n != "main")
         .map(str::to_owned)
         .collect();
-    let tokens = auto_lang_core::lexer::Lexer::new(source)
+    let tokens = auto_ui_dialect::frontend::lexer::Lexer::new(source)
         .tokenize_all()
         .map_err(|e| format!("trusted transport tokens: {e:?}"))?;
     let mut result = String::new();
     let mut previous = 0;
     for token in tokens {
-        if matches!(token.kind, auto_lang_core::token::TokenKind::Ident)
+        if matches!(token.kind, auto_ui_dialect::token::TokenKind::Ident)
             && names.contains(token.text.as_str())
         {
             let start = token.pos.pos;
@@ -630,7 +630,7 @@ impl SourceSnapshot {
             self.path.display()
         )
     }
-    pub fn sdk_diagnostic(&self, stage: &str, error: &auto_lang_core::error::AutoError) -> String {
+    pub fn sdk_diagnostic(&self, stage: &str, error: &auto_diagnostics::error::AutoError) -> String {
         let text = bounded_diagnostic(&format!("{error:?}"));
         if let Some(offset) = error_offset(error) {
             if let Some(region) = self
@@ -659,7 +659,7 @@ impl SourceSnapshot {
     pub fn sdk_diagnostic_mapped(
         &self,
         stage: &str,
-        error: &auto_lang_core::error::AutoError,
+        error: &auto_diagnostics::error::AutoError,
         map: Option<&super::behavior_source_map::SourceMap>,
         closure: Option<&std::collections::BTreeMap<String, String>>,
     ) -> String {
@@ -739,8 +739,8 @@ fn bounded_diagnostic(text: &str) -> String {
         .unwrap_or(0);
     format!("{} [diagnostic truncated at 8KiB]", &text[..end])
 }
-fn error_offset(error: &auto_lang_core::error::AutoError) -> Option<usize> {
-    use auto_lang_core::error::{
+fn error_offset(error: &auto_diagnostics::error::AutoError) -> Option<usize> {
+    use auto_diagnostics::error::{
         AutoError as E, LexerError as L, NameError as N, SyntaxError as S, TypeError as T,
     };
     match error {

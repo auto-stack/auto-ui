@@ -43,7 +43,7 @@ impl Component for Counter {
 // This replaces the former hand-written cfg-ladder. The backend is selected
 // by Cargo feature; see HostBackend::default_for_features() for priority.
 fn main() -> auto_ui_runtime::ui::AppResult<()> {
-    auto_lang_core::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
     {
         println!("🎨 Running with Iced backend");

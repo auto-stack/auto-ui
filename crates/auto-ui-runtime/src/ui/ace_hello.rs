@@ -138,12 +138,12 @@ impl HelloSession {
             "use.rs f0_text\nfn main() int {{ return text_byte_len({}) }}",
             escape_auto_string_for_source(&self.evidence.av_text)
         );
-        let mut request = auto_lang_core::AceRequest::simple(&src);
+        let mut request = auto_host_runtime::AceRequest::simple(&src);
         request.provider = Some(provider);
-        let report = auto_lang_core::run_ace(auto_lang_core::AceEngineChoice::AceAV, &request);
+        let report = auto_host_runtime::run_ace(auto_host_runtime::AceEngineChoice::AceAV, &request);
         match &report.outcome {
-            auto_lang_core::AceOutcome::Success {
-                value: auto_lang_core::AceValue::I32(n),
+            auto_host_runtime::AceOutcome::Success {
+                value: auto_host_runtime::AceValue::I32(n),
                 ..
             } => {
                 let expected = self.evidence.av_text.len() as i32;

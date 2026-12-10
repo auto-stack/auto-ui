@@ -4,7 +4,7 @@ use super::{
     error_json, file_nonce, open_file_session, start_proxy, write_response, BackProxyConfig,
     ParsedRequest, ProxyReply, ProxyShared, SessionSpec,
 };
-use auto_lang_core::file_session::{FileSession, FileWritePermissions};
+use auto_host_runtime::file_session::{FileSession, FileWritePermissions};
 use std::io::{self, ErrorKind, Write};
 use std::net::TcpStream;
 use std::path::Path;

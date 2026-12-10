@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// frame_bench 通道的 provider 形态（无状态读侧——静态原子读）。
 pub struct FrameBenchProvider;
 
-impl auto_lang_core::host_runtime::host_capabilities::FrameProvider for FrameBenchProvider {
+impl auto_host_runtime::host_runtime::host_capabilities::FrameProvider for FrameBenchProvider {
     fn begin_ms(&self) -> i64 {
         crate::ui::frame_bench::frame_begin_ms()
     }
@@ -42,7 +42,7 @@ impl auto_lang_core::host_runtime::host_capabilities::FrameProvider for FrameBen
 /// `run_file_dynamic_ui_inner`、`install_ui_host_capabilities`（run 家族/
 /// test/debug/ABT/config/REPL/解释器/back-proxy 漏斗）、auto CLI main。
 pub fn install_process_default() {
-    auto_lang_core::host_runtime::host_capabilities::set_process_default_frame_provider_if_absent(Arc::new(
+    auto_host_runtime::host_runtime::host_capabilities::set_process_default_frame_provider_if_absent(Arc::new(
         FrameBenchProvider,
     ));
 }
@@ -57,11 +57,11 @@ mod tests {
     fn adapter_reads_same_source() {
         let p = FrameBenchProvider;
         assert_eq!(
-            auto_lang_core::host_runtime::host_capabilities::FrameProvider::begin_ms(&p),
+            auto_host_runtime::host_runtime::host_capabilities::FrameProvider::begin_ms(&p),
             crate::ui::frame_bench::frame_begin_ms()
         );
         assert_eq!(
-            auto_lang_core::host_runtime::host_capabilities::FrameProvider::present_ms(&p),
+            auto_host_runtime::host_runtime::host_capabilities::FrameProvider::present_ms(&p),
             crate::ui::frame_bench::frame_present_ms()
         );
     }
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn compat_install_never_overrides_explicit_default() {
         struct Fake(i64);
-        impl auto_lang_core::host_runtime::host_capabilities::FrameProvider for Fake {
+        impl auto_host_runtime::host_runtime::host_capabilities::FrameProvider for Fake {
             fn begin_ms(&self) -> i64 {
                 self.0
             }
@@ -81,33 +81,33 @@ mod tests {
                 self.0
             }
         }
-        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_frame_provider();
+        let _slot = auto_host_runtime::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_host_runtime::host_runtime::host_capabilities::process_default_frame_provider();
 
         // 空槽 → 补缺成功。
-        auto_lang_core::host_runtime::host_capabilities::clear_process_default_frame_provider();
+        auto_host_runtime::host_runtime::host_capabilities::clear_process_default_frame_provider();
         install_process_default();
         assert!(
-            auto_lang_core::host_runtime::host_capabilities::process_default_frame_provider().is_some(),
+            auto_host_runtime::host_runtime::host_capabilities::process_default_frame_provider().is_some(),
             "空槽时兼容默认须补缺"
         );
 
         // 显式默认 → 兼容安装不覆盖。
-        auto_lang_core::host_runtime::host_capabilities::set_process_default_frame_provider(Arc::new(Fake(
+        auto_host_runtime::host_runtime::host_capabilities::set_process_default_frame_provider(Arc::new(Fake(
             17,
         )));
         install_process_default();
-        let cur = auto_lang_core::host_runtime::host_capabilities::process_default_frame_provider().unwrap();
+        let cur = auto_host_runtime::host_runtime::host_capabilities::process_default_frame_provider().unwrap();
         assert_eq!(
-            auto_lang_core::host_runtime::host_capabilities::FrameProvider::begin_ms(&*cur),
+            auto_host_runtime::host_runtime::host_capabilities::FrameProvider::begin_ms(&*cur),
             17,
             "兼容安装不得覆盖显式默认"
         );
 
         // 还原。
         match saved {
-            Some(p) => auto_lang_core::host_runtime::host_capabilities::set_process_default_frame_provider(p),
-            None => auto_lang_core::host_runtime::host_capabilities::clear_process_default_frame_provider(),
+            Some(p) => auto_host_runtime::host_runtime::host_capabilities::set_process_default_frame_provider(p),
+            None => auto_host_runtime::host_runtime::host_capabilities::clear_process_default_frame_provider(),
         }
     }
 }

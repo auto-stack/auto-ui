@@ -54,7 +54,7 @@ fn collect_ast_symbols(content: &str) -> (Vec<String>, Vec<String>, Vec<String>,
     let mut types = Vec::new();
     let mut params = Vec::new();
     let mut locals = Vec::new();
-    let Ok(ast) = auto_lang_core::parse_preserve_error(content) else {
+    let Ok(ast) = auto_ui_dialect::parse_core_code(content) else {
         return (functions, types, params, locals);
     };
     #[derive(Default)]
@@ -64,8 +64,8 @@ fn collect_ast_symbols(content: &str) -> (Vec<String>, Vec<String>, Vec<String>,
         params: Vec<String>,
         locals: Vec<String>,
     }
-    fn walk(stmts: &[auto_ast::ast::Stmt], out: &mut SymSets) {
-        use auto_ast::ast::Stmt;
+    fn walk(stmts: &[auto_ui_dialect::ir::Stmt], out: &mut SymSets) {
+        use auto_ui_dialect::ir::Stmt;
         for stmt in stmts {
             match stmt {
                 Stmt::Fn(f) => {
@@ -85,9 +85,9 @@ fn collect_ast_symbols(content: &str) -> (Vec<String>, Vec<String>, Vec<String>,
                 Stmt::For(f) => {
                     // Loop variables are locals.
                     match &f.iter {
-                        auto_ast::ast::Iter::Indexed(_, v)
-                        | auto_ast::ast::Iter::Named(v)
-                        | auto_ast::ast::Iter::Destructured(_, v) => {
+                        auto_ui_dialect::ir::Iter::Indexed(_, v)
+                        | auto_ui_dialect::ir::Iter::Named(v)
+                        | auto_ui_dialect::ir::Iter::Destructured(_, v) => {
                             out.locals.push(v.to_string());
                         }
                         _ => {}
@@ -116,7 +116,7 @@ fn collect_ast_symbols(content: &str) -> (Vec<String>, Vec<String>, Vec<String>,
 /// LSP relative-encoded data (5 ints per token: deltaLine, deltaStart, len,
 /// tokenType, tokenModifiers=0).
 pub fn semantic_tokens_full(content: &str) -> Vec<SemanticToken> {
-    let keywords: std::collections::HashSet<&str> = auto_lang_core::token::Token::all_keywords()
+    let keywords: std::collections::HashSet<&str> = auto_ui_dialect::token::Token::all_keywords()
         .iter()
         .copied()
         .collect();

@@ -1616,7 +1616,7 @@ fn apply_debug_event(dt: &mut DevToolsState, raw: &str) -> bool {
                     crate::ui::style::theme::set_window_height(h);
                 }
                 // PLAN-046-B: keep .at-visible viewport height fresh.
-                auto_lang_core::host_runtime::storage::storage_host_publish(
+                auto_host_runtime::host_runtime::storage::storage_host_publish(
                     "vm.window_inner_height",
                     format!("{}", h),
                 );
@@ -2498,7 +2498,7 @@ where
                 if crate::ui::mem_guard::is_frozen() {
                     // PLAN-765 T-03（纪要三 F-8）：逃生门落审计（码 42 可
                     // 区分;原路径零痕迹）。
-                    auto_lang_core::host_runtime::exit_audit::exit_audit(42, "mem_guard_f12_escape");
+                    auto_host_runtime::host_runtime::exit_audit::exit_audit(42, "mem_guard_f12_escape");
                     std::process::exit(42);
                 }
                 return Some(WrapperMsg::<C>::Debug(DEBUG_TOGGLE_EVENT.to_string()));

@@ -19,10 +19,10 @@
 //!   `ctx.syntax_error(msg)`（桥面实现逐字同构）。
 
 use crate::ast::{Decorator, ModelBlock, ModelField, MsgDecl, MsgVariant};
-use auto_parser_api::ast::{Expr, Name, Type};
-use auto_parser_api::error::AutoResult;
-use auto_parser_api::token::TokenKind;
-use auto_parser_api::ParseContext;
+use crate::ir::{Expr, Name, Type};
+use auto_diagnostics::error::AutoResult;
+use crate::token::TokenKind;
+use crate::port::ParseContext;
 
 /// `Parser::expect_ident` 的端口等价复刻（T-01 D3）：纯文本比较（无
 /// TokenKind 检查），错误文本与位置逐字同构。桥面 `expect_keyword`

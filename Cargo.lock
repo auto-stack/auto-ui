@@ -564,15 +564,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ansi_term"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d52a9bb7ec0cf484c551830a7ce27bd20d67eac647e1befb56b0be4ee39a55d2"
-dependencies = [
- "winapi",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -974,6 +965,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "628d228f918ac3b82fe590352cc719d30664a0c13ca3a60266fe02c7132d480a"
 
 [[package]]
+name = "auto-ace-config"
+version = "0.1.0"
+dependencies = [
+ "ace-av-core",
+ "ace-core",
+ "ace-lowering",
+ "auto-atom",
+ "auto-host-runtime",
+ "auto-val",
+ "serde_json",
+]
+
+[[package]]
 name = "auto-ace-session"
 version = "0.1.0"
 
@@ -1001,11 +1005,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-api-contract"
+version = "0.1.0"
+dependencies = [
+ "auto-diagnostics",
+ "auto-val",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "auto-api-gen"
 version = "0.1.0"
 dependencies = [
+ "auto-ace-config",
+ "auto-api-contract",
  "auto-generation-core",
- "auto-lang-core",
  "auto-project-model",
  "auto-val",
  "regex",
@@ -1013,15 +1028,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml",
-]
-
-[[package]]
-name = "auto-ast"
-version = "0.1.0"
-dependencies = [
- "auto-lex",
- "auto-val",
- "serde",
 ]
 
 [[package]]
@@ -1067,7 +1073,7 @@ name = "auto-cosmic-demo"
 version = "0.1.0"
 dependencies = [
  "auto-cosmic-ports",
- "auto-lang-core",
+ "auto-host-runtime",
  "auto-ui-runtime",
 ]
 
@@ -1076,7 +1082,7 @@ name = "auto-cosmic-host-libcosmic"
 version = "0.1.0"
 dependencies = [
  "auto-cosmic-ports",
- "auto-lang-core",
+ "auto-host-runtime",
  "auto-ui-runtime",
 ]
 
@@ -1104,9 +1110,9 @@ dependencies = [
 name = "auto-diagnostics"
 version = "0.1.0"
 dependencies = [
- "auto-lex",
  "auto-val",
  "miette",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -1114,9 +1120,13 @@ dependencies = [
 name = "auto-generation-core"
 version = "0.1.0"
 dependencies = [
+ "ace-a2x-rust",
+ "auto-ace-config",
+ "auto-api-contract",
  "auto-bindgen",
- "auto-lang-core",
+ "auto-host-runtime",
  "auto-project-model",
+ "auto-stdlib-assembly",
  "auto-val",
  "lazy_static",
  "miette",
@@ -1126,6 +1136,42 @@ dependencies = [
  "sha2 0.10.9",
  "syn 2.0.119",
  "toml",
+]
+
+[[package]]
+name = "auto-host-runtime"
+version = "0.1.0"
+dependencies = [
+ "a2r-std",
+ "auto-ace-session",
+ "auto-atom",
+ "auto-bindgen",
+ "auto-diagnostics",
+ "auto-media-core",
+ "auto-terminal-core",
+ "auto-text-core",
+ "auto-val",
+ "auto-web-contract",
+ "cap-fs-ext",
+ "cap-std",
+ "dirs 6.0.0",
+ "fastrand",
+ "futures",
+ "inventory",
+ "lazy_static",
+ "libloading",
+ "log",
+ "normalize-path",
+ "regex",
+ "reqwest",
+ "roxmltree 0.18.1",
+ "rustix 1.1.6",
+ "same-file",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1147,110 +1193,24 @@ dependencies = [
  "ace-session-host",
  "ace-source-cte",
  "ace-source-query",
- "auto-lang-core",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "auto-lang-core"
-version = "0.1.0"
-dependencies = [
- "a2r-std",
- "ace-semantics-contract",
- "ansi_term",
- "auto-ace-session",
- "auto-ast",
+ "auto-ace-config",
  "auto-atom",
- "auto-bindgen",
- "auto-cache",
- "auto-diagnostics",
- "auto-lex",
- "auto-macros",
- "auto-media-core",
- "auto-parser-api",
- "auto-terminal-core",
- "auto-test-case",
- "auto-text-core",
- "auto-tool-execution",
+ "auto-host-runtime",
  "auto-val",
- "auto-web-contract",
- "base64 0.22.1",
- "bincode",
- "blake3",
- "cap-fs-ext",
- "cap-std",
- "chrono",
- "colored",
- "csv",
- "dashmap",
- "dirs 6.0.0",
- "ecow",
- "fastrand",
- "flate2",
- "futures",
- "hex",
- "hmac",
- "inventory",
- "lazy_static",
- "libloading",
- "log",
- "md-5",
- "miette",
- "mime_guess",
- "normalize-path",
- "notify",
- "regex",
- "reqwest",
- "roxmltree 0.18.1",
- "rustix 1.1.6",
- "rustyline",
- "same-file",
- "semver 1.0.28",
  "serde",
  "serde_json",
- "sha1 0.10.7",
  "sha2 0.10.9",
- "shim-metadata",
- "stacker",
- "strum",
- "strum_macros",
- "syn 2.0.119",
- "sysinfo",
- "tar",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "toml",
- "trans",
- "tungstenite 0.24.0",
- "url",
- "urlencoding",
- "walkdir",
- "windows-sys 0.61.2",
- "zip",
-]
-
-[[package]]
-name = "auto-lex"
-version = "0.1.0"
-dependencies = [
- "auto-val",
- "miette",
- "serde",
- "strum_macros",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "auto-lsp"
 version = "0.3.0"
 dependencies = [
- "auto-ast",
+ "auto-diagnostics",
+ "auto-host-runtime",
  "auto-lang-ace-host",
- "auto-lang-core",
  "auto-ui-compiler",
+ "auto-ui-dialect",
  "auto-val",
  "env_logger",
  "futures",
@@ -1261,16 +1221,6 @@ dependencies = [
  "tower",
  "tower-lsp-server",
  "url",
-]
-
-[[package]]
-name = "auto-macros"
-version = "0.1.0"
-dependencies = [
- "inventory",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -1285,16 +1235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "auto-parser-api"
-version = "0.1.0"
-dependencies = [
- "auto-ast",
- "auto-diagnostics",
- "auto-lex",
- "serde",
-]
-
-[[package]]
 name = "auto-project-model"
 version = "0.1.0"
 dependencies = [
@@ -1304,17 +1244,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-stdlib-assembly"
+version = "0.1.0"
+dependencies = [
+ "a2r-std",
+ "ace-semantics-contract",
+ "auto-diagnostics",
+ "auto-host-runtime",
+ "auto-val",
+ "dirs 6.0.0",
+ "miette",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "toml",
+ "walkdir",
+]
+
+[[package]]
 name = "auto-terminal-core"
 version = "0.1.0"
 dependencies = [
  "libloading",
-]
-
-[[package]]
-name = "auto-test-case"
-version = "0.1.0"
-dependencies = [
- "autodown-test-parser",
 ]
 
 [[package]]
@@ -1343,10 +1294,11 @@ name = "auto-ui-compiler"
 version = "0.1.0"
 dependencies = [
  "ace-core",
+ "auto-ace-config",
  "auto-atom",
+ "auto-diagnostics",
  "auto-generation-core",
- "auto-lang-core",
- "auto-parser-api",
+ "auto-host-runtime",
  "auto-ui-dialect",
  "auto-val",
  "log",
@@ -1365,13 +1317,17 @@ dependencies = [
 name = "auto-ui-dialect"
 version = "0.2.0"
 dependencies = [
- "auto-ast",
- "auto-lang-core",
- "auto-parser-api",
+ "auto-diagnostics",
+ "auto-host-runtime",
  "auto-val",
+ "ecow",
+ "miette",
  "serde",
  "serde_json",
  "serde_stacker",
+ "stacker",
+ "strum",
+ "strum_macros",
  "tempfile",
 ]
 
@@ -1396,11 +1352,13 @@ dependencies = [
  "agp",
  "arboard",
  "ase-m0",
+ "auto-ace-config",
  "auto-ape",
+ "auto-api-contract",
+ "auto-diagnostics",
+ "auto-host-runtime",
  "auto-lang-ace-host",
- "auto-lang-core",
  "auto-media-core",
- "auto-parser-api",
  "auto-terminal-core",
  "auto-text-core",
  "auto-ui-compiler",
@@ -1486,8 +1444,11 @@ dependencies = [
 name = "auto-ui-tools"
 version = "0.1.0"
 dependencies = [
+ "auto-ace-config",
+ "auto-api-contract",
  "auto-api-gen",
- "auto-lang-core",
+ "auto-diagnostics",
+ "auto-host-runtime",
  "auto-project-model",
  "auto-tool-execution",
  "auto-tool-protocol",
@@ -1533,9 +1494,13 @@ dependencies = [
  "ace-av-core",
  "ace-core",
  "ace-lowering",
+ "auto-ace-config",
+ "auto-api-contract",
+ "auto-diagnostics",
  "auto-generation-core",
- "auto-lang-core",
+ "auto-host-runtime",
  "auto-media-core",
+ "auto-stdlib-assembly",
  "auto-val",
  "auto-web-contract",
  "axum",
@@ -1575,10 +1540,6 @@ name = "autodown-core"
 version = "0.1.0"
 
 [[package]]
-name = "autodown-test-parser"
-version = "0.1.0"
-
-[[package]]
 name = "autographics-auto-driver"
 version = "0.1.0"
 dependencies = [
@@ -1589,7 +1550,9 @@ dependencies = [
  "ace-core",
  "ace-native",
  "agp",
- "auto-lang-core",
+ "auto-diagnostics",
+ "auto-host-runtime",
+ "auto-ui-dialect",
  "auto-val",
  "cpal",
  "glam 0.34.3",
@@ -2137,12 +2100,6 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "cfg_aliases"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e"
 
 [[package]]
 name = "cfg_aliases"
@@ -2851,27 +2808,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "csv"
-version = "1.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52cd9d68cf7efc6ddfaaee42e7288d3a99d613d4b50f76ce9827ae0c6e14f938"
-dependencies = [
- "csv-core",
- "itoa",
- "ryu",
- "serde_core",
-]
-
-[[package]]
-name = "csv-core"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "ctor"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3180,12 +3116,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
-name = "endian-type"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c34f04666d835ff5d62e058c3995147c06f42fe86ff053337632bca83e42702d"
-
-[[package]]
 name = "enumflags2"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3355,17 +3285,6 @@ name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
-
-[[package]]
-name = "fd-lock"
-version = "4.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
-dependencies = [
- "cfg-if",
- "rustix 1.1.6",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "fdeflate"
@@ -4268,15 +4187,6 @@ dependencies = [
 
 [[package]]
 name = "heck"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d621efb26863f0e9924c6ac577e8275e5e6b77455db64ffa6c65c904e9e132c"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
-name = "heck"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95505c38b4572b2d910cecb0281560f54b440a19336cbbcb27bf6ce6adc6f5a8"
@@ -4312,15 +4222,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
-]
-
-[[package]]
-name = "home"
-version = "0.5.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5648,16 +5549,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "md-5"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
-dependencies = [
- "cfg-if",
- "digest 0.10.7",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5874,7 +5765,7 @@ dependencies = [
  "bit-set",
  "bitflags 2.13.2",
  "cfg-if",
- "cfg_aliases 0.2.2",
+ "cfg_aliases",
  "codespan-reporting",
  "half",
  "hashbrown 0.16.1",
@@ -5967,27 +5858,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
-name = "nibble_vec"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77a5d83df9f36fe23f0c3648c6bbb8b0298bb5f1939c8f2704431371f4b84d43"
-dependencies = [
- "smallvec",
-]
-
-[[package]]
-name = "nix"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2156c4fce2f8df6c499cc1c763e4394b7482525bf2a9701c9d79d215f519e4"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases 0.1.1",
- "libc",
-]
-
-[[package]]
 name = "nix"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5995,7 +5865,7 @@ checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
- "cfg_aliases 0.2.2",
+ "cfg_aliases",
  "libc",
  "memoffset",
 ]
@@ -7235,16 +7105,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "radix_trie"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c069c179fcdc6a2fe24d8d18305cf085fdbd4f922c041943e203685d6a1c58fd"
-dependencies = [
- "endian-type",
- "nibble_vec",
-]
-
-[[package]]
 name = "rand"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7891,28 +7751,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustyline"
-version = "14.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7803e8936da37efd9b6d4478277f4b2b9bb5cdb37a113e8d63222e58da647e63"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "clipboard-win",
- "fd-lock",
- "home",
- "libc",
- "log",
- "memchr",
- "nix 0.28.0",
- "radix_trie",
- "unicode-segmentation",
- "unicode-width 0.1.14",
- "utf8parse",
- "windows-sys 0.52.0",
-]
-
-[[package]]
 name = "ruzstd"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8207,7 +8045,7 @@ dependencies = [
 name = "shell-pack"
 version = "0.1.0"
 dependencies = [
- "auto-lang-core",
+ "auto-host-runtime",
  "auto-ui-runtime",
  "once_cell",
  "serde_json",
@@ -8949,17 +8787,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tar"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
-dependencies = [
- "filetime",
- "libc",
- "xattr",
-]
-
-[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9225,7 +9052,7 @@ dependencies = [
  "futures-util",
  "log",
  "tokio",
- "tungstenite 0.30.0",
+ "tungstenite",
 ]
 
 [[package]]
@@ -9418,29 +9245,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "trans"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9abfac034fcbe03dc6e169c6af348ef8cea41cedbd2a8b61560907423d109ba9"
-dependencies = [
- "byteorder",
- "heck 0.3.3",
- "once_cell",
- "trans-derive",
-]
-
-[[package]]
-name = "trans-derive"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8028e8115b12ef331c50ce002cf1b67e0bc3ef9d6ceb17e027c015cc8a57c576"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 1.0.109",
 ]
 
 [[package]]
@@ -9710,25 +9514,6 @@ dependencies = [
 
 [[package]]
 name = "tungstenite"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18e5b8366ee7a95b16d32197d0b2604b43a0be89dc5fac9f8e96ccafbaedda8a"
-dependencies = [
- "byteorder",
- "bytes",
- "data-encoding",
- "http",
- "httparse",
- "log",
- "native-tls",
- "rand 0.8.8",
- "sha1 0.10.7",
- "thiserror 1.0.69",
- "utf-8",
-]
-
-[[package]]
-name = "tungstenite"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
@@ -9907,12 +9692,6 @@ dependencies = [
  "unicode-vo",
  "xmlwriter",
 ]
-
-[[package]]
-name = "utf-8"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
 
 [[package]]
 name = "utf8_iter"
@@ -10413,7 +10192,7 @@ dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
  "cfg-if",
- "cfg_aliases 0.2.2",
+ "cfg_aliases",
  "document-features",
  "hashbrown 0.16.1",
  "js-sys",
@@ -10444,7 +10223,7 @@ dependencies = [
  "bit-vec",
  "bitflags 2.13.2",
  "bytemuck",
- "cfg_aliases 0.2.2",
+ "cfg_aliases",
  "document-features",
  "hashbrown 0.16.1",
  "indexmap",
@@ -10506,7 +10285,7 @@ dependencies = [
  "block",
  "bytemuck",
  "cfg-if",
- "cfg_aliases 0.2.2",
+ "cfg_aliases",
  "core-graphics-types 0.2.0",
  "glow",
  "glutin_wgl_sys",
@@ -11037,7 +10816,7 @@ dependencies = [
  "block2 0.5.1",
  "bytemuck",
  "calloop 0.13.0",
- "cfg_aliases 0.2.2",
+ "cfg_aliases",
  "concurrent-queue",
  "core-foundation 0.9.4",
  "core-graphics",
@@ -11203,16 +10982,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
-name = "xattr"
-version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
-dependencies = [
- "libc",
- "rustix 1.1.6",
-]
-
-[[package]]
 name = "xcursor"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11354,7 +11123,7 @@ dependencies = [
  "futures-sink",
  "futures-util",
  "hex",
- "nix 0.29.0",
+ "nix",
  "ordered-stream",
  "rand 0.8.8",
  "serde",

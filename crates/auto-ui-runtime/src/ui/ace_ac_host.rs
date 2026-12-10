@@ -91,7 +91,7 @@ pub trait AcHostProvider: Send + Sync {
         &mut self,
         _instance: usize,
         _root: &std::path::Path,
-        _writes: auto_lang_core::file_session::FileWritePermissions,
+        _writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         Err("ace.host.file: this host serves no files".to_string())
     }
@@ -735,9 +735,9 @@ pub struct UiAcHostProvider {
     timeout: std::time::Duration,
     /// One file session per instance: nothing is readable until the host
     /// grants a root (the checked file contract of the AV arm).
-    files: Vec<std::sync::Arc<auto_lang_core::file_session::FileSession>>,
+    files: Vec<std::sync::Arc<auto_host_runtime::file_session::FileSession>>,
     /// The write permissions each instance was granted alongside its root.
-    file_rights: Vec<auto_lang_core::file_session::FileWritePermissions>,
+    file_rights: Vec<auto_host_runtime::file_session::FileWritePermissions>,
 }
 
 impl Default for UiAcHostProvider {
@@ -764,7 +764,7 @@ impl UiAcHostProvider {
     fn file_session(
         &mut self,
         instance: usize,
-    ) -> std::sync::Arc<auto_lang_core::file_session::FileSession> {
+    ) -> std::sync::Arc<auto_host_runtime::file_session::FileSession> {
         while self.files.len() <= instance {
             self.files.push(Default::default());
         }
@@ -783,7 +783,7 @@ impl UiAcHostProvider {
         &mut self,
         instance: usize,
         root: &std::path::Path,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         let granted = self
             .file_session(instance)
@@ -806,14 +806,14 @@ impl UiAcHostProvider {
     }
 
     /// The write permissions granted to `instance` (none until a grant).
-    fn writes_of(&self, instance: usize) -> auto_lang_core::file_session::FileWritePermissions {
+    fn writes_of(&self, instance: usize) -> auto_host_runtime::file_session::FileWritePermissions {
         self.file_rights.get(instance).copied().unwrap_or_default()
     }
 
     fn set_writes(
         &mut self,
         instance: usize,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) {
         while self.file_rights.len() <= instance {
             self.file_rights.push(Default::default());
@@ -841,7 +841,7 @@ impl UiAcHostProvider {
         } else {
             std::path::Path::new(&root).join(path)
         };
-        let denied = |error: auto_lang_core::file_session::FileAccessError| {
+        let denied = |error: auto_host_runtime::file_session::FileAccessError| {
             eprintln!("ac.host.file: `{symbol}` refused: {error:?}");
             acmod_host::ST_DENIED
         };
@@ -894,7 +894,7 @@ impl UiAcHostProvider {
                     .unwrap_or(false);
                 if !exists {
                     session
-                        .mutate(auto_lang_core::file_session::FileMutation::CreateFile(
+                        .mutate(auto_host_runtime::file_session::FileMutation::CreateFile(
                             &path,
                         ))
                         .map_err(denied)?;
@@ -1122,7 +1122,7 @@ impl AcHostProvider for UiAcHostProvider {
         &mut self,
         instance: usize,
         root: &std::path::Path,
-        writes: auto_lang_core::file_session::FileWritePermissions,
+        writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         UiAcHostProvider::grant_writes(self, instance, root, writes)
     }

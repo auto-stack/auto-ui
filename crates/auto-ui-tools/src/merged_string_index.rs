@@ -5,5 +5,5 @@ pub(crate) fn __merged_str_find_from<S: AsRef<str>, P: AsRef<str>, I: TryInto<us
     needle: P,
     start: I,
 ) -> i64 {
-    auto_lang_core::a2r_std::str_find_from(text, needle, start)
+    auto_host_runtime::a2r_std::str_find_from(text, needle, start)
 }

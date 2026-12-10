@@ -4,9 +4,9 @@
 //! auto-lang-core `design_tokens/recipe.rs` 的 `ui-dialect` 门控测试随迁
 //! （输入为 UI 语句，依赖文法表装配）。测试体逐字保持，仅路径改写。
 
-use auto_lang_core::ast::*;
-use auto_lang_core::parser::Parser;
-use auto_lang_core::session::CompilerSession;
+use auto_ui_dialect::ir::*;
+use auto_ui_dialect::UiParser as Parser;
+use auto_host_runtime::session::CompilerSession;
 use auto_ui_compiler::design_tokens::recipe::*;
 use auto_ui_dialect::{UiCode, UiDialect};
 
@@ -274,9 +274,9 @@ mod tests {
 
         // Desugar: string interpolation of the imported recipe expands inline.
         let expanded =
-            desugar_style_expr(&auto_lang_core::ast::Expr::Str("{pill} mt-2".into())).unwrap();
+            desugar_style_expr(&auto_ui_dialect::ir::Expr::Str("{pill} mt-2".into())).unwrap();
         match expanded {
-            auto_lang_core::ast::Expr::Str(s) => {
+            auto_ui_dialect::ir::Expr::Str(s) => {
                 assert!(
                     s.as_str().contains("rounded-full"),
                     "imported recipe expanded: {}",
@@ -381,9 +381,9 @@ mod tests {
         );
 
         let expanded =
-            desugar_style_expr(&auto_lang_core::ast::Expr::Str("{card}".into())).unwrap();
+            desugar_style_expr(&auto_ui_dialect::ir::Expr::Str("{card}".into())).unwrap();
         match expanded {
-            auto_lang_core::ast::Expr::Str(s) => {
+            auto_ui_dialect::ir::Expr::Str(s) => {
                 assert!(
                     s.as_str().contains("border-border"),
                     "transitive expansion: {}",

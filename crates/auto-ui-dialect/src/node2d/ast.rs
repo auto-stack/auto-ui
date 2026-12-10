@@ -6,9 +6,9 @@
 //! 不进入 `UiCode`、不改生产 widget/store 文法；复用共享
 //! ModelBlock/MsgDecl/Core Expr/Body，不复制表达式或词法。
 
-use auto_parser_api::ast::{Body, Expr, Type};
-use auto_parser_api::error::pos_to_span;
-use auto_parser_api::token::Pos;
+use crate::ir::{Body, Expr, Type};
+use auto_diagnostics::error::pos_to_span;
+use crate::token::Pos;
 
 use crate::{ModelBlock, MsgDecl};
 

@@ -26,7 +26,7 @@
 use crate::load::Project;
 use crate::scene::sha256_hex;
 use crate::translate::{translate_handler, Ctx, LowerError, Target};
-use auto_parser_api::ast::{Expr, Stmt, Type};
+use auto_ui_dialect::ir::{Expr, Stmt, Type};
 use auto_ui_dialect::node2d::{PropValue, UiContainerKind, UiElement};
 use serde::Serialize;
 use std::collections::BTreeMap;

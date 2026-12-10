@@ -783,7 +783,7 @@ impl VueGenerator {
             // statements directly into the getter body (no wrapping `return`).
             code.push_str(&format!("        get {}() {{\n", computed_prop.name));
             match &computed_prop.expr {
-                auto_lang_core::ast::Expr::Block(body) => {
+                auto_ui_dialect::ir::Expr::Block(body) => {
                     let body_js =
                         crate::ui_gen::ts_adapter::transpile_handler_body(&body.stmts, &ctx);
                     // indent each line of the already-transpiled body
@@ -1240,8 +1240,8 @@ function applyTheme(name: string, isDark = document.documentElement.classList.co
     }
 
     /// Convert an initial-value AuraExpr to a JS literal (v1: simple cases).
-    pub(super) fn store_init_to_js(expr: &auto_lang_core::ast::Expr) -> String {
-        use auto_lang_core::ast::Expr;
+    pub(super) fn store_init_to_js(expr: &auto_ui_dialect::ir::Expr) -> String {
+        use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Int(n) => n.to_string(),
             // PLAN-668 R-23（013 随检）：负标量字面量 parse 为
@@ -1278,10 +1278,10 @@ function applyTheme(name: string, isDark = document.documentElement.classList.co
                     .iter()
                     .map(|pair| {
                         let key = match &pair.key {
-                            auto_lang_core::ast::Key::NamedKey(name) => name.as_str().to_string(),
-                            auto_lang_core::ast::Key::IntKey(n) => n.to_string(),
-                            auto_lang_core::ast::Key::BoolKey(b) => b.to_string(),
-                            auto_lang_core::ast::Key::StrKey(s) => {
+                            auto_ui_dialect::ir::Key::NamedKey(name) => name.as_str().to_string(),
+                            auto_ui_dialect::ir::Key::IntKey(n) => n.to_string(),
+                            auto_ui_dialect::ir::Key::BoolKey(b) => b.to_string(),
+                            auto_ui_dialect::ir::Key::StrKey(s) => {
                                 format!("\"{}\"", s.as_str().replace('"', "\\\""))
                             }
                         };
@@ -1329,11 +1329,11 @@ function applyTheme(name: string, isDark = document.documentElement.classList.co
                         .args
                         .iter()
                         .map(|arg| match arg {
-                            auto_lang_core::ast::Arg::Pair(key, val) => {
+                            auto_ui_dialect::ir::Arg::Pair(key, val) => {
                                 format!("{}: {}", key.as_str(), Self::store_init_to_js(val))
                             }
-                            auto_lang_core::ast::Arg::Pos(val) => Self::store_init_to_js(val),
-                            auto_lang_core::ast::Arg::Name(key) => {
+                            auto_ui_dialect::ir::Arg::Pos(val) => Self::store_init_to_js(val),
+                            auto_ui_dialect::ir::Arg::Name(key) => {
                                 format!("{}: {}", key.as_str(), key.as_str())
                             }
                         })

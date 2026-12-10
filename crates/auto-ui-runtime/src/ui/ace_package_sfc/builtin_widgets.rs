@@ -3,7 +3,7 @@ use ace_core::source::{
     age_component::{ComponentEntryValue, ComponentNode, ComponentViewItem},
     ast::{Expr as CheckedExpr, ExprKind},
 };
-use auto_lang_core::ast::Expr;
+use auto_ui_dialect::ir::Expr;
 use auto_ui_compiler::{
     aura::{AuraNode, AuraWidget},
     ui_gen::vue::VueGenerator,
