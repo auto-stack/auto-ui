@@ -13,10 +13,9 @@
 //! source SHA-256, so a host that filled state from anywhere else cannot
 //! pass as this arm.
 //!
-//! Named boundary (first slice): scalar model cells plus `int` payloads;
-//! host services (HTTP/editor/files) are not wired yet (`a2r.module.host-
-//! services`). The daily test consumes a module published by the explicit
-//! build lane; tests never invoke rustc.
+//! Checked packages bind HTTP and widget imports before running guest init.
+
+mod widget;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -796,6 +795,10 @@ fn load_copy(
         let name = row["symbol"].as_str().unwrap_or_default();
         resolve(&lib, name, &mut symbols)?;
     }
+    type WidgetBind = extern "C" fn(ace_a2x_rust::widget_abi::Call);
+    if let Ok(bind) = unsafe { lib.get::<WidgetBind>(b"a2r.widget.bind.v1") } {
+        bind(widget::call);
+    }
     Ok(Copy {
         lib: Some(lib),
         path: copy,
@@ -861,7 +864,7 @@ fn package_stem(
         .collect::<String>();
     let digest = sha256(identity.as_bytes());
     Ok(format!(
-        "{}_pkg{}",
+        "{}_pkg_widget1_{}",
         entry.replace("::", "_").replace(':', "_"),
         &digest[..16]
     ))
@@ -1275,10 +1278,12 @@ pub fn build_package_module(
     )
 }
 
-const PACKAGE_CAPABILITIES: [&str; 4] = [
+const PACKAGE_CAPABILITIES: [&str; 6] = [
     "ac.runtime.text.v1",
     "http.client/1",
     "json.value/1",
+    ace_core::source::widget_host_ops::WIDGET_EDITOR_CAPABILITY,
+    ace_core::source::widget_host_ops::WIDGET_HOST_CAPABILITY,
     ace_core::source::packages::PACKAGES_CAPABILITY,
 ];
 
