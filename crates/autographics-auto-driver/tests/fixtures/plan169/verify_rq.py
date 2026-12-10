@@ -5,11 +5,12 @@ from ctypes import wintypes as W
 import json
 from pathlib import Path
 import subprocess
+import sys
 import time
 from uuid import uuid4
 
 from PIL import Image, ImageChops
-from verify_direct import USER32, capture, check, click, wait_until
+from verify_direct import USER32, capture, check, click, client_box, send_left_click, wait_until
 
 
 TITLE = "AGE Camera RenderQueue (PLAN-169)"
@@ -30,11 +31,47 @@ def focus(window):
     USER32.SetForegroundWindow(window)
     if USER32.GetForegroundWindow() == window:
         return
-    foreground = USER32.GetForegroundWindow()
+    # The legacy daemon can open its window behind the current foreground app.
+    # Activate its non-client caption with native input before clicking the button.
+    USER32.SetWindowPos.argtypes = [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT]
+    USER32.SetWindowPos.restype = W.BOOL
+    USER32.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    USER32.GetWindowRect.restype = W.BOOL
+    show_without_moving = 0x43  # SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE
+    check(USER32.SetWindowPos(window, W.HWND(-1), 0, 0, 0, 0, show_without_moving))
+    try:
+        frame = W.RECT()
+        check(USER32.GetWindowRect(window, C.byref(frame)))
+        left, top, right, _ = client_box(window)
+        if frame.top < top:
+            caption = W.POINT((left + right) // 2, (frame.top + top) // 2)
+            send_left_click(window, caption)
+        if USER32.GetForegroundWindow() == window:
+            return
+    finally:
+        check(USER32.SetWindowPos(window, W.HWND(-2), 0, 0, 0, 0, show_without_moving))
+    raise RuntimeError(f"Could not focus AGE window, foreground is {window_title(USER32.GetForegroundWindow())!r}")
+
+
+def window_title(window):
     title = C.create_unicode_buffer(256)
     USER32.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
-    USER32.GetWindowTextW(foreground, title, len(title))
-    raise RuntimeError(f"Could not focus AGE window, foreground is {title.value!r}")
+    USER32.GetWindowTextW(window, title, len(title))
+    return title.value
+
+
+def use_square_test_corners(window):
+    if sys.getwindowsversion().build < 22000:
+        return
+    # Rounded DWM corners sample the desktop behind the client screenshot.
+    # Change the chrome only on the independently owned, short-lived test window.
+    set_attribute = C.WinDLL("dwmapi").DwmSetWindowAttribute
+    set_attribute.argtypes = [W.HWND, W.DWORD, C.c_void_p, W.DWORD]
+    set_attribute.restype = C.c_long
+    dont_round = C.c_int(1)
+    result = set_attribute(window, 33, C.byref(dont_round), C.sizeof(dont_round))
+    if result != 0:
+        raise RuntimeError(f"could not disable test-window DWM rounding: {result & 0xffffffff:#010x}")
 
 
 def visible_windows(pid):
@@ -54,6 +91,14 @@ def visible_windows(pid):
 
     check(USER32.EnumWindows(collect, 0))
     return found
+
+
+def camera_window(worker):
+    return wait_until(
+        worker,
+        lambda: next((h for h in visible_windows(worker.pid) if window_title(h) == TITLE), None),
+        "visible camera window",
+    )
 
 
 def changed(before, after):
@@ -78,7 +123,7 @@ def run(exe, source, output, mode, pipe=None):
             a = wait_until(host, lambda: read(output / "frame-0.json"), "initial AGE frame")
             owner = client if client is not None else host
             observed = wait_until(owner, lambda: read(output / "application-0.json"), "initial app state")
-            candidate = check(USER32.FindWindowW(None, TITLE))
+            candidate = camera_window(host)
             verify_pid(candidate, host.pid)
             window = candidate
             if observed["pid"] != owner.pid or a["pid"] != host.pid:
@@ -91,6 +136,7 @@ def run(exe, source, output, mode, pipe=None):
                 host.wait(3)
                 window = None
             else:
+                use_square_test_corners(window)
                 focus(window)
                 time.sleep(0.12)
                 before = capture(window, output / "frame-0-window.png")
@@ -161,7 +207,7 @@ def legacy(exe, source, output, mode):
             else:
                 log = output / "host.log"
                 wait_until(host, lambda: "first frame" in log.read_text(encoding="utf-8"), "legacy UI frame")
-                candidate = check(USER32.FindWindowW(None, TITLE))
+                candidate = camera_window(host)
                 verify_pid(candidate, host.pid)
                 window = candidate
                 focus(window)
@@ -203,18 +249,10 @@ def compare(direct, rq):
         before = Image.open(direct / f"frame-{pose}-window.png").convert("RGB")
         after = Image.open(rq / f"frame-{pose}-window.png").convert("RGB")
         difference = ImageChops.difference(before, after)
-        width, height = difference.size
-        # T-01 same-binary repetitions observed 9 system-edge pixels here.
-        outside_edge = changed(before.crop((0, 0, width, height - 12)),
-                               after.crop((0, 0, width, height - 12)))
-        outside_edge += changed(before.crop((3, height - 12, width, height)),
-                                after.crop((3, height - 12, width, height)))
-        system_edge = changed(before.crop((0, height - 12, 3, height)),
-                              after.crop((0, height - 12, 3, height)))
         difference.save(rq / f"direct-rq-diff-{pose}.png")
-        if outside_edge or system_edge > 9:
-            raise AssertionError(f"pose {pose} pixel mismatch: {outside_edge} interior, {system_edge} system-edge")
-        print(f"pose {pose}: matching commands, scene and client pixels ({system_edge} system-edge pixels)")
+        if difference.getbbox():
+            raise AssertionError(f"pose {pose}: {changed(before, after)} client pixels differ")
+        print(f"pose {pose}: matching commands, scene and exact client pixels")
 
 
 if __name__ == "__main__":

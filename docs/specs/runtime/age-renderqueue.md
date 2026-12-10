@@ -23,4 +23,14 @@ cargo build --locked -p auto-ui-runtime --features age-renderqueue --example age
 
 同一个二进制可运行 `direct <camera.at> <证据目录>`、`host <私有管道名> <证据目录>` 和 `client <camera.at> <证据目录> <私有管道名>`。宿主与客户端使用同一独立管道名。样例与 Windows 验收脚本位于 `crates/autographics-auto-driver/tests/fixtures/plan169/`；脚本消费预先构建的二进制，在正常 Windows 桌面上投递真实鼠标输入。
 
-验收需要 direct 和 RQ 的 AV 相机状态、归一后命令、3D 目标及窗口客户区画面对照。断开输入回传和阻止相机重放是分别运行的负控。真实 Windows 验收结果、支持边界和证据版本记在 PLAN-169。
+脚本依赖 Python 和 Pillow。用同一个二进制、源文件和桌面环境执行对照，每个证据目录由脚本创建。
+
+```powershell
+$fixture = 'crates/autographics-auto-driver/tests/fixtures/plan169'
+$exe = 'target/debug/examples/age_renderqueue.exe'
+python "$fixture/verify_rq.py" run $exe "$fixture/camera.at" evidence/direct direct
+python "$fixture/verify_rq.py" run $exe "$fixture/camera.at" evidence/rq rq
+python "$fixture/verify_rq.py" compare evidence/direct evidence/rq
+```
+
+对照要求 AV 相机状态、归一化命令、3D 与整帧 GPU 目标及两张前台客户区截图一致。Windows 11 验收仅在测试窗口关闭 DWM 圆角，避免截图采样窗后桌面，客户区对照逐像素比较。断开输入回传和阻止相机重放是分别运行的负控。真实 Windows 验收结果、支持边界和证据版本记在 PLAN-169。

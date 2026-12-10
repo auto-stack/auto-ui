@@ -89,12 +89,18 @@ def click(window, state):
     point = W.POINT(left + round((x + width / 2) * scale),
                     top + round((y + height / 2) * scale))
     USER32.SetForegroundWindow(window)
-    if USER32.GetForegroundWindow() != window or USER32.WindowFromPoint(point) != window:
-        raise RuntimeError("camera button is not in the focused, unobstructed reference window")
+    if USER32.GetForegroundWindow() != window:
+        raise RuntimeError("camera button is not in the focused reference window")
+    send_left_click(window, point)
+
+
+def send_left_click(window, point):
     original = W.POINT()
     check(USER32.GetCursorPos(C.byref(original)))
     check(USER32.SetCursorPos(point.x, point.y))
     try:
+        if USER32.WindowFromPoint(point) != window:
+            raise RuntimeError("click target is obscured or belongs to another window")
         for flag in (0x0002, 0x0004):
             event = Input(0, MouseInput(0, 0, 0, flag, 0, 0))
             check(USER32.SendInput(1, C.byref(event), C.sizeof(event)))
