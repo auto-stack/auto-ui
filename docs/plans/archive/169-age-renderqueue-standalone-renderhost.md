@@ -8,7 +8,7 @@ author: [Codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 7
+current_step: 8
 total_steps: 8
 depends_on: [auto-ui/PLAN-054, auto-ui/PLAN-062, auto-ui/PLAN-063]
 supersedes_spec_components: []
@@ -110,7 +110,7 @@ Rust、现有 `desktop_protocol` 与 Windows 管道／共享内存、ACE AV、Ic
 - [x] **T-05｜owner_stage: work｜依赖 T-03/T-04｜AC-01～04**。V-01～04 工作门通过。Windows 前台真实点击、direct／RQ／同管道重开画面对照、输入和相机负控、回收及旧宿主兼容证据见 §9 的 `final-123537`。
 - [x] **T-06｜owner_stage: work｜依赖 T-05｜AC-04**。冻结复跑脚本、样本、SD-01/02 正文与验收指纹。工作树提交 `09a841b8`，候选二进制和执行分母见 §9，交独立复审 T-07。
 - [x] **T-07｜owner_stage: review｜依赖 T-06｜AC-05**。独立复审通过，绑定 `39e39cb7`，真实 Windows 对照、负控与规范增量复验结果见 §9。
-- [ ] **T-08｜owner_stage: merge｜依赖 T-07｜AC-06**。核对落地代码和正式规范，按实际界面向 Track A／B2 交接，完成索引、归档和实施树清理。
+- [x] **T-08｜owner_stage: merge｜依赖 T-07｜AC-06**。主干落位、规范核对、路线与索引更新、归档及受保护的工作树清理完成。收据见 §9。
 
 ## 9. 复审记录
 
@@ -167,6 +167,8 @@ Rust、现有 `desktop_protocol` 与 Windows 管道／共享内存、ACE AV、Ic
 **可复跑身份。** 预构建、源码和逐项脚本见 §6 与 [正式规范](../../specs/runtime/age-renderqueue.md)。最终二进制 SHA-256 `49ec88a8ccc19c52931c4f1288d0bd96f9abf3ad479046cbc7116f0c8a51f689`，样本 `a565628dd6b12142c6ddd8c62579ec16072020a7682d5b84b4b6cf9145d9dc27`。客户区 700×560、缩放 1.75。三路点击前 PNG 均为 `67cb1ecbc9bfb0edd49bd500e9bf2f71a64f2fd4991fd78213dc0dec3a35c4fb`，点击后均为 `6c238e03fac80a4fda28b5f495da7e9fa9c52846bbc8793f1b9a5ab88aa9f612`。规范化命令 SHA-256 分别为 `01e03df3b1b8c33e58b2ba9169d52ff48eace27cea3e33e81917b1a5e830e987` 与 `9a8400fcbb0e142488ae15b3c044cc0ffc3dbf1a8c0f5971b23199bf36ea20d0`。
 
 2026-12-10 · stage: merge · PLAN-169 r1 · outcome: cleanup_pending。已核对候选和当前主干、\`git merge --ff-only\` 落位 \`39e39cb7761c937a4a6a9a4e04bd7afbc54d4a0e\`。正式规范回读 blob \`372d63b7e35844597c8a338ef801865f1a8da8c7\`。主检出 \`master-smoke-132422\` 复跑 direct、RQ 和像素对照全部通过，2.244015／2.058452／0.177962 s。两姿态 0 像素差，3D 区各变化 11,766 像素。设计、路线和索引已更新，归档后执行 guard 与暂存清理。[交付报告](../../reports/169-age-renderqueue-standalone-renderhost.md)
+
+2026-12-10 · stage: merge · PLAN-169 r1 · outcome: pass · AC-06。归档提交 `02942e0f270674dfd1b695830f83a78d08418b34` 位于 `master`，交付提交 `39e39cb7` 可从主干到达。对 AutoUI 实施树及 AutoLang、AutoWeb、AutoDown 只读依赖树核对提交、主干祖先、干净工作区、绝对路径和新的 `wt-guard` 结果后，移除四个工作树、实施分支和空组目录，并解除本会话的工作树附件。证据摘要入档后清除 PLAN-169 暂存目录，实测 46,499 个文件、27,741,525,116 字节。注册表与 Git 工作树清单均已核对。主检出其他计划的工作留在各自未提交内容中。[交付报告](../../reports/169-age-renderqueue-standalone-renderhost.md)
 
 ## 10. 待澄清事项
 
