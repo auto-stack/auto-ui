@@ -21,6 +21,7 @@ pub struct GpuMesh {
     pub texture: Option<std::sync::Arc<crate::renderer::sprite::SpriteTexture>>,
     pub(super) texture_bind_group: Option<wgpu::BindGroup>,
     pub(super) double_sided: bool,
+    pub(super) has_uv: bool,
     pub device_ordinal: Option<u64>,
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
@@ -68,7 +69,7 @@ impl MeshStore {
         model: &ModelData,
         mesh_index: usize,
     ) -> Result<(String, u32), RendererError> {
-        self.get_or_upload_indexed(gpu, model, mesh_index, false)
+        self.get_or_upload_indexed(gpu, model, mesh_index, false, false)
     }
 
     pub fn get_or_upload_scene(
@@ -77,7 +78,18 @@ impl MeshStore {
         model: &ModelData,
         mesh_index: usize,
     ) -> Result<(String, u32), RendererError> {
-        self.get_or_upload_indexed(gpu, model, mesh_index, true)
+        self.get_or_upload_indexed(gpu, model, mesh_index, true, false)
+    }
+
+    /// Upload a scene mesh retaining UV0 vertex coordinates even when `visual.image`
+    /// is absent so W1-3 multi-channel PBR maps (`normal_map`/`albedo_map`/...) sample UV0.
+    pub fn get_or_upload_scene_with_uv(
+        &mut self,
+        gpu: &GpuDevice,
+        model: &ModelData,
+        mesh_index: usize,
+    ) -> Result<(String, u32), RendererError> {
+        self.get_or_upload_indexed(gpu, model, mesh_index, true, true)
     }
 
     fn get_or_upload_indexed(
@@ -86,6 +98,7 @@ impl MeshStore {
         model: &ModelData,
         mesh_index: usize,
         allow_u32: bool,
+        force_uv: bool,
     ) -> Result<(String, u32), RendererError> {
         // Resource-key misses must not bypass the host generation check.
         // Native handles from separate wgpu Instances can compare equal;
@@ -102,7 +115,12 @@ impl MeshStore {
         self.device_ordinal = Some(gpu.token().ordinal);
         let mesh = model.meshes.get(mesh_index)
             .ok_or_else(|| RendererError::ReportIo("mesh index".into()))?;
-        let key = (model.source_sha256.clone(), mesh.name.clone());
+        let key_name = if force_uv {
+            format!("{}#uv", mesh.name)
+        } else {
+            mesh.name.clone()
+        };
+        let key = (model.source_sha256.clone(), key_name.clone());
         if let Some(existing) = self.meshes.get(&key) {
             if !allow_u32 && existing.index_format == wgpu::IndexFormat::Uint32 {
                 return Err(RendererError::ReportIo(format!("mesh '{}' exceeds u16 index range", mesh.name)));
@@ -112,10 +130,17 @@ impl MeshStore {
             }
             return Ok((key.1.clone(), existing.index_count));
         }
-        let result = self.upload_indexed_with(gpu.device(), gpu.queue(), model, mesh_index, allow_u32)?;
-        std::sync::Arc::get_mut(self.meshes.get_mut(&key).unwrap())
-            .unwrap()
-            .device_ordinal = Some(gpu.token().ordinal);
+        let result = self.upload_indexed_with(
+            gpu.device(),
+            gpu.queue(),
+            model,
+            mesh_index,
+            allow_u32,
+            force_uv,
+        )?;
+        if let Some(arc) = self.meshes.get_mut(&key).and_then(std::sync::Arc::get_mut) {
+            arc.device_ordinal = Some(gpu.token().ordinal);
+        }
         Ok(result)
     }
 
@@ -127,7 +152,7 @@ impl MeshStore {
         model: &ModelData,
         mesh_index: usize,
     ) -> Result<(String, u32), RendererError> {
-        self.upload_indexed_with(device, queue, model, mesh_index, false)
+        self.upload_indexed_with(device, queue, model, mesh_index, false, false)
     }
 
     fn upload_indexed_with(
@@ -137,6 +162,7 @@ impl MeshStore {
         model: &ModelData,
         mesh_index: usize,
         allow_u32: bool,
+        force_uv: bool,
     ) -> Result<(String, u32), RendererError> {
         if self.device.as_ref().is_some_and(|old| old != device) {
             return Err(RendererError::ReportIo(
@@ -158,19 +184,27 @@ impl MeshStore {
         {
             return Err(RendererError::ReportIo("invalid mesh geometry".into()));
         }
-        let key = (model.source_sha256.clone(), mesh.name.clone());
+        let key_name = if force_uv {
+            format!("{}#uv", mesh.name)
+        } else {
+            mesh.name.clone()
+        };
+        let key = (model.source_sha256.clone(), key_name.clone());
         if let Some(m) = self.meshes.get(&key) {
             if !allow_u32 && m.index_format == wgpu::IndexFormat::Uint32 {
                 return Err(RendererError::ReportIo(format!("mesh '{}' exceeds u16 index range", mesh.name)));
             }
-            return Ok((mesh.name.clone(), m.index_count));
+            return Ok((key_name, m.index_count));
         }
         let visual = mesh.visual.as_ref();
-        let textured = visual.is_some_and(|v| v.image.is_some());
+        let has_uv = force_uv || visual.is_some_and(|v| v.image.is_some());
         if visual.is_some_and(|v| {
             v.uv.len() != mesh.positions.len() || v.uv.iter().flatten().any(|n| !n.is_finite())
         }) {
             return Err(RendererError::ReportIo("invalid mesh UV".into()));
+        }
+        if has_uv && visual.is_none() {
+            return Err(RendererError::ReportIo("missing UV coordinates for textured upload".into()));
         }
         if let Some(image) = visual.and_then(|v| v.image.as_ref()) {
             if image.width == 0
@@ -188,13 +222,15 @@ impl MeshStore {
             }
         }
         let mut verts: Vec<f32> =
-            Vec::with_capacity(mesh.positions.len() * if textured { 12 } else { 10 });
+            Vec::with_capacity(mesh.positions.len() * if has_uv { 12 } else { 10 });
         for (i, p) in mesh.positions.iter().enumerate() {
             verts.extend_from_slice(p);
             verts.extend_from_slice(&mesh.normals[i]);
             verts.extend_from_slice(&mesh.material.base_color);
-            if textured {
-                verts.extend_from_slice(&visual.unwrap().uv[i]);
+            if has_uv {
+                if let Some(v) = visual {
+                    verts.extend_from_slice(&v.uv[i]);
+                }
             }
         }
         let (index_format, mut indices) = if mesh.indices.iter().any(|i| *i > u16::MAX as u32) {
@@ -296,6 +332,7 @@ impl MeshStore {
                 texture,
                 texture_bind_group,
                 double_sided: visual.is_some_and(|v| v.double_sided),
+                has_uv,
                 device_ordinal: None,
                 vertex_buf,
                 index_buf,
@@ -311,7 +348,7 @@ impl MeshStore {
                 "mesh preparation: {error}"
             )));
         }
-        Ok((mesh.name.clone(), index_count))
+        Ok((key_name, index_count))
     }
 
     pub fn get(&self, model_sha: &str, mesh_name: &str) -> Option<&GpuMesh> {
@@ -742,6 +779,7 @@ impl MeshPipeline {
             if self.lighting_env.is_none() {
                 let gpu_le = super::lighting_env::LightingEnvGpu::new(
                     gpu.device(),
+                    gpu.queue(),
                     self.target_format,
                     &self.texture_layout,
                 )?;
@@ -1644,6 +1682,7 @@ impl MeshPipeline {
             None => {
                 let gpu_le = super::lighting_env::LightingEnvGpu::new(
                     device,
+                    queue,
                     self.target_format,
                     &self.texture_layout,
                 )?;
@@ -1655,6 +1694,8 @@ impl MeshPipeline {
                 device,
                 queue,
                 view,
+                width,
+                height,
                 &depth_view,
                 clear,
                 camera_vp,

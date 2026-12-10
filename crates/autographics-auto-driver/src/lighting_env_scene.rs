@@ -2,6 +2,8 @@
 //! scenes through the shared 3D surface runtime and GPU LightingEnv pipeline.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use ace_av::age_package::{observe_lighting_env, ExecLimits, ObservedLightingEnvScene};
 use ace_core::source::age_component::ScenarioOp;
@@ -10,9 +12,11 @@ use agp::assets::ModelData;
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
 use agp::render3d::lighting_env::{
-    DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch, InstancedLitItem,
-    LightingEnvFrame, PointLightDef, SkyDef, SpotLightDef,
+    BlendMode, DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch,
+    InstancedLitItem, LightingEnvFrame, MaterialImage, MaterialMaps, PointLightDef, SkyDef,
+    SpotLightDef,
 };
+use agp::render3d::postfx::PostFxDef;
 use agp::render3d::pipeline::{MeshPipeline, MeshStore, Render3dStats};
 use agp::render3d::procedural::generate_primitive;
 use agp::render3d::{Camera3d, Projection};
@@ -24,7 +28,7 @@ use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
 #[derive(Clone)]
 struct ProjectedLightingEnv {
-    models: BTreeMap<(String, String), ModelData>,
+    models: BTreeMap<(String, String), (ModelData, bool)>,
     frame: LightingEnvFrame,
     view_proj: Mat4,
 }
@@ -51,6 +55,7 @@ pub struct LightingEnvSession {
     pixels: [f32; 2],
     default_eye: Vec3,
     default_vp: Mat4,
+    project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
 }
 
@@ -63,17 +68,78 @@ impl LightingEnvSession {
         default_eye: Vec3,
         default_vp: Mat4,
     ) -> Result<Self, String> {
-        let session = AgeSession::open_lighting_env_modules(modules, entry).map_err(join)?;
-        let projected = project(session.compiled(), None, pixels, default_eye, default_vp)?;
+        Self::mount_inner(
+            runtime,
+            modules,
+            entry,
+            None,
+            false,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    pub fn mount_materials_postfx(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::mount_inner(
+            runtime,
+            modules,
+            entry,
+            project_root,
+            true,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_inner(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        with_postfx_cap: bool,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let session = if with_postfx_cap {
+            AgeSession::open_materials_postfx_modules(modules, entry).map_err(join)?
+        } else {
+            AgeSession::open_lighting_env_modules(modules, entry).map_err(join)?
+        };
+        let projected = project(
+            session.compiled(),
+            None,
+            project_root.as_deref(),
+            pixels,
+            default_eye,
+            default_vp,
+        )?;
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
 
         let mut store = MeshStore::default();
         let before_rewrites = store.uploads.snapshot().buffer_rewrites;
-        for model in projected.models.values() {
-            store
-                .get_or_upload_scene(gpu, model, 0)
-                .map_err(|error| error.to_string())?;
+        for (model, needs_uv) in projected.models.values() {
+            if *needs_uv {
+                store
+                    .get_or_upload_scene_with_uv(gpu, model, 0)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                store
+                    .get_or_upload_scene(gpu, model, 0)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         let after_rewrites = store.uploads.snapshot().buffer_rewrites;
         let mesh_uploads = (after_rewrites.saturating_sub(before_rewrites) / 2) as u64;
@@ -117,6 +183,7 @@ impl LightingEnvSession {
             pixels,
             default_eye,
             default_vp,
+            project_root,
             current: projected,
         })
     }
@@ -152,6 +219,7 @@ impl LightingEnvSession {
         let pixels = self.pixels;
         let default_eye = self.default_eye;
         let default_vp = self.default_vp;
+        let root = self.project_root.as_deref();
         let (_, (projected, uploads)) = self
             .session
             .schedule_checked(
@@ -160,7 +228,7 @@ impl LightingEnvSession {
                     msg: message.into(),
                 }],
                 |compiled| {
-                    let candidate = project(compiled, time_override, pixels, default_eye, default_vp)
+                    let candidate = project(compiled, time_override, root, pixels, default_eye, default_vp)
                         .map_err(|e| vec![e])?;
                     let uploads = publish(runtime, self.surface, &candidate).map_err(|e| vec![e])?;
                     Ok((candidate, uploads))
@@ -196,6 +264,7 @@ impl LightingEnvSession {
         let candidate = project(
             self.session.compiled(),
             Some(next_elapsed),
+            self.project_root.as_deref(),
             self.pixels,
             self.default_eye,
             self.default_vp,
@@ -221,6 +290,7 @@ impl LightingEnvSession {
         let projected = project(
             &compiled,
             time_override,
+            self.project_root.as_deref(),
             self.pixels,
             self.default_eye,
             self.default_vp,
@@ -289,9 +359,77 @@ fn join(errors: Vec<String>) -> String {
     errors.join("\n")
 }
 
+fn load_material_image(
+    root: Option<&Path>,
+    rel: &str,
+    srgb: bool,
+) -> Result<MaterialImage, String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
+        return Err(format!(
+            "materials-postfx.path-escape: texture path '{rel}' escapes project root"
+        ));
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err(format!(
+            "materials-postfx.path-escape: texture path '{rel}' escapes project root"
+        ));
+    }
+    let root = root.ok_or_else(|| {
+        format!("materials-postfx.no-root: missing project root for texture '{rel}'")
+    })?;
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|e| format!("materials-postfx.no-root: {}: {e}", root.display()))?;
+    let candidate = canonical_root.join(rel_path);
+    let canonical_file = fs::canonicalize(&candidate)
+        .map_err(|e| format!("materials-postfx.io: {}: {e}", candidate.display()))?;
+    if !canonical_file.starts_with(&canonical_root) {
+        return Err(format!(
+            "materials-postfx.path-escape: texture path '{rel}' escapes project root"
+        ));
+    }
+    let bytes = fs::read(&canonical_file)
+        .map_err(|e| format!("materials-postfx.io: {}: {e}", canonical_file.display()))?;
+    MaterialImage::from_png_bytes(&bytes, srgb)
+        .map_err(|e| format!("materials-postfx.image: {}: {e}", canonical_file.display()))
+}
+
+fn project_material_maps(
+    root: Option<&Path>,
+    albedo_map: Option<&str>,
+    normal_map: Option<&str>,
+    roughness_map: Option<&str>,
+    metallic_map: Option<&str>,
+    emissive_map: Option<&str>,
+) -> Result<MaterialMaps, String> {
+    Ok(MaterialMaps {
+        albedo: albedo_map
+            .map(|p| load_material_image(root, p, true))
+            .transpose()?,
+        normal: normal_map
+            .map(|p| load_material_image(root, p, false))
+            .transpose()?,
+        roughness: roughness_map
+            .map(|p| load_material_image(root, p, false))
+            .transpose()?,
+        metallic: metallic_map
+            .map(|p| load_material_image(root, p, false))
+            .transpose()?,
+        emissive: emissive_map
+            .map(|p| load_material_image(root, p, true))
+            .transpose()?,
+    })
+}
+
 fn project(
     compiled: &AgePackageCompilation,
     time_override: Option<f32>,
+    project_root: Option<&Path>,
     pixels: [f32; 2],
     default_eye: Vec3,
     default_vp: Mat4,
@@ -307,8 +445,22 @@ fn project(
         for prim in &proc_scene.primitives {
             let spec = spec_from_observed(&prim.spec)?;
             let model = generate_primitive(&spec).map_err(|e| e.to_string())?;
-            let key = (model.source_sha256.clone(), model.meshes[0].name.clone());
-            models.entry(key.clone()).or_insert(model);
+            let maps = project_material_maps(
+                project_root,
+                prim.albedo_map.as_deref(),
+                prim.normal_map.as_deref(),
+                prim.roughness_map.as_deref(),
+                prim.metallic_map.as_deref(),
+                prim.emissive_map.as_deref(),
+            )?;
+            let needs_uv = !maps.is_empty();
+            let mesh_name = if needs_uv {
+                format!("{}#uv", model.meshes[0].name)
+            } else {
+                model.meshes[0].name.clone()
+            };
+            let key = (model.source_sha256.clone(), mesh_name);
+            models.entry(key.clone()).or_insert((model, needs_uv));
 
             let rot = Quat::from_euler(
                 EulerRot::XYZ,
@@ -323,20 +475,40 @@ fn project(
             );
             let item = InstancedLitItem::admit(
                 matrix,
-                [prim.color[0], prim.color[1], prim.color[2], 1.0],
+                [prim.color[0], prim.color[1], prim.color[2], prim.opacity],
                 prim.metallic,
                 prim.roughness,
                 prim.emissive,
             )
+            .and_then(|it| it.with_normal_scale(prim.normal_scale))
             .map_err(|e| e.to_string())?;
-            batches.push(InstancedLitBatch::admit(key, vec![item]).map_err(|e| e.to_string())?);
+            let blending = BlendMode::parse(&prim.blending).map_err(|e| e.to_string())?;
+            batches.push(
+                InstancedLitBatch::admit(key, vec![item])
+                    .map_err(|e| e.to_string())?
+                    .with_material(prim.transparent, blending, maps),
+            );
         }
 
         for inst in &proc_scene.instanced {
             let spec = spec_from_observed(&inst.spec)?;
             let model = generate_primitive(&spec).map_err(|e| e.to_string())?;
-            let key = (model.source_sha256.clone(), model.meshes[0].name.clone());
-            models.entry(key.clone()).or_insert(model);
+            let maps = project_material_maps(
+                project_root,
+                inst.albedo_map.as_deref(),
+                inst.normal_map.as_deref(),
+                inst.roughness_map.as_deref(),
+                inst.metallic_map.as_deref(),
+                inst.emissive_map.as_deref(),
+            )?;
+            let needs_uv = !maps.is_empty();
+            let mesh_name = if needs_uv {
+                format!("{}#uv", model.meshes[0].name)
+            } else {
+                model.meshes[0].name.clone()
+            };
+            let key = (model.source_sha256.clone(), mesh_name);
+            models.entry(key.clone()).or_insert((model, needs_uv));
 
             let mut items = Vec::with_capacity(inst.count);
             for (m_cols, c) in inst.transforms.iter().zip(inst.colors.iter()) {
@@ -344,15 +516,21 @@ fn project(
                 items.push(
                     InstancedLitItem::admit(
                         mat,
-                        [c[0], c[1], c[2], 1.0],
+                        [c[0], c[1], c[2], inst.opacity],
                         inst.metallic,
                         inst.roughness,
                         inst.emissive,
                     )
+                    .and_then(|it| it.with_normal_scale(inst.normal_scale))
                     .map_err(|e| e.to_string())?,
                 );
             }
-            batches.push(InstancedLitBatch::admit(key, items).map_err(|e| e.to_string())?);
+            let blending = BlendMode::parse(&inst.blending).map_err(|e| e.to_string())?;
+            batches.push(
+                InstancedLitBatch::admit(key, items)
+                    .map_err(|e| e.to_string())?
+                    .with_material(inst.transparent, blending, maps),
+            );
         }
     }
 
@@ -464,6 +642,22 @@ fn project(
         .transpose()
         .map_err(|e| e.to_string())?;
 
+    let postfx = observed
+        .postfx
+        .as_ref()
+        .map(|p| {
+            PostFxDef::admit(
+                &p.tonemapping,
+                p.exposure,
+                p.bloom_enabled,
+                p.bloom_threshold,
+                p.bloom_strength,
+                p.bloom_radius,
+            )
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
     let frame = LightingEnvFrame::admit(
         eye_pos,
         Some(view_proj),
@@ -476,7 +670,8 @@ fn project(
         fog,
         batches,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .with_postfx(postfx);
 
     Ok(ProjectedLightingEnv {
         models,
@@ -495,11 +690,17 @@ fn publish(
             let mut next_store = scene.store.staged();
             let before_rewrites = next_store.uploads.snapshot().buffer_rewrites;
             let mut active_shas = BTreeSet::new();
-            for ((sha, _), model) in &candidate.models {
+            for ((sha, _), (model, needs_uv)) in &candidate.models {
                 active_shas.insert(sha.as_str());
-                next_store
-                    .get_or_upload_scene(gpu, model, 0)
-                    .map_err(|error| error.to_string())?;
+                if *needs_uv {
+                    next_store
+                        .get_or_upload_scene_with_uv(gpu, model, 0)
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    next_store
+                        .get_or_upload_scene(gpu, model, 0)
+                        .map_err(|error| error.to_string())?;
+                }
             }
             let after_rewrites = next_store.uploads.snapshot().buffer_rewrites;
             next_store.retain_models(|sha| active_shas.contains(sha));

@@ -57,7 +57,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -65,7 +65,8 @@ fn run() -> Result<(), String> {
     let clips = options.first().is_some_and(|arg| arg == "--clips");
     let instancing = options.first().is_some_and(|arg| arg == "--instancing");
     let lighting_env = options.first().is_some_and(|arg| arg == "--lighting-env");
-    let options = &options[usize::from(pbr || clips || instancing || lighting_env)..];
+    let postfx = options.first().is_some_and(|arg| arg == "--postfx");
+    let options = &options[usize::from(pbr || clips || instancing || lighting_env || postfx)..];
     enum BackendInput {
         Ac { prebuilt: bool, directory: PathBuf },
         A2r { prebuilt: bool, directory: PathBuf },
@@ -114,7 +115,7 @@ fn run() -> Result<(), String> {
                     .ok_or("scene action argument must be UTF-8")?;
                 actions.push(Action::Send(value));
             }
-            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env => {
+            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env || postfx => {
                 let value = value
                     .to_str()
                     .ok_or("scene action argument must be UTF-8")?;
@@ -135,6 +136,53 @@ fn run() -> Result<(), String> {
     }
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
+
+    if postfx {
+        if backend_input.is_some() {
+            return Err(
+                "postfx.backend-unsupported: W1-3 --postfx currently supports AV backend; AC/A2R parity lands at Wave 1 closing gate"
+                    .into(),
+            );
+        }
+        let modules = load_instancing_modules(&project)?;
+        let tex_root = if project.file_name().and_then(|s| s.to_str()) == Some("src")
+            && !project.join("textures").is_dir()
+        {
+            project
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| project.clone())
+        } else {
+            project.clone()
+        };
+        let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
+        let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
+        let mut scene = LightingEnvSession::mount_materials_postfx(
+            &mut runtime,
+            &modules,
+            "main",
+            Some(tex_root),
+            [480.0, 320.0],
+            DEFAULT_EYE,
+            default_instancing_view_proj(),
+        )?;
+        for action in actions {
+            match action {
+                Action::Send(message) => scene.send(&mut runtime, message)?,
+                Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
+                Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
+            }
+        }
+        return finish_av_scene_player(
+            &mut runtime,
+            scene.surface(),
+            scene.mesh_uploads(),
+            "postfx",
+            &output,
+            stats_json.as_ref(),
+            |rt| scene.close(rt),
+        );
+    }
 
     if lighting_env {
         if backend_input.is_some() {

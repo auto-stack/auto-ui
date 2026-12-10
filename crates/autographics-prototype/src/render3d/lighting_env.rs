@@ -4,9 +4,12 @@
 use crate::renderer::error::RendererError;
 use crate::renderer::UploadCounters;
 use glam::{Mat4, Vec3};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 use super::instancing::{MAX_INSTANCED_BATCH, MAX_SURFACE_INSTANCES};
 use super::pipeline::{MeshStore, Render3dStats};
+use super::postfx::{PostFxDef, PostFxGpu, HDR_FORMAT};
 
 pub const MAX_DIR_LIGHTS: usize = 4;
 pub const MAX_POINT_LIGHTS: usize = 16;
@@ -20,6 +23,7 @@ pub enum LightingEnvError {
     Invalid(&'static str),
     Budget(&'static str),
     MissingMesh(String),
+    Shader(String),
 }
 
 impl std::fmt::Display for LightingEnvError {
@@ -28,6 +32,7 @@ impl std::fmt::Display for LightingEnvError {
             Self::Invalid(msg) => write!(out, "invalid lighting-env input: {msg}"),
             Self::Budget(msg) => write!(out, "lighting-env budget exceeded: {msg}"),
             Self::MissingMesh(key) => write!(out, "missing mesh in store: {key}"),
+            Self::Shader(msg) => write!(out, "lighting-env shader error: {msg}"),
         }
     }
 }
@@ -380,6 +385,143 @@ impl FogDef {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BlendMode {
+    #[default]
+    Opaque = 0,
+    Normal = 1,
+    Additive = 2,
+    Multiply = 3,
+}
+
+impl BlendMode {
+    pub fn parse(mode: &str) -> Result<Self, LightingEnvError> {
+        match mode {
+            "opaque" => Ok(Self::Opaque),
+            "normal" => Ok(Self::Normal),
+            "additive" => Ok(Self::Additive),
+            "multiply" => Ok(Self::Multiply),
+            _ => Err(LightingEnvError::Invalid(
+                "blending must be opaque, normal, additive, or multiply",
+            )),
+        }
+    }
+
+    pub fn is_blended(self) -> bool {
+        self != Self::Opaque
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub srgb: bool,
+    pub sha256: String,
+}
+
+impl MaterialImage {
+    pub fn admit(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        srgb: bool,
+    ) -> Result<Self, LightingEnvError> {
+        if width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return Err(LightingEnvError::Invalid(
+                "material texture dimensions must be in 1..=2048",
+            ));
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if expected != Some(rgba.len()) {
+            return Err(LightingEnvError::Invalid("material texture RGBA payload length mismatch"));
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(width.to_le_bytes());
+        hasher.update(height.to_le_bytes());
+        hasher.update([u8::from(srgb)]);
+        hasher.update(&rgba);
+        let sha256 = format!("{:x}", hasher.finalize());
+        Ok(Self {
+            width,
+            height,
+            rgba,
+            srgb,
+            sha256,
+        })
+    }
+
+    pub fn from_png_bytes(bytes: &[u8], srgb: bool) -> Result<Self, LightingEnvError> {
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .map_err(|_| LightingEnvError::Invalid("material texture PNG decode failed"))?;
+        let rgba = img.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        Self::admit(width, height, rgba.into_raw(), srgb)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialMaps {
+    pub albedo: Option<MaterialImage>,
+    pub normal: Option<MaterialImage>,
+    pub roughness: Option<MaterialImage>,
+    pub metallic: Option<MaterialImage>,
+    pub emissive: Option<MaterialImage>,
+}
+
+impl MaterialMaps {
+    pub fn is_empty(&self) -> bool {
+        self.albedo.is_none()
+            && self.normal.is_none()
+            && self.roughness.is_none()
+            && self.metallic.is_none()
+            && self.emissive.is_none()
+    }
+
+    fn flags(&self, blending: BlendMode) -> u32 {
+        let mut f = 0u32;
+        if self.albedo.is_some() {
+            f |= 1;
+        }
+        if self.normal.is_some() {
+            f |= 2;
+        }
+        if self.roughness.is_some() {
+            f |= 4;
+        }
+        if self.metallic.is_some() {
+            f |= 8;
+        }
+        if self.emissive.is_some() {
+            f |= 16;
+        }
+        if blending == BlendMode::Multiply {
+            f |= 32;
+        }
+        f
+    }
+
+    fn cache_key(&self) -> String {
+        fn slot(img: &Option<MaterialImage>) -> &str {
+            match img {
+                Some(i) => i.sha256.as_str(),
+                None => "-",
+            }
+        }
+        format!(
+            "{}:{}:{}:{}:{}",
+            slot(&self.albedo),
+            slot(&self.normal),
+            slot(&self.roughness),
+            slot(&self.metallic),
+            slot(&self.emissive)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstancedLitItem {
     pub model: Mat4,
@@ -387,6 +529,7 @@ pub struct InstancedLitItem {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
+    pub normal_scale: f32,
 }
 
 impl InstancedLitItem {
@@ -419,7 +562,16 @@ impl InstancedLitItem {
             metallic,
             roughness,
             emissive,
+            normal_scale: 1.0,
         })
+    }
+
+    pub fn with_normal_scale(mut self, normal_scale: f32) -> Result<Self, LightingEnvError> {
+        if !normal_scale.is_finite() || !(0.0..=4.0).contains(&normal_scale) {
+            return Err(LightingEnvError::Invalid("normal_scale must be in [0, 4]"));
+        }
+        self.normal_scale = normal_scale;
+        Ok(self)
     }
 }
 
@@ -427,6 +579,9 @@ impl InstancedLitItem {
 pub struct InstancedLitBatch {
     pub mesh: (String, String),
     pub items: Vec<InstancedLitItem>,
+    pub transparent: bool,
+    pub blending: BlendMode,
+    pub maps: MaterialMaps,
 }
 
 impl InstancedLitBatch {
@@ -440,7 +595,29 @@ impl InstancedLitBatch {
         if items.len() > MAX_INSTANCED_BATCH {
             return Err(LightingEnvError::Budget("instanced batch exceeds 16384 instances"));
         }
-        Ok(Self { mesh, items })
+        Ok(Self {
+            mesh,
+            items,
+            transparent: false,
+            blending: BlendMode::Opaque,
+            maps: MaterialMaps::default(),
+        })
+    }
+
+    pub fn with_material(
+        mut self,
+        transparent: bool,
+        blending: BlendMode,
+        maps: MaterialMaps,
+    ) -> Self {
+        self.transparent = transparent || blending.is_blended();
+        self.blending = if self.transparent && blending == BlendMode::Opaque {
+            BlendMode::Normal
+        } else {
+            blending
+        };
+        self.maps = maps;
+        self
     }
 }
 
@@ -457,6 +634,7 @@ pub struct LightingEnvFrame {
     pub fog: Option<FogDef>,
     pub batches: Vec<InstancedLitBatch>,
     pub total_instances: usize,
+    pub postfx: Option<PostFxDef>,
 }
 
 impl LightingEnvFrame {
@@ -515,25 +693,50 @@ impl LightingEnvFrame {
             fog,
             batches,
             total_instances: total,
+            postfx: None,
         })
+    }
+
+    pub fn with_postfx(mut self, postfx: Option<PostFxDef>) -> Self {
+        self.postfx = postfx;
+        self
     }
 }
 
 pub(super) struct LightingEnvGpu {
+    present_format: wgpu::TextureFormat,
     pipelines: [wgpu::RenderPipeline; 4],
     sky_pipeline: wgpu::RenderPipeline,
+    hdr_sky_pipeline: Option<wgpu::RenderPipeline>,
+    maps_pipelines: HashMap<(bool, u8, bool, bool), wgpu::RenderPipeline>,
+    shader: wgpu::ShaderModule,
+    sky_shader: wgpu::ShaderModule,
     scene_layout: wgpu::BindGroupLayout,
+    sky_layout: wgpu::BindGroupLayout,
+    _empty_layout: wgpu::BindGroupLayout,
+    empty_bg: wgpu::BindGroup,
+    maps_layout: wgpu::BindGroupLayout,
+    maps_pipeline_layout: wgpu::PipelineLayout,
+    mat_sampler: wgpu::Sampler,
+    _neutral_white_tex: wgpu::Texture,
+    neutral_white_view: wgpu::TextureView,
+    _neutral_normal_tex: wgpu::Texture,
+    neutral_normal_view: wgpu::TextureView,
+    neutral_bg: wgpu::BindGroup,
+    material_bgs: HashMap<String, (wgpu::BindGroup, Vec<wgpu::Texture>, u64)>,
     bind_group: wgpu::BindGroup,
     sky_bind_group: wgpu::BindGroup,
     uniform_buf: wgpu::Buffer,
     sky_uniform_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
     instance_capacity: usize,
+    postfx: Option<PostFxGpu>,
 }
 
 impl LightingEnvGpu {
     pub(super) fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         target: wgpu::TextureFormat,
         texture_layout: &wgpu::BindGroupLayout,
     ) -> Result<Self, RendererError> {
@@ -629,6 +832,58 @@ impl LightingEnvGpu {
             bind_group_layouts: &[&sky_layout],
             push_constant_ranges: &[],
         });
+        let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("agp3d lighting env empty bgl"),
+            entries: &[],
+        });
+        let empty_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("agp3d lighting env empty bg"),
+            layout: &empty_layout,
+            entries: &[],
+        });
+        let maps_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("agp3d pbr maps bgl"),
+            entries: &[
+                tex_bgl_entry(0),
+                tex_bgl_entry(1),
+                tex_bgl_entry(2),
+                tex_bgl_entry(3),
+                tex_bgl_entry(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let maps_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("agp3d lighting env maps layout"),
+            bind_group_layouts: &[&scene_layout, &empty_layout, &maps_layout],
+            push_constant_ranges: &[],
+        });
+        let mat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("agp3d pbr map sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let neutral_white_tex = create_solid_texture(device, queue, "agp3d neutral white", [255, 255, 255, 255], false);
+        let neutral_white_view = neutral_white_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let neutral_normal_tex = create_solid_texture(device, queue, "agp3d neutral normal", [128, 128, 255, 255], false);
+        let neutral_normal_view = neutral_normal_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let neutral_bg = make_maps_bg(
+            device,
+            &maps_layout,
+            &neutral_white_view,
+            &neutral_normal_view,
+            &neutral_white_view,
+            &neutral_white_view,
+            &neutral_white_view,
+            &mat_sampler,
+        );
 
         let attrs = [
             wgpu::VertexAttribute {
@@ -739,20 +994,288 @@ impl LightingEnvGpu {
         }
 
         Ok(Self {
+            present_format: target,
             pipelines,
             sky_pipeline,
+            hdr_sky_pipeline: None,
+            maps_pipelines: HashMap::new(),
+            shader,
+            sky_shader,
             scene_layout,
+            sky_layout,
+            _empty_layout: empty_layout,
+            empty_bg,
+            maps_layout,
+            maps_pipeline_layout,
+            mat_sampler,
+            _neutral_white_tex: neutral_white_tex,
+            neutral_white_view,
+            _neutral_normal_tex: neutral_normal_tex,
+            neutral_normal_view,
+            neutral_bg,
+            material_bgs: HashMap::new(),
             bind_group,
             sky_bind_group,
             uniform_buf,
             sky_uniform_buf,
             instance_buf,
             instance_capacity: initial_cap,
+            postfx: None,
         })
     }
 
     pub(super) fn buffer_bytes(&self) -> u64 {
-        self.uniform_buf.size() + self.sky_uniform_buf.size() + self.instance_buf.size()
+        let maps_bytes: u64 = self.material_bgs.values().map(|(_, _, b)| *b).sum();
+        let pf_bytes = self.postfx.as_ref().map_or(0, PostFxGpu::buffer_bytes);
+        self.uniform_buf.size()
+            + self.sky_uniform_buf.size()
+            + self.instance_buf.size()
+            + maps_bytes
+            + pf_bytes
+    }
+
+    fn ensure_maps_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        hdr: bool,
+        blend: BlendMode,
+        double_sided: bool,
+        has_uv: bool,
+    ) -> Result<(), LightingEnvError> {
+        let key = (hdr, blend as u8, double_sided, has_uv);
+        if self.maps_pipelines.contains_key(&key) {
+            return Ok(());
+        }
+        let target_fmt = if hdr { HDR_FORMAT } else { self.present_format };
+        let blend_state = match blend {
+            BlendMode::Opaque => None,
+            BlendMode::Normal => Some(wgpu::BlendState::ALPHA_BLENDING),
+            BlendMode::Additive => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Max,
+                },
+            }),
+            BlendMode::Multiply => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            }),
+        };
+        let attrs = [
+            wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 12,
+                shader_location: 1,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 24,
+                shader_location: 2,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 40,
+                shader_location: 3,
+                format: wgpu::VertexFormat::Float32x2,
+            },
+        ];
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        crate::renderer::record_pipeline_creation();
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("agp3d lighting env maps pipeline"),
+            layout: Some(&self.maps_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some(if has_uv { "vs_textured" } else { "vs_plain" }),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: if has_uv { 48 } else { 40 },
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: if has_uv { &attrs[..4] } else { &attrs[..3] },
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some("fs_maps"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_fmt,
+                    blend: blend_state,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: !blend.is_blended(),
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        if let Some(msg) = crate::renderer::pipeline::pop_error_scope_blocking(device) {
+            return Err(LightingEnvError::Shader(msg));
+        }
+        self.maps_pipelines.insert(key, pipeline);
+        Ok(())
+    }
+
+    fn ensure_hdr_sky_pipeline(&mut self, device: &wgpu::Device) -> Result<(), LightingEnvError> {
+        if self.hdr_sky_pipeline.is_some() {
+            return Ok(());
+        }
+        let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("agp3d hdr sky layout"),
+            bind_group_layouts: &[&self.sky_layout],
+            push_constant_ranges: &[],
+        });
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        crate::renderer::record_pipeline_creation();
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("agp3d hdr sky pipeline"),
+            layout: Some(&sky_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.sky_shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.sky_shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        if let Some(msg) = crate::renderer::pipeline::pop_error_scope_blocking(device) {
+            return Err(LightingEnvError::Shader(msg));
+        }
+        self.hdr_sky_pipeline = Some(pipe);
+        Ok(())
+    }
+
+    fn ensure_material_bg(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        maps: &MaterialMaps,
+        uploads: &UploadCounters,
+    ) -> Option<String> {
+        if maps.is_empty() {
+            return None;
+        }
+        let key = maps.cache_key();
+        if self.material_bgs.contains_key(&key) {
+            return Some(key);
+        }
+        let mut owned_tex = Vec::new();
+        let mut bytes = 0u64;
+        let mut upload_slot = |opt: &Option<MaterialImage>, label: &str| -> Option<wgpu::TextureView> {
+            opt.as_ref().map(|img| {
+                let fmt = if img.srgb {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                };
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: img.width,
+                        height: img.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: fmt,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &img.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * img.width),
+                        rows_per_image: Some(img.height),
+                    },
+                    wgpu::Extent3d {
+                        width: img.width,
+                        height: img.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                uploads.record(img.rgba.len() as u64);
+                bytes += img.rgba.len() as u64;
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                owned_tex.push(tex);
+                view
+            })
+        };
+
+        let alb_v = upload_slot(&maps.albedo, "agp3d pbr albedo");
+        let nrm_v = upload_slot(&maps.normal, "agp3d pbr normal");
+        let rgh_v = upload_slot(&maps.roughness, "agp3d pbr roughness");
+        let met_v = upload_slot(&maps.metallic, "agp3d pbr metallic");
+        let ems_v = upload_slot(&maps.emissive, "agp3d pbr emissive");
+
+        let bg = make_maps_bg(
+            device,
+            &self.maps_layout,
+            alb_v.as_ref().unwrap_or(&self.neutral_white_view),
+            nrm_v.as_ref().unwrap_or(&self.neutral_normal_view),
+            rgh_v.as_ref().unwrap_or(&self.neutral_white_view),
+            met_v.as_ref().unwrap_or(&self.neutral_white_view),
+            ems_v.as_ref().unwrap_or(&self.neutral_white_view),
+            &self.mat_sampler,
+        );
+        self.material_bgs.insert(key.clone(), (bg, owned_tex, bytes));
+        Some(key)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -761,6 +1284,8 @@ impl LightingEnvGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
         depth_view: &wgpu::TextureView,
         clear: [f32; 4],
         default_vp: &Mat4,
@@ -768,8 +1293,8 @@ impl LightingEnvGpu {
         frame: &LightingEnvFrame,
         uploads: &UploadCounters,
     ) -> Result<Render3dStats, LightingEnvError> {
-        let mut resolved = Vec::with_capacity(frame.batches.len());
-        let mut first = 0u32;
+        let mut total = 0usize;
+        let mut resolved_meshes = Vec::with_capacity(frame.batches.len());
         for batch in &frame.batches {
             let Some(mesh) = store.get(&batch.mesh.0, &batch.mesh.1) else {
                 return Err(LightingEnvError::MissingMesh(format!(
@@ -777,11 +1302,14 @@ impl LightingEnvGpu {
                     batch.mesh.0, batch.mesh.1
                 )));
             };
-            let count = batch.items.len() as u32;
-            resolved.push((mesh, first, count));
-            first += count;
+            if !batch.maps.is_empty() && !mesh.has_uv {
+                return Err(LightingEnvError::Invalid(
+                    "material maps require mesh uploaded with UV coordinates",
+                ));
+            }
+            resolved_meshes.push(mesh);
+            total += batch.items.len();
         }
-        let total = first as usize;
         if total > MAX_SURFACE_INSTANCES {
             return Err(LightingEnvError::Budget("surface instances exceed 65536"));
         }
@@ -810,32 +1338,186 @@ impl LightingEnvGpu {
             uploads.record(sky_bytes.len() as u64);
         }
 
-        if total > 0 {
-            let mut inst_bytes = Vec::with_capacity(total * INSTANCE_LIT_STRIDE_BYTES);
-            for batch in &frame.batches {
-                for item in &batch.items {
-                    push_f32s(&mut inst_bytes, &item.model.to_cols_array());
-                    push_f32s(&mut inst_bytes, &item.color);
-                    push_f32s(&mut inst_bytes, &[item.metallic, item.roughness, 0.0, 0.0]);
-                    push_f32s(
-                        &mut inst_bytes,
-                        &[item.emissive[0], item.emissive[1], item.emissive[2], 0.0],
-                    );
+        let use_w13 = frame.postfx.is_some()
+            || frame.batches.iter().any(|b| {
+                b.transparent
+                    || b.blending != BlendMode::Opaque
+                    || !b.maps.is_empty()
+                    || b.items.iter().any(|it| (it.normal_scale - 1.0).abs() > 1e-6)
+            });
+
+        if !use_w13 {
+            if total > 0 {
+                let mut inst_bytes = Vec::with_capacity(total * INSTANCE_LIT_STRIDE_BYTES);
+                for batch in &frame.batches {
+                    for item in &batch.items {
+                        push_lit_item(&mut inst_bytes, item, 0);
+                    }
+                }
+                queue.write_buffer(&self.instance_buf, 0, &inst_bytes);
+                uploads.record(inst_bytes.len() as u64);
+            }
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("agp3d lighting env frame"),
+            });
+            let mut draw_calls = 0u32;
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("agp3d lighting env pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: clear[0] as f64,
+                                g: clear[1] as f64,
+                                b: clear[2] as f64,
+                                a: clear[3] as f64,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                let mut first = 0u32;
+                for (batch, mesh) in frame.batches.iter().zip(resolved_meshes.iter()) {
+                    let count = batch.items.len() as u32;
+                    let kind = usize::from(mesh.texture_bind_group.is_some()) * 2
+                        + usize::from(mesh.double_sided);
+                    pass.set_pipeline(&self.pipelines[kind]);
+                    if let Some(tex_bg) = &mesh.texture_bind_group {
+                        pass.set_bind_group(1, tex_bg, &[]);
+                    }
+                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                    pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
+                    pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
+                    draw_calls += 1;
+                    first += count;
+                }
+                if frame.sky.is_some() {
+                    pass.set_pipeline(&self.sky_pipeline);
+                    pass.set_bind_group(0, &self.sky_bind_group, &[]);
+                    pass.draw(0..3, 0..1);
+                    draw_calls += 1;
                 }
             }
+            queue.submit([encoder.finish()]);
+            return Ok(Render3dStats {
+                draw_calls,
+                instances: total as u32,
+                shadow_enabled: false,
+            });
+        }
+
+        // W1-3 path: material maps + back-to-front transparent sorting + HDR/Bloom/ToneMapping
+        let hdr = frame.postfx.is_some();
+        if hdr {
+            if self.postfx.is_none() {
+                let pf = PostFxGpu::new(device, self.present_format)
+                    .map_err(|e| LightingEnvError::Shader(e.to_string()))?;
+                self.postfx = Some(pf);
+            }
+            if let Some(pf) = self.postfx.as_mut() {
+                pf.ensure_targets(device, width, height);
+            }
+            if frame.sky.is_some() {
+                self.ensure_hdr_sky_pipeline(device)?;
+            }
+        }
+
+        let mut map_keys = Vec::with_capacity(frame.batches.len());
+        let mut opaque_draws: Vec<(usize, u32, u32)> = Vec::new();
+        struct TransItem {
+            batch_idx: usize,
+            dist_sq: f32,
+            item: InstancedLitItem,
+            flags: u32,
+        }
+        let mut trans_items: Vec<TransItem> = Vec::new();
+        let mut inst_bytes = Vec::with_capacity(total * INSTANCE_LIT_STRIDE_BYTES);
+        let mut next_first = 0u32;
+
+        for (b_idx, batch) in frame.batches.iter().enumerate() {
+            let mesh = resolved_meshes[b_idx];
+            let effective_blend = if batch.transparent && batch.blending == BlendMode::Opaque {
+                BlendMode::Normal
+            } else {
+                batch.blending
+            };
+            self.ensure_maps_pipeline(device, hdr, effective_blend, mesh.double_sided, mesh.has_uv)?;
+            let bg_key = self.ensure_material_bg(device, queue, &batch.maps, uploads);
+            map_keys.push((bg_key, effective_blend, mesh.double_sided, mesh.has_uv));
+
+            let flags = batch.maps.flags(effective_blend);
+            if !batch.transparent && !effective_blend.is_blended() {
+                let first = next_first;
+                let count = batch.items.len() as u32;
+                for item in &batch.items {
+                    push_lit_item(&mut inst_bytes, item, flags);
+                }
+                opaque_draws.push((b_idx, first, count));
+                next_first += count;
+            } else {
+                for item in &batch.items {
+                    let pos = item.model.w_axis.truncate();
+                    let dist_sq = (pos - frame.eye_pos).length_squared();
+                    trans_items.push(TransItem {
+                        batch_idx: b_idx,
+                        dist_sq,
+                        item: *item,
+                        flags,
+                    });
+                }
+            }
+        }
+
+        // Back-to-front sort descending by squared camera distance
+        trans_items.sort_by(|a, b| b.dist_sq.total_cmp(&a.dist_sq));
+        let mut trans_draws: Vec<(usize, u32, u32)> = Vec::new();
+        for ti in trans_items {
+            push_lit_item(&mut inst_bytes, &ti.item, ti.flags);
+            if let Some(last) = trans_draws.last_mut().filter(|d| d.0 == ti.batch_idx) {
+                last.2 += 1;
+            } else {
+                trans_draws.push((ti.batch_idx, next_first, 1));
+            }
+            next_first += 1;
+        }
+
+        if !inst_bytes.is_empty() {
             queue.write_buffer(&self.instance_buf, 0, &inst_bytes);
             uploads.record(inst_bytes.len() as u64);
         }
 
+        let scene_target_view = if hdr {
+            match self.postfx.as_ref().and_then(PostFxGpu::hdr_view) {
+                Some(hv) => hv,
+                None => return Err(LightingEnvError::Shader("missing hdr render target".into())),
+            }
+        } else {
+            view
+        };
+
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("agp3d lighting env frame"),
+            label: Some("agp3d lighting env w13 frame"),
         });
         let mut draw_calls = 0u32;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("agp3d lighting env pass"),
+                label: Some("agp3d lighting env w13 pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: scene_target_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -860,23 +1542,61 @@ impl LightingEnvGpu {
                 occlusion_query_set: None,
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
-            for (mesh, first, count) in resolved {
-                let kind = usize::from(mesh.texture_bind_group.is_some()) * 2
-                    + usize::from(mesh.double_sided);
-                pass.set_pipeline(&self.pipelines[kind]);
-                if let Some(tex_bg) = &mesh.texture_bind_group {
-                    pass.set_bind_group(1, tex_bg, &[]);
+            pass.set_bind_group(1, &self.empty_bg, &[]);
+
+            for (b_idx, first, count) in opaque_draws {
+                let (ref bg_key, blend, ds, has_uv) = map_keys[b_idx];
+                if let Some(pipe) = self.maps_pipelines.get(&(hdr, blend as u8, ds, has_uv)) {
+                    pass.set_pipeline(pipe);
+                    let map_bg = bg_key
+                        .as_ref()
+                        .and_then(|k| self.material_bgs.get(k).map(|(bg, _, _)| bg))
+                        .unwrap_or(&self.neutral_bg);
+                    pass.set_bind_group(2, map_bg, &[]);
+                    let mesh = resolved_meshes[b_idx];
+                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                    pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
+                    pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
+                    draw_calls += 1;
                 }
-                pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
-                pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
-                draw_calls += 1;
             }
+
             if frame.sky.is_some() {
-                pass.set_pipeline(&self.sky_pipeline);
+                let sky_pipe = if hdr {
+                    self.hdr_sky_pipeline.as_ref().unwrap_or(&self.sky_pipeline)
+                } else {
+                    &self.sky_pipeline
+                };
+                pass.set_pipeline(sky_pipe);
                 pass.set_bind_group(0, &self.sky_bind_group, &[]);
                 pass.draw(0..3, 0..1);
                 draw_calls += 1;
+                // Re-bind scene group 0 & empty group 1 before transparent pass
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.empty_bg, &[]);
+            }
+
+            for (b_idx, first, count) in trans_draws {
+                let (ref bg_key, blend, ds, has_uv) = map_keys[b_idx];
+                if let Some(pipe) = self.maps_pipelines.get(&(hdr, blend as u8, ds, has_uv)) {
+                    pass.set_pipeline(pipe);
+                    let map_bg = bg_key
+                        .as_ref()
+                        .and_then(|k| self.material_bgs.get(k).map(|(bg, _, _)| bg))
+                        .unwrap_or(&self.neutral_bg);
+                    pass.set_bind_group(2, map_bg, &[]);
+                    let mesh = resolved_meshes[b_idx];
+                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                    pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
+                    pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
+                    draw_calls += 1;
+                }
+            }
+        }
+
+        if let Some(pf_def) = &frame.postfx {
+            if let Some(pf) = &self.postfx {
+                pf.encode(device, queue, &mut encoder, view, pf_def, uploads);
             }
         }
         queue.submit([encoder.finish()]);
@@ -886,6 +1606,116 @@ impl LightingEnvGpu {
             shadow_enabled: false,
         })
     }
+}
+
+fn push_lit_item(out: &mut Vec<u8>, item: &InstancedLitItem, flags: u32) {
+    push_f32s(out, &item.model.to_cols_array());
+    push_f32s(out, &item.color);
+    push_f32s(out, &[item.metallic, item.roughness, item.normal_scale, flags as f32]);
+    push_f32s(out, &[item.emissive[0], item.emissive[1], item.emissive[2], 0.0]);
+}
+
+fn tex_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn create_solid_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    rgba: [u8; 4],
+    srgb: bool,
+) -> wgpu::Texture {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: if srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        },
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    tex
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_maps_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    albedo: &wgpu::TextureView,
+    normal: &wgpu::TextureView,
+    roughness: &wgpu::TextureView,
+    metallic: &wgpu::TextureView,
+    emissive: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("agp3d pbr maps bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(albedo),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(normal),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(roughness),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(metallic),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(emissive),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
 
 fn push_f32s(out: &mut Vec<u8>, words: &[f32]) {

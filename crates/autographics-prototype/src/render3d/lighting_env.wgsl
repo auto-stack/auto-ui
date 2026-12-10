@@ -48,6 +48,13 @@ struct GpuLitInstance {
 @group(1) @binding(0) var mesh_tex: texture_2d<f32>;
 @group(1) @binding(1) var mesh_sampler: sampler;
 
+@group(2) @binding(0) var mat_albedo: texture_2d<f32>;
+@group(2) @binding(1) var mat_normal: texture_2d<f32>;
+@group(2) @binding(2) var mat_roughness: texture_2d<f32>;
+@group(2) @binding(3) var mat_metallic: texture_2d<f32>;
+@group(2) @binding(4) var mat_emissive: texture_2d<f32>;
+@group(2) @binding(5) var mat_sampler: sampler;
+
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
@@ -193,18 +200,61 @@ fn sample_procedural_env(dir: vec3<f32>, kind: u32) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
-fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
-    let n = safe_unit(in.normal) * select(-1.0, 1.0, front);
-    let v = safe_unit(scene.eye_pos.xyz - in.world_pos);
+fn perturb_normal(
+    n: vec3<f32>,
+    world_pos: vec3<f32>,
+    uv: vec2<f32>,
+    encoded: vec3<f32>,
+    scale: f32,
+) -> vec3<f32> {
+    let ts = vec3<f32>(
+        (encoded.x * 2.0 - 1.0) * scale,
+        (encoded.y * 2.0 - 1.0) * scale,
+        encoded.z * 2.0 - 1.0,
+    );
+    let q0 = dpdx(world_pos);
+    let q1 = dpdy(world_pos);
+    let st0 = dpdx(uv);
+    let st1 = dpdy(uv);
+    let det = st0.x * st1.y - st1.x * st0.y;
+    if abs(det) <= 1e-12 {
+        return n;
+    }
+    let s = select(-1.0, 1.0, det > 0.0);
+    let t_raw = (q0 * st1.y - q1 * st0.y) * s;
+    let b_raw = (q1 * st0.x - q0 * st1.x) * s;
+    let t_ortho = t_raw - n * dot(n, t_raw);
+    let b_ortho = b_raw - n * dot(n, b_raw);
+    let t_len2 = dot(t_ortho, t_ortho);
+    let b_len2 = dot(b_ortho, b_ortho);
+    if t_len2 <= 1e-12 || b_len2 <= 1e-12 {
+        return n;
+    }
+    let t = t_ortho * inverseSqrt(t_len2);
+    let b = b_ortho * inverseSqrt(b_len2);
+    let tbn = mat3x3<f32>(t, b, n);
+    return safe_unit(tbn * ts);
+}
+
+fn shade_lit(
+    n_in: vec3<f32>,
+    world_pos: vec3<f32>,
+    base: vec3<f32>,
+    alpha: f32,
+    metallic_in: f32,
+    roughness_in: f32,
+    emissive: vec3<f32>,
+) -> vec4<f32> {
+    let n = safe_unit(n_in);
+    let v = safe_unit(scene.eye_pos.xyz - world_pos);
     let nv = clamp(dot(n, v), 0.0, 1.0);
-    let base = in.color.rgb * texel;
-    let metallic = clamp(in.pbr.x, 0.0, 1.0);
-    let roughness = clamp(in.pbr.y, 0.04, 1.0);
+    let metallic = clamp(metallic_in, 0.0, 1.0);
+    let roughness = clamp(roughness_in, 0.04, 1.0);
     let a = roughness * roughness;
     let a_squared = a * a;
     let f0 = mix(vec3<f32>(0.04), base, metallic);
 
-    var linear = in.emissive.rgb;
+    var linear = emissive;
 
     // 1. HemisphereLight diffuse irradiance
     if scene.counts.w != 0u {
@@ -226,7 +276,7 @@ fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
     let pt_count = min(scene.counts.y, 16u);
     for (var i = 0u; i < pt_count; i += 1u) {
         let pl = scene.points[i];
-        let to_l = pl.pos_dist.xyz - in.world_pos;
+        let to_l = pl.pos_dist.xyz - world_pos;
         let d = length(to_l);
         if d > 0.00001 {
             let l = to_l / d;
@@ -240,7 +290,7 @@ fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
     let sp_count = min(scene.counts.z, 8u);
     for (var i = 0u; i < sp_count; i += 1u) {
         let sl = scene.spots[i];
-        let to_l = sl.pos_dist.xyz - in.world_pos;
+        let to_l = sl.pos_dist.xyz - world_pos;
         let d = length(to_l);
         if d > 0.00001 {
             let l = to_l / d;
@@ -282,7 +332,7 @@ fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
     // 6. Fog (1 = Linear, 2 = Exp2, 3 = Height)
     let fog_mode = u32(scene.fog_color_mode.w + 0.5);
     if fog_mode > 0u {
-        let dist = length(scene.eye_pos.xyz - in.world_pos);
+        let dist = length(scene.eye_pos.xyz - world_pos);
         var fog_factor = 0.0;
         if fog_mode == 1u {
             fog_factor = clamp((dist - scene.fog_params.x) / max(scene.fog_params.y - scene.fog_params.x, 0.0001), 0.0, 1.0);
@@ -292,13 +342,18 @@ fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
         } else if fog_mode == 3u {
             let density = scene.fog_params.z;
             let dist_f = 1.0 - exp(-(density * dist) * (density * dist));
-            let height_f = clamp((scene.fog_params.y - in.world_pos.y) / max(scene.fog_params.y - scene.fog_params.x, 0.0001), 0.0, 1.0);
+            let height_f = clamp((scene.fog_params.y - world_pos.y) / max(scene.fog_params.y - scene.fog_params.x, 0.0001), 0.0, 1.0);
             fog_factor = dist_f * height_f;
         }
         linear = mix(linear, scene.fog_color_mode.rgb, clamp(fog_factor, 0.0, 1.0));
     }
 
-    return vec4<f32>(linear, in.color.a);
+    return vec4<f32>(linear, alpha);
+}
+
+fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
+    let n = safe_unit(in.normal) * select(-1.0, 1.0, front);
+    return shade_lit(n, in.world_pos, in.color.rgb * texel, in.color.a, in.pbr.x, in.pbr.y, in.emissive.rgb);
 }
 
 @fragment
@@ -310,4 +365,43 @@ fn fs_plain(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
 fn fs_textured(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let texel = textureSample(mesh_tex, mesh_sampler, in.uv).rgb;
     return shade(in, front, texel);
+}
+
+@fragment
+fn fs_maps(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let alb = textureSample(mat_albedo, mat_sampler, in.uv);
+    let nrm = textureSample(mat_normal, mat_sampler, in.uv).rgb;
+    let rgh = textureSample(mat_roughness, mat_sampler, in.uv);
+    let met = textureSample(mat_metallic, mat_sampler, in.uv);
+    let ems = textureSample(mat_emissive, mat_sampler, in.uv).rgb;
+
+    let flags = u32(in.pbr.w + 0.5);
+    var n = safe_unit(in.normal) * select(-1.0, 1.0, front);
+    if (flags & 2u) != 0u {
+        n = perturb_normal(n, in.world_pos, in.uv, nrm, in.pbr.z);
+    }
+    var base = in.color.rgb;
+    var alpha = in.color.a;
+    if (flags & 1u) != 0u {
+        base *= alb.rgb;
+        alpha *= alb.a;
+    }
+    var metallic = in.pbr.x;
+    if (flags & 8u) != 0u {
+        metallic *= met.b;
+    }
+    var roughness = in.pbr.y;
+    if (flags & 4u) != 0u {
+        roughness *= rgh.g;
+    }
+    var emissive = in.emissive.rgb;
+    if (flags & 16u) != 0u {
+        let base_em_sq = dot(emissive, emissive);
+        emissive = select(emissive * ems, ems, base_em_sq <= 1e-6);
+    }
+    let out_col = shade_lit(n, in.world_pos, base, alpha, metallic, roughness, emissive);
+    if (flags & 32u) != 0u {
+        return vec4<f32>(mix(vec3<f32>(1.0), out_col.rgb, out_col.a), out_col.a);
+    }
+    return out_col;
 }
