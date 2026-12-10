@@ -364,7 +364,7 @@ fn load_material_image(
     rel: &str,
     srgb: bool,
 ) -> Result<MaterialImage, String> {
-    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
         return Err(format!(
             "materials-postfx.path-escape: texture path '{rel}' escapes project root"
         ));
@@ -713,4 +713,24 @@ fn publish(
             Ok::<_, String>((after_rewrites.saturating_sub(before_rewrites) / 2) as u64)
         })
         .ok_or("lighting-env.surface: missing 3D surface")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_material_image;
+    use std::path::Path;
+
+    #[test]
+    fn runtime_material_loader_rejects_escape_and_missing_root() {
+        let root = Path::new(".");
+        for bad in ["", "../escape.png", "/abs/path.png", "\\\\unc\\a.png", "C:drive.png"] {
+            let err = load_material_image(Some(root), bad, true).unwrap_err();
+            assert!(
+                err.contains("materials-postfx.path-escape"),
+                "expected materials-postfx.path-escape for '{bad}', got: {err}"
+            );
+        }
+        let no_root = load_material_image(None, "textures/albedo.png", true).unwrap_err();
+        assert!(no_root.contains("materials-postfx.no-root"), "got: {no_root}");
+    }
 }

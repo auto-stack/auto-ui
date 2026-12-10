@@ -174,8 +174,8 @@ fn plan165_texture_path_escape_rejected() {
         .err()
         .expect("escaping texture path must be rejected");
         assert!(
-            err.contains("materials-postfx.path-escape"),
-            "expected materials-postfx.path-escape for '{bad_path}', got: {err}"
+            err.contains("source.age.postfx-value"),
+            "expected source.age.postfx-value for '{bad_path}', got: {err}"
         );
     }
 
