@@ -210,6 +210,28 @@ impl ActiveSession {
             Self::Procedural(_) => None,
         }
     }
+
+    fn interaction_controls(&self) -> &'static str {
+        let Self::Lighting(scene) = self else {
+            return "Click to pick  |  Esc to quit";
+        };
+        match scene.camera_controls().map(|config| (config.mode, config.pointer_lock)) {
+            Some((CameraMode::Orbit | CameraMode::Follow, _)) => {
+                "Drag to orbit  |  Scroll to zoom  |  Click to pick  |  Esc to quit"
+            }
+            Some((CameraMode::FirstPerson, true)) => {
+                "Click to lock the pointer  |  WASD to move  |  Esc to release"
+            }
+            Some((CameraMode::FirstPerson, false)) => "Drag to look  |  WASD to move  |  Esc to quit",
+            Some((CameraMode::Fly, true)) => {
+                "Click to lock  |  WASD to fly  |  R/C to rise or descend  |  Q/E to roll  |  Esc to release"
+            }
+            Some((CameraMode::Fly, false)) => {
+                "Drag to look  |  WASD to fly  |  R/C to rise or descend  |  Q/E to roll  |  Esc to quit"
+            }
+            None => "Click to pick  |  Esc to quit",
+        }
+    }
 }
 
 struct HudState {
@@ -232,6 +254,7 @@ struct HudState {
     ship_x: f32,
     steer_dir: i8,
     backend: &'static str,
+    interaction_controls: Option<&'static str>,
 }
 
 impl HudState {
@@ -256,6 +279,7 @@ impl HudState {
             ship_x: 0.0,
             steer_dir: 0,
             backend,
+            interaction_controls: None,
         };
         if game_mode {
             s.toast = Some(("ASTEROID TUNNEL RUNNER - HOLD [LEFT]/[RIGHT] TO STEER".to_owned(), 2.4));
@@ -569,7 +593,9 @@ impl SurfaceUi for HudState {
             }
         };
 
-        let controls_text = if self.game_mode {
+        let controls_text = if let Some(controls) = self.interaction_controls {
+            controls
+        } else if self.game_mode {
             "[HOLD LEFT / A] Steer Left   |   [HOLD RIGHT / D] Steer Right   |   [SPACE / SHIFT] Shield   |   [P] Pause   |   [R] Restart   |   [ESC] Quit"
         } else {
             "[LEFT / A] Left   |   [RIGHT / D] Right   |   [SPACE] Shield   |   [H] Hit   |   [R] Restart   |   [ESC] Quit"
@@ -1655,6 +1681,9 @@ fn run_smoke(
 
     let (w, h) = (cfg.width, cfg.height);
     let mut hud = HudState::new(cfg.game_mode, session.backend());
+    if cfg.profile == SceneProfile::InteractionCamera {
+        hud.interaction_controls = Some(session.interaction_controls());
+    }
     let mut iced = IcedSurface::new(runtime.gpu(), Size::new(w as f32, h as f32), 1.0)
         .map_err(|error| error.to_string())?;
     let composite = OffscreenTarget::new_sampled(runtime.gpu(), w, h)
@@ -1764,7 +1793,10 @@ fn run() -> Result<(), String> {
     let (mut session, temp_guard) = mount_session(&cfg, &mut runtime)?;
     let supports_smooth_steer =
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
-    let hud = HudState::new(cfg.game_mode, session.backend());
+    let mut hud = HudState::new(cfg.game_mode, session.backend());
+    if cfg.profile == SceneProfile::InteractionCamera {
+        hud.interaction_controls = Some(session.interaction_controls());
+    }
 
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
     let mut host = WindowHost {
