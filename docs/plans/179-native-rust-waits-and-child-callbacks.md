@@ -79,6 +79,7 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 - 2026-12-10 · stage: work · V-03。原生生成器全组两端各 75 过、0 败、2 个既有重型用例忽略；Windows 0.841 s，Linux 1.027 s。Windows/Linux 单独等待发射例 0.238 / 0.075 s，双调用位例 0.166 / 0.108 s，既有单实例例 0.404 / 0.265 s。准备 154.027 / 76.189 s；Windows 固定组前等其他构建 307.801 s；发现、清理未分测。Linux 首轮的双调用测试源使用了不受支持的同一行 model 分隔写法，修成实际语法后复跑通过。编译器测试未受之后的 tools 单路径提交影响。日志 `{windows,linux}-rust-cases.log`。
 - 2026-12-10 · stage: work · outcome: execution_done · next: independent review。实施 `45798cd2`、`938f031d` 和 Linux 工具前置 `51cd4fa3`，依赖 AutoLang `76fc458a6e`、AutoDown `6cdc2630`、AutoWeb `60ff12fb`。SD-01 为实施树中的待复核稿。OS-062 固定组合以 AutoUI `2bd97d6d` 回移两项修复，独立验收随 OS-062。
 - 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `b3ec41bebe7c181eb8007867cbb25313cb917883`。合并 Route A 的 `.wait` 借用后端 i64 函数签名，前端 i32 调用和结果赋值失败。第二个调用位生成的消息可能与父组件声明重名。原有双端运行对照重放通过。T-02/03 重开，修复后复验 AC-01/02 和 SD-01。 [独立复审](../reviews/179-native-rust-waits-and-child-callbacks-r1.md)
+- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `1ef4a680239b819913e430222bdc90570eab3e7a`。第一轮修复在 Windows 通过显式消息重名和合并 int 调用。名称预留仍早于隐式父消息推断，只读显式声明的回归因此遗漏了同一根因。第二轮将分配放到枚举发射前，覆盖显式、隐式消息和字段重名，随后双端重测。 [修复复审](../reviews/179-native-rust-waits-and-child-callbacks-repair1.md)
 
 ## 10. 待澄清事项
 
