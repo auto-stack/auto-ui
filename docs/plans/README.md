@@ -1,5 +1,11 @@
 # auto-ui 计划管理
 
+## Native Rust
+
+| 计划 | 交付范围 | 状态 |
+|---|---|---|
+| [PLAN-179](archived/179-native-rust-waits-and-child-callbacks.md) | API 等待、合并标量 ABI 与静态子组件实例回调 | archived r1，5/5，交付 `2d806438` |
+
 ## AGE RenderQueue（2026-12-10）
 
 | 计划 | 交付范围 | 状态 |

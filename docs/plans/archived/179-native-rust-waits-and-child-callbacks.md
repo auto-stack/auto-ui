@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-179
-status: reviewed
+status: archived
 feature_name: Native Rust Future 等待与子组件实例回调
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 5
 depends_on: []
 supersedes_spec_components: [docs/specs/runtime/component-and-store-instances.md]
@@ -34,7 +34,7 @@ Auto 源及 UI IR，AutoUI Native Rust 生成器，Rust dev/test，Windows MSVC 
 
 ## 4. 需求分析与背景调查
 
-基线 AutoUI 1b8235a4。入口在 crates/auto-ui-tools/src/rust_ui.rs 和 crates/auto-ui-compiler/src/ui_gen/rust.rs。ast_expr_to_rust 缺 Await 分支；child_callback_bindings 按类型归并。Notes 565cb09 的 app.at 包含 FpNoteEditor 的新建和编辑调用位；notes_store.at 等待点来自合法迁移。已生成的 OS-062 Rust 产物提供原失败对照。现行实例合同见 [组件与 Store 实例](../specs/runtime/component-and-store-instances.md)。产品证据见 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)。
+基线 AutoUI 1b8235a4。入口在 crates/auto-ui-tools/src/rust_ui.rs 和 crates/auto-ui-compiler/src/ui_gen/rust.rs。ast_expr_to_rust 缺 Await 分支；child_callback_bindings 按类型归并。Notes 565cb09 的 app.at 包含 FpNoteEditor 的新建和编辑调用位；notes_store.at 等待点来自合法迁移。已生成的 OS-062 Rust 产物提供原失败对照。现行实例合同见 [组件与 Store 实例](../../specs/runtime/component-and-store-instances.md)。产品证据见 [OS-062](../../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)。
 
 ## 5. 详细设计
 
@@ -67,7 +67,7 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 - [x] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
 - [x] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
 - [x] T-04 · review · 按 AC-03 复核。
-- [ ] T-05 · merge · 按 AC-04 落地。
+- [x] T-05 · merge · 按 AC-04 落地。
 
 ## 9. 复审记录
 
@@ -78,12 +78,14 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 - 2026-12-10 · stage: work · V-01/02 准备与重试。首个 Linux 构建报告旧非等待函数的 JSON 占位返回与 `SaveReply` 签名不符（178.272 s），候选末提交保留其旧后台发起语义并补返回型转换。最终 Windows/Linux 工具预备分别 227.066 / 235.158 s，真实生成 3.879 / 42.007 s，生成代码的 Cargo 编译 283.460 / 282.872 s，运行计时见上一条。探针在独立生成目录附加运行断言，使用相同 UI 源内 Iced patch 并以仓库锁播种生成 workspace；此准备追回 OS-062 已知开发 workspace 补丁缺口。Windows 工具前额外等待 11.675 s。日志 `windows-runtime-probe.log`、`linux-runtime-probe.log`、`windows-probe-prep.log`、`candidate-linux-2-probe-prep.log`。
 - 2026-12-10 · stage: work · V-03。原生生成器全组两端各 75 过、0 败、2 个既有重型用例忽略；Windows 0.841 s，Linux 1.027 s。Windows/Linux 单独等待发射例 0.238 / 0.075 s，双调用位例 0.166 / 0.108 s，既有单实例例 0.404 / 0.265 s。准备 154.027 / 76.189 s；Windows 固定组前等其他构建 307.801 s；发现、清理未分测。Linux 首轮的双调用测试源使用了不受支持的同一行 model 分隔写法，修成实际语法后复跑通过。编译器测试未受之后的 tools 单路径提交影响。日志 `{windows,linux}-rust-cases.log`。
 - 2026-12-10 · stage: work · outcome: execution_done · next: independent review。实施 `45798cd2`、`938f031d` 和 Linux 工具前置 `51cd4fa3`，依赖 AutoLang `76fc458a6e`、AutoDown `6cdc2630`、AutoWeb `60ff12fb`。SD-01 为实施树中的待复核稿。OS-062 固定组合以 AutoUI `2bd97d6d` 回移两项修复，独立验收随 OS-062。
-- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `b3ec41bebe7c181eb8007867cbb25313cb917883`。合并 Route A 的 `.wait` 借用后端 i64 函数签名，前端 i32 调用和结果赋值失败。第二个调用位生成的消息可能与父组件声明重名。原有双端运行对照重放通过。T-02/03 重开，修复后复验 AC-01/02 和 SD-01。 [独立复审](../reviews/179-native-rust-waits-and-child-callbacks-r1.md)
-- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `1ef4a680239b819913e430222bdc90570eab3e7a`。第一轮修复在 Windows 通过显式消息重名和合并 int 调用。名称预留仍早于隐式父消息推断，只读显式声明的回归因此遗漏了同一根因。第二轮将分配放到枚举发射前，覆盖显式、隐式消息和字段重名，随后双端重测。 [修复复审](../reviews/179-native-rust-waits-and-child-callbacks-repair1.md)
-- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `482f555b260f2074f424dc7a440050a44c76a732`。第二轮关闭显式/隐式消息冲突。新增真嵌套场景发现 App 投影字段在构造器被重复初始化。前两轮对照将编辑器直接放在 App，未覆盖组装到子面板的根态投影。第三轮纳入实际投影字段，并将隐式消息、自有字段和 App 投影字段合在同一个双端运行反例。 [嵌套字段复审](../reviews/179-native-rust-waits-and-child-callbacks-repair2.md)
+- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `b3ec41bebe7c181eb8007867cbb25313cb917883`。合并 Route A 的 `.wait` 借用后端 i64 函数签名，前端 i32 调用和结果赋值失败。第二个调用位生成的消息可能与父组件声明重名。原有双端运行对照重放通过。T-02/03 重开，修复后复验 AC-01/02 和 SD-01。 [独立复审](../../reviews/179-native-rust-waits-and-child-callbacks-r1.md)
+- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `1ef4a680239b819913e430222bdc90570eab3e7a`。第一轮修复在 Windows 通过显式消息重名和合并 int 调用。名称预留仍早于隐式父消息推断，只读显式声明的回归因此遗漏了同一根因。第二轮将分配放到枚举发射前，覆盖显式、隐式消息和字段重名，随后双端重测。 [修复复审](../../reviews/179-native-rust-waits-and-child-callbacks-repair1.md)
+- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `482f555b260f2074f424dc7a440050a44c76a732`。第二轮关闭显式/隐式消息冲突。新增真嵌套场景发现 App 投影字段在构造器被重复初始化。前两轮对照将编辑器直接放在 App，未覆盖组装到子面板的根态投影。第三轮纳入实际投影字段，并将隐式消息、自有字段和 App 投影字段合在同一个双端运行反例。 [嵌套字段复审](../../reviews/179-native-rust-waits-and-child-callbacks-repair2.md)
 - 2026-12-10 · stage: work · outcome: execution_done · commit `e217f320c53079782d7d15fba889aa62ee30622f`。实际嵌套生成、完整编译、双回调与 split HTTP 各通过，另有真实合并标量委派调用返回 13。Windows 定向工具编译 42.123 s，嵌套生成和编译 3.045 / 29.412 s，回调、等待、合并标量运行分别 0.201、0.230、0.073 s。Linux 工具编译 186.649 s，嵌套生成和编译 28.254 / 127.807 s，运行 0.067、0.267、0.007 s。Linux 生成器组 76 过、2 个既有忽略，准备 166.400 s、运行 1.899 s。Windows 上一修复的 75 过为未受影响对照，第三轮采用直接生成品复测，新排队的重复构建在空等阶段取消。日志在计划 scope 的 `review179/{inherited-linux,targeted-windows}/`。
 
-- 2026-12-10 · stage: review · scope: final · outcome: pass · revision r1 · commit `e217f320c53079782d7d15fba889aa62ee30622f`。独立复放两端的三项运行证据，AC-01/02/03 和 SD-01 通过。AC-04 进入合入。 [独立终审](../reviews/179-native-rust-waits-and-child-callbacks.md)
+- 2026-12-10 · stage: review · scope: final · outcome: pass · revision r1 · commit `e217f320c53079782d7d15fba889aa62ee30622f`。独立复放两端的三项运行证据，AC-01/02/03 和 SD-01 通过。AC-04 进入合入。 [独立终审](../../reviews/179-native-rust-waits-and-child-callbacks.md)
+
+- 2026-12-10 · stage: merge · prepared → landed → canonical_verified · AutoUI `master` 快进至 `2d806438183dfdcf7c5e917146fde13071cbeaa9`，受审 `e217f320`。七提交 range-diff 全等，源码和 Spec 逐字核对；Spec blob `374c25017916bdaefdcbfc656638fb37611ead27`。已归档 5/5。OS-062 要消费固定候选及首轮记录，其进展与安装验收继续由 OS-062 持有。
 
 ## 10. 待澄清事项
 
