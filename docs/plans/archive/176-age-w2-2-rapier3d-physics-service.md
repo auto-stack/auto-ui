@@ -20,7 +20,7 @@ touched_goals: [GOAL-008]
 
 2026-12-10 首版执行合同，`drafting` / `0/10`。本计划仅规划，尚未创建工作树、引入 `rapier3d` 依赖、修改源码或运行编译。
 
-依据 [AGE 后 M2 3D 架构设计](../../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../../design/autographics/age-3d-enhancement-roadmap.md) 的 Wave 2 决议，采用协同 Plan 模式由 `auto-ui` 同组统筹 **`auto-lang`（物理节点与碰撞/触发器事件 Schema/AV 端口）** 与 **`auto-ui`（基于 Rust `rapier3d` 的中立 3D 物理世界、角色/载具控制器与宿主同步）**；配套 Three.js r187 `physics_rapier_*` 4 例复刻由 [age-examples/PLAN-041](../../../../age-examples/docs/plans/041-age-w2-2-threejs-rapier3d-physics-examples.md) 承接。
+依据 [AGE 后 M2 3D 架构设计](../../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../../design/autographics/age-3d-enhancement-roadmap.md) 的 Wave 2 决议，采用协同 Plan 模式由 `auto-ui` 同组统筹 **`auto-lang`（物理节点与碰撞/触发器事件 Schema/AV 端口）** 与 **`auto-ui`（基于 Rust `rapier3d` 的中立 3D 物理世界、角色/载具控制器与宿主同步）**；配套 Three.js r187 `physics_rapier_*` 4 例复刻由 [age-examples/PLAN-041](../../../../age-examples/docs/plans/archived/041-age-w2-2-threejs-rapier3d-physics-examples.md) 承接。
 
 ## 1. 目标
 
