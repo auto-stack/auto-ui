@@ -1504,110 +1504,6 @@ fn collect_local_elems(
         self.auto_type_to_rust(&prop.type_info)
     }
 
-    /// Check if any handler body accesses prop_name.field (dot access on a prop)
-    fn prop_needs_value_type(&self, widget: &AuraWidget, prop_name: &str) -> bool {
-        for (_pattern, payload) in &widget.handlers {
-            let body_str = self.generate_handler_body(payload);
-            // Look for self.{prop_name}.field patterns
-            if body_str.contains(&format!("self.{}.", prop_name)) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Check if the view tree contains field access on a prop (e.g., note.title)
-    /// indicating the prop needs to be serde_json::Value, not String
-    fn view_accesses_prop_field(&self, node: &AuraNode, prop_name: &str) -> bool {
-        match node {
-            AuraNode::Element {
-                props, children, ..
-            } => {
-                // Check if any prop value is a FieldAccess on our prop
-                for (_key, value) in props {
-                    if let crate::aura::AuraPropValue::Expr(expr) = value {
-                        if self.expr_accesses_field(expr, prop_name) {
-                            return true;
-                        }
-                    }
-                }
-                for child in children {
-                    if self.view_accesses_prop_field(child, prop_name) {
-                        return true;
-                    }
-                }
-            }
-            AuraNode::ForLoop { body, .. } => {
-                for child in body {
-                    if self.view_accesses_prop_field(child, prop_name) {
-                        return true;
-                    }
-                }
-            }
-            AuraNode::Conditional {
-                then_body,
-                else_body,
-                ..
-            } => {
-                for child in then_body {
-                    if self.view_accesses_prop_field(child, prop_name) {
-                        return true;
-                    }
-                }
-                if let Some(else_nodes) = else_body {
-                    for child in else_nodes {
-                        if self.view_accesses_prop_field(child, prop_name) {
-                            return true;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        false
-    }
-
-    /// Check if an expression accesses a field on the given prop name
-    fn expr_accesses_field(&self, expr: &auto_ui_dialect::ir::Expr, prop_name: &str) -> bool {
-        use auto_ui_dialect::ir::Expr;
-        match expr {
-            Expr::Dot(object, _field) => {
-                if let Expr::Ident(name) = object.as_ref() {
-                    let resolved = if name.starts_with('.') {
-                        &name[1..]
-                    } else {
-                        name.as_str()
-                    };
-                    if resolved == prop_name {
-                        return true;
-                    }
-                }
-                self.expr_accesses_field(object, prop_name)
-            }
-            Expr::Bina(left, _op, right) => {
-                self.expr_accesses_field(left, prop_name)
-                    || self.expr_accesses_field(right, prop_name)
-            }
-            Expr::Call(call) => {
-                self.expr_accesses_field(&call.name, prop_name)
-                    || call.args.args.iter().any(|a| {
-                        if let auto_ui_dialect::ir::Arg::Pos(e)
-                        | auto_ui_dialect::ir::Arg::Pair(_, e) = a
-                        {
-                            self.expr_accesses_field(e, prop_name)
-                        } else {
-                            false
-                        }
-                    })
-            }
-            Expr::Index(target, index) => {
-                self.expr_accesses_field(target, prop_name)
-                    || self.expr_accesses_field(index, prop_name)
-            }
-            _ => false,
-        }
-    }
-
     /// Check if a name is a loop variable
     fn is_loop_var(&self, name: &str) -> bool {
         self.loop_vars.contains(&name.to_string())
@@ -1732,17 +1628,7 @@ fn collect_local_elems(
         // Populate prop_names and prop_types for self. prefix resolution and type checking
         for prop in &widget.props {
             self.prop_names.insert(prop.name.clone());
-            let mut prop_ty = self.prop_rust_type(prop);
-            // Apply the same Value upgrade logic as generate_struct
-            if self.prop_needs_value_type(widget, &prop.name) && prop_ty == "String" {
-                prop_ty = "serde_json::Value".to_string();
-            }
-            // Also check if the view tree accesses fields on this prop (e.g., note.title)
-            // which means it needs to be serde_json::Value, not String
-            if prop_ty == "String" && self.view_accesses_prop_field(&widget.view_tree, &prop.name) {
-                prop_ty = "serde_json::Value".to_string();
-            }
-            self.prop_types.insert(prop.name.clone(), prop_ty.clone());
+            self.prop_types.insert(prop.name.clone(), self.prop_rust_type(prop));
 
             // Plan 374: Track user-defined type props (like `Note`) that need
             // serde_json::Value bracket access (self.prop["field"]).
@@ -1953,7 +1839,7 @@ fn collect_local_elems(
         for (pattern, payload) in &widget.handlers {
             let variant_name = self.extract_variant_name(pattern);
             if !self.message_variants.iter().any(|v| v.name == variant_name) {
-                let inferred = self.infer_on_only_payload(pattern, payload);
+                let inferred = self.infer_on_only_payload(widget, pattern, payload);
                 let param_names = pattern_param_names(pattern);
                 let payload_names = if inferred.is_empty() {
                     Vec::new()
@@ -2100,7 +1986,8 @@ fn collect_local_elems(
         let has_persistent_child = self
             .child_instances()
             .any(|(name, site)| self.is_persistent_child(name, site));
-        if is_store_itself || has_store_field || has_persistent_child {
+        let has_callbacks = self.prop_types.values().any(|ty| ty == "msg");
+        if is_store_itself || has_store_field || has_persistent_child || has_callbacks {
             code.push_str("#[derive(Clone, Debug)]\n");
         } else {
             code.push_str("#[derive(Debug)]\n");
@@ -3157,6 +3044,7 @@ fn collect_local_elems(
                         let rust_type = self
                             .state_types
                             .get(field_name)
+                            .or_else(|| self.prop_types.get(field_name))
                             .map(|s| s.as_str())
                             .unwrap_or("f64");
                         if rust_type == "String" {
@@ -4255,8 +4143,11 @@ fn collect_local_elems(
                                 // 返回标量/串（`var napps int = .xs.len()` 株：
                                 // 误收致数值使用点错包 __at_num(&i32)）。内建
                                 // 之外的调用（storage.get 等）维持 Value 收格。
-                                if let auto_ui_dialect::ir::Expr::Dot(_, m) = call.name.as_ref() {
-                                    if matches!(
+                                if let auto_ui_dialect::ir::Expr::Dot(receiver, m) = call.name.as_ref() {
+                                    if m.as_str() == "split" && self.builtin_receiver_kind(receiver) == "string" {
+                                        self.value_locals.remove(name);
+                                        self.declared_locals.insert(name.to_string(), "str_list".to_string());
+                                    } else if matches!(
                                         m.as_str(),
                                         "len"
                                             | "str"
@@ -6927,10 +6818,15 @@ fn collect_local_elems(
                         None => props
                             .get("src")
                             .and_then(|v| {
-                                if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
-                                    Some(format!("\"{}\"", s))
-                                } else {
-                                    None
+                                match v {
+                                    AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
+                                        Some(format!("\"{}\"", Self::rust_str_lit_body(s)))
+                                    }
+                                    AuraPropValue::Expr(expr) => {
+                                        let src = self.ast_expr_to_rust(expr);
+                                        Some(format!("format!(\"{{}}\", {src})"))
+                                    }
+                                    _ => None,
                                 }
                             })
                             .unwrap_or_else(|| "\"\"".to_string()),
@@ -8733,16 +8629,15 @@ fn collect_local_elems(
                 // computed 扫描处登记）——`.rows` 迭代按 Value 格消费,
                 // 循环变量元素形状经 array_element_shapes[computed 名]。
                 let computed_iter_is_value = self.computed_value_rets.contains(last_component);
-                let is_value_iter = self.state_types.get(iter_name)
-                    .map(|ty| ty.contains("serde_json::Value"))
-                    .or_else(|| self.state_types.get(iter_last_name)
-                        .map(|ty| ty.contains("serde_json::Value")))
-                    .unwrap_or(false)
+                let local_iter_ty = self.state_types.get(iter_name)
+                    .or_else(|| self.prop_types.get(iter_name))
+                    .or_else(|| self.state_types.get(iter_last_name))
+                    .or_else(|| self.prop_types.get(iter_last_name));
+                let is_value_iter = local_iter_ty.is_some_and(|ty| ty.contains("serde_json::Value"))
                     // Plan 374: If we can't determine the type, assume Value (most
                     // data from API/store is serde_json::Value in this system).
                     || (iter_name.contains('.')
-                        && !self.state_types.contains_key(iter_name)
-                        && !self.state_types.contains_key(iter_last_name)
+                        && local_iter_ty.is_none()
                         && !store_typed_iter)
                     // PLAN-681 T-05（N3）：见上——registry 判定追加。
                     || computed_iter_is_value
@@ -10358,34 +10253,26 @@ fn collect_local_elems(
         let Some(inner) = inner else {
             return raw.to_string();
         };
-        if !API_TYPE_NAMES.with(|s| s.borrow().contains(inner.as_str())) {
-            return raw.to_string();
-        }
-        let value_bucket = if let Some(rest) = raw.strip_prefix("self.store.") {
-            let field = rest
-                .split(|c: char| c == '.' || c == ' ')
-                .next()
-                .unwrap_or_default();
-            self.store_field_rust_type(field)
-                .map_or(false, |t| t == "Vec<serde_json::Value>")
+        let field_name = |rest: &str| rest.split(['.', ' ']).next().unwrap_or_default().to_string();
+        let source = if let Some(rest) = raw.strip_prefix("self.store.") {
+            self.store_field_rust_type(&field_name(rest))
         } else if let Some(rest) = raw.strip_prefix("self.") {
-            let field = rest
-                .split(|c: char| c == '.' || c == ' ')
-                .next()
-                .unwrap_or_default();
-            self.state_types
-                .get(field)
-                .map_or(false, |t| t == "Vec<serde_json::Value>")
+            let field = field_name(rest);
+            self.state_types.get(&field).or_else(|| self.prop_types.get(&field)).cloned()
         } else {
-            false
+            None
         };
-        if !value_bucket {
-            return raw.to_string();
+        let api_record = |name: &str| API_TYPE_NAMES.with(|s| s.borrow().contains(name));
+        match source.as_deref() {
+            Some("Vec<serde_json::Value>") if api_record(&inner) => format!(
+                "serde_json::from_value::<{ty}>(serde_json::Value::Array({raw})).unwrap_or_default()"
+            ),
+            Some(source) if inner == "serde_json::Value"
+                && source.strip_prefix("Vec<").and_then(|s| s.strip_suffix('>')).is_some_and(api_record) => format!(
+                    "({raw}).into_iter().map(|item| serde_json::to_value(item).expect(\"serialize component list item\")).collect::<Vec<_>>()"
+                ),
+            _ => raw.to_string(),
         }
-        format!(
-            "serde_json::from_value::<{}>(serde_json::Value::Array({})).unwrap_or_default()",
-            ty, raw
-        )
     }
 
     fn coerce_arg_to_prop_type(&self, arg: &str, component: &str, prop: &str) -> String {
@@ -12340,10 +12227,11 @@ fn collect_local_elems(
     /// 空（维持零参注册——原响亮失败语义不变）。
     fn infer_on_only_payload(
         &self,
+        widget: &AuraWidget,
         pattern: &str,
         payload: &LogicPayload,
     ) -> Vec<auto_ui_dialect::ir::Type> {
-        use auto_ui_dialect::ir::{Arg, Expr, Stmt};
+        use auto_ui_dialect::ir::{Arg, Expr, Stmt, Type};
         let params = pattern_param_names(pattern);
         if params.is_empty() {
             return Vec::new();
@@ -12394,7 +12282,37 @@ fn collect_local_elems(
                 }
             }
         }
-        Vec::new()
+
+        // An on-only handler can project a payload directly into declared state.
+        // Require a consistent type for every parameter before emitting a tuple.
+        params.iter().map(|param| {
+            let mut inferred = None;
+            for stmt in stmts {
+                let Stmt::Expr(Expr::Bina(left, auto_val::Op::Asn, right)) = stmt else {
+                    continue;
+                };
+                let Expr::Ident(name) = right.as_ref() else { continue };
+                if name.as_str() != param {
+                    continue;
+                }
+                let field = match left.as_ref() {
+                    Expr::Ident(name) => name.as_str().strip_prefix('.'),
+                    Expr::Dot(owner, field) if matches!(owner.as_ref(), Expr::Ident(base) if matches!(base.as_str(), "." | "self")) => Some(field.as_str()),
+                    _ => None,
+                };
+                let Some(state) = widget.state_vars.iter().find(|state| Some(state.name.as_str()) == field) else {
+                    continue;
+                };
+                if matches!(state.type_info, Type::Unknown) {
+                    continue;
+                }
+                if inferred.is_some_and(|ty| self.auto_type_to_rust(ty) != self.auto_type_to_rust(&state.type_info)) {
+                    return None;
+                }
+                inferred = Some(&state.type_info);
+            }
+            inferred.cloned()
+        }).collect::<Option<Vec<_>>>().unwrap_or_default()
     }
 
     /// PLAN-681 T-05：match 臂绑定名序——模式参数优先（on-only 载荷推断
@@ -13525,6 +13443,13 @@ fn collect_local_elems(
         }
         // 局部/循环变量 Value 态。
         if let Some(name) = self.resolve_expr_name(obj) {
+            if matches!(obj, Expr::Ident(id) if id.as_str() == name) {
+                match self.declared_locals.get(&name).map(String::as_str) {
+                    Some("str") => return "string",
+                    Some("str_list") => return "vec",
+                    _ => {}
+                }
+            }
             // PLAN-039 T-12：无类型集合局部 → vec 格（原生 len/push/pop）。
             if self.array_locals.contains(&name) {
                 return "vec";
@@ -13614,6 +13539,13 @@ fn collect_local_elems(
                 _ => {}
             },
             "json" => match method {
+                "encode" if call.args.args.len() == 1 => {
+                    let value = call.args.args.first()?.get_expr();
+                    let value = self
+                        .raw_json_read(&value)
+                        .unwrap_or_else(|| self.ast_expr_to_rust_no_to_string(&value));
+                    return Some(format!("auto_host_runtime::a2r_std::json::encode(&({value}))"));
+                }
                 "to_value" => {
                     return Some(format!(
                         "auto_host_runtime::a2r_std::json::parse(&(({})).to_string())",
@@ -13779,6 +13711,7 @@ fn collect_local_elems(
             "contains" | "starts_with" | "ends_with" => {
                 self.try_string_method_call(obj, method, call, false)
             }
+            "split" | "find" => self.try_string_method_call(obj, method, call, false),
             // PLAN-039 T-14（E-D3 第二轨）：Value 集合的 pop——Option<
             // Value>::unwrap_or(Null)（此前裸 pop 走 Vec 泛型，调用侧
             // .unwrap_or(0) 在 Vec<Value> 上 i32 形参断——minesweeper
@@ -13866,6 +13799,15 @@ fn collect_local_elems(
                 format!("({}).starts_with(&{})", obj_str, args[0])
             }
             "ends_with" if !args.is_empty() => format!("({}).ends_with(&{})", obj_str, args[0]),
+            "split" if args.len() == 1 => {
+                format!("::a2r_std::str::str_split(&({obj_str}), &({}))", args[0])
+            }
+            // The associated native len/substr use character indices. Evaluate
+            // both operands once and convert Rust's byte offset into that space.
+            "find" if args.len() == 1 => format!(
+                "{{ let __text: &str = &({obj_str}); let __needle: &str = &({}); __text.find(__needle).map_or(-1, |i| __text[..i].chars().count() as i32) }}",
+                args[0]
+            ),
             "slice" if args.len() >= 2 => format!(
                 "__at_slice(&({}), {} as i32, {} as i32)",
                 obj_str, args[0], args[1]
@@ -14477,13 +14419,7 @@ fn collect_local_elems(
         use auto_ui_dialect::ir::Expr;
         match expr {
             Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => true,
-            Expr::Ident(name) => {
-                let s = name.as_str();
-                let resolved = if s.starts_with('.') { &s[1..] } else { s };
-                self.state_types
-                    .get(resolved)
-                    .map_or(false, |ty| ty == "String")
-            }
+            Expr::Ident(_) => self.builtin_receiver_kind(expr) == "string",
             Expr::Dot(obj, field) => {
                 // Dot(Ident("self"), "display") → check field "display" in state_types
                 if let Expr::Ident(obj_name) = obj.as_ref() {
@@ -14507,7 +14443,19 @@ fn collect_local_elems(
                     false
                 }
             }
-            Expr::Call(_) => false,
+            Expr::Call(call) => match call.name.as_ref() {
+                Expr::Ident(name) => {
+                    name.as_str() == "json.encode"
+                        || self.bare_fn_sig(name.as_str()).is_some_and(|sig| sig.ret_rust_type == "String")
+                }
+                Expr::Dot(receiver, method) => {
+                    let method = method.as_str();
+                    (method == "encode" && matches!(receiver.as_ref(), Expr::Ident(name) if name.as_str() == "json"))
+                        || (matches!(method, "substr" | "sub" | "trim" | "slice" | "lower" | "upper" | "replace")
+                            && self.builtin_receiver_kind(receiver) == "string")
+                }
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -15397,6 +15345,18 @@ fn collect_local_elems(
                 }
                 // Assignment: .count = expr → self.count = expr
                 if matches!(op, Op::Asn) {
+                    if let Expr::Index(collection, index) = left.as_ref() {
+                        if !self.expr_is_value_typed(collection)
+                            && matches!(collection.as_ref(), Expr::Ident(_) | Expr::Dot(..))
+                        {
+                            let collection = self.ast_expr_to_rust(collection);
+                            let index = self.ast_expr_to_rust(index);
+                            let value = self.ast_expr_to_rust(right);
+                            return format!(
+                                "{{ let __index = usize::try_from(({index}) as i64).ok(); let __value = {value}; if let Some(__target) = __index.and_then(|index| ({collection}).get_mut(index)) {{ *__target = __value; }} }}"
+                            );
+                        }
+                    }
                     // Check if target is a Value field write like self.note.title = value
                     // Pattern: Dot(Dot(Ident("self"), "note"), "title")
                     if let Expr::Dot(outer_obj, outer_field) = left.as_ref() {
@@ -18085,6 +18045,120 @@ widget App {
         let code = RustGenerator::new().generate(&widget).unwrap();
         assert!(code.contains("native_http::post"), "Http must use the app-profile adapter: {code}");
         assert!(code.contains("__AT_HTTP_BASE"), "relative calls need the generated backend profile");
+    }
+
+    #[test]
+    fn native_api_records_cross_a_declared_dynamic_list_prop_without_losing_fields() {
+        let source = r#"
+widget AssetDisplay (entries: List) {
+    view { col {
+        for entry in .entries {
+            text entry.name
+            image { src: entry.raw_url }
+        }
+    } }
+}
+widget App {
+    model { var items []AssetRecord = [] }
+    view { AssetDisplay(entries: .items) }
+}
+"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let mut gen = RustGenerator::new();
+        gen.register_api_structs(
+            std::collections::HashSet::from(["AssetRecord".to_string()]),
+            std::collections::HashMap::new(),
+        );
+        let generated: Vec<_> = ast.domain_stmts().filter_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => {
+                let widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+                Some(gen.generate(&widget).unwrap())
+            }
+            _ => None,
+        }).collect();
+        assert!(generated[0].contains(r#"entry["name"]"#), "{}", generated[0]);
+        assert!(generated[0].contains(r#"entry["raw_url"]"#), "{}", generated[0]);
+        assert!(generated[1].contains("pub items: Vec<AssetRecord>"), "{}", generated[1]);
+        assert!(generated[1].contains("serde_json::to_value(item)"), "{}", generated[1]);
+    }
+
+    #[test]
+    fn native_text_props_and_inferred_payloads_keep_declared_string_types() {
+        let source = r#"widget TypedEditor (draft: str) {
+            model { var saved str = "" }
+            msg { Change(str), Reset }
+            view { textarea { value: .draft, oninput: .Change } }
+            on {
+                .Change(text) -> { .saved = .draft.trim() + text }
+                .Save(text) -> { .saved = text }
+                .Reset -> { .saved = "" }
+            }
+        }"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let decl = ast.domain_stmts().find_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(decl),
+            _ => None,
+        }).unwrap();
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+        let code = RustGenerator::new().generate(&widget).unwrap();
+        assert!(code.contains("pub draft: String"), "{code}");
+        assert!(code.contains("self.draft = _text;"), "{code}");
+        assert!(code.contains("Save(String)"), "{code}");
+        assert!(code.contains("    Reset,"), "{code}");
+    }
+
+    #[test]
+    fn native_text_search_and_indexed_writes_use_the_correct_types() {
+        let source = r#"widget TextOperations {
+            model { var sample str = "山😀[label]" }
+            msg { Run }
+            view { text .sample }
+            on { .Run -> {
+                var xs []int = [2, 3]
+                let before int = xs[0]
+                xs[1] = before
+                let marker str = "["
+                let index int = .sample.find(marker)
+                let lines = .sample.split("\n")
+                .sample = .sample.substr(0, index) + marker
+            } }
+        }"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let decl = ast.domain_stmts().find_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(decl),
+            _ => None,
+        }).unwrap();
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+        let code = RustGenerator::new().generate(&widget).unwrap();
+        assert!(code.contains("__text[..i].chars().count()"), "{code}");
+        assert!(code.contains("::a2r_std::str::str_split"), "{code}");
+        assert!(code.contains("__at_idx(&(xs)"), "{code}");
+        assert!(code.contains("(xs).get_mut(index)"), "{code}");
+    }
+
+    #[test]
+    fn native_json_encode_keeps_the_input_value_type() {
+        let source = r#"widget JsonEncoding {
+            model { var encoded str = "" }
+            msg { Run }
+            view { text .encoded }
+            on { .Run -> {
+                var value = json.to_value("{\"count\":7,\"message\":\"山\"}")
+                .encoded = json.encode({ qty: value.count, enabled: true, text: "山\n\"" })
+                .encoded = json.encode(value.count)
+            } }
+        }"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let decl = ast.domain_stmts().find_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(decl),
+            _ => None,
+        }).unwrap();
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+        let code = RustGenerator::new().generate(&widget).unwrap();
+        let encode = "auto_host_runtime::a2r_std::json::encode";
+        assert_eq!(code.matches(encode).count(), 2, "{code}");
+        assert!(code.contains(&format!(r#"{encode}(&(value["count"]))"#)), "{code}");
+        assert!(code.contains("serde_json::json!"), "{code}");
     }
 
     #[test]
