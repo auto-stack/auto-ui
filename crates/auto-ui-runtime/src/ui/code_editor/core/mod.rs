@@ -1191,11 +1191,14 @@ impl CodeEditorCore {
     }
 
     fn selection_range(&self) -> Option<EditorRange> {
-        let paged = self.paged.lock().unwrap();
-        let base = paged.as_ref().map_or(0, |window| window.base_line);
-        let editor = self.editor_lock();
-        let (start, end) = editor.selection_bounds()?;
-        if start.line == end.line && start.index == end.index {
+        let base_line = || self.paged.lock().unwrap().as_ref().map_or(0, |window| window.base_line);
+        let revision = self.revision();
+        let base = base_line();
+        let (start, end) = self.editor_lock().selection_bounds()?;
+        if (start.line == end.line && start.index == end.index)
+            || self.revision() != revision
+            || base_line() != base
+        {
             return None;
         }
         Some(EditorRange {
@@ -2581,6 +2584,7 @@ pub fn code_editor(key: &str, config: &CodeEditorConfig) -> &'static CodeEditorC
         for (_, k) in stamped.into_iter().take(excess) {
             if let Some(core) = map.remove(&k) {
                 *core.ape.lock().unwrap() = ape::EditorHighlight::default();
+                core.set_range_highlight(None);
             }
         }
     }
@@ -2599,6 +2603,7 @@ pub fn code_editor_dispose(key: &str) {
     // the registry slot and lets the key be reused fresh.
     if let Some(core) = map.remove(&key) {
         *core.ape.lock().unwrap() = ape::EditorHighlight::default();
+        core.set_range_highlight(None);
     }
 }
 
