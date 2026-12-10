@@ -15,6 +15,14 @@ pub type Todo = {
     done: bool
 }
 
+/// Native Todo service completion consumed by the typed frontend message.
+pub type TodoCompletion = {
+    request: int
+    ok: bool
+    status: int
+    rows: []Todo
+}
+
 // ═══════════════════════════════════════════════════════════
 // API Endpoints
 // ═══════════════════════════════════════════════════════════
