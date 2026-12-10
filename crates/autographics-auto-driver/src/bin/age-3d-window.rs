@@ -92,6 +92,16 @@ impl PrebuiltSource {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct GameManifest {
+    project: Option<String>,
+    profile: Option<String>,
+    backend: Option<String>,
+    size: Option<String>,
+    title: Option<String>,
+    game: Option<String>,
+}
+
 struct LaunchConfig {
     project: PathBuf,
     profile: SceneProfile,
@@ -104,6 +114,7 @@ struct LaunchConfig {
     game_mode: bool,
     smoke_frames: Option<u32>,
     smoke_out: Option<PathBuf>,
+    smoke_hit: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -209,6 +220,7 @@ struct HudState {
     grace_timer: f32,
     invuln_timer: f32,
     hit_recover_timer: f32,
+    gameover_fx_timer: f32,
     shield_active: bool,
     shield_timer: f32,
     shield_cooldown: f32,
@@ -232,6 +244,7 @@ impl HudState {
             grace_timer: 2.5,
             invuln_timer: 0.0,
             hit_recover_timer: 0.0,
+            gameover_fx_timer: 0.0,
             shield_active: false,
             shield_timer: 0.0,
             shield_cooldown: 0.0,
@@ -256,6 +269,7 @@ impl HudState {
         self.grace_timer = 2.5;
         self.invuln_timer = 0.0;
         self.hit_recover_timer = 0.0;
+        self.gameover_fx_timer = 0.0;
         self.shield_active = false;
         self.shield_timer = 0.0;
         self.shield_cooldown = 0.0;
@@ -328,6 +342,7 @@ impl HudState {
                     self.shield_active = false;
                     self.shield_timer = 0.0;
                     self.shield_cooldown = 2.2;
+                    let _ = session.send(runtime, "ShieldBurst");
                     let _ = session.send(runtime, "Shield");
                     self.toast = Some(("SHIELD DEFLECT +150!".to_owned(), 1.4));
                 } else {
@@ -338,6 +353,7 @@ impl HudState {
                     if self.lives == 0 {
                         self.status = PlayStatus::GameOver;
                         self.hit_recover_timer = 0.0;
+                        self.gameover_fx_timer = 0.85;
                         self.toast = Some(("GAME OVER".to_owned(), 4.0));
                     } else {
                         self.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
@@ -756,6 +772,7 @@ impl WindowHost {
                     if self.hud.lives == 0 {
                         self.hud.status = PlayStatus::GameOver;
                         self.hud.hit_recover_timer = 0.0;
+                        self.hud.gameover_fx_timer = 0.85;
                         self.release_steering();
                         self.hud.toast = Some(("GAME OVER".to_owned(), 4.0));
                     } else {
@@ -764,6 +781,25 @@ impl WindowHost {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn step_fixed_physics(&mut self, wall_dt: f32, sim_dt: f32) {
+        if self.supports_smooth_steer {
+            self.physics_accum += wall_dt;
+            let fixed_dt = 1.0f32 / 60.0;
+            let steps = ((self.physics_accum / fixed_dt).floor() as usize).min(3);
+            self.physics_accum -= steps as f32 * fixed_dt;
+            if steps > 0 {
+                let msgs = vec!["PhysicsStep"; steps];
+                let _ = self
+                    .session
+                    .step_with_messages(&mut self.runtime, &msgs, sim_dt);
+            } else if sim_dt > 0.0 {
+                let _ = self.session.step(&mut self.runtime, sim_dt);
+            }
+        } else if sim_dt > 0.0 {
+            let _ = self.session.step(&mut self.runtime, sim_dt);
         }
     }
 
@@ -779,24 +815,16 @@ impl WindowHost {
             0.0
         };
         if sim_dt > 0.0 {
-            if self.supports_smooth_steer {
-                self.physics_accum += wall_dt;
-                let fixed_dt = 1.0f32 / 60.0;
-                let steps = ((self.physics_accum / fixed_dt).floor() as usize).min(3);
-                self.physics_accum -= steps as f32 * fixed_dt;
-                if steps > 0 {
-                    let msgs = vec!["PhysicsStep"; steps];
-                    let _ = self
-                        .session
-                        .step_with_messages(&mut self.runtime, &msgs, sim_dt);
-                } else {
-                    let _ = self.session.step(&mut self.runtime, sim_dt);
-                }
-            } else {
-                let _ = self.session.step(&mut self.runtime, sim_dt);
-            }
+            self.step_fixed_physics(wall_dt, sim_dt);
             self.hud.sync_ship_x(self.session.current_frame());
             self.hud.advance_timers(sim_dt, &mut self.session, &mut self.runtime);
+        } else if self.hud.game_mode
+            && self.hud.status == PlayStatus::GameOver
+            && self.hud.gameover_fx_timer > 0.0
+            && self.supports_smooth_steer
+        {
+            self.hud.gameover_fx_timer = (self.hud.gameover_fx_timer - wall_dt).max(0.0);
+            self.step_fixed_physics(wall_dt, 0.0);
         }
 
         if self.runtime.frame(None, &Default::default()).is_err() {
@@ -1094,13 +1122,88 @@ fn parse_size(raw: &str) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
+fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
+    match raw {
+        "postfx" => Ok(SceneProfile::PostFx),
+        "lighting-env" => Ok(SceneProfile::LightingEnv),
+        "instancing" => Ok(SceneProfile::Instancing),
+        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing)")),
+    }
+}
+
+fn parse_backend(raw: &str) -> Result<BackendKind, String> {
+    match raw {
+        "av" => Ok(BackendKind::Av),
+        "ac" => Ok(BackendKind::Ac),
+        "a2r" => Ok(BackendKind::A2r),
+        other => Err(format!("unknown --backend `{other}` (expected av|ac|a2r)")),
+    }
+}
+
+fn parse_game_choice(raw: &str) -> Result<GameModeChoice, String> {
+    match raw {
+        "auto" => Ok(GameModeChoice::Auto),
+        "neon-tunnel-runner" => Ok(GameModeChoice::NeonTunnelRunner),
+        "none" => Ok(GameModeChoice::None),
+        other => Err(format!("unknown --game `{other}`")),
+    }
+}
+
+fn discover_in_dir(dir: &Path) -> Result<Option<(PathBuf, Option<GameManifest>)>, String> {
+    let manifest_path = dir.join("game.json");
+    if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let manifest: GameManifest = serde_json::from_str(&raw)
+            .map_err(|e| format!("{}: invalid game.json: {e}", manifest_path.display()))?;
+        let rel = manifest.project.as_deref().unwrap_or("src");
+        let project = dir.join(rel);
+        return Ok(Some((project, Some(manifest))));
+    }
+    if dir.join("src").join("main.at").is_file() {
+        return Ok(Some((dir.join("src"), None)));
+    }
+    if dir.join("main.at").is_file() {
+        return Ok(Some((dir.to_path_buf(), None)));
+    }
+    Ok(None)
+}
+
+fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(found) = discover_in_dir(dir)? {
+                return Ok(Some(found));
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(found) = discover_in_dir(&cwd)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window <project-directory> [--postfx|--lighting-env|--instancing] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH]";
-    let Some((first, rest)) = args.split_first() else {
-        return Err(usage.into());
-    };
-    let project = PathBuf::from(first);
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+
+    let has_explicit_project = args
+        .first()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| !s.starts_with("--"));
+
+    let (project, manifest, rest): (PathBuf, Option<GameManifest>, &[std::ffi::OsString]) =
+        if has_explicit_project {
+            (PathBuf::from(&args[0]), None, &args[1..])
+        } else {
+            let Some((proj, mf)) = discover_default_launch()? else {
+                return Err(usage.into());
+            };
+            (proj, mf, &args[..])
+        };
+
     let mut profile = SceneProfile::PostFx;
     let mut backend = if cfg!(windows) {
         BackendKind::Ac
@@ -1115,6 +1218,25 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut game_choice = GameModeChoice::Auto;
     let mut smoke_frames: Option<u32> = None;
     let mut smoke_out: Option<PathBuf> = None;
+    let mut smoke_hit = false;
+
+    if let Some(mf) = manifest {
+        if let Some(p) = &mf.profile {
+            profile = parse_profile(p)?;
+        }
+        if let Some(b) = &mf.backend {
+            backend = parse_backend(b)?;
+        }
+        if let Some(sz) = &mf.size {
+            (width, height) = parse_size(sz)?;
+        }
+        if let Some(t) = mf.title {
+            title = Some(t);
+        }
+        if let Some(g) = &mf.game {
+            game_choice = parse_game_choice(g)?;
+        }
+    }
 
     let mut i = 0usize;
     while i < rest.len() {
@@ -1128,12 +1250,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
-                backend = match val {
-                    "av" => BackendKind::Av,
-                    "ac" => BackendKind::Ac,
-                    "a2r" => BackendKind::A2r,
-                    other => return Err(format!("unknown --backend `{other}` (expected av|ac|a2r)")),
-                };
+                backend = parse_backend(val)?;
             }
             "--ac-load" => {
                 i += 1;
@@ -1158,12 +1275,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--game" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
-                game_choice = match val {
-                    "auto" => GameModeChoice::Auto,
-                    "neon-tunnel-runner" => GameModeChoice::NeonTunnelRunner,
-                    "none" => GameModeChoice::None,
-                    other => return Err(format!("unknown --game `{other}`")),
-                };
+                game_choice = parse_game_choice(val)?;
             }
             "--smoke-frames" => {
                 i += 1;
@@ -1177,6 +1289,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-out" => {
                 i += 1;
                 smoke_out = Some(PathBuf::from(rest.get(i).ok_or(usage)?));
+            }
+            "--smoke-hit" => {
+                smoke_hit = true;
             }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
@@ -1208,6 +1323,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         game_mode,
         smoke_frames,
         smoke_out,
+        smoke_hit,
     })
 }
 
@@ -1410,12 +1526,19 @@ fn run_smoke(
                     hud.steer_dir = -1;
                 }
             }
-            if f == 4 {
+            if f == 4 && !cfg.smoke_hit {
                 if session.send(&mut runtime, "Shield").is_ok() {
                     hud.shield_active = true;
                     hud.shield_timer = 3.5;
                     hud.toast = Some(("SHIELD ACTIVATED!".to_owned(), 1.1));
                 }
+            }
+            if cfg.smoke_hit && f == (frames / 2).max(1) {
+                let _ = session.send(&mut runtime, "Hit");
+                hud.lives = hud.lives.saturating_sub(1);
+                hud.invuln_timer = 1.6;
+                hud.hit_recover_timer = 0.65;
+                hud.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
             }
         }
         if supports_smooth_steer {
