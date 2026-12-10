@@ -1,13 +1,14 @@
 ---
 plan_id: PLAN-166
-status: executing
+status: reviewed
 feature_name: rust-editor-ime-undo
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
-plan_revision: 1
-current_step: 1
+plan_revision: 2
+current_step: 2
 total_steps: 2
+execution_done: true
 depends_on: []
 affects: [auto-ui, auto-pub]
 supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md]
@@ -23,7 +24,7 @@ touched_goals: []
 
 ## 1. 目标
 
-单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。撤销只恢复提交前的状态（含换行和选区）；重做只重放该次提交。真实 Windows 中文输入法与核心测试各留证。
+单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。一次撤销恢复提交前的正文和相应选区，一次重做只重放该次提交。以原生代码编辑器的 IME 事件契约和 AutoPub 消费测试验收。微软拼音兼容性移出 AutoPub 支持范围。
 
 ## 2. 架构方案
 
@@ -49,13 +50,13 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 ## 6. 测试设计
 
-单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。撤销只恢复提交前的状态（含换行和选区）；重做只重放该次提交。真实 Windows 中文输入法与核心测试各留证。 待执行。记录输入和依赖版本、可区分错误实现的对照以及实际用时。
+运行 AutoUI `ime_commit_undoes_and_redoes_as_one_edit`、普通编辑和只读控制，以及 AutoPub `editor_ime`。在 Windows dev 构建中通过与原生宿主相同的编辑器输入事件覆盖三种场景，保留旧实现失败对照、依赖身份和执行用时。具体输入法产品的实测证据独立记录。
 
 ## 7. 验收标准
 
 | ID | 可观察的通过条件 | owner_stage |
 | --- | --- | --- |
-| AC-01 | 单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。撤销只恢复提交前的状态（含换行和选区）；重做只重放该次提交。真实 Windows 中文输入法与核心测试各留证。 | work |
+| AC-01 | AutoUI 核心和 AutoPub 消费用例验证合成期正文保持不变。单行连续提交、换行后提交和替换选区各产生单次撤销事务，Ctrl+Z、Ctrl+Y 的正文、换行和选区符合 §1。 | work |
 
 ## 8. 执行步骤
 
@@ -63,7 +64,7 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 - [x] T-01 重放组件入口并冻结失败对照
   - owner_stage 为 work。用上述 AutoPub 既有用例和当前 AutoUI 版本对照，记录实际结果、精确代码位置及端点契约。关联 AC-01。
-- [ ] T-02 修复公开入口并验证 AutoPub 消费路径
+- [x] T-02 修复公开入口并验证 AutoPub 消费路径
   - owner_stage 为 work，依赖 T-01。按 §6 验收并记录移除兼容限制所需的 AutoUI 提交。关联 AC-01。
 
 ## 9. 复审记录
@@ -80,6 +81,10 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 2026-12-10 自动回归补齐。AutoUI 三项、AutoPub 四项通过。夹具用公开注册键后选区查询正常。验收绑定 AutoUI `7952da6f`、AutoPub `21f0890` 与同组依赖，准备和执行用时见 [阶段检查](../reviews/166-rust-editor-ime-undo.md)。真实输入法结果待回收。
 
+2026-12-10 用户确认微软拼音无需支持和验收。Stage `new`，r2 scope 已确认，`outcome: pass`（修订完成），`next: work`。编辑器 IME 事件契约和 AutoPub 消费回归继续验收。AutoUI 主线已合入 PLAN-1320 的 ACE 迁移，计划树跟进 `6ff32f60`，重新检查当前依赖上的构建和回归。修复代码的重放版本为 `10393f7b`。
+
+2026-12-10 r2 终审通过。T-01、T-02 完成，AC-01 的 AutoUI 核心回归 3/3、AutoPub 消费回归 4/4。当前依赖上，AutoPub 探针与工作区启动后均完成四页排版，E-01 文件往返通过。核对实现重放前后的差异等价。stage `review`，`outcome: pass`，`next: merge`。 [终审](../reviews/166-rust-editor-ime-undo.md)
+
 ## 10. 待澄清事项
 
-T-01 核实当前主检出与历史复现的差异，以当前公开 API 和原生组件程序结果确认接入边界。
+T-01 已核实历史失败，r2 以当前公开编辑器事件和 AutoPub 消费回归收口。
