@@ -1,5 +1,11 @@
 # auto-ui 计划管理
 
+## AGE RenderQueue（2026-12-10）
+
+| 计划 | 交付范围 | 状态 |
+|---|---|---|
+| [PLAN-169](169-age-renderqueue-standalone-renderhost.md) | RenderClient 与独立 RenderHost 首版。复用旧 RQ 路径和 AGE `SurfaceRuntime`，用 UI 按钮控制 3D 相机验证 Windows direct／RQ 一致性。见 [RQ 路线 §5](../design/autoui/renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移) | executing r1，4/8，direct 基准与两端实施已交工作证据，T-05 前台对照待验 |
+
 ## AGE 后 M2 3D 增强（Wave 1，2026-12-09）
 
 依据 [AGE 后 M2 3D 架构设计](../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../design/autographics/age-3d-enhancement-roadmap.md)，Wave 1 采用两份协同 Plan 模式（`auto-ui` 同组统筹 `auto-lang` 3D 数学/Schema 前置，`age-examples` 承接轨道 A 官方示例复刻）：
@@ -19,7 +25,7 @@
 | [PLAN-157](archived/157-av-cli-backend-unblock-and-rust-api-apps.md) | AV CLI 后端放行与 api=rust 应用适配 | archived |
 | [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
 | [PLAN-159](archived/159-av-full-matrix-reverification-and-diff.md) | AV 全量矩阵复测与前后对比交付 | archived (67/71 出窗) |
-| [PLAN-160](160-av-external-back-autobuild-and-remaining-four.md) | AV 外部后端自动构建与剩余 4 项验证收口 | executing |
+| [PLAN-160](archived/160-av-external-back-autobuild-and-remaining-four.md) | AV 外部后端自动构建与剩余 4 项验证收口 | archived (原 4 项全部出窗，总 67/71) |
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
