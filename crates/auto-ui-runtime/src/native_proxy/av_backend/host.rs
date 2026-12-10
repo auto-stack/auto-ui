@@ -436,40 +436,64 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     source
 }
 
+type Reply = Result<String, HttpFailure>;
+
+enum HostJob {
+    Ready(Reply),
+    Network(std::thread::JoinHandle<Reply>),
+}
+
 #[derive(Default)]
 pub(super) struct Host {
     next: u64,
-    replies: HashMap<u64, Result<String, HttpFailure>>,
+    jobs: HashMap<u64, HostJob>,
 }
 
 impl HttpProvider for Host {
     fn http_start(&mut self, verb: &str, url: &str, body: Option<&str>) -> u64 {
         self.next += 1;
-        let reply = if verb == "auto.http.post-json.v1" {
-            url.strip_prefix(PREFIX)
-                .zip(body)
-                .and_then(|(operation, body)| {
-                    serde_json::from_str(body)
-                        .ok()
-                        .map(|value| (operation, value))
-                })
-                .and_then(|(operation, value)| dispatch(operation, &value))
-                .map(|value| value.to_string())
+        let request = if verb == "auto.http.post-json.v1" {
+            url.strip_prefix(PREFIX).zip(body).and_then(|(operation, body)| {
+                serde_json::from_str(body).ok().map(|value| (operation, value))
+            })
         } else {
             None
         };
-        self.replies.insert(
-            self.next,
-            reply.ok_or_else(|| {
-                HttpFailure::Rejected("unknown or invalid ACE/AV backend host request".into())
-            }),
-        );
+        let job = match request {
+            Some((operation, args)) if operation.starts_with("http_") || operation.starts_with("sys_") => {
+                // Network requests and system sampling may outlive an AV
+                // execution slice. Park the call until the worker returns.
+                let operation = operation.to_owned();
+                HostJob::Network(std::thread::spawn(move || host_reply(&operation, &args)))
+            }
+            Some((operation, args)) => HostJob::Ready(host_reply(operation, &args)),
+            None => HostJob::Ready(Err(invalid_host_request())),
+        };
+        self.jobs.insert(self.next, job);
         self.next
     }
 
-    fn http_poll(&mut self, job: u64) -> Option<Result<String, HttpFailure>> {
-        self.replies.remove(&job)
+    fn http_poll(&mut self, job: u64) -> Option<Reply> {
+        if matches!(self.jobs.get(&job), Some(HostJob::Network(thread)) if !thread.is_finished()) {
+            return None;
+        }
+        Some(match self.jobs.remove(&job)? {
+            HostJob::Ready(reply) => reply,
+            HostJob::Network(thread) => thread.join().unwrap_or_else(|_| {
+                Err(HttpFailure::Request("ACE/AV backend HTTP worker stopped".into()))
+            }),
+        })
     }
+}
+
+fn invalid_host_request() -> HttpFailure {
+    HttpFailure::Rejected("unknown or invalid ACE/AV backend host request".into())
+}
+
+fn host_reply(operation: &str, args: &Value) -> Reply {
+    dispatch(operation, args)
+        .map(|value| value.to_string())
+        .ok_or_else(invalid_host_request)
 }
 
 fn dispatch(operation: &str, args: &Value) -> Option<Value> {

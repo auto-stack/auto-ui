@@ -335,6 +335,7 @@ pub fn proxy(url str) str {
                 Err(error) => panic!("accept: {error}"),
             }
         };
+        socket.set_nonblocking(false).unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut reader = BufReader::new(&mut socket);
         let mut line = String::new();
@@ -344,6 +345,9 @@ pub fn proxy(url str) str {
             line.clear();
             assert_ne!(reader.read_line(&mut line).unwrap(), 0);
         }
+        // Longer than the AV slice budget. It must suspend rather than
+        // spend that budget waiting for the upstream response.
+        std::thread::sleep(Duration::from_millis(2200));
         socket
             .write_all(b"HTTP/1.1 418 I'm a Teapot\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody")
             .unwrap();

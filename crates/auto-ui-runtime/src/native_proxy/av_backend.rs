@@ -175,7 +175,6 @@ struct Backend {
     routes: Vec<EndpointContract>,
     session: WidgetSession,
     limits: ExecLimits,
-    host: Arc<Mutex<dyn HttpProvider>>,
 }
 
 const ENTRY: &str = "back::api";
@@ -255,7 +254,7 @@ impl Backend {
             1,
             0,
             &limits,
-            host.clone(),
+            host,
             crate::ui::ace_widget_host::UiWidgetHostProvider::shared(),
             TIMEOUT,
         )?;
@@ -263,7 +262,6 @@ impl Backend {
             routes,
             session,
             limits,
-            host,
         })
     }
 
@@ -292,7 +290,9 @@ impl Backend {
         let result = self
             .session
             .with_http_worker(
-                self.host.clone(),
+                // Each request owns its jobs, so timed-out requests do not
+                // leave stale completions in the resident backend.
+                Arc::new(Mutex::new(host::Host::default())),
                 Arc::new(CancelFlag::default()),
                 TIMEOUT,
                 || {
