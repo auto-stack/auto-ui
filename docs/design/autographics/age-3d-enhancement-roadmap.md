@@ -103,6 +103,9 @@
 ### 4.3 W1-2 光照、天空、IBL 与雾效协同计划（已交付归档 `10/10`）
 
 * **协同计划**：[auto-ui/PLAN-164](../../plans/archive/164-age-w1-2-lighting-sky-ibl-and-fog.md)（`auto-lang` `db9d8718e4`、`auto-ui` `af914315`/`9b049e83`）→ [age-examples/PLAN-034](../../../../age-examples/docs/plans/archived/034-age-w1-2-threejs-lighting-and-environment-examples.md)（`d8068b6`，轨道 A 第二批 6 例 `9/9` 全绿归档）。
-* **`auto-lang` 3D 数学前置**：基于现有纯 Auto 模块 `stdlib/ace/age/math.at`（已提供 `sin`/`cos`/`atan2`/`sqrt`/`floor`/`pow`/`ln`/`exp`），新增或扩展纯 Auto 3D 数学模块（`Vec3`、`Quat`、`Mat4`、`lerp`、`clamp`、TRS 合成与向量/矩阵基础运算），保证 AV / AC / A2R 三端同语义。
-* **`auto-ui` 几何原语与 GPU Instancing**：在 `crates/autographics-prototype/src/render3d/{procedural,pipeline,pbr}.rs` 增量提供 7 种标准几何原语（`box` / `sphere` / `cylinder` / `cone` / `capsule` / `plane` / `torus`，带标准法线与 UV0）与 `InstancedMesh`（逐实例变换矩阵 + 逐实例颜色 + 单批 DrawCall + 版本化预算上限），经共同 Schema / AV 暴露至 `view-3d`。
-* **`age-examples` 轨道 A 首批复刻**：在 `examples/threejs/` 落地 `webgl_geometry_cube`、`webgl_geometries`、`webgl_instancing_dynamic`、`webgl_instancing_performance` 四个 r187 官方示例复刻及独立像素/矩阵/DrawCall Oracle。
+
+### 4.4 W1-3 PBR 贴图、透明混合与 HDR Bloom 协同计划（已交付归档 `10/10`）
+
+* **协同计划**：[auto-ui/PLAN-165](../../plans/archive/165-age-w1-3-materials-blending-and-hdr-bloom.md)（`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`）→ [age-examples/PLAN-035](../../../../age-examples/docs/plans/035-age-w1-3-threejs-materials-and-postfx-examples.md)（轨道 A 第三批 5 例，待引擎合入后启动执行）。
+* **`auto-lang` 能力与 Schema 前置**：启用 `age3d.materials-postfx.v1`（`CAP_AGE3D_MATERIALS_POSTFX`），为 `primitive3d`/`instancedMesh` 增加 5 通道 PBR 贴图（`albedo_map`/`normal_map`/`roughness_map`/`metallic_map`/`emissive_map` + `normal_scale`）、透明度与混合（`opacity`/`transparent`/`blending`）及 `postfx3d`（`tonemapping`/`exposure`/`bloom_*`），前门强制拦截路径穿越并经 `IF-AGE-GFX-AV/W1-3` 同步到 AV。
+* **`auto-ui` GPU 管线与宿主**：`MeshStore::get_or_upload_scene_with_uv` 按需上传 UV0、`lighting_env.wgsl` 切线空间导数法线扰动 + 透明实例后向距离排序、`postfx.rs`/`postfx.wgsl` `Rgba16Float` HDR 离屏与 4 级 Bloom/5 曲线 ToneMapping，以及 `LightingEnvSession::mount_materials_postfx` 与 `age-scene-player --postfx` E2E 闭环。
