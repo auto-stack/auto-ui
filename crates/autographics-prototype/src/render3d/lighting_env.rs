@@ -1470,6 +1470,10 @@ impl LightingEnvGpu {
                 next_first += count;
             } else {
                 for item in &batch.items {
+                    // A fully transparent normal blend contributes neither color nor depth.
+                    if effective_blend == BlendMode::Normal && item.color[3] == 0.0 {
+                        continue;
+                    }
                     let pos = item.model.w_axis.truncate();
                     let dist_sq = (pos - frame.eye_pos).length_squared();
                     trans_items.push(TransItem {
@@ -1602,7 +1606,7 @@ impl LightingEnvGpu {
         queue.submit([encoder.finish()]);
         Ok(Render3dStats {
             draw_calls,
-            instances: total as u32,
+            instances: next_first,
             shadow_enabled: false,
         })
     }

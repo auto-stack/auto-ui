@@ -3,7 +3,9 @@ use agp::physics3d::{
     BodyId, BodyKind, BodySpec, CharacterSpec, ColliderShape, ColliderSpec, PhysicsEventKind,
     PhysicsWorldState, SweepShape, VehicleInput, VehicleSpec, WheelSpec, WorldConfig,
 };
-use agp::render3d::lighting_env::{InstancedLitBatch, InstancedLitItem, LightingEnvFrame};
+use agp::render3d::lighting_env::{
+    BlendMode, InstancedLitBatch, InstancedLitItem, LightingEnvFrame,
+};
 use agp::render3d::physics_sync::PhysicsRenderBinding;
 use agp::render3d::{
     generate_primitive, Camera3d, MeshPipeline, MeshStore, PrimitiveKind, PrimitiveSpec, Projection,
@@ -657,6 +659,21 @@ fn plan176_physics_publishes_256_instances_in_one_draw_and_resets() {
         mesh.source_sha256.clone(),
         store.get_or_upload_scene(&gpu, &mesh, 0).unwrap().0,
     );
+    let ground_scale = Mat4::from_scale(Vec3::new(40.0, 2.0, 40.0));
+    let ground_item = InstancedLitItem::admit(
+        ground.transform.to_matrix() * ground_scale,
+        [0.5, 0.6, 0.7, 0.0],
+        0.0,
+        0.65,
+        [0.0; 3],
+    )
+    .unwrap();
+    bindings.push(PhysicsRenderBinding {
+        body: ground.id.clone(),
+        batch: 1,
+        item: 0,
+        body_from_mesh: ground_scale,
+    });
     let eye = Vec3::new(11.0, 9.0, 12.0);
     let camera = Camera3d {
         eye,
@@ -680,7 +697,12 @@ fn plan176_physics_publishes_256_instances_in_one_draw_and_resets() {
         None,
         None,
         None,
-        vec![InstancedLitBatch::admit(mesh_key, items).unwrap()],
+        vec![
+            InstancedLitBatch::admit(mesh_key.clone(), items).unwrap(),
+            InstancedLitBatch::admit(mesh_key, vec![ground_item])
+                .unwrap()
+                .with_material(true, BlendMode::Normal, Default::default()),
+        ],
     )
     .unwrap();
     let initial = frame.clone();
