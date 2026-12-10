@@ -226,3 +226,9 @@
   `p120_host_refilled_untyped_lists_become_dynamic`、
   `non_routed_app_that_imports_a_store_owns_an_application_store`（AutoUI）；
   既有应用的生成物前后对照见 PLAN-120 §9。
+
+## 11. Native Rust 静态子组件的回调（PLAN-179 SD-01）
+
+- 同一父组件的各个可持久化静态子组件调用位持有各自的状态字段和消息转发。视图发出的消息派发到对应子实例。
+- 子实例依次发出的回调在转发后消费一次。回调按该调用位上绑定的父消息转发，并保留原 payload 类型。未绑定的回调终止于当前实例。编译生成的 Rust 时，非法父消息绑定给出具名诊断。
+- 原生静态调用位采用源码位置顺序，循环内多行的状态与 keyed 重排沿已有运行合同。
