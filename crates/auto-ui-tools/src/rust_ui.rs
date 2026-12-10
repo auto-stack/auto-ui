@@ -2506,9 +2506,8 @@ fn generate_write_fn_body(
             method, url_expr, json_body, return_type
         )
     } else {
-        // Value/未知自定义类型返回(如 create_note → Value/Note)
-        // Non-blocking: return a local placeholder with the params, POST in background.
-        // The actual server-generated ID won't be available, but the UI works immediately.
+        // Preserve the legacy non-waited call behavior, with its declared
+        // Rust return type. Explicit waits use the separate completed call.
         let local_fields: Vec<String> = body_params
             .iter()
             .map(|p| format!("\"{}\": {}", p.name, p.name))
@@ -2523,8 +2522,8 @@ fn generate_write_fn_body(
             format!("    let url = {}.to_string();\n", url_expr)
         };
         format!(
-            "{}    let body = {};\n    let local_result = {local_json};\n    std::thread::spawn(move || {{ let _ = _http_client().{}(&url).json(&body).send(); }});\n    local_result\n",
-            url_owned, json_body, method, local_json = local_json
+            "{}    let body = {};\n    let local_result = {local_json};\n    std::thread::spawn(move || {{ let _ = _http_client().{}(&url).json(&body).send(); }});\n    serde_json::from_value::<{return_type}>(local_result).unwrap_or_default()\n",
+            url_owned, json_body, method
         )
     }
 }
