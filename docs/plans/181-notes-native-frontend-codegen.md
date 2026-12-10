@@ -1,0 +1,80 @@
+---
+plan_id: PLAN-181
+status: executing
+feature_name: Notes 原生 Rust 前端生成修复
+author: [codex]
+created_at: 2026-12-10
+updated_at: 2026-12-10
+plan_revision: 1
+current_step: 1
+total_steps: 7
+depends_on: [auto-ui/PLAN-179, auto-lang/PLAN-1329]
+supersedes_spec_components: []
+new_spec_components: []
+touched_goals: []
+---
+
+# PLAN-181 Notes 原生 Rust 前端生成修复
+
+## 0. 变更摘要
+
+OS-062 两端完成同源 Rust 生成，各报 132 条诊断。AutoUI 持有七类前端诊断和资源包装的消费端。
+
+## 1. 目标
+
+按源程序行为生成文本、JSON、可写列表位置、record、编辑器和 Store 代码。修复后与同源后端完成原生 Notes 生成和编译。保持 Auto 原有行为、严格装配，以及编辑、新建、保存、拒绝保稿和重开语义。
+
+## 2. 架构方案
+
+原生生成器基于解析、绑定后的来源、声明类型与真实 API 签名发射。值表达式和可写位置分别用实际 Rust 机制表达。File/Upload 适配消费真实类型，受检 Windows 入口继续按 OS 合同运行。
+
+## 3. 技术栈
+
+AutoUI 的 UI IR、Rust emitter、Iced 和 Store 原生投影，已验证的 stdlib 文本及 JSON 原语，Windows MSVC 与 Linux。产物归 `D:/autostack/plan-artifacts/plan-181/auto-ui`。
+
+## 4. 需求分析与背景调查
+
+Notes `565cb09`、Todo `6539eb15`、UI `2bd97d6d`、Lang `9e45b3ee` 的两端原生 `main.rs` 逐字一致。前端诊断为字符串预览 23、声明记录 18、编辑器文本 14、JSON 11、附件 record 8、Store 参数 4、索引可写位置 2。Windows ACE 与 Vue 产品失败有各自入口证据。 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) · [AutoLang PLAN-1329](../../../auto-lang/docs/plans/1329-notes-merged-backend-assembly.md)
+
+## 5. 详细设计
+
+- `crates/auto-ui-compiler/src/ui_gen/rust.rs` 的 JSON 和字符串调用使用原有语义、序列化和 UTF-8 字节约定。保留空匹配和缺失返回、正常拼接。下标赋值使用源绑定对应的 Rust 写位置。
+- 声明为 str 的输入 prop 保持文本，依据真实成员访问区分字符串方法和动态记录，Store 消息参数来自源绑定的类型证据。保留输入事件和 PLAN-179 实例回调。
+- `crates/auto-ui-tools/src/rust_ui.rs` 注册已知依赖与 API record，贯通构造、字段、Store、组件和迭代。保留声明动态值的运行语义。消费 AutoLang 提供的合并后端资源签名。
+
+### 规范增量
+
+SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声明合同一致，具体差异在冻结候选后确定。
+
+## 6. 测试设计
+
+- V-01 两端最小前端代码编译执行。JSON 复杂类型和转义、UTF-8 split/find/slice/拼接、下标修改和边界。
+- V-02 声明、推断和 unit Store 参数，以及两个编辑器实例的文本输入和错误对照，验证生成 Rust 的字段和真实消息。
+- V-03 声明及依赖 record 的跨文件构造、附件列表与字段读取，保留动态 JSON 行为。包装资源使用 AutoLang 真实类型。
+- V-04 同一 Notes 提交与相同双仓生成器版本，Windows/Linux 干净生成、完整编译和产品回归。COSMIC 两格及安装归 OS-062。
+
+## 7. 验收标准
+
+- AC-01 · work · V-01/02 双端通过，保持文本、JSON、更新和实例行为。
+- AC-02 · work · V-03/04 使用真实类型和受支持入口通过，严格装配与产品语义保持。
+- AC-03 · review/merge · 绑定候选复核、落地及 OS-062 交接。
+
+## 8. 执行步骤
+
+实施树 `C:/Users/zhaop/.codex/worktrees/ui-181/auto-ui`，分支 `codex/ui-181-notes-native-frontend`。
+
+- [x] T-01 · work · 双端诊断对账、路径和验证职责登记。
+- [ ] T-02 · work · 字符串/JSON 内建及下标左值，AC-01。
+- [ ] T-03 · work · 文本输入、Store payload 和已声明 record，AC-01/02。
+- [ ] T-04 · work · API 记录、依赖、资源 wrapper 对接，AC-02。
+- [ ] T-05 · work · 双端最小复现、原生生成与同源产品门，AC-02。
+- [ ] T-06 · review · 独立复核，AC-03。
+- [ ] T-07 · merge · 落地并回填 OS-062，AC-03。
+
+## 9. 复审记录
+
+- 2026-12-10 · stage: new · outcome: pass · next: work。用户已授权，前端可独立推进；资源及完整产品依赖语言候选。
+
+## 10. 待澄清事项
+
+Windows Vue 工厂生成和 ACE Upload 能力拆到实际的受检入口验证，保留完整产品回归条件。
