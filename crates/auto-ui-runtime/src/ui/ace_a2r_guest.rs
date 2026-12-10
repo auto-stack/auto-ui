@@ -1557,10 +1557,7 @@ node WideHandler {
     }
 }
 "#;
-        let artifacts = std::env::var_os("PLAN1327_ARTIFACTS")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("D:/autostack/plan-artifacts/plan-1327"));
-        let dir = tempfile::tempdir_in(artifacts).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         build_module_atomic(src, "wide_handler.at", dir.path()).unwrap();
         let mut engine = A2rGuestEngine::load_from(
             dir.path(),
