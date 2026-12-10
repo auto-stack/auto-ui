@@ -662,6 +662,7 @@ fn scalar_value(cell: &Cell, word: i64) -> AceStateValue {
         (1, "bool") => AceStateValue::Bool(word != 0),
         (4, "float" | "f32") => AceStateValue::F32(f32::from_bits(word as u32)),
         (4, _) => AceStateValue::Int(word as u32 as i32),
+        (8, "i64") => AceStateValue::I64(word),
         _ => AceStateValue::F64(f64::from_bits(word as u64)),
     }
 }
