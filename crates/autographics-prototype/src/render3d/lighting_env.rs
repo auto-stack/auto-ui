@@ -683,25 +683,7 @@ impl LightingEnvFrame {
         if spots.len() > MAX_SPOT_LIGHTS {
             return Err(LightingEnvError::Budget("spot lights exceed 8"));
         }
-        let mut geometry = 0usize;
-        let mut particles = 0usize;
-        for batch in &batches {
-            if batch.items.is_empty() {
-                return Err(LightingEnvError::Invalid("instanced batch cannot be empty"));
-            }
-            if batch.items.len() > MAX_INSTANCED_BATCH {
-                return Err(LightingEnvError::Budget("instanced batch exceeds 16384 instances"));
-            }
-            if batch.billboards {
-                particles = particles.checked_add(batch.items.len())
-                    .filter(|n| *n <= super::particles::MAX_SURFACE_PARTICLES)
-                    .ok_or(LightingEnvError::Budget("particles.surface: particle capacity exceeds 65536"))?;
-            } else {
-                geometry = geometry.checked_add(batch.items.len())
-                    .filter(|n| *n <= MAX_SURFACE_INSTANCES)
-                    .ok_or(LightingEnvError::Budget("surface instances exceed 65536"))?;
-            }
-        }
+        let total_instances = checked_batch_total(batches.iter())?;
         Ok(Self {
             eye_pos,
             camera_vp,
@@ -713,7 +695,7 @@ impl LightingEnvFrame {
             env,
             fog,
             batches,
-            total_instances: geometry + particles,
+            total_instances,
             postfx: None,
         })
     }
@@ -722,6 +704,38 @@ impl LightingEnvFrame {
         self.postfx = postfx;
         self
     }
+
+    pub fn replace_batch_suffix(&mut self, start: usize, batches: Vec<InstancedLitBatch>) -> Result<(), LightingEnvError> {
+        let retained = self.batches.get(..start).ok_or(LightingEnvError::Invalid("lighting batch suffix starts outside the frame"))?;
+        let total = checked_batch_total(retained.iter().chain(&batches))?;
+        self.batches.truncate(start);
+        self.batches.extend(batches);
+        self.total_instances = total;
+        Ok(())
+    }
+}
+
+fn checked_batch_total<'a>(batches: impl Iterator<Item = &'a InstancedLitBatch>) -> Result<usize, LightingEnvError> {
+    let mut geometry = 0usize;
+    let mut particles = 0usize;
+    for batch in batches {
+        if batch.items.is_empty() {
+            return Err(LightingEnvError::Invalid("instanced batch cannot be empty"));
+        }
+        if batch.items.len() > MAX_INSTANCED_BATCH {
+            return Err(LightingEnvError::Budget("instanced batch exceeds 16384 instances"));
+        }
+        if batch.billboards {
+            particles = particles.checked_add(batch.items.len())
+                .filter(|n| *n <= super::particles::MAX_SURFACE_PARTICLES)
+                .ok_or(LightingEnvError::Budget("particles.surface: particle capacity exceeds 65536"))?;
+        } else {
+            geometry = geometry.checked_add(batch.items.len())
+                .filter(|n| *n <= MAX_SURFACE_INSTANCES)
+                .ok_or(LightingEnvError::Budget("surface instances exceed 65536"))?;
+        }
+    }
+    Ok(geometry + particles)
 }
 
 pub(super) struct LightingEnvGpu {

@@ -482,6 +482,14 @@ pub(super) fn preflight_static(
     bytes: &[u8],
     scene_asset: bool,
 ) -> Result<(usize, usize, usize, bool), String> {
+    preflight_model(bytes, scene_asset, false)
+}
+
+pub(super) fn preflight_deformable(bytes: &[u8]) -> Result<(usize, usize, usize, bool), String> {
+    preflight_model(bytes, true, true)
+}
+
+fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<(usize, usize, usize, bool), String> {
     let max_raw = if scene_asset { MAX_RAW_TOTAL + MAX_JSON + 28 } else { MAX_RAW };
     if bytes.len() > max_raw {
         return Err("resource limit: asset 8MiB".into());
@@ -520,6 +528,9 @@ pub(super) fn preflight_static(
         return Err("unsupported: glTF version".into());
     }
     for key in ["images", "textures", "animations", "skins"] {
+        if deformable && key == "skins" {
+            continue;
+        }
         if raw
             .get(key)
             .is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()))
@@ -531,11 +542,11 @@ pub(super) fn preflight_static(
     // or choose one transform representation and hide the other declaration.
     if let Some(meshes) = raw.get("meshes").and_then(Value::as_array) {
         for mesh in meshes {
-            if mesh.get("weights").is_some()
+            if !deformable && (mesh.get("weights").is_some()
                 || mesh
                     .get("primitives")
                     .and_then(Value::as_array)
-                    .is_some_and(|ps| ps.iter().any(|p| p.get("targets").is_some()))
+                    .is_some_and(|ps| ps.iter().any(|p| p.get("targets").is_some())))
             {
                 return Err("unsupported: mesh morph weights/targets declaration".into());
             }
@@ -543,7 +554,7 @@ pub(super) fn preflight_static(
     }
     if let Some(nodes) = raw.get("nodes").and_then(Value::as_array) {
         for node in nodes {
-            if node.get("weights").is_some() {
+            if !deformable && node.get("weights").is_some() {
                 return Err("unsupported: morph node weights declaration".into());
             }
             if node.get("matrix").is_some()
@@ -594,6 +605,19 @@ pub(super) fn preflight_static(
                     }
                     gltf::Semantic::TexCoords(0) => {
                         a.dimensions() == Dimensions::Vec2
+                            && match a.data_type() {
+                                DataType::F32 => !a.normalized(),
+                                DataType::U8 | DataType::U16 => a.normalized(),
+                                _ => false,
+                            }
+                    }
+                    gltf::Semantic::Joints(0) if deformable => {
+                        a.dimensions() == Dimensions::Vec4
+                            && matches!(a.data_type(), DataType::U8 | DataType::U16)
+                            && !a.normalized()
+                    }
+                    gltf::Semantic::Weights(0) if deformable => {
+                        a.dimensions() == Dimensions::Vec4
                             && match a.data_type() {
                                 DataType::F32 => !a.normalized(),
                                 DataType::U8 | DataType::U16 => a.normalized(),
@@ -699,7 +723,7 @@ pub(super) fn preflight_static(
         let mut parts = 0;
         let (mut vertices, mut indices, mut gpu_bytes) = (0usize, 0usize, 0usize);
         for p in mesh.primitives() {
-            if p.mode() != gltf::mesh::Mode::Triangles || p.morph_targets().next().is_some() {
+            if p.mode() != gltf::mesh::Mode::Triangles || (!deformable && p.morph_targets().next().is_some()) {
                 return Err("unsupported: static triangles without morph targets".into());
             }
             for (s, _) in p.attributes() {
@@ -708,7 +732,7 @@ pub(super) fn preflight_static(
                     gltf::Semantic::Positions
                         | gltf::Semantic::Normals
                         | gltf::Semantic::TexCoords(0)
-                ) {
+                ) && !(deformable && matches!(s, gltf::Semantic::Joints(0) | gltf::Semantic::Weights(0))) {
                     return Err(format!("unsupported: vertex semantic {s:?}"));
                 }
             }
@@ -778,13 +802,14 @@ pub(super) fn preflight_static(
         mesh_sizes.push((vertices, indices));
         mesh_gpu.push(gpu_bytes);
     }
-    if g.nodes().len() > 128 {
-        return Err("resource limit: GLB nodes 128".into());
+    let max_nodes = if deformable { 512 } else { 128 };
+    if g.nodes().len() > max_nodes {
+        return Err(format!("resource limit: GLB nodes {max_nodes}"));
     }
     let nodes: Vec<_> = g.nodes().collect();
     let mut parent = vec![None; nodes.len()];
     for node in &nodes {
-        if node.skin().is_some() || node.weights().is_some() {
+        if !deformable && (node.skin().is_some() || node.weights().is_some()) {
             return Err("unsupported: skin/morph node".into());
         }
         for child in node.children() {

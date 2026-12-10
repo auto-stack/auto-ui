@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[cfg(windows)]
 use ace_av::age_package::project_lighting_env;
 use ace_av::age_package::{
-    observe_interaction_models, observe_lighting_env, project_interaction_models, ExecLimits,
+    observe_interaction_models, observe_lighting_env, project_effects3d, project_interaction_models, ExecLimits,
     InteractionEventSession,
     ObservedInteractionModel3d, ObservedLightingEnvScene,
 };
@@ -46,7 +46,10 @@ use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
 mod interaction;
 mod physics;
+mod effects;
 
+use effects::{EffectsProjection, EffectsScene};
+pub use effects::EffectsWitness;
 use interaction::camera_config;
 use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
@@ -66,6 +69,8 @@ struct ProjectedLightingEnv {
     scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
     physics_visuals: BTreeMap<String, VisualRow>,
     physics_camera_target: Option<(String, Vec3)>,
+    effect_projection: Option<EffectsProjection>,
+    effect_batch_start: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -86,6 +91,7 @@ pub struct LightingEnvCandidate {
     projected: ProjectedLightingEnv,
     interaction: Option<InteractionProfile>,
     physics: Option<PhysicsScene>,
+    effects: Option<EffectsScene>,
 }
 
 pub struct PreparedLightingEnv {
@@ -120,6 +126,7 @@ pub struct LightingEnvSession {
     current: ProjectedLightingEnv,
     interaction: Option<InteractionProfile>,
     physics: Option<PhysicsScene>,
+    effects: Option<EffectsScene>,
 }
 
 impl PreparedLightingEnv {
@@ -522,6 +529,7 @@ impl PreparedLightingEnv {
             current,
             interaction,
             physics: None,
+            effects: None,
         })
     }
 }
@@ -692,6 +700,9 @@ impl LightingEnvSession {
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
         if self.physics.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_physics(runtime);
+        }
+        if self.effects.is_some() && matches!(message, "Restart" | ".Restart") {
+            return self.reset_effects(runtime);
         }
         if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
             return self.dispatch_interaction(runtime, 0.0, |events, limits| events.send(message, limits));
@@ -894,6 +905,9 @@ impl LightingEnvSession {
         if self.physics.is_some() {
             return self.step_physics(runtime, seconds, CameraControlInput::default(), &[], Some(Box::new(dispatch)));
         }
+        if self.effects.is_some() {
+            return self.step_effects(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
+        }
         let next = self.next_generation(runtime)?;
         let next_elapsed = self.elapsed + seconds;
         if !seconds.is_finite() || seconds < 0.0 || !next_elapsed.is_finite() {
@@ -951,6 +965,9 @@ impl LightingEnvSession {
         if let Some(physics) = &self.physics {
             physics.synchronize(&mut candidate)?;
         }
+        if let Some(effects) = &self.effects {
+            effects.synchronize(&mut candidate)?;
+        }
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         runtime
             .resize_surface(self.surface, pixels)
@@ -975,6 +992,9 @@ impl LightingEnvSession {
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
         if self.physics.is_some() {
             return self.reset_physics(runtime);
+        }
+        if self.effects.is_some() {
+            return self.reset_effects(runtime);
         }
         let next = self.next_generation(runtime)?;
         let mut candidate = self.project_for(None, self.pixels, self.default_vp)?;
@@ -1044,6 +1064,9 @@ impl LightingEnvSession {
         if self.physics.is_some() {
             return self.step_physics(runtime, seconds, input, &[], None);
         }
+        if self.effects.is_some() {
+            return self.step_effects(runtime, seconds, input, None, None);
+        }
         let next = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
@@ -1083,7 +1106,7 @@ impl LightingEnvSession {
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
         let replacement = !self.session.has_module_set(modules, entry);
-        let time_override = (self.elapsed > 0.0 && !(self.physics.is_some() && replacement)).then_some(self.elapsed);
+        let time_override = (self.elapsed > 0.0 && !(replacement && (self.physics.is_some() || self.effects.is_some()))).then_some(self.elapsed);
         let interaction = if self.interaction.is_some() && replacement {
             Some(InteractionProfile::open(&compiled, modules, self.session.scene_capabilities())?)
         } else {
@@ -1110,6 +1133,16 @@ impl LightingEnvSession {
         } else {
             None
         };
+        let effects = if let Some(installed) = &self.effects {
+            if replacement {
+                Some(EffectsScene::from_projected(&mut projected, self.project_root.as_deref())?)
+            } else {
+                installed.synchronize(&mut projected)?;
+                None
+            }
+        } else {
+            None
+        };
         projected.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         Ok(LightingEnvCandidate {
             owner: self.session.pid(),
@@ -1120,6 +1153,7 @@ impl LightingEnvSession {
             projected,
             interaction,
             physics,
+            effects,
         })
     }
 
@@ -1142,6 +1176,10 @@ impl LightingEnvSession {
         }
         if let Some(physics) = candidate.physics {
             self.physics = Some(physics);
+            self.elapsed = 0.0;
+        }
+        if let Some(effects) = candidate.effects {
+            self.effects = Some(effects);
             self.elapsed = 0.0;
         }
         self.mesh_uploads += uploads;
@@ -1173,6 +1211,8 @@ impl LightingEnvSession {
         self.current.physics_visuals.clear();
         self.interaction = None;
         self.physics = None;
+        self.effects = None;
+        self.current.effect_projection = None;
         self.current.frame.batches.clear();
         self.current.frame.total_instances = 0;
         Ok(())
@@ -1300,7 +1340,7 @@ fn project_ac(
         |row, attr, count, t, width| state.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false, None)
 }
 
 #[cfg(windows)]
@@ -1321,7 +1361,7 @@ fn project_a2r(
         |row, attr, count, t, width| guest.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false, None)
 }
 
 fn project(
@@ -1335,7 +1375,7 @@ fn project(
     let observed: ObservedLightingEnvScene =
         observe_lighting_env(compiled, 0, 0, time_override, &ExecLimits::default())?
             .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false, None)
 }
 
 fn project_interaction(
@@ -1351,7 +1391,7 @@ fn project_interaction(
     let limits = ExecLimits::default();
     let index = profile.component;
     let description = &compiled.description;
-    let (observed, assets) = if let Some(events) = &profile.events {
+    let (observed, mut assets) = if let Some(events) = &profile.events {
         (
             events.project(description, index, time, &limits)?,
             project_interaction_models(description, index, |row, attr, axis| {
@@ -1368,7 +1408,19 @@ fn project_interaction(
     let has_physics = description.components[index].scene.iter().any(|row| {
         matches!(row.element, ace_core::source::age_package::AgeSceneElement::Physics3d(_))
     });
-    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, has_physics)
+    let effects = project_effects3d(description, index).map(|description| {
+        let mut model_rows = Vec::new();
+        assets.retain(|row| {
+            if description.models.iter().any(|(name, _)| name == &row.name) {
+                model_rows.push(row.clone());
+                false
+            } else {
+                true
+            }
+        });
+        EffectsProjection { description, model_rows }
+    });
+    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, has_physics, effects)
 }
 
 fn build_projected(
@@ -1380,6 +1432,7 @@ fn build_projected(
     default_vp: Mat4,
     previous: Option<&ProjectedLightingEnv>,
     record_physics: bool,
+    effect_projection: Option<EffectsProjection>,
 ) -> Result<ProjectedLightingEnv, String> {
 
     let mut models = BTreeMap::new();
@@ -1387,6 +1440,11 @@ fn build_projected(
     let mut picks = Vec::new();
     let mut positions = BTreeMap::new();
     let mut physics_visuals = BTreeMap::new();
+    if let Some(effects) = &effect_projection {
+        for model in &effects.model_rows {
+            positions.insert(model.name.as_str(), Vec3::from_array(model.position));
+        }
+    }
     let time_varying = observed.procedural.as_ref().is_some_and(|scene| !scene.instanced.is_empty());
 
     if let Some(proc_scene) = &observed.procedural {
@@ -1732,6 +1790,8 @@ fn build_projected(
         scene_assets: loaded,
         physics_visuals,
         physics_camera_target,
+        effect_projection,
+        effect_batch_start: None,
     })
 }
 

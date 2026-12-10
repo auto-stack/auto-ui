@@ -39,16 +39,23 @@ impl InteractionProfile {
         if roots.next().is_some() {
             return Err("interaction-camera: entry must name a single view-3d node".into());
         }
-        let file_backed_physics = root
+        let file_backed_scene = root
             .scene
             .iter()
-            .any(|row| matches!(row.element, AgeSceneElement::Physics3d(_)))
+            .any(|row| {
+                matches!(
+                    row.element,
+                    AgeSceneElement::Physics3d(_)
+                        | AgeSceneElement::ParticleEmitter3d(_)
+                        | AgeSceneElement::DeformModel3d(_)
+                )
+            })
             && compiled
                 .description
                 .resources
                 .iter()
                 .any(|resource| resource.op == MODEL3D_GLB_SYMBOL);
-        let events = if root.handler_msgs.is_empty() && !file_backed_physics {
+        let events = if root.handler_msgs.is_empty() && !file_backed_scene {
             None
         } else {
             let inputs: Vec<_> = modules

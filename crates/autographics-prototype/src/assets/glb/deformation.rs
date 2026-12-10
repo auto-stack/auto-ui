@@ -4,12 +4,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::Mat4;
+use gltf::accessor::{DataType, Dimensions};
 
 use super::AssetError;
 
 pub const MAX_SKIN_JOINTS: usize = 128;
 pub const MAX_MORPH_TARGETS: usize = 8;
-const MAX_DEFORM_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DEFORM_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skin {
@@ -92,6 +93,14 @@ impl DeformAsset {
                 return Err(invalid("duplicate skin joint"));
             }
             let inverse_bind = if let Some(accessor) = skin.inverse_bind_matrices() {
+                if accessor.data_type() != DataType::F32
+                    || accessor.dimensions() != Dimensions::Mat4
+                    || accessor.normalized()
+                {
+                    return Err(invalid(
+                        "inverse bind matrices require non-normalized float MAT4 rows",
+                    ));
+                }
                 check_accessor(&accessor, bin)?;
                 let reader = skin.reader(|_| Some(bin));
                 let rows = reader
@@ -214,6 +223,19 @@ fn decode_primitive(
         .count();
     let reader = primitive.reader(|_| Some(bin));
     let influences = if let (Some(joints), Some(weights)) = (joints, weights) {
+        let weight_type = match weights.data_type() {
+            DataType::F32 => !weights.normalized(),
+            DataType::U8 | DataType::U16 => weights.normalized(),
+            _ => false,
+        };
+        if joints.dimensions() != Dimensions::Vec4
+            || !matches!(joints.data_type(), DataType::U8 | DataType::U16)
+            || joints.normalized()
+            || weights.dimensions() != Dimensions::Vec4
+            || !weight_type
+        {
+            return Err(invalid("invalid JOINTS_0 or WEIGHTS_0 accessor type"));
+        }
         for attr in [&joints, &weights] {
             check_accessor(attr, bin)?;
             if attr.count() != count {
@@ -272,6 +294,14 @@ fn decode_primitive(
             .into_iter()
             .flatten()
         {
+            if accessor.data_type() != DataType::F32
+                || accessor.dimensions() != Dimensions::Vec3
+                || accessor.normalized()
+            {
+                return Err(invalid(
+                    "Morph Target accessors require non-normalized float VEC3 rows",
+                ));
+            }
             check_accessor(&accessor, bin)?;
             if accessor.count() != count {
                 return Err(invalid(
@@ -354,7 +384,7 @@ fn charge(retained: &mut usize, count: usize, element_bytes: usize) -> Result<()
         .checked_mul(element_bytes)
         .and_then(|bytes| retained.checked_add(bytes))
         .filter(|bytes| *bytes <= MAX_DEFORM_BYTES)
-        .ok_or_else(|| invalid("deformation payload exceeds the 32 MiB budget"))?;
+        .ok_or_else(|| invalid("deformation payload exceeds the 64 MiB budget"))?;
     Ok(())
 }
 

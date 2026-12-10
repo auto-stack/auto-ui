@@ -49,11 +49,12 @@ enum SceneProfile {
     Instancing,
     InteractionCamera,
     Physics,
+    Effects,
 }
 
 impl SceneProfile {
     fn uses_interaction(self) -> bool {
-        matches!(self, Self::InteractionCamera | Self::Physics)
+        matches!(self, Self::InteractionCamera | Self::Physics | Self::Effects)
     }
 }
 
@@ -224,6 +225,9 @@ impl ActiveSession {
         };
         if scene.has_physics() {
             return "WASD to move or drive  |  Space to jump or brake  |  R to restart";
+        }
+        if let Some(controls) = scene.effects_controls() {
+            return controls;
         }
         match scene.camera_controls().map(|config| (config.mode, config.pointer_lock)) {
             Some((CameraMode::Orbit | CameraMode::Follow, _)) => {
@@ -1180,6 +1184,21 @@ impl ApplicationHandler for WindowHost {
                             self.release_pointer();
                             return;
                         }
+                        if let ActiveSession::Lighting(scene) = &mut self.session {
+                            if scene.effects_controls().is_some() && matches!(code, KeyCode::Space | KeyCode::KeyR) {
+                                if event.state == ElementState::Pressed && !event.repeat {
+                                    let result = if code == KeyCode::Space {
+                                        scene.burst_first_emitter(&mut self.runtime)
+                                    } else {
+                                        scene.reset_elapsed(&mut self.runtime)
+                                    };
+                                    if let Err(error) = result {
+                                        eprintln!("{error}");
+                                    }
+                                }
+                                return;
+                            }
+                        }
                         let mode = match &self.session {
                             ActiveSession::Lighting(scene) => scene.camera_controls().map(|control| control.mode),
                             ActiveSession::Procedural(_) => None,
@@ -1303,7 +1322,7 @@ fn load_modules(project: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 fn resolve_tex_root(project: &Path, profile: SceneProfile) -> Option<PathBuf> {
-    if !matches!(profile, SceneProfile::PostFx) && !profile.uses_interaction() {
+    if profile != SceneProfile::PostFx && !profile.uses_interaction() {
         return None;
     }
     if project.file_name().and_then(|s| s.to_str()) == Some("src") && !project.join("textures").is_dir() {
@@ -1365,7 +1384,8 @@ fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
         "instancing" => Ok(SceneProfile::Instancing),
         "interaction-camera" => Ok(SceneProfile::InteractionCamera),
         "physics" => Ok(SceneProfile::Physics),
-        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics)")),
+        "particles-skinning" => Ok(SceneProfile::Effects),
+        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning)")),
     }
 }
 
@@ -1425,7 +1445,7 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
 
     let has_explicit_project = args
         .first()
@@ -1483,6 +1503,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--instancing" => profile = SceneProfile::Instancing,
             "--interaction-camera" => profile = SceneProfile::InteractionCamera,
             "--physics" => profile = SceneProfile::Physics,
+            "--particles-skinning" => profile = SceneProfile::Effects,
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
@@ -1598,6 +1619,15 @@ fn mount_session(
                 return Err("age3d.physics-rapier3d.v1: requires AV".into());
             }
             ActiveSession::Lighting(LightingEnvSession::mount_physics(
+                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
+                pixels, DEFAULT_EYE, vp,
+            )?)
+        }
+        SceneProfile::Effects => {
+            if cfg.backend != BackendKind::Av {
+                return Err("age3d.particles-skinning.v1: requires AV".into());
+            }
+            ActiveSession::Lighting(LightingEnvSession::mount_effects(
                 runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
                 pixels, DEFAULT_EYE, vp,
             )?)
@@ -1849,7 +1879,7 @@ fn run_smoke(
     fs::write(out_path, &png_bytes).map_err(|e| format!("{}: {e}", out_path.display()))?;
     session.close(&mut runtime)?;
 
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "width": w,
         "height": h,
         "frames": frames,
@@ -1861,6 +1891,9 @@ fn run_smoke(
         "hud_active": true,
         "sha256": sha256,
     });
+    if cfg.profile == SceneProfile::Effects {
+        report["active_particles"] = stats.active_particles.into();
+    }
     println!("{report}");
     Ok(())
 }

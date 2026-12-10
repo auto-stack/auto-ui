@@ -421,11 +421,15 @@ pub(super) struct Plan {
     animation_bytes: usize,
 }
 fn inspect(bytes: &[u8], animated: bool) -> Result<Plan, String> {
-    inspect_profile(bytes, animated, false)
+    inspect_profile(bytes, animated, false, false)
 }
 
 pub(super) fn inspect_scene_asset(bytes: &[u8], animated: bool) -> Result<Plan, String> {
-    inspect_profile(bytes, animated, true)
+    inspect_profile(bytes, animated, true, false)
+}
+
+pub(super) fn inspect_deformable_scene(bytes: &[u8]) -> Result<Plan, String> {
+    inspect_profile(bytes, false, true, true)
 }
 
 impl Plan {
@@ -440,9 +444,20 @@ impl Plan {
         }
         Ok(animation)
     }
+
+    pub(super) fn deformation(
+        &self,
+        document: &gltf::Document,
+        bin: &[u8],
+    ) -> Result<super::scene_assets::SceneDeformation, String> {
+        let geometry = agp::assets::glb::DeformAsset::decode(document, bin)
+            .map_err(|error| error.to_string())?;
+        let animation = agp::assets::node_animation::deformation::DeformAnimation::from_parts(&self.j, bin, &geometry)?;
+        Ok(super::scene_assets::SceneDeformation { geometry, animation })
+    }
 }
 
-fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool) -> Result<Plan, String> {
+fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: bool) -> Result<Plan, String> {
     let (mut j, end) = if scene_asset {
         bounded_json(bytes, assets::MAX_RAW_TOTAL + assets::MAX_JSON + 28)?
     } else {
@@ -463,7 +478,7 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool) -> Result<Pl
                 .or_insert_with(|| Value::Array(Vec::new()));
         }
     }
-    if !animated
+    if !animated && !deformable
         && j.get("animations")
             .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
     {
@@ -494,7 +509,11 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool) -> Result<Pl
         }
     }
     let clean = scratch(&j, bytes, end)?;
-    let (_, cpu, gpu, _) = assets::preflight_static(&clean, scene_asset)?;
+    let (_, cpu, gpu, _) = if deformable {
+        assets::preflight_deformable(&clean)?
+    } else {
+        assets::preflight_static(&clean, scene_asset)?
+    };
     // Fixed Kenney meshes carry unused tangents. Check their semantic type
     // before typed reading, after the common all-accessor span validation.
     let bin = g.blob.as_deref().ok_or("invalid: BIN")?;
