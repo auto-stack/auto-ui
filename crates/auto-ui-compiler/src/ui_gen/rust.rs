@@ -1888,7 +1888,6 @@ fn collect_local_elems(
 
         // PLAN-052：store 调用归属预扫（struct/ctor 生成前按需补别名）。
         self.pre_register_store_calls(widget);
-        self.assign_repeated_child_names();
 
         // Scan lifecycle handlers (.Init, .Destroy) for local variables and has_init flag
         for lc in &widget.lifecycle {
@@ -2002,6 +2001,8 @@ fn collect_local_elems(
             }
         }
 
+        // Reserve names after explicit and inferred parent messages are complete.
+        self.assign_repeated_child_names();
         // Message enum (includes wrapper variants for child components + Init lifecycle)
         if !self.message_variants.is_empty() || !self.child_components.is_empty() {
             code.push_str(&self.generate_msg_enum()?);
@@ -17978,19 +17979,25 @@ widget App {
             .replace("var create int = 0", "var create int = 0\n                var pair_child__3 int = 0")
             .replace("msg { Edit(int), Create(int) }", "msg { Edit(int), Create(int), PairChild__2 }")
             .replace(".Create(n) -> { .create = n }", ".Create(n) -> { .create = n }\n                .PairChild__2 -> { .pair_child__3 = 9 }");
-        let ast = crate::parse_ui(&collision).unwrap();
-        let child_and_parent = ast.domain_stmts().filter_map(|stmt| match stmt {
-            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(crate::aura::extract::extract_widget_from_decl(decl).unwrap()),
-            _ => None,
-        }).collect::<Vec<_>>();
-        generator.generate(&child_and_parent[0]).unwrap();
-        let parent = generator.generate(&child_and_parent[1]).unwrap();
-        assert!(parent.contains("PairChild__2,"));
-        assert!(parent.contains("PairParentMsg::PairChild__2 =>"));
-        assert!(parent.contains("pub pair_child__3: i32"));
-        assert!(parent.contains("pub pair_child__4: PairChild"));
-        assert!(parent.contains(".map_msg(|m| PairParentMsg::PairChild__4(m))"));
-        assert!(!parent.contains("PairChild__2(PairChildMsg)"));    }
+        let implicit = collision.replace(", PairChild__2 }", " }");
+        for source in [collision, implicit] {
+            let ast = crate::parse_ui(&source).unwrap();
+            let widgets = ast.domain_stmts().filter_map(|stmt| match stmt {
+                auto_ui_dialect::UiStmt::WidgetDecl(decl) => {
+                    Some(crate::aura::extract::extract_widget_from_decl(decl).unwrap())
+                }
+                _ => None,
+            }).collect::<Vec<_>>();
+            generator.generate(&widgets[0]).unwrap();
+            let parent = generator.generate(&widgets[1]).unwrap();
+            assert!(parent.contains("PairChild__2,"));
+            assert!(parent.contains("PairParentMsg::PairChild__2 =>"));
+            assert!(parent.contains("pub pair_child__3: i32"));
+            assert!(parent.contains("pub pair_child__4: PairChild"));
+            assert!(parent.contains(".map_msg(|m| PairParentMsg::PairChild__4(m))"));
+            assert!(!parent.contains("PairChild__2(PairChildMsg)"));
+        }
+    }
 
     #[test]
     fn p060_native_json_intent_keys_and_objects_keep_their_values() {
