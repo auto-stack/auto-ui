@@ -859,7 +859,11 @@ fn icon_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, 
                 // The checked generator pins lucide-vue-next 0.312, where
                 // the same icon is exported under its former name.
                 "loader-circle" => "Loader2".to_owned(),
-                _ => channel_pascal(&name.replace('-', "_")),
+                _ if auto_ui_compiler::lucide_generated::is_known(&name) => {
+                    channel_pascal(&name.replace('-', "_"))
+                }
+                // Match ordinary Vue's fallback for authored names outside the pinned catalog.
+                _ => "Circle".to_owned(),
             };
             (name, symbol)
         })
