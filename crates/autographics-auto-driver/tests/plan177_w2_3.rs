@@ -128,14 +128,20 @@ fn plan177_resident_effects_commands_publish_model_and_emitter_or_keep_old() {
     assert_eq!(initial.emitters["sparks"].active_particles, 2);
     assert_eq!(initial.models["robot"].nodes[0].joints[1][12], 0.0);
     assert_eq!(scene.current_frame().batches[0].items[0].color[0], 0.2);
-    assert_eq!(scene.current_frame().batches[2].items[0].model.w_axis.y, 0.2);
+    assert_eq!(
+        scene.current_frame().batches[2].items[0].model.w_axis.y,
+        0.2
+    );
     let burst = EffectsCommand::EmitBurst {
         id: "sparks".into(),
         count: 3,
     };
     scene.effects_command(&mut runtime, &burst).unwrap();
     assert_eq!(scene.current_frame().batches[0].items[0].color[0], 0.8);
-    assert_eq!(scene.current_frame().batches[2].items[0].model.w_axis.y, 0.8);
+    assert_eq!(
+        scene.current_frame().batches[2].items[0].model.w_axis.y,
+        0.8
+    );
     scene.step(&mut runtime, 0.25).unwrap();
     let pose = EffectsCommand::SetModelPose {
         id: "robot".into(),
