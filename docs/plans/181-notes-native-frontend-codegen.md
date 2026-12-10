@@ -80,6 +80,8 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 - Windows 和 Linux 的原生 Rust 生成器测试各为 80 通过、2 条原有忽略。双端用正式 `auto-ui-tool` 发射新的最小 app，Cargo 编译完整产生的 `main.rs`，两条运行用例均成功。覆盖 Unicode `find/substr/split`、空匹配、缺失、JSON 字符转义与数值类型、有效及越界写入、两个实例各自的输入回调。源和结果归 `D:/autostack/plan-artifacts/plan-181/auto-ui`，见 `{windows,linux}-frontend-cases-verified.log` 和 `{windows,linux}-runtime-verified.log`。
 - 已声明 `str` 的 prop 保持字符串，文本事件按该类型写回。缺少显式载荷的原生处理器，可从对声明字段的直接且一致的赋值推导参数；缺少证据的参数仍拒绝生成带参变体。附件集合在声明的动态组件 prop 边界保存 JSON 字段类型，动态预览 URL 继续进入视图。完整 Notes 的依赖 record、真实资源服务和 Windows 产品回归仍待验证。
 - 跨文件普通记录候选在 Windows 和 Linux 从真实 `.at` 源发射、编译并各通过两个运行用例，覆盖记录构造、字段读取和传入子组件。Windows 大组件工厂拆分针对保留主题绑定和尾部样式的回归通过。Windows 资源包装测试核对真实 `http.FileResponse` 与同名用户记录分别按各自合同处理。同源 Notes 已写出 `App.vue`、`App.ace.js` 和声明文件，完整 Vue 命令随后在 `assets.at` 的后端装配失败，ACE 测试仍报 `FpEditDraft`。证据在 `plan-artifacts/plan-181/auto-ui/{windows,linux}-records-runtime.log`、`windows-vue-factory.log`、`windows-resource-wrapper.log` 和 OS-062 的 `notes-followup`。
+- 原生合并端点直接使用共享发射器处理原 `api.at`，保留 `~UploadReceipt` 和端点独有伴生模块。Windows/Linux 最小回归均通过，见 `{windows,linux}-merged-resource-authored.log`。完整 Notes 还暴露了从借用记录给新记录赋字符串的发射问题，候选 `5c176271` 在两端通过所有权回归，见 `{windows,linux}-record-ownership.log`。
+- Windows Vue 干净生成已成功。生产检查发现大型组件工厂的可空主题契约和未知图标导入不符现有 Vue 语义。候选 `051799e2` 补齐强类型声明，`332fdf23` 对不在固定表内的图标采用旧 Vue 的 Circle 回退。同源诊断副本只应用这两项并补齐原固定 AutoDown vendor 产物后通过 `vue-tsc` 和 Vite，见 OS-062 的 `windows-strict-vue-icon-preview.log`。完整应用行为门仍待后端产品编译与 ACE 合并上传能力。
 
 ## 10. 待澄清事项
 
