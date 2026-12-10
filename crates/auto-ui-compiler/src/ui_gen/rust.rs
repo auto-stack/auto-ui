@@ -1888,6 +1888,7 @@ fn collect_local_elems(
 
         // PLAN-052：store 调用归属预扫（struct/ctor 生成前按需补别名）。
         self.pre_register_store_calls(widget);
+        self.assign_repeated_child_names();
 
         // Scan lifecycle handlers (.Init, .Destroy) for local variables and has_init flag
         for lc in &widget.lifecycle {
@@ -4751,22 +4752,56 @@ fn collect_local_elems(
     }
 
     fn register_child_call_site(&mut self, name: &str, node: &AuraNode, in_loop: bool, constructor_args: String) {
-        let count = self.child_call_sites.iter().filter(|site| site.component == name).count();
-        let message = if count == 0 {
+        if !self.child_components.iter().any(|component| component == name) {
             self.child_components.push(name.to_string());
-            name.to_string()
-        } else {
-            format!("{name}__{}", count + 1)
-        };
+        }
         self.child_call_sites.push(ChildCallSite {
             component: name.to_string(),
-            message,
+            message: name.to_string(),
             debug_id: Self::child_debug_id(node),
             node_address: node as *const AuraNode as usize,
             in_loop,
             constructor_args,
             callbacks: Self::child_callback_bindings(node, name),
         });
+    }
+
+    fn assign_repeated_child_names(&mut self) {
+        use std::collections::{HashMap, HashSet};
+
+        let mut messages: HashSet<String> = self.child_components.iter().cloned().collect();
+        messages.extend(self.message_variants.iter().map(|variant| variant.name.clone()));
+        messages.extend(["__Navigate".to_string(), "__InitLoaded".to_string()]);
+
+        let mut fields: HashSet<String> = self.state_types.keys().cloned().collect();
+        fields.extend(self.prop_names.iter().cloned());
+        fields.extend(self.child_components.iter().map(|name| Self::child_field_name(name)));
+        for name in &self.child_components {
+            if let Some(child_fields) = self.component_state_fields.get(name) {
+                fields.extend(child_fields.iter().map(|(name, _)| name.clone()));
+            }
+        }
+        STORE_NAMES.with(|names| fields.extend(names.borrow().keys().cloned()));
+
+        let mut next_suffix = HashMap::new();
+        for site in &mut self.child_call_sites {
+            let suffix = next_suffix.entry(site.component.clone()).or_insert(1);
+            if *suffix == 1 {
+                *suffix = 2;
+                continue;
+            }
+            loop {
+                let message = format!("{}__{suffix}", site.component);
+                *suffix += 1;
+                let field = Self::child_field_name(&message);
+                if !messages.contains(&message) && !fields.contains(&field) {
+                    messages.insert(message.clone());
+                    fields.insert(field);
+                    site.message = message;
+                    break;
+                }
+            }
+        }
     }
 
     fn child_debug_id(node: &AuraNode) -> Option<AuraNodeId> {
@@ -17845,6 +17880,7 @@ widget App {
         assert!(parent.contains("self.on(CallbackParentMsg::Typed)"));
         assert!(parent.contains("serde_json::from_value::<i32>(__args[1].clone())"));
         assert!(!parent.contains("native callback binding must name"));
+
         let mut unbound = widgets[1].clone();
         if let AuraNode::Element { events, .. } = &mut unbound.view_tree { events.clear(); }
         let unbound_code = RustGenerator::new().generate(&unbound).unwrap();
@@ -17937,7 +17973,24 @@ widget App {
             assert!(arm.contains(&format!("self.on(PairParentMsg::{target}(")));
         }
         assert!(!parent.contains("native callback binding must name"));
-    }
+
+        let collision = source
+            .replace("var create int = 0", "var create int = 0\n                var pair_child__3 int = 0")
+            .replace("msg { Edit(int), Create(int) }", "msg { Edit(int), Create(int), PairChild__2 }")
+            .replace(".Create(n) -> { .create = n }", ".Create(n) -> { .create = n }\n                .PairChild__2 -> { .pair_child__3 = 9 }");
+        let ast = crate::parse_ui(&collision).unwrap();
+        let child_and_parent = ast.domain_stmts().filter_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(crate::aura::extract::extract_widget_from_decl(decl).unwrap()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        generator.generate(&child_and_parent[0]).unwrap();
+        let parent = generator.generate(&child_and_parent[1]).unwrap();
+        assert!(parent.contains("PairChild__2,"));
+        assert!(parent.contains("PairParentMsg::PairChild__2 =>"));
+        assert!(parent.contains("pub pair_child__3: i32"));
+        assert!(parent.contains("pub pair_child__4: PairChild"));
+        assert!(parent.contains(".map_msg(|m| PairParentMsg::PairChild__4(m))"));
+        assert!(!parent.contains("PairChild__2(PairChildMsg)"));    }
 
     #[test]
     fn p060_native_json_intent_keys_and_objects_keep_their_values() {

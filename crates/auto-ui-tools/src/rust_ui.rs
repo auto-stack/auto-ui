@@ -1935,6 +1935,16 @@ fn merged_db_delegate_typed(
             absorb.db_fns.iter().find(|f| f.name == endpoint.fn_name)?,
         )
     };
+    merged_delegate_with_signature(module, endpoint, target_mod, sig, &endpoint.fn_name)
+}
+
+fn merged_delegate_with_signature(
+    module: &ApiModule,
+    endpoint: &ApiEndpoint,
+    target_mod: &str,
+    sig: &DbFnSig,
+    exported_name: &str,
+) -> Option<String> {
     if sig.params.len() != endpoint.params.len() {
         return None;
     }
@@ -1954,6 +1964,9 @@ fn merged_db_delegate_typed(
         } else {
             match db_ty.as_str() {
                 "i64" => format!("{} as i64", p.name),
+                "Vec<i64>" if ui_ty == "Vec<i32>" => {
+                    format!("{}.into_iter().map(i64::from).collect()", p.name)
+                }
                 t if t.starts_with('&') => format!("&{}", p.name),
                 _ => p.name.clone(),
             }
@@ -1982,6 +1995,8 @@ fn merged_db_delegate_typed(
         (format!(" -> {ret_ui}"), conv)
     } else if db_ret == "i64" && ret_ui == "i32" {
         (format!(" -> {ret_ui}"), format!("{call} as i32"))
+    } else if db_ret == "Vec<i64>" && ret_ui == "Vec<i32>" {
+        (format!(" -> {ret_ui}"), format!("{call}.into_iter().map(|value| value as i32).collect()"))
     } else if db_ret == "&str" && ret_ui == "String" {
         (format!(" -> {ret_ui}"), format!("{call}.to_string()"))
     } else {
@@ -1989,7 +2004,7 @@ fn merged_db_delegate_typed(
     };
     Some(format!(
         "fn {}({}){} {{\n    {}\n}}\n\n",
-        endpoint.fn_name,
+        exported_name,
         ui_params.join(", "),
         ret_clause,
         call_expr
@@ -2751,8 +2766,10 @@ fn generate_merged_api_client(
     // （非静默；见 MergedRouteAOutcome）。
     let route_a = merged_route_a_impl(project_dir, module);
     let mut route_a_active: Option<&MergedRouteAImpl> = None;
+    let mut route_a_signatures = Vec::new();
     if let MergedRouteAOutcome::Active(ra) = &route_a {
         route_a_active = Some(ra);
+        route_a_signatures = parse_db_fn_sigs(&ra.api_impl);
         code.push_str(
             "\n// PLAN-681 route A: companion + endpoint-body modules (in-process merged)\n",
         );
@@ -2850,7 +2867,14 @@ fn generate_merged_api_client(
                 "fn {}({}) -> {} {{\n    api_impl::{}({})\n}}\n\n",
                 fn_name, sig, ret, fn_name, call
             ));
-            code.push_str(&completed_call);
+            let completed_name = format!("__auto_wait_{fn_name}");
+            if let Some(producer) = route_a_signatures.iter().find(|sig| sig.name == *fn_name) {
+                if let Some(wait) = merged_delegate_with_signature(
+                    module, endpoint, "api_impl", producer, &completed_name,
+                ) {
+                    code.push_str(&wait);
+                }
+            }
             continue;
         }
 
@@ -10449,6 +10473,12 @@ pub fn list_items() []str {
 pub fn create_item(name str) str {
     return ""
 }
+
+#[api(method = "POST", path = "/api/reserve")]
+pub fn reserve(seed int) int {
+    return seed + 10
+}
+
 "#,
         )
         .unwrap();
@@ -10475,6 +10505,10 @@ pub fn create_item(name str) str {
             "POST 标量端点由 route A 委派真体, got:\n{}",
             code
         );
+        assert!(code.contains(
+            "fn __auto_wait_reserve(seed: i32) -> i32 {\n    api_impl::reserve(seed as i64) as i32"
+        ));
+        assert!(code.contains("fn reserve(seed: i64) -> i64 {\n    api_impl::reserve(seed)"));
         assert!(
             !code.contains("⚠ route A inactive"),
             "route A 活跃时不得有停用标记, got:\n{}",
