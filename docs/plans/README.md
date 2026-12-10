@@ -15,7 +15,7 @@
 | [PLAN-163](archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/archived/033-age-w1-1-threejs-geometry-and-instancing-examples.md)；`auto-lang` `306a82d9a1`、`auto-ui` `6e77f64a`） | archived, 10/10 |
 | [PLAN-164](archive/164-age-w1-2-lighting-sky-ibl-and-fog.md) | AGE W1-2 多类型光源、程序化天空、轻量 IBL 与雾效 AV 扩展（协同 [age-examples/PLAN-034](../../../age-examples/docs/plans/archived/034-age-w1-2-threejs-lighting-and-environment-examples.md)；`auto-lang` `db9d8718e4`、`auto-ui` `af914315`） | archived, 10/10 |
 | [PLAN-165](archive/165-age-w1-3-materials-blending-and-hdr-bloom.md) | AGE W1-3 PBR 贴图扩展、透明混合排序与 HDR Bloom 后处理 AV 扩展（协同 [age-examples/PLAN-035](../../../age-examples/docs/plans/archived/035-age-w1-3-threejs-materials-and-postfx-examples.md)；`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`、`age-examples` `1bb2668`） | archived, 10/10 |
-| [PLAN-170](archive/170-age-w1-ac-a2r-three-backend-parity.md) | AGE Wave 1 收口门（一）：W1-1..W1-3 AC / A2R 三端对齐与批函数 ABI 扩展（协同 [age-examples/PLAN-036](../../../age-examples/docs/plans/036-age-w1-closing-gate-track-b-and-three-backend.md)；`auto-lang` `344ca261d9`、`auto-ui` `a2948227`） | archived, 10/10 |
+| [PLAN-170](archive/170-age-w1-ac-a2r-three-backend-parity.md) | AGE Wave 1 收口门（一）：W1-1..W1-3 AC / A2R 三端对齐与批函数 ABI 扩展（协同已归档 [age-examples/PLAN-036](../../../age-examples/docs/plans/archived/036-age-w1-closing-gate-track-b-and-three-backend.md) `cd45ff4`；`auto-lang` `344ca261d9`、`auto-ui` `a2948227`） | archived, 10/10 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
