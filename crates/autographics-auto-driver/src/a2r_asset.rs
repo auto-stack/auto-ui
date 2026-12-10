@@ -60,6 +60,8 @@ pub struct A2rReceipt {
     #[serde(default)]
     pub scene_reads: Vec<A2rSceneRead>,
     #[serde(default)]
+    pub batch_reads: Vec<A2rBatchRead>,
+    #[serde(default)]
     pub graphics_hook: Option<String>,
     #[serde(default)]
     pub cameras: Vec<A2rCamera>,
@@ -98,6 +100,15 @@ pub struct A2rSceneRead {
     pub attr: String,
     pub axis: Option<u32>,
     pub kind: String,
+    pub symbol: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct A2rBatchRead {
+    pub ordinal: u32,
+    pub row: String,
+    pub attr: String,
+    pub width: u32,
     pub symbol: String,
 }
 
@@ -297,6 +308,7 @@ fn module_program(
             handlers: checked.handlers,
             text_def_ids: checked.text_def_ids,
             scene_values: checked.scene_values,
+            batch_values: checked.batch_values,
             init_def_id: "d___age_ev_init".to_string(),
             seed_def_id: "d___age_ev_seed".to_string(),
             cell_names: checked.cell_names,
@@ -544,6 +556,17 @@ impl A2rAssetModule {
                     symbol: r.symbol.clone(),
                 })
                 .collect(),
+            batch_reads: assembled
+                .batch_reads
+                .iter()
+                .map(|r| A2rBatchRead {
+                    ordinal: r.ordinal,
+                    row: r.row.clone(),
+                    attr: r.attr.clone(),
+                    width: r.width,
+                    symbol: r.symbol.clone(),
+                })
+                .collect(),
             graphics_hook: assembled.graphics_hook.clone(),
             cameras: assembled
                 .cameras
@@ -602,6 +625,21 @@ impl A2rAssetModule {
             std::fs::read(directory.join(&receipt.module.file)).map_err(|e| e.to_string())?;
         if sha256_hex(&bytes) != receipt.module.sha256 {
             return Err("a2r.module.mismatch: module bytes differ".into());
+        }
+        let mut seen_batches = BTreeSet::new();
+        for (index, read) in receipt.batch_reads.iter().enumerate() {
+            let expected_symbol = format!("a2r.batch.{index}.v1");
+            if read.ordinal as usize != index
+                || read.row.is_empty()
+                || read.attr.is_empty()
+                || (read.width != 3 && read.width != 16)
+                || read.symbol != expected_symbol
+                || !seen_batches.insert((read.row.as_str(), read.attr.as_str()))
+            {
+                return Err(format!(
+                    "a2r.module.mismatch: invalid or repeated batch read {index}"
+                ));
+            }
         }
         for unit in &receipt.units {
             let source = sources
@@ -1308,6 +1346,52 @@ impl A2rAssetGuest {
                 }
             }
         }
+    }
+
+    pub fn batch_values(
+        &self,
+        row: &str,
+        attr: &str,
+        count: usize,
+        t: f32,
+        width: usize,
+    ) -> Result<Vec<Vec<f32>>, String> {
+        let read = self
+            .module
+            .receipt
+            .batch_reads
+            .iter()
+            .find(|r| r.row == row && r.attr == attr)
+            .ok_or_else(|| format!("missing A2R batch evaluator {row}.{attr}"))?;
+        if read.width as usize != width {
+            return Err(format!(
+                "A2R batch evaluator {row}.{attr} width {} does not match expected {width}",
+                read.width
+            ));
+        }
+        let library = self.library.as_ref().ok_or("a2r guest is closed")?;
+        let call: extern "C" fn(i32, u32, *mut f32, i32) -> i32 = unsafe {
+            *library
+                .get(read.symbol.as_bytes())
+                .map_err(|e| format!("A2R batch evaluator {row}.{attr}: {e}"))?
+        };
+        let t_bits = t.to_bits();
+        let cap = i32::try_from(width)
+            .map_err(|_| format!("A2R batch evaluator {row}.{attr} width overflow"))?;
+        let mut rows = Vec::with_capacity(count);
+        let mut buf = vec![0.0_f32; width];
+        for i in 0..count {
+            let i_arg =
+                i32::try_from(i).map_err(|_| format!("A2R batch index {i} exceeds i32::MAX"))?;
+            let n = call(i_arg, t_bits, buf.as_mut_ptr(), cap);
+            if n != cap {
+                return Err(format!(
+                    "A2R batch evaluator {row}.{attr}[{i}] returned invalid length or status {n}"
+                ));
+            }
+            rows.push(buf.clone());
+        }
+        Ok(rows)
     }
 
     pub fn model_registry(&self) -> assets::Registry {

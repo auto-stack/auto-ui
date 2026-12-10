@@ -227,31 +227,53 @@ fn plan164_age_scene_player_cli_lighting_env_and_negative_controls() {
         output.status.success(),
         "age-scene-player --lighting-env failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
-    assert!(!fs::read(&out_png).unwrap().is_empty());
+    let av_png = fs::read(&out_png).unwrap();
+    assert!(!av_png.is_empty());
     let stats_text = fs::read_to_string(&stats_json).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&stats_text).unwrap();
     assert_eq!(parsed["draw_calls"], 3);
     assert_eq!(parsed["instances"], 17);
     assert_eq!(parsed["mesh_uploads"], 2);
 
-    // Negative controls: --lighting-env with --ac-modules or --a2r-modules must fail closed
-    for flag in ["--ac-modules", "--a2r-modules"] {
-        let neg_png = dir.join(format!("neg_{}.png", flag.trim_start_matches('-')));
-        let neg = Command::new(exe)
+    // PLAN-170: --lighting-env with --ac-modules and --a2r-modules match AV identically
+    for (flag, tag) in [("--ac-modules", "ac"), ("--a2r-modules", "a2r")] {
+        let out_b_png = dir.join(format!("out_{tag}.png"));
+        let mod_dir = dir.join(format!("mod_{tag}"));
+        let run_b = Command::new(exe)
             .arg(&dir)
-            .arg(&neg_png)
+            .arg(&out_b_png)
             .arg("--lighting-env")
             .arg(flag)
-            .arg(&dir)
+            .arg(&mod_dir)
+            .arg("--send")
+            .arg("Sunset")
+            .arg("--tick")
+            .arg("0.25")
             .output()
-            .expect("run negative backend check");
-        assert!(!neg.status.success());
-        let neg_err = String::from_utf8_lossy(&neg.stderr);
+            .expect("run lighting-env backend parity");
+        let b_stdout = String::from_utf8_lossy(&run_b.stdout);
+        let b_stderr = String::from_utf8_lossy(&run_b.stderr);
         assert!(
-            neg_err.contains("lighting-env.backend-unsupported"),
-            "expected lighting-env.backend-unsupported for {flag}, got: {neg_err}"
+            run_b.status.success(),
+            "age-scene-player --lighting-env {flag} failed:\nstdout: {b_stdout}\nstderr: {b_stderr}"
+        );
+        assert_eq!(
+            fs::read(&out_b_png).unwrap(),
+            av_png,
+            "lighting-env {tag} output must match AV"
         );
     }
+
+    // Negative control: --lighting-env --a2r-load on missing directory fails closed
+    let missing_a2r = Command::new(exe)
+        .arg(&dir)
+        .arg(dir.join("missing.png"))
+        .arg("--lighting-env")
+        .arg("--a2r-load")
+        .arg(dir.join("nonexistent-a2r"))
+        .output()
+        .expect("run negative backend check");
+    assert!(!missing_a2r.status.success());
 
     let _ = fs::remove_dir_all(&dir);
 }

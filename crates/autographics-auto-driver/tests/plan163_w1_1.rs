@@ -232,22 +232,43 @@ node CliDemo {
     assert_eq!(parsed["instances"], 256);
     assert_eq!(parsed["mesh_uploads"], 1);
 
-    // Negative control: --instancing with --ac-modules must fail closed with named error
-    let out_ac_png = dir.join("out_ac.png");
-    let ac_err = Command::new(exe)
+    // PLAN-170: --instancing with --ac-modules and --a2r-modules match AV identically
+    for (flag, tag) in [("--ac-modules", "ac"), ("--a2r-modules", "a2r")] {
+        let out_b_png = dir.join(format!("out_{tag}.png"));
+        let mod_dir = dir.join(format!("mod_{tag}"));
+        let run_b = Command::new(exe)
+            .arg(&dir)
+            .arg(&out_b_png)
+            .arg("--instancing")
+            .arg(flag)
+            .arg(&mod_dir)
+            .arg("--tick")
+            .arg("0.25")
+            .output()
+            .expect("run age-scene-player instancing backend parity");
+        let b_stdout = String::from_utf8_lossy(&run_b.stdout);
+        let b_stderr = String::from_utf8_lossy(&run_b.stderr);
+        assert!(
+            run_b.status.success(),
+            "age-scene-player --instancing {flag} failed:\nstdout: {b_stdout}\nstderr: {b_stderr}"
+        );
+        assert_eq!(
+            fs::read(&out_b_png).unwrap(),
+            png_bytes,
+            "instancing {tag} output must match AV"
+        );
+    }
+
+    // Negative control: --instancing --ac-load on missing directory fails closed
+    let missing_ac = Command::new(exe)
         .arg(&dir)
-        .arg(&out_ac_png)
+        .arg(dir.join("missing.png"))
         .arg("--instancing")
-        .arg("--ac-modules")
-        .arg(&dir)
+        .arg("--ac-load")
+        .arg(dir.join("nonexistent-ac"))
         .output()
-        .expect("run age-scene-player negative ac check");
-    assert!(!ac_err.status.success());
-    let ac_stderr = String::from_utf8_lossy(&ac_err.stderr);
-    assert!(
-        ac_stderr.contains("instancing.backend-unsupported"),
-        "expected instancing.backend-unsupported, got: {ac_stderr}"
-    );
+        .expect("run age-scene-player negative ac-load check");
+    assert!(!missing_ac.status.success());
 
     let _ = fs::remove_dir_all(&dir);
 }

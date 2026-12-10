@@ -17,7 +17,8 @@ use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
 use ace_core::source::age_resources::{
     CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_RESOURCE, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE,
-    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_LIGHTING_ENV, CAP_AGE3D_MATERIALS_POSTFX, CAP_AGE3D_OPAQUE_PBR,
+    CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET,
     CAP_AGE3D_TRANSFORM_CLIPS, MODEL3D_GLB_SYMBOL, SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
@@ -46,6 +47,9 @@ pub enum AssetProfile {
     Scene,
     Pbr,
     Clips,
+    Instancing,
+    LightingEnv,
+    PostFx,
     Model,
     Material,
     Editor,
@@ -71,6 +75,13 @@ impl AssetProfile {
                 CAP_AGE3D_OPAQUE_PBR,
                 CAP_AGE3D_TRANSFORM_CLIPS,
             ],
+            Self::Instancing => &[CAP_AGE3D_PROCEDURAL_INSTANCING],
+            Self::LightingEnv => &[CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_LIGHTING_ENV],
+            Self::PostFx => &[
+                CAP_AGE3D_PROCEDURAL_INSTANCING,
+                CAP_AGE3D_LIGHTING_ENV,
+                CAP_AGE3D_MATERIALS_POSTFX,
+            ],
         }
     }
 
@@ -80,7 +91,11 @@ impl AssetProfile {
             Self::Topdown => Some(IMAGE_SYMBOL),
             Self::Model => Some(MODEL3D_GLB_SYMBOL),
             Self::Scene | Self::Pbr | Self::Clips => Some(SCENE_ASSET_LOAD_SYMBOL),
-            Self::Material | Self::Editor => None,
+            Self::Material
+            | Self::Editor
+            | Self::Instancing
+            | Self::LightingEnv
+            | Self::PostFx => None,
         }
     }
 }
@@ -229,17 +244,24 @@ impl AcAssetModule {
         if !cfg!(target_arch = "x86_64") {
             return Err(error("the AC asset player requires Windows x64"));
         }
-        let text = std::env::var_os("ACE_TEXT_RUNTIME_LIB")
-            .map(PathBuf::from)
-            .ok_or_else(|| error("ACE_TEXT_RUNTIME_LIB must name a prepared text runtime"))?;
-        let text = text
-            .canonicalize()
-            .map_err(|failure| error(failure.to_string()))?;
+        let mut support_libs = Vec::new();
+        if let Some(text) = std::env::var_os("ACE_TEXT_RUNTIME_LIB").map(PathBuf::from) {
+            let text = text
+                .canonicalize()
+                .map_err(|failure| error(failure.to_string()))?;
+            support_libs.push(text);
+        } else if !matches!(
+            profile,
+            AssetProfile::Instancing | AssetProfile::LightingEnv | AssetProfile::PostFx
+        ) {
+            return Err(error(
+                "ACE_TEXT_RUNTIME_LIB must name a prepared text runtime",
+            ));
+        }
         std::fs::create_dir_all(output).map_err(|failure| error(failure.to_string()))?;
         let output = output
             .canonicalize()
             .map_err(|failure| error(failure.to_string()))?;
-        let mut support_libs = vec![text];
         if let Some(collections) = std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB") {
             support_libs.push(PathBuf::from(collections));
         }
@@ -491,6 +513,12 @@ impl AcAssetModule {
     }
 
     fn candidate_entry(&self, message: &str) -> Result<CandidateEntry, MapError> {
+        self.handler_entry(message)?
+            .0
+            .ok_or_else(|| error(format!("missing AC candidate entry for {message:?}")))
+    }
+
+    fn handler_entry(&self, message: &str) -> Result<(Option<CandidateEntry>, RootEntry), MapError> {
         let (ordinal, entry) = self
             .receipt
             .entries
@@ -505,11 +533,16 @@ impl AcAssetModule {
                 "unsupported AC scene message frame {message:?}"
             )));
         }
-        let symbol = self.receipt.candidate_symbols[ordinal]
+        let direct: RootEntry =
+            unsafe { std::mem::transmute(self.address(&self.receipt.entry_symbols[ordinal])?) };
+        let candidate = self.receipt.candidate_symbols[ordinal]
             .as_deref()
-            .ok_or_else(|| error(format!("missing AC candidate entry for {message:?}")))?;
-        // The source and receipt agree on the root-only handler and candidate ABI.
-        Ok(unsafe { std::mem::transmute(self.address(symbol)?) })
+            .map(|symbol| {
+                // The source and receipt agree on the root-only handler and candidate ABI.
+                Ok::<CandidateEntry, MapError>(unsafe { std::mem::transmute(self.address(symbol)?) })
+            })
+            .transpose()?;
+        Ok((candidate, direct))
     }
 
     fn camera(&self, root: i64, name: &str) -> Result<i32, String> {
@@ -737,7 +770,12 @@ impl AssetHost {
                         let model = assets::decode_in(bytes, None, &models).map_err(error)?;
                         ImportedAsset::Model(model)
                     }
-                    AssetProfile::Material | AssetProfile::Editor | AssetProfile::Topdown => {
+                    AssetProfile::Material
+                    | AssetProfile::Editor
+                    | AssetProfile::Topdown
+                    | AssetProfile::Instancing
+                    | AssetProfile::LightingEnv
+                    | AssetProfile::PostFx => {
                         return Err(error("this AC static project has no file imports"))
                     }
                 };
@@ -985,6 +1023,67 @@ impl CandidateState<'_> {
             SceneReadKind::Bool if word == 0 || word == 1 => Ok(Value::Bool(word != 0)),
             _ => Err("invalid AC scene value carrier".into()),
         }
+    }
+
+    pub(crate) fn batch_values(
+        &self,
+        row: &str,
+        attr: &str,
+        count: usize,
+        t: f32,
+        width: usize,
+    ) -> Result<Vec<Vec<f32>>, String> {
+        let read = self
+            .module
+            .receipt
+            .batch_reads
+            .iter()
+            .find(|read| read.row == row && read.attr == attr)
+            .ok_or_else(|| format!("missing AC batch evaluator {row}.{attr}"))?;
+        if read.width != width {
+            return Err(format!(
+                "AC batch evaluator {row}.{attr} width {} does not match expected {width}",
+                read.width
+            ));
+        }
+        let byte_len = width
+            .checked_mul(4)
+            .filter(|b| *b <= i32::MAX as usize)
+            .ok_or_else(|| format!("AC batch evaluator {row}.{attr} width overflow"))?;
+        let address = self
+            .module
+            .address(&read.symbol)
+            .map_err(|error| error.to_string())?;
+        let call: extern "C" fn(i64, i32, i32, i64, i32) -> i32 =
+            unsafe { std::mem::transmute(address) };
+        let t_bits = t.to_bits() as i32;
+        let mut rows = Vec::with_capacity(count);
+        let mut buf = vec![0u8; byte_len];
+        for i in 0..count {
+            let i_arg =
+                i32::try_from(i).map_err(|_| format!("AC batch index {i} exceeds i32::MAX"))?;
+            let n = call(
+                self.root,
+                i_arg,
+                t_bits,
+                buf.as_mut_ptr() as i64,
+                byte_len as i32,
+            );
+            if n != byte_len as i32 {
+                if let Some(name) = ace_native::acmod_state::status_name(n) {
+                    return Err(format!("AC batch evaluator {row}.{attr}[{i}]: {name} ({n})"));
+                }
+                return Err(format!(
+                    "AC batch evaluator {row}.{attr}[{i}] returned invalid length or status {n}"
+                ));
+            }
+            let vals = buf
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            rows.push(vals);
+        }
+        Ok(rows)
     }
 
     pub(crate) fn scene_files(
@@ -1270,9 +1369,23 @@ impl AcAssetGuest {
     where
         F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
     {
-        let entry = self.module.candidate_entry(message)?;
+        let (candidate, direct) = self.module.handler_entry(message)?;
         let root = self.root.as_mut_ptr() as i64;
-        self.candidate(entry, root, check)
+        if let Some(entry) = candidate {
+            return self.candidate(entry, root, check);
+        }
+        let saved_root = self.root.clone();
+        let status = direct(root);
+        let failure = self.host.borrow_mut().failure.take();
+        let outcome = if let Some(failure) = failure {
+            Err(failure)
+        } else {
+            Self::check(status).and_then(|()| check(self.state()))
+        };
+        if outcome.is_err() {
+            self.root = saved_root;
+        }
+        outcome
     }
 
     fn candidate<T, F>(&mut self, entry: CandidateEntry, root: i64, check: F) -> Result<T, MapError>

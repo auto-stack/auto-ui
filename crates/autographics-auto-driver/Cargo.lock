@@ -722,6 +722,16 @@ name = "auto-ace-session"
 version = "0.1.0"
 
 [[package]]
+name = "auto-api-contract"
+version = "0.1.0"
+dependencies = [
+ "auto-diagnostics",
+ "auto-val",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "auto-ast"
 version = "0.1.0"
 dependencies = [
@@ -779,6 +789,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-host-runtime"
+version = "0.1.0"
+dependencies = [
+ "a2r-std",
+ "auto-ace-session",
+ "auto-atom",
+ "auto-bindgen",
+ "auto-diagnostics",
+ "auto-media-core",
+ "auto-terminal-core",
+ "auto-text-core",
+ "auto-val",
+ "auto-web-contract",
+ "cap-fs-ext",
+ "cap-std",
+ "dirs",
+ "fastrand",
+ "futures",
+ "inventory",
+ "lazy_static",
+ "libloading",
+ "log",
+ "normalize-path",
+ "regex",
+ "reqwest",
+ "roxmltree 0.18.1",
+ "rustix 1.1.5",
+ "same-file",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "auto-lang-core"
 version = "0.1.0"
 dependencies = [
@@ -786,17 +832,20 @@ dependencies = [
  "ace-semantics-contract",
  "ansi_term",
  "auto-ace-session",
+ "auto-api-contract",
  "auto-ast",
  "auto-atom",
  "auto-bindgen",
  "auto-cache",
  "auto-diagnostics",
+ "auto-host-runtime",
  "auto-lex",
  "auto-macros",
  "auto-media-core",
  "auto-parser-api",
+ "auto-s2s",
+ "auto-stdlib-assembly",
  "auto-terminal-core",
- "auto-test-case",
  "auto-text-core",
  "auto-tool-execution",
  "auto-val",
@@ -900,17 +949,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-s2s"
+version = "0.1.0"
+dependencies = [
+ "auto-ast",
+ "auto-diagnostics",
+ "auto-val",
+ "serde",
+]
+
+[[package]]
+name = "auto-stdlib-assembly"
+version = "0.1.0"
+dependencies = [
+ "a2r-std",
+ "ace-semantics-contract",
+ "auto-diagnostics",
+ "auto-host-runtime",
+ "auto-val",
+ "dirs",
+ "miette",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "toml",
+ "walkdir",
+]
+
+[[package]]
 name = "auto-terminal-core"
 version = "0.1.0"
 dependencies = [
  "libloading",
-]
-
-[[package]]
-name = "auto-test-case"
-version = "0.1.0"
-dependencies = [
- "autodown-test-parser",
 ]
 
 [[package]]
@@ -951,10 +1021,6 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
-
-[[package]]
-name = "autodown-test-parser"
-version = "0.1.0"
 
 [[package]]
 name = "autographics-auto-driver"

@@ -2,7 +2,13 @@
 //! scenes through the shared 3D surface runtime and GPU instancing pipeline.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(windows)]
+use std::path::Path;
+#[cfg(windows)]
+use std::rc::Rc;
 
+#[cfg(windows)]
+use ace_av::age_package::project_procedural_instancing;
 use ace_av::age_package::{
     observe_procedural_instancing, ExecLimits, ObservedPrimitiveSpec, ObservedProceduralScene,
 };
@@ -17,6 +23,10 @@ use agp::render3d::procedural::{generate_primitive, PrimitiveKind, PrimitiveSpec
 use agp::renderer::target::OffscreenTarget;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
+#[cfg(windows)]
+use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
+#[cfg(windows)]
+use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::age_session::AgeSession;
 
 pub const DEFAULT_AMBIENT: [f32; 3] = [0.22, 0.24, 0.28];
@@ -39,8 +49,23 @@ pub struct ProceduralSceneCandidate {
     projected: ProjectedProcedural,
 }
 
+pub struct PreparedProceduralScene {
+    session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
+    current: ProjectedProcedural,
+}
+
 pub struct ProceduralSceneSession {
     session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
+    #[cfg(windows)]
+    a2r_messages: Vec<String>,
     surface: SurfaceId,
     view: ViewId,
     generation: u64,
@@ -50,23 +75,120 @@ pub struct ProceduralSceneSession {
     current: ProjectedProcedural,
 }
 
-impl ProceduralSceneSession {
-    pub fn mount(
-        runtime: &mut SurfaceRuntime,
+impl PreparedProceduralScene {
+    #[cfg(windows)]
+    pub fn load_ac(
         modules: &[(String, String)],
         entry: &str,
+        module_directory: &Path,
+    ) -> Result<Self, String> {
+        let module = AcAssetModule::load_with_profile(
+            modules.to_vec(),
+            entry,
+            module_directory,
+            AssetProfile::Instancing,
+        )
+        .map_err(|error| error.to_string())?;
+        Self::from_ac(module)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_ac(
+        modules: &[(String, String)],
+        entry: &str,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        let module = AcAssetModule::build_with_profile(
+            modules.to_vec(),
+            entry,
+            module_output,
+            AssetProfile::Instancing,
+        )
+        .map_err(|error| error.to_string())?;
+        Self::from_ac(module)
+    }
+
+    #[cfg(windows)]
+    fn from_ac(module: Rc<AcAssetModule>) -> Result<Self, String> {
+        let session =
+            AgeSession::open_procedural_instancing_modules(&module.sources, &module.entry)
+                .map_err(join)?;
+        let guest = AcAssetGuest::open(module, Path::new("."), &session.compiled().description)
+            .map_err(|error| error.to_string())?;
+        let current = project_ac(session.compiled(), &guest.state(), None)?;
+        Ok(Self {
+            session,
+            ac: Some(guest),
+            a2r: None,
+            current,
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn load_a2r(
+        modules: &[(String, String)],
+        entry: &str,
+        module_directory: &Path,
+    ) -> Result<Self, String> {
+        let module = A2rAssetModule::load(
+            modules.to_vec(),
+            entry,
+            module_directory,
+            AssetProfile::Instancing,
+        )?;
+        Self::from_a2r(module)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_a2r(
+        modules: &[(String, String)],
+        entry: &str,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        let module = A2rAssetModule::build(
+            modules.to_vec(),
+            entry,
+            module_output,
+            AssetProfile::Instancing,
+        )?;
+        Self::from_a2r(module)
+    }
+
+    #[cfg(windows)]
+    fn from_a2r(module: Rc<A2rAssetModule>) -> Result<Self, String> {
+        let session =
+            AgeSession::open_procedural_instancing_modules(&module.sources, &module.entry)
+                .map_err(join)?;
+        let guest = A2rAssetGuest::open(module, Path::new("."))?;
+        let current = project_a2r(session.compiled(), &guest, None)?;
+        Ok(Self {
+            session,
+            ac: None,
+            a2r: Some(guest),
+            current,
+        })
+    }
+
+    pub fn mount(
+        self,
+        runtime: &mut SurfaceRuntime,
         pixels: [f32; 2],
         view_proj: Mat4,
-    ) -> Result<Self, String> {
-        let session =
-            AgeSession::open_procedural_instancing_modules(modules, entry).map_err(join)?;
-        let projected = project(session.compiled(), None)?;
+    ) -> Result<ProceduralSceneSession, String> {
+        let Self {
+            session,
+            #[cfg(windows)]
+            ac,
+            #[cfg(windows)]
+            a2r,
+            current,
+        } = self;
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
 
         let mut store = MeshStore::default();
         let before_rewrites = store.uploads.snapshot().buffer_rewrites;
-        for model in projected.models.values() {
+        for model in current.models.values() {
             store
                 .get_or_upload_scene(gpu, model, 0)
                 .map_err(|error| error.to_string())?;
@@ -76,7 +198,7 @@ impl ProceduralSceneSession {
 
         let mut mesh = MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
             .map_err(|error| error.to_string())?;
-        mesh.set_instanced_frame(gpu, Some((projected.frame.clone(), DEFAULT_AMBIENT)))
+        mesh.set_instanced_frame(gpu, Some((current.frame.clone(), DEFAULT_AMBIENT)))
             .map_err(|error| error.to_string())?;
 
         let content = Scene3dContent {
@@ -102,16 +224,69 @@ impl ProceduralSceneSession {
             }
         };
 
-        Ok(Self {
+        Ok(ProceduralSceneSession {
             session,
+            #[cfg(windows)]
+            ac,
+            #[cfg(windows)]
+            a2r,
+            #[cfg(windows)]
+            a2r_messages: Vec::new(),
             surface,
             view,
             generation: 0,
             device,
             elapsed: 0.0,
             mesh_uploads,
-            current: projected,
+            current,
         })
+    }
+}
+
+impl ProceduralSceneSession {
+    pub fn mount(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        pixels: [f32; 2],
+        view_proj: Mat4,
+    ) -> Result<Self, String> {
+        let session =
+            AgeSession::open_procedural_instancing_modules(modules, entry).map_err(join)?;
+        let current = project(session.compiled(), None)?;
+        PreparedProceduralScene {
+            session,
+            #[cfg(windows)]
+            ac: None,
+            #[cfg(windows)]
+            a2r: None,
+            current,
+        }
+        .mount(runtime, pixels, view_proj)
+    }
+
+    pub fn backend(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.a2r.is_some() {
+            return "a2r";
+        }
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return "ac";
+        }
+        "av"
+    }
+
+    pub fn module_sha256(&self) -> Option<&str> {
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            return Some(guest.module_sha256());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.ac {
+            return Some(guest.module_sha256());
+        }
+        None
     }
 
     pub fn surface(&self) -> SurfaceId {
@@ -142,6 +317,37 @@ impl ProceduralSceneSession {
         let next = self.next_generation(runtime)?;
         let elapsed = self.elapsed;
         let time_override = (elapsed > 0.0).then_some(elapsed);
+        #[cfg(windows)]
+        if let Some(guest) = &mut self.ac {
+            let compiled = self.session.compiled();
+            let candidate = guest
+                .send(message, |state| {
+                    project_ac(compiled, &state, time_override).map_err(ac_error)
+                })
+                .map_err(|error| error.to_string())?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            self.current = candidate;
+            self.mesh_uploads += uploads;
+            self.generation = next;
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            let compiled = self.session.compiled();
+            let mut candidate_guest = guest.reopen(Path::new("."))?;
+            replay_a2r_messages(&mut candidate_guest, &self.a2r_messages)?;
+            candidate_guest
+                .dispatch_message(message)
+                .map_err(|error| error.to_string())?;
+            let candidate = project_a2r(compiled, &candidate_guest, time_override)?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            self.a2r = Some(candidate_guest);
+            self.a2r_messages.push(message.to_owned());
+            self.current = candidate;
+            self.mesh_uploads += uploads;
+            self.generation = next;
+            return Ok(());
+        }
         let (_, (projected, uploads)) = self
             .session
             .schedule_checked(
@@ -182,6 +388,15 @@ impl ProceduralSceneSession {
         if !next_elapsed.is_finite() {
             return Err("invalid: procedural scene elapsed time overflow".into());
         }
+        #[cfg(windows)]
+        let candidate = if let Some(guest) = &self.ac {
+            project_ac(self.session.compiled(), &guest.state(), Some(next_elapsed))?
+        } else if let Some(guest) = &self.a2r {
+            project_a2r(self.session.compiled(), guest, Some(next_elapsed))?
+        } else {
+            project(self.session.compiled(), Some(next_elapsed))?
+        };
+        #[cfg(not(windows))]
         let candidate = project(self.session.compiled(), Some(next_elapsed))?;
         let uploads = publish(runtime, self.surface, &candidate)?;
         self.current = candidate;
@@ -198,6 +413,10 @@ impl ProceduralSceneSession {
     ) -> Result<ProceduralSceneCandidate, String> {
         if self.session.is_stopped() {
             return Err("procedural-scene.stopped: this scene is closed".into());
+        }
+        #[cfg(windows)]
+        if self.ac.is_some() || self.a2r.is_some() {
+            return Err("procedural-scene.native: stage_update requires AV session".into());
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
@@ -238,6 +457,12 @@ impl ProceduralSceneSession {
                 .drop_viewed_surface(self.view)
                 .map_err(|error| error.to_string())
         })?;
+        #[cfg(windows)]
+        {
+            self.ac = None;
+            self.a2r = None;
+            self.a2r_messages.clear();
+        }
         self.current.models.clear();
         self.current.frame.batches.clear();
         self.current.frame.total_instances = 0;
@@ -266,6 +491,55 @@ fn join(errors: Vec<String>) -> String {
     errors.join("\n")
 }
 
+#[cfg(windows)]
+fn ac_error(detail: String) -> agp::render2d::tilemap::MapError {
+    agp::render2d::tilemap::MapError::new("procedural-scene.ac", detail)
+}
+
+#[cfg(windows)]
+fn replay_a2r_messages(guest: &mut A2rAssetGuest, messages: &[String]) -> Result<(), String> {
+    for message in messages {
+        guest
+            .dispatch_message(message)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn project_ac(
+    compiled: &AgePackageCompilation,
+    state: &CandidateState<'_>,
+    time_override: Option<f32>,
+) -> Result<ProjectedProcedural, String> {
+    let observed = project_procedural_instancing(
+        &compiled.description,
+        0,
+        time_override,
+        |row, attr, axis| state.scene_value(row, attr, axis),
+        |row, attr, count, t, width| state.batch_values(row, attr, count, t, width),
+    )?
+    .ok_or("procedural-scene.component: expected at least one primitive3d or instancedMesh row")?;
+    build_projected(observed)
+}
+
+#[cfg(windows)]
+fn project_a2r(
+    compiled: &AgePackageCompilation,
+    guest: &A2rAssetGuest,
+    time_override: Option<f32>,
+) -> Result<ProjectedProcedural, String> {
+    let observed = project_procedural_instancing(
+        &compiled.description,
+        0,
+        time_override,
+        |row, attr, axis| guest.scene_value(row, attr, axis),
+        |row, attr, count, t, width| guest.batch_values(row, attr, count, t, width),
+    )?
+    .ok_or("procedural-scene.component: expected at least one primitive3d or instancedMesh row")?;
+    build_projected(observed)
+}
+
 fn project(
     compiled: &AgePackageCompilation,
     time_override: Option<f32>,
@@ -273,6 +547,10 @@ fn project(
     let observed: ObservedProceduralScene =
         observe_procedural_instancing(compiled, 0, 0, time_override, &ExecLimits::default())?
             .ok_or("procedural-scene.component: expected at least one primitive3d or instancedMesh row")?;
+    build_projected(observed)
+}
+
+fn build_projected(observed: ObservedProceduralScene) -> Result<ProjectedProcedural, String> {
 
     let mut models = BTreeMap::new();
     let mut batches = Vec::new();

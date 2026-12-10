@@ -4,7 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+#[cfg(windows)]
+use std::rc::Rc;
 
+#[cfg(windows)]
+use ace_av::age_package::project_lighting_env;
 use ace_av::age_package::{observe_lighting_env, ExecLimits, ObservedLightingEnvScene};
 use ace_core::source::age_component::ScenarioOp;
 use ace_core::source::age_package::AgePackageCompilation;
@@ -23,6 +27,10 @@ use agp::render3d::{Camera3d, Projection};
 use agp::renderer::target::OffscreenTarget;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
+#[cfg(windows)]
+use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
+#[cfg(windows)]
+use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::age_session::AgeSession;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
@@ -44,8 +52,24 @@ pub struct LightingEnvCandidate {
     projected: ProjectedLightingEnv,
 }
 
+pub struct PreparedLightingEnv {
+    session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
+    project_root: Option<PathBuf>,
+    current: ProjectedLightingEnv,
+}
+
 pub struct LightingEnvSession {
     session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
+    #[cfg(windows)]
+    a2r_messages: Vec<String>,
     surface: SurfaceId,
     view: ViewId,
     generation: u64,
@@ -57,6 +81,405 @@ pub struct LightingEnvSession {
     default_vp: Mat4,
     project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
+}
+
+impl PreparedLightingEnv {
+    #[cfg(windows)]
+    pub fn prepare_ac(
+        modules: &[(String, String)],
+        entry: &str,
+        module_output: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::prepare_ac_inner(
+            modules,
+            entry,
+            None,
+            AssetProfile::LightingEnv,
+            module_output,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn load_ac(
+        modules: &[(String, String)],
+        entry: &str,
+        module_directory: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::load_ac_inner(
+            modules,
+            entry,
+            None,
+            AssetProfile::LightingEnv,
+            module_directory,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_ac_materials_postfx(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        module_output: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::prepare_ac_inner(
+            modules,
+            entry,
+            project_root,
+            AssetProfile::PostFx,
+            module_output,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_ac_materials_postfx(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        module_directory: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::load_ac_inner(
+            modules,
+            entry,
+            project_root,
+            AssetProfile::PostFx,
+            module_directory,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_a2r(
+        modules: &[(String, String)],
+        entry: &str,
+        module_output: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::prepare_a2r_inner(
+            modules,
+            entry,
+            None,
+            AssetProfile::LightingEnv,
+            module_output,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn load_a2r(
+        modules: &[(String, String)],
+        entry: &str,
+        module_directory: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::load_a2r_inner(
+            modules,
+            entry,
+            None,
+            AssetProfile::LightingEnv,
+            module_directory,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_a2r_materials_postfx(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        module_output: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::prepare_a2r_inner(
+            modules,
+            entry,
+            project_root,
+            AssetProfile::PostFx,
+            module_output,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_a2r_materials_postfx(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        module_directory: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        Self::load_a2r_inner(
+            modules,
+            entry,
+            project_root,
+            AssetProfile::PostFx,
+            module_directory,
+            pixels,
+            default_eye,
+            default_vp,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_ac_inner(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        profile: AssetProfile,
+        module_output: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let module =
+            AcAssetModule::build_with_profile(modules.to_vec(), entry, module_output, profile)
+                .map_err(|error| error.to_string())?;
+        Self::from_ac(module, project_root, pixels, default_eye, default_vp)
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn load_ac_inner(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        profile: AssetProfile,
+        module_directory: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let module =
+            AcAssetModule::load_with_profile(modules.to_vec(), entry, module_directory, profile)
+                .map_err(|error| error.to_string())?;
+        Self::from_ac(module, project_root, pixels, default_eye, default_vp)
+    }
+
+    #[cfg(windows)]
+    fn from_ac(
+        module: Rc<AcAssetModule>,
+        project_root: Option<PathBuf>,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let session = if matches!(module.profile, AssetProfile::PostFx) {
+            AgeSession::open_materials_postfx_modules(&module.sources, &module.entry)
+        } else {
+            AgeSession::open_lighting_env_modules(&module.sources, &module.entry)
+        }
+        .map_err(join)?;
+        let guest = AcAssetGuest::open(module, Path::new("."), &session.compiled().description)
+            .map_err(|error| error.to_string())?;
+        let current = project_ac(
+            session.compiled(),
+            &guest.state(),
+            None,
+            project_root.as_deref(),
+            pixels,
+            default_eye,
+            default_vp,
+        )?;
+        Ok(Self {
+            session,
+            ac: Some(guest),
+            a2r: None,
+            project_root,
+            current,
+        })
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_a2r_inner(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        profile: AssetProfile,
+        module_output: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let module = A2rAssetModule::build(modules.to_vec(), entry, module_output, profile)?;
+        Self::from_a2r(module, project_root, pixels, default_eye, default_vp)
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn load_a2r_inner(
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: Option<PathBuf>,
+        profile: AssetProfile,
+        module_directory: &Path,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let module = A2rAssetModule::load(modules.to_vec(), entry, module_directory, profile)?;
+        Self::from_a2r(module, project_root, pixels, default_eye, default_vp)
+    }
+
+    #[cfg(windows)]
+    fn from_a2r(
+        module: Rc<A2rAssetModule>,
+        project_root: Option<PathBuf>,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let session = if matches!(module.profile, AssetProfile::PostFx) {
+            AgeSession::open_materials_postfx_modules(&module.sources, &module.entry)
+        } else {
+            AgeSession::open_lighting_env_modules(&module.sources, &module.entry)
+        }
+        .map_err(join)?;
+        let guest = A2rAssetGuest::open(module, Path::new("."))?;
+        let current = project_a2r(
+            session.compiled(),
+            &guest,
+            None,
+            project_root.as_deref(),
+            pixels,
+            default_eye,
+            default_vp,
+        )?;
+        Ok(Self {
+            session,
+            ac: None,
+            a2r: Some(guest),
+            project_root,
+            current,
+        })
+    }
+
+    pub fn mount(
+        self,
+        runtime: &mut SurfaceRuntime,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<LightingEnvSession, String> {
+        let Self {
+            session,
+            #[cfg(windows)]
+            ac,
+            #[cfg(windows)]
+            a2r,
+            project_root,
+            current,
+        } = self;
+        let gpu = runtime.gpu();
+        let device = gpu.token().ordinal;
+
+        let mut store = MeshStore::default();
+        let before_rewrites = store.uploads.snapshot().buffer_rewrites;
+        for (model, needs_uv) in current.models.values() {
+            if *needs_uv {
+                store
+                    .get_or_upload_scene_with_uv(gpu, model, 0)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                store
+                    .get_or_upload_scene(gpu, model, 0)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let after_rewrites = store.uploads.snapshot().buffer_rewrites;
+        let mesh_uploads = (after_rewrites.saturating_sub(before_rewrites) / 2) as u64;
+
+        let mut mesh = MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
+            .map_err(|error| error.to_string())?;
+        mesh.set_lighting_env_frame(gpu, Some(current.frame.clone()))
+            .map_err(|error| error.to_string())?;
+
+        let content = Scene3dContent {
+            screen_overlay: None,
+            text_overlay: None,
+            hud_overlay: None,
+            mesh,
+            store,
+            instances: Vec::new(),
+            sky: DEFAULT_SKY,
+            view_proj: current.view_proj,
+        };
+        let surface = runtime
+            .add_surface(pixels, SurfaceContent::Scene3d(Box::new(content)))
+            .map_err(|error| error.to_string())?;
+        let view = match runtime.add_view(surface, true) {
+            Ok(view) => view,
+            Err(error) => {
+                runtime
+                    .drop_surface(surface)
+                    .map_err(|e| e.to_string())?;
+                return Err(error.to_string());
+            }
+        };
+
+        Ok(LightingEnvSession {
+            session,
+            #[cfg(windows)]
+            ac,
+            #[cfg(windows)]
+            a2r,
+            #[cfg(windows)]
+            a2r_messages: Vec::new(),
+            surface,
+            view,
+            generation: 0,
+            device,
+            elapsed: 0.0,
+            mesh_uploads,
+            pixels,
+            default_eye,
+            default_vp,
+            project_root,
+            current,
+        })
+    }
 }
 
 impl LightingEnvSession {
@@ -117,7 +540,7 @@ impl LightingEnvSession {
         } else {
             AgeSession::open_lighting_env_modules(modules, entry).map_err(join)?
         };
-        let projected = project(
+        let current = project(
             session.compiled(),
             None,
             project_root.as_deref(),
@@ -125,67 +548,40 @@ impl LightingEnvSession {
             default_eye,
             default_vp,
         )?;
-        let gpu = runtime.gpu();
-        let device = gpu.token().ordinal;
-
-        let mut store = MeshStore::default();
-        let before_rewrites = store.uploads.snapshot().buffer_rewrites;
-        for (model, needs_uv) in projected.models.values() {
-            if *needs_uv {
-                store
-                    .get_or_upload_scene_with_uv(gpu, model, 0)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                store
-                    .get_or_upload_scene(gpu, model, 0)
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        let after_rewrites = store.uploads.snapshot().buffer_rewrites;
-        let mesh_uploads = (after_rewrites.saturating_sub(before_rewrites) / 2) as u64;
-
-        let mut mesh = MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
-            .map_err(|error| error.to_string())?;
-        mesh.set_lighting_env_frame(gpu, Some(projected.frame.clone()))
-            .map_err(|error| error.to_string())?;
-
-        let content = Scene3dContent {
-            screen_overlay: None,
-            text_overlay: None,
-            hud_overlay: None,
-            mesh,
-            store,
-            instances: Vec::new(),
-            sky: DEFAULT_SKY,
-            view_proj: projected.view_proj,
-        };
-        let surface = runtime
-            .add_surface(pixels, SurfaceContent::Scene3d(Box::new(content)))
-            .map_err(|error| error.to_string())?;
-        let view = match runtime.add_view(surface, true) {
-            Ok(view) => view,
-            Err(error) => {
-                runtime
-                    .drop_surface(surface)
-                    .map_err(|e| e.to_string())?;
-                return Err(error.to_string());
-            }
-        };
-
-        Ok(Self {
+        PreparedLightingEnv {
             session,
-            surface,
-            view,
-            generation: 0,
-            device,
-            elapsed: 0.0,
-            mesh_uploads,
-            pixels,
-            default_eye,
-            default_vp,
+            #[cfg(windows)]
+            ac: None,
+            #[cfg(windows)]
+            a2r: None,
             project_root,
-            current: projected,
-        })
+            current,
+        }
+        .mount(runtime, pixels, default_eye, default_vp)
+    }
+
+    pub fn backend(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.a2r.is_some() {
+            return "a2r";
+        }
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return "ac";
+        }
+        "av"
+    }
+
+    pub fn module_sha256(&self) -> Option<&str> {
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            return Some(guest.module_sha256());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.ac {
+            return Some(guest.module_sha256());
+        }
+        None
     }
 
     pub fn surface(&self) -> SurfaceId {
@@ -219,6 +615,48 @@ impl LightingEnvSession {
         let pixels = self.pixels;
         let default_eye = self.default_eye;
         let default_vp = self.default_vp;
+        #[cfg(windows)]
+        if let Some(guest) = &mut self.ac {
+            let compiled = self.session.compiled();
+            let root = self.project_root.as_deref();
+            let candidate = guest
+                .send(message, |state| {
+                    project_ac(compiled, &state, time_override, root, pixels, default_eye, default_vp)
+                        .map_err(ac_error)
+                })
+                .map_err(|error| error.to_string())?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            self.current = candidate;
+            self.mesh_uploads += uploads;
+            self.generation = next;
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            let compiled = self.session.compiled();
+            let root = self.project_root.as_deref();
+            let mut candidate_guest = guest.reopen(Path::new("."))?;
+            replay_a2r_messages(&mut candidate_guest, &self.a2r_messages)?;
+            candidate_guest
+                .dispatch_message(message)
+                .map_err(|error| error.to_string())?;
+            let candidate = project_a2r(
+                compiled,
+                &candidate_guest,
+                time_override,
+                root,
+                pixels,
+                default_eye,
+                default_vp,
+            )?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            self.a2r = Some(candidate_guest);
+            self.a2r_messages.push(message.to_owned());
+            self.current = candidate;
+            self.mesh_uploads += uploads;
+            self.generation = next;
+            return Ok(());
+        }
         let root = self.project_root.as_deref();
         let (_, (projected, uploads)) = self
             .session
@@ -261,6 +699,38 @@ impl LightingEnvSession {
         if !next_elapsed.is_finite() {
             return Err("invalid: lighting-env elapsed time overflow".into());
         }
+        #[cfg(windows)]
+        let candidate = if let Some(guest) = &self.ac {
+            project_ac(
+                self.session.compiled(),
+                &guest.state(),
+                Some(next_elapsed),
+                self.project_root.as_deref(),
+                self.pixels,
+                self.default_eye,
+                self.default_vp,
+            )?
+        } else if let Some(guest) = &self.a2r {
+            project_a2r(
+                self.session.compiled(),
+                guest,
+                Some(next_elapsed),
+                self.project_root.as_deref(),
+                self.pixels,
+                self.default_eye,
+                self.default_vp,
+            )?
+        } else {
+            project(
+                self.session.compiled(),
+                Some(next_elapsed),
+                self.project_root.as_deref(),
+                self.pixels,
+                self.default_eye,
+                self.default_vp,
+            )?
+        };
+        #[cfg(not(windows))]
         let candidate = project(
             self.session.compiled(),
             Some(next_elapsed),
@@ -284,6 +754,10 @@ impl LightingEnvSession {
     ) -> Result<LightingEnvCandidate, String> {
         if self.session.is_stopped() {
             return Err("lighting-env.stopped: this scene is closed".into());
+        }
+        #[cfg(windows)]
+        if self.ac.is_some() || self.a2r.is_some() {
+            return Err("lighting-env.native: stage_update requires AV session".into());
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
@@ -331,6 +805,12 @@ impl LightingEnvSession {
                 .drop_viewed_surface(self.view)
                 .map_err(|error| error.to_string())
         })?;
+        #[cfg(windows)]
+        {
+            self.ac = None;
+            self.a2r = None;
+            self.a2r_messages.clear();
+        }
         self.current.models.clear();
         self.current.frame.batches.clear();
         self.current.frame.total_instances = 0;
@@ -426,6 +906,63 @@ fn project_material_maps(
     })
 }
 
+#[cfg(windows)]
+fn ac_error(detail: String) -> agp::render2d::tilemap::MapError {
+    agp::render2d::tilemap::MapError::new("lighting-env.ac", detail)
+}
+
+#[cfg(windows)]
+fn replay_a2r_messages(guest: &mut A2rAssetGuest, messages: &[String]) -> Result<(), String> {
+    for message in messages {
+        guest
+            .dispatch_message(message)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn project_ac(
+    compiled: &AgePackageCompilation,
+    state: &CandidateState<'_>,
+    time_override: Option<f32>,
+    project_root: Option<&Path>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+) -> Result<ProjectedLightingEnv, String> {
+    let observed = project_lighting_env(
+        &compiled.description,
+        0,
+        time_override,
+        |row, attr, axis| state.scene_value(row, attr, axis),
+        |row, attr, count, t, width| state.batch_values(row, attr, count, t, width),
+    )?
+    .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
+    build_projected(observed, project_root, pixels, default_eye, default_vp)
+}
+
+#[cfg(windows)]
+fn project_a2r(
+    compiled: &AgePackageCompilation,
+    guest: &A2rAssetGuest,
+    time_override: Option<f32>,
+    project_root: Option<&Path>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+) -> Result<ProjectedLightingEnv, String> {
+    let observed = project_lighting_env(
+        &compiled.description,
+        0,
+        time_override,
+        |row, attr, axis| guest.scene_value(row, attr, axis),
+        |row, attr, count, t, width| guest.batch_values(row, attr, count, t, width),
+    )?
+    .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
+    build_projected(observed, project_root, pixels, default_eye, default_vp)
+}
+
 fn project(
     compiled: &AgePackageCompilation,
     time_override: Option<f32>,
@@ -437,6 +974,16 @@ fn project(
     let observed: ObservedLightingEnvScene =
         observe_lighting_env(compiled, 0, 0, time_override, &ExecLimits::default())?
             .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
+    build_projected(observed, project_root, pixels, default_eye, default_vp)
+}
+
+fn build_projected(
+    observed: ObservedLightingEnvScene,
+    project_root: Option<&Path>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+) -> Result<ProjectedLightingEnv, String> {
 
     let mut models = BTreeMap::new();
     let mut batches = Vec::new();
