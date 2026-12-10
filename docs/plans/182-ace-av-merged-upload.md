@@ -1,0 +1,63 @@
+---
+plan_id: PLAN-182
+status: executing
+feature_name: ACE/AV 合并后端的进程内上传
+author: [codex]
+created_at: 2026-12-11
+updated_at: 2026-12-11
+plan_revision: 1
+current_step: 1
+total_steps: 6
+depends_on: [auto-lang/PLAN-1329]
+supersedes_spec_components: []
+new_spec_components: []
+touched_goals: []
+---
+
+# PLAN-182 ACE/AV 合并后端的进程内上传
+
+## 0. 变更摘要
+
+Windows Notes 同源 ACE 门走到合并后端后，因 `/api/assets/v1/upload` 的真实 `Upload` 响应被显式拒绝。2026-12-11 用户授权 AutoUI 独立立项，补齐原有进程内、零 TCP 拓扑下的上传。
+
+## 1. 目标
+
+让受检 AV 应用在原进程内以现有上传契约接收入站数据并返回真实收据。保持 Notes 的接收、验证、拒绝、提交、重试与持久化语义。与 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 对接。
+
+## 2. 合同
+
+- 从受检 `auto-api-contract` 识别 `UploadRequest` 与 `UploadReceipt`，使用标准库现行资源接口和执行器。保留严格装配校验、真实 HTTP 状态及收据内容。
+- 二进制数据在进程内请求边界保有原形。请求和暂存资源与当前会话、当前请求绑定，失败或取消时回收。后端继续无 TCP 监听。
+- 保留 JSON 和 Void 请求现行行为。若其它资源身份触发新的产品门，核实共同依赖后更新对应计划。
+
+## 3. 根因与实现
+
+`auto-ui-runtime/src/native_proxy/av_backend.rs` 的路由发射只接受 JSON/Void。其调用参数使用命名 JSON，且统一以 200 响应。保留已有的 AV worker 和私有宿主调用，上传请求经有界的宿主资源传递，分派已验证的端点。对照现有 server upload adapter 的限制、状态、暂存和清理行为。
+
+确定资源边界后，核对现有 AutoUI native proxy 规范与 auto-lang 的 API transport、upload executor 规范。记录实质规范增量与落地验收。
+
+## 4. 验证
+
+- V-01 · Windows/Linux 同一最小 `.at` 端点运行真实上传，验证正确的二进制体、201 收据、实际落盘。同期证明没有绑定 TCP。
+- V-02 · 两端覆盖错误内容类型、无效字段、超上限、提交冲突、错误与取消清理。验证资源所有权及整个进程内生命周期，严格生成拒绝不匹配的类型。
+- V-03 · Windows 运行原版 Notes ACE 产品用例，核对同源 Windows 回归、真实附件写入与失败结果，检查普通 JSON、Void 和未声明资源行为。
+- V-04 · 对照源码、生成器和测试结果，向 OS-062 提供固定版本及可复验材料。
+
+## 5. 验收标准
+
+- AC-01 · V-01/V-02 的严格装配与运行结果两端成立，保留进程内及零 TCP。
+- AC-02 · Notes 仍执行原有端点和存储行为，V-03 在同源组合上通过。
+- AC-03 · 固定候选独立复审、合入并回填 OS-062。
+
+## 6. 执行步骤
+
+- [x] T-01 · 用正式 Windows 同源入口复现并登记。
+- [ ] T-02 · 定位上传数据、资源身份、请求会话与返回收据的边界。
+- [ ] T-03 · 实现合并宿主 adapter。
+- [ ] T-04 · 完成 Windows/Linux 小复现和 Windows Notes 同源用例。
+- [ ] T-05 · 独立审查固定候选并验证原有 JSON 入口。
+- [ ] T-06 · 合入并回填 OS-062。
+
+## 7. 开项记录
+
+同源 Windows `ace_acceptance.py` 为 1 过、2 败，拓扑为 merged、in-process backend、zero TCP。原回归在 `asset_upload` 失败，相关原始执行见 `plan-artifacts/plan-062/auto-os/notes-followup/windows-signature-final-ace.log`。
