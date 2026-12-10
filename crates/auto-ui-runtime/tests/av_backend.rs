@@ -294,7 +294,7 @@ pub fn probe(path str) str {
 
 #[test]
 fn checked_backend_legacy_http_keeps_status_and_body() {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
@@ -336,9 +336,14 @@ pub fn proxy(url str) str {
             }
         };
         socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let mut request = [0; 3];
-        socket.read_exact(&mut request).unwrap();
-        assert_eq!(&request, b"GET");
+        let mut reader = BufReader::new(&mut socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /probe HTTP/"));
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
         socket
             .write_all(b"HTTP/1.1 418 I'm a Teapot\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody")
             .unwrap();
