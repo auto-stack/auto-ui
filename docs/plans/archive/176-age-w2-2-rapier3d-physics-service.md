@@ -6,7 +6,7 @@ author: [Antigravity]
 created_at: 2026-12-10
 updated_at: 2026-12-11
 plan_revision: 1
-current_step: 9
+current_step: 10
 total_steps: 10
 depends_on: [auto-ui/PLAN-175]
 supersedes_spec_components: []
@@ -113,7 +113,7 @@ Auto `physicsWorld3d` / `rigidBody3d` / `collider3d` / `characterController3d` /
 | T-07 | work | T-06 | 冻结候选提交、完成格式/warning 清理、输出 `IF-AGE-GFX-AV/W2-2` 交接清单与 Spec 草案 | AC-05 | [x] |
 | T-08 | review | T-07 | 独立只读 `research` 子代理复审并闭环全部发现 | AC-06 | [x] |
 | T-09 | merge | T-08 pass | `--ff-only` 合入双仓 `master`、主仓复测并更新锁定构建产物 | AC-07 | [x] |
-| T-10 | merge | T-09 | 沉淀两份 Spec、归档本 Plan、更新索引与路线图并清理工作树/分支 | AC-07 | [ ] |
+| T-10 | merge | T-09 | 沉淀两份 Spec、归档本 Plan、更新索引与路线图并清理工作树/分支 | AC-07 | [x] |
 
 ## 9. 执行记录
 
@@ -174,3 +174,5 @@ T-09 主线 Driver 工作区运行 `cargo build --offline --locked -j 4 --releas
 锁文件和接口草案提交 `e253d81dc1c82e19e30605c315bfd9ce583d78d2`。已起草 Rapier 刚体及碰撞体包装、固定步长、初始查询、触发事件和输入拒绝。T-02 新增四项定向用例，覆盖自由落体与子步预算、查询与触发进出、运动学触发器、无效输入保旧。已通过 Rust 格式检查。第一次 debug 准备在测试执行前被 sccache 的增量模式限制拒绝，准备入口已切换为增量直编并重试。
 
 增量直编准备通过，耗时 91.532 秒，资源等待 101.316 秒，发现 0.789 秒。首次实际运行 2/4 通过。无效输入和运动学触发器分别耗时 0.051 / 0.010 秒。自由落体和动态接触未通过，分别耗时 0.055 / 0.039 秒。Rapier 仅碰撞更新会清空新刚体的修改队列，影响首次求解时的岛激活。初始查询现改用独立预览快照生成碰撞索引，保留求解世界的初始化队列，原用例正在排队复验。
+
+T-10 清理回执。两仓专属检出经 Windows Guard 检验后移除，合入分支各以 Git 已合入检查删除。确认可选的 auto-down、auto-web 依赖检出均无目录或 Git 登记。空工作树父目录与 Guard 准许移除的临时范围均已回读为不存在。临时范围删除 709 个文件、169379141 逻辑字节。[交付报告](../../reports/176-age-w2-2-rapier3d-physics-service.md)
