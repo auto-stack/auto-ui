@@ -1511,4 +1511,52 @@ widget JsonProbe {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a2r_dyn_unpack_list_builds_loads_and_runs() {
+        let src = r#"
+widget DynListProbe {
+    msg { Run }
+    model {
+        var len int = 0
+        var sum int = 0
+    }
+    view { text "list" {} }
+    on {
+        .Run -> {
+            let rows List = json.parse("[10, 20, 30]")
+            .len = rows.len()
+            let nums []int = json.parse("[10, 20, 30]")
+            var acc int = 0
+            for n in nums {
+                acc = acc + n
+            }
+            .sum = acc
+        }
+    }
+}
+"#;
+        let dir = std::env::temp_dir().join(format!("a2r-dyn-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = A2rGuestEngine::load_package(
+            &[unit("app", "app", src)],
+            "app::app",
+            1,
+            Some(&dir),
+            SourceBinding::Require,
+        )
+        .expect("DynListProbe should build and load on A2R");
+        let (outcome, _) = engine
+            .dispatch("i0", "Run", None)
+            .expect("DynListProbe handler should dispatch");
+        match outcome {
+            DispatchOutcome::Delivered(states) => {
+                let by_name: BTreeMap<String, AceStateValue> = states.into_iter().collect();
+                assert_eq!(by_name.get("len"), Some(&AceStateValue::Int(3)));
+                assert_eq!(by_name.get("sum"), Some(&AceStateValue::Int(60)));
+            }
+            other => panic!("expected Delivered, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
