@@ -5458,6 +5458,11 @@ const PROJECTION_AUTO_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectionSp
     ],
 };
 
+const PROJECTION_ACE_SDK_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_dev_deps: &["ace-core = { path = \"../core\" }"],
+    ..PROJECTION_AUTO_UI_COMPILER
+};
+
 /// PLAN-930 T-04：auto-ui-tools 专用投影（在通用 PROJECTION_AUTO_UI_CRATE
 /// 之上增依赖行改写）——tools 对 runtime 的 `features=["autodown"]` 请求在
 /// 交付投影后失效（runtime 投影已把 autodown 剥为空 feature，bundle 内
@@ -6154,7 +6159,11 @@ fn delivery_apply_projection(
             .zip(spec.feature_rewrites)
             .all(|(item, (_, to))| item.is_some_and(|item| source_line(item) == *to));
     if !original && !installed && !projected {
-        return Err("delivery: 投影修剪不完整——producer 清单结构漂移，受管判红".into());
+        return Err(format!(
+            "delivery: producer manifest projection does not match {}",
+            vendored_manifest.display()
+        )
+        .into());
     }
 
     // PLAN-930 T-04：依赖行改写独立于 strip/feature 三态校验——原形
@@ -7127,8 +7136,12 @@ fn generate_rust_ui_delivery_inner(
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_TOOLS)?;
         } else if name == "auto-ui-compiler" {
             // PLAN-980 RUST：compiler 专用投影（剥 dev-only ace-core，见 spec 注记）。
-            edits =
-                delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_COMPILER)?;
+            let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
+                &PROJECTION_ACE_SDK_UI_COMPILER
+            } else {
+                &PROJECTION_AUTO_UI_COMPILER
+            };
+            edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
         } else if matches!(name, "auto-ui-dialect" | "shell-pack") {
             // PLAN-831 T-06：UI 仓侧受管 crate——跨仓语言基础 path 前缀投影
             // （PLAN-901 r2：spec 内补 web 仓前缀改写）。
