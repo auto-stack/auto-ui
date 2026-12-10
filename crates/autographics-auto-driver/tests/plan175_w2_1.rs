@@ -121,3 +121,50 @@ fn plan175_pointer_payload_reaches_av_handler_with_current_viewport() {
     assert_eq!(session.camera(), &good);
     session.close(&mut runtime).expect("close scene");
 }
+
+#[test]
+fn plan175_pickable_model_uses_selected_gltf_node_transform() {
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().expect("GPU device")).unwrap();
+    let source = r#"use resources: room
+node AssetDemo {
+    view-3d {
+        cameraController3d view_camera {
+            mode: "orbit"
+            distance: 6.0
+        }
+        model3d monument {
+            asset: room
+            instance: "left"
+            position: (0.65, -0.04, 0.0)
+            pickable: true
+        }
+    }
+}"#;
+    let modules = [
+        ("main".into(), source.into()),
+        (
+            "resources".into(),
+            include_str!("fixtures_plan100/resources.at").into(),
+        ),
+    ];
+    let asset_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures_plan100");
+    let mut session = LightingEnvSession::mount_interaction_camera(
+        &mut runtime,
+        &modules,
+        "main",
+        asset_root,
+        [480.0, 320.0],
+        Vec3::new(0.0, 4.0, 10.0),
+        glam::Mat4::IDENTITY,
+    )
+    .expect("mount selected glTF instance");
+    let hit = session
+        .raycast3d(Vec2::new(240.0, 160.0), 1.0)
+        .expect("raycast");
+    assert!(hit.hit);
+    assert_eq!(hit.node_id, "monument");
+    assert_eq!(hit.instance_id, None);
+    assert!(Vec3::from_array(hit.point).abs_diff_eq(Vec3::new(0.0, 0.0, 0.45), 1e-4));
+    assert!((hit.distance - 5.55).abs() < 1e-4);
+    session.close(&mut runtime).unwrap();
+}
