@@ -1303,7 +1303,8 @@ fn compile_at_file(
                 design: None,
             };
             match auto_ui_compiler::aura::extract_widget_from_decl(&fake_decl) {
-                Ok(aura_widget) => {
+                Ok(mut aura_widget) => {
+                    aura_widget.api_imports = api_imports.clone();
                     let rust_code = generator
                         .generate(&aura_widget)
                         .map_err(|e| e.to_string())?;
@@ -2152,6 +2153,9 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
 
         for endpoint in &module.endpoints {
             code.push_str(&generate_endpoint_fn(endpoint, &base_url));
+            if api_imports.contains(&endpoint.fn_name) {
+                code.push_str(&generate_http_endpoint(endpoint, &base_url, true));
+            }
             code.push('\n');
         }
         return code;
@@ -2261,6 +2265,10 @@ fn _http_client() -> reqwest::blocking::Client {
 }
 
 fn generate_endpoint_fn(endpoint: &ApiEndpoint, base_url: &str) -> String {
+    generate_http_endpoint(endpoint, base_url, false)
+}
+
+fn generate_http_endpoint(endpoint: &ApiEndpoint, base_url: &str, waited: bool) -> String {
     let fn_name = &endpoint.fn_name;
     let method = endpoint.method().to_uppercase();
     let path = endpoint.path();
@@ -2316,6 +2324,29 @@ fn generate_endpoint_fn(endpoint: &ApiEndpoint, base_url: &str) -> String {
     let return_type = &endpoint.return_type;
     let is_void = return_type == "void";
     let is_option = return_type.starts_with("?");
+
+    if waited {
+        let mut request = format!("_http_client().{}({url_expr})", method.to_lowercase());
+        if method != "GET" && method != "DELETE" {
+            let fields = body_params
+                .iter()
+                .map(|p| format!("{:?}: {}", p.name, p.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            request.push_str(&format!(".json(&serde_json::json!({{{fields}}}))"));
+        }
+        let result = if is_void {
+            "response.error_for_status().unwrap_or_else(|_| panic!(\"native HTTP request rejected\"));".to_string()
+        } else {
+            // Typed rejection bodies (for example RepoResult) are application
+            // values. A missing transport response or malformed body is a failure.
+            "response.json().unwrap_or_else(|_| panic!(\"invalid native HTTP response\"))".to_string()
+        };
+        let ty = auto_type_to_rust(return_type);
+        return format!(
+            "fn __auto_wait_{fn_name}({param_list}) -> {ty} {{\n    let response = {request}.send().unwrap_or_else(|_| panic!(\"native HTTP backend unavailable\"));\n    {result}\n}}\n"
+        );
+    }
 
     // Boolean write results are control-flow values for the UI (for example,
     // a score save acknowledgement). Keep them typed and wait for the HTTP
@@ -2755,6 +2786,7 @@ fn generate_merged_api_client(
 
     for endpoint in &module.endpoints {
         let fn_name = &endpoint.fn_name;
+        let completed_call = format!("use self::{fn_name} as __auto_wait_{fn_name};\n");
         let method = endpoint.method().to_uppercase();
         let params: Vec<&str> = endpoint.params.iter().map(|p| p.name.as_str()).collect();
         let path_params: Vec<_> = endpoint
@@ -2772,6 +2804,7 @@ fn generate_merged_api_client(
         if let Some(a) = &absorb {
             if let Some(emit) = merged_db_delegate_typed(a, module, endpoint) {
                 code.push_str(&emit);
+                code.push_str(&completed_call);
                 continue;
             }
         }
@@ -2781,6 +2814,7 @@ fn generate_merged_api_client(
             .and_then(|db| merged_db_delegate(db, endpoint))
         {
             code.push_str(&emit);
+            code.push_str(&completed_call);
             continue;
         }
 
@@ -2817,6 +2851,7 @@ fn generate_merged_api_client(
                 "fn {}({}) -> {} {{\n    api_impl::{}({})\n}}\n\n",
                 fn_name, sig, ret, fn_name, call
             ));
+            code.push_str(&completed_call);
             continue;
         }
 
@@ -2914,6 +2949,7 @@ fn generate_merged_api_client(
             };
             if !body.is_empty() {
                 code.push_str(&body);
+                code.push_str(&completed_call);
                 continue;
             }
         }

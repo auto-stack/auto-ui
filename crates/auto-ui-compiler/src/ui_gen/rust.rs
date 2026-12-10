@@ -69,7 +69,8 @@ enum OperandTy {
 }
 
 use crate::aura::{
-    AuraEvent, AuraMsgVariant, AuraNode, AuraPropValue, AuraTextContent, AuraWidget, LogicPayload,
+    AuraEvent, AuraMsgVariant, AuraNode, AuraNodeId, AuraPropValue, AuraTextContent, AuraWidget,
+    LogicPayload,
 };
 
 /// Plan 371 L1: Semantic info about a child component, collected via
@@ -81,6 +82,16 @@ pub struct ComponentSemantics {
     /// `.Save -> { .note.title = .edit_title }` → writes "note").
     /// Drives prop-writeback generation in the parent's child-forwarding arm.
     pub written_props: Vec<String>,
+}
+
+struct ChildCallSite {
+    component: String,
+    message: String,
+    debug_id: Option<AuraNodeId>,
+    node_address: usize,
+    in_loop: bool,
+    constructor_args: String,
+    callbacks: std::collections::BTreeMap<String, String>,
 }
 
 /// Rust (Iced) code generator
@@ -105,11 +116,9 @@ pub struct RustGenerator {
     /// Child component names referenced in the current widget's view tree
     child_components: Vec<String>,
 
-    /// Plan 371 L3: child component names that appear INSIDE a for-loop in the
-    /// view tree. These CANNOT be persistent fields (multiple instances), so
-    /// they keep the old temp-construction pattern. Single-instance children
-    /// (not in this set) become persistent struct fields.
-    loop_child_components: std::collections::HashSet<String>,
+    /// Concrete view sites. Route children without a view site keep their
+    /// existing type-based message and field.
+    child_call_sites: Vec<ChildCallSite>,
 
     /// Plan 371 Task 22c: map of component name -> its own scalar state fields
     /// (name, rust_type), collected across all widgets parsed in the same
@@ -439,7 +448,7 @@ impl RustGenerator {
             needs_imports: true,
             indent: 0,
             child_components: Vec::new(),
-            loop_child_components: std::collections::HashSet::new(),
+            child_call_sites: Vec::new(),
             component_state_fields: std::collections::HashMap::new(),
             component_semantics: std::collections::HashMap::new(),
             loop_vars: Vec::new(),
@@ -1427,7 +1436,7 @@ fn collect_local_elems(
         self.coalesce_receivers.clear();
         self.array_element_shapes.clear();
         self.child_components.clear();
-        self.loop_child_components.clear();
+        self.child_call_sites.clear();
         self.has_init = false;
         self.init_api_info = None;
         self.needs_imports = true;
@@ -2051,14 +2060,15 @@ fn collect_local_elems(
         // Add wrapper variants for child components (e.g., EditorPanel(EditorPanelMsg))
         // PLAN-039 T-14（组件传型）：无 msg 子组件（type Msg = ()）变体
         // 载荷发 ()——此前恒 `{Child}Msg` 而该 enum 不存在（E0425 株）。
-        for child_name in &self.child_components {
+        for (child_name, site) in self.child_instances() {
             let child_msg = CHILD_MSG_TYPES.with(|m| {
                 m.borrow()
                     .get(child_name)
                     .cloned()
                     .unwrap_or_else(|| format!("{}Msg", child_name))
             });
-            code.push_str(&format!("    {}({}),\n", child_name, child_msg));
+            let message = site.map_or(child_name, |site| site.message.as_str());
+            code.push_str(&format!("    {}({}),\n", message, child_msg));
         }
 
         // PLAN-052：路由导航变体（多路由根与页面件共用——页面件把它折成
@@ -2086,9 +2096,8 @@ fn collect_local_elems(
             STORE_NAMES.with(|sn| sn.borrow().values().any(|s| s.as_str() == widget.name));
         let has_store_field = STORE_NAMES.with(|sn| !sn.borrow().is_empty()) && !is_store_itself;
         let has_persistent_child = self
-            .child_components
-            .iter()
-            .any(|c| self.is_persistent_child(c));
+            .child_instances()
+            .any(|(name, site)| self.is_persistent_child(name, site));
         if is_store_itself || has_store_field || has_persistent_child {
             code.push_str("#[derive(Clone, Debug)]\n");
         } else {
@@ -2141,10 +2150,10 @@ fn collect_local_elems(
         //   instance field (e.g. `pub editor_panel: EditorPanel`). Their scalar
         //   state lives inside the instance, so we DON'T hoist those fields.
         // - Loop children: hoist their scalar state fields (old behavior).
-        for child_name in &self.child_components {
-            if self.is_persistent_child(child_name) {
+        for (child_name, site) in self.child_instances() {
+            if self.is_persistent_child(child_name, site) {
                 // L3: persistent instance field.
-                let field = Self::child_field_name(child_name);
+                let field = Self::child_instance_field(child_name, site);
                 if !own_fields.contains(&field) {
                     code.push_str(&format!("    pub {}: {},\n", field, child_name));
                     own_fields.insert(field);
@@ -2281,9 +2290,8 @@ fn collect_local_elems(
         // Plan 371 L3: force __self mode if we have persistent children (need
         // post-construct re-initialization with real props).
         let has_persistent_child = self
-            .child_components
-            .iter()
-            .any(|c| self.is_persistent_child(c));
+            .child_instances()
+            .any(|(name, site)| self.is_persistent_child(name, site));
         let force_self = sync_init || has_persistent_child;
         if force_self {
             let _msg_name = self.current_msg_name();
@@ -2360,11 +2368,11 @@ fn collect_local_elems(
         {
             let own_names: std::collections::HashSet<String> =
                 widget.state_vars.iter().map(|s| s.name.clone()).collect();
-            for child_name in &self.child_components {
-                if self.is_persistent_child(child_name) {
+            for (child_name, site) in self.child_instances() {
+                if self.is_persistent_child(child_name, site) {
                     // L3: persistent instance — placeholder init via Default.
                     // Real props are applied post-construct below.
-                    let field = Self::child_field_name(child_name);
+                    let field = Self::child_instance_field(child_name, site);
                     if !own_names.contains(&field) {
                         code.push_str(&format!(
                             "            {}: {}::default(),\n",
@@ -2481,10 +2489,10 @@ fn collect_local_elems(
             // the collection is still empty right after Init returns — indexing
             // it would panic. The guard leaves the child at its Default() until
             // the view layer re-syncs it with loaded data.
-            for child_name in &self.child_components {
-                if self.is_persistent_child(child_name) {
-                    let field = Self::child_field_name(child_name);
-                    let constructor_args = self.find_constructor_args_for_child(widget, child_name);
+            for (child_name, site) in self.child_instances() {
+                if self.is_persistent_child(child_name, site) {
+                    let field = Self::child_instance_field(child_name, site);
+                    let constructor_args = site.map_or("", |site| site.constructor_args.as_str());
                     // Replace self. with __self. in constructor args (we're in __self context).
                     let args = constructor_args.replace("self.", "__self.");
                     let stmt = format!("__self.{} = {}::new({});", field, child_name, args);
@@ -2825,8 +2833,8 @@ fn collect_local_elems(
         // - Loop children: hoist scalar fields directly (they live on the parent).
         // - Persistent children: their state lives in the instance field, so we
         //   recurse into self.<field>.state_snapshot() instead.
-        for child_name in &self.child_components {
-            if self.is_persistent_child(child_name) {
+        for (child_name, site) in self.child_instances() {
+            if self.is_persistent_child(child_name, site) {
                 // L3: persistent child — recurse into the instance's snapshot.
                 // (handled by the component-typed field recursion below)
             } else if let Some(child_fields) = self.component_state_fields.get(child_name) {
@@ -2872,9 +2880,9 @@ fn collect_local_elems(
         }
         // Plan 371 L3: persistent child component fields (e.g. editor_panel)
         // also need recursion so their state (editing/edit_title) is visible.
-        for child_name in &self.child_components {
-            if self.is_persistent_child(child_name) {
-                let field = Self::child_field_name(child_name);
+        for (child_name, site) in self.child_instances() {
+            if self.is_persistent_child(child_name, site) {
+                let field = Self::child_instance_field(child_name, site);
                 if !recurse_fields.contains(&field) {
                     recurse_fields.push(field);
                 }
@@ -3272,7 +3280,8 @@ fn collect_local_elems(
                         .cloned();
                     if let Some(child_name) = target {
                         let child_msg = format!("{}Msg", child_name);
-                        let persistent = self.is_persistent_child(&child_name);
+                        let site = self.child_call_sites.iter().find(|site| site.component == child_name);
+                        let persistent = self.is_persistent_child(&child_name, site);
                         let field = Self::child_field_name(&child_name);
                         // Ensure the preceding body statement ends with ';'.
                         code.push_str("                ;\n");
@@ -3344,15 +3353,15 @@ fn collect_local_elems(
             }
 
             // Add handler forwarding for child component message wrappers.
-            for child_name in &self.child_components {
-                let persistent = self.is_persistent_child(child_name);
-                let field_name = Self::child_field_name(child_name);
+            for (child_name, site) in self.child_instances() {
+                let persistent = self.is_persistent_child(child_name, site);
+                let field_name = Self::child_instance_field(child_name, site);
                 let sync_fields = self.find_sync_fields_for_child(widget, child_name);
-                let constructor_args = self.find_constructor_args_for_child(widget, child_name);
+                let message = site.map_or(child_name, |site| site.message.as_str());
 
                 code.push_str(&format!(
                     "            {}::{}(inner) => {{\n",
-                    msg_name, child_name
+                    msg_name, message
                 ));
 
                 if persistent {
@@ -3399,7 +3408,6 @@ fn collect_local_elems(
                     // view 树提取的构造实参含循环变量（slot.suit），on()
                     // 转发闭包不在该作用域（E0425 slot 株）；view 层每
                     // 次渲染全新实例，转发到 Default 实例语义等价。
-                    let _ = &constructor_args;
                     code.push_str(&format!(
                         "                let mut __child = {}::default();\n",
                         child_name
@@ -3462,11 +3470,10 @@ fn collect_local_elems(
                     }
                 }
 
-                let bindings = Self::child_callback_bindings(&widget.view_tree, child_name);
                 if CHILD_PROP_RUST_TYPES.with(|m| m.borrow().get(child_name).map_or(false, |p| p.values().any(|t| t == "msg"))) {
                     let owner = if persistent { format!("self.{}", field_name) } else { "__child".to_string() };
                     code.push_str(&format!("                let __callbacks = std::mem::take(&mut {}.__callback_events);\n                for (__callback, __args) in __callbacks {{\n                    match __callback.as_str() {{\n", owner));
-                    for (callback, target) in bindings {
+                    for (callback, target) in site.into_iter().flat_map(|site| &site.callbacks) {
                         let target = target.trim_start_matches('.');
                         if let Some(variant) = self.message_variants.iter().find(|v| v.name == target) {
                             let args = variant.payload.iter().enumerate().map(|(i, ty)| format!("serde_json::from_value::<{}>(__args[{}].clone()).unwrap_or_else(|_| panic!(\"native callback payload type mismatch\"))", self.auto_type_to_rust(ty), i)).collect::<Vec<_>>();
@@ -4689,19 +4696,17 @@ fn collect_local_elems(
         self.scan_child_components_inner(node, false);
     }
 
-    /// Recursive scan with in_loop tracking.
-    /// Plan 371 L3: children found inside a for-loop are added to
-    /// `loop_child_components` so they are NOT promoted to persistent fields.
+    /// Track the static call site and whether its state is owned by a loop.
     fn scan_child_components_inner(&mut self, node: &AuraNode, in_loop: bool) {
         match node {
-            AuraNode::Element { tag, children, .. } => {
+            AuraNode::Element { tag, props, children, .. } => {
                 if self.is_custom_widget(tag) {
-                    if !self.child_components.contains(&tag.to_string()) {
-                        self.child_components.push(tag.clone());
-                    }
-                    if in_loop {
-                        self.loop_child_components.insert(tag.clone());
-                    }
+                    let args = if in_loop {
+                        String::new()
+                    } else {
+                        self.build_sorted_constructor_args_for_element(props, tag)
+                    };
+                    self.register_child_call_site(tag, node, in_loop, args);
                 }
                 for child in children {
                     self.scan_child_components_inner(child, in_loop);
@@ -4728,16 +4733,64 @@ fn collect_local_elems(
                     }
                 }
             }
-            AuraNode::Component { name, .. } => {
-                if !self.child_components.contains(name) {
-                    self.child_components.push(name.clone());
-                }
-                if in_loop {
-                    self.loop_child_components.insert(name.clone());
+            AuraNode::Component { name, props, .. } => {
+                let args = if in_loop {
+                    String::new()
+                } else {
+                    self.build_sorted_constructor_args_for_component(props, name)
+                };
+                self.register_child_call_site(name, node, in_loop, args);
+            }
+            AuraNode::MemoBlock { body, .. } | AuraNode::Link { children: body, .. } => {
+                for child in body {
+                    self.scan_child_components_inner(child, in_loop);
                 }
             }
             _ => {}
         }
+    }
+
+    fn register_child_call_site(&mut self, name: &str, node: &AuraNode, in_loop: bool, constructor_args: String) {
+        let count = self.child_call_sites.iter().filter(|site| site.component == name).count();
+        let message = if count == 0 {
+            self.child_components.push(name.to_string());
+            name.to_string()
+        } else {
+            format!("{name}__{}", count + 1)
+        };
+        self.child_call_sites.push(ChildCallSite {
+            component: name.to_string(),
+            message,
+            debug_id: Self::child_debug_id(node),
+            node_address: node as *const AuraNode as usize,
+            in_loop,
+            constructor_args,
+            callbacks: Self::child_callback_bindings(node, name),
+        });
+    }
+
+    fn child_debug_id(node: &AuraNode) -> Option<AuraNodeId> {
+        match node {
+            AuraNode::Element { debug_id, .. } | AuraNode::Component { debug_id, .. } => *debug_id,
+            _ => None,
+        }
+    }
+
+    fn child_site(&self, name: &str, node: &AuraNode) -> Option<&ChildCallSite> {
+        let address = node as *const AuraNode as usize;
+        let debug_id = Self::child_debug_id(node);
+        self.child_call_sites.iter().find(|site| {
+            site.component == name
+                && (site.node_address == address || (debug_id.is_some() && site.debug_id == debug_id))
+        })
+    }
+
+    fn child_instances(&self) -> impl Iterator<Item = (&str, Option<&ChildCallSite>)> {
+        self.child_call_sites.iter().map(|site| (site.component.as_str(), Some(site))).chain(
+            self.child_components.iter().filter(|name| {
+                !self.child_call_sites.iter().any(|site| &site.component == *name)
+            }).map(|name| (name.as_str(), None))
+        )
     }
 
     /// Wrap multiple view expressions into a builder chain.
@@ -5378,7 +5431,7 @@ fn collect_local_elems(
                 };
                 // Handle custom widget references (e.g., EditorPanel, Sidebar)
                 if self.is_custom_widget(tag) {
-                    return self.generate_child_component(tag, props);
+                    return self.generate_child_component(tag, props, self.child_site(tag, node));
                 }
 
                 // SVG support: compile into View::image_styled("svgdoc:<svg>...</svg>", style)
@@ -8785,25 +8838,10 @@ fn collect_local_elems(
             }
 
             AuraNode::Component { name, props, .. } => {
-                // Generate component instantiation with message wrapping
-                let msg_name = self.current_msg_name();
-                // Plan 374: Sort props for deterministic constructor
-                // argument ordering. PLAN-039 T-14：优先 props 声明序
-                // （组件 new 签名序——字母序调用=参数错位株）；未注册
-                // 组件保持字母序（确定性）。
-                let collected: Vec<_> = props.iter().collect();
-                let sorted_props = self.order_component_props_by_decl(collected, name);
-                let mut constructor_args: Vec<String> = Vec::new();
-                for (key, value) in sorted_props {
-                    // PLAN-039 T-14：实参按目标 prop 型强转。
-                    let raw = self.arg_to_rust(value);
-                    constructor_args.push(self.coerce_arg_to_prop_type(&raw, name, key));
-                }
-                let args_str = constructor_args.join(", ");
-                format!(
-                    "{}::new({}).view().map_msg(|m| {}::{}(m))",
-                    name, args_str, msg_name, name
-                )
+                let props = props.iter().map(|(key, value)| {
+                    (key.clone(), AuraPropValue::Expr(value.clone()))
+                }).collect();
+                self.generate_child_component(name, &props, self.child_site(name, node))
             }
 
             // Plan 105/408: Router outlet and link.
@@ -9868,8 +9906,10 @@ fn collect_local_elems(
         &self,
         tag: &str,
         props: &std::collections::HashMap<String, crate::aura::AuraPropValue>,
+        site: Option<&ChildCallSite>,
     ) -> String {
         let msg_name = self.current_msg_name();
+        let message = site.map_or(tag, |site| site.message.as_str());
 
         // Build constructor arguments from props (for loop children or prop sync).
         // PLAN-039 T-14（组件传型）：按 props 声明序（未注册回落字母序）
@@ -9878,7 +9918,7 @@ fn collect_local_elems(
         let keep_style = self.component_keeps_style_prop(tag);
         let mut sorted_keys: Vec<&String> = props
             .keys()
-            .filter(|k| (keep_style && *k == "style") || (*k != "style" && *k != "class"))
+            .filter(|k| !Self::child_callback_prop(tag, k) && ((keep_style && *k == "style") || (*k != "style" && *k != "class")))
             .collect();
         self.sort_prop_keys_by_decl_order(&mut sorted_keys, tag);
         for key in sorted_keys {
@@ -9896,14 +9936,14 @@ fn collect_local_elems(
         // Since view() is &self (immutable), we clone the instance, sync props on
         // the clone, then call .view() on it. The clone carries the persistent
         // private state (editing/edit_title etc.); props (note/store) are refreshed.
-        if self.is_persistent_child(tag) {
-            let field = Self::child_field_name(tag);
+        if self.is_persistent_child(tag, site) {
+            let field = Self::child_instance_field(tag, site);
             // Collect prop sync assignments for the cloned instance.
             // PLAN-039 T-14：声明序（同构造参数口径；字母序 = 重复/错位
             // 同步株——court_badge specified more than once 家族）。
             let mut prop_keys: Vec<&String> = props
                 .keys()
-                .filter(|k| *k != "style" && *k != "class")
+                .filter(|k| *k != "style" && *k != "class" && !Self::child_callback_prop(tag, k))
                 .collect();
             self.sort_prop_keys_by_decl_order(&mut prop_keys, tag);
             let mut sync_code = String::new();
@@ -9923,12 +9963,12 @@ fn collect_local_elems(
             if sync_code.is_empty() {
                 format!(
                     "self.{}.view().map_msg(|m| {}::{}(m))",
-                    field, msg_name, tag
+                    field, msg_name, message
                 )
             } else {
                 format!(
                     "{{ let mut __c = self.{}.clone(); {}__c.view().map_msg(|m| {}::{}(m)) }}",
-                    field, sync_code, msg_name, tag
+                    field, sync_code, msg_name, message
                 )
             }
         } else {
@@ -9975,7 +10015,7 @@ fn collect_local_elems(
             if sync_fields.is_empty() {
                 format!(
                     "{}::new({}).view().map_msg(|m| {}::{}(m))",
-                    tag, args_str, msg_name, tag
+                    tag, args_str, msg_name, message
                 )
             } else {
                 let mut code = format!(
@@ -9996,7 +10036,7 @@ fn collect_local_elems(
                     "__{}.view().map_msg(|m| {}::{}(m)) }}",
                     tag.to_lowercase(),
                     msg_name,
-                    tag
+                    message
                 ));
                 code
             }
@@ -10142,51 +10182,56 @@ fn collect_local_elems(
         String::new()
     }
 
-    /// Callback bindings live in Aura events for normal .at widget calls.
-    /// Keep them out of constructor props; consume emissions after child/store writeback.
+    fn child_callback_prop(child: &str, prop: &str) -> bool {
+        CHILD_PROP_RUST_TYPES.with(|types| {
+            types.borrow().get(child).and_then(|props| props.get(prop)).is_some_and(|ty| ty == "msg")
+        })
+    }
+
+    /// Resolve bindings on this call site only. Normal .at callbacks are Aura
+    /// events; explicit component IR may also represent them as prop expressions.
     fn child_callback_bindings(node: &AuraNode, child: &str) -> std::collections::BTreeMap<String, String> {
+        use auto_ui_dialect::ir::Expr;
         let mut result = std::collections::BTreeMap::new();
-        let mut merge = |name: String, target: String| {
-            match result.get(&name) {
-                Some(previous) if previous != &target => { result.insert(name, "<ambiguous callback binding>".to_string()); }
-                _ => { result.insert(name, target); }
+        let mut bind_prop = |name: &String, value: &Expr| {
+            if Self::child_callback_prop(child, name) {
+                let target = match value {
+                    Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
+                    _ => "<invalid callback reference>".to_string(),
+                };
+                result.insert(name.clone(), target);
             }
         };
-        let binding = |event: &AuraEvent| {
-            if event.params.is_empty() { event.handler.clone() } else { "<callback binding with fixed arguments>".to_string() }
-        };
-        let prop_binding = |expr: &auto_ui_dialect::ir::Expr| {
-            match expr {
-                auto_ui_dialect::ir::Expr::Ident(name) => name.to_string(),
-                auto_ui_dialect::ir::Expr::Dot(_, name) => name.to_string(),
-                _ => "<callback binding must be a message reference>".to_string(),
-            }
-        };
-        match node {
-            AuraNode::Element { tag, props, events, children, .. } => {
-                if tag == child {
-                    for (name, prop) in props {
-                        if let AuraPropValue::Expr(expr) = prop { merge(name.clone(), prop_binding(expr)); }
-                    }
-                    for (name, event) in events {
-                        merge(name.clone(), binding(event));
+        let events = match node {
+            AuraNode::Element { props, events, .. } => {
+                for (name, value) in props {
+                    if let AuraPropValue::Expr(expr) = value {
+                        bind_prop(name, expr);
                     }
                 }
-                for node in children { for (name, target) in Self::child_callback_bindings(node, child) { merge(name, target); } }
+                events
             }
-            AuraNode::Component { name, props, events, .. } if name == child => {
-                for (name, expr) in props { merge(name.clone(), prop_binding(expr)); }
-                for (name, event) in events { merge(name.clone(), binding(event)); }
+            AuraNode::Component { props, events, .. } => {
+                for (name, expr) in props {
+                    bind_prop(name, expr);
+                }
+                events
             }
-            AuraNode::ForLoop { body, .. } => {
-                for node in body { for (name, target) in Self::child_callback_bindings(node, child) { merge(name, target); } }
+            _ => return result,
+        };
+        for (name, event) in events {
+            if !Self::child_callback_prop(child, name) {
+                continue;
             }
-            AuraNode::Conditional { then_body, else_body, .. } => {
-                for node in then_body.iter().chain(else_body.iter().flatten()) { for (name, target) in Self::child_callback_bindings(node, child) { merge(name, target); } }
-            }
-            _ => {}
+            let target = if event.params.is_empty()
+                && result.get(name).is_none_or(|previous| previous == &event.handler)
+            {
+                event.handler.clone()
+            } else {
+                "<invalid callback binding>".to_string()
+            };
+            result.insert(name.clone(), target);
         }
-        result.retain(|name, _| CHILD_PROP_RUST_TYPES.with(|m| m.borrow().get(child).and_then(|p| p.get(name)).map_or(false, |t| t == "msg")));
         result
     }
 
@@ -10398,7 +10443,7 @@ fn collect_local_elems(
         let keep_style = self.component_keeps_style_prop(widget_name);
         let mut keys: Vec<&String> = props
             .keys()
-            .filter(|k| (keep_style && *k == "style") || (*k != "style" && *k != "class"))
+            .filter(|k| !Self::child_callback_prop(widget_name, k) && ((keep_style && *k == "style") || (*k != "style" && *k != "class")))
             .collect();
         self.sort_prop_keys_by_decl_order(&mut keys, widget_name);
         keys.iter()
@@ -10423,7 +10468,7 @@ fn collect_local_elems(
         props: &[(String, auto_ui_dialect::ir::Expr)],
         widget_name: &str,
     ) -> String {
-        let entries: Vec<&(String, auto_ui_dialect::ir::Expr)> = props.iter().collect();
+        let entries: Vec<&(String, auto_ui_dialect::ir::Expr)> = props.iter().filter(|(key, _)| !Self::child_callback_prop(widget_name, key)).collect();
         // PLAN-039 T-14：声明序（未注册回落字母序）。
         let ordered = self.order_component_props_by_decl(entries, widget_name);
         ordered
@@ -11606,17 +11651,21 @@ fn collect_local_elems(
 
     /// Plan 371 L3: Check if a child component is a single-instance (not in a
     /// for-loop) and thus eligible to be a persistent struct field.
-    fn is_persistent_child(&self, child_name: &str) -> bool {
+    fn is_persistent_child(&self, child_name: &str, site: Option<&ChildCallSite>) -> bool {
         // PLAN-039 T-14（组件传型）：持久字段名撞 props/state 字段时不升
         // 持久——CardFace 的 prop `court_badge: str` 与子组件 CourtBadge
         // 的持久字段名同形，撞名后 `self.court_badge` 是 String 而组件
         // 访问（.badge/.store/.view()）全断（8 错连锁株）；降临时实例
         // （view 每次构造，语义等价——状态本就不持有）。
-        let field = Self::child_field_name(child_name);
+        let field = Self::child_instance_field(child_name, site);
         if self.prop_names.contains(&field) || self.state_types.contains_key(&field) {
             return false;
         }
-        !self.loop_child_components.contains(child_name)
+        !site.is_some_and(|site| site.in_loop)
+    }
+
+    fn child_instance_field(name: &str, site: Option<&ChildCallSite>) -> String {
+        Self::child_field_name(site.map_or(name, |site| site.message.as_str()))
     }
 
     /// Plan 371 L3: Convert a PascalCase component name to snake_case for the
@@ -14843,10 +14892,33 @@ fn collect_local_elems(
         }
     }
 
+    fn awaited_api_call<'a>(&self, expr: &'a auto_ui_dialect::ir::Expr) -> Option<(&'a str, &'a auto_ui_dialect::ir::Call)> {
+        use auto_ui_dialect::ir::Expr;
+        let Expr::Call(call) = expr else { return None };
+        let name = match call.name.as_ref() {
+            Expr::Ident(name) => name.as_str(),
+            Expr::Dot(owner, name)
+                if matches!(owner.as_ref(), Expr::Ident(module) if module.as_str() == "api") =>
+            {
+                name.as_str()
+            }
+            _ => return None,
+        };
+        self.api_imports.iter().any(|import| import == name).then_some((name, call))
+    }
+
     fn ast_expr_to_rust(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
         use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
         match expr {
+            Expr::Await { expr: receiver, .. } => {
+                if let Some((name, call)) = self.awaited_api_call(receiver) {
+                    let args = self.rust_call_args_with_clone(call).join(", ");
+                    format!("__auto_wait_{name}({args})")
+                } else {
+                    "{ compile_error!(\"native Rust .wait requires a direct call to an imported API endpoint\") }".to_string()
+                }
+            }
             Expr::Str(s) => format!("\"{}\".to_string()", Self::rust_str_lit_body(s)),
             Expr::I64(n) => n.to_string(),
             Expr::Int(n) => n.to_string(),
@@ -17785,6 +17857,86 @@ widget App {
         }
         let invalid_code = RustGenerator::new().generate(&invalid).unwrap();
         assert!(invalid_code.contains("compile_error!(\"native callback binding must name"));
+    }
+
+    #[test]
+    fn native_wait_emits_the_imported_endpoint_at_each_use() {
+        let source = r#"widget Waiting {
+            model { var completed int = 0 }
+            msg { Start }
+            view { text .completed }
+            on { .Start -> {
+                var first = reserve().wait
+                .completed = api.finish(first).wait
+            } }
+        }"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let decl = ast.domain_stmts().find_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(decl),
+            _ => None,
+        }).unwrap();
+        let mut widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+        widget.api_imports = vec!["reserve".into(), "finish".into()];
+        let code = RustGenerator::new().generate(&widget).unwrap();
+        let first = code.find("__auto_wait_reserve()").expect("wait for reserve");
+        let second = code.find("__auto_wait_finish(").expect("wait for finish");
+        assert!(first < second);
+        assert!(code.contains("self.completed = __auto_wait_finish("));
+        assert!(!code.contains("/* expr */"));
+
+        widget.api_imports.clear();
+        let code = RustGenerator::new().generate(&widget).unwrap();
+        assert!(code.contains("native Rust .wait requires a direct call to an imported API endpoint"));
+        assert!(!code.contains("__auto_wait_reserve()"));
+    }
+
+    #[test]
+    fn native_same_type_children_have_separate_receivers_and_bindings() {
+        let source = r#"widget PairChild(on_submit: msg) {
+            model { var visits int = 0 }
+            msg { Submit }
+            view { button "Submit" { onclick: .Submit } }
+            on { .Submit -> {
+                .visits = .visits + 1
+                on_submit(.visits)
+            } }
+        }
+        widget PairParent {
+            model {
+                var edit int = 0
+                var create int = 0
+            }
+            msg { Edit(int), Create(int) }
+            view {
+                col {
+                    PairChild(on_submit: .Edit)
+                    PairChild(on_submit: .Create)
+                }
+            }
+            on {
+                .Edit(n) -> { .edit = n }
+                .Create(n) -> { .create = n }
+            }
+        }"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let mut widgets = ast.domain_stmts().filter_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(crate::aura::extract::extract_widget_from_decl(decl).unwrap()),
+            _ => None,
+        });
+        let mut generator = RustGenerator::new();
+        generator.generate(&widgets.next().unwrap()).unwrap();
+        let parent = generator.generate(&widgets.next().unwrap()).unwrap();
+        for (variant, receiver, target) in [
+            ("PairChild", "pair_child", "Edit"),
+            ("PairChild__2", "pair_child__2", "Create"),
+        ] {
+            assert!(parent.contains(&format!(".map_msg(|m| PairParentMsg::{variant}(m))")));
+            let arm = parent.split(&format!("PairParentMsg::{variant}(inner) =>")).nth(1).unwrap();
+            let arm = arm.split("PairParentMsg::PairChild__2(inner) =>").next().unwrap();
+            assert!(arm.contains(&format!("self.{receiver}.on(inner)")));
+            assert!(arm.contains(&format!("self.on(PairParentMsg::{target}(")));
+        }
+        assert!(!parent.contains("native callback binding must name"));
     }
 
     #[test]
