@@ -15893,21 +15893,88 @@ pub fn is_even(x int) bool {
         );
     }
 
-    /// Plan 522 语料回归锁:016-calendar 真实源(含 use calendar_util 导入
+    /// Plan 522 语料回归锁:自包含临时夹具(含 use calendar_util 导入
     /// + computed 调用)经生产管线生成 —— helper fn 闭包全量转译进 SFC。
     #[test]
     fn test_plan522_016_corpus_helpers_emitted() {
-        let front = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("examples/ui/016-calendar/src/front");
-        let Ok(result) = crate::ui_gen::api::generate_component_from_file(
+        let dir = tempfile::tempdir().expect("tempdir");
+        let front = dir.path();
+        std::fs::write(
+            front.join("calendar_util.at"),
+            r#"
+pub fn format_date(y int, m int, d int) str {
+    return `${y}-${m}-${d}`
+}
+
+pub fn weekday_of(y int, m int, d int) int {
+    return (y + m + d) % 7
+}
+
+pub fn day_style(is_selected bool) str {
+    if is_selected { return "bg-primary" }
+    return "bg-card"
+}
+
+pub fn month_name(m int) str {
+    if m == 1 { return "January" }
+    return "Month"
+}
+
+pub fn build_month_grid(year int, month int, today str, selected str) []str {
+    var w = weekday_of(year, month, 1)
+    var label = format_date(year, month, w + 1)
+    var cls = day_style(label == selected || label == today)
+    return [cls]
+}
+"#,
+        )
+        .expect("write calendar_util.at");
+        std::fs::write(
+            front.join("calendar_store.at"),
+            r#"
+store CalendarStore {
+    model {
+        var year int = 2026
+        var month int = 6
+        var today str = "2026-06-17"
+        var selected_date str = "2026-06-17"
+    }
+    msg { PrevMonth, NextMonth }
+    on {
+        .PrevMonth -> { .month = .month - 1 }
+        .NextMonth -> { .month = .month + 1 }
+    }
+}
+"#,
+        )
+        .expect("write calendar_store.at");
+        std::fs::write(
+            front.join("app.at"),
+            r#"
+use calendar_store: CalendarStore
+use calendar_util: month_name, build_month_grid
+
+widget App {
+    model {}
+    computed {
+        month_label => month_name(.store.month)
+        days => build_month_grid(.store.year, .store.month, .store.today, .store.selected_date)
+    }
+    view {
+        col {
+            text .month_label {}
+        }
+    }
+}
+"#,
+        )
+        .expect("write app.at");
+
+        let result = crate::ui_gen::api::generate_component_from_file(
             &front.join("app.at"),
             crate::ui_gen::ComponentGenOptions::default(),
-        ) else {
-            eprintln!("016 corpus unreadable — skip");
-            return;
-        };
+        )
+        .expect("generate 016 fixture component");
         let sfc = &result.vue_code;
         // 入口 fn(month_name/build_month_grid)与闭包依赖(day_style 等)都发射。
         for fn_name in [

@@ -9955,6 +9955,10 @@ fn resolve_vm_or_plain_at(cand: &Path) -> Option<PathBuf> {
     let file_name = cand.file_name()?.to_str()?;
     let without_at = file_name.strip_suffix(".at")?;
     let stem = without_at.strip_suffix(".web").unwrap_or(without_at);
+    let native_cand = cand.with_file_name(format!("{stem}.native.at"));
+    if native_cand.is_file() {
+        return Some(native_cand);
+    }
     let vm_cand = cand.with_file_name(format!("{stem}.vm.at"));
     if vm_cand.is_file() {
         return Some(vm_cand);
@@ -10133,9 +10137,17 @@ fn promote_vue_component_use_blocks(root: &Path, src: &str) -> String {
                         all_promoted = false;
                         break;
                     };
+                    let native_rel = format!("{stem}.native.at");
                     let vm_rel = format!("{stem}.vm.at");
-                    if root.join(&vm_rel).is_file() {
-                        promoted.push(format!("use.web component {name} from \"{vm_rel}\"\n"));
+                    let chosen = if root.join(&native_rel).is_file() {
+                        Some(native_rel)
+                    } else if root.join(&vm_rel).is_file() {
+                        Some(vm_rel)
+                    } else {
+                        None
+                    };
+                    if let Some(chosen) = chosen {
+                        promoted.push(format!("use.web component {name} from \"{chosen}\"\n"));
                     } else {
                         all_promoted = false;
                         break;

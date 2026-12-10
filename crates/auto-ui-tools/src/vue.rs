@@ -11311,7 +11311,7 @@ fn emit_gallery_vm_demos_inner(
 
     let mut vm_at = String::with_capacity(2048 + imports.len());
     vm_at.push_str(
-        "// src/gallery/AppViewport.vm.at — PLAN-625 T-10 生成产物(勿手改)\n// AppViewport 的 VM 形态:按 app prop(=selected_id)条件实例化 Demo* 子\n// widget,实时渲染示例。web 臂不经此文件(AppViewport.vue 动态挂载不变)。\n// 重新生成:auto build / auto run(generate_gallery_host)。\n\n",
+        "// src/gallery/AppViewport.native.at — ACE 原生桌面生成产物(勿手改)\n// AppViewport 的 ACE 原生桌面形态:按 app prop(=selected_id)条件实例化 Demo* 子\n// widget,实时渲染示例。web 臂不经此文件(AppViewport.vue 动态挂载不变)。\n// 重新生成:auto build / auto run(generate_gallery_host)。\n\n",
     );
     // 视口 frame 对齐 AppViewport.vue 的 viewportStyle 三态（full=100%×720 /
     // desktop=1024×720 / tablet=768×1024,均 rounded-xl 边框 + max-w-full）：
@@ -11326,10 +11326,11 @@ fn emit_gallery_vm_demos_inner(
     vm_at.push_str("\nwidget AppViewport(app: str, reloadKey: int, viewportMode: str) {\n    view {\n        col {\n            style: \"w-full flex flex-col items-center\"\n            col {\n                style: if .viewportMode == \"desktop\" { \"w-[1024px] max-w-full h-[720px] rounded-xl border border-border shadow-md overflow-hidden bg-background flex flex-col items-center justify-center\" } else if .viewportMode == \"tablet\" { \"w-[768px] max-w-full h-[1024px] rounded-xl border border-border shadow-md overflow-hidden bg-background flex flex-col items-center justify-center\" } else { \"w-full h-[720px] rounded-xl border border-border shadow-md overflow-hidden bg-background flex flex-col items-center justify-center\" }\n                col {\n                    style: \"w-full h-full overflow-y-auto\"\n");
     vm_at.push_str(&branches);
     vm_at.push_str(
-            "            } else {\n                col {\n                    style: \"w-full h-full min-h-[360px] flex flex-col items-center justify-center gap-3\"\n                    text \"该示例暂无内嵌形态（依赖独立运行的后端进程或原生能力）\" { style: \"text-xs text-muted-foreground\" }\n                    text f\"独立运行：cd examples/ui/${.app}\" { style: \"text-xs text-muted-foreground/80 font-mono\" }\n                    text \"然后执行 auto run（Vue 臂）或 auto run -r vm（VM 臂）\" { style: \"text-xs text-muted-foreground/60 font-mono\" }\n                }\n            }\n            }\n            }\n        }\n    }\n}\n",
+            "            } else {\n                col {\n                    style: \"w-full h-full min-h-[360px] flex flex-col items-center justify-center gap-3\"\n                    text \"该示例暂无内嵌形态（依赖独立运行的后端进程或原生能力）\" { style: \"text-xs text-muted-foreground\" }\n                    text f\"独立运行：cd examples/ui/${.app}\" { style: \"text-xs text-muted-foreground/80 font-mono\" }\n                    text \"然后执行 auto run（Vue 臂）或 auto run -r av（AV 臂）\" { style: \"text-xs text-muted-foreground/60 font-mono\" }\n                }\n            }\n            }\n            }\n        }\n    }\n}\n",
     );
-    fs::write(gallery_dir.join("AppViewport.vm.at"), vm_at)
-        .map_err(|e| format!("write AppViewport.vm.at: {}", e))?;
+    let _ = fs::remove_file(gallery_dir.join("AppViewport.vm.at"));
+    fs::write(gallery_dir.join("AppViewport.native.at"), vm_at)
+        .map_err(|e| format!("write AppViewport.native.at: {}", e))?;
     Ok((emitted, skipped))
 }
 
@@ -16683,7 +16684,7 @@ mod gallery_registry_at_tests {
         assert!(demo_src.contains("widget Demo002Counter {"), "renamed decl");
         assert!(!demo_src.contains("widget App"), "original name replaced");
 
-        let vm_at = std::fs::read_to_string(gallery.join("AppViewport.vm.at")).unwrap();
+        let vm_at = std::fs::read_to_string(gallery.join("AppViewport.native.at")).unwrap();
         for needle in [
             "use.web component Demo002Counter from \"src/gallery/demos/002-counter.at\"",
             "widget AppViewport(app: str, reloadKey: int, viewportMode: str)",
@@ -16854,7 +16855,7 @@ mod gallery_registry_at_tests {
         );
 
         // AppViewport 分支接入（stub 档入发射面）。
-        let vm_at = std::fs::read_to_string(gallery.join("AppViewport.vm.at")).unwrap();
+        let vm_at = std::fs::read_to_string(gallery.join("AppViewport.native.at")).unwrap();
         assert!(vm_at.contains("if .app == \"022-x\""), "branch emitted");
         assert!(vm_at.contains("Demo022X {}"), "widget wired");
     }
@@ -17070,7 +17071,7 @@ widget Helper {
             "db state var present: {db_src}"
         );
         // 视口接线含该 demo
-        let vm_at = fs::read_to_string(gallery.join("AppViewport.vm.at")).unwrap();
+        let vm_at = fs::read_to_string(gallery.join("AppViewport.native.at")).unwrap();
         assert!(vm_at.contains("if .app == \"013-x\" {"), "branch wired");
     }
 
@@ -17478,7 +17479,7 @@ pub fn open_file(path str) str {
         assert!(a_api.contains("pub fn get_item"));
         assert!(b_api.contains("pub fn get_item"));
         // 视口分支双双接线
-        let vm_at = fs::read_to_string(gallery.join("AppViewport.vm.at")).unwrap();
+        let vm_at = fs::read_to_string(gallery.join("AppViewport.native.at")).unwrap();
         assert!(vm_at.contains(".app == \"013-a\""));
         assert!(vm_at.contains(".app == \"015-b\""));
     }

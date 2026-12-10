@@ -5195,11 +5195,10 @@ pub const DELIVERY_PATCHES: [&str; 1] = ["iced_widget"];
 /// 仓库根级编译期输入（auto-lang include_str! 越界引用面：stdlib_assembly
 /// 的 loader/manifest/providers + native_registry + aura/schema_loader——
 /// 缺一即受管 build 红，受管阶段判红不回退主检出）。
-const DELIVERY_ROOT_INPUTS: [&str; 7] = [
+const DELIVERY_ROOT_INPUTS: [&str; 6] = [
     "stdlib/assembly-providers.json",
     "stdlib/auto/image.at",
     "stdlib/auto/image.rs.at",
-    "stdlib/auto/image.vm.at",
     "docs/schema/aura.at",
     // PLAN-1003 T-05（D-942-P1 隐藏第二层，受限修复）：auto-lang-core 自
     // PLAN-943（2026-11-05）起 `stdlib_assembly/contracts.rs` 以 include_str!
