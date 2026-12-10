@@ -2181,6 +2181,8 @@ mod tests {
 
     /// PLAN-876 REV2（F-876-R-07）：`auto` 目录探测含 Windows `auto.cmd`
     /// 包装名；名字优先级 `.exe` > `.cmd` > 无后缀，且只认真实存在的文件。
+    /// Windows-only oracle；Linux 候选名集合见 `auto_binary_names`。
+    #[cfg(windows)]
     #[test]
     fn p876_find_auto_prefers_exe_then_cmd() {
         let dir = std::env::temp_dir().join(format!("p876-auto-{}", std::process::id()));

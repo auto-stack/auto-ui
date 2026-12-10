@@ -396,10 +396,308 @@ pub use pipe::{
     connect, listen, try_claim_pipe, PendingServer, PipeClaim, PipeEnd, CLAIM_DENIED_MARKER,
 };
 
-/// 非 Windows 占位（Plan 509 Linux 编译缺口修补）：接口形状与 pipe 模
-/// 块一致，调用即返回错误——真 Linux 传输（UDS）随 Smithay 宿主线生长
-/// （本文件头注既有预留；Stage 2 立项）。同进程测试走 loopback。
-#[cfg(not(windows))]
+// ---------------------------------------------------------------------------
+// Linux 本地传输（PLAN-062 T-03）：UDS + runtime 目录 + flock claim
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod uds {
+    use std::collections::VecDeque;
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use crate::ui::desktop_protocol::codec::CodecError;
+    use crate::ui::desktop_protocol::linux_ipc;
+    use crate::ui::desktop_protocol::message::ProtocolMsg;
+    use crate::ui::desktop_protocol::transport::{
+        drain_frames, frame_bytes, Transport, TransportError,
+    };
+
+    /// 占用错误统一标记（与 Windows 同字面，调用方按字面判定）。
+    pub const CLAIM_DENIED_MARKER: &str = "pipe-first-instance-denied";
+
+    /// 写超时：对端停止消费时失败而非无限挂起（合同"有界等待"）。
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+        use std::os::fd::AsRawFd;
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(cred.uid)
+    }
+
+    fn check_peer(stream: &UnixStream, side: &str) -> Result<(), TransportError> {
+        let uid = peer_uid(stream).map_err(|e| TransportError::Io(format!("{side} SO_PEERCRED: {e}")))?;
+        let mine = unsafe { libc::geteuid() };
+        if uid != mine {
+            return Err(TransportError::Io(format!(
+                "{side} peer uid {uid} != current euid {mine}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 同进程按名共享的监听器（Windows 命名管道"每次 listen 一个新实例"的
+    /// 等价物：broker 循环 `listen()` 同 well-known 时共享同一 socket，
+    /// 多个 `PendingServer` 各自 accept）。跨进程仍是单监听者，冲突即拒绝。
+    type Shared = std::sync::Weak<UnixListener>;
+    static LISTENERS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Shared>>> =
+        std::sync::OnceLock::new();
+
+    fn listeners() -> &'static Mutex<std::collections::HashMap<String, Shared>> {
+        LISTENERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+    }
+
+    /// 服务端监听实例（每次 accept 一个连接；同一进程内同名的多个实例
+    /// 共享底层 socket）。
+    pub struct PendingServer {
+        listener: std::sync::Arc<UnixListener>,
+        addr: String,
+    }
+
+    fn bind_at(path: &std::path::Path, name: &str) -> Result<UnixListener, TransportError> {
+        use std::os::unix::fs::PermissionsExt;
+        match UnixListener::bind(path) {
+            Ok(l) => {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| TransportError::Io(format!("chmod socket {name}: {e}")))?;
+                Ok(l)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                // 先探活：能连上 = 有活跃监听者，拒绝；ECONNREFUSED = 陈旧
+                // socket，回收后重绑。活动监听者不得被后来的绑定尝试摘除。
+                match UnixStream::connect(path) {
+                    Ok(_) => Err(TransportError::Io(format!(
+                        "socket {name} already served by a live listener"
+                    ))),
+                    Err(e2)
+                        if e2.kind() == std::io::ErrorKind::ConnectionRefused
+                            || e2.raw_os_error() == Some(libc::ENOENT) =>
+                    {
+                        let _ = std::fs::remove_file(path);
+                        UnixListener::bind(path)
+                            .map(|l| {
+                                let _ = std::fs::set_permissions(
+                                    path,
+                                    std::fs::Permissions::from_mode(0o600),
+                                );
+                                l
+                            })
+                            .map_err(|e3| {
+                                TransportError::Io(format!("rebind socket {name}: {e3}"))
+                            })
+                    }
+                    Err(e2) => Err(TransportError::Io(format!(
+                        "socket {name} exists but probe failed: {e2}"
+                    ))),
+                }
+            }
+            Err(e) => Err(TransportError::Io(format!("bind socket {name}: {e}"))),
+        }
+    }
+
+    pub fn listen(name: &str) -> Result<PendingServer, TransportError> {
+        let path = linux_ipc::socket_path(name).map_err(TransportError::Io)?;
+        let mut map = listeners().lock().unwrap();
+        if let Some(l) = map.get(name).and_then(|w| w.upgrade()) {
+            return Ok(PendingServer {
+                listener: l,
+                addr: path.to_string_lossy().into_owned(),
+            });
+        }
+        let listener = std::sync::Arc::new(bind_at(&path, name)?);
+        map.insert(name.to_string(), std::sync::Arc::downgrade(&listener));
+        Ok(PendingServer {
+            listener,
+            addr: path.to_string_lossy().into_owned(),
+        })
+    }
+
+    impl PendingServer {
+        /// 等待客户端连入（孵化路径一次性），随后启动读线程。
+        pub fn wait_connect(self) -> Result<Box<dyn Transport + Send>, TransportError> {
+            let (stream, _addr) = self
+                .listener
+                .accept()
+                .map_err(|e| TransportError::Io(format!("accept: {e}")))?;
+            check_peer(&stream, "accept")?;
+            Ok(spawn_end(stream)?)
+        }
+
+        pub fn addr(&self) -> &str {
+            &self.addr
+        }
+    }
+
+    /// 单实例 claim：runtime 目录中的 lock 文件非阻塞排它 flock。
+    pub struct PipeClaim {
+        _file: std::fs::File,
+    }
+
+    pub fn try_claim_pipe(name: &str) -> Result<PipeClaim, TransportError> {
+        use std::os::fd::AsRawFd;
+        let path = linux_ipc::lock_path(name).map_err(TransportError::Io)?;
+        let file = linux_ipc::open_private(&path, true)
+            .map_err(|e| TransportError::Io(format!("open claim lock {}: {e}", path.display())))?;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return if matches!(err.raw_os_error(), Some(libc::EWOULDBLOCK)) {
+                Err(TransportError::Io(CLAIM_DENIED_MARKER.into()))
+            } else {
+                Err(TransportError::Io(format!("flock claim {name}: {err}")))
+            };
+        }
+        Ok(PipeClaim { _file: file })
+    }
+
+    /// 客户端连入（未就绪时重试至超时；对端存在但拒绝 = 失败）。
+    pub fn connect(
+        name: &str,
+        timeout_ms: u32,
+    ) -> Result<Box<dyn Transport + Send>, TransportError> {
+        let path = linux_ipc::socket_path(name).map_err(TransportError::Io)?;
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            match UnixStream::connect(&path) {
+                Ok(stream) => {
+                    check_peer(&stream, "connect")?;
+                    return spawn_end(stream);
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    if Instant::now() >= deadline {
+                        return Err(TransportError::Io(format!("connect {name}: {e}")));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(TransportError::Io(format!("connect {name}: {e}"))),
+            }
+        }
+    }
+
+    struct Inbox {
+        frames: VecDeque<Vec<u8>>,
+        acc: Vec<u8>,
+        eof: bool,
+    }
+
+    /// UDS 通道端：读线程 `read` 切帧，`shutdown(Both)` 取消挂起读。
+    pub struct UdsEnd {
+        inbox: Arc<Mutex<Inbox>>,
+        writer: Arc<Mutex<UnixStream>>,
+        reader: Option<JoinHandle<()>>,
+        shutdown: UnixStream,
+    }
+
+    fn spawn_end(stream: UnixStream) -> Result<Box<dyn Transport + Send>, TransportError> {
+        let read_half = stream
+            .try_clone()
+            .map_err(|e| TransportError::Io(format!("clone socket: {e}")))?;
+        let shutdown = stream
+            .try_clone()
+            .map_err(|e| TransportError::Io(format!("clone socket for shutdown: {e}")))?;
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let inbox = Arc::new(Mutex::new(Inbox {
+            frames: VecDeque::new(),
+            acc: Vec::new(),
+            eof: false,
+        }));
+        let inbox_reader = Arc::clone(&inbox);
+        let reader = std::thread::spawn(move || {
+            let mut half = read_half;
+            let mut buf = [0u8; 8192];
+            loop {
+                match half.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut inbox = inbox_reader.lock().unwrap();
+                        let Inbox { acc, frames, .. } = &mut *inbox;
+                        acc.extend_from_slice(&buf[..n]);
+                        drain_frames(acc, frames);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            inbox_reader.lock().unwrap().eof = true;
+        });
+        Ok(Box::new(UdsEnd {
+            inbox,
+            writer: Arc::new(Mutex::new(stream)),
+            reader: Some(reader),
+            shutdown,
+        }))
+    }
+
+    impl Transport for UdsEnd {
+        fn write_raw(&self, bytes: &[u8]) -> Result<(), TransportError> {
+            let mut w = self.writer.lock().unwrap();
+            w.write_all(bytes)
+                .map_err(|e| TransportError::Io(format!("write_raw: {e}")))
+        }
+
+        fn send(&mut self, msg: &ProtocolMsg) -> Result<(), TransportError> {
+            let framed = frame_bytes(&msg.encode());
+            let mut w = self.writer.lock().unwrap();
+            w.write_all(&framed)
+                .map_err(|e| TransportError::Io(format!("send: {e}")))
+        }
+
+        fn try_recv(&mut self) -> Option<Result<ProtocolMsg, CodecError>> {
+            let mut inbox = self.inbox.lock().unwrap();
+            inbox.frames.pop_front().map(|b| ProtocolMsg::decode(&b))
+        }
+
+        fn pending(&self) -> usize {
+            self.inbox.lock().unwrap().frames.len()
+        }
+
+        fn is_eof(&self) -> bool {
+            self.inbox.lock().unwrap().eof
+        }
+    }
+
+    impl Drop for UdsEnd {
+        fn drop(&mut self) {
+            use std::os::fd::AsRawFd;
+            // 唤醒挂起读：shutdown 后 read 返回 0/错误，读线程退出。
+            unsafe {
+                libc::shutdown(self.shutdown.as_raw_fd(), libc::SHUT_RDWR);
+            }
+            if let Some(handle) = self.reader.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub use uds::{
+    connect, listen, try_claim_pipe, PendingServer, PipeClaim, CLAIM_DENIED_MARKER,
+};
+
+/// 非 Unix、非 Windows 的其余平台：接口形状保留，调用即失败。
+#[cfg(all(not(windows), not(unix)))]
 mod pipe_stub {
     use super::TransportError;
 
@@ -434,7 +732,7 @@ mod pipe_stub {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(unix)))]
 pub use pipe_stub::{
     connect, listen, try_claim_pipe, PendingServer, PipeClaim, CLAIM_DENIED_MARKER,
 };
