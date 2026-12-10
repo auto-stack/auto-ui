@@ -96,9 +96,13 @@
 2. **双轨复刻目录与选型规范**：在 `age-examples` 中固定使用 `examples/threejs/` 存放 r187 官方单能力复刻、使用 `showcases/ai-3d-games/` 存放开源社区 AI 3D 游戏综合复刻；社区样本优先 **MIT / Apache-2.0 / CC0** 开源项目或纯玩法规格 + 程序化/原创资产复刻，严禁无许可搬运外部美术资产。
 3. **三端交付节奏**：单能力切片采用 **中立 Rust 实现 + AV 作者接入 + 轨道 A 官方示例复刻** 快速闭环；每波收尾时集中交付 **轨道 B 社区 AI 3D 游戏综合复刻** 并统一补齐 **AC / A2R 三端验收**。
 
-### 4.2 W1-1 首包实查落位与协同计划（已取号 `drafting r1 / 0-10`）
+### 4.2 W1-1 首包实查落位与协同计划（已交付归档 `10/10`）
 
-* **协同计划**：[auto-ui/PLAN-163](../../plans/163-age-w1-1-procedural-geometry-instancing-and-math3d.md)（同组统筹 `auto-lang` + `auto-ui`）→ [age-examples/PLAN-033](../../../../age-examples/docs/plans/033-age-w1-1-threejs-geometry-and-instancing-examples.md)（轨道 A 首批 4 例复刻）。
+* **协同计划**：[auto-ui/PLAN-163](../../plans/archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md)（`auto-lang` `306a82d9a1`、`auto-ui` `6e77f64a`）→ [age-examples/PLAN-033](../../../../age-examples/docs/plans/archived/033-age-w1-1-threejs-geometry-and-instancing-examples.md)（`d44294e`，轨道 A 首批 4 例全绿归档）。
+
+### 4.3 W1-2 光照、天空、IBL 与雾效协同计划（引擎已交付归档 `10/10`，待复刻示例）
+
+* **协同计划**：[auto-ui/PLAN-164](../../plans/archive/164-age-w1-2-lighting-sky-ibl-and-fog.md)（`auto-lang` `db9d8718e4`、`auto-ui` `af914315`）→ [age-examples/PLAN-034](../../../../age-examples/docs/plans/034-age-w1-2-threejs-lighting-and-environment-examples.md)（轨道 A 第二批 6 例，引擎已落主、就绪待启动）。
 * **`auto-lang` 3D 数学前置**：基于现有纯 Auto 模块 `stdlib/ace/age/math.at`（已提供 `sin`/`cos`/`atan2`/`sqrt`/`floor`/`pow`/`ln`/`exp`），新增或扩展纯 Auto 3D 数学模块（`Vec3`、`Quat`、`Mat4`、`lerp`、`clamp`、TRS 合成与向量/矩阵基础运算），保证 AV / AC / A2R 三端同语义。
 * **`auto-ui` 几何原语与 GPU Instancing**：在 `crates/autographics-prototype/src/render3d/{procedural,pipeline,pbr}.rs` 增量提供 7 种标准几何原语（`box` / `sphere` / `cylinder` / `cone` / `capsule` / `plane` / `torus`，带标准法线与 UV0）与 `InstancedMesh`（逐实例变换矩阵 + 逐实例颜色 + 单批 DrawCall + 版本化预算上限），经共同 Schema / AV 暴露至 `view-3d`。
 * **`age-examples` 轨道 A 首批复刻**：在 `examples/threejs/` 落地 `webgl_geometry_cube`、`webgl_geometries`、`webgl_instancing_dynamic`、`webgl_instancing_performance` 四个 r187 官方示例复刻及独立像素/矩阵/DrawCall Oracle。

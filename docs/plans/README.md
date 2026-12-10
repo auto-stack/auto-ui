@@ -6,7 +6,8 @@
 
 | 计划 | 主题 | 状态 |
 |---|---|---|
-| [PLAN-163](archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/033-age-w1-1-threejs-geometry-and-instancing-examples.md)；`auto-lang` `306a82d9a1`、`auto-ui` `e86257d9`） | archived, 10/10 |
+| [PLAN-163](archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/archived/033-age-w1-1-threejs-geometry-and-instancing-examples.md)；`auto-lang` `306a82d9a1`、`auto-ui` `6e77f64a`） | archived, 10/10 |
+| [PLAN-164](archive/164-age-w1-2-lighting-sky-ibl-and-fog.md) | AGE W1-2 多类型光源、程序化天空、轻量 IBL 与雾效 AV 扩展（协同 [age-examples/PLAN-034](../../../age-examples/docs/plans/034-age-w1-2-threejs-lighting-and-environment-examples.md)；`auto-lang` `db9d8718e4`、`auto-ui` `af914315`） | archived, 10/10 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
