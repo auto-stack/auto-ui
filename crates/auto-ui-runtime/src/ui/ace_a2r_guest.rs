@@ -66,6 +66,7 @@ struct Entry {
     symbol: String,
     msg: Option<String>,
     params: Vec<String>,
+    payload: Vec<String>,
 }
 
 struct Cell {
@@ -245,6 +246,7 @@ impl A2rGuestEngine {
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
                 msg: row["msg"].as_str().map(str::to_string),
                 params: strings(row["params"].as_array()),
+                payload: strings(row["payload"].as_array()),
             };
             if entry.symbol.is_empty() {
                 return Err("a2r.module.mismatch: an entry names no symbol".to_string());
@@ -439,6 +441,7 @@ impl A2rGuestEngine {
             .ok_or_else(|| format!("a2r.module.call.rejected: no handler for message `{msg}`"))?;
         let symbol = self.handlers[handler].symbol.clone();
         let params = self.handlers[handler].params.clone();
+        let payload = &self.handlers[handler].payload;
         let args = args.unwrap_or(&[]);
         let mut words = Vec::with_capacity(params.len());
         let mut arg_index = 0usize;
@@ -450,11 +453,17 @@ impl A2rGuestEngine {
                     args.len()
                 )
             })?;
+            let has_text_carriers =
+                params.get(param_index + 1).map(String::as_str) == Some("i32");
+            let is_text = payload
+                .get(arg_index)
+                .map_or(has_text_carriers, |ty| matches!(ty.as_str(), "str" | "Str" | "text"));
             match params[param_index].as_str() {
                 "i32" => {
                     words.push(match arg {
                         AceStateValue::Int(value) => Word::I32(*value),
                         AceStateValue::Bool(value) => Word::I32(i32::from(*value)),
+                        AceStateValue::F32(value) => Word::I32(value.to_bits() as i32),
                         other => {
                             return Err(format!(
                                 "a2r.module.call.rejected: a `{other:?}` cannot cross as `i32`"
@@ -463,7 +472,7 @@ impl A2rGuestEngine {
                     });
                     param_index += 1;
                 }
-                "i64" if params.get(param_index + 1).map(String::as_str) == Some("i32") => {
+                "i64" if has_text_carriers && is_text => {
                     match arg {
                         AceStateValue::Str(text) => {
                             words.push(Word::I64(text.as_ptr() as i64));
@@ -482,6 +491,7 @@ impl A2rGuestEngine {
                         AceStateValue::F64(value) => Word::I64(value.to_bits() as i64),
                         AceStateValue::F32(value) => Word::I64(i64::from(value.to_bits())),
                         AceStateValue::Int(value) => Word::I64(i64::from(*value)),
+                        AceStateValue::I64(value) => Word::I64(*value),
                         other => {
                             return Err(format!(
                                 "a2r.module.call.rejected: a `{other:?}` cannot cross as `i64`"
@@ -511,7 +521,21 @@ impl A2rGuestEngine {
         };
         // Safety: the handler's frame is what the receipt states; the
         // loader verified the export.
-        let status = unsafe { call_words(address, &words) };
+        let status = unsafe {
+            if symbol.ends_with(".frame.v1") {
+                let frame: Vec<i64> = words
+                    .iter()
+                    .map(|word| match word {
+                        Word::I32(value) => i64::from(*value),
+                        Word::I64(value) => *value,
+                    })
+                    .collect();
+                let call: extern "C" fn(*const i64, usize) -> i32 = std::mem::transmute(address);
+                call(frame.as_ptr(), frame.len())
+            } else {
+                call_words(address, &words)
+            }
+        };
         if status != 0 {
             return Err(format!(
                 "a2r.module.call.status: `{msg}` rolled back with status {status}"
@@ -1516,6 +1540,52 @@ widget JsonProbe {
             other => panic!("expected Delivered, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "explicit build lane: builds and loads a wide-handler A2R cdylib"]
+    fn wide_handler_frame_dispatches_mixed_payload() {
+        let src = r#"
+node WideHandler {
+    msg { Set(str, str, int, str, int) }
+    model { var text_value str = "" }
+    view { text "wide" {} }
+    on {
+        .Set(first str, second str, count int, last str, extra int) -> {
+            .text_value = first + second + last + (count + extra).str()
+        }
+    }
+}
+"#;
+        let artifacts = std::env::var_os("PLAN1327_ARTIFACTS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("D:/autostack/plan-artifacts/plan-1327"));
+        let dir = tempfile::tempdir_in(artifacts).unwrap();
+        build_module_atomic(src, "wide_handler.at", dir.path()).unwrap();
+        let mut engine = A2rGuestEngine::load_from(
+            dir.path(),
+            "wide_handler.at",
+            1,
+            SourceBinding::Require,
+            &sha256(src.as_bytes()),
+        )
+        .unwrap();
+        let args = [
+            AceStateValue::Str("你".into()),
+            AceStateValue::Str("好".into()),
+            AceStateValue::Int(-7),
+            AceStateValue::Str("!".into()),
+            AceStateValue::Int(4),
+        ];
+        assert!(engine.dispatch("i0", "Set", Some(&args[..4])).is_err());
+        let (outcome, _) = engine.dispatch("i0", "Set", Some(&args)).unwrap();
+        let DispatchOutcome::Delivered(states) = outcome else {
+            panic!("wide handler did not deliver");
+        };
+        assert_eq!(
+            states,
+            vec![("text_value".into(), AceStateValue::Str("你好!-3".into()))]
+        );
     }
 
     #[test]
