@@ -19,6 +19,7 @@ pub mod pipeline;
 pub mod postfx;
 pub mod procedural;
 pub mod raycast;
+pub mod physics_sync;
 
 pub use anim::BobAnimation;
 pub use camera::{Camera3d, Projection};

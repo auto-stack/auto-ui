@@ -3,7 +3,13 @@ use agp::physics3d::{
     BodyId, BodyKind, BodySpec, ColliderShape, ColliderSpec, PhysicsEventKind, PhysicsWorldState,
     SweepShape, WorldConfig,
 };
-use glam::Vec3;
+use agp::render3d::lighting_env::{InstancedLitBatch, InstancedLitItem, LightingEnvFrame};
+use agp::render3d::physics_sync::PhysicsRenderBinding;
+use agp::render3d::{
+    generate_primitive, Camera3d, MeshPipeline, MeshStore, PrimitiveKind, PrimitiveSpec, Projection,
+};
+use agp::renderer::{device::GpuDevice, target::OffscreenTarget};
+use glam::{Mat4, Vec3};
 
 fn body(name: &str, kind: BodyKind, position: Vec3) -> BodySpec {
     BodySpec {
@@ -231,4 +237,168 @@ fn plan176_invalid_inputs_preserve_the_last_state() {
         .unwrap()
         .to_string()
         .contains("physics.budget"));
+}
+
+#[test]
+fn plan176_physics_publishes_256_instances_in_one_draw_and_resets() {
+    let config = WorldConfig::default();
+    let ground = body("ground", BodyKind::Fixed, Vec3::new(0.0, -0.5, 0.0));
+    let mut bodies = vec![ground.clone()];
+    let mut colliders = vec![collider(
+        &ground,
+        ColliderShape::Box {
+            half_extents: Vec3::new(10.0, 0.5, 10.0),
+        },
+    )];
+    let mut bindings = Vec::new();
+    let mut items = Vec::new();
+    for index in 0..256u32 {
+        let mut cube = body(
+            "cube",
+            BodyKind::Dynamic,
+            Vec3::new(
+                (index % 16) as f32 * 0.75 - 5.625,
+                2.5 + (index % 3) as f32 * 0.2,
+                (index / 16) as f32 * 0.75 - 5.625,
+            ),
+        );
+        cube.id.instance = Some(index);
+        items.push(
+            InstancedLitItem::admit(
+                cube.transform.to_matrix(),
+                [0.2, 0.7, 0.9, 1.0],
+                0.0,
+                0.65,
+                [0.08, 0.13, 0.16],
+            )
+            .unwrap(),
+        );
+        bindings.push(PhysicsRenderBinding {
+            body: cube.id.clone(),
+            batch: 0,
+            item: index as usize,
+            body_from_mesh: Mat4::IDENTITY,
+        });
+        colliders.push(collider(
+            &cube,
+            ColliderShape::Box {
+                half_extents: Vec3::splat(0.25),
+            },
+        ));
+        bodies.push(cube);
+    }
+
+    let gpu = GpuDevice::new().unwrap();
+    let target = OffscreenTarget::new(&gpu, 192, 192).unwrap();
+    let mut renderer = MeshPipeline::new_scene(&gpu, target.format).unwrap();
+    let mesh = generate_primitive(&PrimitiveSpec::new(PrimitiveKind::Box {
+        width: 0.5,
+        height: 0.5,
+        depth: 0.5,
+    }))
+    .unwrap();
+    let mut store = MeshStore::default();
+    let mesh_key = (
+        mesh.source_sha256.clone(),
+        store.get_or_upload_scene(&gpu, &mesh, 0).unwrap().0,
+    );
+    let eye = Vec3::new(11.0, 9.0, 12.0);
+    let camera = Camera3d {
+        eye,
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Perspective {
+            fov_y_deg: 50.0,
+            aspect: 1.0,
+            near: 0.1,
+            far: 100.0,
+        },
+    };
+    let vp = camera.view_proj();
+    let mut frame = LightingEnvFrame::admit(
+        eye,
+        Some(vp),
+        None,
+        vec![],
+        vec![],
+        vec![],
+        None,
+        None,
+        None,
+        vec![InstancedLitBatch::admit(mesh_key, items).unwrap()],
+    )
+    .unwrap();
+    let initial = frame.clone();
+    let items_start = frame.batches[0].items.as_ptr();
+    let stats = renderer
+        .render_lighting_env(
+            &gpu,
+            target.view(),
+            192,
+            192,
+            [0.0, 0.0, 0.0, 1.0],
+            &vp,
+            &store,
+            &frame,
+        )
+        .unwrap();
+    assert_eq!(
+        (stats.draw_calls, stats.instances, store.uploaded_count()),
+        (1, 256, 1)
+    );
+    let buffer_size = renderer.lighting_env_buffer_bytes();
+
+    let mut world = PhysicsWorldState::new(config, &bodies, &colliders).unwrap();
+    let initial_body = world.state(&bindings[0].body).unwrap();
+    let mut invalid = bindings.clone();
+    invalid[255].item = 256;
+    let error = world
+        .advance_with(config.fixed_dt, |next, _| {
+            frame
+                .apply_body_transforms(next, &invalid)
+                .map_err(|error| error.to_string())
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("physics.publish"), "{error}");
+    assert_eq!(world.state(&bindings[0].body), Some(initial_body));
+    assert_eq!(world.advance(0.0).unwrap().tick, 0);
+    assert_eq!(frame, initial);
+
+    for _ in 0..85 {
+        world.advance(config.fixed_dt).unwrap();
+    }
+    frame.apply_body_transforms(&world, &bindings).unwrap();
+    assert_eq!(frame.batches[0].items.as_ptr(), items_start);
+    assert!(frame.batches[0]
+        .items
+        .iter()
+        .all(|item| item.model.is_finite() && (item.model.w_axis.y - 0.25).abs() < 0.035));
+    let settled = frame.clone();
+    let stats = renderer
+        .render_lighting_env(
+            &gpu,
+            target.view(),
+            192,
+            192,
+            [0.0, 0.0, 0.0, 1.0],
+            &vp,
+            &store,
+            &frame,
+        )
+        .unwrap();
+    assert_eq!(
+        (stats.draw_calls, stats.instances, store.uploaded_count()),
+        (1, 256, 1)
+    );
+    assert!(buffer_size > 0);
+    assert_eq!(renderer.lighting_env_buffer_bytes(), buffer_size);
+
+    world.reset(&bodies, &colliders).unwrap();
+    frame.apply_body_transforms(&world, &bindings).unwrap();
+    assert_eq!(frame, initial);
+    for _ in 0..85 {
+        world.advance(config.fixed_dt).unwrap();
+    }
+    frame.apply_body_transforms(&world, &bindings).unwrap();
+    assert_eq!(frame, settled);
 }

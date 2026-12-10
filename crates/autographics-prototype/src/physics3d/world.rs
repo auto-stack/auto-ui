@@ -257,6 +257,15 @@ impl PhysicsWorldState {
         self.colliders.len()
     }
 
+    pub fn reset(
+        &mut self,
+        bodies: &[BodySpec],
+        colliders: &[ColliderSpec],
+    ) -> Result<(), PhysicsError> {
+        *self = Self::new(self.config, bodies, colliders)?;
+        Ok(())
+    }
+
     pub fn state(&self, id: &BodyId) -> Option<BodyState> {
         let binding = self.bodies.get(id)?;
         let body = self.world.bodies.get(binding.handle)?;
@@ -305,6 +314,16 @@ impl PhysicsWorldState {
     }
 
     pub fn advance(&mut self, dt: f32) -> Result<PhysicsStep, PhysicsError> {
+        self.advance_with(dt, |_, _| Ok(()))
+    }
+
+    /// Publish the new poses and events before committing the simulation tick.
+    /// A rejected publication restores the previous solver and query state.
+    pub fn advance_with(
+        &mut self,
+        dt: f32,
+        publish: impl FnOnce(&Self, &PhysicsStep) -> Result<(), String>,
+    ) -> Result<PhysicsStep, PhysicsError> {
         if !nonnegative(dt) {
             return Err(PhysicsError(
                 "physics.step: elapsed time must be finite and nonnegative".into(),
@@ -316,12 +335,15 @@ impl PhysicsWorldState {
         let available_steps = (available / fixed + 1.0e-5).floor() as u8;
         let steps = available_steps.min(self.config.max_substeps);
         if steps == 0 {
-            self.accumulator = available;
-            return Ok(PhysicsStep {
+            let no_step = PhysicsStep {
                 substeps: 0,
                 tick: self.tick,
                 events: Vec::new(),
-            });
+            };
+            publish(self, &no_step)
+                .map_err(|reason| PhysicsError(format!("physics.publish: {reason}")))?;
+            self.accumulator = available;
+            return Ok(no_step);
         }
 
         let checkpoint = snapshot(&self.world);
@@ -337,15 +359,21 @@ impl PhysicsWorldState {
             }
             events.extend(self.collect_events(&collisions, self.tick + u64::from(step)));
         }
-        self.refresh_queries = false;
-        self.accumulator = (available - fixed * f64::from(steps)).max(0.0);
-        self.tick += u64::from(steps);
         events.sort();
-        Ok(PhysicsStep {
+        let previous_refresh = std::mem::replace(&mut self.refresh_queries, false);
+        let step = PhysicsStep {
             substeps: steps,
-            tick: self.tick,
+            tick: self.tick + u64::from(steps),
             events,
-        })
+        };
+        if let Err(reason) = publish(self, &step) {
+            self.world = checkpoint;
+            self.refresh_queries = previous_refresh;
+            return Err(PhysicsError(format!("physics.publish: {reason}")));
+        }
+        self.accumulator = (available - fixed * f64::from(steps)).max(0.0);
+        self.tick = step.tick;
+        Ok(step)
     }
 
     pub(super) fn body_for_collider(&self, handle: ColliderHandle) -> Option<&BodyId> {
