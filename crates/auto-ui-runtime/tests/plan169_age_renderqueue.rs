@@ -7,10 +7,10 @@ use auto_ui_runtime::ui::desktop_protocol::{
     endpoint::{AppEndpoint, FrameSource, ProtocolError},
     headless::HeadlessFrameSource,
     host::SurfaceStore,
-    loopback::loopback_pair,
     message::{CapabilitySet, DisplayList, DisplayOp, FrameMsg, ProtocolMsg, Rgba8, WRect},
     rqhost::{adopt_one_with_capabilities, composed_v2, pump_client, RqIds},
     shm::{display_list_from_slot_payload, SharedFrameBuffer},
+    transport::{connect, listen},
 };
 use auto_ui_runtime::ui::{Component, View};
 
@@ -134,6 +134,7 @@ impl Component for CameraFixture {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn rejected_shared_registration_returns_credit_and_is_retried() {
     let client = RenderClient::new(
@@ -141,30 +142,38 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
         |fixture| &fixture.0,
     );
     let mut app = AppEndpoint::new(client, "age-camera", "age-camera", 400.0, 320.0);
-    let (mut app_end, host_end) = loopback_pair();
+    let pipe = format!("plan169-shared-registration-{}", std::process::id());
+    let listener = listen(&pipe).unwrap();
+    let mut app_end = connect(&pipe, 500).unwrap();
+    let host_end = listener.wait_connect().unwrap();
     let mut caps = CapabilitySet::all_optional();
     caps.optional.push(CAP_AGE_SCENE.into());
     let mut ids = RqIds::default();
-    app_end.send(&app.connect().unwrap());
+    app_end.send(&app.connect().unwrap()).unwrap();
     let (mut host, _) =
-        adopt_one_with_capabilities("age-camera".into(), Box::new(host_end), &mut ids, 100, caps)
+        adopt_one_with_capabilities("age-camera".into(), host_end, &mut ids, 500, caps).unwrap();
+    let buffer = loop {
+        let reply = app_end
+            .recv_wait(500)
+            .expect("host handshake reply")
             .unwrap();
-    let mut buffer = None;
-    while let Some(reply) = app_end.try_recv() {
-        let reply = reply.unwrap();
-        if let ProtocolMsg::Frame(FrameMsg::BufferAlloc {
+        let buffer = if let ProtocolMsg::Frame(FrameMsg::BufferAlloc {
             shm: Some(name),
             slots,
             ..
         }) = &reply
         {
-            buffer = Some(SharedFrameBuffer::open(name, *slots, 16384).unwrap());
-        }
+            Some(SharedFrameBuffer::open(name, *slots, 16384).unwrap())
+        } else {
+            None
+        };
         for response in app.on_message(reply).unwrap() {
-            app_end.send(&response);
+            app_end.send(&response).unwrap();
         }
-    }
-    let buffer = buffer.unwrap();
+        if let Some(buffer) = buffer {
+            break buffer;
+        }
+    };
 
     // Reject an unknown tag, an invalid viewport, and a UI-only frame. The
     // last rejected frame must also preserve the first accepted front.
@@ -210,12 +219,18 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
             app.produce_frame_shared_v2(&buffer, None),
             Err(ProtocolError::Backpressure { resource: "frame" })
         ));
-        app_end.send(&submitted);
-        assert!(pump_client(&mut host, &mut ids).1);
-        let ack = app_end
-            .try_recv()
-            .expect("host returned slot credit")
-            .unwrap();
+        app_end.send(&submitted).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let ack = loop {
+            assert!(pump_client(&mut host, &mut ids).1);
+            if let Some(reply) = app_end.recv_wait(5) {
+                break reply.unwrap();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "host returned slot credit"
+            );
+        };
         assert!(matches!(ack, ProtocolMsg::Frame(FrameMsg::FrameAck {
             frame_id: received, slot: returned, ..
         }) if received == frame_id && (returned == slot) == matches!(attempt, 0 | 1 | 3)));
