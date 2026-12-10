@@ -1,5 +1,7 @@
 # AGE声明、组件、绑定与事件作者模型
 
+> **2026-12-09 后 M2 3D 方向补充**：AGE M2 已于 2026-12-06 正式签章（[age-m2-acceptance.md](../../../../age-examples/docs/specs/auto-graphics/age-m2-acceptance.md)）。后 M2 阶段确立以本文定义的 `node` / `view-3d` / `model` / `on` 与 `Life.Tick`/`Life.Frame` 作为 Godot 式轻量玩法骨架，承接类似 React Three Fiber 的声明式心智，向 Three.js/WebGPU 3D 图形与交互能力演进，并强制每批能力配套 Three.js r187 官方示例与开源社区 AI 生成 3D 游戏的双轨复刻。详见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](age-3d-enhancement-roadmap.md)。
+
 > **2026-11-09 当前M2完整作者语言目标**：按[两阶段路线](age-three-milestones-and-ace-m2.md)，传统AutoUI与完整AGE语法均须ACE支持：979供共同接面，980保传统widget/store原源与全UI能力，981/LANGUAGE/FUSION验完整Node普通UI、2D/3D、五类view/选择、if/#if、Start/Tick/Frame及新旧组件互操作。同源AV开发与A2R编译运行分别实证。旧016/有限profile排除Frame/多呈现等只属历史范围，不能缩当前M2；§1–2确认目标与五view设计进入完整分母，§3未定具体策略由981有界决定门关闭，不据草图声称已实现。本轮仍只规划。
 
 > **2026-11-04 当前M2补齐路线**：M2现明确包含新语法基础UI＋2D＋3D同应用组合，新增M2-10；[能力核查/补齐设计](m2-mixed-ui-2d-3d-composition.md)拆为UI048基础UI→049混合引擎→AG021综合示例，均仅规划。AG019已交付3daf2eb并归档，原候选fc82061c/旧合同/holds不改，不据此声称扩展M2完成；043在途、044可选不作本链前置。AGE命名沿[决议](age-naming-and-content-repository.md)，内容目录仍ag-examples；020 r2默认019＋021及扩展M2必需门收口后维护窗口更名，历史号/交付身份保持。

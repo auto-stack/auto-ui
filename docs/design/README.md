@@ -1,5 +1,14 @@
 # auto-ui设计索引
 
+## AGE 后 M2 3D 增强战略与路线（2026-12-09，当前）
+
+AGE M2 已于 2026-12-06 正式签章交付（[age-m2-acceptance.md](../../../age-examples/docs/specs/auto-graphics/age-m2-acceptance.md)，`93b9f90e85720475bd47c7e15357167a1a49f321`）。后 M2 阶段 3D 能力强化确立为 **Three.js/WebGPU 能力与表达层 + AGE 轻量玩法骨架 + 双轨示例复刻**：
+
+| 设计 | 范围 |
+|---|---|
+| [AGE 后 M2 3D 架构设计](autographics/age-3d-threejs-wgpu-architecture.md) | 2026-12-09 target-state：Three.js/WebGPU 与 `wgpu` 同构路线、AutoForge 协同及双轨复刻验收机制 |
+| [AGE 后 M2 3D 能力增强路线图](autographics/age-3d-enhancement-roadmap.md) | 2026-12-09 target-state：Wave 1–3 能力矩阵与 Three.js r187 官方示例 / 社区 AI 3D 游戏配套复刻 |
+
 ## AGE M2三路线当前入口（2026-11-17，仅规划）
 
 | 设计 | 范围 |

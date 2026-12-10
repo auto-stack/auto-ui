@@ -34,3 +34,5 @@ AG031 r2新增M2-EXT-MAP/ASSET/PBR/CLIP行：四cap三端独立行为/资源/错
 ## 5. 下一滚动候选
 
 骨骼/蒙皮与动画编辑、完整刚体/导航、粒子/后处理、多shadow/其他灯型、完整glTF扩展/跨平台等，先以真实样本/平台和容量报告决定每个中等合同。当前只登记依赖于四包真实证据的触发条件，不预占号/不把这些候选算已计划产品。原已承诺项目仍按旧AC，不因本段排除而删除。
+
+> **2026-12-09 后 M2 3D 滚动规划入口**：AGE M2 已正式签章（[age-m2-acceptance.md](../../../../age-examples/docs/specs/auto-graphics/age-m2-acceptance.md)，2026-12-06）。上述后继 3D 滚动候选现已按 Three.js/WebGPU 能力对标与双轨示例复刻策略整理为 Wave 1–3 路线，见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](age-3d-enhancement-roadmap.md)（目前仅规划，尚未取 Plan 号）。

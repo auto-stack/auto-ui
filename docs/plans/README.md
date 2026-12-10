@@ -6,7 +6,7 @@
 
 | 计划 | 主题 | 状态 |
 |---|---|---|
-| [PLAN-163](163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/033-age-w1-1-threejs-geometry-and-instancing-examples.md)） | drafting r1, 0/10 |
+| [PLAN-163](archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/033-age-w1-1-threejs-geometry-and-instancing-examples.md)；`auto-lang` `306a82d9a1`、`auto-ui` `e86257d9`） | archived, 10/10 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
