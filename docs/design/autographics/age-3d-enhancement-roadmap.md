@@ -1,6 +1,6 @@
 # AGE 后 M2 3D 能力增强路线图（Three.js 能力对标与示例复刻）
 
-> **2026-12-09 · target-state（仅路线规划，未取 Plan 号或启动实施）**。总体架构依据见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md)。本路线以 **“每一波能力切片 + 对应 Three.js 官方示例复刻 + 社区 AI 生成 3D 游戏综合复刻”** 驱动迭代，优先补足 AI 无需重型美术管线即可写出高质量 3D 游戏与交互应用的关键能力。
+> **2026-12-10 · Wave 1 里程碑已交付归档（含实窗试玩与直启 `.exe` 扩展）；Wave 2 协同实施计划（`PLAN-175..178` / `PLAN-040..043`）已立项待批执行**。总体架构依据见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md)。本路线以 **“每一波能力切片 + 对应 Three.js 官方示例复刻 + 社区 AI 生成 3D 游戏综合复刻”** 驱动迭代，优先补足 AI 无需重型美术管线即可写出高质量 3D 游戏与交互应用的关键能力。
 
 ## 1. 起点基线（AGE M2-ready）
 
@@ -113,3 +113,22 @@
 ### 4.5 Wave 1 收口门协同计划（已完成并归档：`PLAN-170` + `PLAN-036`）
 
 * **协同计划**：[auto-ui/PLAN-170](../../plans/archive/170-age-w1-ac-a2r-three-backend-parity.md)（archived 10/10，`auto-lang` `344ca261d9`、`auto-ui` `a2948227`，已重建 `release/age-scene-player.exe` 并验证 W1-1..W1-3 AV/AC/A2R `max_channel_diff <= 1`）→ [age-examples/PLAN-036](../../../../age-examples/docs/plans/archived/036-age-w1-closing-gate-track-b-and-three-backend.md)（archived 10/10，`age-examples` `cd45ff4`，轨道 B 旗舰 AI 3D 游戏复刻 `neon_tunnel_runner` 6 draws / 55 instances 四态 + W1-1..W1-3 代表例 `verify_wave1_gate.py --controls` 144.63s 全项 AV/AC/A2R `max_diff = 0`，`r187_full_coverage_count = 0 / 621`）。
+
+### 4.6 Wave 1 实机可玩窗口与直启 `.exe` 扩展打磨（已交付归档：`PLAN-171/173/174` + `PLAN-037/038/039`）
+
+* **实窗桌面交互试玩**：[auto-ui/PLAN-171](../../plans/archive/171-age-3d-interactive-game-window.md)（`31c4548a`）→ [age-examples/PLAN-037](../../../../age-examples/docs/plans/archived/037-neon-tunnel-runner-playable-window-polish.md)（`521d22a`），交付原生桌面可玩窗口 `age-3d-window` 与完整试玩游戏循环。
+* **玩法重塑与物理手感**：[auto-ui/PLAN-173](../../plans/archive/173-age-3d-window-smooth-steering-and-multi-obstacles.md)（`eddd059b`）→ [age-examples/PLAN-038](../../../../age-examples/docs/plans/archived/038-neon-tunnel-runner-gameplay-and-visual-overhaul.md)（`5d6c369`），交付 60 Hz 连续线性加减速转向、弯曲 3D 隧道、双型陨石 PBR 与护眼深空配色。
+* **四层 3D 爆炸与零参数 `.exe` 直启**：[auto-ui/PLAN-174](../../plans/archive/174-age-3d-window-direct-exe-and-explosion-fx.md)（`6f26bff3`）→ [age-examples/PLAN-039](../../../../age-examples/docs/plans/archived/039-neon-tunnel-runner-explosion-fx-and-direct-exe.md)（`5383fcc`），交付同级 `game.json` 零参数 `.exe` 自动直启与 4 层 3D 爆炸 / `.ShieldBurst` / 30 Hz 相机震动，主仓 `verify_wave1_gate.py --controls` 213.52s 全绿（`max_diff = 0`, `0/621`）。
+
+---
+
+## 5. Wave 2 协同实施计划清单（2026-12-10，`drafting`）
+
+依据第 2 节 Wave 2 目标与第 3.2 节双轨交付节奏，已立项 4 组协同实施计划（**推进顺序：`W2-1` → `W2-2` ∥ `W2-3` → `Wave 2 收口门`**）：
+
+| 批次 | 引擎/语言侧 Plan（`auto-ui` 同组统筹 `auto-lang`） | 内容/示例侧 Plan（`age-examples`） | 核心交付与验证入口 | 当前状态 |
+|---|---|---|---|---|
+| **W2-1**<br>射线拾取 + 相机控制 + 数学/噪声 | [auto-ui/PLAN-175](../../plans/175-age-w2-1-raycasting-camera-controls-and-math3d.md) | [age-examples/PLAN-040](../../../../age-examples/docs/plans/040-age-w2-1-threejs-raycasting-and-camera-examples.md) | `math3d.at` 噪声/阻尼/Ray3、Raycasting、`Orbit`/`Follow`/`FirstPerson`/`Fly`、轨道 A 5 例 + `verify_threejs_w2_1.py` | drafting, 0/10 |
+| **W2-2**<br>轻量 3D 物理（`rapier3d`） | [auto-ui/PLAN-176](../../plans/176-age-w2-2-rapier3d-physics-service.md) | [age-examples/PLAN-041](../../../../age-examples/docs/plans/041-age-w2-2-threejs-rapier3d-physics-examples.md) | `rapier3d` 世界/刚体/碰撞体/Sensor、`Character`/`Vehicle` 控制器、轨道 A 4 例 + `verify_threejs_w2_2.py` | drafting, 0/10 |
+| **W2-3**<br>Billboard 粒子 + glTF 骨骼蒙皮 | [auto-ui/PLAN-177](../../plans/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | [age-examples/PLAN-042](../../../../age-examples/docs/plans/042-age-w2-3-threejs-particles-and-skinning-examples.md) | `particleEmitter3d`（单 DrawCall Billboard）、glTF `SkinnedMesh`（<=128 骨骼）与 Morph、轨道 A 4 例 + `verify_threejs_w2_3.py` | drafting, 0/10 |
+| **Wave 2 收口门**<br>三端对齐 + 轨道 B 综合游戏 | [auto-ui/PLAN-178](../../plans/178-age-w2-ac-a2r-three-backend-parity.md) | [age-examples/PLAN-043](../../../../age-examples/docs/plans/043-age-w2-closing-gate-track-b-and-three-backend.md) | W2-1..W2-3 AV/AC/A2R 三端对齐 + 轨道 B 2 款游戏（`arena_fps_bot` / `arcade_rally_3d`）+ `verify_wave2_gate.py` | drafting, 0/10 |
