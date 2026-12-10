@@ -1,6 +1,6 @@
 # AutoUI PLAN-166 r2 终审
 
-`review_scope: final`，`outcome: pass`。Codex 在同一会话冻结实现并完成复审。用户确认微软拼音移出 AutoPub 支持范围。r2 的 AC-01 由 AutoUI 核心和 AutoPub 消费事件回归覆盖。 [实施计划](../plans/166-rust-editor-ime-undo.md)
+`review_scope: final`，`outcome: pass`。Codex 在同一会话冻结实现并完成复审。用户确认微软拼音移出 AutoPub 支持范围。r2 的 AC-01 由 AutoUI 核心和 AutoPub 消费事件回归覆盖。 [实施计划](../plans/archive/166-rust-editor-ime-undo.md)
 
 受审实现 `10393f7b955bd6828336e3df4ee31d3f5a688502`，基线 `6ff32f60bfe3a51cbfc49a958ad9585e547d6c51`。从 r1 重放到 ACE 主线时，`git range-diff` 确认实现相同。重新准备与实测使用 AutoLang `f81dae3668`、AutoWeb `60ff12f`、AutoDown `6cdc263`，AutoPub 消费提交为 `74b4d76`。规范增量的 Git blob 为 `73ec47bd2ca91725d3d06d715c219cd94b6fd4f1`。 [规范](../specs/runtime/ace-package-widgets.md#native-rust-editor-ime-undo-and-redo-plan-166)
 

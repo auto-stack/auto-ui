@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-166
-status: reviewed
+status: archived
 feature_name: rust-editor-ime-undo
 author: [codex]
 created_at: 2026-12-10
@@ -20,7 +20,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-承接 AutoPub G-02。复现、工具版本和截图索引见 [AutoPub 上游复现记录](../../../auto-pub/docs/plans/evidence/upstream-gaps.md)。
+承接 AutoPub G-02。复现、工具版本和截图索引见 [AutoPub 上游复现记录](../../../../auto-pub/docs/plans/evidence/upstream-gaps.md)。
 
 ## 1. 目标
 
@@ -79,11 +79,13 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 原生 AutoPub 验收稿已打开并真实排版。Windows 窗口实测 120 DPI。用户已从大纲跳到「引言」并点入正文。由于 Computer Use 输入未到达，真实微软拼音的单行、换行和选区操作需由用户在验收窗口执行。T-02 保持执行中。合入与 AutoPub 计划状态更新待实测。
 
-2026-12-10 自动回归补齐。AutoUI 三项、AutoPub 四项通过。夹具用公开注册键后选区查询正常。验收绑定 AutoUI `7952da6f`、AutoPub `21f0890` 与同组依赖，准备和执行用时见 [阶段检查](../reviews/166-rust-editor-ime-undo.md)。真实输入法结果待回收。
+2026-12-10 自动回归补齐。AutoUI 三项、AutoPub 四项通过。夹具用公开注册键后选区查询正常。验收绑定 AutoUI `7952da6f`、AutoPub `21f0890` 与同组依赖，准备和执行用时见 [阶段检查](../../reviews/166-rust-editor-ime-undo.md)。真实输入法结果待回收。
 
 2026-12-10 用户确认微软拼音无需支持和验收。Stage `new`，r2 scope 已确认，`outcome: pass`（修订完成），`next: work`。编辑器 IME 事件契约和 AutoPub 消费回归继续验收。AutoUI 主线已合入 PLAN-1320 的 ACE 迁移，计划树跟进 `6ff32f60`，重新检查当前依赖上的构建和回归。修复代码的重放版本为 `10393f7b`。
 
-2026-12-10 r2 终审通过。T-01、T-02 完成，AC-01 的 AutoUI 核心回归 3/3、AutoPub 消费回归 4/4。当前依赖上，AutoPub 探针与工作区启动后均完成四页排版，E-01 文件往返通过。核对实现重放前后的差异等价。stage `review`，`outcome: pass`，`next: merge`。 [终审](../reviews/166-rust-editor-ime-undo.md)
+2026-12-10 r2 终审通过。T-01、T-02 完成，AC-01 的 AutoUI 核心回归 3/3、AutoPub 消费回归 4/4。当前依赖上，AutoPub 探针与工作区启动后均完成四页排版，E-01 文件往返通过。核对实现重放前后的差异等价。stage `review`，`outcome: pass`，`next: merge`。 [终审](../../reviews/166-rust-editor-ime-undo.md)
+
+2026-12-10 快进合入 AutoUI 本地 `master`，交付提交 `f72a93736e839b3fd9317a67ce4fc837e7bb429f`。已核对规范内容、任务 2/2 和归档链接。 [交付报告](../../reports/166-rust-editor-ime-undo.md)
 
 ## 10. 待澄清事项
 
