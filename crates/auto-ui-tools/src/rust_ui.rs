@@ -1682,10 +1682,13 @@ fn merged_absorb(
         modules.push((name, rs));
     }
     let api_impl_fns = parse_db_fn_sigs(&api_impl_code);
-    modules.push((
-        "api_impl".to_string(),
-        format!("use crate::types::*;\n{api_impl_code}"),
-    ));
+    let api_impl_code = match api_impl_code.split_once('\n') {
+        Some((attributes, body)) if attributes.starts_with("#![") => {
+            format!("{attributes}\nuse crate::types::*;\n{body}")
+        }
+        _ => format!("use crate::types::*;\n{api_impl_code}"),
+    };
+    modules.push(("api_impl".to_string(), api_impl_code));
     let companions_for_rewrite: Vec<(String, String)> =
         modules.iter().filter(|(n, _)| n != "db").cloned().collect();
     let mut db_code = db_code;
@@ -10382,6 +10385,9 @@ pub fn upload(req UploadRequest) ~UploadReceipt { return upload_impl.reject() }
             .unwrap();
         assert!(implementation.1.contains("async fn upload("), "{}", implementation.1);
         assert!(implementation.1.contains("crate::upload_impl::reject()"), "{}", implementation.1);
+        let mut lines = implementation.1.lines();
+        assert!(lines.next().is_some_and(|line| line.starts_with("#![allow")));
+        assert_eq!(lines.next(), Some("use crate::types::*;"));
         assert!(absorbed.modules.iter().any(|(name, _)| name == "upload_impl"));
     }
 
