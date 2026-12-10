@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-179
-status: execution_done
+status: executing
 feature_name: Native Rust Future 等待与子组件实例回调
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 3
+current_step: 1
 total_steps: 5
 depends_on: []
 supersedes_spec_components: [docs/specs/runtime/component-and-store-instances.md]
@@ -64,8 +64,8 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 实施树 C:/Users/zhaop/.codex/worktrees/ui-179/auto-ui，分支 codex/ui-179-native-rust-waits-callbacks。AutoUI 主检出持活动计划。
 
 - [x] T-01 · work · 追踪 API 产物、等待语义及子组件生成入口；冻结两条最小复现，AC-01/02。
-- [x] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
-- [x] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
+- [ ] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
+- [ ] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
 - [ ] T-04 · review · 按 AC-03 复核。
 - [ ] T-05 · merge · 按 AC-04 落地。
 
@@ -78,6 +78,7 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 - 2026-12-10 · stage: work · V-01/02 准备与重试。首个 Linux 构建报告旧非等待函数的 JSON 占位返回与 `SaveReply` 签名不符（178.272 s），候选末提交保留其旧后台发起语义并补返回型转换。最终 Windows/Linux 工具预备分别 227.066 / 235.158 s，真实生成 3.879 / 42.007 s，生成代码的 Cargo 编译 283.460 / 282.872 s，运行计时见上一条。探针在独立生成目录附加运行断言，使用相同 UI 源内 Iced patch 并以仓库锁播种生成 workspace；此准备追回 OS-062 已知开发 workspace 补丁缺口。Windows 工具前额外等待 11.675 s。日志 `windows-runtime-probe.log`、`linux-runtime-probe.log`、`windows-probe-prep.log`、`candidate-linux-2-probe-prep.log`。
 - 2026-12-10 · stage: work · V-03。原生生成器全组两端各 75 过、0 败、2 个既有重型用例忽略；Windows 0.841 s，Linux 1.027 s。Windows/Linux 单独等待发射例 0.238 / 0.075 s，双调用位例 0.166 / 0.108 s，既有单实例例 0.404 / 0.265 s。准备 154.027 / 76.189 s；Windows 固定组前等其他构建 307.801 s；发现、清理未分测。Linux 首轮的双调用测试源使用了不受支持的同一行 model 分隔写法，修成实际语法后复跑通过。编译器测试未受之后的 tools 单路径提交影响。日志 `{windows,linux}-rust-cases.log`。
 - 2026-12-10 · stage: work · outcome: execution_done · next: independent review。实施 `45798cd2`、`938f031d` 和 Linux 工具前置 `51cd4fa3`，依赖 AutoLang `76fc458a6e`、AutoDown `6cdc2630`、AutoWeb `60ff12fb`。SD-01 为实施树中的待复核稿。OS-062 固定组合以 AutoUI `2bd97d6d` 回移两项修复，独立验收随 OS-062。
+- 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `b3ec41bebe7c181eb8007867cbb25313cb917883`。合并 Route A 的 `.wait` 借用后端 i64 函数签名，前端 i32 调用和结果赋值失败。第二个调用位生成的消息可能与父组件声明重名。原有双端运行对照重放通过。T-02/03 重开，修复后复验 AC-01/02 和 SD-01。 [独立复审](../reviews/179-native-rust-waits-and-child-callbacks-r1.md)
 
 ## 10. 待澄清事项
 
