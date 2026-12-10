@@ -1,7 +1,7 @@
 use agp::core::scene::Transform;
 use agp::physics3d::{
-    BodyId, BodyKind, BodySpec, ColliderShape, ColliderSpec, PhysicsEventKind, PhysicsWorldState,
-    SweepShape, WorldConfig,
+    BodyId, BodyKind, BodySpec, CharacterSpec, ColliderShape, ColliderSpec, PhysicsEventKind,
+    PhysicsWorldState, SweepShape, VehicleInput, VehicleSpec, WheelSpec, WorldConfig,
 };
 use agp::render3d::lighting_env::{InstancedLitBatch, InstancedLitItem, LightingEnvFrame};
 use agp::render3d::physics_sync::PhysicsRenderBinding;
@@ -9,7 +9,7 @@ use agp::render3d::{
     generate_primitive, Camera3d, MeshPipeline, MeshStore, PrimitiveKind, PrimitiveSpec, Projection,
 };
 use agp::renderer::{device::GpuDevice, target::OffscreenTarget};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 fn body(name: &str, kind: BodyKind, position: Vec3) -> BodySpec {
     BodySpec {
@@ -40,6 +40,285 @@ fn collider(body: &BodySpec, shape: ColliderShape) -> ColliderSpec {
         restitution: 0.0,
         is_sensor: false,
     }
+}
+
+#[test]
+fn plan176_character_climbs_steps_and_shallow_slopes_then_jumps() {
+    let floor = body("floor", BodyKind::Fixed, Vec3::new(0.0, -0.25, 0.0));
+    let step = body("step", BodyKind::Fixed, Vec3::new(1.8, 0.10, 0.0));
+    let mut ramp = body("ramp", BodyKind::Fixed, Vec3::new(4.3, 0.65, 0.0));
+    ramp.transform.rotation = Quat::from_rotation_z(30.0_f32.to_radians());
+    let mut wall = body("steep", BodyKind::Fixed, Vec3::new(7.1, 1.7, 0.0));
+    wall.transform.rotation = Quat::from_rotation_z(68.0_f32.to_radians());
+    let player = body("player", BodyKind::Kinematic, Vec3::new(0.0, 0.82, 0.0));
+    let sensor = body("gate", BodyKind::Fixed, Vec3::new(1.0, 1.0, 0.0));
+    let mut gate = collider(
+        &sensor,
+        ColliderShape::Box {
+            half_extents: Vec3::new(0.1, 1.0, 1.0),
+        },
+    );
+    gate.is_sensor = true;
+    let bodies = [
+        floor.clone(),
+        step.clone(),
+        ramp.clone(),
+        wall.clone(),
+        player.clone(),
+        sensor,
+    ];
+    let colliders = [
+        collider(
+            &floor,
+            ColliderShape::Box {
+                half_extents: Vec3::new(20.0, 0.25, 10.0),
+            },
+        ),
+        collider(
+            &step,
+            ColliderShape::Box {
+                half_extents: Vec3::new(0.6, 0.10, 2.0),
+            },
+        ),
+        collider(
+            &ramp,
+            ColliderShape::Box {
+                half_extents: Vec3::new(1.4, 0.12, 2.0),
+            },
+        ),
+        collider(
+            &wall,
+            ColliderShape::Box {
+                half_extents: Vec3::new(1.55, 0.12, 2.0),
+            },
+        ),
+        collider(
+            &player,
+            ColliderShape::Capsule {
+                half_height: 0.45,
+                radius: 0.35,
+            },
+        ),
+        gate,
+    ];
+    let mut world = PhysicsWorldState::new(WorldConfig::default(), &bodies, &colliders).unwrap();
+    world
+        .add_character(&CharacterSpec {
+            body: player.id.clone(),
+            radius: 0.35,
+            half_height: 0.45,
+            max_slope_deg: 45.0,
+            step_height: 0.35,
+            snap_to_ground: 0.2,
+            jump_speed: 4.5,
+        })
+        .unwrap();
+    let dt = WorldConfig::default().fixed_dt;
+    for _ in 0..30 {
+        world.advance(dt).unwrap();
+    }
+    assert!(world.character_state(&player.id).unwrap().grounded);
+    world
+        .character_move(&player.id, Vec3::X * 2.0, false)
+        .unwrap();
+    let mut events = Vec::new();
+    let mut step_top: f32 = 0.0;
+    let mut ramp_top: f32 = 0.0;
+    for _ in 0..255 {
+        events.extend(world.advance(dt).unwrap().events);
+        let p = world.state(&player.id).unwrap().transform.translation;
+        if (1.3..2.2).contains(&p.x) {
+            step_top = step_top.max(p.y);
+        }
+        if (3.8..5.6).contains(&p.x) {
+            ramp_top = ramp_top.max(p.y);
+        }
+    }
+    let stopped = world.state(&player.id).unwrap().transform.translation;
+    assert!(
+        (0.96..1.12).contains(&step_top),
+        "step height {step_top}, final {stopped:?}"
+    );
+    assert!(ramp_top > 1.65, "ramp height {ramp_top}, final {stopped:?}");
+    assert!(
+        (5.0..6.8).contains(&stopped.x),
+        "steep ramp did not stop movement at {stopped:?}"
+    );
+    for kind in [
+        PhysicsEventKind::TriggerEnter,
+        PhysicsEventKind::TriggerExit,
+    ] {
+        assert!(events
+            .iter()
+            .any(|event| event.first.name == "gate" && event.kind == kind));
+    }
+
+    let jump_start = body("jump", BodyKind::Kinematic, Vec3::new(-4.0, 0.82, 0.0)).transform;
+    world.teleport(&player.id, jump_start).unwrap();
+    world.character_move(&player.id, Vec3::ZERO, false).unwrap();
+    for _ in 0..30 {
+        world.advance(dt).unwrap();
+    }
+    let standing = world.state(&player.id).unwrap();
+    world.character_move(&player.id, Vec3::ZERO, true).unwrap();
+    assert!(world
+        .advance_with(dt, |_, _| Err("rejected frame".into()))
+        .is_err());
+    assert_eq!(world.state(&player.id), Some(standing));
+    world.advance(dt).unwrap();
+    assert!(!world.character_state(&player.id).unwrap().grounded);
+    assert!(
+        world.state(&player.id).unwrap().transform.translation.y
+            > standing.transform.translation.y + 0.05
+    );
+    for _ in 0..70 {
+        world.advance(dt).unwrap();
+    }
+    assert!(world.character_state(&player.id).unwrap().grounded);
+}
+
+#[test]
+fn plan176_vehicle_accelerates_steers_and_publishes_suspension() {
+    let mut chassis = body("chassis", BodyKind::Dynamic, Vec3::new(0.0, 0.86, 0.0));
+    chassis.linear_damping = 0.20;
+    chassis.angular_damping = 1.0;
+    let floor = body("floor", BodyKind::Fixed, Vec3::new(0.0, -0.2, 0.0));
+    let mut floor_shape = collider(
+        &floor,
+        ColliderShape::Box {
+            half_extents: Vec3::new(35.0, 0.2, 60.0),
+        },
+    );
+    floor_shape.friction = 1.0;
+    let mut chassis_shape = collider(
+        &chassis,
+        ColliderShape::Box {
+            half_extents: Vec3::new(0.65, 0.2, 1.0),
+        },
+    );
+    chassis_shape.mass = Some(85.0);
+    let spec = VehicleSpec {
+        chassis: chassis.id.clone(),
+        wheels: std::array::from_fn(|index| WheelSpec {
+            attachment: Vec3::new(
+                if index % 2 == 0 { -0.76 } else { 0.76 },
+                -0.10,
+                if index < 2 { 0.9 } else { -0.9 },
+            ),
+            radius: 0.29,
+            rest_length: 0.48,
+            steerable: index < 2,
+            driven: index >= 2,
+        }),
+        suspension_stiffness: 22.0,
+        suspension_damping: 3.4,
+        suspension_travel: 0.25,
+        max_steer_deg: 28.0,
+        max_engine_force: 240.0,
+        max_brake_force: 900.0,
+    };
+    let run = |steer: f32| {
+        let dt = WorldConfig::default().fixed_dt;
+        let mut world = PhysicsWorldState::new(
+            WorldConfig::default(),
+            &[chassis.clone(), floor.clone()],
+            &[chassis_shape.clone(), floor_shape.clone()],
+        )
+        .unwrap();
+        world.add_vehicle(&spec).unwrap();
+        let resting = world.vehicle_state(&chassis.id).unwrap();
+        assert_eq!(resting.wheels[0].suspension_length, 0.48);
+        for _ in 0..60 {
+            world.advance(dt).unwrap();
+        }
+        let settled = world.vehicle_state(&chassis.id).unwrap();
+        assert!(
+            settled
+                .wheels
+                .iter()
+                .all(|wheel| wheel.grounded && wheel.suspension_length < 0.48),
+            "{settled:?}"
+        );
+        world
+            .vehicle_drive(
+                &chassis.id,
+                VehicleInput {
+                    throttle: 0.8,
+                    steer,
+                    brake: 0.0,
+                },
+            )
+            .unwrap();
+        for _ in 0..85 {
+            world.advance(dt).unwrap();
+        }
+        let driving = world.vehicle_state(&chassis.id).unwrap();
+        let driving_body = world.state(&chassis.id).unwrap();
+        assert!(
+            driving.speed > 2.5 && driving_body.transform.translation.z > 2.0,
+            "{driving:?} {driving_body:?}"
+        );
+        assert!(driving
+            .wheels
+            .iter()
+            .all(|wheel| wheel.transform.translation.is_finite()
+                && wheel.transform.rotation.is_finite()));
+        assert!(world
+            .vehicle_drive(
+                &chassis.id,
+                VehicleInput {
+                    throttle: f32::NAN,
+                    ..VehicleInput::default()
+                }
+            )
+            .is_err());
+        assert_eq!(world.vehicle_state(&chassis.id).unwrap(), driving);
+        world
+            .vehicle_drive(
+                &chassis.id,
+                VehicleInput {
+                    brake: 1.0,
+                    ..VehicleInput::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..60 {
+            world.advance(dt).unwrap();
+        }
+        let braking = world.vehicle_state(&chassis.id).unwrap();
+        assert!(
+            braking.speed.abs() < driving.speed * 0.22,
+            "driving {}, braking {}",
+            driving.speed,
+            braking.speed
+        );
+        let mut airborne = driving_body.transform;
+        airborne.translation.y = 2.8;
+        world.teleport(&chassis.id, airborne).unwrap();
+        world.set_linear_velocity(&chassis.id, Vec3::ZERO).unwrap();
+        world.advance(dt).unwrap();
+        assert!(world
+            .vehicle_state(&chassis.id)
+            .unwrap()
+            .wheels
+            .iter()
+            .all(|wheel| !wheel.grounded));
+        for _ in 0..105 {
+            world.advance(dt).unwrap();
+        }
+        assert!(world
+            .vehicle_state(&chassis.id)
+            .unwrap()
+            .wheels
+            .iter()
+            .all(|wheel| wheel.grounded));
+        (driving_body, driving)
+    };
+    let left = run(-0.45);
+    let right = run(0.45);
+    assert!(left.0.transform.translation.x < -0.25, "{left:?}");
+    assert!(right.0.transform.translation.x > 0.25, "{right:?}");
+    assert_eq!(right, run(0.45));
 }
 
 #[test]

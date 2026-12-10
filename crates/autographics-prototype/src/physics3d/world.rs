@@ -13,6 +13,8 @@ use super::math_bridge::{
 };
 use crate::core::scene::Transform;
 
+use super::{character::Character, vehicle::Vehicle};
+
 const MAX_BODIES: usize = 4_096;
 const MAX_COLLIDERS: usize = 8_192;
 const MAX_MESH_VERTICES: usize = 65_536;
@@ -152,6 +154,8 @@ pub struct PhysicsWorldState {
     pub(super) world: PhysicsWorld,
     bodies: BTreeMap<BodyId, BodyBinding>,
     colliders: HashMap<ColliderHandle, ColliderBinding>,
+    pub(super) characters: BTreeMap<BodyId, Character>,
+    pub(super) vehicles: BTreeMap<BodyId, Vehicle>,
     accumulator: f64,
     tick: u64,
     refresh_queries: bool,
@@ -243,6 +247,8 @@ impl PhysicsWorldState {
             world,
             bodies: bindings,
             colliders: collider_bindings,
+            characters: BTreeMap::new(),
+            vehicles: BTreeMap::new(),
             accumulator: 0.0,
             tick: 0,
             refresh_queries: true,
@@ -347,12 +353,30 @@ impl PhysicsWorldState {
         }
 
         let checkpoint = snapshot(&self.world);
+        let characters = self.characters.clone();
+        let vehicles = self.vehicles.clone();
         let (collector, collisions) = collision_channel();
         let mut events = Vec::new();
         for step in 1..=steps {
+            let mut preview = (step == 1
+                && self.refresh_queries
+                && (!self.characters.is_empty() || !self.vehicles.is_empty()))
+            .then(|| {
+                let mut world = snapshot(&self.world);
+                world.detect_collisions(&(), &());
+                world
+            });
+            for character in self.characters.values_mut() {
+                character.step(&mut self.world, preview.as_ref(), self.config.fixed_dt);
+            }
+            for vehicle in self.vehicles.values_mut() {
+                vehicle.step(&mut self.world, preview.as_mut(), self.config.fixed_dt);
+            }
             self.world.step_with_events(&(), &collector);
             if !self.world.quarantine().is_empty() {
                 self.world = checkpoint;
+                self.characters = characters;
+                self.vehicles = vehicles;
                 return Err(PhysicsError(
                     "physics.step: solver rejected a non-finite state".into(),
                 ));
@@ -368,6 +392,8 @@ impl PhysicsWorldState {
         };
         if let Err(reason) = publish(self, &step) {
             self.world = checkpoint;
+            self.characters = characters;
+            self.vehicles = vehicles;
             self.refresh_queries = previous_refresh;
             return Err(PhysicsError(format!("physics.publish: {reason}")));
         }
@@ -391,7 +417,7 @@ impl PhysicsWorldState {
         }
     }
 
-    fn handle(&self, id: &BodyId) -> Result<RigidBodyHandle, PhysicsError> {
+    pub(super) fn handle(&self, id: &BodyId) -> Result<RigidBodyHandle, PhysicsError> {
         self.bodies
             .get(id)
             .map(|body| body.handle)
