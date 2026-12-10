@@ -10363,6 +10363,8 @@ pub fn download() http.FileResponse { return http.file_response("sample.txt", "{
             back.join("api.at"),
             r#"pub type Note = { body: str }
 
+use upload_impl
+
 #[api(method = "GET", path = "/note")]
 pub fn note() Note { return Note { body: "draft" } }
 
