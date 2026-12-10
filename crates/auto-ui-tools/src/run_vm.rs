@@ -1838,6 +1838,8 @@ pub fn run_vm_ui_flow(
                 backend_impl
             )
             .bright_cyan()
+        } else if std::env::var("AUTO_UI_ENGINE").as_deref() == Ok("a2r") {
+            "Running checked A2R desktop (AUTO_UI_ENGINE=a2r)".bright_cyan()
         } else if ace_desktop_selected() {
             // PLAN-005：受检 AV 会话（`auto run -r av` / 显式 AUTO_UI_ENGINE=ace）
             // 不冒充旧 VM 横幅——拓扑结论由启动器的 `[ace-desktop] topology:` 行给出。

@@ -344,12 +344,13 @@ pub fn run_report_with(
     args: Vec<String>,
 ) -> Result<RunReport, ToolError> {
     // ---- Gates (before any side effect) ----
-    // PLAN-005：显式受检 AV 桌面入口——请求的有效后端名 `av` 即接收标识
-    // （随 I-PROJECT 请求过线，单源 = CLI 的本次有效前端选择）。在任何
-    // 副作用前分流到受检 AV 臂；本构建未带 ace-vue 时具名拒绝，绝不把旧
-    // VM 动态 UI 的结果冒充 AV 结果。
-    if av_requested(request) {
-        return run_av(request, args);
+    // Both checked desktop profiles use the package-aware host. The iced
+    // profile retains its separate single-entry runner.
+    match request.render.effective_backend.as_deref() {
+        Some(profile @ (crate::host::AV_RUN_PROFILE | crate::host::RS_RUN_PROFILE)) => {
+            return run_checked_desktop(request, args, profile);
+        }
+        _ => {}
     }
     let frontends = request.frontend_names();
     let profile = frontends
@@ -425,18 +426,9 @@ pub fn run_report_with(
     })
 }
 
-/// PLAN-005：请求是否显式选择受检 AV 桌面入口（`request.render.effective_backend == "av"`）。
-fn av_requested(request: &GenerationRequest) -> bool {
-    request.render.effective_backend.as_deref() == Some(crate::host::AV_RUN_PROFILE)
-}
-
-/// PLAN-005：受检 AV 会话的工具进程环境守卫。引擎与拓扑绑定到本工具
-/// 进程（会话子进程继承），Drop 还原——AV 选路不写进调用方环境。
-/// 显式拓扑沿用进程里已有的 `AUTO_UI_BACK_TOPOLOGY`（merged|split），缺席
-/// 即默认 merged；旧 VM 的分离后端开关在 AV 臂一律关闭（后端拓扑只由
-/// `AUTO_UI_BACK_TOPOLOGY` 决定）。
+/// Scope the checked engine and topology to this tool operation.
 #[cfg(feature = "ace-vue")]
-struct AvEnvGuard {
+struct CheckedDesktopEnv {
     engine: Option<std::ffi::OsString>,
     topology: Option<std::ffi::OsString>,
     vm_merge: Option<std::ffi::OsString>,
@@ -445,8 +437,8 @@ struct AvEnvGuard {
 }
 
 #[cfg(feature = "ace-vue")]
-impl AvEnvGuard {
-    fn install() -> Result<(&'static str, Self), ToolError> {
+impl CheckedDesktopEnv {
+    fn install(profile: &str, engine: &str) -> Result<(&'static str, Self), ToolError> {
         let inherited = std::env::var("AUTO_UI_BACK_TOPOLOGY")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
@@ -458,7 +450,7 @@ impl AvEnvGuard {
                 return Err(ToolError::invalid_field(
                     "request",
                     format!(
-                        "run_ui `av`: unknown AUTO_UI_BACK_TOPOLOGY `{other}` in the tool environment (merged|split)"
+                        "run_ui `{profile}`: unknown AUTO_UI_BACK_TOPOLOGY `{other}` in the tool environment (merged|split)"
                     ),
                 ))
             }
@@ -470,7 +462,7 @@ impl AvEnvGuard {
             vm_with_http: std::env::var_os("AUTO_VM_WITH_HTTP"),
             backend_impl: std::env::var_os("AUTO_BACKEND_IMPL"),
         };
-        std::env::set_var("AUTO_UI_ENGINE", "ace");
+        std::env::set_var("AUTO_UI_ENGINE", engine);
         std::env::set_var("AUTO_UI_BACK_TOPOLOGY", topology);
         std::env::set_var("AUTO_VM_MERGE", "1");
         std::env::remove_var("AUTO_VM_WITH_HTTP");
@@ -480,7 +472,7 @@ impl AvEnvGuard {
 }
 
 #[cfg(feature = "ace-vue")]
-impl Drop for AvEnvGuard {
+impl Drop for CheckedDesktopEnv {
     fn drop(&mut self) {
         fn restore(key: &str, value: &Option<std::ffi::OsString>) {
             match value {
@@ -496,39 +488,43 @@ impl Drop for AvEnvGuard {
     }
 }
 
-/// PLAN-005：`auto run -r av` 的工具侧真实执行臂——同一 `run_vm` 托管链
-/// （会话子进程 → 受检单源/包车道 → 本地 Iced），仅本次工具进程显式选择
-/// `AUTO_UI_ENGINE=ace` 与合并拓扑。本构建未带 `ace-vue`（ace-bridge）时
-/// 具名拒绝，无旧 VM 回退。
-fn run_av(request: &GenerationRequest, args: Vec<String>) -> Result<RunReport, ToolError> {
+/// Dispatch through the checked desktop host selected by the run profile.
+fn run_checked_desktop(
+    request: &GenerationRequest,
+    args: Vec<String>,
+    profile: &str,
+) -> Result<RunReport, ToolError> {
     #[cfg(not(feature = "ace-vue"))]
     {
         let _ = (request, args);
         Err(ToolError::invalid_field(
             "request",
-            "run_ui `av` (checked AV desktop) needs auto-ui-tool built with --features ace-vue (ace-bridge): av.lane-unavailable",
+            format!("run_ui `{profile}` needs auto-ui-tool built with --features ace-vue (ace-bridge): {profile}.lane-unavailable"),
         ))
     }
     #[cfg(feature = "ace-vue")]
     {
         gate_on_validation(request)?;
         let root = project_root(request)?;
-        // PLAN-815 R5（F-815-T05-R4-04）：包管理器单源=当前请求。
         let _pm_guard = crate::pkg::set_tool_pm_for_request(request);
-        let (topology, _av_env) = AvEnvGuard::install()?;
+        let (engine, lane) = if profile == crate::host::RS_RUN_PROFILE {
+            ("a2r", "A2R")
+        } else {
+            ("ace", "AV")
+        };
+        let (topology, _env) = CheckedDesktopEnv::install(profile, engine)?;
         println!(
-            "  {} checked AV desktop: AUTO_UI_ENGINE=ace, topology={} (in-process backend)",
-            "→".bright_cyan(),
-            topology
+            "  {} checked {lane} desktop: AUTO_UI_ENGINE={engine}, topology={topology}",
+            "→".bright_cyan()
         );
-        let flow: Result<proc_host::FlowEnd, auto_val::AutoError> = crate::run_vm::run_vm_ui_flow(
+        let flow = crate::run_vm::run_vm_ui_flow(
             &root,
             args,
             &crate::rust_ui::PacSource::from_request(request),
         );
         let (outcome, error) = map_flow(flow);
         Ok(RunReport {
-            profile: crate::host::AV_RUN_PROFILE.to_string(),
+            profile: profile.to_string(),
             outcome,
             duration_ms: 0, // filled by the worker
             launch: None,   // filled by the worker from the launched cell
