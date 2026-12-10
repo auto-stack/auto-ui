@@ -10,6 +10,7 @@ pub use ac_asset::AssetProfile;
 pub mod tilemap;
 pub mod scene_asset;
 pub mod procedural_scene;
+pub mod lighting_env_scene;
 use age_session::AgeSession;
 #[derive(Clone, Copy, Debug)]
 pub enum Scalar {

@@ -540,6 +540,9 @@ pub struct MeshPipeline {
     instancing: Option<super::instancing::InstancedGpu>,
     instanced_frame: Option<(super::instancing::InstancedFrame, [f32; 3])>,
     instanced_revision: u64,
+    lighting_env: Option<super::lighting_env::LightingEnvGpu>,
+    lighting_env_frame: Option<super::lighting_env::LightingEnvFrame>,
+    lighting_env_revision: u64,
     last_stats: Option<Render3dStats>,
     color_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -717,6 +720,41 @@ impl MeshPipeline {
             + self.editor_grid_owned_bytes()
             + self.pbr.as_ref().map_or(0, |(resources, _)| resources.owned_bytes())
             + self.instanced_buffer_bytes()
+            + self.lighting_env_buffer_bytes()
+    }
+
+    pub fn set_lighting_env_frame(
+        &mut self,
+        gpu: &GpuDevice,
+        frame: Option<super::lighting_env::LightingEnvFrame>,
+    ) -> Result<(), RendererError> {
+        if self.device_ordinal != Some(gpu.token().ordinal) {
+            return Err(RendererError::ResourceReleased {
+                key: "foreign lighting_env device epoch".into(),
+            });
+        }
+        if let Some(ref f) = frame {
+            if f.batches.iter().any(|b| b.items.len() > super::instancing::MAX_INSTANCED_BATCH) {
+                return Err(RendererError::ReportIo(
+                    "lighting_env batch exceeds 16384 instances".into(),
+                ));
+            }
+            if self.lighting_env.is_none() {
+                let gpu_le = super::lighting_env::LightingEnvGpu::new(
+                    gpu.device(),
+                    self.target_format,
+                    &self.texture_layout,
+                )?;
+                self.lighting_env = Some(gpu_le);
+            }
+        }
+        self.lighting_env_frame = frame;
+        self.lighting_env_revision = self.lighting_env_revision.wrapping_add(1);
+        Ok(())
+    }
+
+    pub fn lighting_env_revision(&self) -> u64 {
+        self.lighting_env_revision
     }
 
     pub fn set_instanced_frame(
@@ -1131,6 +1169,9 @@ impl MeshPipeline {
             instancing: None,
             instanced_frame: None,
             instanced_revision: 0,
+            lighting_env: None,
+            lighting_env_frame: None,
+            lighting_env_revision: 0,
             last_stats: None,
             color_pipeline,
             shadow_pipeline,
@@ -1195,6 +1236,21 @@ impl MeshPipeline {
         shadows: bool,
     ) -> Render3dStats {
         if instances.is_empty() {
+            if let Some(frame) = self.lighting_env_frame.clone() {
+                if let Ok(stats) = self.render_lighting_env_with(
+                    device,
+                    queue,
+                    view,
+                    width,
+                    height,
+                    clear,
+                    camera_vp,
+                    store,
+                    &frame,
+                ) {
+                    return stats;
+                }
+            }
             if let Some((frame, ambient)) = self.instanced_frame.clone() {
                 if let Ok(stats) = self.render_instanced_with(
                     device,
@@ -1496,6 +1552,112 @@ impl MeshPipeline {
                 camera_vp,
                 light,
                 ambient,
+                store,
+                frame,
+                &self.uploads,
+            )
+            .map_err(|err| RendererError::ReportIo(err.to_string()))?;
+        self.last_stats = Some(stats.clone());
+        Ok(stats)
+    }
+
+    pub fn lighting_env_buffer_bytes(&self) -> u64 {
+        self.lighting_env
+            .as_ref()
+            .map_or(0, super::lighting_env::LightingEnvGpu::buffer_bytes)
+    }
+
+    pub fn clear_lighting_env(&mut self) {
+        self.lighting_env = None;
+        self.lighting_env_frame = None;
+        self.last_stats = None;
+        self.lighting_env_revision = self.lighting_env_revision.wrapping_add(1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_lighting_env(
+        &mut self,
+        gpu: &GpuDevice,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        clear: [f32; 4],
+        camera_vp: &Mat4,
+        store: &MeshStore,
+        frame: &super::lighting_env::LightingEnvFrame,
+    ) -> Result<Render3dStats, RendererError> {
+        if self.device_ordinal != Some(gpu.token().ordinal) {
+            return Err(RendererError::ResourceReleased {
+                key: "foreign lighting_env device epoch".into(),
+            });
+        }
+        self.render_lighting_env_with(
+            gpu.device(),
+            gpu.queue(),
+            view,
+            width,
+            height,
+            clear,
+            camera_vp,
+            store,
+            frame,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_lighting_env_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        clear: [f32; 4],
+        camera_vp: &Mat4,
+        store: &MeshStore,
+        frame: &super::lighting_env::LightingEnvFrame,
+    ) -> Result<Render3dStats, RendererError> {
+        let depth_view = match &self.depth {
+            Some((w, h, view)) if *w == width && *h == height => view.clone(),
+            _ => {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("agp3d depth"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Depth32Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                self.depth = Some((width, height, view.clone()));
+                view
+            }
+        };
+        let lighting_env = match self.lighting_env.as_mut() {
+            Some(le) => le,
+            None => {
+                let gpu_le = super::lighting_env::LightingEnvGpu::new(
+                    device,
+                    self.target_format,
+                    &self.texture_layout,
+                )?;
+                self.lighting_env.insert(gpu_le)
+            }
+        };
+        let stats = lighting_env
+            .render(
+                device,
+                queue,
+                view,
+                &depth_view,
+                clear,
+                camera_vp,
                 store,
                 frame,
                 &self.uploads,

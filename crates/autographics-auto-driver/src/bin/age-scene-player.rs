@@ -4,15 +4,18 @@ use std::path::PathBuf;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
+use autographics_auto_driver::lighting_env_scene::LightingEnvSession;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
 #[cfg(windows)]
 use autographics_auto_driver::scene_asset::SceneAssetProfile;
 use autographics_auto_driver::scene_asset::{PreparedSceneAsset, SceneAssetSession};
 use glam::{Mat4, Vec3};
 
+const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
+
 fn default_instancing_view_proj() -> Mat4 {
     Camera3d {
-        eye: Vec3::new(0.0, 4.0, 10.0),
+        eye: DEFAULT_EYE,
         target: Vec3::ZERO,
         up: Vec3::Y,
         projection: Projection::Perspective {
@@ -54,14 +57,15 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
     let pbr = options.first().is_some_and(|arg| arg == "--pbr");
     let clips = options.first().is_some_and(|arg| arg == "--clips");
     let instancing = options.first().is_some_and(|arg| arg == "--instancing");
-    let options = &options[usize::from(pbr || clips || instancing)..];
+    let lighting_env = options.first().is_some_and(|arg| arg == "--lighting-env");
+    let options = &options[usize::from(pbr || clips || instancing || lighting_env)..];
     enum BackendInput {
         Ac { prebuilt: bool, directory: PathBuf },
         A2r { prebuilt: bool, directory: PathBuf },
@@ -110,7 +114,7 @@ fn run() -> Result<(), String> {
                     .ok_or("scene action argument must be UTF-8")?;
                 actions.push(Action::Send(value));
             }
-            Some(name @ ("--tick" | "--step")) if clips || instancing => {
+            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env => {
                 let value = value
                     .to_str()
                     .ok_or("scene action argument must be UTF-8")?;
@@ -131,6 +135,42 @@ fn run() -> Result<(), String> {
     }
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
+
+    if lighting_env {
+        if backend_input.is_some() {
+            return Err(
+                "lighting-env.backend-unsupported: W1-2 --lighting-env currently supports AV backend; AC/A2R parity lands at Wave 1 closing gate"
+                    .into(),
+            );
+        }
+        let modules = load_instancing_modules(&project)?;
+        let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
+        let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
+        let mut scene = LightingEnvSession::mount(
+            &mut runtime,
+            &modules,
+            "main",
+            [480.0, 320.0],
+            DEFAULT_EYE,
+            default_instancing_view_proj(),
+        )?;
+        for action in actions {
+            match action {
+                Action::Send(message) => scene.send(&mut runtime, message)?,
+                Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
+                Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
+            }
+        }
+        return finish_av_scene_player(
+            &mut runtime,
+            scene.surface(),
+            scene.mesh_uploads(),
+            "lighting-env",
+            &output,
+            stats_json.as_ref(),
+            |rt| scene.close(rt),
+        );
+    }
 
     if instancing {
         if backend_input.is_some() {
@@ -156,35 +196,15 @@ fn run() -> Result<(), String> {
                 Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
             }
         }
-        runtime
-            .frame(None, &Default::default())
-            .map_err(|error| error.to_string())?;
-        let stats = scene.stats(&runtime).unwrap_or_default();
-        let mesh_uploads = scene.mesh_uploads();
-        let (digest, png, width, height) = runtime
-            .capture(scene.surface(), "procedural-instancing")
-            .ok_or("procedural-instancing.capture: frame readback failed")?;
-        fs::write(&output, png).map_err(|error| format!("{}: {error}", output.display()))?;
-        if let Some(stats_path) = &stats_json {
-            let payload = serde_json::json!({
-                "draw_calls": stats.draw_calls,
-                "instances": stats.instances,
-                "mesh_uploads": mesh_uploads,
-            });
-            let json_text =
-                serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
-            fs::write(stats_path, json_text)
-                .map_err(|error| format!("{}: {error}", stats_path.display()))?;
-        }
-        scene.close(&mut runtime)?;
-        println!(
-            "{width}x{height} {digest} {} backend=av draw_calls={} instances={} mesh_uploads={}",
-            output.display(),
-            stats.draw_calls,
-            stats.instances,
-            mesh_uploads,
+        return finish_av_scene_player(
+            &mut runtime,
+            scene.surface(),
+            scene.mesh_uploads(),
+            "procedural-instancing",
+            &output,
+            stats_json.as_ref(),
+            |rt| scene.close(rt),
         );
-        return Ok(());
     }
 
     #[cfg(not(windows))]
@@ -308,6 +328,45 @@ fn run() -> Result<(), String> {
     } else {
         println!("{width}x{height} {digest} {} backend={backend}", output.display());
     }
+    Ok(())
+}
+
+fn finish_av_scene_player(
+    runtime: &mut SurfaceRuntime,
+    surface: agp::core::composition::SurfaceId,
+    mesh_uploads: u64,
+    label: &str,
+    output: &PathBuf,
+    stats_json: Option<&PathBuf>,
+    close_fn: impl FnOnce(&mut SurfaceRuntime) -> Result<(), String>,
+) -> Result<(), String> {
+    runtime
+        .frame(None, &Default::default())
+        .map_err(|error| error.to_string())?;
+    let stats = runtime.last_scene_stats(surface).unwrap_or_default();
+    let (digest, png, width, height) = runtime
+        .capture(surface, label)
+        .ok_or_else(|| format!("{label}.capture: frame readback failed"))?;
+    fs::write(output, png).map_err(|error| format!("{}: {error}", output.display()))?;
+    if let Some(stats_path) = stats_json {
+        let payload = serde_json::json!({
+            "draw_calls": stats.draw_calls,
+            "instances": stats.instances,
+            "mesh_uploads": mesh_uploads,
+        });
+        let json_text =
+            serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
+        fs::write(stats_path, json_text)
+            .map_err(|error| format!("{}: {error}", stats_path.display()))?;
+    }
+    close_fn(runtime)?;
+    println!(
+        "{width}x{height} {digest} {} backend=av draw_calls={} instances={} mesh_uploads={}",
+        output.display(),
+        stats.draw_calls,
+        stats.instances,
+        mesh_uploads,
+    );
     Ok(())
 }
 

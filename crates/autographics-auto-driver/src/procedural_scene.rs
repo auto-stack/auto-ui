@@ -360,7 +360,7 @@ fn opt_seg(v: Option<i32>, default: u32) -> Result<u32, String> {
     }
 }
 
-fn spec_from_observed(obs: &ObservedPrimitiveSpec) -> Result<PrimitiveSpec, String> {
+pub(crate) fn spec_from_observed(obs: &ObservedPrimitiveSpec) -> Result<PrimitiveSpec, String> {
     let kind = match obs.kind.as_str() {
         "box" => PrimitiveKind::Box {
             width: obs.width.unwrap_or(1.0),

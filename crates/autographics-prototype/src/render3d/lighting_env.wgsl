@@ -1,0 +1,313 @@
+struct DirLightGpu {
+    dir: vec4<f32>,
+    color_energy: vec4<f32>,
+};
+
+struct PointLightGpu {
+    pos_dist: vec4<f32>,
+    color_energy: vec4<f32>,
+    extra: vec4<f32>,
+};
+
+struct SpotLightGpu {
+    pos_dist: vec4<f32>,
+    dir_cos_inner: vec4<f32>,
+    color_energy: vec4<f32>,
+    extra: vec4<f32>,
+};
+
+struct LightingEnvUniform {
+    vp: mat4x4<f32>,
+    eye_pos: vec4<f32>,
+    counts: vec4<u32>,
+    hemi_sky_energy: vec4<f32>,
+    hemi_ground: vec4<f32>,
+    env_params: vec4<f32>,
+    env_sky: vec4<f32>,
+    env_horizon: vec4<f32>,
+    env_ground: vec4<f32>,
+    fog_color_mode: vec4<f32>,
+    fog_params: vec4<f32>,
+    sky_sun_turbidity: vec4<f32>,
+    sky_scatter: vec4<f32>,
+    dirs: array<DirLightGpu, 4>,
+    points: array<PointLightGpu, 16>,
+    spots: array<SpotLightGpu, 8>,
+};
+
+struct GpuLitInstance {
+    model: mat4x4<f32>,
+    color: vec4<f32>,
+    pbr: vec4<f32>,
+    emissive: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> scene: LightingEnvUniform;
+@group(0) @binding(1) var<storage, read> instances: array<GpuLitInstance>;
+
+@group(1) @binding(0) var mesh_tex: texture_2d<f32>;
+@group(1) @binding(1) var mesh_sampler: sampler;
+
+struct VertexOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) world_pos: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) pbr: vec4<f32>,
+    @location(4) emissive: vec4<f32>,
+    @location(5) uv: vec2<f32>,
+};
+
+fn safe_unit(v: vec3<f32>) -> vec3<f32> {
+    let m = max(max(abs(v.x), abs(v.y)), abs(v.z));
+    if m > 0.0 {
+        let s = v / m;
+        return s * inverseSqrt(dot(s, s));
+    }
+    return vec3<f32>(0.0);
+}
+
+fn transform_normal(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    let c0 = model[0].xyz;
+    let c1 = model[1].xyz;
+    let c2 = model[2].xyz;
+    let adj0 = cross(c1, c2);
+    let adj1 = cross(c2, c0);
+    let adj2 = cross(c0, c1);
+    let det = dot(c0, adj0);
+    let sign = select(-1.0, 1.0, det >= 0.0);
+    let normal_mat = mat3x3<f32>(adj0, adj1, adj2);
+    return safe_unit((normal_mat * n) * sign);
+}
+
+fn lit_vertex(
+    ii: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    vert_color: vec4<f32>,
+    uv: vec2<f32>,
+) -> VertexOut {
+    let inst = instances[ii];
+    let world = inst.model * vec4<f32>(position, 1.0);
+    return VertexOut(
+        scene.vp * world,
+        transform_normal(inst.model, normal),
+        world.xyz,
+        inst.color * vert_color,
+        inst.pbr,
+        inst.emissive,
+        uv,
+    );
+}
+
+@vertex
+fn vs_plain(
+    @builtin(instance_index) ii: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) vert_color: vec4<f32>,
+) -> VertexOut {
+    return lit_vertex(ii, position, normal, vert_color, vec2<f32>(0.0));
+}
+
+@vertex
+fn vs_textured(
+    @builtin(instance_index) ii: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) vert_color: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+) -> VertexOut {
+    return lit_vertex(ii, position, normal, vert_color, uv);
+}
+
+fn geometry_term(cosine: f32, a_squared: f32) -> f32 {
+    return 2.0 * cosine / max(cosine + sqrt(a_squared + (1.0 - a_squared) * cosine * cosine), 0.00001);
+}
+
+fn eval_direct_brdf(
+    base: vec3<f32>,
+    metallic: f32,
+    a_squared: f32,
+    f0: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    nv: f32,
+    l: vec3<f32>,
+    radiance: vec3<f32>,
+) -> vec3<f32> {
+    let pi = 3.141592653589793;
+    let nl = clamp(dot(n, l), 0.0, 1.0);
+    if nl <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let h = safe_unit(v + l);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let vh = clamp(dot(v, h), 0.0, 1.0);
+    let nh_sq = nh * nh;
+    let slope = (1.0 - nh_sq) + nh_sq * a_squared;
+    let dist_d = a_squared / max(pi * slope * slope, 0.000001);
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
+    let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * base / pi;
+    let geom = geometry_term(nv, a_squared) * geometry_term(nl, a_squared);
+    let specular = dist_d * geom * fresnel / max(4.0 * nv * nl, 0.000001);
+    return (diffuse + specular) * radiance * nl;
+}
+
+fn distance_attenuation(d: f32, distance_limit: f32, decay: f32) -> f32 {
+    var cutoff = 1.0;
+    if distance_limit > 0.0 {
+        let ratio = d / distance_limit;
+        let r2 = ratio * ratio;
+        let r4 = r2 * r2;
+        let w = clamp(1.0 - r4, 0.0, 1.0);
+        cutoff = w * w;
+    }
+    return cutoff / max(pow(max(d, 0.0001), decay), 0.0001);
+}
+
+fn sample_procedural_env(dir: vec3<f32>, kind: u32) -> vec3<f32> {
+    if kind == 1u {
+        // Procedural RoomEnvironment-style architectural light boxes
+        let base_room = vec3<f32>(0.18, 0.19, 0.21);
+        let ceil_box = smoothstep(0.45, 0.78, dir.y) * vec3<f32>(1.35, 1.32, 1.25);
+        let warm_box = smoothstep(0.55, 0.85, dot(dir, normalize(vec3<f32>(0.7, 0.3, 0.6))))
+            * vec3<f32>(1.05, 0.85, 0.65);
+        let cool_box = smoothstep(0.55, 0.85, dot(dir, normalize(vec3<f32>(-0.8, 0.25, 0.4))))
+            * vec3<f32>(0.45, 0.68, 0.98);
+        return base_room + ceil_box + warm_box + cool_box;
+    } else if kind == 2u {
+        // Sky dome reflection
+        let up_t = smoothstep(-0.15, 0.65, dir.y);
+        let base_grad = mix(scene.env_ground.rgb, mix(scene.env_horizon.rgb, scene.env_sky.rgb, smoothstep(0.0, 0.55, max(dir.y, 0.0))), up_t);
+        let sun_dot = max(dot(dir, safe_unit(scene.sky_sun_turbidity.xyz)), 0.0);
+        let sun_glint = pow(sun_dot, 32.0) * vec3<f32>(1.6, 1.35, 1.05);
+        return base_grad + sun_glint;
+    } else if kind == 3u {
+        // 3-point studio dome
+        let up_t = smoothstep(-0.25, 0.75, dir.y);
+        let grad = mix(scene.env_ground.rgb, mix(scene.env_horizon.rgb, scene.env_sky.rgb, up_t), smoothstep(-0.2, 0.25, dir.y));
+        let rim = smoothstep(0.6, 0.92, dot(dir, normalize(vec3<f32>(0.5, 0.65, -0.55)))) * vec3<f32>(1.15, 1.15, 1.2);
+        return grad + rim;
+    }
+    return vec3<f32>(0.0);
+}
+
+fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
+    let n = safe_unit(in.normal) * select(-1.0, 1.0, front);
+    let v = safe_unit(scene.eye_pos.xyz - in.world_pos);
+    let nv = clamp(dot(n, v), 0.0, 1.0);
+    let base = in.color.rgb * texel;
+    let metallic = clamp(in.pbr.x, 0.0, 1.0);
+    let roughness = clamp(in.pbr.y, 0.04, 1.0);
+    let a = roughness * roughness;
+    let a_squared = a * a;
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+
+    var linear = in.emissive.rgb;
+
+    // 1. HemisphereLight diffuse irradiance
+    if scene.counts.w != 0u {
+        let hemi_w = clamp(0.5 * n.y + 0.5, 0.0, 1.0);
+        let hemi_irr = mix(scene.hemi_ground.rgb, scene.hemi_sky_energy.rgb, hemi_w) * scene.hemi_sky_energy.w;
+        linear += (1.0 - metallic) * base * hemi_irr;
+    }
+
+    // 2. DirectionalLights
+    let dir_count = min(scene.counts.x, 4u);
+    for (var i = 0u; i < dir_count; i += 1u) {
+        let dl = scene.dirs[i];
+        let l = safe_unit(dl.dir.xyz);
+        let rad = dl.color_energy.rgb * dl.color_energy.a;
+        linear += eval_direct_brdf(base, metallic, a_squared, f0, n, v, nv, l, rad);
+    }
+
+    // 3. PointLights
+    let pt_count = min(scene.counts.y, 16u);
+    for (var i = 0u; i < pt_count; i += 1u) {
+        let pl = scene.points[i];
+        let to_l = pl.pos_dist.xyz - in.world_pos;
+        let d = length(to_l);
+        if d > 0.00001 {
+            let l = to_l / d;
+            let atten = distance_attenuation(d, pl.pos_dist.w, pl.extra.x);
+            let rad = pl.color_energy.rgb * (pl.color_energy.a * atten);
+            linear += eval_direct_brdf(base, metallic, a_squared, f0, n, v, nv, l, rad);
+        }
+    }
+
+    // 4. SpotLights
+    let sp_count = min(scene.counts.z, 8u);
+    for (var i = 0u; i < sp_count; i += 1u) {
+        let sl = scene.spots[i];
+        let to_l = sl.pos_dist.xyz - in.world_pos;
+        let d = length(to_l);
+        if d > 0.00001 {
+            let l = to_l / d;
+            let cos_theta = dot(-l, safe_unit(sl.dir_cos_inner.xyz));
+            let cos_inner = sl.dir_cos_inner.w;
+            let cos_outer = sl.extra.y;
+            var spot_atten = 0.0;
+            if cos_inner > cos_outer + 0.00001 {
+                spot_atten = smoothstep(cos_outer, cos_inner, cos_theta);
+            } else {
+                spot_atten = select(0.0, 1.0, cos_theta >= cos_outer);
+            }
+            if spot_atten > 0.0 {
+                let atten = distance_attenuation(d, sl.pos_dist.w, sl.extra.x) * spot_atten;
+                let rad = sl.color_energy.rgb * (sl.color_energy.a * atten);
+                linear += eval_direct_brdf(base, metallic, a_squared, f0, n, v, nv, l, rad);
+            }
+        }
+    }
+
+    // 5. Analytical procedural IBL (envLight)
+    let env_kind = u32(scene.env_params.x + 0.5);
+    if env_kind > 0u && scene.env_params.y > 0.0 {
+        let refl = reflect(-v, n);
+        let env_diff = sample_procedural_env(n, env_kind);
+        let env_sharp = sample_procedural_env(refl, env_kind);
+        let env_spec = mix(env_sharp, env_diff, a);
+        let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
+        let ibl_diff = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * base * env_diff;
+        let ibl_spec = f_env * env_spec * (1.0 - 0.55 * roughness);
+        linear += (ibl_diff + ibl_spec) * scene.env_params.y;
+    }
+
+    // If no directional/point/spot/hemi/env lights are active, keep soft default ambient so objects remain visible
+    if scene.counts.x == 0u && scene.counts.y == 0u && scene.counts.z == 0u && scene.counts.w == 0u && env_kind == 0u {
+        linear += base * vec3<f32>(0.22, 0.24, 0.28);
+    }
+
+    // 6. Fog (1 = Linear, 2 = Exp2, 3 = Height)
+    let fog_mode = u32(scene.fog_color_mode.w + 0.5);
+    if fog_mode > 0u {
+        let dist = length(scene.eye_pos.xyz - in.world_pos);
+        var fog_factor = 0.0;
+        if fog_mode == 1u {
+            fog_factor = clamp((dist - scene.fog_params.x) / max(scene.fog_params.y - scene.fog_params.x, 0.0001), 0.0, 1.0);
+        } else if fog_mode == 2u {
+            let density = scene.fog_params.z;
+            fog_factor = 1.0 - exp(-(density * dist) * (density * dist));
+        } else if fog_mode == 3u {
+            let density = scene.fog_params.z;
+            let dist_f = 1.0 - exp(-(density * dist) * (density * dist));
+            let height_f = clamp((scene.fog_params.y - in.world_pos.y) / max(scene.fog_params.y - scene.fog_params.x, 0.0001), 0.0, 1.0);
+            fog_factor = dist_f * height_f;
+        }
+        linear = mix(linear, scene.fog_color_mode.rgb, clamp(fog_factor, 0.0, 1.0));
+    }
+
+    return vec4<f32>(linear, in.color.a);
+}
+
+@fragment
+fn fs_plain(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return shade(in, front, vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_textured(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let texel = textureSample(mesh_tex, mesh_sampler, in.uv).rgb;
+    return shade(in, front, texel);
+}

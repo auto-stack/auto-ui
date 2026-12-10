@@ -12,6 +12,7 @@ pub mod collision;
 pub mod editor_grid;
 pub mod instancing;
 pub mod light;
+pub mod lighting_env;
 pub mod pbr;
 pub mod pipeline;
 pub mod procedural;
@@ -24,6 +25,11 @@ pub use instancing::{
     MAX_SURFACE_INSTANCES,
 };
 pub use light::{LightError, LightParams, shadow_vp_look_at, AMBIENT};
+pub use lighting_env::{
+    DirLightDef, EnvLightDef, EnvLightKind, FogDef, FogMode, HemisphereLightDef,
+    InstancedLitBatch, InstancedLitItem, LightingEnvError, LightingEnvFrame, PointLightDef, SkyDef,
+    SpotLightDef, MAX_DIR_LIGHTS, MAX_POINT_LIGHTS, MAX_SPOT_LIGHTS,
+};
 pub use pipeline::{sample_light, LightDef, MeshInstance, MeshPipeline, MeshStore, Render3dStats};
 pub use procedural::{
     cylinder_mesh, generate_primitive, ground_mesh, PrimitiveKind, PrimitiveSpec, ProceduralError,

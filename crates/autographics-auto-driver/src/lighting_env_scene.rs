@@ -1,0 +1,515 @@
+//! Mount checked `age3d.lighting-env.v1` + `age3d.procedural-instancing.v1`
+//! scenes through the shared 3D surface runtime and GPU LightingEnv pipeline.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ace_av::age_package::{observe_lighting_env, ExecLimits, ObservedLightingEnvScene};
+use ace_core::source::age_component::ScenarioOp;
+use ace_core::source::age_package::AgePackageCompilation;
+use agp::assets::ModelData;
+use agp::core::composition::{SurfaceId, ViewId};
+use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
+use agp::render3d::lighting_env::{
+    DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch, InstancedLitItem,
+    LightingEnvFrame, PointLightDef, SkyDef, SpotLightDef,
+};
+use agp::render3d::pipeline::{MeshPipeline, MeshStore, Render3dStats};
+use agp::render3d::procedural::generate_primitive;
+use agp::render3d::{Camera3d, Projection};
+use agp::renderer::target::OffscreenTarget;
+use glam::{EulerRot, Mat4, Quat, Vec3};
+
+use crate::age_session::AgeSession;
+use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
+
+#[derive(Clone)]
+struct ProjectedLightingEnv {
+    models: BTreeMap<(String, String), ModelData>,
+    frame: LightingEnvFrame,
+    view_proj: Mat4,
+}
+
+/// CPU-validated lighting-env scene candidate awaiting atomic publication onto a
+/// live `LightingEnvSession`. Dropping it leaves GPU state untouched.
+pub struct LightingEnvCandidate {
+    owner: u64,
+    generation: u64,
+    modules: Vec<(String, String)>,
+    entry: String,
+    compiled: AgePackageCompilation,
+    projected: ProjectedLightingEnv,
+}
+
+pub struct LightingEnvSession {
+    session: AgeSession,
+    surface: SurfaceId,
+    view: ViewId,
+    generation: u64,
+    device: u64,
+    elapsed: f32,
+    mesh_uploads: u64,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+    current: ProjectedLightingEnv,
+}
+
+impl LightingEnvSession {
+    pub fn mount(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let session = AgeSession::open_lighting_env_modules(modules, entry).map_err(join)?;
+        let projected = project(session.compiled(), None, pixels, default_eye, default_vp)?;
+        let gpu = runtime.gpu();
+        let device = gpu.token().ordinal;
+
+        let mut store = MeshStore::default();
+        let before_rewrites = store.uploads.snapshot().buffer_rewrites;
+        for model in projected.models.values() {
+            store
+                .get_or_upload_scene(gpu, model, 0)
+                .map_err(|error| error.to_string())?;
+        }
+        let after_rewrites = store.uploads.snapshot().buffer_rewrites;
+        let mesh_uploads = (after_rewrites.saturating_sub(before_rewrites) / 2) as u64;
+
+        let mut mesh = MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
+            .map_err(|error| error.to_string())?;
+        mesh.set_lighting_env_frame(gpu, Some(projected.frame.clone()))
+            .map_err(|error| error.to_string())?;
+
+        let content = Scene3dContent {
+            screen_overlay: None,
+            text_overlay: None,
+            hud_overlay: None,
+            mesh,
+            store,
+            instances: Vec::new(),
+            sky: DEFAULT_SKY,
+            view_proj: projected.view_proj,
+        };
+        let surface = runtime
+            .add_surface(pixels, SurfaceContent::Scene3d(Box::new(content)))
+            .map_err(|error| error.to_string())?;
+        let view = match runtime.add_view(surface, true) {
+            Ok(view) => view,
+            Err(error) => {
+                runtime
+                    .drop_surface(surface)
+                    .map_err(|e| e.to_string())?;
+                return Err(error.to_string());
+            }
+        };
+
+        Ok(Self {
+            session,
+            surface,
+            view,
+            generation: 0,
+            device,
+            elapsed: 0.0,
+            mesh_uploads,
+            pixels,
+            default_eye,
+            default_vp,
+            current: projected,
+        })
+    }
+
+    pub fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    pub fn view(&self) -> ViewId {
+        self.view
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn mesh_uploads(&self) -> u64 {
+        self.mesh_uploads
+    }
+
+    pub fn elapsed(&self) -> f32 {
+        self.elapsed
+    }
+
+    pub fn stats(&self, runtime: &SurfaceRuntime) -> Option<Render3dStats> {
+        runtime.last_scene_stats(self.surface)
+    }
+
+    pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        let elapsed = self.elapsed;
+        let time_override = (elapsed > 0.0).then_some(elapsed);
+        let pixels = self.pixels;
+        let default_eye = self.default_eye;
+        let default_vp = self.default_vp;
+        let (_, (projected, uploads)) = self
+            .session
+            .schedule_checked(
+                vec![ScenarioOp::Send {
+                    instance: 0,
+                    msg: message.into(),
+                }],
+                |compiled| {
+                    let candidate = project(compiled, time_override, pixels, default_eye, default_vp)
+                        .map_err(|e| vec![e])?;
+                    let uploads = publish(runtime, self.surface, &candidate).map_err(|e| vec![e])?;
+                    Ok((candidate, uploads))
+                },
+            )
+            .map_err(join)?;
+        self.current = projected;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
+    pub fn advance(&mut self, runtime: &mut SurfaceRuntime, seconds: f32) -> Result<(), String> {
+        self.tick(runtime, seconds)
+    }
+
+    pub fn step(&mut self, runtime: &mut SurfaceRuntime, seconds: f32) -> Result<(), String> {
+        self.tick(runtime, seconds)
+    }
+
+    fn tick(&mut self, runtime: &mut SurfaceRuntime, seconds: f32) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
+        }
+        if seconds == 0.0 {
+            return Ok(());
+        }
+        let next_elapsed = self.elapsed + seconds;
+        if !next_elapsed.is_finite() {
+            return Err("invalid: lighting-env elapsed time overflow".into());
+        }
+        let candidate = project(
+            self.session.compiled(),
+            Some(next_elapsed),
+            self.pixels,
+            self.default_eye,
+            self.default_vp,
+        )?;
+        let uploads = publish(runtime, self.surface, &candidate)?;
+        self.current = candidate;
+        self.elapsed = next_elapsed;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
+    pub fn stage_update(
+        &self,
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<LightingEnvCandidate, String> {
+        if self.session.is_stopped() {
+            return Err("lighting-env.stopped: this scene is closed".into());
+        }
+        let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
+        let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
+        let projected = project(
+            &compiled,
+            time_override,
+            self.pixels,
+            self.default_eye,
+            self.default_vp,
+        )?;
+        Ok(LightingEnvCandidate {
+            owner: self.session.pid(),
+            generation: self.generation,
+            modules: modules.to_vec(),
+            entry: entry.to_owned(),
+            compiled,
+            projected,
+        })
+    }
+
+    pub fn publish_update(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        candidate: LightingEnvCandidate,
+    ) -> Result<(), String> {
+        if candidate.owner != self.session.pid() || candidate.generation != self.generation {
+            return Err("lighting-env.stale-candidate: owner or generation changed".into());
+        }
+        let next = self.next_generation(runtime)?;
+        let uploads = publish(runtime, self.surface, &candidate.projected)?;
+        self.session
+            .commit_modules(candidate.modules, candidate.entry, candidate.compiled)
+            .map_err(join)?;
+        self.current = candidate.projected;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
+    pub fn close(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        self.check_device(runtime)?;
+        self.session.stop_checked(|| {
+            runtime
+                .drop_viewed_surface(self.view)
+                .map_err(|error| error.to_string())
+        })?;
+        self.current.models.clear();
+        self.current.frame.batches.clear();
+        self.current.frame.total_instances = 0;
+        Ok(())
+    }
+
+    fn next_generation(&self, runtime: &SurfaceRuntime) -> Result<u64, String> {
+        self.check_device(runtime)?;
+        if self.session.is_stopped() {
+            return Err("lighting-env.stopped: this scene is closed".into());
+        }
+        self.generation
+            .checked_add(1)
+            .ok_or_else(|| "lighting-env.generation: exhausted".into())
+    }
+
+    fn check_device(&self, runtime: &SurfaceRuntime) -> Result<(), String> {
+        if runtime.gpu().token().ordinal != self.device {
+            return Err("lighting-env.device: scene belongs to another device epoch".into());
+        }
+        Ok(())
+    }
+}
+
+fn join(errors: Vec<String>) -> String {
+    errors.join("\n")
+}
+
+fn project(
+    compiled: &AgePackageCompilation,
+    time_override: Option<f32>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+) -> Result<ProjectedLightingEnv, String> {
+    let observed: ObservedLightingEnvScene =
+        observe_lighting_env(compiled, 0, 0, time_override, &ExecLimits::default())?
+            .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
+
+    let mut models = BTreeMap::new();
+    let mut batches = Vec::new();
+
+    if let Some(proc_scene) = &observed.procedural {
+        for prim in &proc_scene.primitives {
+            let spec = spec_from_observed(&prim.spec)?;
+            let model = generate_primitive(&spec).map_err(|e| e.to_string())?;
+            let key = (model.source_sha256.clone(), model.meshes[0].name.clone());
+            models.entry(key.clone()).or_insert(model);
+
+            let rot = Quat::from_euler(
+                EulerRot::XYZ,
+                prim.rotation[0],
+                prim.rotation[1],
+                prim.rotation[2],
+            );
+            let matrix = Mat4::from_scale_rotation_translation(
+                Vec3::from_array(prim.scale),
+                rot,
+                Vec3::from_array(prim.position),
+            );
+            let item = InstancedLitItem::admit(
+                matrix,
+                [prim.color[0], prim.color[1], prim.color[2], 1.0],
+                prim.metallic,
+                prim.roughness,
+                prim.emissive,
+            )
+            .map_err(|e| e.to_string())?;
+            batches.push(InstancedLitBatch::admit(key, vec![item]).map_err(|e| e.to_string())?);
+        }
+
+        for inst in &proc_scene.instanced {
+            let spec = spec_from_observed(&inst.spec)?;
+            let model = generate_primitive(&spec).map_err(|e| e.to_string())?;
+            let key = (model.source_sha256.clone(), model.meshes[0].name.clone());
+            models.entry(key.clone()).or_insert(model);
+
+            let mut items = Vec::with_capacity(inst.count);
+            for (m_cols, c) in inst.transforms.iter().zip(inst.colors.iter()) {
+                let mat = Mat4::from_cols_array(m_cols);
+                items.push(
+                    InstancedLitItem::admit(
+                        mat,
+                        [c[0], c[1], c[2], 1.0],
+                        inst.metallic,
+                        inst.roughness,
+                        inst.emissive,
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+            }
+            batches.push(InstancedLitBatch::admit(key, items).map_err(|e| e.to_string())?);
+        }
+    }
+
+    let (eye_pos, view_proj) = if let Some(cam) = &observed.camera {
+        let eye = Vec3::from_array(cam.eye);
+        let target = Vec3::from_array(cam.target);
+        let aspect = (pixels[0].max(1.0)) / (pixels[1].max(1.0));
+        let vp = Camera3d {
+            eye,
+            target,
+            up: Vec3::Y,
+            projection: Projection::Perspective {
+                fov_y_deg: cam.fov,
+                aspect,
+                near: 0.1,
+                far: 200.0,
+            },
+        }
+        .view_proj();
+        (eye, vp)
+    } else {
+        (default_eye, default_vp)
+    };
+
+    let hemisphere = observed
+        .hemisphere
+        .as_ref()
+        .map(|h| HemisphereLightDef::admit(h.sky_color, h.ground_color, h.energy))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
+    let directionals = observed
+        .directionals
+        .iter()
+        .map(|d| DirLightDef::admit(d.direction, d.color, d.energy))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let points = observed
+        .points
+        .iter()
+        .map(|p| PointLightDef::admit(p.position, p.color, p.energy, p.distance, p.decay))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let spots = observed
+        .spots
+        .iter()
+        .map(|s| {
+            SpotLightDef::admit(
+                s.position,
+                s.target,
+                s.color,
+                s.energy,
+                s.distance,
+                s.decay,
+                s.angle,
+                s.penumbra,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let sky = observed
+        .sky
+        .as_ref()
+        .map(|s| {
+            SkyDef::admit(
+                s.sun_direction,
+                s.turbidity,
+                s.rayleigh,
+                s.mie_coefficient,
+                s.mie_directional_g,
+                s.exposure,
+            )
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
+    let env = observed
+        .env
+        .as_ref()
+        .map(|e| {
+            EnvLightDef::admit(
+                &e.kind,
+                e.intensity,
+                e.sky_color,
+                e.horizon_color,
+                e.ground_color,
+            )
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
+    let fog = observed
+        .fog
+        .as_ref()
+        .map(|f| {
+            FogDef::admit(
+                &f.mode,
+                f.color,
+                f.near,
+                f.far,
+                f.density,
+                f.height_min,
+                f.height_max,
+            )
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
+    let frame = LightingEnvFrame::admit(
+        eye_pos,
+        Some(view_proj),
+        hemisphere,
+        directionals,
+        points,
+        spots,
+        sky,
+        env,
+        fog,
+        batches,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(ProjectedLightingEnv {
+        models,
+        frame,
+        view_proj,
+    })
+}
+
+fn publish(
+    runtime: &mut SurfaceRuntime,
+    surface: SurfaceId,
+    candidate: &ProjectedLightingEnv,
+) -> Result<u64, String> {
+    runtime
+        .with_scene3d_mut(surface, |scene, gpu| {
+            let mut next_store = scene.store.staged();
+            let before_rewrites = next_store.uploads.snapshot().buffer_rewrites;
+            let mut active_shas = BTreeSet::new();
+            for ((sha, _), model) in &candidate.models {
+                active_shas.insert(sha.as_str());
+                next_store
+                    .get_or_upload_scene(gpu, model, 0)
+                    .map_err(|error| error.to_string())?;
+            }
+            let after_rewrites = next_store.uploads.snapshot().buffer_rewrites;
+            next_store.retain_models(|sha| active_shas.contains(sha));
+            scene
+                .mesh
+                .set_lighting_env_frame(gpu, Some(candidate.frame.clone()))
+                .map_err(|error| error.to_string())?;
+            scene.view_proj = candidate.view_proj;
+            scene.store = next_store;
+            Ok::<_, String>((after_rewrites.saturating_sub(before_rewrites) / 2) as u64)
+        })
+        .ok_or("lighting-env.surface: missing 3D surface")?
+}

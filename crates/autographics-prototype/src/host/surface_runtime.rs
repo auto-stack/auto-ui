@@ -1685,6 +1685,10 @@ fn scene_fingerprint(scene: &Scene3dContent) -> u64 {
     if inst_revision != 0 {
         inst_revision.hash(&mut hasher);
     }
+    let le_revision = scene.mesh.lighting_env_revision();
+    if le_revision != 0 {
+        le_revision.hash(&mut hasher);
+    }
     for c in scene.view_proj.to_cols_array() {
         c.to_bits().hash(&mut hasher);
     }
