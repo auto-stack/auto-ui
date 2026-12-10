@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-179
-status: executing
+status: reviewed
 feature_name: Native Rust Future 等待与子组件实例回调
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 1
+current_step: 4
 total_steps: 5
 depends_on: []
 supersedes_spec_components: [docs/specs/runtime/component-and-store-instances.md]
@@ -64,9 +64,9 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 实施树 C:/Users/zhaop/.codex/worktrees/ui-179/auto-ui，分支 codex/ui-179-native-rust-waits-callbacks。AutoUI 主检出持活动计划。
 
 - [x] T-01 · work · 追踪 API 产物、等待语义及子组件生成入口；冻结两条最小复现，AC-01/02。
-- [ ] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
-- [ ] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
-- [ ] T-04 · review · 按 AC-03 复核。
+- [x] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
+- [x] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
+- [x] T-04 · review · 按 AC-03 复核。
 - [ ] T-05 · merge · 按 AC-04 落地。
 
 ## 9. 复审记录
@@ -81,6 +81,9 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 - 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `b3ec41bebe7c181eb8007867cbb25313cb917883`。合并 Route A 的 `.wait` 借用后端 i64 函数签名，前端 i32 调用和结果赋值失败。第二个调用位生成的消息可能与父组件声明重名。原有双端运行对照重放通过。T-02/03 重开，修复后复验 AC-01/02 和 SD-01。 [独立复审](../reviews/179-native-rust-waits-and-child-callbacks-r1.md)
 - 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `1ef4a680239b819913e430222bdc90570eab3e7a`。第一轮修复在 Windows 通过显式消息重名和合并 int 调用。名称预留仍早于隐式父消息推断，只读显式声明的回归因此遗漏了同一根因。第二轮将分配放到枚举发射前，覆盖显式、隐式消息和字段重名，随后双端重测。 [修复复审](../reviews/179-native-rust-waits-and-child-callbacks-repair1.md)
 - 2026-12-10 · stage: review · scope: final · outcome: needs_fix · revision r1 · commit `482f555b260f2074f424dc7a440050a44c76a732`。第二轮关闭显式/隐式消息冲突。新增真嵌套场景发现 App 投影字段在构造器被重复初始化。前两轮对照将编辑器直接放在 App，未覆盖组装到子面板的根态投影。第三轮纳入实际投影字段，并将隐式消息、自有字段和 App 投影字段合在同一个双端运行反例。 [嵌套字段复审](../reviews/179-native-rust-waits-and-child-callbacks-repair2.md)
+- 2026-12-10 · stage: work · outcome: execution_done · commit `e217f320c53079782d7d15fba889aa62ee30622f`。实际嵌套生成、完整编译、双回调与 split HTTP 各通过，另有真实合并标量委派调用返回 13。Windows 定向工具编译 42.123 s，嵌套生成和编译 3.045 / 29.412 s，回调、等待、合并标量运行分别 0.201、0.230、0.073 s。Linux 工具编译 186.649 s，嵌套生成和编译 28.254 / 127.807 s，运行 0.067、0.267、0.007 s。Linux 生成器组 76 过、2 个既有忽略，准备 166.400 s、运行 1.899 s。Windows 上一修复的 75 过为未受影响对照，第三轮采用直接生成品复测，新排队的重复构建在空等阶段取消。日志在计划 scope 的 `review179/{inherited-linux,targeted-windows}/`。
+
+- 2026-12-10 · stage: review · scope: final · outcome: pass · revision r1 · commit `e217f320c53079782d7d15fba889aa62ee30622f`。独立复放两端的三项运行证据，AC-01/02/03 和 SD-01 通过。AC-04 进入合入。 [独立终审](../reviews/179-native-rust-waits-and-child-callbacks.md)
 
 ## 10. 待澄清事项
 
