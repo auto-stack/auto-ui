@@ -18,7 +18,7 @@
 | [PLAN-170](archive/170-age-w1-ac-a2r-three-backend-parity.md) | AGE Wave 1 收口门（一）：W1-1..W1-3 AC / A2R 三端对齐与批函数 ABI 扩展（协同已归档 [age-examples/PLAN-036](../../../age-examples/docs/plans/archived/036-age-w1-closing-gate-track-b-and-three-backend.md) `cd45ff4`；`auto-lang` `344ca261d9`、`auto-ui` `a2948227`） | archived, 10/10 |
 | [PLAN-171](archive/171-age-3d-interactive-game-window.md) | AGE 3D 交互式桌面游戏窗口（`age-3d-window` `31c4548a`）与完整试玩游戏循环（协同已归档 [age-examples/PLAN-037](../../../age-examples/docs/plans/archived/037-neon-tunnel-runner-playable-window-polish.md) `521d22a`） | archived, 8/8 |
 | [PLAN-173](archive/173-age-3d-window-smooth-steering-and-multi-obstacles.md) | `age-3d-window`（`eddd059b`）持续线性转向、多型陨石碰撞与护眼配色升级（协同已归档 [age-examples/PLAN-038](../../../age-examples/docs/plans/archived/038-neon-tunnel-runner-gameplay-and-visual-overhaul.md) `5d6c369`） | archived, 8/8 |
-| [PLAN-174](174-age-3d-window-direct-exe-and-explosion-fx.md) | `age-3d-window` 零参数 `.exe` 直启与撞击爆炸播放支持（协同 [age-examples/PLAN-039](../../../age-examples/docs/plans/039-neon-tunnel-runner-explosion-fx-and-direct-exe.md)） | executing, 1/8 |
+| [PLAN-174](archive/174-age-3d-window-direct-exe-and-explosion-fx.md) | `age-3d-window`（`6f26bff3`）零参数 `.exe` 直启与撞击爆炸播放支持（协同已归档 [age-examples/PLAN-039](../../../age-examples/docs/plans/archived/039-neon-tunnel-runner-explosion-fx-and-direct-exe.md)） | archived, 8/8 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
