@@ -4,9 +4,9 @@ status: executing
 feature_name: Notes 原生 Rust 前端生成修复
 author: [codex]
 created_at: 2026-12-10
-updated_at: 2026-12-10
+updated_at: 2026-12-11
 plan_revision: 1
-current_step: 2
+current_step: 5
 total_steps: 7
 depends_on: [auto-ui/PLAN-179, auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -65,8 +65,8 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 
 - [x] T-01 · work · 双端诊断对账、路径和验证职责登记。
 - [x] T-02 · work · 字符串/JSON 内建及下标左值，AC-01。
-- [ ] T-03 · work · 文本输入、Store payload 和已声明 record，AC-01/02。
-- [ ] T-04 · work · API 记录、依赖、资源 wrapper 对接，AC-02。
+- [x] T-03 · work · 文本输入、Store payload 和已声明 record，AC-01/02。
+- [x] T-04 · work · API 记录、依赖、资源 wrapper 对接，AC-02。
 - [ ] T-05 · work · 双端最小复现、原生生成与同源产品门，AC-02。
 - [ ] T-06 · review · 独立复核，AC-03。
 - [ ] T-07 · merge · 落地并回填 OS-062，AC-03。
@@ -86,3 +86,7 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 ## 10. 待澄清事项
 
 Windows Vue 工厂生成和 ACE Upload 能力拆到实际的受检入口验证，保留完整产品回归条件。
+
+## 11. 固定输入消费证据
+
+使用 AutoUI `388c70e3`、AutoLang `cf671e6033` 和已修正本地依赖投影的 AutoMan `81f4537`，Windows 与 Linux 从干净检出生成并编译 Notes `565cb09`。Windows 同源 Vue 包也完成类型检查和打包。Windows ACE 上传拒绝仍影响产品回归。命令、产物哈希和环境验收记于 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)。
