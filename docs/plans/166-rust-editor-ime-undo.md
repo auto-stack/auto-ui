@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-166
-status: drafting
+status: executing
 feature_name: rust-editor-ime-undo
 author: [codex]
 created_at: 2026-12-10
@@ -59,7 +59,7 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 ## 8. 执行步骤
 
-有原生 TODO 工具时登记 T-01、T-02。后续使用 `D:/autostack/.wt/ui-166/auto-ui` 的计划树，分支 `plan-ui-166-dev`。
+使用 `C:/Users/zhaop/.codex/worktrees/ui-166/auto-ui` 的计划树，分支 `codex/ui-166`。
 
 - [ ] T-01 重放组件入口并冻结失败对照
   - owner_stage 为 work。用上述 AutoPub 既有用例和当前 AutoUI 版本对照，记录实际结果、精确代码位置及端点契约。关联 AC-01。
@@ -69,6 +69,8 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 ## 9. 复审记录
 
 2026-12-10 取号。stage 为 new，PLAN-166 r1，outcome 为 pass（草案就绪），next 为 T-01。产品实现及测试待执行。
+
+2026-12-10 开工。用户已授权实现并合入 PLAN-166，再用真实中文输入法复验 AutoPub 001、002、004。AutoUI 基线为 `ab552bd9`，AutoPub 消费基线为 `0b2db80`。以该组合中既有的 `ime_commit_should_be_undoable` 冻结失败对照。AutoUI 主检出已有其他任务的未提交内容，本次使用独立计划树。
 
 ## 10. 待澄清事项
 
