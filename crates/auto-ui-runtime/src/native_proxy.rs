@@ -576,6 +576,61 @@ pub fn native_json_for_tests(
     session.native_json(verb, target, body)
 }
 
+#[cfg(feature = "ace-bridge")]
+pub struct ExternalBridgeTestHandle {
+    tx: Option<mpsc::Sender<ProxyRequest>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(feature = "ace-bridge")]
+impl ExternalBridgeTestHandle {
+    pub fn send_for_tests(
+        &self,
+        method: &str,
+        path: &str,
+        reply: mpsc::Sender<(u16, String)>,
+    ) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (raw_tx, raw_rx) = mpsc::channel();
+        let _ = tx.send(ProxyRequest {
+            method: method.into(),
+            path: path.into(),
+            query: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            reply: raw_tx,
+        });
+        if let Ok(ProxyReply::Response { status, body, .. }) = raw_rx.recv() {
+            let _ = reply.send((status, String::from_utf8_lossy(&body).into_owned()));
+        }
+    }
+}
+
+#[cfg(feature = "ace-bridge")]
+impl Drop for ExternalBridgeTestHandle {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+#[cfg(feature = "ace-bridge")]
+pub fn spawn_external_bridge_for_tests(
+    spec: &SessionSpec,
+    has_call: fn(&str) -> bool,
+    call: fn(&str, &str) -> Result<String, String>,
+) -> std::io::Result<ExternalBridgeTestHandle> {
+    let handle = av_backend::spawn_external_bridge(spec, has_call, call)?;
+    Ok(ExternalBridgeTestHandle {
+        tx: Some(handle.tx),
+        join: handle.join,
+    })
+}
+
 fn file_nonce() -> std::io::Result<String> {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce)

@@ -34,7 +34,7 @@ pub fn create_card(title str) Card {
     let id int = nextid
     nextid = nextid + 1
     let card = Card { id: id, title: title, column: "todo" }
-    cards.push(card)
+    cards.push(Card { id: card.id, title: card.title.clone(), column: card.column.clone() })
     return card
 }
 
@@ -67,12 +67,12 @@ pub fn move_card(id int, column str) Card {
             // Build the updated card via a `let` ctor, then assign the bare
             // ident — avoids `return T{...}` and reassignment `x = T{...}`,
             // both of which a2r mis-handles.
-            let moved = Card { id: card.id, title: card.title, column: column }
-            new_cards.push(moved)
+            let moved = Card { id: card.id, title: card.title.clone(), column: column }
+            new_cards.push(Card { id: moved.id, title: moved.title.clone(), column: moved.column.clone() })
             result = moved
             ok = true
         } else {
-            let kept = Card { id: card.id, title: card.title, column: card.column }
+            let kept = Card { id: card.id, title: card.title.clone(), column: card.column.clone() }
             new_cards.push(kept)
         }
     }

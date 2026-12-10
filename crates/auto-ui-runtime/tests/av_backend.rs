@@ -109,3 +109,151 @@ pub fn job(job_info Job) int { return job_info.amount }
     );
     proxy.remove_app("av-test").unwrap().join().unwrap();
 }
+
+#[test]
+fn external_bridge_dispatches_host_calls_without_compiling_legacy_bodies() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    // Uncompilable legacy ACE body must not break external-bridge startup because
+    // only ApiExtractor routes are parsed.
+    std::fs::write(
+        &api,
+        r#"
+#[api(method = "GET", path = "/api/fetchModulesRaw")]
+pub fn fetchModulesRaw() str {
+    let t = http.get_json("http://127.0.0.1:17701/api/modules")
+    return t
+}
+#[api(method = "GET", path = "/api/unregistered")]
+pub fn unregistered() str {
+    return ""
+}
+"#,
+    )
+    .unwrap();
+    let spec = SessionSpec {
+        app_id: "ext-test".into(),
+        back_entry: api,
+    };
+    fn mock_has(name: &str) -> bool {
+        name == "fetchModulesRaw"
+    }
+    fn mock_call(name: &str, args: &str) -> Result<String, String> {
+        Ok(format!(r#"{{"called":"{name}","args":{args}}}"#))
+    }
+    let handle =
+        auto_ui_runtime::native_proxy::spawn_external_bridge_for_tests(&spec, mock_has, mock_call)
+            .expect("external bridge spawns");
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    handle.send_for_tests("GET", "/api/fetchModulesRaw", reply_tx);
+    let reply = reply_rx.recv().unwrap();
+    assert_eq!(reply, (200, r#"{"called":"fetchModulesRaw","args":{}}"#.to_string()));
+    let (reply_tx2, reply_rx2) = std::sync::mpsc::channel();
+    handle.send_for_tests("GET", "/api/unregistered", reply_tx2);
+    let (status2, _) = reply_rx2.recv().unwrap();
+    assert_eq!(status2, 404);
+}
+
+#[test]
+fn external_bridge_falls_back_to_av_and_binds_meta_str() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(
+        &api,
+        r#"
+#[api(method = "GET", path = "/api/overridden")]
+pub fn overridden() str {
+    return "from-av"
+}
+#[api(method = "GET", path = "/api/local")]
+pub fn local_helper() str {
+    return "from-av-helper"
+}
+#[api(method = "GET", path = "/api/meta_echo")]
+pub fn meta_echo(meta str) int {
+    return meta.len()
+}
+"#,
+    )
+    .unwrap();
+    let spec = SessionSpec {
+        app_id: "hybrid-test".into(),
+        back_entry: api,
+    };
+    fn mock_has(name: &str) -> bool {
+        name == "overridden"
+    }
+    fn mock_call(name: &str, _args: &str) -> Result<String, String> {
+        Ok(format!(r#"{{"cdylib":"{name}"}}"#))
+    }
+    let handle =
+        auto_ui_runtime::native_proxy::spawn_external_bridge_for_tests(&spec, mock_has, mock_call)
+            .expect("hybrid external bridge spawns");
+
+    let (tx1, rx1) = std::sync::mpsc::channel();
+    handle.send_for_tests("GET", "/api/overridden", tx1);
+    assert_eq!(rx1.recv().unwrap(), (200, r#"{"cdylib":"overridden"}"#.to_string()));
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    handle.send_for_tests("GET", "/api/local", tx2);
+    assert_eq!(rx2.recv().unwrap(), (200, r#""from-av-helper""#.to_string()));
+
+    let (tx3, rx3) = std::sync::mpsc::channel();
+    handle.send_for_tests("GET", "/api/meta_echo", tx3);
+    assert_eq!(rx3.recv().unwrap(), (200, "2".to_string()));
+
+    let merged = open_checked_file_session(spec).unwrap();
+    let meta_len = native_json_for_tests(&merged, "auto.http.get-json.v1", "/api/meta_echo", None)
+        .expect("meta str default {} compiles and runs");
+    assert_eq!(meta_len, "2");
+}
+
+#[test]
+fn all_12_demo_backends_load_on_av() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join("ui");
+    let demos = [
+        ("013-todo", vec!["/api/todos"]),
+        ("015-notes", vec!["/api/notes"]),
+        ("017-chat", vec!["/api/contacts", "/api/messages"]),
+        ("018-book-reader", vec!["/api/books"]),
+        ("019-video-app", vec!["/api/videos?category=All&tab=popular&q="]),
+        ("021-blog-viewer", vec!["/api/posts?category=All"]),
+        ("022-kanban", vec!["/api/cards"]),
+        ("023-realworld", vec!["/api/user", "/api/articles"]),
+        ("025-sys-monitor", vec![]),
+        ("027-file-manager", vec![]),
+        ("029-photo-gallery", vec![]),
+        ("031-image-viewer", vec![]),
+    ];
+    let mut failures = Vec::new();
+    for (demo, routes) in demos {
+        let back_entry = root.join(demo).join("src").join("back").join("api.at");
+        let spec = SessionSpec {
+            app_id: format!("test-{demo}"),
+            back_entry,
+        };
+        match open_checked_file_session(spec) {
+            Ok(session) => {
+                for route in routes {
+                    match native_json_for_tests(&session, "auto.http.get-json.v1", route, None) {
+                        Ok(body) if !body.trim().is_empty() => {}
+                        Ok(body) => failures.push(format!("{demo} {route}: empty JSON `{body}`")),
+                        Err(err) => failures.push(format!("{demo} {route}: {err}")),
+                    }
+                }
+            }
+            Err(err) => failures.push(format!("{demo}: {err}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "demo backends failed to load or dispatch:\n{}",
+        failures.join("\n")
+    );
+}

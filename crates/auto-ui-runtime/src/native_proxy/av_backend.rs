@@ -29,6 +29,13 @@ mod host;
 const TIMEOUT: Duration = Duration::from_secs(super::REQUEST_TIMEOUT_SECS);
 
 pub(super) fn spawn(spec: &SessionSpec) -> io::Result<SessionHandle> {
+    if auto_lang_core::external_back_root().is_some() {
+        return spawn_external_bridge(
+            spec,
+            auto_lang_core::host_runtime::host_bridge::has_host_call,
+            auto_lang_core::host_runtime::host_bridge::call_host,
+        );
+    }
     let (tx, requests) = mpsc::channel::<ProxyRequest>();
     let (started, startup) = mpsc::sync_channel(1);
     let spec = spec.clone();
@@ -70,6 +77,101 @@ pub(super) fn spawn(spec: &SessionSpec) -> io::Result<SessionHandle> {
     }
 }
 
+/// Dispatch checked backend requests to host-bridge callbacks registered by an external Rust cdylib,
+/// skipping ACE/AV compilation of legacy local `src/back/api.at` bodies.
+pub(crate) fn spawn_external_bridge(
+    spec: &SessionSpec,
+    has_call: fn(&str) -> bool,
+    call: fn(&str, &str) -> Result<String, String>,
+) -> io::Result<SessionHandle> {
+    let source = std::fs::read_to_string(&spec.back_entry)
+        .map_err(|error| io::Error::other(format!("{}: {error}", spec.back_entry.display())))?;
+    let ast = auto_lang_core::Parser::from(source.as_str())
+        .parse()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let module = ApiExtractor::new().extract("api", &ast.stmts);
+    let routes = ApiContract::build(&module).endpoints;
+    let (tx, requests) = mpsc::channel::<ProxyRequest>();
+    let app_id = spec.app_id.clone();
+    let back_entry = spec.back_entry.clone();
+    let thread = std::thread::Builder::new()
+        .name(format!("ace-ext-backend-{app_id}"))
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let fallback = match Backend::load(&back_entry) {
+                Ok(backend) => Some(backend),
+                Err(err) => {
+                    log::warn!(
+                        "[ace-ext-backend:{app_id}] AV fallback unavailable (cdylib-only mode): {err}"
+                    );
+                    None
+                }
+            };
+            log::info!(
+                "[ace-ext-backend:{}] {} routes bridged (av fallback={})",
+                app_id,
+                routes.len(),
+                fallback.is_some()
+            );
+            for request in requests {
+                super::record_service_thread(&app_id);
+                let reply = handle_external_bridge_request(
+                    &routes,
+                    &request,
+                    has_call,
+                    call,
+                    fallback.as_ref(),
+                );
+                let _ = request.reply.send(reply);
+            }
+        })?;
+    Ok(SessionHandle {
+        tx,
+        join: Some(thread),
+        file_access: None,
+    })
+}
+
+fn handle_external_bridge_request(
+    routes: &[EndpointContract],
+    request: &ProxyRequest,
+    has_call: fn(&str) -> bool,
+    call: fn(&str, &str) -> Result<String, String>,
+    fallback: Option<&Backend>,
+) -> ProxyReply {
+    let matched = routes.iter().find_map(|route| {
+        route
+            .method
+            .eq_ignore_ascii_case(&request.method)
+            .then(|| match_path(&route.path, &request.path))
+            .flatten()
+            .map(|path| (route, path))
+    });
+    let (fn_name, args) = if let Some((route, path)) = matched {
+        match bind_request(route, request, path) {
+            Ok(args) => (route.fn_name.as_str(), args),
+            Err(error) => return ProxyReply::json(400, error_json(&error)),
+        }
+    } else if let Some(name) = request.path.strip_prefix("/api/").filter(|s| !s.is_empty() && !s.contains('/')) {
+        (name, Value::Object(Map::new()))
+    } else {
+        return ProxyReply::json(404, error_json("unknown external backend route"));
+    };
+    if !has_call(fn_name) {
+        if let Some(backend) = fallback {
+            return backend.handle(request);
+        }
+        return ProxyReply::json(
+            404,
+            error_json(&format!("external backend has no host call for `{fn_name}`")),
+        );
+    }
+    match call(fn_name, &args.to_string()) {
+        Ok(response) => ProxyReply::json(200, response),
+        Err(error) => ProxyReply::json(500, error_json(&error)),
+    }
+}
+
 struct Backend {
     routes: Vec<EndpointContract>,
     session: WidgetSession,
@@ -89,19 +191,25 @@ impl Backend {
         let module = ApiExtractor::new().extract("api", &ast.stmts);
         let routes = ApiContract::build(&module).endpoints;
         let mut used_host_operations = BTreeSet::new();
-        let mut entry = host::adapt(&strip_api_attributes(&source), &mut used_host_operations)?;
+        let cleaned = strip_stream_declarations(&strip_api_attributes(&source), &routes);
+        let mut entry = host::adapt(&cleaned, &mut used_host_operations)?;
         entry.push_str(
             "\nwidget BackendDispatch {\n    model { var response str = \"null\" }\n    msg {\n",
         );
-        for index in 0..routes.len() {
+        for (index, route) in routes.iter().enumerate() {
+            if route.response == ResponseKind::Stream {
+                continue;
+            }
             writeln!(entry, "        Route{index}(str)").unwrap();
         }
         entry.push_str("    }\n    on {\n");
         for (index, route) in routes.iter().enumerate() {
+            if route.response == ResponseKind::Stream {
+                continue;
+            }
             write_handler(&mut entry, index, route, &module.types)?;
         }
         entry.push_str("    }\n    view { text \"\" {} }\n}\n");
-        let mut units = vec![unit("api", entry)];
         let parent = api
             .parent()
             .ok_or("backend entry must have a parent directory")?;
@@ -110,6 +218,7 @@ impl Backend {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         siblings.sort_by_key(|entry| entry.file_name());
+        let mut sibling_units = Vec::new();
         for sibling in siblings {
             let path = sibling.path();
             if path == api || path.extension().and_then(|ext| ext.to_str()) != Some("at") {
@@ -118,10 +227,20 @@ impl Backend {
             let name = path
                 .file_stem()
                 .and_then(|name| name.to_str())
-                .ok_or("non-UTF-8 backend module name")?;
+                .ok_or("non-UTF-8 backend module name")?
+                .to_string();
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            units.push(unit(name, host::adapt(&source, &mut used_host_operations)?));
+            let adapted = host::adapt(&source, &mut used_host_operations)?;
+            sibling_units.push((name, adapted));
+        }
+        let shared_types = extract_shared_api_types(&mut entry, &mut sibling_units);
+        let mut units = vec![unit("api", entry)];
+        for (name, adapted) in sibling_units {
+            units.push(unit(&name, adapted));
+        }
+        if let Some(types_src) = shared_types {
+            units.push(unit("types", types_src));
         }
         if !used_host_operations.is_empty() {
             units.push(unit(host::MODULE, host::bindings(&used_host_operations)));
@@ -164,6 +283,12 @@ impl Backend {
         let Some((index, route, path)) = matched else {
             return ProxyReply::json(404, error_json("unknown backend route"));
         };
+        if route.response == ResponseKind::Stream {
+            return ProxyReply::json(
+                501,
+                error_json("SSE stream is not supported on in-process AV backend"),
+            );
+        }
         let args = match bind_request(route, request, path) {
             Ok(args) => args,
             Err(error) => return ProxyReply::json(400, error_json(&error)),
@@ -215,6 +340,211 @@ fn strip_api_attributes(source: &str) -> String {
         regex::Regex::new(r#"(?m)^[\t ]*#\[api(?:\([\s\S]*?\))?\][\t ]*"#).unwrap()
     });
     ATTRIBUTES.replace_all(source, "").into_owned()
+}
+
+fn strip_stream_declarations(source: &str, routes: &[EndpointContract]) -> String {
+    let stream_names: BTreeSet<&str> = routes
+        .iter()
+        .filter(|route| route.response == ResponseKind::Stream)
+        .map(|route| route.fn_name.as_str())
+        .collect();
+    if stream_names.is_empty() {
+        return source.to_string();
+    }
+    let stream_tags: BTreeSet<String> = routes
+        .iter()
+        .filter(|route| route.response == ResponseKind::Stream)
+        .filter_map(|route| {
+            let decl = route.response_decl.trim().trim_start_matches('~').trim();
+            decl.strip_prefix("Stream<")
+                .and_then(|rest| rest.strip_suffix('>'))
+                .map(|inner| inner.trim().to_string())
+        })
+        .collect();
+    let mut out = String::with_capacity(source.len());
+    let mut lines = source.lines().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        let is_stream_fn = ["pub fn ", "fn "]
+            .iter()
+            .filter_map(|prefix| trimmed.strip_prefix(prefix))
+            .any(|rest| {
+                let name = rest
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                stream_names.contains(name)
+            });
+        let is_stream_tag = ["pub tag ", "tag "]
+            .iter()
+            .filter_map(|prefix| trimmed.strip_prefix(prefix))
+            .any(|rest| {
+                let name = rest
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                stream_tags.contains(name)
+            });
+        if is_stream_fn || is_stream_tag {
+            let mut depth: i32 = 0;
+            let mut seen_open = false;
+            for ch in line.chars() {
+                match ch {
+                    '{' => {
+                        depth += 1;
+                        seen_open = true;
+                    }
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            while !seen_open || depth > 0 {
+                let Some(next) = lines.next() else {
+                    break;
+                };
+                for ch in next.chars() {
+                    match ch {
+                        '{' => {
+                            depth += 1;
+                            seen_open = true;
+                        }
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                }
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Break `api <-> sibling` module cycles when a sibling unit (e.g., `db.at`) imports
+/// record types declared in `api.at` via `use api: TypeA, TypeB`: move those shared
+/// record declarations into a separate `types` module and import them in both units.
+fn extract_shared_api_types(
+    api_source: &mut String,
+    siblings: &mut [(String, String)],
+) -> Option<String> {
+    if siblings.iter().any(|(name, _)| name == "types") {
+        return None;
+    }
+    let mut shared_names = BTreeSet::new();
+    for (_, src) in siblings.iter() {
+        for line in src.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("use api:") {
+                for item in rest.split(',') {
+                    let name = item.trim();
+                    if !name.is_empty() {
+                        shared_names.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if shared_names.is_empty() {
+        return None;
+    }
+    let mut moved_names = BTreeSet::new();
+    let mut moved_blocks = Vec::new();
+    let mut kept_lines = Vec::new();
+    let mut lines = api_source.lines().peekable();
+    while let Some(line) = lines.next() {
+        let t = line.trim_start();
+        let type_name = t
+            .strip_prefix("pub type ")
+            .or_else(|| t.strip_prefix("type "))
+            .and_then(|rest| {
+                rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+            })
+            .filter(|name| shared_names.contains(*name))
+            .map(str::to_string);
+        if let Some(name) = type_name {
+            moved_names.insert(name);
+            let mut block = Vec::new();
+            block.push(if t.starts_with("pub type ") {
+                line.to_string()
+            } else {
+                line.replacen("type ", "pub type ", 1)
+            });
+            let mut depth = 0i32;
+            let mut seen_open = false;
+            for ch in line.chars() {
+                match ch {
+                    '{' => {
+                        depth += 1;
+                        seen_open = true;
+                    }
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            while !seen_open || depth > 0 {
+                let Some(next) = lines.next() else {
+                    break;
+                };
+                block.push(next.to_string());
+                for ch in next.chars() {
+                    match ch {
+                        '{' => {
+                            depth += 1;
+                            seen_open = true;
+                        }
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                }
+            }
+            moved_blocks.push(block.join("\n"));
+            continue;
+        }
+        kept_lines.push(line.to_string());
+    }
+    if moved_blocks.is_empty() {
+        return None;
+    }
+    let import_line = format!(
+        "use types: {}",
+        moved_names.iter().cloned().collect::<Vec<_>>().join(", ")
+    );
+    let mut new_api = String::with_capacity(api_source.len() + import_line.len() + 2);
+    new_api.push_str(&import_line);
+    new_api.push('\n');
+    new_api.push_str(&kept_lines.join("\n"));
+    new_api.push('\n');
+    *api_source = new_api;
+
+    for (_, src) in siblings.iter_mut() {
+        let mut updated = Vec::new();
+        for line in src.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("use api:") {
+                let mut types_part = Vec::new();
+                let mut api_part = Vec::new();
+                for item in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if moved_names.contains(item) {
+                        types_part.push(item);
+                    } else {
+                        api_part.push(item);
+                    }
+                }
+                if !types_part.is_empty() {
+                    updated.push(format!("use types: {}", types_part.join(", ")));
+                }
+                if !api_part.is_empty() {
+                    updated.push(format!("use api: {}", api_part.join(", ")));
+                }
+            } else {
+                updated.push(line.to_string());
+            }
+        }
+        *src = updated.join("\n") + "\n";
+    }
+    Some(moved_blocks.join("\n\n") + "\n")
 }
 
 fn write_handler(
@@ -310,7 +640,21 @@ fn bind_request(
                     .get(&param.name)
                     .cloned()
                     .or_else(|| (!body.is_null()).then(|| body.clone())),
-                ParamSource::Meta => Some(Value::Object(Map::new())),
+                ParamSource::Meta => query
+                    .get(&param.name)
+                    .map(|value| Value::String(value.clone()))
+                    .or_else(|| body.get(&param.name).cloned())
+                    .or_else(|| {
+                        let kind = match &param.kind {
+                            ParamKind::Optional(inner) => inner.as_ref(),
+                            kind => kind,
+                        };
+                        Some(if *kind == ParamKind::Str {
+                            Value::String("{}".to_string())
+                        } else {
+                            Value::Object(Map::new())
+                        })
+                    }),
                 _ => None,
             }
         };

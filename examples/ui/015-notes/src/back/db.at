@@ -43,11 +43,27 @@ var next_folder_id int = 4
 // Database Operations
 // ═══════════════════════════════════════════════════════════
 
+fn clone_tags(src []str) []str {
+    var out List<str> = List<str>.new([])
+    for t in src {
+        out.push(t.clone())
+    }
+    return out
+}
+
 /// Find a note by ID
 pub fn find_note(id int) ?Note {
     for note in notes {
         if note.id == id {
-            return Some(note)
+            return Some(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
     return None
@@ -72,9 +88,25 @@ pub fn create_note(title str, body str, folder str) Note {
     nextid = nextid + 1
     // Prepend so the newest note comes first (Recent/list order).
     var new_notes List<Note> = List<Note>.new([])
-    new_notes.push(note)
+    new_notes.push(Note {
+        id: note.id,
+        title: note.title.clone(),
+        body: note.body.clone(),
+        time: note.time.clone(),
+        pinned: note.pinned,
+        tags: clone_tags(note.tags),
+        folder: note.folder.clone(),
+    })
     for n in notes {
-        new_notes.push(n)
+        new_notes.push(Note {
+            id: n.id,
+            title: n.title.clone(),
+            body: n.body.clone(),
+            time: n.time.clone(),
+            pinned: n.pinned,
+            tags: clone_tags(n.tags),
+            folder: n.folder.clone(),
+        })
     }
     notes = new_notes
     return note
@@ -92,13 +124,29 @@ pub fn update_note(id int, title str, body str) ?Note {
                 body: body,
                 time: "Just now",
                 pinned: note.pinned,
-                tags: note.tags,
-                folder: note.folder,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
             }
-            new_notes.push(updated)
+            new_notes.push(Note {
+                id: updated.id,
+                title: updated.title.clone(),
+                body: updated.body.clone(),
+                time: updated.time.clone(),
+                pinned: updated.pinned,
+                tags: clone_tags(updated.tags),
+                folder: updated.folder.clone(),
+            })
             found = Some(updated)
         } else {
-            new_notes.push(note)
+            new_notes.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
     notes = new_notes
@@ -111,7 +159,15 @@ pub fn delete_note(id int) bool {
     var found bool = false
     for note in notes {
         if note.id != id {
-            new_notes.push(note)
+            new_notes.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         } else {
             found = true
         }
@@ -128,17 +184,33 @@ pub fn toggle_pin(id int) ?Note {
         if note.id == id {
             let updated = Note {
                 id: note.id,
-                title: note.title,
-                body: note.body,
-                time: note.time,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
                 pinned: !note.pinned,
-                tags: note.tags,
-                folder: note.folder,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
             }
-            new_notes.push(updated)
+            new_notes.push(Note {
+                id: updated.id,
+                title: updated.title.clone(),
+                body: updated.body.clone(),
+                time: updated.time.clone(),
+                pinned: updated.pinned,
+                tags: clone_tags(updated.tags),
+                folder: updated.folder.clone(),
+            })
             found = Some(updated)
         } else {
-            new_notes.push(note)
+            new_notes.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
     notes = new_notes
@@ -153,17 +225,33 @@ pub fn update_tags(id int, tags []str) ?Note {
         if note.id == id {
             let updated = Note {
                 id: note.id,
-                title: note.title,
-                body: note.body,
-                time: note.time,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
                 pinned: note.pinned,
-                tags: tags,
-                folder: note.folder,
+                tags: clone_tags(tags),
+                folder: note.folder.clone(),
             }
-            new_notes.push(updated)
+            new_notes.push(Note {
+                id: updated.id,
+                title: updated.title.clone(),
+                body: updated.body.clone(),
+                time: updated.time.clone(),
+                pinned: updated.pinned,
+                tags: clone_tags(updated.tags),
+                folder: updated.folder.clone(),
+            })
             found = Some(updated)
         } else {
-            new_notes.push(note)
+            new_notes.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
     notes = new_notes
@@ -173,11 +261,19 @@ pub fn update_tags(id int, tags []str) ?Note {
 /// Search notes by title + body
 pub fn search_notes(query str) []Note {
     let query_lower str = query.to_lower()
-    let results List<Note> = List<Note>.new([])
+    var results List<Note> = List<Note>.new([])
 
     for note in notes {
         if note.title.to_lower().contains(query_lower) || note.body.to_lower().contains(query_lower) {
-            results.push(note)
+            results.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
 
@@ -201,16 +297,28 @@ pub fn create_folder(name str) Folder {
         icon: "📄",
     }
     next_folder_id = next_folder_id + 1
-    folders.push(folder)
+    folders.push(Folder {
+        id: folder.id,
+        name: folder.name.clone(),
+        icon: folder.icon.clone(),
+    })
     return folder
 }
 
 /// List notes in a specific folder
 pub fn notes_by_folder(folder str) []Note {
-    let results List<Note> = List<Note>.new([])
+    var results List<Note> = List<Note>.new([])
     for note in notes {
         if note.folder == folder {
-            results.push(note)
+            results.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
     return results
@@ -224,17 +332,33 @@ pub fn move_note(id int, folder str) ?Note {
         if note.id == id {
             let updated = Note {
                 id: note.id,
-                title: note.title,
-                body: note.body,
-                time: note.time,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
                 pinned: note.pinned,
-                tags: note.tags,
+                tags: clone_tags(note.tags),
                 folder: folder,
             }
-            new_notes.push(updated)
+            new_notes.push(Note {
+                id: updated.id,
+                title: updated.title.clone(),
+                body: updated.body.clone(),
+                time: updated.time.clone(),
+                pinned: updated.pinned,
+                tags: clone_tags(updated.tags),
+                folder: updated.folder.clone(),
+            })
             found = Some(updated)
         } else {
-            new_notes.push(note)
+            new_notes.push(Note {
+                id: note.id,
+                title: note.title.clone(),
+                body: note.body.clone(),
+                time: note.time.clone(),
+                pinned: note.pinned,
+                tags: clone_tags(note.tags),
+                folder: note.folder.clone(),
+            })
         }
     }
     notes = new_notes

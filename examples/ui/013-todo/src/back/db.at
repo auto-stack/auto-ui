@@ -35,7 +35,7 @@ pub fn create_todo(text str) Todo {
 
 /// Update a todo's text and done status, returns the updated todo
 pub fn update_todo(id int, text str, done bool) ?Todo {
-    var new_todos = List<Todo>.new()
+    var new_todos List<Todo> = List<Todo>.new([])
     var found ?Todo = None
     let current = all_todos()
     for todo in current {
@@ -57,7 +57,7 @@ pub fn update_todo(id int, text str, done bool) ?Todo {
 
 /// Delete a todo by id, returns true if deleted
 pub fn delete_todo(id int) bool {
-    var new_todos = List<Todo>.new()
+    var new_todos List<Todo> = List<Todo>.new([])
     var found bool = false
     let current = all_todos()
     for todo in current {
@@ -73,7 +73,7 @@ pub fn delete_todo(id int) bool {
 
 /// Remove all completed todos, returns true
 pub fn remove_completed(done bool) bool {
-    var new_todos = List<Todo>.new()
+    var new_todos List<Todo> = List<Todo>.new([])
     let current = all_todos()
     for todo in current {
         if !todo.done {
@@ -86,7 +86,7 @@ pub fn remove_completed(done bool) bool {
 
 // The native Store sends ToggleAll as one checked request and one commit.
 pub fn set_all_todos(done bool) bool {
-    var updated = List<Todo>.new()
+    var updated List<Todo> = List<Todo>.new([])
     let current = all_todos()
     for todo in current {
         updated.push(Todo { id: todo.id, text: todo.text.clone(), done: done })
@@ -98,7 +98,7 @@ pub fn set_all_todos(done bool) bool {
 // Internal to the checked ASE backend package. The HTTP API does not export
 // these entries. Its process still starts with the seed data above.
 pub fn restore_todo_snapshot(next_id int) bool {
-    todos = List<Todo>.new()
+    todos = List<Todo>.new([])
     nextid = next_id
     return true
 }
