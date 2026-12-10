@@ -503,7 +503,7 @@ For a live `code_editor` instance, `code_editor_selection` returns the ordered, 
 
 ## Native Rust editor IME undo and redo (PLAN-166)
 
-IME preedit updates the composition display. A nonempty commit in an editable `code_editor` creates one undo transaction for the entire string, including any replaced text. An empty commit clears the composition without editing the buffer. Each accepted commit publishes one text change. Ctrl+Z undoes the latest transaction, preserving earlier edits such as a preceding newline. Ctrl+Y, Ctrl+Shift+Z and the programmatic redo reapply the same transaction. When undoing a selection replacement immediately, the editor restores the previous caret and selection. Redo collapses the selection at the end of the committed text.
+IME preedit updates the composition display. A nonempty commit in an editable `code_editor` creates one undo transaction for the entire string, including any replaced text. An empty commit clears the composition without editing the buffer. A commit that changes the text publishes one delta. Both Ctrl+Z and programmatic undo reverse the latest transaction and preserve earlier edits such as a preceding newline. Ctrl+Y, Ctrl+Shift+Z and programmatic redo reapply the same transaction. When undoing a selection replacement immediately, the editor restores the previous caret and selection. Redo collapses the selection at the end of the committed text.
 
 ## ACE desktop launcher package-lane routing (PLAN-146)
 

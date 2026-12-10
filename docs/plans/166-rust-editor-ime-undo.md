@@ -74,6 +74,10 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 2026-12-10 T-01。AutoUI `ab552bd9` 与 AutoPub `0b2db80` 的既有 `editor_ime` 用例显式执行后失败，Ctrl+Z 后实际为 `abc中`，期望 `abc`。`ImeCommit` 调用 `insert_string` 时未开始或结束 ViEditor 事务。机器占用核对 0.150 s，独立 dev 准备 316.003 s，失败用例整进程 1.933 s。取证依赖 AutoLang `2e94fabda8`、AutoDown `6cdc263`、AutoWeb `ad00b68`。实现计划树已跟进 AutoUI 当时的 `master` `42778ec7`。
 
+2026-12-10 T-02 开发取证。实现 `7952da6f` 已提交。AutoUI dev 准备 455.383 s，发现 0.278 s，新增 `ime_commit_undoes_and_redoes_as_one_edit` 通过（含进程启动 1.984 s），既有 `core_pipeline_types_selects_undoes_and_renders` 通过（0.624 s）。AutoPub dev 准备 21.065 s，发现 0.397 s，合成、连续提交、换行三个消费用例通过（进程分别 1.914、0.509、0.528 s）。选区新增用例最初注册键与公开查询所用的键不一致，在提交之前的断言失败（0.514 s），夹具已修正，待重跑。只读控制第一次筛选未匹配用例，待用实际用例名重跑。此前一次消费者编译因重命名后漏改元组字段失败（8.880 s），已修正后重新构建。
+
+原生 AutoPub 验收稿已打开并真实排版。Windows 窗口实测 120 DPI。用户已从大纲跳到「引言」并点入正文。由于 Computer Use 输入未到达，真实微软拼音的单行、换行和选区操作需由用户在验收窗口执行。T-02 保持执行中。合入与 AutoPub 计划状态更新待实测。
+
 ## 10. 待澄清事项
 
 T-01 核实当前主检出与历史复现的差异，以当前公开 API 和原生组件程序结果确认接入边界。
