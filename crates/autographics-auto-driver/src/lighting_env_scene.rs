@@ -604,6 +604,14 @@ impl LightingEnvSession {
         self.elapsed
     }
 
+    pub fn pixels(&self) -> [f32; 2] {
+        self.pixels
+    }
+
+    pub fn current_frame(&self) -> &LightingEnvFrame {
+        &self.current.frame
+    }
+
     pub fn stats(&self, runtime: &SurfaceRuntime) -> Option<Render3dStats> {
         runtime.last_scene_stats(self.surface)
     }
@@ -687,6 +695,92 @@ impl LightingEnvSession {
         self.tick(runtime, seconds)
     }
 
+    /// Reconfigure the target size and projection aspect without losing elapsed simulation time or state.
+    pub fn resize(&mut self, runtime: &mut SurfaceRuntime, pixels: [f32; 2]) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        if !pixels.iter().all(|v| v.is_finite() && *v >= 1.0) {
+            return Err("invalid: lighting-env resize dimensions must be finite and >= 1.0".into());
+        }
+        if self.pixels == pixels {
+            return Ok(());
+        }
+        runtime
+            .resize_surface(self.surface, pixels)
+            .map_err(|error| error.to_string())?;
+        let aspect = pixels[0] / pixels[1];
+        let next_vp = Camera3d {
+            eye: self.default_eye,
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            projection: Projection::Perspective {
+                fov_y_deg: 45.0,
+                aspect,
+                near: 0.1,
+                far: 200.0,
+            },
+        }
+        .view_proj();
+        let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
+        let candidate = self.project_for(time_override, pixels, next_vp)?;
+        let uploads = publish(runtime, self.surface, &candidate)?;
+        self.pixels = pixels;
+        self.default_vp = next_vp;
+        self.current = candidate;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
+    /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
+    pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        let candidate = self.project_for(None, self.pixels, self.default_vp)?;
+        let uploads = publish(runtime, self.surface, &candidate)?;
+        self.current = candidate;
+        self.elapsed = 0.0;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
+    fn project_for(
+        &self,
+        time_override: Option<f32>,
+        pixels: [f32; 2],
+        default_vp: Mat4,
+    ) -> Result<ProjectedLightingEnv, String> {
+        #[cfg(windows)]
+        if let Some(guest) = &self.ac {
+            return project_ac(
+                self.session.compiled(),
+                &guest.state(),
+                time_override,
+                self.project_root.as_deref(),
+                pixels,
+                self.default_eye,
+                default_vp,
+            );
+        } else if let Some(guest) = &self.a2r {
+            return project_a2r(
+                self.session.compiled(),
+                guest,
+                time_override,
+                self.project_root.as_deref(),
+                pixels,
+                self.default_eye,
+                default_vp,
+            );
+        }
+        project(
+            self.session.compiled(),
+            time_override,
+            self.project_root.as_deref(),
+            pixels,
+            self.default_eye,
+            default_vp,
+        )
+    }
+
     fn tick(&mut self, runtime: &mut SurfaceRuntime, seconds: f32) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
@@ -699,46 +793,7 @@ impl LightingEnvSession {
         if !next_elapsed.is_finite() {
             return Err("invalid: lighting-env elapsed time overflow".into());
         }
-        #[cfg(windows)]
-        let candidate = if let Some(guest) = &self.ac {
-            project_ac(
-                self.session.compiled(),
-                &guest.state(),
-                Some(next_elapsed),
-                self.project_root.as_deref(),
-                self.pixels,
-                self.default_eye,
-                self.default_vp,
-            )?
-        } else if let Some(guest) = &self.a2r {
-            project_a2r(
-                self.session.compiled(),
-                guest,
-                Some(next_elapsed),
-                self.project_root.as_deref(),
-                self.pixels,
-                self.default_eye,
-                self.default_vp,
-            )?
-        } else {
-            project(
-                self.session.compiled(),
-                Some(next_elapsed),
-                self.project_root.as_deref(),
-                self.pixels,
-                self.default_eye,
-                self.default_vp,
-            )?
-        };
-        #[cfg(not(windows))]
-        let candidate = project(
-            self.session.compiled(),
-            Some(next_elapsed),
-            self.project_root.as_deref(),
-            self.pixels,
-            self.default_eye,
-            self.default_vp,
-        )?;
+        let candidate = self.project_for(Some(next_elapsed), self.pixels, self.default_vp)?;
         let uploads = publish(runtime, self.surface, &candidate)?;
         self.current = candidate;
         self.elapsed = next_elapsed;

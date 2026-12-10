@@ -11,6 +11,10 @@ edition = "2021"
 name = "age-game-player"
 path = "src/bin/age-game-player.rs"
 
+[[bin]]
+name = "age-3d-window"
+path = "src/bin/age-3d-window.rs"
+
 [dependencies]
 # PLAN-163（沿 PLAN-987 退役 .sdk-source 决议）：AGE 会话适配所需的 ACE 依赖——
 # 取同组兄弟仓 `../../../auto-lang/crates/...` 的 live 源码。
