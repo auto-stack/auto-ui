@@ -6,15 +6,22 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[cfg(windows)]
 use ace_av::age_package::project_lighting_env;
-use ace_av::age_package::{observe_lighting_env, ExecLimits, ObservedLightingEnvScene};
+use ace_av::age_package::{
+    observe_interaction_models, observe_lighting_env, ExecLimits,
+    ObservedInteractionModel3d, ObservedLightingEnvScene,
+};
 use ace_core::source::age_component::ScenarioOp;
 use ace_core::source::age_package::AgePackageCompilation;
 use agp::assets::ModelData;
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
+use agp::render3d::camera_controls::{
+    CameraControlInput, CameraController3d,
+};
 use agp::render3d::lighting_env::{
     BlendMode, DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch,
     InstancedLitItem, LightingEnvFrame, MaterialImage, MaterialMaps, PointLightDef, SkyDef,
@@ -32,13 +39,32 @@ use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
 #[cfg(windows)]
 use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::age_session::AgeSession;
+use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
+use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
+
+mod interaction;
+
+use interaction::camera_config;
+pub use interaction::{PickingEvent3d, PointerPhase3d};
 
 #[derive(Clone)]
 struct ProjectedLightingEnv {
-    models: BTreeMap<(String, String), (ModelData, bool)>,
+    models: BTreeMap<(String, String), (Arc<ModelData>, usize, bool)>,
     frame: LightingEnvFrame,
     view_proj: Mat4,
+    camera: Camera3d,
+    controller: Option<CameraController3d>,
+    camera_target: Vec3,
+    time_varying: bool,
+    picks: Vec<PickBatch>,
+}
+
+#[derive(Clone)]
+struct PickBatch {
+    batch: usize,
+    name: String,
+    instanced: bool,
 }
 
 /// CPU-validated lighting-env scene candidate awaiting atomic publication onto a
@@ -417,14 +443,14 @@ impl PreparedLightingEnv {
 
         let mut store = MeshStore::default();
         let before_rewrites = store.uploads.snapshot().buffer_rewrites;
-        for (model, needs_uv) in current.models.values() {
+        for (model, index, needs_uv) in current.models.values() {
             if *needs_uv {
                 store
-                    .get_or_upload_scene_with_uv(gpu, model, 0)
+                    .get_or_upload_scene_with_uv(gpu, model, *index)
                     .map_err(|error| error.to_string())?;
             } else {
                 store
-                    .get_or_upload_scene(gpu, model, 0)
+                    .get_or_upload_scene(gpu, model, *index)
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -483,6 +509,31 @@ impl PreparedLightingEnv {
 }
 
 impl LightingEnvSession {
+    pub fn mount_interaction_camera(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: PathBuf,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let session = AgeSession::open_interaction_camera_modules(modules, entry).map_err(join)?;
+        let current = project(
+            session.compiled(), None, Some(&project_root), pixels, default_eye, default_vp,
+        )?;
+        PreparedLightingEnv {
+            session,
+            #[cfg(windows)]
+            ac: None,
+            #[cfg(windows)]
+            a2r: None,
+            project_root: Some(project_root),
+            current,
+        }
+        .mount(runtime, pixels, default_eye, default_vp)
+    }
+
     pub fn mount(
         runtime: &mut SurfaceRuntime,
         modules: &[(String, String)],
@@ -617,11 +668,17 @@ impl LightingEnvSession {
     }
 
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        #[cfg(windows)]
         let next = self.next_generation(runtime)?;
+        #[cfg(windows)]
         let elapsed = self.elapsed;
+        #[cfg(windows)]
         let time_override = (elapsed > 0.0).then_some(elapsed);
+        #[cfg(windows)]
         let pixels = self.pixels;
+        #[cfg(windows)]
         let default_eye = self.default_eye;
+        #[cfg(windows)]
         let default_vp = self.default_vp;
         #[cfg(windows)]
         if let Some(guest) = &mut self.ac {
@@ -665,26 +722,7 @@ impl LightingEnvSession {
             self.generation = next;
             return Ok(());
         }
-        let root = self.project_root.as_deref();
-        let (_, (projected, uploads)) = self
-            .session
-            .schedule_checked(
-                vec![ScenarioOp::Send {
-                    instance: 0,
-                    msg: message.into(),
-                }],
-                |compiled| {
-                    let candidate = project(compiled, time_override, root, pixels, default_eye, default_vp)
-                        .map_err(|e| vec![e])?;
-                    let uploads = publish(runtime, self.surface, &candidate).map_err(|e| vec![e])?;
-                    Ok((candidate, uploads))
-                },
-            )
-            .map_err(join)?;
-        self.current = projected;
-        self.mesh_uploads += uploads;
-        self.generation = next;
-        Ok(())
+        self.dispatch_av(runtime, vec![ScenarioOp::Send { instance: 0, msg: message.into() }], 0.0)
     }
 
     pub fn advance(&mut self, runtime: &mut SurfaceRuntime, seconds: f32) -> Result<(), String> {
@@ -705,6 +743,7 @@ impl LightingEnvSession {
         if messages.is_empty() {
             return self.tick(runtime, seconds);
         }
+        #[cfg(windows)]
         let next = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
@@ -713,9 +752,13 @@ impl LightingEnvSession {
         if !next_elapsed.is_finite() {
             return Err("invalid: lighting-env elapsed time overflow".into());
         }
+        #[cfg(windows)]
         let time_override = (next_elapsed > 0.0).then_some(next_elapsed);
+        #[cfg(windows)]
         let pixels = self.pixels;
+        #[cfg(windows)]
         let default_eye = self.default_eye;
+        #[cfg(windows)]
         let default_vp = self.default_vp;
         #[cfg(windows)]
         if let Some(guest) = &mut self.ac {
@@ -770,7 +813,6 @@ impl LightingEnvSession {
             self.generation = next;
             return Ok(());
         }
-        let root = self.project_root.as_deref();
         let ops: Vec<ScenarioOp> = messages
             .iter()
             .map(|msg| ScenarioOp::Send {
@@ -778,10 +820,26 @@ impl LightingEnvSession {
                 msg: (*msg).into(),
             })
             .collect();
+        self.dispatch_av(runtime, ops, seconds)
+    }
+
+    fn dispatch_av(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        ops: Vec<ScenarioOp>,
+        seconds: f32,
+    ) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        let next_elapsed = self.elapsed + seconds;
+        let time_override = (next_elapsed > 0.0).then_some(next_elapsed);
+        let root = self.project_root.as_deref();
         let (_, (projected, uploads)) = self
             .session
             .schedule_checked(ops, |compiled| {
-                let candidate = project(compiled, time_override, root, pixels, default_eye, default_vp)
+                let mut candidate = project(
+                    compiled, time_override, root, self.pixels, self.default_eye, self.default_vp,
+                ).map_err(|e| vec![e])?;
+                candidate.advance_camera(&self.current, CameraControlInput::default(), seconds)
                     .map_err(|e| vec![e])?;
                 let uploads = publish(runtime, self.surface, &candidate).map_err(|e| vec![e])?;
                 Ok((candidate, uploads))
@@ -803,9 +861,6 @@ impl LightingEnvSession {
         if self.pixels == pixels {
             return Ok(());
         }
-        runtime
-            .resize_surface(self.surface, pixels)
-            .map_err(|error| error.to_string())?;
         let aspect = pixels[0] / pixels[1];
         let next_vp = Camera3d {
             eye: self.default_eye,
@@ -820,8 +875,19 @@ impl LightingEnvSession {
         }
         .view_proj();
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
-        let candidate = self.project_for(time_override, pixels, next_vp)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let mut candidate = self.project_for(time_override, pixels, next_vp)?;
+        candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
+        runtime
+            .resize_surface(self.surface, pixels)
+            .map_err(|error| error.to_string())?;
+        let uploads = match publish(runtime, self.surface, &candidate) {
+            Ok(uploads) => uploads,
+            Err(error) => {
+                runtime.resize_surface(self.surface, self.pixels)
+                    .map_err(|restore| format!("{error}\nlighting-env.resize-restore: {restore}"))?;
+                return Err(error);
+            }
+        };
         self.pixels = pixels;
         self.default_vp = next_vp;
         self.current = candidate;
@@ -833,7 +899,8 @@ impl LightingEnvSession {
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
-        let candidate = self.project_for(None, self.pixels, self.default_vp)?;
+        let mut candidate = self.project_for(None, self.pixels, self.default_vp)?;
+        candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         let uploads = publish(runtime, self.surface, &candidate)?;
         self.current = candidate;
         self.elapsed = 0.0;
@@ -881,18 +948,32 @@ impl LightingEnvSession {
     }
 
     fn tick(&mut self, runtime: &mut SurfaceRuntime, seconds: f32) -> Result<(), String> {
+        self.step_camera(runtime, seconds, CameraControlInput::default())
+    }
+
+    pub fn step_camera(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        seconds: f32,
+        input: CameraControlInput,
+    ) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
         }
-        if seconds == 0.0 {
+        if seconds == 0.0 && input == CameraControlInput::default() {
             return Ok(());
         }
         let next_elapsed = self.elapsed + seconds;
         if !next_elapsed.is_finite() {
             return Err("invalid: lighting-env elapsed time overflow".into());
         }
-        let candidate = self.project_for(Some(next_elapsed), self.pixels, self.default_vp)?;
+        let mut candidate = if self.current.controller.is_some() && !self.current.time_varying {
+            self.current.clone()
+        } else {
+            self.project_for((next_elapsed > 0.0).then_some(next_elapsed), self.pixels, self.default_vp)?
+        };
+        candidate.advance_camera(&self.current, input, seconds)?;
         let uploads = publish(runtime, self.surface, &candidate)?;
         self.current = candidate;
         self.elapsed = next_elapsed;
@@ -915,7 +996,7 @@ impl LightingEnvSession {
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
-        let projected = project(
+        let mut projected = project(
             &compiled,
             time_override,
             self.project_root.as_deref(),
@@ -923,6 +1004,7 @@ impl LightingEnvSession {
             self.default_eye,
             self.default_vp,
         )?;
+        projected.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         Ok(LightingEnvCandidate {
             owner: self.session.pid(),
             generation: self.generation,
@@ -966,6 +1048,7 @@ impl LightingEnvSession {
             self.a2r_messages.clear();
         }
         self.current.models.clear();
+        self.current.picks.clear();
         self.current.frame.batches.clear();
         self.current.frame.total_instances = 0;
         Ok(())
@@ -1093,7 +1176,7 @@ fn project_ac(
         |row, attr, count, t, width| state.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, project_root, pixels, default_eye, default_vp)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp)
 }
 
 #[cfg(windows)]
@@ -1114,7 +1197,7 @@ fn project_a2r(
         |row, attr, count, t, width| guest.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, project_root, pixels, default_eye, default_vp)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp)
 }
 
 fn project(
@@ -1128,11 +1211,19 @@ fn project(
     let observed: ObservedLightingEnvScene =
         observe_lighting_env(compiled, 0, 0, time_override, &ExecLimits::default())?
             .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, project_root, pixels, default_eye, default_vp)
+    let interaction = observed.controller.is_some() || compiled.description.components[0]
+        .scene.iter().any(|row| row.attrs.iter().any(|(attr, _)| attr == "pickable"));
+    let assets = if interaction {
+        observe_interaction_models(compiled, 0, &ExecLimits::default())?
+    } else {
+        Vec::new()
+    };
+    build_projected(observed, &assets, project_root, pixels, default_eye, default_vp)
 }
 
 fn build_projected(
     observed: ObservedLightingEnvScene,
+    assets: &[ObservedInteractionModel3d],
     project_root: Option<&Path>,
     pixels: [f32; 2],
     default_eye: Vec3,
@@ -1141,6 +1232,9 @@ fn build_projected(
 
     let mut models = BTreeMap::new();
     let mut batches = Vec::new();
+    let mut picks = Vec::new();
+    let mut positions = BTreeMap::new();
+    let time_varying = observed.procedural.as_ref().is_some_and(|scene| !scene.instanced.is_empty());
 
     if let Some(proc_scene) = &observed.procedural {
         for prim in &proc_scene.primitives {
@@ -1161,7 +1255,11 @@ fn build_projected(
                 model.meshes[0].name.clone()
             };
             let key = (model.source_sha256.clone(), mesh_name);
-            models.entry(key.clone()).or_insert((model, needs_uv));
+            models.entry(key.clone()).or_insert_with(|| (Arc::new(model), 0, needs_uv));
+            positions.insert(prim.name.as_str(), Vec3::from_array(prim.position));
+            if prim.pickable {
+                picks.push(PickBatch { batch: batches.len(), name: prim.name.clone(), instanced: false });
+            }
 
             let rot = Quat::from_euler(
                 EulerRot::XYZ,
@@ -1209,7 +1307,10 @@ fn build_projected(
                 model.meshes[0].name.clone()
             };
             let key = (model.source_sha256.clone(), mesh_name);
-            models.entry(key.clone()).or_insert((model, needs_uv));
+            models.entry(key.clone()).or_insert_with(|| (Arc::new(model), 0, needs_uv));
+            if inst.pickable {
+                picks.push(PickBatch { batch: batches.len(), name: inst.name.clone(), instanced: true });
+            }
 
             let mut items = Vec::with_capacity(inst.count);
             for (m_cols, c) in inst.transforms.iter().zip(inst.colors.iter()) {
@@ -1235,25 +1336,98 @@ fn build_projected(
         }
     }
 
-    let (eye_pos, view_proj) = if let Some(cam) = &observed.camera {
-        let eye = Vec3::from_array(cam.eye);
-        let target = Vec3::from_array(cam.target);
-        let aspect = (pixels[0].max(1.0)) / (pixels[1].max(1.0));
-        let vp = Camera3d {
-            eye,
-            target,
-            up: Vec3::Y,
-            projection: Projection::Perspective {
-                fov_y_deg: cam.fov,
-                aspect,
-                near: 0.1,
-                far: 200.0,
-            },
+    if assets.iter().map(|row| row.path.as_str()).collect::<BTreeSet<_>>().len() > MAX_ASSETS {
+        return Err("interaction-camera.model3d: mounted asset count exceeds budget".into());
+    }
+    let mut loaded = BTreeMap::<&str, (SceneAsset, Arc<ModelData>)>::new();
+    let mut retained = [0usize; 3];
+    let mut admitted = BTreeSet::new();
+    for row in assets {
+        let root = project_root.ok_or("interaction-camera.model3d: missing project root")?;
+        let (asset, model) = match loaded.entry(&row.path) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let asset = SceneAsset::load(root, &row.path)?;
+                if admitted.insert(asset.identity.closure_sha256.clone()) {
+                    for (total, bytes) in retained.iter_mut().zip(asset.retained_bytes) {
+                        *total += bytes;
+                    }
+                    if retained[0] > MAX_RAW_TOTAL || retained[1] > MAX_GEOMETRY || retained[2] > MAX_GEOMETRY {
+                        return Err("interaction-camera.model3d: mounted asset closure exceeds budget".into());
+                    }
+                }
+                let model = Arc::new(asset.model.clone());
+                entry.insert((asset, model))
+            }
+        };
+        let row_transform = Mat4::from_scale_rotation_translation(
+            Vec3::from_array(row.scale),
+            Quat::from_euler(EulerRot::YXZ, row.yaw, row.pitch, 0.0),
+            Vec3::from_array(row.position),
+        );
+        let (parts, target) = if let Some(name) = &row.instance {
+            let parts = asset.select(name, [0.0; 3])?.collect::<Vec<_>>();
+            let selected = asset.nodes.iter().find(|node| node.label.as_deref() == Some(name.as_str()));
+            let target = selected.map_or(Vec3::ZERO, |node| node.world.transform_point3(Vec3::ZERO));
+            (parts, target)
+        } else {
+            let parts = asset.nodes.iter().flat_map(|node| {
+                node.primitives.iter().map(|&index| (index, node.world))
+            }).collect::<Vec<_>>();
+            (parts, Vec3::ZERO)
+        };
+        positions.insert(row.name.as_str(), row_transform.transform_point3(target));
+        for (index, local) in parts {
+            let transform = row_transform * local;
+            let mesh = &model.meshes[index];
+            let key = (model.source_sha256.clone(), mesh.name.clone());
+            models.entry(key.clone()).or_insert_with(|| (Arc::clone(model), index, false));
+            if row.pickable {
+                picks.push(PickBatch { batch: batches.len(), name: row.name.clone(), instanced: false });
+            }
+            let item = InstancedLitItem::admit(
+                transform,
+                mesh.material.base_color,
+                mesh.material.metallic,
+                mesh.material.roughness.max(0.04),
+                [0.0; 3],
+            ).map_err(|error| error.to_string())?;
+            batches.push(InstancedLitBatch::admit(key, vec![item]).map_err(|error| error.to_string())?);
         }
-        .view_proj();
-        (eye, vp)
+    }
+
+    let projection = Projection::Perspective {
+        fov_y_deg: observed.camera.as_ref().map_or(45.0, |cam| cam.fov),
+        aspect: pixels[0].max(1.0) / pixels[1].max(1.0),
+        near: 0.1,
+        far: 200.0,
+    };
+    let mut camera = Camera3d {
+        eye: observed.camera.as_ref().map_or(default_eye, |cam| Vec3::from_array(cam.eye)),
+        target: observed.camera.as_ref().map_or(Vec3::ZERO, |cam| Vec3::from_array(cam.target)),
+        up: Vec3::Y,
+        projection,
+    };
+    let mut camera_target = camera.target;
+    let controller = observed.controller.as_ref().map(|control| {
+        let mut config = camera_config(control)?;
+        if let Some(name) = &control.target_node {
+            config.target += positions.get(name.as_str()).ok_or_else(|| {
+                format!("cameraController3d: target_node {name:?} has no projected position")
+            })?;
+        }
+        let mut controller = CameraController3d::new(config).map_err(|error| {
+            format!("{} @{}..{}: {}: {error}", observed.module, control.span.start, control.span.end, control.name)
+        })?;
+        camera_target = config.target;
+        camera = controller.step(CameraControlInput::default(), config.target, 0.0, projection)
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>(controller)
+    }).transpose()?;
+    let view_proj = if controller.is_some() || observed.camera.is_some() {
+        camera.view_proj()
     } else {
-        (default_eye, default_vp)
+        default_vp
     };
 
     let hemisphere = observed
@@ -1360,7 +1534,7 @@ fn build_projected(
         .map_err(|e| e.to_string())?;
 
     let frame = LightingEnvFrame::admit(
-        eye_pos,
+        camera.eye,
         Some(view_proj),
         hemisphere,
         directionals,
@@ -1378,6 +1552,11 @@ fn build_projected(
         models,
         frame,
         view_proj,
+        camera,
+        controller,
+        camera_target,
+        time_varying,
+        picks,
     })
 }
 
@@ -1391,15 +1570,15 @@ fn publish(
             let mut next_store = scene.store.staged();
             let before_rewrites = next_store.uploads.snapshot().buffer_rewrites;
             let mut active_shas = BTreeSet::new();
-            for ((sha, _), (model, needs_uv)) in &candidate.models {
+            for ((sha, _), (model, index, needs_uv)) in &candidate.models {
                 active_shas.insert(sha.as_str());
                 if *needs_uv {
                     next_store
-                        .get_or_upload_scene_with_uv(gpu, model, 0)
+                        .get_or_upload_scene_with_uv(gpu, model, *index)
                         .map_err(|error| error.to_string())?;
                 } else {
                     next_store
-                        .get_or_upload_scene(gpu, model, 0)
+                        .get_or_upload_scene(gpu, model, *index)
                         .map_err(|error| error.to_string())?;
                 }
             }

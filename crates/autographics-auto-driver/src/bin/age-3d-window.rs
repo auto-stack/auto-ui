@@ -5,6 +5,7 @@
 //! (transparent HUD composited via `PortalQuadPipeline`), and also supports headless
 //! `--smoke-frames` verification without claiming OS window focus.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agp::core::composition::SurfaceId;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use agp::host::surface_runtime::SurfaceRuntime;
+use agp::render3d::camera_controls::{CameraControlInput, CameraMode};
 use agp::render3d::lighting_env::LightingEnvFrame;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::capture::{capture_png, sha256_hex};
@@ -21,20 +23,20 @@ use agp::renderer::target::OffscreenTarget;
 use agp::renderer::{GpuDevice, WindowTarget};
 #[cfg(windows)]
 use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
-use autographics_auto_driver::lighting_env_scene::LightingEnvSession;
+use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PointerPhase3d};
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use iced::widget::{column, container, row, text, Space};
 use iced::{Alignment, Background, Border, Color, Length};
 use iced_wgpu::core::Size;
 use iced_wgpu::wgpu;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
 const DEFAULT_WIDTH: u32 = 1280;
@@ -45,6 +47,7 @@ enum SceneProfile {
     PostFx,
     LightingEnv,
     Instancing,
+    InteractionCamera,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -624,10 +627,63 @@ struct WindowHost {
     active_steer: i8,
     physics_accum: f32,
     last_tick: Instant,
+    interaction: Option<WindowInteraction>,
     _temp_guard: TempDirGuard,
 }
 
+#[derive(Default)]
+struct WindowInteraction {
+    cursor: Option<Vec2>,
+    cursor_moved: bool,
+    dragging: bool,
+    input: CameraControlInput,
+    held: HashSet<KeyCode>,
+}
+
 impl WindowHost {
+    fn release_pointer(&mut self) {
+        if let Some(pointer) = &mut self.interaction {
+            if let Some(window) = &self.window {
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
+                window.set_cursor_visible(true);
+            }
+            *pointer = WindowInteraction::default();
+        }
+    }
+
+    fn pick_pointer(&mut self, phase: PointerPhase3d) {
+        let (Some(pointer), Some(window), ActiveSession::Lighting(scene)) =
+            (&self.interaction, &self.window, &mut self.session)
+        else { return; };
+        let Some(position) = pointer.cursor else { return; };
+        let scale = window.scale_factor() as f32;
+        if let Err(error) = scene.pointer_event(&mut self.runtime, phase, position / scale, scale) {
+            eprintln!("{error}");
+        }
+    }
+
+    fn step_interaction(&mut self, dt: f32) -> bool {
+        let (Some(pointer), ActiveSession::Lighting(scene)) =
+            (&mut self.interaction, &mut self.session)
+        else { return false; };
+        let axis = |positive, negative| f32::from(u8::from(pointer.held.contains(&positive)))
+            - f32::from(u8::from(pointer.held.contains(&negative)));
+        pointer.input.movement = Vec3::new(
+            axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyR, KeyCode::KeyC),
+            axis(KeyCode::KeyW, KeyCode::KeyS),
+        );
+        pointer.input.roll = axis(KeyCode::KeyE, KeyCode::KeyQ);
+        if let Err(error) = scene.step_camera(&mut self.runtime, dt, pointer.input) {
+            eprintln!("{error}");
+        }
+        pointer.input.look = Vec2::ZERO;
+        pointer.input.wheel = 0.0;
+        if std::mem::take(&mut pointer.cursor_moved) {
+            self.pick_pointer(PointerPhase3d::Move);
+        }
+        true
+    }
+
     fn sync_steer(&mut self) {
         if !self.supports_smooth_steer || !self.hud.game_mode {
             return;
@@ -815,7 +871,9 @@ impl WindowHost {
             0.0
         };
         if sim_dt > 0.0 {
-            self.step_fixed_physics(wall_dt, sim_dt);
+            if !self.step_interaction(sim_dt) {
+                self.step_fixed_physics(wall_dt, sim_dt);
+            }
             self.hud.sync_ship_x(self.session.current_frame());
             self.hud.advance_timers(sim_dt, &mut self.session, &mut self.runtime);
         } else if self.hud.game_mode
@@ -970,6 +1028,7 @@ impl ApplicationHandler for WindowHost {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
+                self.release_pointer();
                 let _ = self.session.close(&mut self.runtime);
                 event_loop.exit();
             }
@@ -994,12 +1053,81 @@ impl ApplicationHandler for WindowHost {
                 let _ = self
                     .session
                     .resize(&mut self.runtime, [size.width as f32, size.height as f32]);
+                if let Some(pointer) = &mut self.interaction {
+                    if pointer.input.pointer_locked {
+                        pointer.cursor = Some(Vec2::new(size.width as f32, size.height as f32) * 0.5);
+                    }
+                }
             }
             WindowEvent::Focused(false) => {
                 self.release_steering();
+                self.release_pointer();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let Some(pointer) = &mut self.interaction else { return; };
+                if pointer.input.pointer_locked { return; }
+                let next = Vec2::new(position.x as f32, position.y as f32);
+                if pointer.dragging {
+                    if let Some(previous) = pointer.cursor {
+                        let scale = self.window.as_ref().map_or(1.0, |window| window.scale_factor()) as f32;
+                        pointer.input.look += (next - previous) / scale;
+                    }
+                }
+                pointer.cursor = Some(next);
+                pointer.cursor_moved = true;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pointer) = &mut self.interaction {
+                    if !pointer.input.pointer_locked {
+                        pointer.cursor = None;
+                        pointer.dragging = false;
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(pointer) = &mut self.interaction {
+                    pointer.input.wheel += match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => {
+                            let scale = self.window.as_ref().map_or(1.0, |window| window.scale_factor()) as f32;
+                            p.y as f32 / (40.0 * scale)
+                        }
+                    };
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let (Some(pointer), Some(window), ActiveSession::Lighting(scene)) =
+                    (&mut self.interaction, &self.window, &mut self.session)
+                else { return; };
+                let pressed = state == ElementState::Pressed;
+                pointer.dragging = pressed;
+                if pressed && !pointer.input.pointer_locked && scene.camera_controls().is_some_and(|config| {
+                    config.pointer_lock && matches!(config.mode, CameraMode::FirstPerson | CameraMode::Fly)
+                }) {
+                    let grabbed = window.set_cursor_grab(CursorGrabMode::Locked)
+                        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+                    if grabbed.is_ok() {
+                        pointer.input.pointer_locked = true;
+                        window.set_cursor_visible(false);
+                        let size = window.inner_size();
+                        pointer.cursor = Some(Vec2::new(size.width as f32, size.height as f32) * 0.5);
+                    }
+                }
+                self.pick_pointer(if pressed { PointerPhase3d::Down } else { PointerPhase3d::Up });
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if let Some(pointer) = &mut self.interaction {
+                        if code == KeyCode::Escape && pointer.input.pointer_locked {
+                            self.release_pointer();
+                            return;
+                        }
+                        if event.state == ElementState::Pressed {
+                            pointer.held.insert(code);
+                        } else {
+                            pointer.held.remove(&code);
+                        }
+                    }
                     self.handle_key_event(
                         code,
                         event.state == ElementState::Pressed,
@@ -1012,6 +1140,16 @@ impl ApplicationHandler for WindowHost {
                 self.render_frame();
             }
             _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device_id: DeviceId, event: DeviceEvent) {
+        let Some(pointer) = &mut self.interaction else { return; };
+        if let DeviceEvent::MouseMotion { delta } = event {
+            if pointer.input.pointer_locked {
+                pointer.input.look += Vec2::new(delta.0 as f32, delta.1 as f32);
+                pointer.cursor_moved = true;
+            }
         }
     }
 
@@ -1067,7 +1205,7 @@ fn load_modules(project: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 fn resolve_tex_root(project: &Path, profile: SceneProfile) -> Option<PathBuf> {
-    if profile != SceneProfile::PostFx {
+    if !matches!(profile, SceneProfile::PostFx | SceneProfile::InteractionCamera) {
         return None;
     }
     if project.file_name().and_then(|s| s.to_str()) == Some("src") && !project.join("textures").is_dir() {
@@ -1127,6 +1265,7 @@ fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
         "postfx" => Ok(SceneProfile::PostFx),
         "lighting-env" => Ok(SceneProfile::LightingEnv),
         "instancing" => Ok(SceneProfile::Instancing),
+        "interaction-camera" => Ok(SceneProfile::InteractionCamera),
         other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing)")),
     }
 }
@@ -1187,7 +1326,7 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
 
     let has_explicit_project = args
         .first()
@@ -1205,11 +1344,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         };
 
     let mut profile = SceneProfile::PostFx;
-    let mut backend = if cfg!(windows) {
-        BackendKind::Ac
-    } else {
-        BackendKind::Av
-    };
+    let mut backend = None;
     let mut ac_load: Option<PathBuf> = None;
     let mut a2r_load: Option<PathBuf> = None;
     let mut width = DEFAULT_WIDTH;
@@ -1225,7 +1360,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             profile = parse_profile(p)?;
         }
         if let Some(b) = &mf.backend {
-            backend = parse_backend(b)?;
+            backend = Some(parse_backend(b)?);
         }
         if let Some(sz) = &mf.size {
             (width, height) = parse_size(sz)?;
@@ -1247,20 +1382,21 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--postfx" => profile = SceneProfile::PostFx,
             "--lighting-env" => profile = SceneProfile::LightingEnv,
             "--instancing" => profile = SceneProfile::Instancing,
+            "--interaction-camera" => profile = SceneProfile::InteractionCamera,
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
-                backend = parse_backend(val)?;
+                backend = Some(parse_backend(val)?);
             }
             "--ac-load" => {
                 i += 1;
                 ac_load = Some(PathBuf::from(rest.get(i).ok_or(usage)?));
-                backend = BackendKind::Ac;
+                backend = Some(BackendKind::Ac);
             }
             "--a2r-load" => {
                 i += 1;
                 a2r_load = Some(PathBuf::from(rest.get(i).ok_or(usage)?));
-                backend = BackendKind::A2r;
+                backend = Some(BackendKind::A2r);
             }
             "--size" => {
                 i += 1;
@@ -1302,6 +1438,11 @@ fn parse_args() -> Result<LaunchConfig, String> {
         return Err("--smoke-frames and --smoke-out must be supplied together".into());
     }
 
+    let backend = backend.unwrap_or(if cfg!(windows) && profile != SceneProfile::InteractionCamera {
+        BackendKind::Ac
+    } else {
+        BackendKind::Av
+    });
     let game_mode = detect_neon_tunnel_runner(&project, game_choice);
     let title = title.unwrap_or_else(|| {
         if game_mode {
@@ -1352,6 +1493,15 @@ fn mount_session(
     let mut guard = TempDirGuard(None);
 
     let session = match cfg.profile {
+        SceneProfile::InteractionCamera => {
+            if cfg.backend != BackendKind::Av {
+                return Err("age3d.interaction-camera.v1: requires AV".into());
+            }
+            ActiveSession::Lighting(LightingEnvSession::mount_interaction_camera(
+                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
+                pixels, DEFAULT_EYE, vp,
+            )?)
+        }
         SceneProfile::PostFx | SceneProfile::LightingEnv => {
             let is_postfx = cfg.profile == SceneProfile::PostFx;
             #[cfg(windows)]
@@ -1634,6 +1784,7 @@ fn run() -> Result<(), String> {
         active_steer: 0,
         physics_accum: 0.0,
         last_tick: Instant::now(),
+        interaction: (cfg.profile == SceneProfile::InteractionCamera).then(WindowInteraction::default),
         _temp_guard: temp_guard,
     };
     event_loop.run_app(&mut host).map_err(|error| error.to_string())

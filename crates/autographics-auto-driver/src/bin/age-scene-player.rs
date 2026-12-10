@@ -6,7 +6,9 @@ use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
 #[cfg(windows)]
 use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
-use autographics_auto_driver::lighting_env_scene::LightingEnvSession;
+use agp::render3d::camera_controls::CameraControlInput;
+use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PointerPhase3d};
+use glam::Vec2;
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
@@ -61,7 +63,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction-camera actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -70,7 +72,8 @@ fn run() -> Result<(), String> {
     let instancing = options.first().is_some_and(|arg| arg == "--instancing");
     let lighting_env = options.first().is_some_and(|arg| arg == "--lighting-env");
     let postfx = options.first().is_some_and(|arg| arg == "--postfx");
-    let options = &options[usize::from(pbr || clips || instancing || lighting_env || postfx)..];
+    let interaction = options.first().is_some_and(|arg| arg == "--interaction-camera");
+    let options = &options[usize::from(pbr || clips || instancing || lighting_env || postfx || interaction)..];
     enum BackendInput {
         Ac { prebuilt: bool, directory: PathBuf },
         A2r { prebuilt: bool, directory: PathBuf },
@@ -98,13 +101,24 @@ fn run() -> Result<(), String> {
         }
         _ => (None, options),
     };
+    if interaction && backend_input.is_some() {
+        return Err("age3d.interaction-camera.v1: requires AV".into());
+    }
     enum Action<'a> {
         Send(&'a str),
         Tick(f32),
         Step(f32),
+        Pointer(PointerPhase3d, Vec2),
+        Look(Vec2),
+        Wheel(f32),
+        Keys(&'a str),
+        Lock(bool),
+        Resize([f32; 2]),
+        Scale(f32),
     }
     let mut actions = Vec::new();
     let mut stats_json: Option<PathBuf> = None;
+    let mut interaction_json = None;
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return Err(usage.into());
@@ -119,7 +133,7 @@ fn run() -> Result<(), String> {
                     .ok_or("scene action argument must be UTF-8")?;
                 actions.push(Action::Send(value));
             }
-            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env || postfx => {
+            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env || postfx || interaction => {
                 let value = value
                     .to_str()
                     .ok_or("scene action argument must be UTF-8")?;
@@ -135,19 +149,47 @@ fn run() -> Result<(), String> {
                     Action::Step(seconds)
                 });
             }
+            Some("--interaction-json") if interaction => interaction_json = Some(PathBuf::from(value)),
+            Some(flag) if interaction => {
+                let raw = value.to_str().ok_or("interaction action must be UTF-8")?;
+                let action = match flag {
+                    "--pointer-move" => Action::Pointer(PointerPhase3d::Move, parse_pair(raw)?),
+                    "--pointer-down" => Action::Pointer(PointerPhase3d::Down, parse_pair(raw)?),
+                    "--pointer-up" => Action::Pointer(PointerPhase3d::Up, parse_pair(raw)?),
+                    "--look" => Action::Look(parse_pair(raw)?),
+                    "--wheel" => Action::Wheel(parse_finite(raw)?),
+                    "--keys" if raw.bytes().all(|key| b"wasdqecr".contains(&key.to_ascii_lowercase())) => Action::Keys(raw),
+                    "--lock" => Action::Lock(raw.parse().map_err(|_| "lock must be true or false")?),
+                    "--resize" => {
+                        let (width, height) = raw.split_once('x').ok_or("resize requires WxH")?;
+                        let dimension = |s: &str| s.parse::<u32>().ok().filter(|v| *v > 0)
+                            .map(|v| v as f32).ok_or("resize dimensions must be positive integers");
+                        Action::Resize([dimension(width)?, dimension(height)?])
+                    }
+                    "--scale" => {
+                        let scale = parse_finite(raw)?;
+                        if scale <= 0.0 {
+                            return Err("DPI scale must be positive".into());
+                        }
+                        Action::Scale(scale)
+                    }
+                    _ => return Err(usage.into()),
+                };
+                actions.push(action);
+            }
             _ => return Err(usage.into()),
         }
     }
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
 
-    if postfx || lighting_env {
+    if postfx || lighting_env || interaction {
         #[cfg(not(windows))]
         if backend_input.is_some() {
             return Err("the AC/A2R scene player requires Windows x64".into());
         }
         let modules = load_instancing_modules(&project)?;
-        let tex_root = if postfx {
+        let tex_root = if postfx || interaction {
             Some(
                 if project.file_name().and_then(|s| s.to_str()) == Some("src")
                     && !project.join("textures").is_dir()
@@ -163,7 +205,7 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if postfx { "postfx" } else { "lighting-env" };
+        let label = if interaction { "interaction-camera" } else if postfx { "postfx" } else { "lighting-env" };
         let pixels = [480.0, 320.0];
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
@@ -291,6 +333,10 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let mut scene = match prepared {
             Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if interaction => LightingEnvSession::mount_interaction_camera(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?,
             None if postfx => LightingEnvSession::mount_materials_postfx(
                 &mut runtime,
                 &modules,
@@ -310,7 +356,12 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if postfx {
+        let mut scene = if interaction {
+            LightingEnvSession::mount_interaction_camera(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?
+        } else if postfx {
             LightingEnvSession::mount_materials_postfx(
                 &mut runtime,
                 &modules,
@@ -332,12 +383,47 @@ fn run() -> Result<(), String> {
         };
         let backend = scene.backend();
         let module_sha = scene.module_sha256().map(str::to_owned);
+        let mut input = CameraControlInput::default();
+        let mut scale = 1.0;
+        let mut picks = Vec::new();
         for action in actions {
             match action {
                 Action::Send(message) => scene.send(&mut runtime, message)?,
-                Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
-                Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
+                Action::Tick(seconds) | Action::Step(seconds) => {
+                    scene.step_camera(&mut runtime, seconds, input)?;
+                    input.look = Vec2::ZERO;
+                    input.wheel = 0.0;
+                }
+                Action::Pointer(phase, point) => picks.push(scene.pointer_event(&mut runtime, phase, point, scale)?),
+                Action::Look(delta) => input.look += delta,
+                Action::Wheel(wheel) => input.wheel += wheel,
+                Action::Keys(keys) => {
+                    let keys = keys.to_ascii_lowercase();
+                    let axis = |positive, negative| f32::from(u8::from(keys.contains(positive)))
+                        - f32::from(u8::from(keys.contains(negative)));
+                    input.movement = Vec3::new(axis('d', 'a'), axis('r', 'c'), axis('w', 's'));
+                    input.roll = axis('e', 'q');
+                }
+                Action::Lock(locked) => input.pointer_locked = locked,
+                Action::Resize(size) => scene.resize(&mut runtime, size)?,
+                Action::Scale(factor) => scale = factor,
             }
+        }
+        if let Some(path) = interaction_json {
+            let camera = scene.camera();
+            let payload = serde_json::json!({
+                "profile": "age3d.interaction-camera.v1",
+                "physical_size": scene.pixels(),
+                "scale_factor": scale,
+                "camera": {
+                    "eye": camera.eye.to_array(),
+                    "target": camera.target.to_array(),
+                    "up": camera.up.to_array(),
+                },
+                "picks": picks,
+            });
+            fs::write(path, serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
         }
         return finish_w1_scene_player(
             &mut runtime,
@@ -416,6 +502,7 @@ fn run() -> Result<(), String> {
                 Action::Send(message) => scene.send(&mut runtime, message)?,
                 Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
                 Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
+                _ => return Err("interaction-camera action used with instancing".into()),
             }
         }
         return finish_w1_scene_player(
@@ -522,6 +609,7 @@ fn run() -> Result<(), String> {
             Action::Send(message) => scene.send(&mut runtime, message)?,
             Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
             Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
+            _ => return Err("interaction-camera action used with clips".into()),
         }
     }
     runtime
@@ -556,6 +644,16 @@ fn run() -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn parse_finite(raw: &str) -> Result<f32, String> {
+    raw.parse::<f32>().ok().filter(|value| value.is_finite())
+        .ok_or_else(|| format!("invalid finite scalar {raw:?}"))
+}
+
+fn parse_pair(raw: &str) -> Result<Vec2, String> {
+    let (x, y) = raw.split_once(',').ok_or("expected X,Y")?;
+    Ok(Vec2::new(parse_finite(x)?, parse_finite(y)?))
+}
+
 fn finish_w1_scene_player(
     runtime: &mut SurfaceRuntime,
     surface: agp::core::composition::SurfaceId,

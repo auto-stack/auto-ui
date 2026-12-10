@@ -1,0 +1,123 @@
+use std::path::PathBuf;
+
+use agp::host::surface_runtime::SurfaceRuntime;
+use agp::render3d::camera_controls::CameraControlInput;
+use agp::render3d::{Camera3d, Projection};
+use agp::renderer::GpuDevice;
+use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PointerPhase3d};
+use glam::{Vec2, Vec3};
+
+const SCENE: &str = r#"
+use std.age_math3d.Vec3
+
+node World {
+    msg { RaycastDown(bool, str, int, Vec3, Vec3, float) }
+    model { var red float = 0.0 }
+    on {
+        .RaycastDown(hit bool, id str, instance int, point Vec3, normal Vec3, distance float) -> {
+            if hit && id == "target" && instance == -1 && point.z > 0.49 && normal.z > 0.99 && distance > 5.49 {
+                .red = 1.0
+            }
+        }
+    }
+    view-3d {
+        cameraController3d player {
+            mode: "orbit"
+            distance: 6.0
+            damping: 0.0
+        }
+        primitive3d target {
+            kind: "box"
+            pickable: true
+            color: (.red, 0.1, 0.1)
+        }
+        primitive3d pass_through {
+            kind: "box"
+            width: 0.1
+            height: 0.1
+            depth: 0.1
+            position: (0.0, 0.0, 2.0)
+            pickable: false
+        }
+    }
+}
+"#;
+
+#[test]
+fn plan175_pointer_payload_reaches_av_handler_with_current_viewport() {
+    let gpu = GpuDevice::new().expect("GPU device");
+    let mut runtime = SurfaceRuntime::new(gpu).expect("surface runtime");
+    let eye = Vec3::new(0.0, 4.0, 10.0);
+    let fallback = Camera3d {
+        eye,
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Perspective {
+            fov_y_deg: 45.0,
+            aspect: 4.0 / 3.0,
+            near: 0.1,
+            far: 200.0,
+        },
+    };
+    let modules = [("main".into(), SCENE.to_owned())];
+    let mut session = LightingEnvSession::mount_interaction_camera(
+        &mut runtime,
+        &modules,
+        "main",
+        PathBuf::from("."),
+        [800.0, 600.0],
+        eye,
+        fallback.view_proj(),
+    )
+    .expect("mount AV interaction scene");
+    let initial = session.current_frame().batches[0].items[0].color;
+    let blank = session
+        .pointer_event(&mut runtime, PointerPhase3d::Down, Vec2::splat(8.0), 1.0)
+        .expect("dispatch miss");
+    assert!(!blank.hit);
+    assert_eq!(session.current_frame().batches[0].items[0].color, initial);
+
+    session
+        .resize(&mut runtime, [1280.0, 720.0])
+        .expect("resize");
+    let hit = session
+        .pointer_event(
+            &mut runtime,
+            PointerPhase3d::Down,
+            Vec2::new(320.0, 180.0),
+            2.0,
+        )
+        .expect("dispatch a high-DPI hit");
+    assert_eq!(hit.node_id, "target");
+    assert_eq!(hit.instance_id, None);
+    assert!((hit.distance - 5.5).abs() < 1e-4);
+    assert_eq!(session.current_frame().batches[0].items[0].color[0], 1.0);
+
+    let previous = session.camera().clone();
+    session
+        .step_camera(
+            &mut runtime,
+            1.0 / 60.0,
+            CameraControlInput {
+                look: Vec2::new(90.0, 110.0),
+                wheel: 2.0,
+                ..CameraControlInput::default()
+            },
+        )
+        .expect("orbit and zoom");
+    assert_ne!(session.camera(), &previous);
+    assert!(session.camera().eye.length() < previous.eye.length());
+    let good = session.camera().clone();
+    assert!(session
+        .step_camera(
+            &mut runtime,
+            0.1,
+            CameraControlInput {
+                look: Vec2::splat(f32::NAN),
+                ..CameraControlInput::default()
+            }
+        )
+        .is_err());
+    assert_eq!(session.camera(), &good);
+    session.close(&mut runtime).expect("close scene");
+}
