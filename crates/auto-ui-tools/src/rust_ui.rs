@@ -1632,11 +1632,26 @@ fn merged_absorb(
     .map_err(|error| eprintln!("[merged-back] db transpilation failed: {error}"))
     .ok()?;
     let db_code = auto_api_gen::api_gen::post_process_db_rs(db_rs);
+    // Use the authored signatures, including asynchronous resource returns.
+    // The shared Web emitter verifies the original endpoint producer references.
+    let api_at = std::fs::read_to_string(back.join("api.at")).ok()?;
+    let (api_impl_rs, _) = auto_api_gen::api_gen::transpile_back_module_to_rs_with_proofs(
+        "api",
+        &api_at,
+        Some(back.clone()),
+    )
+    .map_err(|error| eprintln!("[merged-back] endpoint transpilation failed: {error}"))
+    .ok()?;
+    let api_impl_code =
+        auto_api_gen::api_gen::post_process_db_rs(api_impl_rs).replace(" -> impl ", " -> ");
+    let api_impl_code =
+        auto_api_gen::api_gen::promote_api_types_in_companion(&api_impl_code, &module.types);
     let mut modules: Vec<(String, String)> = Vec::new();
     // 传递闭包：db 引用的 back 模块一并转译；types 由调用方以 api.at 类型面
     // 生成（back 侧 types.rs 同源），此处不重复。
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut queue: Vec<String> = crate_refs(&db_code).into_iter().collect();
+    queue.extend(crate_refs(&api_impl_code));
     let mut guard = 0;
     while let Some(name) = queue.pop() {
         guard += 1;
@@ -1666,33 +1681,6 @@ fn merged_absorb(
         queue.extend(crate_refs(&rs));
         modules.push((name, rs));
     }
-    // PLAN-060：api.at 端点体（去 #[api]，保留类型供解析）转译为 api_impl——
-    // api 函数体形如 `return db.all_notes()`，是端点真实现（db 里未必同名）。
-    let api_at = std::fs::read_to_string(back.join("api.at")).ok()?;
-    // Retain type declarations during parsing: endpoint bodies can construct
-    // them in return expressions. Unify emitted structs with back types below.
-    let api_body = add_return_arrows(
-        &api_at
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("#[api"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-    // 模块名 "db" 触发 a2r 的 db 代码形态（无 `impl ` 前缀的结构返回）；
-    // 产物作为 front 的 api_impl 模块内嵌。
-    let (api_impl_rs, _) = auto_api_gen::api_gen::transpile_back_module_to_rs_with_proofs(
-        "db",
-        &api_body,
-        Some(back.clone()),
-    )
-    .map_err(|error| eprintln!("[merged-back] endpoint transpilation failed: {error}"))
-    .ok()?;
-    // db 同款后处理：去掉转译器对结构返回型的 `impl ` 前缀（companion 版不带）。
-    // a2r 对 api 接口形态的返回型加 `impl ` 前缀（接口语义）；内嵌实现不需要。
-    let api_impl_code =
-        auto_api_gen::api_gen::post_process_db_rs(api_impl_rs).replace(" -> impl ", " -> ");
-    let api_impl_code =
-        auto_api_gen::api_gen::promote_api_types_in_companion(&api_impl_code, &module.types);
     let api_impl_fns = parse_db_fn_sigs(&api_impl_code);
     modules.push((
         "api_impl".to_string(),
@@ -1711,31 +1699,6 @@ fn merged_absorb(
     })
 }
 
-/// api.at 的 `pub fn f(args) RetType {` 无 `->`（back 生成器特化语法）；
-/// 通用转译器会把它当 impl 块。给单行签名补 `->`（无返回类型则不动）。
-fn add_return_arrows(src: &str) -> String {
-    let mut out = String::new();
-    for line in src.lines() {
-        let t = line.trim_start();
-        if t.starts_with("pub fn ") && !line.contains("->") {
-            if let Some(close) = line.rfind(')') {
-                let rest = line[close + 1..].trim();
-                if !rest.is_empty() && rest.starts_with('{') == false {
-                    let mut l = String::new();
-                    l.push_str(&line[..close + 1]);
-                    l.push_str(" -> ");
-                    l.push_str(rest);
-                    out.push_str(&l);
-                    out.push('\n');
-                    continue;
-                }
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
 /// PLAN-060 T-04（workaround）：内嵌 back 模块时，db 代码对 companion
 /// （repository/p2probe…）的调用未带 `&`（a2r 生成 back 时的 import 签名
 /// 解析在 front 侧不可得）；按 companion 转译件的 `&str` 形参位置给实参补
@@ -10380,6 +10343,44 @@ pub fn download() http.FileResponse { return http.file_response("sample.txt", "{
         assert!(!code.contains("fn download("), "{code}");
         let error = super::generate_api_client(app.path(), &["download".into()]).unwrap_err();
         assert!(error.to_string().contains("endpoint download requires a resource HTTP client"));
+    }
+
+    #[test]
+    fn merged_api_preserves_authored_async_resource_and_its_companion() {
+        let app = tempfile::tempdir().unwrap();
+        let back = app.path().join("src/back");
+        std::fs::create_dir_all(&back).unwrap();
+        std::fs::write(back.join("db.at"), "pub fn seed() int { return 1 }\n").unwrap();
+        std::fs::write(
+            back.join("reply.at"),
+            r#"pub fn reject() UploadReceipt {
+    return http.upload_error(409, "conflict")
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            back.join("api.at"),
+            r#"pub type Note = { body: str }
+
+#[api(method = "GET", path = "/note")]
+pub fn note() Note { return Note { body: "draft" } }
+
+#[api(method = "POST", path = "/upload")]
+pub fn upload(req UploadRequest) ~UploadReceipt { return reply.reject() }
+"#,
+        )
+        .unwrap();
+        let contract = super::parse_api_module(app.path()).expect("API contract");
+        let absorbed = super::merged_absorb(app.path(), &contract).expect("strict merged backend");
+        let implementation = absorbed
+            .modules
+            .iter()
+            .find(|(name, _)| name == "api_impl")
+            .unwrap();
+        assert!(implementation.1.contains("async fn upload("), "{}", implementation.1);
+        assert!(implementation.1.contains("crate::reply::reject()"), "{}", implementation.1);
+        assert!(absorbed.modules.iter().any(|(name, _)| name == "reply"));
     }
 
     #[test]
