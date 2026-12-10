@@ -11,7 +11,7 @@ use ace_syntax_runtime::{
     lexer::lex_all,
     snapshot::{PageStore, Snapshot},
 };
-use a2r_std::sys;
+use a2r_std::{http, sys};
 use auto_host_runtime::a2r_std::{fs, re};
 use serde_json::{json, Value};
 
@@ -31,6 +31,21 @@ const OPERATIONS: &[Operation] = &[
         "int",
     ),
     ("fs.read_text", "fs_read_text", "path str", "str"),
+    ("fs.write", "fs_write_text", "path str, content str", "bool"),
+    ("http.get", "http_get", "url str", "__DesktopAvHttpReply"),
+    ("http.delete", "http_delete", "url str", "__DesktopAvHttpReply"),
+    (
+        "http.post",
+        "http_post",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
+    (
+        "http.put",
+        "http_put",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
     ("fs.session_root", "fs_session_root", "", "str"),
     ("fs.session_list", "fs_session_list", "path str", "str"),
     (
@@ -280,6 +295,14 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
         i += 1;
     }
     for (index, &(start, end, token)) in tokens.iter().enumerate() {
+        if token == "use" {
+            if let Some([(module_start, _, "auto"), (_, _, "."), (_, module_end, "env"), (_, _, ":")]) =
+                tokens.get(index + 1..index + 5)
+            {
+                used.insert("env_get");
+                edits.push((*module_start..*module_end, MODULE.to_string()));
+            }
+        }
         if token == "type"
             && tokens
                 .get(index + 2..index + 4)
@@ -366,6 +389,14 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
 
 pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     let mut source = String::new();
+    if used.contains("env_get") {
+        source.push_str("pub fn get(name str) str {\n    return Env.get(name)\n}\n\n");
+    }
+    if used.iter().any(|name| name.starts_with("http_")) {
+        source.push_str(
+            "pub type __DesktopAvHttpReply {\n    code int\n    payload Str\n    fn status() int { return .code }\n    fn body() Str { return .payload.clone() }\n}\n\n",
+        );
+    }
     if used.contains("sys_processes") {
         source.push_str(
             "pub type __DesktopAvProc {\n    pid int\n    name Str\n    cpu float\n    mem_mb int\n    disk_kbs float\n    net_kbs float\n    status Str\n    user Str\n}\n\n",
@@ -469,6 +500,11 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
             args.get("bytes")?.as_array()?.clone()
         )),
         "fs_read_text" => json!(std::fs::read_to_string(text("path")?).unwrap_or_default()),
+        "fs_write_text" => json!(fs::write(text("path")?, text("content")?)),
+        "http_get" => http_reply(http::get(text("url")?)),
+        "http_delete" => http_reply(http::delete(text("url")?)),
+        "http_post" => http_reply(http::post(text("url")?, text("body")?)),
+        "http_put" => http_reply(http::put(text("url")?, text("body")?)),
         "fs_session_root" => json!(""),
         "fs_session_list" => json!(""),
         "fs_session_mutate" => json!(false),
@@ -545,6 +581,13 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         )),
         "diff_dirs" => json!(diff_dirs_envelope(text("a")?, text("b")?)),
         _ => return None,
+    })
+}
+
+fn http_reply(response: http::Response) -> Value {
+    json!({
+        "code": response.status_code(),
+        "payload": String::from_utf8_lossy(&response.body_bytes()),
     })
 }
 

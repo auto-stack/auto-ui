@@ -257,3 +257,95 @@ fn all_12_demo_backends_load_on_av() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn checked_backend_supports_legacy_json_file_and_env_operations() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(
+        &api,
+        r#"
+use auto.env: get
+#[api(method = "GET", path = "/api/probe")]
+pub fn probe(path str) str {
+    let raw = "{\"rows\":[\"中文\",7]}"
+    let rows = json.get(raw, "rows")
+    if json.type_of(rows) != "array" || json.len(rows) != 2 { return "bad array" }
+    if json.get_at(rows, -1) != "null" { return "bad index" }
+    if get("PATH") == "" { return "missing PATH" }
+    if !fs.write(path, json.get_at(rows, 0)) { return "write failed" }
+    return fs.read_text(path)
+}
+"#,
+    )
+    .unwrap();
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "legacy-operations".into(),
+        back_entry: api,
+    })
+    .unwrap();
+    let output = temp.path().join("payload.json");
+    let target = format!("/api/probe?path={}", urlencoding::encode(&output.to_string_lossy()));
+    let reply = native_json_for_tests(&session, "auto.http.get-json.v1", &target, None).unwrap();
+    let body: String = serde_json::from_str(&reply).unwrap();
+    assert_eq!(body, r#""中文""#);
+    assert_eq!(std::fs::read_to_string(output).unwrap(), body);
+}
+
+#[test]
+fn checked_backend_legacy_http_keeps_status_and_body() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(
+        &api,
+        r#"
+#[api(method = "GET", path = "/api/proxy")]
+pub fn proxy(url str) str {
+    let upstream = http.get(url)
+    if upstream.status() == 418 {
+        return upstream.body()
+    }
+    return "unexpected status"
+}
+"#,
+    )
+    .unwrap();
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "legacy-http".into(),
+        back_entry: api,
+    })
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/probe", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "upstream request did not arrive");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut request = [0; 3];
+        socket.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"GET");
+        socket
+            .write_all(b"HTTP/1.1 418 I'm a Teapot\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody")
+            .unwrap();
+    });
+
+    let target = format!("/api/proxy?url={}", urlencoding::encode(&url));
+    let reply = native_json_for_tests(&session, "auto.http.get-json.v1", &target, None);
+    server.join().unwrap();
+    assert_eq!(reply.unwrap(), r#""body""#);
+}
