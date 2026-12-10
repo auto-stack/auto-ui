@@ -5258,7 +5258,7 @@ pub const DELIVERY_PATCHES: [&str; 1] = ["iced_widget"];
 /// 仓库根级编译期输入（auto-lang include_str! 越界引用面：stdlib_assembly
 /// 的 loader/manifest/providers + native_registry + aura/schema_loader——
 /// 缺一即受管 build 红，受管阶段判红不回退主检出）。
-const DELIVERY_ROOT_INPUTS: [&str; 6] = [
+const DELIVERY_ROOT_INPUTS: [&str; 7] = [
     "stdlib/assembly-providers.json",
     "stdlib/auto/image.at",
     "stdlib/auto/image.rs.at",
@@ -5271,6 +5271,8 @@ const DELIVERY_ROOT_INPUTS: [&str; 6] = [
     // 目标经扫描仅此两项未覆盖。
     "stdlib/contracts/operations.toml",
     "stdlib/contracts/compatibility.toml",
+    // The stdlib fingerprint reads this file even when the SDK omits the macro crate.
+    "crates/auto-macros/src/lib.rs",
 ];
 
 /// 投影修剪 spec：vendored manifest 剥除的 optional path 依赖行（不在交付
