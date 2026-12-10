@@ -166,9 +166,9 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
     }
     let buffer = buffer.unwrap();
 
-    // Corrupt a valid registration in the shared slot twice, once before
-    // decoding and once at admission. Both frames must return the same credit.
-    for attempt in 0..4 {
+    // Reject an unknown tag, an invalid viewport, and a UI-only frame. The
+    // last rejected frame must also preserve the first accepted front.
+    for attempt in 0..5 {
         let frame = app.produce_frame_shared_v2(&buffer, None).unwrap();
         let ProtocolMsg::Frame(FrameMsg::FrameReadyShared { frame_id, slot, .. }) = frame else {
             panic!("expected shared AGE frame");
@@ -176,8 +176,9 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
         let raw = buffer.read_slot(slot).unwrap();
         let mut list = display_list_from_slot_payload(&raw).unwrap();
         assert_eq!(list.age_scene().unwrap().mesh.is_some(), attempt < 3);
+        let mut submitted = frame;
         if attempt == 0 {
-            buffer.write_slot(slot, &raw[..1]).unwrap();
+            buffer.write_slot(slot, &[0xff]).unwrap();
         } else if attempt == 1 {
             let Some(DisplayOp::AgeScene(scene)) = list.ops.last_mut() else {
                 panic!("expected AGE scene command");
@@ -186,6 +187,22 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
             let mut invalid = Vec::new();
             list.encode(&mut invalid);
             buffer.write_slot(slot, &invalid).unwrap();
+        } else if attempt == 3 {
+            let ProtocolMsg::Frame(FrameMsg::FrameReadyShared { wid, revision, .. }) = submitted
+            else {
+                unreachable!();
+            };
+            submitted = ProtocolMsg::Frame(FrameMsg::FrameReadyV2 {
+                wid,
+                frame_id,
+                slot,
+                revision,
+                damage: None,
+                payload: DisplayList {
+                    clear: None,
+                    ops: Vec::new(),
+                },
+            });
         }
 
         app.session.on_frame_sent(frame_id, slot);
@@ -193,7 +210,7 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
             app.produce_frame_shared_v2(&buffer, None),
             Err(ProtocolError::Backpressure { resource: "frame" })
         ));
-        app_end.send(&frame);
+        app_end.send(&submitted);
         assert!(pump_client(&mut host, &mut ids).1);
         let ack = app_end
             .try_recv()
@@ -201,7 +218,7 @@ fn rejected_shared_registration_returns_credit_and_is_retried() {
             .unwrap();
         assert!(matches!(ack, ProtocolMsg::Frame(FrameMsg::FrameAck {
             frame_id: received, slot: returned, ..
-        }) if received == frame_id && (returned == slot) == (attempt < 2)));
+        }) if received == frame_id && (returned == slot) == matches!(attempt, 0 | 1 | 3)));
         app.on_message(ack).unwrap();
 
         let front = composed_v2(&host).and_then(DisplayList::age_scene);

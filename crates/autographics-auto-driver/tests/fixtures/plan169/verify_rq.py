@@ -105,6 +105,15 @@ def changed(before, after):
     return sum(p != (0, 0, 0) for p in ImageChops.difference(before, after).get_flattened_data())
 
 
+def verify_dispatches(output, updated):
+    expected = {"application-0.json"}
+    if updated:
+        expected.add("application-1.json")
+    actual = {path.name for path in output.glob("application-*.json")}
+    if actual != expected:
+        raise AssertionError(f"unexpected AV dispatch history: {sorted(actual)}, wanted {sorted(expected)}")
+
+
 def run(exe, source, output, mode, pipe=None):
     started = time.perf_counter()
     output.mkdir(parents=True, exist_ok=False)
@@ -168,6 +177,7 @@ def run(exe, source, output, mode, pipe=None):
                     raise RuntimeError(f"client close exit {client.returncode}")
             if host.returncode != 0 or read(output / "released.json") != {"targets": 0}:
                 raise AssertionError("host failed to release all targets on exit")
+            verify_dispatches(output, updated=mode not in ("disconnect", "drop-input"))
         finally:
             if host.poll() is None and window is not None:
                 USER32.PostMessageW(window, 0x0010, 0, 0)
@@ -222,6 +232,7 @@ def legacy(exe, source, output, mode):
                 host.wait(3)
                 window = None
                 client.wait(2)
+                verify_dispatches(output, updated=True)
         finally:
             if host.poll() is None and window is not None:
                 USER32.PostMessageW(window, 0x0010, 0, 0)
@@ -248,6 +259,8 @@ def compare(direct, rq):
                 raise AssertionError(f"direct/RQ {key} differs at pose {pose}: {a[key]} vs {b[key]}")
         before = Image.open(direct / f"frame-{pose}-window.png").convert("RGB")
         after = Image.open(rq / f"frame-{pose}-window.png").convert("RGB")
+        if before.size != after.size:
+            raise AssertionError(f"pose {pose}: client sizes differ: {before.size} vs {after.size}")
         difference = ImageChops.difference(before, after)
         difference.save(rq / f"direct-rq-diff-{pose}.png")
         if difference.getbbox():

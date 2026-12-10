@@ -577,6 +577,15 @@ fn note_revision(client: &mut RqClient, revision: u64) {
     }
 }
 
+fn reject_age_frame(surface: u64, wid: u64, frame_id: u64, slot: u8) -> ProtocolMsg {
+    eprintln!("[rq-admission] invalid or missing AGE command surface={surface} frame={frame_id}");
+    ProtocolMsg::Frame(FrameMsg::FrameAck {
+        wid,
+        frame_id,
+        slot,
+    })
+}
+
 /// HostAction 落 RqClient（session.rs broker_apply_actions 同构，减会话
 /// 臂——不触 DesktopSession/WM/注册表）。返回回发 app 的消息 + 泵事件。
 fn apply_actions(
@@ -587,6 +596,13 @@ fn apply_actions(
     let mut to_app = Vec::new();
     let mut events = Vec::new();
     for action in actions {
+        let expects_age = client
+            .inner
+            .endpoint
+            .app_caps
+            .required
+            .iter()
+            .any(|cap| cap == super::age_scene::CAP_AGE_SCENE);
         match action {
             // PLAN-053 T-03：结果落点在桌面会话状态面（broker 臂）；rqhost
             // daemon 侧无主题消费面（no-op 收尾）。
@@ -694,6 +710,10 @@ fn apply_actions(
                 payload,
                 ..
             } => {
+                if expects_age {
+                    to_app.push(reject_age_frame(surface, wid, frame_id, slot));
+                    continue;
+                }
                 if let Some(freed) = client.inner.surfaces.compose(surface, slot, payload) {
                     client.frames += 1;
                     note_revision(client, revision);
@@ -720,10 +740,10 @@ fn apply_actions(
                     .get(&surface)
                     .and_then(|s| s.read_slot(slot).ok());
                 let kind = super::shm::frame_payload_kind(slot_payload.as_deref().unwrap_or(&[]));
-                if super::shm::is_display_list_payload(kind) {
+                if expects_age || super::shm::is_display_list_payload(kind) {
                     let ready_v2 = slot_payload.as_deref().and_then(|payload| {
                         super::shm::display_list_from_slot_payload(payload).ok()
-                    });
+                    }).filter(|payload| !expects_age || payload.age_scene().is_some());
                     if let Some(payload) = ready_v2 {
                         match crate::ui::desktop_protocol::host::compose_v2_counted(
                             &mut client.inner.surfaces,
@@ -755,15 +775,8 @@ fn apply_actions(
                                 }));
                             }
                         }
-                    } else if kind == super::age_scene::AGE_DISPLAY_LIST {
-                        eprintln!(
-                            "[rq-admission] invalid AGE frame surface={surface} frame={frame_id}"
-                        );
-                        to_app.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
-                            wid,
-                            frame_id,
-                            slot,
-                        }));
+                    } else if expects_age {
+                        to_app.push(reject_age_frame(surface, wid, frame_id, slot));
                     }
                 } else {
                     let ready = slot_payload
@@ -792,6 +805,10 @@ fn apply_actions(
                 revision,
                 payload,
             } => {
+                if expects_age && payload.age_scene().is_none() {
+                    to_app.push(reject_age_frame(surface, wid, frame_id, slot));
+                    continue;
+                }
                 match crate::ui::desktop_protocol::host::compose_v2_counted(
                     &mut client.inner.surfaces,
                     &mut client.inner.refs,
@@ -885,6 +902,10 @@ fn apply_actions(
                 h,
                 stride,
             } => {
+                if expects_age {
+                    to_app.push(reject_age_frame(surface, wid, frame_id, slot));
+                    continue;
+                }
                 if let Some(ack) = client
                     .inner
                     .compose_pixels(surface, wid, frame_id, slot, revision, w, h, stride)
