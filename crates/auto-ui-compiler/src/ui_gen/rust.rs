@@ -4783,6 +4783,11 @@ fn collect_local_elems(
             }
         }
         STORE_NAMES.with(|names| fields.extend(names.borrow().keys().cloned()));
+        if self.current_widget.as_deref() != Some("App") {
+            ROOT_STATE_FIELDS.with(|root| {
+                fields.extend(root.borrow().iter().map(|(name, _)| name.clone()));
+            });
+        }
 
         let mut next_suffix = HashMap::new();
         for site in &mut self.child_call_sites {
@@ -17997,6 +18002,41 @@ widget App {
             assert!(parent.contains(".map_msg(|m| PairParentMsg::PairChild__4(m))"));
             assert!(!parent.contains("PairChild__2(PairChildMsg)"));
         }
+    }
+
+    #[test]
+    fn native_repeated_child_reserves_projected_root_fields() {
+        let source = r#"widget App {
+            model { var leaf__2 int = 0 }
+            view { Panel {} }
+        }
+        widget Leaf {
+            msg { Select }
+            view { button "Select" { onclick: .Select } }
+        }
+        widget Panel {
+            view {
+                col {
+                    Leaf {}
+                    Leaf {}
+                }
+            }
+        }"#;
+        let ast = crate::parse_ui(source).unwrap();
+        let mut generator = RustGenerator::new();
+        let code = ast.domain_stmts().filter_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(decl) => {
+                let widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+                Some(generator.generate(&widget).unwrap())
+            }
+            _ => None,
+        }).last().unwrap();
+
+        assert!(code.contains("pub leaf__2: i32,"));
+        assert!(code.contains("pub leaf__3: Leaf,"));
+        assert_eq!(code.matches("leaf__2: 0,").count(), 1);
+        assert!(!code.contains("leaf__2: Leaf::default()"));
+        assert!(code.contains("PanelMsg::Leaf__3(m)"));
     }
 
     #[test]
