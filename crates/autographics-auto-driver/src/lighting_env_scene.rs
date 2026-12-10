@@ -695,6 +695,105 @@ impl LightingEnvSession {
         self.tick(runtime, seconds)
     }
 
+    /// Dispatch a batch of messages and advance elapsed time with a single projection/publish pass.
+    pub fn step_with_messages(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        messages: &[&str],
+        seconds: f32,
+    ) -> Result<(), String> {
+        if messages.is_empty() {
+            return self.tick(runtime, seconds);
+        }
+        let next = self.next_generation(runtime)?;
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
+        }
+        let next_elapsed = self.elapsed + seconds;
+        if !next_elapsed.is_finite() {
+            return Err("invalid: lighting-env elapsed time overflow".into());
+        }
+        let time_override = (next_elapsed > 0.0).then_some(next_elapsed);
+        let pixels = self.pixels;
+        let default_eye = self.default_eye;
+        let default_vp = self.default_vp;
+        #[cfg(windows)]
+        if let Some(guest) = &mut self.ac {
+            let compiled = self.session.compiled();
+            let root = self.project_root.as_deref();
+            for msg in &messages[..messages.len() - 1] {
+                guest
+                    .send(msg, |_| Ok(()))
+                    .map_err(|error| error.to_string())?;
+            }
+            let last = messages[messages.len() - 1];
+            let candidate = guest
+                .send(last, |state| {
+                    project_ac(compiled, &state, time_override, root, pixels, default_eye, default_vp)
+                        .map_err(ac_error)
+                })
+                .map_err(|error| error.to_string())?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            self.current = candidate;
+            self.elapsed = next_elapsed;
+            self.mesh_uploads += uploads;
+            self.generation = next;
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            let compiled = self.session.compiled();
+            let root = self.project_root.as_deref();
+            let mut candidate_guest = guest.reopen(Path::new("."))?;
+            replay_a2r_messages(&mut candidate_guest, &self.a2r_messages)?;
+            for msg in messages {
+                candidate_guest
+                    .dispatch_message(msg)
+                    .map_err(|error| error.to_string())?;
+            }
+            let candidate = project_a2r(
+                compiled,
+                &candidate_guest,
+                time_override,
+                root,
+                pixels,
+                default_eye,
+                default_vp,
+            )?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            self.a2r = Some(candidate_guest);
+            self.a2r_messages
+                .extend(messages.iter().map(|s| (*s).to_owned()));
+            self.current = candidate;
+            self.elapsed = next_elapsed;
+            self.mesh_uploads += uploads;
+            self.generation = next;
+            return Ok(());
+        }
+        let root = self.project_root.as_deref();
+        let ops: Vec<ScenarioOp> = messages
+            .iter()
+            .map(|msg| ScenarioOp::Send {
+                instance: 0,
+                msg: (*msg).into(),
+            })
+            .collect();
+        let (_, (projected, uploads)) = self
+            .session
+            .schedule_checked(ops, |compiled| {
+                let candidate = project(compiled, time_override, root, pixels, default_eye, default_vp)
+                    .map_err(|e| vec![e])?;
+                let uploads = publish(runtime, self.surface, &candidate).map_err(|e| vec![e])?;
+                Ok((candidate, uploads))
+            })
+            .map_err(join)?;
+        self.current = projected;
+        self.elapsed = next_elapsed;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
     /// Reconfigure the target size and projection aspect without losing elapsed simulation time or state.
     pub fn resize(&mut self, runtime: &mut SurfaceRuntime, pixels: [f32; 2]) -> Result<(), String> {
         let next = self.next_generation(runtime)?;

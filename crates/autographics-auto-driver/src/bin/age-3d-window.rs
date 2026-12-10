@@ -157,6 +157,18 @@ impl ActiveSession {
         }
     }
 
+    fn step_with_messages(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        messages: &[&str],
+        seconds: f32,
+    ) -> Result<(), String> {
+        match self {
+            Self::Lighting(s) => s.step_with_messages(runtime, messages, seconds),
+            Self::Procedural(s) => s.step(runtime, seconds),
+        }
+    }
+
     fn resize(&mut self, runtime: &mut SurfaceRuntime, pixels: [f32; 2]) -> Result<(), String> {
         match self {
             Self::Lighting(s) => s.resize(runtime, pixels),
@@ -202,7 +214,8 @@ struct HudState {
     shield_cooldown: f32,
     toast: Option<(String, f32)>,
     fps_smooth: f32,
-    lane_hint: i32,
+    ship_x: f32,
+    steer_dir: i8,
     backend: &'static str,
 }
 
@@ -216,7 +229,7 @@ impl HudState {
             best_score: 0,
             distance: 0.0,
             speed_mult: 1.0,
-            grace_timer: 2.0,
+            grace_timer: 2.5,
             invuln_timer: 0.0,
             hit_recover_timer: 0.0,
             shield_active: false,
@@ -224,11 +237,12 @@ impl HudState {
             shield_cooldown: 0.0,
             toast: None,
             fps_smooth: 60.0,
-            lane_hint: 0,
+            ship_x: 0.0,
+            steer_dir: 0,
             backend,
         };
         if game_mode {
-            s.toast = Some(("NEON TUNNEL RUNNER - DODGE OBSTACLES!".to_owned(), 2.2));
+            s.toast = Some(("ASTEROID TUNNEL RUNNER - HOLD [LEFT]/[RIGHT] TO STEER".to_owned(), 2.4));
         }
         s
     }
@@ -239,14 +253,21 @@ impl HudState {
         self.score = 0.0;
         self.distance = 0.0;
         self.speed_mult = 1.0;
-        self.grace_timer = 2.0;
+        self.grace_timer = 2.5;
         self.invuln_timer = 0.0;
         self.hit_recover_timer = 0.0;
         self.shield_active = false;
         self.shield_timer = 0.0;
         self.shield_cooldown = 0.0;
-        self.lane_hint = 0;
-        self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.6));
+        self.ship_x = 0.0;
+        self.steer_dir = 0;
+        self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.5));
+    }
+
+    fn sync_ship_x(&mut self, frame: Option<&LightingEnvFrame>) {
+        if let Some(ship_pos) = find_craft_position(frame) {
+            self.ship_x = ship_pos.x;
+        }
     }
 
     fn update_fps(&mut self, wall_dt: f32) {
@@ -267,10 +288,10 @@ impl HudState {
             return;
         }
 
-        // Distance, speed curve, and score progression.
-        self.speed_mult = 1.0 + (self.distance / 500.0).min(1.4);
-        self.distance += 14.0 * sim_dt * self.speed_mult;
-        self.score += f64::from(sim_dt) * 120.0 * f64::from(self.speed_mult);
+        // Gentler arcade speed curve and score progression.
+        self.speed_mult = 1.0 + (self.distance / 750.0).min(1.1);
+        self.distance += 9.5 * sim_dt * self.speed_mult;
+        self.score += f64::from(sim_dt) * 100.0 * f64::from(self.speed_mult);
         self.best_score = self.best_score.max(self.score as u64);
 
         self.grace_timer = (self.grace_timer - sim_dt).max(0.0);
@@ -303,23 +324,23 @@ impl HudState {
                 if self.shield_active {
                     self.score += 150.0;
                     self.best_score = self.best_score.max(self.score as u64);
-                    self.invuln_timer = 0.85;
+                    self.invuln_timer = 1.0;
                     self.shield_active = false;
                     self.shield_timer = 0.0;
-                    self.shield_cooldown = 2.5;
+                    self.shield_cooldown = 2.2;
                     let _ = session.send(runtime, "Shield");
-                    self.toast = Some(("SHIELD DEFLECT +150!".to_owned(), 1.5));
+                    self.toast = Some(("SHIELD DEFLECT +150!".to_owned(), 1.4));
                 } else {
                     let _ = session.send(runtime, "Hit");
                     self.lives = self.lives.saturating_sub(1);
-                    self.invuln_timer = 1.25;
+                    self.invuln_timer = 1.6;
                     self.hit_recover_timer = 0.65;
                     if self.lives == 0 {
                         self.status = PlayStatus::GameOver;
                         self.hit_recover_timer = 0.0;
                         self.toast = Some(("GAME OVER".to_owned(), 4.0));
                     } else {
-                        self.toast = Some(("HULL IMPACT! -1 LIFE".to_owned(), 1.4));
+                        self.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
                     }
                 }
             }
@@ -327,28 +348,38 @@ impl HudState {
     }
 }
 
+fn find_craft_position(frame: Option<&LightingEnvFrame>) -> Option<Vec3> {
+    let frame = frame?;
+    let craft = frame
+        .batches
+        .iter()
+        .find(|b| b.mesh.1.starts_with("primitive:cone") && b.items.len() == 1)?;
+    let pos = craft.items[0].model.col(3);
+    Some(Vec3::new(pos.x, pos.y, pos.z))
+}
+
 fn check_tunnel_collision(frame: Option<&LightingEnvFrame>) -> bool {
     let Some(frame) = frame else {
         return false;
     };
-    let craft = frame
-        .batches
-        .iter()
-        .find(|b| b.mesh.1.starts_with("primitive:cone") && b.items.len() == 1);
-    let gates = frame
-        .batches
-        .iter()
-        .find(|b| b.mesh.1.starts_with("primitive:box") && b.items.len() >= 8 && !b.maps.is_empty());
-    let (Some(craft_batch), Some(gate_batch)) = (craft, gates) else {
+    let Some(ship) = find_craft_position(Some(frame)) else {
         return false;
     };
-    let ship_pos = craft_batch.items[0].model.col(3);
-    let ship_x = ship_pos.x;
-    let ship_z = ship_pos.z;
-    for gate in &gate_batch.items {
-        let gate_pos = gate.model.col(3);
-        if (gate_pos.z - ship_z).abs() < 0.72 && (gate_pos.x - ship_x).abs() < 0.85 {
-            return true;
+    for batch in frame.batches.iter().filter(|b| {
+        b.items.len() >= 4
+            && !b.maps.is_empty()
+            && (b.mesh.1.starts_with("primitive:sphere")
+                || b.mesh.1.starts_with("primitive:cylinder")
+                || b.mesh.1.starts_with("primitive:box"))
+    }) {
+        for item in &batch.items {
+            let obs = item.model.col(3);
+            if (obs.z - ship.z).abs() < 0.58
+                && (obs.x - ship.x).abs() < 0.72
+                && (obs.y - ship.y).abs() < 1.05
+            {
+                return true;
+            }
         }
     }
     false
@@ -356,13 +387,13 @@ fn check_tunnel_collision(frame: Option<&LightingEnvFrame>) -> bool {
 
 fn hud_panel_style(border_color: Color) -> iced::widget::container::Style {
     iced::widget::container::Style {
-        background: Some(Background::Color(Color::from_rgba8(8, 12, 26, 0.78))),
+        background: Some(Background::Color(Color::from_rgba8(10, 14, 24, 0.76))),
         border: Border {
             color: border_color,
             width: 1.5,
             radius: 8.0.into(),
         },
-        text_color: Some(Color::from_rgb8(232, 244, 255)),
+        text_color: Some(Color::from_rgb8(226, 236, 248)),
         ..Default::default()
     }
 }
@@ -371,10 +402,10 @@ impl SurfaceUi for HudState {
     type Message = String;
 
     fn view(&self) -> SurfaceElement<'_, String> {
-        let cyan = Color::from_rgb8(56, 232, 255);
-        let magenta = Color::from_rgb8(255, 72, 185);
-        let amber = Color::from_rgb8(255, 198, 72);
-        let slate = Color::from_rgb8(165, 188, 220);
+        let cyan = Color::from_rgb8(118, 206, 238);
+        let magenta = Color::from_rgb8(232, 128, 152);
+        let amber = Color::from_rgb8(232, 192, 118);
+        let slate = Color::from_rgb8(155, 178, 208);
 
         let top_bar: SurfaceElement<'_, String> = if self.game_mode {
             let hearts: String = (0..3)
@@ -388,31 +419,32 @@ impl SurfaceUi for HudState {
             } else {
                 "SHIELD READY".to_owned()
             };
-            let lane_label = match self.lane_hint {
-                -1 => "LANE L",
-                1 => "LANE R",
-                _ => "LANE C",
+            let steer_glyph = match self.steer_dir {
+                -1 => "<",
+                1 => ">",
+                _ => "-",
             };
+            let pos_label = format!("POS {:+.2} [{steer_glyph}]", self.ship_x);
             let stats_pill = container(
                 row![
                     text(format!("SCORE {:06}", self.score as u64)).size(16).color(cyan),
                     text(format!("BEST {:06}", self.best_score)).size(14).color(slate),
                     text(format!("DIST {:04}m", self.distance as u64)).size(14).color(Color::WHITE),
                     text(format!("SPEED {:.2}x", self.speed_mult)).size(14).color(amber),
-                    text(lane_label).size(14).color(cyan),
+                    text(pos_label).size(14).color(cyan),
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),
             )
             .padding([8, 14])
-            .style(move |_| hud_panel_style(Color::from_rgba8(56, 232, 255, 0.55)));
+            .style(move |_| hud_panel_style(Color::from_rgba8(118, 206, 238, 0.45)));
 
             let shield_color = if self.shield_active {
                 cyan
             } else if self.shield_cooldown > 0.0 {
                 amber
             } else {
-                Color::from_rgb8(110, 255, 168)
+                Color::from_rgb8(126, 218, 178)
             };
             let right_pill = container(
                 row![
@@ -426,7 +458,7 @@ impl SurfaceUi for HudState {
                 .align_y(Alignment::Center),
             )
             .padding([8, 14])
-            .style(move |_| hud_panel_style(Color::from_rgba8(255, 72, 185, 0.55)));
+            .style(move |_| hud_panel_style(Color::from_rgba8(232, 128, 152, 0.45)));
 
             row![
                 stats_pill,
@@ -447,7 +479,7 @@ impl SurfaceUi for HudState {
                 .spacing(16),
             )
             .padding([8, 14])
-            .style(move |_| hud_panel_style(Color::from_rgba8(56, 232, 255, 0.55)))
+            .style(move |_| hud_panel_style(Color::from_rgba8(118, 206, 238, 0.45)))
             .into()
         };
 
@@ -519,7 +551,7 @@ impl SurfaceUi for HudState {
         };
 
         let controls_text = if self.game_mode {
-            "[LEFT / A] Steer Left   |   [RIGHT / D] Steer Right   |   [SPACE / SHIFT] Shield   |   [P] Pause   |   [R] Restart   |   [ESC] Quit"
+            "[HOLD LEFT / A] Steer Left   |   [HOLD RIGHT / D] Steer Right   |   [SPACE / SHIFT] Shield   |   [P] Pause   |   [R] Restart   |   [ESC] Quit"
         } else {
             "[LEFT / A] Left   |   [RIGHT / D] Right   |   [SPACE] Shield   |   [H] Hit   |   [R] Restart   |   [ESC] Quit"
         };
@@ -570,12 +602,82 @@ struct WindowHost {
     runtime: SurfaceRuntime,
     session: ActiveSession,
     hud: HudState,
+    supports_smooth_steer: bool,
+    left_held: bool,
+    right_held: bool,
+    active_steer: i8,
+    physics_accum: f32,
     last_tick: Instant,
     _temp_guard: TempDirGuard,
 }
 
 impl WindowHost {
-    fn handle_key(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
+    fn sync_steer(&mut self) {
+        if !self.supports_smooth_steer || !self.hud.game_mode {
+            return;
+        }
+        let desired = i8::from(self.right_held) - i8::from(self.left_held);
+        if desired == self.active_steer {
+            return;
+        }
+        let msg = match desired {
+            -1 => "SteerLeft",
+            1 => "SteerRight",
+            _ => "SteerRelease",
+        };
+        if self.session.send(&mut self.runtime, msg).is_ok() {
+            self.active_steer = desired;
+            self.hud.steer_dir = desired;
+        }
+    }
+
+    fn release_steering(&mut self) {
+        self.left_held = false;
+        self.right_held = false;
+        if self.active_steer != 0 && self.supports_smooth_steer {
+            let _ = self.session.send(&mut self.runtime, "SteerRelease");
+        }
+        self.active_steer = 0;
+        self.hud.steer_dir = 0;
+    }
+
+    fn handle_key_event(&mut self, code: KeyCode, pressed: bool, repeat: bool, event_loop: &ActiveEventLoop) {
+        if self.hud.game_mode && self.supports_smooth_steer {
+            let mut steer_key = false;
+            match code {
+                KeyCode::ArrowLeft | KeyCode::KeyA => {
+                    if pressed && !repeat {
+                        self.left_held = true;
+                        steer_key = true;
+                    } else if !pressed {
+                        self.left_held = false;
+                        steer_key = true;
+                    }
+                }
+                KeyCode::ArrowRight | KeyCode::KeyD => {
+                    if pressed && !repeat {
+                        self.right_held = true;
+                        steer_key = true;
+                    } else if !pressed {
+                        self.right_held = false;
+                        steer_key = true;
+                    }
+                }
+                _ => {}
+            }
+            if steer_key {
+                if self.hud.status == PlayStatus::Playing {
+                    self.sync_steer();
+                } else if !pressed {
+                    self.release_steering();
+                }
+                return;
+            }
+        }
+
+        if !pressed || repeat {
+            return;
+        }
         if code == KeyCode::Escape {
             let _ = self.session.close(&mut self.runtime);
             event_loop.exit();
@@ -584,10 +686,12 @@ impl WindowHost {
         if self.hud.game_mode && code == KeyCode::KeyP && self.hud.status != PlayStatus::GameOver {
             self.hud.status = match self.hud.status {
                 PlayStatus::Playing => {
+                    self.release_steering();
                     self.hud.toast = Some(("PAUSED".to_owned(), 0.8));
                     PlayStatus::Paused
                 }
                 PlayStatus::Paused => {
+                    self.sync_steer();
                     self.hud.toast = Some(("RESUMED".to_owned(), 0.8));
                     PlayStatus::Playing
                 }
@@ -598,6 +702,8 @@ impl WindowHost {
         if code == KeyCode::KeyR || (self.hud.game_mode && code == KeyCode::Enter && self.hud.status == PlayStatus::GameOver) {
             if self.session.send(&mut self.runtime, "Restart").is_ok() {
                 let _ = self.session.reset_elapsed(&mut self.runtime);
+                self.release_steering();
+                self.physics_accum = 0.0;
                 self.hud.reset_run();
             }
             return;
@@ -609,12 +715,14 @@ impl WindowHost {
         match code {
             KeyCode::ArrowLeft | KeyCode::KeyA => {
                 if self.session.send(&mut self.runtime, "Left").is_ok() {
-                    self.hud.lane_hint = (self.hud.lane_hint - 1).max(-1);
+                    self.hud.steer_dir = -1;
+                    self.hud.sync_ship_x(self.session.current_frame());
                 }
             }
             KeyCode::ArrowRight | KeyCode::KeyD => {
                 if self.session.send(&mut self.runtime, "Right").is_ok() {
-                    self.hud.lane_hint = (self.hud.lane_hint + 1).min(1);
+                    self.hud.steer_dir = 1;
+                    self.hud.sync_ship_x(self.session.current_frame());
                 }
             }
             KeyCode::Space | KeyCode::KeyW | KeyCode::ShiftLeft | KeyCode::ShiftRight => {
@@ -643,11 +751,12 @@ impl WindowHost {
                 } else if self.hud.invuln_timer <= 0.0 {
                     let _ = self.session.send(&mut self.runtime, "Hit");
                     self.hud.lives = self.hud.lives.saturating_sub(1);
-                    self.hud.invuln_timer = 1.25;
+                    self.hud.invuln_timer = 1.6;
                     self.hud.hit_recover_timer = 0.65;
                     if self.hud.lives == 0 {
                         self.hud.status = PlayStatus::GameOver;
                         self.hud.hit_recover_timer = 0.0;
+                        self.release_steering();
                         self.hud.toast = Some(("GAME OVER".to_owned(), 4.0));
                     } else {
                         self.hud.toast = Some(("MANUAL HIT!".to_owned(), 1.0));
@@ -670,7 +779,23 @@ impl WindowHost {
             0.0
         };
         if sim_dt > 0.0 {
-            let _ = self.session.step(&mut self.runtime, sim_dt);
+            if self.supports_smooth_steer {
+                self.physics_accum += wall_dt;
+                let fixed_dt = 1.0f32 / 60.0;
+                let steps = ((self.physics_accum / fixed_dt).floor() as usize).min(3);
+                self.physics_accum -= steps as f32 * fixed_dt;
+                if steps > 0 {
+                    let msgs = vec!["PhysicsStep"; steps];
+                    let _ = self
+                        .session
+                        .step_with_messages(&mut self.runtime, &msgs, sim_dt);
+                } else {
+                    let _ = self.session.step(&mut self.runtime, sim_dt);
+                }
+            } else {
+                let _ = self.session.step(&mut self.runtime, sim_dt);
+            }
+            self.hud.sync_ship_x(self.session.current_frame());
             self.hud.advance_timers(sim_dt, &mut self.session, &mut self.runtime);
         }
 
@@ -842,11 +967,17 @@ impl ApplicationHandler for WindowHost {
                     .session
                     .resize(&mut self.runtime, [size.width as f32, size.height as f32]);
             }
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat =>
-            {
+            WindowEvent::Focused(false) => {
+                self.release_steering();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    self.handle_key(code, event_loop);
+                    self.handle_key_event(
+                        code,
+                        event.state == ElementState::Pressed,
+                        event.repeat,
+                        event_loop,
+                    );
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1265,12 +1396,19 @@ fn run_smoke(
     let blit = FullScreenBlit::new(runtime.gpu().device(), OffscreenTarget::FORMAT);
     let hud_quad = PortalQuadPipeline::new(runtime.gpu().device(), OffscreenTarget::FORMAT);
 
+    let supports_smooth_steer =
+        cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let dt = 1.0f32 / 60.0;
     for f in 0..frames {
         if cfg.game_mode {
             if f == 2 {
-                let _ = session.send(&mut runtime, "Left");
-                hud.lane_hint = -1;
+                if supports_smooth_steer {
+                    let _ = session.send(&mut runtime, "SteerLeft");
+                    hud.steer_dir = -1;
+                } else {
+                    let _ = session.send(&mut runtime, "Left");
+                    hud.steer_dir = -1;
+                }
             }
             if f == 4 {
                 if session.send(&mut runtime, "Shield").is_ok() {
@@ -1280,7 +1418,12 @@ fn run_smoke(
                 }
             }
         }
-        session.step(&mut runtime, dt)?;
+        if supports_smooth_steer {
+            session.step_with_messages(&mut runtime, &["PhysicsStep"], dt)?;
+        } else {
+            session.step(&mut runtime, dt)?;
+        }
+        hud.sync_ship_x(session.current_frame());
         hud.advance_timers(dt, &mut session, &mut runtime);
         runtime
             .frame(None, &Default::default())
@@ -1345,7 +1488,9 @@ fn run() -> Result<(), String> {
 
     let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
     let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
-    let (session, temp_guard) = mount_session(&cfg, &mut runtime)?;
+    let (mut session, temp_guard) = mount_session(&cfg, &mut runtime)?;
+    let supports_smooth_steer =
+        cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let hud = HudState::new(cfg.game_mode, session.backend());
 
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
@@ -1360,6 +1505,11 @@ fn run() -> Result<(), String> {
         runtime,
         session,
         hud,
+        supports_smooth_steer,
+        left_held: false,
+        right_held: false,
+        active_steer: 0,
+        physics_accum: 0.0,
         last_tick: Instant::now(),
         _temp_guard: temp_guard,
     };
