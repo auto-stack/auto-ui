@@ -7,6 +7,7 @@ use auto_ui_runtime::ui::ace_node_desktop::{
     install_bridge, with_bridge, AceNodeDesktopWindow, NodeDesktopBridge, NodeDesktopMsg,
 };
 use auto_ui_runtime::ui::iced::ComponentIced;
+use auto_ui_runtime::ui::style::Style;
 use auto_ui_runtime::ui::view::PopoverAnchor;
 use auto_ui_runtime::ui::{Component, View};
 
@@ -130,6 +131,7 @@ fn has_text(view: &View<NodeDesktopMsg>, needle: &str) -> bool {
             has_text(child, needle)
         }
         View::MouseArea { content, .. } => has_text(content, needle),
+        View::Button { content: Some(content), .. } => has_text(content, needle),
         _ => false,
     }
 }
@@ -180,7 +182,21 @@ fn tooled() -> (AceNodeDesktopWindow, i64) {
 fn iced_empty_toolbar_synthesizes_the_registered_buttons() {
     let _serial = SERIAL.lock();
     let (mut window, session) = tooled();
-    let add = find_button(&window.view(), "Add").expect("the synthesized Add button");
+    fn toolbar_style(view: &View<NodeDesktopMsg>) -> Option<&Style> {
+        match view {
+            View::Row { style, children, .. } if children.iter().any(|child| {
+                matches!(child, View::Button { label, .. } if label == "Add")
+            }) => style.as_ref(),
+            View::Row { children, .. } | View::Column { children, .. } => {
+                children.iter().find_map(toolbar_style)
+            }
+            View::Container { child, .. } | View::Scrollable { child, .. } => toolbar_style(child),
+            _ => None,
+        }
+    }
+    let view = window.view();
+    assert_eq!(toolbar_style(&view).unwrap().classes, Style::parse("ml-auto").unwrap().classes);
+    let add = find_button(&view, "Add").expect("the synthesized Add button");
     assert!(matches!(button_state(&window.view(), "Inc"), Some((_, true))), "Inc is disabled at count 0");
 
     window.on(add);
@@ -258,7 +274,27 @@ fn non_routed_app_that_imports_a_store_owns_an_application_store() {
 }
 
 fn menubar_app() -> String {
-    app("", "").replace("            text \"count\"\n", "            text \"count\"\n            row {\n                menubar {\n                    menubar-menu (value: \"file\") {\n                        menubar-trigger \"File\"\n                        menubar-content {\n                            menubar-item (title: \"Add\") { onclick: .Add }\n                            menubar-separator\n                            menubar-checkbox-item (title: \"Inc\", checked: true) { onclick: .Inc }\n                        }\n                    }\n                }\n            }\n")
+    app("", "").replace("            text \"count\"\n", r#"
+            text "count"
+            row {
+                menubar {
+                    menubar-menu (value: "file") {
+                        menubar-trigger "File"
+                        menubar-content {
+                            menubar-item (title: "Add", icon: "plus", shortcut: "Ctrl+A") { onclick: .Add }
+                            menubar-separator
+                            menubar-checkbox-item (title: "Inc", checked: true) { onclick: .Inc }
+                            menubar-sub {
+                                menubar-sub-trigger (text: "More")
+                                menubar-sub-content {
+                                    menubar-item (title: "Extra") { onclick: .Inc }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+"#)
 }
 
 /// 第一个弹层：`(面板内容, 是否打开, 触发器消息, 点外部消息)`。
@@ -297,7 +333,13 @@ fn iced_menubar_trigger_toggles_and_items_dispatch() {
         let (content, open, trigger, _) = popover(&view).expect("the authored menubar menu");
         assert!(!open, "a menu starts closed");
         assert!(find_button(content, "Add").is_some(), "the Add item is in the menu");
-        assert!(has_text(content, "────"), "the separator is drawn");
+        let View::Column { style: Some(style), children, .. } = content else {
+            panic!("a styled menu panel");
+        };
+        assert!(style.classes.contains(&Style::parse("bg-popover").unwrap().classes[0]));
+        assert!(matches!(children[1], View::Container { .. }), "the separator is a rule");
+        assert!(has_text(&children[0], "Add"), "the visible icon row has its title");
+        assert!(has_text(&children[0], "Ctrl+A"), "the visible row has its shortcut");
         assert!(find_button(content, "✓ Inc").is_some(), "a checked item carries its tick");
         trigger
     };
@@ -305,13 +347,21 @@ fn iced_menubar_trigger_toggles_and_items_dispatch() {
     assert!(menu_open(&window.view()), "the trigger opens its menu");
     window.on(trigger.clone());
     assert!(!menu_open(&window.view()), "the trigger closes it again");
-    window.on(trigger);
+    window.on(trigger.clone());
     assert_eq!(count(session), 0);
+    let view = window.view();
+    let panel = popover(&view).expect("the menu").0;
+    assert!(find_button(panel, "Extra").is_none(), "submenu starts collapsed");
+    window.on(find_button(panel, "More").expect("submenu trigger"));
+    assert!(menu_open(&window.view()), "opening a submenu keeps its parent visible");
+    assert!(find_button(popover(&window.view()).expect("the menu").0, "Extra").is_some());
     let add = find_button(popover(&window.view()).expect("the menu").0, "Add").expect("the Add item");
     window.on(add);
     window.on(NodeDesktopMsg::BridgeTick);
     assert_eq!(count(session), 10);
     assert!(!menu_open(&window.view()), "picking an item closes the menu");
+    window.on(trigger);
+    assert!(find_button(popover(&window.view()).expect("the menu").0, "Extra").is_none());
     let inc =
         find_button(popover(&window.view()).expect("the menu").0, "✓ Inc").expect("the checked item");
     window.on(inc);
