@@ -2190,7 +2190,7 @@ fn generate_api_type_structs(module: &ApiModule) -> String {
             .map(|f| format!("    pub {}: {},", f.name, auto_type_to_rust(&f.ty)))
             .collect();
         code.push_str(&format!(
-            "#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n{}\n}}\n\n",
+            "#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n{}\n}}\n\n",
             t.name,
             fields.join("\n")
         ));
