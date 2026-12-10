@@ -100,6 +100,16 @@ impl Copy {
             .copied()
             .ok_or_else(|| format!("a2r.module.mismatch: `{symbol}` is not exported"))
     }
+
+    fn bind_http(&self, ctx: usize, cb: usize) {
+        if let Some(lib) = self.lib.as_ref() {
+            if let Ok(bind) =
+                unsafe { lib.get::<extern "C" fn(usize, usize) -> i32>(b"a2r.http.bind.v1") }
+            {
+                let _ = bind(ctx, cb);
+            }
+        }
+    }
 }
 
 /// The A2R guest engine: one receipt, one loaded Rust module copy per instance.
@@ -111,8 +121,18 @@ pub struct A2rGuestEngine {
     cells: Vec<Cell>,
     instances: Vec<Copy>,
     stopped: Vec<bool>,
+    http_provider: Box<std::sync::Mutex<super::ace_state_bridge::UiHttpProvider>>,
     /// Handler calls that reached the Rust module.
     pub guest_dispatches: u64,
+}
+
+impl Drop for A2rGuestEngine {
+    fn drop(&mut self) {
+        for copy in &self.instances {
+            copy.bind_http(0, 0);
+        }
+        self.instances.clear();
+    }
 }
 
 impl A2rGuestEngine {
@@ -270,6 +290,15 @@ impl A2rGuestEngine {
         for instance in 0..instances {
             loaded.push(load_copy(module_dir, &stem, instance, &dll, &receipt)?);
         }
+        let http_provider = Box::new(std::sync::Mutex::new(
+            super::ace_state_bridge::UiHttpProvider::new(),
+        ));
+        let http_ctx = (&*http_provider
+            as *const std::sync::Mutex<super::ace_state_bridge::UiHttpProvider>)
+            as usize;
+        for copy in &loaded {
+            copy.bind_http(http_ctx, a2r_http_trampoline as usize);
+        }
         let mut engine = Self {
             fingerprint: sha256(&bytes),
             init,
@@ -278,6 +307,7 @@ impl A2rGuestEngine {
             cells,
             instances: loaded,
             stopped: vec![false; instances],
+            http_provider,
             guest_dispatches: 0,
         };
         engine.run_init()?;
@@ -496,6 +526,29 @@ impl A2rGuestEngine {
         Ok((DispatchOutcome::Delivered(states), texts))
     }
 
+    /// Attach an in-process checked backend session (`auto:back:`) for merged topology.
+    pub fn set_app_backend(&mut self, spec: crate::native_proxy::SessionSpec) -> Result<(), String> {
+        let session = std::sync::Arc::new(crate::native_proxy::native_files::open_app(&spec)?);
+        let mut http = self
+            .http_provider
+            .lock()
+            .map_err(|_| "a2r.host.http: provider lock poisoned".to_string())?;
+        http.set_backend(Some(session));
+        Ok(())
+    }
+
+    /// Attach an in-process photo-only backend session (`photo_root` without `src/back/api.at`).
+    pub fn set_photo_backend(&mut self, app_id: &str) -> Result<(), String> {
+        let session =
+            std::sync::Arc::new(crate::native_proxy::native_files::open_photo_only(app_id)?);
+        let mut http = self
+            .http_provider
+            .lock()
+            .map_err(|_| "a2r.host.http: provider lock poisoned".to_string())?;
+        http.set_backend(Some(session));
+        Ok(())
+    }
+
     /// Host services are not wired in the first slice (named boundary).
     pub fn grant_host_services(&mut self, _identity: &str) -> Result<(), String> {
         Err("a2r.module.host-services: host services are not wired for the A2R arm yet".to_string())
@@ -510,6 +563,91 @@ impl A2rGuestEngine {
     }
 
     pub fn poll_host(&mut self) {}
+}
+
+unsafe extern "C" fn a2r_http_trampoline(
+    ctx: usize,
+    sym_ptr: *const u8,
+    sym_len: usize,
+    url_ptr: *const u8,
+    url_len: usize,
+    body_ptr: *const u8,
+    body_len: usize,
+    out_vec: *mut u8,
+    write_fn: unsafe extern "C" fn(*mut u8, *const u8, usize),
+) -> i32 {
+    if ctx == 0 {
+        return -1101;
+    }
+    let sym = if sym_len == 0 {
+        ""
+    } else if sym_ptr.is_null() {
+        return -1108;
+    } else {
+        match std::str::from_utf8(std::slice::from_raw_parts(sym_ptr, sym_len)) {
+            Ok(s) => s,
+            Err(_) => return -1108,
+        }
+    };
+    let url = if url_len == 0 {
+        ""
+    } else if url_ptr.is_null() {
+        return -1108;
+    } else {
+        match std::str::from_utf8(std::slice::from_raw_parts(url_ptr, url_len)) {
+            Ok(s) => s,
+            Err(_) => return -1108,
+        }
+    };
+    let body = if body_len == 0 {
+        ""
+    } else if body_ptr.is_null() {
+        return -1108;
+    } else {
+        match std::str::from_utf8(std::slice::from_raw_parts(body_ptr, body_len)) {
+            Ok(s) => s,
+            Err(_) => return -1108,
+        }
+    };
+    let body_opt = if body.is_empty()
+        && matches!(
+            sym,
+            "auto.http.get.v1" | "auto.http.get-json.v1" | "auto.http.delete.v1"
+        ) {
+        None
+    } else {
+        Some(body)
+    };
+    use ace_av::component_event_sessions::HttpProvider as _;
+    let provider = &*(ctx as *const std::sync::Mutex<super::ace_state_bridge::UiHttpProvider>);
+    let job = {
+        let Ok(mut guard) = provider.lock() else {
+            return -1104;
+        };
+        guard.http_start(sym, url, body_opt)
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let polled = {
+            let Ok(mut guard) = provider.lock() else {
+                return -1104;
+            };
+            guard.http_poll(job)
+        };
+        if let Some(res) = polled {
+            return match res {
+                Ok(text) => {
+                    write_fn(out_vec, text.as_ptr(), text.len());
+                    0
+                }
+                Err(_) => -1107,
+            };
+        }
+        if std::time::Instant::now() >= deadline {
+            return -1105;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 fn strings(value: Option<&Vec<Value>>) -> Vec<String> {
@@ -1137,8 +1275,9 @@ pub fn build_package_module(
     )
 }
 
-const PACKAGE_CAPABILITIES: [&str; 3] = [
+const PACKAGE_CAPABILITIES: [&str; 4] = [
     "ac.runtime.text.v1",
+    "http.client/1",
     "json.value/1",
     ace_core::source::packages::PACKAGES_CAPABILITY,
 ];
@@ -1327,5 +1466,49 @@ node C {
             !control.lib_rs.contains("a2x_str_find"),
             "a module without a text scan keeps its runtime bytes"
         );
+    }
+
+    #[test]
+    fn a2r_json_runtime_builds_loads_and_updates_state_cells() {
+        let src = r#"
+widget JsonProbe {
+    msg { Run }
+    model {
+        var out str = ""
+        var count int = 0
+        var has_name bool = false
+    }
+    view { text "json" {} }
+    on {
+        .Run -> {
+            let obj = json.parse("{\"name\":\"AutoOS\",\"n\":42}")
+            .has_name = json.has_key(obj, "name")
+            .count = json.object_i32("{\"n\":42}", "n", 0)
+            .out = json.stringify(obj)
+        }
+    }
+}
+"#;
+        let dir = std::env::temp_dir().join(format!("a2r-json-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine =
+            A2rGuestEngine::load(src, "json_probe.at", 1, None, SourceBinding::Require)
+                .expect("JSON widget should build and load on A2R");
+        let (outcome, _) = engine
+            .dispatch("i0", "Run", None)
+            .expect("JSON handler should dispatch");
+        match outcome {
+            DispatchOutcome::Delivered(states) => {
+                let by_name: BTreeMap<String, AceStateValue> = states.into_iter().collect();
+                assert_eq!(by_name.get("has_name"), Some(&AceStateValue::Bool(true)));
+                assert_eq!(by_name.get("count"), Some(&AceStateValue::Int(42)));
+                assert_eq!(
+                    by_name.get("out"),
+                    Some(&AceStateValue::Str("{\"n\":42,\"name\":\"AutoOS\"}".into()))
+                );
+            }
+            other => panic!("expected Delivered, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
