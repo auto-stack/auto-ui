@@ -1496,6 +1496,16 @@ impl LightingEnvGpu {
             }
         }
 
+        // In a billboard pass, the VP Z row orders both perspective and
+        // orthographic depths without changing order under lateral movement.
+        let view_depth = (active_particles > 0)
+            .then(|| active_vp.transpose().z_axis.truncate().as_dvec3());
+        let depth_key = |position: glam::DVec3| {
+            view_depth.map_or_else(
+                || f64::from((position.as_vec3() - frame.eye_pos).length_squared()),
+                |axis| axis.dot(position),
+            )
+        };
         let mut map_keys = Vec::with_capacity(frame.batches.len());
         let mut opaque_draws: Vec<(usize, u32, u32)> = Vec::new();
         enum TransparentItems<'a> {
@@ -1504,7 +1514,7 @@ impl LightingEnvGpu {
         }
         struct TransItem<'a> {
             batch_idx: usize,
-            dist_sq: f32,
+            depth: f64,
             items: TransparentItems<'a>,
             flags: u32,
         }
@@ -1533,14 +1543,14 @@ impl LightingEnvGpu {
                 opaque_draws.push((b_idx, first, count));
                 next_first += count;
             } else if batch.billboards {
-                let dist_sq = |item: &InstancedLitItem| (item.model.w_axis.truncate() - frame.eye_pos).length_squared();
+                let position = |item: &InstancedLitItem| item.model.w_axis.truncate().as_dvec3();
                 let mut sorted: Vec<_> = batch.items.iter().collect();
-                sorted.sort_by(|a, b| dist_sq(b).total_cmp(&dist_sq(a)));
-                let center = sorted.iter().map(|item| item.model.w_axis.truncate().as_dvec3())
-                    .sum::<glam::DVec3>() / sorted.len() as f64;
+                sorted.sort_by(|a, b| depth_key(position(b)).total_cmp(&depth_key(position(a))));
+                let center = sorted.iter().map(|item| position(item)).sum::<glam::DVec3>()
+                    / sorted.len() as f64;
                 trans_items.push(TransItem {
                     batch_idx: b_idx,
-                    dist_sq: (center.as_vec3() - frame.eye_pos).length_squared(),
+                    depth: depth_key(center),
                     items: TransparentItems::Billboards(sorted),
                     flags: flags | 64,
                 });
@@ -1550,11 +1560,9 @@ impl LightingEnvGpu {
                     if effective_blend == BlendMode::Normal && item.color[3] == 0.0 {
                         continue;
                     }
-                    let pos = item.model.w_axis.truncate();
-                    let dist_sq = (pos - frame.eye_pos).length_squared();
                     trans_items.push(TransItem {
                         batch_idx: b_idx,
-                        dist_sq,
+                        depth: depth_key(item.model.w_axis.truncate().as_dvec3()),
                         items: TransparentItems::Mesh(item),
                         flags,
                     });
@@ -1562,8 +1570,8 @@ impl LightingEnvGpu {
             }
         }
 
-        // Back-to-front sort descending by squared camera distance
-        trans_items.sort_by(|a, b| b.dist_sq.total_cmp(&a.dist_sq));
+        // Sort back to front using the same key for all items in the pass.
+        trans_items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         let mut trans_draws: Vec<(usize, u32, u32)> = Vec::new();
         for ti in trans_items {
             let count = match ti.items {

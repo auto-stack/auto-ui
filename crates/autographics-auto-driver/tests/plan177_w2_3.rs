@@ -83,6 +83,30 @@ impl Fixture {
         std::fs::write(root.join("resources.at"), RESOURCES).unwrap();
         Self { root }
     }
+
+    fn remove_morph_targets(&self) {
+        let (mut document, bin, _) = glb_fixture::two_joint_fixture();
+        document["nodes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("weights");
+        document["meshes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("weights");
+        document["meshes"][0]["primitives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("targets");
+        let reach = &mut document["animations"][1];
+        reach["samplers"].as_array_mut().unwrap().truncate(1);
+        reach["channels"].as_array_mut().unwrap().truncate(1);
+        std::fs::write(
+            self.root.join("rig.glb"),
+            glb_fixture::pack_glb(&document, &bin),
+        )
+        .unwrap();
+    }
 }
 
 impl Drop for Fixture {
@@ -163,7 +187,7 @@ fn plan177_resident_effects_commands_publish_model_and_emitter_or_keep_old() {
         (3, 10, 8)
     );
     let generation = scene.generation();
-    let mut invalid = pose;
+    let mut invalid = pose.clone();
     if let EffectsCommand::SetModelPose { blend_weight, .. } = &mut invalid {
         *blend_weight = 9.0;
     }
@@ -171,6 +195,21 @@ fn plan177_resident_effects_commands_publish_model_and_emitter_or_keep_old() {
         .effects_command(&mut runtime, &invalid)
         .unwrap_err()
         .contains("deformation.command"));
+    assert_eq!(scene.generation(), generation);
+    assert_eq!(scene.effects_witness().unwrap(), changed);
+    let morph_command = |weights| {
+        let mut command = pose.clone();
+        if let EffectsCommand::SetModelPose { morph_weights, .. } = &mut command {
+            *morph_weights = Some(weights);
+        }
+        command
+    };
+    for weights in [vec![0.1; 2], vec![0.1; 9], vec![f32::NAN]] {
+        assert!(scene
+            .effects_command(&mut runtime, &morph_command(weights))
+            .unwrap_err()
+            .contains("deformation.morph_weights"));
+    }
     assert_eq!(scene.generation(), generation);
     assert_eq!(scene.effects_witness().unwrap(), changed);
     let source = MAIN.replace(
@@ -189,6 +228,48 @@ fn plan177_resident_effects_commands_publish_model_and_emitter_or_keep_old() {
     assert_eq!(scene.effects_witness().unwrap(), initial);
     assert_eq!(scene.current_frame().batches[0].items[0].color[0], 0.2);
     scene.close(&mut runtime).unwrap();
+
+    fixture.remove_morph_targets();
+    let mut skin_only = LightingEnvSession::mount_effects(
+        &mut runtime,
+        &[
+            ("main".into(), MAIN.into()),
+            ("resources".into(), RESOURCES.into()),
+        ],
+        "main",
+        fixture.root.clone(),
+        [384.0, 256.0],
+        camera.eye,
+        camera.view_proj(),
+    )
+    .unwrap();
+    let generation = skin_only.generation();
+    let before = skin_only.effects_witness().unwrap();
+    let frame = skin_only.current_frame().clone();
+    assert!(before.models["robot"].nodes[0].morph_weights.is_empty());
+    assert!(skin_only
+        .effects_command(&mut runtime, &morph_command(vec![0.7]))
+        .unwrap_err()
+        .contains("model has no Morph Targets"));
+    let invalid_author = MAIN.replace(
+        "looping: false",
+        "looping: false\n            morph_weights: [0.7]",
+    );
+    assert!(skin_only
+        .stage_update(
+            &[
+                ("main".into(), invalid_author),
+                ("resources".into(), RESOURCES.into())
+            ],
+            "main",
+        )
+        .err()
+        .unwrap()
+        .contains("model has no Morph Targets"));
+    assert_eq!(skin_only.generation(), generation);
+    assert_eq!(skin_only.effects_witness().unwrap(), before);
+    assert_eq!(skin_only.current_frame(), &frame);
+    skin_only.close(&mut runtime).unwrap();
 }
 
 #[test]

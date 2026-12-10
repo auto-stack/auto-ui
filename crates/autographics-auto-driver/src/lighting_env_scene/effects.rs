@@ -9,6 +9,7 @@ use ace_av::age_package::{
     ObservedInteractionModel3d, ParticleBlending, ParticleShape,
 };
 use ace_core::source::age_resources::CAP_AGE3D_PARTICLES_SKINNING;
+use agp::assets::glb::MAX_MORPH_TARGETS;
 use agp::assets::node_animation::deformation::{DeformPhase, DeformPose};
 use agp::assets::ModelData;
 use agp::host::surface_runtime::SurfaceRuntime;
@@ -316,7 +317,7 @@ impl EffectsScene {
                         .primitives[visual.primitive_index]
                         .as_ref()
                     {
-                        let weights = state.morph_weights(&pose, source);
+                        let weights = &pose.morph_weights[source];
                         let draw =
                             DeformDraw::admit(geometry.clone(), palette.clone(), weights.to_vec())
                                 .map_err(|error| error.to_string())?;
@@ -453,7 +454,7 @@ impl EffectsScene {
                             node: source,
                             matrix: pose.worlds[source].to_cols_array(),
                             joints,
-                            morph_weights: model.morph_weights(&pose, source).to_vec(),
+                            morph_weights: pose.morph_weights[source].clone(),
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -478,15 +479,6 @@ impl EffectsScene {
 }
 
 impl Model {
-    fn morph_weights<'a>(&'a self, pose: &'a DeformPose, source: usize) -> &'a [f32] {
-        let sampled = &pose.morph_weights[source];
-        if sampled.is_empty() {
-            sampled
-        } else {
-            self.config.morph_weights.as_ref().unwrap_or(sampled)
-        }
-    }
-
     fn pose(&self) -> Result<DeformPose, String> {
         let asset = self
             .file
@@ -512,7 +504,31 @@ impl Model {
         };
         let from = phase(clip(self.config.clip.as_deref())?);
         let to = clip(self.config.blend_to.as_deref())?.map(|index| phase(Some(index)));
-        animation.sample(from, to, self.config.blend_weight)
+        let mut pose = animation.sample(from, to, self.config.blend_weight)?;
+        if let Some(weights) = &self.config.morph_weights {
+            if weights.len() > MAX_MORPH_TARGETS || !weights.iter().all(|weight| weight.is_finite())
+            {
+                return Err("deformation.morph_weights: expected at most 8 finite weights".into());
+            }
+            let mut matched = false;
+            for node in &self.file.asset.nodes {
+                let sampled = &mut pose.morph_weights[node.source_index];
+                if node.primitives.is_empty() || sampled.is_empty() {
+                    continue;
+                }
+                if weights.len() != sampled.len() {
+                    return Err(
+                        "deformation.morph_weights: expected one weight per Morph Target".into(),
+                    );
+                }
+                sampled.copy_from_slice(weights);
+                matched = true;
+            }
+            if !matched && !weights.is_empty() {
+                return Err("deformation.morph_weights: model has no Morph Targets".into());
+            }
+        }
+        Ok(pose)
     }
 }
 

@@ -104,6 +104,35 @@ fn plan177_billboard_gpu_keeps_one_draw_and_tests_alpha_additive_depth() {
             .unwrap()
             .0,
     );
+    let render = |renderer: &mut MeshPipeline, camera: Camera3d, batches| {
+        let vp = camera.view_proj();
+        let frame = LightingEnvFrame::admit(
+            camera.eye,
+            Some(vp),
+            None,
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            None,
+            batches,
+        )
+        .unwrap();
+        let stats = renderer
+            .render_lighting_env(
+                &gpu,
+                target.view(),
+                128,
+                128,
+                [0.0, 0.0, 0.0, 1.0],
+                &vp,
+                &store,
+                &frame,
+            )
+            .unwrap();
+        (stats, capture_png(&gpu, &target).unwrap())
+    };
     let draw = |renderer: &mut MeshPipeline, eye: Vec3, blend, occluded, mapped| {
         let spec = EmitterSpec {
             burst_count: 2,
@@ -142,38 +171,13 @@ fn plan177_billboard_gpu_keeps_one_draw_and_tests_alpha_additive_depth() {
                 far: 100.0,
             },
         };
-        let vp = camera.view_proj();
-        let frame = LightingEnvFrame::admit(
-            eye,
-            Some(vp),
-            None,
-            vec![],
-            vec![],
-            vec![],
-            None,
-            None,
-            None,
-            batches,
-        )
-        .unwrap();
-        let stats = renderer
-            .render_lighting_env(
-                &gpu,
-                target.view(),
-                128,
-                128,
-                [0.0, 0.0, 0.0, 1.0],
-                &vp,
-                &store,
-                &frame,
-            )
-            .unwrap();
+        let (stats, capture) = render(renderer, camera, batches);
         let occluders = u32::from(occluded);
         assert_eq!(
             (stats.draw_calls, stats.instances, stats.active_particles),
             (1 + occluders, 2 + occluders, 2)
         );
-        capture_png(&gpu, &target).unwrap()
+        capture
     };
     let front = Vec3::Z * 4.0;
     let side = Vec3::X * 4.0;
@@ -199,6 +203,61 @@ fn plan177_billboard_gpu_keeps_one_draw_and_tests_alpha_additive_depth() {
     assert_eq!(red(&occluded), 0);
     let (_, sprite) = draw(&mut renderer, front, ParticleBlend::Alpha, false, true);
     assert!(red(&sprite) > 0 && red(&sprite) + 15 < red(&alpha));
+
+    let emitter_batch = |position, color| {
+        let emitter = ParticleEmitter::new(EmitterSpec {
+            position,
+            burst_count: 1,
+            size: [10.0; 2],
+            color: [color; 2],
+            blend: ParticleBlend::Alpha,
+            ..EmitterSpec::default()
+        })
+        .unwrap();
+        emitter
+            .render_batch(mesh.clone(), MaterialMaps::default())
+            .unwrap()
+            .unwrap()
+    };
+    for projection in [
+        Projection::Orthographic {
+            size: 8.0,
+            aspect: 1.0,
+            near: 0.1,
+            far: 100.0,
+        },
+        Projection::Perspective {
+            fov_y_deg: 60.0,
+            aspect: 1.0,
+            near: 0.1,
+            far: 100.0,
+        },
+    ] {
+        let camera = Camera3d {
+            eye: Vec3::ZERO,
+            target: Vec3::NEG_Z,
+            up: Vec3::Y,
+            projection,
+        };
+        let mut centered_pixel = None;
+        for offset in [0.0, 3.5] {
+            let mut far = emitter_batch(Vec3::new(0.0, 0.0, -4.0), Vec4::new(1.0, 0.0, 0.0, 0.5));
+            let near = emitter_batch(Vec3::new(offset, 0.0, -3.0), Vec4::new(0.0, 0.0, 1.0, 0.5));
+            let (stats, (_, across_batches)) = render(
+                &mut renderer,
+                camera.clone(),
+                vec![near.clone(), far.clone()],
+            );
+            assert_eq!((stats.draw_calls, stats.active_particles), (2, 2));
+            far.items.insert(0, near.items[0].clone());
+            let (stats, (_, within_batch)) = render(&mut renderer, camera.clone(), vec![far]);
+            assert_eq!((stats.draw_calls, stats.active_particles), (1, 2));
+            let pixel = *across_batches.get_pixel(64, 64);
+            assert_eq!(pixel, *within_batch.get_pixel(64, 64));
+            assert!(pixel.0[2] > pixel.0[0] + 30, "{pixel:?}");
+            assert_eq!(*centered_pixel.get_or_insert(pixel), pixel);
+        }
+    }
 }
 
 #[test]
