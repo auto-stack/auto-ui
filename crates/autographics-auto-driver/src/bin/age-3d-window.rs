@@ -1148,10 +1148,14 @@ impl ApplicationHandler for WindowHost {
                             self.release_pointer();
                             return;
                         }
-                        if event.state == ElementState::Pressed {
-                            pointer.held.insert(code);
-                        } else {
-                            pointer.held.remove(&code);
+                        if matches!(code, KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS
+                            | KeyCode::KeyR | KeyCode::KeyC | KeyCode::KeyQ | KeyCode::KeyE) {
+                            if event.state == ElementState::Pressed {
+                                pointer.held.insert(code);
+                            } else {
+                                pointer.held.remove(&code);
+                            }
+                            return;
                         }
                     }
                     self.handle_key_event(

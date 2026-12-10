@@ -1,9 +1,8 @@
 //! Common pointer picking and camera state for the lighting-env surface.
 
-use ace_av::age_package::ObservedCameraController3d;
-use ace_core::atom_text::Span;
-use ace_core::source::age_component::ScenarioOp;
-use ace_core::source::ast::{Expr, ExprKind, Ident, NamedCtorField, TypeWord};
+use ace_av::age_package::{InteractionEventSession, ObservedCameraController3d};
+use ace_core::source::age_package::{AgePackageCompilation, AgeViewExit};
+use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::camera_controls::{
     CameraControlConfig, CameraControlInput, CameraController3d, CameraMode,
@@ -14,6 +13,58 @@ use glam::{Vec2, Vec3};
 use std::collections::{btree_map::Entry, BTreeMap};
 
 use super::{LightingEnvSession, ProjectedLightingEnv};
+
+pub(super) struct InteractionProfile {
+    pub component: usize,
+    pub events: Option<InteractionEventSession>,
+}
+
+impl InteractionProfile {
+    pub(super) fn open(
+        compiled: &AgePackageCompilation,
+        modules: &[(String, String)],
+    ) -> Result<Self, String> {
+        let entry = &compiled.description.entry;
+        let mut roots = compiled
+            .description
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| &node.module == entry && node.exits.contains(&AgeViewExit::View3d));
+        let (component, root) = roots
+            .next()
+            .ok_or("interaction-camera: entry requires a view-3d node")?;
+        if roots.next().is_some() {
+            return Err("interaction-camera: entry must name a single view-3d node".into());
+        }
+        let events = if root.handler_msgs.is_empty() {
+            None
+        } else {
+            let inputs: Vec<_> = modules
+                .iter()
+                .map(|(id, source)| PackageModuleInput {
+                    package: "app".into(),
+                    version: "1.0.0".into(),
+                    id: id.clone(),
+                    source: source.clone(),
+                    provider: None,
+                })
+                .collect();
+            let caps: Vec<_> = std::iter::once(PACKAGES_CAPABILITY)
+                .chain(
+                    crate::age_session::INTERACTION_CAMERA_CAPABILITIES
+                        .iter()
+                        .copied(),
+                )
+                .map(str::to_owned)
+                .collect();
+            Some(InteractionEventSession::open(
+                &inputs, entry, &root.name, &caps,
+            )?)
+        };
+        Ok(Self { component, events })
+    }
+}
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct PickingEvent3d {
@@ -91,12 +142,10 @@ impl LightingEnvSession {
         if self.session.is_stopped() {
             return Err("raycast3d: scene is closed".into());
         }
-        let ray = ScreenRay::from_logical_pointer(
-            &self.current.camera,
-            Viewport3d {
-                physical_size: self.pixels.map(|value| value as u32),
-                scale_factor,
-            },
+        let ray = ScreenRay::from_render_projection(
+            self.current.view_proj,
+            self.current.camera.eye,
+            Viewport3d::surface_size(self.pixels, scale_factor),
             logical,
         )
         .map_err(|error| error.to_string())?;
@@ -155,63 +204,28 @@ impl LightingEnvSession {
         scale_factor: f32,
     ) -> Result<PickingEvent3d, String> {
         let hit = self.raycast3d(logical, scale_factor)?;
-        let Some(component) = self.session.compiled().description.components.first() else {
+        let Some(profile) = &self.interaction else {
             return Ok(hit);
         };
-        if !component
+        let component = &self.session.compiled().description.components[profile.component];
+        if component
             .handler_msgs
             .iter()
-            .any(|msg| msg == phase.message())
+            .any(|message| message == phase.message())
         {
-            return Ok(hit);
+            self.dispatch_interaction(runtime, 0.0, |events, limits| {
+                events.pick(
+                    phase.message(),
+                    hit.hit,
+                    &hit.node_id,
+                    hit.instance_id.map_or(-1, |id| id as i32),
+                    hit.point,
+                    hit.normal,
+                    hit.distance,
+                    limits,
+                )
+            })?;
         }
-        let span = Span { start: 0, end: 0 };
-        let expr = |kind| Expr { kind, span };
-        let ident = |name: &str| Ident {
-            name: name.into(),
-            span,
-        };
-        let scalar = |value: f32| {
-            expr(ExprKind::TypedLit {
-                ty: TypeWord::Float,
-                bits: u64::from(value.to_bits()),
-            })
-        };
-        let vector = |values: [f32; 3]| {
-            expr(ExprKind::CtorNamed {
-                ty: ident("Vec3"),
-                args: Vec::new(),
-                fields: ["x", "y", "z"]
-                    .into_iter()
-                    .zip(values)
-                    .map(|(name, value)| NamedCtorField {
-                        name: ident(name),
-                        value: scalar(value),
-                        span,
-                    })
-                    .collect(),
-            })
-        };
-        let args = vec![
-            expr(ExprKind::BoolLit(hit.hit)),
-            expr(ExprKind::StrLit(hit.node_id.clone())),
-            expr(ExprKind::IntLit(hit.instance_id.map_or(-1, |id| id as i32))),
-            vector(hit.point),
-            vector(hit.normal),
-            scalar(hit.distance),
-        ];
-        self.dispatch_av(
-            runtime,
-            vec![ScenarioOp::ForNode {
-                node: 0,
-                op: Box::new(ScenarioOp::SendArgs {
-                    instance: 0,
-                    msg: phase.message().into(),
-                    args,
-                }),
-            }],
-            0.0,
-        )?;
         Ok(hit)
     }
 }

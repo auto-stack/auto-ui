@@ -4,7 +4,7 @@ use std::fmt;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
-use super::{Camera3d, Projection};
+use super::Camera3d;
 use crate::assets::MeshData;
 
 pub const MAX_PICKABLE_INSTANCES: usize = 65_536;
@@ -34,6 +34,15 @@ pub struct Viewport3d {
     pub scale_factor: f32,
 }
 
+impl Viewport3d {
+    pub fn surface_size(pixels: [f32; 2], scale_factor: f32) -> Self {
+        Self {
+            physical_size: pixels.map(|value| value.round().max(1.0) as u32),
+            scale_factor,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ScreenRay {
     origin: Vec3,
@@ -51,6 +60,23 @@ impl ScreenRay {
         position: Vec2,
     ) -> Result<Option<Self>, RaycastError> {
         let [width, height] = viewport.physical_size;
+        if !camera.is_valid() {
+            return Err(RaycastError::InvalidCamera);
+        }
+        let mut camera = camera.clone();
+        camera.set_aspect(width as f32 / height.max(1) as f32);
+        Self::from_render_projection(camera.view_proj(), camera.eye, viewport, position)
+    }
+
+    /// Use the exact matrix published with the rendered scene, including
+    /// custom host projections and viewport dimensions.
+    pub fn from_render_projection(
+        view_projection: Mat4,
+        eye: Vec3,
+        viewport: Viewport3d,
+        position: Vec2,
+    ) -> Result<Option<Self>, RaycastError> {
+        let [width, height] = viewport.physical_size;
         let scale = viewport.scale_factor;
         let size = Vec2::new(width as f32, height as f32);
         let pixel = position * scale;
@@ -60,12 +86,6 @@ impl ScreenRay {
         if pixel.cmplt(Vec2::ZERO).any() || pixel.cmpge(size).any() {
             return Ok(None);
         }
-        if !camera.is_valid() {
-            return Err(RaycastError::InvalidCamera);
-        }
-        let mut camera = camera.clone();
-        camera.set_aspect(size.x / size.y);
-        let view_projection = camera.view_proj();
         let determinant = view_projection.determinant();
         if !determinant.is_finite() || determinant == 0.0 {
             return Err(RaycastError::InvalidCamera);
@@ -81,9 +101,10 @@ impl ScreenRay {
         let direction = (far - near)
             .try_normalize()
             .ok_or(RaycastError::InvalidCamera)?;
-        let origin = match camera.projection {
-            Projection::Perspective { .. } => camera.eye,
-            Projection::Orthographic { .. } => near,
+        let origin = if view_projection.row(3).truncate() == Vec3::ZERO {
+            near
+        } else {
+            eye
         };
         let ray = Self {
             origin,

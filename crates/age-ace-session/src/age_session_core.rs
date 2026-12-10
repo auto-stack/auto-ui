@@ -17,6 +17,15 @@ pub use ace_av::age_package::{
     ObservedAgeComponent, ObservedAgePackage, ObservedSceneAssetRow, ObservedTileMapRow,
 };
 
+pub(crate) const INTERACTION_CAMERA_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+];
+
 /// 一个已打开（已受检）的 AGE Session。
 pub struct AgeSession {
     compiled: AgePackageCompilation,
@@ -179,14 +188,7 @@ impl AgeSession {
     ) -> Result<Self, Vec<String>> {
         Self::open_module_set(
             modules, entry, 1, Vec::new(),
-            &[
-                CAP_AGE3D_PROCEDURAL_INSTANCING,
-                CAP_AGE3D_LIGHTING_ENV,
-                CAP_AGE3D_MATERIALS_POSTFX,
-                CAP_AGE3D_RESOURCE,
-                CAP_AGE3D_SCENE_ASSET,
-                CAP_AGE3D_INTERACTION_CAMERA,
-            ],
+            INTERACTION_CAMERA_CAPABILITIES,
         )
     }
 

@@ -11,7 +11,8 @@ use std::sync::Arc;
 #[cfg(windows)]
 use ace_av::age_package::project_lighting_env;
 use ace_av::age_package::{
-    observe_interaction_models, observe_lighting_env, ExecLimits,
+    observe_interaction_models, observe_lighting_env, project_interaction_models, ExecLimits,
+    InteractionEventSession,
     ObservedInteractionModel3d, ObservedLightingEnvScene,
 };
 use ace_core::source::age_component::ScenarioOp;
@@ -46,6 +47,7 @@ use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 mod interaction;
 
 use interaction::camera_config;
+use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
 
 #[derive(Clone)]
@@ -58,6 +60,7 @@ struct ProjectedLightingEnv {
     camera_target: Vec3,
     time_varying: bool,
     picks: Vec<PickBatch>,
+    scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
 }
 
 #[derive(Clone)]
@@ -76,6 +79,7 @@ pub struct LightingEnvCandidate {
     entry: String,
     compiled: AgePackageCompilation,
     projected: ProjectedLightingEnv,
+    interaction: Option<InteractionProfile>,
 }
 
 pub struct PreparedLightingEnv {
@@ -86,6 +90,7 @@ pub struct PreparedLightingEnv {
     a2r: Option<A2rAssetGuest>,
     project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
+    interaction: Option<InteractionProfile>,
 }
 
 pub struct LightingEnvSession {
@@ -107,6 +112,7 @@ pub struct LightingEnvSession {
     default_vp: Mat4,
     project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
+    interaction: Option<InteractionProfile>,
 }
 
 impl PreparedLightingEnv {
@@ -354,6 +360,7 @@ impl PreparedLightingEnv {
             a2r: None,
             project_root,
             current,
+            interaction: None,
         })
     }
 
@@ -419,6 +426,7 @@ impl PreparedLightingEnv {
             a2r: Some(guest),
             project_root,
             current,
+            interaction: None,
         })
     }
 
@@ -437,6 +445,7 @@ impl PreparedLightingEnv {
             a2r,
             project_root,
             current,
+            interaction,
         } = self;
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
@@ -504,6 +513,7 @@ impl PreparedLightingEnv {
             default_vp,
             project_root,
             current,
+            interaction,
         })
     }
 }
@@ -519,8 +529,10 @@ impl LightingEnvSession {
         default_vp: Mat4,
     ) -> Result<Self, String> {
         let session = AgeSession::open_interaction_camera_modules(modules, entry).map_err(join)?;
-        let current = project(
-            session.compiled(), None, Some(&project_root), pixels, default_eye, default_vp,
+        let interaction = InteractionProfile::open(session.compiled(), modules)?;
+        let current = project_interaction(
+            &interaction, session.compiled(), None, Some(&project_root), pixels,
+            default_eye, default_vp, None,
         )?;
         PreparedLightingEnv {
             session,
@@ -530,6 +542,7 @@ impl LightingEnvSession {
             a2r: None,
             project_root: Some(project_root),
             current,
+            interaction: Some(interaction),
         }
         .mount(runtime, pixels, default_eye, default_vp)
     }
@@ -607,6 +620,7 @@ impl LightingEnvSession {
             a2r: None,
             project_root,
             current,
+            interaction: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)
     }
@@ -668,6 +682,9 @@ impl LightingEnvSession {
     }
 
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
+            return self.dispatch_interaction(runtime, 0.0, |events, limits| events.send(message, limits));
+        }
         #[cfg(windows)]
         let next = self.next_generation(runtime)?;
         #[cfg(windows)]
@@ -742,6 +759,11 @@ impl LightingEnvSession {
     ) -> Result<(), String> {
         if messages.is_empty() {
             return self.tick(runtime, seconds);
+        }
+        if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
+            return self.dispatch_interaction(runtime, seconds, |events, limits| {
+                messages.iter().try_for_each(|message| events.send(message, limits))
+            });
         }
         #[cfg(windows)]
         let next = self.next_generation(runtime)?;
@@ -852,6 +874,35 @@ impl LightingEnvSession {
         Ok(())
     }
 
+    fn dispatch_interaction(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        seconds: f32,
+        dispatch: impl FnOnce(&InteractionEventSession, &ExecLimits) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        let next_elapsed = self.elapsed + seconds;
+        if !seconds.is_finite() || seconds < 0.0 || !next_elapsed.is_finite() {
+            return Err("interaction-camera: invalid tick duration".into());
+        }
+        let profile = self.interaction.as_ref().ok_or("missing interaction profile")?;
+        let events = profile.events.as_ref().ok_or("missing interaction event session")?;
+        let (candidate, uploads) = events.transaction(|| {
+            dispatch(events, &ExecLimits::default())?;
+            let mut candidate = self.project_for(
+                (next_elapsed > 0.0).then_some(next_elapsed), self.pixels, self.default_vp,
+            )?;
+            candidate.advance_camera(&self.current, CameraControlInput::default(), seconds)?;
+            let uploads = publish(runtime, self.surface, &candidate)?;
+            Ok((candidate, uploads))
+        })?;
+        self.current = candidate;
+        self.elapsed = next_elapsed;
+        self.mesh_uploads += uploads;
+        self.generation = next;
+        Ok(())
+    }
+
     /// Reconfigure the target size and projection aspect without losing elapsed simulation time or state.
     pub fn resize(&mut self, runtime: &mut SurfaceRuntime, pixels: [f32; 2]) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
@@ -861,19 +912,25 @@ impl LightingEnvSession {
         if self.pixels == pixels {
             return Ok(());
         }
-        let aspect = pixels[0] / pixels[1];
-        let next_vp = Camera3d {
-            eye: self.default_eye,
-            target: Vec3::ZERO,
-            up: Vec3::Y,
-            projection: Projection::Perspective {
-                fov_y_deg: 45.0,
-                aspect,
-                near: 0.1,
-                far: 200.0,
-            },
-        }
-        .view_proj();
+        let next_vp = if self.interaction.is_some() {
+            let [old_width, old_height] = self.pixels.map(f32::round);
+            let [width, height] = pixels.map(f32::round);
+            let x_scale = (old_width / old_height) / (width / height);
+            Mat4::from_scale(Vec3::new(x_scale, 1.0, 1.0)) * self.default_vp
+        } else {
+            Camera3d {
+                eye: self.default_eye,
+                target: Vec3::ZERO,
+                up: Vec3::Y,
+                projection: Projection::Perspective {
+                    fov_y_deg: 45.0,
+                    aspect: pixels[0] / pixels[1],
+                    near: 0.1,
+                    far: 200.0,
+                },
+            }
+            .view_proj()
+        };
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
         let mut candidate = self.project_for(time_override, pixels, next_vp)?;
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
@@ -915,6 +972,12 @@ impl LightingEnvSession {
         pixels: [f32; 2],
         default_vp: Mat4,
     ) -> Result<ProjectedLightingEnv, String> {
+        if let Some(profile) = &self.interaction {
+            return project_interaction(
+                profile, self.session.compiled(), time_override, self.project_root.as_deref(),
+                pixels, self.default_eye, default_vp, Some(&self.current),
+            );
+        }
         #[cfg(windows)]
         if let Some(guest) = &self.ac {
             return project_ac(
@@ -996,14 +1059,19 @@ impl LightingEnvSession {
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
-        let mut projected = project(
-            &compiled,
-            time_override,
-            self.project_root.as_deref(),
-            self.pixels,
-            self.default_eye,
-            self.default_vp,
-        )?;
+        let interaction = self.interaction.as_ref()
+            .map(|_| InteractionProfile::open(&compiled, modules)).transpose()?;
+        let mut projected = if let Some(profile) = &interaction {
+            project_interaction(
+                profile, &compiled, time_override, self.project_root.as_deref(),
+                self.pixels, self.default_eye, self.default_vp, None,
+            )?
+        } else {
+            project(
+                &compiled, time_override, self.project_root.as_deref(), self.pixels,
+                self.default_eye, self.default_vp,
+            )?
+        };
         projected.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         Ok(LightingEnvCandidate {
             owner: self.session.pid(),
@@ -1012,6 +1080,7 @@ impl LightingEnvSession {
             entry: entry.to_owned(),
             compiled,
             projected,
+            interaction,
         })
     }
 
@@ -1029,6 +1098,7 @@ impl LightingEnvSession {
             .commit_modules(candidate.modules, candidate.entry, candidate.compiled)
             .map_err(join)?;
         self.current = candidate.projected;
+        self.interaction = candidate.interaction;
         self.mesh_uploads += uploads;
         self.generation = next;
         Ok(())
@@ -1048,7 +1118,9 @@ impl LightingEnvSession {
             self.a2r_messages.clear();
         }
         self.current.models.clear();
+        self.current.scene_assets.clear();
         self.current.picks.clear();
+        self.interaction = None;
         self.current.frame.batches.clear();
         self.current.frame.total_instances = 0;
         Ok(())
@@ -1176,7 +1248,7 @@ fn project_ac(
         |row, attr, count, t, width| state.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None)
 }
 
 #[cfg(windows)]
@@ -1197,7 +1269,7 @@ fn project_a2r(
         |row, attr, count, t, width| guest.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None)
 }
 
 fn project(
@@ -1211,14 +1283,37 @@ fn project(
     let observed: ObservedLightingEnvScene =
         observe_lighting_env(compiled, 0, 0, time_override, &ExecLimits::default())?
             .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    let interaction = observed.controller.is_some() || compiled.description.components[0]
-        .scene.iter().any(|row| row.attrs.iter().any(|(attr, _)| attr == "pickable"));
-    let assets = if interaction {
-        observe_interaction_models(compiled, 0, &ExecLimits::default())?
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None)
+}
+
+fn project_interaction(
+    profile: &InteractionProfile,
+    compiled: &AgePackageCompilation,
+    time: Option<f32>,
+    root: Option<&Path>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+    previous: Option<&ProjectedLightingEnv>,
+) -> Result<ProjectedLightingEnv, String> {
+    let limits = ExecLimits::default();
+    let index = profile.component;
+    let description = &compiled.description;
+    let (observed, assets) = if let Some(events) = &profile.events {
+        (
+            events.project(description, index, time, &limits)?,
+            project_interaction_models(description, index, |row, attr, axis| {
+                events.read(row, attr, axis, &limits)
+            })?,
+        )
     } else {
-        Vec::new()
+        (
+            observe_lighting_env(compiled, index, 0, time, &limits)?,
+            observe_interaction_models(compiled, index, &limits)?,
+        )
     };
-    build_projected(observed, &assets, project_root, pixels, default_eye, default_vp)
+    let observed = observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
+    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous)
 }
 
 fn build_projected(
@@ -1228,6 +1323,7 @@ fn build_projected(
     pixels: [f32; 2],
     default_eye: Vec3,
     default_vp: Mat4,
+    previous: Option<&ProjectedLightingEnv>,
 ) -> Result<ProjectedLightingEnv, String> {
 
     let mut models = BTreeMap::new();
@@ -1339,15 +1435,21 @@ fn build_projected(
     if assets.iter().map(|row| row.path.as_str()).collect::<BTreeSet<_>>().len() > MAX_ASSETS {
         return Err("interaction-camera.model3d: mounted asset count exceeds budget".into());
     }
-    let mut loaded = BTreeMap::<&str, (SceneAsset, Arc<ModelData>)>::new();
+    let mut loaded = BTreeMap::<String, (Arc<SceneAsset>, Arc<ModelData>)>::new();
     let mut retained = [0usize; 3];
     let mut admitted = BTreeSet::new();
     for row in assets {
         let root = project_root.ok_or("interaction-camera.model3d: missing project root")?;
-        let (asset, model) = match loaded.entry(&row.path) {
+        let (asset, model) = match loaded.entry(row.path.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let asset = SceneAsset::load(root, &row.path)?;
+                let (asset, model) = if let Some(loaded) = previous.and_then(|scene| scene.scene_assets.get(&row.path)) {
+                    loaded.clone()
+                } else {
+                    let asset = Arc::new(SceneAsset::load(root, &row.path)?);
+                    let model = Arc::new(asset.model.clone());
+                    (asset, model)
+                };
                 if admitted.insert(asset.identity.closure_sha256.clone()) {
                     for (total, bytes) in retained.iter_mut().zip(asset.retained_bytes) {
                         *total += bytes;
@@ -1356,7 +1458,6 @@ fn build_projected(
                         return Err("interaction-camera.model3d: mounted asset closure exceeds budget".into());
                     }
                 }
-                let model = Arc::new(asset.model.clone());
                 entry.insert((asset, model))
             }
         };
@@ -1557,6 +1658,7 @@ fn build_projected(
         camera_target,
         time_varying,
         picks,
+        scene_assets: loaded,
     })
 }
 
