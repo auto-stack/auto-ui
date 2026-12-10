@@ -2134,7 +2134,10 @@ fn write_vue_sfc(path: &Path, code: &str) -> Result<bool, String> {
     // Invoke the factory from setup each time so package state and host
     // resources retain the lifetime of their own component instance.
     let script = format!("{imports}export function createAcePackageView() {{{body}\n}}\n");
-    let declaration = b"import type { Component } from 'vue'\nexport function createAcePackageView(): Component\n";
+    let declaration = b"import type { Component, WritableComputedRef } from 'vue'\n\
+        export function createAcePackageView(): Component & {\n\
+            appearance: { family: WritableComputedRef<string | undefined>; mode: WritableComputedRef<boolean | undefined> } | null\n\
+        }\n";
     let write = |path: &Path, bytes: &[u8]| {
         auto_api_gen::generated_build::write_if_changed(path, bytes)
             .map_err(|error| format!("Failed to write {}: {error}", path.display()))
@@ -13356,13 +13359,16 @@ mod tests {
         assert_eq!(fs::read_to_string(factory).unwrap(), module);
 
         let large_themed = large.replace("</script>",
-            "const dark_mode = AcePackageView.appearance[\"mode\"];\n</script>");
+            "const dark_mode = AcePackageView.appearance?.[\"mode\"];\n</script>");
         let large_themed = format!("{large_themed}<style scoped>p {{ color: black; }}</style>\n");
         assert!(write_vue_sfc(&app, &large_themed).unwrap());
         let themed_sfc = fs::read_to_string(&app).unwrap();
-        assert!(themed_sfc.contains("const dark_mode = AcePackageView.appearance[\"mode\"];"));
+        assert!(themed_sfc.contains("const dark_mode = AcePackageView.appearance?.[\"mode\"];"));
         assert!(themed_sfc.ends_with("<style scoped>p { color: black; }</style>\n"));
         assert!(!fs::read_to_string(output.path().join("App.ace.js")).unwrap().contains("const dark_mode"));
+        let declaration = fs::read_to_string(declaration).unwrap();
+        assert!(declaration.contains("mode: WritableComputedRef<boolean | undefined>"));
+        assert!(declaration.contains("} | null"));
     }
 
     /// PLAN-051 B-03（①）: four-combination main.ts — adjacent import
