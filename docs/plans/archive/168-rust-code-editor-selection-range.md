@@ -1,6 +1,7 @@
 ---
 plan_id: PLAN-168
-status: reviewed
+status: archived
+completion_kind: delivered
 feature_name: rust-code-editor-selection-range
 author: [codex]
 created_at: 2026-12-10
@@ -19,7 +20,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-承接 AutoPub G-04。复现、工具版本和截图索引见 [AutoPub 上游复现记录](../../../auto-pub/docs/plans/evidence/upstream-gaps.md)。
+承接 AutoPub G-04。复现、工具版本和截图索引见 [AutoPub 上游复现记录](../../../../auto-pub/docs/plans/evidence/upstream-gaps.md)。
 
 ## 1. 目标
 
@@ -72,7 +73,9 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 2026-12-10 用户授权实现并合入 168 以解除 AutoPub 005 的 G-04 阻断。stage 为 work，隔离树为 `D:/autostack/.wt/ui-168/auto-ui`，分支为 `plan-ui-168-dev`，基线 `17f39bcf`，配套 AutoLang `db9d8718e4`、AutoDown `8742af2`、AutoWeb `589326f`。已核对 `code_editor_cursor` 仅返回光标和字节数，范围着色此前只有查找。测试、复审和合入待完成。
 
-2026-12-10 终审通过。stage 为 review，baseline 为 `3b284a55`，reviewed_commit 为 `b193c0af`，AC-01 和 SD-01 已核对，next 为 merge。核心用例及 AutoPub 消费回放见 [168 终审](../reviews/168-rust-code-editor-selection-range.md)。
+2026-12-10 终审通过。stage 为 review，baseline 为 `3b284a55`，reviewed_commit 为 `b193c0af`，AC-01 和 SD-01 已核对，next 为 merge。核心用例及 AutoPub 消费回放见 [168 终审](../../reviews/168-rust-code-editor-selection-range.md)。
+
+2026-12-10 合入 AutoUI `master`，交付快进到 `8bfd300b`，已核验 `b193c0af` 的祖先关系与当前规范。工作树暂供 AutoPub 005 同组验证，005 收口后清理。见 [168 交付报告](../../reports/168-rust-code-editor-selection-range.md)。
 
 ## 10. 待澄清事项
 
