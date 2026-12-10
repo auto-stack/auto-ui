@@ -15,6 +15,7 @@
 | [PLAN-163](archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/archived/033-age-w1-1-threejs-geometry-and-instancing-examples.md)；`auto-lang` `306a82d9a1`、`auto-ui` `6e77f64a`） | archived, 10/10 |
 | [PLAN-164](archive/164-age-w1-2-lighting-sky-ibl-and-fog.md) | AGE W1-2 多类型光源、程序化天空、轻量 IBL 与雾效 AV 扩展（协同 [age-examples/PLAN-034](../../../age-examples/docs/plans/archived/034-age-w1-2-threejs-lighting-and-environment-examples.md)；`auto-lang` `db9d8718e4`、`auto-ui` `af914315`） | archived, 10/10 |
 | [PLAN-165](archive/165-age-w1-3-materials-blending-and-hdr-bloom.md) | AGE W1-3 PBR 贴图扩展、透明混合排序与 HDR Bloom 后处理 AV 扩展（协同 [age-examples/PLAN-035](../../../age-examples/docs/plans/archived/035-age-w1-3-threejs-materials-and-postfx-examples.md)；`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`、`age-examples` `1bb2668`） | archived, 10/10 |
+| [PLAN-170](archive/170-age-w1-ac-a2r-three-backend-parity.md) | AGE Wave 1 收口门（一）：W1-1..W1-3 AC / A2R 三端对齐与批函数 ABI 扩展（协同 [age-examples/PLAN-036](../../../age-examples/docs/plans/036-age-w1-closing-gate-track-b-and-three-backend.md)；`auto-lang` `344ca261d9`、`auto-ui` `a2948227`） | archived, 10/10 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
@@ -26,6 +27,7 @@
 | [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
 | [PLAN-159](archived/159-av-full-matrix-reverification-and-diff.md) | AV 全量矩阵复测与前后对比交付 | archived (67/71 出窗) |
 | [PLAN-160](archived/160-av-external-back-autobuild-and-remaining-four.md) | AV 外部后端自动构建与剩余 4 项验证收口 | archived (原 4 项全部出窗，总 67/71) |
+| [PLAN-170](170-av-master-71-target-closure.md) | AV 最新主干 71 项零遗漏收口 | executing |
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
