@@ -355,7 +355,7 @@ const aceFocusRing = {};",
             if appearance[selector]["field"].as_str() == Some(name) {
                 writeln!(
                     script,
-                    "const {name} = AcePackageView.appearance[{selector:?}];"
+                    "const {name} = AcePackageView.appearance?.[{selector:?}];"
                 )
                 .unwrap();
             }
