@@ -511,7 +511,7 @@ fn merged_av_file_dispatch_serves_bytes_ranges_and_conditions() {
     let api = temp.path().join("api.at");
     let root_literal = serde_json::to_string(&root).unwrap();
     let options = serde_json::to_string(
-        r#"{"content_type":"application/octet-stream","disposition":"attachment","download_name":"附件.bin"}"#,
+        r#"{"content_type":"application/octet-stream","disposition":"attachment","download_name":"附件.bin","etag":"\"fixture-v1\""}"#,
     ).unwrap();
     std::fs::write(&api, format!(r#"
 #[api(method = "GET", path = "/api/file/:name")]
@@ -533,7 +533,8 @@ pub fn value() int {{ return 42 }}
     };
     fn header<'a>(reply: &'a FileReply, name: &str) -> &'a str {
         reply.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str()).unwrap()
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_else(|| panic!("missing {name} in {:?}", reply.headers))
     }
     fn content(reply: FileReply) -> Vec<u8> {
         let FileReplyBody::Stream(mut stream) = reply.body else { panic!("expected file stream") };
@@ -568,6 +569,9 @@ pub fn value() int {{ return 42 }}
     let cached = read("GET", path, &[("If-None-Match", &etag)]);
     assert_eq!(cached.status, 304);
     assert!(matches!(cached.body, FileReplyBody::None));
+    let missing_get = read("GET", "/api/file/missing.bin", &[]);
+    assert_eq!(missing_get.status, 404);
+    assert!(matches!(missing_get.body, FileReplyBody::Inline(_)));
     let missing = read("HEAD", "/api/file/missing.bin", &[]);
     assert_eq!(missing.status, 404);
     assert!(matches!(missing.body, FileReplyBody::None));
@@ -578,4 +582,24 @@ pub fn value() int {{ return 42 }}
         native_json_for_tests(&session, "auto.http.get-json.v1", "/api/value", None).unwrap(),
         "42"
     );
+}
+
+#[test]
+fn merged_av_file_dispatch_rejects_wrong_method() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(&api, r#"
+#[api(method = "POST", path = "/api/file")]
+pub fn file() FileResponse {
+    return http.file_response("objects", "data.bin", "{}")
+}
+"#).unwrap();
+    let error = match open_checked_file_session(SessionSpec {
+        app_id: "av-file-invalid-method".into(),
+        back_entry: api,
+    }) {
+        Ok(_) => panic!("file response route accepted POST"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("file responses require GET/HEAD"), "{error}");
 }
