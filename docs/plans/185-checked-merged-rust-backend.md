@@ -71,6 +71,13 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 
 - `stage: new` · `PLAN-185 r1` · `outcome: pass` · `next: work`。复现为 `unknown module auto`，用户授权独立立项补齐受检标准库。执行树为 `ui-185/auto-ui` 和 `ui-185/auto-web`。
 
+### 2026-12-11 / work 候选验证
+
+- AutoWeb `7a03561` 和 AutoUI `ac6f2f9e` 接通了合并桌面的受检 Rust 后端。AutoWeb `c0534d2` 保证普通非委托端点实际运行译出的业务体，AutoUI `c5896238` 将资源路由绑定到生成时的合同。各候选留在独立实施树。
+- Linux 同源 Notes API 生成并编成共享库，独立 Cargo 构建 54.46 秒。真实 ACE 桌面进程越过后端标准库绑定，随后在前端 F0 提供者停于 Windows 目标与 Linux 主机 ABI 不匹配。Windows 原版 ACE 第一轮 1 过、2 次达到 240 秒超时。两轮均未通过产品验收。
+- Linux 最小复现依次核对了环境变量、JSON 真值、SQLite 两连接和回滚、完整时间戳、上传字节、文件 Range 和 HEAD。出站 HTTP 进入既有同步 Bearer facade 后触发 Tokio 嵌套运行时保护。该根因交 [AutoLang PLAN-1332](../../../auto-lang/docs/plans/1332-synchronous-bearer-runtime-boundary.md)，保留原同步签名和通用内核拒绝行为。
+- 证据目录为 `plan-artifacts/plan-062/auto-os/notes-followup/`，对应 `linux-plan185-notes-backend-build.log`、`linux-plan185-notes-replay.log`、`windows-plan185-merged-ace.log` 和 `linux-plan185-minimal-strict.log`。
+
 ## 10. 待澄清事项
 
 暂无待用户裁定事项。
