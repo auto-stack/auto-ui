@@ -542,7 +542,11 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
         };
         let request = format!("Http.post_json(\"{PREFIX}{name}\", {body_json})");
         if result == "void" {
-            writeln!(source, "pub fn {symbol}({parameters}) void {{\n    {request}\n}}\n").unwrap();
+            writeln!(
+                source,
+                "pub fn {symbol}({parameters}) int {{\n    {request}\n    return 0\n}}\n"
+            )
+            .unwrap();
             continue;
         }
         let conversion = if matches!(result, UPLOAD_SESSION | UPLOAD_RECEIPT | FILE_RESPONSE) {
