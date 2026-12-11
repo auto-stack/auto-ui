@@ -313,11 +313,26 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
             UI980_PROVIDER_SOURCE,
             &rustc,
         )?,
-        Err(std::env::VarError::NotPresent) => auto_lang_ace_host::register_source_provider(
-            UI980_PROVIDER_NAME,
-            &root,
-            UI980_PROVIDER_SOURCE,
-        )?,
+        Err(std::env::VarError::NotPresent) => {
+            // Multiple desktop children can enter with the same cold provider root.
+            // Hold the file lock through cache validation, compilation and registration.
+            std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+            let lock_path = root.join("ui980-build.lock");
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .map_err(|error| format!("ui980 provider lock {}: {error}", lock_path.display()))?;
+            lock.lock()
+                .map_err(|error| format!("ui980 provider lock {}: {error}", lock_path.display()))?;
+            auto_lang_ace_host::register_source_provider(
+                UI980_PROVIDER_NAME,
+                &root,
+                UI980_PROVIDER_SOURCE,
+            )?
+        }
         Err(error) => return Err(error.to_string()),
     };
     *cached = Some(path.clone());
