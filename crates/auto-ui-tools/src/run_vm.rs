@@ -36,7 +36,7 @@ pub fn run_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<String>
     let launch = auto_host_runtime::host_runtime::http_service_launch::current_http_service_launch();
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
     if auto_ui_runtime::has_ui_keywords(&code) {
-        return execute_vm_entry(&code, Some(path));
+        return execute_vm_entry(&code, Some(path), false);
     }
     let _ = (launch, path);
     Err(auto_diagnostics::error::AutoError::Msg(
@@ -72,12 +72,16 @@ pub fn run_ace_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<Str
         )
         .into());
     }
-    execute_vm_entry(&code, Some(path))
+    execute_vm_entry(&code, Some(path), true)
 }
 
 /// 执行动态 UI 入口：托管时交宿主主线程，未托管在当前线程（= CLI 的
 /// OS 主线程，迁移前行为）。
-fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_diagnostics::error::AutoResult<String> {
+fn execute_vm_entry(
+    code: &str,
+    path: Option<&str>,
+    load_desktop_backend: bool,
+) -> auto_diagnostics::error::AutoResult<String> {
     // The hosted worker dispatches both engines to the session child's main
     // thread. The child inherits AUTO_UI_ENGINE and selects its engine there.
     if let Some(hook) = proc_host::vm_main_hook() {
@@ -151,6 +155,32 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_diagnostics::error::
                 "route_decided",
                 None,
             );
+            // The desktop starts the entry directly, so there is no AutoMan
+            // request to supply the declared backend root to the child. Keep
+            // the module loaded until the checked session has closed.
+            let _external_backend = match plan.external_backend.as_deref()
+                .filter(|_| load_desktop_backend && !file_access_granted)
+            {
+                Some(root) => match prepare_external_backend_from_root(root) {
+                    Ok(loaded) => Some(loaded),
+                    Err(error) => {
+                        record_ace_entry_trace(
+                            resolved_entry,
+                            plan.project_root.as_deref(),
+                            "package",
+                            &reasons,
+                            None,
+                            plan.back_api.as_deref(),
+                            false,
+                            file_access_granted,
+                            "backend_load_failed",
+                            Some(&error),
+                        );
+                        return Err(format!("ace node desktop external backend: {error}").into());
+                    }
+                },
+                None => None,
+            };
             // PLAN-1134 / PLAN-146：拓扑由启动器显式选择并由 RAII 守卫管理生命周期
             // （merged=进程内零 TCP；split=受检 back proxy 真实回环 HTTP）。
             let topology_guard = match prepare_checked_back_topology_for_plan(&plan) {
@@ -298,6 +328,7 @@ struct AceDesktopPackagePlan {
     has_sibling_units: bool,
     back_api: Option<PathBuf>,
     rust_backend: bool,
+    external_backend: Option<PathBuf>,
     photo_root: PhotoRootDecl,
 }
 
@@ -668,6 +699,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                         ));
                     }
                 }
+                let external_backend = descriptor.external_backend.as_deref().map(|path| dir.join(path));
                 return Ok(AceDesktopPackagePlan {
                     entry: abs_entry,
                     project_root: Some(dir.clone()),
@@ -677,6 +709,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                         && descriptor.external_backend.is_none()
                         && back_api.is_some(),
                     back_api,
+                    external_backend,
                     photo_root,
                 });
             }
@@ -706,6 +739,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                 has_sibling_units: siblings,
                 back_api: Some(api),
                 rust_backend: false,
+                external_backend: None,
                 photo_root: PhotoRootDecl::Absent,
             });
         }
@@ -728,6 +762,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
         has_sibling_units: siblings,
         back_api: None,
         rust_backend: false,
+        external_backend: None,
         photo_root: PhotoRootDecl::Absent,
     })
 }
@@ -2511,6 +2546,22 @@ mod plan146_package_entry_tests {
         write_file(&e, "widget App { view { text \"x\" {} } }\n");
         let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
         assert!(err.contains("declared external backend"), "{err}");
+    }
+
+    #[test]
+    fn plan146_desktop_keeps_declared_backend_with_local_api_contract() {
+        let project = ScratchDir::new("desktop-external-backend");
+        let entry = project.path().join("src/front/app.at");
+        let local = project.path().join("src/back/api.at");
+        let external = project.path().join("external");
+        write_file(&project.path().join("pac.at"), "name: \"config\"\nback: { project: \"external\" }\n");
+        write_file(&entry, "widget App { view { text \"p\" {} } }\n");
+        write_file(&local, "#[api]\npub fn status() int { return 1 }\n");
+        write_file(&external.join("api.at"), "#[api]\npub fn status() int { return 1 }\n");
+        let plan = resolve_ace_desktop_package_plan(&entry).expect("declared desktop backend");
+        assert!(plan.is_package());
+        assert_eq!(plan.back_api.as_deref(), Some(local.as_path()));
+        assert_eq!(plan.external_backend.as_deref(), Some(external.as_path()));
     }
 
     /// V-02：同一单前端带后端+照片根包下核 merged 零 TCP（空图库 + 实图 + URL 基址一致性
