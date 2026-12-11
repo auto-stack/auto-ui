@@ -1982,6 +1982,12 @@ pub enum ScriptStep {
         instance: usize,
         message: String,
     },
+    /// Run an ordered script action when its current frame exposes the binding.
+    AwaitAction {
+        instance: usize,
+        message: String,
+        text: Option<String>,
+    },
 
     /// PLAN-120（T-15）：受检编辑器内容变化（目标=编辑器 `oninput` 的受检
     /// 事件编号；不带文本载荷——处理器读注册表）。与 Iced 编辑器 `on_change`
@@ -2104,6 +2110,7 @@ pub struct NodeDesktopBridge {
     tick_accum_ms: Vec<u32>,
     pub errors: Vec<String>,
     script: Vec<(usize, ScriptStep)>,
+    awaited_script_actions: VecDeque<(usize, String, Option<String>)>,
     tick_no: usize,
     /// PLAN-110（Q8）：宿主流订阅（SSE）——读线程共享态与「变体 → 根消息」路由。
     streams: Option<Arc<StreamHub>>,
@@ -4193,6 +4200,7 @@ impl NodeDesktopBridge {
             tick_accum_ms: Vec::new(),
             errors: Vec::new(),
             script: Vec::new(),
+            awaited_script_actions: VecDeque::new(),
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
@@ -4328,6 +4336,7 @@ impl NodeDesktopBridge {
             tick_accum_ms: Vec::new(),
             errors: Vec::new(),
             script: Vec::new(),
+            awaited_script_actions: VecDeque::new(),
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
@@ -4819,6 +4828,7 @@ impl NodeDesktopBridge {
             tick_accum_ms: Vec::new(),
             errors: Vec::new(),
             script: Vec::new(),
+            awaited_script_actions: VecDeque::new(),
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
@@ -6896,6 +6906,7 @@ impl NodeDesktopBridge {
     /// 安装事件脚本（tick 从 1 起；CPU 测试与 e2e exe 同一边界）。
     pub fn install_script(&mut self, script: Vec<(usize, ScriptStep)>) {
         self.script = script;
+        self.awaited_script_actions.clear();
     }
 
     /// PLAN-113 T-03：安装真实 SQLite 宿主桥（V-03 opt-in 入口）。
@@ -6916,8 +6927,13 @@ impl NodeDesktopBridge {
         for step in due {
             // PLAN-1134（T-04）：脚本步 = 真实输入注入点；同时记门闩状态
             //（该实例此刻是否有在途 Http 请求）。
-            mark_input_injected(self.package_http_in_flight());
+            if !matches!(&step, ScriptStep::AwaitAction { .. }) {
+                mark_input_injected(self.package_http_in_flight());
+            }
             match step {
+                ScriptStep::AwaitAction { instance, message, text } => {
+                    self.awaited_script_actions.push_back((instance, message, text));
+                }
                 ScriptStep::ClickMessage { instance, message } => {
                     // 在当前帧的动作表里按消息名取 target（子部件消息也在表里，
                     // 派发沿用 target 的既有路由）；多帧流程的目标编号会重排，
@@ -7152,6 +7168,36 @@ impl NodeDesktopBridge {
                 }
             }
         }
+        self.run_awaited_script_action();
+    }
+
+    fn run_awaited_script_action(&mut self) {
+        let Some((instance, message, text)) = self.awaited_script_actions.front() else {
+            return;
+        };
+        let Some(id) = self.session else { return };
+        if self.package_http_in_flight() {
+            return;
+        }
+        let input = text.as_ref().map_or(PackageEventInput::Activation, |text| {
+            PackageEventInput::Text(text.clone())
+        });
+        let binding = if text.is_some() { "oninput" } else { "onclick" };
+        let resolved = host().write().unwrap().get(id).and_then(|session| {
+            if session.package_events.iter().any(|event| event.scripted) {
+                return None;
+            }
+            let frame = session.package_frame(*instance)?;
+            frame.action_rows().iter().find(|row| {
+                row.message == *message && row.key == binding && !row.disabled
+                    && frame.accepts_target(row.target, &input)
+            }).map(|row| (frame.revision, row.target))
+        });
+        if let Some((revision, target)) = resolved {
+            mark_input_injected(false);
+            queue_package_event(id, *instance, revision, target, input, true);
+            self.awaited_script_actions.pop_front();
+        }
     }
 
     pub(crate) fn accepts_clock_tick(&self) -> bool {
@@ -7209,6 +7255,7 @@ impl NodeDesktopBridge {
                 matches!(
                     step,
                     ScriptStep::Click { .. }
+                        | ScriptStep::AwaitAction { .. }
                         | ScriptStep::ClickPage { .. }
                         | ScriptStep::Edit { .. }
                         | ScriptStep::TypeText { .. }
@@ -7221,6 +7268,7 @@ impl NodeDesktopBridge {
             .count()
             + self.control_events;
         self.script_done()
+            && self.awaited_script_actions.is_empty()
             && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
                 host.sessions
@@ -8860,6 +8908,8 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
 /// Parse minimal tick-script steps (`tick:click:inst:target`, `tick:clickmsg:inst:msg`,
 /// `tick:type:inst:target:text`, `tick:send:inst:msg[:value]`, `tick:close`,
 /// `tick:late`, `tick:reopen`) for automated CLI window verification (`AUTO_UI_SCRIPT`).
+/// `await-click:inst:msg` and `await-type:inst:msg:text` run in order after
+/// the previous scripted input settles and the named binding is enabled.
 fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
     let parse_u = |raw: Option<&str>, label: &str, part: &str| -> Result<usize, String> {
         raw.ok_or_else(|| format!("AUTO_UI_SCRIPT: missing {label} in `{part}`"))?
@@ -8898,6 +8948,13 @@ fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
                     target,
                     text,
                 }
+            }
+            "await-click" | "await-type" => {
+                let instance = parse_u(fields.next(), "instance", part)?;
+                let message = fields.next().filter(|m| !m.is_empty())
+                    .ok_or_else(|| format!("AUTO_UI_SCRIPT: missing message in `{part}`"))?;
+                let text = (action == "await-type").then(|| fields.collect::<Vec<_>>().join(":"));
+                ScriptStep::AwaitAction { instance, message: message.to_string(), text }
             }
             "send" => {
                 // `tick:send:instance:Message[:value]`：向该实例的受控入口送消息。
