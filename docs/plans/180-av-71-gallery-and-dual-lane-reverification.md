@@ -29,12 +29,12 @@ total_steps: 4
 
 ## 1. 目标
 
-在 [AutoOS PLAN-096](../../../auto-os/docs/plans/096-os-apps-source-cleanup-and-config-backend.md)（独立产品仓清理与 `auto-os-config` 后端收口）与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)（A2R codegen / `record->A2xDyn` / AV 后端宿主原语）合入后，用同一对锁定指纹的二进制跑通 [PLAN-155](155-av-startup-screenshot-audit.md) 的 **71/71** AV 启动实窗截图全矩阵（40 demos + 29 apps + 2 host-galleries），交付逐项对照 PLAN-155/PLAN-159 的前后视觉对比画廊，并同步对照双轨结果交接 [AutoLang PLAN-1324](../../../auto-lang/docs/plans/1324-m2-windows-app-acceptance.md)。
+在 [AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（独立产品仓清理与 `auto-os-config` 后端收口）与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)（A2R codegen / `record->A2xDyn` / AV 后端宿主原语）合入后，用同一对锁定指纹的二进制跑通 [PLAN-155](155-av-startup-screenshot-audit.md) 的 **71/71** AV 启动实窗截图全矩阵（40 demos + 29 apps + 2 host-galleries），交付逐项对照 PLAN-155/PLAN-159 的前后视觉对比画廊，并同步对照双轨结果交接 [AutoLang PLAN-1324](../../../auto-lang/docs/plans/1324-m2-windows-app-acceptance.md)。
 
 ## 2. 架构方案
 
 - **职责边界（不重复造轮子）**：
-  - `os-config` 缺口与 App 源码问题由 [AutoOS PLAN-096](../../../auto-os/docs/plans/096-os-apps-source-cleanup-and-config-backend.md)（及 `PLAN-1324 T-02`）在产品仓主改。
+  - `os-config` 缺口与 App 源码问题由 [AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（及 `PLAN-1324 T-02`）在产品仓主改。
   - `ACE/AV` 后端缺失宿主原语（`json.*`、`http`、`fs.write`、`sys.*`、`auto.env`）与 A2R 前端编译器由 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md) / [PLAN-1328](../../../auto-lang/docs/plans/1328-a2r-module-size-and-compile-time.md) 主改。
   - 本计划在 `auto-ui` 主导：① 候选指纹冻结；② 剩余 2 项 host-gallery（`widgets-gallery` 路由与 `ui-gallery` 模组根）阻塞扫清；③ **71/71 AV 实窗截图 + 前后对比画廊** 生成与人工/脚本复核；④ 与 `auto-os` 28 应用 A2R 审计结果同指纹对照。
 
@@ -68,7 +68,7 @@ total_steps: 4
 
 ## 7. 执行步骤
 
-- [ ] **T-01** 验证前置依赖（[AutoOS PLAN-096](../../../auto-os/docs/plans/096-os-apps-source-cleanup-and-config-backend.md) 与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)）已合入，构建并冻结单一组候选二进制与 SHA-256。
+- [ ] **T-01** 验证前置依赖（[AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) 与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)）已合入，构建并冻结单一组候选二进制与 SHA-256。
 - [ ] **T-02** 解决 `host-gallery/widgets-gallery` 与 `host-gallery/ui-gallery` 剩余启动/路由阻塞。
 - [ ] **T-03** 执行 71/71 全量 `auto run -r av` 首屏截图采集，并同指纹对照 28 应用 A2R 审计结果。
 - [ ] **T-04** 生成 71/71 前后对比画廊与报告，完成逐项视觉核验、交付 `PLAN-1324` 收据并归档。
