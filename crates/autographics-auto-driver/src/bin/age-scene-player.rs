@@ -65,7 +65,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\neffects actions: --effects-command JSON --effects-json PATH --send Restart";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\nwave2 projectile action: --launch-projectile BODY,SPEED\neffects actions: --effects-command JSON --effects-json PATH --send Restart";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -122,6 +122,7 @@ fn run() -> Result<(), String> {
         Resize([f32; 2]),
         Scale(f32),
         Physics(PhysicsCommand),
+        LaunchProjectile(&'a str, f32),
         Effects(EffectsCommand),
     }
     let mut actions = Vec::new();
@@ -169,6 +170,11 @@ fn run() -> Result<(), String> {
                 let command = serde_json::from_str(raw)
                     .map_err(|error| format!("physics.command: {error}"))?;
                 actions.push(Action::Physics(command));
+            }
+            Some("--launch-projectile") if wave2 => {
+                let raw = value.to_str().ok_or("projectile argument must be UTF-8")?;
+                let (body, speed) = raw.split_once(',').ok_or("projectile requires BODY,SPEED")?;
+                actions.push(Action::LaunchProjectile(body, parse_finite(speed)?));
             }
             Some("--effects-json") if effects || wave2 => effects_json = Some(PathBuf::from(value)),
             Some("--effects-command") if effects || wave2 => {
@@ -547,6 +553,7 @@ fn run() -> Result<(), String> {
                 Action::Resize(size) => scene.resize(&mut runtime, size)?,
                 Action::Scale(factor) => scale = factor,
                 Action::Physics(command) => scene.physics_command(&mut runtime, command)?,
+                Action::LaunchProjectile(body, speed) => scene.launch_projectile(&mut runtime, body, speed)?,
                 Action::Effects(command) => scene.effects_command(&mut runtime, &command)?,
             }
         }
