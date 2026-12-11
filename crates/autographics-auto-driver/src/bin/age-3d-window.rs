@@ -40,6 +40,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+#[path = "age_3d_window/audio.rs"]
+mod audio;
+use audio::{SceneAudio, SceneAudioManifest};
+
 const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
@@ -117,6 +121,15 @@ struct GameManifest {
     size: Option<String>,
     title: Option<String>,
     game: Option<String>,
+    projectile: Option<ProjectileManifest>,
+    audio: Option<SceneAudioManifest>,
+}
+
+#[derive(serde::Deserialize)]
+struct ProjectileManifest {
+    body: String,
+    speed: f32,
+    cooldown_seconds: f32,
 }
 
 struct LaunchConfig {
@@ -129,6 +142,8 @@ struct LaunchConfig {
     height: u32,
     title: String,
     game_mode: bool,
+    projectile: Option<ProjectileManifest>,
+    audio: Option<SceneAudioManifest>,
     smoke_frames: Option<u32>,
     smoke_out: Option<PathBuf>,
     smoke_hit: bool,
@@ -674,6 +689,9 @@ struct WindowHost {
     physics_accum: f32,
     last_tick: Instant,
     interaction: Option<WindowInteraction>,
+    projectile: Option<ProjectileManifest>,
+    last_projectile: Option<Instant>,
+    audio: Option<SceneAudio>,
     _temp_guard: TempDirGuard,
 }
 
@@ -709,6 +727,25 @@ fn scene_key(code: KeyCode, has_physics: bool, has_effects: bool) -> Option<Scen
 }
 
 impl WindowHost {
+    fn launch_projectile(&mut self) {
+        let (Some(projectile), ActiveSession::Lighting(scene)) =
+            (&self.projectile, &mut self.session) else { return; };
+        if self.last_projectile.is_some_and(|fired| {
+            fired.elapsed().as_secs_f32() < projectile.cooldown_seconds
+        }) {
+            return;
+        }
+        match scene.launch_projectile(&mut self.runtime, &projectile.body, projectile.speed) {
+            Ok(()) => {
+                self.last_projectile = Some(Instant::now());
+                if let Some(audio) = &mut self.audio {
+                    audio.fire(true);
+                }
+            }
+            Err(error) => eprintln!("{error}"),
+        }
+    }
+
     fn release_pointer(&mut self) {
         if let Some(pointer) = &mut self.interaction {
             if let Some(window) = &self.window {
@@ -725,8 +762,14 @@ impl WindowHost {
         else { return; };
         let Some(position) = pointer.cursor else { return; };
         let scale = window.scale_factor() as f32;
-        if let Err(error) = scene.pointer_event(&mut self.runtime, phase, position / scale, scale) {
-            eprintln!("{error}");
+        match scene.pointer_event(&mut self.runtime, phase, position / scale, scale) {
+            Ok(_) if matches!(phase, PointerPhase3d::Down) => {
+                if let Some(audio) = &mut self.audio {
+                    audio.fire(false);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("{error}"),
         }
     }
 
@@ -764,6 +807,9 @@ impl WindowHost {
         };
         if let Err(error) = result {
             eprintln!("{error}");
+        }
+        if let (Some(audio), Some(speed)) = (&mut self.audio, scene.vehicle_speed()) {
+            audio.drive(speed);
         }
         pointer.input.look = Vec2::ZERO;
         pointer.input.wheel = 0.0;
@@ -1204,6 +1250,11 @@ impl ApplicationHandler for WindowHost {
                 }
                 self.pick_pointer(if pressed { PointerPhase3d::Down } else { PointerPhase3d::Up });
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.launch_projectile(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if let Some(pointer) = &mut self.interaction {
@@ -1232,7 +1283,11 @@ impl ApplicationHandler for WindowHost {
                                 Some(action @ (SceneKey::Restart | SceneKey::Burst)) => {
                                     if event.state == ElementState::Pressed && !event.repeat {
                                         let result = if action == SceneKey::Restart {
-                                            scene.reset_elapsed(&mut self.runtime)
+                                            let result = scene.reset_elapsed(&mut self.runtime);
+                                            if result.is_ok() {
+                                                self.last_projectile = None;
+                                            }
+                                            result
                                         } else {
                                             scene.burst_first_emitter(&mut self.runtime)
                                         };
@@ -1516,6 +1571,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut height = DEFAULT_HEIGHT;
     let mut title: Option<String> = None;
     let mut game_choice = GameModeChoice::Auto;
+    let mut projectile = None;
+    let mut audio = None;
     let mut smoke_frames: Option<u32> = None;
     let mut smoke_out: Option<PathBuf> = None;
     let mut smoke_hit = false;
@@ -1536,6 +1593,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         if let Some(g) = &mf.game {
             game_choice = parse_game_choice(g)?;
         }
+        projectile = mf.projectile;
+        audio = mf.audio;
     }
 
     let mut i = 0usize;
@@ -1605,6 +1664,14 @@ fn parse_args() -> Result<LaunchConfig, String> {
     if smoke_frames.is_some() != smoke_out.is_some() {
         return Err("--smoke-frames and --smoke-out must be supplied together".into());
     }
+    if let Some(config) = &projectile {
+        if profile != SceneProfile::Wave2 || config.body.is_empty()
+            || !config.speed.is_finite() || config.speed <= 0.0
+            || !config.cooldown_seconds.is_finite() || config.cooldown_seconds <= 0.0
+        {
+            return Err("game.json: projectile requires a Wave 2 body, positive speed and positive cooldown".into());
+        }
+    }
 
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
         BackendKind::Ac
@@ -1630,6 +1697,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         height,
         title,
         game_mode,
+        projectile,
+        audio,
         smoke_frames,
         smoke_out,
         smoke_hit,
@@ -2031,6 +2100,11 @@ fn run() -> Result<(), String> {
         hud.interaction_controls = Some(session.interaction_controls());
     }
 
+    let scene_audio = if let Some(audio) = &cfg.audio {
+        SceneAudio::load(&cfg.project, audio)?
+    } else {
+        None
+    };
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
     let mut host = WindowHost {
         title: cfg.title,
@@ -2050,6 +2124,9 @@ fn run() -> Result<(), String> {
         physics_accum: 0.0,
         last_tick: Instant::now(),
         interaction: cfg.profile.uses_interaction().then(WindowInteraction::default),
+        projectile: cfg.projectile,
+        last_projectile: None,
+        audio: scene_audio,
         _temp_guard: temp_guard,
     };
     event_loop.run_app(&mut host).map_err(|error| error.to_string())

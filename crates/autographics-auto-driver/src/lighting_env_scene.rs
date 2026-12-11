@@ -21,7 +21,7 @@ use agp::assets::ModelData;
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
 use agp::render3d::camera_controls::{
-    CameraControlInput, CameraController3d,
+    CameraControlInput, CameraController3d, CameraMode,
 };
 use agp::render3d::lighting_env::{
     BlendMode, DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch,
@@ -71,7 +71,10 @@ struct ProjectedLightingEnv {
     picks: Vec<PickBatch>,
     scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
     physics_visuals: BTreeMap<String, VisualRow>,
-    physics_camera_target: Option<(String, Vec3)>,
+    physics_camera_target: Option<(String, Vec3, bool)>,
+    physics_camera_attached: bool,
+    physics_camera_heading: Option<(f32, f32)>,
+    view_space: Vec<(usize, Mat4)>,
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
 }
@@ -1546,6 +1549,7 @@ fn build_projected(
     let mut picks = Vec::new();
     let mut positions = BTreeMap::new();
     let mut physics_visuals = BTreeMap::new();
+    let mut view_space = Vec::new();
     if let Some(effects) = &effect_projection {
         for model in &effects.model_rows {
             positions.insert(model.name.as_str(), Vec3::from_array(model.position));
@@ -1573,7 +1577,12 @@ fn build_projected(
             };
             let key = (model.source_sha256.clone(), mesh_name);
             models.entry(key.clone()).or_insert_with(|| (Arc::new(model), 0, needs_uv));
-            positions.insert(prim.name.as_str(), Vec3::from_array(prim.position));
+            if prim.view_space && prim.pickable {
+                return Err(format!("view_space.pickable: primitive {:?} cannot be picked", prim.name));
+            }
+            if !prim.view_space {
+                positions.insert(prim.name.as_str(), Vec3::from_array(prim.position));
+            }
             if prim.pickable {
                 picks.push(PickBatch { batch: batches.len(), name: prim.name.clone(), instanced: false });
             }
@@ -1589,7 +1598,9 @@ fn build_projected(
                 rot,
                 Vec3::from_array(prim.position),
             );
-            if record_physics {
+            if prim.view_space {
+                view_space.push((batches.len(), matrix));
+            } else if record_physics {
                 physics_visuals.insert(prim.name.clone(), VisualRow::single(matrix, vec![(batches.len(), Mat4::IDENTITY)]));
             }
             let item = InstancedLitItem::admit(
@@ -1605,7 +1616,8 @@ fn build_projected(
             batches.push(
                 InstancedLitBatch::admit(key, vec![item])
                     .map_err(|e| e.to_string())?
-                    .with_material(prim.transparent, blending, maps),
+                    .with_material(prim.transparent, blending, maps)
+                    .with_view_space(prim.view_space),
             );
         }
 
@@ -1744,12 +1756,15 @@ fn build_projected(
     let mut physics_camera_target = None;
     let controller = observed.controller.as_ref().map(|control| {
         let mut config = camera_config(control)?;
+        if control.follow_heading && (config.mode != CameraMode::Follow || control.target_node.is_none()) {
+            return Err("cameraController3d: follow_heading requires follow mode and target_node".into());
+        }
         if let Some(name) = &control.target_node {
             config.target += positions.get(name.as_str()).ok_or_else(|| {
                 format!("cameraController3d: target_node {name:?} has no projected position")
             })?;
             if let Some(origin) = physics_visuals.get(name).and_then(VisualRow::origin) {
-                physics_camera_target = Some((name.clone(), config.target - origin));
+                physics_camera_target = Some((name.clone(), config.target - origin, control.follow_heading));
             }
         }
         let mut controller = CameraController3d::new(config).map_err(|error| {
@@ -1884,7 +1899,7 @@ fn build_projected(
     .map_err(|e| e.to_string())?
     .with_postfx(postfx);
 
-    Ok(ProjectedLightingEnv {
+    let mut projected = ProjectedLightingEnv {
         models,
         frame,
         view_proj,
@@ -1896,9 +1911,14 @@ fn build_projected(
         scene_assets: loaded,
         physics_visuals,
         physics_camera_target,
+        physics_camera_attached: false,
+        physics_camera_heading: None,
+        view_space,
         effect_projection,
         effect_batch_start: None,
-    })
+    };
+    projected.place_view_space();
+    Ok(projected)
 }
 
 fn publish(

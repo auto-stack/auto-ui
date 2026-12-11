@@ -7,7 +7,7 @@ use ace_av::age_package::{
     project_physics3d, ColliderGeometry, ExecLimits, InteractionEventSession, PhysicsBodyRef,
     PhysicsCommand, PhysicsMessage, RigidBodyMode,
 };
-use ace_core::source::age_package::AgePackageCompilation;
+use ace_core::source::age_package::{AgePackageCompilation, AgeSceneValue};
 use ace_core::source::age_resources::CAP_AGE3D_RAPIER_PHYSICS;
 use agp::core::scene::Transform;
 use agp::host::surface_runtime::SurfaceRuntime;
@@ -56,6 +56,12 @@ impl VisualRow {
     pub(super) fn origin(&self) -> Option<Vec3> {
         self.poses.first().map(|pose| pose.w_axis.truncate())
     }
+
+    pub(super) fn mounted_pose(&self, projected: &ProjectedLightingEnv) -> Option<Mat4> {
+        let (index, relative) = self.parts.first()?;
+        let item = projected.frame.batches.get(*index)?.items.first()?;
+        Some(item.model * relative.inverse())
+    }
 }
 
 struct WheelBinding {
@@ -83,8 +89,10 @@ pub(super) struct PhysicsScene {
     body_by_visual: BTreeMap<String, BodyId>,
     bodies: Vec<PhysicsRenderBinding>,
     authored: Vec<AuthoredBinding>,
+    authored_poses_can_change: bool,
     characters: BTreeMap<String, BodyId>,
     vehicles: BTreeMap<String, VehicleBinding>,
+    trigger_velocities: BTreeMap<String, Vec3>,
     events: VecDeque<EventWitness>,
     total_events: u64,
 }
@@ -170,7 +178,11 @@ impl PhysicsScene {
         let mut body_by_visual = BTreeMap::new();
         let mut authored = Vec::new();
         let mut body_ranges = BTreeMap::new();
+        let mut trigger_velocities = BTreeMap::new();
         for (name, config) in &scene.bodies {
+            if config.trigger_velocity != [0.0; 3] {
+                trigger_velocities.insert(name.clone(), Vec3::from_array(config.trigger_velocity));
+            }
             let visual = visual(projected, &config.target_node)?;
             if visual.poses.len() > 4_096 - body_specs.len() {
                 return Err("physics.budget: too many rigid bodies".into());
@@ -356,6 +368,15 @@ impl PhysicsScene {
                 },
             );
         }
+        let authored_poses_can_change = compiled.description.components[component].scene.iter()
+            .filter(|row| authored.iter().any(|binding| binding.visual == row.name))
+            .any(|row| {
+                row.kind == "instancedMesh"
+                    || row.cpu.iter().any(|(key, value)| {
+                        matches!(key.as_str(), "position" | "rotation" | "scale")
+                            && !matches!(value, AgeSceneValue::Floats(_))
+                    })
+            });
         let mounted = Self {
             world,
             seed: scene.world.seed,
@@ -363,8 +384,10 @@ impl PhysicsScene {
             body_by_visual,
             bodies,
             authored,
+            authored_poses_can_change,
             characters,
             vehicles,
+            trigger_velocities,
             events: VecDeque::new(),
             total_events: 0,
         };
@@ -495,6 +518,12 @@ impl LightingEnvSession {
         self.physics.is_some()
     }
 
+    pub fn vehicle_speed(&self) -> Option<f32> {
+        let physics = self.physics.as_ref()?;
+        let (_, binding) = physics.vehicles.first_key_value()?;
+        physics.world.vehicle_state(&binding.chassis).map(|vehicle| vehicle.speed)
+    }
+
     pub fn physics_raycast(
         &self,
         origin: Vec3,
@@ -536,6 +565,37 @@ impl LightingEnvSession {
             &[command],
             None,
         )
+    }
+
+    /// Launch the scene's declared projectile along the current view.
+    pub fn launch_projectile(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        body: &str,
+        speed: f32,
+    ) -> Result<(), String> {
+        let id = BodyId { name: body.to_owned(), instance: None };
+        let dynamic = self.physics.as_ref().is_some_and(|physics| physics.world.is_dynamic(&id));
+        if !dynamic || !speed.is_finite() || speed <= 0.0 {
+            return Err("physics.projectile: expected a dynamic body and positive launch speed".into());
+        }
+        let camera = self.camera();
+        let direction = (camera.target - camera.eye).normalize();
+        let body = PhysicsBodyRef { name: id.name, instance: None };
+        self.step_wave2(runtime, super::wave2::Wave2Input {
+            messages: &["ProjectileLaunch"],
+            physics: &[
+                PhysicsCommand::TeleportBody {
+                    body: body.clone(),
+                    position: (camera.eye + direction * 0.68).to_array(),
+                    rotation: Quat::IDENTITY.to_array(),
+                },
+                PhysicsCommand::SetLinearVelocity {
+                    body, velocity: (direction * speed).to_array(),
+                },
+            ],
+            ..Default::default()
+        })
     }
 
     pub fn step_physics_input(
@@ -649,7 +709,7 @@ impl LightingEnvSession {
                         PhysicsObservation::Final => true,
                     };
                     if !should_project {
-                        return Ok(None);
+                        return Ok(PhysicsProjection::Keep);
                     }
                     project_interaction(
                         profile,
@@ -661,7 +721,7 @@ impl LightingEnvSession {
                         self.default_vp,
                         Some(&self.current),
                     )
-                    .map(Some)
+                    .map(PhysicsProjection::Replace)
                 },
                 |candidate| {
                     candidate.advance_camera(&self.current, camera, seconds)?;
@@ -687,7 +747,17 @@ pub(super) enum PhysicsObservation<'a> {
     Final,
 }
 
+pub(super) enum PhysicsProjection {
+    Keep,
+    Defer,
+    Replace(ProjectedLightingEnv),
+}
+
 impl PhysicsScene {
+    pub(super) fn needs_substep_projection(&self) -> bool {
+        self.authored_poses_can_change
+    }
+
     pub(super) fn input_commands(
         &self,
         camera: &agp::render3d::Camera3d,
@@ -729,7 +799,7 @@ impl PhysicsScene {
         mut observe: impl FnMut(
             Option<f32>,
             PhysicsObservation<'_>,
-        ) -> Result<Option<ProjectedLightingEnv>, String>,
+        ) -> Result<PhysicsProjection, String>,
         finish: impl FnOnce(&mut ProjectedLightingEnv) -> Result<T, String>,
     ) -> Result<(ProjectedLightingEnv, T), String> {
         let fixed_dt = f64::from(self.world.fixed_dt());
@@ -745,7 +815,11 @@ impl PhysicsScene {
                     .is_some_and(|row| row.instanced)
             });
         let mut poses: Vec<_> = authored.iter().map(|binding| binding.pose).collect();
-        let first = observe(time(starting_tick), PhysicsObservation::Before)?;
+        let first = match observe(time(starting_tick), PhysicsObservation::Before)? {
+            PhysicsProjection::Replace(frame) => Some(frame),
+            PhysicsProjection::Keep => None,
+            PhysicsProjection::Defer => return Err("physics.publish: initial projection cannot be deferred".into()),
+        };
         let initial_changes = first
             .as_ref()
             .map(|frame| authored_changes(authored, &mut poses, frame))
@@ -757,7 +831,7 @@ impl PhysicsScene {
             .world
             .advance_with_substeps(
                 seconds,
-                (first.map(|frame| (starting_tick, frame)), poses),
+                (first.map(|frame| (starting_tick, frame)), poses, false),
                 |world| {
                     for (index, pose) in initial_changes {
                         world.teleport(&authored[index].body, pose)?;
@@ -767,26 +841,38 @@ impl PhysicsScene {
                     }
                     Ok(())
                 },
-                |world, (projection, poses), tick, fixed_events| {
-                    if let Some(frame) = (observe.borrow_mut())(
+                |world, (projection, poses, deferred), tick, fixed_events| {
+                    for event in fixed_events.iter().filter(|event| event.kind == PhysicsEventKind::TriggerEnter) {
+                        if let Some(&delta) = self.trigger_velocities.get(&event.first.name) {
+                            world.add_trigger_velocity(&event.second, delta).map_err(|error| error.to_string())?;
+                        }
+                    }
+                    match (observe.borrow_mut())(
                         time(tick),
                         PhysicsObservation::Fixed(fixed_events, animated_bodies),
                     )? {
-                        for (index, pose) in authored_changes(authored, poses, &frame)? {
-                            world
-                                .teleport(&authored[index].body, pose)
-                                .map_err(|error| error.to_string())?;
+                        PhysicsProjection::Keep => {}
+                        PhysicsProjection::Defer => *deferred = true,
+                        PhysicsProjection::Replace(frame) => {
+                            for (index, pose) in authored_changes(authored, poses, &frame)? {
+                                world
+                                    .teleport(&authored[index].body, pose)
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            *projection = Some((tick, frame));
+                            *deferred = false;
                         }
-                        *projection = Some((tick, frame));
                     }
                     Ok(())
                 },
-                |world, step, (projection, poses)| {
+                |world, step, (projection, poses, deferred)| {
                     let mut candidate = match projection {
-                        Some((tick, frame)) if !time_varying || tick == step.tick => frame,
-                        _ if time_varying && step.substeps > 0 => {
-                            (observe.borrow_mut())(time(step.tick), PhysicsObservation::Final)?
-                                .ok_or("physics.publish: missing final projection")?
+                        Some((tick, frame)) if !deferred && (!time_varying || tick == step.tick) => frame,
+                        _ if deferred || (time_varying && step.substeps > 0) => {
+                            match (observe.borrow_mut())(time(step.tick), PhysicsObservation::Final)? {
+                                PhysicsProjection::Replace(frame) => frame,
+                                _ => return Err("physics.publish: missing final projection".into()),
+                            }
                         }
                         _ => current.clone(),
                     };
@@ -873,13 +959,23 @@ fn synchronize(
             }
         }
     }
-    if let Some((target, offset)) = &projected.physics_camera_target {
+    if let Some((target, offset, track_heading)) = &projected.physics_camera_target {
         if let Some(body) = body_by_visual.get(target) {
-            let pose = world
+            let body = world
                 .state(body)
-                .ok_or("physics.camera: missing target body")?
-                .transform;
+                .ok_or("physics.camera: missing target body")?;
+            let pose = body.transform;
             projected.camera_target = pose.translation + *offset;
+            projected.physics_camera_attached = true;
+            if *track_heading {
+                let forward = pose.rotation * Vec3::Z;
+                let right = pose.rotation * Vec3::X;
+                let yaw = (-forward.x).atan2(-forward.z);
+                let bank = (-0.028 * body.linear_velocity.dot(right)).clamp(-0.18, 0.18);
+                projected.physics_camera_heading = Some((yaw, bank));
+            }
+        } else if *track_heading {
+            return Err(format!("physics.camera: follow_heading requires a rigid body for {target:?}"));
         }
     }
     Ok(())

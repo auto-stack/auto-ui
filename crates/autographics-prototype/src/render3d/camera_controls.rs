@@ -93,6 +93,7 @@ pub struct CameraController3d {
     config: CameraControlConfig,
     requested: Pose,
     current: Pose,
+    follow_heading: Option<f32>,
 }
 
 impl CameraController3d {
@@ -137,11 +138,29 @@ impl CameraController3d {
             config,
             requested: pose,
             current: pose,
+            follow_heading: None,
         })
     }
 
     pub fn config(&self) -> CameraControlConfig {
         self.config
+    }
+
+    /// Keep the current view orientation when another system supplies the eye position.
+    pub fn attach_eye(&mut self, eye: Vec3) {
+        self.requested.anchor = eye;
+        self.current.anchor = eye;
+    }
+
+    pub fn track_heading(&mut self, yaw: f32, bank: f32) {
+        let previous = self.follow_heading.replace(yaw);
+        let delta = yaw - previous.unwrap_or(0.0);
+        self.requested.yaw += delta;
+        self.requested.roll = bank;
+        if previous.is_none() {
+            self.current.yaw += delta;
+            self.current.roll = bank;
+        }
     }
 
     pub fn step(

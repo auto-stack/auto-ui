@@ -23,3 +23,12 @@
 预编译加载核验模块字节、作者源码身份、符号版本、事件帧及回读投影，并在打开资源时核验冻结资产清单。`<entry>.wave2-textures.json` 记录同一模块 SHA-256 和按发射器 ID 映射的粒子贴图内容摘要。加载和重置校验实际准入的贴图。缺失目录和收据不一致在渲染前失败。测试的编译准备阶段生产 AC 和 A2R 模块，日常对照测试消费预编译文件。
 
 Windows 验证编译 `plan178_w2_three_backend_parity` 测试程序后，设置 `AGE_PLAN178_ARTIFACTS` 为本轮的夹具目录。显式构建阶段分别运行 `prepare_ac_wave2_build_lane` 与 `prepare_a2r_wave2_build_lane`，使用 `--ignored --exact`。AC 构建接收已准备的文本和进程内集合运行时。随后以 `--test-threads=1` 执行常规检查，预编译阶段使用的运行时库环境变量可移除。
+
+## 游戏场景
+
+- `first_person` 绑定物理目标行时，眼点等于同步后的刚体位置加作者偏移，转向继续由指针控制。绑定目标刚体的 `follow_heading: true` 使 Follow 相机随底盘航向及侧滑倾斜，继续应用相机阻尼。默认 Follow 使用作者指定的航向。
+- `primitive3d { view_space: true }` 在相机局部坐标中放置视图模型或状态图形，Z 负方向朝画面。宿主在世界和透明几何之后清深度并绘制这组几何。相机空间行不能绑定世界中的拾取或物理。
+- 具有 Sensor 的 `rigidBody3d` 可声明世界坐标下的 `trigger_velocity`。穿入时，求解器给动态体叠加速度，给角色叠加起跳及水平速度，并继续做正常碰撞。子步发生回滚时，恢复速度、碰撞及作者状态。
+- 发射器可使用 `target_node` 随物理视觉行生成粒子，或以 `view_space: true` 从相机位置生成。已有粒子在世界空间继续运动。`burst_event` 接受 `RaycastDown`、`RaycastHit`、`TriggerEnter` 或 `CollisionStart`，可用 `burst_source` 限定行或刚体名，并以 `burst_event_count` 指定数量。射线命中爆发使用当次命中位置。
+- `game.json` 的可选 `projectile` 选择动态体、速度和补发间隔。右键沿当前相机发射，原子应用 `ProjectileLaunch`、位置和速度。可选 `audio` 登记项目内 `primary`、`secondary` 和 `drive_loop` 文件，窗口用 Kira 播放，车辆循环变化由实际底盘速度驱动。
+- 每个物理子步执行已声明的 Life.Tick 和事件。有作者驱动的物理位姿时，同一子步重新投影并同步该位姿。纯视觉变化在最后子步后投影一次，整体发布失败时保持上一帧。

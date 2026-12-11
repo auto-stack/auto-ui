@@ -2,7 +2,7 @@ use ace_av::age_package::{EffectsCommand, PhysicsCommand};
 use ace_core::source::age_package::{w2::SceneEventArg, AgeSceneElement};
 use ace_core::source::age_resources::{CAP_AGE3D_PARTICLES_SKINNING, CAP_AGE3D_RAPIER_PHYSICS};
 
-use super::physics::{body_ref, message, PhysicsObservation};
+use super::physics::{body_ref, message, PhysicsObservation, PhysicsProjection};
 use super::*;
 
 #[cfg(windows)]
@@ -69,6 +69,10 @@ pub(super) fn initialize(
     let physics = has_physics(compiled, profile.component)
         .then(|| PhysicsScene::from_projected(compiled, profile.component, projected))
         .transpose()?;
+    if projected.physics_camera_heading.is_some() {
+        let authored = projected.clone();
+        projected.advance_camera(&authored, CameraControlInput::default(), 0.0)?;
+    }
     let effects = match prepared_effects {
         Some(effects) => Some(effects),
         None if projected.effect_projection.is_some() => {
@@ -542,6 +546,7 @@ impl LightingEnvSession {
                 .command(command)?;
         }
         if let Some(effects) = &mut effects {
+            effects.place_emitters(&self.current)?;
             effects.advance(input.seconds)?;
         }
         let physics = &mut self.physics;
@@ -549,14 +554,22 @@ impl LightingEnvSession {
         let surface = self.surface;
         let mut operation = |writer: &mut EventWriter<'_>| {
             let events = std::cell::RefCell::new(writer);
+            let physics_bursts = std::cell::RefCell::new(Vec::new());
             let dispatch = |name: &str, args: &[SceneEventArg<'_>], required| {
                 projection.dispatch(&mut events.borrow_mut(), name, args, required)
             };
             let mut finish = |candidate: &mut ProjectedLightingEnv| {
-                if let Some(effects) = &effects {
+                candidate.advance_camera(current, input.camera, input.seconds)?;
+                if let Some(effects) = &mut effects {
+                    effects.place_emitters(candidate)?;
+                    if let Some(("RaycastDown", args)) = input.pointer {
+                        effects.pointer_burst(args)?;
+                    }
+                    for event in physics_bursts.borrow().iter() {
+                        effects.physics_burst(event)?;
+                    }
                     effects.synchronize(candidate)?;
                 }
-                candidate.advance_camera(current, input.camera, input.seconds)?;
                 publish(runtime, surface, candidate)
             };
             let effects_event = input
@@ -578,17 +591,20 @@ impl LightingEnvSession {
                 Ok::<_, String>(changed)
             };
             if let Some(physics) = physics.as_mut() {
+                let defer_visuals = !physics.needs_substep_projection();
                 let result = physics.advance(
                     current,
                     input.seconds,
                     input.physics,
                     |time, observation| {
+                        let defer = defer_visuals && matches!(&observation, PhysicsObservation::Fixed(..));
                         let changed = match observation {
                             PhysicsObservation::Before => initial()?,
                             PhysicsObservation::Fixed(fixed_events, animated) => {
                                 let mut changed =
                                     (life_ticks && dispatch("Life.Tick", &[], false)?) || animated;
                                 for event in fixed_events {
+                                    physics_bursts.borrow_mut().push(event.clone());
                                     let first = body_ref(&event.first);
                                     let second = body_ref(&event.second);
                                     changed |= dispatch(
@@ -601,12 +617,15 @@ impl LightingEnvSession {
                             }
                             PhysicsObservation::Final => true,
                         };
-                        if changed {
+                        if !changed {
+                            Ok(PhysicsProjection::Keep)
+                        } else if defer {
+                            // Visual-only effects can read the final event state once per frame.
+                            Ok(PhysicsProjection::Defer)
+                        } else {
                             projection
                                 .project(&events.borrow().reader(), time)
-                                .map(Some)
-                        } else {
-                            Ok(None)
+                                .map(PhysicsProjection::Replace)
                         }
                     },
                     finish,

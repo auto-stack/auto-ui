@@ -305,6 +305,10 @@ impl PhysicsWorldState {
         })
     }
 
+    pub fn is_dynamic(&self, id: &BodyId) -> bool {
+        self.handle(id).is_ok_and(|handle| self.world.bodies[handle].is_dynamic())
+    }
+
     pub fn apply_impulse(&mut self, id: &BodyId, impulse: Vec3) -> Result<(), PhysicsError> {
         if !impulse.is_finite() {
             return Err(PhysicsError(

@@ -2,7 +2,7 @@ use glam::Vec3;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::{Capsule, PhysicsWorld, QueryFilter, RigidBodyHandle};
 
-use super::math_bridge::to_physics_vector;
+use super::math_bridge::{from_physics_vector, to_physics_vector};
 use super::world::positive;
 use super::{BodyId, PhysicsError, PhysicsWorldState};
 
@@ -32,6 +32,7 @@ pub(super) struct Character {
     requested_velocity: Vec3,
     jump_pending: bool,
     vertical_speed: f32,
+    launched_horizontal: Vec3,
     state: CharacterState,
 }
 
@@ -76,6 +77,7 @@ impl PhysicsWorldState {
                 requested_velocity: Vec3::ZERO,
                 jump_pending: false,
                 vertical_speed: 0.0,
+                launched_horizontal: Vec3::ZERO,
                 state: CharacterState::default(),
             },
         );
@@ -104,6 +106,26 @@ impl PhysicsWorldState {
     pub fn character_state(&self, id: &BodyId) -> Option<CharacterState> {
         Some(self.characters.get(id)?.state)
     }
+
+    pub fn add_trigger_velocity(&mut self, id: &BodyId, delta: Vec3) -> Result<(), PhysicsError> {
+        if let Some(character) = self.characters.get_mut(id) {
+            let speed = character.vertical_speed + delta.y;
+            let launched = character.launched_horizontal + delta.with_y(0.0);
+            if !speed.is_finite() || !launched.is_finite() {
+                return Err(PhysicsError("physics.trigger: non-finite launch velocity".into()));
+            }
+            character.vertical_speed = speed;
+            character.launched_horizontal = launched;
+            character.state.grounded = false;
+            return Ok(());
+        }
+        let handle = self.handle(id)?;
+        if self.world.bodies[handle].is_dynamic() {
+            let velocity = from_physics_vector(self.world.bodies[handle].linvel());
+            self.set_linear_velocity(id, velocity + delta)?;
+        }
+        Ok(())
+    }
 }
 
 impl Character {
@@ -119,7 +141,7 @@ impl Character {
         } else {
             self.vertical_speed + world.gravity.y * dt
         };
-        let desired = self.requested_velocity + Vec3::Y * self.vertical_speed;
+        let desired = self.requested_velocity + self.launched_horizontal + Vec3::Y * self.vertical_speed;
         let mut pose = *world.bodies[self.body].position();
         let source = query_preview.unwrap_or(world);
         let queries = source.query_pipeline_with_filter(
@@ -139,6 +161,11 @@ impl Character {
             grounded: movement.grounded && !jumping,
             sliding: movement.is_sliding_down_slope,
         };
+        if self.state.grounded {
+            self.launched_horizontal = Vec3::ZERO;
+        } else {
+            self.launched_horizontal *= (-1.8 * dt).exp();
+        }
         if self.state.grounded || (self.vertical_speed > 0.0 && movement.translation.y <= 0.0) {
             self.vertical_speed = 0.0;
         }
