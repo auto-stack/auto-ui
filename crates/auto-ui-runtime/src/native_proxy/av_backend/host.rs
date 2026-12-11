@@ -21,6 +21,7 @@ use super::{ProxyReply, ProxyRequest};
 
 mod files;
 pub(super) use files::serve_file;
+mod terminal;
 mod uploads;
 
 static SERVICE_RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
@@ -249,6 +250,31 @@ pub(super) fn adapt(
         .collect::<Vec<_>>();
     let mut edits = Vec::new();
     let mut imports = BTreeSet::new();
+    for (index, _) in tokens.iter().enumerate() {
+        let Some(&[(_, _, "use"), (start, _, "auto"), (_, _, "."), (_, end, "term"), (_, _, ":")]) =
+            tokens.get(index..index + 5)
+        else {
+            continue;
+        };
+        edits.push((start..end, MODULE.to_string()));
+        let mut members = index + 5;
+        while let Some(&(_, _, symbol)) = tokens.get(members) {
+            if let Some(&(_, operation, _, _)) =
+                terminal::OPERATIONS.iter().find(|entry| entry.0 == symbol)
+            {
+                used.insert(operation);
+            }
+            members += if tokens.get(members + 1).is_some_and(|token| token.2 == "as") {
+                3
+            } else {
+                1
+            };
+            if !tokens.get(members).is_some_and(|token| token.2 == ",") {
+                break;
+            }
+            members += 1;
+        }
+    }
     let mut i = 0;
     while i < tokens.len() {
         let (start, _, token) = tokens[i];
@@ -492,7 +518,7 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     if used.contains("sys_users") {
         source.push_str("pub type __DesktopAvUser {\n    name Str\n}\n\n");
     }
-    for &(_, name, parameters, result) in OPERATIONS {
+    for &(symbol, name, parameters, result) in OPERATIONS.iter().chain(terminal::OPERATIONS) {
         if !used.contains(name) {
             continue;
         }
@@ -514,14 +540,24 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
                 .join(", ");
             format!("json.stringify({{{fields}}})")
         };
+        let request = format!("Http.post_json(\"{PREFIX}{name}\", {body_json})");
+        if result == "void" {
+            writeln!(source, "pub fn {symbol}({parameters}) void {{\n    {request}\n}}\n").unwrap();
+            continue;
+        }
         let conversion = if matches!(result, UPLOAD_SESSION | UPLOAD_RECEIPT | FILE_RESPONSE) {
             format!("let handle int = response\n    return {result} {{ handle: handle }}")
         } else {
             format!("let result {result} = response\n    return result")
         };
+        let binding = if name.starts_with("term_") {
+            symbol.to_string()
+        } else {
+            format!("__desktop_av_{name}")
+        };
         writeln!(
             source,
-            "pub fn __desktop_av_{name}({parameters}) {result} {{\n    let response = json.parse(Http.post_json(\"{PREFIX}{name}\", {body_json}))\n    {conversion}\n}}\n"
+            "pub fn {binding}({parameters}) {result} {{\n    let response = json.parse({request})\n    {conversion}\n}}\n"
         )
         .unwrap();
     }
@@ -532,6 +568,7 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
 pub(super) struct Host {
     next: u64,
     replies: HashMap<u64, Result<String, HttpFailure>>,
+    terminal: terminal::Sessions,
     uploads: uploads::Uploads,
     pub(super) files: files::Files,
 }
@@ -565,6 +602,8 @@ impl HttpProvider for Host {
                         self.uploads.dispatch(operation, &value)
                     } else if operation == "file_response" {
                         self.files.create(&value)
+                    } else if operation.starts_with("term_") {
+                        self.terminal.dispatch(operation, &value)
                     } else {
                         dispatch(operation, &value)
                     }
