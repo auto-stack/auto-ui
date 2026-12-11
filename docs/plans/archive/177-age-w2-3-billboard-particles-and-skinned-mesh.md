@@ -6,7 +6,7 @@ author: [Antigravity]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 9
+current_step: 10
 total_steps: 10
 depends_on: [auto-ui/PLAN-175]
 supersedes_spec_components: []
@@ -113,7 +113,7 @@ Auto `particleEmitter3d` 与带蒙皮/变形的 `model3d` 声明 → `auto-lang`
 | T-07 | work | T-06 | 冻结候选提交、完成格式/warning 清理、输出 `IF-AGE-GFX-AV/W2-3` 交接清单与 Spec 草案 | AC-05 | [x] |
 | T-08 | review | T-07 | 独立只读 `research` 子代理复审并闭环全部发现 | AC-06 | [x] |
 | T-09 | merge | T-08 pass | `--ff-only` 合入双仓 `master`、主仓复测并更新锁定构建产物 | AC-07 | [x] |
-| T-10 | merge | T-09 | 沉淀两份 Spec、归档本 Plan、更新索引与路线图并清理工作树/分支 | AC-07 | [ ] |
+| T-10 | merge | T-09 | 沉淀两份 Spec、归档本 Plan、更新索引与路线图并清理工作树/分支 | AC-07 | [x] |
 
 ## 9. 执行记录
 
@@ -162,3 +162,5 @@ T-09 补跑通过所有 235 个缺终态的非 conformance 用例，命令 63.37
 T-09 主线 Windows 双发行入口编译 829.294 秒通过。构建输入为 auto-ui@2bf04cdeaee010442d0042efd2b8f7aee75b13a9 和 auto-lang@b66b12c721d261498a3169560650953aea7c23d2，均包含审定交付。重建等待期间 AutoLang 又合入 PLAN-1330 与 PLAN-1331，发行工具实际消费上述主线。播放器 SHA-256 1B30A32983BD4FCDF5834F02CA82A856305FA9B43684A59BA24E240D11D4AA51，窗口 SHA-256 63E226B6F1F7530109F8123D04394D2F3BDC10B7E7CAB44140FCF5A34507EAAC。主线播放器复跑两个审查反例 3.022 秒，中心像素一致，三个既有文件逐次保留。窗口 45 帧离屏冒烟 0.993 秒通过，384×256、2 draws 和 11 个活粒子。
 
 T-10 规范、归档和交付报告已回读。源码与发行工具的接续证据已复制到 PLAN-042 的自有暂存区。Guard 清理和回执待完成。[交付报告](../../reports/177-age-w2-3-billboard-particles-and-skinned-mesh.md) · [独立复审](../../reviews/177-age-w2-3-billboard-particles-and-skinned-mesh.md)
+
+T-10 清理回执。两仓专属检出在 Windows Guard 验证通过后删除，分别以 Git 已合入检查清理分支。移除空的工作树父目录，清除本计划登记范围 1129 个文件与 170191267 逻辑字节，实际回读两个位置均不存在。供 PLAN-042 使用的资产、发行工具身份及见证已接续。
