@@ -7550,19 +7550,19 @@ impl NodeDesktopBridge {
         };
         #[cfg(windows)]
         let (module_sha256, machine_dispatches, guest_dispatches) = {
-            let null = serde_json::Value::Null;
+            const NULL: serde_json::Value = serde_json::Value::Null;
             let (module, machine, guest) = match &self.engine {
                 Some(BridgeEngine::Ac(engine)) => (
                     serde_json::json!(engine.fingerprint()),
                     serde_json::json!(engine.machine_dispatches),
-                    null,
+                    NULL,
                 ),
                 Some(BridgeEngine::A2r(engine)) => (
                     serde_json::json!(engine.fingerprint()),
-                    null,
+                    NULL,
                     serde_json::json!(engine.guest_dispatches),
                 ),
-                _ => (null, null, null),
+                _ => (NULL, NULL, NULL),
             };
             if let Some(overlay) = &self.a2r_overlay {
                 (
