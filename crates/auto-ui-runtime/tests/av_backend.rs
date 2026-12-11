@@ -259,6 +259,49 @@ fn all_12_demo_backends_load_on_av() {
 }
 
 #[test]
+fn checked_backend_preserves_bound_http_and_fs_receivers() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("http.at"),
+        "pub fn get(label str) str { return \"module:\" + label }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("helper.at"),
+        r#"pub fn write(path str, value str) str { return path + ":" + value }"#,
+    )
+    .unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(
+        &api,
+        r#"
+use helper as fs
+
+type Client {
+    marker int
+    fn get(path str) str { return path + .marker.str() }
+}
+
+#[api(method = "GET", path = "/api/probe")]
+pub fn probe() str {
+    let direct = http.get("direct")
+    let aliased = fs.write("sample", "content")
+    let http = Client { marker: 42 }
+    return direct + "," + aliased + "," + http.get("local")
+}
+"#,
+    )
+    .unwrap();
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "bound-backend-receivers".into(),
+        back_entry: api,
+    })
+    .unwrap();
+    let reply = native_json_for_tests(&session, "auto.http.get-json.v1", "/api/probe", None).unwrap();
+    assert_eq!(reply, r#""module:direct,sample:content,local42""#);
+}
+
+#[test]
 fn checked_backend_supports_legacy_json_file_and_env_operations() {
     let temp = tempfile::tempdir().unwrap();
     let api = temp.path().join("api.at");

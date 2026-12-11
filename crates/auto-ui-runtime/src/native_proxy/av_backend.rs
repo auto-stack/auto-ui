@@ -237,6 +237,12 @@ impl Backend {
         if let Some(types_src) = shared_types {
             units.push(unit("types", types_src));
         }
+        for namespace in ["http", "fs"] {
+            let exists = units.iter().any(|unit| unit.id == namespace);
+            if let Some(source) = host::legacy_module(namespace, exists, &mut used_host_operations) {
+                units.push(unit(namespace, source));
+            }
+        }
         if !used_host_operations.is_empty() {
             units.push(unit(host::MODULE, host::bindings(&used_host_operations)));
         }

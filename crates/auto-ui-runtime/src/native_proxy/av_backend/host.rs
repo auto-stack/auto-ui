@@ -366,9 +366,11 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
         {
             continue;
         }
-        imports.insert(format!("__desktop_av_{name}"));
         used.insert(name);
-        edits.push((start..end, format!("__desktop_av_{name}")));
+        if legacy_module_member(&callee).is_none() {
+            imports.insert(format!("__desktop_av_{name}"));
+            edits.push((start..end, format!("__desktop_av_{name}")));
+        }
     }
     if edits.is_empty() {
         return Ok(source.to_string());
@@ -385,6 +387,37 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
         "use {MODULE}: {}\n{source}",
         imports.into_iter().collect::<Vec<_>>().join(", ")
     ))
+}
+
+fn legacy_module_member(callee: &str) -> Option<(&str, &str)> {
+    if callee.starts_with("http.") || callee == "fs.write" {
+        return callee.split_once('.');
+    }
+    None
+}
+
+/// Expose compatibility operations as ordinary package modules so lookups
+/// still honor explicit imports, local receivers, and existing sibling files.
+pub(super) fn legacy_module(
+    module: &str,
+    exists: bool,
+    used: &mut BTreeSet<&'static str>,
+) -> Option<String> {
+    let mut source = String::new();
+    for &(callee, name, _, _) in OPERATIONS {
+        let Some((namespace, member)) = legacy_module_member(callee) else {
+            continue;
+        };
+        if namespace != module || !used.contains(name) {
+            continue;
+        }
+        if exists {
+            used.remove(name);
+        } else {
+            writeln!(source, "pub use {MODULE}.__desktop_av_{name} as {member}").unwrap();
+        }
+    }
+    (!source.is_empty()).then_some(source)
 }
 
 pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
