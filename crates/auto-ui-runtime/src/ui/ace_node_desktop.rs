@@ -3472,6 +3472,11 @@ fn require_guest_platform() -> Result<(), String> {
     Ok(())
 }
 
+// The fast cache restores rewritten code before it reads any source units.
+// Include a full HTTP call so each proxy origin contributes to the cache key.
+const APP_FAST_REWRITE_PROBE: &str = "Http.get_json(\"/api/__ace_cache_probe__\")\n\
+    Http.get_json(\"auto:back:/api/__ace_cache_probe__\")";
+
 impl NodeDesktopBridge {
     /// 装载：投影 view 形状（文本叶/按钮目标）+ 文本叶 AV 真值（静态观察面）
     /// + states-only 引擎挂载（keyed 实例、世代纪律；无 model/msg 的 Hello 类
@@ -4437,7 +4442,7 @@ impl NodeDesktopBridge {
             let guest_active = false;
             let modules = front_route_modules(app_at)?;
             let back_files = back_dir_at_files(app_at);
-            let rewrite_probe = rewrite("/api/__ace_cache_probe__");
+            let rewrite_probe = rewrite(APP_FAST_REWRITE_PROBE);
             if let Some(dir) = cache_dir.filter(|_| !guest_active) {
                 if let Some((restored, backend)) = super::ace_package_bridge::cache::try_restore_app_fast_at(
                     dir,
@@ -10022,7 +10027,7 @@ store EditorStore {
     }
 
     #[test]
-    fn app_fast_cache_hits_and_invalidates_on_edit_or_new_file() {
+    fn app_fast_cache_hits_and_invalidates_on_proxy_or_source_change() {
         use std::path::PathBuf;
 
         let uniq = std::time::SystemTime::now()
@@ -10063,20 +10068,27 @@ widget App {
         )
         .unwrap();
 
-        let id_rewrite = |s: &str| s.to_string();
+        let media_rewrite = |s: &str| {
+            auto_host_runtime::back_prefix::prefix_api_url_literals(
+                s,
+                "http://127.0.0.1:40001",
+                "fast-demo",
+            )
+        };
+        let rewrite_probe = media_rewrite(super::APP_FAST_REWRITE_PROBE);
         let modules = super::front_route_modules(&app_at).unwrap();
         let back_files: Vec<PathBuf> = Vec::new();
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules,
             &back_files,
         )
         .is_none());
 
         // 1. Cold load populates both ManagedStore and AppFastManifest.
-        let mut cold = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+        let mut cold = super::NodeDesktopBridge::load_app_in(&app_at, 1, &media_rewrite, Some(&cache))
             .expect("cold load_app_in");
         cold.open().unwrap();
         let cold_states = cold.states(0).unwrap();
@@ -10087,13 +10099,28 @@ widget App {
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules,
             &back_files,
         )
         .is_some());
 
-        let mut warm = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+        // A proxy restart uses a new port even when the source is unchanged.
+        let restarted_probe = auto_host_runtime::back_prefix::prefix_api_url_literals(
+            super::APP_FAST_REWRITE_PROBE,
+            "http://127.0.0.1:40002",
+            "fast-demo",
+        );
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            &restarted_probe,
+            &modules,
+            &back_files,
+        )
+        .is_none());
+
+        let mut warm = super::NodeDesktopBridge::load_app_in(&app_at, 1, &media_rewrite, Some(&cache))
             .expect("warm load_app_in");
         warm.open().unwrap();
         assert_eq!(warm.states(0).unwrap(), cold_states);
@@ -10114,12 +10141,12 @@ store CounterStore {
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules,
             &back_files,
         )
         .is_none());
-        let mut edited = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+        let mut edited = super::NodeDesktopBridge::load_app_in(&app_at, 1, &media_rewrite, Some(&cache))
             .expect("edited load_app_in");
         edited.open().unwrap();
         assert!(edited.states(0).unwrap().iter().any(|(k, v)| k.ends_with("count") && v == &super::AceStateValue::Int(42)));
@@ -10131,7 +10158,7 @@ store CounterStore {
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules_after,
             &back_files,
         )
