@@ -333,7 +333,7 @@ pub(super) fn adapt(
                                         break;
                                     }
                                 }
-                                "return" if bdepth == 1 => {
+                                "return" => {
                                     let is_bare = tokens
                                         .get(ci + 1 + k + 1)
                                         .is_some_and(|nxt| nxt.2 == "}" || source[re..nxt.0].contains('\n'));

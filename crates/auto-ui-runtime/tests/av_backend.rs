@@ -603,3 +603,32 @@ pub fn file() FileResponse {
     };
     assert!(error.to_string().contains("file responses require GET/HEAD"), "{error}");
 }
+
+#[test]
+fn merged_av_void_guard_returns_before_following_statement() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(&api, r#"
+fn check(n int) {
+    if n == 0 {
+        return
+    }
+    let divided = 12 / n
+}
+#[api(method = "GET", path = "/api/guard")]
+pub fn guard(n int) int {
+    check(n)
+    return 42
+}
+"#).unwrap();
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "av-void-guard".into(),
+        back_entry: api,
+    }).expect("checked in-process AV worker");
+    for path in ["/api/guard?n=0", "/api/guard?n=2"] {
+        assert_eq!(
+            native_json_for_tests(&session, "auto.http.get-json.v1", path, None).unwrap(),
+            "42"
+        );
+    }
+}
