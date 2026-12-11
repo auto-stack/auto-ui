@@ -157,6 +157,7 @@ const OPERATIONS: &[Operation] = &[
     ("fs.metadata", "file_size", "path str", "int"),
     ("fs.list_dir", "walk", "path str", "str"),
     ("fs.is_dir", "is_dir", "path str", "bool"),
+    ("fs.create_dir", "create_dir", "path str", "int"),
     ("fs.copy_recursive", "copy_tree", "src str, dst str", "bool"),
     ("fs.remove_dir", "remove_dir", "path str", "bool"),
     ("fs.delete", "delete", "path str", "int"),
@@ -826,6 +827,7 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
             json!(serde_json::to_string(&paths).ok()?)
         }
         "is_dir" => json!(fs::is_dir(text("path")?)),
+        "create_dir" => json!(fs::create_dir(text("path")?)),
         "copy_tree" => json!(fs::copy_recursive(text("src")?, text("dst")?)),
         "remove_dir" => json!(fs::remove_dir(text("path")?)),
         "delete" => json!(fs::delete(text("path")?)),
