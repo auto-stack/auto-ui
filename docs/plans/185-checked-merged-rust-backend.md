@@ -80,6 +80,8 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 
 - Linux 最终最小复现配 AutoLang `5a793455e7` 已通过。AV 既有套件 9 过、1 败，失败是 017-chat 在当前语法 profile 拒绝 `pub`。已用 PLAN-185 前的 SDK 与 AutoUI 原树单跑该用例，得到同一诊断与 span，详见 `linux-plan185-av-demo-baseline.log`。
 
+- Windows 与 Linux 的同一最小 API 已全过。Windows 证据为 `windows-plan1332-current.log`，Linux 为 `linux-plan1332-embedded-minimal.log`。Windows 原版 Notes 已用预热的固定编译缓存开始复跑。产品门及独立复审仍待完成。
+
 ## 10. 待澄清事项
 
 暂无待用户裁定事项。
