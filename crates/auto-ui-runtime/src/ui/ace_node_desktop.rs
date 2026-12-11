@@ -70,10 +70,12 @@ pub(super) enum BridgeEngine {
     /// PLAN-1097 T-02: the same component source as AC machine code
     /// (`AUTO_UI_ENGINE=ac`). Windows, scripts and evidence are the
     /// host's exactly as for the AV arm; only mount/read/dispatch differ.
+    #[cfg(windows)]
     Ac(super::ace_ac_guest::AcGuestEngine),
     /// PLAN-1074 T-02 (W3): the same component source as generated Rust
     /// (`AUTO_UI_ENGINE=a2r`). Same host, same ABI shape; the producer is
     /// `ace-a2x-rust` instead of machine code.
+    #[cfg(windows)]
     A2r(super::ace_a2r_guest::A2rGuestEngine),
 }
 
@@ -86,7 +88,9 @@ impl BridgeEngine {
         match self {
             Self::Component(e) => e.mount(identity, initials),
             Self::Package(e) => e.mount(identity, initials),
+            #[cfg(windows)]
             Self::Ac(e) => e.mount(identity, initials),
+            #[cfg(windows)]
             Self::A2r(e) => e.mount(identity, initials),
         }
     }
@@ -95,7 +99,9 @@ impl BridgeEngine {
         match self {
             Self::Component(e) => e.read_all(identity),
             Self::Package(e) => e.read_all(identity),
+            #[cfg(windows)]
             Self::Ac(e) => e.read_all(identity),
+            #[cfg(windows)]
             Self::A2r(e) => e.read_all(identity),
         }
     }
@@ -125,7 +131,9 @@ impl BridgeEngine {
             }),
             // The handler runs in machine code; state and texts are read
             // back from the mapped module after it returns.
+            #[cfg(windows)]
             Self::Ac(e) => e.dispatch(identity, msg, args),
+            #[cfg(windows)]
             Self::A2r(e) => e.dispatch(identity, msg, args),
         }
     }
@@ -2131,17 +2139,21 @@ pub struct NodeDesktopBridge {
     /// PLAN-1074: the A2R module overlaid on a package view — the package
     /// engine keeps the full view/text projection, the module answers state
     /// and handlers.
+    #[cfg(windows)]
     a2r_overlay: Option<super::ace_a2r_guest::A2rGuestEngine>,
     /// PLAN-1190 (W2 027): checked `on_host` file protocol (`file:root` /
     /// `file:list` / `file:mutate` / `file:open`) for root-mode AC widgets.
+    #[cfg(windows)]
     ac_file_bindings: Option<AcFileBindings>,
     /// PLAN-145: whether this bridge was loaded from a checked package view
     /// before `adopt_ac_guest_package` replaced `self.engine` with
     /// `BridgeEngine::Ac`. Lets routed shell checks recognize AC checked
     /// packages without altering `has_checked_package_view()`'s AV queue arm.
+    #[cfg(windows)]
     checked_package_view_source: bool,
 }
 
+#[cfg(windows)]
 struct AcFileBindings {
     sessions: Vec<auto_host_runtime::file_session::FileSession>,
     root_reply: Option<String>,
@@ -3424,14 +3436,26 @@ fn set_package_worker_pending(session: Option<i32>, instance: usize, pending: bo
     }
 }
 
+fn require_guest_platform() -> Result<(), String> {
+    #[cfg(not(windows))]
+    if let Ok(engine) = std::env::var("AUTO_UI_ENGINE") {
+        if matches!(engine.as_str(), "ac" | "a2r") {
+            return Err(format!("ace.desktop: {engine} guest requires Windows"));
+        }
+    }
+    Ok(())
+}
+
 impl NodeDesktopBridge {
     /// 装载：投影 view 形状（文本叶/按钮目标）+ 文本叶 AV 真值（静态观察面）
     /// + states-only 引擎挂载（keyed 实例、世代纪律；无 model/msg 的 Hello 类
     /// 源为静态面——事件面缺席具名可辨）。
     pub fn load(src: &str, path: &str, instances: usize) -> Result<Self, String> {
+        require_guest_platform()?;
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
         // A source with `use`/route members was already loaded through the
         // package lane, which adopts the AC engine there (T-05).
+        #[cfg(windows)]
         if super::ace_ac_guest::engine_selected() && !source_uses_packages(src) {
             bridge.adopt_ac_guest(
                 src,
@@ -3440,6 +3464,7 @@ impl NodeDesktopBridge {
                 super::ace_ac_guest::SourceBinding::Require,
             )?;
         }
+        #[cfg(windows)]
         if super::ace_a2r_guest::engine_selected() && !source_uses_packages(src) {
             bridge.adopt_a2r_guest(src, instances, None)?;
         }
@@ -3450,6 +3475,7 @@ impl NodeDesktopBridge {
     /// PLAN-1097 T-02: load with the AC guest arm whatever the environment
     /// says. `module_dir` names the directory holding the source pair
     /// (`None`: `AUTO_UI_ACMOD_DIR`, else build).
+    #[cfg(windows)]
     pub fn load_ac(
         src: &str,
         path: &str,
@@ -3471,6 +3497,7 @@ impl NodeDesktopBridge {
     /// case can pair a module built from a different source with the view of
     /// this one and show that every state comes from the module. Product
     /// code must call `load_ac`.
+    #[cfg(windows)]
     pub fn load_ac_unbound_module(
         src: &str,
         path: &str,
@@ -3491,6 +3518,7 @@ impl NodeDesktopBridge {
     /// PLAN-1074 T-02 (W3): load with the A2R guest arm whatever the
     /// environment says. `module_dir` names the directory holding the source
     /// pair (`None`: `AUTO_UI_A2RMOD_DIR`, else build).
+    #[cfg(windows)]
     pub fn load_a2r(
         src: &str,
         path: &str,
@@ -3504,6 +3532,7 @@ impl NodeDesktopBridge {
     }
 
     /// Test-only: `load_a2r` without binding the module to `src`.
+    #[cfg(windows)]
     pub fn load_a2r_unbound_module(
         src: &str,
         path: &str,
@@ -3519,6 +3548,7 @@ impl NodeDesktopBridge {
     /// PLAN-1074 T-02 (W3): hand the bridge to the A2R guest arm. The
     /// loader still projects the view through the AV front door (parsing,
     /// not business); from here on state and texts come from the module.
+    #[cfg(windows)]
     fn adopt_a2r_guest(
         &mut self,
         src: &str,
@@ -3533,6 +3563,7 @@ impl NodeDesktopBridge {
         )
     }
 
+    #[cfg(windows)]
     fn adopt_a2r_guest_unbound(
         &mut self,
         src: &str,
@@ -3547,6 +3578,7 @@ impl NodeDesktopBridge {
         )
     }
 
+    #[cfg(windows)]
     fn adopt_a2r_guest_with(
         &mut self,
         src: &str,
@@ -3562,6 +3594,7 @@ impl NodeDesktopBridge {
 
     /// Adopt a package entry (the original 002 shape): the module is built
     /// from the entry unit plus its `use`d units.
+    #[cfg(windows)]
     fn adopt_a2r_guest_package(
         &mut self,
         units: &[PackageModuleInput],
@@ -3595,6 +3628,7 @@ impl NodeDesktopBridge {
         self.adopt_a2r_engine(engine, instances, host)
     }
 
+    #[cfg(windows)]
     fn adopt_a2r_engine(
         &mut self,
         engine: super::ace_a2r_guest::A2rGuestEngine,
@@ -3677,6 +3711,7 @@ impl NodeDesktopBridge {
     /// are read back from machine code. A module the loader refuses, or one
     /// whose text leaves do not match the projected view, is a named load
     /// failure — never a silent fallback to the AV arm.
+    #[cfg(windows)]
     fn adopt_ac_guest(
         &mut self,
         src: &str,
@@ -3705,6 +3740,7 @@ impl NodeDesktopBridge {
 
     /// PLAN-1166 T-05: adopt a **package** entry — the units the host already
     /// resolved (the entry plus its `use` modules) build the AC module.
+    #[cfg(windows)]
     fn adopt_ac_guest_package(
         &mut self,
         units: &[ace_core::source::packages::PackageModuleInput],
@@ -3729,6 +3765,7 @@ impl NodeDesktopBridge {
 
     /// The shared engine adoption: identities, init, and the initial state and
     /// text read-back every AC arm must pass before the bridge serves.
+    #[cfg(windows)]
     fn adopt_engine(
         &mut self,
         mut engine: super::ace_ac_guest::AcGuestEngine,
@@ -4177,8 +4214,11 @@ impl NodeDesktopBridge {
             sqlite_bridge: None,
             package_units: None,
             package_entry: None,
+            #[cfg(windows)]
             a2r_overlay: None,
+            #[cfg(windows)]
             ac_file_bindings: None,
+            #[cfg(windows)]
             checked_package_view_source: false,
         })
     }
@@ -4309,8 +4349,11 @@ impl NodeDesktopBridge {
             sqlite_bridge: None,
             package_units: None,
             package_entry: None,
+            #[cfg(windows)]
             a2r_overlay: None,
+            #[cfg(windows)]
             ac_file_bindings: None,
+            #[cfg(windows)]
             checked_package_view_source: false,
         })
     }
@@ -4356,8 +4399,12 @@ impl NodeDesktopBridge {
         cache_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         on_widget_stack("compile", || {
+            #[cfg(windows)]
             let guest_active =
                 super::ace_ac_guest::engine_selected() || super::ace_a2r_guest::engine_selected();
+            require_guest_platform()?;
+            #[cfg(not(windows))]
+            let guest_active = false;
             let modules = front_route_modules(app_at)?;
             let back_files = back_dir_at_files(app_at);
             let rewrite_probe = rewrite("/api/__ace_cache_probe__");
@@ -4526,6 +4573,7 @@ impl NodeDesktopBridge {
                         engine.set_app_backend(spec.clone());
                     }
                 }
+                #[cfg(windows)]
                 Some(BridgeEngine::Ac(engine)) => {
                     if super::ace_state_bridge::checked_back_split_base().is_none() {
                         engine.set_app_backend(spec.clone())?;
@@ -4533,6 +4581,7 @@ impl NodeDesktopBridge {
                 }
                 _ => return Err("checked backend requires a desktop package".into()),
             }
+            #[cfg(windows)]
             if super::ace_state_bridge::checked_back_split_base().is_none() {
                 if let Some(overlay) = bridge.a2r_overlay.as_mut() {
                     overlay.set_app_backend(spec)?;
@@ -4547,11 +4596,13 @@ impl NodeDesktopBridge {
                 Some(BridgeEngine::Package(engine)) => {
                     engine.set_photo_backend("checked-desktop");
                 }
+                #[cfg(windows)]
                 Some(BridgeEngine::Ac(engine)) => {
                     engine.set_photo_backend("checked-desktop")?;
                 }
                 _ => {}
             }
+            #[cfg(windows)]
             if let Some(overlay) = bridge.a2r_overlay.as_mut() {
                 overlay.set_photo_backend("checked-desktop")?;
             }
@@ -4670,6 +4721,7 @@ impl NodeDesktopBridge {
         instances: usize,
         ac_units: Option<Vec<PackageModuleInput>>,
     ) -> Result<Self, String> {
+        require_guest_platform()?;
         if instances == 0 {
             return Err("a package bridge needs at least one instance".to_string());
         }
@@ -4729,8 +4781,11 @@ impl NodeDesktopBridge {
                 }
             }
         }
+        #[cfg(windows)]
         let (ac_file_dir, ac_file_mut, ac_file_open) = engine.file_bindings();
+        #[cfg(windows)]
         let ac_file_root = node.file_root.clone();
+        #[cfg(windows)]
         let ac_file_bindings = (ac_file_root.is_some()
             || ac_file_dir.is_some()
             || ac_file_mut.is_some()
@@ -4785,10 +4840,14 @@ impl NodeDesktopBridge {
             sqlite_bridge: None,
             package_units: ac_units.clone(),
             package_entry: Some(entry.to_string()),
+            #[cfg(windows)]
             a2r_overlay: None,
+            #[cfg(windows)]
             ac_file_bindings,
+            #[cfg(windows)]
             checked_package_view_source: checked,
         };
+        #[cfg(windows)]
         if let Some(ac_units) = ac_units {
             if super::ace_ac_guest::engine_selected() {
                 bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
@@ -4922,9 +4981,11 @@ impl NodeDesktopBridge {
     }
 
     pub(super) fn uses_checked_package_view_projection(&self) -> bool {
+        #[cfg(windows)]
+        if self.checked_package_view_source && matches!(self.engine, Some(BridgeEngine::Ac(_))) {
+            return true;
+        }
         self.has_checked_package_view()
-            || (self.checked_package_view_source
-                && matches!(self.engine, Some(BridgeEngine::Ac(_))))
     }
 
     /// Bind a checked package to a local service before its first mount.
@@ -5037,6 +5098,7 @@ impl NodeDesktopBridge {
         let session = self.open()?;
         for instance in 0..self.instances {
             let grant = match self.engine.as_mut() {
+                #[cfg(windows)]
                 Some(BridgeEngine::Ac(engine)) => {
                     if engine.needs_host() {
                         engine.host_grant_file_writes(&format!("i{instance}"), root, writes)?;
@@ -5422,6 +5484,7 @@ impl NodeDesktopBridge {
                 }
             }
         }
+        #[cfg(windows)]
         self.step_ac_host();
         self.step_component_ticks();
         let shell_outcome = self.step_lane();
@@ -5463,6 +5526,7 @@ impl NodeDesktopBridge {
     /// and not yet initialized cannot take one. Checked before any handler:
     /// a service the module calls but the host neither serves, signs or
     /// granted is a named refusal of the load.
+    #[cfg(windows)]
     pub fn stage_ac_host(provider: Box<dyn super::ace_ac_host::AcHostProvider>, grants: &[String]) {
         STAGED_AC_HOST.with(|slot| {
             *slot.borrow_mut() = Some((provider, grants.to_vec()));
@@ -5473,6 +5537,7 @@ impl NodeDesktopBridge {
     /// In-flight dispatches are dropped; later calls are refused by name.
     pub fn revoke_ac_host(&mut self, instance: Option<usize>) -> Result<usize, String> {
         match self.engine.as_mut() {
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) => {
                 let identity = instance.map(|index| format!("i{index}"));
                 engine.revoke_host_services(identity.as_deref())
@@ -5489,6 +5554,7 @@ impl NodeDesktopBridge {
         root: &std::path::Path,
     ) -> Result<(), String> {
         match self.engine.as_mut() {
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) => {
                 engine.host_grant_file_read(&format!("i{instance}"), root)
             }
@@ -5503,6 +5569,7 @@ impl NodeDesktopBridge {
         writes: auto_host_runtime::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         match self.engine.as_mut() {
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) => {
                 engine.host_grant_file_writes(&format!("i{instance}"), root, writes)
             }
@@ -5512,6 +5579,7 @@ impl NodeDesktopBridge {
 
     pub fn revoke_ac_file(&mut self, instance: usize) -> Result<(), String> {
         match self.engine.as_mut() {
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) => engine.host_revoke_file(&format!("i{instance}")),
             _ => Err("ace.desktop: no AC engine".to_string()),
         }
@@ -5520,17 +5588,20 @@ impl NodeDesktopBridge {
     /// Restore them for one instance.
     pub fn grant_ac_host(&mut self, instance: usize) -> Result<(), String> {
         match self.engine.as_mut() {
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) => engine.grant_host_services(&format!("i{instance}")),
             _ => Ok(()),
         }
     }
 
     /// The staged offer, taken by the next AC adoption.
+    #[cfg(windows)]
     fn take_staged_ac_host() -> Option<(Box<dyn super::ace_ac_host::AcHostProvider>, Vec<String>)> {
         STAGED_AC_HOST.with(|slot| slot.borrow_mut().take())
     }
 }
 
+#[cfg(windows)]
 thread_local! {
     /// PLAN-1172: the host services offered to the next AC adoption.
     static STAGED_AC_HOST: std::cell::RefCell<
@@ -5542,8 +5613,10 @@ impl NodeDesktopBridge {
     /// PLAN-1172: settle the AC arm's host jobs and replay what is ready.
     /// A commit publishes exactly as a direct dispatch does; a failure is
     /// recorded by name. A late result has no journal to land in.
+    #[cfg(windows)]
     fn step_ac_host(&mut self) {
         let (completions, failures) = match self.engine.as_mut() {
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) => engine.poll_host(),
             _ => return,
         };
@@ -5590,6 +5663,7 @@ impl NodeDesktopBridge {
         // real `acmod.call` entry.
         let (interval, lives) = match self.engine.as_ref() {
             Some(BridgeEngine::Component(e)) => (e.tick_interval_ms(), e.live_identities()),
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(e)) => (e.tick_interval_ms(), e.live_identities()),
             _ => (None, Vec::new()),
         };
@@ -5600,16 +5674,21 @@ impl NodeDesktopBridge {
             .collect();
         // The AC Tick entry carries the AV component payload (`int`, the
         // host's tick ordinal); the AV arm synthesizes it inside the session.
+        #[cfg(windows)]
         let tick_args_owned;
+        #[cfg(windows)]
         let tick_args: Option<&[AceStateValue]> = match self.engine.as_ref() {
             // PLAN-1172: only when the Tick handler's frame takes it — a
             // payload-less handler refused every tick before.
+            #[cfg(windows)]
             Some(BridgeEngine::Ac(engine)) if engine.handler_takes_payload("Tick") => {
                 tick_args_owned = [AceStateValue::Int(0)];
                 Some(&tick_args_owned[..])
             }
             _ => None,
         };
+        #[cfg(not(windows))]
+        let tick_args = None;
         for instance in live {
             // 宿主会话须已挂该实例的 widget 面（close 后/reopen 重发布前的
             // 窗口跳过——对新会话发 apply 会 SESSION_CLOSED/-2 噪音）。
@@ -5996,6 +6075,7 @@ impl NodeDesktopBridge {
                 };
             }
         }
+        #[cfg(windows)]
         if matches!(input, PackageEventInput::Activation) {
             if let Some((message, action)) = engine.root_guest_action(id, revision, target) {
                 if self
@@ -6330,6 +6410,7 @@ impl NodeDesktopBridge {
             .get(instance)
             .cloned()
             .or_else(|| self.states(instance));
+        #[cfg(windows)]
         let overlay_dispatch = self
             .a2r_overlay
             .as_ref()
@@ -6337,8 +6418,10 @@ impl NodeDesktopBridge {
         let package_checked =
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
+        #[cfg(windows)]
         let project_guest = overlay_dispatch
             && matches!(self.engine.as_ref(), Some(BridgeEngine::Package(engine)) if engine.uses_http());
+        #[cfg(windows)]
         let guest_before = if project_guest {
             if matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.http_pending(identity)) {
                 return StepOutcome::DispatchRefused(format!(
@@ -6356,11 +6439,17 @@ impl NodeDesktopBridge {
         {
             bridge.notify(msg_name, states);
         }
-        let dispatch_result = if overlay_dispatch {
+        #[cfg(windows)]
+        let guest_result = overlay_dispatch.then(|| {
             self.a2r_overlay
                 .as_mut()
                 .expect("overlay handler checked above")
                 .dispatch(identity, msg_name, args)
+        });
+        #[cfg(not(windows))]
+        let (guest_result, overlay_dispatch) = (None, false);
+        let dispatch_result = if let Some(result) = guest_result {
+            result
         } else {
             let Some(engine) = self.engine.as_mut() else {
                 let msg = "static-face source has no event engine".to_string();
@@ -6370,6 +6459,7 @@ impl NodeDesktopBridge {
             engine.dispatch(identity, msg_name, args)
         };
         match dispatch_result {
+            #[cfg(windows)]
             Ok((DispatchOutcome::Delivered(states), _)) if project_guest => {
                 let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
                     unreachable!("the guest projects a checked package frame");
@@ -6406,6 +6496,7 @@ impl NodeDesktopBridge {
                     self.diff_and_apply(instance, &states)
                 };
                 self.deferred_snapshot = false;
+                #[cfg(windows)]
                 if matches!(self.engine, Some(BridgeEngine::Ac(_))) && self.ac_file_bindings.is_some()
                 {
                     self.pump_ac_file_bindings(instance);
@@ -6444,6 +6535,7 @@ impl NodeDesktopBridge {
     /// PLAN-1190 (W2 027): service checked `on_host` file bindings (`file:mutate`,
     /// `file:open`, `file:list`) on root-mode AC widgets using the same
     /// `FileSession` and binding validators as the AV arm.
+    #[cfg(windows)]
     fn pump_ac_file_bindings(&mut self, instance: usize) {
         use super::ace_package_bridge::file_directory::FileDirectoryBinding;
         use super::ace_package_bridge::file_open::{self, DENIED, OPENED, UNAVAILABLE};
@@ -6452,6 +6544,7 @@ impl NodeDesktopBridge {
         };
         for _ in 0..4 {
             let current = match self.engine.as_ref() {
+                #[cfg(windows)]
                 Some(BridgeEngine::Ac(engine)) => match engine.read_all(&identity) {
                     Some(states) => states,
                     None => return,
@@ -6554,6 +6647,7 @@ impl NodeDesktopBridge {
                 break;
             };
             let dispatched = match self.engine.as_mut() {
+                #[cfg(windows)]
                 Some(BridgeEngine::Ac(engine)) => {
                     engine.dispatch(&identity, &reply_msg, Some(&reply_args))
                 }
@@ -6766,6 +6860,7 @@ impl NodeDesktopBridge {
         self.session = None;
         // PLAN-1172: a closed lane cancels what the AC guest has in flight;
         // the answers of the old session have no journal to land in.
+        #[cfg(windows)]
         if let Some(BridgeEngine::Ac(engine)) = self.engine.as_mut() {
             engine.cancel_in_flight();
         }
@@ -6924,6 +7019,7 @@ impl NodeDesktopBridge {
                     let unit_message = matches!(&self.engine, Some(BridgeEngine::Package(engine))
                         if engine.message_arity(&message) == Some(0));
                     let expects_f64 = match &self.engine {
+                        #[cfg(windows)]
                         Some(BridgeEngine::Ac(engine)) => engine.handler_expects_f64(&message),
                         Some(BridgeEngine::Package(_)) => {
                             message.starts_with(
@@ -7084,6 +7180,7 @@ impl NodeDesktopBridge {
     pub fn states(&self, instance: usize) -> Option<Vec<(String, AceStateValue)>> {
         let identity = self.identities.get(instance)?;
         let mut states = self.engine.as_ref()?.read_all(identity)?;
+        #[cfg(windows)]
         if let Some(overlay) = self.a2r_overlay.as_ref() {
             if let Some(own) = overlay.read_all(identity) {
                 for (name, value) in own {
@@ -7440,6 +7537,46 @@ impl NodeDesktopBridge {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
+        let engine_name = match &self.engine {
+            #[cfg(windows)]
+            _ if self.a2r_overlay.is_some() => "a2r",
+            #[cfg(windows)]
+            Some(BridgeEngine::Ac(_)) => "ac",
+            #[cfg(windows)]
+            Some(BridgeEngine::A2r(_)) => "a2r",
+            Some(BridgeEngine::Component(_)) => "av",
+            Some(BridgeEngine::Package(_)) => "package",
+            None => "static",
+        };
+        #[cfg(windows)]
+        let (module_sha256, machine_dispatches, guest_dispatches) = {
+            let null = serde_json::Value::Null;
+            let (module, machine, guest) = match &self.engine {
+                Some(BridgeEngine::Ac(engine)) => (
+                    serde_json::json!(engine.fingerprint()),
+                    serde_json::json!(engine.machine_dispatches),
+                    null,
+                ),
+                Some(BridgeEngine::A2r(engine)) => (
+                    serde_json::json!(engine.fingerprint()),
+                    null,
+                    serde_json::json!(engine.guest_dispatches),
+                ),
+                _ => (null, null, null),
+            };
+            if let Some(overlay) = &self.a2r_overlay {
+                (
+                    serde_json::json!(overlay.fingerprint()),
+                    machine,
+                    serde_json::json!(overlay.guest_dispatches),
+                )
+            } else {
+                (module, machine, guest)
+            }
+        };
+        #[cfg(not(windows))]
+        let (module_sha256, machine_dispatches, guest_dispatches) =
+            (serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null);
         serde_json::json!({
             "source_path": self.path,
             "session": self.session,
@@ -7462,39 +7599,10 @@ impl NodeDesktopBridge {
             // PLAN-1097 T-02: which arm answered, and — for the AC arm — the
             // module's fingerprint and how many handler calls really ran
             // in machine code.
-            "engine": if self.a2r_overlay.is_some() {
-                "a2r"
-            } else {
-                match &self.engine {
-                    Some(BridgeEngine::Ac(_)) => "ac",
-                    Some(BridgeEngine::A2r(_)) => "a2r",
-                    Some(BridgeEngine::Component(_)) => "av",
-                    Some(BridgeEngine::Package(_)) => "package",
-                    None => "static",
-                }
-            },
-            "module_sha256": if let Some(overlay) = &self.a2r_overlay {
-                serde_json::json!(overlay.fingerprint())
-            } else {
-                match &self.engine {
-                    Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.fingerprint()),
-                    Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.fingerprint()),
-                    _ => serde_json::Value::Null,
-                }
-            },
-            "machine_dispatches": match &self.engine {
-                Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.machine_dispatches),
-                _ => serde_json::Value::Null,
-            },
-            // PLAN-1074: handler calls that reached the generated Rust module.
-            "guest_dispatches": if let Some(overlay) = &self.a2r_overlay {
-                serde_json::json!(overlay.guest_dispatches)
-            } else {
-                match &self.engine {
-                    Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.guest_dispatches),
-                    _ => serde_json::Value::Null,
-                }
-            },
+            "engine": engine_name,
+            "module_sha256": module_sha256,
+            "machine_dispatches": machine_dispatches,
+            "guest_dispatches": guest_dispatches,
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),
             "streams": self.stream_evidence(),
             "routes": self.routes.as_ref().map(|routes| routes.evidence()),
