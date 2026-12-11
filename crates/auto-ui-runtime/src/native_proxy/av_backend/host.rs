@@ -141,6 +141,12 @@ const OPERATIONS: &[Operation] = &[
         "__DesktopAvHttpReply",
     ),
     (
+        "http.post_json_reply",
+        "http_post_json_reply",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
+    (
         "http.put",
         "http_put",
         "url str, body str",
@@ -162,10 +168,16 @@ const OPERATIONS: &[Operation] = &[
     ),
     ("fs.metadata", "file_size", "path str", "int"),
     ("fs.list_dir", "walk", "path str", "str"),
+    ("fs.dir_names", "dir_names", "path str", "List<str>"),
+    ("fs.read_dir", "read_dir", "path str", "str"),
+    ("fs.canonical", "canonical", "path str", "str"),
+    ("fs.mtime", "mtime", "path str", "int"),
     ("fs.is_dir", "is_dir", "path str", "bool"),
     ("fs.create_dir", "create_dir", "path str", "int"),
     ("fs.copy_recursive", "copy_tree", "src str, dst str", "bool"),
+    ("fs.rename", "rename", "src str, dst str", "bool"),
     ("fs.remove_dir", "remove_dir", "path str", "bool"),
+    ("fs.remove_dir_all", "remove_dir_all", "path str", "bool"),
     ("fs.delete", "delete", "path str", "int"),
     ("sys.cpu_usage", "sys_cpu_usage", "", "float"),
     ("sys.cpu_count", "sys_cpu_count", "", "int"),
@@ -808,6 +820,13 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "http_get" => http_reply(http::get(text("url")?)),
         "http_delete" => http_reply(http::delete(text("url")?)),
         "http_post" => http_reply(http::post(text("url")?, text("body")?)),
+        "http_post_json_reply" => http_reply(
+            http::request("POST", text("url")?)
+                .header("Content-Type", "application/json")
+                .body(text("body")?)
+                .timeout(5_000)
+                .send(),
+        ),
         "http_put" => http_reply(http::put(text("url")?, text("body")?)),
         "http_put_json" => http_reply(
             http::request("PUT", text("url")?)
@@ -833,6 +852,25 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "fs_session_list" => json!(""),
         "fs_session_mutate" => json!(false),
         "file_size" => json!(fs::file_size(text("path")?)),
+        "dir_names" => json!(fs::dir_names(text("path")?)),
+        "read_dir" => {
+            let Ok(entries) = std::fs::read_dir(text("path")?) else {
+                return Some(json!(""));
+            };
+            let mut names: Vec<_> = entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            json!(serde_json::to_string(&names).ok()?)
+        }
+        "canonical" => json!(canonical_file_path(text("path")?)),
+        "mtime" => json!(std::fs::metadata(text("path")?)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_secs().min(i32::MAX as u64) as i32)
+            .unwrap_or_default()),
         "walk" => {
             let mut paths = Vec::new();
             walk(Path::new(text("path")?), &mut paths);
@@ -841,7 +879,9 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "is_dir" => json!(fs::is_dir(text("path")?)),
         "create_dir" => json!(fs::create_dir(text("path")?)),
         "copy_tree" => json!(fs::copy_recursive(text("src")?, text("dst")?)),
+        "rename" => json!(std::fs::rename(text("src")?, text("dst")?).is_ok()),
         "remove_dir" => json!(fs::remove_dir(text("path")?)),
+        "remove_dir_all" => json!(std::fs::remove_dir_all(text("path")?).is_ok()),
         "delete" => json!(fs::delete(text("path")?)),
         "sys_cpu_usage" => json!(sys::cpu_usage()),
         "sys_cpu_count" => json!(sys::cpu_count()),
@@ -914,6 +954,25 @@ fn http_reply(response: http::Response) -> Value {
         "code": response.status_code(),
         "payload": String::from_utf8_lossy(&response.body_bytes()),
     })
+}
+
+fn canonical_file_path(path: &str) -> String {
+    let Ok(path) = Path::new(path).canonicalize() else {
+        return String::new();
+    };
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(dos) = text.strip_prefix(r"\\?\") {
+            if dos.as_bytes().get(1) == Some(&b':') {
+                return dos.to_owned();
+            }
+        }
+    }
+    text.into_owned()
 }
 
 fn walk(root: &Path, paths: &mut Vec<String>) {
