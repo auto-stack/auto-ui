@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-185
-status: drafting
+status: executing
 feature_name: 受检桌面合并会话接入 Rust 后端
 author: [codex]
 created_at: 2026-12-11
 updated_at: 2026-12-11
 plan_revision: 1
-current_step: 0
+current_step: 1
 total_steps: 5
 depends_on: [PLAN-182, PLAN-183, PLAN-184, auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -61,7 +61,7 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 
 ## 8. 执行步骤
 
-- [ ] T-01 固化实际阻断、后端声明与标准库当前能力。
+- [x] T-01 固化实际阻断、后端声明与标准库当前能力。
 - [ ] T-02 在 AutoWeb 接入共享的进程内路由生成与构建。
 - [ ] T-03 在 AutoUI 接入合并会话及有界响应读取。
 - [ ] T-04 执行 Windows/Linux 最小复现、负例与 Windows Notes 同源回归。
