@@ -174,6 +174,13 @@ impl Backend {
         };
         let head: ResponseHead =
             serde_json::from_slice(unsafe { raw.head.as_slice() }).map_err(io::Error::other)?;
+        // Evidence runs need to observe the routes handled by the in-process backend.
+        if let Some(route) = route.filter(|_| std::env::var_os("AUTO_UI_EVIDENCE_PATH").is_some()) {
+            eprintln!(
+                "[ace-rust-backend] {} {} {}",
+                route.method, route.path, head.status
+            );
+        }
         if route.is_some_and(|route| route.response == ResponseKind::File) {
             return file_reply(head, reader);
         }
