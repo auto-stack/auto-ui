@@ -159,3 +159,5 @@ T-08 主仓测试构建 465.234421 秒。AC 与 A2R 使用固定组的进程内�
 T-09 主仓 Windows 双发行构建 495.387674 秒通过，使用 auto-ui@0d9b4501c495850874ffcba1e2639ed678cb2936 与 auto-lang@e45f8b12e36ff46f1db7d62999a7c3757771a0dc。播放器 SHA-256 0AAEF3405B437F4A97B246E0D45D6C25A3869D16EA7F14850A8AFDD32C084414，窗口 SHA-256 DAB2354AAF73F16FC53FDE54441AF340E6722AC8B8ABDE82C4EF1CC612C7B6EE。联合与物理专项在每端的播放器和 20 帧窗口均成功，播放器截图及对应见证逐字节相同。两个发行入口的六个专项负控均按预期拒绝。三端发行窗口从 `game.json` 零参数实窗进入分别用时 1.291908、1.754607、2.329224 秒，均正常关闭。首次 AV 零参数夹具资源误放到 `src`，保留缺图日志。将资源放到项目根后完成三端复验。已固定下游阶段所需的进程内集合和文本库到主仓忽略目录 `auto-lang/target/age-wave2-inprocess`，SHA-256 与固定组准备回执一致。
 
 T-10 正式报告和归档入库，核对双仓主线包含交付提交与两个审定规范。工程清理与具名旧固定组收据登记随清理回执归档。[交付报告](../../reports/178-age-w2-ac-a2r-three-backend-parity.md) · [独立复审](../../reviews/178-age-w2-ac-a2r-three-backend-parity.md)
+
+T-10 清理回执。双仓工作树经 Guard 验证后删除，从主线核验已合入后删除两条专属分支，空父路径已移除。登记暂存范围清除 847 个文件和 876483931 逻辑字节，回读工作树组和暂存路径均不存在。具名收据 `D:/autostack/plan-artifacts/.retention/receipts/plan-178-fixed-gate-raw.zip`，SHA-256 6e03e696cff19fbb069499682ab658d9aa9df1f2d7d6943b01e68ab2af0cd207。收据由 AutoLang 固定组回归持有，覆盖 42 项未终旧用例的后续回归记录终态及归因后释放。两份主仓发行工具及进程内支持库已交接 PLAN-043。
