@@ -622,7 +622,10 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     if used.contains("sys_users") {
         source.push_str("pub type __DesktopAvUser {\n    name Str\n}\n\n");
     }
-    for &(symbol, name, parameters, result) in OPERATIONS.iter().chain(terminal::OPERATIONS) {
+    let operations = OPERATIONS.iter().map(|operation| (operation, false)).chain(
+        terminal::OPERATIONS.iter().map(|operation| (operation, true)),
+    );
+    for (&(symbol, name, parameters, result), imported_terminal) in operations {
         if !used.contains(name) {
             continue;
         }
@@ -645,10 +648,15 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
             format!("json.stringify({{{fields}}})")
         };
         let request = format!("Http.post_json(\"{PREFIX}{name}\", {body_json})");
+        let binding = if imported_terminal {
+            symbol.to_string()
+        } else {
+            format!("__desktop_av_{name}")
+        };
         if result == "void" {
             writeln!(
                 source,
-                "pub fn {symbol}({parameters}) int {{\n    {request}\n    return 0\n}}\n"
+                "pub fn {binding}({parameters}) int {{\n    {request}\n    return 0\n}}\n"
             )
             .unwrap();
             continue;
@@ -657,11 +665,6 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
             format!("let handle int = response\n    return {result} {{ handle: handle }}")
         } else {
             format!("let result {result} = response\n    return result")
-        };
-        let binding = if name.starts_with("term_") {
-            symbol.to_string()
-        } else {
-            format!("__desktop_av_{name}")
         };
         writeln!(
             source,
