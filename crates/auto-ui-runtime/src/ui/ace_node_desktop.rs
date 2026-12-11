@@ -6447,10 +6447,13 @@ impl NodeDesktopBridge {
             .cloned()
             .or_else(|| self.states(instance));
         #[cfg(windows)]
-        let overlay_dispatch = self
-            .a2r_overlay
-            .as_ref()
-            .is_some_and(|overlay| overlay.has_handler(msg_name));
+        let overlay_dispatch = self.a2r_overlay.as_ref().is_some_and(|overlay| {
+            overlay.has_handler(msg_name)
+                && match self.engine.as_ref() {
+                    Some(BridgeEngine::Package(engine)) => engine.allows_guest_message(msg_name),
+                    _ => true,
+                }
+        });
         let package_checked =
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
@@ -7283,7 +7286,11 @@ impl NodeDesktopBridge {
     /// 当前各实例业务状态（AV 真值；证据/断言消费）。
     pub fn states(&self, instance: usize) -> Option<Vec<(String, AceStateValue)>> {
         let identity = self.identities.get(instance)?;
-        let mut states = self.engine.as_ref()?.read_all(identity)?;
+        let engine = self.engine.as_ref()?;
+        let mut states = engine.read_all(identity)?;
+        if matches!(engine, BridgeEngine::Package(package) if package.owns_imported_store()) {
+            return Some(states);
+        }
         #[cfg(windows)]
         if let Some(overlay) = self.a2r_overlay.as_ref() {
             if let Some(own) = overlay.read_all(identity) {
@@ -9933,6 +9940,84 @@ node Probe {
         assert!(engine.root_guest_action(identity, frame.revision, 2).is_none());
         assert!(engine.root_guest_action(identity, frame.revision + 1, 0).is_none());
         assert!(engine.root_guest_action(identity, frame.revision, usize::MAX).is_none());
+        bridge.close_session().expect("close checked window");
+    }
+
+    #[test]
+    fn checked_http_commands_use_the_imported_stores_current_state() {
+        use super::{AceStateValue, BridgeEngine, NodeDesktopBridge, PackageModuleInput};
+
+        let units = [("app", r#"
+use editor_store: EditorStore
+widget App {
+    model { var status int = 0 }
+    msg { Edit(str), Apply, Fetch }
+    view {
+        col {
+            input { oninput: .Edit($event) }
+            button "Apply" { onclick: .Apply }
+            text .store.applied
+        }
+    }
+    on {
+        .Edit(text) -> { store.Edit(text) }
+        .Apply -> { store.Apply() }
+        .Fetch -> { .status = Http.get_json("auto:back:/api/status") }
+    }
+}
+"#), ("editor_store", r#"
+store EditorStore {
+    model {
+        var input str = ""
+        var applied str = ""
+    }
+    msg { Edit(str), Apply }
+    on {
+        .Edit(text) -> { .input = text }
+        .Apply -> { .applied = .input }
+    }
+}
+"#)].into_iter().map(|(id, source)| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }).collect();
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+            .expect("checked HTTP package with a store");
+        bridge.open().expect("open checked window");
+        let identity = &bridge.identities[0];
+        let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
+            panic!("expected checked package");
+        };
+        assert!(engine.uses_http());
+        assert!(!engine.allows_guest_message("Edit"));
+        assert!(!engine.allows_guest_message("Apply"));
+        assert!(!engine.allows_guest_message("Fetch"));
+        let frame = engine.package_frame(identity).expect("mounted frame");
+        let target = frame.actions().iter().position(|action| action.message() == "Apply").unwrap();
+        let revision = frame.revision;
+        assert!(engine.root_guest_action(identity, revision, target).is_none());
+        let draft = AceStateValue::Str("edited after mount".into());
+        assert!(matches!(engine.dispatch_with_args(identity, "Edit", &[draft.clone()])
+            .expect("edit store"), super::DispatchOutcome::InFlight));
+        let (_, outcome) = engine.dispatch_frame(
+            identity, revision, target, super::PackageEventInput::Activation,
+        ).expect("apply through checked frame");
+        assert!(matches!(outcome, super::DispatchOutcome::InFlight));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let applied = loop {
+            if let Some((_, message, _, result)) = engine.poll_http_progress() {
+                let states = result.expect("store transition committed");
+                if message == "Apply" {
+                    break states;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "store command did not commit");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(applied.contains(&("st_applied".into(), draft)));
         bridge.close_session().expect("close checked window");
     }
 

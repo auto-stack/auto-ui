@@ -1396,6 +1396,16 @@ impl PackageStateEngine {
         self.live_package.as_ref().is_some_and(|live| live.uses_http())
     }
 
+    pub(super) fn owns_imported_store(&self) -> bool {
+        self.live_package.as_ref().is_some_and(|live| live.owns_imported_store())
+    }
+
+    pub(super) fn allows_guest_message(&self, message: &str) -> bool {
+        // The checked session leases imported stores to their consumers. The
+        // Rust guest's private cells cannot participate in that store lifetime.
+        !self.owns_imported_store() && !self.is_host_only_message(message)
+    }
+
     pub(super) fn root_guest_action(
         &self,
         identity: &str,
@@ -1413,7 +1423,7 @@ impl PackageStateEngine {
             && action.node == self.entry_node
             && action.instance.is_empty()
             && !action.source.captures_view
-            && !self.is_host_only_message(message))
+            && self.allows_guest_message(message))
         .then_some((message, action))
     }
 
