@@ -1338,7 +1338,7 @@ fn extract_quoted_toml_path(line: &str) -> Option<(usize, usize, String)> {
     let mut i = 0;
     while i + 4 <= bytes.len() {
         let is_ident_start = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
-        if is_ident_start && &code[i..i + 4] == "path" {
+        if is_ident_start && &bytes[i..i + 4] == b"path" {
             let mut j = i + 4;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
@@ -2957,6 +2957,18 @@ mod plan146_package_entry_tests {
                 .is_some(),
             "resolved entry must allow downstream load_app ancestors walk to locate back/api.at"
         );
+    }
+
+    #[test]
+    fn external_backend_path_scan_accepts_unicode_metadata() {
+        assert_eq!(
+            super::extract_quoted_toml_path("description = \"Shell — checked backend\""),
+            None
+        );
+        let line = r#"backend = { package = "终端", path = "../后端" }"#;
+        let (start, end, path) = super::extract_quoted_toml_path(line).unwrap();
+        assert_eq!(&line[start..end], "../后端");
+        assert_eq!(path, "../后端");
     }
 
     #[test]
