@@ -5364,7 +5364,7 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     feature_rewrites: &[
         ("autodown = [\"dep:autodown-core\"]", "autodown = []"),
         (
-            "ace-bridge = [\"dep:ace-av\", \"dep:auto-lang-ace-host\", \"dep:ace-abi\", \"dep:ace-a2x-core\", \"dep:ace-a2x-rust\", \"dep:ace-source-query\", \"dep:ace-syntax-runtime\", \"dep:ace-foreign-contract\", \"dep:ace-core\", \"dep:ace-av-core\", \"dep:ace-native\", \"dep:ace-a2x-ts\", \"dep:ase-m0\", \"dep:libloading\", \"autodown\"]",
+            "ace-bridge = [\"dep:ace-av\", \"dep:auto-lang-ace-host\", \"dep:ace-abi\", \"dep:ace-a2x-core\", \"dep:ace-a2x-rust\", \"dep:ace-source-query\", \"dep:ace-syntax-runtime\", \"dep:ace-foreign-contract\", \"dep:ace-core\", \"dep:ace-av-core\", \"dep:ace-native\", \"dep:ace-a2x-ts\", \"dep:ase-m0\", \"dep:libloading\", \"dep:auto-web\", \"autodown\"]",
             "ace-bridge = []",
         ),
         (
