@@ -8097,14 +8097,37 @@ fn front_needs_regeneration(
 /// once published A's image from the shared `counter.exe`). Fail closed when
 /// cargo reports no bin artifact for this member.
 fn verify_publishable_image(path: &Path) -> AutoResult<()> {
-    let mut header = [0u8; 2];
-    let read = std::fs::File::open(path)
-        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut header));
-    match read {
-        Ok(()) if cfg!(windows) && header == *b"MZ" => Ok(()),
-        Ok(()) if !cfg!(windows) && header[0] == 0x7f => Ok(()),
-        Ok(()) => Err(format!(
-            "cached artifact {} is not a publishable image (header {:02x?});              remove the unit fingerprint / managed root and rebuild",
+    use std::io::Read as _;
+
+    let inspect = || -> std::io::Result<(bool, Vec<u8>)> {
+        let mut file = std::fs::File::open(path)?;
+        let mut header = vec![0; if cfg!(windows) { 2 } else { 20 }];
+        file.read_exact(&mut header)?;
+        let valid = if cfg!(windows) {
+            header == b"MZ"
+        } else {
+            let header_size = match header[4] {
+                1 => 52,
+                2 => 64,
+                _ => return Ok((false, header)),
+            };
+            let kind = match header[5] {
+                1 => u16::from_le_bytes([header[16], header[17]]),
+                2 => u16::from_be_bytes([header[16], header[17]]),
+                _ => return Ok((false, header)),
+            };
+            header.starts_with(b"\\x7fELF")
+                && header[6] == 1
+                && matches!(kind, 2 | 3)
+                && file.metadata()?.len() >= header_size
+        };
+        Ok((valid, header))
+    };
+
+    match inspect() {
+        Ok((true, _)) => Ok(()),
+        Ok((false, header)) => Err(format!(
+            "cached artifact {} is not a publishable image (header {:02x?}); remove the unit fingerprint / managed root and rebuild",
             path.display(),
             header
         )
@@ -8974,6 +8997,32 @@ mod tests {
             !edits2.iter().any(|e| e.contains("strip dep: ace-")),
             "second run clean"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_executable_publication_rejects_corrupt_images() {
+        use super::verify_publishable_image;
+
+        let area = tempfile::tempdir().unwrap();
+        let candidate = area.path().join("candidate");
+        let mut image = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        verify_publishable_image(&std::env::current_exe().unwrap()).unwrap();
+
+        std::fs::write(&candidate, &image[..20]).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
+        image[1] = b'X';
+        std::fs::write(&candidate, &image).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
+        image[1] = b'E';
+        image[16] = 1;
+        image[17] = 0;
+        std::fs::write(&candidate, &image).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
+
+        image[..2].copy_from_slice(b"MZ");
+        std::fs::write(&candidate, &image).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
     }
 
     #[test]
