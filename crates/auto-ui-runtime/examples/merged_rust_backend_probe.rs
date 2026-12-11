@@ -215,5 +215,26 @@ pub fn send(url str) int {
     )
     .unwrap();
     assert!(prepare_merged_backend(project).is_err());
-    println!("merged native requests passed: env, JSON, two SQLite connections and rollback, epoch, outbound HTTP, upload, Range, HEAD, and invalid assembly");
+
+    std::fs::write(
+        &api,
+        r#"pub type Message = { id: int, text: str }
+
+#[api(method = "GET", path = "/api/stream")]
+pub fn stream() ~Stream<Message> {
+    return bus.subscribe()
+}
+"#,
+    )
+    .unwrap();
+    let stream_error = prepare_merged_backend(project)
+        .err()
+        .expect("stream must be refused during preparation");
+    assert!(
+        stream_error
+            .to_string()
+            .contains("does not support streaming endpoint GET /api/stream"),
+        "{stream_error}"
+    );
+    println!("merged native requests passed: env, JSON, two SQLite connections and rollback, epoch, outbound HTTP, upload, Range, HEAD, invalid assembly, and stream refusal at preparation");
 }
