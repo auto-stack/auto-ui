@@ -354,6 +354,9 @@ fn vm_retired_error(app_id: &str) -> std::io::Error {
 fn spawn_app_session(spec: &SessionSpec) -> std::io::Result<SessionHandle> {
     #[cfg(feature = "ace-bridge")]
     {
+        if let Some(handle) = av_backend::merged::spawn_registered(spec)? {
+            return Ok(handle);
+        }
         av_backend::spawn(spec)
     }
     #[cfg(not(feature = "ace-bridge"))]

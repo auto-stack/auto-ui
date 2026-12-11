@@ -841,6 +841,20 @@ fn prepare_checked_back_topology(entry: &Path) -> Result<CheckedBackTopologyGuar
 }
 
 #[cfg(feature = "ace-vue")]
+fn prepare_checked_rust_backend(
+    plan: &AceDesktopPackagePlan,
+) -> Result<Option<auto_ui_runtime::native_proxy::CheckedRustBackend>, String> {
+    if !plan.rust_backend {
+        return Ok(None);
+    }
+    let project = plan.project_root.as_deref().ok_or("Rust backend project missing")?;
+    let api = plan.back_api.as_deref().ok_or("Rust backend API missing")?;
+    let artifact = auto_web::api_gen::prepare_merged_backend(project)
+        .map_err(|error| format!("checked Rust backend: {error}"))?;
+    auto_ui_runtime::native_proxy::register_checked_rust_backend(api, artifact).map(Some)
+}
+
+#[cfg(feature = "ace-vue")]
 fn prepare_checked_back_topology_for_plan(
     plan: &AceDesktopPackagePlan,
 ) -> Result<CheckedBackTopologyGuard, String> {
@@ -852,15 +866,7 @@ fn prepare_checked_back_topology_for_plan(
         "" | "merged" => {
             let (should_register_photos, effective_photo_root) =
                 resolve_effective_photo_registration(plan)?;
-            let rust_backend = if plan.rust_backend {
-                let project = plan.project_root.as_deref().ok_or("Rust backend project missing")?;
-                let api = plan.back_api.as_deref().ok_or("Rust backend API missing")?;
-                let artifact = auto_web::api_gen::prepare_merged_backend(project)
-                    .map_err(|error| format!("checked merged Rust backend: {error}"))?;
-                Some(auto_ui_runtime::native_proxy::register_checked_rust_backend(api, artifact)?)
-            } else {
-                None
-            };
+            let rust_backend = prepare_checked_rust_backend(plan)?;
             let prev_split_env =
                 std::env::var_os(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
             std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
@@ -898,6 +904,7 @@ fn prepare_checked_back_topology_for_plan(
                     .as_deref(),
             )
             .map_err(|error| format!("sys kill policy: {error}"))?;
+            let rust_backend = prepare_checked_rust_backend(plan)?;
             let ephemeral_port = std::net::TcpListener::bind("127.0.0.1:0")
                 .and_then(|listener| listener.local_addr())
                 .map(|addr| addr.port())
@@ -940,7 +947,7 @@ fn prepare_checked_back_topology_for_plan(
                 topology: "split",
                 app_id: CHECKED_DESKTOP_APP_ID.into(),
                 proxy: Some(proxy),
-                _rust_backend: None,
+                _rust_backend: rust_backend,
                 registered_merged_photos: false,
                 photo_registered: should_register_photos,
                 prev_split_env,

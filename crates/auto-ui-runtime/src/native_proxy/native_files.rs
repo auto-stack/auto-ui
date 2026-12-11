@@ -21,12 +21,7 @@ pub(crate) fn open(spec: &SessionSpec, source_dir: &Path) -> Result<FileBackendS
 pub(crate) fn open_app(spec: &SessionSpec) -> Result<FileBackendSession, String> {
     let session = super::new_in_process_session(&NATIVE_FILES, &spec.app_id)
         .map_err(|error| error.to_string())?;
-    let handle = match super::av_backend::merged::spawn_registered(spec)
-        .map_err(|error| error.to_string())?
-    {
-        Some(handle) => handle,
-        None => super::spawn_app_session(spec).map_err(|error| error.to_string())?,
-    };
+    let handle = super::spawn_app_session(spec).map_err(|error| error.to_string())?;
     NATIVE_FILES.sessions.lock().unwrap().insert(session.key.clone(), handle);
     Ok(session)
 }

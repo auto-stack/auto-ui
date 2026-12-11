@@ -59,8 +59,14 @@ pub fn register(api: &Path, artifact: PreparedMergedBackend) -> Result<Registrat
 }
 
 pub(crate) fn spawn_registered(spec: &SessionSpec) -> io::Result<Option<SessionHandle>> {
-    let key = spec.back_entry.canonicalize()?;
-    let library = BACKENDS.lock().unwrap().active.get(&key).cloned();
+    let library = {
+        let backends = BACKENDS.lock().unwrap();
+        if backends.active.is_empty() {
+            return Ok(None);
+        }
+        let key = spec.back_entry.canonicalize()?;
+        backends.active.get(&key).cloned()
+    };
     let Some(library) = library else {
         return Ok(None);
     };
