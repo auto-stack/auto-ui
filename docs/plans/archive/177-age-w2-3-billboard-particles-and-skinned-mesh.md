@@ -20,7 +20,7 @@ touched_goals: [GOAL-008]
 
 2026-12-10 首版执行合同，`drafting` / `0/10`。本计划仅规划，尚未创建工作树、修改源码/资产、运行编译或启动实施。
 
-依据 [AGE 后 M2 3D 架构设计](../../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../../design/autographics/age-3d-enhancement-roadmap.md) 的 Wave 2 决议，采用协同 Plan 模式由 `auto-ui` 同组统筹 **`auto-lang`（`particleEmitter3d` 与骨骼蒙皮/变形目标 Schema/AV 端口）** 与 **`auto-ui`（GPU Instanced Billboard 粒子发射器 + glTF `JOINTS_0`/`WEIGHTS_0`/`inverseBindMatrices` 骨骼蒙皮与动作混合管线）**；配套 Three.js r187 粒子与骨骼 4 例复刻由 [age-examples/PLAN-042](../../../../age-examples/docs/plans/042-age-w2-3-threejs-particles-and-skinning-examples.md) 承接。
+依据 [AGE 后 M2 3D 架构设计](../../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../../design/autographics/age-3d-enhancement-roadmap.md) 的 Wave 2 决议，采用协同 Plan 模式由 `auto-ui` 同组统筹 **`auto-lang`（`particleEmitter3d` 与骨骼蒙皮/变形目标 Schema/AV 端口）** 与 **`auto-ui`（GPU Instanced Billboard 粒子发射器 + glTF `JOINTS_0`/`WEIGHTS_0`/`inverseBindMatrices` 骨骼蒙皮与动作混合管线）**；配套 Three.js r187 粒子与骨骼 4 例复刻由 [age-examples/PLAN-042](../../../../age-examples/docs/plans/archived/042-age-w2-3-threejs-particles-and-skinning-examples.md) 承接。
 
 ## 1. 目标
 

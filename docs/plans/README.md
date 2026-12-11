@@ -32,7 +32,7 @@
 |---|---|---|
 | [PLAN-175](archive/175-age-w2-1-raycasting-camera-controls-and-math3d.md) | AGE W2-1 射线拾取、通用相机控制器与 3D 数学/噪声人体工学 AV 扩展（协同 [age-examples/PLAN-040](../../../age-examples/docs/plans/archived/040-age-w2-1-threejs-raycasting-and-camera-examples.md)） | archived, 10/10 |
 | [PLAN-176](archive/176-age-w2-2-rapier3d-physics-service.md) | AGE W2-2 轻量 3D 物理中立服务（`rapier3d`）AV 扩展（协同 [age-examples/PLAN-041](../../../age-examples/docs/plans/archived/041-age-w2-2-threejs-rapier3d-physics-examples.md)） | archived, 10/10 |
-| [PLAN-177](archive/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | AGE W2-3 3D Billboard 粒子系统与 glTF 骨骼蒙皮/变形目标 AV 扩展（协同 [age-examples/PLAN-042](../../../age-examples/docs/plans/042-age-w2-3-threejs-particles-and-skinning-examples.md)） | archived, 10/10 |
+| [PLAN-177](archive/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | AGE W2-3 3D Billboard 粒子系统与 glTF 骨骼蒙皮/变形目标 AV 扩展（协同 [age-examples/PLAN-042](../../../age-examples/docs/plans/archived/042-age-w2-3-threejs-particles-and-skinning-examples.md)） | archived, 10/10 |
 | [PLAN-178](178-age-w2-ac-a2r-three-backend-parity.md) | AGE Wave 2 收口门（一）：W2-1..W2-3 AC / A2R 三端对齐与会话输入扩展（协同 [age-examples/PLAN-043](../../../age-examples/docs/plans/043-age-w2-closing-gate-track-b-and-three-backend.md)） | drafting, 0/10 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
