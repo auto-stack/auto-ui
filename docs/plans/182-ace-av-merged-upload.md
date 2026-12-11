@@ -69,3 +69,7 @@ Windows Notes 同源 ACE 门走到合并后端后，因 `/api/assets/v1/upload` 
 Windows 最小复现在真实 AV worker 和 `port 0` 会话中运行，raw 和 17 MiB multipart 均回 201 并逐字节落盘。同名请求回 409 且原文件完整，错误 MIME 回 415，暂存文件回收。现有普通 JSON 请求继续通过。原始输出 `windows-plan182-upload-multipart.log`。Linux 同一最小复现待执行。
 
 Windows Notes `565cb09` 的正式 ACE 复跑已解析上传，随后在 `/api/assets/v1/:aid/raw` 拒绝 `FileResponse`，仍为 1 过、2 败。验收需继续按 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 的原产品和严格资源合同推进。
+
+## Linux 复验
+
+结合 PLAN-183 和 PLAN-184，在同 Rust 版本的 Windows 与 Linux 运行同一上传用例。两端均验证真实 17 MiB multipart、raw 内容、201、409、415、冲突不写入及暂存清理，原零 TCP 调度保持。组合的 6 项用例全部通过。真实 Windows Notes 产品门越过 Upload 和 FileResponse 后进入标准库绑定，跟踪见 OS-062。
