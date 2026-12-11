@@ -4,7 +4,7 @@ status: executing
 feature_name: Notes 原生 Rust 前端生成修复
 author: [codex]
 created_at: 2026-12-10
-updated_at: 2026-12-11
+updated_at: 2026-12-12
 plan_revision: 1
 current_step: 5
 total_steps: 7
@@ -67,7 +67,7 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 - [x] T-02 · work · 字符串/JSON 内建及下标左值，AC-01。
 - [x] T-03 · work · 文本输入、Store payload 和已声明 record，AC-01/02。
 - [x] T-04 · work · API 记录、依赖、资源 wrapper 对接，AC-02。
-- [ ] T-05 · work · 双端最小复现、原生生成与同源产品门，AC-02。
+- [x] T-05 · work · 双端最小复现、原生生成与同源产品门，AC-02。
 - [ ] T-06 · review · 独立复核，AC-03。
 - [ ] T-07 · merge · 落地并回填 OS-062，AC-03。
 
@@ -94,3 +94,5 @@ Windows Vue 工厂生成和 ACE Upload 能力拆到实际的受检入口验证�
 Windows Vue 初轮冒烟 5 过、8 败。后台返回有效笔记，受检 App 模型中有 6 条，NavTree 对同一 Store 的模型仍为空。候选在受检组件元数据携带 Store 所属模块与名称。同一个 Store 的子件从根模型读取共享字段，并以原有事务提交修改，实例其他字段保持独立。
 
 正式 `07f7ee46` 生成器在 Windows 完成干净 Notes 生成与生产构建，原冒烟 13/13，强杀重开用例前后 2/2。对同一合成笔记再次保存从 revision 2 进入 3，中文、引号和换行保真。原生 ACE 资源支持仍影响 Windows 的另一条入口。上传见 [PLAN-182](182-ace-av-merged-upload.md)，现行具名阻断见 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)。
+
+2026-12-12 变基收口（`ui-181/auto-ui` 基于 `auto-ui/master@f24643a7` + 已合入 `PLAN-1329` 的 `auto-lang/master@8976c2d30c`，`Cargo.lock` 同步新增 1 行 `ace-foreign-contract` 依赖）：Windows 离线通过 `auto-ui-compiler --lib ui_gen::`（915 passed, 0 failed, 2 ignored，含 `ui_gen::rust` 103 passed）、`auto-ui-tools` 三项核心定向用例（`rust_ui_resolves_http_resource_identity_before_generating_wrappers`、`merged_api_preserves_authored_async_resource_and_its_companion`、`oversized_checked_sfc_publishes_and_repairs_its_factory` 全绿）及 `auto-ui-runtime --features ace-bridge` 编译；WSL2 `AutoOS-062-Linux` 通过 `auto-ui-compiler --lib ui_gen::rust`（103 passed, 0 failed, 2 ignored），`auto-ui-tools` 在 Linux 侧仍受 [PLAN-184](184-linux-av-runtime-platform-boundary.md) 待解决的 `auto-ui-runtime` Windows guest 边界阻断。
