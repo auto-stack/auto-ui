@@ -631,6 +631,35 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                 }
                 let photo_root = parse_photo_root_from_manifest(&pac_path, dir, &descriptor)?;
                 let back_api = auto_ace_config::config::resolve_back_api(dir);
+                let use_rust_backend = match descriptor
+                    .raw_props
+                    .iter()
+                    .rfind(|property| property.key == "desktop_api")
+                {
+                    Some(property) => match property.value.as_ref() {
+                        Some(auto_val::Value::Str(value)) if value.as_str() == "av" => false,
+                        _ => {
+                            return Err(format!(
+                                "desktop_api must be \"av\" in {} (line {})",
+                                pac_path.display(),
+                                property.line
+                            ));
+                        }
+                    },
+                    None => descriptor.runtime.api.as_deref() == Some("rust"),
+                };
+                if let Some(unsupported) = descriptor
+                    .unsupported
+                    .iter()
+                    .find(|item| item.key.as_deref() == Some("desktop_api"))
+                {
+                    return Err(format!(
+                        "invalid desktop_api declaration in {} (line {}): {}",
+                        pac_path.display(),
+                        unsupported.line,
+                        unsupported.raw
+                    ));
+                }
                 if back_api.is_none() {
                     if let Some(ext) = descriptor.external_backend.as_deref() {
                         return Err(format!(
@@ -644,7 +673,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                     project_root: Some(dir.clone()),
                     has_manifest: true,
                     has_sibling_units: siblings,
-                    rust_backend: descriptor.runtime.api.as_deref() == Some("rust")
+                    rust_backend: use_rust_backend
                         && descriptor.external_backend.is_none()
                         && back_api.is_some(),
                     back_api,
