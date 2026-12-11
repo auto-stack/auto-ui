@@ -5,8 +5,7 @@ use a2r_std::http::{
     upload_reject, upload_request_from_parts, UploadReceipt, UploadRequest, UploadSession,
 };
 use serde_json::Value;
-use std::sync::OnceLock;
-use tokio::runtime::{Builder, Runtime};
+use super::service_runtime;
 
 use super::super::{ProxyReply, ProxyRequest};
 
@@ -14,25 +13,6 @@ use super::super::{ProxyReply, ProxyRequest};
 pub(super) struct Uploads {
     next_handle: i32,
     current: Option<UploadCall>,
-}
-
-static UPLOAD_RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-
-fn upload_runtime() -> Result<&'static Runtime, String> {
-    UPLOAD_RUNTIME
-        .get_or_init(|| {
-            // Terminal cleanup scheduled by the executor must run even when
-            // this worker is idle and there are no more incoming requests.
-            let runtime = Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())?;
-            auto_web::http_upload_service::install_upload_executor_service();
-            Ok(runtime)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
 }
 
 struct UploadCall {
@@ -62,7 +42,7 @@ impl Uploads {
         if self.current.is_some() {
             return Err("ACE/AV upload request already active".into());
         }
-        upload_runtime()?;
+        service_runtime()?;
         let request_handle = self.allocate().ok_or("ACE/AV upload handles exhausted")?;
         let body = futures::stream::once(futures::future::ready(Ok(request.body.clone())));
         let request = upload_request_from_parts(
@@ -103,7 +83,7 @@ impl Uploads {
         let number = |key: &str| args.get(key)?.as_i64();
         let issued = self.allocate()?;
         let call = self.current.as_mut()?;
-        let runtime = upload_runtime().ok()?;
+        let runtime = service_runtime().ok()?;
         let receipt = match operation {
             "upload_receive" => {
                 if handle(args.get("req")?)? != call.request_handle {

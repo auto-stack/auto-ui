@@ -4,6 +4,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::OnceLock;
+use tokio::runtime::{Builder, Runtime};
 
 use ace_av_core::http_client::{HttpFailure, HttpProvider};
 use ace_core::source::cst::packages_age_grammar;
@@ -17,7 +19,30 @@ use serde_json::{json, Value};
 
 use super::{ProxyReply, ProxyRequest};
 
+mod files;
+pub(super) use files::serve_file;
 mod uploads;
+
+static SERVICE_RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+
+fn service_runtime() -> Result<&'static Runtime, String> {
+    SERVICE_RUNTIME
+        .get_or_init(|| {
+            // Terminal cleanup scheduled by the executor must run even when
+            // this worker is idle and there are no more incoming requests.
+            let runtime = Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            auto_web::http_upload_service::install_upload_executor_service();
+            Ok(runtime)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub(super) const FILE_RESPONSE: &str = "__DesktopAvFileResponse";
 
 pub(super) const UPLOAD_REQUEST: &str = "__DesktopAvUploadRequest";
 const UPLOAD_SESSION: &str = "__DesktopAvUploadSession";
@@ -25,6 +50,12 @@ const UPLOAD_RECEIPT: &str = "__DesktopAvUploadReceipt";
 
 type Operation = (&'static str, &'static str, &'static str, &'static str);
 const OPERATIONS: &[Operation] = &[
+    (
+        "http.file_response",
+        "file_response",
+        "root str, relative_path str, options str",
+        FILE_RESPONSE,
+    ),
     (
         "http.upload_receive",
         "upload_receive",
@@ -210,6 +241,7 @@ pub(super) fn adapt(
     source: &str,
     used: &mut BTreeSet<&'static str>,
     has_upload: bool,
+    has_file: bool,
 ) -> Result<String, String> {
     let hoisted = hoist_top_level_uses(source);
     let source = hoisted.as_str();
@@ -335,23 +367,22 @@ pub(super) fn adapt(
                 edits.push((*module_start..*module_end, MODULE.to_string()));
             }
         }
-        if has_upload {
-            let private_type = match token {
-                "UploadRequest" => Some(UPLOAD_REQUEST),
-                "UploadSession" => Some(UPLOAD_SESSION),
-                "UploadReceipt" => Some(UPLOAD_RECEIPT),
-                _ => None,
-            };
-            if let Some(private_type) = private_type {
-                let previous = index.checked_sub(1).and_then(|index| tokens.get(index));
-                if previous.is_some_and(|token| token.2 == "type") {
-                    return Err(format!("ACE/AV upload resource type {token} is reserved"));
-                }
-                imports.insert(private_type.to_string());
-                used.insert("upload_resources");
-                edits.push((start..end, private_type.to_string()));
-                continue;
+        let private_type = match token {
+            "UploadRequest" if has_upload => Some((UPLOAD_REQUEST, "upload_resources")),
+            "UploadSession" if has_upload => Some((UPLOAD_SESSION, "upload_resources")),
+            "UploadReceipt" if has_upload => Some((UPLOAD_RECEIPT, "upload_resources")),
+            "FileResponse" if has_file => Some((FILE_RESPONSE, "file_response")),
+            _ => None,
+        };
+        if let Some((private_type, operation)) = private_type {
+            let previous = index.checked_sub(1).and_then(|index| tokens.get(index));
+            if previous.is_some_and(|token| token.2 == "type") {
+                return Err(format!("ACE/AV resource type {token} is reserved"));
             }
+            imports.insert(private_type.to_string());
+            used.insert(operation);
+            edits.push((start..end, private_type.to_string()));
+            continue;
         }
         if token == "type"
             && tokens
@@ -409,7 +440,7 @@ pub(super) fn adapt(
         else {
             continue;
         };
-        if name.starts_with("upload_") && !has_upload {
+        if (name.starts_with("upload_") && !has_upload) || (name == "file_response" && !has_file) {
             continue;
         }
         if !callee.contains('.')
@@ -488,6 +519,9 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
             writeln!(source, "pub type {resource} {{ handle int }}\n").unwrap();
         }
     }
+    if used.contains("file_response") {
+        writeln!(source, "pub type {FILE_RESPONSE} {{ handle int }}\n").unwrap();
+    }
     if used.contains("sys_processes") {
         source.push_str(
             "pub type __DesktopAvProc {\n    pid int\n    name Str\n    cpu float\n    mem_mb int\n    disk_kbs float\n    net_kbs float\n    status Str\n    user Str\n}\n\n",
@@ -523,7 +557,7 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
                 .join(", ");
             format!("json.stringify({{{fields}}})")
         };
-        let conversion = if matches!(result, UPLOAD_SESSION | UPLOAD_RECEIPT) {
+        let conversion = if matches!(result, UPLOAD_SESSION | UPLOAD_RECEIPT | FILE_RESPONSE) {
             format!("let handle int = response\n    return {result} {{ handle: handle }}")
         } else {
             format!("let result {result} = response\n    return result")
@@ -549,6 +583,7 @@ pub(super) struct Host {
     next: u64,
     jobs: HashMap<u64, HostJob>,
     uploads: uploads::Uploads,
+    pub(super) files: files::Files,
 }
 
 impl Host {
@@ -584,6 +619,12 @@ impl HttpProvider for Host {
             Some((operation, args)) if operation.starts_with("upload_") => HostJob::Ready(
                 self.uploads
                     .dispatch(operation, &args)
+                    .map(|value| value.to_string())
+                    .ok_or_else(invalid_host_request),
+            ),
+            Some((operation, args)) if operation == "file_response" => HostJob::Ready(
+                self.files
+                    .create(&args)
                     .map(|value| value.to_string())
                     .ok_or_else(invalid_host_request),
             ),
