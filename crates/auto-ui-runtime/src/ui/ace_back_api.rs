@@ -853,6 +853,7 @@ fn write_binding(
     let name = &endpoint.fn_name;
     let unsupported = || format!("unsupported checked signature for `{name}`");
     let method = endpoint.method.as_str();
+    let void_post = method == "POST" && endpoint.response == ResponseKind::Void;
     // PLAN-1134（T-02/T-03）：服务端声明 `T`、`~T` 或 `Future<T>` 都生成
     // **同一个单层 `~T`** UI 客户端（调用方 `.wait`；旧 parser 把 `~T` 记成
     // `Future<T>` 拼写）。
@@ -869,7 +870,7 @@ fn write_binding(
     };
     if !identifier(name)
         || !matches!(method, "GET" | "POST" | "PUT" | "DELETE" | "PATCH")
-        || endpoint.response != ResponseKind::Json
+        || (endpoint.response != ResponseKind::Json && !void_post)
     {
         return Err(unsupported());
     }
@@ -987,8 +988,13 @@ fn write_binding(
     }) {
         return Err(unsupported());
     }
-    let result = JsonType::parse(response_decl, types).ok_or_else(unsupported)?;
-    result.record_names(records);
+    let result = if void_post {
+        None
+    } else {
+        let result = JsonType::parse(response_decl, types).ok_or_else(unsupported)?;
+        result.record_names(records);
+        Some(result)
+    };
     // PLAN-1146 (015 `search_notes(query str)`): a parameterised GET used to
     // append its JSON payload after `?`, which no real backend parses. The
     // parameters now travel as `?name=value&name=value`. The checked profile
@@ -1011,7 +1017,11 @@ fn write_binding(
     let fields = fields.join(", ");
     // PLAN-1134（T-02）：UI 客户端声明 `~T`——调用方显式 `.wait`，服务内部
     // 用原始声明类型。运行时值仍在客户端体内由 `Http` 车道挂起/续跑产出。
-    writeln!(source, "pub fn {name}({params}) ~{} {{", result.spelling()).unwrap();
+    if let Some(result) = &result {
+        writeln!(source, "pub fn {name}({params}) ~{} {{", result.spelling()).unwrap();
+    } else {
+        writeln!(source, "pub fn {name}({params}) {{").unwrap();
+    }
     writeln!(source, "    let url = {path}").unwrap();
     if !as_query {
         if fields.is_empty() {
@@ -1020,6 +1030,12 @@ fn write_binding(
             writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
         }
     }
+    let Some(result) = result else {
+        // An action endpoint can acknowledge an empty body. Its caller only
+        // needs to observe the HTTP operation and any transport failure.
+        writeln!(source, "    Http.post_json(url, payload)\n}}").unwrap();
+        return Ok(());
+    };
     let url = if as_query { "url" } else { "url + payload" };
     match method {
         "GET" => writeln!(source, "    let wire = Http.get_json({url})").unwrap(),
@@ -1161,6 +1177,18 @@ mod tests {
             .expect("supported checked signature");
         }
         out
+    }
+
+    #[test]
+    fn checked_post_without_response_dispatches_without_json_decoding() {
+        let out = bindings(
+            "#[api(method = \"POST\", path = \"/api/cancel\")]\npub fn cancel() {}",
+            &["cancel"],
+        );
+        assert_eq!(
+            out,
+            "pub fn cancel() {\n    let url = \"auto:back:/api/cancel\"\n    let payload = \"{}\"\n    Http.post_json(url, payload)\n}\n"
+        );
     }
 
     const META_API: &str = r#"
