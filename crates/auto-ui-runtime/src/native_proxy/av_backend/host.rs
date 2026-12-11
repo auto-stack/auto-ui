@@ -171,6 +171,9 @@ const OPERATIONS: &[Operation] = &[
     ("fs.dir_names", "dir_names", "path str", "List<str>"),
     ("fs.read_dir", "read_dir", "path str", "str"),
     ("fs.canonical", "canonical", "path str", "str"),
+    ("fs.join", "file_join", "path str, child str", "str"),
+    ("fs.parent", "file_parent", "path str", "str"),
+    ("fs.ext", "file_ext", "path str", "str"),
     ("fs.mtime", "mtime", "path str", "int"),
     ("fs.is_dir", "is_dir", "path str", "bool"),
     ("fs.create_dir", "create_dir", "path str", "int"),
@@ -865,6 +868,9 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
             json!(serde_json::to_string(&names).ok()?)
         }
         "canonical" => json!(canonical_file_path(text("path")?)),
+        "file_join" => json!(Path::new(text("path")?).join(text("child")?).to_string_lossy()),
+        "file_parent" => json!(Path::new(text("path")?).parent().map(Path::to_string_lossy).unwrap_or_default()),
+        "file_ext" => json!(Path::new(text("path")?).extension().map(|part| part.to_string_lossy()).unwrap_or_default()),
         "mtime" => json!(std::fs::metadata(text("path")?)
             .and_then(|metadata| metadata.modified())
             .ok()
