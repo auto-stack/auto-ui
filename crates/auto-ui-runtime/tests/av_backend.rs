@@ -488,3 +488,32 @@ pub fn guard(n int) int {
         );
     }
 }
+
+#[test]
+fn merged_av_list_types_keep_contextual_text_parameter() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(&api, r#"
+fn split(tag str) List<str> {
+    var entries List<str> = List<str>.new([])
+    entries.push(tag)
+    entries.push("fixed")
+    return entries
+}
+fn count(entries List<str>) int {
+    return entries.len()
+}
+#[api(method = "GET", path = "/api/list")]
+pub fn list_count(label str) int {
+    return count(split(label))
+}
+"#).unwrap();
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "av-list-types".into(),
+        back_entry: api,
+    }).expect("checked in-process AV worker");
+    assert_eq!(
+        native_json_for_tests(&session, "auto.http.get-json.v1", "/api/list?label=tag", None).unwrap(),
+        "2"
+    );
+}
