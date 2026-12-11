@@ -137,13 +137,7 @@ fn handle_external_bridge_request(
     call: fn(&str, &str) -> Result<String, String>,
     fallback: Option<&Backend>,
 ) -> ProxyReply {
-    let matched = routes.iter().find_map(|route| {
-        route_matches_method(route, &request.method)
-            .then(|| match_path(&route.path, &request.path))
-            .flatten()
-            .map(|path| (route, path))
-    });
-    let (fn_name, args) = if let Some((route, path)) = matched {
+    let (fn_name, args) = if let Some((_, route, path)) = match_route(routes, request) {
         if matches!(route.response, ResponseKind::Upload | ResponseKind::File) {
             return fallback.map_or_else(
                 || ProxyReply::json(501, error_json("no in-process resource adapter")),
@@ -278,13 +272,7 @@ impl Backend {
     }
 
     fn handle(&self, request: &ProxyRequest) -> ProxyReply {
-        let matched = self.routes.iter().enumerate().find_map(|(index, route)| {
-            route_matches_method(route, &request.method)
-                .then(|| match_path(&route.path, &request.path))
-                .flatten()
-                .map(|path| (index, route, path))
-        });
-        let Some((index, route, path)) = matched else {
+        let Some((index, route, path)) = match_route(&self.routes, request) else {
             return ProxyReply::json(404, error_json("unknown backend route"));
         };
         if route.response == ResponseKind::Stream {
@@ -652,11 +640,24 @@ fn write_handler(
     Ok(())
 }
 
-fn route_matches_method(route: &EndpointContract, method: &str) -> bool {
-    route.method.eq_ignore_ascii_case(method)
-        || (route.response == ResponseKind::File
-            && route.method == "GET"
-            && method.eq_ignore_ascii_case("HEAD"))
+fn match_route<'a>(
+    routes: &'a [EndpointContract],
+    request: &ProxyRequest,
+) -> Option<(usize, &'a EndpointContract, Map<String, Value>)> {
+    let find = |matches_method: &dyn Fn(&EndpointContract) -> bool| {
+        routes.iter().enumerate().find_map(|(index, route)| {
+            matches_method(route)
+                .then(|| match_path(&route.path, &request.path))
+                .flatten()
+                .map(|path| (index, route, path))
+        })
+    };
+    find(&|route| route.method.eq_ignore_ascii_case(&request.method)).or_else(|| {
+        if !request.method.eq_ignore_ascii_case("HEAD") {
+            return None;
+        }
+        find(&|route| route.response == ResponseKind::File && route.method == "GET")
+    })
 }
 
 fn match_path(pattern: &str, path: &str) -> Option<Map<String, Value>> {
