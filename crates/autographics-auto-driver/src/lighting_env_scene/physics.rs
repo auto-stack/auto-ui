@@ -547,27 +547,7 @@ impl LightingEnvSession {
             .physics
             .as_ref()
             .ok_or("physics.world: no active physics")?;
-        let mut commands = Vec::new();
-        if let Some((name, _)) = physics.characters.first_key_value() {
-            let forward = self.current.camera.target - self.current.camera.eye;
-            let forward = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
-            let right = forward.cross(Vec3::Y);
-            let velocity =
-                (forward * input.forward + right * input.strafe).clamp_length_max(1.0) * 4.0;
-            commands.push(PhysicsCommand::CharacterMove {
-                id: name.clone(),
-                velocity: velocity.to_array(),
-                jump: input.jump,
-            });
-        }
-        if let Some((name, _)) = physics.vehicles.first_key_value() {
-            commands.push(PhysicsCommand::VehicleDrive {
-                id: name.clone(),
-                throttle: input.forward,
-                steer: input.strafe,
-                brake: f32::from(u8::from(input.brake)),
-            });
-        }
+        let commands = physics.input_commands(&self.current.camera, input);
         self.step_physics(runtime, seconds, camera, &commands, None)
     }
 
@@ -609,6 +589,17 @@ impl LightingEnvSession {
         commands: &[PhysicsCommand],
         dispatch: Option<Box<Dispatch<'_>>>,
     ) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                super::wave2::Wave2Input {
+                    seconds,
+                    camera,
+                    physics: commands,
+                    ..Default::default()
+                },
+            );
+        }
         let generation = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("physics.step: invalid elapsed duration".into());
@@ -624,125 +615,204 @@ impl LightingEnvSession {
             .as_mut()
             .ok_or("physics.world: no active physics")?;
         let operation = || {
-            let fixed_dt = f64::from(physical.world.fixed_dt());
-            let starting_tick = physical.world.tick();
-            let time_varying = self.current.time_varying;
-            let animated_bodies = time_varying
-                && physical.authored.iter().any(|binding| {
-                    self.current
-                        .physics_visuals
-                        .get(&binding.visual)
-                        .is_some_and(|row| row.instanced)
-                });
-            let project = |tick: u64| {
-                project_interaction(
-                    profile,
-                    self.session.compiled(),
-                    (tick > 0).then_some((tick as f64 * fixed_dt) as f32),
-                    self.project_root.as_deref(),
-                    self.pixels,
-                    self.default_eye,
-                    self.default_vp,
-                    Some(&self.current),
-                )
-            };
-            let authored = &physical.authored;
-            let mut poses: Vec<_> = authored.iter().map(|binding| binding.pose).collect();
-            let (first_projection, initial_changes) = match (event_session, dispatch) {
-                (Some(events), Some(dispatch)) => {
-                    dispatch(events, &limits)?;
-                    let frame = project(starting_tick)?;
-                    let changes = authored_changes(authored, &mut poses, &frame)?;
-                    (Some((starting_tick, frame)), changes)
-                }
-                _ => (None, Vec::new()),
-            };
-            let mut result = None;
-            let step = physical
-                .world
-                .advance_with_substeps(
-                    seconds,
-                    (first_projection, poses),
-                    |world| {
-                        for (index, pose) in initial_changes {
-                            world.teleport(&authored[index].body, pose)?;
-                        }
-                        for command in commands {
-                            apply_command(
-                                world,
-                                &physical.characters,
-                                &physical.vehicles,
-                                command,
-                            )?;
-                        }
-                        Ok(())
-                    },
-                    |world, (projection, poses), tick, fixed_events| {
-                        let resident = event_session.filter(|_| !fixed_events.is_empty());
-                        if let Some(events) = resident {
-                            for event in fixed_events {
-                                events.physics_event(
-                                    message(event.kind),
-                                    &body_ref(&event.first),
-                                    &body_ref(&event.second),
-                                    &limits,
-                                )?;
+            let mut dispatch = dispatch;
+            physical.advance(
+                &self.current,
+                seconds,
+                commands,
+                |time, observation| {
+                    let should_project = match observation {
+                        PhysicsObservation::Before => {
+                            if let (Some(events), Some(dispatch)) = (event_session, dispatch.take())
+                            {
+                                dispatch(events, &limits)?;
+                                true
+                            } else {
+                                false
                             }
                         }
-                        if resident.is_some() || animated_bodies {
-                            let frame = project(tick)?;
-                            for (index, pose) in authored_changes(authored, poses, &frame)? {
-                                world
-                                    .teleport(&authored[index].body, pose)
-                                    .map_err(|error| error.to_string())?;
+                        PhysicsObservation::Fixed(fixed_events, animated) => {
+                            if let Some(events) = event_session {
+                                for event in fixed_events {
+                                    events.physics_event(
+                                        message(event.kind),
+                                        &body_ref(&event.first),
+                                        &body_ref(&event.second),
+                                        &limits,
+                                    )?;
+                                }
                             }
-                            *projection = Some((tick, frame));
+                            animated || (event_session.is_some() && !fixed_events.is_empty())
                         }
-                        Ok(())
-                    },
-                    |world, step, (projection, poses)| {
-                        let mut candidate = match projection {
-                            Some((tick, frame)) if !time_varying || tick == step.tick => frame,
-                            _ if time_varying && step.substeps > 0 => project(step.tick)?,
-                            _ => self.current.clone(),
-                        };
-                        synchronize(
-                            world,
-                            &physical.bodies,
-                            &physical.body_by_visual,
-                            &physical.vehicles,
-                            &mut candidate,
-                        )?;
-                        candidate.advance_camera(&self.current, camera, seconds)?;
-                        let uploads = publish(runtime, self.surface, &candidate)?;
-                        result = Some((candidate, uploads, poses));
-                        Ok(())
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-            let (candidate, uploads, poses) =
-                result.ok_or("physics.publish: missing projected frame")?;
-            Ok((step, candidate, uploads, poses))
+                        PhysicsObservation::Final => true,
+                    };
+                    if !should_project {
+                        return Ok(None);
+                    }
+                    project_interaction(
+                        profile,
+                        self.session.compiled(),
+                        time,
+                        self.project_root.as_deref(),
+                        self.pixels,
+                        self.default_eye,
+                        self.default_vp,
+                        Some(&self.current),
+                    )
+                    .map(Some)
+                },
+                |candidate| {
+                    candidate.advance_camera(&self.current, camera, seconds)?;
+                    publish(runtime, self.surface, candidate)
+                },
+            )
         };
-        let (step, candidate, uploads, poses) = match event_session {
+        let (candidate, uploads) = match event_session {
             Some(events) => events.transaction(&limits, operation),
             None => operation(),
         }?;
-        for (binding, pose) in physical.authored.iter_mut().zip(poses) {
-            binding.pose = pose;
-        }
-        for event in &step.events {
-            if physical.events.len() == EVENT_HISTORY_LIMIT {
-                physical.events.pop_front();
-            }
-            physical.events.push_back(event_witness(event));
-            physical.total_events += 1;
-        }
         self.current = candidate;
-        self.elapsed = (step.tick as f64 * f64::from(physical.world.fixed_dt())) as f32;
+        self.elapsed = physical.elapsed();
         self.generation = generation;
         self.mesh_uploads += uploads;
         Ok(())
+    }
+}
+
+pub(super) enum PhysicsObservation<'a> {
+    Before,
+    Fixed(&'a [PhysicsEvent], bool),
+    Final,
+}
+
+impl PhysicsScene {
+    pub(super) fn input_commands(
+        &self,
+        camera: &agp::render3d::Camera3d,
+        input: PhysicsInput,
+    ) -> Vec<PhysicsCommand> {
+        let mut commands = Vec::new();
+        if let Some((name, _)) = self.characters.first_key_value() {
+            let forward = camera.target - camera.eye;
+            let forward = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
+            let right = forward.cross(Vec3::Y);
+            let velocity =
+                (forward * input.forward + right * input.strafe).clamp_length_max(1.0) * 4.0;
+            commands.push(PhysicsCommand::CharacterMove {
+                id: name.clone(),
+                velocity: velocity.to_array(),
+                jump: input.jump,
+            });
+        }
+        if let Some((name, _)) = self.vehicles.first_key_value() {
+            commands.push(PhysicsCommand::VehicleDrive {
+                id: name.clone(),
+                throttle: input.forward,
+                steer: input.strafe,
+                brake: f32::from(u8::from(input.brake)),
+            });
+        }
+        commands
+    }
+
+    pub(super) fn elapsed(&self) -> f32 {
+        (self.world.tick() as f64 * f64::from(self.world.fixed_dt())) as f32
+    }
+
+    pub(super) fn advance<T>(
+        &mut self,
+        current: &ProjectedLightingEnv,
+        seconds: f32,
+        commands: &[PhysicsCommand],
+        mut observe: impl FnMut(
+            Option<f32>,
+            PhysicsObservation<'_>,
+        ) -> Result<Option<ProjectedLightingEnv>, String>,
+        finish: impl FnOnce(&mut ProjectedLightingEnv) -> Result<T, String>,
+    ) -> Result<(ProjectedLightingEnv, T), String> {
+        let fixed_dt = f64::from(self.world.fixed_dt());
+        let starting_tick = self.world.tick();
+        let time = |tick: u64| (tick > 0).then_some((tick as f64 * fixed_dt) as f32);
+        let time_varying = current.time_varying;
+        let authored = &self.authored;
+        let animated_bodies = time_varying
+            && authored.iter().any(|binding| {
+                current
+                    .physics_visuals
+                    .get(&binding.visual)
+                    .is_some_and(|row| row.instanced)
+            });
+        let mut poses: Vec<_> = authored.iter().map(|binding| binding.pose).collect();
+        let first = observe(time(starting_tick), PhysicsObservation::Before)?;
+        let initial_changes = first
+            .as_ref()
+            .map(|frame| authored_changes(authored, &mut poses, frame))
+            .transpose()?
+            .unwrap_or_default();
+        let observe = std::cell::RefCell::new(observe);
+        let mut result = None;
+        let step = self
+            .world
+            .advance_with_substeps(
+                seconds,
+                (first.map(|frame| (starting_tick, frame)), poses),
+                |world| {
+                    for (index, pose) in initial_changes {
+                        world.teleport(&authored[index].body, pose)?;
+                    }
+                    for command in commands {
+                        apply_command(world, &self.characters, &self.vehicles, command)?;
+                    }
+                    Ok(())
+                },
+                |world, (projection, poses), tick, fixed_events| {
+                    if let Some(frame) = (observe.borrow_mut())(
+                        time(tick),
+                        PhysicsObservation::Fixed(fixed_events, animated_bodies),
+                    )? {
+                        for (index, pose) in authored_changes(authored, poses, &frame)? {
+                            world
+                                .teleport(&authored[index].body, pose)
+                                .map_err(|error| error.to_string())?;
+                        }
+                        *projection = Some((tick, frame));
+                    }
+                    Ok(())
+                },
+                |world, step, (projection, poses)| {
+                    let mut candidate = match projection {
+                        Some((tick, frame)) if !time_varying || tick == step.tick => frame,
+                        _ if time_varying && step.substeps > 0 => {
+                            (observe.borrow_mut())(time(step.tick), PhysicsObservation::Final)?
+                                .ok_or("physics.publish: missing final projection")?
+                        }
+                        _ => current.clone(),
+                    };
+                    synchronize(
+                        world,
+                        &self.bodies,
+                        &self.body_by_visual,
+                        &self.vehicles,
+                        &mut candidate,
+                    )?;
+                    let value = finish(&mut candidate)?;
+                    result = Some((candidate, value, poses));
+                    Ok(())
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        let (candidate, value, poses) = result.ok_or("physics.publish: missing projected frame")?;
+        for (binding, pose) in self.authored.iter_mut().zip(poses) {
+            binding.pose = pose;
+        }
+        for event in &step.events {
+            if self.events.len() == EVENT_HISTORY_LIMIT {
+                self.events.pop_front();
+            }
+            self.events.push_back(event_witness(event));
+            self.total_events += 1;
+        }
+        Ok((candidate, value))
     }
 }
 
@@ -899,7 +969,7 @@ fn single_id(name: String) -> BodyId {
     }
 }
 
-fn body_ref(body: &BodyId) -> PhysicsBodyRef {
+pub(super) fn body_ref(body: &BodyId) -> PhysicsBodyRef {
     PhysicsBodyRef {
         name: body.name.clone(),
         instance: body.instance,
@@ -920,7 +990,7 @@ fn pose_witness(transform: Transform) -> PoseWitness {
     }
 }
 
-fn message(kind: PhysicsEventKind) -> PhysicsMessage {
+pub(super) fn message(kind: PhysicsEventKind) -> PhysicsMessage {
     match kind {
         PhysicsEventKind::CollisionStart => PhysicsMessage::CollisionStart,
         PhysicsEventKind::CollisionEnd => PhysicsMessage::CollisionEnd,

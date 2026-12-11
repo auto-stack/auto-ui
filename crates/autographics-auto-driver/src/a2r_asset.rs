@@ -22,6 +22,7 @@ use std::sync::Arc;
 use ace_av::age_gfx::AgeGfxHost;
 use ace_av::age_package::project_scene_asset_rows;
 use ace_core::source::age_h0::LegacyWidgetAlias;
+use ace_core::source::age_package::w2::{self, SceneEventArg};
 use ace_core::source::age_package::{
     compile_age_package, compile_age_package_event_program_with_node, hierarchy_scene_read_name,
     AgePackageDescription, AgeSceneElement, AgeTileMapCamera, AgeViewExit,
@@ -82,6 +83,10 @@ pub struct A2rEntry {
     pub kind: String,
     pub msg: Option<String>,
     pub params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payload: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -201,6 +206,59 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn validate_wave2_receipt(
+    receipt: &A2rReceipt,
+    sources: &[(String, String)],
+    entry: &str,
+) -> Result<(), String> {
+    let source = sources.iter().find(|(id, _)| id == entry);
+    if receipt.module.file != format!("{}.a2rmod.dll", entry_stem(entry))
+        || receipt.module.producer != "ace-a2x-rust"
+        || source.is_none_or(|(_, src)| sha256_hex(src.as_bytes()) != receipt.source_sha256)
+        || receipt.units.len() != sources.len()
+        || receipt
+            .units
+            .iter()
+            .map(|unit| &unit.key)
+            .collect::<BTreeSet<_>>()
+            .len()
+            != sources.len()
+    {
+        return Err("a2r.module.mismatch: invalid Wave 2 source or module identity".into());
+    }
+    for (ordinal, entry) in receipt.entries.iter().enumerate() {
+        let packed =
+            entry.msg.as_deref().is_some_and(w2::is_scene_event) && !entry.payload.is_empty();
+        let expected = match entry.kind.as_str() {
+            "init" => "a2r.init.v1".into(),
+            "seed" => "a2r.seed.v1".into(),
+            "handler" if packed => format!("a2r.w2.call.{ordinal}.v1"),
+            "handler" => format!("a2r.call.{ordinal}.v1"),
+            "text" => format!("a2r.text.{ordinal}.v1"),
+            _ => {
+                return Err(format!(
+                    "a2r.module.mismatch: invalid Wave 2 entry kind {ordinal}"
+                ))
+            }
+        };
+        if entry.ordinal as usize != ordinal
+            || entry.symbol != expected
+            || (entry.kind == "handler" && entry.result != ["i32"])
+            || (packed
+                && (entry.params != ["i64", "i32"]
+                    || !entry
+                        .msg
+                        .as_deref()
+                        .is_some_and(|msg| w2::matches_event_payload(msg, &entry.payload))))
+        {
+            return Err(format!(
+                "a2r.module.mismatch: invalid Wave 2 frame {ordinal}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn caps_for(profile: AssetProfile, has_hook: bool) -> Vec<String> {
@@ -478,13 +536,17 @@ impl A2rAssetModule {
             Vec::new()
         };
         let camera_refs: Vec<&str> = camera_owned.iter().map(String::as_str).collect();
-        let assembled = ace_a2x_rust::assemble_event_program_module_with_exports(
-            &program,
-            &source_sha,
-            &input_hash,
-            compiler.hook.as_deref(),
-            &camera_refs,
-        )
+        let assembled = if profile == AssetProfile::Wave2 {
+            ace_a2x_rust::assemble_wave2_event_program_module(&program, &source_sha, &input_hash)
+        } else {
+            ace_a2x_rust::assemble_event_program_module_with_exports(
+                &program,
+                &source_sha,
+                &input_hash,
+                compiler.hook.as_deref(),
+                &camera_refs,
+            )
+        }
         .map_err(|reject| format!("a2r module: {reject:?}"))?;
         let stem = entry_stem(entry);
         let rs_path = output.join(format!("{stem}.a2rmod.rs"));
@@ -532,6 +594,16 @@ impl A2rAssetModule {
                     kind: e.kind.as_str().to_string(),
                     msg: e.msg.clone(),
                     params: e.params.clone(),
+                    result: if profile == AssetProfile::Wave2 {
+                        e.result.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    payload: if profile == AssetProfile::Wave2 {
+                        e.payload.clone()
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
             cells: assembled
@@ -621,6 +693,9 @@ impl A2rAssetModule {
         if receipt.abi != MODULE_ABI {
             return Err(format!("a2r.module.mismatch: abi `{}`", receipt.abi));
         }
+        if profile == AssetProfile::Wave2 {
+            validate_wave2_receipt(&receipt, &sources, entry)?;
+        }
         let bytes =
             std::fs::read(directory.join(&receipt.module.file)).map_err(|e| e.to_string())?;
         if sha256_hex(&bytes) != receipt.module.sha256 {
@@ -664,6 +739,8 @@ impl A2rAssetModule {
                 return Err("a2r.module.mismatch: prebuilt A2R asset manifest does not match the module".into());
             }
             Some(manifest)
+        } else if profile == AssetProfile::Wave2 {
+            return Err("a2r.module.mismatch: missing Wave 2 asset manifest".into());
         } else {
             None
         };
@@ -686,6 +763,39 @@ impl A2rAssetModule {
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
         .description;
+        if profile == AssetProfile::Wave2 {
+            let view = description
+                .components
+                .iter()
+                .find(|component| {
+                    component.module == description.entry
+                        && component.exits.contains(&AgeViewExit::View3d)
+                })
+                .ok_or("a2r.module.mismatch: missing Wave 2 root")?;
+            let (program, input_hash) =
+                module_program(&units, entry, Some(&view.name), profile, false)?;
+            let frames = receipt
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == "handler");
+            if receipt.input_hash != input_hash
+                || frames.clone().count() != program.handlers.len()
+                || !frames.zip(program.handlers).all(|(frame, handler)| {
+                    frame.msg.as_deref() == Some(&handler.msg)
+                        && if w2::is_scene_event(&handler.msg) && !handler.payload.is_empty() {
+                            w2::matches_event_payload(&handler.msg, &handler.payload)
+                                && w2::matches_event_payload(&handler.msg, &frame.payload)
+                        } else {
+                            handler.payload.is_empty() == frame.payload.is_empty()
+                                && (!handler.payload.is_empty() || frame.params.is_empty())
+                        }
+                })
+            {
+                return Err(
+                    "a2r.module.mismatch: Wave 2 handler layout differs from checked source".into(),
+                );
+            }
+        }
         Ok(Rc::new(Self {
             sources,
             entry: entry.to_string(),
@@ -934,7 +1044,7 @@ impl A2rAssetGuest {
             .ok_or("a2r module: bad file name")?;
         let mut origins = BTreeMap::new();
         for resource in &module.description.resources {
-            if Some(resource.op.as_str()) == module.profile.resource_symbol() {
+            if module.profile.admits_resource(&resource.op) {
                 if let (Some(path), Some(span)) = (&resource.symbol, resource.path_span) {
                     origins.insert(
                         path.clone(),
@@ -944,7 +1054,10 @@ impl A2rAssetGuest {
             }
         }
         let mut animated_paths = BTreeSet::new();
-        if matches!(module.profile, AssetProfile::Clips) {
+        if module.profile == AssetProfile::Wave2 {
+            animated_paths = crate::ac_asset::wave2_deform_paths(&module.description)
+                .map_err(|error| error.to_string())?;
+        } else if matches!(module.profile, AssetProfile::Clips) {
             if let Some((index, component)) =
                 module
                     .description
@@ -994,6 +1107,12 @@ impl A2rAssetGuest {
         ));
         std::fs::copy(&source, &copy).map_err(|e| e.to_string())?;
         let mut copy_guard = CopyCleanup(Some(copy.clone()));
+        if module.profile == AssetProfile::Wave2 {
+            let bytes = std::fs::read(&copy).map_err(|error| error.to_string())?;
+            if sha256_hex(&bytes) != module.receipt.module.sha256 {
+                return Err("a2r.module.mismatch: Wave 2 module changed before loading".into());
+            }
+        }
         let library = Some(
             unsafe { libloading::Library::new(&copy) }
                 .map_err(|e| format!("a2r module: load {}: {e}", copy.display()))?,
@@ -1190,6 +1309,56 @@ impl A2rAssetGuest {
                 .map_err(|e| map_error(format!("A2R handler `{message}`: {e}")))?
         };
         let status = call();
+        if let Some(failure) = self.host.borrow_mut().failure.take() {
+            return Err(failure);
+        }
+        if status != 0 {
+            return Err(map_error(format!(
+                "A2R handler `{message}` failed with status {status}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn dispatch_scene_event(
+        &mut self,
+        message: &str,
+        args: &[SceneEventArg<'_>],
+    ) -> Result<(), MapError> {
+        let entry = self
+            .module
+            .receipt
+            .entries
+            .iter()
+            .find(|entry| entry.kind == "handler" && entry.msg.as_deref() == Some(message))
+            .ok_or_else(|| map_error(format!("unknown A2R Wave 2 scene message {message:?}")))?;
+        if entry.params.is_empty() {
+            return self.dispatch_message(message);
+        }
+        if self.module.profile != AssetProfile::Wave2
+            || !w2::matches_event_payload(message, &entry.payload)
+            || entry.symbol != format!("a2r.w2.call.{}.v1", entry.ordinal)
+            || entry.params != ["i64", "i32"]
+        {
+            return Err(map_error(format!(
+                "invalid A2R Wave 2 scene message {message:?}"
+            )));
+        }
+        let library = self
+            .library
+            .as_ref()
+            .ok_or_else(|| map_error("a2r guest is closed"))?;
+        // The Wave 2 receipt verifies the export and its pointer/count frame.
+        let call: unsafe extern "C" fn(*const i64, i32) -> i32 = unsafe {
+            *library
+                .get(entry.symbol.as_bytes())
+                .map_err(|error| map_error(format!("A2R handler `{message}`: {error}")))?
+        };
+        let status = w2::with_event_words(message, args, |words| {
+            // The borrowed UTF-8 and the packed words live through the call.
+            unsafe { call(words.as_ptr(), words.len() as i32) }
+        })
+        .map_err(map_error)?;
         if let Some(failure) = self.host.borrow_mut().failure.take() {
             return Err(failure);
         }

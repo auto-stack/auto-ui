@@ -47,6 +47,7 @@ use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 mod interaction;
 mod physics;
 mod effects;
+mod wave2;
 
 use effects::{EffectsProjection, EffectsScene};
 pub use effects::EffectsWitness;
@@ -55,6 +56,8 @@ use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
 pub use physics::{PhysicsInput, PhysicsWitness};
 use physics::{PhysicsScene, VisualRow};
+#[cfg(windows)]
+pub use wave2::Wave2Module;
 
 #[derive(Clone)]
 struct ProjectedLightingEnv {
@@ -127,6 +130,7 @@ pub struct LightingEnvSession {
     interaction: Option<InteractionProfile>,
     physics: Option<PhysicsScene>,
     effects: Option<EffectsScene>,
+    wave2: Option<wave2::SessionState>,
 }
 
 impl PreparedLightingEnv {
@@ -461,6 +465,13 @@ impl PreparedLightingEnv {
             current,
             interaction,
         } = self;
+        let mut current = current;
+        let (wave2, physics, effects) = wave2::initialize(
+            &session,
+            interaction.as_ref(),
+            &mut current,
+            project_root.as_deref(),
+        )?;
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
 
@@ -528,8 +539,9 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction,
-            physics: None,
-            effects: None,
+            physics,
+            effects,
+            wave2,
         })
     }
 }
@@ -698,6 +710,18 @@ impl LightingEnvSession {
     }
 
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        if self.wave2.is_some() {
+            if matches!(message, "Restart" | ".Restart") {
+                return self.reset_wave2(runtime);
+            }
+            return self.step_wave2(
+                runtime,
+                wave2::Wave2Input {
+                    messages: &[message],
+                    ..Default::default()
+                },
+            );
+        }
         if self.physics.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_physics(runtime);
         }
@@ -781,6 +805,16 @@ impl LightingEnvSession {
     ) -> Result<(), String> {
         if messages.is_empty() {
             return self.tick(runtime, seconds);
+        }
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                wave2::Wave2Input {
+                    messages,
+                    seconds,
+                    ..Default::default()
+                },
+            );
         }
         if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
             return self.dispatch_interaction(runtime, seconds, |events, limits| {
@@ -990,6 +1024,9 @@ impl LightingEnvSession {
 
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.reset_wave2(runtime);
+        }
         if self.physics.is_some() {
             return self.reset_physics(runtime);
         }
@@ -1013,6 +1050,9 @@ impl LightingEnvSession {
         pixels: [f32; 2],
         default_vp: Mat4,
     ) -> Result<ProjectedLightingEnv, String> {
+        if self.wave2.is_some() {
+            return self.project_wave2(time_override, pixels, default_vp);
+        }
         if let Some(profile) = &self.interaction {
             return project_interaction(
                 profile, self.session.compiled(), time_override, self.project_root.as_deref(),
@@ -1061,6 +1101,16 @@ impl LightingEnvSession {
         seconds: f32,
         input: CameraControlInput,
     ) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                wave2::Wave2Input {
+                    seconds,
+                    camera: input,
+                    ..Default::default()
+                },
+            );
+        }
         if self.physics.is_some() {
             return self.step_physics(runtime, seconds, input, &[], None);
         }
@@ -1391,7 +1441,7 @@ fn project_interaction(
     let limits = ExecLimits::default();
     let index = profile.component;
     let description = &compiled.description;
-    let (observed, mut assets) = if let Some(events) = &profile.events {
+    let (observed, assets) = if let Some(events) = &profile.events {
         (
             events.project(description, index, time, &limits)?,
             project_interaction_models(description, index, |row, attr, axis| {
@@ -1404,10 +1454,34 @@ fn project_interaction(
             observe_interaction_models(compiled, index, &limits)?,
         )
     };
-    let observed = observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
-    let has_physics = description.components[index].scene.iter().any(|row| {
-        matches!(row.element, ace_core::source::age_package::AgeSceneElement::Physics3d(_))
-    });
+    build_interaction(
+        compiled,
+        index,
+        observed,
+        assets,
+        root,
+        pixels,
+        default_eye,
+        default_vp,
+        previous,
+    )
+}
+
+fn build_interaction(
+    compiled: &AgePackageCompilation,
+    index: usize,
+    observed: Option<ObservedLightingEnvScene>,
+    mut assets: Vec<ObservedInteractionModel3d>,
+    root: Option<&Path>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+    previous: Option<&ProjectedLightingEnv>,
+) -> Result<ProjectedLightingEnv, String> {
+    let description = &compiled.description;
+    let observed =
+        observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
+    let has_physics = wave2::has_physics(compiled, index);
     let effects = project_effects3d(description, index).map(|description| {
         let mut model_rows = Vec::new();
         assets.retain(|row| {

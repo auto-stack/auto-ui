@@ -338,7 +338,7 @@ impl EffectsScene {
         Ok(())
     }
 
-    fn advance(&mut self, seconds: f32) -> Result<(), String> {
+    pub(super) fn advance(&mut self, seconds: f32) -> Result<(), String> {
         for emitter in self.emitters.values_mut() {
             emitter
                 .state
@@ -358,7 +358,7 @@ impl EffectsScene {
         Ok(())
     }
 
-    fn command(&mut self, command: &EffectsCommand) -> Result<(), String> {
+    pub(super) fn command(&mut self, command: &EffectsCommand) -> Result<(), String> {
         match command {
             EffectsCommand::EmitBurst { id, count } => self
                 .emitter(id)?
@@ -654,6 +654,17 @@ impl LightingEnvSession {
         command: Option<&EffectsCommand>,
         dispatch: Option<Box<Dispatch<'_>>>,
     ) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                super::wave2::Wave2Input {
+                    seconds,
+                    camera: input,
+                    effects: command,
+                    ..Default::default()
+                },
+            );
+        }
         let next = self.next_generation(runtime)?;
         let elapsed = self.elapsed + seconds;
         if !seconds.is_finite() || seconds < 0.0 || !elapsed.is_finite() {

@@ -1,6 +1,6 @@
-//! Interactive desktop 3D game window and composited HUD player for AGE Wave 1 scenes.
+//! Interactive desktop 3D game window and composited HUD player for AGE scenes.
 //!
-//! Renders `--postfx`, `--lighting-env`, or `--instancing` Auto 3D projects into a live
+//! Renders Auto 3D projects into a live
 //! resizable `winit` desktop window over `SurfaceRuntime` + `WindowTarget` + `IcedSurface`
 //! (transparent HUD composited via `PortalQuadPipeline`), and also supports headless
 //! `--smoke-frames` verification without claiming OS window focus.
@@ -22,8 +22,10 @@ use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::target::OffscreenTarget;
 use agp::renderer::{GpuDevice, WindowTarget};
 #[cfg(windows)]
-use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
-use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PhysicsInput, PointerPhase3d};
+use autographics_auto_driver::lighting_env_scene::Wave2Module;
+use autographics_auto_driver::lighting_env_scene::{
+    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
+};
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
@@ -50,11 +52,15 @@ enum SceneProfile {
     InteractionCamera,
     Physics,
     Effects,
+    Wave2,
 }
 
 impl SceneProfile {
     fn uses_interaction(self) -> bool {
-        matches!(self, Self::InteractionCamera | Self::Physics | Self::Effects)
+        matches!(
+            self,
+            Self::InteractionCamera | Self::Physics | Self::Effects | Self::Wave2
+        )
     }
 }
 
@@ -1385,7 +1391,8 @@ fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
         "interaction-camera" => Ok(SceneProfile::InteractionCamera),
         "physics" => Ok(SceneProfile::Physics),
         "particles-skinning" => Ok(SceneProfile::Effects),
-        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning)")),
+        "wave2" => Ok(SceneProfile::Wave2),
+        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning|wave2)")),
     }
 }
 
@@ -1445,7 +1452,7 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
 
     let has_explicit_project = args
         .first()
@@ -1504,6 +1511,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--interaction-camera" => profile = SceneProfile::InteractionCamera,
             "--physics" => profile = SceneProfile::Physics,
             "--particles-skinning" => profile = SceneProfile::Effects,
+            "--wave2" => profile = SceneProfile::Wave2,
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
@@ -1614,32 +1622,93 @@ fn mount_session(
     let mut guard = TempDirGuard(None);
 
     let session = match cfg.profile {
-        SceneProfile::Physics => {
+        SceneProfile::Physics
+        | SceneProfile::Effects
+        | SceneProfile::InteractionCamera
+        | SceneProfile::Wave2 => {
+            let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
+            #[cfg(windows)]
             if cfg.backend != BackendKind::Av {
-                return Err("age3d.physics-rapier3d.v1: requires AV".into());
+                let (name, prebuilt_dir) = match cfg.backend {
+                    BackendKind::Ac => ("ac", &cfg.ac_load),
+                    BackendKind::A2r => ("a2r", &cfg.a2r_load),
+                    BackendKind::Av => unreachable!("selected a native backend"),
+                };
+                let src = match prebuilt_dir {
+                    Some(dir) => PrebuiltSource::LoadDir(dir.clone()),
+                    None => {
+                        let dir = temp_module_dir(name);
+                        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                        PrebuiltSource::TempPrepare(dir)
+                    }
+                };
+                guard.0 = Some(src);
+                let src = guard.0.as_ref().expect("assigned native module source");
+                let directory = src.path();
+                let prebuilt = src.is_load();
+                let module = match cfg.backend {
+                    BackendKind::Ac => Wave2Module::Ac {
+                        directory,
+                        prebuilt,
+                    },
+                    BackendKind::A2r => Wave2Module::A2r {
+                        directory,
+                        prebuilt,
+                    },
+                    BackendKind::Av => unreachable!("selected a native backend"),
+                };
+                let prepared = PreparedLightingEnv::prepare_wave2_module(
+                    &modules,
+                    "main",
+                    tex_root,
+                    module,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?;
+                let scene = prepared.mount(runtime, pixels, DEFAULT_EYE, vp)?;
+                return Ok((ActiveSession::Lighting(scene), guard));
             }
-            ActiveSession::Lighting(LightingEnvSession::mount_physics(
-                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
-                pixels, DEFAULT_EYE, vp,
-            )?)
-        }
-        SceneProfile::Effects => {
-            if cfg.backend != BackendKind::Av {
-                return Err("age3d.particles-skinning.v1: requires AV".into());
-            }
-            ActiveSession::Lighting(LightingEnvSession::mount_effects(
-                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
-                pixels, DEFAULT_EYE, vp,
-            )?)
-        }
-        SceneProfile::InteractionCamera => {
-            if cfg.backend != BackendKind::Av {
-                return Err("age3d.interaction-camera.v1: requires AV".into());
-            }
-            ActiveSession::Lighting(LightingEnvSession::mount_interaction_camera(
-                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
-                pixels, DEFAULT_EYE, vp,
-            )?)
+            let scene = match cfg.profile {
+                SceneProfile::Physics => LightingEnvSession::mount_physics(
+                    runtime,
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?,
+                SceneProfile::Effects => LightingEnvSession::mount_effects(
+                    runtime,
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?,
+                SceneProfile::InteractionCamera => LightingEnvSession::mount_interaction_camera(
+                    runtime,
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?,
+                SceneProfile::Wave2 => PreparedLightingEnv::prepare_wave2(
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?
+                .mount(runtime, pixels, DEFAULT_EYE, vp)?,
+                _ => unreachable!("selected an interaction profile"),
+            };
+            ActiveSession::Lighting(scene)
         }
         SceneProfile::PostFx | SceneProfile::LightingEnv => {
             let is_postfx = cfg.profile == SceneProfile::PostFx;
@@ -1891,7 +1960,7 @@ fn run_smoke(
         "hud_active": true,
         "sha256": sha256,
     });
-    if cfg.profile == SceneProfile::Effects {
+    if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2) {
         report["active_particles"] = stats.active_particles.into();
     }
     println!("{report}");

@@ -21,11 +21,7 @@ pub(super) struct InteractionProfile {
 }
 
 impl InteractionProfile {
-    pub(super) fn open(
-        compiled: &AgePackageCompilation,
-        modules: &[(String, String)],
-        capabilities: &[&str],
-    ) -> Result<Self, String> {
+    pub(super) fn component(compiled: &AgePackageCompilation) -> Result<usize, String> {
         let entry = &compiled.description.entry;
         let mut roots = compiled
             .description
@@ -33,12 +29,23 @@ impl InteractionProfile {
             .iter()
             .enumerate()
             .filter(|(_, node)| &node.module == entry && node.exits.contains(&AgeViewExit::View3d));
-        let (component, root) = roots
+        let (component, _) = roots
             .next()
             .ok_or("interaction-camera: entry requires a view-3d node")?;
         if roots.next().is_some() {
             return Err("interaction-camera: entry must name a single view-3d node".into());
         }
+        Ok(component)
+    }
+
+    pub(super) fn open(
+        compiled: &AgePackageCompilation,
+        modules: &[(String, String)],
+        capabilities: &[&str],
+    ) -> Result<Self, String> {
+        let component = Self::component(compiled)?;
+        let entry = &compiled.description.entry;
+        let root = &compiled.description.components[component];
         let file_backed_scene = root
             .scene
             .iter()
@@ -226,6 +233,24 @@ impl LightingEnvSession {
             .iter()
             .any(|message| message == phase.message())
         {
+            if self.wave2.is_some() {
+                let args = ace_core::source::age_package::w2::raycast_args(
+                    hit.hit,
+                    &hit.node_id,
+                    hit.instance_id.map_or(-1, |id| id as i32),
+                    hit.point,
+                    hit.normal,
+                    hit.distance,
+                );
+                self.step_wave2(
+                    runtime,
+                    super::wave2::Wave2Input {
+                        pointer: Some((phase.message(), &args)),
+                        ..Default::default()
+                    },
+                )?;
+                return Ok(hit);
+            }
             self.dispatch_interaction(runtime, 0.0, |events, limits| {
                 events.pick(
                     phase.message(),
