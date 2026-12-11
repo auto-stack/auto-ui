@@ -687,6 +687,27 @@ struct WindowInteraction {
     jump_pending: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SceneKey {
+    Restart,
+    Burst,
+    Physics,
+}
+
+fn scene_key(code: KeyCode, has_physics: bool, has_effects: bool) -> Option<SceneKey> {
+    use KeyCode::*;
+    match code {
+        KeyR if has_physics || has_effects => Some(SceneKey::Restart),
+        KeyA | KeyD | KeyW | KeyS | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Space
+            if has_physics =>
+        {
+            Some(SceneKey::Physics)
+        }
+        Space if has_effects => Some(SceneKey::Burst),
+        _ => None,
+    }
+}
+
 impl WindowHost {
     fn release_pointer(&mut self) {
         if let Some(pointer) = &mut self.interaction {
@@ -1191,48 +1212,43 @@ impl ApplicationHandler for WindowHost {
                             return;
                         }
                         if let ActiveSession::Lighting(scene) = &mut self.session {
-                            if scene.effects_controls().is_some() && matches!(code, KeyCode::Space | KeyCode::KeyR) {
-                                if event.state == ElementState::Pressed && !event.repeat {
-                                    let result = if code == KeyCode::Space {
-                                        scene.burst_first_emitter(&mut self.runtime)
+                            let action = scene_key(
+                                code,
+                                scene.has_physics(),
+                                scene.effects_controls().is_some(),
+                            );
+                            match action {
+                                Some(SceneKey::Physics) => {
+                                    if event.state == ElementState::Pressed {
+                                        pointer.held.insert(code);
+                                        if code == KeyCode::Space && !event.repeat {
+                                            pointer.jump_pending = true;
+                                        }
                                     } else {
-                                        scene.reset_elapsed(&mut self.runtime)
-                                    };
-                                    if let Err(error) = result {
-                                        eprintln!("{error}");
+                                        pointer.held.remove(&code);
                                     }
+                                    return;
                                 }
-                                return;
+                                Some(action @ (SceneKey::Restart | SceneKey::Burst)) => {
+                                    if event.state == ElementState::Pressed && !event.repeat {
+                                        let result = if action == SceneKey::Restart {
+                                            scene.reset_elapsed(&mut self.runtime)
+                                        } else {
+                                            scene.burst_first_emitter(&mut self.runtime)
+                                        };
+                                        if let Err(error) = result {
+                                            eprintln!("{error}");
+                                        }
+                                    }
+                                    return;
+                                }
+                                None => {}
                             }
                         }
                         let mode = match &self.session {
                             ActiveSession::Lighting(scene) => scene.camera_controls().map(|control| control.mode),
                             ActiveSession::Procedural(_) => None,
                         };
-                        let physics = matches!(&self.session, ActiveSession::Lighting(scene) if scene.has_physics());
-                        if physics && code == KeyCode::KeyR {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                if let Err(error) = self.session.reset_elapsed(&mut self.runtime) {
-                                    eprintln!("{error}");
-                                }
-                            }
-                            return;
-                        }
-                        if physics && matches!(code,
-                            KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS
-                            | KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown
-                            | KeyCode::Space
-                        ) {
-                            if event.state == ElementState::Pressed {
-                                pointer.held.insert(code);
-                                if code == KeyCode::Space && !event.repeat {
-                                    pointer.jump_pending = true;
-                                }
-                            } else {
-                                pointer.held.remove(&code);
-                            }
-                            return;
-                        }
                         let camera_key = match code {
                             KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS => {
                                 matches!(mode, Some(CameraMode::FirstPerson | CameraMode::Fly))
@@ -1283,6 +1299,29 @@ impl ApplicationHandler for WindowHost {
         event_loop.set_control_flow(ControlFlow::WaitUntil(
             Instant::now() + Duration::from_millis(8),
         ));
+    }
+}
+
+#[cfg(test)]
+mod scene_key_tests {
+    use super::{scene_key, KeyCode, SceneKey};
+
+    #[test]
+    fn combined_scene_reserves_space_for_jump_and_brake() {
+        assert_eq!(
+            scene_key(KeyCode::Space, true, true),
+            Some(SceneKey::Physics)
+        );
+        assert_eq!(
+            scene_key(KeyCode::Space, true, false),
+            Some(SceneKey::Physics)
+        );
+        assert_eq!(
+            scene_key(KeyCode::Space, false, true),
+            Some(SceneKey::Burst)
+        );
+        assert_eq!(scene_key(KeyCode::Space, false, false), None);
+        assert_eq!(scene_key(KeyCode::KeyR, true, true), Some(SceneKey::Restart));
     }
 }
 
