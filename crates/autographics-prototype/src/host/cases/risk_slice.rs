@@ -433,6 +433,7 @@ fn run_headless(report_dir: &Path) -> i32 {
             + 1
             + CYLINDER_POSITIONS.len()) as u32,
         instances: frame_instances(&scene, 45).len() as u32,
+        active_particles: 0,
         shadow_enabled: true,
     };
     let (mut report, pass) = build_report_with_scene_gpu(&gpu, &store, &scene, &keyframes, &stats);
@@ -685,6 +686,7 @@ impl RiskApp {
                 + 1
                 + CYLINDER_POSITIONS.len()) as u32,
             instances: frame_instances(scene, self.tick - 1).len() as u32,
+            active_particles: 0,
             shadow_enabled: true,
         };
         let (report, pass) =

@@ -1,0 +1,330 @@
+//! Common pointer picking and camera state for the lighting-env surface.
+
+use ace_av::age_package::{InteractionEventSession, ObservedCameraController3d};
+use ace_core::source::age_package::{AgePackageCompilation, AgeSceneElement, AgeViewExit};
+use ace_core::source::age_resources::MODEL3D_GLB_SYMBOL;
+use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
+use agp::host::surface_runtime::SurfaceRuntime;
+use agp::render3d::camera_controls::{
+    CameraControlConfig, CameraControlInput, CameraController3d, CameraMode,
+};
+use agp::render3d::raycast::{PickMesh, RaycastQuery, ScreenRay, Viewport3d};
+use agp::render3d::Camera3d;
+use glam::{Mat4, Vec2, Vec3};
+use std::collections::{btree_map::Entry, BTreeMap};
+
+use super::{LightingEnvSession, ProjectedLightingEnv};
+
+pub(super) struct InteractionProfile {
+    pub component: usize,
+    pub events: Option<InteractionEventSession>,
+}
+
+impl InteractionProfile {
+    pub(super) fn component(compiled: &AgePackageCompilation) -> Result<usize, String> {
+        let entry = &compiled.description.entry;
+        let mut roots = compiled
+            .description
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| &node.module == entry && node.exits.contains(&AgeViewExit::View3d));
+        let (component, _) = roots
+            .next()
+            .ok_or("interaction-camera: entry requires a view-3d node")?;
+        if roots.next().is_some() {
+            return Err("interaction-camera: entry must name a single view-3d node".into());
+        }
+        Ok(component)
+    }
+
+    pub(super) fn open(
+        compiled: &AgePackageCompilation,
+        modules: &[(String, String)],
+        capabilities: &[&str],
+    ) -> Result<Self, String> {
+        let component = Self::component(compiled)?;
+        let entry = &compiled.description.entry;
+        let root = &compiled.description.components[component];
+        let file_backed_scene = root
+            .scene
+            .iter()
+            .any(|row| {
+                matches!(
+                    row.element,
+                    AgeSceneElement::Physics3d(_)
+                        | AgeSceneElement::ParticleEmitter3d(_)
+                        | AgeSceneElement::DeformModel3d(_)
+                )
+            })
+            && compiled
+                .description
+                .resources
+                .iter()
+                .any(|resource| resource.op == MODEL3D_GLB_SYMBOL);
+        let events = if root.handler_msgs.is_empty() && !file_backed_scene {
+            None
+        } else {
+            let inputs: Vec<_> = modules
+                .iter()
+                .map(|(id, source)| PackageModuleInput {
+                    package: "app".into(),
+                    version: "1.0.0".into(),
+                    id: id.clone(),
+                    source: source.clone(),
+                    provider: None,
+                })
+                .collect();
+            let caps: Vec<_> = std::iter::once(PACKAGES_CAPABILITY)
+                .chain(capabilities.iter().copied())
+                .map(str::to_owned)
+                .collect();
+            Some(InteractionEventSession::open(
+                &inputs, entry, &root.name, &caps,
+            )?)
+        };
+        Ok(Self { component, events })
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct PickingEvent3d {
+    pub hit: bool,
+    pub node_id: String,
+    pub instance_id: Option<u32>,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub distance: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PointerPhase3d {
+    Move,
+    Down,
+    Up,
+}
+
+impl PointerPhase3d {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Move => "RaycastMove",
+            Self::Down => "RaycastDown",
+            Self::Up => "RaycastUp",
+        }
+    }
+}
+
+impl ProjectedLightingEnv {
+    pub(super) fn camera_to_world(&self) -> Mat4 {
+        let forward = (self.camera.target - self.camera.eye).normalize();
+        let right = forward.cross(self.camera.up).normalize();
+        let up = right.cross(forward);
+        Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            (-forward).extend(0.0),
+            self.camera.eye.extend(1.0),
+        )
+    }
+
+    pub(super) fn place_view_space(&mut self) {
+        if self.view_space.is_empty() {
+            return;
+        }
+        let camera_to_world = self.camera_to_world();
+        for &(index, local) in &self.view_space {
+            self.frame.batches[index].items[0].model = camera_to_world * local;
+        }
+    }
+
+    pub(super) fn advance_camera(
+        &mut self,
+        previous: &Self,
+        mut input: CameraControlInput,
+        dt: f32,
+    ) -> Result<(), String> {
+        let Some(controller) = &mut self.controller else {
+            if input != CameraControlInput::default() {
+                return Err("cameraController3d: input requires a controller".into());
+            }
+            return Ok(());
+        };
+        let config = controller.config();
+        let first_person_body =
+            config.mode == CameraMode::FirstPerson && self.physics_camera_attached;
+        if let Some(old) = &previous.controller {
+            let mut old_config = old.config();
+            if first_person_body || matches!(config.mode, CameraMode::Orbit | CameraMode::Follow) {
+                old_config.target = config.target;
+            }
+            if old_config == config {
+                *controller = old.clone();
+            }
+        }
+        if first_person_body {
+            // Rapier owns translation, while the controller retains mouse look.
+            controller.attach_eye(self.camera_target);
+            input.movement = Vec3::ZERO;
+        }
+        if let Some((yaw, bank)) = self.physics_camera_heading {
+            controller.track_heading(yaw, bank);
+        }
+        self.camera = controller
+            .step(input, self.camera_target, dt, self.camera.projection)
+            .map_err(|error| error.to_string())?;
+        self.view_proj = self.camera.view_proj();
+        self.frame.eye_pos = self.camera.eye;
+        self.frame.camera_vp = Some(self.view_proj);
+        self.place_view_space();
+        Ok(())
+    }
+}
+
+impl LightingEnvSession {
+    pub fn camera(&self) -> &Camera3d {
+        &self.current.camera
+    }
+
+    pub fn camera_controls(&self) -> Option<CameraControlConfig> {
+        self.current
+            .controller
+            .as_ref()
+            .map(CameraController3d::config)
+    }
+
+    pub fn raycast3d(&self, logical: Vec2, scale_factor: f32) -> Result<PickingEvent3d, String> {
+        if self.session.is_stopped() {
+            return Err("raycast3d: scene is closed".into());
+        }
+        let ray = ScreenRay::from_render_projection(
+            self.current.view_proj,
+            Viewport3d::surface_size(self.pixels, scale_factor),
+            logical,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut query = ray.map(RaycastQuery::new);
+        if let Some(query) = &mut query {
+            let mut geometries = BTreeMap::new();
+            for entry in &self.current.picks {
+                let batch = &self.current.frame.batches[entry.batch];
+                let geometry = match geometries.entry(&batch.mesh) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let (model, index, _) = &self.current.models[&batch.mesh];
+                        entry.insert(
+                            PickMesh::new(&model.meshes[*index])
+                                .map_err(|error| error.to_string())?,
+                        )
+                    }
+                };
+                for (index, item) in batch.items.iter().enumerate() {
+                    query
+                        .test_mesh(
+                            &entry.name,
+                            entry.instanced.then_some(index as u32),
+                            geometry,
+                            item.model,
+                        )
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+        }
+        Ok(match query.and_then(RaycastQuery::finish) {
+            Some(hit) => PickingEvent3d {
+                hit: true,
+                node_id: hit.node_id.to_owned(),
+                instance_id: hit.instance_id,
+                point: hit.point.to_array(),
+                normal: hit.normal.to_array(),
+                distance: hit.distance,
+            },
+            None => PickingEvent3d {
+                hit: false,
+                node_id: String::new(),
+                instance_id: None,
+                point: [0.0; 3],
+                normal: [0.0; 3],
+                distance: 0.0,
+            },
+        })
+    }
+
+    pub fn pointer_event(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        phase: PointerPhase3d,
+        logical: Vec2,
+        scale_factor: f32,
+    ) -> Result<PickingEvent3d, String> {
+        let hit = self.raycast3d(logical, scale_factor)?;
+        let Some(profile) = &self.interaction else {
+            return Ok(hit);
+        };
+        let component = &self.session.compiled().description.components[profile.component];
+        if component
+            .handler_msgs
+            .iter()
+            .any(|message| message == phase.message())
+        {
+            if self.wave2.is_some() {
+                let args = ace_core::source::age_package::w2::raycast_args(
+                    hit.hit,
+                    &hit.node_id,
+                    hit.instance_id.map_or(-1, |id| id as i32),
+                    hit.point,
+                    hit.normal,
+                    hit.distance,
+                );
+                self.step_wave2(
+                    runtime,
+                    super::wave2::Wave2Input {
+                        pointer: Some((phase.message(), &args)),
+                        ..Default::default()
+                    },
+                )?;
+                return Ok(hit);
+            }
+            self.dispatch_interaction(runtime, 0.0, |events, limits| {
+                events.pick(
+                    phase.message(),
+                    hit.hit,
+                    &hit.node_id,
+                    hit.instance_id.map_or(-1, |id| id as i32),
+                    hit.point,
+                    hit.normal,
+                    hit.distance,
+                    limits,
+                )
+            })?;
+        }
+        Ok(hit)
+    }
+}
+
+pub(super) fn camera_config(
+    control: &ObservedCameraController3d,
+) -> Result<CameraControlConfig, String> {
+    let mode = match control.mode.as_str() {
+        "orbit" => CameraMode::Orbit,
+        "follow" => CameraMode::Follow,
+        "first_person" => CameraMode::FirstPerson,
+        "fly" => CameraMode::Fly,
+        other => return Err(format!("cameraController3d: invalid mode {other:?}")),
+    };
+    Ok(CameraControlConfig {
+        mode,
+        target: Vec3::from_array(control.target),
+        distance: control.distance,
+        min_distance: control.min_distance,
+        max_distance: control.max_distance,
+        yaw: control.yaw,
+        pitch: control.pitch,
+        min_pitch: control.min_pitch,
+        max_pitch: control.max_pitch,
+        damping: control.damping,
+        move_speed: control.move_speed,
+        look_sensitivity: control.look_sensitivity,
+        auto_rotate: control.auto_rotate,
+        pointer_lock: control.pointer_lock,
+    })
+}

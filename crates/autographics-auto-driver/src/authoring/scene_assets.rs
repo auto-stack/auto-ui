@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agp::assets::glb::{decode_primitive, MaterialDef, ModelData};
+use agp::assets::glb::{decode_primitive, DeformAsset, MaterialDef, ModelData};
+use agp::assets::node_animation::deformation::DeformAnimation;
 use agp::assets::node_animation::Animation;
 use agp::assets::{textured::MeshVisual, ImageData};
 use agp::renderer::capture::sha256_hex;
@@ -16,6 +17,7 @@ use super::{assets, document, textured_models};
 
 pub const SCENE_ASSET_VERSION: u32 = 1;
 const ANIMATED_SCENE_ASSET_VERSION: u32 = 2;
+const DEFORMED_SCENE_ASSET_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SceneAssetKey {
@@ -50,7 +52,7 @@ pub struct SceneNode {
     pub local: Mat4,
     pub world: Mat4,
     pub primitives: Vec<usize>,
-    source_index: usize,
+    pub(crate) source_index: usize,
 }
 
 #[derive(Debug)]
@@ -77,20 +79,31 @@ pub struct SceneAsset {
     pub materials: Vec<SceneMaterial>,
     pub model: ModelData,
     pub(crate) animation: Option<Animation>,
+    pub(crate) deformation: Option<SceneDeformation>,
     pub(crate) retained_bytes: [usize; 3],
+}
+
+#[derive(Debug)]
+pub(crate) struct SceneDeformation {
+    pub geometry: DeformAsset,
+    pub animation: DeformAnimation,
 }
 
 impl SceneAsset {
     /// Load and validate the entire closure before returning any candidate.
     pub fn load(asset_root: &Path, path: &str) -> Result<Self, String> {
-        Self::load_profile(asset_root, path, false)
+        Self::load_profile(asset_root, path, false, false)
     }
 
     pub fn load_animated(asset_root: &Path, path: &str) -> Result<Self, String> {
-        Self::load_profile(asset_root, path, true)
+        Self::load_profile(asset_root, path, true, false)
     }
 
-    fn load_profile(asset_root: &Path, path: &str, animated: bool) -> Result<Self, String> {
+    pub(crate) fn load_deformable(asset_root: &Path, path: &str) -> Result<Self, String> {
+        Self::load_profile(asset_root, path, false, true)
+    }
+
+    fn load_profile(asset_root: &Path, path: &str, animated: bool, deformable: bool) -> Result<Self, String> {
         assets::regular_path(asset_root, false)?;
         let root = asset_root
             .canonicalize()
@@ -113,7 +126,11 @@ impl SceneAsset {
             _ => return Err("unsupported: expected .glb or .gltf scene".into()),
         };
 
-        let plan = textured_models::inspect_scene_asset(prepared, animated)?;
+        let plan = if deformable {
+            textured_models::inspect_deformable_scene(prepared)?
+        } else {
+            textured_models::inspect_scene_asset(prepared, animated)?
+        };
         let doc = gltf::Gltf::from_slice(prepared).map_err(|error| format!("invalid: {error}"))?;
         let bin = doc.blob.as_deref().ok_or("invalid: missing scene BIN")?;
         let (image_refs, image_raws, _) =
@@ -125,9 +142,17 @@ impl SceneAsset {
                 image_bytes += image.width as usize * image.height as usize * 4;
             }
         }
-        let cpu_bytes = plan.cpu + image_bytes + plan.animation_bytes();
+        let deformation = deformable.then(|| plan.deformation(&doc.document, bin)).transpose()?;
+        let (deform_cpu, deform_gpu) = deformation.as_ref().map_or((0usize, 0usize), |deform| {
+            let gpu = deform.geometry.meshes.iter().flat_map(|mesh| &mesh.primitives).flatten()
+                .map(|primitive| primitive.vertex_count * (2 + primitive.targets.len() * 2) * 16)
+                .sum::<usize>();
+            (deform.geometry.retained_bytes + deform.animation.cpu_bytes, gpu)
+        });
+        let cpu_bytes = plan.cpu + image_bytes + plan.animation_bytes() + deform_cpu;
+        let gpu_bytes = plan.gpu + image_bytes + deform_gpu;
         if cpu_bytes > assets::MAX_GEOMETRY
-            || plan.gpu + image_bytes > assets::MAX_GEOMETRY
+            || gpu_bytes > assets::MAX_GEOMETRY
         {
             return Err("resource limit: scene geometry and image union".into());
         }
@@ -155,7 +180,13 @@ impl SceneAsset {
                 return Err("invalid: animated scene requires nonempty unique clip names".into());
             }
         }
-        let version = if animated { ANIMATED_SCENE_ASSET_VERSION } else { SCENE_ASSET_VERSION };
+        let version = if deformable {
+            DEFORMED_SCENE_ASSET_VERSION
+        } else if animated {
+            ANIMATED_SCENE_ASSET_VERSION
+        } else {
+            SCENE_ASSET_VERSION
+        };
         let identity = build_identity(version, &raw, &files.files)?;
         let key = |path: String| SceneAssetKey {
             root_sha256: identity.root_sha256.clone(),
@@ -254,7 +285,8 @@ impl SceneAsset {
             primitives,
             materials,
             animation,
-            retained_bytes: [files.bytes, cpu_bytes, plan.gpu + image_bytes],
+            deformation,
+            retained_bytes: [files.bytes, cpu_bytes, gpu_bytes],
         })
     }
 
@@ -267,6 +299,7 @@ impl SceneAsset {
         let candidate = match expected.version {
             SCENE_ASSET_VERSION => Self::load(asset_root, path)?,
             ANIMATED_SCENE_ASSET_VERSION => Self::load_animated(asset_root, path)?,
+            DEFORMED_SCENE_ASSET_VERSION => Self::load_deformable(asset_root, path)?,
             _ => return Err("invalid: unsupported scene closure version".into()),
         };
         if &candidate.identity != expected {

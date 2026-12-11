@@ -8,15 +8,20 @@
 
 pub mod anim;
 pub mod camera;
+pub mod camera_controls;
 pub mod collision;
 pub mod editor_grid;
 pub mod instancing;
 pub mod light;
 pub mod lighting_env;
+pub mod particles;
+pub mod skinning;
 pub mod pbr;
 pub mod pipeline;
 pub mod postfx;
 pub mod procedural;
+pub mod raycast;
+pub mod physics_sync;
 
 pub use anim::BobAnimation;
 pub use camera::{Camera3d, Projection};

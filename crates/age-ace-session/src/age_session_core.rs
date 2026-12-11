@@ -4,8 +4,9 @@
 use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_resources::{
-    CAP_AGE2D_TILEMAP, CAP_AGE3D_LIGHTING_ENV, CAP_AGE3D_MATERIALS_POSTFX, CAP_AGE3D_OPAQUE_PBR,
-    CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_INTERACTION_CAMERA, CAP_AGE3D_LIGHTING_ENV, CAP_AGE3D_MATERIALS_POSTFX, CAP_AGE3D_OPAQUE_PBR,
+    CAP_AGE3D_PARTICLES_SKINNING, CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_RAPIER_PHYSICS,
+    CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
 };
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, lifecycle_budget, select_exit, AgeLifecycleBudget,
@@ -16,6 +17,45 @@ use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 pub use ace_av::age_package::{
     ObservedAgeComponent, ObservedAgePackage, ObservedSceneAssetRow, ObservedTileMapRow,
 };
+
+const INTERACTION_CAMERA_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+];
+const PHYSICS_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+    CAP_AGE3D_RAPIER_PHYSICS,
+];
+
+const EFFECTS_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+    CAP_AGE3D_PARTICLES_SKINNING,
+];
+
+pub(crate) const WAVE2_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+    CAP_AGE3D_RAPIER_PHYSICS,
+    CAP_AGE3D_PARTICLES_SKINNING,
+];
 
 /// 一个已打开（已受检）的 AGE Session。
 pub struct AgeSession {
@@ -173,6 +213,45 @@ impl AgeSession {
         )
     }
 
+    pub fn open_interaction_camera_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(
+            modules, entry, 1, Vec::new(),
+            INTERACTION_CAMERA_CAPABILITIES,
+        )
+    }
+
+    pub fn open_physics_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), PHYSICS_CAPABILITIES)
+    }
+
+    pub fn open_effects_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), EFFECTS_CAPABILITIES)
+    }
+
+    pub fn open_wave2_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), WAVE2_CAPABILITIES)
+    }
+
+    pub fn scene_capabilities(&self) -> &'static [&'static str] {
+        self.capabilities
+    }
+
+    pub fn scene_modules(&self) -> &[(String, String)] {
+        &self.modules
+    }
+
     pub fn open_materials_postfx_modules(
         modules: &[(String, String)],
         entry: &str,
@@ -185,6 +264,10 @@ impl AgeSession {
                 CAP_AGE3D_MATERIALS_POSTFX,
             ],
         )
+    }
+
+    pub fn has_module_set(&self, modules: &[(String, String)], entry: &str) -> bool {
+        self.entry == entry && self.modules == modules
     }
 
     pub fn stage_modules(
@@ -577,12 +660,25 @@ impl AgeSession {
 
     /// Prepare the stopping snapshot before releasing a host-owned surface.
     pub fn stop_checked(&mut self, release: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.stop_with_snapshot(|session| session.observe().map(Some), release)
+    }
+
+    /// Stop a resident scene that already owns its last published observation.
+    pub fn stop_resident_scene(&mut self, release: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.stop_with_snapshot(|_| Ok(None), release)
+    }
+
+    fn stop_with_snapshot(
+        &mut self,
+        observe: impl FnOnce(&Self) -> Result<Option<ObservedAgePackage>, String>,
+        release: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         if !self.active {
             return Ok(());
         }
-        let observed = self.observe()?;
+        let observed = observe(self)?;
         release()?;
-        self.last_observed = Some(observed);
+        self.last_observed = observed;
         self.stopped = true;
         self.active = false;
         self.stops += 1;

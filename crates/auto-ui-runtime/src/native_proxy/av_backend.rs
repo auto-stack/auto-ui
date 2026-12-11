@@ -173,7 +173,7 @@ struct Backend {
     routes: Vec<EndpointContract>,
     session: WidgetSession,
     limits: ExecLimits,
-    host: Arc<Mutex<host::Host>>,
+    host: host::Host,
 }
 
 const ENTRY: &str = "back::api";
@@ -243,6 +243,12 @@ impl Backend {
         if let Some(types_src) = shared_types {
             units.push(unit("types", types_src));
         }
+        for namespace in ["http", "fs"] {
+            let exists = units.iter().any(|unit| unit.id == namespace);
+            if let Some(source) = host::legacy_module(namespace, exists, &mut used_host_operations) {
+                units.push(unit(namespace, source));
+            }
+        }
         if !used_host_operations.is_empty() {
             units.push(unit(host::MODULE, host::bindings(&used_host_operations)));
         }
@@ -255,12 +261,13 @@ impl Backend {
         .map_err(|diagnostics| format!("ACE/AV backend {}: {diagnostics:?}", api.display()))?;
         let program = WidgetProgram::prepare(&compiled, ENTRY)?;
         let limits = ExecLimits::default();
-        let host = Arc::new(Mutex::new(host::Host::default()));
+        let host = host::Host::default();
+        let startup = Arc::new(Mutex::new(host.for_request()));
         let session = program.open_with_http_worker_and_host(
             1,
             0,
             &limits,
-            host.clone(),
+            startup,
             crate::ui::ace_widget_host::UiWidgetHostProvider::shared(),
             TIMEOUT,
         )?;
@@ -286,9 +293,12 @@ impl Backend {
             Ok(args) => args,
             Err(error) => return ProxyReply::json(400, error_json(&error)),
         };
+        // Bind resource handles and asynchronous work to this request. Only
+        // the checked backend's terminal sessions survive between requests.
+        let request_host = Arc::new(Mutex::new(self.host.for_request()));
         let upload = route.params.iter().find(|param| param.source == ParamSource::Upload);
         if let Some(param) = upload {
-            let handle = match self.host.lock().unwrap().begin_upload(request) {
+            let handle = match request_host.lock().unwrap().begin_upload(request) {
                 Ok(handle) => handle,
                 Err(error) => return ProxyReply::json(500, error_json(&error)),
             };
@@ -297,14 +307,16 @@ impl Backend {
                 .insert(param.name.clone(), handle.into());
         }
         if route.response == ResponseKind::File {
-            if let Err(error) = self.host.lock().unwrap().files.begin() {
+            if let Err(error) = request_host.lock().unwrap().files.begin() {
                 return ProxyReply::json(500, error_json(&error));
             }
         }
         let result = self
             .session
             .with_http_worker(
-                self.host.clone(),
+                // Each request owns its jobs, so timed-out requests do not
+                // leave stale completions in the resident backend.
+                request_host.clone(),
                 Arc::new(CancelFlag::default()),
                 TIMEOUT,
                 || {
@@ -326,13 +338,13 @@ impl Backend {
                     .ok_or_else(|| "ACE/AV backend produced no response".to_string())
             });
         if upload.is_some() {
-            return match self.host.lock().unwrap().finish_upload(result) {
+            return match request_host.lock().unwrap().finish_upload(result) {
                 Ok(reply) => reply,
                 Err(error) => ProxyReply::json(500, error_json(&error)),
             };
         }
         if route.response == ResponseKind::File {
-            let descriptor = self.host.lock().unwrap().files.finish(result);
+            let descriptor = request_host.lock().unwrap().files.finish(result);
             return match descriptor.and_then(|descriptor| host::serve_file(descriptor, request)) {
                 Ok(reply) => ProxyReply::File(reply),
                 Err(error) => ProxyReply::json(500, error_json(&error)),

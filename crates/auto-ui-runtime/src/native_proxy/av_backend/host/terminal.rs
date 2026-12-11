@@ -153,6 +153,13 @@ impl Sessions {
         let text = |key: &str| args.get(key)?.as_str();
         let number = |key: &str| args.get(key)?.as_i64();
         match operation {
+            "term_engine_spawn" => {
+                let handle = provider.spawn("", number("cols")?, number("rows")?);
+                if handle > 0 {
+                    self.handles.insert(i64::from(handle));
+                }
+                return Some(json!(handle));
+            }
             "term_spawn_ex" => {
                 let argv = args
                     .get("argv")?
@@ -195,15 +202,22 @@ impl Sessions {
         let handle = number("handle")?;
         let owned = self.handles.contains(&handle);
         Some(match (operation, owned) {
-            ("term_free", true) => {
+            ("term_free" | "term_engine_free", true) => {
                 self.handles.remove(&handle);
                 provider.free(handle);
-                Value::Null
+                if operation == "term_engine_free" { json!(true) } else { Value::Null }
             }
-            ("term_write_line", true) => {
+            ("term_write_line" | "term_engine_write_line", true) => {
                 provider.write_line(handle, text("line")?);
-                Value::Null
+                if operation == "term_engine_write_line" { json!(true) } else { Value::Null }
             }
+            ("term_engine_resize", true) => {
+                provider.resize(handle, number("cols")?, number("rows")?);
+                json!(true)
+            }
+            ("term_engine_free" | "term_engine_write_line" | "term_engine_resize", false) => json!(false),
+            ("term_engine_rows", true) => json!(provider.rows(handle)),
+            ("term_engine_rows", false) => json!([]),
             ("term_write_raw", true) => {
                 provider.write_raw(handle, text("data")?);
                 Value::Null
@@ -211,9 +225,9 @@ impl Sessions {
             ("term_free" | "term_write_line" | "term_write_raw", false) => Value::Null,
             ("term_rows_for", true) => json!(provider.rows_for(handle, text("key")?)),
             ("term_rows_for", false) => json!([]),
-            ("term_interrupt", true) => json!(provider.interrupt(handle)),
-            ("term_interrupt", false) => json!(-1),
-            ("term_is_exited", _) => json!(!owned || provider.is_exited(handle)),
+            ("term_interrupt" | "term_engine_interrupt", true) => json!(provider.interrupt(handle)),
+            ("term_interrupt" | "term_engine_interrupt", false) => json!(-1),
+            ("term_is_exited" | "term_engine_is_exited", _) => json!(!owned || provider.is_exited(handle)),
             ("term_pump_for", true) => json!(provider.pump_for(handle, text("key")?)),
             ("term_apply_resize_for", true) => {
                 json!(provider.apply_resize_for(handle, text("key")?))

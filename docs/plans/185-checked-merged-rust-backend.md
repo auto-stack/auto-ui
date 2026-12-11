@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-185
-status: execution_done
+status: drafting
 feature_name: 受检桌面合并会话接入 Rust 后端
 author: [codex]
 created_at: 2026-12-11
 updated_at: 2026-12-11
 plan_revision: 1
-current_step: 4
+current_step: 0
 total_steps: 5
 depends_on: [PLAN-182, PLAN-183, PLAN-184, auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -61,33 +61,15 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 
 ## 8. 执行步骤
 
-- [x] T-01 固化实际阻断、后端声明与标准库当前能力。
-- [x] T-02 在 AutoWeb 接入共享的进程内路由生成与构建。
-- [x] T-03 在 AutoUI 接入合并会话及有界响应读取。
-- [x] T-04 执行 Windows/Linux 最小复现、负例与 Windows Notes 同源回归。
+- [ ] T-01 固化实际阻断、后端声明与标准库当前能力。
+- [ ] T-02 在 AutoWeb 接入共享的进程内路由生成与构建。
+- [ ] T-03 在 AutoUI 接入合并会话及有界响应读取。
+- [ ] T-04 执行 Windows/Linux 最小复现、负例与 Windows Notes 同源回归。
 - [ ] T-05 独立复审，合入并回填 OS-062。
 
 ## 9. 复审记录
 
 - `stage: new` · `PLAN-185 r1` · `outcome: pass` · `next: work`。复现为 `unknown module auto`，用户授权独立立项补齐受检标准库。执行树为 `ui-185/auto-ui` 和 `ui-185/auto-web`。
-
-### 2026-12-11 / work 候选验证
-
-- AutoWeb `7a03561` 和 AutoUI `ac6f2f9e` 接通了合并桌面的受检 Rust 后端。AutoWeb `c0534d2` 保证普通非委托端点实际运行译出的业务体，AutoUI `c5896238` 将资源路由绑定到生成时的合同。各候选留在独立实施树。
-- Linux 同源 Notes API 生成并编成共享库，独立 Cargo 构建 54.46 秒。真实 ACE 桌面进程越过后端标准库绑定，随后在前端 F0 提供者停于 Windows 目标与 Linux 主机 ABI 不匹配。Windows 原版 ACE 第一轮 1 过、2 次达到 240 秒超时。两轮均未通过产品验收。
-- Linux 最小复现依次核对了环境变量、JSON 真值、SQLite 两连接和回滚、完整时间戳、上传字节、文件 Range 和 HEAD。出站 HTTP 进入既有同步 Bearer facade 后触发 Tokio 嵌套运行时保护。该根因交 [AutoLang PLAN-1332](../../../auto-lang/docs/plans/archive/1332-synchronous-bearer-runtime-boundary.md)，保留原同步签名和通用内核拒绝行为。
-- 证据目录为 `plan-artifacts/plan-062/auto-os/notes-followup/`，对应 `linux-plan185-notes-backend-build.log`、`linux-plan185-notes-replay.log`、`windows-plan185-merged-ace.log` 和 `linux-plan185-minimal-strict.log`。
-
-- Linux 最终最小复现配 AutoLang `5a793455e7` 已通过。AV 既有套件 9 过、1 败，失败是 017-chat 在当前语法 profile 拒绝 `pub`。已用 PLAN-185 前的 SDK 与 AutoUI 原树单跑该用例，得到同一诊断与 span，详见 `linux-plan185-av-demo-baseline.log`。
-
-- Windows 与 Linux 的同一最小 API 已全过。Windows 证据为 `windows-plan1332-current.log`，Linux 为 `linux-plan1332-embedded-minimal.log`。Windows 原版 Notes 已用预热的固定编译缓存开始复跑。产品门及独立复审仍待完成。
-
-### 2026-12-11 / T-04 冻结
-
-- AutoUI 实施 `8e8b2c3e` 将命名脚本动作绑定到当前可用控件，并分别核对入队、当前帧接收及等待收口。Windows 混合脚本实窗记录两次 `Increment:Ok`，带未完成命名动作的提前关窗返回非零。纯旧脚本的极早手动关窗控制曾在等待进程退出时超时。
-- AutoWeb `3393b82` 对受检合并桌面的 Stream 端点在准备时具名拒绝。AutoUI 最小复现 `0add3f51` 与 AutoLang PLAN-1332 已归档实现组合，Windows/Linux 两端均通过标准库、出站 HTTP、文件和上传、严格装配和 `GET /api/stream` 的负例。已有 AV 套件结果为 9/10，唯一失败已按原工具同位置重现。
-- Notes `2cb1986` 保持 `565cb09` 的业务源，最终 Windows 同源 ACE 全套通过 3/3，830.035 秒。覆盖新建、编辑、显式保存、双实例重开搜索、确认坏写 `SaveDraft` 终态及报告失败、SQLite 保旧、旧数据迁移和 VM 拒绝。原窗口内交互预算维持，外层启动预算容纳严格源码装配和 Cargo。
-- 证据见 `windows-plan185-final-named-actions{.log,-inputs.txt}`、`windows-plan185-named-action-control-window.log`、`{windows,linux}-plan185-stream-guard.log`。命名动作和启动流拒绝的限定独立复核通过，最终复审仍待执行。
 
 ## 10. 待澄清事项
 

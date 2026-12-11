@@ -243,7 +243,8 @@ impl PreparedSceneAsset {
             | AssetProfile::Editor
             | AssetProfile::Instancing
             | AssetProfile::LightingEnv
-            | AssetProfile::PostFx => {
+            | AssetProfile::PostFx
+            | AssetProfile::Wave2 => {
                 return Err("scene-asset.ac.profile: expected a scene asset module".into());
             }
         };
@@ -339,7 +340,8 @@ impl PreparedSceneAsset {
                 | AssetProfile::Editor
                 | AssetProfile::Instancing
                 | AssetProfile::LightingEnv
-                | AssetProfile::PostFx => {
+                | AssetProfile::PostFx
+                | AssetProfile::Wave2 => {
                     return Err("scene-asset.a2r.profile: expected a scene asset module".into());
                 }
             };

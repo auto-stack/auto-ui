@@ -13,7 +13,7 @@ use ace_syntax_runtime::{
     lexer::lex_all,
     snapshot::{PageStore, Snapshot},
 };
-use a2r_std::sys;
+use a2r_std::{http, sys};
 use auto_host_runtime::a2r_std::{fs, re};
 use serde_json::{json, Value};
 
@@ -51,6 +51,46 @@ const UPLOAD_RECEIPT: &str = "__DesktopAvUploadReceipt";
 
 type Operation = (&'static str, &'static str, &'static str, &'static str);
 const OPERATIONS: &[Operation] = &[
+    ("json.keys", "json_keys", "object str", "List<Str>"),
+    ("Env.local_data_dir", "local_data_dir", "", "str"),
+    (
+        "http.post_json",
+        "http_post_json",
+        "url str, body str",
+        "str",
+    ),
+    (
+        "Term.engine_spawn",
+        "term_engine_spawn",
+        "cols int, rows int",
+        "int",
+    ),
+    ("Term.engine_free", "term_engine_free", "handle int", "bool"),
+    (
+        "Term.engine_write_line",
+        "term_engine_write_line",
+        "handle int, line str",
+        "bool",
+    ),
+    (
+        "Term.engine_interrupt",
+        "term_engine_interrupt",
+        "handle int",
+        "int",
+    ),
+    (
+        "Term.engine_resize",
+        "term_engine_resize",
+        "handle int, cols int, rows int",
+        "bool",
+    ),
+    ("Term.engine_rows", "term_engine_rows", "handle int", "List<Str>"),
+    (
+        "Term.engine_is_exited",
+        "term_engine_is_exited",
+        "handle int",
+        "bool",
+    ),
     (
         "http.file_response",
         "file_response",
@@ -91,6 +131,21 @@ const OPERATIONS: &[Operation] = &[
         "int",
     ),
     ("fs.read_text", "fs_read_text", "path str", "str"),
+    ("fs.write", "fs_write_text", "path str, content str", "bool"),
+    ("http.get", "http_get", "url str", "__DesktopAvHttpReply"),
+    ("http.delete", "http_delete", "url str", "__DesktopAvHttpReply"),
+    (
+        "http.post",
+        "http_post",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
+    (
+        "http.put",
+        "http_put",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
     ("fs.session_root", "fs_session_root", "", "str"),
     ("fs.session_list", "fs_session_list", "path str", "str"),
     (
@@ -408,6 +463,14 @@ pub(super) fn adapt(
             edits.push((start..end, private_type.to_string()));
             continue;
         }
+        if token == "use" {
+            if let Some([(module_start, _, "auto"), (_, _, "."), (_, module_end, "env"), (_, _, ":")]) =
+                tokens.get(index + 1..index + 5)
+            {
+                used.insert("env_get");
+                edits.push((*module_start..*module_end, MODULE.to_string()));
+            }
+        }
         if token == "type"
             && tokens
                 .get(index + 2..index + 4)
@@ -474,9 +537,11 @@ pub(super) fn adapt(
         {
             continue;
         }
-        imports.insert(format!("__desktop_av_{name}"));
         used.insert(name);
-        edits.push((start..end, format!("__desktop_av_{name}")));
+        if legacy_module_member(&callee).is_none() {
+            imports.insert(format!("__desktop_av_{name}"));
+            edits.push((start..end, format!("__desktop_av_{name}")));
+        }
     }
     if edits.is_empty() {
         return Ok(source.to_string());
@@ -495,6 +560,37 @@ pub(super) fn adapt(
     ))
 }
 
+fn legacy_module_member(callee: &str) -> Option<(&str, &str)> {
+    if callee.starts_with("http.") || callee == "fs.write" {
+        return callee.split_once('.');
+    }
+    None
+}
+
+/// Expose compatibility operations as ordinary package modules so lookups
+/// still honor explicit imports, local receivers, and existing sibling files.
+pub(super) fn legacy_module(
+    module: &str,
+    exists: bool,
+    used: &mut BTreeSet<&'static str>,
+) -> Option<String> {
+    let mut source = String::new();
+    for &(callee, name, _, _) in OPERATIONS {
+        let Some((namespace, member)) = legacy_module_member(callee) else {
+            continue;
+        };
+        if namespace != module || !used.contains(name) {
+            continue;
+        }
+        if exists {
+            used.remove(name);
+        } else {
+            writeln!(source, "pub use {MODULE}.__desktop_av_{name} as {member}").unwrap();
+        }
+    }
+    (!source.is_empty()).then_some(source)
+}
+
 pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     let mut source = String::new();
     if used.contains("upload_resources") {
@@ -504,6 +600,14 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     }
     if used.contains("file_response") {
         writeln!(source, "pub type {FILE_RESPONSE} {{ handle int }}\n").unwrap();
+    }
+    if used.contains("env_get") {
+        source.push_str("pub fn get(name str) str {\n    return Env.get(name)\n}\n\n");
+    }
+    if used.iter().any(|name| name.starts_with("http_")) {
+        source.push_str(
+            "pub type __DesktopAvHttpReply {\n    code int\n    payload Str\n    fn status() int { return .code }\n    fn body() Str { return .payload.clone() }\n}\n\n",
+        );
     }
     if used.contains("sys_processes") {
         source.push_str(
@@ -568,16 +672,30 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     source
 }
 
+type Reply = Result<String, HttpFailure>;
+
+enum HostJob {
+    Ready(Reply),
+    Network(std::thread::JoinHandle<Reply>),
+}
+
 #[derive(Default)]
 pub(super) struct Host {
     next: u64,
-    replies: HashMap<u64, Result<String, HttpFailure>>,
-    terminal: terminal::Sessions,
+    jobs: HashMap<u64, HostJob>,
+    terminal: std::sync::Arc<std::sync::Mutex<terminal::Sessions>>,
     uploads: uploads::Uploads,
     pub(super) files: files::Files,
 }
 
 impl Host {
+    pub(super) fn for_request(&self) -> Self {
+        Self {
+            terminal: self.terminal.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn begin_upload(&mut self, request: &ProxyRequest) -> Result<i32, String> {
         self.uploads.begin(request)
     }
@@ -593,41 +711,59 @@ impl Host {
 impl HttpProvider for Host {
     fn http_start(&mut self, verb: &str, url: &str, body: Option<&str>) -> u64 {
         self.next += 1;
-        let reply = if verb == "auto.http.post-json.v1" {
-            url.strip_prefix(PREFIX)
-                .zip(body)
-                .and_then(|(operation, body)| {
-                    serde_json::from_str(body)
-                        .ok()
-                        .map(|value| (operation, value))
-                })
-                .and_then(|(operation, value)| {
-                    if operation.starts_with("upload_") {
-                        self.uploads.dispatch(operation, &value)
-                    } else if operation == "file_response" {
-                        self.files.create(&value)
-                    } else if operation.starts_with("term_") {
-                        self.terminal.dispatch(operation, &value)
-                    } else {
-                        dispatch(operation, &value)
-                    }
-                })
-                .map(|value| value.to_string())
+        let request = if verb == "auto.http.post-json.v1" {
+            url.strip_prefix(PREFIX).zip(body).and_then(|(operation, body)| {
+                serde_json::from_str(body).ok().map(|value| (operation, value))
+            })
         } else {
             None
         };
-        self.replies.insert(
-            self.next,
-            reply.ok_or_else(|| {
-                HttpFailure::Rejected("unknown or invalid ACE/AV backend host request".into())
-            }),
-        );
+        let job = match request {
+            Some((operation, args)) if operation.starts_with("http_") || operation.starts_with("sys_") => {
+                // Network requests and system sampling may outlive an AV
+                // execution slice. Park the call until the worker returns.
+                let operation = operation.to_owned();
+                HostJob::Network(std::thread::spawn(move || host_reply(&operation, &args)))
+            }
+            Some((operation, args)) => {
+                let value = if operation.starts_with("upload_") {
+                    self.uploads.dispatch(operation, &args)
+                } else if operation == "file_response" {
+                    self.files.create(&args)
+                } else if operation.starts_with("term_") {
+                    self.terminal.lock().unwrap().dispatch(operation, &args)
+                } else {
+                    dispatch(operation, &args)
+                };
+                HostJob::Ready(value.map(|value| value.to_string()).ok_or_else(invalid_host_request))
+            }
+            None => HostJob::Ready(Err(invalid_host_request())),
+        };
+        self.jobs.insert(self.next, job);
         self.next
     }
 
-    fn http_poll(&mut self, job: u64) -> Option<Result<String, HttpFailure>> {
-        self.replies.remove(&job)
+    fn http_poll(&mut self, job: u64) -> Option<Reply> {
+        if matches!(self.jobs.get(&job), Some(HostJob::Network(thread)) if !thread.is_finished()) {
+            return None;
+        }
+        Some(match self.jobs.remove(&job)? {
+            HostJob::Ready(reply) => reply,
+            HostJob::Network(thread) => thread.join().unwrap_or_else(|_| {
+                Err(HttpFailure::Request("ACE/AV backend HTTP worker stopped".into()))
+            }),
+        })
     }
+}
+
+fn invalid_host_request() -> HttpFailure {
+    HttpFailure::Rejected("unknown or invalid ACE/AV backend host request".into())
+}
+
+fn host_reply(operation: &str, args: &Value) -> Reply {
+    dispatch(operation, args)
+        .map(|value| value.to_string())
+        .ok_or_else(invalid_host_request)
 }
 
 fn dispatch(operation: &str, args: &Value) -> Option<Value> {
@@ -658,6 +794,25 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
             args.get("bytes")?.as_array()?.clone()
         )),
         "fs_read_text" => json!(std::fs::read_to_string(text("path")?).unwrap_or_default()),
+        "fs_write_text" => json!(fs::write(text("path")?, text("content")?)),
+        "http_get" => http_reply(http::get(text("url")?)),
+        "http_delete" => http_reply(http::delete(text("url")?)),
+        "http_post" => http_reply(http::post(text("url")?, text("body")?)),
+        "http_put" => http_reply(http::put(text("url")?, text("body")?)),
+        "json_keys" => match serde_json::from_str::<Value>(text("object")?) {
+            Ok(Value::Object(object)) => json!(object.into_iter().map(|(name, _)| name).collect::<Vec<_>>()),
+            _ => json!([]),
+        },
+        "local_data_dir" => json!(dirs::data_local_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default()),
+        "http_post_json" => {
+            let response = a2r_std::http::request("POST", text("url")?)
+                .header("Content-Type", "application/json")
+                .body(text("body")?)
+                .send();
+            json!(String::from_utf8_lossy(&response.body_bytes()))
+        }
         "fs_session_root" => json!(""),
         "fs_session_list" => json!(""),
         "fs_session_mutate" => json!(false),
@@ -734,6 +889,13 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         )),
         "diff_dirs" => json!(diff_dirs_envelope(text("a")?, text("b")?)),
         _ => return None,
+    })
+}
+
+fn http_reply(response: http::Response) -> Value {
+    json!({
+        "code": response.status_code(),
+        "payload": String::from_utf8_lossy(&response.body_bytes()),
     })
 }
 

@@ -412,6 +412,7 @@ impl InstancedGpu {
         Ok(Render3dStats {
             draw_calls,
             instances: total as u32,
+            active_particles: 0,
             shadow_enabled: false,
         })
     }

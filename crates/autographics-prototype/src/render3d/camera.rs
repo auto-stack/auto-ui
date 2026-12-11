@@ -32,6 +32,34 @@ pub struct Camera3d {
 }
 
 impl Camera3d {
+    pub fn set_aspect(&mut self, aspect: f32) {
+        match &mut self.projection {
+            Projection::Perspective { aspect: value, .. }
+            | Projection::Orthographic { aspect: value, .. } => *value = aspect,
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        let (extent, aspect, near, far) = match self.projection {
+            Projection::Perspective { fov_y_deg, aspect, near, far } => {
+                if fov_y_deg >= 180.0 {
+                    return false;
+                }
+                (fov_y_deg, aspect, near, far)
+            }
+            Projection::Orthographic { size, aspect, near, far } => (size, aspect, near, far),
+        };
+        [extent, aspect, near, far].into_iter().all(f32::is_finite)
+            && extent > 0.0
+            && aspect > 0.0
+            && near > 0.0
+            && far > near
+            && self.eye.is_finite()
+            && self.target.is_finite()
+            && self.up.is_finite()
+            && (self.target - self.eye).cross(self.up).try_normalize().is_some()
+    }
+
     /// The frozen sample camera, derived from `Main.tscn`:
     /// CameraPivot basis rows (0,0.707,0.707 / 0,-0.707,0.707 ⇒ z-axis
     /// (0, 0.707, 0.707)), camera child at local z=19 → eye

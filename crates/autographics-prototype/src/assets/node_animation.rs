@@ -4,6 +4,7 @@
 use glam::{Mat4, Quat, Vec3, Vec4};
 
 mod playback;
+pub mod deformation;
 pub use playback::{Playback, PlaybackControls};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -241,19 +242,19 @@ impl Animation {
     /// No path access or decoding of images/geometry. `j` is the original GLB
     /// JSON and `bin` its bounded original BIN. Every declared clip is inspected.
     pub fn from_parts(j: &Value, bin: &[u8]) -> Result<Self, String> {
-        Self::build(j, bin, true)?
+        Self::build(j, bin, true, MAX_NODES)?
             .0
             .ok_or_else(|| invalid("retained payload"))
     }
     /// All declared track types/spans/counts/values, before allocating any key
     /// or output payload. The enclosing asset gate must charge this exact size.
     pub fn preflight(j: &Value, bin: &[u8]) -> Result<usize, String> {
-        Ok(Self::build(j, bin, false)?.1)
+        Ok(Self::build(j, bin, false, MAX_NODES)?.1)
     }
-    fn build(j: &Value, bin: &[u8], retain: bool) -> Result<(Option<Self>, usize), String> {
+    fn build(j: &Value, bin: &[u8], retain: bool, max_nodes: usize) -> Result<(Option<Self>, usize), String> {
         let declared = array(j, "nodes")?;
-        if declared.len() > MAX_NODES {
-            return Err(limit("nodes128"));
+        if declared.len() > max_nodes {
+            return Err(limit(if max_nodes == MAX_NODES { "nodes128" } else { "deform nodes512" }));
         }
         if !array(j, "skins")?.is_empty() || declared.iter().any(|n| n.get("skin").is_some()) {
             return Err(unsupported("skin"));

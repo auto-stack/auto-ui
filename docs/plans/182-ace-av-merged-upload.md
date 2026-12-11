@@ -6,7 +6,7 @@ author: [codex]
 created_at: 2026-12-11
 updated_at: 2026-12-11
 plan_revision: 1
-current_step: 4
+current_step: 1
 total_steps: 6
 depends_on: [auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -52,8 +52,8 @@ Windows Notes 同源 ACE 门走到合并后端后，因 `/api/assets/v1/upload` 
 ## 6. 执行步骤
 
 - [x] T-01 · 用正式 Windows 同源入口复现并登记。
-- [x] T-02 · 定位上传数据、资源身份、请求会话与返回收据的边界。
-- [x] T-03 · 实现合并宿主 adapter。
+- [ ] T-02 · 定位上传数据、资源身份、请求会话与返回收据的边界。
+- [ ] T-03 · 实现合并宿主 adapter。
 - [ ] T-04 · 完成 Windows/Linux 小复现和 Windows Notes 同源用例。
 - [ ] T-05 · 独立审查固定候选并验证原有 JSON 入口。
 - [ ] T-06 · 合入并回填 OS-062。
@@ -61,11 +61,3 @@ Windows Notes 同源 ACE 门走到合并后端后，因 `/api/assets/v1/upload` 
 ## 7. 开项记录
 
 同源 Windows `ace_acceptance.py` 为 1 过、2 败，拓扑为 merged、in-process backend、zero TCP。原回归在 `asset_upload` 失败，相关原始执行见 `plan-artifacts/plan-062/auto-os/notes-followup/windows-signature-final-ace.log`。
-
-## 8. 验证进展
-
-候选 `7572a47d` 保留 API 合同中的上传类型。AV 包使用三种区分的内部资源记录，私有宿主通道只传接收、暂存与回执句柄，二进制体留在 Rust 请求中。上传复用 AutoWeb 接收与发布执行器，终态后台清理在空闲时继续执行。
-
-Windows 最小复现在真实 AV worker 和 `port 0` 会话中运行，raw 和 17 MiB multipart 均回 201 并逐字节落盘。同名请求回 409 且原文件完整，错误 MIME 回 415，暂存文件回收。现有普通 JSON 请求继续通过。原始输出 `windows-plan182-upload-multipart.log`。Linux 同一最小复现待执行。
-
-Windows Notes `565cb09` 的正式 ACE 复跑已解析上传，随后在 `/api/assets/v1/:aid/raw` 拒绝 `FileResponse`，仍为 1 过、2 败。验收需继续按 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 的原产品和严格资源合同推进。
