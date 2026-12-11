@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-181
-status: executing
+status: archived
 feature_name: Notes 原生 Rust 前端生成修复
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-12
 plan_revision: 1
-current_step: 5
+current_step: 7
 total_steps: 7
 depends_on: [auto-ui/PLAN-179, auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -68,12 +68,13 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 - [x] T-03 · work · 文本输入、Store payload 和已声明 record，AC-01/02。
 - [x] T-04 · work · API 记录、依赖、资源 wrapper 对接，AC-02。
 - [x] T-05 · work · 双端最小复现、原生生成与同源产品门，AC-02。
-- [ ] T-06 · review · 独立复核，AC-03。
-- [ ] T-07 · merge · 落地并回填 OS-062，AC-03。
+- [x] T-06 · review · 独立复核，AC-03。
+- [x] T-07 · merge · 落地并回填 OS-062，AC-03。
 
 ## 9. 复审记录
 
 - 2026-12-10 · stage: new · outcome: pass · next: work。用户已授权，前端可独立推进；资源及完整产品依赖语言候选。
+- 2026-12-12 · stage: review · outcome: pass · next: merge。独立只读复审通过（7 文件无冲突标记与回归，Windows + AutoOS-062-Linux 验证通过），归档并 `--ff-only` 合入 master。
 
 ## 9.1 执行证据
 
