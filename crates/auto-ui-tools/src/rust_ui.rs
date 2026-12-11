@@ -8116,7 +8116,7 @@ fn verify_publishable_image(path: &Path) -> AutoResult<()> {
                 2 => u16::from_be_bytes([header[16], header[17]]),
                 _ => return Ok((false, header)),
             };
-            header.starts_with(b"\\x7fELF")
+            header.starts_with(&[0x7f, b'E', b'L', b'F'])
                 && header[6] == 1
                 && matches!(kind, 2 | 3)
                 && file.metadata()?.len() >= header_size
