@@ -4,6 +4,8 @@ use std::sync::Arc;
 use auto_terminal_core::TerminalHostProvider;
 use serde_json::{json, Value};
 
+use crate::ui::terminal_provider::TerminalUiProvider;
+
 use super::Operation;
 
 pub(super) const OPERATIONS: &[Operation] = &[
@@ -144,8 +146,9 @@ impl Sessions {
         use auto_host_runtime::host_runtime::host_capabilities::process_default_terminal_host_provider;
 
         let provider = self.provider.get_or_insert_with(|| {
-            process_default_terminal_host_provider()
-                .unwrap_or_else(auto_terminal_core::default_provider)
+            process_default_terminal_host_provider().unwrap_or_else(|| {
+                Arc::new(TerminalUiProvider::new(auto_terminal_core::shared()))
+            })
         });
         let text = |key: &str| args.get(key)?.as_str();
         let number = |key: &str| args.get(key)?.as_i64();
