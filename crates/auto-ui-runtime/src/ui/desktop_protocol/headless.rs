@@ -37,7 +37,7 @@ use iced_tiny_skia::Layer;
 
 /// 字体装载（进程内一次）：独立轨 application 链同款 Inter 三字重
 ///（renderer.rs Plan 411 P1-C），中文等族外字形走系统回退（cosmic-text）。
-/// daemon 侧重整行盒所需字体经 FontBlob 握手通道下发（413 §7.2）。
+/// Native RQHost preloads the same built-in faces to resolve glyph runs by hash.
 pub(crate) fn ensure_headless_fonts() {
     use std::sync::Once;
     static FONTS: Once = Once::new();

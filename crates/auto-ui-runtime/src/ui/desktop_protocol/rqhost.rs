@@ -1885,6 +1885,9 @@ pub fn run_daemon(wellknown: &str) -> Result<(), String> {
         }
     };
     eprintln!("[rqhost] serving on {wellknown}");
+    // Glyph runs refer to exact font bytes. Load the same bundled faces as the
+    // headless producer before composing the first window.
+    super::headless::ensure_headless_fonts();
     let state = RqDaemon {
         serve,
         claim: Some(claim),
