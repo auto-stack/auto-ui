@@ -3,8 +3,8 @@
 //! Uses PLAN-1074's delivered `ace_a2r_guest` (ACE component event program ->
 //! `ace-a2x-rust` -> real `rustc` cdylib + SHA-256 `a2r.mod/1` receipt) and
 //! `NodeDesktopBridge` + Iced window host. Zero legacy `RustGenerator` or legacy
-//! VM fallback: when built without `--features ace-vue` (which enables
-//! `auto-ui-runtime/ace-bridge`), every entry fails closed with
+//! VM fallback. The A2R module builder requires Windows with the `ace-vue`
+//! feature; other builds fail closed with
 //! `ace.iced-lane-unavailable`.
 
 use std::path::{Path, PathBuf};
@@ -20,13 +20,16 @@ pub fn default_output_dir(root: &Path) -> PathBuf {
     root.join("gen").join("front").join("iced")
 }
 
-#[cfg(not(feature = "ace-vue"))]
+#[cfg(not(all(windows, feature = "ace-vue")))]
 fn lane_unavailable() -> AutoError {
-    "ace.iced-lane-unavailable: auto-ui-tool was built without --features ace-vue (ace-bridge)"
-        .into()
+    #[cfg(not(windows))]
+    let reason = "the Iced A2R guest requires Windows";
+    #[cfg(windows)]
+    let reason = "auto-ui-tool was built without --features ace-vue (ace-bridge)";
+    format!("ace.iced-lane-unavailable: {reason}").into()
 }
 
-#[cfg(feature = "ace-vue")]
+#[cfg(all(windows, feature = "ace-vue"))]
 fn resolve_front_entry(root: &Path, request: &GenerationRequest) -> Result<PathBuf, String> {
     let front_dir = crate::util::request_front_dir(root, request)
         .unwrap_or_else(|| root.join("src").join("front"));
@@ -55,7 +58,7 @@ fn resolve_front_entry(root: &Path, request: &GenerationRequest) -> Result<PathB
     })
 }
 
-#[cfg(feature = "ace-vue")]
+#[cfg(all(windows, feature = "ace-vue"))]
 fn reject_sibling_units(entry: &Path) -> Result<(), String> {
     let Some(dir) = entry.parent() else {
         return Ok(());
@@ -79,7 +82,7 @@ fn reject_sibling_units(entry: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "ace-vue")]
+#[cfg(all(windows, feature = "ace-vue"))]
 fn prepare_entry(root: &Path, entry: &Path) -> Result<String, String> {
     reject_sibling_units(entry)?;
     let raw = std::fs::read_to_string(entry)
@@ -99,7 +102,7 @@ fn prepare_entry(root: &Path, entry: &Path) -> Result<String, String> {
     }
 }
 
-#[cfg(feature = "ace-vue")]
+#[cfg(all(windows, feature = "ace-vue"))]
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -107,7 +110,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-#[cfg(feature = "ace-vue")]
+#[cfg(all(windows, feature = "ace-vue"))]
 fn admit_themes_if_pac(root: &Path) -> AutoResult<()> {
     if root.join("pac.at").is_file() {
         crate::theme_package::admit_generation_theme_inputs(root)?;
@@ -124,12 +127,12 @@ pub fn generate_iced_a2r_with_request(
     output: Option<&Path>,
     request: &GenerationRequest,
 ) -> AutoResult<()> {
-    #[cfg(not(feature = "ace-vue"))]
+    #[cfg(not(all(windows, feature = "ace-vue")))]
     {
         let _ = (root, output, request);
         Err(lane_unavailable())
     }
-    #[cfg(feature = "ace-vue")]
+    #[cfg(all(windows, feature = "ace-vue"))]
     {
         admit_themes_if_pac(root)?;
         let entry = resolve_front_entry(root, request)?;
@@ -201,12 +204,12 @@ pub fn generate_iced_a2r_with_request(
 /// `rustc` atomically into `gen/front/iced/<stem>.a2rmod.{rs,dll,json}`.
 /// Errors preserve any previously built artifacts byte-for-byte.
 pub fn build_iced_a2r_with_request(root: &Path, request: &GenerationRequest) -> AutoResult<()> {
-    #[cfg(not(feature = "ace-vue"))]
+    #[cfg(not(all(windows, feature = "ace-vue")))]
     {
         let _ = (root, request);
         Err(lane_unavailable())
     }
-    #[cfg(feature = "ace-vue")]
+    #[cfg(all(windows, feature = "ace-vue"))]
     {
         admit_themes_if_pac(root)?;
         let entry = resolve_front_entry(root, request)?;
@@ -225,7 +228,7 @@ pub fn build_iced_a2r_with_request(root: &Path, request: &GenerationRequest) -> 
     }
 }
 
-#[cfg(feature = "ace-vue")]
+#[cfg(all(windows, feature = "ace-vue"))]
 fn existing_module_matches(out_dir: &Path, entry: &Path, prepared: &str) -> Option<String> {
     let stem = entry.file_stem()?.to_string_lossy().into_owned();
     let receipt_path = out_dir.join(format!("{stem}.a2rmod.json"));
@@ -257,12 +260,12 @@ pub fn run_iced_a2r_with_request(
     args: Vec<String>,
     request: &GenerationRequest,
 ) -> Result<FlowEnd, AutoError> {
-    #[cfg(not(feature = "ace-vue"))]
+    #[cfg(not(all(windows, feature = "ace-vue")))]
     {
         let _ = (root, args, request);
         Err(lane_unavailable())
     }
-    #[cfg(feature = "ace-vue")]
+    #[cfg(all(windows, feature = "ace-vue"))]
     {
         admit_themes_if_pac(root)?;
         let entry = resolve_front_entry(root, request)?;
