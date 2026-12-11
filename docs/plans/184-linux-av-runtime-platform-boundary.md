@@ -27,6 +27,10 @@ OS-062 的 Windows/Linux 合并资源最小复现需要编译同一个 `auto-ui-
 ## 执行步骤
 
 - [x] T-01 · 在健康的 Linux 环境复现平台编译错误。
-- [ ] T-02 · 补齐平台门并检查 Windows 原编译入口。
-- [ ] T-03 · 两端重放同一最小复现，记录默认工具 feature 的观察结果。
+- [x] T-02 · 补齐平台门并检查 Windows 原编译入口。
+- [x] T-03 · 两端重放同一最小复现，记录默认工具 feature 的观察结果。
 - [ ] T-04 · 固定版本复审及回填 OS-062。
+
+## 候选证据
+
+独立 Linux WSL2 环境使用与 Windows 相同的 Rust 1.98.0。Linux 的默认 feature 工具完整构建并执行帮助。平台门保留 Windows 的 AC/A2R 编译和证据结构。组合 680e8c1b 与 AutoLang 482013b152 的 Windows、Linux 合并 AV 测试各 6/6，包含原进程内上传、文件和 JSON 能力，以及受检 List、上下文参数和多行文本。复审和发布仍待完成。
