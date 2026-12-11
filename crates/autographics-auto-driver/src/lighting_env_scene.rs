@@ -57,7 +57,7 @@ pub use interaction::{PickingEvent3d, PointerPhase3d};
 pub use physics::{PhysicsInput, PhysicsWitness};
 use physics::{PhysicsScene, VisualRow};
 #[cfg(windows)]
-pub use wave2::Wave2Module;
+pub use wave2::{Wave2Module, Wave2SceneProfile};
 
 #[derive(Clone)]
 struct ProjectedLightingEnv {

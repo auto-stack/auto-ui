@@ -6,9 +6,26 @@ use super::physics::{body_ref, message, PhysicsObservation};
 use super::*;
 
 #[cfg(windows)]
+#[derive(Clone, Copy)]
+pub enum Wave2SceneProfile {
+    Unified,
+    InteractionCamera,
+    Physics,
+    Effects,
+}
+
+#[cfg(windows)]
 pub enum Wave2Module<'a> {
-    Ac { directory: &'a Path, prebuilt: bool },
-    A2r { directory: &'a Path, prebuilt: bool },
+    Ac {
+        directory: &'a Path,
+        prebuilt: bool,
+        profile: Wave2SceneProfile,
+    },
+    A2r {
+        directory: &'a Path,
+        prebuilt: bool,
+        profile: Wave2SceneProfile,
+    },
 }
 
 #[derive(Default)]
@@ -276,11 +293,6 @@ fn verify_emitter_textures(
 }
 
 impl PreparedLightingEnv {
-    pub fn with_wave2_life_ticks(mut self, enabled: bool) -> Self {
-        self.wave2_life_ticks = enabled;
-        self
-    }
-
     pub fn prepare_wave2(
         modules: &[(String, String)],
         entry: &str,
@@ -326,16 +338,32 @@ impl PreparedLightingEnv {
         eye: Vec3,
         vp: Mat4,
     ) -> Result<Self, String> {
-        let (directory, prebuilt) = match &module {
+        let (directory, prebuilt, scene_profile) = match &module {
             Wave2Module::Ac {
                 directory,
                 prebuilt,
+                profile,
             }
             | Wave2Module::A2r {
                 directory,
                 prebuilt,
-            } => (*directory, *prebuilt),
+                profile,
+            } => (*directory, *prebuilt, *profile),
         };
+        // Native producers share the Wave 2 ABI. Admit the authoring profile
+        // through the same checked source entry as the matching AV player.
+        match scene_profile {
+            Wave2SceneProfile::Unified => {}
+            Wave2SceneProfile::InteractionCamera => {
+                AgeSession::open_interaction_camera_modules(modules, entry).map_err(join)?;
+            }
+            Wave2SceneProfile::Physics => {
+                AgeSession::open_physics_modules(modules, entry).map_err(join)?;
+            }
+            Wave2SceneProfile::Effects => {
+                AgeSession::open_effects_modules(modules, entry).map_err(join)?;
+            }
+        }
         if prebuilt && !directory.is_dir() {
             return Err(format!(
                 "wave2.prebuilt: missing module directory {}",
@@ -364,13 +392,15 @@ impl PreparedLightingEnv {
             Wave2Module::Ac {
                 directory,
                 prebuilt,
+                ..
             } => {
                 let module = if prebuilt {
-                    AcAssetModule::load_with_profile(
+                    AcAssetModule::load_with_node(
                         modules.to_vec(),
                         entry,
                         directory,
                         asset_profile,
+                        Some(node),
                     )
                 } else {
                     AcAssetModule::build_authored(
@@ -391,6 +421,7 @@ impl PreparedLightingEnv {
             Wave2Module::A2r {
                 directory,
                 prebuilt,
+                ..
             } => {
                 let module = if prebuilt {
                     A2rAssetModule::load(modules.to_vec(), entry, directory, asset_profile)
@@ -434,7 +465,7 @@ impl PreparedLightingEnv {
             project_root: Some(project_root),
             current,
             interaction: Some(profile),
-            wave2_life_ticks: true,
+            wave2_life_ticks: matches!(scene_profile, Wave2SceneProfile::Unified),
             wave2_effects,
         })
     }

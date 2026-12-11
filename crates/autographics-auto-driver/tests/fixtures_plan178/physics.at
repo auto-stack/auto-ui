@@ -1,0 +1,22 @@
+node Dropping {
+    model { var shade float = 0.4 }
+    on { Life.Tick -> { .shade = 0.9 } }
+    view-3d {
+        hemisphereLight ambient { energy: 1.4 }
+        primitive3d marker {
+            kind: "box"
+            position: (0.0, 0.5, 0.0)
+            color: (.shade, 0.1, 0.4)
+        }
+        physicsWorld3d world {}
+        rigidBody3d falling {
+            target_node: "marker"
+            body_type: "dynamic"
+        }
+        collider3d shape {
+            body: "falling"
+            shape: "box"
+            half_extents: (0.5, 0.5, 0.5)
+        }
+    }
+}

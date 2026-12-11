@@ -7,7 +7,7 @@ use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
 #[cfg(windows)]
-use autographics_auto_driver::lighting_env_scene::Wave2Module;
+use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile};
 use autographics_auto_driver::lighting_env_scene::{
     LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
 };
@@ -255,6 +255,15 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let prepared = match (&backend_input, postfx) {
             (Some(module), _) if wave2_profile => {
+                let profile = if interaction {
+                    Wave2SceneProfile::InteractionCamera
+                } else if physics {
+                    Wave2SceneProfile::Physics
+                } else if effects {
+                    Wave2SceneProfile::Effects
+                } else {
+                    Wave2SceneProfile::Unified
+                };
                 let module = match module {
                     BackendInput::Ac {
                         directory,
@@ -262,6 +271,7 @@ fn run() -> Result<(), String> {
                     } => Wave2Module::Ac {
                         directory,
                         prebuilt: *prebuilt,
+                        profile,
                     },
                     BackendInput::A2r {
                         directory,
@@ -269,6 +279,7 @@ fn run() -> Result<(), String> {
                     } => Wave2Module::A2r {
                         directory,
                         prebuilt: *prebuilt,
+                        profile,
                     },
                 };
                 Some(PreparedLightingEnv::prepare_wave2_module(
@@ -279,7 +290,7 @@ fn run() -> Result<(), String> {
                     pixels,
                     DEFAULT_EYE,
                     default_vp,
-                )?.with_wave2_life_ticks(wave2))
+                )?)
             }
             (
                 Some(BackendInput::Ac {

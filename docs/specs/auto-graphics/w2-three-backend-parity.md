@@ -4,7 +4,7 @@
 
 ## 场景入口
 
-`age-scene-player` 和 `age-3d-window` 接受 `--wave2`，允许同一 `view-3d` 同时声明相机控制、可拾取模型、Rapier3D、Billboard 粒子以及蒙皮和 Morph Target。三个专项入口 `--interaction-camera`、`--physics`、`--particles-skinning` 也可选择原生后端。单个入口模块必须有唯一的 `view-3d` 根节点。
+`age-scene-player` 和 `age-3d-window` 接受 `--wave2`，允许同一 `view-3d` 同时声明相机控制、可拾取模型、Rapier3D、Billboard 粒子以及蒙皮和 Morph Target。三个专项入口 `--interaction-camera`、`--physics`、`--particles-skinning` 也可选择原生后端。专项源码在三端通过相同的能力检查，原生构建和冷加载均适用。单个入口模块必须有唯一的 `view-3d` 根节点。
 
 命令行播放器通过 `--ac-modules DIR` 或 `--a2r-modules DIR` 编译原生产物，通过 `--ac-load DIR` 或 `--a2r-load DIR` 加载对应预编译模块。播放器报告实际 `backend`，原生端还报告模块的 `module_sha256`。窗口将 `--backend av|ac|a2r` 用于选择执行端，也支持指定已有模块目录。零参数窗口从项目的 `game.json` 读取 `profile: "wave2"` 和后端设置。
 

@@ -10,8 +10,8 @@ use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::GpuDevice;
 use autographics_auto_driver::lighting_env_scene::{
-    EffectsWitness, PhysicsWitness, PickingEvent3d, PointerPhase3d, PreparedLightingEnv,
-    Wave2Module,
+    EffectsWitness, LightingEnvSession, PhysicsWitness, PickingEvent3d, PointerPhase3d,
+    PreparedLightingEnv, Wave2Module, Wave2SceneProfile,
 };
 use glam::{Mat4, Vec2, Vec3};
 
@@ -57,6 +57,13 @@ fn project_root(root: &Path) -> PathBuf {
     root.join("project")
 }
 
+fn physics_sources() -> Vec<(String, String)> {
+    vec![(
+        "main".into(),
+        include_str!("fixtures_plan178/physics.at").into(),
+    )]
+}
+
 fn write_texture(path: &Path, color: [u8; 4]) {
     let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), 2, 2);
     encoder.set_color(png::ColorType::Rgba);
@@ -83,31 +90,36 @@ fn prepare(ac: bool) {
     )
     .unwrap();
     write_texture(&project.join("spark.png"), [255, 227, 169, 255]);
-    let dir = root.join(if ac { "ac" } else { "a2r" });
-    let module = if ac {
-        Wave2Module::Ac {
-            directory: &dir,
-            prebuilt: false,
-        }
-    } else {
-        Wave2Module::A2r {
-            directory: &dir,
-            prebuilt: false,
-        }
-    };
+    let backend = if ac { "ac" } else { "a2r" };
+    let dir = root.join(backend);
     PreparedLightingEnv::prepare_wave2_module(
         &sources,
         "main",
         project,
-        module,
+        native_module(backend, &dir, false, Wave2SceneProfile::Unified),
         PIXELS,
         EYE,
         view_projection(),
     )
     .expect("build and admit Wave 2 module");
+    let physics = physics_sources();
+    let physics_project = root.join("physics-project");
+    fs::create_dir_all(&physics_project).unwrap();
+    fs::write(physics_project.join("main.at"), &physics[0].1).unwrap();
+    let dir = root.join(format!("physics-{backend}"));
+    PreparedLightingEnv::prepare_wave2_module(
+        &physics,
+        "main",
+        physics_project,
+        native_module(backend, &dir, false, Wave2SceneProfile::Physics),
+        PIXELS,
+        EYE,
+        view_projection(),
+    )
+    .expect("build and admit the physics specialty module");
     println!(
         "module preparation {} {:.6}s",
-        if ac { "ac" } else { "a2r" },
+        backend,
         start.elapsed().as_secs_f64()
     );
 }
@@ -287,6 +299,7 @@ fn plan178_three_backends_pick_physics_particles_and_skin_parity() {
         Wave2Module::Ac {
             directory: &root.join("ac"),
             prebuilt: true,
+            profile: Wave2SceneProfile::Unified,
         },
         PIXELS,
         EYE,
@@ -300,6 +313,7 @@ fn plan178_three_backends_pick_physics_particles_and_skin_parity() {
         Wave2Module::A2r {
             directory: &root.join("a2r"),
             prebuilt: true,
+            profile: Wave2SceneProfile::Unified,
         },
         PIXELS,
         EYE,
@@ -333,15 +347,26 @@ fn plan178_three_backends_pick_physics_particles_and_skin_parity() {
 }
 
 fn prebuilt<'a>(backend: &str, directory: &'a Path) -> Wave2Module<'a> {
+    native_module(backend, directory, true, Wave2SceneProfile::Unified)
+}
+
+fn native_module<'a>(
+    backend: &str,
+    directory: &'a Path,
+    prebuilt: bool,
+    profile: Wave2SceneProfile,
+) -> Wave2Module<'a> {
     if backend == "ac" {
         Wave2Module::Ac {
             directory,
-            prebuilt: true,
+            prebuilt,
+            profile,
         }
     } else {
         Wave2Module::A2r {
             directory,
-            prebuilt: true,
+            prebuilt,
+            profile,
         }
     }
 }
@@ -395,13 +420,7 @@ fn plan178_life_ticks_only_run_in_unified_profile() {
     let start = Instant::now();
     let (root, sources) = fixture();
     let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
-    for (backend, ticks) in [
-        ("av", true),
-        ("ac", true),
-        ("ac", false),
-        ("a2r", true),
-        ("a2r", false),
-    ] {
+    for backend in ["av", "ac", "a2r"] {
         let project = project_root(&root);
         let prepared = if backend == "av" {
             PreparedLightingEnv::prepare_wave2(
@@ -423,17 +442,52 @@ fn plan178_life_ticks_only_run_in_unified_profile() {
                 view_projection(),
             )
         }
-        .unwrap()
-        .with_wave2_life_ticks(ticks);
+        .unwrap();
         let mut scene = prepared
             .mount(&mut runtime, PIXELS, EYE, view_projection())
             .unwrap();
         scene.step(&mut runtime, 1.0 / 60.0).unwrap();
         scene.send(&mut runtime, "ShowTicks").unwrap();
-        let expected = if ticks { 0.25 } else { 0.0 };
         assert_eq!(
             scene.current_frame().batches[0].items[0].color[0],
-            expected,
+            0.25,
+            "{backend}"
+        );
+        scene.close(&mut runtime).unwrap();
+    }
+    let sources = physics_sources();
+    for backend in ["av", "ac", "a2r"] {
+        let project = root.join("physics-project");
+        let mut scene = if backend == "av" {
+            LightingEnvSession::mount_physics(
+                &mut runtime,
+                &sources,
+                "main",
+                project,
+                PIXELS,
+                EYE,
+                view_projection(),
+            )
+        } else {
+            let directory = root.join(format!("physics-{backend}"));
+            PreparedLightingEnv::prepare_wave2_module(
+                &sources,
+                "main",
+                project,
+                native_module(backend, &directory, true, Wave2SceneProfile::Physics),
+                PIXELS,
+                EYE,
+                view_projection(),
+            )
+            .unwrap()
+            .mount(&mut runtime, PIXELS, EYE, view_projection())
+        }
+        .unwrap();
+        scene.step(&mut runtime, 1.0 / 60.0).unwrap();
+        assert_eq!(scene.physics_witness().unwrap().tick, 1, "{backend}");
+        assert_eq!(
+            scene.current_frame().batches[0].items[0].color[0],
+            0.4,
             "{backend}"
         );
         scene.close(&mut runtime).unwrap();
@@ -445,50 +499,88 @@ fn plan178_life_ticks_only_run_in_unified_profile() {
 }
 
 #[test]
+fn plan178_native_specialty_checks_source_before_loading_or_building() {
+    let start = Instant::now();
+    let (root, sources) = fixture();
+    let project = project_root(&root);
+    let unused = root.join("specialty-must-not-build");
+    for (profile, diagnostic) in [
+        (Wave2SceneProfile::Physics, "source.age.effects-capability"),
+        (Wave2SceneProfile::Effects, "source.age.physics-capability"),
+    ] {
+        for backend in ["ac", "a2r"] {
+            for (directory, prebuilt) in [(root.join(backend), true), (unused.clone(), false)] {
+                let error = PreparedLightingEnv::prepare_wave2_module(
+                    &sources,
+                    "main",
+                    project.clone(),
+                    native_module(backend, &directory, prebuilt, profile),
+                    PIXELS,
+                    EYE,
+                    view_projection(),
+                )
+                .err()
+                .expect("specialty accepted a mixed scene");
+                assert!(error.contains(diagnostic), "{backend}: {error}");
+            }
+        }
+    }
+    assert!(!unused.exists());
+    println!(
+        "native specialty negative controls {:.6}s",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
 fn plan178_prebuilt_projection_frames_and_emitter_texture_are_checked() {
     let start = Instant::now();
     let (root, sources) = fixture();
     let project = project_root(&root);
     let altered = root.join(format!("altered-frame-{}", std::process::id()));
     fs::create_dir_all(&altered).unwrap();
-    for entry in fs::read_dir(root.join("a2r")).unwrap() {
-        let entry = entry.unwrap();
-        if entry.path().is_file() {
-            fs::copy(entry.path(), altered.join(entry.file_name())).unwrap();
+    for (backend, extension) in [("ac", "acmod"), ("a2r", "a2rmod")] {
+        let copy = altered.join(backend);
+        fs::create_dir_all(&copy).unwrap();
+        for entry in fs::read_dir(root.join(backend)).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+            }
         }
-    }
-    let path = altered.join("main.a2rmod.json");
-    let original = fs::read(&path).unwrap();
-    for (table, field, changed, diagnostic) in [
-        (
-            "scene_reads",
-            "kind",
-            serde_json::json!("str"),
-            "invalid Wave 2 scene read",
-        ),
-        (
-            "batch_reads",
-            "row",
-            serde_json::json!("actor"),
-            "invalid Wave 2 batch read",
-        ),
-    ] {
-        let mut receipt: serde_json::Value = serde_json::from_slice(&original).unwrap();
-        assert_ne!(receipt[table][0][field], changed);
-        receipt[table][0][field] = changed;
-        fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
-        let error = PreparedLightingEnv::prepare_wave2_module(
-            &sources,
-            "main",
-            project.clone(),
-            prebuilt("a2r", &altered),
-            PIXELS,
-            EYE,
-            view_projection(),
-        )
-        .err()
-        .expect("native projection frame was not checked");
-        assert!(error.contains(diagnostic), "{error}");
+        let path = copy.join(format!("main.{extension}.json"));
+        let original = fs::read(&path).unwrap();
+        for (table, field, changed, diagnostic) in [
+            (
+                "scene_reads",
+                "kind",
+                serde_json::json!("str"),
+                "invalid Wave 2 scene read",
+            ),
+            (
+                "batch_reads",
+                "row",
+                serde_json::json!("actor"),
+                "invalid Wave 2 batch read",
+            ),
+        ] {
+            let mut receipt: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            assert_ne!(receipt[table][0][field], changed);
+            receipt[table][0][field] = changed;
+            fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+            let error = PreparedLightingEnv::prepare_wave2_module(
+                &sources,
+                "main",
+                project.clone(),
+                prebuilt(backend, &copy),
+                PIXELS,
+                EYE,
+                view_projection(),
+            )
+            .err()
+            .expect("native projection frame was not checked");
+            assert!(error.contains(diagnostic), "{backend}: {error}");
+        }
     }
     let changed_project = altered.join("project");
     fs::create_dir_all(&changed_project).unwrap();

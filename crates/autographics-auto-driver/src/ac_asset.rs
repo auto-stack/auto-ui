@@ -15,7 +15,9 @@ use ace_av_core::contract::Value;
 use ace_av_core::owned_text::StrArena;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::w2::{self, SceneEventArg};
-use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
+use ace_core::source::age_package::{
+    compile_age_package_event_program_with_node, AgePackageDescription, AgeSceneElement, AgeViewExit,
+};
 use ace_core::source::age_resources::{
     CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_RESOURCE, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE,
     CAP_AGE2D_TILEMAP, CAP_AGE3D_LIGHTING_ENV, CAP_AGE3D_MATERIALS_POSTFX, CAP_AGE3D_OPAQUE_PBR,
@@ -297,6 +299,16 @@ impl AcAssetModule {
         directory: &Path,
         profile: AssetProfile,
     ) -> Result<Rc<Self>, MapError> {
+        Self::load_with_node(sources, entry, directory, profile, None)
+    }
+
+    pub(crate) fn load_with_node(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        directory: &Path,
+        profile: AssetProfile,
+        entry_node: Option<&str>,
+    ) -> Result<Rc<Self>, MapError> {
         if !cfg!(target_arch = "x86_64") {
             return Err(error("the AC asset player requires Windows x64"));
         }
@@ -308,6 +320,24 @@ impl AcAssetModule {
             .map_err(|failure| error(failure.to_string()))?;
         let receipt = std::fs::read_to_string(directory.join(format!("{entry}.acmod.json")))
             .map_err(|failure| error(failure.to_string()))?;
+        let receipt = acmod_load::parse_receipt(&receipt)
+            .map_err(|failure| error(failure.to_string()))?;
+        if profile == AssetProfile::Wave2 {
+            let node = entry_node.ok_or_else(|| error("AC Wave 2 requires a checked entry node"))?;
+            let program = compile_age_package_event_program_with_node(
+                &Self::asset_inputs(&sources),
+                &format!("app::{entry}"),
+                LegacyWidgetAlias::Reject,
+                &Self::asset_capabilities(profile, false),
+                None,
+                true,
+                Some(node),
+            )
+            .map_err(|diagnostics| error(format!("AC Wave 2 event projection: {diagnostics:?}")))?;
+            receipt
+                .verify_wave2_reads(&program)
+                .map_err(|failure| error(failure.to_string()))?;
+        }
         let path = directory.join(format!("{entry}.acmod.dll"));
         let manifest = std::fs::read(directory.join(format!("{entry}.ac-assets.json")))
             .map_err(|failure| error(failure.to_string()))?;
@@ -318,11 +348,36 @@ impl AcAssetModule {
             entry,
             profile,
             &path,
-            &receipt,
+            receipt,
             None,
             None,
             Some(manifest),
         )
+    }
+
+    fn asset_inputs(sources: &[(String, String)]) -> Vec<PackageModuleInput> {
+        sources.iter().map(|(id, source)| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.clone(),
+            source: source.clone(),
+            provider: None,
+        }).collect()
+    }
+
+    fn asset_capabilities(profile: AssetProfile, hook: bool) -> Vec<String> {
+        let mut capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
+            .into_iter()
+            .chain(profile.capabilities().iter().copied())
+            .map(str::to_owned)
+            .collect();
+        if hook && !matches!(profile, AssetProfile::Topdown) {
+            capabilities.extend(
+                [CAP_AGE2D_QUERY, CAP_AGE2D_INPUT, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE]
+                    .map(str::to_owned),
+            );
+        }
+        capabilities
     }
 
     fn build_revision(
@@ -335,32 +390,8 @@ impl AcAssetModule {
         let output = revision
             .as_ref()
             .map_or(&compiler.output_root, |revision| &revision.path);
-        let inputs: Vec<_> = sources
-            .iter()
-            .map(|(id, source)| PackageModuleInput {
-                package: "app".into(),
-                version: "1.0.0".into(),
-                id: id.clone(),
-                source: source.clone(),
-                provider: None,
-            })
-            .collect();
-        let mut capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
-            .into_iter()
-            .chain(profile.capabilities().iter().copied())
-            .map(str::to_owned)
-            .collect();
-        if compiler.hook.is_some() && !matches!(profile, AssetProfile::Topdown) {
-            capabilities.extend(
-                [
-                    CAP_AGE2D_QUERY,
-                    CAP_AGE2D_INPUT,
-                    CAP_AGE2D_SCENE,
-                    CAP_AGE2D_SPRITE,
-                ]
-                .map(str::to_owned),
-            );
-        }
+        let inputs = Self::asset_inputs(&sources);
+        let capabilities = Self::asset_capabilities(profile, compiler.hook.is_some());
         let product = if let Some(entry_node) = compiler.entry_node.as_deref() {
             acmod::build_root_package_with_node(
                 &inputs,
@@ -392,7 +423,8 @@ impl AcAssetModule {
             entry,
             profile,
             &product.module_path,
-            &product.receipt_json,
+            acmod_load::parse_receipt(&product.receipt_json)
+                .map_err(|failure| error(failure.to_string()))?,
             Some(compiler),
             revision,
             None,
@@ -404,13 +436,11 @@ impl AcAssetModule {
         entry: &str,
         profile: AssetProfile,
         path: &Path,
-        receipt_json: &str,
+        receipt: Receipt,
         compiler: Option<BuildContext>,
         revision: Option<RevisionOutput>,
         frozen_assets: Option<AssetManifest>,
     ) -> Result<Rc<Self>, MapError> {
-        let receipt = acmod_load::parse_receipt(receipt_json)
-            .map_err(|failure| error(failure.to_string()))?;
         if receipt.state.is_none() {
             return Err(error("AC asset products require a state root"));
         }

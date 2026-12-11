@@ -22,7 +22,7 @@ use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::target::OffscreenTarget;
 use agp::renderer::{GpuDevice, WindowTarget};
 #[cfg(windows)]
-use autographics_auto_driver::lighting_env_scene::Wave2Module;
+use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile};
 use autographics_auto_driver::lighting_env_scene::{
     LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
 };
@@ -1646,14 +1646,23 @@ fn mount_session(
                 let src = guard.0.as_ref().expect("assigned native module source");
                 let directory = src.path();
                 let prebuilt = src.is_load();
+                let profile = match cfg.profile {
+                    SceneProfile::Physics => Wave2SceneProfile::Physics,
+                    SceneProfile::Effects => Wave2SceneProfile::Effects,
+                    SceneProfile::InteractionCamera => Wave2SceneProfile::InteractionCamera,
+                    SceneProfile::Wave2 => Wave2SceneProfile::Unified,
+                    _ => unreachable!("selected a Wave 2 profile"),
+                };
                 let module = match cfg.backend {
                     BackendKind::Ac => Wave2Module::Ac {
                         directory,
                         prebuilt,
+                        profile,
                     },
                     BackendKind::A2r => Wave2Module::A2r {
                         directory,
                         prebuilt,
+                        profile,
                     },
                     BackendKind::Av => unreachable!("selected a native backend"),
                 };
@@ -1665,7 +1674,7 @@ fn mount_session(
                     pixels,
                     DEFAULT_EYE,
                     vp,
-                )?.with_wave2_life_ticks(cfg.profile == SceneProfile::Wave2);
+                )?;
                 let scene = prepared.mount(runtime, pixels, DEFAULT_EYE, vp)?;
                 return Ok((ActiveSession::Lighting(scene), guard));
             }
