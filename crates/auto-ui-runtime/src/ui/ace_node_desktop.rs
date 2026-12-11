@@ -374,6 +374,7 @@ pub struct HostSession {
     pub applied: Vec<AppliedUpdate>,
     pub polled: u64,
     consumed_events: usize,
+    taken_awaited_events: usize,
     pub late_dropped: u64,
     pub stale_rejected: u64,
     /// PLAN-005：文本叶提交轨迹（每次 `ui_apply_text` 后该实例的整行文本，
@@ -398,8 +399,14 @@ struct QueuedPackageEvent {
     payload: Option<AceStateValue>,
     /// The event structure of the frame the event was prepared for.
     structure: u64,
-    /// Injected by the controlled script rather than by a pointer or a key.
-    scripted: bool,
+    origin: PackageEventOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PackageEventOrigin {
+    Live,
+    Script,
+    AwaitedScript,
 }
 
 #[derive(Debug)]
@@ -462,6 +469,7 @@ impl HostSession {
             applied: Vec::new(),
             polled: 0,
             consumed_events: 0,
+            taken_awaited_events: 0,
             late_dropped: 0,
             stale_rejected: 0,
             text_history: Vec::new(),
@@ -763,7 +771,7 @@ fn push_script_package_event(id: i32, instance: usize, message: String, args: Ve
             }),
             payload: args.into_iter().next(),
             structure: frame.structure(),
-            scripted: true,
+            origin: PackageEventOrigin::Script,
         });
         return;
     }
@@ -777,7 +785,7 @@ fn push_script_package_event(id: i32, instance: usize, message: String, args: Ve
         media: None,
         payload: None,
         structure: frame.structure(),
-        scripted: true,
+        origin: PackageEventOrigin::Script,
     });
 }
 
@@ -814,7 +822,7 @@ fn push_package_media(
                 media: Some(media),
                 payload,
                 structure,
-                scripted: false,
+                origin: PackageEventOrigin::Live,
             })
         }
         None => session.stale_rejected += 1,
@@ -838,7 +846,14 @@ fn push_package_event(
     target: usize,
     input: PackageEventInput,
 ) {
-    queue_package_event(id, instance, revision, target, input, false);
+    queue_package_event(
+        id,
+        instance,
+        revision,
+        target,
+        input,
+        PackageEventOrigin::Live,
+    );
 }
 
 fn queue_package_event(
@@ -847,7 +862,7 @@ fn queue_package_event(
     revision: u64,
     target: usize,
     input: PackageEventInput,
-    scripted: bool,
+    origin: PackageEventOrigin,
 ) -> bool {
     let mut host = host().write().unwrap();
     if let Some(session) = host.get(id) {
@@ -860,7 +875,8 @@ fn queue_package_event(
             // Ordinary clicks may wait for the worker already processing this
             // frame. Clicks queued before a worker starts retain their frame-only semantics.
             let action = frame.queued_action(target).filter(|_| {
-                session.package_workers_pending[instance]
+                origin == PackageEventOrigin::AwaitedScript
+                    || session.package_workers_pending[instance]
                     || !frame.actions()[target]
                         .source
                         .key
@@ -876,7 +892,7 @@ fn queue_package_event(
                 media: None,
                 payload: None,
                 structure: frame.structure(),
-                scripted,
+                origin,
             });
             return true;
         } else {
@@ -921,7 +937,7 @@ fn push_script_text(id: i32, instance: usize, target: usize, text: &str) -> bool
             revision,
             target,
             PackageEventInput::Text(text.to_string()),
-            true,
+            PackageEventOrigin::Script,
         );
         true
     } else {
@@ -941,7 +957,7 @@ fn push_script_tap(id: i32, instance: usize, target: usize, x: f32, y: f32) {
             revision,
             target,
             PackageEventInput::Hit(hit),
-            true,
+            PackageEventOrigin::Script,
         );
     }
 }
@@ -967,7 +983,7 @@ fn push_script_pen(
             revision,
             target,
             PackageEventInput::Pen { x, y, phase },
-            true,
+            PackageEventOrigin::Script,
         );
     }
 }
@@ -997,7 +1013,7 @@ fn push_script_click_message(id: i32, instance: usize, message: &str) {
                 revision,
                 target,
                 PackageEventInput::Activation,
-                true,
+                PackageEventOrigin::Script,
             );
         }
         Some((revision, None)) => {
@@ -1026,7 +1042,7 @@ fn push_script_editor_change(id: i32, instance: usize, target: usize) {
             revision,
             target,
             PackageEventInput::EditorChange,
-            true,
+            PackageEventOrigin::Script,
         );
     }
 }
@@ -1055,7 +1071,7 @@ fn push_script_click(id: i32, instance: usize, target: usize) {
             revision,
             target,
             PackageEventInput::Activation,
-            true,
+            PackageEventOrigin::Script,
         );
     } else {
         queue_session_event(id, instance, target, true);
@@ -2113,6 +2129,7 @@ pub struct NodeDesktopBridge {
     pub errors: Vec<String>,
     script: Vec<(usize, ScriptStep)>,
     awaited_script_actions: VecDeque<(usize, String, Option<String>)>,
+    enqueued_awaited_events: usize,
     tick_no: usize,
     /// PLAN-110（Q8）：宿主流订阅（SSE）——读线程共享态与「变体 → 根消息」路由。
     streams: Option<Arc<StreamHub>>,
@@ -4203,6 +4220,7 @@ impl NodeDesktopBridge {
             errors: Vec::new(),
             script: Vec::new(),
             awaited_script_actions: VecDeque::new(),
+            enqueued_awaited_events: 0,
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
@@ -4339,6 +4357,7 @@ impl NodeDesktopBridge {
             errors: Vec::new(),
             script: Vec::new(),
             awaited_script_actions: VecDeque::new(),
+            enqueued_awaited_events: 0,
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
@@ -4831,6 +4850,7 @@ impl NodeDesktopBridge {
             errors: Vec::new(),
             script: Vec::new(),
             awaited_script_actions: VecDeque::new(),
+            enqueued_awaited_events: 0,
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
@@ -5937,7 +5957,7 @@ impl NodeDesktopBridge {
                         .remove(position)
                         .expect("ready package event");
                     front.polled += 1;
-                    if event.scripted {
+                    if event.origin == PackageEventOrigin::Script {
                         front.consumed_events += 1;
                     }
                     let frame = front.package_frame(event.instance);
@@ -5957,7 +5977,7 @@ impl NodeDesktopBridge {
                             // a frame that only moved the model on (a media report) does not
                             // retire it. Other events use the normal queued-action validation.
                             let target = if frame.revision == event.revision
-                                || (event.scripted
+                                || (event.origin == PackageEventOrigin::Script
                                     && matches!(&event.input, PackageEventInput::Activation)
                                     && frame.structure() == event.structure)
                             {
@@ -5975,7 +5995,11 @@ impl NodeDesktopBridge {
                         front.stale_rejected += 1;
                         return None;
                     };
-                    return Some((event.instance, frame?.revision, taken));
+                    let revision = frame?.revision;
+                    if event.origin == PackageEventOrigin::AwaitedScript {
+                        front.taken_awaited_events += 1;
+                    }
+                    return Some((event.instance, revision, taken));
                 }
                 let first = front
                     .package_focus_notices
@@ -6909,6 +6933,15 @@ impl NodeDesktopBridge {
     pub fn install_script(&mut self, script: Vec<(usize, ScriptStep)>) {
         self.script = script;
         self.awaited_script_actions.clear();
+        self.enqueued_awaited_events = 0;
+        if let (Some(id), Ok(mut host)) = (self.session, host().write()) {
+            if let Some(session) = host.get(id) {
+                session.taken_awaited_events = 0;
+                session
+                    .package_events
+                    .retain(|event| event.origin != PackageEventOrigin::AwaitedScript);
+            }
+        }
     }
 
     /// PLAN-113 T-03：安装真实 SQLite 宿主桥（V-03 opt-in 入口）。
@@ -7186,7 +7219,14 @@ impl NodeDesktopBridge {
         });
         let binding = if text.is_some() { "oninput" } else { "onclick" };
         let resolved = host().write().unwrap().get(id).and_then(|session| {
-            if session.package_events.iter().any(|event| event.scripted) {
+            // A frame can invalidate a queued action before dispatch. Its
+            // successor must not run and the script must remain incomplete.
+            if session.taken_awaited_events != self.enqueued_awaited_events
+                || session
+                    .package_events
+                    .iter()
+                    .any(|event| event.origin != PackageEventOrigin::Live)
+            {
                 return None;
             }
             let frame = session.package_frame(*instance)?;
@@ -7204,9 +7244,17 @@ impl NodeDesktopBridge {
         let Some((revision, target)) = resolved else {
             return;
         };
-        if queue_package_event(id, *instance, revision, target, input, true) {
+        if queue_package_event(
+            id,
+            *instance,
+            revision,
+            target,
+            input,
+            PackageEventOrigin::AwaitedScript,
+        ) {
             mark_input_injected(false);
             self.awaited_script_actions.pop_front();
+            self.enqueued_awaited_events += 1;
         }
     }
 
@@ -7256,10 +7304,11 @@ impl NodeDesktopBridge {
         self.script.iter().all(|(t, _)| *t <= self.tick_no)
     }
 
-    fn has_awaited_script(&self) -> bool {
+    fn expected_awaited_events(&self) -> usize {
         self.script
             .iter()
-            .any(|(_, step)| matches!(step, ScriptStep::AwaitAction { .. }))
+            .filter(|(_, step)| matches!(step, ScriptStep::AwaitAction { .. }))
+            .count()
     }
 
     /// A refused input still finishes once the host has taken it from the queue.
@@ -7282,14 +7331,19 @@ impl NodeDesktopBridge {
             })
             .count()
             + self.control_events;
+        let expected_awaited_events = self.expected_awaited_events();
         self.script_done()
             && self.awaited_script_actions.is_empty()
             && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
-                if self.has_awaited_script()
+                if expected_awaited_events > 0
                     && !host.sessions.iter().any(|session| {
                         Some(session.id) == self.session
-                            && !session.package_events.iter().any(|event| event.scripted)
+                            && session.taken_awaited_events == expected_awaited_events
+                            && !session
+                                .package_events
+                                .iter()
+                                .any(|event| event.origin != PackageEventOrigin::Live)
                     })
                 {
                     return false;
@@ -9246,7 +9300,7 @@ fn run_node_desktop_window(
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,
     };
-    let requires_script_completion = bridge.has_awaited_script();
+    let requires_script_completion = bridge.expected_awaited_events() > 0;
     install_bridge(bridge);
     use crate::ui::iced::renderer::{host_exit_window_begin, run_app_with_theme, shadcn_theme};
     use crate::ui::style::theme::{dark_mode, set_dark_mode, theme_pref_from_env};
