@@ -167,6 +167,8 @@ const OPERATIONS: &[Operation] = &[
         "bool",
     ),
     ("fs.metadata", "file_size", "path str", "int"),
+    ("Hash.file_sha256", "file_sha256", "path str", "str"),
+    ("time.local_timestamp", "local_timestamp", "", "str"),
     ("fs.list_dir", "walk", "path str", "str"),
     ("fs.dir_names", "dir_names", "path str", "List<str>"),
     ("fs.read_dir", "read_dir", "path str", "str"),
@@ -855,6 +857,8 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "fs_session_list" => json!(""),
         "fs_session_mutate" => json!(false),
         "file_size" => json!(fs::file_size(text("path")?)),
+        "file_sha256" => json!(a2r_std::hash::try_file_sha256(text("path")?).unwrap_or_default()),
+        "local_timestamp" => json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()),
         "dir_names" => json!(fs::dir_names(text("path")?)),
         "read_dir" => {
             let Ok(entries) = std::fs::read_dir(text("path")?) else {
