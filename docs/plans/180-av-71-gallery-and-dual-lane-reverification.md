@@ -80,3 +80,5 @@ total_steps: 4
 ## 9. 待澄清事项
 
 - `012-clock`、`025-sys-monitor`、`031-paint`、`014-weather` 在 PLAN-155 的纯前端首屏显示异常是否已在 `PLAN-159` 后全部恢复，将在 T-03/T-04 视觉核验中逐张确认并记录。
+
+2026-12-11 · AutoOS PLAN-096 r1 已交接冻结组合 `61f24aa3476745c502f498bfd8a43c9448aded0c`、已安装 Windows 候选 `1327-f` 及双轨抽验。候选的安装清单覆盖 5,728 文件，Notes 上传、Todo 状态和设置混合终端有实测。T-01 的本计划全量组合依赖仍按自己的验收逐项核对。见 [096 Windows 候选交接](D:/autostack/plan-artifacts/plan-096/096-windows-release-handoff.md)。
