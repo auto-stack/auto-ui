@@ -154,7 +154,7 @@ impl Sessions {
         let number = |key: &str| args.get(key)?.as_i64();
         match operation {
             "term_engine_spawn" => {
-                let handle = provider.spawn("", number("cols")?, number("rows")?);
+                let handle = provider.spawn(number("cols")?, number("rows")?);
                 if handle > 0 {
                     self.handles.insert(i64::from(handle));
                 }
