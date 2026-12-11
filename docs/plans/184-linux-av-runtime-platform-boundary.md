@@ -1,0 +1,32 @@
+---
+plan_id: PLAN-184
+status: executing
+feature_name: Linux 的 AV 后端平台编译边界
+author: [codex]
+created_at: 2026-12-11
+updated_at: 2026-12-11
+plan_revision: 1
+current_step: 1
+total_steps: 4
+depends_on: [PLAN-182, PLAN-183]
+supersedes_spec_components: []
+new_spec_components: []
+touched_goals: []
+---
+
+# PLAN-184 Linux 的 AV 后端平台编译边界
+
+OS-062 的 Windows/Linux 合并资源最小复现需要编译同一个 `auto-ui-runtime`。Linux 受检 ACE runtime 编译报告 32 条 Windows guest 引用错误，阻断 AV 自身的后端测试。相关关闭条件见 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)。
+
+## 合同
+
+- Linux 编译同一个 AV 包和进程内资源 adapter。把 AC/A2R 的专用 guest 类型、调用和证据限定在 Windows。
+- 拒绝 Linux 上显式选择未提供的 AC/A2R guest。保留 Windows 各臂原有选择、服务授权、证据字段与退出行为。
+- 以计划 182/183 的同一个受检文件、上传和普通 JSON fixture 为验收。保持严格装配与零 TCP 的产品拓扑。
+
+## 执行步骤
+
+- [x] T-01 · 在健康的 Linux 环境复现平台编译错误。
+- [ ] T-02 · 补齐平台门并检查 Windows 原编译入口。
+- [ ] T-03 · 两端重放同一最小复现，记录默认工具 feature 的观察结果。
+- [ ] T-04 · 固定版本复审及回填 OS-062。
