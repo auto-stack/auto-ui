@@ -1249,7 +1249,7 @@ fn extract_quoted_toml_path(line: &str) -> Option<(usize, usize, String)> {
     let mut i = 0;
     while i + 4 <= bytes.len() {
         let is_ident_start = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
-        if is_ident_start && &code[i..i + 4] == "path" {
+        if is_ident_start && &bytes[i..i + 4] == b"path" {
             let mut j = i + 4;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
@@ -2884,7 +2884,7 @@ mod plan146_package_entry_tests {
         write_file(&back_dir.join("src/lib.rs"), "");
         write_file(&back_dir.join("src/main.rs"), "");
 
-        let broken_manifest = "[package]\nname = \"back\"\n[lib]\npath = \"src/lib.rs\"\n[[bin]]\nname = \"srv\"\npath = \"src/main.rs\"\n[dependencies]\nauto-lang = { path = \"../../auto-lang/crates/auto-lang\" }\nauto-atom = { path = \"../../auto-lang/crates/auto-atom\" }\n";
+        let broken_manifest = "[package]\nname = \"back\"\ndescription = \"Shell backend — desktop\"\n[lib]\npath = \"src/lib.rs\"\n[[bin]]\nname = \"srv\"\npath = \"src/main.rs\"\n[dependencies]\nauto-lang = { path = \"../../auto-lang/crates/auto-lang\" }\nauto-atom = { path = \"../../auto-lang/crates/auto-atom\" }\n";
         let rewritten = super::rewrite_staged_backend_manifest(broken_manifest, &back_dir, &lang_root)
             .expect("broken auto-lang path triggers staged rewrite");
         let lang_fwd = super::forward_slash_string(&lang_root);
@@ -2893,6 +2893,7 @@ mod plan146_package_entry_tests {
         assert!(rewritten.contains(&format!("path = \"{lang_fwd}/crates/auto-atom\"")), "{rewritten}");
         assert!(rewritten.contains(&format!("path = \"{back_fwd}/src/lib.rs\"")), "{rewritten}");
         assert!(rewritten.contains(&format!("path = \"{back_fwd}/src/main.rs\"")), "{rewritten}");
+        assert!(rewritten.contains("description = \"Shell backend — desktop\""), "{rewritten}");
         assert!(rewritten.contains("\n[workspace]\n"), "{rewritten}");
         assert!(!rewritten.contains(r"\\?\"), "{rewritten}");
 
