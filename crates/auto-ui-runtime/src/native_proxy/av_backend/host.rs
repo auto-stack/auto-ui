@@ -183,9 +183,12 @@ fn hoist_top_level_uses(source: &str) -> String {
     let mut uses = Vec::new();
     let mut rest = Vec::new();
     let mut depth: i32 = 0;
-    for line in source.lines() {
+    let mut in_str = false;
+    let mut escaped = false;
+    for line in source.split_inclusive('\n') {
         let trimmed = line.trim();
-        let is_top_use = depth == 0
+        let is_top_use = !in_str
+            && depth == 0
             && trimmed.starts_with("use ")
             && !trimmed.starts_with("use {")
             && !trimmed.contains('{');
@@ -196,9 +199,7 @@ fn hoist_top_level_uses(source: &str) -> String {
             uses.push(line.to_string());
             continue;
         }
-        let mut in_str = false;
-        let mut escaped = false;
-        for ch in trimmed.chars() {
+        for ch in line.chars() {
             if escaped {
                 escaped = false;
                 continue;
@@ -214,12 +215,12 @@ fn hoist_top_level_uses(source: &str) -> String {
         }
         rest.push(line.to_string());
     }
-    if uses.is_empty() {
-        return rest.join("\n") + if source.ends_with('\n') { "\n" } else { "" };
+    if let Some(last) = uses.last_mut() {
+        if !rest.is_empty() && !last.ends_with('\n') {
+            last.push('\n');
+        }
     }
-    let mut out = uses;
-    out.extend(rest);
-    out.join("\n") + if source.ends_with('\n') { "\n" } else { "" }
+    uses.into_iter().chain(rest).collect()
 }
 
 pub(super) fn adapt(
