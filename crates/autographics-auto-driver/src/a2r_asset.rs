@@ -14,6 +14,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -256,6 +257,47 @@ fn validate_wave2_receipt(
             return Err(format!(
                 "a2r.module.mismatch: invalid Wave 2 frame {ordinal}"
             ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_wave2_reads(
+    receipt: &A2rReceipt,
+    program: &ace_core::source::age_component::ComponentEventProgram,
+) -> Result<(), String> {
+    use ace_core::source::ast::TypeWord;
+    if receipt.scene_reads.len() != program.scene_values.len()
+        || receipt.batch_reads.len() != program.batch_values.len()
+    {
+        return Err("a2r.module.mismatch: Wave 2 projection table length differs".into());
+    }
+    for (index, (actual, expected)) in receipt.scene_reads.iter().zip(&program.scene_values).enumerate() {
+        let kind = match expected.ty {
+            TypeWord::Int | TypeWord::I32 => "i32",
+            TypeWord::Float => "f32",
+            TypeWord::Bool => "bool",
+            TypeWord::Str | TypeWord::StrOwned => "str",
+            _ => return Err(format!("a2r.module.mismatch: unsupported Wave 2 scene read {index}")),
+        };
+        if actual.ordinal as usize != index
+            || actual.row != expected.row
+            || actual.attr != expected.attr
+            || actual.axis.map(|axis| axis as usize) != expected.axis
+            || actual.kind != kind
+            || actual.symbol != format!("a2r.scene.{index}.v1")
+        {
+            return Err(format!("a2r.module.mismatch: invalid Wave 2 scene read {index}"));
+        }
+    }
+    for (index, (actual, expected)) in receipt.batch_reads.iter().zip(&program.batch_values).enumerate() {
+        if actual.ordinal as usize != index
+            || actual.row != expected.row
+            || actual.attr != expected.attr
+            || actual.width as usize != expected.width
+            || actual.symbol != format!("a2r.batch.{index}.v1")
+        {
+            return Err(format!("a2r.module.mismatch: invalid Wave 2 batch read {index}"));
         }
     }
     Ok(())
@@ -774,6 +816,7 @@ impl A2rAssetModule {
                 .ok_or("a2r.module.mismatch: missing Wave 2 root")?;
             let (program, input_hash) =
                 module_program(&units, entry, Some(&view.name), profile, false)?;
+            validate_wave2_reads(&receipt, &program)?;
             let frames = receipt
                 .entries
                 .iter()
@@ -1015,6 +1058,26 @@ pub struct A2rAssetGuest {
     bind: BindEntry,
     hook: Option<extern "C" fn() -> i32>,
     hook_result: Option<extern "C" fn(*mut u8, i32) -> i32>,
+    checkpoint: Option<CheckpointEntries>,
+}
+
+#[derive(Clone, Copy)]
+struct CheckpointEntries {
+    capture: extern "C" fn() -> *mut c_void,
+    finish: extern "C" fn(*mut c_void, i32),
+    release: extern "C" fn(),
+}
+
+struct A2rCheckpoint {
+    state: *mut c_void,
+    finish: extern "C" fn(*mut c_void, i32),
+    commit: bool,
+}
+
+impl Drop for A2rCheckpoint {
+    fn drop(&mut self) {
+        (self.finish)(self.state, i32::from(self.commit));
+    }
 }
 
 struct CopyCleanup(Option<PathBuf>);
@@ -1131,6 +1194,23 @@ impl A2rAssetGuest {
                 .get(b"acmod.host.bind.v1")
                 .map_err(|e| format!("a2r module: bind: {e}"))?
         };
+        let checkpoint = if module.profile == AssetProfile::Wave2 {
+            use ace_a2x_rust::module::{CHECKPOINT_SYMBOL, FINISH_SYMBOL, RELEASE_SYMBOL};
+            let library = library.as_ref().unwrap();
+            // These names and frames are fixed by the Wave 2 producer.
+            Some(unsafe {
+                CheckpointEntries {
+                    capture: *library.get(CHECKPOINT_SYMBOL.as_bytes())
+                        .map_err(|e| format!("a2r.wave2.checkpoint: capture export: {e}"))?,
+                    finish: *library.get(FINISH_SYMBOL.as_bytes())
+                        .map_err(|e| format!("a2r.wave2.checkpoint: finish export: {e}"))?,
+                    release: *library.get(RELEASE_SYMBOL.as_bytes())
+                        .map_err(|e| format!("a2r.wave2.checkpoint: release export: {e}"))?,
+                }
+            })
+        } else {
+            None
+        };
         let hook: Option<extern "C" fn() -> i32> = unsafe {
             library
                 .as_ref()
@@ -1158,6 +1238,7 @@ impl A2rAssetGuest {
             bind,
             hook,
             hook_result,
+            checkpoint,
         };
         let root = 0i64;
         let status = (guest.bind)(root, (&*guest.table as *const A2rHostTable) as i64);
@@ -1173,6 +1254,30 @@ impl A2rAssetGuest {
         }
         guest.module.bind_asset_identities(&guest.host.borrow())?;
         Ok(guest)
+    }
+
+    pub(crate) fn with_wave2_checkpoint<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let entries = self.checkpoint.ok_or("a2r.wave2.checkpoint: missing exports")?;
+        let state = (entries.capture)();
+        if state.is_null() {
+            return Err("a2r.wave2.checkpoint: could not capture module state".into());
+        }
+        let mut previous = A2rCheckpoint {
+            state,
+            finish: entries.finish,
+            commit: false,
+        };
+        let assets = self.host.borrow().checkpoint();
+        let result = operation(self);
+        if result.is_err() {
+            self.host.borrow_mut().restore(assets);
+        } else {
+            previous.commit = true;
+        }
+        result
     }
 
     pub fn reopen(&self, asset_root: &Path) -> Result<Self, String> {
@@ -1693,6 +1798,9 @@ impl A2rAssetGuest {
 
 impl Drop for A2rAssetGuest {
     fn drop(&mut self) {
+        if let Some(checkpoint) = self.checkpoint {
+            (checkpoint.release)();
+        }
         // Unload FIRST: Windows refuses to delete a mapped image.
         if let Some(library) = self.library.take() {
             drop(library);

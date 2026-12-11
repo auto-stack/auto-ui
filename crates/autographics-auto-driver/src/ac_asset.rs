@@ -671,6 +671,28 @@ pub(crate) struct AssetHost {
     pub(crate) graphics: Option<Box<dyn AgeGfxHost>>,
 }
 
+pub(crate) struct AssetCheckpoint {
+    admitted: BTreeMap<String, ImportedAsset>,
+    identities: BTreeSet<String>,
+    retained: [usize; 3],
+}
+
+impl AssetHost {
+    pub(crate) fn checkpoint(&self) -> AssetCheckpoint {
+        AssetCheckpoint {
+            admitted: self.admitted.clone(),
+            identities: self.scene_identities.clone(),
+            retained: self.retained,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, previous: AssetCheckpoint) {
+        self.admitted = previous.admitted;
+        self.scene_identities = previous.identities;
+        self.retained = previous.retained;
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ImportedAsset {
     Map(Arc<TileMapFiles>),
@@ -1210,6 +1232,18 @@ pub struct AcAssetGuest {
     host: Box<RefCell<AssetHost>>,
     table: Box<HostTable>,
     release: RootEntry,
+    checkpoint: Option<extern "C" fn(i64, i64) -> i32>,
+}
+
+struct AcRootCheckpoint {
+    root: Vec<u64>,
+    release: RootEntry,
+}
+
+impl Drop for AcRootCheckpoint {
+    fn drop(&mut self) {
+        (self.release)(self.root.as_mut_ptr() as i64);
+    }
 }
 
 impl AcAssetGuest {
@@ -1268,7 +1302,14 @@ impl AcAssetGuest {
             })
             .collect();
         let mut animated_paths = BTreeSet::new();
+        let mut checkpoint = None;
         if module.profile == AssetProfile::Wave2 {
+            let symbol = state
+                .wave2_checkpoint
+                .as_deref()
+                .ok_or_else(|| error("ac.wave2.checkpoint: missing state checkpoint"))?;
+            // The verified receipt pins this export to the two-root frame.
+            checkpoint = Some(unsafe { std::mem::transmute(module.address(symbol)?) });
             let view = description
                 .components
                 .iter()
@@ -1366,6 +1407,7 @@ impl AcAssetGuest {
             host,
             table,
             release,
+            checkpoint,
         };
         let root = guest.root.as_mut_ptr() as i64;
         if let Some(bind) = bind {
@@ -1389,6 +1431,29 @@ impl AcAssetGuest {
                 ace_native::acmod_state::status_name(status).unwrap_or("ac.state.failure")
             )))
         }
+    }
+
+    pub(crate) fn with_wave2_checkpoint<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let checkpoint = self.checkpoint.ok_or("ac.wave2.checkpoint: missing export")?;
+        let mut previous = AcRootCheckpoint {
+            root: vec![0; self.root.len()],
+            release: self.release,
+        };
+        let status = checkpoint(
+            self.root.as_mut_ptr() as i64,
+            previous.root.as_mut_ptr() as i64,
+        );
+        Self::check(status).map_err(|error| format!("ac.wave2.checkpoint: {error}"))?;
+        let assets = self.host.borrow().checkpoint();
+        let result = operation(self);
+        if result.is_err() {
+            std::mem::swap(&mut self.root, &mut previous.root);
+            self.host.borrow_mut().restore(assets);
+        }
+        result
     }
 
     pub(crate) fn model_registry(&self) -> assets::Registry {
@@ -1523,14 +1588,7 @@ impl AcAssetGuest {
     where
         F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
     {
-        let (admitted, identities, retained) = {
-            let host = self.host.borrow();
-            (
-                host.admitted.clone(),
-                host.scene_identities.clone(),
-                host.retained,
-            )
-        };
+        let previous = self.host.borrow().checkpoint();
         let mut call = CandidateCall {
             module: &self.module,
             host: &self.host,
@@ -1550,9 +1608,7 @@ impl AcAssetGuest {
             }),
         };
         if result.is_err() {
-            host.admitted = admitted;
-            host.scene_identities = identities;
-            host.retained = retained;
+            host.restore(previous);
         }
         result
     }

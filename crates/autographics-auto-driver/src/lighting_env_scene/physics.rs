@@ -479,6 +479,8 @@ impl LightingEnvSession {
             project_root: Some(project_root),
             current,
             interaction: Some(interaction),
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)?;
         mounted.physics = Some(physics);

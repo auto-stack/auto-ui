@@ -106,6 +106,8 @@ pub struct PreparedLightingEnv {
     project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
     interaction: Option<InteractionProfile>,
+    wave2_life_ticks: bool,
+    wave2_effects: Option<EffectsScene>,
 }
 
 pub struct LightingEnvSession {
@@ -379,6 +381,8 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction: None,
+            wave2_life_ticks: false,
+            wave2_effects: None,
         })
     }
 
@@ -445,6 +449,8 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction: None,
+            wave2_life_ticks: false,
+            wave2_effects: None,
         })
     }
 
@@ -464,6 +470,8 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction,
+            wave2_life_ticks,
+            wave2_effects,
         } = self;
         let mut current = current;
         let (wave2, physics, effects) = wave2::initialize(
@@ -471,6 +479,8 @@ impl PreparedLightingEnv {
             interaction.as_ref(),
             &mut current,
             project_root.as_deref(),
+            wave2_life_ticks,
+            wave2_effects,
         )?;
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
@@ -571,6 +581,8 @@ impl LightingEnvSession {
             project_root: Some(project_root),
             current,
             interaction: Some(interaction),
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)
     }
@@ -649,6 +661,8 @@ impl LightingEnvSession {
             project_root,
             current,
             interaction: None,
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)
     }
@@ -1494,6 +1508,24 @@ fn build_interaction(
         });
         EffectsProjection { description, model_rows }
     });
+    if let Some(effects) = &effects {
+        if let Some(row) = effects.model_rows.iter().find(|row| row.pickable) {
+            return Err(format!(
+                "deformation.pickable: model {:?} requires a separate pickable primitive",
+                row.name,
+            ));
+        }
+        if let Some((body, rigid)) = ace_av::age_package::project_physics3d(description, index)
+            .and_then(|world| world.bodies.into_iter().find(|(_, body)| {
+                effects.model_rows.iter().any(|row| row.name == body.target_node)
+            }))
+        {
+            return Err(format!(
+                "physics.target: body {body:?} cannot bind deformable model {:?}",
+                rigid.target_node,
+            ));
+        }
+    }
     build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, has_physics, effects)
 }
 

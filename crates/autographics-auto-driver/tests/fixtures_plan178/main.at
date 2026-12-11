@@ -6,18 +6,29 @@ fn target_transform(i int, t float) Mat4 {
     return math3d.mat4_from_trs(math3d.vec3(i as float * 2.5, 0.0, 0.0), math3d.quat_identity(), math3d.vec3_one())
 }
 
+fn near(actual float, expected float) bool {
+    return actual - expected < 0.000002 && expected - actual < 0.000002
+}
+
 node ParityWorld {
-    msg { RaycastDown(bool, str, int, Vec3, Vec3, float), TriggerEnter(str, int, str, int), EmitBurst(str, int), BadCamera }
+    msg { RaycastDown(bool, str, int, Vec3, Vec3, float), TriggerEnter(str, int, str, int), EmitBurst(str, int), BadCamera, AddState, PoisonState, CheckState, ShowTicks }
     model {
         var red float = 0.10
         var green float = 0.10
         var model_height float = 0.55
         var distance float = 6.0
+        var ticks int = 0
+        var values []int = []
+        var label str = "initial"
     }
     on {
         .RaycastDown(hit bool, id str, index int, point Vec3, normal Vec3, range float) -> {
             if hit && id == "target" && index == 0 && point.z > 0.49 && normal.z > 0.99 && range > 5.49 {
-                .red = math3d.smoothstep(0.0, 1.0, 0.5)
+                let damped = math3d.damp(2.0, 9.0, 0.8, 0.3)
+                let noise = math3d.fbm2(-1.25, 0.875, 23i64, 3)
+                if near(damped, 3.493604973) && near(noise, 0.329975011) && math3d.hash_u32(23i64, -91i64, 91i64, 17i64) == 399624932i64 {
+                    .red = math3d.smoothstep(0.0, 1.0, 0.5)
+                }
             }
         }
         .TriggerEnter(sensor str, sensor_index int, body str, body_index int) -> {
@@ -29,6 +40,23 @@ node ParityWorld {
             if id == "sparks" && count == 3 { .model_height = 0.80 }
         }
         .BadCamera -> { .distance = -4.0 }
+        Life.Tick -> { .ticks = .ticks + 1 }
+        .AddState -> {
+            .values.push(17)
+            if .values.len() == 1 { .label = "saved" }
+        }
+        .PoisonState -> {
+            .values.push(91)
+            .label = "rejected"
+        }
+        .CheckState -> {
+            if .values.len() == 513 && .values[512] == 17 && .label == "saved" {
+                .red = 0.75
+            }
+        }
+        .ShowTicks -> {
+            .red = .ticks as float * 0.25
+        }
     }
     view-3d {
         cameraController3d orbit {
@@ -138,6 +166,7 @@ node ParityWorld {
             lifetime_min: 2.0
             size_start: 0.12
             color_start: (1.0, 0.5, 0.1)
+            albedo_map: "spark.png"
             seed: 31
         }
     }

@@ -1665,7 +1665,7 @@ fn mount_session(
                     pixels,
                     DEFAULT_EYE,
                     vp,
-                )?;
+                )?.with_wave2_life_ticks(cfg.profile == SceneProfile::Wave2);
                 let scene = prepared.mount(runtime, pixels, DEFAULT_EYE, vp)?;
                 return Ok((ActiveSession::Lighting(scene), guard));
             }

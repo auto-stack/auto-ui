@@ -236,6 +236,12 @@ impl EffectsScene {
         Ok(scene)
     }
 
+    pub(super) fn emitter_texture_digests(&self) -> BTreeMap<String, String> {
+        self.emitters.iter().filter_map(|(id, emitter)| {
+            emitter.maps.albedo.as_ref().map(|image| (id.clone(), image.sha256.clone()))
+        }).collect()
+    }
+
     pub(super) fn synchronize(&self, projected: &mut ProjectedLightingEnv) -> Result<(), String> {
         let mut batches = Vec::new();
         if let Some(quad) = &self.quad {
@@ -565,6 +571,8 @@ impl LightingEnvSession {
             project_root: Some(project_root),
             current,
             interaction: Some(interaction),
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)?;
         mounted.effects = Some(effects);

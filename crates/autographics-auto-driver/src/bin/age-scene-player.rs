@@ -279,7 +279,7 @@ fn run() -> Result<(), String> {
                     pixels,
                     DEFAULT_EYE,
                     default_vp,
-                )?)
+                )?.with_wave2_life_ticks(wave2))
             }
             (
                 Some(BackendInput::Ac {

@@ -13,10 +13,7 @@ pub enum Wave2Module<'a> {
 
 #[derive(Default)]
 pub(super) struct SessionState {
-    #[cfg(windows)]
-    accepted: Vec<OwnedCall>,
-    #[cfg(windows)]
-    restore_error: Option<String>,
+    life_ticks: bool,
 }
 
 pub(super) fn has_physics(compiled: &AgePackageCompilation, index: usize) -> bool {
@@ -31,6 +28,8 @@ pub(super) fn initialize(
     interaction: Option<&InteractionProfile>,
     projected: &mut ProjectedLightingEnv,
     root: Option<&Path>,
+    life_ticks: bool,
+    prepared_effects: Option<EffectsScene>,
 ) -> Result<
     (
         Option<SessionState>,
@@ -53,12 +52,21 @@ pub(super) fn initialize(
     let physics = has_physics(compiled, profile.component)
         .then(|| PhysicsScene::from_projected(compiled, profile.component, projected))
         .transpose()?;
-    let effects = projected
-        .effect_projection
-        .is_some()
-        .then(|| EffectsScene::from_projected(projected, root))
-        .transpose()?;
-    Ok((Some(SessionState::default()), physics, effects))
+    let effects = match prepared_effects {
+        Some(effects) => Some(effects),
+        None if projected.effect_projection.is_some() => {
+            Some(EffectsScene::from_projected(projected, root)?)
+        }
+        None => None,
+    };
+    Ok((
+        Some(SessionState {
+            life_ticks,
+            ..Default::default()
+        }),
+        physics,
+        effects,
+    ))
 }
 
 struct ProjectionContext<'a> {
@@ -206,49 +214,14 @@ impl EventWriter<'_> {
     }
 }
 
-#[cfg(windows)]
-struct OwnedCall {
-    message: String,
-    args: Vec<OwnedArg>,
-}
-
-#[cfg(windows)]
-enum OwnedArg {
-    Bool(bool),
-    Int(i32),
-    Float(f32),
-    Text(String),
-}
-
-#[cfg(windows)]
-impl OwnedCall {
-    fn new(message: &str, args: &[SceneEventArg<'_>]) -> Self {
-        Self {
-            message: message.into(),
-            args: args
-                .iter()
-                .map(|arg| match *arg {
-                    SceneEventArg::Bool(value) => OwnedArg::Bool(value),
-                    SceneEventArg::Int(value) => OwnedArg::Int(value),
-                    SceneEventArg::Float(value) => OwnedArg::Float(value),
-                    SceneEventArg::Text(value) => OwnedArg::Text(value.into()),
-                })
-                .collect(),
-        }
-    }
-
-    fn replay(&self, events: &mut EventWriter<'_>) -> Result<(), String> {
-        let args: Vec<_> = self
-            .args
-            .iter()
-            .map(|arg| match arg {
-                OwnedArg::Bool(value) => SceneEventArg::Bool(*value),
-                OwnedArg::Int(value) => SceneEventArg::Int(*value),
-                OwnedArg::Float(value) => SceneEventArg::Float(*value),
-                OwnedArg::Text(value) => SceneEventArg::Text(value),
-            })
-            .collect();
-        events.dispatch(&self.message, &args)
+fn av_transaction<T>(
+    profile: &InteractionProfile,
+    operation: impl FnOnce(&mut EventWriter<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let operation = || operation(&mut EventWriter::Av(profile));
+    match profile.events.as_ref() {
+        Some(events) => events.transaction(&ExecLimits::default(), operation),
+        None => operation(),
     }
 }
 
@@ -262,7 +235,52 @@ pub(super) struct Wave2Input<'a> {
     pub pointer: Option<(&'a str, &'a [SceneEventArg<'a>])>,
 }
 
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct TextureReceipt {
+    module_sha256: String,
+    emitters: BTreeMap<String, String>,
+}
+
+#[cfg(windows)]
+fn verify_emitter_textures(
+    directory: &Path,
+    entry: &str,
+    prebuilt: bool,
+    module_sha256: &str,
+    effects: Option<&EffectsScene>,
+) -> Result<(), String> {
+    let path = directory.join(format!("{entry}.wave2-textures.json"));
+    let receipt = TextureReceipt {
+        module_sha256: module_sha256.into(),
+        emitters: effects
+            .map(EffectsScene::emitter_texture_digests)
+            .unwrap_or_default(),
+    };
+    if prebuilt {
+        let bytes = fs::read(&path)
+            .map_err(|error| format!("wave2.texture-receipt: {}: {error}", path.display()))?;
+        let expected: TextureReceipt = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("wave2.texture-receipt: {error}"))?;
+        if expected != receipt {
+            return Err(
+                "wave2.texture-receipt: emitter assets differ from the prebuilt module".into(),
+            );
+        }
+    } else {
+        let json = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
+        fs::write(path, json).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 impl PreparedLightingEnv {
+    pub fn with_wave2_life_ticks(mut self, enabled: bool) -> Self {
+        self.wave2_life_ticks = enabled;
+        self
+    }
+
     pub fn prepare_wave2(
         modules: &[(String, String)],
         entry: &str,
@@ -293,6 +311,8 @@ impl PreparedLightingEnv {
             project_root: Some(project_root),
             current,
             interaction: Some(profile),
+            wave2_life_ticks: true,
+            wave2_effects: None,
         })
     }
 
@@ -340,7 +360,7 @@ impl PreparedLightingEnv {
             previous: None,
         };
         let asset_profile = AssetProfile::Wave2;
-        let (ac, a2r, current) = match module {
+        let (ac, a2r, mut current) = match module {
             Wave2Module::Ac {
                 directory,
                 prebuilt,
@@ -390,6 +410,23 @@ impl PreparedLightingEnv {
                 (None, Some(guest), current)
             }
         };
+        let module_sha256 = ac
+            .as_ref()
+            .map(AcAssetGuest::module_sha256)
+            .or_else(|| a2r.as_ref().map(A2rAssetGuest::module_sha256))
+            .ok_or("wave2.texture-receipt: missing native module identity")?;
+        let wave2_effects = current
+            .effect_projection
+            .is_some()
+            .then(|| EffectsScene::from_projected(&mut current, Some(&project_root)))
+            .transpose()?;
+        verify_emitter_textures(
+            directory,
+            entry,
+            prebuilt,
+            module_sha256,
+            wave2_effects.as_ref(),
+        )?;
         Ok(Self {
             session,
             ac,
@@ -397,6 +434,8 @@ impl PreparedLightingEnv {
             project_root: Some(project_root),
             current,
             interaction: Some(profile),
+            wave2_life_ticks: true,
+            wave2_effects,
         })
     }
 }
@@ -442,19 +481,15 @@ impl LightingEnvSession {
         if !input.seconds.is_finite() || input.seconds < 0.0 || !elapsed.is_finite() {
             return Err("wave2.step: elapsed must be finite and nonnegative".into());
         }
-        #[cfg(windows)]
         let state = self
             .wave2
-            .as_mut()
+            .as_ref()
             .ok_or("wave2.scene: no active Wave 2 state")?;
-        #[cfg(windows)]
-        if let Some(error) = &state.restore_error {
-            return Err(error.clone());
-        }
         let profile = self
             .interaction
             .as_ref()
             .ok_or("wave2.scene: missing profile")?;
+        let life_ticks = state.life_ticks;
         let compiled = self.session.compiled();
         let projection = ProjectionContext {
             compiled,
@@ -465,6 +500,9 @@ impl LightingEnvSession {
             vp: self.default_vp,
             previous: Some(&self.current),
         };
+        if !input.physics.is_empty() && self.physics.is_none() {
+            return Err("physics.world: no active physics".into());
+        }
         let mut effects = self.effects.clone();
         if let Some(command) = input.effects {
             effects
@@ -475,36 +513,20 @@ impl LightingEnvSession {
         if let Some(effects) = &mut effects {
             effects.advance(input.seconds)?;
         }
-        #[cfg(windows)]
-        let staged = std::cell::RefCell::new(Vec::new());
-        let mut events = EventWriter::Av(profile);
-        #[cfg(windows)]
-        if let Some(guest) = &mut self.ac {
-            events = EventWriter::Ac(guest);
-        } else if let Some(guest) = &mut self.a2r {
-            events = EventWriter::A2r(guest);
-        }
-        let mut operation = || {
-            let events = std::cell::RefCell::new(&mut events);
+        let physics = &mut self.physics;
+        let current = &self.current;
+        let surface = self.surface;
+        let mut operation = |writer: &mut EventWriter<'_>| {
+            let events = std::cell::RefCell::new(writer);
             let dispatch = |name: &str, args: &[SceneEventArg<'_>], required| {
-                #[cfg(windows)]
-                if !matches!(&**events.borrow(), EventWriter::Av(_)) {
-                    if compiled.description.components[profile.component]
-                        .handler_msgs
-                        .iter()
-                        .any(|msg| msg == name)
-                    {
-                        staged.borrow_mut().push(OwnedCall::new(name, args));
-                    }
-                }
                 projection.dispatch(&mut events.borrow_mut(), name, args, required)
             };
             let mut finish = |candidate: &mut ProjectedLightingEnv| {
                 if let Some(effects) = &effects {
                     effects.synchronize(candidate)?;
                 }
-                candidate.advance_camera(&self.current, input.camera, input.seconds)?;
-                publish(runtime, self.surface, candidate)
+                candidate.advance_camera(current, input.camera, input.seconds)?;
+                publish(runtime, surface, candidate)
             };
             let effects_event = input
                 .effects
@@ -524,16 +546,17 @@ impl LightingEnvSession {
                 }
                 Ok::<_, String>(changed)
             };
-            if let Some(physics) = &mut self.physics {
+            if let Some(physics) = physics.as_mut() {
                 let result = physics.advance(
-                    &self.current,
+                    current,
                     input.seconds,
                     input.physics,
                     |time, observation| {
                         let changed = match observation {
                             PhysicsObservation::Before => initial()?,
                             PhysicsObservation::Fixed(fixed_events, animated) => {
-                                let mut changed = dispatch("Life.Tick", &[], false)? || animated;
+                                let mut changed =
+                                    (life_ticks && dispatch("Life.Tick", &[], false)?) || animated;
                                 for event in fixed_events {
                                     let first = body_ref(&event.first);
                                     let second = body_ref(&event.second);
@@ -560,53 +583,33 @@ impl LightingEnvSession {
                 Ok::<_, String>((result, physics.elapsed()))
             } else {
                 let initial_changed = initial()?;
-                let ticked = input.seconds > 0.0 && dispatch("Life.Tick", &[], false)?;
-                let mut candidate = if initial_changed || ticked || self.current.time_varying {
+                let ticked =
+                    life_ticks && input.seconds > 0.0 && dispatch("Life.Tick", &[], false)?;
+                let mut candidate = if initial_changed || ticked || current.time_varying {
                     projection.project(
                         &events.borrow().reader(),
                         (elapsed > 0.0).then_some(elapsed),
                     )?
                 } else {
-                    self.current.clone()
+                    current.clone()
                 };
                 let uploads = finish(&mut candidate)?;
                 Ok(((candidate, uploads), elapsed))
             }
         };
-        let result = match profile.events.as_ref() {
-            Some(av) => av.transaction(&ExecLimits::default(), operation),
-            None => operation(),
-        };
         #[cfg(windows)]
-        if result.is_err() && !staged.borrow().is_empty() {
-            let root = self.project_root.as_deref().unwrap_or(Path::new("."));
-            let restored = (|| {
-                if let Some(guest) = &mut self.ac {
-                    let mut clean = guest
-                        .reopen(root, &compiled.description)
-                        .map_err(|e| e.to_string())?;
-                    for call in &state.accepted {
-                        call.replay(&mut EventWriter::Ac(&mut clean))?;
-                    }
-                    *guest = clean;
-                } else if let Some(guest) = &mut self.a2r {
-                    let mut clean = guest.reopen(root)?;
-                    for call in &state.accepted {
-                        call.replay(&mut EventWriter::A2r(&mut clean))?;
-                    }
-                    *guest = clean;
-                }
-                Ok::<_, String>(())
-            })();
-            if let Err(error) = restored {
-                let failure = format!("wave2.restore: {error}");
-                state.restore_error = Some(failure.clone());
-                return Err(failure);
+        let result = match (&mut self.ac, &mut self.a2r) {
+            (Some(guest), _) => {
+                guest.with_wave2_checkpoint(|guest| operation(&mut EventWriter::Ac(guest)))
             }
-        }
+            (_, Some(guest)) => {
+                guest.with_wave2_checkpoint(|guest| operation(&mut EventWriter::A2r(guest)))
+            }
+            _ => av_transaction(profile, operation),
+        };
+        #[cfg(not(windows))]
+        let result = av_transaction(profile, operation);
         let ((candidate, uploads), elapsed) = result?;
-        #[cfg(windows)]
-        state.accepted.extend(staged.into_inner());
         self.current = candidate;
         self.effects = effects;
         self.elapsed = elapsed;
@@ -666,8 +669,23 @@ impl LightingEnvSession {
             previous: Some(&self.current),
         };
         let mut current = projection.project(&events, None)?;
-        let (state, physics, effects) =
-            initialize(&self.session, Some(&profile), &mut current, root)?;
+        let (state, physics, effects) = initialize(
+            &self.session,
+            Some(&profile),
+            &mut current,
+            root,
+            self.wave2.as_ref().is_some_and(|state| state.life_ticks),
+            None,
+        )?;
+        if native
+            && self
+                .effects
+                .as_ref()
+                .map(EffectsScene::emitter_texture_digests)
+                != effects.as_ref().map(EffectsScene::emitter_texture_digests)
+        {
+            return Err("wave2.texture-receipt: emitter assets changed since mount".into());
+        }
         let uploads = publish(runtime, self.surface, &current)?;
         self.current = current;
         self.interaction = Some(profile);

@@ -57,6 +57,17 @@ fn project_root(root: &Path) -> PathBuf {
     root.join("project")
 }
 
+fn write_texture(path: &Path, color: [u8; 4]) {
+    let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), 2, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&color.repeat(4))
+        .unwrap();
+}
+
 fn prepare(ac: bool) {
     let start = Instant::now();
     let (root, sources) = fixture();
@@ -71,6 +82,7 @@ fn prepare(ac: bool) {
         glb_fixture::pack_glb(&document, &bin),
     )
     .unwrap();
+    write_texture(&project.join("spark.png"), [255, 227, 169, 255]);
     let dir = root.join(if ac { "ac" } else { "a2r" });
     let module = if ac {
         Wave2Module::Ac {
@@ -332,6 +344,253 @@ fn prebuilt<'a>(backend: &str, directory: &'a Path) -> Wave2Module<'a> {
             prebuilt: true,
         }
     }
+}
+
+#[test]
+fn plan178_rejected_frame_restores_live_native_owned_state() {
+    let start = Instant::now();
+    let (root, sources) = fixture();
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
+    for backend in ["ac", "a2r"] {
+        let prepared = PreparedLightingEnv::prepare_wave2_module(
+            &sources,
+            "main",
+            project_root(&root),
+            prebuilt(backend, &root.join(backend)),
+            PIXELS,
+            EYE,
+            view_projection(),
+        )
+        .unwrap();
+        let mut scene = prepared
+            .mount(&mut runtime, PIXELS, EYE, view_projection())
+            .unwrap();
+        scene
+            .step_with_messages(&mut runtime, &["AddState"; 512], 0.0)
+            .unwrap();
+        let before = scene.generation();
+        let error = scene
+            .step_with_messages(&mut runtime, &["PoisonState", "BadCamera"], 0.0)
+            .unwrap_err();
+        assert!(error.contains("camera"), "{backend}: {error}");
+        assert_eq!(scene.generation(), before, "{backend}");
+        scene
+            .step_with_messages(&mut runtime, &["AddState", "CheckState"], 0.0)
+            .unwrap();
+        assert_eq!(
+            scene.current_frame().batches[0].items[0].color[0],
+            0.75,
+            "{backend}"
+        );
+        scene.close(&mut runtime).unwrap();
+    }
+    println!(
+        "native rollback after 512 messages {:.6}s",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn plan178_life_ticks_only_run_in_unified_profile() {
+    let start = Instant::now();
+    let (root, sources) = fixture();
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
+    for (backend, ticks) in [
+        ("av", true),
+        ("ac", true),
+        ("ac", false),
+        ("a2r", true),
+        ("a2r", false),
+    ] {
+        let project = project_root(&root);
+        let prepared = if backend == "av" {
+            PreparedLightingEnv::prepare_wave2(
+                &sources,
+                "main",
+                project,
+                PIXELS,
+                EYE,
+                view_projection(),
+            )
+        } else {
+            PreparedLightingEnv::prepare_wave2_module(
+                &sources,
+                "main",
+                project,
+                prebuilt(backend, &root.join(backend)),
+                PIXELS,
+                EYE,
+                view_projection(),
+            )
+        }
+        .unwrap()
+        .with_wave2_life_ticks(ticks);
+        let mut scene = prepared
+            .mount(&mut runtime, PIXELS, EYE, view_projection())
+            .unwrap();
+        scene.step(&mut runtime, 1.0 / 60.0).unwrap();
+        scene.send(&mut runtime, "ShowTicks").unwrap();
+        let expected = if ticks { 0.25 } else { 0.0 };
+        assert_eq!(
+            scene.current_frame().batches[0].items[0].color[0],
+            expected,
+            "{backend}"
+        );
+        scene.close(&mut runtime).unwrap();
+    }
+    println!(
+        "Wave 2 profile tick rules {:.6}s",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn plan178_prebuilt_projection_frames_and_emitter_texture_are_checked() {
+    let start = Instant::now();
+    let (root, sources) = fixture();
+    let project = project_root(&root);
+    let altered = root.join(format!("altered-frame-{}", std::process::id()));
+    fs::create_dir_all(&altered).unwrap();
+    for entry in fs::read_dir(root.join("a2r")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            fs::copy(entry.path(), altered.join(entry.file_name())).unwrap();
+        }
+    }
+    let path = altered.join("main.a2rmod.json");
+    let original = fs::read(&path).unwrap();
+    for (table, field, changed, diagnostic) in [
+        (
+            "scene_reads",
+            "kind",
+            serde_json::json!("str"),
+            "invalid Wave 2 scene read",
+        ),
+        (
+            "batch_reads",
+            "row",
+            serde_json::json!("actor"),
+            "invalid Wave 2 batch read",
+        ),
+    ] {
+        let mut receipt: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        assert_ne!(receipt[table][0][field], changed);
+        receipt[table][0][field] = changed;
+        fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let error = PreparedLightingEnv::prepare_wave2_module(
+            &sources,
+            "main",
+            project.clone(),
+            prebuilt("a2r", &altered),
+            PIXELS,
+            EYE,
+            view_projection(),
+        )
+        .err()
+        .expect("native projection frame was not checked");
+        assert!(error.contains(diagnostic), "{error}");
+    }
+    let changed_project = altered.join("project");
+    fs::create_dir_all(&changed_project).unwrap();
+    fs::copy(project.join("rig.glb"), changed_project.join("rig.glb")).unwrap();
+    write_texture(&changed_project.join("spark.png"), [40, 210, 255, 255]);
+    for backend in ["ac", "a2r"] {
+        let error = PreparedLightingEnv::prepare_wave2_module(
+            &sources,
+            "main",
+            changed_project.clone(),
+            prebuilt(backend, &root.join(backend)),
+            PIXELS,
+            EYE,
+            view_projection(),
+        )
+        .err()
+        .expect("changed native emitter texture was accepted");
+        assert!(
+            error.starts_with("wave2.texture-receipt:"),
+            "{backend}: {error}"
+        );
+    }
+    fs::remove_dir_all(altered).unwrap();
+    println!(
+        "native frame and asset negative controls {:.6}s",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn plan178_invalid_deformed_bindings_and_missing_physics_are_rejected() {
+    let start = Instant::now();
+    let (root, sources) = fixture();
+    let project = project_root(&root);
+    for (before, after, diagnostic) in [
+        (
+            "deform: true",
+            "deform: true\n            pickable: true",
+            "deformation.pickable:",
+        ),
+        (
+            "target_node: \"falling\"",
+            "target_node: \"actor\"",
+            "physics.target:",
+        ),
+    ] {
+        let mut modified = sources.clone();
+        modified[0].1 = modified[0].1.replace(before, after);
+        let error = PreparedLightingEnv::prepare_wave2(
+            &modified,
+            "main",
+            project.clone(),
+            PIXELS,
+            EYE,
+            view_projection(),
+        )
+        .err()
+        .expect("unsupported deform binding was accepted");
+        assert!(error.contains(diagnostic), "{error}");
+    }
+    let effects_only = vec![(
+        "main".into(),
+        r#"
+node FxOnly {
+    view-3d {
+        particleEmitter3d sparks { max_particles: 8 }
+    }
+}
+"#
+        .into(),
+    )];
+    let prepared = PreparedLightingEnv::prepare_wave2(
+        &effects_only,
+        "main",
+        project,
+        PIXELS,
+        EYE,
+        view_projection(),
+    )
+    .unwrap();
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
+    let mut scene = prepared
+        .mount(&mut runtime, PIXELS, EYE, view_projection())
+        .unwrap();
+    let generation = scene.generation();
+    let error = scene
+        .physics_command(
+            &mut runtime,
+            PhysicsCommand::CharacterMove {
+                id: "missing".into(),
+                velocity: [0.0; 3],
+                jump: false,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error, "physics.world: no active physics");
+    assert_eq!(scene.generation(), generation);
+    scene.close(&mut runtime).unwrap();
+    println!(
+        "unsupported Wave 2 combinations {:.6}s",
+        start.elapsed().as_secs_f64()
+    );
 }
 
 #[test]
