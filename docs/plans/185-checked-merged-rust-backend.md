@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-185
-status: execution_done
+status: executing
 feature_name: 受检桌面合并会话接入 Rust 后端
 author: [codex]
 created_at: 2026-12-11
@@ -8,7 +8,7 @@ updated_at: 2026-12-11
 plan_revision: 1
 current_step: 4
 total_steps: 5
-depends_on: [PLAN-182, PLAN-183, PLAN-184, auto-lang/PLAN-1329]
+depends_on: [PLAN-182, PLAN-183, PLAN-184, auto-lang/PLAN-1329, auto-lang/PLAN-1332]
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
@@ -88,6 +88,12 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 - AutoWeb `3393b82` 对受检合并桌面的 Stream 端点在准备时具名拒绝。AutoUI 最小复现 `0add3f51` 与 AutoLang PLAN-1332 已归档实现组合，Windows/Linux 两端均通过标准库、出站 HTTP、文件和上传、严格装配和 `GET /api/stream` 的负例。已有 AV 套件结果为 9/10，唯一失败已按原工具同位置重现。
 - Notes `2cb1986` 保持 `565cb09` 的业务源，最终 Windows 同源 ACE 全套通过 3/3，830.035 秒。覆盖新建、编辑、显式保存、双实例重开搜索、确认坏写 `SaveDraft` 终态及报告失败、SQLite 保旧、旧数据迁移和 VM 拒绝。原窗口内交互预算维持，外层启动预算容纳严格源码装配和 Cargo。
 - 证据见 `windows-plan185-final-named-actions{.log,-inputs.txt}`、`windows-plan185-named-action-control-window.log`、`{windows,linux}-plan185-stream-guard.log`。命名动作和启动流拒绝的限定独立复核通过，最终复审仍待执行。
+
+### 2026-12-11 / 最终复审与修订
+
+- 独立复审绑定 AutoUI `0add3f51` 和 AutoWeb `3393b82`，结论为 **needs_fix**。现存 HTTP 进程可能被合并生成的收据错误复用，规范需补充实际边界，新增探针的耗时需按准备、运行和清理核对。详见 [独立复审](../../reviews/185-checked-merged-rust-backend-review.md)。
+- AutoWeb `2798b5c` 为合并库写独立收据。旧 HTTP 收据走原来的源码、装配和锁校验。同源合并保持既有 HTTP 收据，改源后会拒绝旧服务。Windows/Linux 实际加载的双端复现均通过改源后拒绝 HTTP 复用，具体同源反例的短用例另跑。Windows 实窗控件脚本的稳定态对照记录为混合 0、待执行关窗 1、旧脚本关窗 0。
+- AutoUI 已将运行时选择、流式启动拒绝、进程内释放和收据边界写入 [包车道规范](../../specs/runtime/ace-package-widgets.md)。Windows 复现准备 30.989 秒，运行 1.336 秒。Linux 复现准备 27.747 秒，运行 1.451 秒。完整探针保留为集成证据，独立复审的短用例与依赖门仍待收口。
 
 ## 10. 待澄清事项
 
