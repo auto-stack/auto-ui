@@ -353,3 +353,85 @@ pub fn value() int {{ return 42 }}
     );
     session.close().unwrap().join().unwrap();
 }
+
+#[test]
+fn merged_av_file_dispatch_serves_bytes_ranges_and_conditions() {
+    use auto_web::http_file_service::{FileReply, FileReplyBody};
+    use futures::StreamExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("objects");
+    std::fs::create_dir(&root).unwrap();
+    let bytes: Vec<u8> = (0..262_144u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(root.join("data.bin"), &bytes).unwrap();
+    let api = temp.path().join("api.at");
+    let root_literal = serde_json::to_string(&root).unwrap();
+    let options = serde_json::to_string(
+        r#"{"content_type":"application/octet-stream","disposition":"attachment","download_name":"附件.bin"}"#,
+    ).unwrap();
+    std::fs::write(&api, format!(r#"
+#[api(method = "GET", path = "/api/file/:name")]
+pub fn data(name str) FileResponse {{
+    return http.file_response({root_literal}, name, {options})
+}}
+#[api(method = "GET", path = "/api/value")]
+pub fn value() int {{ return 42 }}
+"#)).unwrap();
+
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "av-file-probe".into(),
+        back_entry: api,
+    }).expect("checked in-process AV worker");
+    assert!(session.base_url().starts_with("http://127.0.0.1:0/"));
+    let read = |method: &str, path: &str, headers: &[(&str, &str)]| {
+        let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        session.native_file(method, path, headers).unwrap()
+    };
+    fn header<'a>(reply: &'a FileReply, name: &str) -> &'a str {
+        reply.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str()).unwrap()
+    }
+    fn content(reply: FileReply) -> Vec<u8> {
+        let FileReplyBody::Stream(mut stream) = reply.body else { panic!("expected file stream") };
+        futures::executor::block_on(async {
+            let mut bytes = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                bytes.extend(chunk.unwrap());
+            }
+            bytes
+        })
+    }
+    let path = "/api/file/data.bin";
+    let full = read("GET", path, &[]);
+    assert_eq!(full.status, 200);
+    assert_eq!(header(&full, "Content-Length"), bytes.len().to_string());
+    assert_eq!(header(&full, "Content-Type"), "application/octet-stream");
+    assert!(header(&full, "Content-Disposition").contains("filename*=UTF-8''%E9%99%84%E4%BB%B6.bin"));
+    let etag = header(&full, "ETag").to_owned();
+    assert_eq!(content(full), bytes);
+    let head = read("HEAD", path, &[]);
+    assert_eq!(head.status, 200);
+    assert_eq!(header(&head, "Content-Length"), bytes.len().to_string());
+    assert!(matches!(head.body, FileReplyBody::None));
+
+    let partial = read("GET", path, &[("Range", "bytes=1-3")]);
+    assert_eq!(partial.status, 206);
+    assert_eq!(header(&partial, "Content-Range"), "bytes 1-3/262144");
+    assert_eq!(content(partial), bytes[1..4]);
+    let invalid_range = read("GET", path, &[("Range", "bytes=999999-")]);
+    assert_eq!(invalid_range.status, 416);
+    assert!(matches!(invalid_range.body, FileReplyBody::None));
+    let cached = read("GET", path, &[("If-None-Match", &etag)]);
+    assert_eq!(cached.status, 304);
+    assert!(matches!(cached.body, FileReplyBody::None));
+    let missing = read("HEAD", "/api/file/missing.bin", &[]);
+    assert_eq!(missing.status, 404);
+    assert!(matches!(missing.body, FileReplyBody::None));
+
+    drop(read("GET", path, &[]));
+    assert_eq!(content(read("GET", path, &[])), bytes);
+    assert_eq!(
+        native_json_for_tests(&session, "auto.http.get-json.v1", "/api/value", None).unwrap(),
+        "42"
+    );
+}

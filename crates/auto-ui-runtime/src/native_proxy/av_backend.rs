@@ -138,17 +138,15 @@ fn handle_external_bridge_request(
     fallback: Option<&Backend>,
 ) -> ProxyReply {
     let matched = routes.iter().find_map(|route| {
-        route
-            .method
-            .eq_ignore_ascii_case(&request.method)
+        route_matches_method(route, &request.method)
             .then(|| match_path(&route.path, &request.path))
             .flatten()
             .map(|path| (route, path))
     });
     let (fn_name, args) = if let Some((route, path)) = matched {
-        if route.response == ResponseKind::Upload {
+        if matches!(route.response, ResponseKind::Upload | ResponseKind::File) {
             return fallback.map_or_else(
-                || ProxyReply::json(501, error_json("no in-process upload adapter")),
+                || ProxyReply::json(501, error_json("no in-process resource adapter")),
                 |backend| backend.handle(request),
             );
         }
@@ -192,6 +190,7 @@ impl Backend {
         let module = ApiExtractor::new().extract_from_source("api", source.as_str())?;
         let routes = ApiContract::build(&module).endpoints;
         let has_upload = routes.iter().any(|route| route.response == ResponseKind::Upload);
+        let has_file = routes.iter().any(|route| route.response == ResponseKind::File);
         if has_upload && module.types.iter().any(|ty| {
             matches!(ty.name.as_str(), "UploadRequest" | "UploadSession" | "UploadReceipt")
         }) {
@@ -199,7 +198,7 @@ impl Backend {
         }
         let mut used_host_operations = BTreeSet::new();
         let cleaned = strip_stream_declarations(&strip_api_attributes(&source), &routes);
-        let mut entry = host::adapt(&cleaned, &mut used_host_operations, has_upload)?;
+        let mut entry = host::adapt(&cleaned, &mut used_host_operations, has_upload, has_file)?;
         entry.push_str(
             "\nwidget BackendDispatch {\n    model { var response str = \"null\" }\n    msg {\n",
         );
@@ -238,7 +237,7 @@ impl Backend {
                 .to_string();
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            let adapted = host::adapt(&source, &mut used_host_operations, has_upload)?;
+            let adapted = host::adapt(&source, &mut used_host_operations, has_upload, has_file)?;
             sibling_units.push((name, adapted));
         }
         let shared_types = extract_shared_api_types(&mut entry, &mut sibling_units);
@@ -280,9 +279,7 @@ impl Backend {
 
     fn handle(&self, request: &ProxyRequest) -> ProxyReply {
         let matched = self.routes.iter().enumerate().find_map(|(index, route)| {
-            route
-                .method
-                .eq_ignore_ascii_case(&request.method)
+            route_matches_method(route, &request.method)
                 .then(|| match_path(&route.path, &request.path))
                 .flatten()
                 .map(|path| (index, route, path))
@@ -309,6 +306,11 @@ impl Backend {
             args.as_object_mut()
                 .expect("bound arguments are a JSON object")
                 .insert(param.name.clone(), handle.into());
+        }
+        if route.response == ResponseKind::File {
+            if let Err(error) = self.host.lock().unwrap().files.begin() {
+                return ProxyReply::json(500, error_json(&error));
+            }
         }
         let result = self
             .session
@@ -337,6 +339,13 @@ impl Backend {
         if upload.is_some() {
             return match self.host.lock().unwrap().finish_upload(result) {
                 Ok(reply) => reply,
+                Err(error) => ProxyReply::json(500, error_json(&error)),
+            };
+        }
+        if route.response == ResponseKind::File {
+            let descriptor = self.host.lock().unwrap().files.finish(result);
+            return match descriptor.and_then(|descriptor| host::serve_file(descriptor, request)) {
+                Ok(reply) => ProxyReply::File(reply),
                 Err(error) => ProxyReply::json(500, error_json(&error)),
             };
         }
@@ -580,11 +589,14 @@ fn write_handler(
     if !upload && route.params.iter().any(|param| param.source == ParamSource::Upload) {
         return Err(format!("ACE/AV upload requires UploadReceipt for {}", route.path));
     }
-    if !matches!(route.response, ResponseKind::Json | ResponseKind::Void | ResponseKind::Upload) {
+    if !matches!(route.response, ResponseKind::Json | ResponseKind::Void | ResponseKind::Upload | ResponseKind::File) {
         return Err(format!(
             "ACE/AV backend does not support {:?} for {}",
             route.response, route.path
         ));
+    }
+    if route.response == ResponseKind::File && !matches!(route.method.as_str(), "GET" | "HEAD") {
+        return Err(format!("ACE/AV file responses require GET/HEAD for {}", route.path));
     }
     writeln!(output, "        .Route{index}(payload) -> {{").unwrap();
     // The JSON transport lets the same wrapper accept a named argument object for either topology.
@@ -621,6 +633,12 @@ fn write_handler(
             "            let receipt = {call}\n            .response = json.stringify(receipt.handle)"
         )
         .unwrap();
+    } else if route.response == ResponseKind::File {
+        writeln!(
+            output,
+            "            let file = {call}\n            .response = json.stringify(file.handle)"
+        )
+        .unwrap();
     } else if route.response == ResponseKind::Void {
         writeln!(
             output,
@@ -632,6 +650,13 @@ fn write_handler(
     }
     output.push_str("        }\n");
     Ok(())
+}
+
+fn route_matches_method(route: &EndpointContract, method: &str) -> bool {
+    route.method.eq_ignore_ascii_case(method)
+        || (route.response == ResponseKind::File
+            && route.method == "GET"
+            && method.eq_ignore_ascii_case("HEAD"))
 }
 
 fn match_path(pattern: &str, path: &str) -> Option<Map<String, Value>> {

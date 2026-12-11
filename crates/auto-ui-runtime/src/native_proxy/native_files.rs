@@ -179,6 +179,38 @@ impl FileBackendSession {
         }
     }
 
+    /// Dispatch a checked file route through this session's in-process backend.
+    #[cfg(feature = "ace-bridge")]
+    pub fn native_file(
+        &self,
+        method: &str,
+        target: &str,
+        headers: Vec<(String, String)>,
+    ) -> Result<auto_web::http_file_service::FileReply, String> {
+        if self.port != 0 || !matches!(method, "GET" | "HEAD") {
+            return Err("invalid in-process file request".into());
+        }
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let path = checked_api_path(path).ok_or("invalid in-process file path")?;
+        let request = ParsedRequest {
+            method: method.into(),
+            path: format!("/apps/{}{path}", self.key),
+            query: query.into(),
+            headers,
+            body: Vec::new(),
+        };
+        if let Some((status, _)) = self.sys_kill_policy_reply(&request, &path) {
+            return Err(format!("checked file request denied: HTTP {status}"));
+        }
+        match route_request(&self.shared, &request) {
+            ProxyReply::File(reply) => Ok(reply),
+            ProxyReply::Response { status, body, .. } => {
+                Err(format!("checked file request returned HTTP {status}: {}", String::from_utf8_lossy(&body)))
+            }
+            _ => Err("checked file request expected a file response".into()),
+        }
+    }
+
     /// Submit raw upload bytes to this checked backend session without
     /// opening a listener or converting the body to text.
     pub fn native_upload(
