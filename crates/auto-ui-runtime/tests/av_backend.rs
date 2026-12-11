@@ -517,3 +517,22 @@ pub fn list_count(label str) int {
         "2"
     );
 }
+
+#[test]
+fn merged_av_multiline_text_keeps_original_line_endings() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    let source = concat!(
+        "#[api(method = \"GET\", path = \"/api/text\")]\n",
+        "pub fn text() str {\n",
+        "    return \"第一行\n第二行\r\n第三行\"\n",
+        "}\n",
+    );
+    std::fs::write(&api, source).unwrap();
+    let session = open_checked_file_session(SessionSpec {
+        app_id: "av-multiline-probe".into(),
+        back_entry: api,
+    }).expect("checked in-process AV worker");
+    let reply = native_json_for_tests(&session, "auto.http.get-json.v1", "/api/text", None).unwrap();
+    assert_eq!(serde_json::from_str::<String>(&reply).unwrap(), "第一行\n第二行\r\n第三行");
+}

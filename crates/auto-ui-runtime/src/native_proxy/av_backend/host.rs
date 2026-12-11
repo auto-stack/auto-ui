@@ -344,6 +344,26 @@ pub(super) fn adapt(
         i += 1;
     }
     for (index, &(start, end, token)) in tokens.iter().enumerate() {
+        // Keep a multiline source literal's original value while giving
+        // the package grammar a single-line spelling.
+        if token.starts_with('"') && token.ends_with('"') && token.contains(['\r', '\n']) {
+            let mut literal = String::with_capacity(token.len());
+            let mut escaped = false;
+            for character in token.chars() {
+                match character {
+                    '\r' | '\n' => {
+                        if !escaped {
+                            literal.push('\\');
+                        }
+                        literal.push(if character == '\r' { 'r' } else { 'n' });
+                    }
+                    character => literal.push(character),
+                }
+                escaped = character == '\\' && !escaped;
+            }
+            edits.push((start..end, literal));
+            continue;
+        }
         let private_type = match token {
             "UploadRequest" if has_upload => Some((UPLOAD_REQUEST, "upload_resources")),
             "UploadSession" if has_upload => Some((UPLOAD_SESSION, "upload_resources")),
