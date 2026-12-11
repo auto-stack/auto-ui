@@ -297,6 +297,7 @@ struct AceDesktopPackagePlan {
     has_manifest: bool,
     has_sibling_units: bool,
     back_api: Option<PathBuf>,
+    rust_backend: bool,
     photo_root: PhotoRootDecl,
 }
 
@@ -643,6 +644,9 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                     project_root: Some(dir.clone()),
                     has_manifest: true,
                     has_sibling_units: siblings,
+                    rust_backend: descriptor.runtime.api.as_deref() == Some("rust")
+                        && descriptor.external_backend.is_none()
+                        && back_api.is_some(),
                     back_api,
                     photo_root,
                 });
@@ -672,6 +676,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
                 has_manifest: false,
                 has_sibling_units: siblings,
                 back_api: Some(api),
+                rust_backend: false,
                 photo_root: PhotoRootDecl::Absent,
             });
         }
@@ -693,6 +698,7 @@ fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePla
         has_manifest: false,
         has_sibling_units: siblings,
         back_api: None,
+        rust_backend: false,
         photo_root: PhotoRootDecl::Absent,
     })
 }
@@ -754,6 +760,7 @@ struct CheckedBackTopologyGuard {
     topology: &'static str,
     app_id: String,
     proxy: Option<auto_ui_runtime::native_proxy::RunningProxy>,
+    _rust_backend: Option<auto_ui_runtime::native_proxy::CheckedRustBackend>,
     registered_merged_photos: bool,
     photo_registered: bool,
     prev_split_env: Option<std::ffi::OsString>,
@@ -845,6 +852,15 @@ fn prepare_checked_back_topology_for_plan(
         "" | "merged" => {
             let (should_register_photos, effective_photo_root) =
                 resolve_effective_photo_registration(plan)?;
+            let rust_backend = if plan.rust_backend {
+                let project = plan.project_root.as_deref().ok_or("Rust backend project missing")?;
+                let api = plan.back_api.as_deref().ok_or("Rust backend API missing")?;
+                let artifact = auto_web::api_gen::prepare_merged_backend(project)
+                    .map_err(|error| format!("checked merged Rust backend: {error}"))?;
+                Some(auto_ui_runtime::native_proxy::register_checked_rust_backend(api, artifact)?)
+            } else {
+                None
+            };
             let prev_split_env =
                 std::env::var_os(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
             std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
@@ -864,6 +880,7 @@ fn prepare_checked_back_topology_for_plan(
                 topology: "merged",
                 app_id: CHECKED_DESKTOP_APP_ID.into(),
                 proxy: None,
+                _rust_backend: rust_backend,
                 registered_merged_photos: should_register_photos,
                 photo_registered: should_register_photos,
                 prev_split_env,
@@ -923,6 +940,7 @@ fn prepare_checked_back_topology_for_plan(
                 topology: "split",
                 app_id: CHECKED_DESKTOP_APP_ID.into(),
                 proxy: Some(proxy),
+                _rust_backend: None,
                 registered_merged_photos: false,
                 photo_registered: should_register_photos,
                 prev_split_env,
