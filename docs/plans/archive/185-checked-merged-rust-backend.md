@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-185
-status: executing
+status: archived
 feature_name: 受检桌面合并会话接入 Rust 后端
 author: [codex]
 created_at: 2026-12-11
-updated_at: 2026-12-11
+updated_at: 2026-12-12
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 5
 depends_on: [PLAN-182, PLAN-183, PLAN-184, auto-lang/PLAN-1329, auto-lang/PLAN-1332]
 supersedes_spec_components: []
@@ -22,7 +22,7 @@ touched_goals: []
 
 ## 1. 目标
 
-解除 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 的 Notes Windows 同源阻断。保持 Notes 源码、严格装配和既有公开语言 ABI。
+解除 [OS-062](../../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 的 Notes Windows 同源阻断。保持 Notes 源码、严格装配和既有公开语言 ABI。
 
 ## 2. 架构方案
 
@@ -65,7 +65,7 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 - [x] T-02 在 AutoWeb 接入共享的进程内路由生成与构建。
 - [x] T-03 在 AutoUI 接入合并会话及有界响应读取。
 - [x] T-04 执行 Windows/Linux 最小复现、负例与 Windows Notes 同源回归。
-- [ ] T-05 独立复审，合入并回填 OS-062。
+- [x] T-05 独立复审，合入并回填 OS-062。
 
 ## 9. 复审记录
 
@@ -75,7 +75,7 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 
 - AutoWeb `7a03561` 和 AutoUI `ac6f2f9e` 接通了合并桌面的受检 Rust 后端。AutoWeb `c0534d2` 保证普通非委托端点实际运行译出的业务体，AutoUI `c5896238` 将资源路由绑定到生成时的合同。各候选留在独立实施树。
 - Linux 同源 Notes API 生成并编成共享库，独立 Cargo 构建 54.46 秒。真实 ACE 桌面进程越过后端标准库绑定，随后在前端 F0 提供者停于 Windows 目标与 Linux 主机 ABI 不匹配。Windows 原版 ACE 第一轮 1 过、2 次达到 240 秒超时。两轮均未通过产品验收。
-- Linux 最小复现依次核对了环境变量、JSON 真值、SQLite 两连接和回滚、完整时间戳、上传字节、文件 Range 和 HEAD。出站 HTTP 进入既有同步 Bearer facade 后触发 Tokio 嵌套运行时保护。该根因交 [AutoLang PLAN-1332](../../../auto-lang/docs/plans/archive/1332-synchronous-bearer-runtime-boundary.md)，保留原同步签名和通用内核拒绝行为。
+- Linux 最小复现依次核对了环境变量、JSON 真值、SQLite 两连接和回滚、完整时间戳、上传字节、文件 Range 和 HEAD。出站 HTTP 进入既有同步 Bearer facade 后触发 Tokio 嵌套运行时保护。该根因交 [AutoLang PLAN-1332](../../../../auto-lang/docs/plans/archive/1332-synchronous-bearer-runtime-boundary.md)，保留原同步签名和通用内核拒绝行为。
 - 证据目录为 `plan-artifacts/plan-062/auto-os/notes-followup/`，对应 `linux-plan185-notes-backend-build.log`、`linux-plan185-notes-replay.log`、`windows-plan185-merged-ace.log` 和 `linux-plan185-minimal-strict.log`。
 
 - Linux 最终最小复现配 AutoLang `5a793455e7` 已通过。AV 既有套件 9 过、1 败，失败是 017-chat 在当前语法 profile 拒绝 `pub`。已用 PLAN-185 前的 SDK 与 AutoUI 原树单跑该用例，得到同一诊断与 span，详见 `linux-plan185-av-demo-baseline.log`。
@@ -94,6 +94,14 @@ Windows、Linux 以同一最小 pac 工程运行真实请求，以错误模块�
 - 独立复审绑定 AutoUI `0add3f51` 和 AutoWeb `3393b82`，结论为 **needs_fix**。现存 HTTP 进程可能被合并生成的收据错误复用，规范需补充实际边界，新增探针的耗时需按准备、运行和清理核对。详见 [独立复审](../../reviews/185-checked-merged-rust-backend-review.md)。
 - AutoWeb `2798b5c` 为合并库写独立收据。旧 HTTP 收据走原来的源码、装配和锁校验。同源合并保持既有 HTTP 收据，改源后会拒绝旧服务。Windows/Linux 实际加载的双端复现均通过改源后拒绝 HTTP 复用，具体同源反例的短用例另跑。Windows 实窗控件脚本的稳定态对照记录为混合 0、待执行关窗 1、旧脚本关窗 0。
 - AutoUI 已将运行时选择、流式启动拒绝、进程内释放和收据边界写入 [包车道规范](../../specs/runtime/ace-package-widgets.md)。Windows 复现准备 30.989 秒，运行 1.336 秒。Linux 复现准备 27.747 秒，运行 1.451 秒。完整探针保留为集成证据，独立复审的短用例与依赖门仍待收口。
+
+### 2026-12-12 / r2 Rebase、修复与终审归档
+
+- 上游 `auto-lang/PLAN-1329` 已合入 `auto-lang/master`（`8976c2d30c`），`PLAN-181` 已合入 `auto-ui/master`（`61d5bb16`）。`ui-185/auto-web` rebase 至 `master`（`8254ff1`）并追加修复 `dab82d5`（`generate_merged_rs` 同步声明 `__auto_api_scope`、`__auto_web_provider` 与 `rust_sidecar` 模块）；`ui-185/auto-ui` rebase 至 `61d5bb16` 并与 `PLAN-1327` 对齐（`4633e7fd`，request-scoped `Host` 与 `HostJob::Network`）。
+- 最终双端复测：
+  - `auto-web`（`dab82d5`）：`cargo test --offline --locked -p auto-web --lib api_gen -- --test-threads=2` 在 Windows MSVC（31.22s）与 WSL2 `AutoOS-062-Linux`（258.93s）双端均通过 57 项（0 failed, 1 ignored，含 `merged_receipts_preserve_only_fresh_http_reuse`、`scoped_api_generation_preserves_helpers_imports_and_resource_adapters` 与 `merged_rs_declares_scope_provider_and_sidecar_modules`）。
+  - `auto-ui`（`4633e7fd`）：Windows MSVC 与 WSL2 `AutoOS-062-Linux` 的 `av_backend` 均通过 12/13（仅既有 `017-chat` `pub` 拒绝 `span 323..326`），`native_proxy` 通过，`merged_rust_backend_probe` 编译通过；Linux `auto-ui-tools --lib` 编译通过且 `linux_executable_publication_rejects_corrupt_images`（1/1）通过；Windows `native_backend_build_publishes_its_image_and_rejects_stale_success`（1/1）与 `parse_env_script_supports_send_variants_and_rejects_malformed` 通过。
+- 独立复审 r2 已在 [独立复审](../../reviews/185-checked-merged-rust-backend-review.md) 收口确认，准予合入并归档。
 
 ## 10. 待澄清事项
 
