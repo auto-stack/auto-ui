@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auto_ui_runtime::native_proxy::{
     native_json_for_tests, open_checked_file_session, register_checked_rust_backend, SessionSpec,
@@ -14,6 +14,7 @@ use auto_web::http_file_service::{FileReply, FileReplyBody};
 use futures::StreamExt;
 
 fn main() {
+    let preparation = Instant::now();
     let root = tempfile::tempdir().unwrap();
     let project = root.path();
     let back = project.join("src/back");
@@ -108,8 +109,19 @@ pub fn send(url str) int {
     )
     .unwrap();
     let api = back.join("api.at");
+    let initial = source.replace("\"checked\"", "\"older-service\"");
+    assert_ne!(initial, source);
+    std::fs::write(&api, initial).unwrap();
+    auto_web::generate_api(project, "rust").expect("separately generated HTTP backend");
+    assert!(auto_web::backend_generation_is_fresh(project));
     std::fs::write(&api, &source).unwrap();
     let artifact = prepare_merged_backend(project).expect("strictly generated merged backend");
+    println!("preparation_seconds={:.3}", preparation.elapsed().as_secs_f64());
+    let verification = Instant::now();
+    assert!(
+        !auto_web::backend_generation_is_fresh(project),
+        "a checked library receipt must not allow HTTP reuse"
+    );
     let registration = register_checked_rust_backend(&api, artifact).unwrap();
     let session = open_checked_file_session(SessionSpec {
         app_id: "plan185-probe".into(),
@@ -236,5 +248,6 @@ pub fn stream() ~Stream<Message> {
             .contains("does not support streaming endpoint GET /api/stream"),
         "{stream_error}"
     );
-    println!("merged native requests passed: env, JSON, two SQLite connections and rollback, epoch, outbound HTTP, upload, Range, HEAD, invalid assembly, and stream refusal at preparation");
+    println!("verification_seconds={:.3}", verification.elapsed().as_secs_f64());
+    println!("merged native requests passed: env, JSON, two SQLite connections and rollback, epoch, outbound HTTP, upload, Range, HEAD, invalid assembly, stream refusal at preparation, and refusal to reuse an HTTP service with a merged receipt");
 }
