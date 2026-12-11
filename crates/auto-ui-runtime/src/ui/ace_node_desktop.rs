@@ -848,7 +848,7 @@ fn queue_package_event(
     target: usize,
     input: PackageEventInput,
     scripted: bool,
-) {
+) -> bool {
     let mut host = host().write().unwrap();
     if let Some(session) = host.get(id) {
         if session.closed {
@@ -878,10 +878,12 @@ fn queue_package_event(
                 structure: frame.structure(),
                 scripted,
             });
+            return true;
         } else {
             session.stale_rejected += 1;
         }
     }
+    false
 }
 
 fn push_package_focus(id: i32, instance: usize, revision: u64, control: String, gained: bool) {
@@ -7188,14 +7190,22 @@ impl NodeDesktopBridge {
                 return None;
             }
             let frame = session.package_frame(*instance)?;
-            frame.action_rows().iter().find(|row| {
-                row.message == *message && row.key == binding && !row.disabled
-                    && frame.accepts_target(row.target, &input)
-            }).map(|row| (frame.revision, row.target))
+            frame
+                .action_rows()
+                .iter()
+                .find(|row| {
+                    row.message == *message
+                        && row.key == binding
+                        && !row.disabled
+                        && frame.accepts_target(row.target, &input)
+                })
+                .map(|row| (frame.revision, row.target))
         });
-        if let Some((revision, target)) = resolved {
+        let Some((revision, target)) = resolved else {
+            return;
+        };
+        if queue_package_event(id, *instance, revision, target, input, true) {
             mark_input_injected(false);
-            queue_package_event(id, *instance, revision, target, input, true);
             self.awaited_script_actions.pop_front();
         }
     }
@@ -7246,6 +7256,12 @@ impl NodeDesktopBridge {
         self.script.iter().all(|(t, _)| *t <= self.tick_no)
     }
 
+    fn has_awaited_script(&self) -> bool {
+        self.script
+            .iter()
+            .any(|(_, step)| matches!(step, ScriptStep::AwaitAction { .. }))
+    }
+
     /// A refused input still finishes once the host has taken it from the queue.
     pub fn script_settled(&self) -> bool {
         let expected_events = self
@@ -7255,7 +7271,6 @@ impl NodeDesktopBridge {
                 matches!(
                     step,
                     ScriptStep::Click { .. }
-                        | ScriptStep::AwaitAction { .. }
                         | ScriptStep::ClickPage { .. }
                         | ScriptStep::Edit { .. }
                         | ScriptStep::TypeText { .. }
@@ -7271,6 +7286,14 @@ impl NodeDesktopBridge {
             && self.awaited_script_actions.is_empty()
             && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
+                if self.has_awaited_script()
+                    && !host.sessions.iter().any(|session| {
+                        Some(session.id) == self.session
+                            && !session.package_events.iter().any(|event| event.scripted)
+                    })
+                {
+                    return false;
+                }
                 host.sessions
                     .iter()
                     .map(|s| s.consumed_events)
@@ -9223,6 +9246,7 @@ fn run_node_desktop_window(
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,
     };
+    let requires_script_completion = bridge.has_awaited_script();
     install_bridge(bridge);
     use crate::ui::iced::renderer::{host_exit_window_begin, run_app_with_theme, shadcn_theme};
     use crate::ui::style::theme::{dark_mode, set_dark_mode, theme_pref_from_env};
@@ -9249,19 +9273,16 @@ fn run_node_desktop_window(
             std::thread::spawn(move || -> Result<(), String> {
                 let deadline =
                     std::time::Instant::now() + std::time::Duration::from_millis(hold_ms);
-                let mut exited_early = false;
-                let completed = loop {
-                    if exited_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                        exited_early = true;
-                        break false;
-                    }
-                    let settled = with_bridge(|b| b.script_settled()).unwrap_or(false);
+                let (completed, exited_early) = loop {
+                    let exited_early = exited_flag.load(std::sync::atomic::Ordering::SeqCst);
                     let frames = NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+                    let settled = (!exited_early || requires_script_completion)
+                        && with_bridge(|b| b.script_settled()).unwrap_or(false);
                     if settled && frames >= min_frames {
-                        break true;
+                        break (true, exited_early);
                     }
-                    if std::time::Instant::now() >= deadline {
-                        break false;
+                    if exited_early || std::time::Instant::now() >= deadline {
+                        break (false, exited_early);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(40));
                 };
@@ -9279,9 +9300,14 @@ fn run_node_desktop_window(
                     crate::ui::iced::renderer::request_host_exit();
                 }
                 write_res?;
+                if !completed && exited_early && requires_script_completion {
+                    return Err("node desktop window closed before the script settled".into());
+                }
                 if !completed && !exited_early {
+                    let frames = NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
                     return Err(format!(
-                        "node desktop verification deadline reached before min_frames={min_frames}"
+                        "node desktop verification deadline reached (frames={frames}, min_frames={min_frames}, script_settled={})",
+                        with_bridge(|b| b.script_settled()).unwrap_or(false)
                     ));
                 }
                 Ok(())
