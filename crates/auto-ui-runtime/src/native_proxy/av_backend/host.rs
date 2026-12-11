@@ -146,6 +146,12 @@ const OPERATIONS: &[Operation] = &[
         "url str, body str",
         "__DesktopAvHttpReply",
     ),
+    (
+        "http.put_json",
+        "http_put_json",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
     ("fs.session_root", "fs_session_root", "", "str"),
     ("fs.session_list", "fs_session_list", "path str", "str"),
     (
@@ -803,6 +809,12 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "http_delete" => http_reply(http::delete(text("url")?)),
         "http_post" => http_reply(http::post(text("url")?, text("body")?)),
         "http_put" => http_reply(http::put(text("url")?, text("body")?)),
+        "http_put_json" => http_reply(
+            http::request("PUT", text("url")?)
+                .header("Content-Type", "application/json")
+                .body(text("body")?)
+                .send(),
+        ),
         "json_keys" => match serde_json::from_str::<Value>(text("object")?) {
             Ok(Value::Object(object)) => json!(object.into_iter().map(|(name, _)| name).collect::<Vec<_>>()),
             _ => json!([]),
