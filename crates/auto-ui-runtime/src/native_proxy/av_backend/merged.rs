@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{mpsc, Arc, LazyLock, Mutex};
 
-use auto_api_contract::{ApiContract, ApiExtractor, EndpointContract, ResponseKind};
+use auto_api_contract::ResponseKind;
 use auto_web::api_gen::PreparedMergedBackend;
 use auto_web::http_file_service::{FileBodyStream, FileReply, FileReplyBody};
 use auto_web::merged_backend_abi::{ApiV1, Bytes, RequestHead, ResponseHead, ENTRY_V1};
@@ -49,7 +49,7 @@ pub fn register(api: &Path, artifact: PreparedMergedBackend) -> Result<Registrat
     let library = match backends.images.get(&cache_key) {
         Some(image) => image.clone(),
         None => {
-            let image = Arc::new(Library::open(&key, artifact)?);
+            let image = Arc::new(Library::open(artifact)?);
             backends.images.insert(cache_key, image.clone());
             image
         }
@@ -99,16 +99,12 @@ pub(crate) fn spawn_registered(spec: &SessionSpec) -> io::Result<Option<SessionH
 
 struct Library {
     api: ApiV1,
-    routes: Vec<EndpointContract>,
     _library: libloading::Library,
-    _artifact: PreparedMergedBackend,
+    artifact: PreparedMergedBackend,
 }
 
 impl Library {
-    fn open(api: &Path, artifact: PreparedMergedBackend) -> Result<Self, String> {
-        let text = std::fs::read_to_string(api).map_err(|error| error.to_string())?;
-        let module = ApiExtractor::new().extract_from_source("api", &text)?;
-        let routes = ApiContract::build(&module).endpoints;
+    fn open(artifact: PreparedMergedBackend) -> Result<Self, String> {
         // The artifact can only be constructed by the checked AutoWeb build.
         let library = unsafe { libloading::Library::new(artifact.path()) }
             .map_err(|error| error.to_string())?;
@@ -117,9 +113,8 @@ impl Library {
         let api = unsafe { entry().as_ref() }.ok_or("merged Rust backend returned no API")?;
         Ok(Self {
             api: *api,
-            routes,
             _library: library,
-            _artifact: artifact,
+            artifact,
         })
     }
 }
@@ -136,7 +131,7 @@ impl Backend {
     }
 
     fn handle(&self, request: &ProxyRequest) -> io::Result<ProxyReply> {
-        let route = match_route(&self.library.routes, request).map(|(_, route, _)| route);
+        let route = match_route(self.library.artifact.routes(), request).map(|(_, route, _)| route);
         if route.is_some_and(|route| route.response == ResponseKind::Stream) {
             return Ok(ProxyReply::json(
                 501,
