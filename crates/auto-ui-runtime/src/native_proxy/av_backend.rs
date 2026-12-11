@@ -311,7 +311,7 @@ impl Backend {
             .with_http_worker(
                 // Each request owns its jobs, so timed-out requests do not
                 // leave stale completions in the resident backend.
-                Arc::clone(&host),
+                Arc::clone(&host) as _,
                 Arc::new(CancelFlag::default()),
                 TIMEOUT,
                 || {
