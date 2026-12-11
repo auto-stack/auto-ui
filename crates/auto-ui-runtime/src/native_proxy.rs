@@ -44,6 +44,8 @@ mod browser_files;
 mod photo_query;
 #[cfg(feature = "ace-bridge")]
 mod av_backend;
+#[cfg(feature = "ace-bridge")]
+pub use av_backend::merged::{register as register_checked_rust_backend, Registration as CheckedRustBackend};
 pub use browser_files::{
     start_file_browser, start_file_browser_with_writes, start_file_viewer, BrowserFileServer,
 };

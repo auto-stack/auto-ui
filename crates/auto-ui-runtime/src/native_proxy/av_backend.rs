@@ -24,6 +24,7 @@ use super::{
 };
 
 mod host;
+pub(crate) mod merged;
 
 const TIMEOUT: Duration = Duration::from_secs(super::REQUEST_TIMEOUT_SECS);
 
