@@ -9876,7 +9876,7 @@ node BytecodeCounter {
     }
 
     #[test]
-    fn checked_http_root_action_rejects_stale_or_unknown_targets() {
+    fn checked_http_root_action_keeps_captured_arguments_in_the_rendering_session() {
         use super::{BridgeEngine, NodeDesktopBridge, PackageModuleInput};
 
         let units = vec![PackageModuleInput {
@@ -9885,13 +9885,27 @@ node BytecodeCounter {
             id: "app".into(),
             source: r#"
 node Probe {
-    model { var out int = 0 }
-    msg { Fetch }
-    view { button "Fetch" { onclick: .Fetch } }
+    model {
+        var out int = 0
+        var labels List<str> = ["first", "second"]
+    }
+    msg { Fetch, Select(int) }
+    view {
+        col {
+            button "Fetch" { onclick: .Fetch }
+            button "Literal" { onclick: .Select(0) }
+            for i, label in .labels {
+                button (text: label) { onclick: .Select(i) }
+            }
+        }
+    }
     on {
         .Fetch -> {
             let number int = Http.get_json("auto:back:/api/inc?n=40")
             .out = number
+        }
+        .Select(i) -> {
+            .out = .labels[i].len()
         }
     }
 }
@@ -9910,6 +9924,13 @@ node Probe {
             engine.root_guest_action(identity, frame.revision, 0).map(|(msg, _)| msg),
             Some("Fetch"),
         );
+        assert_eq!(
+            engine.root_guest_action(identity, frame.revision, 1).map(|(msg, _)| msg),
+            Some("Select"),
+        );
+        assert_eq!(frame.actions()[2].message(), "Select");
+        assert!(frame.actions()[2].source.captures_view);
+        assert!(engine.root_guest_action(identity, frame.revision, 2).is_none());
         assert!(engine.root_guest_action(identity, frame.revision + 1, 0).is_none());
         assert!(engine.root_guest_action(identity, frame.revision, usize::MAX).is_none());
         bridge.close_session().expect("close checked window");
