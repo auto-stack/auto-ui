@@ -30,6 +30,8 @@ mod for_;
 pub use for_::*;
 mod node;
 pub use node::*;
+mod scene;
+pub use scene::*;
 mod module_path;
 pub use module_path::{ModulePath, PathPrefix};
 mod on;
@@ -56,7 +58,8 @@ mod range;
 pub use range::*;
 mod serde_shared;
 
-// Plan 095: Compile-time execution AST nodes
+mod directives;
+pub use directives::{HashIf, HashIfElse, MacroCall};
 
 
 // PLAN-799：轻值原语的同源 re-export——独立消费方（V01 fixture manifest
@@ -76,45 +79,8 @@ use std::fmt;
 
 pub type Name = AutoStr;
 
-/// Converts AST node to ATOM format Value (for primitive/atomic types)
-///
-/// # When to Implement vs
-///
-/// - ****: For AST types that are naturally represented as nodes
-///   with children, properties, and arguments (If, For, Fn, Store, etc.)
-///
-/// - ****: For primitive/atomic types that map to simple values
-///   (Type → Value::Str, Key → Value::Int/Bool/Str, Pair → Value::Pair)
-///
-/// # Example
-///
-/// ```ignore
-/// use auto_ui_dialect::ir::*;
-///
-/// let ty = Type::Int;
-/// let value = ty.to_atom();  // Returns Value::Str("int")
-/// ```
-
-
-/// Helper trait to convert any implementer to AutoStr
-///
-/// This trait provides a convenience method `to_atom_str()` that converts
-/// any type implementing `` directly to `AutoStr` without needing
-/// to manually manage the buffer.
-
-// Blanket implementation for all types
-
-/// Converts AST node to ATOM format Node directly (for complex structures)
-///
-/// # When to Implement vs
-///
-/// - ****: For AST types that are naturally represented as nodes
-///   with children, properties, and arguments (If, For, Fn, Store, etc.)
-///
-/// - ****: For primitive/atomic types that map to simple values
-///   (Type → Value::Str, Key → Value::Int/Bool/Str, Pair → Value::Pair)
-///
-/// ```
+mod projection;
+pub use projection::{AtomWriter, ToAtom, ToAtomStr, ToNode};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Code {
@@ -193,11 +159,12 @@ pub enum Stmt {
     Return(Box<Expr>), // Return statement with value
     Reply(Box<Expr>),  // Plan 124 Phase 2.3: reply statement for ask/reply RPC
     Ext(Ext),          // Type extension (like Rust's impl)
-    // Plan 306: Godot scene declaration (.tscn generation)
+    SceneDecl(SceneDecl),
     // Plan 121: Task/Msg system
     TaskDef(TaskDef),
-    // Plan 095: Compile-time execution
-    // Plan 212 Phase 2.4: Macro invocation
+    // Model projections only. Directive evaluation belongs to ACE.
+    HashIf(HashIf),
+    MacroCall(MacroCall),
 }
 
 impl Stmt {
@@ -259,10 +226,11 @@ impl fmt::Display for Stmt {
             Stmt::Ext(ext) => write!(f, "{}", ext),
             Stmt::Dep(dep) => write!(f, "{}", dep),
             Stmt::Try(_) => write!(f, "(try)"),
-            // Plan 306: Godot scene declaration
+            Stmt::SceneDecl(scene) => write!(f, "(scene {} : {})", scene.name, scene.node_type),
             // Plan 121: Task/Msg system
             Stmt::TaskDef(task) => write!(f, "{}", task),
-            // Plan 095: Compile-time execution
+            Stmt::HashIf(expr) => write!(f, "{}", expr),
+            Stmt::MacroCall(call) => write!(f, "{}", call),
         }
     }
 }

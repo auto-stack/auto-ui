@@ -7,6 +7,12 @@ use themes.themes: Auto, Solarized
 widget App {
     msg { Inc, Dec, Reset, UseAuto, UseSolarized, ToggleMode }
 
+    bind {
+        "ArrowUp" -> .Inc
+        "ArrowDown" -> .Dec
+        "Home" -> .Reset
+    }
+
     model {
         var count int = 0
         var theme_name str = "Auto"

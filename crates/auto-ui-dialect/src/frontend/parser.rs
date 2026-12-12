@@ -240,6 +240,8 @@ pub struct Parser<'a> {
     /// 当前方言调用作用域（派发器每次调用前递增、退出后恢复；checkpoint
     /// 以此标记槽位归属）。
     port_call_scope: u64,
+    // Domain extensions that can emit only Core statements, including inside lambdas.
+    core_dialects: Vec<Rc<dyn crate::port::DomainDialect<Output = std::convert::Infallible>>>,
     pub skip_check: bool,
     pub compile_dest: CompileDest,
     /// Error recovery: collected errors during parsing
@@ -347,6 +349,7 @@ impl<'a> Parser<'a> {
             port_instance_id: next_port_instance_id(),
             port_gen_next: 0,
             port_call_scope: 0,
+            core_dialects: Vec::new(),
             skip_check: false,
             errors: Vec::new(),
             warnings: Vec::new(),             // Plan 122: Warnings collection
@@ -421,6 +424,7 @@ impl<'a> Parser<'a> {
             port_instance_id: next_port_instance_id(),
             port_gen_next: 0,
             port_call_scope: 0,
+            core_dialects: Vec::new(),
             skip_check: false,
             errors: Vec::new(),
             warnings: Vec::new(),             // Plan 122: Warnings collection
@@ -481,6 +485,7 @@ impl<'a> Parser<'a> {
             port_instance_id: next_port_instance_id(),
             port_gen_next: 0,
             port_call_scope: 0,
+            core_dialects: Vec::new(),
             skip_check: false,
             errors: Vec::new(),
             warnings: Vec::new(),             // Plan 122: Warnings collection
@@ -521,30 +526,21 @@ impl<'a> Parser<'a> {
     /// `widget`, `view`, `model`, `msg`, `on` are only keywords
     /// in UI scenario.
     ///
-    /// PLAN-778: 只重建内建段；`register_dialect`/`with_dialect` 注册的
-    /// 外部方言（pre/post 段）跨 with_session 保留（V-03 传播不变量）。
+    /// Explicitly attached Core extensions survive a session change.
     pub fn with_session(mut self, session: auto_host_runtime::session::CompilerSession) -> Self {
         self.session = session;
         self
     }
 
-    /// 显式注册外部方言（PLAN-778）。
-    ///
-    /// - `DialectPriority::Override`：前插 pre 段，先于内建方言查询——外部
-    ///   显式覆盖内建同名关键字处理，内建退为 Ok(None) 后备。
-    /// - `DialectPriority::Append`：后接 post 段，仅在内建方言全部 Ok(None)
-    ///   后可见。
-
-    /// `register_dialect` 的 builder 形态（PLAN-778）。
-
-    /// PLAN-801：注册新接口外部方言（`crate::port::ExternalDialect`，
-    /// 只依赖轻端口 crate 的实现方）。经 `ExternalDialectAdapter` 协议转换
-    /// 进入与旧 trait **同一张**三段派发表：Override 前插 pre 段 /
-    /// Append 后接 post 段，派发序与恢复不变量（Arc 注册永不出表 /
-    /// None 强制回滚 / Err 边界恢复 context）与 `register_dialect` 完全
-    /// 一致；注册跨 `with_session` 保留。
-
-    /// `register_external_dialect` 的 builder 形态（PLAN-801）。
+    /// Consult an external grammar in registration order during Core statement parsing.
+    /// The empty output type prevents injecting UI statements into a nested Core body.
+    pub fn with_core_dialect(
+        mut self,
+        dialect: Box<dyn crate::port::DomainDialect<Output = std::convert::Infallible>>,
+    ) -> Self {
+        self.core_dialects.push(Rc::from(dialect));
+        self
+    }
 
     // ---- PLAN-801 端口快照句柄表后端（ParseContext::checkpoint/restore） ----
 
@@ -796,21 +792,20 @@ impl<'a> Parser<'a> {
         });
     }
 
-    /// 按 session 装配内建方言表。集中所有内建方言注册，便于一眼看清
-    /// "当前有哪些内建方言"（外部方言经 register_dialect 显式注册，不在此）。
+    fn try_core_dialects(&mut self) -> AutoResult<Option<Stmt>> {
+        use crate::port::DomainStmt;
 
-    // ---- PLAN-778 方言派发（三段，恢复不变量核心保证） ----
-
-    /// PLAN-814 R3-03b：方言表只读观测口（段长；0=pre/1=builtin/2=post）。
-    /// 方言注册是公开特性（PLAN-778），外部消费者与随迁回归测试经此观测
-    /// 注册结果，不暴露内部表结构。
-
-    /// 游标+上下文 checkpoint（PLAN-778；R1 F778-R1-02 扩展）：lexer 全状态
-    /// （Plan 395 LexerState）+ cur/prev token 快照 + 语句级 context 旗标
-    /// （in_on_body/in_fn_body/in_dot_rhs/with_header/body_depth）。
-    /// 供 ParserBridge 与方言派发器共用。
-    fn try_dialect_stmt(&mut self, _ident: &str) -> AutoResult<Option<Stmt>> { Ok(None) }
-    fn try_token_dialect_stmt(&mut self, _kind: TokenKind) -> AutoResult<Option<Stmt>> { Ok(None) }
+        for index in 0..self.core_dialects.len() {
+            // Leave the registration in place while a callback delegates to parse_expr.
+            let dialect = Rc::clone(&self.core_dialects[index]);
+            match self.try_domain_item(dialect.as_ref())? {
+                Some(DomainStmt::Core(stmt)) => return Ok(Some(stmt)),
+                Some(DomainStmt::Domain(never)) => match never {},
+                None => continue,
+            }
+        }
+        Ok(None)
+    }
 
     pub(crate) fn bridge_checkpoint(&self) -> crate::frontend::parser_bridge::BridgeCheckpoint<'a> {
         crate::frontend::parser_bridge::BridgeCheckpoint {
@@ -845,25 +840,6 @@ impl<'a> Parser<'a> {
         self.with_header = cp.with_header;
         self.body_depth = cp.body_depth;
     }
-
-    /// 尝试用已注册的方言解析当前语句起始标识符。
-    /// 在 parse_stmt_inner 的 TokenKind::Ident 分支首位置调用。
-    /// 返回 Ok(Some(stmt)) 表示某方言已处理；Ok(None) 表示无方言接管。
-    ///
-    /// PLAN-778 恢复不变量（核心保证，非方言纪律；R1 修订）：
-    /// - 注册永不移出（F778-R1-01）：方言表存 Arc 共享句柄，派发时克隆调用。
-    ///   活跃方言在自身委托核心解析（闭包体内嵌语句再派发）期间仍在表内，
-    ///   合法递归派发可见完整方言表；Err/None 天然不丢注册（从未移出，
-    ///   旧 `mem::take` 整表 + `?` 丢表缺陷不复存在）。
-    /// - Ok(None) 不吞 token：调用方言前取 checkpoint，None 后强制 restore
-    ///   （含游标与 context 旗标）。
-    /// - Err 边界恢复 context（F778-R1-02）：委托核心解析泄漏的语句级
-    ///   context 旗标在错误边界恢复；游标保持在失败位置（错误位置不变量）。
-
-    /// 尝试用已注册的方言解析当前真实 TokenKind（view/on 等非 Ident 的 UI token）。
-    /// 在 parse_stmt_inner 的 TokenKind::View / TokenKind::On arm 里调用。
-    /// 恢复不变量同 `try_dialect_stmt`（Arc 注册永不出表 / None 强制回滚
-    /// 游标+context / Err 边界恢复 context，游标留失败位置）。
 
     /// Check if current scenario is UI (Plan 096)
     pub fn is_ui_scenario(&self) -> bool {
@@ -1822,7 +1798,7 @@ impl<'a> Parser<'a> {
         self.parse_domain_impl(dialect)
     }
 
-    fn try_domain_item<D: crate::port::DomainDialect>(
+    fn try_domain_item<D: crate::port::DomainDialect + ?Sized>(
         &mut self,
         dialect: &D,
     ) -> AutoResult<Option<crate::port::DomainStmt<D::Output>>> {

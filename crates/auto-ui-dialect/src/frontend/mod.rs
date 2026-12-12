@@ -5,6 +5,7 @@ pub mod lexer;
 pub mod parser;
 pub mod parser_bridge;
 pub mod parser_helpers;
+mod scene_grammar;
 pub mod scope;
 pub mod scope_manager;
 pub mod symbols;
