@@ -80,7 +80,7 @@ pub use large_scene::LargeSceneWitness;
 use interaction::camera_config;
 use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
-pub use physics::{PhysicsInput, PhysicsWitness};
+pub use physics::{EventWitness, PhysicsInput, PhysicsWitness, VehicleTelemetry};
 use physics::{PhysicsScene, VisualRow};
 #[cfg(windows)]
 pub use wave2::{Wave2Module, Wave2SceneProfile};

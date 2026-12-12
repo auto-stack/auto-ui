@@ -21,17 +21,18 @@ use agp::renderer::capture::{capture_png, sha256_hex};
 use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::target::OffscreenTarget;
 use agp::renderer::{GpuDevice, WindowTarget};
+use autographics_auto_driver::lighting_env_scene::{
+    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv, PreparedWave3,
+    VehicleTelemetry, Wave3Module, Wave3SceneProfile,
+};
 #[cfg(windows)]
 use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile};
-use autographics_auto_driver::lighting_env_scene::{
-    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
-};
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
 use glam::{Mat4, Vec2, Vec3};
-use iced::widget::{column, container, row, text, Space};
-use iced::{Alignment, Background, Border, Color, Length};
+use iced::widget::{column, container, row, stack, text, Space};
+use iced::{Alignment, Background, Border, Color, Length, Padding};
 use iced_wgpu::core::Size;
 use iced_wgpu::wgpu;
 use winit::application::ApplicationHandler;
@@ -57,13 +58,14 @@ enum SceneProfile {
     Physics,
     Effects,
     Wave2,
+    Wave3,
 }
 
 impl SceneProfile {
     fn uses_interaction(self) -> bool {
         matches!(
             self,
-            Self::InteractionCamera | Self::Physics | Self::Effects | Self::Wave2
+            Self::InteractionCamera | Self::Physics | Self::Effects | Self::Wave2 | Self::Wave3
         )
     }
 }
@@ -80,6 +82,17 @@ enum GameModeChoice {
     Auto,
     NeonTunnelRunner,
     None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HudChoice {
+    Auto,
+    None,
+    Tunnel,
+    Rally,
+    Fps,
+    Action,
+    Voxel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +126,46 @@ impl PrebuiltSource {
     }
 }
 
+fn default_total_laps() -> u32 {
+    3
+}
+
+fn default_spawn_position() -> [f32; 3] {
+    [0.0, 1.03, -12.0]
+}
+
+fn default_rival_nodes() -> Vec<String> {
+    vec![
+        "rival_1".to_owned(),
+        "rival_2".to_owned(),
+        "rival_3".to_owned(),
+    ]
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct RallyCheckpoint {
+    sensor: String,
+    position: [f32; 3],
+    #[serde(default)]
+    yaw: f32,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct RallyManifest {
+    #[serde(default = "default_total_laps")]
+    total_laps: u32,
+    #[serde(default = "default_spawn_position")]
+    spawn_position: [f32; 3],
+    #[serde(default)]
+    spawn_yaw: f32,
+    #[serde(default)]
+    waypoints: Vec<[f32; 3]>,
+    #[serde(default)]
+    checkpoints: Vec<RallyCheckpoint>,
+    #[serde(default = "default_rival_nodes")]
+    rival_nodes: Vec<String>,
+}
+
 #[derive(serde::Deserialize)]
 struct GameManifest {
     project: Option<String>,
@@ -121,6 +174,8 @@ struct GameManifest {
     size: Option<String>,
     title: Option<String>,
     game: Option<String>,
+    hud: Option<String>,
+    rally: Option<RallyManifest>,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
 }
@@ -142,11 +197,14 @@ struct LaunchConfig {
     height: u32,
     title: String,
     game_mode: bool,
+    hud_choice: HudChoice,
+    rally: Option<RallyManifest>,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
     smoke_frames: Option<u32>,
     smoke_out: Option<PathBuf>,
     smoke_hit: bool,
+    smoke_rally_drive: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -269,7 +327,316 @@ impl ActiveSession {
     }
 }
 
+#[derive(Clone)]
+enum GameHudKind {
+    Standard,
+    LegacyTunnel,
+    Rally(Box<RallyHudState>),
+}
+
+impl GameHudKind {
+    fn tag(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::LegacyTunnel => "tunnel",
+            Self::Rally(_) => "rally",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RallyHudState {
+    total_laps: u32,
+    spawn_position: Vec3,
+    spawn_yaw: f32,
+    waypoints: Vec<Vec3>,
+    checkpoints: Vec<RallyCheckpoint>,
+    rival_nodes: Vec<String>,
+    min_xz: [f32; 2],
+    span_xz: f32,
+    waypoints_2d: Vec<[f32; 2]>,
+    player_2d: [f32; 2],
+    rivals_2d: Vec<[f32; 2]>,
+    countdown_timer: f32,
+    last_countdown_step: i32,
+    countdown_done: bool,
+    lap: u32,
+    sector: usize,
+    lap_time: f32,
+    best_lap: Option<f32>,
+    total_time: f32,
+    finished: bool,
+    place: u32,
+    speed_kmh: f32,
+    peak_speed_kmh: f32,
+    gear: u8,
+    drift_charge: f32,
+    drift_tier: u8,
+    drift_peak: f32,
+    nitro: f32,
+    boost_timer: f32,
+    manual_boost_active: bool,
+    prev_handbrake: bool,
+    offtrack_timer: f32,
+    event_cursor: u64,
+    last_safe_pos: Vec3,
+    last_safe_yaw: f32,
+    last_checkpoint_time: f32,
+}
+
+impl RallyHudState {
+    fn from_manifest(manifest: Option<&RallyManifest>) -> Self {
+        let total_laps = manifest.map_or(3, |m| m.total_laps.max(1));
+        let spawn_position = manifest
+            .map(|m| Vec3::from_array(m.spawn_position))
+            .unwrap_or_else(|| Vec3::new(0.0, 1.03, -12.0));
+        let spawn_yaw = manifest.map_or(0.0, |m| m.spawn_yaw);
+        let waypoints: Vec<Vec3> = manifest
+            .map(|m| m.waypoints.iter().copied().map(Vec3::from_array).collect())
+            .filter(|w: &Vec<Vec3>| !w.is_empty())
+            .unwrap_or_else(|| {
+                vec![
+                    Vec3::new(0.0, 0.3, -12.0),
+                    Vec3::new(0.0, 0.3, 4.0),
+                    Vec3::new(0.0, 3.0, 22.0),
+                    Vec3::new(10.0, 3.0, 34.0),
+                    Vec3::new(18.0, 0.3, 14.0),
+                    Vec3::new(18.0, 0.3, -10.0),
+                    Vec3::new(9.0, 0.3, -14.0),
+                ]
+            });
+        let checkpoints = manifest
+            .map(|m| m.checkpoints.clone())
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| {
+                vec![
+                    RallyCheckpoint { sensor: "boost_zone".into(), position: [0.0, 0.85, -3.63], yaw: 0.0 },
+                    RallyCheckpoint { sensor: "cliff_zone".into(), position: [8.8, 3.3, 33.6], yaw: -1.57 },
+                    RallyCheckpoint { sensor: "harbor_zone".into(), position: [18.0, 0.85, -5.0], yaw: 3.14 },
+                    RallyCheckpoint { sensor: "grid_zone".into(), position: [0.0, 0.85, -13.1], yaw: 0.0 },
+                ]
+            });
+        let rival_nodes = manifest
+            .map(|m| m.rival_nodes.clone())
+            .unwrap_or_else(default_rival_nodes);
+
+        let (min_xz, span_xz) = compute_minimap_bounds(&waypoints);
+        let waypoints_2d = waypoints
+            .iter()
+            .map(|p| normalize_minimap_point(*p, min_xz, span_xz))
+            .collect();
+        let player_2d = normalize_minimap_point(spawn_position, min_xz, span_xz);
+
+        Self {
+            total_laps,
+            spawn_position,
+            spawn_yaw,
+            waypoints,
+            checkpoints,
+            rival_nodes,
+            min_xz,
+            span_xz,
+            waypoints_2d,
+            player_2d,
+            rivals_2d: Vec::new(),
+            countdown_timer: 3.0,
+            last_countdown_step: 4,
+            countdown_done: false,
+            lap: 1,
+            sector: 0,
+            lap_time: 0.0,
+            best_lap: None,
+            total_time: 0.0,
+            finished: false,
+            place: 1,
+            speed_kmh: 0.0,
+            peak_speed_kmh: 0.0,
+            gear: 1,
+            drift_charge: 0.0,
+            drift_tier: 0,
+            drift_peak: 0.0,
+            nitro: 0.55,
+            boost_timer: 0.0,
+            manual_boost_active: false,
+            prev_handbrake: false,
+            offtrack_timer: 0.0,
+            event_cursor: 0,
+            last_safe_pos: spawn_position,
+            last_safe_yaw: spawn_yaw,
+            last_checkpoint_time: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.countdown_timer = 3.0;
+        self.last_countdown_step = 4;
+        self.countdown_done = false;
+        self.lap = 1;
+        self.sector = 0;
+        self.lap_time = 0.0;
+        self.total_time = 0.0;
+        self.finished = false;
+        self.place = 1;
+        self.speed_kmh = 0.0;
+        self.peak_speed_kmh = 0.0;
+        self.gear = 1;
+        self.drift_charge = 0.0;
+        self.drift_tier = 0;
+        self.drift_peak = 0.0;
+        self.nitro = 0.55;
+        self.boost_timer = 0.0;
+        self.manual_boost_active = false;
+        self.prev_handbrake = false;
+        self.offtrack_timer = 0.0;
+        self.event_cursor = 0;
+        self.last_safe_pos = self.spawn_position;
+        self.last_safe_yaw = self.spawn_yaw;
+        self.last_checkpoint_time = 0.0;
+        self.player_2d = normalize_minimap_point(self.spawn_position, self.min_xz, self.span_xz);
+        self.rivals_2d.clear();
+    }
+
+    fn track_fraction(&self, pos: Vec3) -> f32 {
+        let count = self.waypoints.len();
+        if count == 0 {
+            return 0.0;
+        }
+        let mut best_idx = 0usize;
+        let mut best_d2 = f32::MAX;
+        for (idx, wp) in self.waypoints.iter().enumerate() {
+            let d2 = (Vec2::new(pos.x - wp.x, pos.z - wp.z)).length_squared();
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_idx = idx;
+            }
+        }
+        best_idx as f32 / count as f32
+    }
+
+    fn update_ranking(&mut self, player_pos: Vec3, rival_positions: &[Vec3]) {
+        self.player_2d = normalize_minimap_point(player_pos, self.min_xz, self.span_xz);
+        self.rivals_2d = rival_positions
+            .iter()
+            .map(|p| normalize_minimap_point(*p, self.min_xz, self.span_xz))
+            .collect();
+
+        let sector_count = self.checkpoints.len().max(1) as f32;
+        let player_score = (self.lap.saturating_sub(1) as f32)
+            + (self.sector as f32 / sector_count).max(self.track_fraction(player_pos));
+        let mut ahead = 0u32;
+        let elapsed_laps = self.total_time / 22.0;
+        for pos in rival_positions {
+            let rival_score = elapsed_laps.floor() + self.track_fraction(*pos);
+            if rival_score > player_score {
+                ahead += 1;
+            }
+        }
+        self.place = 1 + ahead;
+    }
+
+    fn apply_sensor_event(&mut self, sensor: &str) -> Option<(&'static str, &'static str)> {
+        if self.finished {
+            return None;
+        }
+        if sensor == "boost_pad" || sensor.starts_with("boost_pad_") {
+            self.boost_timer = self.boost_timer.max(1.05);
+            self.nitro = (self.nitro + 0.18).min(1.0);
+            return Some(("BOOST PAD!", "boost"));
+        }
+        let expected = self.checkpoints.get(self.sector)?;
+        if sensor == expected.sensor {
+            self.last_safe_pos = Vec3::from_array(expected.position);
+            self.last_safe_yaw = expected.yaw;
+            if sensor == "boost_zone" {
+                self.boost_timer = self.boost_timer.max(1.1);
+                self.nitro = (self.nitro + 0.22).min(1.0);
+            }
+            if self.sector + 1 < self.checkpoints.len() {
+                self.sector += 1;
+                return Some((
+                    if sensor == "boost_zone" {
+                        "BOOST ZONE!"
+                    } else {
+                        "CHECKPOINT!"
+                    },
+                    if sensor == "boost_zone" {
+                        "boost"
+                    } else {
+                        "checkpoint"
+                    },
+                ));
+            } else {
+                let completed_time = self.lap_time.max(0.01);
+                self.best_lap = Some(match self.best_lap {
+                    Some(prev) => prev.min(completed_time),
+                    None => completed_time,
+                });
+                self.sector = 0;
+                self.lap_time = 0.0;
+                if self.lap >= self.total_laps {
+                    self.finished = true;
+                    return Some(("FINISH!", "finish"));
+                }
+                self.lap += 1;
+                return Some((
+                    if self.lap == self.total_laps {
+                        "FINAL LAP!"
+                    } else {
+                        "NEW LAP!"
+                    },
+                    "checkpoint",
+                ));
+            }
+        }
+        None
+    }
+}
+
+fn compute_minimap_bounds(points: &[Vec3]) -> ([f32; 2], f32) {
+    if points.is_empty() {
+        return ([-20.0, -20.0], 40.0);
+    }
+    let mut min_x = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut min_z = f32::MAX;
+    let mut max_z = f32::MIN;
+    for p in points {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_z = min_z.min(p.z);
+        max_z = max_z.max(p.z);
+    }
+    let span = (max_x - min_x).max(max_z - min_z).max(8.0);
+    let pad = span * 0.14;
+    ([min_x - pad, min_z - pad], span + pad * 2.0)
+}
+
+fn normalize_minimap_point(point: Vec3, min_xz: [f32; 2], span_xz: f32) -> [f32; 2] {
+    [
+        ((point.x - min_xz[0]) / span_xz).clamp(0.03, 0.97),
+        ((point.z - min_xz[1]) / span_xz).clamp(0.03, 0.97),
+    ]
+}
+
+fn format_race_time(seconds: f32) -> String {
+    let clamped = seconds.max(0.0);
+    let mins = (clamped / 60.0).floor() as u32;
+    let secs = clamped % 60.0;
+    format!("{mins:02}:{secs:05.2}")
+}
+
+fn ordinal_place(place: u32) -> &'static str {
+    match place {
+        1 => "1ST",
+        2 => "2ND",
+        3 => "3RD",
+        4 => "4TH",
+        _ => "5TH+",
+    }
+}
+
 struct HudState {
+    kind: GameHudKind,
     game_mode: bool,
     status: PlayStatus,
     lives: u8,
@@ -293,8 +660,13 @@ struct HudState {
 }
 
 impl HudState {
-    fn new(game_mode: bool, backend: &'static str) -> Self {
+    fn new(
+        kind: GameHudKind,
+        backend: &'static str,
+    ) -> Self {
+        let game_mode = matches!(kind, GameHudKind::LegacyTunnel);
         let mut s = Self {
+            kind,
             game_mode,
             status: PlayStatus::Playing,
             lives: 3,
@@ -318,8 +690,28 @@ impl HudState {
         };
         if game_mode {
             s.toast = Some(("ASTEROID TUNNEL RUNNER - HOLD [LEFT]/[RIGHT] TO STEER".to_owned(), 2.4));
+        } else if matches!(s.kind, GameHudKind::Rally(_)) {
+            s.toast = Some(("GET READY — HOLD [W] AT GO FOR LAUNCH BOOST!".to_owned(), 2.5));
         }
         s
+    }
+
+    fn is_rally(&self) -> bool {
+        matches!(self.kind, GameHudKind::Rally(_))
+    }
+
+    fn rally(&self) -> Option<&RallyHudState> {
+        match &self.kind {
+            GameHudKind::Rally(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn rally_mut(&mut self) -> Option<&mut RallyHudState> {
+        match &mut self.kind {
+            GameHudKind::Rally(r) => Some(r),
+            _ => None,
+        }
     }
 
     fn reset_run(&mut self) {
@@ -337,7 +729,12 @@ impl HudState {
         self.shield_cooldown = 0.0;
         self.ship_x = 0.0;
         self.steer_dir = 0;
-        self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.5));
+        if let GameHudKind::Rally(rally) = &mut self.kind {
+            rally.reset();
+            self.toast = Some(("RACE RESTARTED — 3..2..1..".to_owned(), 1.8));
+        } else {
+            self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.5));
+        }
     }
 
     fn sync_ship_x(&mut self, frame: Option<&LightingEnvFrame>) {
@@ -424,6 +821,622 @@ impl HudState {
             }
         }
     }
+
+    fn rally_prepare_input(
+        &mut self,
+        dt: f32,
+        throttle_held: f32,
+        steer_held: f32,
+        brake_held: bool,
+        handbrake_held: bool,
+        nitro_held: bool,
+        audio: &mut Option<SceneAudio>,
+    ) -> PhysicsInput {
+        let mut toast_msg: Option<(&'static str, f32)> = None;
+        let mut play_countdown: Option<bool> = None;
+        let mut play_boost = false;
+
+        let input = {
+            let Some(rally) = self.rally_mut() else {
+                return PhysicsInput {
+                    forward: throttle_held,
+                    strafe: steer_held,
+                    jump: false,
+                    brake: brake_held,
+                    handbrake: handbrake_held,
+                    boost: 0.0,
+                };
+            };
+
+            if !rally.countdown_done {
+                rally.countdown_timer = (rally.countdown_timer - dt).max(0.0);
+                let step = rally.countdown_timer.ceil() as i32;
+                if step != rally.last_countdown_step && step > 0 {
+                    rally.last_countdown_step = step;
+                    play_countdown = Some(false);
+                }
+                if rally.countdown_timer <= 0.0 {
+                    rally.countdown_done = true;
+                    rally.last_countdown_step = 0;
+                    play_countdown = Some(true);
+                    if throttle_held > 0.2 {
+                        rally.boost_timer = rally.boost_timer.max(0.65);
+                        toast_msg = Some(("LAUNCH BOOST!", 1.2));
+                        play_boost = true;
+                    } else {
+                        toast_msg = Some(("GO!", 0.9));
+                    }
+                }
+                PhysicsInput {
+                    forward: 0.0,
+                    strafe: 0.0,
+                    jump: false,
+                    brake: true,
+                    handbrake: false,
+                    boost: 0.0,
+                }
+            } else if rally.finished {
+                PhysicsInput {
+                    forward: 0.0,
+                    strafe: 0.0,
+                    jump: false,
+                    brake: true,
+                    handbrake: false,
+                    boost: 0.0,
+                }
+            } else {
+                rally.lap_time += dt;
+                rally.total_time += dt;
+
+                // Drift charge & Mini-Turbo release
+                let is_drifting = handbrake_held
+                    && rally.speed_kmh > 14.0
+                    && (steer_held.abs() > 0.1 || rally.drift_charge > 0.05);
+                if is_drifting {
+                    let charge_rate = 0.72 + 0.55 * steer_held.abs();
+                    rally.drift_charge = (rally.drift_charge + charge_rate * dt).min(2.0);
+                    rally.drift_tier = if rally.drift_charge >= 1.45 {
+                        2
+                    } else if rally.drift_charge >= 0.65 {
+                        1
+                    } else {
+                        0
+                    };
+                } else {
+                    if rally.prev_handbrake && rally.drift_tier > 0 {
+                        if rally.drift_tier == 2 {
+                            rally.boost_timer = rally.boost_timer.max(1.55);
+                            rally.nitro = (rally.nitro + 0.32).min(1.0);
+                            toast_msg = Some(("SUPER-TURBO!!", 1.1));
+                        } else {
+                            rally.boost_timer = rally.boost_timer.max(0.85);
+                            rally.nitro = (rally.nitro + 0.16).min(1.0);
+                            toast_msg = Some(("MINI-TURBO!", 0.9));
+                        }
+                        play_boost = true;
+                    }
+                    rally.drift_charge = 0.0;
+                    rally.drift_tier = 0;
+                }
+                rally.prev_handbrake = handbrake_held;
+
+                // Manual Nitro spending
+                rally.manual_boost_active = false;
+                if nitro_held && rally.nitro >= 0.05 && throttle_held > 0.0 {
+                    if rally.nitro >= 0.20 || rally.boost_timer > 0.0 {
+                        rally.nitro = (rally.nitro - 0.42 * dt).max(0.0);
+                        rally.manual_boost_active = true;
+                        if rally.boost_timer <= 0.05 {
+                            play_boost = true;
+                        }
+                        rally.boost_timer = rally.boost_timer.max(0.18);
+                    }
+                }
+
+                let boost_val = if rally.boost_timer > 0.0 {
+                    rally.boost_timer = (rally.boost_timer - dt).max(0.0);
+                    1.0
+                } else {
+                    0.0
+                };
+
+                PhysicsInput {
+                    forward: throttle_held,
+                    strafe: steer_held,
+                    jump: false,
+                    brake: brake_held,
+                    handbrake: handbrake_held,
+                    boost: boost_val,
+                }
+            }
+        };
+
+        if let Some((msg, ttl)) = toast_msg {
+            self.toast = Some((msg.to_owned(), ttl));
+        }
+        if let Some(audio) = audio {
+            if let Some(go) = play_countdown {
+                audio.play_countdown(go);
+            }
+            if play_boost {
+                audio.play_boost();
+            }
+        }
+        input
+    }
+
+    fn rally_sync_scene(
+        &mut self,
+        dt: f32,
+        scene: &mut LightingEnvSession,
+        runtime: &mut SurfaceRuntime,
+        audio: &mut Option<SceneAudio>,
+    ) {
+        let mut toast_msg: Option<(String, f32)> = None;
+        let mut sound_boost = false;
+        let mut sound_checkpoint = false;
+        let mut sound_collision = false;
+        let mut sound_finish = false;
+        let mut respawn: Option<(Vec3, f32)> = None;
+
+        let telemetry: Option<VehicleTelemetry> = scene.vehicle_telemetry();
+        let cursor = self.rally().map_or(0, |r| r.event_cursor);
+        let (next_cursor, events) = scene.physics_events_since(cursor);
+        let rival_positions: Vec<Vec3> = self
+            .rally()
+            .map(|r| {
+                r.rival_nodes
+                    .iter()
+                    .filter_map(|name| scene.node_world_position(name))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(rally) = self.rally_mut() {
+            rally.event_cursor = next_cursor;
+            if let Some(tel) = telemetry {
+                let kmh = (tel.speed.abs() * 3.6).min(240.0);
+                rally.speed_kmh = kmh;
+                rally.peak_speed_kmh = rally.peak_speed_kmh.max(kmh);
+                rally.gear = if kmh < 22.0 {
+                    1
+                } else if kmh < 45.0 {
+                    2
+                } else if kmh < 72.0 {
+                    3
+                } else if kmh < 98.0 {
+                    4
+                } else {
+                    5
+                };
+                rally.drift_peak = rally.drift_peak.max(tel.drift_ratio);
+                rally.update_ranking(tel.position, &rival_positions);
+
+                if let Some(audio) = audio {
+                    audio.drive(tel.speed);
+                    audio.update_drift(tel.drift_ratio);
+                }
+
+                let offtrack = tel.position.y < -2.2
+                    || (rally.countdown_done
+                        && tel.grounded_wheels == 0
+                        && tel.position.y < 0.25);
+                if offtrack {
+                    rally.offtrack_timer += dt;
+                    if rally.offtrack_timer >= 1.5 {
+                        respawn = Some((rally.last_safe_pos, rally.last_safe_yaw));
+                        rally.offtrack_timer = 0.0;
+                    }
+                } else {
+                    rally.offtrack_timer = 0.0;
+                }
+            }
+
+            for ev in &events {
+                if ev.kind == "TriggerEnter" && ev.second.name == "car" {
+                    if let Some((msg, kind)) = rally.apply_sensor_event(&ev.first.name) {
+                        toast_msg = Some((msg.to_owned(), 1.4));
+                        match kind {
+                            "boost" => sound_boost = true,
+                            "finish" => sound_finish = true,
+                            _ => sound_checkpoint = true,
+                        }
+                    }
+                } else if ev.kind == "CollisionStart"
+                    && (ev.first.name == "car" || ev.second.name == "car")
+                {
+                    let other = if ev.first.name == "car" {
+                        &ev.second.name
+                    } else {
+                        &ev.first.name
+                    };
+                    if !other.starts_with("deck")
+                        && !other.starts_with("ramp")
+                        && !other.starts_with("bridge")
+                        && !other.starts_with("ground")
+                        && rally.countdown_done
+                    {
+                        sound_collision = true;
+                    }
+                }
+            }
+        }
+
+        if let Some((pos, yaw)) = respawn {
+            let _ = scene.reset_vehicle(runtime, pos, yaw);
+            toast_msg = Some(("BACK ON TRACK!".to_owned(), 1.2));
+        }
+        if let Some((msg, ttl)) = toast_msg {
+            self.toast = Some((msg, ttl));
+        }
+        if let Some(audio) = audio {
+            if sound_boost {
+                audio.play_boost();
+            }
+            if sound_checkpoint {
+                audio.play_checkpoint();
+            }
+            if sound_collision {
+                audio.play_collision();
+            }
+            if sound_finish {
+                audio.play_finish();
+            }
+        }
+    }
+
+    fn view_rally<'a>(&'a self, rally: &'a RallyHudState) -> SurfaceElement<'a, String> {
+        let cyan = Color::from_rgb8(96, 224, 245);
+        let gold = Color::from_rgb8(255, 210, 74);
+        let coral = Color::from_rgb8(255, 108, 108);
+        let emerald = Color::from_rgb8(96, 232, 162);
+        let slate = Color::from_rgb8(178, 198, 222);
+
+        let place_color = match rally.place {
+            1 => gold,
+            2 => cyan,
+            3 => emerald,
+            _ => coral,
+        };
+        let total_racers = 1 + rally.rivals_2d.len().max(rally.rival_nodes.len());
+        let top_left = container(
+            column![
+                text("PRISM COAST RALLY").size(13).color(cyan),
+                row![
+                    text(format!("POS {} / {total_racers}", ordinal_place(rally.place)))
+                        .size(22)
+                        .color(place_color),
+                    text(format!("LAP {} / {}", rally.lap.min(rally.total_laps), rally.total_laps))
+                        .size(20)
+                        .color(Color::WHITE),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center),
+                text(format!(
+                    "SECTOR {}/{}",
+                    rally.sector + 1,
+                    rally.checkpoints.len().max(1)
+                ))
+                .size(12)
+                .color(slate),
+            ]
+            .spacing(3),
+        )
+        .padding([10, 16])
+        .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
+
+        let best_label = rally
+            .best_lap
+            .map(format_race_time)
+            .unwrap_or_else(|| "--:--.--".to_owned());
+
+        // Minimap radar card (136x104) rendered with iced stack + positioned dots.
+        let map_w = 136.0_f32;
+        let map_h = 104.0_f32;
+        let mut map_layers: Vec<SurfaceElement<'a, String>> = vec![
+            container(Space::new().width(map_w).height(map_h))
+                .style(|_| iced::widget::container::Style {
+                    background: Some(Background::Color(Color::from_rgba8(8, 16, 28, 0.72))),
+                    border: Border {
+                        color: Color::from_rgba8(96, 224, 245, 0.42),
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        ];
+        let step = (rally.waypoints_2d.len() / 24).max(1);
+        for [nx, ny] in rally.waypoints_2d.iter().step_by(step) {
+            let lx = (nx * (map_w - 10.0) + 3.0).max(0.0);
+            let ty = (ny * (map_h - 10.0) + 3.0).max(0.0);
+            map_layers.push(
+                container(
+                    container(Space::new().width(4.0).height(4.0)).style(|_| {
+                        iced::widget::container::Style {
+                            background: Some(Background::Color(Color::from_rgba8(140, 175, 210, 0.55))),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }
+                    }),
+                )
+                .padding(Padding { top: ty, left: lx, right: 0.0, bottom: 0.0 })
+                .into(),
+            );
+        }
+        let rival_colors = [
+            Color::from_rgb8(86, 178, 255),
+            Color::from_rgb8(255, 206, 72),
+            Color::from_rgb8(92, 232, 152),
+        ];
+        for (idx, [rx, ry]) in rally.rivals_2d.iter().enumerate() {
+            let dot_color = rival_colors[idx % rival_colors.len()];
+            let lx = (rx * (map_w - 10.0) + 2.0).max(0.0);
+            let ty = (ry * (map_h - 10.0) + 2.0).max(0.0);
+            map_layers.push(
+                container(
+                    container(Space::new().width(6.0).height(6.0)).style(move |_| {
+                        iced::widget::container::Style {
+                            background: Some(Background::Color(dot_color)),
+                            border: Border {
+                                color: Color::from_rgb8(15, 24, 38),
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    }),
+                )
+                .padding(Padding { top: ty, left: lx, right: 0.0, bottom: 0.0 })
+                .into(),
+            );
+        }
+        let px = (rally.player_2d[0] * (map_w - 10.0) + 1.0).max(0.0);
+        let py = (rally.player_2d[1] * (map_h - 10.0) + 1.0).max(0.0);
+        map_layers.push(
+            container(
+                container(Space::new().width(8.0).height(8.0)).style(move |_| {
+                    iced::widget::container::Style {
+                        background: Some(Background::Color(coral)),
+                        border: Border {
+                            color: Color::WHITE,
+                            width: 1.5,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+            )
+            .padding(Padding { top: py, left: px, right: 0.0, bottom: 0.0 })
+            .into(),
+        );
+
+        let top_right = column![
+            container(
+                column![
+                    row![
+                        text(format!("TIME {}", format_race_time(rally.lap_time)))
+                            .size(16)
+                            .color(Color::WHITE),
+                        text(format!("{:.0} FPS ({})", self.fps_smooth, self.backend))
+                            .size(12)
+                            .color(slate),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                    text(format!("BEST {best_label}   TOTAL {}", format_race_time(rally.total_time)))
+                        .size(13)
+                        .color(gold),
+                ]
+                .spacing(3),
+            )
+            .padding([8, 14])
+            .style(move |_| hud_panel_style(Color::from_rgba8(255, 210, 74, 0.45))),
+            stack(map_layers).width(map_w).height(map_h),
+        ]
+        .spacing(8)
+        .align_x(Alignment::End);
+
+        let top_bar = row![top_left, Space::new().width(Length::Fill), top_right]
+            .align_y(Alignment::Start)
+            .width(Length::Fill);
+
+        let center_overlay: SurfaceElement<'a, String> = if self.status == PlayStatus::Paused {
+            container(
+                container(
+                    column![
+                        text("RACE PAUSED").size(32).color(cyan),
+                        text("[P] Resume   |   [R] Restart Race   |   [ESC] Quit")
+                            .size(15)
+                            .color(Color::WHITE),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .padding([22, 34])
+                .style(move |_| hud_panel_style(cyan)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+        } else if rally.finished {
+            container(
+                container(
+                    column![
+                        text(format!("FINISH — {} PLACE!", ordinal_place(rally.place)))
+                            .size(34)
+                            .color(gold),
+                        text(format!(
+                            "TOTAL TIME {}    BEST LAP {best_label}",
+                            format_race_time(rally.total_time)
+                        ))
+                        .size(17)
+                        .color(cyan),
+                        text(format!("TOP SPEED {:.0} KM/H", rally.peak_speed_kmh))
+                            .size(14)
+                            .color(slate),
+                        text("Press [R] to Race Again   |   [ESC] to Quit")
+                            .size(15)
+                            .color(Color::WHITE),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .padding([24, 36])
+                .style(move |_| hud_panel_style(gold)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+        } else if !rally.countdown_done {
+            let count_num = rally.countdown_timer.ceil().clamp(1.0, 3.0) as u32;
+            let count_color = if count_num == 1 { emerald } else { gold };
+            container(
+                column![
+                    container(text(format!("{count_num}")).size(56).color(count_color))
+                        .padding([8, 28])
+                        .style(move |_| hud_panel_style(count_color)),
+                    if let Some((msg, _)) = &self.toast {
+                        container(text(msg.clone()).size(14).color(Color::WHITE))
+                            .padding([6, 14])
+                            .style(move |_| hud_panel_style(cyan))
+                    } else {
+                        container(Space::new().width(0).height(0))
+                    }
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding { top: 44.0, bottom: 0.0, left: 0.0, right: 0.0 })
+            .align_x(Alignment::Center)
+            .align_y(iced::alignment::Vertical::Top)
+            .into()
+        } else if let Some((msg, _)) = &self.toast {
+            container(
+                container(text(msg.clone()).size(18).color(gold))
+                    .padding([8, 18])
+                    .style(move |_| hud_panel_style(gold)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([8, 0])
+            .align_x(Alignment::Center)
+            .align_y(iced::alignment::Vertical::Top)
+            .into()
+        } else {
+            Space::new().height(Length::Fill).into()
+        };
+
+        let bar_w = 148.0_f32;
+        let drift_fill = ((rally.drift_charge / 2.0) * bar_w).clamp(0.0, bar_w);
+        let drift_color = match rally.drift_tier {
+            2 => Color::from_rgb8(255, 138, 42),
+            1 => cyan,
+            _ => slate,
+        };
+        let nitro_fill = (rally.nitro * bar_w).clamp(0.0, bar_w);
+        let nitro_color = if rally.boost_timer > 0.0 { gold } else { emerald };
+
+        let speed_card = container(
+            column![
+                row![
+                    text(format!("{:03.0}", rally.speed_kmh))
+                        .size(34)
+                        .color(Color::WHITE),
+                    column![
+                        text("KM/H").size(11).color(slate),
+                        text(format!("G{}", rally.gear)).size(15).color(cyan),
+                    ]
+                    .spacing(1),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                row![
+                    text("DRIFT").size(11).color(drift_color).width(44),
+                    container(
+                        row![
+                            container(Space::new().width(drift_fill).height(8.0)).style(move |_| {
+                                iced::widget::container::Style {
+                                    background: Some(Background::Color(drift_color)),
+                                    border: Border { radius: 4.0.into(), ..Default::default() },
+                                    ..Default::default()
+                                }
+                            }),
+                            Space::new().width(Length::Fill),
+                        ]
+                    )
+                    .width(bar_w)
+                    .height(8.0)
+                    .style(|_| iced::widget::container::Style {
+                        background: Some(Background::Color(Color::from_rgba8(24, 36, 52, 0.9))),
+                        border: Border { radius: 4.0.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text("NITRO").size(11).color(nitro_color).width(44),
+                    container(
+                        row![
+                            container(Space::new().width(nitro_fill).height(8.0)).style(move |_| {
+                                iced::widget::container::Style {
+                                    background: Some(Background::Color(nitro_color)),
+                                    border: Border { radius: 4.0.into(), ..Default::default() },
+                                    ..Default::default()
+                                }
+                            }),
+                            Space::new().width(Length::Fill),
+                        ]
+                    )
+                    .width(bar_w)
+                    .height(8.0)
+                    .style(|_| iced::widget::container::Style {
+                        background: Some(Background::Color(Color::from_rgba8(24, 36, 52, 0.9))),
+                        border: Border { radius: 4.0.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(5),
+        )
+        .padding([10, 14])
+        .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
+
+        let controls_pill = container(
+            text("[W/S] Throttle/Brake  ·  [A/D] Steer  ·  [SPACE/SHIFT] Drift  ·  [E] Nitro  ·  [R] Restart  ·  [P] Pause")
+                .size(12)
+                .color(slate),
+        )
+        .padding([6, 12])
+        .style(move |_| hud_panel_style(Color::from_rgba8(120, 160, 210, 0.35)));
+
+        let bottom_bar = row![controls_pill, Space::new().width(Length::Fill), speed_card]
+            .align_y(Alignment::End)
+            .width(Length::Fill);
+
+        container(
+            column![top_bar, center_overlay, bottom_bar]
+                .spacing(6)
+                .height(Length::Fill)
+                .width(Length::Fill),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
 }
 
 fn find_craft_position(frame: Option<&LightingEnvFrame>) -> Option<Vec3> {
@@ -480,6 +1493,9 @@ impl SurfaceUi for HudState {
     type Message = String;
 
     fn view(&self) -> SurfaceElement<'_, String> {
+        if let GameHudKind::Rally(rally) = &self.kind {
+            return self.view_rally(rally);
+        }
         let cyan = Color::from_rgb8(118, 206, 238);
         let magenta = Color::from_rgb8(232, 128, 152);
         let amber = Color::from_rgb8(232, 192, 118);
@@ -789,14 +1805,40 @@ impl WindowHost {
         } else {
             CameraControlInput::default()
         };
+        let is_rally = self.hud.is_rally();
         let result = if scene.has_physics() {
             let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
             let scalar = |pressed| f32::from(u8::from(pressed));
-            let physics = PhysicsInput {
-                forward: scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp)) - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown)),
-                strafe: scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight)) - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft)),
-                jump: std::mem::take(&mut pointer.jump_pending),
-                brake: pointer.held.contains(&KeyCode::Space),
+            let forward = scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp))
+                - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown));
+            let strafe = scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight))
+                - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft));
+            let space_held = pointer.held.contains(&KeyCode::Space);
+            let physics = if is_rally {
+                let handbrake_held = space_held
+                    || pointer.held.contains(&KeyCode::ShiftLeft)
+                    || pointer.held.contains(&KeyCode::ShiftRight);
+                let nitro_held = pointer.held.contains(&KeyCode::KeyE)
+                    || pointer.held.contains(&KeyCode::ControlLeft);
+                let brake_held = forward < 0.0;
+                self.hud.rally_prepare_input(
+                    dt,
+                    forward,
+                    strafe,
+                    brake_held,
+                    handbrake_held,
+                    nitro_held,
+                    &mut self.audio,
+                )
+            } else {
+                PhysicsInput {
+                    forward,
+                    strafe,
+                    jump: std::mem::take(&mut pointer.jump_pending),
+                    brake: space_held,
+                    handbrake: false,
+                    boost: 0.0,
+                }
             };
             scene.step_physics_input(&mut self.runtime, dt, CameraControlInput {
                 movement: Vec3::ZERO,
@@ -808,7 +1850,9 @@ impl WindowHost {
         if let Err(error) = result {
             eprintln!("{error}");
         }
-        if let (Some(audio), Some(speed)) = (&mut self.audio, scene.vehicle_speed()) {
+        if is_rally {
+            self.hud.rally_sync_scene(dt, scene, &mut self.runtime, &mut self.audio);
+        } else if let (Some(audio), Some(speed)) = (&mut self.audio, scene.vehicle_speed()) {
             audio.drive(speed);
         }
         pointer.input.look = Vec2::ZERO;
@@ -1000,7 +2044,9 @@ impl WindowHost {
         self.last_tick = now;
         self.hud.update_fps(wall_dt);
 
-        let sim_dt = if !self.hud.game_mode || self.hud.status == PlayStatus::Playing {
+        let sim_dt = if (!self.hud.game_mode && !self.hud.is_rally())
+            || self.hud.status == PlayStatus::Playing
+        {
             wall_dt * self.hud.speed_mult
         } else {
             0.0
@@ -1011,13 +2057,21 @@ impl WindowHost {
             }
             self.hud.sync_ship_x(self.session.current_frame());
             self.hud.advance_timers(sim_dt, &mut self.session, &mut self.runtime);
-        } else if self.hud.game_mode
-            && self.hud.status == PlayStatus::GameOver
-            && self.hud.gameover_fx_timer > 0.0
-            && self.supports_smooth_steer
-        {
-            self.hud.gameover_fx_timer = (self.hud.gameover_fx_timer - wall_dt).max(0.0);
-            self.step_fixed_physics(wall_dt, 0.0);
+        } else {
+            if let Some((_, ttl)) = &mut self.hud.toast {
+                *ttl -= wall_dt;
+                if *ttl <= 0.0 {
+                    self.hud.toast = None;
+                }
+            }
+            if self.hud.game_mode
+                && self.hud.status == PlayStatus::GameOver
+                && self.hud.gameover_fx_timer > 0.0
+                && self.supports_smooth_steer
+            {
+                self.hud.gameover_fx_timer = (self.hud.gameover_fx_timer - wall_dt).max(0.0);
+                self.step_fixed_physics(wall_dt, 0.0);
+            }
         }
 
         if self.runtime.frame(None, &Default::default()).is_err() {
@@ -1257,6 +2311,66 @@ impl ApplicationHandler for WindowHost {
             } => self.launch_projectile(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if self.hud.is_rally() {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            match code {
+                                KeyCode::Escape => {
+                                    let _ = self.session.close(&mut self.runtime);
+                                    event_loop.exit();
+                                    return;
+                                }
+                                KeyCode::KeyP => {
+                                    self.hud.status = match self.hud.status {
+                                        PlayStatus::Playing => {
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                            }
+                                            if let Some(audio) = &mut self.audio {
+                                                audio.drive(0.0);
+                                                audio.update_drift(0.0);
+                                            }
+                                            self.hud.toast = Some(("PAUSED".to_owned(), 1.0));
+                                            PlayStatus::Paused
+                                        }
+                                        PlayStatus::Paused => {
+                                            self.hud.toast = Some(("RESUMED!".to_owned(), 0.9));
+                                            PlayStatus::Playing
+                                        }
+                                        PlayStatus::GameOver => PlayStatus::GameOver,
+                                    };
+                                    return;
+                                }
+                                KeyCode::KeyR => {
+                                    if let ActiveSession::Lighting(scene) = &mut self.session {
+                                        if scene.reset_elapsed(&mut self.runtime).is_ok() {
+                                            if let Some((pos, yaw)) = self.hud.rally().map(|r| (r.spawn_position, r.spawn_yaw)) {
+                                                let _ = scene.reset_vehicle(&mut self.runtime, pos, yaw);
+                                            }
+                                            self.hud.reset_run();
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                            }
+                                        }
+                                    }
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(
+                            code,
+                            KeyCode::ShiftLeft | KeyCode::ShiftRight | KeyCode::KeyE | KeyCode::ControlLeft
+                        ) {
+                            if let Some(pointer) = &mut self.interaction {
+                                if event.state == ElementState::Pressed {
+                                    pointer.held.insert(code);
+                                } else {
+                                    pointer.held.remove(&code);
+                                }
+                            }
+                            return;
+                        }
+                    }
                     if let Some(pointer) = &mut self.interaction {
                         if code == KeyCode::Escape && pointer.input.pointer_locked {
                             self.release_pointer();
@@ -1486,7 +2600,44 @@ fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
         "physics" => Ok(SceneProfile::Physics),
         "particles-skinning" => Ok(SceneProfile::Effects),
         "wave2" => Ok(SceneProfile::Wave2),
-        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning|wave2)")),
+        "wave3" => Ok(SceneProfile::Wave3),
+        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning|wave2|wave3)")),
+    }
+}
+
+fn parse_hud_choice(raw: &str) -> Result<HudChoice, String> {
+    match raw {
+        "auto" => Ok(HudChoice::Auto),
+        "none" => Ok(HudChoice::None),
+        "tunnel" | "neon-tunnel-runner" => Ok(HudChoice::Tunnel),
+        "rally" => Ok(HudChoice::Rally),
+        "fps" => Ok(HudChoice::Fps),
+        "action" => Ok(HudChoice::Action),
+        "voxel" => Ok(HudChoice::Voxel),
+        other => Err(format!("unknown hud `{other}` (expected auto|none|tunnel|rally|fps|action|voxel)")),
+    }
+}
+
+fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
+    match cfg.hud_choice {
+        HudChoice::Rally => GameHudKind::Rally(Box::new(RallyHudState::from_manifest(cfg.rally.as_ref()))),
+        HudChoice::Tunnel => GameHudKind::LegacyTunnel,
+        HudChoice::None | HudChoice::Fps | HudChoice::Action | HudChoice::Voxel => {
+            if cfg.game_mode {
+                GameHudKind::LegacyTunnel
+            } else {
+                GameHudKind::Standard
+            }
+        }
+        HudChoice::Auto => {
+            if cfg.rally.is_some() {
+                GameHudKind::Rally(Box::new(RallyHudState::from_manifest(cfg.rally.as_ref())))
+            } else if cfg.game_mode {
+                GameHudKind::LegacyTunnel
+            } else {
+                GameHudKind::Standard
+            }
+        }
     }
 }
 
@@ -1546,7 +2697,7 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive]";
 
     let has_explicit_project = args
         .first()
@@ -1571,11 +2722,14 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut height = DEFAULT_HEIGHT;
     let mut title: Option<String> = None;
     let mut game_choice = GameModeChoice::Auto;
+    let mut hud_choice = HudChoice::Auto;
+    let mut rally = None;
     let mut projectile = None;
     let mut audio = None;
     let mut smoke_frames: Option<u32> = None;
     let mut smoke_out: Option<PathBuf> = None;
     let mut smoke_hit = false;
+    let mut smoke_rally_drive = false;
 
     if let Some(mf) = manifest {
         if let Some(p) = &mf.profile {
@@ -1593,6 +2747,10 @@ fn parse_args() -> Result<LaunchConfig, String> {
         if let Some(g) = &mf.game {
             game_choice = parse_game_choice(g)?;
         }
+        if let Some(h) = &mf.hud {
+            hud_choice = parse_hud_choice(h)?;
+        }
+        rally = mf.rally;
         projectile = mf.projectile;
         audio = mf.audio;
     }
@@ -1610,6 +2768,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--physics" => profile = SceneProfile::Physics,
             "--particles-skinning" => profile = SceneProfile::Effects,
             "--wave2" => profile = SceneProfile::Wave2,
+            "--wave3" => profile = SceneProfile::Wave3,
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
@@ -1656,6 +2815,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-hit" => {
                 smoke_hit = true;
             }
+            "--smoke-rally-drive" => {
+                smoke_rally_drive = true;
+            }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
         i += 1;
@@ -1697,11 +2859,14 @@ fn parse_args() -> Result<LaunchConfig, String> {
         height,
         title,
         game_mode,
+        hud_choice,
+        rally,
         projectile,
         audio,
         smoke_frames,
         smoke_out,
         smoke_hit,
+        smoke_rally_drive,
     })
 }
 
@@ -1730,6 +2895,64 @@ fn mount_session(
     let mut guard = TempDirGuard(None);
 
     let session = match cfg.profile {
+        SceneProfile::Wave3 => {
+            let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
+            #[cfg(windows)]
+            if cfg.backend != BackendKind::Av {
+                let (name, prebuilt_dir) = match cfg.backend {
+                    BackendKind::Ac => ("ac", &cfg.ac_load),
+                    BackendKind::A2r => ("a2r", &cfg.a2r_load),
+                    BackendKind::Av => unreachable!("selected a native backend"),
+                };
+                let src = match prebuilt_dir {
+                    Some(dir) => PrebuiltSource::LoadDir(dir.clone()),
+                    None => {
+                        let dir = temp_module_dir(name);
+                        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                        PrebuiltSource::TempPrepare(dir)
+                    }
+                };
+                guard.0 = Some(src);
+                let src = guard.0.as_ref().expect("assigned native module source");
+                let directory = src.path();
+                let prebuilt = src.is_load();
+                let module = match cfg.backend {
+                    BackendKind::Ac => Wave3Module::Ac {
+                        directory,
+                        prebuilt,
+                        profile: Wave3SceneProfile::Unified,
+                    },
+                    BackendKind::A2r => Wave3Module::A2r {
+                        directory,
+                        prebuilt,
+                        profile: Wave3SceneProfile::Unified,
+                    },
+                    BackendKind::Av => unreachable!("selected a native backend"),
+                };
+                let prepared = PreparedWave3::prepare_module(
+                    &modules,
+                    "main",
+                    tex_root,
+                    module,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?;
+                let scene = prepared.mount(runtime, pixels, DEFAULT_EYE, vp)?;
+                return Ok((ActiveSession::Lighting(scene), guard));
+            }
+            let scene = PreparedWave3::prepare_av(
+                &modules,
+                "main",
+                tex_root,
+                Wave3SceneProfile::Unified,
+                pixels,
+                DEFAULT_EYE,
+                vp,
+            )?
+            .mount(runtime, pixels, DEFAULT_EYE, vp)?;
+            ActiveSession::Lighting(scene)
+        }
         SceneProfile::Physics
         | SceneProfile::Effects
         | SceneProfile::InteractionCamera
@@ -1979,7 +3202,7 @@ fn run_smoke(
     let (mut session, _guard) = mount_session(cfg, &mut runtime)?;
 
     let (w, h) = (cfg.width, cfg.height);
-    let mut hud = HudState::new(cfg.game_mode, session.backend());
+    let mut hud = HudState::new(build_hud_kind(cfg), session.backend());
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
     }
@@ -1992,37 +3215,74 @@ fn run_smoke(
 
     let supports_smooth_steer =
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
+    let mut smoke_audio: Option<SceneAudio> = None;
     let dt = 1.0f32 / 60.0;
     for f in 0..frames {
-        if cfg.game_mode {
-            if f == 2 {
-                if supports_smooth_steer {
-                    let _ = session.send(&mut runtime, "SteerLeft");
-                    hud.steer_dir = -1;
-                } else {
-                    let _ = session.send(&mut runtime, "Left");
-                    hud.steer_dir = -1;
+        if cfg.smoke_rally_drive && hud.is_rally() {
+            if f == 0 {
+                if let Some(rally) = hud.rally_mut() {
+                    // Fast-forward to the final 0.1s of countdown to test GO + launch boost.
+                    rally.countdown_timer = 0.10;
                 }
             }
-            if f == 4 && !cfg.smoke_hit {
-                if session.send(&mut runtime, "Shield").is_ok() {
-                    hud.shield_active = true;
-                    hud.shield_timer = 3.5;
-                    hud.toast = Some(("SHIELD ACTIVATED!".to_owned(), 1.1));
-                }
+            let (throttle, steer, brake, handbrake, nitro) = if f < 90 {
+                (1.0, 0.0, false, false, false)
+            } else if f < 138 {
+                (1.0, 0.38, false, true, false)
+            } else if f < 185 {
+                (1.0, 0.25, false, false, true)
+            } else {
+                (0.75, 0.15, false, false, false)
+            };
+            let physics_in = hud.rally_prepare_input(
+                dt,
+                throttle,
+                steer,
+                brake,
+                handbrake,
+                nitro,
+                &mut smoke_audio,
+            );
+            if let ActiveSession::Lighting(scene) = &mut session {
+                scene.step_physics_input(&mut runtime, dt, CameraControlInput::default(), physics_in)?;
+                hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
             }
-            if cfg.smoke_hit && f == (frames / 2).max(1) {
-                let _ = session.send(&mut runtime, "Hit");
-                hud.lives = hud.lives.saturating_sub(1);
-                hud.invuln_timer = 1.6;
-                hud.hit_recover_timer = 0.65;
-                hud.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
-            }
-        }
-        if supports_smooth_steer {
-            session.step_with_messages(&mut runtime, &["PhysicsStep"], dt)?;
         } else {
-            session.step(&mut runtime, dt)?;
+            if cfg.game_mode {
+                if f == 2 {
+                    if supports_smooth_steer {
+                        let _ = session.send(&mut runtime, "SteerLeft");
+                        hud.steer_dir = -1;
+                    } else {
+                        let _ = session.send(&mut runtime, "Left");
+                        hud.steer_dir = -1;
+                    }
+                }
+                if f == 4 && !cfg.smoke_hit {
+                    if session.send(&mut runtime, "Shield").is_ok() {
+                        hud.shield_active = true;
+                        hud.shield_timer = 3.5;
+                        hud.toast = Some(("SHIELD ACTIVATED!".to_owned(), 1.1));
+                    }
+                }
+                if cfg.smoke_hit && f == (frames / 2).max(1) {
+                    let _ = session.send(&mut runtime, "Hit");
+                    hud.lives = hud.lives.saturating_sub(1);
+                    hud.invuln_timer = 1.6;
+                    hud.hit_recover_timer = 0.65;
+                    hud.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
+                }
+            }
+            if supports_smooth_steer {
+                session.step_with_messages(&mut runtime, &["PhysicsStep"], dt)?;
+            } else {
+                session.step(&mut runtime, dt)?;
+            }
+            if hud.is_rally() {
+                if let ActiveSession::Lighting(scene) = &mut session {
+                    hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
+                }
+            }
         }
         hud.sync_ship_x(session.current_frame());
         hud.advance_timers(dt, &mut session, &mut runtime);
@@ -2074,10 +3334,20 @@ fn run_smoke(
         "mesh_uploads": mesh_uploads,
         "backend": backend,
         "game_mode": cfg.game_mode,
+        "hud_kind": hud.kind.tag(),
         "hud_active": true,
         "sha256": sha256,
     });
-    if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2) {
+    if let Some(rally) = hud.rally() {
+        report["rally_speed"] = rally.speed_kmh.into();
+        report["rally_peak_speed"] = rally.peak_speed_kmh.into();
+        report["rally_drift_peak"] = rally.drift_peak.into();
+        report["rally_laps"] = rally.lap.into();
+        report["rally_sector"] = rally.sector.into();
+        report["rally_place"] = rally.place.into();
+        report["rally_countdown"] = rally.countdown_done.into();
+    }
+    if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2 | SceneProfile::Wave3) {
         report["active_particles"] = stats.active_particles.into();
     }
     println!("{report}");
@@ -2095,7 +3365,7 @@ fn run() -> Result<(), String> {
     let (mut session, temp_guard) = mount_session(&cfg, &mut runtime)?;
     let supports_smooth_steer =
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
-    let mut hud = HudState::new(cfg.game_mode, session.backend());
+    let mut hud = HudState::new(build_hud_kind(&cfg), session.backend());
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
     }
@@ -2139,5 +3409,59 @@ fn main() -> std::process::ExitCode {
             eprintln!("{error}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod rally_hud_tests {
+    use super::*;
+
+    #[test]
+    fn parse_wave3_and_rally_hud_choice() {
+        assert!(matches!(parse_profile("wave3"), Ok(SceneProfile::Wave3)));
+        assert_eq!(parse_hud_choice("rally").unwrap(), HudChoice::Rally);
+        assert_eq!(parse_hud_choice("fps").unwrap(), HudChoice::Fps);
+        assert!(parse_hud_choice("bad").is_err());
+    }
+
+    #[test]
+    fn rally_countdown_drift_sector_and_reset_work() {
+        let mut hud = HudState::new(
+            GameHudKind::Rally(Box::new(RallyHudState::from_manifest(None))),
+            "av",
+        );
+        let mut audio = None;
+        // Locked during 3s countdown
+        let locked = hud.rally_prepare_input(0.5, 1.0, 0.0, false, false, false, &mut audio);
+        assert_eq!(locked.forward, 0.0);
+        assert!(locked.brake);
+
+        // Cross GO with throttle held triggers launch boost
+        let _ = hud.rally_prepare_input(2.6, 1.0, 0.0, false, false, false, &mut audio);
+        assert!(hud.rally().unwrap().countdown_done);
+        assert!(hud.rally().unwrap().boost_timer > 0.4);
+
+        // Drift charges Tier 1 then releases Mini-Turbo
+        hud.rally_mut().unwrap().speed_kmh = 40.0;
+        for _ in 0..45 {
+            let _ = hud.rally_prepare_input(1.0 / 60.0, 1.0, 0.8, false, true, false, &mut audio);
+        }
+        assert!(hud.rally().unwrap().drift_tier >= 1);
+        let boosted = hud.rally_prepare_input(1.0 / 60.0, 1.0, 0.0, false, false, false, &mut audio);
+        assert_eq!(boosted.boost, 1.0);
+
+        // Ordered checkpoints complete a lap
+        let rally = hud.rally_mut().unwrap();
+        assert_eq!(rally.apply_sensor_event("boost_zone").unwrap().0, "BOOST ZONE!");
+        assert_eq!(rally.apply_sensor_event("cliff_zone").unwrap().0, "CHECKPOINT!");
+        assert_eq!(rally.apply_sensor_event("harbor_zone").unwrap().0, "CHECKPOINT!");
+        assert_eq!(rally.apply_sensor_event("grid_zone").unwrap().0, "NEW LAP!");
+        assert_eq!(rally.lap, 2);
+
+        hud.reset_run();
+        let reset = hud.rally().unwrap();
+        assert_eq!(reset.lap, 1);
+        assert_eq!(reset.sector, 0);
+        assert!(!reset.countdown_done);
     }
 }

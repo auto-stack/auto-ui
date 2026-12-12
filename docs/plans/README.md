@@ -41,7 +41,7 @@
 
 | 计划 | 主题 | 状态 |
 |---|---|---|
-| [PLAN-191](191-age-f1-rally-vehicle-hud-and-audio-runtime.md) | AGE F1 赛车可玩化引擎底座：漂移/氮气物理与复位、模块化 2D Rally HUD、多通道 `kira` 游戏音频与 `Wave3` Profile 宿主（协同 [age-examples/PLAN-049](../../../age-examples/docs/plans/049-age-f1-prism-coast-rally-playable-overhaul.md)） | drafting, 0/8 |
+| [PLAN-191](archive/191-age-f1-rally-vehicle-hud-and-audio-runtime.md) | AGE F1 赛车可玩化引擎底座：漂移/氮气物理与复位、模块化 2D Rally HUD、多通道 `kira` 游戏音频与 `Wave3` Profile 宿主（协同 [age-examples/PLAN-049](../../../age-examples/docs/plans/archived/049-age-f1-prism-coast-rally-playable-overhaul.md)） | archived, 8/8 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 

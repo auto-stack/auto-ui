@@ -229,6 +229,7 @@ fn plan176_vehicle_accelerates_steers_and_publishes_suspension() {
                     throttle: 0.8,
                     steer,
                     brake: 0.0,
+                    ..VehicleInput::default()
                 },
             )
             .unwrap();

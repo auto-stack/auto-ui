@@ -13,7 +13,7 @@ use agp::core::scene::Transform;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::physics3d::{
     BodyId, BodyKind, BodySpec, CharacterSpec, ColliderShape, ColliderSpec, PhysicsError,
-    PhysicsEvent, PhysicsEventKind, PhysicsHit, PhysicsWorldState, SweepShape, VehicleInput,
+    PhysicsEvent, PhysicsEventKind, PhysicsHit, PhysicsWorldState, SweepShape,
     VehicleSpec, WheelSpec, WorldConfig,
 };
 use agp::render3d::camera_controls::CameraControlInput;
@@ -103,6 +103,18 @@ pub struct PhysicsInput {
     pub strafe: f32,
     pub jump: bool,
     pub brake: bool,
+    pub handbrake: bool,
+    pub boost: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleTelemetry {
+    pub speed: f32,
+    pub lateral_speed: f32,
+    pub drift_ratio: f32,
+    pub grounded_wheels: u8,
+    pub position: Vec3,
+    pub yaw: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -519,9 +531,81 @@ impl LightingEnvSession {
     }
 
     pub fn vehicle_speed(&self) -> Option<f32> {
+        self.vehicle_telemetry().map(|vehicle| vehicle.speed)
+    }
+
+    pub fn vehicle_telemetry(&self) -> Option<VehicleTelemetry> {
         let physics = self.physics.as_ref()?;
         let (_, binding) = physics.vehicles.first_key_value()?;
-        physics.world.vehicle_state(&binding.chassis).map(|vehicle| vehicle.speed)
+        physics
+            .world
+            .vehicle_state(&binding.chassis)
+            .map(|vehicle| VehicleTelemetry {
+                speed: vehicle.speed,
+                lateral_speed: vehicle.lateral_speed,
+                drift_ratio: vehicle.drift_ratio,
+                grounded_wheels: vehicle.grounded_wheels,
+                position: vehicle.position,
+                yaw: vehicle.yaw,
+            })
+    }
+
+    pub fn reset_vehicle(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        position: Vec3,
+        yaw: f32,
+    ) -> Result<(), String> {
+        let generation = self.next_generation(runtime)?;
+        let physics = self
+            .physics
+            .as_mut()
+            .ok_or("physics.world: no active physics")?;
+        let (_, binding) = physics
+            .vehicles
+            .first_key_value()
+            .ok_or("physics.vehicle: no active vehicle")?;
+        let chassis = binding.chassis.clone();
+        physics
+            .world
+            .reset_vehicle(&chassis, position, yaw)
+            .map_err(|error| error.to_string())?;
+        let mut candidate = self.current.clone();
+        synchronize(
+            &physics.world,
+            &physics.bodies,
+            &physics.body_by_visual,
+            &physics.vehicles,
+            &mut candidate,
+        )?;
+        candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
+        let uploads = publish(runtime, self.surface, &candidate)?;
+        self.current = candidate;
+        self.generation = generation;
+        self.mesh_uploads += uploads;
+        Ok(())
+    }
+
+    pub fn physics_events_since(&self, cursor: u64) -> (u64, Vec<EventWitness>) {
+        let Some(physics) = self.physics.as_ref() else {
+            return (cursor, Vec::new());
+        };
+        let end = physics.total_events;
+        if end <= cursor {
+            return (end, Vec::new());
+        }
+        let len = physics.events.len() as u64;
+        let oldest = end.saturating_sub(len);
+        let skip = cursor.saturating_sub(oldest) as usize;
+        let events = physics.events.iter().skip(skip).cloned().collect();
+        (end, events)
+    }
+
+    pub fn node_world_position(&self, name: &str) -> Option<Vec3> {
+        self.current
+            .physics_visuals
+            .get(name)
+            .and_then(|row| row.mounted_pose(&self.current).map(|pose| pose.w_axis.truncate()).or_else(|| row.origin()))
     }
 
     pub fn physics_raycast(
@@ -605,12 +689,28 @@ impl LightingEnvSession {
         camera: CameraControlInput,
         input: PhysicsInput,
     ) -> Result<(), String> {
-        let physics = self
-            .physics
-            .as_ref()
-            .ok_or("physics.world: no active physics")?;
-        let commands = physics.input_commands(&self.current.camera, input);
-        self.step_physics(runtime, seconds, camera, &commands, None)
+        let commands = {
+            let physics = self
+                .physics
+                .as_mut()
+                .ok_or("physics.world: no active physics")?;
+            if let Some((_, binding)) = physics.vehicles.first_key_value() {
+                let chassis = binding.chassis.clone();
+                physics
+                    .world
+                    .set_vehicle_assist(&chassis, input.handbrake, input.boost)
+                    .map_err(|error| error.to_string())?;
+            }
+            physics.input_commands(&self.current.camera, input)
+        };
+        let result = self.step_physics(runtime, seconds, camera, &commands, None);
+        if let Some(physics) = self.physics.as_mut() {
+            if let Some((_, binding)) = physics.vehicles.first_key_value() {
+                let chassis = binding.chassis.clone();
+                let _ = physics.world.set_vehicle_assist(&chassis, false, 0.0);
+            }
+        }
+        result
     }
 
     pub(super) fn reset_physics(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
@@ -1048,14 +1148,7 @@ fn apply_command(
             let vehicle = vehicles.get(id).ok_or_else(|| {
                 PhysicsError::invalid_input(format!("physics.vehicle: unknown controller {id:?}"))
             })?;
-            world.vehicle_drive(
-                &vehicle.chassis,
-                VehicleInput {
-                    throttle: *throttle,
-                    steer: *steer,
-                    brake: *brake,
-                },
-            )
+            world.vehicle_drive_basic(&vehicle.chassis, *throttle, *steer, *brake)
         }
     }
 }

@@ -1,10 +1,10 @@
-use glam::{Quat, Vec3};
+use glam::{EulerRot, Quat, Vec3};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::prelude::{PhysicsWorld, QueryFilter, Vector};
 
 use crate::core::scene::Transform;
 
-use super::math_bridge::to_physics_vector;
+use super::math_bridge::{from_physics_vector, to_physics_vector};
 use super::world::positive;
 use super::{BodyId, PhysicsError, PhysicsWorldState};
 
@@ -34,6 +34,8 @@ pub struct VehicleInput {
     pub throttle: f32,
     pub steer: f32,
     pub brake: f32,
+    pub handbrake: bool,
+    pub boost: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,6 +48,11 @@ pub struct WheelState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleState {
     pub speed: f32,
+    pub lateral_speed: f32,
+    pub drift_ratio: f32,
+    pub grounded_wheels: u8,
+    pub position: Vec3,
+    pub yaw: f32,
     pub wheels: [WheelState; 4],
 }
 
@@ -55,6 +62,8 @@ pub(super) struct Vehicle {
     controller: DynamicRayCastVehicleController,
     input: VehicleInput,
     stepped: bool,
+    last_lateral_speed: f32,
+    last_drift_ratio: f32,
 }
 
 impl PhysicsWorldState {
@@ -111,6 +120,8 @@ impl PhysicsWorldState {
                 controller,
                 input: VehicleInput::default(),
                 stepped: false,
+                last_lateral_speed: 0.0,
+                last_drift_ratio: 0.0,
             },
         );
         Ok(())
@@ -120,6 +131,7 @@ impl PhysicsWorldState {
         if !(-1.0..=1.0).contains(&input.throttle)
             || !(-1.0..=1.0).contains(&input.steer)
             || !(0.0..=1.0).contains(&input.brake)
+            || !(0.0..=1.0).contains(&input.boost)
         {
             return Err(PhysicsError(
                 "physics.vehicle: input outside drive range".into(),
@@ -129,6 +141,87 @@ impl PhysicsWorldState {
             PhysicsError(format!("physics.vehicle: unknown controller for {id:?}"))
         })?;
         vehicle.input = input;
+        Ok(())
+    }
+
+    /// Update throttle/steer/brake from basic command sources without discarding
+    /// interactive drift or boost state already staged for the current frame.
+    pub fn vehicle_drive_basic(
+        &mut self,
+        id: &BodyId,
+        throttle: f32,
+        steer: f32,
+        brake: f32,
+    ) -> Result<(), PhysicsError> {
+        let existing = self.vehicles.get(id).map(|v| v.input).unwrap_or_default();
+        self.vehicle_drive(
+            id,
+            VehicleInput {
+                throttle,
+                steer,
+                brake,
+                handbrake: existing.handbrake,
+                boost: existing.boost,
+            },
+        )
+    }
+
+    /// Stage interactive drift handbrake and nitro boost inputs for the chassis.
+    pub fn set_vehicle_assist(
+        &mut self,
+        id: &BodyId,
+        handbrake: bool,
+        boost: f32,
+    ) -> Result<(), PhysicsError> {
+        if !(0.0..=1.0).contains(&boost) {
+            return Err(PhysicsError(
+                "physics.vehicle: boost outside [0, 1] range".into(),
+            ));
+        }
+        let vehicle = self.vehicles.get_mut(id).ok_or_else(|| {
+            PhysicsError(format!("physics.vehicle: unknown controller for {id:?}"))
+        })?;
+        vehicle.input.handbrake = handbrake;
+        vehicle.input.boost = boost;
+        Ok(())
+    }
+
+    /// Reset a vehicle chassis to a safe pose with zero velocity and cleared controls.
+    pub fn reset_vehicle(
+        &mut self,
+        id: &BodyId,
+        position: Vec3,
+        yaw: f32,
+    ) -> Result<(), PhysicsError> {
+        if !position.is_finite() || !yaw.is_finite() {
+            return Err(PhysicsError(
+                "physics.vehicle: reset pose must be finite".into(),
+            ));
+        }
+        let handle = self.handle(id)?;
+        let scale = self
+            .state(id)
+            .map(|state| state.transform.scale)
+            .unwrap_or(Vec3::ONE);
+        let transform = Transform {
+            translation: position,
+            rotation: Quat::from_rotation_y(yaw),
+            scale,
+        };
+        self.teleport(id, transform)?;
+        self.set_linear_velocity(id, Vec3::ZERO)?;
+        self.world.bodies[handle].set_angvel(Vector::ZERO, true);
+        let vehicle = self.vehicles.get_mut(id).ok_or_else(|| {
+            PhysicsError(format!("physics.vehicle: unknown controller for {id:?}"))
+        })?;
+        vehicle.input = VehicleInput::default();
+        vehicle.last_lateral_speed = 0.0;
+        vehicle.last_drift_ratio = 0.0;
+        for wheel in vehicle.controller.wheels_mut() {
+            wheel.engine_force = 0.0;
+            wheel.steering = 0.0;
+            wheel.brake = 0.0;
+        }
         Ok(())
     }
 
@@ -146,23 +239,42 @@ impl Vehicle {
         query_preview: Option<&mut PhysicsWorld>,
         dt: f32,
     ) {
+        let handbrake = self.input.handbrake;
+        let boost = self.input.boost;
+        let default_tuning = WheelTuning::default();
+
         for (wheel, spec) in self
             .controller
             .wheels_mut()
             .iter_mut()
             .zip(&self.spec.wheels)
         {
-            wheel.engine_force = if spec.driven {
+            if handbrake {
+                wheel.friction_slip = if spec.steerable { 9.5 } else { 4.2 };
+                wheel.side_friction_stiffness = if spec.steerable { 1.0 } else { 0.58 };
+            } else {
+                wheel.friction_slip = default_tuning.friction_slip;
+                wheel.side_friction_stiffness = default_tuning.side_friction_stiffness;
+            }
+            let base_force = if spec.driven {
                 self.input.throttle * self.spec.max_engine_force
+                    + boost * self.spec.max_engine_force * 0.95
             } else {
                 0.0
             };
+            wheel.engine_force = base_force;
+            let steer_scale = if handbrake { 1.15 } else { 1.0 };
             wheel.steering = if spec.steerable {
-                self.input.steer * self.spec.max_steer_deg.to_radians()
+                (self.input.steer * steer_scale).clamp(-1.0, 1.0)
+                    * self.spec.max_steer_deg.to_radians()
             } else {
                 0.0
             };
-            wheel.brake = self.input.brake * self.spec.max_brake_force * dt;
+            wheel.brake = if handbrake && !spec.steerable && self.input.brake <= 0.0 {
+                0.04 * self.spec.max_brake_force * dt
+            } else {
+                self.input.brake * self.spec.max_brake_force * dt
+            };
         }
 
         let (broad, narrow, colliders) = match query_preview {
@@ -188,13 +300,64 @@ impl Vehicle {
         );
         self.controller.update_vehicle(dt, query);
         self.stepped = true;
+
+        let grounded_count = self
+            .controller
+            .wheels()
+            .iter()
+            .filter(|wheel| wheel.raycast_info().is_in_contact)
+            .count();
+        if let Some(body) = world.bodies.get_mut(self.controller.chassis) {
+            let rot = Quat::from_array(body.rotation().to_array());
+            let linvel = from_physics_vector(body.linvel());
+            let angvel = from_physics_vector(body.angvel());
+            let forward = rot * Vec3::Z;
+            let right = rot * Vec3::X;
+            let up = rot * Vec3::Y;
+            let forward_speed = linvel.dot(forward);
+            let lateral_speed = linvel.dot(right);
+            self.last_lateral_speed = lateral_speed;
+            self.last_drift_ratio = if grounded_count >= 2 && forward_speed.abs() > 2.5 {
+                let raw = (lateral_speed.abs() / forward_speed.abs().max(4.0)).clamp(0.0, 1.0);
+                if handbrake {
+                    raw.max((self.input.steer.abs() * 0.45).min(0.65))
+                } else if raw > 0.16 {
+                    raw
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
+            if handbrake || boost > 0.0 {
+                let mass = body.mass().max(1.0);
+                if boost > 0.0 && grounded_count >= 2 && forward_speed < 26.5 {
+                    let boost_impulse = forward * (boost * 11.5 * dt * mass);
+                    body.apply_impulse(to_physics_vector(boost_impulse), true);
+                }
+                if handbrake && grounded_count >= 3 && forward_speed > 3.5 {
+                    let yaw_assist = -self.input.steer * 0.14 * mass * dt;
+                    body.apply_torque_impulse(to_physics_vector(Vec3::Y * yaw_assist), true);
+                }
+                // PD anti-roll/pitch stabilizer keeps high-speed drifts & boosts planted.
+                let roll_axis = up.cross(Vec3::Y);
+                let horizontal_angvel = Vec3::new(angvel.x, 0.0, angvel.z);
+                let stabilize = roll_axis * (mass * 4.5 * dt) - horizontal_angvel * (mass * 0.95 * dt);
+                body.apply_torque_impulse(to_physics_vector(stabilize), true);
+            }
+        }
     }
 
     fn state(&self, chassis: Transform) -> VehicleState {
+        let mut grounded_wheels = 0u8;
         let wheels = std::array::from_fn(|index| {
             let wheel = &self.controller.wheels()[index];
             let spec = self.spec.wheels[index];
             let contact = wheel.raycast_info();
+            if contact.is_in_contact {
+                grounded_wheels += 1;
+            }
             let suspension_length = if self.stepped {
                 contact.suspension_length
             } else {
@@ -214,9 +377,142 @@ impl Vehicle {
                 suspension_length,
             }
         });
+        let yaw = chassis.rotation.to_euler(EulerRot::YXZ).0;
         VehicleState {
             speed: self.controller.current_vehicle_speed,
+            lateral_speed: self.last_lateral_speed,
+            drift_ratio: self.last_drift_ratio,
+            grounded_wheels,
+            position: chassis.translation,
+            yaw,
             wheels,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics3d::{
+        BodyKind, BodySpec, ColliderShape, ColliderSpec, WorldConfig,
+    };
+
+    fn test_world_with_car() -> (PhysicsWorldState, BodyId) {
+        let floor = BodySpec {
+            id: BodyId { name: "floor".into(), instance: None },
+            kind: BodyKind::Fixed,
+            transform: Transform { translation: Vec3::new(0.0, -0.5, 0.0), ..Transform::default() },
+            linear_velocity: Vec3::ZERO,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            ccd_enabled: false,
+        };
+        let floor_col = ColliderSpec {
+            body: floor.id.clone(),
+            shape: ColliderShape::Box { half_extents: Vec3::new(80.0, 0.5, 80.0) },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.9,
+            restitution: 0.0,
+            mass: None,
+            is_sensor: false,
+        };
+        let chassis = BodySpec {
+            id: BodyId { name: "car".into(), instance: None },
+            kind: BodyKind::Dynamic,
+            transform: Transform { translation: Vec3::new(0.0, 0.86, 0.0), ..Transform::default() },
+            linear_velocity: Vec3::ZERO,
+            linear_damping: 0.20,
+            angular_damping: 1.0,
+            ccd_enabled: true,
+        };
+        let chassis_col = ColliderSpec {
+            body: chassis.id.clone(),
+            shape: ColliderShape::Box { half_extents: Vec3::new(0.64, 0.23, 1.01) },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.54,
+            restitution: 0.05,
+            mass: Some(82.0),
+            is_sensor: false,
+        };
+        let mut world = PhysicsWorldState::new(
+            WorldConfig::default(),
+            &[floor, chassis.clone()],
+            &[floor_col, chassis_col],
+        )
+        .unwrap();
+        let spec = VehicleSpec {
+            chassis: chassis.id.clone(),
+            wheels: [
+                WheelSpec { attachment: Vec3::new(-0.75, -0.10, 0.90), radius: 0.30, rest_length: 0.45, steerable: true, driven: false },
+                WheelSpec { attachment: Vec3::new(0.75, -0.10, 0.90), radius: 0.30, rest_length: 0.45, steerable: true, driven: false },
+                WheelSpec { attachment: Vec3::new(-0.75, -0.10, -0.90), radius: 0.30, rest_length: 0.45, steerable: false, driven: true },
+                WheelSpec { attachment: Vec3::new(0.75, -0.10, -0.90), radius: 0.30, rest_length: 0.45, steerable: false, driven: true },
+            ],
+            suspension_stiffness: 22.0,
+            suspension_damping: 3.4,
+            suspension_travel: 0.25,
+            max_steer_deg: 28.0,
+            max_engine_force: 240.0,
+            max_brake_force: 900.0,
+        };
+        world.add_vehicle(&spec).unwrap();
+        let dt = WorldConfig::default().fixed_dt;
+        for _ in 0..30 {
+            world.advance(dt).unwrap();
+        }
+        (world, chassis.id)
+    }
+
+    #[test]
+    fn drift_boost_and_reset_vehicle_behave_deterministically() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut normal_world, car) = test_world_with_car();
+        normal_world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, ..VehicleInput::default() })
+            .unwrap();
+        for _ in 0..60 {
+            normal_world.advance(dt).unwrap();
+        }
+        let normal_speed = normal_world.vehicle_state(&car).unwrap().speed;
+
+        let (mut boost_world, car_b) = test_world_with_car();
+        boost_world
+            .vehicle_drive(
+                &car_b,
+                VehicleInput {
+                    throttle: 1.0,
+                    boost: 1.0,
+                    ..VehicleInput::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..60 {
+            boost_world.advance(dt).unwrap();
+        }
+        let boosted = boost_world.vehicle_state(&car_b).unwrap();
+        assert!(boosted.speed > normal_speed * 1.15, "normal={normal_speed}, boosted={}", boosted.speed);
+
+        boost_world
+            .set_vehicle_assist(&car_b, true, 0.0)
+            .unwrap();
+        boost_world
+            .vehicle_drive_basic(&car_b, 1.0, 0.75, 0.0)
+            .unwrap();
+        for _ in 0..30 {
+            boost_world.advance(dt).unwrap();
+        }
+        let drifting = boost_world.vehicle_state(&car_b).unwrap();
+        assert!(drifting.drift_ratio > 0.05, "{drifting:?}");
+        assert!(drifting.grounded_wheels >= 2, "{drifting:?}");
+
+        let target_pos = Vec3::new(5.0, 1.2, -12.0);
+        boost_world.reset_vehicle(&car_b, target_pos, 1.0).unwrap();
+        let reset = boost_world.vehicle_state(&car_b).unwrap();
+        let body = boost_world.state(&car_b).unwrap();
+        assert!((reset.position - target_pos).length() < 0.01);
+        assert!(body.linear_velocity.length() < 0.001);
+        assert_eq!(reset.drift_ratio, 0.0);
     }
 }
