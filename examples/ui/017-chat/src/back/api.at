@@ -59,6 +59,6 @@ pub fn set_typing(sender str) {
 
 /// GET /api/stream — frontend opens EventSource here (codegen-driven).
 #[api(method = "GET", path = "/api/stream")]
-pub fn stream() ~Stream<ChatEvent> {
+pub fn stream() Stream<ChatEvent> {
     return bus.subscribe()
 }

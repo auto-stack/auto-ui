@@ -94,7 +94,7 @@ pub fn create_note(title str, body str, folder str) Note {
         body: note.body.clone(),
         time: note.time.clone(),
         pinned: note.pinned,
-        tags: clone_tags(note.tags),
+        tags: [],
         folder: note.folder.clone(),
     })
     for n in notes {
@@ -127,13 +127,19 @@ pub fn update_note(id int, title str, body str) ?Note {
                 tags: clone_tags(note.tags),
                 folder: note.folder.clone(),
             }
+            var saved_tags List<str> = List<str>.new([])
+            var tag_index int = 0
+            while tag_index < updated.tags.len() {
+                saved_tags.push(updated.tags[tag_index].clone())
+                tag_index = tag_index + 1
+            }
             new_notes.push(Note {
                 id: updated.id,
                 title: updated.title.clone(),
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: saved_tags,
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -191,13 +197,19 @@ pub fn toggle_pin(id int) ?Note {
                 tags: clone_tags(note.tags),
                 folder: note.folder.clone(),
             }
+            var saved_tags List<str> = List<str>.new([])
+            var tag_index int = 0
+            while tag_index < updated.tags.len() {
+                saved_tags.push(updated.tags[tag_index].clone())
+                tag_index = tag_index + 1
+            }
             new_notes.push(Note {
                 id: updated.id,
                 title: updated.title.clone(),
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: saved_tags,
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -232,13 +244,19 @@ pub fn update_tags(id int, tags []str) ?Note {
                 tags: clone_tags(tags),
                 folder: note.folder.clone(),
             }
+            var saved_tags List<str> = List<str>.new([])
+            var tag_index int = 0
+            while tag_index < updated.tags.len() {
+                saved_tags.push(updated.tags[tag_index].clone())
+                tag_index = tag_index + 1
+            }
             new_notes.push(Note {
                 id: updated.id,
                 title: updated.title.clone(),
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: saved_tags,
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -260,11 +278,11 @@ pub fn update_tags(id int, tags []str) ?Note {
 
 /// Search notes by title + body
 pub fn search_notes(query str) []Note {
-    let query_lower str = query.to_lower()
+    let query_lower str = query.lower()
     var results List<Note> = List<Note>.new([])
 
     for note in notes {
-        if note.title.to_lower().contains(query_lower) || note.body.to_lower().contains(query_lower) {
+        if note.title.lower().contains(query_lower) || note.body.lower().contains(query_lower) {
             results.push(Note {
                 id: note.id,
                 title: note.title.clone(),
@@ -339,13 +357,19 @@ pub fn move_note(id int, folder str) ?Note {
                 tags: clone_tags(note.tags),
                 folder: folder,
             }
+            var saved_tags List<str> = List<str>.new([])
+            var tag_index int = 0
+            while tag_index < updated.tags.len() {
+                saved_tags.push(updated.tags[tag_index].clone())
+                tag_index = tag_index + 1
+            }
             new_notes.push(Note {
                 id: updated.id,
                 title: updated.title.clone(),
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: saved_tags,
                 folder: updated.folder.clone(),
             })
             found = Some(updated)

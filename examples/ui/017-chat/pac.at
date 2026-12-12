@@ -5,6 +5,7 @@ render: "vue"
 title: "Chat"
 title_zh: "聊天"
 api: "rust"
+desktop_api: "av"
 desktop: "true"
 
 dep stylekit {

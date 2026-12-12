@@ -12,6 +12,7 @@ description: "File Manager - Dual-pane file browser & manager (vue/vm)"
 scene: "ui"
 render: "vue"
 api: "rust"
+desktop_api: "av"
 front_port: 4027
 back_port: 8027
 icon: "folder"

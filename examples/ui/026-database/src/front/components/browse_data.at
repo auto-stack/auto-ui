@@ -56,8 +56,8 @@ pub fn browse_before(a Val, b Val, key str, direction str, table str) bool {
         return a.id < b.id
     }
     if (table == "products" && key == "col4") || (table == "categories" && key == "col3") {
-        let x = left.split(" ")[0].to_int()
-        let y = right.split(" ")[0].to_int()
+        let x = left.split(" ")[0].to_int() ?? 0
+        let y = right.split(" ")[0].to_int() ?? 0
         if x != y {
             if direction == "desc" { return x > y }
             return x < y
