@@ -805,6 +805,7 @@ impl LightingEnvSession {
             .physics
             .as_mut()
             .ok_or("physics.world: no active physics")?;
+        physical.apply_host_poses(&self.dynamic_poses)?;
         let operation = || {
             let mut dispatch = dispatch;
             physical.advance(
@@ -927,6 +928,16 @@ impl PhysicsScene {
             });
         }
         commands
+    }
+
+    pub(super) fn apply_host_poses(
+        &mut self,
+        poses: &BTreeMap<String, (Vec3, Quat, Vec3)>,
+    ) -> Result<(), String> {
+        if poses.is_empty() {
+            return Ok(());
+        }
+        apply_host_poses_to_world(&mut self.world, &self.body_by_visual, poses)
     }
 
     pub(super) fn elapsed(&self) -> f32 {
@@ -1425,4 +1436,155 @@ mod tests {
             car_state.transform.rotation
         );
     }
+
+    #[test]
+    fn host_pose_teleports_kinematic_but_not_dynamic_and_collides() {
+        use agp::physics3d::{BodyKind, BodySpec, ColliderShape, ColliderSpec};
+        let floor = BodySpec {
+            id: single_id("floor".to_owned()),
+            kind: BodyKind::Fixed,
+            transform: Transform {
+                translation: Vec3::new(0.0, -0.5, 0.0),
+                ..Transform::default()
+            },
+            linear_velocity: Vec3::ZERO,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            ccd_enabled: false,
+        };
+        let floor_col = ColliderSpec {
+            body: floor.id.clone(),
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(80.0, 0.5, 80.0),
+            },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.9,
+            restitution: 0.0,
+            mass: None,
+            is_sensor: false,
+        };
+        let car = BodySpec {
+            id: single_id("car".to_owned()),
+            kind: BodyKind::Dynamic,
+            transform: Transform {
+                translation: Vec3::new(0.0, 0.6, 0.0),
+                ..Transform::default()
+            },
+            linear_velocity: Vec3::new(0.0, 0.0, 12.0),
+            linear_damping: 0.0,
+            angular_damping: 1.0,
+            ccd_enabled: true,
+        };
+        let car_col = ColliderSpec {
+            body: car.id.clone(),
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(0.9, 0.45, 2.0),
+            },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.3,
+            restitution: 0.35,
+            mass: Some(160.0),
+            is_sensor: false,
+        };
+        let rival = BodySpec {
+            id: single_id("rival_1_body".to_owned()),
+            kind: BodyKind::Kinematic,
+            transform: Transform {
+                translation: Vec3::new(0.4, 0.6, 4.5),
+                ..Transform::default()
+            },
+            linear_velocity: Vec3::ZERO,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            ccd_enabled: false,
+        };
+        let rival_col = ColliderSpec {
+            body: rival.id.clone(),
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(0.9, 0.45, 2.0),
+            },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.25,
+            restitution: 0.35,
+            mass: None,
+            is_sensor: false,
+        };
+        let mut world = PhysicsWorldState::new(
+            WorldConfig::default(),
+            &[floor, car.clone(), rival.clone()],
+            &[floor_col, car_col, rival_col],
+        )
+        .unwrap();
+        let mut body_by_visual = BTreeMap::new();
+        body_by_visual.insert("car".to_owned(), car.id.clone());
+        body_by_visual.insert("rival_1".to_owned(), rival.id.clone());
+
+        let dt = WorldConfig::default().fixed_dt;
+        let mut saw_collision = false;
+        for step in 0..24 {
+            let rival_z = 4.5 - step as f32 * 0.08;
+            let mut poses = BTreeMap::new();
+            poses.insert(
+                "car".to_owned(),
+                (Vec3::new(99.0, 99.0, 99.0), Quat::IDENTITY, Vec3::ONE),
+            );
+            poses.insert(
+                "rival_1".to_owned(),
+                (Vec3::new(0.4, 0.6, rival_z), Quat::IDENTITY, Vec3::splat(2.0)),
+            );
+            apply_host_poses_to_world(&mut world, &body_by_visual, &poses).unwrap();
+
+            let rival_state = world.state(&rival.id).unwrap();
+            assert!((rival_state.transform.translation.z - rival_z).abs() < 1e-4);
+            assert_eq!(rival_state.transform.scale, Vec3::ONE);
+
+            let car_state = world.state(&car.id).unwrap();
+            assert!(car_state.transform.translation.y < 5.0);
+
+            let result = world.advance(dt).unwrap();
+            if result.events.iter().any(|ev| {
+                ev.kind == PhysicsEventKind::CollisionStart
+                    && ((ev.first == car.id && ev.second == rival.id)
+                        || (ev.first == rival.id && ev.second == car.id))
+            }) {
+                saw_collision = true;
+            }
+        }
+        assert!(
+            saw_collision,
+            "expected CollisionStart when driving kinematic rival via apply_host_poses_to_world"
+        );
+    }
+}
+
+pub(super) fn apply_host_poses_to_world(
+    world: &mut PhysicsWorldState,
+    body_by_visual: &BTreeMap<String, BodyId>,
+    poses: &BTreeMap<String, (Vec3, Quat, Vec3)>,
+) -> Result<(), String> {
+    for (node_name, &(pos, rot, _host_scale)) in poses {
+        let Some(body_id) = body_by_visual.get(node_name) else {
+            continue;
+        };
+        if world.is_dynamic(body_id) {
+            continue;
+        }
+        let Some(state) = world.state(body_id) else {
+            continue;
+        };
+        world
+            .teleport(
+                body_id,
+                Transform {
+                    translation: pos,
+                    rotation: rot,
+                    scale: state.transform.scale,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }

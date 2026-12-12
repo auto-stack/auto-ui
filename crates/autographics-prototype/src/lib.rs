@@ -14,6 +14,7 @@ pub mod assets;
 pub mod audio;
 pub mod core;
 pub mod gameplay2d;
+pub mod gameplay3d;
 pub mod games;
 pub mod host;
 pub mod physics2d;
