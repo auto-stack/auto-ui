@@ -3587,6 +3587,12 @@ impl ApplicationHandler for WindowHost {
                                         return;
                                     }
                                 }
+                                KeyCode::F4 => {
+                                    if self.launch_cfg.stages.len() > 3 {
+                                        self.switch_stage(3);
+                                        return;
+                                    }
+                                }
                                 KeyCode::Digit1 => {
                                     if let (ActiveSession::Lighting(scene), Some(fps)) =
                                         (&mut self.session, self.hud.fps_mut())
@@ -3818,6 +3824,12 @@ impl ApplicationHandler for WindowHost {
                                         return;
                                     }
                                 }
+                                KeyCode::F4 => {
+                                    if self.launch_cfg.stages.len() > 3 {
+                                        self.switch_stage(3);
+                                        return;
+                                    }
+                                }
                                 KeyCode::Digit1 => {
                                     if let Some(act) = self.hud.action_mut() {
                                         self.hud.toast = Some(act.select_spell(
@@ -3910,7 +3922,7 @@ impl ApplicationHandler for WindowHost {
                                     return;
                                 }
                                 KeyCode::KeyN => {
-                                    if self.hud.action().is_some_and(|a| a.victory)
+                                    if self.hud.action().is_some_and(|a| a.victory || a.manifest.sandbox_mode)
                                         && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
                                     {
                                         self.switch_stage(self.launch_cfg.active_stage + 1);
@@ -4005,6 +4017,12 @@ impl ApplicationHandler for WindowHost {
                                 KeyCode::F3 => {
                                     if self.launch_cfg.stages.len() > 2 {
                                         self.switch_stage(2);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F4 => {
+                                    if self.launch_cfg.stages.len() > 3 {
+                                        self.switch_stage(3);
                                         return;
                                     }
                                 }
@@ -4136,6 +4154,12 @@ impl ApplicationHandler for WindowHost {
                                 KeyCode::F3 => {
                                     if self.launch_cfg.stages.len() > 2 {
                                         self.switch_stage(2);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F4 => {
+                                    if self.launch_cfg.stages.len() > 3 {
+                                        self.switch_stage(3);
                                         return;
                                     }
                                 }
@@ -6015,6 +6039,9 @@ fn run_smoke(
         report["action_spells_cast"] = act.spells_cast.into();
         report["action_lockon_frames"] = act.lockon_frames.into();
         report["action_aerial_hits"] = act.aerial_hits.into();
+        report["action_sandbox_mode"] = act.manifest.sandbox_mode.into();
+        report["action_target_hits"] = act.target_hits.into();
+        report["action_neutral_distance"] = act.neutral_walk_distance.into();
     }
     if let Some(vox) = hud.voxel() {
         report["voxel_stage"] = vox.stage_name.clone().into();
