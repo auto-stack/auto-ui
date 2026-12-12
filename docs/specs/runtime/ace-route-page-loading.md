@@ -8,6 +8,19 @@ hosts discover the project's authored front modules and recurse through
 name. The page and its imported helper modules share the checked package
 binding. Each routed shell has one `outlet`.
 
+When Vue compiles a page separately from the shell, a Store owned by
+the shell does not require a new consumer on an independent page. Pages
+that import the Store by module or by the `use store:` alias share the
+application instance across navigation. A missing or ambiguous Store
+import remains a page diagnostic. A package with no checked consumer
+still fails Store admission.
+
+Routed pages with string message payloads use checked widget transitions.
+The generated browser widget host shares storage keys with declarative
+preference bindings via localStorage. When the browser denies writes,
+the host retains those values in memory for the current document only.
+A host supplied by the embedding application retains precedence.
+
 ## Navigation and page lifetime
 
 The shell starts at `/`. A `link (to: "...")` or

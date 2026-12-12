@@ -403,7 +403,7 @@ fn generate_routed_package_sfcs_with_paths(
     };
 
     let (app, mut embedded_widget_sources) = generate_route_file(
-        &table, units, entry, true, paths_by_module.get(entry).map(PathBuf::as_path),
+        &table, units, entry, true, &[], paths_by_module.get(entry).map(PathBuf::as_path),
     )?;
     let mut uses_runtime = app.uses_runtime;
     let mut uses_routed_store = app.uses_routed_store;
@@ -416,7 +416,7 @@ fn generate_routed_package_sfcs_with_paths(
         // A failed page component is per declaration so its diagnostic keeps
         // the originating pattern when multiple routes use the same alias.
         let result = route.page.as_ref().map_err(Clone::clone).and_then(|page| {
-            generate_route_file(&table, units, page, false, paths_by_module.get(page).map(PathBuf::as_path)).map_err(|error| {
+            generate_route_file(&table, units, page, false, &app.embedded_store_modules, paths_by_module.get(page).map(PathBuf::as_path)).map_err(|error| {
                 format!("ace.route.page: pattern {:?} module {:?}: {error}", route.pattern, route.module)
             })
         });
@@ -463,11 +463,13 @@ fn generate_route_file(
     units: &[PackageModuleInput],
     entry: &str,
     shell: bool,
+    shell_stores: &[String],
     source_path: Option<&Path>,
 ) -> Result<(PackageSfc, BTreeSet<PathBuf>), String> {
     let mut scoped = table.entry_units(units, entry);
     let unit = scoped.first().ok_or_else(|| format!("route entry `{entry}` is missing"))?;
-    let candidates = route_candidates(unit, &scoped)?;
+    let syntax = super::ace_route::route_syntax(unit, &scoped)?;
+    let candidates: Vec<_> = syntax.age_components.into_iter().map(|(node, _, _)| node).collect();
     let context = prepare_page(&unit.source, &candidates, None)?;
     scoped[0].source = context.source.clone();
     let widget_paths = if let Some(path) = source_path {
@@ -476,6 +478,32 @@ fn generate_route_file(
     } else {
         BTreeMap::new()
     };
+    // The shell has already checked its own Store bindings. Its pure Store
+    // modules must not be orphan declarations in an unrelated page. Project
+    // imports first (including the legacy "use store:" alias), and keep the
+    // full dependency set for consumers, including transitive Store uses.
+    if !shell_stores.is_empty() {
+        let package = &scoped[0].package;
+        let owns = |module: &PackageModuleInput| {
+            shell_stores.contains(&format!("{}::{}", module.package, module.id))
+        };
+        let imports_owner = |name: &str| {
+            let id = name.strip_prefix(&format!("{package}.")).unwrap_or(name);
+            id == "store" || shell_stores.contains(&format!("{package}::{id}"))
+        };
+        let directly_used = syntax.imports.iter().any(|import| {
+            import.path.first().is_some_and(|id| imports_owner(id))
+        });
+        // Support modules can consume the Store or import helpers from
+        // its module. Never remove a dependency needed by those modules.
+        let indirectly_used = scoped.iter().skip(1).filter(|m| !owns(m)).any(|module| {
+            auto_host_runtime::use_scanner::scan_use_statements(&module.source)
+                .iter().any(|import| imports_owner(&import.module))
+        });
+        if !directly_used && !indirectly_used {
+            scoped.retain(|module| !owns(module));
+        }
+    }
     let sfc = generate_package_sfc_leaf(&scoped, entry, Some(context), shell)?;
     let sources = widget_paths.into_iter()
         .filter_map(|(module, path)| sfc.embedded_widget_modules.contains(&module).then_some(path))
@@ -525,8 +553,14 @@ fn generate_package_sfc_leaf(
     let entry_component = compiled.description.components.iter()
         .find(|component| component.module == entry && component.name == node.name.name)
         .ok_or_else(|| "package declares no component".to_string())?;
+    // The flat handler lane only copies primitive locals. Keep text payloads
+    // on the checked widget path, even on a page without a Store.
     let routed_live = route.is_some()
-        && (!entry_component.imported_stores.is_empty() || entry_component.requests_navigation);
+        && (!entry_component.imported_stores.is_empty()
+            || entry_component.requests_navigation
+            || (!shell && node.messages.iter().any(|msg| {
+                msg.payload.iter().any(|ty| matches!(ty.as_str(), "str" | "Str"))
+            })));
     if routed_live || compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
         if route.as_ref().is_some_and(|page| page.legacy_only) {
             return Err("source.age.sfc-widget-route: route command requires legacy replay".into());

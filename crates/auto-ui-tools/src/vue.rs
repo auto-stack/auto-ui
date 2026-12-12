@@ -1526,7 +1526,22 @@ function widgetHostTree(root: string, maxDepth: number): string {
   const body = render(top, 1, '')
   return body === '' ? '[]' : `[${body}]`
 }
+// The runtime's default Map is local to an SFC. Route pages must share
+// the same preference keys as the declarative storage bindings.
+const widgetVolatileStorage = new Map<string, string>()
 const widgetHost = {
+  storage_get: (key: string): string => {
+    if (widgetVolatileStorage.has(key)) return widgetVolatileStorage.get(key)!
+    try { return globalThis.localStorage.getItem(key) ?? '' } catch { return '' }
+  },
+  storage_set: (key: string, value: string) => {
+    try {
+      globalThis.localStorage.setItem(key, value)
+      widgetVolatileStorage.delete(key)
+    } catch {
+      widgetVolatileStorage.set(key, value)
+    }
+  },
   env_get: (name: string) => widgetHostEnv[name] ?? '',
   fs_join: widgetHostJoin,
   fs_tree: (root: string, maxDepth = 4) => widgetHostTree(String(root), Number(maxDepth)),
