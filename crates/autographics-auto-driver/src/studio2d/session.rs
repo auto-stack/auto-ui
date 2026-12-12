@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::tilemap_v2::CaptureRecord;
 use crate::window2d::{Game2dAction, PropDoc, Window2dSession};
 
+use super::ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimPipeline};
+use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
 use super::studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
 use super::tilemap_editor::TileMapEditor;
 use super::tileset_editor::TileSetEditor;
@@ -150,6 +152,83 @@ pub enum Studio2dAction {
         label: String,
         actions: Vec<Game2dAction>,
     },
+    GeneratePromptAnim {
+        name: String,
+        prompt: String,
+        #[serde(default = "default_frame_dim")]
+        frame_w: u32,
+        #[serde(default = "default_frame_dim")]
+        frame_h: u32,
+        #[serde(default = "default_frames_per_dir")]
+        frames_per_dir: usize,
+        #[serde(default = "default_directions")]
+        directions: usize,
+        #[serde(default = "default_fps")]
+        fps: f32,
+        #[serde(default = "default_provider")]
+        provider: String,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default)]
+        atlas_rel_path: Option<String>,
+        #[serde(default)]
+        palette_ref_atlas: Option<String>,
+        #[serde(default)]
+        chroma_key: Option<[u8; 3]>,
+        #[serde(default = "default_palette_size")]
+        palette_size: usize,
+    },
+    EditSpriteNotify {
+        clip: String,
+        frame: usize,
+        event: String,
+    },
+    SetSpriteAnchor {
+        name: String,
+        offset: [f32; 2],
+    },
+    SetSpriteSocket {
+        name: String,
+        offset: [f32; 2],
+    },
+    SaveSpriteSheet {
+        #[serde(default = "default_sprite_json_name")]
+        json_file: String,
+    },
+    CaptureOnionSkin {
+        label: String,
+        clip: String,
+        #[serde(default)]
+        frame: usize,
+    },
+}
+
+fn default_frame_dim() -> u32 {
+    32
+}
+
+fn default_frames_per_dir() -> usize {
+    4
+}
+
+fn default_directions() -> usize {
+    4
+}
+
+fn default_fps() -> f32 {
+    8.0
+}
+
+fn default_provider() -> String {
+    "offline_procedural".into()
+}
+
+fn default_palette_size() -> usize {
+    16
+}
+
+fn default_sprite_json_name() -> String {
+    "sprite.json".into()
 }
 
 fn default_true() -> bool {
@@ -180,12 +259,20 @@ pub struct Studio2dReport {
     pub viewport_captures: Vec<CaptureRecord>,
     pub ui_captures: Vec<String>,
     pub play_preview_captures: Vec<CaptureRecord>,
+    pub sprite_clips: usize,
+    pub sprite_frames: usize,
+    pub sprite_max_foot_jitter_px: f32,
+    pub sprite_notifies: usize,
+    pub sprite_sockets: usize,
+    pub onion_skin_captures: Vec<String>,
 }
 
 pub struct Studio2dSession {
     pub work_dir: PathBuf,
     pub ts_editor: TileSetEditor,
     pub map_editor: TileMapEditor,
+    pub sprite_editor: SpriteAnimEditor,
+    pub sprite_image: Option<ImageData>,
     pub ui: Studio2dUi,
     pub camera: [f32; 4],
     pub player_atlas: String,
@@ -200,10 +287,17 @@ impl Studio2dSession {
         let proj = GridProjection::square(1.0);
         let ts_editor = TileSetEditor::new(ts.clone());
         let map_editor = TileMapEditor::new(proj, ts)?;
+        let sprite_editor = SpriteAnimEditor::new(SpriteSheetDoc::empty(
+            "untitled",
+            "sprite.png",
+            [32, 32],
+        ));
         Ok(Self {
             work_dir: work_dir.to_path_buf(),
             ts_editor,
             map_editor,
+            sprite_editor,
+            sprite_image: None,
             ui: Studio2dUi::default(),
             camera: [0.0, 0.0, 10.0, 6.0],
             player_atlas: "main".into(),
@@ -222,16 +316,34 @@ impl Studio2dSession {
         Ok(())
     }
 
+    fn collect_validation_issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        let sprite_only = self.ui.tab == StudioUiTab::SpriteAnim
+            && !self.sprite_editor.doc.frames.is_empty()
+            && self.ts_editor.tileset.tiles().is_empty()
+            && self.map_editor.map.layers().is_empty();
+        if !sprite_only {
+            issues.extend(self.ts_editor.validate());
+            issues.extend(self.map_editor.validate());
+        }
+        if !self.sprite_editor.doc.frames.is_empty() {
+            issues.extend(self.sprite_editor.doc.validate());
+        }
+        issues
+    }
+
     fn sync_ui(&mut self) {
         self.ui.layout = self.map_editor.map.projection().layout;
         self.ui.tile_count = self.ts_editor.tileset.tiles().len();
         self.ui.layer_count = self.map_editor.map.layers().len();
+        self.ui.sprite_clips = self.sprite_editor.doc.clips.len();
+        self.ui.sprite_frames = self.sprite_editor.doc.frames.len();
+        self.ui.sprite_max_jitter_px = self.sprite_editor.doc.max_foot_jitter_px;
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
         }
-        let mut issues = self.ts_editor.validate();
-        issues.extend(self.map_editor.validate());
+        let issues = self.collect_validation_issues();
         self.ui.validation_issues = issues.len();
         self.ui.status_line = if issues.is_empty() {
             "Valid".into()
@@ -319,6 +431,7 @@ impl Studio2dSession {
         let mut viewport_captures = Vec::new();
         let mut ui_captures = Vec::new();
         let mut play_preview_captures = Vec::new();
+        let mut onion_skin_captures = Vec::new();
         let mut renderer: Option<TileMapV2Renderer> = None;
 
         for action in actions {
@@ -506,10 +619,10 @@ impl Studio2dSession {
                     self.camera = [*left, *top, *width, *height];
                 }
                 Studio2dAction::SwitchTab { tab } => {
-                    let msg = if tab == "tilemap" {
-                        StudioUiMsg::SelectTab(StudioUiTab::TileMap)
-                    } else {
-                        StudioUiMsg::SelectTab(StudioUiTab::TileSet)
+                    let msg = match tab.as_str() {
+                        "tilemap" => StudioUiMsg::SelectTab(StudioUiTab::TileMap),
+                        "sprite_anim" | "sprite" => StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim),
+                        _ => StudioUiMsg::SelectTab(StudioUiTab::TileSet),
                     };
                     use agp::host::iced_surface::SurfaceUi;
                     self.ui.update(msg);
@@ -597,12 +710,88 @@ impl Studio2dSession {
                     let rep = play.run_script(gpu, actions, &play_out)?;
                     play_preview_captures.extend(rep.captures);
                 }
+                Studio2dAction::GeneratePromptAnim {
+                    name,
+                    prompt,
+                    frame_w,
+                    frame_h,
+                    frames_per_dir,
+                    directions,
+                    fps,
+                    provider,
+                    seed,
+                    atlas_rel_path,
+                    palette_ref_atlas,
+                    chroma_key,
+                    palette_size,
+                } => {
+                    let req = PromptAnimRequest {
+                        name: name.clone(),
+                        prompt: prompt.clone(),
+                        frame_w: *frame_w,
+                        frame_h: *frame_h,
+                        frames_per_dir: *frames_per_dir,
+                        directions: *directions,
+                        fps: *fps,
+                        provider: provider.clone(),
+                        seed: *seed,
+                        atlas_rel_path: atlas_rel_path.clone(),
+                        palette_ref_atlas: palette_ref_atlas.clone(),
+                        chroma_key: *chroma_key,
+                        palette_size: *palette_size,
+                        allow_offline_fallback: true,
+                    };
+                    let cloud_cfg = CloudProviderConfig::from_env();
+                    let out = PromptToAnimPipeline::run(&req, &self.atlas_images, &cloud_cfg)?;
+                    self.sprite_editor.set_doc(out.doc);
+                    self.sprite_image = Some(out.sheet_image);
+                    use agp::host::iced_surface::SurfaceUi;
+                    self.ui.update(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim));
+                }
+                Studio2dAction::EditSpriteNotify { clip, frame, event } => {
+                    self.sprite_editor.add_notify(clip, *frame, event.clone())?;
+                }
+                Studio2dAction::SetSpriteAnchor { name, offset } => {
+                    self.sprite_editor.set_anchor(name.clone(), *offset);
+                }
+                Studio2dAction::SetSpriteSocket { name, offset } => {
+                    self.sprite_editor.set_socket(name.clone(), *offset);
+                }
+                Studio2dAction::SaveSpriteSheet { json_file } => {
+                    let img_ref = self.sprite_image.as_ref();
+                    let files = self
+                        .sprite_editor
+                        .save(&self.work_dir, json_file, img_ref)?;
+                    saved_files.extend(files);
+                }
+                Studio2dAction::CaptureOnionSkin { label, clip, frame } => {
+                    if !is_safe_relative(&format!("{label}.png")) {
+                        return Err(format!("studio2d.onion: unsafe label {label:?}"));
+                    }
+                    let img = self
+                        .sprite_image
+                        .as_ref()
+                        .ok_or_else(|| "studio2d.onion: no sprite sheet loaded/generated".to_string())?;
+                    let preview = self
+                        .sprite_editor
+                        .render_onion_skin_preview(img, clip, *frame)?;
+                    let png = agp::assets::encode_png_rgba(preview.width, preview.height, &preview.rgba)?;
+                    let path = resolve_safe_relative(out_dir, &format!("{label}.png"))?;
+                    fs::write(&path, &png).map_err(|e| format!("write onion png: {e}"))?;
+                    onion_skin_captures.push(path.to_string_lossy().into_owned());
+                }
             }
         }
 
         self.sync_ui();
-        let mut validation_issues = self.ts_editor.validate();
-        validation_issues.extend(self.map_editor.validate());
+        let validation_issues = self.collect_validation_issues();
+        let sprite_notifies: usize = self
+            .sprite_editor
+            .doc
+            .clips
+            .values()
+            .map(|c| c.notifies.len())
+            .sum();
 
         Ok(Studio2dReport {
             tile_count: self.ts_editor.tileset.tiles().len(),
@@ -615,6 +804,12 @@ impl Studio2dSession {
             viewport_captures,
             ui_captures,
             play_preview_captures,
+            sprite_clips: self.sprite_editor.doc.clips.len(),
+            sprite_frames: self.sprite_editor.doc.frames.len(),
+            sprite_max_foot_jitter_px: self.sprite_editor.doc.max_foot_jitter_px,
+            sprite_notifies,
+            sprite_sockets: self.sprite_editor.doc.sockets.len(),
+            onion_skin_captures,
         })
     }
 }
