@@ -1445,6 +1445,20 @@ impl AutodownEditorCore {
                     let cur = self.focus_locked_cursor();
                     *anchor = cur.map(|c| (bi, c));
                 }
+                // A keyboard motion only moves the caret in cosmic-text.
+                // Seed the same native selection as Shift+click, retaining
+                // the original anchor on repeated or reversed motions.
+                if let Some((origin, cursor)) = *anchor {
+                    if origin == bi && self.doc_selection().is_none() {
+                        let mut blocks = self.blocks.lock().unwrap();
+                        if let Some(block) = blocks.get_mut(bi) {
+                            let ed = block.editor.ed_mut();
+                            if matches!(ed.selection(), Selection::None) {
+                                ed.set_selection(Selection::Normal(cursor));
+                            }
+                        }
+                    }
+                }
             } else {
                 // 普通水平 motion 折叠跨块选区（shift+←/→ 跨块不做，
                 // T1 冻结登记）。
@@ -7924,6 +7938,22 @@ fn main() { let s = \"hi\"; }
                 &mut NullClipboard,
             )
         })
+    }
+
+    #[test]
+    fn shift_horizontal_motion_selects_and_reverses_in_native_buffer() {
+        let c = core_for("shift-horizontal", "甲🙂乙");
+        *c.focus.lock().unwrap() = Some(0);
+        press(c, EditorKey::Home);
+        let shifted = EditorModifiers { shift: true, ..EditorModifiers::none() };
+        press_key(c, EditorKey::Right, shifted);
+        press_key(c, EditorKey::Right, shifted);
+        assert_eq!(run_fs(|fs| c.edit_copy(fs, 0)).flatten().as_deref(), Some("甲🙂"));
+        press_key(c, EditorKey::Left, shifted);
+        assert_eq!(run_fs(|fs| c.edit_copy(fs, 0)).flatten().as_deref(), Some("甲"));
+        press(c, EditorKey::Home);
+        assert!(run_fs(|fs| c.edit_copy(fs, 0)).flatten().is_none());
+        assert_eq!(c.emit_document(), "甲🙂乙");
     }
 
     /// 跨块 copy：范围叶段文本按骨架 join（段落语义 "\n\n"）。
