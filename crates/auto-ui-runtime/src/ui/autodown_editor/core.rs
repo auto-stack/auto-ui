@@ -919,6 +919,59 @@ impl AutodownEditorCore {
         self.doc_sel.lock().unwrap().clone()
     }
 
+    /// Document order, independent of buffer allocation after a split.
+    pub fn leaf_order(&self) -> Vec<usize> {
+        let mut order = Vec::new();
+        dfs_leaf_order(&self.segs.lock().unwrap(), &mut order);
+        order
+    }
+
+    /// Read the live selection, including a block-local range or collapsed
+    /// caret. Offsets count UTF-8 bytes, just like document drag anchors.
+    pub fn text_selection(&self) -> Option<(SelAnchor, SelAnchor)> {
+        if let Some(range) = self.doc_selection() {
+            return Some(range);
+        }
+        let block = self.focused_block()?;
+        let blocks = self.blocks.lock().unwrap();
+        let b = blocks.get(block)?;
+        let ed = b.editor.ed();
+        let (a, b) = ed.selection_bounds().unwrap_or_else(|| (ed.cursor(), ed.cursor()));
+        let anchor = |cur| SelAnchor { block, offset: Self::byte_offset(ed, cur) };
+        Some((anchor(a), anchor(b)))
+    }
+
+    /// Programmatic navigation must not start a multi-click sequence or
+    /// activate a link. Reject stale positions without changing the editor.
+    pub fn focus_text_range(&self, block: usize, start: usize, end: usize) -> bool {
+        if self.streaming() || self.is_view_instance() || self.slash_menu_visible() {
+            return false;
+        }
+        {
+            let mut blocks = self.blocks.lock().unwrap();
+            let Some(b) = blocks.get_mut(block) else { return false };
+            let text = SendEdit::of(b).text();
+            if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return false;
+            }
+            Self::place_caret_byte(b, start);
+            if start != end {
+                let anchor = SendEdit::of(b).cursor();
+                Self::place_caret_byte(b, end);
+                b.editor.ed_mut().set_selection(Selection::Normal(anchor));
+            }
+        }
+        *self.focus.lock().unwrap() = Some(block);
+        *self.click.lock().unwrap() = None;
+        *self.drag.lock().unwrap() = Drag::None;
+        *self.drag_anchor.lock().unwrap() = None;
+        *self.shift_anchor.lock().unwrap() = None;
+        *self.link_pending.lock().unwrap() = None;
+        *self.nav_goal_x.lock().unwrap() = None;
+        self.clear_doc_selection();
+        true
+    }
+
     /// PLAN-044 T1：块矩形快照（`render_frame` 布局写回的读出）。on_focus
     /// 消息在焦点变化现场取 `block_rects()[focus].h` 作为 ghost 定高；
     /// widget 内部消费 + 单测锚定，不对 DSL 开放查询面。
@@ -4979,15 +5032,19 @@ impl AutodownEditorCore {
     /// 光标的字节流偏移（跨行累计，行间计 1 个换行字节）。
     fn cursor_byte_offset(b: &BlockBuf) -> Option<usize> {
         let cur = SendEdit::of(b).cursor();
-        b.editor.ed().with_buffer(|bd| {
+        Some(Self::byte_offset(b.editor.ed(), cur))
+    }
+
+    fn byte_offset(ed: &ViEditor<'static, 'static>, cur: Cursor) -> usize {
+        ed.with_buffer(|bd| {
             let mut acc = 0usize;
             for (li, l) in bd.lines.iter().enumerate() {
                 if li == cur.line {
-                    return Some(acc + cur.index.min(l.text().len()));
+                    return acc + cur.index.min(l.text().len());
                 }
                 acc += l.text().len() + 1;
             }
-            Some(acc)
+            acc
         })
     }
 
@@ -7938,6 +7995,25 @@ fn main() { let s = \"hi\"; }
                 &mut NullClipboard,
             )
         })
+    }
+
+    #[test]
+    fn navigation_reads_native_utf8_selection_without_click_or_text_edit() {
+        let c = core_for("focus-text-range", "甲🙂乙\n\n段落");
+        assert_eq!(c.leaf_order(), vec![0, 1]);
+        assert!(c.focus_text_range(0, 3, 7));
+        let anchor = |offset| SelAnchor { block: 0, offset };
+        assert_eq!(c.text_selection(), Some((anchor(3), anchor(7))));
+        assert_eq!(run_fs(|fs| c.edit_copy(fs, 0)).flatten().as_deref(), Some("🙂"));
+        assert!(!c.focus_text_range(0, 5, 5));
+        assert!(!c.focus_text_range(99, 0, 0));
+        assert_eq!(c.text_selection(), Some((anchor(3), anchor(7))));
+        assert!(c.focus_text_range(0, 7, 7));
+        assert_eq!(c.text_selection(), Some((anchor(7), anchor(7))));
+        assert!(c.click.lock().unwrap().is_none());
+        assert_eq!(c.emit_document(), "甲🙂乙\n\n段落");
+        press(c, EditorKey::Char('新'));
+        assert_eq!(c.emit_document(), "甲🙂新乙\n\n段落");
     }
 
     #[test]
