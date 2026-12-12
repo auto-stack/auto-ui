@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-180
-status: execution_done               # drafting → executing → execution_done → reviewed → archived
+status: reviewed               # drafting → executing → execution_done → reviewed → archived
 feature_name: av-71-gallery-and-dual-lane-reverification
 author: []
 created_at: 2026-12-10
@@ -110,6 +110,8 @@ total_steps: 4
 - D:/autostack/plan-artifacts/plan-180/auto-ui 下 index.html SHA256 92d8bcedc669d7bb0407453ddd4c58ff20786452ecffe4aed5b64c8560cc37f2，report.md a0eaafa07008043c153241df5373076bbf21f15708ef92888feed053ddf469dd，results.csv aa0ae90d95c5edd1ec1115529aa5775d9a46c49231ff4c777c4ee8a5e5e46e78，verification.json 95790b7a9fd2a0e208f22ab755877a71c2944b4cc87fd17751d729c927e5fb62，input-deltas.json 201f9a6d37da346b4bffc5cfc924eaa68346a1123643d790415b8c5a915268d7。
 
 ## 8. 复审记录
+
+2026-12-13 r1 · final pass · [独立复核](../reviews/180-av-71-gallery-and-dual-lane-reverification-review.md)，复核提交 0e5f8d9a。适用范围仅 v12 Windows 双轨。示例与位置调整未改变公共 API，规范增量为空。
 
 2026-12-10 · `stage: new | plan_id: auto-ui/PLAN-180 | plan_revision: 1 | status: drafting`。承接 PLAN-172 的 `PLAN-173` 占位转交（避让已归档 3D `PLAN-173`），依赖 `auto-os/PLAN-096` 与 `auto-lang/PLAN-1327`。
 

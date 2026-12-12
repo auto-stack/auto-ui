@@ -320,3 +320,7 @@
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 已完成 `map-view-demo`/`narrow` 5/5 矩阵），`auto-weather` Vue `vue-tsc` 待清既有 `.get()` 写法。责任方为 AutoUI 统一 Linux 验收与 AutoWeather Vue 适配。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_map_view.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，为 Vue 补一次 `--driver mcp --browser-mcp-config <config>`，并把 `auto-weather` 既有 `.get()` 迁移为数组索引后跑通 Vue `autoweather-city-sync`。每例不超过 10 秒，补验收据记录实际命令、源码和工具版本。
 - **进展（PLAN-153，2026-12-07）**：`verify_map_view.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
+
+## PLAN-180 · Widgets Vue 历史金样偏移（open）
+
+AutoUI Vue 生成维护者。用同一生成器在 AutoOS 4b9448dd 与 5a0adffd 运行 gallery_golden，均有 32/87 项早于迁移的差异。改名前后实际输出与聚合值相同。保留原金样。逐项对照 Vue 生成变更、原内容与适用合同，修正真实差异，按原 import、生成成功和全文哈希门复核后关闭。该检查与 v12 的 AV 画廊判据分列。
