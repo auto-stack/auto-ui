@@ -53,6 +53,60 @@ pub(crate) fn add_native_photo(app_id: &str, photo_root: Option<String>, base: &
     );
 }
 
+/// Resolve URLs emitted by a registered merged gallery using its own
+/// token-checked service. No listener exists on this path. A rejected token
+/// is a local miss and must not fall through to a filesystem or HTTP read.
+pub(crate) fn photo_image(url: &str) -> Option<std::io::Result<Vec<u8>>> {
+    if !url.contains("/api/photos/") {
+        return None;
+    }
+    let (state, kind, id) = {
+        let photos = NATIVE_FILES.native_photos.lock().unwrap();
+        photos.values().find_map(|state| {
+            let prefix = format!("{}/apps/{}/api/photos/", state.base, state.app_id);
+            let (kind, id) = url.strip_prefix(&prefix)?.split_once('/')?;
+            matches!(kind, "thumb" | "full").then(|| (state.clone(), kind, id))
+        })?
+    };
+    let (id, query) = id.split_once('?').unwrap_or((id, ""));
+    let reply = if kind == "thumb" {
+        let width = super::parse_query(query)
+            .get("w")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(260);
+        ProxyShared::photo_thumb(&state, id, width, false)
+    } else {
+        ProxyShared::photo_full(&state, id, false)
+    };
+    Some(match reply {
+        ProxyReply::Stream { status: 200, mut reader, .. } => {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).map(|_| bytes)
+        }
+        _ => Err(std::io::ErrorKind::NotFound.into()),
+    })
+}
+
+#[test]
+fn rq_gallery_only_reads_issued_photo_urls_while_registered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = "rq-photo-fixture";
+    let root = tmp.path();
+    image::RgbaImage::new(16, 16).save(root.join("test.png")).unwrap();
+    add_native_photo(app, Some(root.to_string_lossy().into_owned()), "");
+    let listing = crate::ui::photo_service::list_directory(root, "").unwrap();
+    let id = &listing.images[0].id;
+    let base = format!("/apps/{app}/api/photos");
+    let thumb = format!("{base}/thumb/{id}");
+    let full = format!("{base}/full/{id}");
+    assert!(photo_image(&format!("https://example.invalid{thumb}")).is_none());
+    assert!(photo_image(&format!("{base}/full/test.png")).unwrap().is_err());
+    assert!(image::load_from_memory(&photo_image(&thumb).unwrap().unwrap()).is_ok());
+    assert_eq!(photo_image(&full).unwrap().unwrap(), std::fs::read(root.join("test.png")).unwrap());
+    remove_native_photo(app);
+    assert!(photo_image(&thumb).is_none());
+}
+
 /// PLAN-146：移除受检桌面进程内共享态上该应用身份的照片登记（会话退出或失败清理）。
 pub(crate) fn remove_native_photo(app_id: &str) {
     NATIVE_FILES.native_photos.lock().unwrap().remove(app_id);

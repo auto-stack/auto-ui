@@ -298,6 +298,7 @@ struct NativeMediaState {
     index: std::sync::Mutex<Option<auto_media_core::media_service::MediaIndex>>,
 }
 
+#[derive(Clone)]
 struct NativePhotoState {
     app_id: String,
     root: Option<std::path::PathBuf>,
