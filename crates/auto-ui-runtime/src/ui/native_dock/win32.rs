@@ -1214,7 +1214,16 @@ pub mod drag_sim {
             return false;
         }
         std::thread::sleep(Duration::from_millis(60));
-        if window_from_point(grab.0, grab.1) != hwnd.0 {
+        // SendInput 可报告成功却没有投递。两次按键前均核对光标实落点，
+        // 防止把点击送到其他窗口（绝对坐标归一允许一像素舍入）。
+        let at_grab = || {
+            cursor().is_some_and(|(x, y)| {
+                (x - grab.0).abs() <= 1
+                    && (y - grab.1).abs() <= 1
+                    && window_from_point(x, y) == hwnd.0
+            })
+        };
+        if !at_grab() {
             return false; // 标题栏被并发遮挡（z 序扰动）——交由调用方退路
         }
         // 激活结算：程序化前台（SetForegroundWindow）后的首击会被激活语义
@@ -1229,7 +1238,7 @@ pub mod drag_sim {
             return false;
         }
         std::thread::sleep(Duration::from_millis(40));
-        if !send_button(MOUSEEVENTF_LEFTDOWN) {
+        if !at_grab() || !send_button(MOUSEEVENTF_LEFTDOWN) {
             return false;
         }
         for i in 1..=steps.max(1) {
