@@ -5475,7 +5475,9 @@ const PROJECTION_ACE_SDK_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectio
 const PROJECTION_AUTO_UI_TOOLS: DeliveryProjectionSpec = DeliveryProjectionSpec {
     strip_deps: &[],
     strip_dev_deps: &[],
-    feature_rewrites: &[],
+    // Native Rust source bundles strip the checked desktop bridge above.
+    // Keep the full SDK default untouched outside the bundle.
+    feature_rewrites: &[(r#"default = ["ace-vue"]"#, "default = []")],
     installed_rewrites: &[],
     dep_rewrites: &[(
         "auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }",
@@ -11604,14 +11606,21 @@ auto-val = { path = \"../auto-val\" }
     fn plan930_tools_dep_rewrite_strips_autodown_feature_request() {
         let dir = tempfile::tempdir().unwrap();
         let m = dir.path().join("tools.toml");
-        let original = "[dependencies]
+        let original = "[features]
+default = [\"ace-vue\"]
+[dependencies]
 auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }
 ";
         std::fs::write(&m, original).unwrap();
         let edits = delivery_apply_projection(&m, &PROJECTION_AUTO_UI_TOOLS).unwrap();
-        assert_eq!(edits.len(), 1, "恰一次依赖行改写: {edits:?}");
-        assert!(edits[0].starts_with("rewrite dep: "), "{edits:?}");
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        assert!(edits.iter().any(|e| e.starts_with("rewrite feature: ")));
+        assert!(edits.iter().any(|e| e.starts_with("rewrite dep: ")));
         let text = std::fs::read_to_string(&m).unwrap();
+        assert!(text.contains("default = []"), "{text}");
+        std::fs::write(&m, original.replace("ace-vue", "unexpected")).unwrap();
+        assert!(delivery_apply_projection(&m, &PROJECTION_AUTO_UI_TOOLS).is_err());
+        std::fs::write(&m, &text).unwrap();
         assert!(
             text.contains("auto-ui-runtime = { path = \"../auto-ui-runtime\" }"),
             "feature 请求剥除: {text}"
@@ -11633,7 +11642,9 @@ auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }
         let drift = dir.path().join("tools-drift.toml");
         std::fs::write(
             &drift,
-            "[dependencies]
+            "[features]
+default = [\"ace-vue\"]
+[dependencies]
 auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [] }
 ",
         )
@@ -11641,7 +11652,9 @@ auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [] }
         assert!(delivery_apply_projection(&drift, &PROJECTION_AUTO_UI_TOOLS).is_err());
         // 无关依赖/其他 feature 请求零影响（合法共存面）。
         let unrelated = dir.path().join("tools-unrelated.toml");
-        let unrelated_input = "[dependencies]
+        let unrelated_input = "[features]
+default = [\"ace-vue\"]
+[dependencies]
 auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }
 auto-lang-core = { path = \"../auto-lang-core\", features = [\"code-editor\"] }
 ";
@@ -11649,8 +11662,8 @@ auto-lang-core = { path = \"../auto-lang-core\", features = [\"code-editor\"] }
         let u_edits = delivery_apply_projection(&unrelated, &PROJECTION_AUTO_UI_TOOLS).unwrap();
         assert_eq!(
             u_edits.len(),
-            1,
-            "仅 runtime feature 请求被改写: {u_edits:?}"
+            2,
+            "only default and runtime features change: {u_edits:?}"
         );
         let u_text = std::fs::read_to_string(&unrelated).unwrap();
         assert!(
