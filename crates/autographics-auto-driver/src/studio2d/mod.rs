@@ -1,12 +1,22 @@
 //! Native `age-2d-studio` workbench (TileSet Editor + TileMap Level Editor +
+//! Sprite Animation Editor + AI Prompt-to-Animation Pipeline +
 //! IcedSurface UI + `Window2dSession` live play preview).
 
+pub mod ai_anim;
+pub mod postprocess;
 pub mod session;
+pub mod sprite_editor;
 pub mod studio_ui;
 pub mod tilemap_editor;
 pub mod tileset_editor;
 
+pub use ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimOutput, PromptToAnimPipeline};
+pub use postprocess::{
+    calibrate_sheet_autobump, extract_palette_from_image, quantize_palette,
+    remove_background_chroma, slice_and_align_foot_centroid, ChromaKeyConfig,
+};
 pub use session::{Studio2dAction, Studio2dReport, Studio2dSession};
+pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRITE_SHEET_SCHEMA};
 pub use studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
 pub use tilemap_editor::TileMapEditor;
 pub use tileset_editor::TileSetEditor;
@@ -229,6 +239,121 @@ mod tests {
         assert!(rep.validation_issues.is_empty());
         // Center road cell (3,2) should resolve E+W mask=10 -> tile_id=3
         assert_eq!(sess.map_editor.map.get_tile(0, 3, 2).unwrap().tile_id, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn postprocess_chroma_key_and_foot_alignment_eliminates_jitter() {
+        let fw = 32u32;
+        let fh = 32u32;
+        let cols = 4u32;
+        let w = fw * cols;
+        let h = fh;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[255, 0, 255, 255]);
+        }
+        // Paint 4 sprites with wildly varying vertical offsets (jitter 5px across cells)
+        let foot_offsets = [24u32, 27, 29, 25];
+        for (c, &foot_y) in foot_offsets.iter().enumerate() {
+            let cx = c as u32 * fw + 14;
+            for y in (foot_y - 10)..=foot_y {
+                for x in (cx - 4)..=(cx + 4) {
+                    let p = ((y * w + x) * 4) as usize;
+                    rgba[p..p + 4].copy_from_slice(&[240, 210, 80, 255]);
+                }
+            }
+        }
+        let png = agp::assets::encode_png_rgba(w, h, &rgba).unwrap();
+        let mut img = agp::assets::ImageData {
+            width: w,
+            height: h,
+            rgba,
+            source_sha256: agp::renderer::capture::sha256_hex(&png),
+        };
+        let cleared = remove_background_chroma(&mut img, &ChromaKeyConfig::default());
+        assert!(cleared > 3000);
+        let (aligned, mut frames, max_jitter) =
+            slice_and_align_foot_centroid(&img, fw, fh).unwrap();
+        assert_eq!(frames.len(), 4);
+        assert!(
+            max_jitter <= 1.0,
+            "expected max_foot_jitter_px <= 1.0, got {max_jitter}"
+        );
+        let cal =
+            calibrate_sheet_autobump(&aligned, &mut frames, &AutoBumpConfig::top_down_default())
+                .unwrap();
+        assert_eq!(cal, 4);
+        assert!(frames.iter().all(|f| f.bump.is_some()));
+    }
+
+    #[test]
+    fn prompt_to_anim_generates_4way_sheet_notifies_autobump_and_onion_skin() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio2d_sprite_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (rel, _) = write_test_atlas(&dir);
+
+        let actions = vec![
+            Studio2dAction::AddAtlas {
+                id: "main".into(),
+                path: rel,
+                width: 64,
+                height: 32,
+            },
+            Studio2dAction::GeneratePromptAnim {
+                name: "village_duckling".into(),
+                prompt: "cute yellow duckling villager, top-down 16x16 pixel art".into(),
+                frame_w: 32,
+                frame_h: 32,
+                frames_per_dir: 4,
+                directions: 4,
+                fps: 8.0,
+                provider: "offline_procedural".into(),
+                seed: 42,
+                atlas_rel_path: Some("duckling.png".into()),
+                palette_ref_atlas: Some("main".into()),
+                chroma_key: None,
+                palette_size: 16,
+            },
+            Studio2dAction::EditSpriteNotify {
+                clip: "walk_down".into(),
+                frame: 1,
+                event: "quack_step".into(),
+            },
+            Studio2dAction::SetSpriteSocket {
+                name: "beak".into(),
+                offset: [0.55, 0.34],
+            },
+            Studio2dAction::CaptureOnionSkin {
+                label: "duck_onion_f1".into(),
+                clip: "walk_down".into(),
+                frame: 1,
+            },
+            Studio2dAction::CaptureStudioUi {
+                label: "studio_sprite_ui".into(),
+            },
+            Studio2dAction::SaveSpriteSheet {
+                json_file: "duckling.sprite.json".into(),
+            },
+        ];
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess.run_script(&gpu, &actions, &dir.join("out")).unwrap();
+        assert_eq!(rep.sprite_frames, 16);
+        assert_eq!(rep.sprite_clips, 5); // 4 directional clips + idle
+        assert!(rep.sprite_max_foot_jitter_px <= 1.0);
+        assert!(rep.sprite_notifies >= 9); // 8 footsteps + 1 quack_step
+        assert!(rep.sprite_sockets >= 3); // hat, hand_r, beak
+        assert_eq!(rep.onion_skin_captures.len(), 1);
+        assert_eq!(rep.saved_files.len(), 2); // duckling.png + duckling.sprite.json
+        assert!(rep.validation_issues.is_empty());
+
+        let reloaded = SpriteAnimEditor::load(&dir, "duckling.sprite.json").unwrap();
+        assert_eq!(reloaded.doc.schema, SPRITE_SHEET_SCHEMA);
+        assert_eq!(reloaded.doc.frames.len(), 16);
+        assert!(reloaded.doc.frames.iter().all(|f| f.bump.is_some()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

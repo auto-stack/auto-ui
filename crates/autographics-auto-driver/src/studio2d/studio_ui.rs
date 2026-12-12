@@ -9,6 +9,7 @@ use iced_wgpu::core::Color;
 pub enum StudioUiTab {
     TileSet,
     TileMap,
+    SpriteAnim,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub enum StudioUiMsg {
     Save,
     PlayPreview,
     SelectTile(u32),
+    GeneratePromptAnim,
+    ToggleOnionSkin,
 }
 
 /// Declarative Studio 2D workbench UI rendered via `IcedSurface`.
@@ -36,6 +39,10 @@ pub struct Studio2dUi {
     pub tile_count: usize,
     pub layer_count: usize,
     pub validation_issues: usize,
+    pub sprite_clips: usize,
+    pub sprite_frames: usize,
+    pub sprite_max_jitter_px: f32,
+    pub onion_skin_enabled: bool,
     pub status_line: String,
     pub last_msg: Option<StudioUiMsg>,
 }
@@ -52,6 +59,10 @@ impl Default for Studio2dUi {
             tile_count: 0,
             layer_count: 1,
             validation_issues: 0,
+            sprite_clips: 0,
+            sprite_frames: 0,
+            sprite_max_jitter_px: 0.0,
+            onion_skin_enabled: true,
             status_line: "Ready".into(),
             last_msg: None,
         }
@@ -76,10 +87,12 @@ impl SurfaceUi for Studio2dUi {
         let toolbar = row![
             button(text("TileSet").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
             button(text("TileMap").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
+            button(text("SpriteAnim").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
             button(text("Undo").size(13)).on_press(StudioUiMsg::Undo),
             button(text("Redo").size(13)).on_press(StudioUiMsg::Redo),
             button(text(format!("Layout: {layout_str}")).size(13)).on_press(StudioUiMsg::ToggleLayout),
             button(text("AutoBump").size(13)).on_press(StudioUiMsg::RunAutoBump),
+            button(text("GenAnim").size(13)).on_press(StudioUiMsg::GeneratePromptAnim),
             button(text("Save").size(13)).on_press(StudioUiMsg::Save),
             button(text("Play ▶").size(13)).on_press(StudioUiMsg::PlayPreview),
         ]
@@ -89,18 +102,24 @@ impl SurfaceUi for Studio2dUi {
             column![
                 text(format!("Active Tab: {:?}", self.tab)).size(14),
                 text(format!(
-                    "Tiles: {} | Layers: {} | AutoTile: {}",
-                    self.tile_count, self.layer_count, mode_str
+                    "Tiles: {} | Layers: {} | AutoTile: {} | Sprite: {} frames / {} clips (jitter {:.2}px)",
+                    self.tile_count,
+                    self.layer_count,
+                    mode_str,
+                    self.sprite_frames,
+                    self.sprite_clips,
+                    self.sprite_max_jitter_px
                 ))
                 .size(13),
                 text(format!(
-                    "Selected Tile #{} | solid={} | locked={}",
-                    self.selected_tile_id, self.selected_solid, self.bump_locked
+                    "Selected Tile #{} | solid={} | locked={} | onion={}",
+                    self.selected_tile_id, self.selected_solid, self.bump_locked, self.onion_skin_enabled
                 ))
                 .size(13),
                 row![
                     button(text("Select #1").size(12)).on_press(StudioUiMsg::SelectTile(1)),
                     button(text("Toggle Lock").size(12)).on_press(StudioUiMsg::ToggleLockBump),
+                    button(text("Onion Skin").size(12)).on_press(StudioUiMsg::ToggleOnionSkin),
                 ]
                 .spacing(6),
                 text(format!(
@@ -127,6 +146,7 @@ impl SurfaceUi for Studio2dUi {
             }
             StudioUiMsg::ToggleLockBump => self.bump_locked = !self.bump_locked,
             StudioUiMsg::SelectTile(id) => self.selected_tile_id = *id,
+            StudioUiMsg::ToggleOnionSkin => self.onion_skin_enabled = !self.onion_skin_enabled,
             _ => {}
         }
         self.last_msg = Some(message);
