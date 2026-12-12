@@ -51,6 +51,7 @@ mod gaussian_splat;
 mod large_scene;
 mod physics;
 mod effects;
+mod racing;
 mod wave2;
 mod wave3;
 
@@ -179,6 +180,7 @@ pub struct LightingEnvSession {
     camera_ots_offset: Vec3,
     camera_distance_override: Option<f32>,
     camera_terrain_clearance: f32,
+    vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
 
 impl PreparedLightingEnv {
@@ -611,6 +613,7 @@ impl PreparedLightingEnv {
             camera_ots_offset: Vec3::ZERO,
             camera_distance_override: None,
             camera_terrain_clearance: 0.0,
+            vehicle_handling: None,
         })
     }
 }

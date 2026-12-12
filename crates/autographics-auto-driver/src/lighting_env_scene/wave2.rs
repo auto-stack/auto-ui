@@ -758,6 +758,7 @@ impl LightingEnvSession {
             self.ac = ac;
             self.a2r = a2r;
         }
+        self.reapply_vehicle_handling()?;
         Ok(())
     }
 }
