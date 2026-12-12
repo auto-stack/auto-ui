@@ -1020,7 +1020,7 @@ fn write_binding(
     if let Some(result) = &result {
         writeln!(source, "pub fn {name}({params}) ~{} {{", result.spelling()).unwrap();
     } else {
-        writeln!(source, "pub fn {name}({params}) {{").unwrap();
+        writeln!(source, "pub fn {name}({params}) str {{").unwrap();
     }
     writeln!(source, "    let url = {path}").unwrap();
     if !as_query {
@@ -1033,9 +1033,9 @@ fn write_binding(
     let Some(result) = result else {
         // An action endpoint can acknowledge an empty body. Its caller only
         // needs to observe the HTTP operation and any transport failure.
-        // A trailing call would become an inferred return expression in
-        // AGE. Bind the raw reply locally so the action returns unit.
-        writeln!(source, "    let _reply = Http.post_json(url, payload)\n}}").unwrap();
+        // The widget MIR profile excludes Unit. Keep the transport's raw
+        // string (possibly empty) without inventing a JSON response type.
+        writeln!(source, "    return Http.post_json(url, payload)\n}}").unwrap();
         return Ok(());
     };
     let url = if as_query { "url" } else { "url + payload" };
@@ -1189,7 +1189,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "pub fn cancel() {\n    let url = \"auto:back:/api/cancel\"\n    let payload = \"{}\"\n    let _reply = Http.post_json(url, payload)\n}\n"
+            "pub fn cancel() str {\n    let url = \"auto:back:/api/cancel\"\n    let payload = \"{}\"\n    return Http.post_json(url, payload)\n}\n"
         );
     }
 
