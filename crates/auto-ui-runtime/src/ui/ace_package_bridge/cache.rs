@@ -269,6 +269,49 @@ pub(in crate::ui) fn resolve_cache_dir() -> Option<PathBuf> {
     Some(std::env::temp_dir().join("ace-widget-cache"))
 }
 
+/// Compiler scratch grows with the number of linked units. Keep several
+/// simultaneous large cold starts from peaking together. No host/UI thread
+/// waits here. File locks are released by the OS even if a client is killed.
+pub(super) fn cold_compile_permit(dir: &Path, units: usize) -> Option<std::fs::File> {
+    if units < 100 || std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_none() {
+        return None;
+    }
+    acquire_compile_permit(dir, units, std::time::Duration::from_secs(3))
+}
+
+fn acquire_compile_permit(
+    dir: &Path,
+    units: usize,
+    budget: std::time::Duration,
+) -> Option<std::fs::File> {
+    let locks = dir.join("app-fast-v1");
+    std::fs::create_dir_all(&locks).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(locks.join("rq-compile.lock"))
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                if cache_diag_enabled() {
+                    eprintln!("[rq-compile] pid={} units={units} wait_ms={}",
+                        std::process::id(), start.elapsed().as_millis());
+                }
+                return Some(file);
+            }
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < budget => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // A read-only cache, slow peer or unsupported lock must never
+            // prevent opening the application.
+            Err(_) => return None,
+        }
+    }
+}
+
 pub(super) fn package_cache_key(
     units: &[PackageModuleInput],
     entry: &str,
@@ -1091,6 +1134,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn rq_cold_compile_permit_is_exclusive_bounded_and_released() {
+        use std::time::Duration;
+        let dir = TempCacheDir::new("rq-compile");
+        let other = TempCacheDir::new("other");
+        assert!(cold_compile_permit(&dir.0, 1).is_none());
+        let first = acquire_compile_permit(&dir.0, 300, Duration::ZERO).unwrap();
+        assert!(acquire_compile_permit(&dir.0, 300, Duration::ZERO).is_none());
+        assert!(acquire_compile_permit(&other.0, 300, Duration::ZERO).is_some());
+        drop(first);
+        assert!(acquire_compile_permit(&dir.0, 300, Duration::ZERO).is_some());
     }
 
     fn sample_units(label: &str) -> Vec<PackageModuleInput> {

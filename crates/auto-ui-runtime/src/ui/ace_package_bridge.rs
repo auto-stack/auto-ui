@@ -474,6 +474,7 @@ impl PackageStateEngine {
         }
 
         let use_lazy = Self::lazy_widget_enabled();
+        let permit = cache_dir.and_then(|dir| cache::cold_compile_permit(dir, units.len()));
         let compile_start = Instant::now();
         let compile_result = if use_lazy {
             let lazy_res = ace_core::source::age_package::compile_age_package_widget_runtime_lazy(
@@ -539,6 +540,7 @@ impl PackageStateEngine {
                 return Err(package_diagnostic(&diagnostics));
             }
         };
+        drop(permit);
         let (entry_node, component) = compiled
             .description
             .components
