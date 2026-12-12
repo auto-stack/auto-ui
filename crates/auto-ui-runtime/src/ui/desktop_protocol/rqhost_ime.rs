@@ -8,7 +8,9 @@ pub(super) struct RqIme(pub(super) Option<ImeReq>);
 
 impl<Message> Widget<Message, Theme, Renderer> for RqIme {
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(0.0), Length::Fixed(0.0))
+        // Stack drops fixed zero-sized children before they can request IME.
+        // Shrink keeps the event listener while layout still occupies no space.
+        Size::new(Length::Shrink, Length::Shrink)
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, _: &layout::Limits) -> layout::Node {
@@ -66,6 +68,31 @@ impl<Message> Widget<Message, Theme, Renderer> for RqIme {
                     }
                 });
             shell.request_input_method(&method);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_keeps_the_ime_listener_when_unfocused_and_focused() {
+        for request in [
+            None,
+            Some(ImeReq {
+                cursor: crate::ui::desktop_protocol::message::WRect {
+                    x: 12.0,
+                    y: 34.0,
+                    w: 1.0,
+                    h: 18.0,
+                },
+                purpose: 0,
+            }),
+        ] {
+            let listener: iced::Element<'_, ()> = iced::Element::new(RqIme(request));
+            let stack = iced::widget::stack([iced::widget::text("surface").into(), listener]);
+            assert_eq!(stack.children().len(), 2);
         }
     }
 }
