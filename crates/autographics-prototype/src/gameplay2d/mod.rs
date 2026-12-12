@@ -1,0 +1,20 @@
+//! Standard W2D-2B 2D gameplay systems: `AStarGrid2d` pathfinding, inventory/
+//! crafting/machines, world clock/seasons/warp/NPC schedule/dialogue/Save v2,
+//! and AutoUI/Iced HUD components.
+
+pub mod astar;
+pub mod hud_ui;
+pub mod inventory;
+pub mod world_sim;
+
+pub use astar::AStarGrid2d;
+pub use hud_ui::{Game2dHudUi, HudAction};
+pub use inventory::{
+    Container, CraftRecipe, CraftingBook, ItemDef, ItemQuality, ItemRegistry, ItemStack,
+    MachineInstance, RecipeIngredient,
+};
+pub use world_sim::{
+    check_warp, load_verified, save_atomic, DialogueChoice, DialogueEffect, DialogueNode,
+    DialogueSession, DialogueTree, NpcAgent, NpcScheduleEntry, SaveV2Doc, SaveV2Payload, Season,
+    WarpPortal, Weather, Weekday, WorldClock, SAVE_V2_SCHEMA,
+};
