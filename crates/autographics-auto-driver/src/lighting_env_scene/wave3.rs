@@ -495,6 +495,8 @@ impl LightingEnvSession {
         let current = &self.current;
         let surface = self.surface;
         let pixels = self.pixels;
+        let follow_target = self.follow_target_override;
+        let dynamic_poses = &self.dynamic_poses;
 
         let mut dispatch_slot = dispatch;
         let mut operation = |writer: &mut EventWriter<'_>| {
@@ -515,8 +517,12 @@ impl LightingEnvSession {
             } else {
                 current.clone()
             };
+            if let Some(target) = follow_target {
+                candidate.camera_target = target;
+            }
             candidate.advance_camera(current, input, seconds)?;
             w3.synchronize(&mut candidate, elapsed, seconds, pixels)?;
+            LightingEnvSession::apply_pose_map(dynamic_poses, &mut candidate);
             let uploads = publish(runtime, surface, &candidate)?;
             Ok((candidate, uploads))
         };

@@ -6,16 +6,25 @@ use kira::sound::PlaybackRate;
 use kira::tween::Tween;
 use kira::Volume;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, Default, serde::Deserialize)]
 pub(super) struct SceneAudioManifest {
+    #[serde(default, alias = "fire")]
     primary: Option<String>,
+    #[serde(default)]
     secondary: Option<String>,
+    #[serde(default)]
     drive_loop: Option<String>,
+    #[serde(default)]
     drift_loop: Option<String>,
+    #[serde(default)]
     boost: Option<String>,
+    #[serde(default)]
     checkpoint: Option<String>,
+    #[serde(default)]
     collision: Option<String>,
+    #[serde(default)]
     countdown: Option<String>,
+    #[serde(default)]
     finish: Option<String>,
     #[serde(default)]
     hit: Option<String>,
@@ -33,6 +42,14 @@ pub(super) struct SceneAudioManifest {
     victory: Option<String>,
     #[serde(default)]
     defeat: Option<String>,
+    #[serde(default)]
+    slash: Option<String>,
+    #[serde(default)]
+    qi_wave: Option<String>,
+    #[serde(default)]
+    dash: Option<String>,
+    #[serde(default)]
+    boss_warn: Option<String>,
 }
 
 pub(super) struct SceneAudio {
@@ -54,6 +71,10 @@ pub(super) struct SceneAudio {
     enemy_fire: Option<StaticSoundData>,
     victory: Option<StaticSoundData>,
     defeat: Option<StaticSoundData>,
+    slash: Option<StaticSoundData>,
+    qi_wave: Option<StaticSoundData>,
+    dash: Option<StaticSoundData>,
+    boss_warn: Option<StaticSoundData>,
 }
 
 impl SceneAudio {
@@ -108,6 +129,10 @@ impl SceneAudio {
         let enemy_fire = read(&manifest.enemy_fire)?;
         let victory = read(&manifest.victory)?;
         let defeat = read(&manifest.defeat)?;
+        let slash = read(&manifest.slash)?;
+        let qi_wave = read(&manifest.qi_wave)?;
+        let dash = read(&manifest.dash)?;
+        let boss_warn = read(&manifest.boss_warn)?;
         let mut manager = match AudioManager::new(AudioManagerSettings::default()) {
             Ok(manager) => manager,
             Err(error) => {
@@ -142,6 +167,10 @@ impl SceneAudio {
             enemy_fire,
             victory,
             defeat,
+            slash,
+            qi_wave,
+            dash,
+            boss_warn,
         }))
     }
 
@@ -261,6 +290,34 @@ impl SceneAudio {
             let _ = self.manager.play(sound.volume(Volume::Amplitude(0.42)));
         }
     }
+
+    pub(super) fn play_slash(&mut self, finisher: bool) {
+        if let Some(sound) = &self.slash {
+            let mut inst = sound.volume(Volume::Amplitude(if finisher { 0.44 } else { 0.34 }));
+            if finisher {
+                inst = inst.playback_rate(PlaybackRate::Factor(0.84));
+            }
+            let _ = self.manager.play(inst);
+        }
+    }
+
+    pub(super) fn play_qi_wave(&mut self) {
+        if let Some(sound) = &self.qi_wave {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.42)));
+        }
+    }
+
+    pub(super) fn play_dash(&mut self) {
+        if let Some(sound) = &self.dash {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.32)));
+        }
+    }
+
+    pub(super) fn play_boss_warn(&mut self) {
+        if let Some(sound) = &self.boss_warn {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.38)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -272,23 +329,8 @@ mod tests {
         let temp = std::env::temp_dir().join("age_audio_test_root");
         let _ = std::fs::create_dir_all(&temp);
         let manifest = SceneAudioManifest {
-            primary: None,
-            secondary: None,
-            drive_loop: None,
             drift_loop: Some("../escape.wav".into()),
-            boost: None,
-            checkpoint: None,
-            collision: None,
-            countdown: None,
-            finish: None,
-            hit: None,
-            crit: None,
-            reload: None,
-            damage: None,
-            pickup: None,
-            enemy_fire: None,
-            victory: None,
-            defeat: None,
+            ..Default::default()
         };
         let err = SceneAudio::load(&temp, &manifest).err().expect("reject traversal");
         assert!(err.contains("invalid local audio path"));
