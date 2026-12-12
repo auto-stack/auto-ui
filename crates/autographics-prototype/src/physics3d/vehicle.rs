@@ -56,9 +56,127 @@ pub struct VehicleState {
     pub wheels: [WheelState; 4],
 }
 
+/// Tunable arcade vehicle handling parameters applied at runtime via `set_vehicle_handling`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleHandling {
+    pub cruise_speed: f32,
+    pub top_speed: f32,
+    pub boost_speed: f32,
+    pub aero_limit: f32,
+    pub accel_mult: f32,
+    pub brake_mult: f32,
+    pub steer_gain: f32,
+    pub lat_accel: f32,
+    pub min_yaw_rate: f32,
+    pub max_yaw_rate: f32,
+    pub yaw_gain: f32,
+    pub carve_rate: f32,
+    pub high_speed_steer_scale: f32,
+    pub downforce: f32,
+    pub roll_gain: f32,
+    pub roll_damp: f32,
+    pub upright_threshold: f32,
+}
+
+impl VehicleHandling {
+    /// Legacy F1.7 GT handling constants preserved as the default baseline.
+    pub const LEGACY: Self = Self {
+        cruise_speed: 42.5,
+        top_speed: 46.0,
+        boost_speed: 49.0,
+        aero_limit: 51.0,
+        accel_mult: 1.0,
+        brake_mult: 1.0,
+        steer_gain: 2.75,
+        lat_accel: 0.0,
+        min_yaw_rate: 0.88,
+        max_yaw_rate: 1.80,
+        yaw_gain: 0.85,
+        carve_rate: 8.5,
+        high_speed_steer_scale: 1.0,
+        downforce: 0.14,
+        roll_gain: 12.0,
+        roll_damp: 3.2,
+        upright_threshold: 0.85,
+    };
+
+    /// Softer, progressive high-speed arcade GT handling that avoids over-rotation and rollovers.
+    pub fn arcade_gt() -> Self {
+        Self {
+            steer_gain: 1.35,
+            lat_accel: 30.0,
+            min_yaw_rate: 0.42,
+            max_yaw_rate: 1.55,
+            yaw_gain: 0.70,
+            carve_rate: 7.0,
+            high_speed_steer_scale: 0.45,
+            downforce: 0.18,
+            roll_gain: 14.0,
+            roll_damp: 3.8,
+            upright_threshold: 0.88,
+            ..Self::LEGACY
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), PhysicsError> {
+        let fields = [
+            self.cruise_speed,
+            self.top_speed,
+            self.boost_speed,
+            self.aero_limit,
+            self.accel_mult,
+            self.brake_mult,
+            self.steer_gain,
+            self.lat_accel,
+            self.min_yaw_rate,
+            self.max_yaw_rate,
+            self.yaw_gain,
+            self.carve_rate,
+            self.high_speed_steer_scale,
+            self.downforce,
+            self.roll_gain,
+            self.roll_damp,
+            self.upright_threshold,
+        ];
+        if fields.iter().any(|v| !v.is_finite())
+            || self.cruise_speed <= 0.0
+            || self.top_speed <= self.cruise_speed
+            || self.boost_speed < self.top_speed
+            || self.aero_limit < self.boost_speed
+            || self.accel_mult <= 0.0
+            || self.brake_mult <= 0.0
+            || self.steer_gain <= 0.0
+            || self.lat_accel < 0.0
+            || self.min_yaw_rate <= 0.0
+            || self.max_yaw_rate < self.min_yaw_rate
+            || self.yaw_gain < 0.0
+            || self.carve_rate < 0.0
+            || !(0.0..=1.0).contains(&self.high_speed_steer_scale)
+            || self.high_speed_steer_scale <= 0.0
+            || self.downforce < 0.0
+            || self.roll_gain < 0.0
+            || self.roll_damp < 0.0
+            || !(0.0..=1.0).contains(&self.upright_threshold)
+            || self.upright_threshold <= 0.0
+        {
+            return Err(PhysicsError(
+                "physics.vehicle: invalid VehicleHandling parameters".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for VehicleHandling {
+    fn default() -> Self {
+        Self::LEGACY
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Vehicle {
     spec: VehicleSpec,
+    handling: VehicleHandling,
     controller: DynamicRayCastVehicleController,
     input: VehicleInput,
     stepped: bool,
@@ -117,6 +235,7 @@ impl PhysicsWorldState {
             spec.chassis.clone(),
             Vehicle {
                 spec: spec.clone(),
+                handling: VehicleHandling::LEGACY,
                 controller,
                 input: VehicleInput::default(),
                 stepped: false,
@@ -125,6 +244,24 @@ impl PhysicsWorldState {
             },
         );
         Ok(())
+    }
+
+    /// Update runtime handling parameters on an existing vehicle chassis.
+    pub fn set_vehicle_handling(
+        &mut self,
+        id: &BodyId,
+        handling: VehicleHandling,
+    ) -> Result<(), PhysicsError> {
+        handling.validate()?;
+        let vehicle = self.vehicles.get_mut(id).ok_or_else(|| {
+            PhysicsError(format!("physics.vehicle: unknown controller for {id:?}"))
+        })?;
+        vehicle.handling = handling;
+        Ok(())
+    }
+
+    pub fn vehicle_handling(&self, id: &BodyId) -> Option<VehicleHandling> {
+        self.vehicles.get(id).map(|v| v.handling)
     }
 
     pub fn vehicle_drive(&mut self, id: &BodyId, input: VehicleInput) -> Result<(), PhysicsError> {
@@ -280,9 +417,13 @@ impl Vehicle {
             })
             .unwrap_or(self.controller.current_vehicle_speed);
 
+        let handling = self.handling;
+        let cruise = handling.cruise_speed;
+        let top = handling.top_speed;
+        let speed_span = (top - cruise).max(0.1);
         let forward_limit_scale =
-            if self.input.throttle > 0.0 && boost <= 0.0 && current_forward_speed > 42.5 {
-                ((46.0 - current_forward_speed) / 3.5).clamp(0.0, 1.0)
+            if self.input.throttle > 0.0 && boost <= 0.0 && current_forward_speed > cruise {
+                ((top - current_forward_speed) / speed_span).clamp(0.0, 1.0)
             } else if self.input.throttle < 0.0 && current_forward_speed < -13.0 {
                 ((current_forward_speed + 15.0) / 2.0).clamp(0.0, 1.0)
             } else {
@@ -294,6 +435,34 @@ impl Vehicle {
             gear_torque_mult
         } else {
             1.0
+        };
+        let accel_mult = if self.input.throttle > 0.0 {
+            handling.accel_mult
+        } else {
+            1.0
+        };
+        let lat_num = if handling.lat_accel > 0.0 {
+            handling.lat_accel
+        } else {
+            42.0
+        };
+        let max_yaw_at_speed = (lat_num / current_forward_speed.abs().max(15.0))
+            .clamp(handling.min_yaw_rate, handling.max_yaw_rate);
+        let wheel_speed_scale = if handling.high_speed_steer_scale < 1.0 {
+            let denom = (cruise - 10.0).max(1.0);
+            let t = ((current_forward_speed.abs() - 10.0) / denom).clamp(0.0, 1.0);
+            1.0 + (handling.high_speed_steer_scale - 1.0) * t
+        } else {
+            1.0
+        };
+        let base_max_steer_rad = self.spec.max_steer_deg.to_radians() * wheel_speed_scale;
+        let effective_max_steer_rad = if handling.lat_accel > 0.0 && current_forward_speed.abs() > 10.0 {
+            let approx_wheelbase = 2.64_f32;
+            let lat_cap_rad =
+                (approx_wheelbase * max_yaw_at_speed / current_forward_speed.abs()).atan() * 1.25;
+            base_max_steer_rad.min(lat_cap_rad.max(0.03))
+        } else {
+            base_max_steer_rad
         };
 
         for (wheel, spec) in self
@@ -324,22 +493,22 @@ impl Vehicle {
                     * self.spec.max_engine_force
                     * throttle_scale
                     * forward_limit_scale
-                    + boost * self.spec.max_engine_force * 0.95
+                    * accel_mult
+                    + boost * self.spec.max_engine_force * 0.95 * handling.accel_mult
             } else {
                 0.0
             };
             wheel.engine_force = base_force;
             let steer_scale = if handbrake { 1.15 } else { 1.0 };
             wheel.steering = if spec.steerable {
-                (self.input.steer * steer_scale).clamp(-1.0, 1.0)
-                    * self.spec.max_steer_deg.to_radians()
+                (self.input.steer * steer_scale).clamp(-1.0, 1.0) * effective_max_steer_rad
             } else {
                 0.0
             };
             wheel.brake = if handbrake && !spec.steerable && self.input.brake <= 0.0 {
-                0.04 * self.spec.max_brake_force * dt
+                0.04 * self.spec.max_brake_force * handling.brake_mult * dt
             } else {
-                self.input.brake * self.spec.max_brake_force * dt
+                self.input.brake * self.spec.max_brake_force * handling.brake_mult * dt
             };
         }
 
@@ -406,30 +575,40 @@ impl Vehicle {
             };
 
             let mass = body.mass().max(1.0);
-            if boost > 0.0 && grounded_count >= 2 && forward_speed < 49.0 {
-                let boost_impulse = forward * (boost * 9.5 * dt * mass);
+            if boost > 0.0 && grounded_count >= 2 && forward_speed < handling.boost_speed {
+                let boost_impulse = forward * (boost * 9.5 * handling.accel_mult * dt * mass);
                 body.apply_impulse(to_physics_vector(boost_impulse), true);
             }
-            if is_gt_powertrain && forward_speed > 51.0 {
-                let aero_drag = -forward * ((forward_speed - 51.0) * 1.8 * dt * mass);
+            if is_gt_powertrain && forward_speed > handling.aero_limit {
+                let aero_drag =
+                    -forward * ((forward_speed - handling.aero_limit) * 1.8 * dt * mass);
                 body.apply_impulse(to_physics_vector(aero_drag), true);
             }
             if is_gt_powertrain && !handbrake && grounded_count >= 2 && forward_speed > 5.0 {
                 // Arcade carving grip: damp excess sideways slide and convert into clean cornering drive.
-                let lateral_cancel = lateral_speed * (8.5 * dt).min(0.75);
+                let lateral_cancel = lateral_speed * (handling.carve_rate * dt).min(0.75);
                 let mut carve_impulse = -right * (lateral_cancel * mass);
-                if self.input.steer.abs() > 0.05 && forward_speed < 44.0 {
+                if self.input.steer.abs() > 0.05 && forward_speed < handling.top_speed - 2.0 {
                     carve_impulse += forward * (lateral_cancel.abs() * 0.55 * mass);
                 }
                 body.apply_impulse(to_physics_vector(carve_impulse), true);
 
                 if self.input.steer.abs() > 0.03 && forward_speed > 4.0 {
-                    let max_yaw = (42.0 / forward_speed.max(15.0)).clamp(0.88, 1.80);
-                    let steer_cmd = (self.input.steer * 2.75).clamp(-1.0, 1.0);
+                    let max_yaw = (lat_num / forward_speed.max(15.0))
+                        .clamp(handling.min_yaw_rate, handling.max_yaw_rate);
+                    let steer_cmd = (self.input.steer * handling.steer_gain).clamp(-1.0, 1.0);
                     let target_yaw_rate = steer_cmd * max_yaw;
                     let cur_yaw_rate = angvel.dot(up);
+                    let excess_yaw = handling.lat_accel > 0.0
+                        && cur_yaw_rate.signum() == target_yaw_rate.signum()
+                        && cur_yaw_rate.abs() > target_yaw_rate.abs();
+                    let gain = if excess_yaw {
+                        handling.yaw_gain * 3.5
+                    } else {
+                        handling.yaw_gain
+                    };
                     let yaw_impulse = up
-                        * ((target_yaw_rate - cur_yaw_rate).clamp(-2.8, 2.8) * mass * 0.85 * dt);
+                        * ((target_yaw_rate - cur_yaw_rate).clamp(-2.8, 2.8) * mass * gain * dt);
                     body.apply_torque_impulse(to_physics_vector(yaw_impulse), true);
                 }
             }
@@ -445,7 +624,11 @@ impl Vehicle {
                 body.apply_torque_impulse(to_physics_vector(yaw_damp), true);
             }
             if grounded_count >= 2 && forward_speed > 10.0 && up.y > 0.65 {
-                let downforce_coeff = if is_gt_powertrain { 0.14 } else { 0.28 };
+                let downforce_coeff = if is_gt_powertrain {
+                    handling.downforce
+                } else {
+                    0.28
+                };
                 let downforce = (forward_speed - 10.0).min(40.0) * downforce_coeff * mass * dt;
                 body.apply_impulse(to_physics_vector(-up * downforce), true);
             }
@@ -454,7 +637,7 @@ impl Vehicle {
                 let roll_err = right.dot(road_up);
                 let roll_vel = angvel.dot(forward);
                 let (roll_gain, roll_damp) = if is_gt_powertrain {
-                    (12.0, 3.2)
+                    (handling.roll_gain, handling.roll_damp)
                 } else {
                     (9.5, 1.8)
                 };
@@ -471,7 +654,11 @@ impl Vehicle {
                     let launch_clamp = -Vec3::Y * ((linvel.y - 4.5) * 0.35 * mass);
                     body.apply_impulse(to_physics_vector(launch_clamp), true);
                 }
-                let upright_thresh = if is_gt_powertrain { 0.85 } else { 0.70 };
+                let upright_thresh = if is_gt_powertrain {
+                    handling.upright_threshold
+                } else {
+                    0.70
+                };
                 let upright_gain = if is_gt_powertrain { 16.0 } else { 14.0 };
                 let upright_damp = if is_gt_powertrain { 1.5 } else { 1.2 };
                 if up.y < upright_thresh {
@@ -835,5 +1022,117 @@ mod tests {
             settled_yaw_rate < initial_yaw_rate * 0.35,
             "expected yaw rate to decay rapidly: initial={initial_yaw_rate}, settled={settled_yaw_rate}"
         );
+    }
+
+    #[test]
+    fn arcade_gt_full_lock_at_high_speed_keeps_upright_and_bounded_yaw() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut world, car) = test_gt_world_with_car();
+        let handling = VehicleHandling::arcade_gt();
+        world.set_vehicle_handling(&car, handling).unwrap();
+        assert_eq!(world.vehicle_handling(&car), Some(handling));
+
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, ..Default::default() })
+            .unwrap();
+        for _ in 0..320 {
+            world.advance(dt).unwrap();
+        }
+        let pre_speed = world.vehicle_state(&car).unwrap().speed;
+        assert!(pre_speed >= 35.0, "expected >=35 m/s before full-lock test, got {pre_speed}");
+
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, steer: 1.0, ..Default::default() })
+            .unwrap();
+        let handle = world.handle(&car).unwrap();
+        for _ in 0..180 {
+            world.advance(dt).unwrap();
+            let up = world.state(&car).unwrap().transform.rotation * Vec3::Y;
+            assert!(up.y > 0.90, "arcade_gt rolled on full lock: up.y={}", up.y);
+            let tel = world.vehicle_state(&car).unwrap();
+            let yaw_rate = world.world.bodies[handle].angvel().y.abs();
+            let limit = 1.15 * handling.lat_accel / tel.speed.abs().max(15.0);
+            assert!(
+                yaw_rate <= limit.max(handling.min_yaw_rate * 1.15) + 0.08,
+                "yaw_rate={yaw_rate} exceeded limit={limit} at speed={}",
+                tel.speed
+            );
+        }
+        let post_speed = world.vehicle_state(&car).unwrap().speed;
+        assert!(post_speed > 15.0, "expected speed > 15 m/s after 3s carve, got {post_speed}");
+    }
+
+    #[test]
+    fn arcade_gt_mid_steer_is_proportional_not_saturated() {
+        let dt = WorldConfig::default().fixed_dt;
+        let measure_yaw = |steer: f32| -> f32 {
+            let (mut world, car) = test_gt_world_with_car();
+            world.set_vehicle_handling(&car, VehicleHandling::arcade_gt()).unwrap();
+            world
+                .vehicle_drive(&car, VehicleInput { throttle: 1.0, ..Default::default() })
+                .unwrap();
+            for _ in 0..300 {
+                world.advance(dt).unwrap();
+            }
+            world
+                .vehicle_drive(&car, VehicleInput { throttle: 1.0, steer, ..Default::default() })
+                .unwrap();
+            for _ in 0..45 {
+                world.advance(dt).unwrap();
+            }
+            let handle = world.handle(&car).unwrap();
+            world.world.bodies[handle].angvel().y.abs()
+        };
+        let yaw_quarter = measure_yaw(0.25);
+        let yaw_half = measure_yaw(0.50);
+        let ratio = yaw_half / yaw_quarter.max(1e-4);
+        assert!(
+            (1.6..=2.4).contains(&ratio),
+            "expected proportional steer ratio in [1.6, 2.4], got {ratio} (0.25->{yaw_quarter}, 0.50->{yaw_half})"
+        );
+    }
+
+    #[test]
+    fn arcade_gt_low_speed_hairpin_keeps_crisp_turn_rate() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut world, car) = test_gt_world_with_car();
+        world.set_vehicle_handling(&car, VehicleHandling::arcade_gt()).unwrap();
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, ..Default::default() })
+            .unwrap();
+        for _ in 0..60 {
+            world.advance(dt).unwrap();
+        }
+        let speed = world.vehicle_state(&car).unwrap().speed;
+        assert!((8.0..=20.0).contains(&speed), "speed={speed}");
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, steer: 1.0, ..Default::default() })
+            .unwrap();
+        for _ in 0..45 {
+            world.advance(dt).unwrap();
+        }
+        let handle = world.handle(&car).unwrap();
+        let yaw_rate = world.world.bodies[handle].angvel().y.abs();
+        assert!(yaw_rate >= 0.9, "expected low-speed hairpin yaw_rate >= 0.9, got {yaw_rate}");
+    }
+
+    #[test]
+    fn set_vehicle_handling_rejects_invalid_configs() {
+        let (mut world, car) = test_gt_world_with_car();
+        let mut bad_nan = VehicleHandling::arcade_gt();
+        bad_nan.cruise_speed = f32::NAN;
+        assert!(world.set_vehicle_handling(&car, bad_nan).is_err());
+
+        let mut bad_order = VehicleHandling::arcade_gt();
+        bad_order.top_speed = bad_order.cruise_speed - 1.0;
+        assert!(world.set_vehicle_handling(&car, bad_order).is_err());
+
+        let mut bad_neg = VehicleHandling::arcade_gt();
+        bad_neg.steer_gain = 0.0;
+        assert!(world.set_vehicle_handling(&car, bad_neg).is_err());
+
+        let mut bad_boost = VehicleHandling::arcade_gt();
+        bad_boost.boost_speed = bad_boost.top_speed - 0.5;
+        assert!(world.set_vehicle_handling(&car, bad_boost).is_err());
     }
 }

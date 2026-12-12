@@ -51,6 +51,7 @@ mod gaussian_splat;
 mod large_scene;
 mod physics;
 mod effects;
+mod racing;
 mod wave2;
 mod wave3;
 
@@ -185,6 +186,7 @@ pub struct LightingEnvSession {
     camera_third_person_dist: Option<f32>,
     camera_third_person_offset: Vec3,
     hide_view_space: bool,
+    vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
 
 impl PreparedLightingEnv {
@@ -623,6 +625,7 @@ impl PreparedLightingEnv {
             camera_third_person_dist: None,
             camera_third_person_offset: Vec3::ZERO,
             hide_view_space: false,
+            vehicle_handling: None,
         })
     }
 }

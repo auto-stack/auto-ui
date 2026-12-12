@@ -417,6 +417,26 @@ impl PhysicsScene {
         )
     }
 
+    pub(super) fn set_first_vehicle_handling(
+        &mut self,
+        handling: agp::physics3d::VehicleHandling,
+    ) -> Result<(), String> {
+        let Some((_, binding)) = self.vehicles.first_key_value() else {
+            return Err("physics.vehicle: no active vehicle".into());
+        };
+        let chassis = binding.chassis.clone();
+        self.world
+            .set_vehicle_handling(&chassis, handling)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn first_vehicle_up_y(&self) -> Option<f32> {
+        let (_, binding) = self.vehicles.first_key_value()?;
+        self.world
+            .state(&binding.chassis)
+            .map(|state| (state.transform.rotation * Vec3::Y).y)
+    }
+
     fn witness(&self) -> PhysicsWitness {
         let bodies = self
             .body_order
@@ -746,6 +766,7 @@ impl LightingEnvSession {
         self.elapsed = 0.0;
         self.generation = generation;
         self.mesh_uploads += uploads;
+        self.reapply_vehicle_handling()?;
         Ok(())
     }
 

@@ -54,6 +54,7 @@ auto-ui (引擎与宿主层)
 1. **Wave2 宿主动态驱动**：原有 `rival_1..3` 依赖 `.at` 脚本表达式每子步求值，导致固定匀速且无法避让。改为 `.at` 中放置静态初始姿态，宿主通过 `LightingEnvSession::set_node_pose` 在每帧步进前同步物理 `kinematic` 刚体（`apply_host_poses`）及未绑定刚体的车轮网格（`apply_pose_map`）。保留 Stage 1 `car` 与四传感器名称/坐标，确保 `verify_wave2_gate.py --controls` 零回归。
 2. **资源路径覆盖（Resource Overlay）**：为支持 9 台玩家车与随机分配的对手涂装而不复制 `7 × 9` 份 `.at` 源码，在 `mount_session` 读取 `resources.at` 后，通过严格解析替换 `let <binding> = model3d.glb("<path>")` 路径并同步传给 AV / AC / A2R 三端管线。
 3. **无真实商标原则**：法拉利 LaFerrari、兰博基尼 Aventador SVJ、布加迪威龙、仰望 U9 Extreme、小米 SU7 Ultra 等车型采用原创致敬轮廓与通用圆形徽标盘，不含受保护商标矢量或文字。
+4. **物理限幅与宿主转向预设解耦**：`VehicleHandling::arcade_gt()`（`lat_accel = 30.0`、`steer_gain = 1.35`、`high_speed_steer_scale = 0.45` 及前轮运动学摆角限幅 `1.25×`）已在物理层限制高速侧向加速度与侧翻风险；因此宿主 `SteeringProfile` 对 `Low`/`Medium` 仅保留平滑起手斜坡与适度衰减（`Low`: `atten=0.55, floor=0.40`；`Medium`: `atten=0.45, floor=0.50`），避免与物理限幅双重叠加导致高速推头撞墙，`High` 保留历史值。
 
 ---
 
