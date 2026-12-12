@@ -199,7 +199,11 @@ impl MeshStore {
         let visual = mesh.visual.as_ref();
         let has_uv = force_uv || visual.is_some_and(|v| v.image.is_some());
         if visual.is_some_and(|v| {
-            v.uv.len() != mesh.positions.len() || v.uv.iter().flatten().any(|n| !n.is_finite())
+            v.uv.len() != mesh.positions.len()
+                || v.uv.iter().flatten().any(|n| !n.is_finite())
+                || v.vertex_colors.as_ref().is_some_and(|c| {
+                    c.len() != mesh.positions.len() || c.iter().flatten().any(|n| !n.is_finite())
+                })
         }) {
             return Err(RendererError::ReportIo("invalid mesh UV".into()));
         }
@@ -221,12 +225,17 @@ impl MeshStore {
                 ));
             }
         }
+        let vertex_colors = visual.and_then(|v| v.vertex_colors.as_deref());
         let mut verts: Vec<f32> =
             Vec::with_capacity(mesh.positions.len() * if has_uv { 12 } else { 10 });
         for (i, p) in mesh.positions.iter().enumerate() {
             verts.extend_from_slice(p);
             verts.extend_from_slice(&mesh.normals[i]);
-            verts.extend_from_slice(&mesh.material.base_color);
+            verts.extend_from_slice(
+                vertex_colors
+                    .and_then(|cs| cs.get(i))
+                    .unwrap_or(&mesh.material.base_color),
+            );
             if has_uv {
                 if let Some(v) = visual {
                     verts.extend_from_slice(&v.uv[i]);
@@ -592,7 +601,7 @@ pub struct MeshPipeline {
     light_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
     shadow_view: wgpu::TextureView,
-    depth: Option<(u32, u32, wgpu::TextureView)>,
+    depth: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     /// Buffer-rewrite accounting (F08), public for honest measurement.
     pub uploads: crate::renderer::UploadCounters,
     /// Host device that created this pipeline (when known). A composition
@@ -836,7 +845,7 @@ impl MeshPipeline {
             + self
                 .depth
                 .as_ref()
-                .map_or(0, |(w, h, _)| u64::from(*w) * u64::from(*h) * 4)
+                .map_or(0, |(w, h, _, _)| u64::from(*w) * u64::from(*h) * 4)
     }
     pub fn new(gpu: &GpuDevice, target_format: wgpu::TextureFormat) -> Result<Self, RendererError> {
         let mut out = Self::new_with(gpu.device(), gpu.queue(), target_format)?;
@@ -1312,28 +1321,8 @@ impl MeshPipeline {
         let shadows = shadows && !self.shadow_sabotage && (self.pbr.is_none() || caster.is_some());
         let light = caster.as_ref().unwrap_or(light);
         // Ensure a depth buffer matching the target.
-        let depth_view = match &self.depth {
-            Some((w, h, view)) if *w == width && *h == height => view.clone(),
-            _ => {
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("agp3d depth"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth32Float,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                self.depth = Some((width, height, view.clone()));
-                view
-            }
-        };
+        let (_, depth_view_ref) = ensure_depth_target(&mut self.depth, device, width, height);
+        let depth_view = depth_view_ref.clone();
 
         // Uniforms.
         let cam_bytes = mat4_bytes(camera_vp);
@@ -1551,28 +1540,8 @@ impl MeshPipeline {
         store: &MeshStore,
         frame: &super::instancing::InstancedFrame,
     ) -> Result<Render3dStats, RendererError> {
-        let depth_view = match &self.depth {
-            Some((w, h, view)) if *w == width && *h == height => view.clone(),
-            _ => {
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("agp3d depth"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth32Float,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                self.depth = Some((width, height, view.clone()));
-                view
-            }
-        };
+        let (_, depth_view_ref) = ensure_depth_target(&mut self.depth, device, width, height);
+        let depth_view = depth_view_ref.clone();
         if self.instancing.is_none() {
             let gpu_inst = super::instancing::InstancedGpu::new(
                 device,
@@ -1657,28 +1626,9 @@ impl MeshPipeline {
         store: &MeshStore,
         frame: &super::lighting_env::LightingEnvFrame,
     ) -> Result<Render3dStats, RendererError> {
-        let depth_view = match &self.depth {
-            Some((w, h, view)) if *w == width && *h == height => view.clone(),
-            _ => {
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("agp3d depth"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth32Float,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                self.depth = Some((width, height, view.clone()));
-                view
-            }
-        };
+        let (depth_tex_ref, depth_view_ref) = ensure_depth_target(&mut self.depth, device, width, height);
+        let depth_tex = depth_tex_ref.clone();
+        let depth_view = depth_view_ref.clone();
         let lighting_env = match self.lighting_env.as_mut() {
             Some(le) => le,
             None => {
@@ -1698,6 +1648,7 @@ impl MeshPipeline {
                 view,
                 width,
                 height,
+                &depth_tex,
                 &depth_view,
                 clear,
                 camera_vp,
@@ -1709,6 +1660,51 @@ impl MeshPipeline {
         self.last_stats = Some(stats.clone());
         Ok(stats)
     }
+
+    pub fn custom_material_status(
+        &self,
+        id: &str,
+        preset: super::custom_material::CustomMaterialPreset,
+    ) -> Option<super::custom_material::CustomMaterialCompileStatus> {
+        self.lighting_env
+            .as_ref()
+            .and_then(|le| le.custom_material_status(id, preset))
+    }
+
+    pub fn compute_particles_dispatches(&self, id: &str) -> u64 {
+        self.lighting_env
+            .as_ref()
+            .map_or(0, |le| le.compute_particles_dispatches(id))
+    }
+}
+
+fn ensure_depth_target<'a>(
+    slot: &'a mut Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (&'a wgpu::Texture, &'a wgpu::TextureView) {
+    let needs_new = !matches!(slot, Some((w, h, _, _)) if *w == width && *h == height);
+    if needs_new {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agp3d depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        *slot = Some((width, height, tex, view));
+    }
+    let (_, _, tex, view) = slot.as_ref().expect("depth target allocated");
+    (tex, view)
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {

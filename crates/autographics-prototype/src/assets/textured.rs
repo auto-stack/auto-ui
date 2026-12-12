@@ -25,6 +25,7 @@ impl Default for Sampling {
 pub struct MeshVisual {
     /// Effective UV after KHR_texture_transform. Geometry and collision stay unchanged.
     pub uv: Vec<[f32; 2]>,
+    pub vertex_colors: Option<Vec<[f32; 4]>>,
     pub image: Option<Arc<ImageData>>,
     pub sampling: Sampling,
     pub double_sided: bool,

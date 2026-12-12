@@ -1,6 +1,6 @@
 # AGE 后 M2 3D 能力增强路线图（Three.js 能力对标与示例复刻）
 
-> **2026-12-10 · Wave 1 里程碑已交付归档（含实窗试玩与直启 `.exe` 扩展）；Wave 2 协同实施计划（`PLAN-175..178` / `PLAN-040..043`）已立项待批执行**。总体架构依据见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md)。本路线以 **“每一波能力切片 + 对应 Three.js 官方示例复刻 + 社区 AI 生成 3D 游戏综合复刻”** 驱动迭代，优先补足 AI 无需重型美术管线即可写出高质量 3D 游戏与交互应用的关键能力。
+> **2026-12-12 · Wave 1 & Wave 2 里程碑已交付归档；Wave 3 协同实施计划（`PLAN-186..190` / `PLAN-044..048`）已立项进入分阶段执行**。总体架构依据见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md)，轨道 B 旗舰示例游戏的四阶段品类选型与演进规划见 [AGE 3D 旗舰示例游戏演进路线图](age-3d-flagship-games-roadmap.md)。本路线以 **“每一波能力切片 + 对应 Three.js 官方示例复刻 + 社区 AI 生成 3D 游戏综合复刻”** 驱动迭代，优先补足 AI 无需重型美术管线即可写出高质量 3D 游戏与交互应用的关键能力。
 
 ## 1. 起点基线（AGE M2-ready）
 
@@ -122,13 +122,27 @@
 
 ---
 
-## 5. Wave 2 协同实施计划清单（2026-12-10，`drafting`）
+## 5. Wave 2 协同实施计划清单（已交付归档）
 
-依据第 2 节 Wave 2 目标与第 3.2 节双轨交付节奏，已立项 4 组协同实施计划（**推进顺序：`W2-1` → `W2-2` ∥ `W2-3` → `Wave 2 收口门`**）：
+依据第 2 节 Wave 2 目标与第 3.2 节双轨交付节奏，已交付归档 4 组协同实施计划（`W2-1` → `W2-2` ∥ `W2-3` → `Wave 2 收口门`）：
 
 | 批次 | 引擎/语言侧 Plan（`auto-ui` 同组统筹 `auto-lang`） | 内容/示例侧 Plan（`age-examples`） | 核心交付与验证入口 | 当前状态 |
 |---|---|---|---|---|
-| **W2-1**<br>射线拾取 + 相机控制 + 数学/噪声 | [auto-ui/PLAN-175](../../plans/archive/175-age-w2-1-raycasting-camera-controls-and-math3d.md) | [age-examples/PLAN-040](../../../../age-examples/docs/plans/archived/040-age-w2-1-threejs-raycasting-and-camera-examples.md) | `math3d.at` 噪声/阻尼/Ray3、Raycasting、`Orbit`/`Follow`/`FirstPerson`/`Fly`、轨道 A 5 例 + `verify_threejs_w2_1.py` | 引擎与示例已交付 |
-| **W2-2**<br>轻量 3D 物理（`rapier3d`） | [auto-ui/PLAN-176](../../plans/archive/176-age-w2-2-rapier3d-physics-service.md) | [age-examples/PLAN-041](../../../../age-examples/docs/plans/archived/041-age-w2-2-threejs-rapier3d-physics-examples.md) | `rapier3d` 世界/刚体/碰撞体/Sensor、`Character`/`Vehicle` 控制器、轨道 A 4 例 + `verify_threejs_w2_2.py` | 引擎与示例已交付 |
-| **W2-3**<br>Billboard 粒子 + glTF 骨骼蒙皮 | [auto-ui/PLAN-177](../../plans/archive/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | [age-examples/PLAN-042](../../../../age-examples/docs/plans/archived/042-age-w2-3-threejs-particles-and-skinning-examples.md) | `particleEmitter3d`（单 DrawCall Billboard）、glTF `SkinnedMesh`（<=128 骨骼）与 Morph、轨道 A 4 例 + `verify_threejs_w2_3.py` | 引擎与示例已交付 |
-| **Wave 2 收口门**<br>三端对齐 + 轨道 B 综合游戏 | [auto-ui/PLAN-178](../../plans/archive/178-age-w2-ac-a2r-three-backend-parity.md) | [age-examples/PLAN-043](../../../../age-examples/docs/plans/archived/043-age-w2-closing-gate-track-b-and-three-backend.md) | W2-1..W2-3 AV/AC/A2R 三端对齐 + 轨道 B 2 款游戏（`arena_fps_bot` / `arcade_rally_3d`）+ `verify_wave2_gate.py` | 引擎、轨道 A/B 与三端总验收已交付 |
+| **W2-1**<br>射线拾取 + 相机控制 + 数学/噪声 | [auto-ui/PLAN-175](../../plans/archive/175-age-w2-1-raycasting-camera-controls-and-math3d.md) | [age-examples/PLAN-040](../../../../age-examples/docs/plans/archived/040-age-w2-1-threejs-raycasting-and-camera-examples.md) | `math3d.at` 噪声/阻尼/Ray3、Raycasting、`Orbit`/`Follow`/`FirstPerson`/`Fly`、轨道 A 5 例 + `verify_threejs_w2_1.py` | 引擎与示例已交付归档 |
+| **W2-2**<br>轻量 3D 物理（`rapier3d`） | [auto-ui/PLAN-176](../../plans/archive/176-age-w2-2-rapier3d-physics-service.md) | [age-examples/PLAN-041](../../../../age-examples/docs/plans/archived/041-age-w2-2-threejs-rapier3d-physics-examples.md) | `rapier3d` 世界/刚体/碰撞体/Sensor、`Character`/`Vehicle` 控制器、轨道 A 4 例 + `verify_threejs_w2_2.py` | 引擎与示例已交付归档 |
+| **W2-3**<br>Billboard 粒子 + glTF 骨骼蒙皮 | [auto-ui/PLAN-177](../../plans/archive/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | [age-examples/PLAN-042](../../../../age-examples/docs/plans/archived/042-age-w2-3-threejs-particles-and-skinning-examples.md) | `particleEmitter3d`（单 DrawCall Billboard）、glTF `SkinnedMesh`（<=128 骨骼）与 Morph、轨道 A 4 例 + `verify_threejs_w2_3.py` | 引擎与示例已交付归档 |
+| **Wave 2 收口门**<br>三端对齐 + 轨道 B 综合游戏 | [auto-ui/PLAN-178](../../plans/archive/178-age-w2-ac-a2r-three-backend-parity.md) | [age-examples/PLAN-043](../../../../age-examples/docs/plans/archived/043-age-w2-closing-gate-track-b-and-three-backend.md) | W2-1..W2-3 AV/AC/A2R 三端对齐 + 轨道 B 2 款游戏（`arena_fps_bot` / `arcade_rally_3d`）+ `verify_wave2_gate.py` | 引擎、轨道 A/B 与三端总验收已交付归档 |
+
+---
+
+## 6. Wave 3 协同实施计划清单（2026-12-12，`executing`）
+
+依据第 2 节 Wave 3 目标与 [AGE 3D 旗舰示例游戏演进路线图](age-3d-flagship-games-roadmap.md)（Stage 3A/3B & Stage 4），立项 5 组协同实施计划（**推进顺序：`W3-1` → `W3-2` → `W3-3` → `W3-4` → `Wave 3 收口门`**）：
+
+| 批次 | 引擎/语言侧 Plan（`auto-ui` 同组统筹 `auto-lang`） | 内容/示例侧 Plan（`age-examples`） | 核心交付与验证入口 | 当前状态 |
+|---|---|---|---|---|
+| **W3-1**<br>视锥剔除/LOD/BVH + 地形/体素 + Clustered 光照 | [auto-ui/PLAN-186](../../plans/archive/186-age-w3-1-lod-terrain-voxel-and-clustered-lights.md) | [age-examples/PLAN-044](../../../../age-examples/docs/plans/archived/044-age-w3-1-threejs-lod-terrain-and-clustered-examples.md) | `batchedMesh3d`、`terrain3d`、`voxelChunk3d`、`clusteredLights3d`、轨道 A 3 例 + `verify_threejs_w3_1.py` | 已交付归档 |
+| **W3-2**<br>Compute 粒子 + 自定义 WGSL 材质 | [auto-ui/PLAN-187](../../plans/archive/187-age-w3-2-compute-particles-and-custom-wgsl.md) | [age-examples/PLAN-045](../../../../age-examples/docs/plans/archived/045-age-w3-2-threejs-compute-and-particles-examples.md) | `computeParticles3d`、`customMaterial3d`（受控 WGSL 片段 + Uniform + 编译保旧回退）、轨道 A 2 例 + `verify_threejs_w3_2.py` | 已交付归档 |
+| **W3-3**<br>NavMesh + IK/Morph + Transmission/SSAO/DOF | [auto-ui/PLAN-188](../../plans/archive/188-age-w3-3-navmesh-ik-transmission-and-postfx.md) | [age-examples/PLAN-046](../../../../age-examples/docs/plans/archived/046-age-w3-3-threejs-ik-transmission-and-keyframes.md) | `navMesh3d`、`navAgent3d`、`ikChain3d`、`keyframeRig3d`、`transmissionMaterial3d`、`postfxAdvanced3d`、轨道 A 3 例 + `verify_threejs_w3_3.py` | 已交付归档 |
+| **W3-4**<br>3D Gaussian Splatting（`splat3d`） | `auto-ui/PLAN-189` | `age-examples/PLAN-047` | `splat3d`（`.splat`/`.ply`/`.spz` 闭包）、Compute 剔除/投影/GPU Radix Sort + Mesh 深度遮挡、轨道 A 1 例 + `verify_threejs_w3_4.py` | 待排期 |
+| **Wave 3 收口门**<br>三端对齐 + Stage 3/4 旗舰复刻 | `auto-ui/PLAN-190` | `age-examples/PLAN-048` | W3-1..W3-4 AV/AC/A2R 三端对齐 + Stage 3B 仙侠开放世界/Stage 4 光影体素沙盒/3DGS 混合切片 + `verify_wave3_gate.py` | 待排期 |

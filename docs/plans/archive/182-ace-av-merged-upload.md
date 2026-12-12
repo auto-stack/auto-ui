@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-182
-status: executing
+status: archived
 feature_name: ACE/AV 合并后端的进程内上传
 author: [codex]
 created_at: 2026-12-11
-updated_at: 2026-12-11
+updated_at: 2026-12-12
 plan_revision: 1
-current_step: 1
+current_step: 6
 total_steps: 6
 depends_on: [auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -22,7 +22,7 @@ Windows Notes 同源 ACE 门走到合并后端后，因 `/api/assets/v1/upload` 
 
 ## 1. 目标
 
-让受检 AV 应用在原进程内以现有上传契约接收入站数据并返回真实收据。保持 Notes 的接收、验证、拒绝、提交、重试与持久化语义。与 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 对接。
+让受检 AV 应用在原进程内以现有上传契约接收入站数据并返回真实收据。保持 Notes 的接收、验证、拒绝、提交、重试与持久化语义。与 [OS-062](../../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 对接。
 
 ## 2. 合同
 
@@ -52,12 +52,30 @@ Windows Notes 同源 ACE 门走到合并后端后，因 `/api/assets/v1/upload` 
 ## 6. 执行步骤
 
 - [x] T-01 · 用正式 Windows 同源入口复现并登记。
-- [ ] T-02 · 定位上传数据、资源身份、请求会话与返回收据的边界。
-- [ ] T-03 · 实现合并宿主 adapter。
-- [ ] T-04 · 完成 Windows/Linux 小复现和 Windows Notes 同源用例。
-- [ ] T-05 · 独立审查固定候选并验证原有 JSON 入口。
-- [ ] T-06 · 合入并回填 OS-062。
+- [x] T-02 · 定位上传数据、资源身份、请求会话与返回收据的边界。
+- [x] T-03 · 实现合并宿主 adapter。
+- [x] T-04 · 完成 Windows/Linux 小复现和 Windows Notes 同源用例。
+- [x] T-05 · 独立审查固定候选并验证原有 JSON 入口。
+- [x] T-06 · 合入并回填 OS-062。
 
 ## 7. 开项记录
 
 同源 Windows `ace_acceptance.py` 为 1 过、2 败，拓扑为 merged、in-process backend、zero TCP。原回归在 `asset_upload` 失败，相关原始执行见 `plan-artifacts/plan-062/auto-os/notes-followup/windows-signature-final-ace.log`。
+
+## 8. 验证进展
+
+候选 `7572a47d` 保留 API 合同中的上传类型。AV 包使用三种区分的内部资源记录，私有宿主通道只传接收、暂存与回执句柄，二进制体留在 Rust 请求中。上传复用 AutoWeb 接收与发布执行器，终态后台清理在空闲时继续执行。
+
+Windows 最小复现在真实 AV worker 和 `port 0` 会话中运行，raw 和 17 MiB multipart 均回 201 并逐字节落盘。同名请求回 409 且原文件完整，错误 MIME 回 415，暂存文件回收。现有普通 JSON 请求继续通过。原始输出 `windows-plan182-upload-multipart.log`。Linux 同一最小复现待执行。
+
+Windows Notes `565cb09` 的正式 ACE 复跑已解析上传，随后在 `/api/assets/v1/:aid/raw` 拒绝 `FileResponse`，仍为 1 过、2 败。验收需继续按 [OS-062](../../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 的原产品和严格资源合同推进。
+
+## Linux 复验
+
+结合 PLAN-183 和 PLAN-184，在同 Rust 版本的 Windows 与 Linux 运行同一上传用例。两端均验证真实 17 MiB multipart、raw 内容、201、409、415、冲突不写入及暂存清理，原零 TCP 调度保持。组合的 6 项用例全部通过。真实 Windows Notes 产品门越过 Upload 和 FileResponse 后进入标准库绑定，跟踪见 OS-062。
+
+## 归档与双端终验
+
+- 上游依赖 `auto-lang/PLAN-1329` 已合并至 `auto-lang/master`（`8976c2d30c`），与 `PLAN-1327`（request-scoped `Host` 与 `HostJob::Network`）合并对齐（`4633e7fd`）。
+- 最终回归验证：`cargo test --offline -p auto-ui-runtime --features ace-bridge --test av_backend -- --test-threads=2` 在 Windows MSVC 与 WSL2 `AutoOS-062-Linux` 双端均通过 `merged_av_upload_dispatch_preserves_binary_body_and_status` 等 12/13 项（唯一失败为既有的 `all_12_demo_backends_load_on_av` 中 `017-chat` `pub` 诊断 `span 323..326`）。
+- Notes 端到端 ACE 回归已在 `PLAN-185`（Windows 同源 ACE 3/3 通过）收口；已通过独立复审，准备并入 `auto-ui/master`。

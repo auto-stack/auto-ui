@@ -227,6 +227,7 @@ impl SceneAsset {
                     .unwrap_or_else(|| vec![[0.0; 2]; data.positions.len()]);
                 data.visual = Some(MeshVisual {
                     uv,
+                    vertex_colors: None,
                     image: visual
                         .and_then(|entry| entry.image)
                         .map(|index| Arc::clone(&images[index])),

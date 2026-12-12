@@ -229,7 +229,7 @@ impl LightingEnvSession {
                 }
             }
         }
-        Ok(match query.and_then(RaycastQuery::finish) {
+        let mut result = match query.and_then(RaycastQuery::finish) {
             Some(hit) => PickingEvent3d {
                 hit: true,
                 node_id: hit.node_id.to_owned(),
@@ -246,7 +246,15 @@ impl LightingEnvSession {
                 normal: [0.0; 3],
                 distance: 0.0,
             },
-        })
+        };
+        if let (Some(ray), Some(large_scene)) = (ray, &self.large_scene) {
+            if let Some(ls_hit) = large_scene.raycast(ray)? {
+                if !result.hit || ls_hit.distance < result.distance {
+                    result = ls_hit;
+                }
+            }
+        }
+        Ok(result)
     }
 
     pub fn pointer_event(
@@ -257,6 +265,17 @@ impl LightingEnvSession {
         scale_factor: f32,
     ) -> Result<PickingEvent3d, String> {
         let hit = self.raycast3d(logical, scale_factor)?;
+        if let Some(large_scene) = &mut self.large_scene {
+            if let Some(ray) = ScreenRay::from_render_projection(
+                self.current.view_proj,
+                Viewport3d::surface_size(self.pixels, scale_factor),
+                logical,
+            )
+            .map_err(|error| error.to_string())?
+            {
+                large_scene.apply_pick(ray, &hit, matches!(phase, PointerPhase3d::Down))?;
+            }
+        }
         let Some(profile) = &self.interaction else {
             return Ok(hit);
         };
@@ -296,6 +315,8 @@ impl LightingEnvSession {
                     limits,
                 )
             })?;
+        } else if self.large_scene.is_some() && matches!(phase, PointerPhase3d::Down) && hit.hit {
+            self.step_large_scene(runtime, 0.0, CameraControlInput::default(), None, None)?;
         }
         Ok(hit)
     }

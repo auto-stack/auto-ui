@@ -44,6 +44,8 @@ struct GpuLitInstance {
 
 @group(0) @binding(0) var<uniform> scene: LightingEnvUniform;
 @group(0) @binding(1) var<storage, read> instances: array<GpuLitInstance>;
+@group(0) @binding(4) var<storage, read> clustered_lights: array<PointLightGpu>;
+@group(0) @binding(5) var<storage, read> cluster_grid: array<u32>;
 
 @group(1) @binding(0) var mesh_tex: texture_2d<f32>;
 @group(1) @binding(1) var mesh_sampler: sampler;
@@ -251,6 +253,7 @@ fn perturb_normal(
 fn shade_lit(
     n_in: vec3<f32>,
     world_pos: vec3<f32>,
+    frag_xy: vec2<f32>,
     base: vec3<f32>,
     alpha: f32,
     metallic_in: f32,
@@ -298,6 +301,37 @@ fn shade_lit(
         }
     }
 
+    // 3b. Clustered PointLights (W3-1)
+    let clustered_total = cluster_grid[3];
+    if clustered_total > 0u {
+        let tiles_x = max(cluster_grid[0], 1u);
+        let tiles_y = max(cluster_grid[1], 1u);
+        let slices_z = max(cluster_grid[2], 1u);
+        let vp_w = max(f32(cluster_grid[4]), 1.0);
+        let vp_h = max(f32(cluster_grid[5]), 1.0);
+        let c_far = max(bitcast<f32>(cluster_grid[7]), 1.0);
+        let tx = min(u32(max(frag_xy.x, 0.0) / vp_w * f32(tiles_x)), tiles_x - 1u);
+        let ty = min(u32(max(frag_xy.y, 0.0) / vp_h * f32(tiles_y)), tiles_y - 1u);
+        let d_eye = length(scene.eye_pos.xyz - world_pos);
+        let sz = min(u32(clamp(d_eye / c_far, 0.0, 0.999999) * f32(slices_z)), slices_z - 1u);
+        let cid = (sz * tiles_y + ty) * tiles_x + tx;
+        let entry_base = 8u + cid * 2u;
+        let list_offset = cluster_grid[entry_base];
+        let list_count = cluster_grid[entry_base + 1u];
+        for (var ci = 0u; ci < list_count; ci += 1u) {
+            let li = cluster_grid[list_offset + ci];
+            let pl = clustered_lights[li];
+            let to_l = pl.pos_dist.xyz - world_pos;
+            let d = length(to_l);
+            if d > 0.00001 {
+                let l = to_l / d;
+                let atten = distance_attenuation(d, pl.pos_dist.w, pl.extra.x);
+                let rad = pl.color_energy.rgb * (pl.color_energy.a * atten);
+                linear += eval_direct_brdf(base, metallic, a_squared, f0, n, v, nv, l, rad);
+            }
+        }
+    }
+
     // 4. SpotLights
     let sp_count = min(scene.counts.z, 8u);
     for (var i = 0u; i < sp_count; i += 1u) {
@@ -336,8 +370,8 @@ fn shade_lit(
         linear += (ibl_diff + ibl_spec) * scene.env_params.y;
     }
 
-    // If no directional/point/spot/hemi/env lights are active, keep soft default ambient so objects remain visible
-    if scene.counts.x == 0u && scene.counts.y == 0u && scene.counts.z == 0u && scene.counts.w == 0u && env_kind == 0u {
+    // If no directional/point/spot/hemi/env/clustered lights are active, keep soft default ambient so objects remain visible
+    if scene.counts.x == 0u && scene.counts.y == 0u && scene.counts.z == 0u && scene.counts.w == 0u && env_kind == 0u && clustered_total == 0u {
         linear += base * vec3<f32>(0.22, 0.24, 0.28);
     }
 
@@ -365,7 +399,7 @@ fn shade_lit(
 
 fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
     let n = safe_unit(in.normal) * select(-1.0, 1.0, front);
-    return shade_lit(n, in.world_pos, in.color.rgb * texel, in.color.a, in.pbr.x, in.pbr.y, in.emissive.rgb);
+    return shade_lit(n, in.world_pos, in.clip.xy, in.color.rgb * texel, in.color.a, in.pbr.x, in.pbr.y, in.emissive.rgb);
 }
 
 @fragment
@@ -414,7 +448,7 @@ fn fs_maps(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let base_em_sq = dot(emissive, emissive);
         emissive = select(emissive * ems, ems, base_em_sq <= 1e-6);
     }
-    let out_col = shade_lit(n, in.world_pos, base, alpha, metallic, roughness, emissive);
+    let out_col = shade_lit(n, in.world_pos, in.clip.xy, base, alpha, metallic, roughness, emissive);
     if (flags & 32u) != 0u {
         return vec4<f32>(mix(vec3<f32>(1.0), out_col.rgb, out_col.a), out_col.a);
     }

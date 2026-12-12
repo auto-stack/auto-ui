@@ -628,9 +628,14 @@ fn write_components(
             .as_deref()
             .map(|init| symbol(&owner.module, init, false).map(|(symbol, _)| symbol))
             .transpose()?;
+        let stores = owner
+            .imported_stores
+            .iter()
+            .map(|store| (&store.module, &store.name, &store.fields))
+            .collect::<Vec<_>>();
         writeln!(
             script,
-            "{}: {{ name: {}, init: {}, view: {}, focus: {}, contextHandler: {}, viewportHandler: {}, handlers: {{",
+            "{}: {{ name: {}, init: {}, view: {}, focus: {}, contextHandler: {}, viewportHandler: {}, stores: {}, handlers: {{",
             runtime.node,
             quoted(&owner.name),
             init.as_deref().unwrap_or("null"),
@@ -641,6 +646,7 @@ fn write_components(
                 .viewport_handler
                 .as_deref()
                 .map_or_else(|| "null".into(), quoted),
+            serde_json::to_string(&stores).unwrap(),
         )
         .unwrap();
         for handler in &runtime.handlers {

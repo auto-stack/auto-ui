@@ -118,6 +118,22 @@ impl ScreenRay {
         }
         Ok(Some(ray))
     }
+
+    pub fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
+    pub fn direction(&self) -> Vec3 {
+        self.direction
+    }
+
+    pub fn near(&self) -> f32 {
+        self.near
+    }
+
+    pub fn far(&self) -> f32 {
+        self.far
+    }
 }
 
 /// Local-space geometry and bounds shared by all instances of one mesh.

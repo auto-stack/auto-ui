@@ -43,9 +43,34 @@ pub struct PostFxDef {
     pub bloom_threshold: f32,
     pub bloom_strength: f32,
     pub bloom_radius: f32,
+    pub ssao_enabled: bool,
+    pub ssao_radius: f32,
+    pub ssao_intensity: f32,
+    pub dof_enabled: bool,
+    pub dof_focus_distance: f32,
+    pub dof_focus_range: f32,
+    pub dof_bokeh_radius: f32,
 }
 
 impl PostFxDef {
+    pub fn passthrough() -> Self {
+        Self {
+            tonemapping: ToneMapping::None,
+            exposure: 1.0,
+            bloom_enabled: false,
+            bloom_threshold: 1.0,
+            bloom_strength: 0.0,
+            bloom_radius: 0.5,
+            ssao_enabled: false,
+            ssao_radius: 0.65,
+            ssao_intensity: 1.2,
+            dof_enabled: false,
+            dof_focus_distance: 10.0,
+            dof_focus_range: 6.0,
+            dof_bokeh_radius: 2.5,
+        }
+    }
+
     pub fn admit(
         tonemapping: &str,
         exposure: f32,
@@ -75,7 +100,47 @@ impl PostFxDef {
             bloom_threshold,
             bloom_strength,
             bloom_radius,
+            ssao_enabled: false,
+            ssao_radius: 0.65,
+            ssao_intensity: 1.2,
+            dof_enabled: false,
+            dof_focus_distance: 10.0,
+            dof_focus_range: 6.0,
+            dof_bokeh_radius: 2.5,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_ssao_dof(
+        mut self,
+        ssao_enabled: bool,
+        ssao_radius: f32,
+        ssao_intensity: f32,
+        dof_enabled: bool,
+        dof_focus_distance: f32,
+        dof_focus_range: f32,
+        dof_bokeh_radius: f32,
+    ) -> Result<Self, LightingEnvError> {
+        if ![
+            ssao_radius,
+            ssao_intensity,
+            dof_focus_distance,
+            dof_focus_range,
+            dof_bokeh_radius,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+        {
+            return Err(LightingEnvError::Invalid("postfxAdvanced3d fields must be finite"));
+        }
+        self.ssao_enabled = ssao_enabled;
+        self.ssao_radius = ssao_radius.clamp(0.05, 8.0);
+        self.ssao_intensity = ssao_intensity.clamp(0.0, 4.0);
+        self.dof_enabled = dof_enabled;
+        self.dof_focus_distance = dof_focus_distance.clamp(0.2, 200.0);
+        self.dof_focus_range = dof_focus_range.clamp(0.2, 100.0);
+        self.dof_bokeh_radius = dof_bokeh_radius.clamp(0.0, 8.0);
+        Ok(self)
     }
 }
 
@@ -96,6 +161,8 @@ pub(super) struct PostFxGpu {
     sampler: wgpu::Sampler,
     uniform_buf: wgpu::Buffer,
     hdr_target: Option<(u32, u32, wgpu::Texture, wgpu::TextureView, u64)>,
+    depth_copy_target: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
+    dummy_depth_view: wgpu::TextureView,
     bloom_mips: Vec<MipLevel>,
 }
 
@@ -123,6 +190,17 @@ impl PostFxGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let dummy_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agp3d postfx dummy depth"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let dummy_depth_view = dummy_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agp3d postfx bgl"),
             entries: &[
@@ -132,7 +210,7 @@ impl PostFxGpu {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(32),
+                        min_binding_size: wgpu::BufferSize::new(64),
                     },
                     count: None,
                 },
@@ -160,6 +238,16 @@ impl PostFxGpu {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -236,6 +324,8 @@ impl PostFxGpu {
             sampler,
             uniform_buf,
             hdr_target: None,
+            depth_copy_target: None,
+            dummy_depth_view,
             bloom_mips: Vec::new(),
         })
     }
@@ -265,7 +355,9 @@ impl PostFxGpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: HDR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -302,18 +394,39 @@ impl PostFxGpu {
                 mh = (mh / 2).max(1);
             }
         }
+        let needs_depth_copy = !matches!(&self.depth_copy_target, Some((dw, dh, _, _)) if *dw == w && *dh == h);
+        if needs_depth_copy {
+            let dtex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("agp3d postfx depth copy"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let dview = dtex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.depth_copy_target = Some((w, h, dtex, dview));
+        }
     }
 
     pub(super) fn hdr_view(&self) -> Option<&wgpu::TextureView> {
         self.hdr_target.as_ref().map(|t| &t.3)
     }
 
+    pub(super) fn hdr_texture(&self) -> Option<&wgpu::Texture> {
+        self.hdr_target.as_ref().map(|t| &t.2)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         present_view: &wgpu::TextureView,
+        depth_tex: Option<&wgpu::Texture>,
         postfx: &PostFxDef,
         uploads: &UploadCounters,
     ) -> u32 {
@@ -322,6 +435,23 @@ impl PostFxGpu {
         };
         if self.bloom_mips.len() < BLOOM_MIPS {
             return 0;
+        }
+        let mut depth_view_for_comp = &self.dummy_depth_view;
+        if postfx.ssao_enabled || postfx.dof_enabled {
+            if let (Some(src_depth), Some((_, _, dst_depth, dst_view))) =
+                (depth_tex, &self.depth_copy_target)
+            {
+                encoder.copy_texture_to_texture(
+                    src_depth.as_image_copy(),
+                    dst_depth.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: (*hdr_w).max(1),
+                        height: (*hdr_h).max(1),
+                        depth_or_array_layers: 1,
+                    },
+                );
+                depth_view_for_comp = dst_view;
+            }
         }
         let mut uniforms = vec![0u8; (UNIFORM_SLOT_STRIDE as usize) * MAX_UNIFORM_SLOTS];
         let write_slot = |buf: &mut [u8], slot: usize, tw: u32, th: u32| {
@@ -335,13 +465,21 @@ impl PostFxGpu {
                 postfx.bloom_radius,
                 1.0 / (tw.max(1) as f32),
                 1.0 / (th.max(1) as f32),
+                if postfx.ssao_enabled { 1.0 } else { 0.0 },
+                postfx.ssao_radius,
+                postfx.ssao_intensity,
+                *hdr_w as f32,
+                if postfx.dof_enabled { 1.0 } else { 0.0 },
+                postfx.dof_focus_distance,
+                postfx.dof_focus_range,
+                postfx.dof_bokeh_radius,
             ];
             for (idx, w) in words.iter().enumerate() {
                 buf[base + idx * 4..base + idx * 4 + 4].copy_from_slice(&w.to_le_bytes());
             }
         };
 
-        let make_bg = |src: &wgpu::TextureView, bloom: &wgpu::TextureView| {
+        let make_bg = |src: &wgpu::TextureView, bloom: &wgpu::TextureView, dview: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agp3d postfx bg"),
                 layout: &self.layout,
@@ -351,7 +489,7 @@ impl PostFxGpu {
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &self.uniform_buf,
                             offset: 0,
-                            size: wgpu::BufferSize::new(32),
+                            size: wgpu::BufferSize::new(64),
                         }),
                     },
                     wgpu::BindGroupEntry {
@@ -365,6 +503,10 @@ impl PostFxGpu {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(dview),
                     },
                 ],
             })
@@ -389,7 +531,7 @@ impl PostFxGpu {
         uploads.record(uniforms.len() as u64);
 
         if postfx.bloom_enabled {
-            let pre_bg = make_bg(hdr_view, hdr_view);
+            let pre_bg = make_bg(hdr_view, hdr_view, &self.dummy_depth_view);
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("agp3d bloom prefilter"),
@@ -412,7 +554,7 @@ impl PostFxGpu {
                 draws += 1;
             }
             for i in 0..(BLOOM_MIPS - 1) {
-                let bg = make_bg(&self.bloom_mips[i].view, &self.bloom_mips[i].view);
+                let bg = make_bg(&self.bloom_mips[i].view, &self.bloom_mips[i].view, &self.dummy_depth_view);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("agp3d bloom down"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -434,7 +576,7 @@ impl PostFxGpu {
                 draws += 1;
             }
             for (k, i) in (1..BLOOM_MIPS).rev().enumerate() {
-                let bg = make_bg(&self.bloom_mips[i].view, &self.bloom_mips[i].view);
+                let bg = make_bg(&self.bloom_mips[i].view, &self.bloom_mips[i].view, &self.dummy_depth_view);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("agp3d bloom up"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -457,7 +599,7 @@ impl PostFxGpu {
             }
         }
 
-        let comp_bg = make_bg(hdr_view, &self.bloom_mips[0].view);
+        let comp_bg = make_bg(hdr_view, &self.bloom_mips[0].view, depth_view_for_comp);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("agp3d postfx composite"),
