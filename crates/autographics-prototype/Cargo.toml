@@ -25,6 +25,7 @@ winit = "0.30.13"
 # --- Bounded selections (decisions recorded in research/support-profile.md) ---
 glam = "0.34"      # math: f32-first, matches the samples' Transform idioms
 rapier3d = { version = "=0.36.1", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
+rapier2d = { version = "=0.36.1", default-features = false, features = ["dim2", "f32", "std", "enhanced-determinism"] }
 image = { version = "0.25", default-features = false, features = ["png"] } # keyframe capture
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] } # probes and lazy tile chunks

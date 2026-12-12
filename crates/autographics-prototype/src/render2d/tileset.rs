@@ -112,6 +112,12 @@ pub struct TileDef {
     #[serde(default)]
     pub solid: bool,
     #[serde(default)]
+    pub collider_height: f32,
+    #[serde(default)]
+    pub bump: Option<super::autobump::BumpShape>,
+    #[serde(default)]
+    pub bump_locked: bool,
+    #[serde(default)]
     pub elevation: i8,
     #[serde(default)]
     pub y_sort_origin: f32,
