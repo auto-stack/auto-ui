@@ -59,7 +59,7 @@ pub fn create_book(title str, author str) Book {
     nextid = nextid + 1
     let book = Book {
         id: id,
-        title: title.clone(),
+        title: title,
         author: author,
         chapter_count: 3,
         word_count: 9000,

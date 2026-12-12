@@ -61,7 +61,7 @@ pub fn find_note(id int) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }
@@ -94,7 +94,7 @@ pub fn create_note(title str, body str, folder str) Note {
         body: note.body.clone(),
         time: note.time.clone(),
         pinned: note.pinned,
-        tags: clone_tags(note.tags),
+        tags: note.tags.clone(),
         folder: note.folder.clone(),
     })
     for n in notes {
@@ -104,7 +104,7 @@ pub fn create_note(title str, body str, folder str) Note {
             body: n.body.clone(),
             time: n.time.clone(),
             pinned: n.pinned,
-            tags: clone_tags(n.tags),
+            tags: n.tags.clone(),
             folder: n.folder.clone(),
         })
     }
@@ -124,7 +124,7 @@ pub fn update_note(id int, title str, body str) ?Note {
                 body: body,
                 time: "Just now",
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             }
             new_notes.push(Note {
@@ -133,7 +133,7 @@ pub fn update_note(id int, title str, body str) ?Note {
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: updated.tags.clone(),
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -144,7 +144,7 @@ pub fn update_note(id int, title str, body str) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }
@@ -165,7 +165,7 @@ pub fn delete_note(id int) bool {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         } else {
@@ -188,7 +188,7 @@ pub fn toggle_pin(id int) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: !note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             }
             new_notes.push(Note {
@@ -197,7 +197,7 @@ pub fn toggle_pin(id int) ?Note {
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: updated.tags.clone(),
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -208,7 +208,7 @@ pub fn toggle_pin(id int) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }
@@ -238,7 +238,7 @@ pub fn update_tags(id int, tags []str) ?Note {
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: updated.tags.clone(),
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -249,7 +249,7 @@ pub fn update_tags(id int, tags []str) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }
@@ -260,18 +260,18 @@ pub fn update_tags(id int, tags []str) ?Note {
 
 /// Search notes by title + body
 pub fn search_notes(query str) []Note {
-    let query_lower str = query.to_lower()
+    let query_lower str = query.lower()
     var results List<Note> = List<Note>.new([])
 
     for note in notes {
-        if note.title.to_lower().contains(query_lower) || note.body.to_lower().contains(query_lower) {
+        if note.title.lower().contains(query_lower) || note.body.lower().contains(query_lower) {
             results.push(Note {
                 id: note.id,
                 title: note.title.clone(),
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }
@@ -316,7 +316,7 @@ pub fn notes_by_folder(folder str) []Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }
@@ -336,7 +336,7 @@ pub fn move_note(id int, folder str) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: folder,
             }
             new_notes.push(Note {
@@ -345,7 +345,7 @@ pub fn move_note(id int, folder str) ?Note {
                 body: updated.body.clone(),
                 time: updated.time.clone(),
                 pinned: updated.pinned,
-                tags: clone_tags(updated.tags),
+                tags: updated.tags.clone(),
                 folder: updated.folder.clone(),
             })
             found = Some(updated)
@@ -356,7 +356,7 @@ pub fn move_note(id int, folder str) ?Note {
                 body: note.body.clone(),
                 time: note.time.clone(),
                 pinned: note.pinned,
-                tags: clone_tags(note.tags),
+                tags: note.tags.clone(),
                 folder: note.folder.clone(),
             })
         }

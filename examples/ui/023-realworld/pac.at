@@ -5,6 +5,7 @@ render: "vue"
 title: "RealWorld"
 title_zh: "RealWorld"
 api: "rust"
+desktop_api: "av"
 front_port: 3023
 back_port: 8023
 
