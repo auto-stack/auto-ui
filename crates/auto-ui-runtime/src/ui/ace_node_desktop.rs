@@ -306,11 +306,17 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
     }
     auto_lang_ace_host::install().map_err(|e| format!("ace host install: {e}"))?;
     let root = stable_ui980_root();
+    // Both registration paths verify the exact source against the host ABI.
+    let source = UI980_PROVIDER_SOURCE.replacen(
+        "target=x86_64-pc-windows-msvc",
+        &format!("target={}", ace_abi::rust_provider::host_rust_target()),
+        1,
+    );
     let path = match std::env::var("ACE_NODE_DESKTOP_PREPARED_RUSTC") {
         Ok(rustc) => auto_lang_ace_host::register_prepared_source_provider(
             UI980_PROVIDER_NAME,
             &root,
-            UI980_PROVIDER_SOURCE,
+            &source,
             &rustc,
         )?,
         Err(std::env::VarError::NotPresent) => {
@@ -330,7 +336,7 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
             auto_lang_ace_host::register_source_provider(
                 UI980_PROVIDER_NAME,
                 &root,
-                UI980_PROVIDER_SOURCE,
+                &source,
             )?
         }
         Err(error) => return Err(error.to_string()),
