@@ -7,6 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, ImageData};
+use agp::gameplay2d::{
+    check_warp, load_verified, save_atomic, AStarGrid2d, Container, CraftRecipe, CraftingBook,
+    DialogueEffect, DialogueSession, DialogueTree, ItemDef, ItemQuality, ItemRegistry, ItemStack,
+    MachineInstance, NpcAgent, SaveV2Payload, WarpPortal, WorldClock,
+};
 use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, ElevationState,
     PhysicsWorld2d,
@@ -195,6 +200,28 @@ pub struct Game2dProjectDoc {
     pub anim_clips: BTreeMap<String, AnimClipDef>,
     #[serde(default)]
     pub paper_doll: Option<PaperDollRig>,
+    #[serde(default)]
+    pub nav_enabled: bool,
+    #[serde(default)]
+    pub initial_map: Option<String>,
+    #[serde(default)]
+    pub items: Vec<ItemDef>,
+    #[serde(default)]
+    pub recipes: Vec<CraftRecipe>,
+    #[serde(default)]
+    pub initial_inventory: Vec<ItemStack>,
+    #[serde(default)]
+    pub initial_gold: u64,
+    #[serde(default)]
+    pub warps: Vec<WarpPortal>,
+    #[serde(default)]
+    pub npcs: Vec<NpcAgent>,
+    #[serde(default)]
+    pub dialogues: BTreeMap<String, DialogueTree>,
+    #[serde(default)]
+    pub clock_start: Option<WorldClock>,
+    #[serde(default)]
+    pub machines: Vec<MachineInstance>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -245,6 +272,52 @@ pub enum Game2dAction {
         #[serde(default = "default_white3")]
         color: [f32; 3],
     },
+    AdvanceClock {
+        minutes: u32,
+    },
+    StepNpcs {
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    PickupItem {
+        item_id: String,
+        count: u32,
+        #[serde(default)]
+        quality: ItemQuality,
+    },
+    Craft {
+        recipe_id: String,
+    },
+    ShipItem {
+        item_id: String,
+        count: u32,
+    },
+    SortInventory,
+    StartMachine {
+        id: String,
+        output_id: String,
+        output_count: u32,
+        duration_minutes: u32,
+    },
+    CollectMachine {
+        id: String,
+    },
+    SleepAndSave {
+        save_file: String,
+        #[serde(default)]
+        weather_seed: u64,
+    },
+    VerifySave {
+        save_file: String,
+    },
+    StartDialogue {
+        npc_id: String,
+    },
+    ChooseDialogue {
+        choice: usize,
+    },
+    CheckWarp,
     Capture {
         label: String,
     },
@@ -278,6 +351,15 @@ pub struct Game2dReport {
     pub camera_rect: [f32; 4],
     pub ambient_rgb: [f32; 3],
     pub paper_doll_layers_drawn: usize,
+    pub clock_text: String,
+    pub gold: u64,
+    pub current_map: String,
+    pub inventory_counts: BTreeMap<String, u32>,
+    pub npc_positions: BTreeMap<String, [f32; 2]>,
+    pub npc_paths_len: BTreeMap<String, usize>,
+    pub dialogue_flags: Vec<String>,
+    pub machines_ready: Vec<String>,
+    pub save_verified: bool,
 }
 
 struct DropRuntime {
@@ -319,6 +401,21 @@ pub struct Window2dSession {
     pub anim_notifies: Vec<AnimNotifyEvent>,
     player_hit_flash: Option<(f32, [f32; 3])>,
     paper_doll_layers_drawn: usize,
+    pub current_map: String,
+    pub nav_grids: BTreeMap<String, AStarGrid2d>,
+    pub item_registry: ItemRegistry,
+    pub crafting_book: CraftingBook,
+    pub backpack: Container,
+    pub shipping_bin: Container,
+    pub clock: WorldClock,
+    pub gold: u64,
+    pub warps: Vec<WarpPortal>,
+    pub npcs: Vec<NpcAgent>,
+    pub dialogues: BTreeMap<String, DialogueTree>,
+    pub active_dialogue: Option<DialogueSession>,
+    pub dialogue_flags: BTreeSet<String>,
+    pub machines: Vec<MachineInstance>,
+    pub save_verified: bool,
     renderer: Option<TileMapV2Renderer>,
     fx_pipeline: Option<SpriteFxPipeline>,
     lighting_pass: Option<Lighting2dPass>,
@@ -567,6 +664,28 @@ impl Window2dSession {
             Some(g)
         };
 
+        let current_map = doc.initial_map.unwrap_or_else(|| "main".to_string());
+        let mut nav_grids = BTreeMap::new();
+        if doc.nav_enabled || !doc.npcs.is_empty() {
+            let grid_min = [min_cx.min(0), min_cy.min(0)];
+            let grid_max = [max_cx.max(min_cx + 1), max_cy.max(min_cy + 1)];
+            let grid = AStarGrid2d::from_tilemap_v2(&map, grid_min, grid_max, false);
+            nav_grids.insert(current_map.clone(), grid);
+        }
+        let mut item_registry = ItemRegistry::new();
+        for def in doc.items {
+            item_registry.register(def);
+        }
+        let mut crafting_book = CraftingBook::new();
+        for rec in doc.recipes {
+            crafting_book.add_recipe(rec);
+        }
+        let mut backpack = Container::new_backpack();
+        for st in doc.initial_inventory {
+            backpack.add_item(&st.item_id, st.count, st.quality, &item_registry);
+        }
+        let clock = doc.clock_start.unwrap_or_default();
+
         Ok(Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -598,6 +717,21 @@ impl Window2dSession {
             anim_notifies: Vec::new(),
             player_hit_flash: None,
             paper_doll_layers_drawn: 0,
+            current_map,
+            nav_grids,
+            item_registry,
+            crafting_book,
+            backpack,
+            shipping_bin: Container::new_shipping_bin(),
+            clock,
+            gold: doc.initial_gold,
+            warps: doc.warps,
+            npcs: doc.npcs,
+            dialogues: doc.dialogues,
+            active_dialogue: None,
+            dialogue_flags: BTreeSet::new(),
+            machines: doc.machines,
+            save_verified: false,
             renderer: None,
             fx_pipeline: None,
             lighting_pass: None,
@@ -734,6 +868,19 @@ impl Window2dSession {
                 flip_x: false,
                 color: [1.0; 4],
             });
+        }
+        for npc in &self.npcs {
+            if npc.map_id == self.current_map {
+                ents.push(TileMapV2Entity {
+                    atlas: npc.atlas.clone(),
+                    rect: npc.rect,
+                    world_pos: [npc.pos[0], npc.pos[1] - npc.size[1] * 0.45],
+                    size: npc.size,
+                    foot_y: npc.pos[1],
+                    flip_x: false,
+                    color: [1.0; 4],
+                });
+            }
         }
         ents
     }
@@ -977,6 +1124,159 @@ impl Window2dSession {
                         self.player_hit_flash = None;
                     }
                 }
+                Game2dAction::AdvanceClock { minutes } => {
+                    self.clock.advance_minutes(*minutes);
+                    for m in &mut self.machines {
+                        m.tick_minutes(*minutes);
+                    }
+                    if self.lighting_enabled {
+                        let mut cm = CanvasModulate::from_time_of_day(self.clock.time_of_day_01());
+                        cm.enabled = true;
+                        self.modulate = cm;
+                    }
+                }
+                Game2dAction::StepNpcs { steps, dt } => {
+                    for _ in 0..*steps {
+                        for npc in &mut self.npcs {
+                            npc.step_schedule(&self.clock, &self.nav_grids, *dt);
+                        }
+                    }
+                }
+                Game2dAction::PickupItem {
+                    item_id,
+                    count,
+                    quality,
+                } => {
+                    self.backpack
+                        .add_item(item_id, *count, *quality, &self.item_registry);
+                }
+                Game2dAction::Craft { recipe_id } => {
+                    self.crafting_book
+                        .craft(recipe_id, &mut self.backpack, &self.item_registry)?;
+                }
+                Game2dAction::ShipItem { item_id, count } => {
+                    let removed = self.backpack.remove_item(item_id, *count);
+                    if removed > 0 {
+                        self.shipping_bin.add_item(
+                            item_id,
+                            removed,
+                            ItemQuality::Normal,
+                            &self.item_registry,
+                        );
+                    }
+                }
+                Game2dAction::SortInventory => {
+                    self.backpack.sort(&self.item_registry);
+                }
+                Game2dAction::StartMachine {
+                    id,
+                    output_id,
+                    output_count,
+                    duration_minutes,
+                } => {
+                    if let Some(m) = self.machines.iter_mut().find(|m| m.id == *id) {
+                        m.start_processing(output_id.clone(), *output_count, *duration_minutes);
+                    }
+                }
+                Game2dAction::CollectMachine { id } => {
+                    if let Some(m) = self.machines.iter_mut().find(|m| m.id == *id) {
+                        m.collect_ready(&mut self.backpack, &self.item_registry)?;
+                    }
+                }
+                Game2dAction::SleepAndSave {
+                    save_file,
+                    weather_seed,
+                } => {
+                    if !is_safe_relative(save_file) {
+                        return Err(format!("game2d.save: unsafe path {save_file:?}"));
+                    }
+                    self.gold += self.shipping_bin.settle_shipping_bin(&self.item_registry);
+                    let slept = self.clock.sleep_to_next_day(*weather_seed);
+                    for m in &mut self.machines {
+                        m.tick_minutes(slept);
+                    }
+                    let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                    let payload = SaveV2Payload {
+                        clock: self.clock.clone(),
+                        gold: self.gold,
+                        current_map: self.current_map.clone(),
+                        player_pos: ppos,
+                        backpack: self.backpack.clone(),
+                        shipping_bin: self.shipping_bin.clone(),
+                        machines: self.machines.clone(),
+                        dialogue_flags: self.dialogue_flags.clone(),
+                        npc_friendship: self
+                            .npcs
+                            .iter()
+                            .map(|n| (n.id.clone(), n.friendship))
+                            .collect(),
+                        npc_positions: self
+                            .npcs
+                            .iter()
+                            .map(|n| (n.id.clone(), n.pos))
+                            .collect(),
+                    };
+                    let save_path = resolve_safe_relative(out_dir, save_file)?;
+                    save_atomic(&save_path, &payload)?;
+                }
+                Game2dAction::VerifySave { save_file } => {
+                    if !is_safe_relative(save_file) {
+                        return Err(format!("game2d.save: unsafe path {save_file:?}"));
+                    }
+                    let save_path = resolve_safe_relative(out_dir, save_file)?;
+                    let loaded = load_verified(&save_path)?;
+                    self.save_verified = loaded.gold == self.gold;
+                }
+                Game2dAction::StartDialogue { npc_id } => {
+                    let tree = self
+                        .dialogues
+                        .get(npc_id)
+                        .cloned()
+                        .ok_or_else(|| format!("game2d.dialogue: unknown npc {npc_id:?}"))?;
+                    self.active_dialogue = Some(DialogueSession::start(npc_id.clone(), tree));
+                }
+                Game2dAction::ChooseDialogue { choice } => {
+                    let Some(mut sess) = self.active_dialogue.take() else {
+                        return Err("game2d.dialogue: no active dialogue".into());
+                    };
+                    let effects = sess.choose(*choice, &mut self.dialogue_flags)?;
+                    for eff in effects {
+                        match eff {
+                            DialogueEffect::SetFlag { flag } => {
+                                self.dialogue_flags.insert(flag);
+                            }
+                            DialogueEffect::FriendshipDelta { delta } => {
+                                if let Some(npc) = self.npcs.iter_mut().find(|n| n.id == sess.npc_id)
+                                {
+                                    npc.friendship += delta;
+                                }
+                            }
+                            DialogueEffect::GiveItem { item_id, count } => {
+                                self.backpack.add_item(
+                                    &item_id,
+                                    count,
+                                    ItemQuality::Normal,
+                                    &self.item_registry,
+                                );
+                            }
+                        }
+                    }
+                    if sess.active {
+                        self.active_dialogue = Some(sess);
+                    }
+                }
+                Game2dAction::CheckWarp => {
+                    if let Some(ppos) = self.physics.body_pos(self.player_body) {
+                        if let Some(w) = check_warp(&self.warps, &self.current_map, ppos).cloned() {
+                            self.current_map = w.to_map;
+                            self.physics.set_body_pos(self.player_body, w.target_pos)?;
+                            if self.camera_fx_enabled {
+                                self.camera2d.snap_to(w.target_pos);
+                                self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+                            }
+                        }
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -1008,6 +1308,19 @@ impl Window2dSession {
             self.cam.width,
             self.cam.height,
         ];
+        let npc_positions: BTreeMap<String, [f32; 2]> =
+            self.npcs.iter().map(|n| (n.id.clone(), n.pos)).collect();
+        let npc_paths_len: BTreeMap<String, usize> = self
+            .npcs
+            .iter()
+            .map(|n| (n.id.clone(), n.current_path.len()))
+            .collect();
+        let machines_ready: Vec<String> = self
+            .machines
+            .iter()
+            .filter(|m| m.ready)
+            .map(|m| m.id.clone())
+            .collect();
         Ok(Game2dReport {
             title: self.title.clone(),
             raw_solid_tiles: self.raw_solid_tiles,
@@ -1024,6 +1337,15 @@ impl Window2dSession {
             camera_rect,
             ambient_rgb: self.modulate.ambient,
             paper_doll_layers_drawn: self.paper_doll_layers_drawn,
+            clock_text: self.clock.formatted_time(),
+            gold: self.gold,
+            current_map: self.current_map.clone(),
+            inventory_counts: self.backpack.item_totals(),
+            npc_positions,
+            npc_paths_len,
+            dialogue_flags: self.dialogue_flags.iter().cloned().collect(),
+            machines_ready,
+            save_verified: self.save_verified,
         })
     }
 }
@@ -1220,6 +1542,106 @@ mod tests {
         assert_eq!(report.paper_doll_layers_drawn, 2);
         assert!(report.anim_notifies.iter().any(|e| e.event == "hoe_strike"));
         assert!(report.active_particles > 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_astar_npcs_craft_ship_sleep_and_save_v2() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_2b_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[180, 180, 180, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16], "props": {"nav_cost": 1.0}},
+                    {"id": 2, "name": "wall", "atlas": "a", "rect": [16, 0, 16, 16], "solid": true}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut cells = Vec::new();
+        for y in 0..5 {
+            for x in 0..7 {
+                let tid = if x == 3 && y >= 2 { 2 } else { 1 };
+                cells.push(serde_json::json!({"x": x, "y": y, "tile_id": tid}));
+            }
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/1",
+                "title": "win2d_2b_test",
+                "tilemap": "map.json",
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 7.0, "height": 5.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 1.5], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0},
+                "nav_enabled": true,
+                "initial_gold": 50,
+                "items": [
+                    {"id": "rice", "name": "Rice", "max_stack": 99, "sell_price": 40},
+                    {"id": "onigiri", "name": "Onigiri", "max_stack": 99, "sell_price": 120}
+                ],
+                "recipes": [
+                    {"id": "make_onigiri", "output_id": "onigiri", "output_count": 1, "ingredients": [{"item_id": "rice", "count": 2}]}
+                ],
+                "npcs": [
+                    {"id": "elder", "name": "Elder", "atlas": "a", "rect": [0, 0, 16, 16], "map_id": "main", "pos": [1.5, 3.5], "speed": 4.0, "schedule": [{"start_minute": 360, "map_id": "main", "target_cell": [5, 3]}]}
+                ],
+                "machines": [
+                    {"id": "mill", "map_id": "cottage", "pos": [2.0, 2.0]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepNpcs { steps: 60, dt: 0.05 },
+                    Game2dAction::PickupItem { item_id: "rice".into(), count: 3, quality: ItemQuality::Normal },
+                    Game2dAction::Craft { recipe_id: "make_onigiri".into() },
+                    Game2dAction::ShipItem { item_id: "onigiri".into(), count: 1 },
+                    Game2dAction::StartMachine { id: "mill".into(), output_id: "rice".into(), output_count: 2, duration_minutes: 120 },
+                    Game2dAction::SleepAndSave { save_file: "save_slot1.json".into(), weather_seed: 2 },
+                    Game2dAction::VerifySave { save_file: "save_slot1.json".into() },
+                    Game2dAction::Capture { label: "frame".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(report.gold, 170);
+        assert!(report.save_verified);
+        assert!(report.machines_ready.contains(&"mill".to_string()));
+        assert!(report.npc_positions["elder"][0] > 5.0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
