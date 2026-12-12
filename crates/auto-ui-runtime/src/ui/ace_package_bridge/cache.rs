@@ -269,11 +269,16 @@ pub(in crate::ui) fn resolve_cache_dir() -> Option<PathBuf> {
     Some(std::env::temp_dir().join("ace-widget-cache"))
 }
 
-/// Compiler scratch grows with the number of linked units. Keep several
-/// simultaneous large cold starts from peaking together. No host/UI thread
-/// waits here. File locks are released by the OS even if a client is killed.
+// Count source modules at the bridge boundary. Even four input modules can
+// expand to hundreds of compiled units. Leave small packages on the fast path.
+fn schedule_cold_compile(modules: usize, rq_client: bool) -> bool {
+    rq_client && modules >= 4
+}
+
+/// Avoid concurrent scratch peaks in cold RQ clients. The OS also releases
+/// the lock if a client exits in the middle of compilation.
 pub(super) fn cold_compile_permit(dir: &Path, units: usize) -> Option<std::fs::File> {
-    if units < 100 || std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_none() {
+    if !schedule_cold_compile(units, std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_some()) {
         return None;
     }
     acquire_compile_permit(dir, units, std::time::Duration::from_secs(3))
@@ -297,7 +302,7 @@ fn acquire_compile_permit(
         match file.try_lock() {
             Ok(()) => {
                 if cache_diag_enabled() {
-                    eprintln!("[rq-compile] pid={} units={units} wait_ms={}",
+                    eprintln!("[rq-compile] pid={} input_modules={units} wait_ms={}",
                         std::process::id(), start.elapsed().as_millis());
                 }
                 return Some(file);
@@ -1141,7 +1146,9 @@ mod tests {
         use std::time::Duration;
         let dir = TempCacheDir::new("rq-compile");
         let other = TempCacheDir::new("other");
-        assert!(cold_compile_permit(&dir.0, 1).is_none());
+        assert!(!schedule_cold_compile(3, true));
+        assert!(schedule_cold_compile(4, true));
+        assert!(!schedule_cold_compile(4, false));
         let first = acquire_compile_permit(&dir.0, 300, Duration::ZERO).unwrap();
         assert!(acquire_compile_permit(&dir.0, 300, Duration::ZERO).is_none());
         assert!(acquire_compile_permit(&other.0, 300, Duration::ZERO).is_some());
