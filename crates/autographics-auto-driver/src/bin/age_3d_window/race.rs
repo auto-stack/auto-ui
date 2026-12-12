@@ -129,6 +129,15 @@ pub(super) struct RaceDirector {
     post_finish_wait: f32,
 }
 
+/// Calibrated to match the observed Rapier `VehicleHandling::arcade_gt()` lap pace
+/// along hill-climb and hairpin stages so Easy is winnable and Normal is competitive.
+const AI_CAR_PERFORMANCE: CarPerformance = CarPerformance {
+    top_speed: 39.5,
+    accel: 7.8,
+    brake: 12.0,
+    lat_accel: 11.5,
+};
+
 impl RaceDirector {
     pub fn from_manifest(
         manifest: &RallyManifest,
@@ -156,7 +165,7 @@ impl RaceDirector {
                 RaceTrack::from_waypoints(&wps, default_hw).ok()
             })?;
 
-        let perf = CarPerformance::default();
+        let perf = AI_CAR_PERFORMANCE;
         let line = racing_line(&track, 1.5, 80);
         let profile_speeds = speed_profile(&track, &line, &perf);
 
@@ -413,8 +422,8 @@ impl RaceDirector {
                     }
                 }
                 let gap = (leader_prog - self.rivals[i].driver.progress()).clamp(0.0, track_len);
-                let rubber = if gap > 35.0 {
-                    ((gap - 35.0) / 200.0).min(0.04)
+                let rubber = if gap > 90.0 {
+                    ((gap - 90.0) / 300.0).min(0.015)
                 } else {
                     0.0
                 };

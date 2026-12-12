@@ -462,7 +462,7 @@ impl AiDriver {
         // 2. Pace scaling from difficulty, driver skill, draft, late push, and light rubber-band.
         let mut target_speed = base_profile_v
             * ctx.difficulty.pace_scale()
-            * (0.90 + 0.14 * skill)
+            * (0.83 + 0.22 * skill)
             * pace_noise
             * self.mistake_speed_scale;
 
