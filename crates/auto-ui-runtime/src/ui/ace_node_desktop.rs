@@ -6476,7 +6476,10 @@ impl NodeDesktopBridge {
         let overlay_dispatch = self.a2r_overlay.as_ref().is_some_and(|overlay| {
             overlay.has_handler(msg_name)
                 && match self.engine.as_ref() {
-                    Some(BridgeEngine::Package(engine)) => engine.allows_guest_message(msg_name),
+                    Some(BridgeEngine::Package(engine)) => {
+                        engine.allows_guest_message(msg_name)
+                            && (!engine.has_checked_view() || engine.projects_guest_state(identity))
+                    }
                     _ => true,
                 }
         });
@@ -6484,8 +6487,7 @@ impl NodeDesktopBridge {
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
         #[cfg(windows)]
-        let project_guest = overlay_dispatch
-            && matches!(self.engine.as_ref(), Some(BridgeEngine::Package(engine)) if engine.projects_guest_state(identity));
+        let project_guest = overlay_dispatch && package_checked;
         #[cfg(windows)]
         let guest_before = if project_guest {
             if matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.http_pending(identity)) {
@@ -9978,9 +9980,13 @@ widget App {
         var rows = []
         var count int = 0
     }
-    msg { Init, Add }
+    msg { Init, Add, Fetch }
     view { col { button "Add" { onclick: .Add } } }
     on {
+        .Fetch -> {
+            let number int = Http.get_json("auto:back:/api/inc?n=40")
+            .count = number
+        }
         .Init -> {
             .rows.push("seed")
             .count = .rows.len()
@@ -10003,6 +10009,7 @@ widget App {
         };
         let identity = &bridge.identities[0];
         let revision = engine.package_frame(identity).expect("frame").revision;
+        assert!(engine.uses_http());
         assert!(!engine.projects_guest_state(identity));
         assert!(engine.root_guest_action(identity, revision, 0).is_none());
         bridge.close_session().expect("close");

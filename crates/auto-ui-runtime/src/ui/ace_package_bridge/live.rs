@@ -121,6 +121,10 @@ impl LivePackage {
         })
     }
 
+    pub(super) fn has_root_init(&self) -> bool {
+        self.description.components[self.root].handler_msgs.iter().any(|msg| msg == "Init")
+    }
+
     pub(super) fn owns_imported_store(&self) -> bool {
         !self.description.components[self.root].imported_stores.is_empty()
     }
