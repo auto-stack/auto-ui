@@ -10,9 +10,10 @@ use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
 #[cfg(windows)]
-use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile};
+use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile, Wave3Module};
 use autographics_auto_driver::lighting_env_scene::{
-    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
+    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv, PreparedWave3,
+    Wave3SceneProfile,
 };
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
@@ -68,7 +69,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2|--large-scene|--compute-shader|--advanced-sim|--gaussian-splat] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\nwave2 projectile action: --launch-projectile BODY,SPEED\neffects actions: --effects-command JSON --effects-json PATH --send Restart\nlarge-scene actions: --large-scene-command JSON --large-scene-json PATH --send Restart\ngaussian-splat actions: --gaussian-splat-command JSON --gaussian-splat-json PATH --send Restart";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2|--large-scene|--compute-shader|--advanced-sim|--gaussian-splat|--wave3] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\nwave2 projectile action: --launch-projectile BODY,SPEED\neffects actions: --effects-command JSON --effects-json PATH --send Restart\nlarge-scene actions: --large-scene-command JSON --large-scene-json PATH --send Restart\ngaussian-splat actions: --gaussian-splat-command JSON --gaussian-splat-json PATH --send Restart\nwave3 actions: --wave3-json PATH [--large-scene-*|--compute-shader-*|--advanced-sim-*|--gaussian-splat-*]";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -87,7 +88,9 @@ fn run() -> Result<(), String> {
     let compute_shader = options.first().is_some_and(|arg| arg == "--compute-shader");
     let advanced_sim = options.first().is_some_and(|arg| arg == "--advanced-sim");
     let gaussian_splat = options.first().is_some_and(|arg| arg == "--gaussian-splat");
-    let wave2_profile = interaction || physics || effects || wave2 || large_scene || compute_shader || advanced_sim || gaussian_splat;
+    let wave3 = options.first().is_some_and(|arg| arg == "--wave3");
+    let wave3_family = wave3 || large_scene || compute_shader || advanced_sim || gaussian_splat;
+    let wave2_profile = interaction || physics || effects || wave2 || wave3_family;
     let options = &options
         [usize::from(pbr || clips || instancing || lighting_env || postfx || wave2_profile)..];
     enum BackendInput {
@@ -145,6 +148,7 @@ fn run() -> Result<(), String> {
     let mut compute_shader_json = None;
     let mut advanced_sim_json = None;
     let mut gaussian_splat_json = None;
+    let mut wave3_json = None;
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return Err(usage.into());
@@ -200,10 +204,10 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("effects.command: {error}"))?;
                 actions.push(Action::Effects(command));
             }
-            Some("--large-scene-json") if large_scene => {
+            Some("--large-scene-json") if large_scene || wave3 => {
                 large_scene_json = Some(PathBuf::from(value))
             }
-            Some("--large-scene-command") if large_scene => {
+            Some("--large-scene-command") if large_scene || wave3 => {
                 let raw = value
                     .to_str()
                     .ok_or("large_scene.command: argument must be UTF-8")?;
@@ -211,10 +215,10 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("large_scene.command: {error}"))?;
                 actions.push(Action::LargeScene(command));
             }
-            Some("--compute-shader-json") if compute_shader => {
+            Some("--compute-shader-json") if compute_shader || wave3 => {
                 compute_shader_json = Some(PathBuf::from(value))
             }
-            Some("--compute-shader-command") if compute_shader => {
+            Some("--compute-shader-command") if compute_shader || wave3 => {
                 let raw = value
                     .to_str()
                     .ok_or("compute_shader.command: argument must be UTF-8")?;
@@ -222,10 +226,10 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("compute_shader.command: {error}"))?;
                 actions.push(Action::ComputeShader(command));
             }
-            Some("--advanced-sim-json") if advanced_sim => {
+            Some("--advanced-sim-json") if advanced_sim || wave3 => {
                 advanced_sim_json = Some(PathBuf::from(value))
             }
-            Some("--advanced-sim-command") if advanced_sim => {
+            Some("--advanced-sim-command") if advanced_sim || wave3 => {
                 let raw = value
                     .to_str()
                     .ok_or("advanced_sim.command: argument must be UTF-8")?;
@@ -233,10 +237,10 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("advanced_sim.command: {error}"))?;
                 actions.push(Action::AdvancedSim(command));
             }
-            Some("--gaussian-splat-json") if gaussian_splat => {
+            Some("--gaussian-splat-json") if gaussian_splat || wave3 => {
                 gaussian_splat_json = Some(PathBuf::from(value))
             }
-            Some("--gaussian-splat-command") if gaussian_splat => {
+            Some("--gaussian-splat-command") if gaussian_splat || wave3 => {
                 let raw = value
                     .to_str()
                     .ok_or("gaussian_splat.command: argument must be UTF-8")?;
@@ -244,6 +248,7 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("gaussian_splat.command: {error}"))?;
                 actions.push(Action::GaussianSplat(command));
             }
+            Some("--wave3-json") if wave3 => wave3_json = Some(PathBuf::from(value)),
             Some("--interaction-json") if wave2_profile => {
                 interaction_json = Some(PathBuf::from(value))
             }
@@ -302,7 +307,9 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if gaussian_splat {
+        let label = if wave3 {
+            "wave3"
+        } else if gaussian_splat {
             "gaussian-splat"
         } else if advanced_sim {
             "advanced-sim"
@@ -326,19 +333,62 @@ fn run() -> Result<(), String> {
         let pixels = [480.0, 320.0];
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
+        let wave3_kind = if gaussian_splat {
+            Wave3SceneProfile::GaussianSplat
+        } else if advanced_sim {
+            Wave3SceneProfile::AdvancedSim
+        } else if compute_shader {
+            Wave3SceneProfile::ComputeShader
+        } else if large_scene {
+            Wave3SceneProfile::LargeScene
+        } else {
+            Wave3SceneProfile::Unified
+        };
+        #[cfg(windows)]
+        let prepared_wave3 = match &backend_input {
+            Some(module) if wave3_family => {
+                let module = match module {
+                    BackendInput::Ac {
+                        directory,
+                        prebuilt,
+                    } => Wave3Module::Ac {
+                        directory,
+                        prebuilt: *prebuilt,
+                        profile: wave3_kind,
+                    },
+                    BackendInput::A2r {
+                        directory,
+                        prebuilt,
+                    } => Wave3Module::A2r {
+                        directory,
+                        prebuilt: *prebuilt,
+                        profile: wave3_kind,
+                    },
+                };
+                Some(PreparedWave3::prepare_module(
+                    &modules,
+                    "main",
+                    tex_root.clone().unwrap_or_else(|| project.clone()),
+                    module,
+                    pixels,
+                    DEFAULT_EYE,
+                    default_vp,
+                )?)
+            }
+            None if wave3 => Some(PreparedWave3::prepare_av(
+                &modules,
+                "main",
+                tex_root.clone().unwrap_or_else(|| project.clone()),
+                Wave3SceneProfile::Unified,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            _ => None,
+        };
+        #[cfg(windows)]
         let prepared = match (&backend_input, postfx) {
-            (Some(_), _) if gaussian_splat => {
-                return Err("gaussian-splat supports AV backend in W3-4 (AC/A2R deferred to Wave 3 closing gate)".into());
-            }
-            (Some(_), _) if advanced_sim => {
-                return Err("advanced-sim supports AV backend in W3-3 (AC/A2R deferred to Wave 3 closing gate)".into());
-            }
-            (Some(_), _) if compute_shader => {
-                return Err("compute-shader supports AV backend in W3-2 (AC/A2R deferred to Wave 3 closing gate)".into());
-            }
-            (Some(_), _) if large_scene => {
-                return Err("large-scene supports AV backend in W3-1 (AC/A2R deferred to Wave 3 closing gate)".into());
-            }
+            (Some(_), _) if wave3_family => None,
             (Some(module), _) if wave2_profile => {
                 let profile = if interaction {
                     Wave2SceneProfile::InteractionCamera
@@ -498,25 +548,26 @@ fn run() -> Result<(), String> {
         let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
         let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
         #[cfg(windows)]
-        let mut scene = match prepared {
-            Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
-            None if gaussian_splat => LightingEnvSession::mount_gaussian_splat(
+        let mut scene = match (prepared_wave3, prepared) {
+            (Some(pw3), _) => pw3.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            (None, Some(prepared)) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            (None, None) if gaussian_splat => LightingEnvSession::mount_gaussian_splat(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if advanced_sim => LightingEnvSession::mount_advanced_sim(
+            (None, None) if advanced_sim => LightingEnvSession::mount_advanced_sim(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if compute_shader => LightingEnvSession::mount_compute_shader(
+            (None, None) if compute_shader => LightingEnvSession::mount_compute_shader(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if large_scene => LightingEnvSession::mount_large_scene(
+            (None, None) if large_scene => LightingEnvSession::mount_large_scene(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if wave2 => PreparedLightingEnv::prepare_wave2(
+            (None, None) if wave2 => PreparedLightingEnv::prepare_wave2(
                 &modules,
                 "main",
                 tex_root.unwrap_or_else(|| project.clone()),
@@ -525,19 +576,19 @@ fn run() -> Result<(), String> {
                 default_vp,
             )?
             .mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
-            None if physics => LightingEnvSession::mount_physics(
+            (None, None) if physics => LightingEnvSession::mount_physics(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if effects => LightingEnvSession::mount_effects(
+            (None, None) if effects => LightingEnvSession::mount_effects(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if interaction => LightingEnvSession::mount_interaction_camera(
+            (None, None) if interaction => LightingEnvSession::mount_interaction_camera(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
             )?,
-            None if postfx => LightingEnvSession::mount_materials_postfx(
+            (None, None) if postfx => LightingEnvSession::mount_materials_postfx(
                 &mut runtime,
                 &modules,
                 "main",
@@ -546,7 +597,7 @@ fn run() -> Result<(), String> {
                 DEFAULT_EYE,
                 default_vp,
             )?,
-            None => LightingEnvSession::mount(
+            (None, None) => LightingEnvSession::mount(
                 &mut runtime,
                 &modules,
                 "main",
@@ -556,7 +607,18 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if gaussian_splat {
+        let mut scene = if wave3 {
+            PreparedWave3::prepare_av(
+                &modules,
+                "main",
+                tex_root.unwrap_or_else(|| project.clone()),
+                Wave3SceneProfile::Unified,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?
+            .mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?
+        } else if gaussian_splat {
             LightingEnvSession::mount_gaussian_splat(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -719,6 +781,11 @@ fn run() -> Result<(), String> {
         }
         if let Some(path) = gaussian_splat_json {
             let witness = scene.gaussian_splat_witness()?;
+            fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(path) = wave3_json {
+            let witness = scene.wave3_witness()?;
             fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
         }
@@ -990,6 +1057,7 @@ fn finish_w1_scene_player(
         "compute-shader" => " profile=age3d.compute-custom-wgsl.v1",
         "advanced-sim" => " profile=age3d.advanced-sim-render.v1",
         "gaussian-splat" => " profile=age3d.gaussian-splat.v1",
+        "wave3" => " profile=age3d.wave3.v1",
         _ => "",
     };
     if let Some(sha) = module_sha {

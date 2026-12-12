@@ -578,7 +578,7 @@ impl A2rAssetModule {
             Vec::new()
         };
         let camera_refs: Vec<&str> = camera_owned.iter().map(String::as_str).collect();
-        let assembled = if profile == AssetProfile::Wave2 {
+        let assembled = if profile.is_wave2_or_3() {
             ace_a2x_rust::assemble_wave2_event_program_module(&program, &source_sha, &input_hash)
         } else {
             ace_a2x_rust::assemble_event_program_module_with_exports(
@@ -636,12 +636,12 @@ impl A2rAssetModule {
                     kind: e.kind.as_str().to_string(),
                     msg: e.msg.clone(),
                     params: e.params.clone(),
-                    result: if profile == AssetProfile::Wave2 {
+                    result: if profile.is_wave2_or_3() {
                         e.result.clone()
                     } else {
                         Vec::new()
                     },
-                    payload: if profile == AssetProfile::Wave2 {
+                    payload: if profile.is_wave2_or_3() {
                         e.payload.clone()
                     } else {
                         Vec::new()
@@ -735,7 +735,7 @@ impl A2rAssetModule {
         if receipt.abi != MODULE_ABI {
             return Err(format!("a2r.module.mismatch: abi `{}`", receipt.abi));
         }
-        if profile == AssetProfile::Wave2 {
+        if profile.is_wave2_or_3() {
             validate_wave2_receipt(&receipt, &sources, entry)?;
         }
         let bytes =
@@ -781,7 +781,7 @@ impl A2rAssetModule {
                 return Err("a2r.module.mismatch: prebuilt A2R asset manifest does not match the module".into());
             }
             Some(manifest)
-        } else if profile == AssetProfile::Wave2 {
+        } else if profile.is_wave2_or_3() {
             return Err("a2r.module.mismatch: missing Wave 2 asset manifest".into());
         } else {
             None
@@ -805,7 +805,7 @@ impl A2rAssetModule {
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
         .description;
-        if profile == AssetProfile::Wave2 {
+        if profile.is_wave2_or_3() {
             let view = description
                 .components
                 .iter()
@@ -1117,7 +1117,7 @@ impl A2rAssetGuest {
             }
         }
         let mut animated_paths = BTreeSet::new();
-        if module.profile == AssetProfile::Wave2 {
+        if module.profile.is_wave2_or_3() {
             animated_paths = crate::ac_asset::wave2_deform_paths(&module.description)
                 .map_err(|error| error.to_string())?;
         } else if matches!(module.profile, AssetProfile::Clips) {
@@ -1170,7 +1170,7 @@ impl A2rAssetGuest {
         ));
         std::fs::copy(&source, &copy).map_err(|e| e.to_string())?;
         let mut copy_guard = CopyCleanup(Some(copy.clone()));
-        if module.profile == AssetProfile::Wave2 {
+        if module.profile.is_wave2_or_3() {
             let bytes = std::fs::read(&copy).map_err(|error| error.to_string())?;
             if sha256_hex(&bytes) != module.receipt.module.sha256 {
                 return Err("a2r.module.mismatch: Wave 2 module changed before loading".into());
@@ -1194,7 +1194,7 @@ impl A2rAssetGuest {
                 .get(b"acmod.host.bind.v1")
                 .map_err(|e| format!("a2r module: bind: {e}"))?
         };
-        let checkpoint = if module.profile == AssetProfile::Wave2 {
+        let checkpoint = if module.profile.is_wave2_or_3() {
             use ace_a2x_rust::module::{CHECKPOINT_SYMBOL, FINISH_SYMBOL, RELEASE_SYMBOL};
             let library = library.as_ref().unwrap();
             // These names and frames are fixed by the Wave 2 producer.
@@ -1440,7 +1440,7 @@ impl A2rAssetGuest {
         if entry.params.is_empty() {
             return self.dispatch_message(message);
         }
-        if self.module.profile != AssetProfile::Wave2
+        if !self.module.profile.is_wave2_or_3()
             || !w2::matches_event_payload(message, &entry.payload)
             || entry.symbol != format!("a2r.w2.call.{}.v1", entry.ordinal)
             || entry.params != ["i64", "i32"]

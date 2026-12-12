@@ -108,6 +108,23 @@ impl GaussianSplatState {
         component: usize,
         project_root: Option<&Path>,
     ) -> Result<Self, String> {
+        Self::from_compiled_inner(compiled, component, project_root, true)
+    }
+
+    pub(super) fn from_compiled_flat(
+        compiled: &AgePackageCompilation,
+        component: usize,
+        project_root: Option<&Path>,
+    ) -> Result<Self, String> {
+        Self::from_compiled_inner(compiled, component, project_root, false)
+    }
+
+    fn from_compiled_inner(
+        compiled: &AgePackageCompilation,
+        component: usize,
+        project_root: Option<&Path>,
+        include_nested: bool,
+    ) -> Result<Self, String> {
         let observed = project_gaussian_splat(&compiled.description, component)
             .unwrap_or_else(ObservedGaussianSplat::default);
         let mut specs = Vec::with_capacity(observed.splats.len());
@@ -147,7 +164,9 @@ impl GaussianSplatState {
             index_by_id.insert(id, specs.len());
             specs.push(spec);
         }
-        let advanced_sim = AdvancedSimState::from_compiled(compiled, component).ok();
+        let advanced_sim = include_nested
+            .then(|| AdvancedSimState::from_compiled(compiled, component).ok())
+            .flatten();
         Ok(Self {
             specs,
             index_by_id,
@@ -169,7 +188,7 @@ impl GaussianSplatState {
         Ok(())
     }
 
-    fn command(&mut self, cmd: &SplatCommand) -> Result<(), String> {
+    pub(super) fn command(&mut self, cmd: &SplatCommand) -> Result<(), String> {
         match cmd {
             SplatCommand::SetSplatParams {
                 id,
@@ -208,7 +227,7 @@ impl GaussianSplatState {
         }
     }
 
-    fn witness(&self, elapsed: f32) -> GaussianSplatWitness {
+    pub(super) fn witness(&self, elapsed: f32) -> GaussianSplatWitness {
         let splats = self
             .specs
             .iter()
@@ -291,6 +310,9 @@ impl LightingEnvSession {
     }
 
     pub fn gaussian_splat_witness(&self) -> Result<GaussianSplatWitness, String> {
+        if let Some(w3) = &self.wave3 {
+            return Ok(w3.gaussian_splat.witness(self.elapsed));
+        }
         self.gaussian_splat
             .as_ref()
             .ok_or_else(|| "gaussian_splat: no active W3-4 state".to_owned())
@@ -302,6 +324,16 @@ impl LightingEnvSession {
         runtime: &mut SurfaceRuntime,
         command: &SplatCommand,
     ) -> Result<(), String> {
+        if self.wave3.is_some() {
+            return self.step_wave3(
+                runtime,
+                0.0,
+                CameraControlInput::default(),
+                Some(super::Wave3Command::GaussianSplat(command)),
+                &[],
+                None,
+            );
+        }
         self.step_gaussian_splat(runtime, 0.0, CameraControlInput::default(), Some(command), None)
     }
 

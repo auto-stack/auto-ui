@@ -120,6 +120,21 @@ impl AdvancedSimState {
         compiled: &AgePackageCompilation,
         component: usize,
     ) -> Result<Self, String> {
+        Self::from_compiled_inner(compiled, component, true)
+    }
+
+    pub(super) fn from_compiled_flat(
+        compiled: &AgePackageCompilation,
+        component: usize,
+    ) -> Result<Self, String> {
+        Self::from_compiled_inner(compiled, component, false)
+    }
+
+    fn from_compiled_inner(
+        compiled: &AgePackageCompilation,
+        component: usize,
+        include_nested: bool,
+    ) -> Result<Self, String> {
         let observed = project_advanced_sim(&compiled.description, component)
             .unwrap_or_else(ObservedAdvancedSim::default);
 
@@ -277,7 +292,9 @@ impl AdvancedSimState {
             )
         });
 
-        let compute_shader = ComputeShaderState::from_compiled(compiled, component).ok();
+        let compute_shader = include_nested
+            .then(|| ComputeShaderState::from_compiled(compiled, component).ok())
+            .flatten();
 
         Ok(Self {
             navmeshes,
@@ -608,6 +625,9 @@ impl LightingEnvSession {
     }
 
     pub fn advanced_sim_witness(&self) -> Result<AdvancedSimWitness, String> {
+        if let Some(w3) = &self.wave3 {
+            return Ok(w3.advanced_sim.witness(self.elapsed));
+        }
         self.advanced_sim
             .as_ref()
             .ok_or_else(|| "advanced_sim: no active W3-3 state".to_owned())
@@ -619,6 +639,16 @@ impl LightingEnvSession {
         runtime: &mut SurfaceRuntime,
         command: &AdvancedSimCommand,
     ) -> Result<(), String> {
+        if self.wave3.is_some() {
+            return self.step_wave3(
+                runtime,
+                0.0,
+                CameraControlInput::default(),
+                Some(super::Wave3Command::AdvancedSim(command)),
+                &[],
+                None,
+            );
+        }
         self.step_advanced_sim(runtime, 0.0, CameraControlInput::default(), Some(command), None)
     }
 

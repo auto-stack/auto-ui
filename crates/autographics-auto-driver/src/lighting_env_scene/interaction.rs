@@ -247,7 +247,11 @@ impl LightingEnvSession {
                 distance: 0.0,
             },
         };
-        if let (Some(ray), Some(large_scene)) = (ray, &self.large_scene) {
+        let ls_ref = self
+            .large_scene
+            .as_ref()
+            .or_else(|| self.wave3.as_ref().map(|w| &w.large_scene));
+        if let (Some(ray), Some(large_scene)) = (ray, ls_ref) {
             if let Some(ls_hit) = large_scene.raycast(ray)? {
                 if !result.hit || ls_hit.distance < result.distance {
                     result = ls_hit;
@@ -265,7 +269,11 @@ impl LightingEnvSession {
         scale_factor: f32,
     ) -> Result<PickingEvent3d, String> {
         let hit = self.raycast3d(logical, scale_factor)?;
-        if let Some(large_scene) = &mut self.large_scene {
+        let ls_mut = self
+            .large_scene
+            .as_mut()
+            .or_else(|| self.wave3.as_mut().map(|w| &mut w.large_scene));
+        if let Some(large_scene) = ls_mut {
             if let Some(ray) = ScreenRay::from_render_projection(
                 self.current.view_proj,
                 Viewport3d::surface_size(self.pixels, scale_factor),
@@ -315,6 +323,8 @@ impl LightingEnvSession {
                     limits,
                 )
             })?;
+        } else if self.wave3.is_some() && matches!(phase, PointerPhase3d::Down) && hit.hit {
+            self.step_wave3(runtime, 0.0, CameraControlInput::default(), None, &[], None)?;
         } else if self.large_scene.is_some() && matches!(phase, PointerPhase3d::Down) && hit.hit {
             self.step_large_scene(runtime, 0.0, CameraControlInput::default(), None, None)?;
         }

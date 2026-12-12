@@ -90,19 +90,19 @@ pub(super) fn initialize(
     ))
 }
 
-struct ProjectionContext<'a> {
-    compiled: &'a AgePackageCompilation,
-    profile: &'a InteractionProfile,
-    root: Option<&'a Path>,
-    pixels: [f32; 2],
-    eye: Vec3,
-    vp: Mat4,
-    previous: Option<&'a ProjectedLightingEnv>,
+pub(super) struct ProjectionContext<'a> {
+    pub compiled: &'a AgePackageCompilation,
+    pub profile: &'a InteractionProfile,
+    pub root: Option<&'a Path>,
+    pub pixels: [f32; 2],
+    pub eye: Vec3,
+    pub vp: Mat4,
+    pub previous: Option<&'a ProjectedLightingEnv>,
 }
 
 impl ProjectionContext<'_> {
     #[cfg(windows)]
-    fn native(
+    pub(super) fn native(
         &self,
         time: Option<f32>,
         read: impl Fn(&str, &str, Option<usize>) -> Result<ace_av_core::contract::Value, String>,
@@ -125,7 +125,7 @@ impl ProjectionContext<'_> {
         )
     }
 
-    fn project(
+    pub(super) fn project(
         &self,
         reader: &Events<'_>,
         time: Option<f32>,
@@ -159,7 +159,7 @@ impl ProjectionContext<'_> {
         }
     }
 
-    fn dispatch(
+    pub(super) fn dispatch(
         &self,
         events: &mut EventWriter<'_>,
         message: &str,
@@ -183,7 +183,7 @@ impl ProjectionContext<'_> {
     }
 }
 
-enum Events<'a> {
+pub(super) enum Events<'a> {
     Av(&'a InteractionProfile),
     #[cfg(windows)]
     Ac(&'a AcAssetGuest),
@@ -191,7 +191,7 @@ enum Events<'a> {
     A2r(&'a A2rAssetGuest),
 }
 
-enum EventWriter<'a> {
+pub(super) enum EventWriter<'a> {
     Av(&'a InteractionProfile),
     #[cfg(windows)]
     Ac(&'a mut AcAssetGuest),
@@ -200,7 +200,7 @@ enum EventWriter<'a> {
 }
 
 impl EventWriter<'_> {
-    fn reader(&self) -> Events<'_> {
+    pub(super) fn reader(&self) -> Events<'_> {
         match self {
             Self::Av(profile) => Events::Av(profile),
             #[cfg(windows)]
@@ -210,7 +210,7 @@ impl EventWriter<'_> {
         }
     }
 
-    fn dispatch(&mut self, message: &str, args: &[SceneEventArg<'_>]) -> Result<(), String> {
+    pub(super) fn dispatch(&mut self, message: &str, args: &[SceneEventArg<'_>]) -> Result<(), String> {
         match self {
             Self::Av(profile) => {
                 let events = profile
@@ -235,7 +235,7 @@ impl EventWriter<'_> {
     }
 }
 
-fn av_transaction<T>(
+pub(super) fn av_transaction<T>(
     profile: &InteractionProfile,
     operation: impl FnOnce(&mut EventWriter<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -265,7 +265,7 @@ struct TextureReceipt {
 }
 
 #[cfg(windows)]
-fn verify_emitter_textures(
+pub(super) fn verify_emitter_textures(
     directory: &Path,
     entry: &str,
     prebuilt: bool,

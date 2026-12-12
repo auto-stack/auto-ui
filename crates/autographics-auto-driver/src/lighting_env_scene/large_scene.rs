@@ -450,6 +450,9 @@ impl LightingEnvSession {
     }
 
     pub fn large_scene_witness(&self) -> Result<LargeSceneWitness, String> {
+        if let Some(w3) = &self.wave3 {
+            return Ok(w3.large_scene.witness());
+        }
         self.large_scene
             .as_ref()
             .ok_or_else(|| "large_scene: no active large-scene state".to_owned())
@@ -461,6 +464,16 @@ impl LightingEnvSession {
         runtime: &mut SurfaceRuntime,
         command: &LargeSceneCommand,
     ) -> Result<(), String> {
+        if self.wave3.is_some() {
+            return self.step_wave3(
+                runtime,
+                0.0,
+                CameraControlInput::default(),
+                Some(super::Wave3Command::LargeScene(command)),
+                &[],
+                None,
+            );
+        }
         self.step_large_scene(runtime, 0.0, CameraControlInput::default(), Some(command), None)
     }
 

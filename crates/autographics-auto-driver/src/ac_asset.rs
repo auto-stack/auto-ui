@@ -54,6 +54,7 @@ pub enum AssetProfile {
     LightingEnv,
     PostFx,
     Wave2,
+    Wave3,
     Model,
     Material,
     Editor,
@@ -81,6 +82,7 @@ impl AssetProfile {
             ],
             Self::Instancing => &[CAP_AGE3D_PROCEDURAL_INSTANCING],
             Self::Wave2 => crate::age_session::WAVE2_CAPABILITIES,
+            Self::Wave3 => crate::age_session::WAVE3_CAPABILITIES,
             Self::LightingEnv => &[CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_LIGHTING_ENV],
             Self::PostFx => &[
                 CAP_AGE3D_PROCEDURAL_INSTANCING,
@@ -94,7 +96,7 @@ impl AssetProfile {
         match self {
             Self::Map => Some(TILE_MAP_LOAD_SYMBOL),
             Self::Topdown => Some(IMAGE_SYMBOL),
-            Self::Model | Self::Wave2 => Some(MODEL3D_GLB_SYMBOL),
+            Self::Model | Self::Wave2 | Self::Wave3 => Some(MODEL3D_GLB_SYMBOL),
             Self::Scene | Self::Pbr | Self::Clips => Some(SCENE_ASSET_LOAD_SYMBOL),
             Self::Material
             | Self::Editor
@@ -104,9 +106,13 @@ impl AssetProfile {
         }
     }
 
+    pub(crate) fn is_wave2_or_3(self) -> bool {
+        matches!(self, Self::Wave2 | Self::Wave3)
+    }
+
     pub(crate) fn admits_resource(self, symbol: &str) -> bool {
         self.resource_symbol() == Some(symbol)
-            || (self == Self::Wave2 && symbol == SCENE_ASSET_LOAD_SYMBOL)
+            || (self.is_wave2_or_3() && symbol == SCENE_ASSET_LOAD_SYMBOL)
     }
 }
 
@@ -262,7 +268,11 @@ impl AcAssetModule {
             support_libs.push(text);
         } else if !matches!(
             profile,
-            AssetProfile::Instancing | AssetProfile::LightingEnv | AssetProfile::PostFx | AssetProfile::Wave2
+            AssetProfile::Instancing
+            | AssetProfile::LightingEnv
+            | AssetProfile::PostFx
+            | AssetProfile::Wave2
+            | AssetProfile::Wave3
         ) {
             return Err(error(
                 "ACE_TEXT_RUNTIME_LIB must name a prepared text runtime",
@@ -322,7 +332,7 @@ impl AcAssetModule {
             .map_err(|failure| error(failure.to_string()))?;
         let receipt = acmod_load::parse_receipt(&receipt)
             .map_err(|failure| error(failure.to_string()))?;
-        if profile == AssetProfile::Wave2 {
+        if profile.is_wave2_or_3() {
             let node = entry_node.ok_or_else(|| error("AC Wave 2 requires a checked entry node"))?;
             let program = compile_age_package_event_program_with_node(
                 &Self::asset_inputs(&sources),
@@ -593,7 +603,7 @@ impl AcAssetModule {
             return Ok(None);
         }
         let expected = ace_native::acmod_state::wave2_candidate_symbol(ordinal as u32);
-        if self.profile != AssetProfile::Wave2
+        if !self.profile.is_wave2_or_3()
             || self.receipt.candidate_symbols[ordinal].as_deref() != Some(expected.as_str())
             || !w2::matches_event_payload(message, &entry.payload)
         {
@@ -835,12 +845,13 @@ impl AssetHost {
                     AssetProfile::Scene
                     | AssetProfile::Pbr
                     | AssetProfile::Clips
-                    | AssetProfile::Wave2 => {
+                    | AssetProfile::Wave2
+                    | AssetProfile::Wave3 => {
                         if count >= MAX_ASSETS {
                             return Err(error("resource limit: mounted scene asset count"));
                         }
                         let host = NeutralGfxHost::new(Vec::new(), &self.root);
-                        let imported = if self.profile == AssetProfile::Wave2 {
+                        let imported = if self.profile.is_wave2_or_3() {
                             if !self.origins.contains_key(path) {
                                 return Err(error("Wave 2 model requires a declared GLB path"));
                             }
@@ -1333,7 +1344,7 @@ impl AcAssetGuest {
             .collect();
         let mut animated_paths = BTreeSet::new();
         let mut checkpoint = None;
-        if module.profile == AssetProfile::Wave2 {
+        if module.profile.is_wave2_or_3() {
             let symbol = state
                 .wave2_checkpoint
                 .as_deref()

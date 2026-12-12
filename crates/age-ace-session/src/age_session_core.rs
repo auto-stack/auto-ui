@@ -59,6 +59,21 @@ pub(crate) const WAVE2_CAPABILITIES: &[&str] = &[
     CAP_AGE3D_PARTICLES_SKINNING,
 ];
 
+pub(crate) const WAVE3_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+    CAP_AGE3D_RAPIER_PHYSICS,
+    CAP_AGE3D_PARTICLES_SKINNING,
+    CAP_AGE3D_LARGE_SCENE_PERF,
+    CAP_AGE3D_COMPUTE_CUSTOM_WGSL,
+    CAP_AGE3D_ADVANCED_SIM_RENDER,
+    CAP_AGE3D_GAUSSIAN_SPLAT,
+];
+
 const LARGE_SCENE_CAPABILITIES: &[&str] = &[
     CAP_AGE3D_PROCEDURAL_INSTANCING,
     CAP_AGE3D_LIGHTING_ENV,
@@ -318,6 +333,13 @@ impl AgeSession {
         entry: &str,
     ) -> Result<Self, Vec<String>> {
         Self::open_module_set(modules, entry, 1, Vec::new(), GAUSSIAN_SPLAT_CAPABILITIES)
+    }
+
+    pub fn open_wave3_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), WAVE3_CAPABILITIES)
     }
 
     pub fn scene_capabilities(&self) -> &'static [&'static str] {

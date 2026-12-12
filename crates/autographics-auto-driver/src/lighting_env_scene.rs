@@ -52,6 +52,12 @@ mod large_scene;
 mod physics;
 mod effects;
 mod wave2;
+mod wave3;
+
+#[cfg(windows)]
+pub use wave3::Wave3Module;
+pub use wave3::{PreparedWave3, Wave3SceneProfile, Wave3Witness};
+use wave3::{Wave3Command, Wave3State};
 
 pub use advanced_sim::{
     AdvancedSimWitness, IkWitness, KeyframeWitness, NavAgentWitness, PostFxAdvWitness,
@@ -162,6 +168,7 @@ pub struct LightingEnvSession {
     advanced_sim: Option<AdvancedSimState>,
     gaussian_splat: Option<GaussianSplatState>,
     wave2: Option<wave2::SessionState>,
+    wave3: Option<Wave3State>,
 }
 
 impl PreparedLightingEnv {
@@ -585,6 +592,7 @@ impl PreparedLightingEnv {
             advanced_sim: None,
             gaussian_splat: None,
             wave2,
+            wave3: None,
         })
     }
 }
@@ -757,6 +765,19 @@ impl LightingEnvSession {
     }
 
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        if self.wave3.is_some() {
+            if matches!(message, "Restart" | ".Restart") {
+                return self.reset_wave3(runtime);
+            }
+            return self.step_wave3(
+                runtime,
+                0.0,
+                CameraControlInput::default(),
+                None,
+                &[message],
+                None,
+            );
+        }
         if self.wave2.is_some() {
             if matches!(message, "Restart" | ".Restart") {
                 return self.reset_wave2(runtime);
@@ -864,6 +885,16 @@ impl LightingEnvSession {
     ) -> Result<(), String> {
         if messages.is_empty() {
             return self.tick(runtime, seconds);
+        }
+        if self.wave3.is_some() {
+            return self.step_wave3(
+                runtime,
+                seconds,
+                CameraControlInput::default(),
+                None,
+                messages,
+                None,
+            );
         }
         if self.wave2.is_some() {
             return self.step_wave2(
@@ -1001,6 +1032,9 @@ impl LightingEnvSession {
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
+        if self.wave3.is_some() {
+            return self.step_wave3(runtime, seconds, CameraControlInput::default(), None, &[], Some(Box::new(dispatch)));
+        }
         if self.advanced_sim.is_some() {
             return self.step_advanced_sim(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
@@ -1074,6 +1108,9 @@ impl LightingEnvSession {
             effects.synchronize(&mut candidate)?;
         }
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
+        if let Some(wave3) = &mut self.wave3 {
+            wave3.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
+        }
         if let Some(advanced_sim) = &mut self.advanced_sim {
             advanced_sim.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
         }
@@ -1107,6 +1144,9 @@ impl LightingEnvSession {
 
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        if self.wave3.is_some() {
+            return self.reset_wave3(runtime);
+        }
         if self.wave2.is_some() {
             return self.reset_wave2(runtime);
         }
@@ -1145,7 +1185,7 @@ impl LightingEnvSession {
         pixels: [f32; 2],
         default_vp: Mat4,
     ) -> Result<ProjectedLightingEnv, String> {
-        if self.wave2.is_some() {
+        if self.wave2.is_some() || self.wave3.is_some() {
             return self.project_wave2(time_override, pixels, default_vp);
         }
         if let Some(profile) = &self.interaction {
@@ -1196,6 +1236,9 @@ impl LightingEnvSession {
         seconds: f32,
         input: CameraControlInput,
     ) -> Result<(), String> {
+        if self.wave3.is_some() {
+            return self.step_wave3(runtime, seconds, input, None, &[], None);
+        }
         if self.wave2.is_some() {
             return self.step_wave2(
                 runtime,

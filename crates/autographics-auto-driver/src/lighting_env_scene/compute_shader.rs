@@ -100,6 +100,21 @@ impl ComputeShaderState {
         compiled: &AgePackageCompilation,
         component: usize,
     ) -> Result<Self, String> {
+        Self::from_compiled_inner(compiled, component, true)
+    }
+
+    pub(super) fn from_compiled_flat(
+        compiled: &AgePackageCompilation,
+        component: usize,
+    ) -> Result<Self, String> {
+        Self::from_compiled_inner(compiled, component, false)
+    }
+
+    fn from_compiled_inner(
+        compiled: &AgePackageCompilation,
+        component: usize,
+        include_nested: bool,
+    ) -> Result<Self, String> {
         let observed = project_compute_shader(&compiled.description, component)
             .unwrap_or_else(ObservedComputeShader::default);
 
@@ -113,7 +128,9 @@ impl ComputeShaderState {
             materials.insert(id.clone(), build_custom_entry(id, cfg)?);
         }
 
-        let large_scene = LargeSceneState::from_compiled(compiled, component).ok();
+        let large_scene = include_nested
+            .then(|| LargeSceneState::from_compiled(compiled, component).ok())
+            .flatten();
 
         Ok(Self {
             particles,
@@ -370,6 +387,9 @@ impl LightingEnvSession {
     }
 
     pub fn compute_shader_witness(&self) -> Result<ComputeShaderWitness, String> {
+        if let Some(w3) = &self.wave3 {
+            return Ok(w3.compute_shader.witness(self.elapsed));
+        }
         self.compute_shader
             .as_ref()
             .ok_or_else(|| "compute_shader: no active compute-shader state".to_owned())
@@ -381,6 +401,16 @@ impl LightingEnvSession {
         runtime: &mut SurfaceRuntime,
         command: &ComputeShaderCommand,
     ) -> Result<(), String> {
+        if self.wave3.is_some() {
+            return self.step_wave3(
+                runtime,
+                0.0,
+                CameraControlInput::default(),
+                Some(super::Wave3Command::ComputeShader(command)),
+                &[],
+                None,
+            );
+        }
         self.step_compute_shader(runtime, 0.0, CameraControlInput::default(), Some(command), None)
     }
 
