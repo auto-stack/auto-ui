@@ -666,7 +666,7 @@ impl<'a> Parser<'a> {
             // UI 场景：view 块（如 `view { Column { ... } }`）。
             // 非 UI 场景：view 是参数模式关键字，不应出现在语句位置，回退到表达式。
             TokenKind::View => {
-                if let Some(stmt) = self.try_token_dialect_stmt(TokenKind::View)? {
+                if let Some(stmt) = self.try_core_dialects()? {
                     stmt
                 } else {
                     self.expr_stmt()?
@@ -674,10 +674,12 @@ impl<'a> Parser<'a> {
             }
             // Node Instance or UI contextual keywords
             TokenKind::Ident => {
-                // Plan 306: Godot scene declaration (recognized in any scenario).
-                // Checked before borrowing `ident` to satisfy the borrow checker.
-                let ident = self.cur.text.to_string();
-                if let Some(stmt) = self.try_dialect_stmt(&ident)? {
+                use crate::frontend::{parser_bridge::ParserBridge, scene_grammar};
+                if self.cur.text.as_str() == "scene"
+                    && scene_grammar::looks_like_scene_decl(&mut ParserBridge::new(self))
+                {
+                    scene_grammar::parse_scene_decl(&mut ParserBridge::new(self))?
+                } else if let Some(stmt) = self.try_core_dialects()? {
                     stmt
                 } else {
                     self.parse_node_or_call_stmt()?
@@ -689,7 +691,7 @@ impl<'a> Parser<'a> {
             TokenKind::Task => self.parse_task()?,
             // On Events Switch —— 委托方言（UI 场景由 UiDialect 接管，非 UI 回退原行为）
             TokenKind::On => {
-                if let Some(stmt) = self.try_token_dialect_stmt(TokenKind::On)? {
+                if let Some(stmt) = self.try_core_dialects()? {
                     stmt
                 } else {
                     Stmt::OnEvents(self.parse_on_events()?)

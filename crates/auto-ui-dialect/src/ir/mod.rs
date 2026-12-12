@@ -30,6 +30,8 @@ mod for_;
 pub use for_::*;
 mod node;
 pub use node::*;
+mod scene;
+pub use scene::*;
 mod module_path;
 pub use module_path::{ModulePath, PathPrefix};
 mod on;
@@ -193,7 +195,7 @@ pub enum Stmt {
     Return(Box<Expr>), // Return statement with value
     Reply(Box<Expr>),  // Plan 124 Phase 2.3: reply statement for ask/reply RPC
     Ext(Ext),          // Type extension (like Rust's impl)
-    // Plan 306: Godot scene declaration (.tscn generation)
+    SceneDecl(SceneDecl),
     // Plan 121: Task/Msg system
     TaskDef(TaskDef),
     // Plan 095: Compile-time execution
@@ -259,7 +261,7 @@ impl fmt::Display for Stmt {
             Stmt::Ext(ext) => write!(f, "{}", ext),
             Stmt::Dep(dep) => write!(f, "{}", dep),
             Stmt::Try(_) => write!(f, "(try)"),
-            // Plan 306: Godot scene declaration
+            Stmt::SceneDecl(scene) => write!(f, "(scene {} : {})", scene.name, scene.node_type),
             // Plan 121: Task/Msg system
             Stmt::TaskDef(task) => write!(f, "{}", task),
             // Plan 095: Compile-time execution
