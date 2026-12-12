@@ -6,7 +6,7 @@ use kira::sound::PlaybackRate;
 use kira::tween::Tween;
 use kira::Volume;
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub(super) struct SceneAudioManifest {
     primary: Option<String>,
     secondary: Option<String>,
@@ -17,6 +17,22 @@ pub(super) struct SceneAudioManifest {
     collision: Option<String>,
     countdown: Option<String>,
     finish: Option<String>,
+    #[serde(default)]
+    hit: Option<String>,
+    #[serde(default)]
+    crit: Option<String>,
+    #[serde(default)]
+    reload: Option<String>,
+    #[serde(default)]
+    damage: Option<String>,
+    #[serde(default)]
+    pickup: Option<String>,
+    #[serde(default)]
+    enemy_fire: Option<String>,
+    #[serde(default)]
+    victory: Option<String>,
+    #[serde(default)]
+    defeat: Option<String>,
 }
 
 pub(super) struct SceneAudio {
@@ -30,6 +46,14 @@ pub(super) struct SceneAudio {
     collision: Option<StaticSoundData>,
     countdown: Option<StaticSoundData>,
     finish: Option<StaticSoundData>,
+    hit: Option<StaticSoundData>,
+    crit: Option<StaticSoundData>,
+    reload: Option<StaticSoundData>,
+    damage: Option<StaticSoundData>,
+    pickup: Option<StaticSoundData>,
+    enemy_fire: Option<StaticSoundData>,
+    victory: Option<StaticSoundData>,
+    defeat: Option<StaticSoundData>,
 }
 
 impl SceneAudio {
@@ -76,6 +100,14 @@ impl SceneAudio {
         let collision = read(&manifest.collision)?;
         let countdown = read(&manifest.countdown)?;
         let finish = read(&manifest.finish)?;
+        let hit = read(&manifest.hit)?;
+        let crit = read(&manifest.crit)?;
+        let reload = read(&manifest.reload)?;
+        let damage = read(&manifest.damage)?;
+        let pickup = read(&manifest.pickup)?;
+        let enemy_fire = read(&manifest.enemy_fire)?;
+        let victory = read(&manifest.victory)?;
+        let defeat = read(&manifest.defeat)?;
         let mut manager = match AudioManager::new(AudioManagerSettings::default()) {
             Ok(manager) => manager,
             Err(error) => {
@@ -102,6 +134,14 @@ impl SceneAudio {
             collision,
             countdown,
             finish,
+            hit,
+            crit,
+            reload,
+            damage,
+            pickup,
+            enemy_fire,
+            victory,
+            defeat,
         }))
     }
 
@@ -178,6 +218,49 @@ impl SceneAudio {
             let _ = self.manager.play(sound.volume(Volume::Amplitude(0.42)));
         }
     }
+
+    pub(super) fn play_hit(&mut self, crit: bool) {
+        let target = if crit { &self.crit } else { &self.hit };
+        if let Some(sound) = target.as_ref().or(self.hit.as_ref()) {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(if crit { 0.42 } else { 0.34 })));
+        }
+    }
+
+    pub(super) fn play_reload(&mut self) {
+        if let Some(sound) = &self.reload {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.32)));
+        }
+    }
+
+    pub(super) fn play_damage(&mut self) {
+        if let Some(sound) = &self.damage {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.36)));
+        }
+    }
+
+    pub(super) fn play_pickup(&mut self) {
+        if let Some(sound) = &self.pickup {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.36)));
+        }
+    }
+
+    pub(super) fn play_enemy_fire(&mut self) {
+        if let Some(sound) = &self.enemy_fire {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.24)));
+        }
+    }
+
+    pub(super) fn play_victory(&mut self) {
+        if let Some(sound) = &self.victory {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.44)));
+        }
+    }
+
+    pub(super) fn play_defeat(&mut self) {
+        if let Some(sound) = &self.defeat {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.42)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +281,14 @@ mod tests {
             collision: None,
             countdown: None,
             finish: None,
+            hit: None,
+            crit: None,
+            reload: None,
+            damage: None,
+            pickup: None,
+            enemy_fire: None,
+            victory: None,
+            defeat: None,
         };
         let err = SceneAudio::load(&temp, &manifest).err().expect("reject traversal");
         assert!(err.contains("invalid local audio path"));

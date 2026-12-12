@@ -868,8 +868,13 @@ impl PhysicsScene {
             let forward = camera.target - camera.eye;
             let forward = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
             let right = forward.cross(Vec3::Y);
+            let speed = if input.boost > 0.0 {
+                4.0 + 4.5 * input.boost.clamp(0.0, 1.0)
+            } else {
+                4.0
+            };
             let velocity =
-                (forward * input.forward + right * input.strafe).clamp_length_max(1.0) * 4.0;
+                (forward * input.forward + right * input.strafe).clamp_length_max(1.0) * speed;
             commands.push(PhysicsCommand::CharacterMove {
                 id: name.clone(),
                 velocity: velocity.to_array(),
