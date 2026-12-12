@@ -111,6 +111,61 @@ pub fn job(job_info Job) int { return job_info.amount }
 }
 
 #[test]
+fn checked_settings_keys_preserve_order_and_terminal_handles_are_scoped() {
+    let temp = tempfile::tempdir().unwrap();
+    let api = temp.path().join("api.at");
+    std::fs::write(
+        &api,
+        r#"
+#[api(method = "POST", path = "/api/keys")]
+pub fn keys(body str) List<str> { return json.keys(body) }
+
+#[api(method = "GET", path = "/api/free")]
+pub fn free(handle int) bool { return Term.engine_free(handle) }
+
+#[api(method = "GET", path = "/api/exited")]
+pub fn exited(handle int) bool { return Term.engine_is_exited(handle) }
+"#,
+    )
+    .unwrap();
+    let backend = open_checked_file_session(SessionSpec {
+        app_id: "checked-settings".into(),
+        back_entry: api,
+    })
+    .unwrap();
+    let payload = serde_json::json!({"body": r#"{"z":1,"a":2,"中":3}"#});
+    let result = native_json_for_tests(
+        &backend,
+        "auto.http.post-json.v1",
+        "/api/keys",
+        Some(&payload.to_string()),
+    )
+    .unwrap();
+    let keys: Vec<String> = serde_json::from_str(&result).unwrap();
+    assert_eq!(keys, ["z", "a", "中"]);
+    assert_eq!(
+        native_json_for_tests(
+            &backend,
+            "auto.http.get-json.v1",
+            "/api/free?handle=9",
+            None
+        )
+        .unwrap(),
+        "false"
+    );
+    assert_eq!(
+        native_json_for_tests(
+            &backend,
+            "auto.http.get-json.v1",
+            "/api/exited?handle=9",
+            None
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn external_bridge_dispatches_host_calls_without_compiling_legacy_bodies() {
     let temp = tempfile::tempdir().unwrap();
     let api = temp.path().join("api.at");
