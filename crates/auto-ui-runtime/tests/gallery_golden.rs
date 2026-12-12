@@ -173,7 +173,15 @@ fn gallery_vue_golden() {
     };
     let mut files: Vec<PathBuf> = Vec::new();
     collect_at_files(&gallery, &mut files);
-    files.sort();
+    // PLAN-180 moved the AV home page next to app.at. Keep the original
+    // concatenation order for TOTAL so the move changes only the path column.
+    let home = gallery.join("front/index.at");
+    let old_home = gallery.join("front/pages/index.at");
+    files.sort_by(|a, b| {
+        let left = if a == &home { &old_home } else { a };
+        let right = if b == &home { &old_home } else { b };
+        left.cmp(right)
+    });
     assert!(!files.is_empty(), "gallery .at 源未找到");
 
     let baseline_path =

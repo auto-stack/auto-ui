@@ -51,7 +51,7 @@ front/pages/form.at	10913	bcad99645200d0f9
 front/pages/grid-span.at	29129	12cc16f0211e6803
 front/pages/grid.at	29791	ddbdbe8ed1a6e966
 front/pages/hovercard.at	12717	43670e92f8a2eea3
-front/pages/index.at	68585	3e05a2444e2a6f77
+front/index.at	68585	3e05a2444e2a6f77
 front/pages/input.at	28240	2cf646939fde14f3
 front/pages/kitchen-sink.at	21566	f25967db0f47405e
 front/pages/label.at	13276	378c7d9a69235176
