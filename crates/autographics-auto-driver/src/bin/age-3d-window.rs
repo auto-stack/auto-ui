@@ -49,6 +49,8 @@ mod audio;
 mod fps;
 #[path = "age_3d_window/museum.rs"]
 mod museum;
+#[path = "age_3d_window/race.rs"]
+mod race;
 #[path = "age_3d_window/rally.rs"]
 mod rally;
 #[path = "age_3d_window/voxel.rs"]
@@ -57,6 +59,7 @@ use action::{ActionHudState, ActionManifest};
 use audio::{SceneAudio, SceneAudioManifest};
 use fps::{FpsHudState, FpsManifest};
 use museum::{MuseumHudState, MuseumManifest};
+use race::DriverEntry;
 use rally::{rally_autopilot_keys, RallyHudState, RallyManifest, SteeringSensitivity};
 use voxel::{VoxelHudState, VoxelManifest};
 
@@ -244,6 +247,8 @@ struct GameManifest {
     museum: Option<MuseumManifest>,
     #[serde(default)]
     stages: Option<Vec<RallyStageEntry>>,
+    #[serde(default)]
+    drivers: Vec<DriverEntry>,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
 }
@@ -273,8 +278,12 @@ struct LaunchConfig {
     voxel: Option<VoxelManifest>,
     museum: Option<MuseumManifest>,
     stages: Vec<RallyStageEntry>,
+    drivers: Vec<DriverEntry>,
     active_stage: usize,
     steer_sens: SteeringSensitivity,
+    seed: u64,
+    grid_slot: Option<usize>,
+    difficulty: agp::gameplay3d::racing::Difficulty,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
     smoke_frames: Option<u32>,
@@ -1125,8 +1134,12 @@ impl WindowHost {
             voxel: stage.voxel.clone(),
             museum: stage.museum.clone(),
             stages: self.launch_cfg.stages.clone(),
+            drivers: self.launch_cfg.drivers.clone(),
             active_stage: index,
             steer_sens: self.launch_cfg.steer_sens,
+            seed: self.launch_cfg.seed,
+            grid_slot: self.launch_cfg.grid_slot,
+            difficulty: self.launch_cfg.difficulty,
             projectile: None,
             audio: None,
             smoke_frames: None,
@@ -1186,13 +1199,20 @@ impl WindowHost {
                     mus_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Museum(Box::new(mus_hud))
                 } else {
-                    let mut rally_hud = RallyHudState::from_manifest(self.launch_cfg.rally.as_ref());
+                    let mut rally_hud = RallyHudState::from_manifest_with_race(
+                        self.launch_cfg.rally.as_ref(),
+                        &self.launch_cfg.drivers,
+                        self.launch_cfg.seed,
+                        self.launch_cfg.grid_slot,
+                        self.launch_cfg.difficulty,
+                    );
                     rally_hud.steer_sens = self.launch_cfg.steer_sens;
                     rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Rally(Box::new(rally_hud))
                 };
                 self.hud = HudState::new(hud_kind, self.session.backend());
                 apply_rally_handling(&mut self.session, &self.hud);
+                start_rally_grid(&mut self.session, &mut self.hud, &mut self.runtime);
                 self.hud.interaction_controls = Some(self.session.interaction_controls());
                 let diff_label = if stage.difficulty.is_empty() {
                     if is_fps_stage {
@@ -1469,6 +1489,9 @@ impl WindowHost {
                     boost: 0.0,
                 }
             };
+            if is_rally {
+                self.hud.rally_step_rivals(dt, scene);
+            }
             scene.step_physics_input(&mut self.runtime, dt, cam_input, physics)
         } else if is_action {
             let scalar = |pressed| f32::from(u8::from(pressed));
@@ -2446,10 +2469,22 @@ impl ApplicationHandler for WindowHost {
                                 KeyCode::KeyR => {
                                     if let ActiveSession::Lighting(scene) = &mut self.session {
                                         if scene.reset_elapsed(&mut self.runtime).is_ok() {
-                                            if let Some((pos, yaw)) = self.hud.rally().map(|r| (r.spawn_position, r.spawn_yaw)) {
+                                            self.hud.reset_run();
+                                            if let Some((pos, yaw)) = self
+                                                .hud
+                                                .rally_mut()
+                                                .and_then(|r| {
+                                                    r.prepare_race_start(scene)
+                                                        .or(Some((r.spawn_position, r.spawn_yaw)))
+                                                })
+                                            {
                                                 let _ = scene.reset_vehicle(&mut self.runtime, pos, yaw);
                                             }
-                                            self.hud.reset_run();
+                                            if let Some(toast) =
+                                                self.hud.rally().map(|r| r.grid_toast())
+                                            {
+                                                self.hud.toast = Some((toast, 2.2));
+                                            }
                                             if let Some(pointer) = &mut self.interaction {
                                                 pointer.held.clear();
                                             }
@@ -3559,7 +3594,13 @@ fn parse_hud_choice(raw: &str) -> Result<HudChoice, String> {
 
 fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
     let make_rally = || {
-        let mut r = RallyHudState::from_manifest(cfg.rally.as_ref());
+        let mut r = RallyHudState::from_manifest_with_race(
+            cfg.rally.as_ref(),
+            &cfg.drivers,
+            cfg.seed,
+            cfg.grid_slot,
+            cfg.difficulty,
+        );
         r.steer_sens = cfg.steer_sens;
         if let Some(stage) = cfg.stages.get(cfg.active_stage) {
             r.set_stage_meta(
@@ -3724,7 +3765,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--steer-sens low|medium|high] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -3765,9 +3806,13 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut voxel = None;
     let mut museum = None;
     let mut stages: Vec<RallyStageEntry> = Vec::new();
+    let mut drivers: Vec<DriverEntry> = Vec::new();
     let mut active_stage = 0usize;
     let mut stage_arg: Option<String> = None;
     let mut steer_sens = SteeringSensitivity::Medium;
+    let mut seed: Option<u64> = None;
+    let mut grid_slot: Option<usize> = None;
+    let mut difficulty = agp::gameplay3d::racing::Difficulty::Normal;
     let mut projectile = None;
     let mut audio = None;
     let mut smoke_frames: Option<u32> = None;
@@ -3807,6 +3852,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         if let Some(list) = mf.stages {
             stages = list;
         }
+        drivers = mf.drivers;
         projectile = mf.projectile;
         audio = mf.audio;
     }
@@ -3864,6 +3910,25 @@ fn parse_args() -> Result<LaunchConfig, String> {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
                 steer_sens = SteeringSensitivity::parse(val)?;
+            }
+            "--seed" => {
+                i += 1;
+                let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
+                seed = Some(val.parse::<u64>().map_err(|_| "invalid --seed")?);
+            }
+            "--grid-slot" => {
+                i += 1;
+                let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
+                let one_based = val.parse::<usize>().map_err(|_| "invalid --grid-slot")?;
+                if one_based == 0 {
+                    return Err("--grid-slot must be >= 1".into());
+                }
+                grid_slot = Some(one_based - 1);
+            }
+            "--difficulty" => {
+                i += 1;
+                let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
+                difficulty = val.parse()?;
             }
             "--smoke-frames" => {
                 i += 1;
@@ -3952,6 +4017,19 @@ fn parse_args() -> Result<LaunchConfig, String> {
         base_title
     };
 
+    let resolved_seed = match seed {
+        Some(s) => s,
+        None => {
+            let s = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(1u64, |d| (d.as_nanos() as u64) | 1);
+            if hud_choice == HudChoice::Rally || rally.is_some() {
+                eprintln!("rally seed: {s}");
+            }
+            s
+        }
+    };
+
     Ok(LaunchConfig {
         project,
         manifest_root,
@@ -3970,8 +4048,12 @@ fn parse_args() -> Result<LaunchConfig, String> {
         voxel,
         museum,
         stages,
+        drivers,
         active_stage,
         steer_sens,
+        seed: resolved_seed,
+        grid_slot,
+        difficulty,
         projectile,
         audio,
         smoke_frames,
@@ -4318,6 +4400,20 @@ fn apply_rally_handling(session: &mut ActiveSession, hud: &HudState) {
     }
 }
 
+/// Positions the player and all AI rivals onto their staggered starting grid slots.
+fn start_rally_grid(
+    session: &mut ActiveSession,
+    hud: &mut HudState,
+    runtime: &mut SurfaceRuntime,
+) {
+    if let (ActiveSession::Lighting(scene), Some(rally)) = (session, hud.rally_mut()) {
+        if let Some((pos, yaw)) = rally.prepare_race_start(scene) {
+            let _ = scene.reset_vehicle(runtime, pos, yaw);
+            hud.toast = Some((rally.grid_toast(), 2.4));
+        }
+    }
+}
+
 fn run_smoke(
     cfg: &LaunchConfig,
     frames: u32,
@@ -4330,6 +4426,7 @@ fn run_smoke(
     let (w, h) = (cfg.width, cfg.height);
     let mut hud = HudState::new(build_hud_kind(cfg), session.backend());
     apply_rally_handling(&mut session, &hud);
+    start_rally_grid(&mut session, &mut hud, &mut runtime);
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
     }
@@ -4687,10 +4784,11 @@ fn run_smoke(
                 &mut smoke_audio,
             );
             if let ActiveSession::Lighting(scene) = &mut session {
+                hud.rally_step_rivals(dt, scene);
                 scene.step_physics_input(&mut runtime, dt, CameraControlInput::default(), physics_in)?;
                 hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
             }
-            if hud.rally().is_some_and(|r| r.finished) {
+            if hud.rally().is_some_and(|r| r.race_results_settled()) {
                 post_finish_frames += 1;
             }
         } else if cfg.smoke_rally_drive && hud.is_rally() {
@@ -4721,6 +4819,7 @@ fn run_smoke(
                 &mut smoke_audio,
             );
             if let ActiveSession::Lighting(scene) = &mut session {
+                hud.rally_step_rivals(dt, scene);
                 scene.step_physics_input(&mut runtime, dt, CameraControlInput::default(), physics_in)?;
                 hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
             }
@@ -4748,6 +4847,11 @@ fn run_smoke(
                     hud.invuln_timer = 1.6;
                     hud.hit_recover_timer = 0.65;
                     hud.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
+                }
+            }
+            if hud.is_rally() {
+                if let ActiveSession::Lighting(scene) = &mut session {
+                    hud.rally_step_rivals(dt, scene);
                 }
             }
             if supports_smooth_steer {
@@ -4840,6 +4944,14 @@ fn run_smoke(
         report["rally_respawns"] = rally.respawns.into();
         report["rally_min_up_y"] = rally.min_up_y.into();
         report["rally_steer_sens"] = rally.steer_sens.cli_tag().into();
+        if let Some(director) = &rally.director {
+            report["rally_field_size"] = director.field_size().into();
+            report["rally_grid_slot"] = (director.player_slot() + 1).into();
+            report["rally_seed"] = director.seed().into();
+            report["rally_difficulty"] = director.difficulty().as_str().into();
+            report["rally_ai"] = serde_json::to_value(director.ai_summary()).unwrap_or_default();
+            report["rally_standings"] = serde_json::json!(director.standing_names());
+        }
     }
     if let Some(fps) = hud.fps() {
         report["fps_stage"] = fps.stage_name.clone().into();
@@ -4944,6 +5056,7 @@ fn run() -> Result<(), String> {
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let mut hud = HudState::new(build_hud_kind(&cfg), session.backend());
     apply_rally_handling(&mut session, &hud);
+    start_rally_grid(&mut session, &mut hud, &mut runtime);
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
     }
