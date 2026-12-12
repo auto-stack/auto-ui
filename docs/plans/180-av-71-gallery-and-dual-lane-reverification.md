@@ -17,7 +17,7 @@ new_spec_components: []
 touched_goals: []             # 引用 docs/specs/goals.md 的 GOAL-NNN
 
 affects: [auto-ui-runtime, auto-ui-tools, av-gallery]
-current_step: 1
+current_step: 2
 total_steps: 4
 ---
 
@@ -69,7 +69,7 @@ total_steps: 4
 ## 7. 执行步骤
 
 - [✅] **T-01** 验证前置依赖（[AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) 与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)）已合入，构建并冻结单一组候选二进制与 SHA-256。
-- [ ] **T-02** 解决 `host-gallery/widgets-gallery` 与 `host-gallery/ui-gallery` 剩余启动/路由阻塞。
+- [✅] **T-02** 解决 `host-gallery/widgets-gallery` 与 `host-gallery/ui-gallery` 剩余启动/路由阻塞。
 - [ ] **T-03** 执行 71/71 全量 `auto run -r av` 首屏截图采集，并同指纹对照 28 应用 A2R 审计结果。
 - [ ] **T-04** 生成 71/71 前后对比画廊与报告，完成逐项视觉核验、交付 `PLAN-1324` 收据并归档。
 
@@ -87,6 +87,13 @@ total_steps: 4
 - auto-ui-tool.exe SHA-256 `d207573581e5a15a6bf58710e4475a8dd95be113dd5f88f17beb679d345960a5`
 - ui-desktop.exe SHA-256 `307e18dda9ffbe72e3b8f908a88847261e8bc1fd9f20852289d92dd63b84f7b3`
 - auto.exe SHA-256 `20e3591c98aaf3bad59006cae737a50f076e6b9edc20cfaacdaa319216179f53`
+
+### 7.2 两座画廊与双轨预检
+
+- T-02 原 v12 `auto run -r av`，widgets-gallery r1 3.046s 出窗但内容为 app::index 缺失，trace 为 single_file。v12 通过入口同级单元决定是否走 package。AutoOS 工作树 `codex/plan-180-host-gallery` 5a0adff 仅把首页从 src/front/pages/index.at 移到 src/front/index.at，Git R100。r2 首窗 9.204s 恢复正文，关窗后有一个退出中的子进程被提前终止。ui-gallery 首次 45s 未出窗，完整 v12 组装后 r3 首窗 44.535s，有同类回收记录。两项增加关窗后原进程树 6s 有界等待再核查，保留真实故障记录。
+- widgets-gallery r5 独立数据、OpenGL、同版工具，首窗 8.165s，首屏 11.334s。已核验 组件标题、70 Widgets、搜索与导航。主进程退出 0、子进程自行结束、残留 0。PNG SHA-256 `a7eef3e06c859ce63a7d08e19bf2f935c5133ed1c897d69464eb3c75c630ac7f`。
+- ui-gallery r4 独立数据、OpenGL、同版工具，首窗 27.995s，首屏 31.064s。已核验 示例列表、002-counter 的嵌入视口和计数器。主进程退出 0、子进程自行结束、残留 0。PNG SHA-256 `a9df8f35985a058fcd36bdfca49ead3f8d08b74eccbeafd4fa6e8767e10c20b1`。
+- 冻结提交的 AutoOS 工作树执行 `python -B scripts/tests/test_v_neg_and_ba01.py --candidate-dir <v12/install> --json-out <证据根>/negative1.json`，5/5。A2R 的 verify_repos 和 app_inputs 通过全部 28 个入口预检。T-03、T-04 仍在执行，Vue 金样按同一文件的新路径复核。
 
 ## 8. 复审记录
 
