@@ -1,0 +1,865 @@
+//! Dynamic sparse multi-layer TileMap v2 with dirty-chunk GPU batch updates
+//! and unified Square / Isometric projection + Y-sort entity interleaving.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::assets::{decode_png_bytes, ImageData};
+use crate::renderer::{
+    capture::sha256_hex,
+    sprite::{frame_uv, SpriteCmd, SpritePipeline, SpriteStore},
+    GpuDevice,
+};
+
+use super::autotile::{dirty_neighborhood, solve_cell};
+use super::projection::GridProjection;
+use super::tileset::{resolve_safe_relative, PropValue, TileSetV2, MAX_TILESET_JSON_BYTES};
+
+pub const V2_CHUNK_EDGE: i32 = 16;
+pub const TILEMAP_V2_SCHEMA: &str = "age.tilemap/2";
+pub const DEFAULT_TILEMAP_V2_CAPACITY: usize = 16384;
+
+/// Render pass assignment for each tilemap layer.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerPass {
+    #[default]
+    Ground,
+    Overlay,
+    YSort,
+    Canopy,
+    Overhead,
+}
+
+impl LayerPass {
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Ground => 0,
+            Self::Overlay => 1,
+            Self::YSort => 2,
+            Self::Canopy => 3,
+            Self::Overhead => 4,
+        }
+    }
+}
+
+fn default_tint() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TileCellV2 {
+    pub tile_id: u32,
+    #[serde(default)]
+    pub flip_x: bool,
+    #[serde(default = "default_tint")]
+    pub tint: [f32; 4],
+    #[serde(default)]
+    pub terrain: Option<(u16, u8)>,
+}
+
+impl TileCellV2 {
+    pub fn new(tile_id: u32) -> Self {
+        Self {
+            tile_id,
+            flip_x: false,
+            tint: [1.0, 1.0, 1.0, 1.0],
+            terrain: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparseChunk {
+    cells: Vec<Option<TileCellV2>>,
+}
+
+impl Default for SparseChunk {
+    fn default() -> Self {
+        Self {
+            cells: vec![None; (V2_CHUNK_EDGE * V2_CHUNK_EDGE) as usize],
+        }
+    }
+}
+
+impl SparseChunk {
+    fn index(lx: i32, ly: i32) -> usize {
+        (ly * V2_CHUNK_EDGE + lx) as usize
+    }
+
+    pub fn get(&self, lx: i32, ly: i32) -> Option<TileCellV2> {
+        self.cells[Self::index(lx, ly)]
+    }
+
+    pub fn set(&mut self, lx: i32, ly: i32, cell: Option<TileCellV2>) {
+        self.cells[Self::index(lx, ly)] = cell;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.iter().all(Option::is_none)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileLayerV2 {
+    pub name: String,
+    pub pass: LayerPass,
+    pub order: i32,
+    pub elevation: i8,
+    pub visible: bool,
+    chunks: BTreeMap<(i32, i32), SparseChunk>,
+}
+
+impl TileLayerV2 {
+    pub fn new(name: impl Into<String>, pass: LayerPass, order: i32, elevation: i8) -> Self {
+        Self {
+            name: name.into(),
+            pass,
+            order,
+            elevation,
+            visible: true,
+            chunks: BTreeMap::new(),
+        }
+    }
+
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+}
+
+pub fn v2_chunk_of(cell: [i32; 2]) -> ((i32, i32), [i32; 2]) {
+    let cx = cell[0].div_euclid(V2_CHUNK_EDGE);
+    let cy = cell[1].div_euclid(V2_CHUNK_EDGE);
+    let lx = cell[0].rem_euclid(V2_CHUNK_EDGE);
+    let ly = cell[1].rem_euclid(V2_CHUNK_EDGE);
+    ((cx, cy), [lx, ly])
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TileMapPlacementDoc {
+    x: i32,
+    y: i32,
+    tile_id: u32,
+    #[serde(default)]
+    flip_x: bool,
+    #[serde(default = "default_tint")]
+    tint: [f32; 4],
+    #[serde(default)]
+    terrain: Option<(u16, u8)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TileLayerDoc {
+    name: String,
+    #[serde(default)]
+    pass: LayerPass,
+    #[serde(default)]
+    order: i32,
+    #[serde(default)]
+    elevation: i8,
+    #[serde(default = "default_true")]
+    visible: bool,
+    #[serde(default)]
+    cells: Vec<TileMapPlacementDoc>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TileMapDoc {
+    schema: String,
+    projection: GridProjection,
+    #[serde(default)]
+    tileset: Option<String>,
+    layers: Vec<TileLayerDoc>,
+}
+
+/// Dynamic multi-layer sparse tilemap paired with a validated `TileSetV2`.
+#[derive(Clone, Debug)]
+pub struct TileMapV2 {
+    projection: GridProjection,
+    tileset: TileSetV2,
+    tileset_ref: Option<String>,
+    layers: Vec<TileLayerV2>,
+    dirty_chunks: BTreeSet<(usize, (i32, i32))>,
+    revision: u64,
+}
+
+impl TileMapV2 {
+    pub fn new(projection: GridProjection, tileset: TileSetV2) -> Result<Self, String> {
+        projection.validate()?;
+        Ok(Self {
+            projection,
+            tileset,
+            tileset_ref: None,
+            layers: Vec::new(),
+            dirty_chunks: BTreeSet::new(),
+            revision: 0,
+        })
+    }
+
+    pub fn load(asset_root: &Path, rel_path: &str) -> Result<Self, String> {
+        let joined = resolve_safe_relative(asset_root, rel_path)?;
+        let meta = fs::metadata(&joined)
+            .map_err(|e| format!("tilemap_v2.io: {}: {e}", joined.display()))?;
+        if meta.len() as usize > MAX_TILESET_JSON_BYTES {
+            return Err(format!("tilemap_v2.budget: {} exceeds 4MiB", rel_path));
+        }
+        let bytes = fs::read(&joined)
+            .map_err(|e| format!("tilemap_v2.io: {}: {e}", joined.display()))?;
+        let doc: TileMapDoc =
+            serde_json::from_slice(&bytes).map_err(|e| format!("tilemap_v2.format: {e}"))?;
+        let ts_rel = doc
+            .tileset
+            .as_deref()
+            .ok_or_else(|| "tilemap_v2.tileset: missing tileset path".to_string())?;
+        let tileset = TileSetV2::load(asset_root, ts_rel)?;
+        Self::from_doc(doc, tileset)
+    }
+
+    pub fn from_json_bytes(bytes: &[u8], tileset: TileSetV2) -> Result<Self, String> {
+        if bytes.len() > MAX_TILESET_JSON_BYTES {
+            return Err("tilemap_v2.budget: metadata exceeds 4MiB".into());
+        }
+        let doc: TileMapDoc =
+            serde_json::from_slice(bytes).map_err(|e| format!("tilemap_v2.format: {e}"))?;
+        Self::from_doc(doc, tileset)
+    }
+
+    fn from_doc(doc: TileMapDoc, tileset: TileSetV2) -> Result<Self, String> {
+        if doc.schema != TILEMAP_V2_SCHEMA {
+            return Err(format!(
+                "tilemap_v2.schema: expected {TILEMAP_V2_SCHEMA}, got {}",
+                doc.schema
+            ));
+        }
+        let mut map = Self::new(doc.projection, tileset)?;
+        map.tileset_ref = doc.tileset;
+        for layer_doc in doc.layers {
+            let idx = map.add_layer(
+                layer_doc.name,
+                layer_doc.pass,
+                layer_doc.order,
+                layer_doc.elevation,
+            );
+            map.layers[idx].visible = layer_doc.visible;
+            for c in layer_doc.cells {
+                map.set_tile(
+                    idx,
+                    c.x,
+                    c.y,
+                    TileCellV2 {
+                        tile_id: c.tile_id,
+                        flip_x: c.flip_x,
+                        tint: c.tint,
+                        terrain: c.terrain,
+                    },
+                )?;
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn to_json_string(&self, tileset_rel: Option<&str>) -> Result<String, String> {
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            let mut cells = Vec::new();
+            for (&(chunk_x, chunk_y), chunk) in &layer.chunks {
+                for ly in 0..V2_CHUNK_EDGE {
+                    for lx in 0..V2_CHUNK_EDGE {
+                        if let Some(cell) = chunk.get(lx, ly) {
+                            cells.push(TileMapPlacementDoc {
+                                x: chunk_x * V2_CHUNK_EDGE + lx,
+                                y: chunk_y * V2_CHUNK_EDGE + ly,
+                                tile_id: cell.tile_id,
+                                flip_x: cell.flip_x,
+                                tint: cell.tint,
+                                terrain: cell.terrain,
+                            });
+                        }
+                    }
+                }
+            }
+            layers.push(TileLayerDoc {
+                name: layer.name.clone(),
+                pass: layer.pass,
+                order: layer.order,
+                elevation: layer.elevation,
+                visible: layer.visible,
+                cells,
+            });
+        }
+        let doc = TileMapDoc {
+            schema: TILEMAP_V2_SCHEMA.to_string(),
+            projection: self.projection,
+            tileset: tileset_rel
+                .map(str::to_string)
+                .or_else(|| self.tileset_ref.clone()),
+            layers,
+        };
+        serde_json::to_string_pretty(&doc).map_err(|e| format!("tilemap_v2.serialize: {e}"))
+    }
+
+    pub fn projection(&self) -> &GridProjection {
+        &self.projection
+    }
+
+    pub fn tileset(&self) -> &TileSetV2 {
+        &self.tileset
+    }
+
+    pub fn layers(&self) -> &[TileLayerV2] {
+        &self.layers
+    }
+
+    pub fn layer_index(&self, name: &str) -> Option<usize> {
+        self.layers.iter().position(|l| l.name == name)
+    }
+
+    pub fn add_layer(
+        &mut self,
+        name: impl Into<String>,
+        pass: LayerPass,
+        order: i32,
+        elevation: i8,
+    ) -> usize {
+        let idx = self.layers.len();
+        self.layers
+            .push(TileLayerV2::new(name, pass, order, elevation));
+        idx
+    }
+
+    pub fn set_tile(
+        &mut self,
+        layer: usize,
+        cx: i32,
+        cy: i32,
+        cell: TileCellV2,
+    ) -> Result<(), String> {
+        if layer >= self.layers.len() {
+            return Err(format!("tilemap_v2.layer: invalid layer index {layer}"));
+        }
+        if self.tileset.tile(cell.tile_id).is_none() {
+            return Err(format!("tilemap_v2.tile: unknown tile_id {}", cell.tile_id));
+        }
+        let (chunk_coord, [lx, ly]) = v2_chunk_of([cx, cy]);
+        let chunk = self.layers[layer]
+            .chunks
+            .entry(chunk_coord)
+            .or_default();
+        chunk.set(lx, ly, Some(cell));
+        self.dirty_chunks.insert((layer, chunk_coord));
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn clear_tile(&mut self, layer: usize, cx: i32, cy: i32) -> Result<bool, String> {
+        if layer >= self.layers.len() {
+            return Err(format!("tilemap_v2.layer: invalid layer index {layer}"));
+        }
+        let (chunk_coord, [lx, ly]) = v2_chunk_of([cx, cy]);
+        let Some(chunk) = self.layers[layer].chunks.get_mut(&chunk_coord) else {
+            return Ok(false);
+        };
+        let existed = chunk.get(lx, ly).is_some();
+        if existed {
+            chunk.set(lx, ly, None);
+            if chunk.is_empty() {
+                self.layers[layer].chunks.remove(&chunk_coord);
+            }
+            self.dirty_chunks.insert((layer, chunk_coord));
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(existed)
+    }
+
+    /// Paint a terrain cell at `(cx, cy)` and automatically recompute the 3x3
+    /// neighborhood via `AutoTile`, returning all updated `[x, y]` coordinates.
+    pub fn paint_terrain(
+        &mut self,
+        layer: usize,
+        cx: i32,
+        cy: i32,
+        terrain_set_id: u16,
+        terrain_id: u8,
+    ) -> Result<Vec<[i32; 2]>, String> {
+        if layer >= self.layers.len() {
+            return Err(format!("tilemap_v2.layer: invalid layer index {layer}"));
+        }
+        let set = self
+            .tileset
+            .terrain_set(terrain_set_id)
+            .ok_or_else(|| format!("tilemap_v2.terrain-set: unknown set {terrain_set_id}"))?;
+        let terrain_def = set
+            .terrains
+            .iter()
+            .find(|t| t.id == terrain_id)
+            .ok_or_else(|| {
+                format!("tilemap_v2.terrain: unknown terrain {terrain_id} in set {terrain_set_id}")
+            })?;
+        let default_tile = terrain_def.default_tile;
+
+        self.set_tile(
+            layer,
+            cx,
+            cy,
+            TileCellV2 {
+                tile_id: default_tile,
+                flip_x: false,
+                tint: [1.0; 4],
+                terrain: Some((terrain_set_id, terrain_id)),
+            },
+        )?;
+
+        let mut updated = Vec::new();
+        let neighborhood = dirty_neighborhood(cx, cy);
+        for [nx, ny] in neighborhood {
+            let Some(cur) = self.get_tile(layer, nx, ny) else {
+                continue;
+            };
+            let Some((cell_set, cell_terrain)) = cur.terrain else {
+                continue;
+            };
+            if cell_set != terrain_set_id {
+                continue;
+            }
+            if let Some(resolved_id) = solve_cell(
+                &self.tileset,
+                terrain_set_id,
+                |qx, qy| {
+                    self.get_tile(layer, qx, qy)
+                        .and_then(|c| c.terrain)
+                        .filter(|&(s, _)| s == terrain_set_id)
+                        .map(|(_, t)| t)
+                },
+                nx,
+                ny,
+            ) {
+                if resolved_id != cur.tile_id || [nx, ny] == [cx, cy] {
+                    self.set_tile(
+                        layer,
+                        nx,
+                        ny,
+                        TileCellV2 {
+                            tile_id: resolved_id,
+                            flip_x: cur.flip_x,
+                            tint: cur.tint,
+                            terrain: Some((cell_set, cell_terrain)),
+                        },
+                    )?;
+                    updated.push([nx, ny]);
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    pub fn get_tile(&self, layer: usize, cx: i32, cy: i32) -> Option<TileCellV2> {
+        let l = self.layers.get(layer)?;
+        let (chunk_coord, [lx, ly]) = v2_chunk_of([cx, cy]);
+        l.chunks.get(&chunk_coord)?.get(lx, ly)
+    }
+
+    pub fn tile_prop(&self, layer: usize, cx: i32, cy: i32, key: &str) -> Option<&PropValue> {
+        let cell = self.get_tile(layer, cx, cy)?;
+        self.tileset.tile_prop(cell.tile_id, key)
+    }
+
+    pub fn world_to_cell(&self, wx: f32, wy: f32, elevation: f32) -> [i32; 2] {
+        self.projection.world_to_cell(wx, wy, elevation)
+    }
+
+    pub fn cell_to_world(&self, cx: i32, cy: i32, elevation: f32) -> [f32; 2] {
+        self.projection.cell_to_world(cx, cy, elevation)
+    }
+
+    pub fn chunk_count(&self) -> usize {
+        self.layers.iter().map(|l| l.chunk_count()).sum()
+    }
+
+    pub fn dirty_chunk_count(&self) -> usize {
+        self.dirty_chunks.len()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn take_dirty_chunks(&mut self) -> BTreeSet<(usize, (i32, i32))> {
+        std::mem::take(&mut self.dirty_chunks)
+    }
+
+    pub fn mark_all_dirty(&mut self) {
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            for &coord in layer.chunks.keys() {
+                self.dirty_chunks.insert((layer_idx, coord));
+            }
+        }
+    }
+}
+
+/// Dynamic world entity drawn in the `YSort` pass alongside `YSort` layer tiles.
+#[derive(Clone, Debug)]
+pub struct TileMapV2Entity {
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub world_pos: [f32; 2],
+    pub size: [f32; 2],
+    pub foot_y: f32,
+    pub flip_x: bool,
+    pub color: [f32; 4],
+}
+
+/// Camera and clear state for `TileMapV2Renderer`.
+#[derive(Clone, Copy, Debug)]
+pub struct TileMapV2Camera {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub clear_color: wgpu::Color,
+}
+
+#[derive(Clone, Debug)]
+struct CachedQuad {
+    cmd: SpriteCmd,
+    foot_y: f32,
+}
+
+#[derive(Clone, Debug)]
+struct CachedChunk {
+    quads: Vec<CachedQuad>,
+    has_anim: bool,
+    max_fps: f32,
+    last_anim_bucket: u64,
+}
+
+/// Stateful GPU renderer for `TileMapV2` that caches per-chunk `SpriteCmd`s
+/// and rebuilds only dirty or animated visible chunks.
+pub struct TileMapV2Renderer {
+    pipeline: SpritePipeline,
+    store: SpriteStore,
+    atlas_sizes: HashMap<String, [u32; 2]>,
+    chunk_cache: BTreeMap<(usize, (i32, i32)), CachedChunk>,
+    pub rebuilt_chunks: u64,
+    pub total_quads_drawn: usize,
+}
+
+impl TileMapV2Renderer {
+    pub fn new(
+        gpu: &GpuDevice,
+        format: wgpu::TextureFormat,
+        capacity: usize,
+    ) -> Result<Self, String> {
+        let pipeline = SpritePipeline::new_with_capacity(gpu, format, capacity)
+            .map_err(|e| format!("TileMapV2Renderer pipeline: {e}"))?;
+        Ok(Self {
+            pipeline,
+            store: SpriteStore::default(),
+            atlas_sizes: HashMap::new(),
+            chunk_cache: BTreeMap::new(),
+            rebuilt_chunks: 0,
+            total_quads_drawn: 0,
+        })
+    }
+
+    pub fn register_atlas_image(
+        &mut self,
+        gpu: &GpuDevice,
+        id: &str,
+        image: &ImageData,
+    ) -> Result<[u32; 2], String> {
+        let dims = [image.width, image.height];
+        self.store
+            .get_or_upload(gpu, id, image)
+            .map_err(|e| format!("upload atlas {id}: {e}"))?;
+        self.atlas_sizes.insert(id.to_string(), dims);
+        Ok(dims)
+    }
+
+    pub fn register_tileset_atlases(
+        &mut self,
+        gpu: &GpuDevice,
+        asset_root: &Path,
+        tileset: &TileSetV2,
+    ) -> Result<(), String> {
+        for atlas in tileset.atlases() {
+            let path = resolve_safe_relative(asset_root, &atlas.path)?;
+            let bytes = fs::read(&path)
+                .map_err(|e| format!("read atlas {}: {e}", path.display()))?;
+            let sha = sha256_hex(&bytes);
+            if let Some(expected) = &atlas.sha256 {
+                if &sha != expected {
+                    return Err(format!(
+                        "atlas sha256 mismatch for {}: {sha} != {expected}",
+                        atlas.id
+                    ));
+                }
+            }
+            let img = decode_png_bytes(&bytes, &sha)
+                .map_err(|e| format!("decode atlas {}: {e}", atlas.id))?;
+            if [img.width, img.height] != [atlas.width, atlas.height] {
+                return Err(format!(
+                    "atlas dimensions mismatch for {}: {}x{} != {}x{}",
+                    atlas.id, img.width, img.height, atlas.width, atlas.height
+                ));
+            }
+            self.register_atlas_image(gpu, &atlas.id, &img)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.chunk_cache.clear();
+    }
+
+    fn build_chunk(
+        &self,
+        map: &TileMapV2,
+        layer_idx: usize,
+        chunk_coord: (i32, i32),
+        elapsed_sec: f32,
+    ) -> Result<Option<CachedChunk>, String> {
+        let Some(layer) = map.layers.get(layer_idx) else {
+            return Ok(None);
+        };
+        let Some(chunk) = layer.chunks.get(&chunk_coord) else {
+            return Ok(None);
+        };
+        let proj = map.projection();
+        let tileset = map.tileset();
+        let mut quads = Vec::new();
+        let mut has_anim = false;
+        let mut max_fps = 1.0f32;
+
+        for ly in 0..V2_CHUNK_EDGE {
+            for lx in 0..V2_CHUNK_EDGE {
+                let Some(cell) = chunk.get(lx, ly) else {
+                    continue;
+                };
+                let cx = chunk_coord.0 * V2_CHUNK_EDGE + lx;
+                let cy = chunk_coord.1 * V2_CHUNK_EDGE + ly;
+                let Some(def) = tileset.tile(cell.tile_id) else {
+                    continue;
+                };
+                if let Some(anim) = &def.anim {
+                    has_anim = true;
+                    max_fps = max_fps.max(anim.fps);
+                }
+                let Some((atlas_id, rect)) =
+                    tileset.resolve_rect(cell.tile_id, cx, cy, elapsed_sec)
+                else {
+                    continue;
+                };
+                let Some(&[aw, ah]) = self.atlas_sizes.get(atlas_id) else {
+                    return Err(format!("tileset atlas {atlas_id:?} not registered on GPU"));
+                };
+                let uv = frame_uv(rect, aw, ah, cell.flip_x)?;
+                let size = def.size_world.unwrap_or([proj.tile_w, proj.tile_h]);
+                let elev = f32::from(layer.elevation) + f32::from(def.elevation);
+                let world = proj.cell_to_world(cx, cy, elev);
+                let center = [
+                    world[0] + (0.5 - def.anchor[0]) * size[0],
+                    world[1] + (0.5 - def.anchor[1]) * size[1],
+                ];
+                let foot_y = world[1] + def.y_sort_origin;
+                quads.push(CachedQuad {
+                    cmd: SpriteCmd {
+                        center,
+                        size,
+                        uv,
+                        color: cell.tint,
+                        texture: atlas_id.to_string(),
+                    },
+                    foot_y,
+                });
+            }
+        }
+        // Pre-sort tiles within the chunk by painter's depth for isometric/overlap fidelity.
+        quads.sort_by(|a, b| a.foot_y.total_cmp(&b.foot_y));
+        let bucket = if has_anim {
+            (elapsed_sec.max(0.0) * max_fps).floor() as u64
+        } else {
+            0
+        };
+        Ok(Some(CachedChunk {
+            quads,
+            has_anim,
+            max_fps,
+            last_anim_bucket: bucket,
+        }))
+    }
+
+    pub fn sync_and_render(
+        &mut self,
+        gpu: &GpuDevice,
+        view: &wgpu::TextureView,
+        map: &mut TileMapV2,
+        cam: &TileMapV2Camera,
+        elapsed_sec: f32,
+        entities: &[TileMapV2Entity],
+    ) -> Result<(), String> {
+        // 1. Rebuild only chunks dirtied by TileMapV2 mutations.
+        let dirty = map.take_dirty_chunks();
+        for key in dirty {
+            match self.build_chunk(map, key.0, key.1, elapsed_sec)? {
+                Some(cached) => {
+                    self.chunk_cache.insert(key, cached);
+                }
+                None => {
+                    self.chunk_cache.remove(&key);
+                }
+            }
+            self.rebuilt_chunks += 1;
+        }
+
+        // 2. Determine visible chunks using GridProjection bounds.
+        let ([min_cx, min_cy], [max_cx, max_cy]) =
+            map.projection
+                .visible_cell_bounds(cam.left, cam.top, cam.width, cam.height, 2);
+        let cmin_x = min_cx.div_euclid(V2_CHUNK_EDGE);
+        let cmax_x = max_cx.div_euclid(V2_CHUNK_EDGE);
+        let cmin_y = min_cy.div_euclid(V2_CHUNK_EDGE);
+        let cmax_y = max_cy.div_euclid(V2_CHUNK_EDGE);
+
+        // Rebuild any visible animated chunk whose animation bucket changed.
+        let mut anim_dirty = Vec::new();
+        for (layer_idx, layer) in map.layers.iter().enumerate() {
+            if !layer.visible {
+                continue;
+            }
+            for (&coord, _) in &layer.chunks {
+                if coord.0 < cmin_x || coord.0 > cmax_x || coord.1 < cmin_y || coord.1 > cmax_y {
+                    continue;
+                }
+                let key = (layer_idx, coord);
+                match self.chunk_cache.get(&key) {
+                    None => anim_dirty.push(key),
+                    Some(cached) if cached.has_anim => {
+                        let bucket = (elapsed_sec.max(0.0) * cached.max_fps).floor() as u64;
+                        if bucket != cached.last_anim_bucket {
+                            anim_dirty.push(key);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for key in anim_dirty {
+            if let Some(cached) = self.build_chunk(map, key.0, key.1, elapsed_sec)? {
+                self.chunk_cache.insert(key, cached);
+                self.rebuilt_chunks += 1;
+            }
+        }
+
+        // 3. Clear target view.
+        {
+            let mut encoder = gpu
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("agp tilemap_v2 clear"),
+                });
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("agp tilemap_v2 clear pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(cam.clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+            gpu.queue().submit([encoder.finish()]);
+        }
+
+        // 4. Configure 2D ortho camera (+Y down).
+        self.pipeline.set_ortho_camera_with(
+            gpu.queue(),
+            cam.left,
+            cam.left + cam.width,
+            cam.top + cam.height,
+            cam.top,
+        );
+
+        // 5. Collect commands across the 5 ordered passes.
+        let mut layer_indices: Vec<usize> = (0..map.layers.len())
+            .filter(|&i| map.layers[i].visible)
+            .collect();
+        layer_indices.sort_by_key(|&i| (map.layers[i].pass.rank(), map.layers[i].order, i));
+
+        let mut cmds = Vec::new();
+        let mut y_sort_items: Vec<(f32, SpriteCmd)> = Vec::new();
+        let mut y_sort_emitted = false;
+
+        let mut flush_ysort = |cmds: &mut Vec<SpriteCmd>, y_sort_items: &mut Vec<(f32, SpriteCmd)>| {
+            if !y_sort_emitted {
+                for ent in entities {
+                    if let Some(&[aw, ah]) = self.atlas_sizes.get(&ent.atlas) {
+                        if let Ok(uv) = frame_uv(ent.rect, aw, ah, ent.flip_x) {
+                            y_sort_items.push((
+                                ent.foot_y,
+                                SpriteCmd {
+                                    center: ent.world_pos,
+                                    size: ent.size,
+                                    uv,
+                                    color: ent.color,
+                                    texture: ent.atlas.clone(),
+                                },
+                            ));
+                        }
+                    }
+                }
+                y_sort_items.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (_, cmd) in y_sort_items.drain(..) {
+                    cmds.push(cmd);
+                }
+                y_sort_emitted = true;
+            }
+        };
+
+        for layer_idx in layer_indices {
+            let pass = map.layers[layer_idx].pass;
+            if pass > LayerPass::YSort {
+                flush_ysort(&mut cmds, &mut y_sort_items);
+            }
+            for (&coord, _) in &map.layers[layer_idx].chunks {
+                if coord.0 < cmin_x || coord.0 > cmax_x || coord.1 < cmin_y || coord.1 > cmax_y {
+                    continue;
+                }
+                if let Some(cached) = self.chunk_cache.get(&(layer_idx, coord)) {
+                    if pass == LayerPass::YSort {
+                        for q in &cached.quads {
+                            y_sort_items.push((q.foot_y, q.cmd.clone()));
+                        }
+                    } else {
+                        for q in &cached.quads {
+                            cmds.push(q.cmd.clone());
+                        }
+                    }
+                }
+            }
+        }
+        flush_ysort(&mut cmds, &mut y_sort_items);
+
+        self.total_quads_drawn = cmds.len();
+        self.pipeline
+            .render_with(gpu.device(), gpu.queue(), view, &cmds, &self.store)
+            .map_err(|e| format!("tilemap_v2 render_with: {e}"))
+    }
+}
