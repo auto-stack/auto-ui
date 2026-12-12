@@ -4505,6 +4505,7 @@ widget W {
         );
     }
 
+    #[test]
     fn test_pattern_to_handler_name() {
         let gen = VueGenerator::new();
 
@@ -9003,6 +9004,7 @@ widget L {
         );
     }
 
+    #[test]
     fn test_actions_menubar_synthesis() {
         let sfc = gen_sfc_from_widget_src_shadcn(ACTIONS_SRC);
         assert!(

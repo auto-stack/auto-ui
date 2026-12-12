@@ -843,6 +843,37 @@ pub(crate) fn decode_backend_args(
     }).collect()
 }
 
+fn response_payload(endpoint: &EndpointContract) -> &str {
+    let trimmed_resp = endpoint.response_decl.trim();
+    if let Some(rest) = trimmed_resp.strip_prefix('~') {
+        rest.trim()
+    } else if let Some(inner) = trimmed_resp
+        .strip_prefix("Future<")
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        inner.trim()
+    } else {
+        trimmed_resp
+    }
+}
+
+pub(crate) fn optional_response_fields(
+    route: &EndpointContract,
+    types: &[ApiType],
+) -> Result<Option<String>, String> {
+    let Some(JsonType::Optional(inner)) = JsonType::parse(response_payload(route), types) else {
+        return Ok(None);
+    };
+    let JsonType::Record(name) = *inner else {
+        return Ok(None);
+    };
+    let fields = record_fields(types, &name)?
+        .into_iter()
+        .map(|(key, _)| format!("{key}: optional_result.{key}"))
+        .collect::<Vec<_>>();
+    Ok(Some(fields.join(", ")))
+}
+
 fn write_binding(
     source: &mut String,
     endpoint: &EndpointContract,
@@ -857,17 +888,7 @@ fn write_binding(
     // PLAN-1134（T-02/T-03）：服务端声明 `T`、`~T` 或 `Future<T>` 都生成
     // **同一个单层 `~T`** UI 客户端（调用方 `.wait`；旧 parser 把 `~T` 记成
     // `Future<T>` 拼写）。
-    let trimmed_resp = endpoint.response_decl.trim();
-    let response_decl = if let Some(rest) = trimmed_resp.strip_prefix('~') {
-        rest.trim()
-    } else if let Some(inner) = trimmed_resp
-        .strip_prefix("Future<")
-        .and_then(|rest| rest.strip_suffix('>'))
-    {
-        inner.trim()
-    } else {
-        trimmed_resp
-    };
+    let response_decl = response_payload(endpoint);
     if !identifier(name)
         || !matches!(method, "GET" | "POST" | "PUT" | "DELETE" | "PATCH")
         || (endpoint.response != ResponseKind::Json && !void_post)
@@ -1213,6 +1234,70 @@ widget App {
             &entry, 1, &str::to_owned, None,
         )
         .expect("a POST action must compile in the desktop widget profile");
+    }
+
+    #[test]
+    fn checked_optional_client_compiles_and_waits_once() {
+        use super::super::ace_node_desktop::{BridgeEngine, NodeDesktopBridge};
+        use super::super::ace_state_bridge::AceStateValue;
+
+        let api = r#"pub type Note = { id: int }
+#[api(method = "PATCH", path = "/api/notes/:id/pin")]
+pub fn toggle_pin(id int) ?Note {
+    if id == 8 { return Some(Note { id: 8 }) }
+    let empty ?Note = None
+    return empty
+}
+"#;
+        let project = scratch("patch-wait", Some(api));
+        let entry = project.0.join("src/front/app.at");
+        std::fs::write(
+            &entry,
+            r#"use back.api: toggle_pin
+widget App {
+    msg { Pin }
+    model { var count int = 0 }
+    view { button "Pin" { onclick: .Pin } }
+    on {
+        .Pin -> {
+            let note = toggle_pin(7).wait
+            if note == None {
+                .count += 1
+            }
+            let other = toggle_pin(8).wait
+            if other != None {
+                .count += other.id
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut bridge = NodeDesktopBridge::load_app_in(&entry, 1, &str::to_owned, None)
+            .expect("compile an optional response through the checked desktop profile");
+        let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
+            panic!("expected checked package");
+        };
+        engine.mount("i0", Vec::new()).expect("mount");
+        engine
+            .dispatch("i0", "Pin")
+            .expect("await optional response");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let fields = loop {
+            if let Some((_, message, _, result)) = engine.poll_http_progress() {
+                let states = result.expect("commit optional response");
+                if message == "Pin" {
+                    break states;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "Pin did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(
+            fields.contains(&("count".into(), AceStateValue::Int(9))),
+            "{fields:?}"
+        );
     }
 
     const META_API: &str = r#"

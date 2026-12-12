@@ -84,6 +84,41 @@ fn gen_store(src: &str) -> String {
     VueGenerator::generate_store_composable(&store)
 }
 
+fn theme_watch(sfc: &str) -> &str {
+    sfc.split_once("watch(theme_name, (n) => {")
+        .expect("theme_name watcher")
+        .1
+        .split_once("\n})")
+        .expect("watcher end")
+        .0
+}
+
+#[test]
+fn theme_without_mode_reads_its_own_container_before_document_fallback() {
+    let sfc = gen_sfc(
+        r#"
+widget AutoTheme {
+    model {
+        var theme_name str = "Auto"
+    }
+    view {
+        col { text "hi" {} }
+    }
+}
+"#,
+    );
+    assert!(sfc.contains(r#"ref="__autoThemeRoot""#), "{sfc}");
+    let watch = theme_watch(&sfc);
+    assert!(
+        watch.contains(concat!(
+            "applyTheme(n, (__autoThemeRoot.value ?? document.documentElement)",
+            ".classList.contains('dark'), getSavedAccent(), __autoThemeRoot.value)"
+        )),
+        "missing mode must use the local root first:\n{watch}"
+    );
+    assert!(!watch.contains("dark_mode.value"), "{watch}");
+}
+
 /// 主题 widget：根容器 ref + 容器化 applyTheme，document 仍作缺省回退。
 #[test]
 fn theme_widget_projects_vars_to_container_root() {
@@ -145,11 +180,14 @@ widget App {
         sfc.contains("__designTheme.value"),
         "declared family must win on automatic application points:\n{sfc}"
     );
-    // theme_name watch 同步容器。
+    // PLAN-033: a mode flip and a theme change can share a flush. Read
+    // the reactive value directly, before the old DOM class is updated.
+    let watch = theme_watch(&sfc);
     assert!(
-        sfc.contains("applyTheme(n, (__autoThemeRoot.value ?? document.documentElement)"),
-        "theme_name watch must re-apply to the container:\n{sfc}"
+        watch.contains("applyTheme(n, dark_mode.value, getSavedAccent(), __autoThemeRoot.value)"),
+        "explicit mode must follow the model on this container:\n{watch}"
     );
+    assert!(!watch.contains("classList.contains"), "{watch}");
     // N-11/N-23：主题根带独立标记，且作用域内的清理/dark pass 必须跳过它
     //（父容器不得覆盖嵌套实例的 vars）。
     // N-32：断言带值属性本身——只搜 "data-auto-theme-root" 会被后面的

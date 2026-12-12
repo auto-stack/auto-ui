@@ -4754,7 +4754,53 @@ fn rewrite_canvas_scene_bindings(src: &str) -> String {
 /// path. A borrowed element from `remove(…)` cannot be moved into a `var x Str`
 /// local (011's evaluator), and the package lane otherwise carries owned text.
 pub fn normalize_owned_text_lists(src: &str) -> String {
-    src.replace("List<str>", "List<Str>")
+    use ace_syntax_runtime::{
+        lexer::lex_all,
+        snapshot::{PageStore, Snapshot},
+    };
+
+    if !src.contains("List<str>") {
+        return src.to_owned();
+    }
+    // Only change the element token. Preserve comments, string contents and
+    // identifiers ending in List, including when they precede a real type.
+    let Ok(grammar) = ace_core::source::cst::packages_age_grammar() else {
+        return src.to_owned();
+    };
+    let pages = std::rc::Rc::new(PageStore::new());
+    let snapshot = Snapshot::from_text(&pages, src);
+    let Ok(scan) = lex_all(grammar.program(), grammar.scanner(), &snapshot) else {
+        return src.to_owned();
+    };
+    let mut out = src.to_owned();
+    for tokens in scan.tokens.windows(4) {
+        let start = tokens[0].start as usize;
+        let end = tokens[3].end as usize;
+        if src.get(start..end) == Some("List<str>")
+            && src.get(tokens[2].start as usize..tokens[2].end as usize) == Some("str")
+        {
+            out.replace_range(start + 5..start + 8, "Str");
+        }
+    }
+    out
+}
+
+#[test]
+fn owned_text_lists_preserve_literal_bytes_and_comments() {
+    let src = r#"// List<str>
+fn demo(xs List<str>) {
+    print("List<str>")
+    print("引号 \"List<str>\"")
+    var ys List<str> = [] // List<str>
+    var zs OtherList<str> = []
+}
+"#;
+    let expected = src
+        .replace("xs List<str>", "xs List<Str>")
+        .replace("ys List<str>", "ys List<Str>");
+    let out = normalize_owned_text_lists(src);
+    assert_eq!(out, expected);
+    assert_eq!(normalize_owned_text_lists(&out), expected);
 }
 
 pub(crate) fn normalize_package_text_surface(src: &str) -> String {
@@ -10483,6 +10529,15 @@ mod tests {
         )
         .expect("package with resolved .vm.at adapter loads");
         let engine = bridge.engine.as_mut().expect("bridge engine");
+        let error = engine
+            .dispatch("i0", "Run", None)
+            .err()
+            .expect("dispatch before mount");
+        assert!(error.contains("instance `i0` is not mounted"), "{error}");
+        let crate::ui::ace_node_desktop::BridgeEngine::Package(package) = engine else {
+            panic!("expected a checked package");
+        };
+        package.mount("i0", Vec::new()).expect("mount i0");
         let _ = engine.dispatch("i0", "Run", None).expect("dispatch Run");
         let states = engine.read_all("i0").expect("read_all i0");
         assert!(
@@ -10897,24 +10952,38 @@ mod tests {
     /// （`leaf-expr: no local named self`），按缺口表跟踪，不在本测断言内。
     #[test]
     fn real_u03_apps_load_through_desktop_bridge() {
-        // 与 `diagw82_span_013` 的 env 开关互斥（并行测试下 set/remove 竞态
-        // 会污染本测的装载环境）。本测保持 env 关闭语义（015/018/022 不走
-        // mem-backend 内联装载）。
+        load_real_u03_app("015-notes");
+    }
+
+    #[test]
+    fn real_u03_reader_loads_books_store() {
+        load_real_u03_app("018-book-reader");
+    }
+
+    #[test]
+    fn real_u03_kanban_loads_through_desktop_bridge() {
+        load_real_u03_app("022-kanban");
+    }
+
+    fn load_real_u03_app(app: &str) {
         let _env_guard = mem_backend_env_lock().lock().unwrap();
         std::env::remove_var("P105_MEM_BACKEND");
-        let ui_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
-        for app in ["015-notes", "018-book-reader", "022-kanban"] {
-            let app_root = ui_root.join(app);
-            let path = app_root.join("src/front/app.at");
-            let src = std::fs::read_to_string(&path).expect("app source");
-            let prepared = prepare_component_source(&app_root, &src).expect("prepare");
-            crate::ui::ace_node_desktop::NodeDesktopBridge::load(
-                &prepared.source,
-                path.to_str().unwrap(),
-                1,
-            )
-            .unwrap_or_else(|e| panic!("{app} must load through the AV bridge: {e}"));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/ui")
+            .join(app);
+        let path = root.join("src/front/app.at");
+        let src = std::fs::read_to_string(&path).expect("app source");
+        let prepared = prepare_component_source(&root, &src).expect("prepare");
+        use crate::ui::ace_node_desktop::NodeDesktopBridge;
+        let bridge = if app == "018-book-reader" {
+            assert!(prepared.source.contains("store.Init()"));
+            // The routed project resolves the bookshelf consumer and its backend together.
+            NodeDesktopBridge::load_app(&path, 1, &str::to_owned)
+        } else {
+            NodeDesktopBridge::load(&prepared.source, path.to_str().unwrap(), 1)
         }
+        .unwrap_or_else(|e| panic!("{app} must load through the AV bridge: {e}"));
+        assert!(bridge.engine.is_some(), "{app} must have an engine");
     }
 
     /// PLAN-105 T-02：带工程根的 SFC 生成——entry 的 `use`/依赖样式先过源准备，
@@ -11479,24 +11548,66 @@ mod tests {
         }
     }
 
-    /// 025 真实 store 的 model 形态：两个无类型段字段合成记录类型；方括号列表统一成
-    /// `List<T>`；handler 里的方括号局部量不动。
+    #[test]
+    fn p112_infers_both_segment_rows_in_untyped_store() {
+        let src = r#"store S {
+    model {
+        var cpu_segs = []
+        var mem_segs = []
+        var users []UserInfo = []
+    }
+    msg { Go }
+    on {
+        .Go -> {
+            var r2 []ProcInfo = []
+            .cpu_segs.push({st: "1", color: "red"})
+            .mem_segs.push({st: "0", color: "green"})
+        }
+    }
+}
+"#;
+        let out = prepare_store_units(vec![package_unit("s", src)])
+            .remove(0)
+            .source;
+        assert!(
+            out.contains("type CpuSegsRow {\n    st str\n    color str\n}\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("type MemSegsRow {\n    st str\n    color str\n}\n"),
+            "{out}"
+        );
+        assert!(out.contains("var cpu_segs List<CpuSegsRow> = []"), "{out}");
+        assert!(out.contains("var mem_segs List<MemSegsRow> = []"), "{out}");
+        assert!(out.contains("var users List<UserInfo> = []"), "{out}");
+        assert!(out.contains("var r2 []ProcInfo = []"), "{out}");
+    }
+
+    /// 025 shares an explicit SegRow across both series. String lists stay dynamic.
     #[test]
     fn p112_normalizes_the_real_025_store_model() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/ui/025-sys-monitor/src/front/sys_store.at");
         let src = std::fs::read_to_string(&path).unwrap();
-        let out = prepare_store_units(vec![package_unit("sys_store", &src)]).remove(0).source;
-        assert!(out.contains("type CpuSegsRow {\n    st str\n    color str\n}\n"), "{out}");
-        assert!(out.contains("type MemSegsRow {\n    st str\n    color str\n}\n"), "{out}");
-        assert!(out.contains("var cpu_segs List<CpuSegsRow> = []"), "{out}");
-        assert!(out.contains("var mem_segs List<MemSegsRow> = []"), "{out}");
+        let out = prepare_store_units(vec![package_unit("sys_store", &src)])
+            .remove(0)
+            .source;
+        assert!(
+            out.contains("use types: ProcInfo, DiskInfo, CoreInfo, SegRow"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("type CpuSegsRow") && !out.contains("type MemSegsRow"),
+            "{out}"
+        );
+        assert!(out.contains("var users []str = []"), "{out}");
         for (field, elem) in [
             ("procs", "ProcInfo"),
             ("procsView", "ProcInfo"),
             ("disks", "DiskInfo"),
             ("cores", "CoreInfo"),
-            ("users", "UserInfo"),
+            ("cpu_segs", "SegRow"),
+            ("mem_segs", "SegRow"),
             ("cpuHist", "float"),
             ("memHist", "float"),
             ("diskHist", "float"),
@@ -11507,7 +11618,10 @@ mod tests {
                 "{field} 应归一为 List<{elem}>：{out}"
             );
         }
-        assert!(out.contains("var r2 []ProcInfo = []"), "handler 局部量不动：{out}");
+        assert!(
+            out.contains("var out []ProcInfo = []"),
+            "handler 局部量不动：{out}"
+        );
         assert!(!out.contains("var cpu_segs = []"), "{out}");
     }
 

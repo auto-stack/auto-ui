@@ -652,6 +652,19 @@ fn write_handler(
             "            {call}\n            .response = \"null\""
         )
         .unwrap();
+    } else if let Some(fields) = crate::ui::ace_back_api::optional_response_fields(route, types)? {
+        // Project a present record through the checked field reads. Passing
+        // the Option itself to json.stringify would serialize a variant.
+        writeln!(output, "            let optional_result = {call}").unwrap();
+        writeln!(output, "            if optional_result != None {{").unwrap();
+        writeln!(
+            output,
+            "                .response = json.stringify({{{fields}}})"
+        )
+        .unwrap();
+        output.push_str(
+            "            } else {\n                .response = \"null\"\n            }\n",
+        );
     } else {
         writeln!(output, "            .response = json.stringify({call})").unwrap();
     }
