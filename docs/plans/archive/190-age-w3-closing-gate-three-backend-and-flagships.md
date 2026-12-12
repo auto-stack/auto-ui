@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-190
-status: completed
+status: archived
 feature_name: AGE Wave 3 Closing Gate（W3-1..W3-4 AV/AC/A2R 三端对齐 + 旗舰收敛）
 author: [Antigravity]
 created_at: 2026-12-12

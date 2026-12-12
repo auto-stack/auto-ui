@@ -135,7 +135,7 @@
 
 ---
 
-## 6. Wave 3 协同实施计划清单（2026-12-12，`executing`）
+## 6. Wave 3 协同实施计划清单（2026-12-12，`archived`）
 
 依据第 2 节 Wave 3 目标与 [AGE 3D 旗舰示例游戏演进路线图](age-3d-flagship-games-roadmap.md)（Stage 3A/3B & Stage 4），立项 5 组协同实施计划（**推进顺序：`W3-1` → `W3-2` → `W3-3` → `W3-4` → `Wave 3 收口门`**）：
 
@@ -145,4 +145,4 @@
 | **W3-2**<br>Compute 粒子 + 自定义 WGSL 材质 | [auto-ui/PLAN-187](../../plans/archive/187-age-w3-2-compute-particles-and-custom-wgsl.md) | [age-examples/PLAN-045](../../../../age-examples/docs/plans/archived/045-age-w3-2-threejs-compute-and-particles-examples.md) | `computeParticles3d`、`customMaterial3d`（受控 WGSL 片段 + Uniform + 编译保旧回退）、轨道 A 2 例 + `verify_threejs_w3_2.py` | 已交付归档 |
 | **W3-3**<br>NavMesh + IK/Morph + Transmission/SSAO/DOF | [auto-ui/PLAN-188](../../plans/archive/188-age-w3-3-navmesh-ik-transmission-and-postfx.md) | [age-examples/PLAN-046](../../../../age-examples/docs/plans/archived/046-age-w3-3-threejs-ik-transmission-and-keyframes.md) | `navMesh3d`、`navAgent3d`、`ikChain3d`、`keyframeRig3d`、`transmissionMaterial3d`、`postfxAdvanced3d`、轨道 A 3 例 + `verify_threejs_w3_3.py` | 已交付归档 |
 | **W3-4**<br>3D Gaussian Splatting（`splat3d`） | [auto-ui/PLAN-189](../../plans/archive/189-age-w3-4-gaussian-splatting.md) | [age-examples/PLAN-047](../../../../age-examples/docs/plans/archived/047-age-w3-4-threejs-gaussian-splat-example.md) | `splat3d`（`.splat`/`.ply`/`.spz`、Compute 剔除/投影/GPU Radix Sort + Mesh 深度遮挡）、轨道 A 1 例 + `verify_threejs_w3_4.py` | 已交付归档 |
-| **Wave 3 收口门**<br>三端对齐 + Stage 3/4 旗舰复刻 | [auto-ui/PLAN-190](../../plans/190-age-w3-closing-gate-three-backend-and-flagships.md) | [age-examples/PLAN-048](../../../../age-examples/docs/plans/048-age-w3-closing-gate-flagship-showcases.md) | W3-1..W3-4 AV/AC/A2R 三端对齐 + Stage 3B 仙侠开放世界/Stage 4 光影体素沙盒/3DGS 混合切片 + `verify_wave3_gate.py` | 执行中（Stage 5） |
+| **Wave 3 收口门**<br>三端对齐 + Stage 3/4 旗舰复刻 | [auto-ui/PLAN-190](../../plans/archive/190-age-w3-closing-gate-three-backend-and-flagships.md) | [age-examples/PLAN-048](../../../../age-examples/docs/plans/archived/048-age-w3-closing-gate-flagship-showcases.md) | W3-1..W3-4 AV/AC/A2R 三端对齐 + Stage 3B 仙侠开放世界/Stage 4 光影体素沙盒/3DGS 混合切片 + `verify_wave3_gate.py` | 已交付归档 |
