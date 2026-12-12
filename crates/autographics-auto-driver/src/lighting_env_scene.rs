@@ -173,6 +173,7 @@ pub struct LightingEnvSession {
     wave2: Option<wave2::SessionState>,
     wave3: Option<Wave3State>,
     dynamic_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
+    view_space_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
     follow_target_override: Option<Vec3>,
     night_factor: f32,
     camera_fov_override: Option<f32>,
@@ -180,6 +181,11 @@ pub struct LightingEnvSession {
     camera_ots_offset: Vec3,
     camera_distance_override: Option<f32>,
     camera_terrain_clearance: f32,
+    camera_lateral_offset: f32,
+    camera_roll_rad: f32,
+    camera_third_person_dist: Option<f32>,
+    camera_third_person_offset: Vec3,
+    hide_view_space: bool,
     vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
 
@@ -606,6 +612,7 @@ impl PreparedLightingEnv {
             wave2,
             wave3: None,
             dynamic_poses: BTreeMap::new(),
+            view_space_poses: BTreeMap::new(),
             follow_target_override: None,
             night_factor: 0.0,
             camera_fov_override: None,
@@ -613,6 +620,11 @@ impl PreparedLightingEnv {
             camera_ots_offset: Vec3::ZERO,
             camera_distance_override: None,
             camera_terrain_clearance: 0.0,
+            camera_lateral_offset: 0.0,
+            camera_roll_rad: 0.0,
+            camera_third_person_dist: None,
+            camera_third_person_offset: Vec3::ZERO,
+            hide_view_space: false,
             vehicle_handling: None,
         })
     }
@@ -626,6 +638,15 @@ impl LightingEnvSession {
 
     pub fn clear_node_poses(&mut self) {
         self.dynamic_poses.clear();
+    }
+
+    pub fn set_view_space_pose(&mut self, node: &str, pos: Vec3, rot: Quat, scale: Vec3) {
+        self.view_space_poses
+            .insert(node.to_owned(), (pos, rot, scale));
+    }
+
+    pub fn clear_view_space_poses(&mut self) {
+        self.view_space_poses.clear();
     }
 
     pub fn set_follow_target(&mut self, target: Option<Vec3>) {
@@ -670,6 +691,49 @@ impl LightingEnvSession {
         } else {
             0.0
         };
+    }
+
+    pub fn set_camera_lateral_offset(&mut self, offset: f32) {
+        self.camera_lateral_offset = if offset.is_finite() {
+            offset.clamp(-0.85, 0.85)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_camera_roll_rad(&mut self, roll_rad: f32) {
+        self.camera_roll_rad = if roll_rad.is_finite() {
+            roll_rad.clamp(-0.35, 0.35)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_camera_third_person(&mut self, dist: Option<f32>, offset: Vec3) {
+        self.camera_third_person_dist = dist
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(1.2, 6.5));
+        self.camera_third_person_offset = if offset.is_finite() {
+            offset.clamp(Vec3::splat(-2.0), Vec3::splat(2.0))
+        } else {
+            Vec3::ZERO
+        };
+    }
+
+    pub fn set_hide_view_space(&mut self, hide: bool) {
+        self.hide_view_space = hide;
+    }
+
+    pub fn reset_tactical_overrides(&mut self) {
+        self.dynamic_poses.clear();
+        self.view_space_poses.clear();
+        self.camera_fov_override = None;
+        self.camera_eye_y_offset = 0.0;
+        self.camera_lateral_offset = 0.0;
+        self.camera_roll_rad = 0.0;
+        self.camera_third_person_dist = None;
+        self.camera_third_person_offset = Vec3::ZERO;
+        self.hide_view_space = false;
     }
 
     pub fn raycast_voxel(
@@ -769,13 +833,34 @@ impl LightingEnvSession {
             if let Some(row) = candidate.physics_visuals.get(node_name) {
                 let world = Mat4::from_scale_rotation_translation(scale, rot, pos);
                 for &(batch_idx, local) in &row.parts {
-                    if let Some(item) = candidate
-                        .frame
-                        .batches
-                        .get_mut(batch_idx)
-                        .and_then(|batch| batch.items.first_mut())
-                    {
-                        item.model = world * local;
+                    if let Some(batch) = candidate.frame.batches.get_mut(batch_idx) {
+                        batch.set_view_space(false);
+                        if let Some(item) = batch.items.first_mut() {
+                            item.model = world * local;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(in crate::lighting_env_scene) fn apply_view_space_pose_map(
+        view_space_poses: &BTreeMap<String, (Vec3, Quat, Vec3)>,
+        candidate: &mut ProjectedLightingEnv,
+    ) {
+        if view_space_poses.is_empty() {
+            return;
+        }
+        let cam_to_world = candidate.camera_to_world();
+        for (node_name, &(pos, rot, scale)) in view_space_poses {
+            if let Some(row) = candidate.physics_visuals.get(node_name) {
+                let vm_world = cam_to_world * Mat4::from_scale_rotation_translation(scale, rot, pos);
+                for &(batch_idx, local) in &row.parts {
+                    if let Some(batch) = candidate.frame.batches.get_mut(batch_idx) {
+                        batch.set_view_space(true);
+                        if let Some(item) = batch.items.first_mut() {
+                            item.model = vm_world * local;
+                        }
                     }
                 }
             }
@@ -1328,6 +1413,7 @@ impl LightingEnvSession {
 
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        self.reset_tactical_overrides();
         if self.wave3.is_some() {
             return self.reset_wave3(runtime);
         }

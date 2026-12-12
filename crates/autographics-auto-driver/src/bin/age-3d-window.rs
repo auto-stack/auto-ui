@@ -1406,6 +1406,9 @@ impl WindowHost {
                     let crouching = pointer.held.contains(&KeyCode::ControlLeft)
                         || pointer.held.contains(&KeyCode::ControlRight)
                         || pointer.held.contains(&KeyCode::KeyC);
+                    let lean = scalar(pointer.held.contains(&KeyCode::KeyE))
+                        - scalar(pointer.held.contains(&KeyCode::KeyQ));
+                    let ads_held = pointer.rmb_held;
                     let jump = std::mem::take(&mut pointer.jump_pending);
                     let look_sens = scene
                         .camera_controls()
@@ -1435,6 +1438,8 @@ impl WindowHost {
                             fps.notify_jump();
                         }
                         fps.set_crouch_and_walk(crouching, walking);
+                        fps.set_lean_input(lean);
+                        fps.set_ads(ads_held);
                         fps.mouse_locked = pointer_locked_now;
                         cam_input.look += fps.take_camera_recoil_look(dt, look_sens);
                         fps.movement_speed_scale()
@@ -2107,7 +2112,7 @@ impl ApplicationHandler for WindowHost {
                             (&mut self.session, self.hud.fps_mut())
                         {
                             let dir = if scroll_y > 0.0 { -1 } else { 1 };
-                            let next = fps.weapon.cycle(dir);
+                            let next = fps.cycle_owned_weapon(dir);
                             if let Some(name) =
                                 fps.select_weapon(next, scene, &mut self.runtime, &mut self.audio)
                             {
@@ -2293,10 +2298,13 @@ impl ApplicationHandler for WindowHost {
                     }
                     return;
                 }
-                if !pressed {
-                    return;
-                }
                 if self.hud.is_fps() {
+                    if !pressed {
+                        if let Some(fps) = self.hud.fps_mut() {
+                            fps.set_ads(false);
+                        }
+                        return;
+                    }
                     let center_scale = self.window.as_ref().map(|window| {
                         let scale = window.scale_factor() as f32;
                         let size = window.inner_size();
@@ -2309,7 +2317,6 @@ impl ApplicationHandler for WindowHost {
                         )
                     });
                     let mut pending_toast = None;
-                    let mut do_projectile = false;
                     if let (ActiveSession::Lighting(scene), Some(fps)) =
                         (&mut self.session, self.hud.fps_mut())
                     {
@@ -2329,17 +2336,16 @@ impl ApplicationHandler for WindowHost {
                                     );
                                 }
                             }
-                            _ => {
-                                do_projectile = !fps.victory && !fps.defeated;
+                            fps::FpsWeaponKind::AkRifle | fps::FpsWeaponKind::DeaglePistol => {
+                                fps.set_ads(true);
                             }
                         }
                     }
                     if let Some(t) = pending_toast {
                         self.hud.toast = Some(t);
                     }
-                    if do_projectile {
-                        self.launch_projectile();
-                    }
+                } else if !pressed {
+                    return;
                 } else if self.hud.is_voxel() {
                     let mut pending_toast = None;
                     if let (ActiveSession::Lighting(scene), Some(vox)) =
@@ -2559,19 +2565,7 @@ impl ApplicationHandler for WindowHost {
                                     }
                                     return;
                                 }
-                                KeyCode::KeyQ => {
-                                    if let (ActiveSession::Lighting(scene), Some(fps)) =
-                                        (&mut self.session, self.hud.fps_mut())
-                                    {
-                                        if let Some(name) =
-                                            fps.quick_switch(scene, &mut self.runtime, &mut self.audio)
-                                        {
-                                            self.hud.toast = Some((format!("WEAPON: {name}"), 1.1));
-                                        }
-                                    }
-                                    return;
-                                }
-                                KeyCode::KeyG => {
+                                KeyCode::Digit5 | KeyCode::KeyH => {
                                     let mut pending = None;
                                     if let (ActiveSession::Lighting(scene), Some(fps)) =
                                         (&self.session, self.hud.fps_mut())
@@ -2581,6 +2575,72 @@ impl ApplicationHandler for WindowHost {
                                     }
                                     if let Some(t) = pending {
                                         self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyG => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(fps)) =
+                                        (&mut self.session, self.hud.fps_mut())
+                                    {
+                                        let cam = scene.camera().clone();
+                                        pending = fps.drop_current_weapon(
+                                            &cam,
+                                            scene,
+                                            &mut self.runtime,
+                                            &mut self.audio,
+                                        );
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyF => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(fps)) =
+                                        (&mut self.session, self.hud.fps_mut())
+                                    {
+                                        if fps.nearest_pickup_index(2.85).is_some() {
+                                            let cam = scene.camera().clone();
+                                            pending = fps.pickup_nearest_weapon(
+                                                &cam,
+                                                scene,
+                                                &mut self.runtime,
+                                                &mut self.audio,
+                                            );
+                                        } else {
+                                            pending = fps.toggle_wall_hug();
+                                        }
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyV => {
+                                    if let (ActiveSession::Lighting(scene), Some(fps)) =
+                                        (&mut self.session, self.hud.fps_mut())
+                                    {
+                                        self.hud.toast = Some(fps.toggle_third_person(scene));
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyX => {
+                                    if let Some(fps) = self.hud.fps_mut() {
+                                        self.hud.toast = Some(fps.trigger_turn_180());
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyT => {
+                                    if let (ActiveSession::Lighting(scene), Some(fps)) =
+                                        (&mut self.session, self.hud.fps_mut())
+                                    {
+                                        if let Some(name) =
+                                            fps.quick_switch(scene, &mut self.runtime, &mut self.audio)
+                                        {
+                                            self.hud.toast = Some((format!("WEAPON: {name}"), 1.1));
+                                        }
                                     }
                                     return;
                                 }
@@ -2603,7 +2663,7 @@ impl ApplicationHandler for WindowHost {
                                     return;
                                 }
                                 KeyCode::KeyN => {
-                                    if self.hud.fps().is_some_and(|f| f.victory)
+                                    if self.hud.fps().is_some_and(|f| f.victory || f.manifest.practice_range)
                                         && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
                                     {
                                         self.switch_stage(self.launch_cfg.active_stage + 1);
@@ -2612,8 +2672,7 @@ impl ApplicationHandler for WindowHost {
                                 }
                                 KeyCode::F5 => {
                                     if let ActiveSession::Lighting(scene) = &mut self.session {
-                                        scene.set_camera_fov_override(None);
-                                        scene.set_camera_eye_y_offset(0.0);
+                                        scene.reset_tactical_overrides();
                                         let _ = scene.send(&mut self.runtime, "Restart");
                                         if scene.reset_elapsed(&mut self.runtime).is_ok() {
                                             self.hud.reset_run();
@@ -2632,8 +2691,7 @@ impl ApplicationHandler for WindowHost {
                                         .is_some_and(|f| f.victory || f.defeated);
                                     if finished {
                                         if let ActiveSession::Lighting(scene) = &mut self.session {
-                                            scene.set_camera_fov_override(None);
-                                            scene.set_camera_eye_y_offset(0.0);
+                                            scene.reset_tactical_overrides();
                                             let _ = scene.send(&mut self.runtime, "Restart");
                                             if scene.reset_elapsed(&mut self.runtime).is_ok() {
                                                 self.hud.reset_run();
@@ -2668,6 +2726,8 @@ impl ApplicationHandler for WindowHost {
                                 | KeyCode::ControlLeft
                                 | KeyCode::ControlRight
                                 | KeyCode::KeyC
+                                | KeyCode::KeyQ
+                                | KeyCode::KeyE
                         ) {
                             if let Some(pointer) = &mut self.interaction {
                                 if event.state == ElementState::Pressed {
@@ -4468,49 +4528,16 @@ fn run_smoke(
                     .camera_controls()
                     .map_or(0.0025, |c| c.look_sensitivity);
                 let cam = scene.camera().clone();
-                let (
-                    forward,
-                    strafe,
-                    jump,
-                    crouch,
-                    walk,
-                    mut cam_in,
-                    fire,
-                    want_scope,
-                    throw_grenade,
-                    switch_weapon,
-                ) = if let Some(fps) = hud.fps_mut() {
+                let mut cmd = if let Some(fps) = hud.fps_mut() {
                     if fps.victory || fps.defeated {
-                        (
-                            0.0,
-                            0.0,
-                            false,
-                            false,
-                            false,
-                            CameraControlInput::default(),
-                            false,
-                            false,
-                            false,
-                            None,
-                        )
+                        fps::FpsAutopilotCommand::default()
                     } else {
                         fps::fps_autopilot_step(fps, &cam, look_sens, dt, Some(scene))
                     }
                 } else {
-                    (
-                        0.0,
-                        0.0,
-                        false,
-                        false,
-                        false,
-                        CameraControlInput::default(),
-                        false,
-                        false,
-                        false,
-                        None,
-                    )
+                    fps::FpsAutopilotCommand::default()
                 };
-                if let (Some(weapon), Some(fps)) = (switch_weapon, hud.fps_mut()) {
+                if let (Some(weapon), Some(fps)) = (cmd.switch_weapon, hud.fps_mut()) {
                     if let Some(name) =
                         fps.select_weapon(weapon, scene, &mut runtime, &mut smoke_audio)
                     {
@@ -4520,21 +4547,47 @@ fn run_smoke(
                 let mut pre_toast = None;
                 let boost = if let Some(fps) = hud.fps_mut() {
                     fps.mouse_locked = true;
-                    if jump {
+                    if cmd.jump {
                         fps.notify_jump();
                     }
-                    fps.set_crouch_and_walk(crouch, walk);
-                    if want_scope {
+                    fps.set_crouch_and_walk(cmd.crouch, cmd.walk);
+                    fps.set_lean_input(cmd.lean_input);
+                    fps.set_ads(cmd.ads_active);
+                    if cmd.toggle_cover {
+                        if let Some(t) = fps.toggle_wall_hug() {
+                            pre_toast = Some(t);
+                        }
+                    }
+                    if cmd.toggle_third_person {
+                        pre_toast = Some(fps.toggle_third_person(scene));
+                    }
+                    if cmd.turn_180 {
+                        pre_toast = Some(fps.trigger_turn_180());
+                    }
+                    if cmd.drop_weapon {
+                        if let Some(t) = fps.drop_current_weapon(&cam, scene, &mut runtime, &mut smoke_audio) {
+                            pre_toast = Some(t);
+                        }
+                    }
+                    if cmd.pickup_weapon {
+                        if let Some(t) = fps.pickup_nearest_weapon(&cam, scene, &mut runtime, &mut smoke_audio) {
+                            pre_toast = Some(t);
+                        }
+                    }
+                    if cmd.reload {
+                        let _ = fps.start_reload(Some(scene), &mut smoke_audio);
+                    }
+                    if cmd.want_scope {
                         if let Some(t) = fps.toggle_scope(scene, &mut smoke_audio) {
                             pre_toast = Some(t);
                         }
                     }
-                    if throw_grenade {
+                    if cmd.throw_grenade {
                         if let Some(t) = fps.throw_grenade(&cam, &mut smoke_audio) {
                             pre_toast = Some(t);
                         }
                     }
-                    cam_in.look += fps.take_camera_recoil_look(dt, look_sens);
+                    cmd.cam_input.look += fps.take_camera_recoil_look(dt, look_sens);
                     fps.movement_speed_scale()
                 } else {
                     0.85
@@ -4543,18 +4596,18 @@ fn run_smoke(
                     hud.toast = Some(t);
                 }
                 let physics_in = PhysicsInput {
-                    forward,
-                    strafe,
-                    jump,
+                    forward: cmd.forward,
+                    strafe: cmd.strafe,
+                    jump: cmd.jump,
                     brake: false,
                     handbrake: false,
                     boost,
                 };
-                scene.step_physics_input(&mut runtime, dt, cam_in, physics_in)?;
-                let moving = forward.abs() > 0.1 || strafe.abs() > 0.1;
+                scene.step_physics_input(&mut runtime, dt, cmd.cam_input, physics_in)?;
+                let moving = cmd.forward.abs() > 0.1 || cmd.strafe.abs() > 0.1;
                 let mut pending_toast = None;
                 if let Some(fps) = hud.fps_mut() {
-                    if fire {
+                    if cmd.fire {
                         let center = Vec2::new(w as f32 * 0.5, h as f32 * 0.5);
                         if let Some(toast) =
                             fps.fire_center(scene, &mut runtime, &mut smoke_audio, center, 1.0, moving)
@@ -4567,7 +4620,17 @@ fn run_smoke(
                     {
                         pending_toast = Some(toast);
                     }
-                    if fps.victory || fps.defeated {
+                    let range_done = fps.manifest.practice_range
+                        && fps.range_static_hits >= 3
+                        && fps.range_moving_hits >= 3
+                        && fps.reloads_completed >= 1
+                        && fps.weapons_dropped >= 1
+                        && fps.weapons_picked_up >= 1
+                        && fps.third_person_frames >= 1
+                        && fps.peek_frames >= 1
+                        && fps.crouch_frames >= 1
+                        && fps.grenades_thrown >= 1;
+                    if fps.victory || fps.defeated || range_done {
                         post_finish_frames += 1;
                     }
                 }
@@ -4799,6 +4862,18 @@ fn run_smoke(
         report["fps_grenades_thrown"] = fps.grenades_thrown.into();
         report["fps_cash"] = fps.cash.into();
         report["fps_damage_dealt"] = fps.damage_dealt.into();
+        report["fps_practice_range"] = fps.manifest.practice_range.into();
+        report["fps_peek_frames"] = fps.peek_frames.into();
+        report["fps_third_person_frames"] = fps.third_person_frames.into();
+        report["fps_wall_hug_frames"] = fps.wall_hug_frames.into();
+        report["fps_ads_frames"] = fps.ads_frames.into();
+        report["fps_reloads_completed"] = fps.reloads_completed.into();
+        report["fps_weapons_dropped"] = fps.weapons_dropped.into();
+        report["fps_weapons_picked_up"] = fps.weapons_picked_up.into();
+        report["fps_turns_180"] = fps.turns_180.into();
+        report["fps_range_static_hits"] = fps.range_static_hits.into();
+        report["fps_range_moving_hits"] = fps.range_moving_hits.into();
+        report["fps_range_best_streak"] = fps.range_best_streak.into();
     }
     if let Some(act) = hud.action() {
         report["action_stage"] = act.stage_name.clone().into();

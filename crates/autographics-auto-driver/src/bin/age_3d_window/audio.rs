@@ -56,6 +56,12 @@ pub(super) struct SceneAudioManifest {
     place: Option<String>,
     #[serde(default)]
     slot: Option<String>,
+    #[serde(default)]
+    grenade: Option<String>,
+    #[serde(default)]
+    knife: Option<String>,
+    #[serde(default)]
+    drop_weapon: Option<String>,
 }
 
 pub(super) struct SceneAudio {
@@ -84,6 +90,9 @@ pub(super) struct SceneAudio {
     mine: Option<StaticSoundData>,
     place: Option<StaticSoundData>,
     slot: Option<StaticSoundData>,
+    grenade: Option<StaticSoundData>,
+    knife: Option<StaticSoundData>,
+    drop_weapon: Option<StaticSoundData>,
 }
 
 impl SceneAudio {
@@ -145,6 +154,9 @@ impl SceneAudio {
         let mine = read(&manifest.mine)?;
         let place = read(&manifest.place)?;
         let slot = read(&manifest.slot)?;
+        let grenade = read(&manifest.grenade)?;
+        let knife = read(&manifest.knife)?;
+        let drop_weapon = read(&manifest.drop_weapon)?;
         let mut manager = match AudioManager::new(AudioManagerSettings::default()) {
             Ok(manager) => manager,
             Err(error) => {
@@ -186,6 +198,9 @@ impl SceneAudio {
             mine,
             place,
             slot,
+            grenade,
+            knife,
+            drop_weapon,
         }))
     }
 
@@ -354,6 +369,44 @@ impl SceneAudio {
     pub(super) fn play_slot(&mut self) {
         if let Some(sound) = self.slot.as_ref().or(self.reload.as_ref()) {
             let _ = self.manager.play(sound.volume(Volume::Amplitude(0.26)));
+        }
+    }
+
+    pub(super) fn play_grenade(&mut self) {
+        if let Some(sound) = self
+            .grenade
+            .as_ref()
+            .or(self.enemy_fire.as_ref())
+            .or(self.damage.as_ref())
+        {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.46)));
+        }
+    }
+
+    pub(super) fn play_knife(&mut self, heavy: bool) {
+        if let Some(sound) = self
+            .knife
+            .as_ref()
+            .or(self.slash.as_ref())
+            .or(self.primary.as_ref())
+        {
+            let mut inst = sound.volume(Volume::Amplitude(if heavy { 0.42 } else { 0.32 }));
+            if heavy {
+                inst = inst.playback_rate(PlaybackRate::Factor(0.82));
+            }
+            let _ = self.manager.play(inst);
+        }
+    }
+
+    pub(super) fn play_drop(&mut self) {
+        if let Some(sound) = self
+            .drop_weapon
+            .as_ref()
+            .or(self.reload.as_ref())
+        {
+            let _ = self
+                .manager
+                .play(sound.volume(Volume::Amplitude(0.30)).playback_rate(PlaybackRate::Factor(0.78)));
         }
     }
 }

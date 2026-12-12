@@ -550,6 +550,12 @@ impl LightingEnvSession {
         self.physics.is_some()
     }
 
+    pub fn character_grounded(&self) -> Option<bool> {
+        let physics = self.physics.as_ref()?;
+        let (_, body) = physics.characters.first_key_value()?;
+        Some(physics.world.character_state(body)?.grounded)
+    }
+
     pub fn vehicle_speed(&self) -> Option<f32> {
         self.vehicle_telemetry().map(|vehicle| vehicle.speed)
     }
@@ -846,7 +852,7 @@ impl LightingEnvSession {
                     )
                     .map(PhysicsProjection::Replace)
                 },
-                |candidate| {
+                |candidate, _world| {
                     candidate.advance_camera_with_overrides(
                         &self.current,
                         camera,
@@ -936,7 +942,7 @@ impl PhysicsScene {
             Option<f32>,
             PhysicsObservation<'_>,
         ) -> Result<PhysicsProjection, String>,
-        finish: impl FnOnce(&mut ProjectedLightingEnv) -> Result<T, String>,
+        finish: impl FnOnce(&mut ProjectedLightingEnv, Option<&PhysicsWorldState>) -> Result<T, String>,
     ) -> Result<(ProjectedLightingEnv, T), String> {
         let fixed_dt = f64::from(self.world.fixed_dt());
         let starting_tick = self.world.tick();
@@ -1019,7 +1025,7 @@ impl PhysicsScene {
                         &self.vehicles,
                         &mut candidate,
                     )?;
-                    let value = finish(&mut candidate)?;
+                    let value = finish(&mut candidate, Some(world))?;
                     result = Some((candidate, value, poses));
                     Ok(())
                 },

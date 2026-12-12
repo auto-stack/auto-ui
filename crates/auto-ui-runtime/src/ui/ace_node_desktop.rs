@@ -6493,7 +6493,10 @@ impl NodeDesktopBridge {
         let overlay_dispatch = self.a2r_overlay.as_ref().is_some_and(|overlay| {
             overlay.has_handler(msg_name)
                 && match self.engine.as_ref() {
-                    Some(BridgeEngine::Package(engine)) => engine.allows_guest_message(msg_name),
+                    Some(BridgeEngine::Package(engine)) => {
+                        engine.allows_guest_message(msg_name)
+                            && (!engine.has_checked_view() || engine.projects_guest_state(identity))
+                    }
                     _ => true,
                 }
         });
@@ -6501,8 +6504,7 @@ impl NodeDesktopBridge {
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
         #[cfg(windows)]
-        let project_guest = overlay_dispatch
-            && matches!(self.engine.as_ref(), Some(BridgeEngine::Package(engine)) if engine.uses_http());
+        let project_guest = overlay_dispatch && package_checked;
         #[cfg(windows)]
         let guest_before = if project_guest {
             if matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.http_pending(identity)) {
@@ -6515,6 +6517,22 @@ impl NodeDesktopBridge {
         } else {
             None
         };
+        // The checked mount may have run Init or received a captured input.
+        // A private Rust cell that predates this update cannot own the next
+        // local action. Keep HTTP's independent request contract unchanged.
+        #[cfg(windows)]
+        let overlay_dispatch = overlay_dispatch
+            && match self.engine.as_ref() {
+                Some(BridgeEngine::Package(engine)) if package_checked && !engine.uses_http() => {
+                    guest_before.as_ref().is_some_and(|guest| {
+                        engine.package_frame(identity).is_some_and(|frame| {
+                            let model = frame.model_values();
+                            guest.len() == model.len() && model.iter().all(|v| guest.contains(v))
+                        })
+                    })
+                }
+                _ => true,
+            };
         // PLAN-113 T-03：宿主桥在引擎派发**之前**镜像消息（app 面惰性
         if let (Some(bridge), Some(states)) =
             (self.sqlite_bridge.as_mut(), states_snapshot.as_ref())
@@ -6542,7 +6560,7 @@ impl NodeDesktopBridge {
         };
         match dispatch_result {
             #[cfg(windows)]
-            Ok((DispatchOutcome::Delivered(states), _)) if project_guest => {
+            Ok((DispatchOutcome::Delivered(states), _)) if overlay_dispatch && project_guest => {
                 let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
                     unreachable!("the guest projects a checked package frame");
                 };
@@ -9949,6 +9967,95 @@ node BytecodeCounter {
         ));
         bridge.close_session().expect("close_session");
         assert!(super::host_session_stats(session).expect("stats").closed);
+    }
+
+    #[test]
+    fn checked_local_guest_reprojects_scalar_actions_without_http() {
+        use super::{BridgeEngine, NodeDesktopBridge, PackageModuleInput};
+
+        let units = vec![PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: r#"
+node Probe {
+    model { var count int = 0 }
+    msg { Add(int) }
+    view {
+        col {
+            button "Add" { onclick: .Add(2) }
+            button "Captured" { onclick: .Add(.count) }
+        }
+    }
+    on { .Add(n) -> { .count = .count + n } }
+}
+"#
+            .into(),
+            provider: None,
+        }];
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+            .expect("local package");
+        bridge.open().expect("mount");
+        let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() else {
+            panic!("expected checked package");
+        };
+        assert!(!engine.uses_http());
+        let identity = &bridge.identities[0];
+        let revision = engine.package_frame(identity).expect("frame").revision;
+        let action = engine.root_guest_action(identity, revision, 0);
+        assert_eq!(action.map(|(message, _)| message), Some("Add"));
+        assert!(engine.root_guest_action(identity, revision, 1).is_none());
+        assert!(engine.root_guest_action(identity, revision + 1, 0).is_none());
+        bridge.close_session().expect("close");
+    }
+
+    #[test]
+    fn checked_local_lists_keep_the_initialized_model() {
+        use super::{BridgeEngine, NodeDesktopBridge, PackageModuleInput};
+
+        let units = vec![PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: r#"
+widget App {
+    model {
+        var rows = []
+        var count int = 0
+    }
+    msg { Init, Add, Fetch }
+    view { col { button "Add" { onclick: .Add } } }
+    on {
+        .Fetch -> {
+            let number int = Http.get_json("auto:back:/api/inc?n=40")
+            .count = number
+        }
+        .Init -> {
+            .rows.push("seed")
+            .count = .rows.len()
+        }
+        .Add -> {
+            .rows.push("new")
+            .count = .rows.len()
+        }
+    }
+}
+"#
+            .into(),
+            provider: None,
+        }];
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+            .expect("local package");
+        bridge.open().expect("mount");
+        let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() else {
+            panic!("expected checked package");
+        };
+        let identity = &bridge.identities[0];
+        let revision = engine.package_frame(identity).expect("frame").revision;
+        assert!(engine.uses_http());
+        assert!(!engine.projects_guest_state(identity));
+        assert!(engine.root_guest_action(identity, revision, 0).is_none());
+        bridge.close_session().expect("close");
     }
 
     #[test]

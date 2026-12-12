@@ -1402,6 +1402,28 @@ impl PackageStateEngine {
         self.live_package.as_ref().is_some_and(|live| live.uses_http())
     }
 
+    /// Root Init runs on the checked mount. Never let an overlay with a
+    /// private, uninitialized list replace that model, even when an unrelated
+    /// action uses HTTP. Static HTTP models retain their existing contract.
+    pub(super) fn projects_guest_state(&self, identity: &str) -> bool {
+        let Some(live) = &self.live_package else { return false };
+        if live.uses_http() && !live.has_root_init() {
+            return true;
+        }
+        self.package_frame(identity).is_some_and(|frame| {
+            live.exposes_root_model(&frame) && frame.states.iter().all(|(_, value)| {
+                matches!(
+                    value,
+                    AceStateValue::Int(_)
+                        | AceStateValue::Bool(_)
+                        | AceStateValue::Str(_)
+                        | AceStateValue::F32(_)
+                        | AceStateValue::F64(_)
+                )
+            })
+        })
+    }
+
     pub(super) fn owns_imported_store(&self) -> bool {
         self.live_package.as_ref().is_some_and(|live| live.owns_imported_store())
     }
@@ -1424,7 +1446,7 @@ impl PackageStateEngine {
         // A captured argument (such as a tab index) refers to the model that
         // produced this frame. The overlay has its own cells and cannot accept
         // the checked session's live lists or records.
-        (self.uses_http()
+        (self.projects_guest_state(identity)
             && frame.revision == revision
             && action.node == self.entry_node
             && action.instance.is_empty()
