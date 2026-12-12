@@ -2152,6 +2152,7 @@ pub struct NodeDesktopBridge {
     awaited_script_actions: VecDeque<(usize, String, Option<String>)>,
     enqueued_awaited_events: usize,
     tick_no: usize,
+    surface: Option<surface_client::SurfaceClient>,
     /// PLAN-110（Q8）：宿主流订阅（SSE）——读线程共享态与「变体 → 根消息」路由。
     streams: Option<Arc<StreamHub>>,
     stream_routes: Vec<StreamRoute>,
@@ -4248,6 +4249,7 @@ impl NodeDesktopBridge {
             awaited_script_actions: VecDeque::new(),
             enqueued_awaited_events: 0,
             tick_no: 0,
+            surface: None,
             streams: None,
             stream_routes: Vec::new(),
             view_items: node.view.tree.clone(),
@@ -4385,6 +4387,7 @@ impl NodeDesktopBridge {
             awaited_script_actions: VecDeque::new(),
             enqueued_awaited_events: 0,
             tick_no: 0,
+            surface: None,
             streams: None,
             stream_routes: Vec::new(),
             view_items: Vec::new(),
@@ -4878,6 +4881,7 @@ impl NodeDesktopBridge {
             awaited_script_actions: VecDeque::new(),
             enqueued_awaited_events: 0,
             tick_no: 0,
+            surface: None,
             streams: None,
             stream_routes: Vec::new(),
             view_items: node.view_items,
@@ -5491,6 +5495,12 @@ impl NodeDesktopBridge {
     /// 受控事件步：注入到期脚本 → AV poll → AV 重放 dispatch → 差量 apply。
     pub fn step(&mut self) -> StepOutcome {
         UI_STEP_ENTERED.fetch_add(1, Ordering::Relaxed);
+        if self.tick_no == 0 {
+            self.surface = surface_client::SurfaceClient::connect();
+        }
+        if let Some(body) = self.surface.as_ref().and_then(|s| s.receive()) {
+            self.dispatch_typed(0, "HostSnapshot", &[AceStateValue::Str(body)]);
+        }
         let outcome = self.step_inner();
         UI_STEP_EXITED.fetch_add(1, Ordering::Relaxed);
         outcome
@@ -6245,6 +6255,11 @@ impl NodeDesktopBridge {
         let frame = engine
             .package_frame(&self.identities[instance])
             .expect("checked dispatch produced a frame");
+        if instance == 0 {
+            if let Some(surface) = self.surface.as_mut() {
+                surface.publish(&states);
+            }
+        }
         let states: Vec<_> = states
             .iter()
             .map(|(name, value)| (name.clone(), state_display(value)))
@@ -10186,3 +10201,6 @@ store CounterStore {
         let _ = std::fs::remove_dir_all(&cache);
     }
 }
+
+mod surface_client;
+pub use surface_client::accept_surface_snapshot;
