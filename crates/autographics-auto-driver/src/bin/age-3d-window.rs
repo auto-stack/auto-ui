@@ -47,11 +47,14 @@ mod action;
 mod audio;
 #[path = "age_3d_window/fps.rs"]
 mod fps;
+#[path = "age_3d_window/museum.rs"]
+mod museum;
 #[path = "age_3d_window/voxel.rs"]
 mod voxel;
 use action::{ActionHudState, ActionManifest};
 use audio::{SceneAudio, SceneAudioManifest};
 use fps::{FpsHudState, FpsManifest};
+use museum::{MuseumHudState, MuseumManifest};
 use voxel::{VoxelHudState, VoxelManifest};
 
 const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
@@ -102,6 +105,7 @@ enum HudChoice {
     Fps,
     Action,
     Voxel,
+    Museum,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,6 +257,8 @@ struct RallyStageEntry {
     action: Option<ActionManifest>,
     #[serde(default)]
     voxel: Option<VoxelManifest>,
+    #[serde(default)]
+    museum: Option<MuseumManifest>,
 }
 
 #[derive(serde::Deserialize)]
@@ -271,6 +277,8 @@ struct GameManifest {
     action: Option<ActionManifest>,
     #[serde(default)]
     voxel: Option<VoxelManifest>,
+    #[serde(default)]
+    museum: Option<MuseumManifest>,
     #[serde(default)]
     stages: Option<Vec<RallyStageEntry>>,
     projectile: Option<ProjectileManifest>,
@@ -300,6 +308,7 @@ struct LaunchConfig {
     fps: Option<FpsManifest>,
     action: Option<ActionManifest>,
     voxel: Option<VoxelManifest>,
+    museum: Option<MuseumManifest>,
     stages: Vec<RallyStageEntry>,
     active_stage: usize,
     projectile: Option<ProjectileManifest>,
@@ -312,6 +321,7 @@ struct LaunchConfig {
     smoke_fps_autopilot: bool,
     smoke_action_autopilot: bool,
     smoke_voxel_autopilot: bool,
+    smoke_museum_autopilot: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -442,6 +452,7 @@ enum GameHudKind {
     Fps(Box<FpsHudState>),
     Action(Box<ActionHudState>),
     Voxel(Box<VoxelHudState>),
+    Museum(Box<MuseumHudState>),
 }
 
 impl GameHudKind {
@@ -453,6 +464,7 @@ impl GameHudKind {
             Self::Fps(_) => "fps",
             Self::Action(_) => "action",
             Self::Voxel(_) => "voxel",
+            Self::Museum(_) => "museum",
         }
     }
 }
@@ -871,6 +883,8 @@ impl HudState {
             s.toast = Some(("WASD MOVE · SPACE JUMP/GLIDE · LMB SLASH · RMB/E QI WAVE · Q DASH".to_owned(), 2.8));
         } else if matches!(s.kind, GameHudKind::Voxel(_)) {
             s.toast = Some(("WASD PAN · Q/E ELEV · LMB MINE · RMB/F PLACE · [1-5] BLOCK · [T] NIGHT".to_owned(), 2.8));
+        } else if matches!(s.kind, GameHudKind::Museum(_)) {
+            s.toast = Some(("WASD WALK · [1-3] EXHIBIT · SPACE/LMB STAMP · [Z/X][C/V][M][G] 3DGS".to_owned(), 2.8));
         }
         s
     }
@@ -889,6 +903,10 @@ impl HudState {
 
     fn is_voxel(&self) -> bool {
         matches!(self.kind, GameHudKind::Voxel(_))
+    }
+
+    fn is_museum(&self) -> bool {
+        matches!(self.kind, GameHudKind::Museum(_))
     }
 
     fn rally(&self) -> Option<&RallyHudState> {
@@ -947,6 +965,20 @@ impl HudState {
         }
     }
 
+    fn museum(&self) -> Option<&MuseumHudState> {
+        match &self.kind {
+            GameHudKind::Museum(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn museum_mut(&mut self) -> Option<&mut MuseumHudState> {
+        match &mut self.kind {
+            GameHudKind::Museum(m) => Some(m),
+            _ => None,
+        }
+    }
+
     fn reset_run(&mut self) {
         self.status = PlayStatus::Playing;
         self.lives = 3;
@@ -974,6 +1006,9 @@ impl HudState {
         } else if let GameHudKind::Voxel(vox) = &mut self.kind {
             vox.reset();
             self.toast = Some(("ISLAND RESET — BUILD YOUR SANCTUARY!".to_owned(), 1.8));
+        } else if let GameHudKind::Museum(mus) = &mut self.kind {
+            mus.reset();
+            self.toast = Some(("CURATOR TOUR RESET — INSPECT ALL EXHIBITS!".to_owned(), 1.8));
         } else {
             self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.5));
         }
@@ -1864,6 +1899,14 @@ impl SurfaceUi for HudState {
                 DEFAULT_HEIGHT as f32,
             );
         }
+        if let GameHudKind::Museum(mus) = &self.kind {
+            return mus.view_museum(
+                self.fps_smooth,
+                self.toast.as_ref(),
+                DEFAULT_WIDTH as f32,
+                DEFAULT_HEIGHT as f32,
+            );
+        }
         let cyan = Color::from_rgb8(118, 206, 238);
         let magenta = Color::from_rgb8(232, 128, 152);
         let amber = Color::from_rgb8(232, 192, 118);
@@ -2140,6 +2183,7 @@ impl WindowHost {
             fps: stage.fps.clone(),
             action: stage.action.clone(),
             voxel: stage.voxel.clone(),
+            museum: stage.museum.clone(),
             stages: self.launch_cfg.stages.clone(),
             active_stage: index,
             projectile: None,
@@ -2152,6 +2196,7 @@ impl WindowHost {
             smoke_fps_autopilot: false,
             smoke_action_autopilot: false,
             smoke_voxel_autopilot: false,
+            smoke_museum_autopilot: false,
         };
         let _ = self.session.close(&mut self.runtime);
         match mount_session(&next_cfg, &mut self.runtime) {
@@ -2169,6 +2214,7 @@ impl WindowHost {
                 self.launch_cfg.fps = next_cfg.fps;
                 self.launch_cfg.action = next_cfg.action;
                 self.launch_cfg.voxel = next_cfg.voxel;
+                self.launch_cfg.museum = next_cfg.museum;
                 self.launch_cfg.active_stage = index;
                 self.title = next_cfg.title;
                 if let Some(window) = &self.window {
@@ -2180,6 +2226,8 @@ impl WindowHost {
                     || self.launch_cfg.hud_choice == HudChoice::Action;
                 let is_voxel_stage = self.launch_cfg.voxel.is_some()
                     || self.launch_cfg.hud_choice == HudChoice::Voxel;
+                let is_museum_stage = self.launch_cfg.museum.is_some()
+                    || self.launch_cfg.hud_choice == HudChoice::Museum;
                 let hud_kind = if is_fps_stage {
                     let mut fps_hud = FpsHudState::from_manifest(self.launch_cfg.fps.as_ref());
                     fps_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
@@ -2192,6 +2240,10 @@ impl WindowHost {
                     let mut vox_hud = VoxelHudState::from_manifest(self.launch_cfg.voxel.as_ref());
                     vox_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Voxel(Box::new(vox_hud))
+                } else if is_museum_stage {
+                    let mut mus_hud = MuseumHudState::from_manifest(self.launch_cfg.museum.as_ref());
+                    mus_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
+                    GameHudKind::Museum(Box::new(mus_hud))
                 } else {
                     let mut rally_hud = RallyHudState::from_manifest(self.launch_cfg.rally.as_ref());
                     rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
@@ -2206,6 +2258,8 @@ impl WindowHost {
                         "REALM"
                     } else if is_voxel_stage {
                         "ISLAND"
+                    } else if is_museum_stage {
+                        "GALLERY"
                     } else {
                         "RALLY"
                     }
@@ -2303,6 +2357,7 @@ impl WindowHost {
         let is_fps = self.hud.is_fps();
         let is_action = self.hud.is_action();
         let is_voxel = self.hud.is_voxel();
+        let is_museum = self.hud.is_museum();
         let fps_locked = self.hud.fps().is_some_and(|f| f.victory || f.defeated);
         let mut fps_moving = false;
         let result = if scene.has_physics() {
@@ -2420,6 +2475,31 @@ impl WindowHost {
                 if let Some(toast) =
                     vox.step_voxel(dt, forward, strafe, vertical, &cam, scene, &mut self.audio)
                 {
+                    pending_toast = Some(toast);
+                }
+            }
+            if let Some(toast) = pending_toast {
+                self.hud.toast = Some(toast);
+            }
+            scene.step_camera(
+                &mut self.runtime,
+                dt,
+                CameraControlInput {
+                    movement: Vec3::ZERO,
+                    ..input
+                },
+            )
+        } else if is_museum {
+            let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
+            let scalar = |pressed| f32::from(u8::from(pressed));
+            let forward = scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp))
+                - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown));
+            let strafe = scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight))
+                - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft));
+            let cam = scene.camera().clone();
+            let mut pending_toast = None;
+            if let Some(mus) = self.hud.museum_mut() {
+                if let Some(toast) = mus.step_museum(dt, forward, strafe, &cam, scene, &mut self.audio) {
                     pending_toast = Some(toast);
                 }
             }
@@ -2669,7 +2749,8 @@ impl WindowHost {
             && !self.hud.is_rally()
             && !self.hud.is_fps()
             && !self.hud.is_action()
-            && !self.hud.is_voxel())
+            && !self.hud.is_voxel()
+            && !self.hud.is_museum())
             || self.hud.status == PlayStatus::Playing
         {
             wall_dt * self.hud.speed_mult
@@ -2935,7 +3016,23 @@ impl ApplicationHandler for WindowHost {
                 let is_fps = self.hud.is_fps();
                 let is_action = self.hud.is_action();
                 let is_voxel = self.hud.is_voxel();
+                let is_museum = self.hud.is_museum();
                 let pressed = state == ElementState::Pressed;
+                if is_museum {
+                    if let Some(pointer) = &mut self.interaction {
+                        pointer.dragging = pressed;
+                    }
+                    if pressed {
+                        let mut pending_toast = None;
+                        if let Some(mus) = self.hud.museum_mut() {
+                            pending_toast = mus.inspect_nearest(&mut self.audio);
+                        }
+                        if let Some(t) = pending_toast {
+                            self.hud.toast = Some(t);
+                        }
+                    }
+                    return;
+                }
                 if is_voxel {
                     if let Some(pointer) = &mut self.interaction {
                         pointer.dragging = pressed;
@@ -3506,6 +3603,199 @@ impl ApplicationHandler for WindowHost {
                             }
                             return;
                         }
+                    } else if self.hud.is_museum() {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            match code {
+                                KeyCode::Escape => {
+                                    let _ = self.session.close(&mut self.runtime);
+                                    event_loop.exit();
+                                    return;
+                                }
+                                KeyCode::KeyP => {
+                                    self.hud.status = match self.hud.status {
+                                        PlayStatus::Playing => {
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                                pointer.dragging = false;
+                                            }
+                                            self.hud.toast = Some(("PAUSED".to_owned(), 1.0));
+                                            PlayStatus::Paused
+                                        }
+                                        PlayStatus::Paused => {
+                                            self.hud.toast = Some(("RESUMED!".to_owned(), 0.9));
+                                            PlayStatus::Playing
+                                        }
+                                        PlayStatus::GameOver => PlayStatus::GameOver,
+                                    };
+                                    return;
+                                }
+                                KeyCode::F1 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(0);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F2 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F3 => {
+                                    if self.launch_cfg.stages.len() > 2 {
+                                        self.switch_stage(2);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 => {
+                                    let idx = match code {
+                                        KeyCode::Digit1 => 0,
+                                        KeyCode::Digit2 => 1,
+                                        _ => 2,
+                                    };
+                                    let mut pending = None;
+                                    if let Some(mus) = self.hud.museum_mut() {
+                                        pending = mus.focus_exhibit(idx, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::Space | KeyCode::KeyE => {
+                                    let mut pending = None;
+                                    if let Some(mus) = self.hud.museum_mut() {
+                                        pending = mus.inspect_nearest(&mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyZ | KeyCode::Minus => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(mus)) =
+                                        (&mut self.session, self.hud.museum_mut())
+                                    {
+                                        pending = mus.adjust_splat_scale(-0.15, scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyX | KeyCode::Equal => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(mus)) =
+                                        (&mut self.session, self.hud.museum_mut())
+                                    {
+                                        pending = mus.adjust_splat_scale(0.15, scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyC => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(mus)) =
+                                        (&mut self.session, self.hud.museum_mut())
+                                    {
+                                        pending = mus.adjust_opacity(-0.12, scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyV => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(mus)) =
+                                        (&mut self.session, self.hud.museum_mut())
+                                    {
+                                        pending = mus.adjust_opacity(0.12, scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyM => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(mus)) =
+                                        (&mut self.session, self.hud.museum_mut())
+                                    {
+                                        pending = mus.toggle_sort_mode(scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyG => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(mus)) =
+                                        (&mut self.session, self.hud.museum_mut())
+                                    {
+                                        pending = mus.toggle_depth_test(scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyT => {
+                                    let mut pending = None;
+                                    if let Some(mus) = self.hud.museum_mut() {
+                                        pending = mus.toggle_lighting(&mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyN => {
+                                    if self.hud.museum().is_some_and(|m| m.victory)
+                                        && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
+                                    {
+                                        self.switch_stage(self.launch_cfg.active_stage + 1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::KeyR | KeyCode::F5 => {
+                                    if let ActiveSession::Lighting(scene) = &mut self.session {
+                                        if scene.reset_elapsed(&mut self.runtime).is_ok() {
+                                            self.hud.reset_run();
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                            }
+                                        }
+                                    }
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(
+                            code,
+                            KeyCode::KeyW
+                                | KeyCode::KeyA
+                                | KeyCode::KeyS
+                                | KeyCode::KeyD
+                                | KeyCode::ArrowUp
+                                | KeyCode::ArrowDown
+                                | KeyCode::ArrowLeft
+                                | KeyCode::ArrowRight
+                        ) {
+                            if let Some(pointer) = &mut self.interaction {
+                                if event.state == ElementState::Pressed {
+                                    pointer.held.insert(code);
+                                } else {
+                                    pointer.held.remove(&code);
+                                }
+                            }
+                            return;
+                        }
                     }
                     if let Some(pointer) = &mut self.interaction {
                         if code == KeyCode::Escape && pointer.input.pointer_locked {
@@ -3750,7 +4040,8 @@ fn parse_hud_choice(raw: &str) -> Result<HudChoice, String> {
         "fps" => Ok(HudChoice::Fps),
         "action" => Ok(HudChoice::Action),
         "voxel" => Ok(HudChoice::Voxel),
-        other => Err(format!("unknown hud `{other}` (expected auto|none|tunnel|rally|fps|action|voxel)")),
+        "museum" => Ok(HudChoice::Museum),
+        other => Err(format!("unknown hud `{other}` (expected auto|none|tunnel|rally|fps|action|voxel|museum)")),
     }
 }
 
@@ -3803,11 +4094,24 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
         }
         GameHudKind::Voxel(Box::new(v))
     };
+    let make_museum = || {
+        let mut m = MuseumHudState::from_manifest(cfg.museum.as_ref());
+        if let Some(stage) = cfg.stages.get(cfg.active_stage) {
+            m.set_stage_meta(
+                cfg.active_stage,
+                cfg.stages.len(),
+                &stage.name,
+                &stage.difficulty,
+            );
+        }
+        GameHudKind::Museum(Box::new(m))
+    };
     match cfg.hud_choice {
         HudChoice::Rally => make_rally(),
         HudChoice::Fps => make_fps(),
         HudChoice::Action => make_action(),
         HudChoice::Voxel => make_voxel(),
+        HudChoice::Museum => make_museum(),
         HudChoice::Tunnel => GameHudKind::LegacyTunnel,
         HudChoice::None => {
             if cfg.game_mode {
@@ -3825,6 +4129,8 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
                 make_action()
             } else if cfg.voxel.is_some() {
                 make_voxel()
+            } else if cfg.museum.is_some() {
+                make_museum()
             } else if cfg.game_mode {
                 GameHudKind::LegacyTunnel
             } else {
@@ -3944,6 +4250,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut fps = None;
     let mut action = None;
     let mut voxel = None;
+    let mut museum = None;
     let mut stages: Vec<RallyStageEntry> = Vec::new();
     let mut active_stage = 0usize;
     let mut stage_arg: Option<String> = None;
@@ -3957,6 +4264,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut smoke_fps_autopilot = false;
     let mut smoke_action_autopilot = false;
     let mut smoke_voxel_autopilot = false;
+    let mut smoke_museum_autopilot = false;
 
     if let Some(mf) = manifest {
         if let Some(p) = &mf.profile {
@@ -3981,6 +4289,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         fps = mf.fps;
         action = mf.action;
         voxel = mf.voxel;
+        museum = mf.museum;
         if let Some(list) = mf.stages {
             stages = list;
         }
@@ -4068,6 +4377,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-voxel-autopilot" => {
                 smoke_voxel_autopilot = true;
             }
+            "--smoke-museum-autopilot" => {
+                smoke_museum_autopilot = true;
+            }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
         i += 1;
@@ -4099,6 +4411,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         fps = stage.fps.clone();
         action = stage.action.clone();
         voxel = stage.voxel.clone();
+        museum = stage.museum.clone();
     }
 
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
@@ -4136,6 +4449,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         fps,
         action,
         voxel,
+        museum,
         stages,
         active_stage,
         projectile,
@@ -4148,6 +4462,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         smoke_fps_autopilot,
         smoke_action_autopilot,
         smoke_voxel_autopilot,
+        smoke_museum_autopilot,
     })
 }
 
@@ -4655,10 +4970,53 @@ fn run_smoke(
     let is_autopilot = (cfg.smoke_rally_autopilot && hud.is_rally())
         || (cfg.smoke_fps_autopilot && hud.is_fps())
         || (cfg.smoke_action_autopilot && hud.is_action())
-        || (cfg.smoke_voxel_autopilot && hud.is_voxel());
+        || (cfg.smoke_voxel_autopilot && hud.is_voxel())
+        || (cfg.smoke_museum_autopilot && hud.is_museum());
     for f in 0..frames {
         executed_frames = f + 1;
-        if cfg.smoke_voxel_autopilot && hud.is_voxel() {
+        if cfg.smoke_museum_autopilot && hud.is_museum() {
+            if let ActiveSession::Lighting(scene) = &mut session {
+                let cam = scene.camera().clone();
+                let mut pending_toast = None;
+                let cam_in = if let Some(mus) = hud.museum_mut() {
+                    let (fwd, strf, focus_idx, stamp, tune_scale, toggle_night, cam_in) =
+                        museum::museum_autopilot_step(mus, &cam, dt);
+                    if let Some(idx) = focus_idx {
+                        if let Some(t) = mus.focus_exhibit(idx, &mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if tune_scale {
+                        if let Some(t) = mus.adjust_splat_scale(0.15, scene, &mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if toggle_night {
+                        if let Some(t) = mus.toggle_lighting(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if stamp {
+                        if let Some(t) = mus.inspect_nearest(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if let Some(t) = mus.step_museum(dt, fwd, strf, &cam, scene, &mut smoke_audio) {
+                        pending_toast = Some(t);
+                    }
+                    if mus.victory {
+                        post_finish_frames += 1;
+                    }
+                    cam_in
+                } else {
+                    CameraControlInput::default()
+                };
+                if let Some(t) = pending_toast {
+                    hud.toast = Some(t);
+                }
+                scene.step_camera(&mut runtime, dt, cam_in)?;
+            }
+        } else if cfg.smoke_voxel_autopilot && hud.is_voxel() {
             if let ActiveSession::Lighting(scene) = &mut session {
                 let cam = scene.camera().clone();
                 let mut pending_toast = None;
@@ -5064,6 +5422,19 @@ fn run_smoke(
             report["voxel_quads"] = st.emitted_quads.into();
             report["voxel_reduction_pct"] = (st.reduction_ratio * 100.0).into();
         }
+    }
+    if let Some(mus) = hud.museum() {
+        report["museum_stage"] = mus.stage_name.clone().into();
+        report["museum_victory"] = mus.victory.into();
+        report["museum_inspected"] = mus.inspected_count().into();
+        report["museum_total_exhibits"] = mus.inspected.len().into();
+        report["museum_splat_scale"] = mus.splat_scale.into();
+        report["museum_opacity_scale"] = mus.opacity_scale.into();
+        report["museum_splat_count"] = mus.splat_count.into();
+        report["museum_tuned"] = mus.tuned_params.into();
+        report["museum_night_mode"] = mus.night_mode.into();
+        report["museum_score"] = mus.score.into();
+        report["museum_time"] = mus.time_elapsed.into();
     }
     if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2 | SceneProfile::Wave3) {
         report["active_particles"] = stats.active_particles.into();

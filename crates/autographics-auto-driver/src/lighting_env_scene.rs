@@ -674,6 +674,32 @@ impl LightingEnvSession {
         ls.voxel_spec(chunk_id)
     }
 
+    pub fn splat_count(&self, id: &str) -> Option<u32> {
+        let gs = self
+            .wave3
+            .as_ref()
+            .map(|w| &w.gaussian_splat)
+            .or(self.gaussian_splat.as_ref())?;
+        gs.splat_count(id)
+    }
+
+    pub fn set_splat_params(
+        &mut self,
+        id: &str,
+        splat_scale: f32,
+        opacity_scale: f32,
+        sort_mode: &str,
+        depth_test: bool,
+    ) -> Result<(), String> {
+        let gs = self
+            .wave3
+            .as_mut()
+            .map(|w| &mut w.gaussian_splat)
+            .or(self.gaussian_splat.as_mut())
+            .ok_or_else(|| "set_splat_params: no active splat scene".to_owned())?;
+        gs.set_params(id, splat_scale, opacity_scale, sort_mode, depth_test)
+    }
+
     pub fn terrain_height_at(&self, x: f32, z: f32) -> Option<f32> {
         let ls = self
             .wave3
