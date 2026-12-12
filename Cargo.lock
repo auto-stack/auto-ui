@@ -1370,6 +1370,7 @@ dependencies = [
  "auto-host-runtime",
  "auto-lang-ace-host",
  "auto-media-core",
+ "auto-project-model",
  "auto-terminal-core",
  "auto-text-core",
  "auto-ui-compiler",

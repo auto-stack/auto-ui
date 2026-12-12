@@ -1100,6 +1100,8 @@ pub(super) fn source_uses_app_backend(source_path: &Path, src: &str) -> Result<b
             .strip_prefix("use ")
             .is_some_and(|rest| rest.split([':', ' ']).next().is_some_and(|m| m.trim_end() == api_module))
     });
+    let imports_api = imports_api
+        || super::ace_source_prep::source_imports_app_backend(source_path, src)?;
     let api_at = source_path
         .ancestors()
         .find(|p| p.join("pac.at").is_file())
@@ -1279,6 +1281,18 @@ pub fn get_profile(username str, meta List<int>) User {
     }
 
     const SCRATCH_API: &str = "#[api(method = \"GET\", path = \"/api/notes\")]\npub fn list_notes() []Note {\n    return []\n}\n";
+
+    #[test]
+    fn plan1273_reachable_store_imports_are_resolved_before_component_prep() {
+        let root = scratch("store", Some(SCRATCH_API));
+        let front = root.0.join("src/front");
+        let app = front.join("app.at");
+        std::fs::write(front.join("first.at"), "use second: S\n").unwrap();
+        std::fs::write(front.join("second.at"), "use first: F\nuse back.api: list_notes\n").unwrap();
+        std::fs::write(front.join("other.at"), "use other: O\n").unwrap();
+        assert!(source_uses_app_backend(&app, "use first: F\nwidget App {}").unwrap());
+        assert!(!source_uses_app_backend(&app, "use other: O\nwidget App {}").unwrap());
+    }
 
     #[test]
     fn plan1273_a_source_without_a_project_root_cannot_resolve_its_backend_import() {

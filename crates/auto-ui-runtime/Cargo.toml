@@ -404,6 +404,7 @@ path = "tests/fixtures/fp_daemon_fixture.rs"
 ace-av = { path = "../../../auto-lang/crates/av" }
 ace-native = { path = "../../../auto-lang/crates/native" }
 iced_wgpu = "0.14"
+auto-project-model = { path = "../../../auto-lang/crates/auto-project-model", features = ["wire"] }
 # PLAN-018 T-03：iced_test 仅测试工具箱——自 optional+feature 门转 dev 依赖。
 iced_test = { version = "0.14" }
 

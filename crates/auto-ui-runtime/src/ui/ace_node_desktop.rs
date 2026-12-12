@@ -8981,9 +8981,9 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .unwrap_or(instances);
-    let single_file_app_pkg = !auto_host_runtime::use_scanner::scan_use_statements(src)
-        .iter()
-        .any(|import| import.module == "back.api")
+    let imports_backend =
+        super::ace_source_prep::source_imports_app_backend(std::path::Path::new(path), src)?;
+    let single_file_app_pkg = !imports_backend
         && ace_core::source::age_component::project_component_candidates(src).is_ok_and(|nodes| {
             nodes.first().is_some_and(|n| n.name.name == "App")
                 && nodes.iter().any(|n| {
@@ -8995,10 +8995,7 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     let bridge = if single_file_app_pkg {
         NodeDesktopBridge::load_single_file_app_package(src, path, effective_instances)?
     } else {
-        let prepared = if auto_host_runtime::use_scanner::scan_use_statements(src)
-            .iter()
-            .any(|import| import.module == "back.api")
-        {
+        let prepared = if imports_backend {
             src.to_string()
         } else if let Some(root) = std::path::Path::new(path)
             .ancestors()

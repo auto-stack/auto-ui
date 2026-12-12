@@ -10197,6 +10197,46 @@ fn parse_plain_sibling_use_id(line: &str) -> Option<&str> {
     valid.then_some(mod_id)
 }
 
+/// Choose the package lane before component preparation removes store imports.
+/// Only follow sibling modules reachable from this source, just like package discovery.
+pub fn source_imports_app_backend(path: &Path, src: &str) -> Result<bool, String> {
+    fn imports_api(src: &str) -> bool {
+        auto_host_runtime::use_scanner::scan_use_statements(src)
+            .iter()
+            .any(|import| import.module == "back.api")
+    }
+
+    if imports_api(src) {
+        return Ok(true);
+    }
+    let Some(dir) = path.parent() else {
+        return Ok(false);
+    };
+    if !dir.ancestors().any(|p| p.join("pac.at").is_file()) {
+        return Ok(false);
+    }
+    let mut seen = std::collections::HashSet::from([path.to_path_buf()]);
+    let mut pending = Vec::new();
+    let enqueue = |text: &str, queue: &mut Vec<PathBuf>| {
+        for name in text.lines().filter_map(parse_plain_sibling_use_id) {
+            queue.push(dir.join(format!("{name}.at")));
+        }
+    };
+    enqueue(src, &mut pending);
+    while let Some(module) = pending.pop() {
+        if !seen.insert(module.clone()) || !module.is_file() {
+            continue;
+        }
+        let text = super::ace_package_bridge::cache::read_watched_string(&module)
+            .map_err(|e| format!("source.age.front: {}: {e}", module.display()))?;
+        if imports_api(&text) {
+            return Ok(true);
+        }
+        enqueue(&text, &mut pending);
+    }
+    Ok(false)
+}
+
 pub(super) fn resolve_useweb_in_package_units(
     app_at: &Path,
     units: &mut Vec<ace_core::source::packages::PackageModuleInput>,

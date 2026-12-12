@@ -22,6 +22,33 @@ use auto_ui_runtime::ui::ace_node_desktop::{
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+// The example bypasses auto-ui-tools. Register the same checked in-process
+// provider before opening the session, and retain the guard for the window.
+fn prepare_source_backend(
+    entry: &std::path::Path,
+) -> Result<Option<auto_ui_runtime::native_proxy::CheckedRustBackend>, String> {
+    let Some(root) = entry.ancestors().find(|dir| dir.join("pac.at").is_file()) else {
+        return Ok(None);
+    };
+    let Some(api) = auto_ace_config::config::resolve_back_api(root) else {
+        return Ok(None);
+    };
+    let descriptor = auto_project_model::parse_file(&root.join("pac.at"))
+        .map_err(|err| format!("read project manifest: {err}"))?;
+    if let Some(prop) = descriptor.raw_props.iter().rfind(|p| p.key == "desktop_api") {
+        return match prop.value.as_ref() {
+            Some(auto_val::Value::Str(value)) if value.as_str() == "av" => Ok(None),
+            _ => Err(format!("invalid desktop_api at line {}", prop.line)),
+        };
+    }
+    if descriptor.runtime.api.as_deref() != Some("rust") {
+        return Ok(None);
+    }
+    let artifact = auto_web::api_gen::prepare_merged_backend(root)
+        .map_err(|err| format!("prepare Rust backend: {err}"))?;
+    auto_ui_runtime::native_proxy::register_checked_rust_backend(&api, artifact).map(Some)
+}
+
 fn main() {
     auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
     auto_ui_runtime::install_ui_host_capabilities();
@@ -133,6 +160,7 @@ fn main() {
     // The native proxy outlives the window: the program's media requests keep
     // being answered for as long as the session is open.
     let mut media_proxy = None;
+    let mut _source_backend = None;
     let mut bridge = if let Some(app) = &project_app {
         let rewrite: Box<dyn Fn(&str) -> String + Sync> = match (&media_root, &app_id) {
             (Some(root), Some(id)) => {
@@ -232,9 +260,19 @@ fn main() {
         // PLAN-105 T-02：真实工程源（带 `use`/依赖样式/类型化列表数据字段）先过
         // 组件面源准备（工程根=最近的 `pac.at` 祖先）；无 `pac.at` 的源原样装载
         // （104 的简单源行为不变）。
-        let prepared = if auto_host_runtime::use_scanner::scan_use_statements(&src)
-            .iter().any(|import| import.module == "back.api")
-        {
+        let prepared = if auto_ui_runtime::ui::ace_source_prep::source_imports_app_backend(
+            std::path::Path::new(&source_path),
+            &src,
+        )
+        .unwrap_or_else(|err| {
+            eprintln!("ace_node_desktop_window: {err}");
+            std::process::exit(4);
+        }) {
+            _source_backend = prepare_source_backend(std::path::Path::new(&source_path))
+                .unwrap_or_else(|err| {
+                    eprintln!("ace_node_desktop_window: {err}");
+                    std::process::exit(4);
+                });
             // Checked backend imports bind to the authored contract in the
             // package loader. Component preparation removes those imports.
             src
