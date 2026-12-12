@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-180
-status: executing               # drafting → executing → execution_done → reviewed → archived
+status: execution_done               # drafting → executing → execution_done → reviewed → archived
 feature_name: av-71-gallery-and-dual-lane-reverification
 author: []
 created_at: 2026-12-10
@@ -17,7 +17,7 @@ new_spec_components: []
 touched_goals: []             # 引用 docs/specs/goals.md 的 GOAL-NNN
 
 affects: [auto-ui-runtime, auto-ui-tools, av-gallery]
-current_step: 2
+current_step: 4
 total_steps: 4
 ---
 
@@ -70,8 +70,8 @@ total_steps: 4
 
 - [✅] **T-01** 验证前置依赖（[AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) 与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)）已合入，构建并冻结单一组候选二进制与 SHA-256。
 - [✅] **T-02** 解决 `host-gallery/widgets-gallery` 与 `host-gallery/ui-gallery` 剩余启动/路由阻塞。
-- [ ] **T-03** 执行 71/71 全量 `auto run -r av` 首屏截图采集，并同指纹对照 28 应用 A2R 审计结果。
-- [ ] **T-04** 生成 71/71 前后对比画廊与报告，完成逐项视觉核验、交付 `PLAN-1324` 收据并归档。
+- [✅] **T-03** 执行 71/71 全量 `auto run -r av` 首屏截图采集，并同指纹对照 28 应用 A2R 审计结果。
+- [✅] **T-04** 生成 71/71 前后对比画廊与报告，完成逐项视觉核验、交付 `PLAN-1324` 收据并归档。
 
 ### 7.1 冻结记录
 
@@ -100,6 +100,14 @@ total_steps: 4
 - 取得用户确认，159 原始留存已缺失。仅用归档列明的 67 项出窗和 4 项失败分别对账，逐项留空 159 图片与耗时，明确资料缺失。155 留存图按原 CSV 核 SHA-256，展示 155 和本轮实拍。index.html、report.md、results.csv、verification.json 由证据根 report.py 生成。
 - A2R 对账 28/28。AutoOS 冻结工作树执行 python -B scripts/tests/audit_a2r_apps.py，候选为 v12/install，显式 repo-pins.json、app-pins.json、host-commit 4b9448dd11a3f8770720bfa902e373d018bfc1c6，原 240s 上限。audit1 17/28，未通过项含隔离档 sccache、JadeEdit 工作区超限和设置冷编译超时。后续仅用 --only 补缺，隔离中文工作区、清空 RUSTC_WRAPPER，audit2 2/2、audit3 6/9、audit4 2/3、audit5 1/1。Tetris 冷编译超时重放 26.404s，日历零帧重放 42.926s，Notes 两次冷编译超时后 156.955s。每轮结束 input_readback=verified，三工具相同，五份 report.json 的 SHA256 前十二位依次为 405431080878、0f18e9638888、34929a6c6587、3ad3f2257740、e2d23f03cbca。未把 AutoScape 计入 A2R。
 - AV 示例首屏 40/40 已核图，均按公开 auto run -r av。增量 5c185baa 仅动 6 个示例，原始 SHA 与修复 SHA 逐文件核对，见 demo-delta.json。Notes 修复搜索和数组所有权、Reader 修正标题类型、Database 对可选整数做显式回退。Chat、RealWorld 与 File Manager 使用现有 desktop_api 选择 AV 桌面后端，保留 Web 端 Rust。Chat 保留原 GET /api/stream，以 Stream<ChatEvent> 声明避免被解释成 Future<Stream<ChatEvent>>，r7 首屏可见联系人与对话。App 中 AutoGet 按原测试脚本构建和启动独立下载服务，回环 4247、PID 9376、服务 SHA256 dc789bed60b26d689e8a63c494d4065e7b876daab09757ed0ba4e4130430bfb9，r6 9.059s 无错误条，关闭后按夹具终止服务并核 PID 回收。设置后端冷编译两次超过 540s，相册首屏存在扫描错误，均未计通过。
+
+### 7.3 2026-12-13 · Windows 交付与范围
+
+- 实际输入由 inventory.json 加 input-deltas.json 共同确定。原始 result.json 的 entry_sha256 来自冻结登记，不能独立代表实际源码。verify-final.py 对照执行目录、最终源码、截图、工具和收据时间，8 个变动入口分别为 6 个示例、Widgets 首页和 Photos。其余 63 项无这批源码调整。v12 未替换，也未重复 1324 桌面注册派发。
+- AV 71/71（40、29、2），首屏均有 HWND、对应 PID、完成轨迹、正常退出与图像复核，未借强杀过门。设置 r8 外部后端实际注册，merged，12.971 s 见主题、透明度、壁纸策略。相册 r13 使用 c152385 上独立的 photos-v12-only.patch（1bcf9de989e15966afe0f6f40bf4ef9b2015ce09e7b9f8f8ce950cea8cfbde4d），显式 auto:back: 路径和 split，39.612 s 见透明渐变、蓝色和日落山景。该补丁仅是 v12 的 AV 输入，产品源保留相对 API 和 Vue 兼容性，正式会话路径已由 AutoMan 377830b 承担。A2R 28/28 采用既有审计输入，未用 AV 增量冒充。同候选首屏证据交已归档 1324 的承接计划 AutoLang 1336。
+- 012-clock 表盘和日期、025-sys-monitor 实际读数及进程表、031-paint 画布及调色板、014-weather 城市和预报均已核图。日历外部凭据、独立编辑器未连接提示等按原图记录，不扩大业务结论。155 原图 36 张，159 仅归档状态 67+4，用户同意保留缺图和缺时长。
+- 既有 av_backend 测试在 v12 源有重名，临时应用已落主 f03ccbc7 的去重后 12/13，唯一失败 015-notes；b85565fd 修复标签所有权，原失败 all_12_demo_backends_load_on_av 1/1（1.78 s），r8 同示例实际出窗及 GET 成功。恢复原测试源后复现重名，未将其计绿。ace_a2r_guest 8/8（1.98 s，复核 2.37 s），原条件排除 1。额外 Vue 历史金样前后均失败，87 个输出中相同的 32 个与旧金样不符。迁移后 38482619 只变更首页路径及聚合次序的兼容处理，旧断言值全部不变，前后实测 87 项长度和哈希及合计 1837571 / bcf98877ac7e8a16 相同。独立记录旧差异，不将金样计通过。
+- D:/autostack/plan-artifacts/plan-180/auto-ui 下 index.html SHA256 92d8bcedc669d7bb0407453ddd4c58ff20786452ecffe4aed5b64c8560cc37f2，report.md a0eaafa07008043c153241df5373076bbf21f15708ef92888feed053ddf469dd，results.csv aa0ae90d95c5edd1ec1115529aa5775d9a46c49231ff4c777c4ee8a5e5e46e78，verification.json 95790b7a9fd2a0e208f22ab755877a71c2944b4cc87fd17751d729c927e5fb62，input-deltas.json 201f9a6d37da346b4bffc5cfc924eaa68346a1123643d790415b8c5a915268d7。
 
 ## 8. 复审记录
 
