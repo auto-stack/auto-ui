@@ -98,7 +98,7 @@
 
 | 批次 | 引擎/工具侧 Plan（`auto-ui`） | 内容/旗舰侧 Plan（`age-examples`） | 状态 |
 | :--- | :--- | :--- | :--- |
-| **W2D-1A** | **`PLAN-196`**（`GridProjection` + `TileSetV2` + `AutoTile` + `TileMapV2`） | **`PLAN-054`**（`examples/2d/` 3 例 + `windrest-haven` 试点） | **已立项（`drafting`）** |
+| **W2D-1A** | [PLAN-196](../../plans/archive/196-age-w2d-1a-tileset-v2-projections-and-autotile.md)（`GridProjection` + `TileSetV2` + `AutoTile` + `TileMapV2`） | [PLAN-054](../../../../age-examples/docs/plans/archived/054-age-w2d-1a-tilemap-projections-and-autotile-examples.md)（`examples/2d/` 3 例 + `windrest-haven` 试点） | **已交付归档** |
 | **W2D-1B** | 拟 `PLAN-197`（`AutoBump` + 2.5D 高度/跳跃轴 + `rapier2d` + `age-2d-window`） | 拟 `PLAN-055`（物理跳跃示例 + 接入） | 待 W2D-1A 归档后立项 |
 | **W2D-2A** | 拟 `PLAN-198`（Sprite 进阶 + 2D 光影/粒子 + `Camera2D` + 纸娃娃/`AnimNotify`） | 拟 `PLAN-056` | 待 W2D-1B 归档后立项 |
 | **W2D-2B** | 拟 `PLAN-199`（`AStarGrid2D` + 背包/制作/日程/Warp/Save v2 + AutoUI HUD） | 拟 `PLAN-057` | 待 W2D-2A 归档后立项 |
@@ -107,6 +107,6 @@
 | **W2D-4** | 拟 `PLAN-202`（AV/AC/A2R 三端对齐 + 大地图 60fps 门禁） | 拟 `PLAN-058`（《风栖桃源》完全体收官） | 待 Wave 2D-3 归档后立项 |
 
 ### 5.2 执行纪律
-1. **串行打透原则**：同一时间仅激活当前小波 Plan（当前为 `PLAN-196` + `PLAN-054`），通过独立复审、真机/无头门禁与归档清理后再取下一批 Plan 号。
+1. **串行打透原则**：同一时间仅激活当前小波 Plan（`W2D-1A` 已交付归档，下一待立项批次为 `W2D-1B` 拟 `PLAN-197` + `PLAN-055`），通过独立复审、真机/无头门禁与归档清理后再取下一批 Plan 号。
 2. **双仓工作流**：代码改造均在独立 `.worktree/plan-<NNN>`（或 `.wt/plan-<NNN>`）中实施；严格保护既有 M2 `TileMap v1` 与 `games/farming` 回归基线不被破坏。
 3. **离线合规与零参数体验**：`windrest-haven` 所有像素图集、音效与字体资产均须登记完整许可（`LICENSE.txt`）并保持完全离线可运行，延续零参数 `.exe` 直启体验。
