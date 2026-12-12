@@ -1676,6 +1676,18 @@ impl MeshPipeline {
             .as_ref()
             .map_or(0, |le| le.compute_particles_dispatches(id))
     }
+
+    pub fn splat_count(&self, id: &str) -> u32 {
+        self.lighting_env
+            .as_ref()
+            .map_or(0, |le| le.splat_count(id))
+    }
+
+    pub fn splat_radix_dispatches(&self, id: &str) -> u32 {
+        self.lighting_env
+            .as_ref()
+            .map_or(0, |le| le.splat_radix_dispatches(id))
+    }
 }
 
 fn ensure_depth_target<'a>(

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use super::clustered_lights::ClusteredLightGrid;
 use super::compute_particles::{ComputeParticlesDraw, ComputeParticlesGpu};
+use super::splat::{SplatGpu, SplatSpec};
 use super::custom_material::{CustomMaterialCompileStatus, CustomMaterialGpu, CustomMaterialPreset, CustomMaterialSpec};
 use super::transmission::{TransmissionGpu, TransmissionSpec};
 use super::instancing::{MAX_INSTANCED_BATCH, MAX_SURFACE_INSTANCES};
@@ -667,6 +668,7 @@ pub struct LightingEnvFrame {
     pub custom_batches: Vec<CustomMaterialSpec>,
     pub custom_time: f32,
     pub transmission_batches: Vec<TransmissionSpec>,
+    pub splat_batches: Vec<SplatSpec>,
 }
 
 impl LightingEnvFrame {
@@ -720,11 +722,16 @@ impl LightingEnvFrame {
             custom_batches: Vec::new(),
             custom_time: 0.0,
             transmission_batches: Vec::new(),
+            splat_batches: Vec::new(),
         })
     }
 
     pub fn set_transmission(&mut self, batches: Vec<TransmissionSpec>) {
         self.transmission_batches = batches;
+    }
+
+    pub fn set_splat_batches(&mut self, batches: Vec<SplatSpec>) {
+        self.splat_batches = batches;
     }
 
     pub fn set_compute_and_custom(
@@ -833,6 +840,7 @@ pub(super) struct LightingEnvGpu {
     instance_capacity: usize,
     postfx: Option<PostFxGpu>,
     compute_particles: ComputeParticlesGpu,
+    splat: SplatGpu,
     custom_materials: CustomMaterialGpu,
     transmission: TransmissionGpu,
 }
@@ -878,6 +886,8 @@ impl LightingEnvGpu {
         let skinning = SkinningGpu::new(device);
         let compute_particles = ComputeParticlesGpu::new(device, target)
             .map_err(|e| RendererError::BadShader { stage: "compute_particles", message: e.to_string() })?;
+        let splat = SplatGpu::new(device, target)
+            .map_err(|e| RendererError::BadShader { stage: "splat", message: e.to_string() })?;
         let custom_materials = CustomMaterialGpu::new(device, target);
         let transmission = TransmissionGpu::new(device)
             .map_err(|e| RendererError::BadShader { stage: "transmission", message: e.to_string() })?;
@@ -1185,6 +1195,7 @@ impl LightingEnvGpu {
             instance_capacity: initial_cap,
             postfx: None,
             compute_particles,
+            splat,
             custom_materials,
             transmission,
         })
@@ -1200,6 +1211,14 @@ impl LightingEnvGpu {
 
     pub fn compute_particles_dispatches(&self, id: &str) -> u64 {
         self.compute_particles.dispatch_count(id)
+    }
+
+    pub fn splat_count(&self, id: &str) -> u32 {
+        self.splat.splat_count(id)
+    }
+
+    pub fn splat_radix_dispatches(&self, id: &str) -> u32 {
+        self.splat.radix_dispatches(id)
     }
 
     pub(super) fn buffer_bytes(&self) -> u64 {
@@ -1589,6 +1608,7 @@ impl LightingEnvGpu {
             || !frame.compute_particles.is_empty()
             || !frame.custom_batches.is_empty()
             || !frame.transmission_batches.is_empty()
+            || !frame.splat_batches.is_empty()
             || frame.batches.iter().any(|b| {
                 b.transparent
                     || b.view_space
@@ -1854,6 +1874,23 @@ impl LightingEnvGpu {
             .map(|c| c.spec.count as usize)
             .sum();
 
+        self.splat.prepare_and_dispatch(
+            device,
+            queue,
+            &mut encoder,
+            &frame.splat_batches,
+            *active_vp,
+            width,
+            height,
+            hdr,
+            uploads,
+        )?;
+        let splat_total_count: usize = frame
+            .splat_batches
+            .iter()
+            .map(|s| self.splat.splat_count(&s.id) as usize)
+            .sum();
+
         let mut transmission_meshes = Vec::with_capacity(frame.transmission_batches.len());
         for tb in &frame.transmission_batches {
             let Some(mesh) = store.get(&tb.mesh.0, &tb.mesh.1) else {
@@ -1962,7 +1999,11 @@ impl LightingEnvGpu {
                     pass.set_bind_group(1, &self.empty_bg, &[]);
                 }
 
-                if is_view_pass || (frame.compute_particles.is_empty() && frame.transmission_batches.is_empty()) {
+                if is_view_pass
+                    || (frame.compute_particles.is_empty()
+                        && frame.transmission_batches.is_empty()
+                        && frame.splat_batches.is_empty())
+                {
                     for (b_idx, first, count) in trans_draws.iter().copied() {
                         if frame.batches[b_idx].view_space != is_view_pass {
                             continue;
@@ -1992,7 +2033,11 @@ impl LightingEnvGpu {
                 }
             }
 
-            if !is_view_pass && (!frame.compute_particles.is_empty() || !frame.transmission_batches.is_empty()) {
+            if !is_view_pass
+                && (!frame.compute_particles.is_empty()
+                    || !frame.transmission_batches.is_empty()
+                    || !frame.splat_batches.is_empty())
+            {
                 if !frame.compute_particles.is_empty() {
                     self.compute_particles.copy_scene_depth(&mut encoder, depth_tex, width, height);
                 }
@@ -2057,6 +2102,9 @@ impl LightingEnvGpu {
                 if !frame.compute_particles.is_empty() {
                     draw_calls += self.compute_particles.draw_pass(&mut tpass, &frame.compute_particles, hdr);
                 }
+                if !frame.splat_batches.is_empty() {
+                    draw_calls += self.splat.draw_pass(&mut tpass, &frame.splat_batches, hdr);
+                }
             }
         }
 
@@ -2069,7 +2117,7 @@ impl LightingEnvGpu {
         Ok(Render3dStats {
             draw_calls,
             instances: next_first,
-            active_particles: (active_particles + compute_particle_count) as u32,
+            active_particles: (active_particles + compute_particle_count + splat_total_count) as u32,
             shadow_enabled: false,
         })
     }

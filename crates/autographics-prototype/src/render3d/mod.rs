@@ -23,6 +23,8 @@ pub mod lighting_env;
 pub mod navmesh;
 pub mod particles;
 pub mod skinning;
+pub mod splat;
+pub mod splat_loader;
 pub mod pbr;
 pub mod pipeline;
 pub mod postfx;
@@ -51,6 +53,8 @@ pub use navmesh::{
     NavAgentSpec, NavAgentState, NavAgentStats, NavMeshGrid, NavMeshPreset, NavMeshSpec,
     NavObstacleSpec, MAX_NAVMESH_GRID_CELLS,
 };
+pub use splat::{SplatSpec, SplatStats};
+pub use splat_loader::{SplatPreset, SplatSortMode, MAX_SPLATS};
 pub use transmission::{TransmissionSpec, MAX_TRANSMISSION_SURFACES};
 pub use collision::*;
 pub use instancing::{

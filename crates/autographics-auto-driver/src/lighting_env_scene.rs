@@ -47,6 +47,7 @@ use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 mod interaction;
 mod advanced_sim;
 mod compute_shader;
+mod gaussian_splat;
 mod large_scene;
 mod physics;
 mod effects;
@@ -57,6 +58,9 @@ pub use advanced_sim::{
     TransmissionWitness,
 };
 use advanced_sim::AdvancedSimState;
+
+pub use gaussian_splat::{GaussianSplatWitness, SplatWitness};
+use gaussian_splat::GaussianSplatState;
 
 pub use compute_shader::{
     ComputeParticlesWitnessEntry, ComputeShaderWitness, CustomMaterialWitnessEntry,
@@ -156,6 +160,7 @@ pub struct LightingEnvSession {
     large_scene: Option<LargeSceneState>,
     compute_shader: Option<ComputeShaderState>,
     advanced_sim: Option<AdvancedSimState>,
+    gaussian_splat: Option<GaussianSplatState>,
     wave2: Option<wave2::SessionState>,
 }
 
@@ -578,6 +583,7 @@ impl PreparedLightingEnv {
             large_scene: None,
             compute_shader: None,
             advanced_sim: None,
+            gaussian_splat: None,
             wave2,
         })
     }
@@ -771,6 +777,9 @@ impl LightingEnvSession {
         }
         if self.advanced_sim.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_advanced_sim(runtime);
+        }
+        if self.gaussian_splat.is_some() && matches!(message, "Restart" | ".Restart") {
+            return self.reset_gaussian_splat(runtime);
         }
         if self.compute_shader.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_compute_shader(runtime);
@@ -995,6 +1004,9 @@ impl LightingEnvSession {
         if self.advanced_sim.is_some() {
             return self.step_advanced_sim(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
+        if self.gaussian_splat.is_some() {
+            return self.step_gaussian_splat(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
+        }
         if self.compute_shader.is_some() {
             return self.step_compute_shader(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
@@ -1065,6 +1077,9 @@ impl LightingEnvSession {
         if let Some(advanced_sim) = &mut self.advanced_sim {
             advanced_sim.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
         }
+        if let Some(gaussian_splat) = &mut self.gaussian_splat {
+            gaussian_splat.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
+        }
         if let Some(compute_shader) = &mut self.compute_shader {
             compute_shader.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
         }
@@ -1103,6 +1118,9 @@ impl LightingEnvSession {
         }
         if self.advanced_sim.is_some() {
             return self.reset_advanced_sim(runtime);
+        }
+        if self.gaussian_splat.is_some() {
+            return self.reset_gaussian_splat(runtime);
         }
         if self.compute_shader.is_some() {
             return self.reset_compute_shader(runtime);
@@ -1196,6 +1214,9 @@ impl LightingEnvSession {
         }
         if self.advanced_sim.is_some() {
             return self.step_advanced_sim(runtime, seconds, input, None, None);
+        }
+        if self.gaussian_splat.is_some() {
+            return self.step_gaussian_splat(runtime, seconds, input, None, None);
         }
         if self.compute_shader.is_some() {
             return self.step_compute_shader(runtime, seconds, input, None, None);
