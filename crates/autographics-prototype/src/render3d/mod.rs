@@ -11,7 +11,9 @@ pub mod camera;
 pub mod camera_controls;
 pub mod clustered_lights;
 pub mod collision;
+pub mod compute_particles;
 pub mod culling;
+pub mod custom_material;
 pub mod editor_grid;
 pub mod instancing;
 pub mod light;
@@ -29,6 +31,13 @@ pub mod voxel;
 
 pub use anim::BobAnimation;
 pub use camera::{Camera3d, Projection};
+pub use compute_particles::{
+    ComputeParticleBlend, ComputeParticleMode, ComputeParticlesDraw, ComputeParticlesSpec,
+    ComputeParticlesStats, MAX_COMPUTE_PARTICLES,
+};
+pub use custom_material::{
+    CustomMaterialCompileStatus, CustomMaterialPreset, CustomMaterialSpec, MAX_CUSTOM_WGSL_BYTES,
+};
 pub use collision::*;
 pub use instancing::{
     InstancedBatch, InstancedFrame, InstancedItem, InstancingError, MAX_INSTANCED_BATCH,

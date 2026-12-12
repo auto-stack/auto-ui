@@ -45,10 +45,16 @@ use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
 mod interaction;
+mod compute_shader;
 mod large_scene;
 mod physics;
 mod effects;
 mod wave2;
+
+pub use compute_shader::{
+    ComputeParticlesWitnessEntry, ComputeShaderWitness, CustomMaterialWitnessEntry,
+};
+use compute_shader::ComputeShaderState;
 
 use effects::{EffectsProjection, EffectsScene};
 pub use effects::EffectsWitness;
@@ -140,6 +146,7 @@ pub struct LightingEnvSession {
     physics: Option<PhysicsScene>,
     effects: Option<EffectsScene>,
     large_scene: Option<LargeSceneState>,
+    compute_shader: Option<ComputeShaderState>,
     wave2: Option<wave2::SessionState>,
 }
 
@@ -560,6 +567,7 @@ impl PreparedLightingEnv {
             physics,
             effects,
             large_scene: None,
+            compute_shader: None,
             wave2,
         })
     }
@@ -750,6 +758,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_effects(runtime);
+        }
+        if self.compute_shader.is_some() && matches!(message, "Restart" | ".Restart") {
+            return self.reset_compute_shader(runtime);
         }
         if self.large_scene.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_large_scene(runtime);
@@ -968,6 +979,9 @@ impl LightingEnvSession {
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
+        if self.compute_shader.is_some() {
+            return self.step_compute_shader(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
+        }
         if self.large_scene.is_some() {
             return self.step_large_scene(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
@@ -1032,6 +1046,9 @@ impl LightingEnvSession {
             effects.synchronize(&mut candidate)?;
         }
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
+        if let Some(compute_shader) = &mut self.compute_shader {
+            compute_shader.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
+        }
         if let Some(large_scene) = &mut self.large_scene {
             large_scene.synchronize(&mut candidate, self.elapsed, pixels)?;
         }
@@ -1064,6 +1081,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() {
             return self.reset_effects(runtime);
+        }
+        if self.compute_shader.is_some() {
+            return self.reset_compute_shader(runtime);
         }
         if self.large_scene.is_some() {
             return self.reset_large_scene(runtime);
@@ -1151,6 +1171,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, input, None, None);
+        }
+        if self.compute_shader.is_some() {
+            return self.step_compute_shader(runtime, seconds, input, None, None);
         }
         if self.large_scene.is_some() {
             return self.step_large_scene(runtime, seconds, input, None, None);

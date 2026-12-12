@@ -142,7 +142,7 @@
 | 批次 | 引擎/语言侧 Plan（`auto-ui` 同组统筹 `auto-lang`） | 内容/示例侧 Plan（`age-examples`） | 核心交付与验证入口 | 当前状态 |
 |---|---|---|---|---|
 | **W3-1**<br>视锥剔除/LOD/BVH + 地形/体素 + Clustered 光照 | [auto-ui/PLAN-186](../../plans/archive/186-age-w3-1-lod-terrain-voxel-and-clustered-lights.md) | [age-examples/PLAN-044](../../../../age-examples/docs/plans/archived/044-age-w3-1-threejs-lod-terrain-and-clustered-examples.md) | `batchedMesh3d`、`terrain3d`、`voxelChunk3d`、`clusteredLights3d`、轨道 A 3 例 + `verify_threejs_w3_1.py` | 已交付归档 |
-| **W3-2**<br>Compute 粒子 + 自定义 WGSL 材质 | `auto-ui/PLAN-187` | `age-examples/PLAN-045` | `computeParticles3d`、`customMaterial3d`（受控 WGSL 片段 + Uniform + 编译保旧回退）、轨道 A 2 例 + `verify_threejs_w3_2.py` | 待排期 |
+| **W3-2**<br>Compute 粒子 + 自定义 WGSL 材质 | [auto-ui/PLAN-187](../../plans/187-age-w3-2-compute-particles-and-custom-wgsl.md) | [age-examples/PLAN-045](../../../../age-examples/docs/plans/045-age-w3-2-threejs-compute-and-particles-examples.md) | `computeParticles3d`、`customMaterial3d`（受控 WGSL 片段 + Uniform + 编译保旧回退）、轨道 A 2 例 + `verify_threejs_w3_2.py` | 执行中（Stage 2） |
 | **W3-3**<br>NavMesh + IK/Morph + Transmission/SSAO/DOF | `auto-ui/PLAN-188` | `age-examples/PLAN-046` | `navMesh3d`、Two-Bone/CCD IK、glTF Morph/Keyframes、`transmission` 折射、SSAO/DOF、轨道 A 3 例 + `verify_threejs_w3_3.py` | 待排期 |
 | **W3-4**<br>3D Gaussian Splatting（`splat3d`） | `auto-ui/PLAN-189` | `age-examples/PLAN-047` | `splat3d`（`.splat`/`.ply`/`.spz` 闭包）、Compute 剔除/投影/GPU Radix Sort + Mesh 深度遮挡、轨道 A 1 例 + `verify_threejs_w3_4.py` | 待排期 |
 | **Wave 3 收口门**<br>三端对齐 + Stage 3/4 旗舰复刻 | `auto-ui/PLAN-190` | `age-examples/PLAN-048` | W3-1..W3-4 AV/AC/A2R 三端对齐 + Stage 3B 仙侠开放世界/Stage 4 光影体素沙盒/3DGS 混合切片 + `verify_wave3_gate.py` | 待排期 |

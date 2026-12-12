@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ace_av::age_package::{EffectsCommand, LargeSceneCommand, PhysicsCommand};
+use ace_av::age_package::{ComputeShaderCommand, EffectsCommand, LargeSceneCommand, PhysicsCommand};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
@@ -81,7 +81,8 @@ fn run() -> Result<(), String> {
         .is_some_and(|arg| arg == "--particles-skinning");
     let wave2 = options.first().is_some_and(|arg| arg == "--wave2");
     let large_scene = options.first().is_some_and(|arg| arg == "--large-scene");
-    let wave2_profile = interaction || physics || effects || wave2 || large_scene;
+    let compute_shader = options.first().is_some_and(|arg| arg == "--compute-shader");
+    let wave2_profile = interaction || physics || effects || wave2 || large_scene || compute_shader;
     let options = &options
         [usize::from(pbr || clips || instancing || lighting_env || postfx || wave2_profile)..];
     enum BackendInput {
@@ -126,6 +127,7 @@ fn run() -> Result<(), String> {
         LaunchProjectile(&'a str, f32),
         Effects(EffectsCommand),
         LargeScene(LargeSceneCommand),
+        ComputeShader(ComputeShaderCommand),
     }
     let mut actions = Vec::new();
     let mut stats_json: Option<PathBuf> = None;
@@ -133,6 +135,7 @@ fn run() -> Result<(), String> {
     let mut physics_json = None;
     let mut effects_json = None;
     let mut large_scene_json = None;
+    let mut compute_shader_json = None;
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return Err(usage.into());
@@ -199,6 +202,17 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("large_scene.command: {error}"))?;
                 actions.push(Action::LargeScene(command));
             }
+            Some("--compute-shader-json") if compute_shader => {
+                compute_shader_json = Some(PathBuf::from(value))
+            }
+            Some("--compute-shader-command") if compute_shader => {
+                let raw = value
+                    .to_str()
+                    .ok_or("compute_shader.command: argument must be UTF-8")?;
+                let command = serde_json::from_str(raw)
+                    .map_err(|error| format!("compute_shader.command: {error}"))?;
+                actions.push(Action::ComputeShader(command));
+            }
             Some("--interaction-json") if wave2_profile => {
                 interaction_json = Some(PathBuf::from(value))
             }
@@ -257,7 +271,9 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if large_scene {
+        let label = if compute_shader {
+            "compute-shader"
+        } else if large_scene {
             "large-scene"
         } else if wave2 {
             "wave2"
@@ -276,6 +292,9 @@ fn run() -> Result<(), String> {
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
         let prepared = match (&backend_input, postfx) {
+            (Some(_), _) if compute_shader => {
+                return Err("compute-shader supports AV backend in W3-2 (AC/A2R deferred to Wave 3 closing gate)".into());
+            }
             (Some(_), _) if large_scene => {
                 return Err("large-scene supports AV backend in W3-1 (AC/A2R deferred to Wave 3 closing gate)".into());
             }
@@ -440,6 +459,10 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let mut scene = match prepared {
             Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if compute_shader => LightingEnvSession::mount_compute_shader(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?,
             None if large_scene => LightingEnvSession::mount_large_scene(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -484,7 +507,12 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if large_scene {
+        let mut scene = if compute_shader {
+            LightingEnvSession::mount_compute_shader(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?
+        } else if large_scene {
             LightingEnvSession::mount_large_scene(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -584,6 +612,7 @@ fn run() -> Result<(), String> {
                 Action::LaunchProjectile(body, speed) => scene.launch_projectile(&mut runtime, body, speed)?,
                 Action::Effects(command) => scene.effects_command(&mut runtime, &command)?,
                 Action::LargeScene(command) => scene.large_scene_command(&mut runtime, &command)?,
+                Action::ComputeShader(command) => scene.compute_shader_command(&mut runtime, &command)?,
             }
         }
         if let Some(path) = interaction_json {
@@ -614,6 +643,11 @@ fn run() -> Result<(), String> {
         }
         if let Some(path) = large_scene_json {
             let witness = scene.large_scene_witness()?;
+            fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(path) = compute_shader_json {
+            let witness = scene.compute_shader_witness()?;
             fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
         }
@@ -871,7 +905,7 @@ fn finish_w1_scene_player(
             "instances": stats.instances,
             "mesh_uploads": mesh_uploads,
         });
-        if label == "particles-skinning" {
+        if label == "particles-skinning" || label == "compute-shader" {
             payload["active_particles"] = stats.active_particles.into();
         }
         let json_text =
@@ -880,10 +914,10 @@ fn finish_w1_scene_player(
             .map_err(|error| format!("{}: {error}", stats_path.display()))?;
     }
     close_fn(runtime)?;
-    let profile_suffix = if label == "large-scene" {
-        " profile=age3d.large-scene-perf.v1"
-    } else {
-        ""
+    let profile_suffix = match label {
+        "large-scene" => " profile=age3d.large-scene-perf.v1",
+        "compute-shader" => " profile=age3d.compute-custom-wgsl.v1",
+        _ => "",
     };
     if let Some(sha) = module_sha {
         println!(
