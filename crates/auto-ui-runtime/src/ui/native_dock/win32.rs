@@ -2038,6 +2038,54 @@ mod native_dock_events {
         // s 在此 Drop：对已死窗口 DestroyWindow 是 no-op 错误，安全忽略
     }
 
+    // PLAN-1336: only for hosts where injected motion is acknowledged but
+    // dropped. Require two distinct, accepted moves with no cursor change.
+    // A delivered move must still take the ordinary caption path.
+    fn motion_dropped(before: Rect) -> bool {
+        let initial = drag_sim::cursor().expect("cursor before movement probe");
+        for offset in [80, 140] {
+            let at = (before.x + offset, before.y + 80);
+            if at == initial {
+                return false;
+            }
+            assert!(drag_sim::ole_move_to(at.0, at.1));
+            std::thread::sleep(Duration::from_millis(80));
+            if drag_sim::cursor() != Some(initial) {
+                return false;
+            }
+        }
+        true
+    }
+
+    // Enter the system move loop on our scratch HWND. Never click at the
+    // stale screen position or synthesize accessibility events directly.
+    fn move_scratch(h: NativeHwnd, to: (i32, i32)) -> bool {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_RIGHT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            PostMessageW, SetCursorPos, SC_MOVE, WM_KEYDOWN, WM_SYSCOMMAND,
+        };
+        let post =
+            |msg, key| unsafe { PostMessageW(hwnd_of(h), msg, WPARAM(key), LPARAM(0)).is_ok() };
+        drag_sim::force_foreground(h);
+        if !post(WM_SYSCOMMAND, SC_MOVE as usize) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let mut ok = post(WM_KEYDOWN, VK_RIGHT.0 as usize);
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some((x, y)) = drag_sim::cursor() {
+            for step in 1..=20 {
+                let next = (x + (to.0 - x) * step / 20, y + (to.1 - y) * step / 20);
+                ok &= unsafe { SetCursorPos(next.0, next.1) }.is_ok();
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        } else {
+            ok = false;
+        }
+        post(WM_KEYDOWN, VK_RETURN.0 as usize) && ok
+    }
+
     /// Plan 486 T4：进程内 scratch 窗上的合成 caption 拖拽——真实
     /// move-size 循环被 SendInput 序列驱动（跨进程 E2E 的进程内复现）。
     /// 窗口取大尺寸（高 DPI 下小窗 caption 按钮占宽过半，1/3 宽抓点也
@@ -2051,13 +2099,21 @@ mod native_dock_events {
         let before = get_bounds_window(h).expect("before");
         // 拖拽序列在后台线程注入；窗口线程（本线程）持续泵消息——
         // caption 模态 move 循环在本线程的 DispatchMessage 内运行。
-        let hd = h;
-        let drag = std::thread::spawn(move || drag_sim::caption_drag_to(hd, (1600, 1200), 20));
+        let receipt = std::env::var_os("AUTO_UI_DOCK_MOVE_RECEIPT");
+        let system_move = receipt.is_some() && motion_dropped(before);
+        let drag = std::thread::spawn(move || {
+            if system_move {
+                move_scratch(h, (1600, 1200))
+            } else {
+                drag_sim::caption_drag_to(h, (1600, 1200), 20)
+            }
+        });
         while !drag.is_finished() {
             pump_one(s.0);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(drag.join().expect("drag thread"), "SendInput 链成功");
+        let method = if system_move { "SC_MOVE" } else { "SendInput" };
+        assert!(drag.join().expect("drag thread"), "{method} failed");
         let after = get_bounds_window(h).expect("after");
         let moved = (after.x - before.x).abs() > 60 || (after.y - before.y).abs() > 60;
         assert!(
@@ -2068,6 +2124,12 @@ mod native_dock_events {
             wait_for(&rx, h, NativeSlotEventKind::MoveSizeStart),
             "3s 内未收到 MOVESIZESTART（scratch 窗）"
         );
+        if let Some(path) = receipt {
+            use std::io::Write;
+            assert!(wait_for(&rx, h, NativeSlotEventKind::MoveSizeEnd));
+            let mut file = std::fs::File::create_new(path).expect("new drag receipt");
+            writeln!(file, "{method} start+end {before:?} -> {after:?}").expect("drag receipt");
+        }
     }
 
     /// Plan 515 D1：HICON 提取真窗口演练——scratch 窗带系统类图标
