@@ -1020,7 +1020,7 @@ fn write_binding(
     if let Some(result) = &result {
         writeln!(source, "pub fn {name}({params}) ~{} {{", result.spelling()).unwrap();
     } else {
-        writeln!(source, "pub fn {name}({params}) str {{").unwrap();
+        writeln!(source, "pub fn {name}({params}) Str {{").unwrap();
     }
     writeln!(source, "    let url = {path}").unwrap();
     if !as_query {
@@ -1189,7 +1189,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "pub fn cancel() str {\n    let url = \"auto:back:/api/cancel\"\n    let payload = \"{}\"\n    return Http.post_json(url, payload)\n}\n"
+            "pub fn cancel() Str {\n    let url = \"auto:back:/api/cancel\"\n    let payload = \"{}\"\n    return Http.post_json(url, payload)\n}\n"
         );
     }
 
