@@ -227,6 +227,42 @@ impl GaussianSplatState {
         }
     }
 
+    pub(super) fn splat_count(&self, id: &str) -> Option<u32> {
+        if id.is_empty() {
+            self.specs.first().map(|s| s.count)
+        } else {
+            self.index_by_id
+                .get(id)
+                .and_then(|&idx| self.specs.get(idx))
+                .map(|s| s.count)
+        }
+    }
+
+    pub(super) fn set_params(
+        &mut self,
+        id: &str,
+        splat_scale: f32,
+        opacity_scale: f32,
+        sort_mode: &str,
+        depth_test: bool,
+    ) -> Result<(), String> {
+        let target = if id.is_empty() {
+            self.specs
+                .first()
+                .map(|s| s.id.clone())
+                .ok_or_else(|| "splat3d: no active splat batch".to_owned())?
+        } else {
+            id.to_owned()
+        };
+        self.command(&SplatCommand::SetSplatParams {
+            id: target,
+            splat_scale,
+            opacity_scale,
+            sort_mode: sort_mode.to_owned(),
+            depth_test,
+        })
+    }
+
     pub(super) fn witness(&self, elapsed: f32) -> GaussianSplatWitness {
         let splats = self
             .specs
