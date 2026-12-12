@@ -88,6 +88,16 @@ pub(super) struct ActionManifest {
     pub water_level: f32,
     #[serde(default)]
     pub lotus_positions: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub sandbox_mode: bool,
+    #[serde(default)]
+    pub neutral_nodes: Vec<String>,
+    #[serde(default)]
+    pub neutral_positions: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub target_nodes: Vec<String>,
+    #[serde(default)]
+    pub target_positions: Vec<[f32; 3]>,
 }
 
 impl Default for ActionManifest {
@@ -109,6 +119,11 @@ impl Default for ActionManifest {
             arena_radius: default_arena_radius(),
             water_level: default_water_level(),
             lotus_positions: vec![[-11.5, 2.6, 5.5], [11.5, 2.6, -2.5]],
+            sandbox_mode: false,
+            neutral_nodes: Vec::new(),
+            neutral_positions: Vec::new(),
+            target_nodes: Vec::new(),
+            target_positions: Vec::new(),
         }
     }
 }
@@ -153,6 +168,12 @@ pub(super) enum EnemyArchetype {
     SkyBoss,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LockTarget {
+    Enemy(usize),
+    Target(usize),
+}
+
 #[derive(Clone)]
 pub(super) struct ActiveSpell {
     pub kind: ActionSpellKind,
@@ -161,9 +182,41 @@ pub(super) struct ActiveSpell {
     pub speed: f32,
     pub damage: f32,
     pub ttl: f32,
-    pub homing_target: Option<usize>,
+    pub homing_target: Option<LockTarget>,
     pub piercing: bool,
     pub hit_mask: u32,
+    pub target_hit_mask: u32,
+}
+
+#[derive(Clone)]
+pub(super) struct NeutralCreature {
+    pub node_name: String,
+    pub pos: Vec3,
+    pub home: Vec3,
+    pub waypoint: Vec3,
+    pub yaw: f32,
+    pub speed: f32,
+    pub idle_timer: f32,
+    pub walk_phase: f32,
+    pub seed: f32,
+    pub step_counter: u32,
+}
+
+#[derive(Clone)]
+pub(super) struct PracticeTarget {
+    pub node_name: String,
+    pub display_name: String,
+    pub pos: Vec3,
+    pub base_pos: Vec3,
+    pub airborne: bool,
+    pub moving: bool,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub hits: u32,
+    pub respawn_timer: f32,
+    pub hit_flash: f32,
+    pub recoil_timer: f32,
+    pub phase: f32,
 }
 
 #[derive(Clone)]
@@ -227,7 +280,7 @@ pub(super) struct ActionHudState {
     pub selected_spell: ActionSpellKind,
     pub ots_aiming: bool,
     pub ots_distance: f32,
-    pub locked_target: Option<usize>,
+    pub locked_target: Option<LockTarget>,
     pub mouse_sens: f32,
     pub invert_y: bool,
     pub mouse_locked: bool,
@@ -252,6 +305,8 @@ pub(super) struct ActionHudState {
     pub wave_dir: Vec3,
 
     pub enemies: Vec<ActionEnemy>,
+    pub neutrals: Vec<NeutralCreature>,
+    pub targets: Vec<PracticeTarget>,
     pub lotuses: Vec<LotusPickup>,
     pub kills: u32,
     pub score: u32,
@@ -260,7 +315,11 @@ pub(super) struct ActionHudState {
     pub victory: bool,
     pub defeated: bool,
     pub enemies_2d: Vec<([f32; 2], bool)>,
+    pub neutrals_2d: Vec<[f32; 2]>,
+    pub targets_2d: Vec<([f32; 2], bool)>,
     pub hero_2d: [f32; 2],
+    pub target_hits: u32,
+    pub neutral_walk_distance: f32,
 
     // OTS & 3D telemetry
     pub player_yaw: f32,
@@ -323,6 +382,8 @@ impl ActionHudState {
             wave_pos: Vec3::ZERO,
             wave_dir: Vec3::NEG_Z,
             enemies: Vec::new(),
+            neutrals: Vec::new(),
+            targets: Vec::new(),
             lotuses: Vec::new(),
             kills: 0,
             score: 0,
@@ -331,7 +392,11 @@ impl ActionHudState {
             victory: false,
             defeated: false,
             enemies_2d: Vec::new(),
+            neutrals_2d: Vec::new(),
+            targets_2d: Vec::new(),
             hero_2d: [0.5, 0.8],
+            target_hits: 0,
+            neutral_walk_distance: 0.0,
             manifest: mf,
             player_yaw: 0.0,
             player_pitch: -0.15,
@@ -403,52 +468,80 @@ impl ActionHudState {
         self.spells_cast = 0;
         self.lockon_frames = 0;
         self.aerial_hits = 0;
+        self.target_hits = 0;
+        self.neutral_walk_distance = 0.0;
         self.reset_entities();
     }
 
     fn reset_entities(&mut self) {
         self.enemies.clear();
-        let minion_offsets = [
-            Vec3::new(-7.4, 5.2, 2.2),
-            Vec3::new(7.4, 6.4, 1.4),
-            Vec3::new(0.0, 0.4, -2.5),
-        ];
-        for (i, node) in self.manifest.minion_nodes.iter().enumerate() {
-            let archetype = if i < 2 {
-                EnemyArchetype::AerialWisp
-            } else {
-                EnemyArchetype::LeapingStalker
-            };
-            let offset = minion_offsets.get(i).copied().unwrap_or(Vec3::new(
-                ((i as f32) - 1.0) * 5.5,
-                if matches!(archetype, EnemyArchetype::AerialWisp) { 5.4 } else { 0.4 },
-                -1.0,
-            ));
-            let base = Vec3::from_array(self.manifest.boss_spawn) * 0.35 + offset;
-            let alt = match archetype {
-                EnemyArchetype::AerialWisp => 4.8 + (i as f32) * 1.4,
-                EnemyArchetype::LeapingStalker | EnemyArchetype::SkyBoss => 0.0,
-            };
-            let display_name = match archetype {
-                EnemyArchetype::AerialWisp => format!("SKY WISP {}", i + 1),
-                EnemyArchetype::LeapingStalker => format!("SHADOW LEAPER {}", i + 1),
-                EnemyArchetype::SkyBoss => self.manifest.boss_name.clone(),
-            };
+        self.neutrals.clear();
+        self.targets.clear();
+
+        if !self.manifest.sandbox_mode {
+            let minion_offsets = [
+                Vec3::new(-7.4, 5.2, 2.2),
+                Vec3::new(7.4, 6.4, 1.4),
+                Vec3::new(0.0, 0.4, -2.5),
+            ];
+            for (i, node) in self.manifest.minion_nodes.iter().enumerate() {
+                let archetype = if i < 2 {
+                    EnemyArchetype::AerialWisp
+                } else {
+                    EnemyArchetype::LeapingStalker
+                };
+                let offset = minion_offsets.get(i).copied().unwrap_or(Vec3::new(
+                    ((i as f32) - 1.0) * 5.5,
+                    if matches!(archetype, EnemyArchetype::AerialWisp) { 5.4 } else { 0.4 },
+                    -1.0,
+                ));
+                let base = Vec3::from_array(self.manifest.boss_spawn) * 0.35 + offset;
+                let alt = match archetype {
+                    EnemyArchetype::AerialWisp => 4.8 + (i as f32) * 1.4,
+                    EnemyArchetype::LeapingStalker | EnemyArchetype::SkyBoss => 0.0,
+                };
+                let display_name = match archetype {
+                    EnemyArchetype::AerialWisp => format!("SKY WISP {}", i + 1),
+                    EnemyArchetype::LeapingStalker => format!("SHADOW LEAPER {}", i + 1),
+                    EnemyArchetype::SkyBoss => self.manifest.boss_name.clone(),
+                };
+                self.enemies.push(ActionEnemy {
+                    node_name: node.clone(),
+                    display_name,
+                    archetype,
+                    pos: Vec3::new(base.x, base.y + alt, base.z),
+                    vel: Vec3::ZERO,
+                    yaw: 0.0,
+                    hp: self.manifest.minion_hp,
+                    max_hp: self.manifest.minion_hp,
+                    alive: true,
+                    is_boss: false,
+                    grounded: alt == 0.0,
+                    airborne_alt: alt,
+                    attack_cd: 1.5 + i as f32 * 0.5,
+                    jump_cd: 2.2 + i as f32 * 0.4,
+                    dive_timer: 0.0,
+                    windup_timer: 0.0,
+                    stagger_timer: 0.0,
+                    hit_flash: 0.0,
+                    boss_aerial_announced: false,
+                });
+            }
             self.enemies.push(ActionEnemy {
-                node_name: node.clone(),
-                display_name,
-                archetype,
-                pos: Vec3::new(base.x, base.y + alt, base.z),
+                node_name: self.manifest.boss_node.clone(),
+                display_name: self.manifest.boss_name.clone(),
+                archetype: EnemyArchetype::SkyBoss,
+                pos: Vec3::from_array(self.manifest.boss_spawn),
                 vel: Vec3::ZERO,
                 yaw: 0.0,
-                hp: self.manifest.minion_hp,
-                max_hp: self.manifest.minion_hp,
+                hp: self.manifest.boss_max_hp,
+                max_hp: self.manifest.boss_max_hp,
                 alive: true,
-                is_boss: false,
-                grounded: alt == 0.0,
-                airborne_alt: alt,
-                attack_cd: 1.5 + i as f32 * 0.5,
-                jump_cd: 2.2 + i as f32 * 0.4,
+                is_boss: true,
+                grounded: true,
+                airborne_alt: 0.0,
+                attack_cd: 2.2,
+                jump_cd: 3.4,
                 dive_timer: 0.0,
                 windup_timer: 0.0,
                 stagger_timer: 0.0,
@@ -456,27 +549,74 @@ impl ActionHudState {
                 boss_aerial_announced: false,
             });
         }
-        self.enemies.push(ActionEnemy {
-            node_name: self.manifest.boss_node.clone(),
-            display_name: self.manifest.boss_name.clone(),
-            archetype: EnemyArchetype::SkyBoss,
-            pos: Vec3::from_array(self.manifest.boss_spawn),
-            vel: Vec3::ZERO,
-            yaw: 0.0,
-            hp: self.manifest.boss_max_hp,
-            max_hp: self.manifest.boss_max_hp,
-            alive: true,
-            is_boss: true,
-            grounded: true,
-            airborne_alt: 0.0,
-            attack_cd: 2.2,
-            jump_cd: 3.4,
-            dive_timer: 0.0,
-            windup_timer: 0.0,
-            stagger_timer: 0.0,
-            hit_flash: 0.0,
-            boss_aerial_announced: false,
-        });
+
+        let neutral_fallback = [[-11.0, 2.6, 7.0], [11.5, 2.6, 4.5], [-5.0, 2.6, -11.0]];
+        for (i, node) in self.manifest.neutral_nodes.iter().enumerate() {
+            let raw = self
+                .manifest
+                .neutral_positions
+                .get(i)
+                .copied()
+                .unwrap_or(neutral_fallback[i % neutral_fallback.len()]);
+            let home = Vec3::from_array(raw);
+            let angle = (i as f32 + 1.0) * 2.1;
+            let waypoint = home + Vec3::new(angle.cos() * 6.0, 0.0, angle.sin() * 6.0);
+            self.neutrals.push(NeutralCreature {
+                node_name: node.clone(),
+                pos: home,
+                home,
+                waypoint,
+                yaw: angle,
+                speed: 2.0 + (i as f32 % 3.0) * 0.3,
+                idle_timer: 0.2 + i as f32 * 0.4,
+                walk_phase: i as f32 * 1.1,
+                seed: i as f32 + 1.0,
+                step_counter: 0,
+            });
+        }
+
+        let target_fallback = [
+            [-7.5, 2.6, 5.5],
+            [0.0, 2.6, 2.0],
+            [7.5, 2.6, 5.5],
+            [-8.5, 7.2, -3.0],
+            [0.0, 9.6, -6.5],
+            [8.5, 7.8, -2.5],
+        ];
+        let mut sky_idx = 0usize;
+        let mut ground_idx = 0usize;
+        for (i, node) in self.manifest.target_nodes.iter().enumerate() {
+            let raw = self
+                .manifest
+                .target_positions
+                .get(i)
+                .copied()
+                .unwrap_or(target_fallback[i % target_fallback.len()]);
+            let base = Vec3::from_array(raw);
+            let airborne = node.contains("sky") || base.y >= 5.0;
+            let (display_name, max_hp, moving) = if airborne {
+                sky_idx += 1;
+                (format!("SKY TARGET {sky_idx}"), 120.0, sky_idx == 2)
+            } else {
+                ground_idx += 1;
+                (format!("GROUND TARGET {ground_idx}"), 150.0, false)
+            };
+            self.targets.push(PracticeTarget {
+                node_name: node.clone(),
+                display_name,
+                pos: base,
+                base_pos: base,
+                airborne,
+                moving,
+                hp: max_hp,
+                max_hp,
+                hits: 0,
+                respawn_timer: 0.0,
+                hit_flash: 0.0,
+                recoil_timer: 0.0,
+                phase: i as f32 * 1.35,
+            });
+        }
 
         self.lotuses.clear();
         let fallback = [[-11.5, 2.6, 5.5], [11.5, 2.6, -2.5]];
@@ -512,6 +652,34 @@ impl ActionHudState {
             .filter(|e| e.alive)
             .map(|e| (self.norm_2d(e.pos), e.is_boss))
             .collect();
+        self.neutrals_2d = self
+            .neutrals
+            .iter()
+            .map(|n| self.norm_2d(n.pos))
+            .collect();
+        self.targets_2d = self
+            .targets
+            .iter()
+            .filter(|t| t.respawn_timer <= 0.0)
+            .map(|t| (self.norm_2d(t.pos), t.airborne))
+            .collect();
+    }
+
+    fn lock_target_info(&self, target: LockTarget) -> Option<(Vec3, &str, f32)> {
+        match target {
+            LockTarget::Enemy(idx) => self.enemies.get(idx).filter(|e| e.alive).map(|e| {
+                (
+                    e.pos + Vec3::Y * if e.is_boss { 1.35 } else { 0.85 },
+                    e.display_name.as_str(),
+                    e.hp,
+                )
+            }),
+            LockTarget::Target(idx) => self
+                .targets
+                .get(idx)
+                .filter(|t| t.respawn_timer <= 0.0)
+                .map(|t| (t.pos + Vec3::Y * 0.9, t.display_name.as_str(), t.hp)),
+        }
     }
 
     fn boss(&self) -> Option<&ActionEnemy> {
@@ -582,7 +750,7 @@ impl ActionHudState {
             return Some(("LOCK-ON RELEASED".into(), 0.7));
         }
         let cam_fwd = (cam.target - cam.eye).normalize_or_zero();
-        let mut best: Option<(usize, f32)> = None;
+        let mut best: Option<(LockTarget, f32)> = None;
         for (idx, e) in self.enemies.iter().enumerate() {
             if !e.alive {
                 continue;
@@ -595,28 +763,46 @@ impl ActionHudState {
             let align = cam_fwd.dot(to / dist);
             let score = dist * (1.4 - align.clamp(-1.0, 1.0));
             if best.is_none_or(|(_, bs)| score < bs) {
-                best = Some((idx, score));
+                best = Some((LockTarget::Enemy(idx), score));
             }
         }
-        if let Some((idx, _)) = best {
-            self.locked_target = Some(idx);
+        for (idx, t) in self.targets.iter().enumerate() {
+            if t.respawn_timer > 0.0 {
+                continue;
+            }
+            let to = t.pos + Vec3::Y * 0.9 - cam.eye;
+            let dist = to.length();
+            if dist > 45.0 || dist < 0.5 {
+                continue;
+            }
+            let align = cam_fwd.dot(to / dist);
+            let score = dist * (1.4 - align.clamp(-1.0, 1.0));
+            if best.is_none_or(|(_, bs)| score < bs) {
+                best = Some((LockTarget::Target(idx), score));
+            }
+        }
+        if let Some((target, _)) = best {
+            self.locked_target = Some(target);
             if let Some(a) = audio {
                 a.play_pickup();
             }
-            Some((format!("LOCKED: {}", self.enemies[idx].display_name), 1.0))
+            let label = self
+                .lock_target_info(target)
+                .map(|(_, name, _)| name.to_owned())
+                .unwrap_or_else(|| "TARGET".into());
+            Some((format!("LOCKED: {label}"), 1.0))
         } else {
             None
         }
     }
 
     pub fn lock_on_camera_look(&self, cam: &Camera3d, look_sensitivity: f32, dt: f32) -> Vec2 {
-        let Some(idx) = self.locked_target else {
+        let Some(target) = self.locked_target else {
             return Vec2::ZERO;
         };
-        let Some(target) = self.enemies.get(idx).filter(|e| e.alive) else {
+        let Some((aim_pt, _, _)) = self.lock_target_info(target) else {
             return Vec2::ZERO;
         };
-        let aim_pt = target.pos + Vec3::Y * if target.is_boss { 1.35 } else { 0.85 };
         let to_aim = aim_pt - cam.eye;
         if to_aim.length_squared() < 0.25 {
             return Vec2::ZERO;
@@ -657,21 +843,20 @@ impl ActionHudState {
         scene.set_camera_terrain_clearance(clearance);
     }
 
-    fn compute_ots_spell_ray(&self, cam: &Camera3d) -> (Vec3, Vec3, Option<usize>) {
+    fn compute_ots_spell_ray(&self, cam: &Camera3d) -> (Vec3, Vec3, Option<LockTarget>) {
         let cam_fwd = (cam.target - cam.eye).normalize_or_zero();
         let right = cam_fwd.cross(Vec3::Y).normalize_or_zero();
         let origin = self.hero_pos + Vec3::Y * 1.25 + right * 0.42 + cam_fwd * 0.75;
 
-        if let Some(idx) = self.locked_target {
-            if let Some(e) = self.enemies.get(idx).filter(|e| e.alive) {
-                let aim_pt = e.pos + Vec3::Y * if e.is_boss { 1.35 } else { 0.8 };
-                return (origin, (aim_pt - origin).normalize_or_zero(), Some(idx));
+        if let Some(target) = self.locked_target {
+            if let Some((aim_pt, _, _)) = self.lock_target_info(target) {
+                return (origin, (aim_pt - origin).normalize_or_zero(), Some(target));
             }
         }
 
-        // Converge spell from shoulder/sword toward crosshair 3D point or closest enemy along ray
+        // Converge spell from shoulder/sword toward crosshair 3D point or closest enemy/target along ray
         let mut target_pt = cam.eye + cam_fwd * 32.0;
-        let mut hit_idx = None;
+        let mut hit_target = None;
         let mut best_t = 42.0_f32;
         for (idx, e) in self.enemies.iter().enumerate() {
             if !e.alive {
@@ -686,11 +871,27 @@ impl ActionHudState {
                 if perp <= rad {
                     best_t = t;
                     target_pt = center;
-                    hit_idx = Some(idx);
+                    hit_target = Some(LockTarget::Enemy(idx));
                 }
             }
         }
-        (origin, (target_pt - origin).normalize_or_zero(), hit_idx)
+        for (idx, trg) in self.targets.iter().enumerate() {
+            if trg.respawn_timer > 0.0 {
+                continue;
+            }
+            let center = trg.pos + Vec3::Y * 0.9;
+            let rel = center - cam.eye;
+            let t = rel.dot(cam_fwd);
+            if t > 1.5 && t < best_t {
+                let perp = (rel - cam_fwd * t).length();
+                if perp <= 1.85 {
+                    best_t = t;
+                    target_pt = center;
+                    hit_target = Some(LockTarget::Target(idx));
+                }
+            }
+        }
+        (origin, (target_pt - origin).normalize_or_zero(), hit_target)
     }
 
     pub fn melee_attack(&mut self, cam: &Camera3d, audio: &mut Option<SceneAudio>) -> Option<(String, f32)> {
@@ -715,8 +916,8 @@ impl ActionHudState {
             self.hero_yaw = (-flat_fwd.x).atan2(-flat_fwd.y);
         }
         if !self.grounded {
-            if let Some(idx) = self.locked_target.filter(|&i| self.enemies.get(i).is_some_and(|e| e.alive)) {
-                let to_e = (self.enemies[idx].pos + Vec3::Y * 0.6 - self.hero_pos).normalize_or_zero();
+            if let Some((aim_pt, _, _)) = self.locked_target.and_then(|t| self.lock_target_info(t)) {
+                let to_e = (aim_pt - self.hero_pos).normalize_or_zero();
                 self.hero_vel += to_e * 3.8;
             } else {
                 self.hero_vel.y = self.hero_vel.y.max(2.2);
@@ -757,6 +958,20 @@ impl ActionHudState {
                     if self.enemies[idx].hp <= 0.0 {
                         toast = self.on_enemy_killed(idx, audio);
                     }
+                }
+            }
+        }
+        for idx in 0..self.targets.len() {
+            if self.targets[idx].respawn_timer > 0.0 {
+                continue;
+            }
+            let center = self.targets[idx].pos + Vec3::Y * 0.9;
+            let to = center - (self.hero_pos + Vec3::Y * 0.9);
+            let dist3 = to.length();
+            if dist3 <= 5.0 && (dist3 < 2.2 || (to / dist3.max(0.1)).dot(cam_fwd) > -0.25) {
+                any_hit = true;
+                if let Some(t) = self.hit_practice_target(idx, dmg, step == 2, false) {
+                    toast = Some(t);
                 }
             }
         }
@@ -804,6 +1019,7 @@ impl ActionHudState {
                     homing_target,
                     piercing: false,
                     hit_mask: 0,
+                    target_hit_mask: 0,
                 });
             }
             ActionSpellKind::HomingBarrage => {
@@ -819,6 +1035,7 @@ impl ActionHudState {
                         homing_target,
                         piercing: false,
                         hit_mask: 0,
+                        target_hit_mask: 0,
                     });
                 }
             }
@@ -833,6 +1050,7 @@ impl ActionHudState {
                     homing_target: None,
                     piercing: true,
                     hit_mask: 0,
+                    target_hit_mask: 0,
                 });
             }
         }
@@ -879,9 +1097,49 @@ impl ActionHudState {
         }
     }
 
+    fn hit_practice_target(
+        &mut self,
+        idx: usize,
+        dmg: f32,
+        finisher_or_spell: bool,
+        from_spell: bool,
+    ) -> Option<(String, f32)> {
+        self.targets[idx].hp = (self.targets[idx].hp - dmg).max(0.0);
+        self.targets[idx].hit_flash = 0.25;
+        self.targets[idx].recoil_timer = 0.35;
+        self.targets[idx].hits += 1;
+        self.target_hits += 1;
+        self.combo_count += 1;
+        self.combo_reset_timer = 1.25;
+        if self.targets[idx].airborne || !self.grounded {
+            self.aerial_hits += 1;
+        }
+        if !from_spell {
+            self.qi = (self.qi + 18.0).min(self.max_qi);
+        }
+        if self.targets[idx].hp <= 0.0 {
+            self.targets[idx].respawn_timer = 3.0;
+            if self.locked_target == Some(LockTarget::Target(idx)) {
+                self.locked_target = None;
+            }
+            self.score += 150;
+            Some((
+                format!("{} SHATTERED! +150 (RESPAWNS IN 3s)", self.targets[idx].display_name),
+                1.1,
+            ))
+        } else {
+            self.score += if finisher_or_spell { 85 } else { 45 };
+            if finisher_or_spell || from_spell {
+                Some((format!("HIT {} · {:.0} DMG", self.targets[idx].display_name, dmg), 0.75))
+            } else {
+                None
+            }
+        }
+    }
+
     fn on_enemy_killed(&mut self, idx: usize, audio: &mut Option<SceneAudio>) -> Option<(String, f32)> {
         self.enemies[idx].alive = false;
-        if self.locked_target == Some(idx) {
+        if self.locked_target == Some(LockTarget::Enemy(idx)) {
             self.locked_target = None;
         }
         self.kills += 1;
@@ -893,7 +1151,7 @@ impl ActionHudState {
         if let Some(a) = audio {
             a.play_hit(true);
         }
-        if self.enemies.iter().all(|e| !e.alive) {
+        if !self.manifest.sandbox_mode && !self.enemies.is_empty() && self.enemies.iter().all(|e| !e.alive) {
             self.victory = true;
             self.flying = false;
             self.ots_aiming = false;
@@ -931,7 +1189,8 @@ impl ActionHudState {
 
         if !self.victory && !self.defeated {
             self.time_elapsed += dt;
-            self.qi = (self.qi + 15.0 * dt).min(self.max_qi);
+            let regen_rate = if self.manifest.sandbox_mode { 35.0 } else { 15.0 };
+            self.qi = (self.qi + regen_rate * dt).min(self.max_qi);
         }
         self.attack_cd = (self.attack_cd - dt).max(0.0);
         self.slash_fx_timer = (self.slash_fx_timer - dt).max(0.0);
@@ -1100,11 +1359,9 @@ impl ActionHudState {
         let mut s_idx = 0;
         while s_idx < self.active_spells.len() {
             self.active_spells[s_idx].ttl -= sim_dt;
-            if let Some(tidx) = self.active_spells[s_idx].homing_target {
-                if let Some(e) = self.enemies.get(tidx).filter(|e| e.alive) {
-                    let desired = (e.pos + Vec3::Y * if e.is_boss { 1.3 } else { 0.8 }
-                        - self.active_spells[s_idx].pos)
-                        .normalize_or_zero();
+            if let Some(target) = self.active_spells[s_idx].homing_target {
+                if let Some((aim_pt, _, _)) = self.lock_target_info(target) {
+                    let desired = (aim_pt - self.active_spells[s_idx].pos).normalize_or_zero();
                     let cur = self.active_spells[s_idx].dir;
                     self.active_spells[s_idx].dir = cur.lerp(desired, (6.5 * sim_dt).min(0.85)).normalize_or_zero();
                 }
@@ -1151,6 +1408,32 @@ impl ActionHudState {
                     if !self.active_spells[s_idx].piercing {
                         consumed = true;
                         break;
+                    }
+                }
+            }
+            if !consumed {
+                for idx in 0..self.targets.len() {
+                    if self.targets[idx].respawn_timer > 0.0 {
+                        continue;
+                    }
+                    let bit = 1u32 << (idx.min(30));
+                    if (self.active_spells[s_idx].target_hit_mask & bit) != 0 {
+                        continue;
+                    }
+                    let center = self.targets[idx].pos + Vec3::Y * 0.9;
+                    if (center - self.active_spells[s_idx].pos).length() <= 2.4 {
+                        self.active_spells[s_idx].target_hit_mask |= bit;
+                        let dmg = self.active_spells[s_idx].damage;
+                        if let Some(a) = audio {
+                            a.play_hit(true);
+                        }
+                        if let Some(t) = self.hit_practice_target(idx, dmg, true, true) {
+                            toast = Some(t);
+                        }
+                        if !self.active_spells[s_idx].piercing {
+                            consumed = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -1215,6 +1498,91 @@ impl ActionHudState {
                     a.play_pickup();
                 }
                 toast = Some(("SPIRIT LOTUS +45 HP +35 QI".into(), 1.2));
+            }
+        }
+
+        // Neutral creatures wander serenely around the sanctuary
+        let safe_lim = (self.manifest.arena_radius - 2.5).max(8.0);
+        for n in &mut self.neutrals {
+            let to_hero = Vec2::new(n.pos.x - self.hero_pos.x, n.pos.z - self.hero_pos.z);
+            let hero_dist_xz = to_hero.length();
+            if hero_dist_xz < 3.4 {
+                n.idle_timer = 0.0;
+                let away = if hero_dist_xz > 0.05 {
+                    to_hero / hero_dist_xz
+                } else {
+                    Vec2::new(1.0, 0.0)
+                };
+                let mut cand = Vec2::new(n.pos.x, n.pos.z) + away * 7.5;
+                if cand.length() > safe_lim {
+                    cand = cand.normalize() * safe_lim;
+                }
+                n.waypoint = Vec3::new(cand.x, n.home.y, cand.y);
+            }
+
+            if n.idle_timer > 0.0 {
+                n.idle_timer = (n.idle_timer - dt).max(0.0);
+            } else {
+                let to_wp = Vec2::new(n.waypoint.x - n.pos.x, n.waypoint.z - n.pos.z);
+                let dist = to_wp.length();
+                if dist <= 0.85 {
+                    n.step_counter = n.step_counter.wrapping_add(1);
+                    n.idle_timer = 1.2 + ((n.seed * 3.7 + self.time_elapsed).sin().abs() * 1.4);
+                    let ang = 2.399_963_1 * (n.seed + n.step_counter as f32);
+                    let rad = 5.0 + ((n.seed * 1.9 + n.step_counter as f32).sin().abs() * 7.0);
+                    let mut cand = Vec2::new(n.home.x + ang.cos() * rad, n.home.z + ang.sin() * rad);
+                    if cand.length() > safe_lim {
+                        cand = cand.normalize() * safe_lim;
+                    }
+                    n.waypoint = Vec3::new(cand.x, n.home.y, cand.y);
+                } else {
+                    let dir = to_wp / dist;
+                    let step_len = (n.speed * dt).min(dist);
+                    n.pos.x += dir.x * step_len;
+                    n.pos.z += dir.y * step_len;
+                    self.neutral_walk_distance += step_len;
+                    let target_yaw = (-dir.x).atan2(-dir.y);
+                    let yaw_diff = (target_yaw - n.yaw + std::f32::consts::PI)
+                        .rem_euclid(std::f32::consts::TAU)
+                        - std::f32::consts::PI;
+                    n.yaw += yaw_diff * (6.0 * dt).min(1.0);
+                    n.walk_phase += dt * 7.2;
+                }
+            }
+            let ground = scene
+                .terrain_height_at(n.pos.x, n.pos.z)
+                .unwrap_or(self.manifest.water_level)
+                .max(self.manifest.water_level);
+            let bob = if n.idle_timer <= 0.0 {
+                n.walk_phase.sin().abs() * 0.08
+            } else {
+                0.0
+            };
+            n.pos.y = ground + bob;
+        }
+
+        // Practice targets (ground & floating sky targets, recoil + auto-respawn)
+        for t in &mut self.targets {
+            t.hit_flash = (t.hit_flash - dt).max(0.0);
+            t.recoil_timer = (t.recoil_timer - dt).max(0.0);
+            if t.respawn_timer > 0.0 {
+                t.respawn_timer = (t.respawn_timer - dt).max(0.0);
+                if t.respawn_timer <= 0.0 {
+                    t.hp = t.max_hp;
+                    t.hit_flash = 0.25;
+                }
+            }
+            if t.airborne {
+                t.pos.y = t.base_pos.y + (self.time_elapsed * 1.6 + t.phase).sin() * 0.55;
+                if t.moving {
+                    t.pos.x = t.base_pos.x + (self.time_elapsed * 0.75 + t.phase).sin() * 4.5;
+                }
+            } else {
+                let ground = scene
+                    .terrain_height_at(t.base_pos.x, t.base_pos.z)
+                    .unwrap_or(self.manifest.water_level)
+                    .max(self.manifest.water_level);
+                t.pos = Vec3::new(t.base_pos.x, ground, t.base_pos.z);
             }
         }
 
@@ -1435,7 +1803,7 @@ impl ActionHudState {
     }
 
     fn apply_hero_damage(&mut self, dmg: f32, audio: &mut Option<SceneAudio>) {
-        if self.iframes_timer > 0.0 || self.victory || self.defeated {
+        if self.manifest.sandbox_mode || self.iframes_timer > 0.0 || self.victory || self.defeated {
             return;
         }
         self.hp = (self.hp - dmg).max(0.0);
@@ -1531,7 +1899,7 @@ impl ActionHudState {
                 );
                 continue;
             }
-            let locked_pulse = if self.locked_target == Some(idx) {
+            let locked_pulse = if self.locked_target == Some(LockTarget::Enemy(idx)) {
                 1.08 + (self.time_elapsed * 6.0).sin() * 0.04
             } else {
                 1.0
@@ -1560,6 +1928,49 @@ impl ActionHudState {
                 Vec3::new(0.0, -40.0, 0.0),
                 Quat::IDENTITY,
                 Vec3::splat(0.001),
+            );
+        }
+
+        // Neutral creatures
+        for n in &self.neutrals {
+            scene.set_node_pose(
+                &n.node_name,
+                n.pos,
+                Quat::from_rotation_y(n.yaw),
+                Vec3::ONE,
+            );
+        }
+
+        // Practice targets (ground + sky targets with hit flash, lock pulse & recoil tilt)
+        for (idx, trg) in self.targets.iter().enumerate() {
+            if trg.respawn_timer > 0.0 {
+                scene.set_node_pose(
+                    &trg.node_name,
+                    Vec3::new(0.0, -40.0, 0.0),
+                    Quat::IDENTITY,
+                    Vec3::splat(0.001),
+                );
+                continue;
+            }
+            let locked_pulse = if self.locked_target == Some(LockTarget::Target(idx)) {
+                1.06 + (self.time_elapsed * 6.0).sin() * 0.04
+            } else {
+                1.0
+            };
+            let pulse = if trg.hit_flash > 0.0 { 1.12 } else { locked_pulse };
+            let to_hero = Vec2::new(self.hero_pos.x - trg.pos.x, self.hero_pos.z - trg.pos.z);
+            let yaw = if to_hero.length_squared() > 0.04 {
+                (-to_hero.x).atan2(-to_hero.y)
+            } else {
+                0.0
+            };
+            let tilt = (trg.recoil_timer / 0.35).clamp(0.0, 1.0) * 0.38;
+            let spin = if trg.airborne { self.time_elapsed * 0.9 } else { yaw };
+            scene.set_node_pose(
+                &trg.node_name,
+                trg.pos,
+                Quat::from_rotation_y(spin) * Quat::from_rotation_x(tilt),
+                Vec3::splat(pulse),
             );
         }
 
@@ -1597,6 +2008,8 @@ impl ActionHudState {
         let slate = Color::from_rgb8(184, 204, 224);
 
         let alive_minions = self.enemies.iter().filter(|e| !e.is_boss && e.alive).count();
+        let ready_targets = self.targets.iter().filter(|t| t.respawn_timer <= 0.0).count();
+        let total_targets = self.targets.len();
         let realm_label = format!(
             "{}. {} [{}]",
             self.stage_index + 1,
@@ -1610,14 +2023,19 @@ impl ActionHudState {
         } else {
             format!("OTS ACTION · SENS {:.2}x", self.mouse_sens)
         };
+        let status_label = if self.manifest.sandbox_mode {
+            format!("TARGETS HIT {} · READY {ready_targets}/{total_targets}", self.target_hits)
+        } else {
+            format!("SPIRITS LEFT {alive_minions}")
+        };
         let top_left = container(
             column![
                 text(realm_label).size(13).color(jade),
                 row![
                     text(format!("SCORE {:05}", self.score)).size(18).color(gold),
-                    text(format!("SPIRITS LEFT {alive_minions}"))
+                    text(status_label)
                         .size(14)
-                        .color(if alive_minions > 0 { sky } else { jade }),
+                        .color(if self.manifest.sandbox_mode || alive_minions == 0 { jade } else { sky }),
                 ]
                 .spacing(14)
                 .align_y(Alignment::Center),
@@ -1632,8 +2050,24 @@ impl ActionHudState {
         .padding([8, 14])
         .style(move |_| hud_panel_style(jade));
 
-        // Top-center Boss bar
-        let boss_bar: SurfaceElement<'a, String> = if let Some(boss) = self.boss() {
+        // Top-center Boss bar or Peaceful Sanctuary Banner
+        let boss_bar: SurfaceElement<'a, String> = if self.manifest.sandbox_mode {
+            container(
+                column![
+                    text("CLOUD SANCTUARY — FREE PRACTICE (NO ENEMIES)")
+                        .size(13)
+                        .color(jade),
+                    text("[F2] Emerald Peaks · [F3] Lotus Temple · [F4] Demon Spire · [N] Enter Combat")
+                        .size(11)
+                        .color(gold),
+                ]
+                .spacing(3)
+                .align_x(Alignment::Center),
+            )
+            .padding([7, 16])
+            .style(move |_| hud_panel_style(jade))
+            .into()
+        } else if let Some(boss) = self.boss() {
             let pct = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
             let bar_w = 340.0_f32;
             let fill_w = pct * bar_w;
@@ -1711,6 +2145,50 @@ impl ActionHudState {
                     iced::widget::container::Style {
                         background: Some(Background::Color(col)),
                         border: Border { radius: (dot_sz * 0.5).into(), ..Default::default() },
+                        ..Default::default()
+                    }
+                }))
+                .width(map_w)
+                .height(map_h)
+                .padding(iced::Padding {
+                    top: (pos[1] * map_h - dot_sz * 0.5).max(0.0),
+                    left: (pos[0] * map_w - dot_sz * 0.5).max(0.0),
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .into(),
+            );
+        }
+        for &pos in &self.neutrals_2d {
+            let dot_sz = 5.0_f32;
+            let col = Color::from_rgb8(218, 250, 245);
+            pins.push(
+                container(container(Space::new().width(dot_sz).height(dot_sz)).style(move |_| {
+                    iced::widget::container::Style {
+                        background: Some(Background::Color(col)),
+                        border: Border { radius: 2.5.into(), ..Default::default() },
+                        ..Default::default()
+                    }
+                }))
+                .width(map_w)
+                .height(map_h)
+                .padding(iced::Padding {
+                    top: (pos[1] * map_h - dot_sz * 0.5).max(0.0),
+                    left: (pos[0] * map_w - dot_sz * 0.5).max(0.0),
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .into(),
+            );
+        }
+        for &(pos, airborne) in &self.targets_2d {
+            let dot_sz = 6.0_f32;
+            let col = if airborne { sky } else { gold };
+            pins.push(
+                container(container(Space::new().width(dot_sz).height(dot_sz)).style(move |_| {
+                    iced::widget::container::Style {
+                        background: Some(Background::Color(col)),
+                        border: Border { radius: 3.0.into(), ..Default::default() },
                         ..Default::default()
                     }
                 }))
@@ -1817,9 +2295,9 @@ impl ActionHudState {
             } else {
                 Color::from_rgba8(220, 248, 240, 0.85)
             };
-            let lock_tag = if let Some(idx) = self.locked_target {
-                if let Some(e) = self.enemies.get(idx).filter(|e| e.alive) {
-                    format!("LOCK: {} ({:.0} HP)", e.display_name, e.hp)
+            let lock_tag = if let Some(target) = self.locked_target {
+                if let Some((_, name, hp)) = self.lock_target_info(target) {
+                    format!("LOCK: {name} ({hp:.0} HP)")
                 } else {
                     String::new()
                 }
@@ -1966,7 +2444,7 @@ impl ActionHudState {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                text("[WASD] Move · [SPACE/C] Jump/Flight Alt · [F] Sword Flight · [LMB] Slash · [RMB] Aim · [E] Cast · [Q] Evade · [TAB] Lock")
+                text("[WASD] Move · [SPACE/C] Jump/Flight Alt · [F] Sword Flight · [LMB] Slash · [RMB] Aim · [E] Cast · [Q] Evade · [TAB] Lock · [F1-F4] Realms")
                     .size(10)
                     .color(slate),
             ]
@@ -2097,6 +2575,23 @@ pub(super) fn action_autopilot_step(
     if act.hp < 55.0 {
         if let Some(l) = act.lotuses.iter().find(|l| l.cooldown <= 0.0) {
             goal = Some((l.pos, false, false));
+        }
+    }
+    if goal.is_none() && act.manifest.sandbox_mode {
+        let mut best_d2 = f32::MAX;
+        let prefer_sky = act.aerial_hits == 0;
+        for trg in &act.targets {
+            if trg.respawn_timer > 0.0 {
+                continue;
+            }
+            if prefer_sky && !trg.airborne && act.targets.iter().any(|t| t.airborne && t.respawn_timer <= 0.0) {
+                continue;
+            }
+            let d2 = (trg.pos - act.hero_pos).length_squared();
+            if d2 < best_d2 {
+                best_d2 = d2;
+                goal = Some((trg.pos + Vec3::Y * 0.9, false, trg.airborne));
+            }
         }
     }
     if goal.is_none() {
@@ -2328,5 +2823,71 @@ mod tests {
         let (_, _, _, _, _, _, _, _, _, dodge, _, _, _, _) =
             action_autopilot_step(&state, &cam, 0.0025, 1.0 / 60.0);
         assert!(dodge);
+    }
+
+    #[test]
+    fn action_sandbox_spawns_neutrals_and_targets_with_no_enemies() {
+        let mf = ActionManifest {
+            sandbox_mode: true,
+            neutral_nodes: vec!["deer_1".into(), "deer_2".into(), "deer_3".into()],
+            neutral_positions: vec![[-11.0, 2.6, 7.0], [11.5, 2.6, 4.5], [-5.0, 2.6, -11.0]],
+            target_nodes: vec![
+                "target_ground_1".into(),
+                "target_ground_2".into(),
+                "target_sky_1".into(),
+                "target_sky_2".into(),
+            ],
+            target_positions: vec![
+                [-7.5, 2.6, 5.5],
+                [7.5, 2.6, 5.5],
+                [-8.5, 7.2, -3.0],
+                [0.0, 9.6, -6.5],
+            ],
+            ..Default::default()
+        };
+        let mut state = ActionHudState::from_manifest(Some(&mf));
+        assert!(state.enemies.is_empty(), "sandbox mode must have zero enemies");
+        assert_eq!(state.neutrals.len(), 3);
+        assert_eq!(state.targets.len(), 4);
+        assert_eq!(state.targets.iter().filter(|t| t.airborne).count(), 2);
+
+        // Hero cannot take damage in sandbox mode
+        let mut audio = None;
+        state.apply_hero_damage(50.0, &mut audio);
+        assert_eq!(state.hp, 100.0);
+        assert!(!state.defeated);
+    }
+
+    #[test]
+    fn action_sandbox_target_hit_recoil_respawn_and_lockon() {
+        let mf = ActionManifest {
+            sandbox_mode: true,
+            target_nodes: vec!["target_sky_1".into()],
+            target_positions: vec![[0.0, 7.0, 6.0]],
+            ..Default::default()
+        };
+        let mut state = ActionHudState::from_manifest(Some(&mf));
+        let mut audio = None;
+        let cam = Camera3d {
+            eye: Vec3::new(0.8, 3.8, 15.0),
+            target: state.targets[0].pos + Vec3::Y * 0.9,
+            up: Vec3::Y,
+            projection: Projection::Perspective {
+                fov_y_deg: 60.0,
+                aspect: 16.0 / 9.0,
+                near: 0.1,
+                far: 200.0,
+            },
+        };
+        assert!(state.toggle_lock_on(&cam, &mut audio).is_some());
+        assert_eq!(state.locked_target, Some(LockTarget::Target(0)));
+
+        // Shatter the target via SkybreakerLance + spell follow-up
+        let hit_msg = state.hit_practice_target(0, 120.0, true, true);
+        assert!(hit_msg.is_some());
+        assert_eq!(state.target_hits, 1);
+        assert!(state.targets[0].respawn_timer > 2.5);
+        assert_eq!(state.locked_target, None);
+        assert!(!state.victory);
     }
 }
