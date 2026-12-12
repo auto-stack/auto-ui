@@ -62,57 +62,129 @@ pub(super) struct FpsManifest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FpsWeaponKind {
-    PulseRifle,
-    IonRailgun,
+    AkRifle,
+    AwpSniper,
+    DeaglePistol,
+    TacticalKnife,
 }
 
 impl FpsWeaponKind {
+    pub fn slot(self) -> usize {
+        match self {
+            Self::AkRifle => 0,
+            Self::AwpSniper => 1,
+            Self::DeaglePistol => 2,
+            Self::TacticalKnife => 3,
+        }
+    }
+
+    pub fn from_slot(slot: usize) -> Self {
+        match slot % 4 {
+            0 => Self::AkRifle,
+            1 => Self::AwpSniper,
+            2 => Self::DeaglePistol,
+            _ => Self::TacticalKnife,
+        }
+    }
+
+    pub fn cycle(self, delta: i32) -> Self {
+        let idx = (self.slot() as i32 + delta).rem_euclid(4) as usize;
+        Self::from_slot(idx)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
-            Self::PulseRifle => "PULSE-X7",
-            Self::IonRailgun => "RAIL-9",
+            Self::AkRifle => "AK-47 PULSE",
+            Self::AwpSniper => "AWP-ION",
+            Self::DeaglePistol => "DEAGLE-7",
+            Self::TacticalKnife => "TACTICAL KNIFE",
         }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::AkRifle => "AK-47",
+            Self::AwpSniper => "AWP",
+            Self::DeaglePistol => "DEAGLE",
+            Self::TacticalKnife => "KNIFE",
+        }
+    }
+
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::AkRifle)
+    }
+
+    pub fn is_melee(self) -> bool {
+        matches!(self, Self::TacticalKnife)
     }
 
     pub fn mag_size(self) -> u32 {
         match self {
-            Self::PulseRifle => 24,
-            Self::IonRailgun => 4,
+            Self::AkRifle => 30,
+            Self::AwpSniper => 5,
+            Self::DeaglePistol => 7,
+            Self::TacticalKnife => 0,
         }
     }
 
     pub fn cooldown(self) -> f32 {
         match self {
-            Self::PulseRifle => 0.11,
-            Self::IonRailgun => 0.50,
+            Self::AkRifle => 0.105,
+            Self::AwpSniper => 1.15,
+            Self::DeaglePistol => 0.25,
+            Self::TacticalKnife => 0.40,
         }
     }
 
     pub fn damage(self) -> f32 {
         match self {
-            Self::PulseRifle => 28.0,
-            Self::IonRailgun => 92.0,
+            Self::AkRifle => 36.0,
+            Self::AwpSniper => 115.0,
+            Self::DeaglePistol => 54.0,
+            Self::TacticalKnife => 48.0,
         }
     }
 
     pub fn crit_damage(self) -> f32 {
         match self {
-            Self::PulseRifle => 52.0,
-            Self::IonRailgun => 145.0,
+            Self::AkRifle => 144.0,
+            Self::AwpSniper => 320.0,
+            Self::DeaglePistol => 180.0,
+            Self::TacticalKnife => 115.0,
         }
     }
 
     pub fn reload_seconds(self) -> f32 {
         match self {
-            Self::PulseRifle => 1.05,
-            Self::IonRailgun => 1.35,
+            Self::AkRifle => 1.65,
+            Self::AwpSniper => 2.10,
+            Self::DeaglePistol => 1.30,
+            Self::TacticalKnife => 0.0,
+        }
+    }
+
+    pub fn kill_reward(self) -> u32 {
+        match self {
+            Self::AkRifle => 300,
+            Self::AwpSniper => 100,
+            Self::DeaglePistol => 300,
+            Self::TacticalKnife => 1500,
+        }
+    }
+
+    pub fn move_speed_scale(self) -> f32 {
+        match self {
+            Self::AkRifle => 0.86,
+            Self::AwpSniper => 0.78,
+            Self::DeaglePistol => 0.92,
+            Self::TacticalKnife => 1.00,
         }
     }
 
     pub fn equip_msg(self) -> &'static str {
         match self {
-            Self::PulseRifle => "WeaponPulse",
-            Self::IonRailgun => "WeaponRail",
+            Self::AwpSniper => "WeaponRail",
+            Self::AkRifle | Self::DeaglePistol | Self::TacticalKnife => "WeaponPulse",
         }
     }
 }
@@ -127,12 +199,29 @@ pub(super) enum HitmarkerKind {
 #[derive(Clone)]
 pub(super) struct FpsBotState {
     pub node_name: String,
+    pub display_name: String,
     pub kill_msg: String,
     pub hp: f32,
     pub alive: bool,
     pub is_boss: bool,
     pub fire_timer: f32,
     pub last_pos: Vec3,
+}
+
+#[derive(Clone)]
+pub(super) struct FpsKillFeedEntry {
+    pub weapon_tag: String,
+    pub victim: String,
+    pub headshot: bool,
+    pub reward: u32,
+    pub age: f32,
+}
+
+#[derive(Clone)]
+pub(super) struct ActiveGrenade {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub fuse: f32,
 }
 
 #[derive(Clone)]
@@ -150,15 +239,35 @@ pub(super) struct FpsHudState {
     pub max_shield: f32,
     pub no_damage_timer: f32,
     pub damage_flash_timer: f32,
+    pub damage_dir_timer: f32,
+    pub damage_dir_rel_yaw: f32,
+    pub explosion_flash_timer: f32,
     pub weapon: FpsWeaponKind,
-    pub ammo: [u32; 2],
+    pub last_weapon: FpsWeaponKind,
+    pub ammo: [u32; 4],
+    pub grenades: u32,
+    pub active_grenades: Vec<ActiveGrenade>,
     pub fire_cooldown: f32,
     pub reload_timer: f32,
+    pub scope_level: u8,
+    pub crouching: bool,
+    pub crouch_blend: f32,
+    pub walking: bool,
+    pub airborne_timer: f32,
+    pub spray_count: u32,
+    pub spray_reset_timer: f32,
+    pub pending_recoil_pitch: f32,
+    pub pending_recoil_yaw: f32,
+    pub recoil_accum_pitch: f32,
     pub cross_spread: f32,
     pub hitmarker_timer: f32,
     pub hitmarker_kind: HitmarkerKind,
     pub kills: u32,
     pub headshots: u32,
+    pub kill_streak: u32,
+    pub kill_streak_timer: f32,
+    pub cash: u32,
+    pub damage_dealt: f32,
     pub shots_fired: u32,
     pub shots_hit: u32,
     pub score: u64,
@@ -166,8 +275,14 @@ pub(super) struct FpsHudState {
     pub victory: bool,
     pub defeated: bool,
     pub bots: Vec<FpsBotState>,
+    pub kill_feed: Vec<FpsKillFeedEntry>,
+    pub scoreboard_open: bool,
+    pub mouse_sens: f32,
+    pub invert_y: bool,
+    pub mouse_locked: bool,
     pub player_pos: Vec3,
     pub player_yaw: f32,
+    pub player_pitch: f32,
     pub player_2d: [f32; 2],
     pub bots_2d: Vec<([f32; 2], bool, bool)>,
     pub pads_2d: Vec<[f32; 2]>,
@@ -179,6 +294,17 @@ pub(super) struct FpsHudState {
     pub rng_state: u64,
     pub auto_strafe_timer: f32,
     pub auto_jump_timer: f32,
+    pub auto_crouch_timer: f32,
+    pub min_yaw_rad: f32,
+    pub max_yaw_rad: f32,
+    pub min_pitch_rad: f32,
+    pub max_pitch_rad: f32,
+    pub yaw_accum_unwrapped: f32,
+    pub prev_yaw_sample: Option<f32>,
+    pub scoped_frames: u32,
+    pub crouch_frames: u32,
+    pub weapons_used_mask: u8,
+    pub grenades_thrown: u32,
 }
 
 impl FpsHudState {
@@ -207,22 +333,44 @@ impl FpsHudState {
             total_waves,
             hp: 100.0,
             max_hp: 100.0,
-            shield: 50.0,
-            max_shield: 50.0,
+            shield: 100.0,
+            max_shield: 100.0,
             no_damage_timer: 0.0,
             damage_flash_timer: 0.0,
-            weapon: FpsWeaponKind::PulseRifle,
+            damage_dir_timer: 0.0,
+            damage_dir_rel_yaw: 0.0,
+            explosion_flash_timer: 0.0,
+            weapon: FpsWeaponKind::AkRifle,
+            last_weapon: FpsWeaponKind::DeaglePistol,
             ammo: [
-                FpsWeaponKind::PulseRifle.mag_size(),
-                FpsWeaponKind::IonRailgun.mag_size(),
+                FpsWeaponKind::AkRifle.mag_size(),
+                FpsWeaponKind::AwpSniper.mag_size(),
+                FpsWeaponKind::DeaglePistol.mag_size(),
+                0,
             ],
+            grenades: 2,
+            active_grenades: Vec::new(),
             fire_cooldown: 0.0,
             reload_timer: 0.0,
+            scope_level: 0,
+            crouching: false,
+            crouch_blend: 0.0,
+            walking: false,
+            airborne_timer: 0.0,
+            spray_count: 0,
+            spray_reset_timer: 0.0,
+            pending_recoil_pitch: 0.0,
+            pending_recoil_yaw: 0.0,
+            recoil_accum_pitch: 0.0,
             cross_spread: 0.0,
             hitmarker_timer: 0.0,
             hitmarker_kind: HitmarkerKind::Hit,
             kills: 0,
             headshots: 0,
+            kill_streak: 0,
+            kill_streak_timer: 0.0,
+            cash: 800,
+            damage_dealt: 0.0,
             shots_fired: 0,
             shots_hit: 0,
             score: 0,
@@ -230,8 +378,14 @@ impl FpsHudState {
             victory: false,
             defeated: false,
             bots: Vec::new(),
+            kill_feed: Vec::new(),
+            scoreboard_open: false,
+            mouse_sens: 1.0,
+            invert_y: false,
+            mouse_locked: false,
             player_pos: spawn,
             player_yaw: 0.0,
+            player_pitch: 0.0,
             player_2d: [0.5, 0.8],
             bots_2d: Vec::new(),
             pads_2d: Vec::new(),
@@ -243,6 +397,17 @@ impl FpsHudState {
             rng_state: 0x5EED_CAFE_1234_5678,
             auto_strafe_timer: 0.0,
             auto_jump_timer: 0.0,
+            auto_crouch_timer: 0.0,
+            min_yaw_rad: 0.0,
+            max_yaw_rad: 0.0,
+            min_pitch_rad: 0.0,
+            max_pitch_rad: 0.0,
+            yaw_accum_unwrapped: 0.0,
+            prev_yaw_sample: None,
+            scoped_frames: 0,
+            crouch_frames: 0,
+            weapons_used_mask: 1,
+            grenades_thrown: 0,
         };
         s.pads_2d = mf
             .jump_pads
@@ -268,36 +433,72 @@ impl FpsHudState {
         self.shield = self.max_shield;
         self.no_damage_timer = 0.0;
         self.damage_flash_timer = 0.0;
-        self.weapon = FpsWeaponKind::PulseRifle;
+        self.damage_dir_timer = 0.0;
+        self.damage_dir_rel_yaw = 0.0;
+        self.explosion_flash_timer = 0.0;
+        self.weapon = FpsWeaponKind::AkRifle;
+        self.last_weapon = FpsWeaponKind::DeaglePistol;
         self.ammo = [
-            FpsWeaponKind::PulseRifle.mag_size(),
-            FpsWeaponKind::IonRailgun.mag_size(),
+            FpsWeaponKind::AkRifle.mag_size(),
+            FpsWeaponKind::AwpSniper.mag_size(),
+            FpsWeaponKind::DeaglePistol.mag_size(),
+            0,
         ];
+        self.grenades = 2;
+        self.active_grenades.clear();
         self.fire_cooldown = 0.0;
         self.reload_timer = 0.0;
+        self.scope_level = 0;
+        self.crouching = false;
+        self.crouch_blend = 0.0;
+        self.walking = false;
+        self.airborne_timer = 0.0;
+        self.spray_count = 0;
+        self.spray_reset_timer = 0.0;
+        self.pending_recoil_pitch = 0.0;
+        self.pending_recoil_yaw = 0.0;
+        self.recoil_accum_pitch = 0.0;
         self.cross_spread = 0.0;
         self.hitmarker_timer = 0.0;
         self.kills = 0;
         self.headshots = 0;
+        self.kill_streak = 0;
+        self.kill_streak_timer = 0.0;
+        self.cash = 800;
+        self.damage_dealt = 0.0;
         self.shots_fired = 0;
         self.shots_hit = 0;
         self.score = 0;
         self.time_elapsed = 0.0;
         self.victory = false;
         self.defeated = false;
+        self.kill_feed.clear();
+        self.scoreboard_open = false;
         self.player_pos = Vec3::from_array(self.manifest.spawn_position);
         self.player_yaw = 0.0;
+        self.player_pitch = 0.0;
         self.medkit_cooldown = 0.0;
         self.shield_cooldown = 0.0;
         self.event_cursor = 0;
         self.auto_strafe_timer = 0.0;
         self.auto_jump_timer = 0.0;
+        self.auto_crouch_timer = 0.0;
+        self.min_yaw_rad = 0.0;
+        self.max_yaw_rad = 0.0;
+        self.min_pitch_rad = 0.0;
+        self.max_pitch_rad = 0.0;
+        self.yaw_accum_unwrapped = 0.0;
+        self.prev_yaw_sample = None;
+        self.scoped_frames = 0;
+        self.crouch_frames = 0;
+        self.weapons_used_mask = 1;
+        self.grenades_thrown = 0;
         self.spawn_wave_bots(1);
     }
 
     fn spawn_wave_bots(&mut self, wave: u32) {
         self.bots.clear();
-        let base_hp = 75.0 + (wave.saturating_sub(1) as f32) * 18.0;
+        let base_hp = 78.0 + (wave.saturating_sub(1) as f32) * 18.0;
         let is_final = wave >= self.total_waves;
         let count = self.manifest.bot_nodes.len();
         for idx in 0..count {
@@ -314,8 +515,14 @@ impl FpsHudState {
             } else {
                 base_hp
             };
+            let display_name = if is_boss {
+                "JUGGERNAUT".to_owned()
+            } else {
+                format!("SENTINEL-{}", idx + 1)
+            };
             self.bots.push(FpsBotState {
                 node_name: node,
+                display_name,
                 kill_msg,
                 hp,
                 alive: true,
@@ -337,10 +544,7 @@ impl FpsHudState {
     }
 
     pub fn weapon_index(&self) -> usize {
-        match self.weapon {
-            FpsWeaponKind::PulseRifle => 0,
-            FpsWeaponKind::IonRailgun => 1,
-        }
+        self.weapon.slot()
     }
 
     pub fn current_ammo(&self) -> u32 {
@@ -355,6 +559,137 @@ impl FpsHudState {
         }
     }
 
+    pub fn scope_fov(&self) -> Option<f32> {
+        if self.weapon != FpsWeaponKind::AwpSniper {
+            return None;
+        }
+        match self.scope_level {
+            1 => Some(32.0),
+            2 => Some(16.0),
+            _ => None,
+        }
+    }
+
+    pub fn scope_zoom_label(&self) -> Option<&'static str> {
+        match self.scope_level {
+            1 => Some("2.2x"),
+            2 => Some("4.2x"),
+            _ => None,
+        }
+    }
+
+    pub fn effective_mouse_sens_mult(&self) -> f32 {
+        let scope_mult = match self.scope_level {
+            1 => 0.48,
+            2 => 0.26,
+            _ => 1.0,
+        };
+        self.mouse_sens * scope_mult
+    }
+
+    pub fn adjust_sensitivity(&mut self, delta: f32) -> (String, f32) {
+        self.mouse_sens = (self.mouse_sens + delta).clamp(0.25, 3.0);
+        (format!("MOUSE SENS: {:.2}x", self.mouse_sens), 1.1)
+    }
+
+    pub fn toggle_invert_y(&mut self) -> (String, f32) {
+        self.invert_y = !self.invert_y;
+        (
+            if self.invert_y {
+                "Y-AXIS: INVERTED".into()
+            } else {
+                "Y-AXIS: NORMAL".into()
+            },
+            1.1,
+        )
+    }
+
+    pub fn set_crouch_and_walk(&mut self, crouching: bool, walking: bool) {
+        self.crouching = crouching;
+        self.walking = walking && !crouching;
+    }
+
+    pub fn notify_jump(&mut self) {
+        self.airborne_timer = 0.52;
+    }
+
+    pub fn movement_speed_scale(&self) -> f32 {
+        if self.crouching {
+            0.38
+        } else if self.scope_level > 0 {
+            0.46
+        } else if self.walking {
+            0.52
+        } else {
+            self.weapon.move_speed_scale()
+        }
+    }
+
+    pub fn dynamic_inaccuracy_px(&self, moving: bool) -> f32 {
+        if self.weapon.is_melee() {
+            return 0.0;
+        }
+        let base = match self.weapon {
+            FpsWeaponKind::AkRifle => 1.6 + self.spray_count as f32 * 2.1,
+            FpsWeaponKind::AwpSniper => {
+                if self.scope_level > 0 && !moving && self.airborne_timer <= 0.0 {
+                    0.0
+                } else if self.scope_level > 0 {
+                    7.5
+                } else {
+                    15.0
+                }
+            }
+            FpsWeaponKind::DeaglePistol => 1.3 + self.spray_count as f32 * 3.4,
+            FpsWeaponKind::TacticalKnife => 0.0,
+        };
+        let move_pen = if !moving {
+            0.0
+        } else if self.walking {
+            1.4
+        } else {
+            7.2
+        };
+        let air_pen = if self.airborne_timer > 0.0 { 14.0 } else { 0.0 };
+        let stance_mult = if self.crouching {
+            0.56
+        } else if self.walking {
+            0.74
+        } else {
+            1.0
+        };
+        ((base + move_pen + air_pen) * stance_mult).clamp(0.0, 32.0)
+    }
+
+    pub fn clear_scope(&mut self, scene: &mut LightingEnvSession) {
+        if self.scope_level != 0 {
+            self.scope_level = 0;
+            scene.set_camera_fov_override(None);
+        }
+    }
+
+    pub fn toggle_scope(
+        &mut self,
+        scene: &mut LightingEnvSession,
+        audio: &mut Option<SceneAudio>,
+    ) -> Option<(String, f32)> {
+        if self.victory || self.defeated || self.reload_timer > 0.0 {
+            return None;
+        }
+        if self.weapon != FpsWeaponKind::AwpSniper {
+            return None;
+        }
+        self.scope_level = (self.scope_level + 1) % 3;
+        scene.set_camera_fov_override(self.scope_fov());
+        if let Some(a) = audio {
+            a.play_reload();
+        }
+        match self.scope_zoom_label() {
+            Some(zoom) => Some((format!("AWP SCOPE {zoom}"), 0.8)),
+            None => Some(("SCOPE OFF".into(), 0.7)),
+        }
+    }
+
     pub fn select_weapon(
         &mut self,
         weapon: FpsWeaponKind,
@@ -365,9 +700,13 @@ impl FpsHudState {
         if self.weapon == weapon || self.victory || self.defeated {
             return None;
         }
+        self.clear_scope(scene);
+        self.last_weapon = self.weapon;
         self.weapon = weapon;
         self.reload_timer = 0.0;
+        self.spray_count = 0;
         self.fire_cooldown = 0.14;
+        self.weapons_used_mask |= 1u8 << weapon.slot();
         let _ = scene.send(runtime, weapon.equip_msg());
         if let Some(a) = audio {
             a.play_reload();
@@ -375,19 +714,142 @@ impl FpsHudState {
         Some(weapon.name())
     }
 
-    pub fn start_reload(&mut self, audio: &mut Option<SceneAudio>) -> bool {
-        if self.victory || self.defeated || self.reload_timer > 0.0 {
+    pub fn quick_switch(
+        &mut self,
+        scene: &mut LightingEnvSession,
+        runtime: &mut SurfaceRuntime,
+        audio: &mut Option<SceneAudio>,
+    ) -> Option<&'static str> {
+        let target = if self.last_weapon != self.weapon {
+            self.last_weapon
+        } else {
+            self.weapon.cycle(1)
+        };
+        self.select_weapon(target, scene, runtime, audio)
+    }
+
+    pub fn start_reload(
+        &mut self,
+        scene: Option<&mut LightingEnvSession>,
+        audio: &mut Option<SceneAudio>,
+    ) -> bool {
+        if self.victory || self.defeated || self.reload_timer > 0.0 || self.weapon.is_melee() {
             return false;
         }
         let idx = self.weapon_index();
         if self.ammo[idx] >= self.weapon.mag_size() {
             return false;
         }
+        if let Some(scene) = scene {
+            self.clear_scope(scene);
+        } else {
+            self.scope_level = 0;
+        }
+        self.spray_count = 0;
         self.reload_timer = self.weapon.reload_seconds();
         if let Some(a) = audio {
             a.play_reload();
         }
         true
+    }
+
+    pub fn throw_grenade(
+        &mut self,
+        cam: &Camera3d,
+        audio: &mut Option<SceneAudio>,
+    ) -> Option<(String, f32)> {
+        if self.victory || self.defeated || self.grenades == 0 {
+            return None;
+        }
+        self.grenades -= 1;
+        self.grenades_thrown += 1;
+        let fwd = (cam.target - cam.eye).normalize_or_zero();
+        let launch_pos = cam.eye + fwd * 0.75 + Vec3::Y * 0.1;
+        let launch_vel = fwd * 15.8 + Vec3::Y * 4.4;
+        self.active_grenades.push(ActiveGrenade {
+            pos: launch_pos,
+            vel: launch_vel,
+            fuse: 1.25,
+        });
+        if let Some(a) = audio {
+            a.play_boost();
+        }
+        Some((format!("FIRE IN THE HOLE! (HE x{})", self.grenades), 1.1))
+    }
+
+    pub fn knife_slash(
+        &mut self,
+        heavy: bool,
+        scene: &mut LightingEnvSession,
+        runtime: &mut SurfaceRuntime,
+        audio: &mut Option<SceneAudio>,
+        screen_center: Vec2,
+        scale_factor: f32,
+    ) -> Option<(String, f32)> {
+        if self.victory || self.defeated || self.fire_cooldown > 0.0 {
+            return None;
+        }
+        self.fire_cooldown = if heavy { 0.72 } else { 0.40 };
+        self.cross_spread = (self.cross_spread + 0.35).min(1.0);
+        self.shots_fired += 1;
+        if let Some(a) = audio {
+            a.fire(false);
+        }
+        let cam = scene.camera();
+        let eye = cam.eye;
+        let fwd = (cam.target - cam.eye).normalize_or_zero();
+        let mut best_bot: Option<(usize, f32, Vec3)> = None;
+        for (i, bot) in self.bots.iter().enumerate() {
+            if !bot.alive {
+                continue;
+            }
+            let target_pt = bot.last_pos + Vec3::Y * 0.45;
+            let to_bot = target_pt - eye;
+            let dist = to_bot.length();
+            if dist <= 3.1 && dist > 0.05 {
+                let dir = to_bot / dist;
+                if fwd.dot(dir) >= 0.68 && best_bot.is_none_or(|(_, bd, _)| dist < bd) {
+                    best_bot = Some((i, dist, target_pt));
+                }
+            }
+        }
+        let dmg = if heavy {
+            FpsWeaponKind::TacticalKnife.crit_damage()
+        } else {
+            FpsWeaponKind::TacticalKnife.damage()
+        };
+        if let Some((idx, _, pt)) = best_bot {
+            let name = self.bots[idx].node_name.clone();
+            return self.apply_damage_to_node(
+                &name,
+                pt,
+                dmg,
+                dmg * 1.4,
+                false,
+                FpsWeaponKind::TacticalKnife.short_tag(),
+                FpsWeaponKind::TacticalKnife.kill_reward(),
+                scene,
+                runtime,
+                audio,
+            );
+        }
+        if let Ok(hit) = scene.pointer_event(runtime, PointerPhase3d::Down, screen_center, scale_factor) {
+            if hit.hit && hit.distance <= 3.2 {
+                return self.apply_damage_to_node(
+                    &hit.node_id,
+                    Vec3::from_array(hit.point),
+                    dmg,
+                    dmg * 1.4,
+                    false,
+                    FpsWeaponKind::TacticalKnife.short_tag(),
+                    FpsWeaponKind::TacticalKnife.kill_reward(),
+                    scene,
+                    runtime,
+                    audio,
+                );
+            }
+        }
+        None
     }
 
     pub fn fire_center(
@@ -397,26 +859,64 @@ impl FpsHudState {
         audio: &mut Option<SceneAudio>,
         screen_center: Vec2,
         scale_factor: f32,
+        moving: bool,
     ) -> Option<(String, f32)> {
         if self.victory || self.defeated || self.fire_cooldown > 0.0 || self.reload_timer > 0.0 {
             return None;
         }
+        if self.weapon.is_melee() {
+            return self.knife_slash(false, scene, runtime, audio, screen_center, scale_factor);
+        }
         let idx = self.weapon_index();
         if self.ammo[idx] == 0 {
-            let _ = self.start_reload(audio);
+            let _ = self.start_reload(Some(scene), audio);
             return Some(("RELOADING...".into(), 0.9));
         }
         self.ammo[idx] -= 1;
         self.fire_cooldown = self.weapon.cooldown();
+        self.spray_count = (self.spray_count + 1).min(15);
+        self.spray_reset_timer = 0.34;
         self.cross_spread = (self.cross_spread + 0.45).min(1.0);
         self.shots_fired += 1;
 
         if let Some(a) = audio {
-            a.fire(matches!(self.weapon, FpsWeaponKind::IonRailgun));
+            a.fire(matches!(self.weapon, FpsWeaponKind::AwpSniper));
         }
 
+        // Apply dynamic CS movement/spray jitter before shooting
+        let inacc = self.dynamic_inaccuracy_px(moving);
+        let aim_px = if inacc > 2.2 {
+            let jx = (self.next_rand() - 0.5) * inacc * 0.65;
+            let jy = (self.next_rand() - 0.5) * inacc * 0.65;
+            Vec2::new(screen_center.x + jx, screen_center.y + jy)
+        } else {
+            screen_center
+        };
+
+        // Apply CS camera recoil kick (upward pitch + spray horizontal sway)
+        let (kick_pitch, kick_yaw) = match self.weapon {
+            FpsWeaponKind::AkRifle => {
+                let crouch_k = if self.crouching { 0.62 } else { 1.0 };
+                let s = self.spray_count as f32;
+                let pitch = (0.017 + (s * 0.0022).min(0.014)) * crouch_k;
+                let yaw = if self.spray_count >= 4 {
+                    let sign = if ((self.spray_count / 3) % 2) == 0 { 1.0 } else { -1.0 };
+                    sign * 0.011 * crouch_k
+                } else {
+                    0.0
+                };
+                (pitch, yaw)
+            }
+            FpsWeaponKind::AwpSniper => (0.042, 0.0),
+            FpsWeaponKind::DeaglePistol => (0.032, (self.next_rand() - 0.5) * 0.010),
+            FpsWeaponKind::TacticalKnife => (0.0, 0.0),
+        };
+        self.pending_recoil_pitch += kick_pitch;
+        self.pending_recoil_yaw += kick_yaw;
+        self.recoil_accum_pitch = (self.recoil_accum_pitch + kick_pitch).min(0.24);
+
         let mut toast = None;
-        if let Ok(hit) = scene.pointer_event(runtime, PointerPhase3d::Down, screen_center, scale_factor) {
+        if let Ok(hit) = scene.pointer_event(runtime, PointerPhase3d::Down, aim_px, scale_factor) {
             if hit.hit {
                 toast = self.apply_damage_to_node(
                     &hit.node_id,
@@ -424,16 +924,40 @@ impl FpsHudState {
                     self.weapon.damage(),
                     self.weapon.crit_damage(),
                     false,
+                    self.weapon.short_tag(),
+                    self.weapon.kill_reward(),
                     scene,
                     runtime,
                     audio,
                 );
             }
         }
+        // Bolt-action AWP unscopes during bolt cycle just like CS
+        if self.weapon == FpsWeaponKind::AwpSniper && self.scope_level > 0 {
+            self.clear_scope(scene);
+        }
         if self.ammo[idx] == 0 {
-            let _ = self.start_reload(audio);
+            let _ = self.start_reload(Some(scene), audio);
         }
         toast
+    }
+
+    pub fn take_camera_recoil_look(&mut self, dt: f32, look_sensitivity: f32) -> Vec2 {
+        let sens = look_sensitivity.max(0.0005);
+        let mut pitch_delta = 0.0;
+        let mut yaw_delta = 0.0;
+        if self.pending_recoil_pitch.abs() > 1e-5 || self.pending_recoil_yaw.abs() > 1e-5 {
+            pitch_delta += self.pending_recoil_pitch;
+            yaw_delta += self.pending_recoil_yaw;
+            self.pending_recoil_pitch = 0.0;
+            self.pending_recoil_yaw = 0.0;
+        } else if self.spray_reset_timer <= 0.0 && self.recoil_accum_pitch > 0.0005 {
+            let recover = (self.recoil_accum_pitch * (6.5 * dt).min(1.0)).min(self.recoil_accum_pitch);
+            self.recoil_accum_pitch -= recover;
+            pitch_delta -= recover * 0.72;
+        }
+        // CameraController3d: look.x > 0 turns right (yaw -), look.y < 0 tilts pitch up (+)
+        Vec2::new(yaw_delta / sens, -pitch_delta / sens)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -444,6 +968,8 @@ impl FpsHudState {
         base_dmg: f32,
         crit_dmg: f32,
         force_splash: bool,
+        weapon_tag: &str,
+        kill_reward: u32,
         scene: &mut LightingEnvSession,
         runtime: &mut SurfaceRuntime,
         audio: &mut Option<SceneAudio>,
@@ -459,12 +985,15 @@ impl FpsHudState {
             }
         }
         let i = hit_idx?;
-        self.shots_hit += 1;
-        let is_crit = hit_point.y - self.bots[i].last_pos.y > 0.32;
+        if weapon_tag != "HE" {
+            self.shots_hit += 1;
+        }
+        let is_crit = hit_point.y - self.bots[i].last_pos.y > 0.30;
         let dmg = if is_crit { crit_dmg } else { base_dmg };
+        self.damage_dealt += dmg;
         self.bots[i].hp = (self.bots[i].hp - dmg).max(0.0);
         let killed = self.bots[i].hp <= 0.0;
-        self.hitmarker_timer = 0.22;
+        self.hitmarker_timer = 0.24;
         self.hitmarker_kind = if killed {
             HitmarkerKind::Kill
         } else if is_crit {
@@ -487,25 +1016,48 @@ impl FpsHudState {
         }
         if killed {
             let kill_msg = self.bots[i].kill_msg.clone();
+            let victim = self.bots[i].display_name.clone();
             let was_boss = self.bots[i].is_boss;
             self.bots[i].alive = false;
             self.kills += 1;
+            self.kill_streak = if self.kill_streak_timer > 0.0 {
+                self.kill_streak + 1
+            } else {
+                1
+            };
+            self.kill_streak_timer = 4.2;
+            let reward = kill_reward + if was_boss { 500 } else { 0 };
+            self.cash += reward;
+            self.push_kill_feed(weapon_tag, &victim, is_crit, reward);
             let _ = scene.send(runtime, &kill_msg);
             if let Some(msg) = self.advance_wave_if_cleared(scene, runtime, audio) {
                 return Some(msg);
             }
-            return Some((
-                if was_boss {
-                    "JUGGERNAUT ELIMINATED! +350".into()
-                } else if is_crit {
-                    "HEADSHOT KILL! +350".into()
-                } else {
-                    "HOSTILE ELIMINATED +250".into()
-                },
-                1.2,
-            ));
+            let streak_msg = match self.kill_streak {
+                2 => "DOUBLE KILL!",
+                3 => "TRIPLE KILL!",
+                4.. => "DOMINATING!",
+                _ if was_boss => "JUGGERNAUT ELIMINATED!",
+                _ if is_crit => "HEADSHOT!",
+                _ => "ELIMINATED",
+            };
+            return Some((format!("{streak_msg} +${reward}"), 1.2));
         }
         None
+    }
+
+    fn push_kill_feed(&mut self, weapon_tag: &str, victim: &str, headshot: bool, reward: u32) {
+        self.kill_feed.insert(
+            0,
+            FpsKillFeedEntry {
+                weapon_tag: weapon_tag.to_owned(),
+                victim: victim.to_owned(),
+                headshot,
+                reward,
+                age: 0.0,
+            },
+        );
+        self.kill_feed.truncate(4);
     }
 
     pub fn advance_wave_if_cleared(
@@ -519,22 +1071,28 @@ impl FpsHudState {
         }
         if self.wave < self.total_waves {
             self.wave += 1;
-            self.shield = (self.shield + 20.0).min(self.max_shield);
+            self.shield = (self.shield + 35.0).min(self.max_shield);
+            self.grenades = (self.grenades + 1).min(2);
+            self.cash += 350;
             self.spawn_wave_bots(self.wave);
             let _ = scene.send(runtime, &self.manifest.respawn_wave_msg);
             if let Some(a) = audio {
                 a.play_pickup();
             }
             Some((
-                format!("WAVE {}/{} — HOSTILES INBOUND!", self.wave, self.total_waves),
+                format!(
+                    "ROUND {}/{} — +$350 +1 HE GRENADE!",
+                    self.wave, self.total_waves
+                ),
                 2.0,
             ))
         } else {
             self.victory = true;
+            self.clear_scope(scene);
             if let Some(a) = audio {
                 a.play_victory();
             }
-            Some(("SECTOR SECURED — VICTORY!".into(), 4.0))
+            Some(("COUNTER-TERRORISTS WIN — SECTOR SECURED!".into(), 4.0))
         }
     }
 
@@ -546,6 +1104,50 @@ impl FpsHudState {
         ((self.rng_state >> 32) as u32) as f32 / (u32::MAX as f32)
     }
 
+    fn detonate_grenade(
+        &mut self,
+        pos: Vec3,
+        scene: &mut LightingEnvSession,
+        runtime: &mut SurfaceRuntime,
+        audio: &mut Option<SceneAudio>,
+    ) -> Option<(String, f32)> {
+        self.explosion_flash_timer = 0.35;
+        if let Some(a) = audio {
+            a.play_enemy_fire();
+            a.play_hit(true);
+        }
+        let mut toast = None;
+        let radius = 6.2_f32;
+        let targets: Vec<(String, Vec3)> = self
+            .bots
+            .iter()
+            .filter(|b| b.alive)
+            .map(|b| (b.node_name.clone(), b.last_pos))
+            .collect();
+        for (name, bpos) in targets {
+            let dist = (bpos - pos).length();
+            if dist <= radius {
+                let falloff = (1.0 - (dist / radius).powf(1.2)).max(0.25);
+                let dmg = 115.0 * falloff;
+                if let Some(msg) = self.apply_damage_to_node(
+                    &name,
+                    bpos,
+                    dmg,
+                    dmg,
+                    false,
+                    "HE",
+                    300,
+                    scene,
+                    runtime,
+                    audio,
+                ) {
+                    toast = Some(msg);
+                }
+            }
+        }
+        toast.or_else(|| Some(("HE DETONATED!".into(), 0.8)))
+    }
+
     pub fn sync_scene(
         &mut self,
         dt: f32,
@@ -555,6 +1157,7 @@ impl FpsHudState {
         audio: &mut Option<SceneAudio>,
     ) -> Option<(String, f32)> {
         if self.victory || self.defeated {
+            self.clear_scope(scene);
             return None;
         }
         let mut toast = None;
@@ -563,9 +1166,36 @@ impl FpsHudState {
         self.cross_spread = (self.cross_spread - 2.6 * dt).max(0.0);
         self.hitmarker_timer = (self.hitmarker_timer - dt).max(0.0);
         self.damage_flash_timer = (self.damage_flash_timer - dt).max(0.0);
+        self.damage_dir_timer = (self.damage_dir_timer - dt).max(0.0);
+        self.explosion_flash_timer = (self.explosion_flash_timer - dt).max(0.0);
+        self.airborne_timer = (self.airborne_timer - dt).max(0.0);
+        self.kill_streak_timer = (self.kill_streak_timer - dt).max(0.0);
+        if self.kill_streak_timer <= 0.0 {
+            self.kill_streak = 0;
+        }
+        self.spray_reset_timer = (self.spray_reset_timer - dt).max(0.0);
+        if self.spray_reset_timer <= 0.0 {
+            self.spray_count = 0;
+        }
         self.medkit_cooldown = (self.medkit_cooldown - dt).max(0.0);
         self.shield_cooldown = (self.shield_cooldown - dt).max(0.0);
         self.no_damage_timer += dt;
+
+        for entry in &mut self.kill_feed {
+            entry.age += dt;
+        }
+        self.kill_feed.retain(|e| e.age < 4.5);
+
+        // Smooth CS crouch eye-height transition
+        let crouch_target = if self.crouching { 1.0 } else { 0.0 };
+        self.crouch_blend += (crouch_target - self.crouch_blend) * (10.0 * dt).min(1.0);
+        scene.set_camera_eye_y_offset(-0.38 * self.crouch_blend);
+        if self.crouching {
+            self.crouch_frames += 1;
+        }
+        if self.scope_level > 0 {
+            self.scoped_frames += 1;
+        }
 
         if self.reload_timer > 0.0 {
             self.reload_timer = (self.reload_timer - dt).max(0.0);
@@ -584,10 +1214,66 @@ impl FpsHudState {
         let eye = cam.eye;
         let fwd = (cam.target - cam.eye).normalize_or_zero();
         self.player_pos = eye;
-        self.player_yaw = (-fwd.x).atan2(-fwd.z);
+        let yaw = (-fwd.x).atan2(-fwd.z);
+        let pitch = fwd.y.clamp(-0.99, 0.99).asin();
+        self.player_yaw = yaw;
+        self.player_pitch = pitch;
+        if let Some(prev_y) = self.prev_yaw_sample {
+            let dy = (yaw - prev_y + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            self.yaw_accum_unwrapped += dy;
+        } else {
+            self.yaw_accum_unwrapped = 0.0;
+            self.min_yaw_rad = 0.0;
+            self.max_yaw_rad = 0.0;
+            self.min_pitch_rad = pitch;
+            self.max_pitch_rad = pitch;
+        }
+        self.prev_yaw_sample = Some(yaw);
+        self.min_yaw_rad = self.min_yaw_rad.min(self.yaw_accum_unwrapped);
+        self.max_yaw_rad = self.max_yaw_rad.max(self.yaw_accum_unwrapped);
+        self.min_pitch_rad = self.min_pitch_rad.min(pitch);
+        self.max_pitch_rad = self.max_pitch_rad.max(pitch);
         self.player_2d = self.norm_2d(eye);
 
-        // Pickups (Medkit & Shield Cell)
+        // Advance active HE grenades and detonate expired fuses
+        let [min_x, max_x, min_z, max_z] = self.manifest.arena_bounds;
+        let mut detonated = Vec::new();
+        for g in &mut self.active_grenades {
+            g.fuse -= dt;
+            g.vel.y -= 14.5 * dt;
+            g.pos += g.vel * dt;
+            if g.pos.y < 0.25 {
+                g.pos.y = 0.25;
+                g.vel.y = (-g.vel.y * 0.44).max(0.0);
+                g.vel.x *= 0.76;
+                g.vel.z *= 0.76;
+            }
+            if g.pos.x < min_x || g.pos.x > max_x {
+                g.pos.x = g.pos.x.clamp(min_x, max_x);
+                g.vel.x = -g.vel.x * 0.65;
+            }
+            if g.pos.z < min_z || g.pos.z > max_z {
+                g.pos.z = g.pos.z.clamp(min_z, max_z);
+                g.vel.z = -g.vel.z * 0.65;
+            }
+        }
+        let mut i = 0;
+        while i < self.active_grenades.len() {
+            if self.active_grenades[i].fuse <= 0.0 {
+                let g = self.active_grenades.swap_remove(i);
+                detonated.push(g.pos);
+            } else {
+                i += 1;
+            }
+        }
+        for dpos in detonated {
+            if let Some(msg) = self.detonate_grenade(dpos, scene, runtime, audio) {
+                toast = Some(msg);
+            }
+        }
+
+        // Pickups (Medkit & Armor/Shield Cell)
         if let Some(pos_arr) = self.manifest.medkit_pos {
             let mpos = Vec3::from_array(pos_arr);
             if self.medkit_cooldown <= 0.0 && self.hp < self.max_hp && (eye - mpos).length() < 1.8 {
@@ -602,12 +1288,12 @@ impl FpsHudState {
         if let Some(pos_arr) = self.manifest.shield_pos {
             let spos = Vec3::from_array(pos_arr);
             if self.shield_cooldown <= 0.0 && self.shield < self.max_shield && (eye - spos).length() < 1.8 {
-                self.shield = (self.shield + 40.0).min(self.max_shield);
+                self.shield = (self.shield + 50.0).min(self.max_shield);
                 self.shield_cooldown = 12.0;
                 if let Some(a) = audio {
                     a.play_pickup();
                 }
-                toast = Some(("SHIELD CELL +40".into(), 1.1));
+                toast = Some(("KEVLAR +50 ARMOR".into(), 1.1));
             }
         }
 
@@ -627,6 +1313,7 @@ impl FpsHudState {
                     let hit_pos = scene.node_world_position(target_node).unwrap_or(eye);
                     bolt_hit_pos = Some((target_node.to_owned(), hit_pos));
                 } else if ev.first.name.starts_with("launch_zone") && ev.second.name == "player" {
+                    self.airborne_timer = 0.9;
                     if let Some(a) = audio {
                         a.play_boost();
                     }
@@ -641,6 +1328,8 @@ impl FpsHudState {
                 95.0,
                 145.0,
                 true,
+                "PLASMA",
+                300,
                 scene,
                 runtime,
                 audio,
@@ -655,10 +1344,10 @@ impl FpsHudState {
             if let Some(pos) = scene.node_world_position(&name) {
                 self.bots[idx].last_pos = pos;
                 if pos.y < -2.5 && self.bots[idx].alive {
-                    // External Wave 2 Hit/Kill (e.g., 3 hits in main.at) eliminated this bot
                     self.bots[idx].hp = 0.0;
                     self.bots[idx].alive = false;
                     self.kills += 1;
+                    self.cash += 300;
                     if let Some(msg) = self.advance_wave_if_cleared(scene, runtime, audio) {
                         toast = Some(msg);
                     }
@@ -693,18 +1382,19 @@ impl FpsHudState {
                             a.play_enemy_fire();
                         }
                         let _ = scene.send(runtime, "BotFire");
-                        // Active movement & cover dodging strongly lowers hit chance
                         let base_acc = if is_boss { 0.48 } else { 0.34 };
+                        let crouch_mult = if self.crouching { 0.78 } else { 1.0 };
                         let hit_chance = if player_moving {
-                            base_acc * 0.52
+                            base_acc * 0.50 * crouch_mult
                         } else {
-                            base_acc
+                            base_acc * crouch_mult
                         };
                         if self.next_rand() < hit_chance {
                             let dmg = if is_boss { 12.0 } else { 7.0 };
-                            self.apply_player_damage(dmg, audio);
+                            let attacker_pos = self.bots[idx].last_pos;
+                            self.apply_player_damage_from(dmg, Some(attacker_pos), audio);
                             if self.defeated {
-                                toast = Some(("SYSTEM CRITICAL — DEFEATED".into(), 4.0));
+                                toast = Some(("TERRORISTS WIN — ELIMINATED".into(), 4.0));
                             }
                         }
                     }
@@ -722,11 +1412,36 @@ impl FpsHudState {
         toast
     }
 
-    fn apply_player_damage(&mut self, mut dmg: f32, audio: &mut Option<SceneAudio>) {
+    pub fn yaw_span_deg(&self) -> f32 {
+        (self.max_yaw_rad - self.min_yaw_rad).to_degrees()
+    }
+
+    pub fn pitch_span_deg(&self) -> f32 {
+        (self.max_pitch_rad - self.min_pitch_rad).to_degrees()
+    }
+
+    pub fn weapons_used_count(&self) -> u32 {
+        self.weapons_used_mask.count_ones()
+    }
+
+    fn apply_player_damage_from(
+        &mut self,
+        mut dmg: f32,
+        attacker_pos: Option<Vec3>,
+        audio: &mut Option<SceneAudio>,
+    ) {
         self.no_damage_timer = 0.0;
         self.damage_flash_timer = 0.35;
+        if let Some(apos) = attacker_pos {
+            let to_atk = apos - self.player_pos;
+            let atk_yaw = (-to_atk.x).atan2(-to_atk.z);
+            let rel = (atk_yaw - self.player_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            self.damage_dir_rel_yaw = rel;
+            self.damage_dir_timer = 0.85;
+        }
         if self.shield > 0.0 {
-            let absorbed = self.shield.min(dmg);
+            let absorbed = (self.shield.min(dmg * 0.65)).min(self.shield);
             self.shield -= absorbed;
             dmg -= absorbed;
         }
@@ -743,54 +1458,7 @@ impl FpsHudState {
         }
     }
 
-    pub fn view_fps<'a>(
-        &self,
-        fps_smooth: f32,
-        toast: Option<&(String, f32)>,
-        win_w: f32,
-        win_h: f32,
-    ) -> SurfaceElement<'a, String> {
-        let cyan = Color::from_rgb8(86, 226, 248);
-        let gold = Color::from_rgb8(255, 212, 78);
-        let coral = Color::from_rgb8(255, 96, 96);
-        let emerald = Color::from_rgb8(88, 232, 158);
-        let slate = Color::from_rgb8(178, 200, 224);
-
-        let alive_bots = self.bots.iter().filter(|b| b.alive).count();
-        let header = if self.stage_difficulty.is_empty() {
-            format!("{}. {}", self.stage_index + 1, self.stage_name.to_uppercase())
-        } else {
-            format!(
-                "{}. {} [{}]",
-                self.stage_index + 1,
-                self.stage_name.to_uppercase(),
-                self.stage_difficulty.to_uppercase()
-            )
-        };
-        let top_left = container(
-            column![
-                text(header).size(13).color(cyan),
-                row![
-                    text(format!("WAVE {} / {}", self.wave, self.total_waves))
-                        .size(21)
-                        .color(gold),
-                    text(format!("HOSTILES {alive_bots}")).size(17).color(if alive_bots > 0 { coral } else { emerald }),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-                text(format!(
-                    "SCORE {:05}   KILLS {}   HEADSHOTS {}",
-                    self.score, self.kills, self.headshots
-                ))
-                .size(12)
-                .color(slate),
-            ]
-            .spacing(3),
-        )
-        .padding([10, 16])
-        .style(move |_| hud_panel_style(Color::from_rgba8(86, 226, 248, 0.55)));
-
-        // Tactical radar card (136x104)
+    fn view_radar<'a>(&self, cyan: Color, emerald: Color, gold: Color, coral: Color) -> SurfaceElement<'a, String> {
         let map_w = 136.0_f32;
         let map_h = 104.0_f32;
         let mut map_layers: Vec<SurfaceElement<'a, String>> = vec![container(
@@ -877,59 +1545,250 @@ impl FpsHudState {
             .padding(Padding { top: ply, left: plx, right: 0.0, bottom: 0.0 })
             .into(),
         );
-        let radar = stack(map_layers).width(map_w).height(map_h);
+        stack(map_layers).width(map_w).height(map_h).into()
+    }
 
-        let mins = (self.time_elapsed / 60.0).floor() as u32;
-        let secs = self.time_elapsed % 60.0;
-        let top_right = container(
+    fn view_scope_overlay<'a>(&self, win_w: f32, win_h: f32, zoom_label: &str) -> SurfaceElement<'a, String> {
+        let dark = Color::from_rgba8(4, 7, 12, 0.88);
+        let scope_ring = (win_h * 0.72).clamp(240.0, 560.0);
+        let side_w = ((win_w - scope_ring) * 0.5).max(32.0);
+        let bar_h = ((win_h - scope_ring) * 0.5).max(20.0);
+        let black_line = Color::from_rgba8(10, 12, 16, 0.94);
+        let red_dot = Color::from_rgb8(255, 64, 64);
+
+        let mask = column![
+            container(Space::new().width(Length::Fill).height(bar_h))
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(Background::Color(dark)),
+                    ..Default::default()
+                }),
+            row![
+                container(Space::new().width(side_w).height(scope_ring))
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(Background::Color(dark)),
+                        ..Default::default()
+                    }),
+                container(Space::new().width(scope_ring).height(scope_ring))
+                    .style(|_| iced::widget::container::Style {
+                        background: None,
+                        border: Border {
+                            color: Color::from_rgba8(20, 26, 36, 0.96),
+                            width: 10.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                container(Space::new().width(side_w).height(scope_ring))
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(Background::Color(dark)),
+                        ..Default::default()
+                    }),
+            ]
+            .height(scope_ring),
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(Background::Color(dark)),
+                    ..Default::default()
+                }),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let lines = stack![
+            container(container(Space::new().width(Length::Fill).height(1.5)).style(move |_| {
+                iced::widget::container::Style {
+                    background: Some(Background::Color(black_line)),
+                    ..Default::default()
+                }
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+            container(container(Space::new().width(1.5).height(Length::Fill)).style(move |_| {
+                iced::widget::container::Style {
+                    background: Some(Background::Color(black_line)),
+                    ..Default::default()
+                }
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center),
+            container(container(Space::new().width(5.0).height(5.0)).style(move |_| {
+                iced::widget::container::Style {
+                    background: Some(Background::Color(red_dot)),
+                    border: Border { radius: 2.5.into(), ..Default::default() },
+                    ..Default::default()
+                }
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+            container(text(format!("AWP OPTIC {zoom_label}")).size(13).color(Color::from_rgb8(255, 96, 96)))
+                .padding([24, 0])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(iced::alignment::Vertical::Bottom),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        stack![mask, lines]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub fn view_fps<'a>(
+        &self,
+        fps_smooth: f32,
+        toast: Option<&(String, f32)>,
+        win_w: f32,
+        win_h: f32,
+    ) -> SurfaceElement<'a, String> {
+        let cyan = Color::from_rgb8(86, 226, 248);
+        let gold = Color::from_rgb8(255, 212, 78);
+        let coral = Color::from_rgb8(255, 96, 96);
+        let emerald = Color::from_rgb8(88, 232, 158);
+        let cs_green = Color::from_rgb8(76, 255, 118);
+        let slate = Color::from_rgb8(178, 200, 224);
+
+        let alive_bots = self.bots.iter().filter(|b| b.alive).count();
+        let header = if self.stage_difficulty.is_empty() {
+            format!("{}. {}", self.stage_index + 1, self.stage_name.to_uppercase())
+        } else {
+            format!(
+                "{}. {} [{}]",
+                self.stage_index + 1,
+                self.stage_name.to_uppercase(),
+                self.stage_difficulty.to_uppercase()
+            )
+        };
+        let stance = if self.crouching {
+            "CROUCH"
+        } else if self.scope_level > 0 {
+            "SCOPED"
+        } else if self.walking {
+            "WALK"
+        } else {
+            "STAND"
+        };
+        let top_left = container(
             column![
+                text(header).size(13).color(cyan),
                 row![
-                    text(format!("TIME {mins:02}:{secs:05.2}"))
+                    text(format!("ROUND {}/{}", self.wave, self.total_waves))
+                        .size(20)
+                        .color(gold),
+                    text(format!("HOSTILES {alive_bots}"))
                         .size(16)
-                        .color(Color::WHITE),
-                    text(format!("{:.0} FPS", fps_smooth.round()))
-                        .size(13)
-                        .color(slate),
+                        .color(if alive_bots > 0 { coral } else { emerald }),
+                    text(format!("${}", self.cash)).size(16).color(emerald),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-                text(format!("ACC {:.0}%   TRACK {}/{}", self.accuracy_pct(), self.stage_index + 1, self.stage_count))
-                    .size(12)
-                    .color(gold),
-                radar,
+                text(format!(
+                    "SCORE {:05} · K {} · HS {} · {} · SENS {:.2}x",
+                    self.score, self.kills, self.headshots, stance, self.mouse_sens
+                ))
+                .size(11)
+                .color(slate),
             ]
-            .spacing(4)
-            .align_x(Alignment::End),
+            .spacing(3),
         )
         .padding([10, 14])
         .style(move |_| hud_panel_style(Color::from_rgba8(86, 226, 248, 0.55)));
+
+        let radar = self.view_radar(cyan, emerald, gold, coral);
+        let mins = (self.time_elapsed / 60.0).floor() as u32;
+        let secs = self.time_elapsed % 60.0;
+
+        let mut feed_rows: Vec<SurfaceElement<'a, String>> = Vec::new();
+        for kf in &self.kill_feed {
+            let is_hs = kf.headshot;
+            let hs_tag = if is_hs { " [HS]" } else { "" };
+            feed_rows.push(
+                container(
+                    text(format!("YOU [{}]{hs_tag} {} +${}", kf.weapon_tag, kf.victim, kf.reward))
+                        .size(11)
+                        .color(if is_hs { gold } else { Color::WHITE }),
+                )
+                .padding([3, 8])
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(Background::Color(Color::from_rgba8(14, 22, 34, 0.82))),
+                    border: Border {
+                        color: if is_hs { gold } else { coral },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+            );
+        }
+
+        let top_right = column![
+            container(
+                column![
+                    row![
+                        text(format!("TIME {mins:02}:{secs:05.2}"))
+                            .size(15)
+                            .color(Color::WHITE),
+                        text(format!("{:.0} FPS", fps_smooth.round()))
+                            .size(13)
+                            .color(slate),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                    text(format!(
+                        "ACC {:.0}% · DMG {:.0} · TRACK {}/{}",
+                        self.accuracy_pct(),
+                        self.damage_dealt,
+                        self.stage_index + 1,
+                        self.stage_count
+                    ))
+                    .size(11)
+                    .color(gold),
+                    radar,
+                ]
+                .spacing(4)
+                .align_x(Alignment::End),
+            )
+            .padding([10, 14])
+            .style(move |_| hud_panel_style(Color::from_rgba8(86, 226, 248, 0.55))),
+            column(feed_rows).spacing(3).align_x(Alignment::End),
+        ]
+        .spacing(6)
+        .align_x(Alignment::End);
 
         let top_bar = row![top_left, Space::new().width(Length::Fill), top_right]
             .align_y(Alignment::Start)
             .width(Length::Fill);
 
-        // Center crosshair / podium overlay
+        // Center crosshair / scope / scoreboard / victory overlay
         let center_overlay: SurfaceElement<'a, String> = if self.victory || self.defeated {
             let (title, accent) = if self.victory {
-                ("VICTORY — SECTOR SECURED!", gold)
+                ("COUNTER-TERRORISTS WIN — SECTOR SECURED!", gold)
             } else {
-                ("SIGNAL LOST — DEFEATED", coral)
+                ("SIGNAL LOST — ELIMINATED", coral)
             };
             container(
                 container(
                     column![
-                        text(title).size(30).color(accent),
+                        text(title).size(28).color(accent),
                         text(format!(
-                            "TIME {mins:02}:{secs:05.2}   ·   SCORE {:05}",
-                            self.score
+                            "TIME {mins:02}:{secs:05.2}   ·   SCORE {:05}   ·   CASH ${}",
+                            self.score, self.cash
                         ))
-                        .size(18)
+                        .size(17)
                         .color(cyan),
                         text(format!(
-                            "KILLS {}   ·   HEADSHOTS {}   ·   ACC {:.0}%",
+                            "KILLS {}   ·   HEADSHOTS {}   ·   ACC {:.0}%   ·   DMG {:.0}",
                             self.kills,
                             self.headshots,
-                            self.accuracy_pct()
+                            self.accuracy_pct(),
+                            self.damage_dealt
                         ))
                         .size(14)
                         .color(slate),
@@ -952,33 +1811,96 @@ impl FpsHudState {
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .into()
+        } else if self.scoreboard_open {
+            let hs_pct = if self.kills == 0 {
+                0.0
+            } else {
+                (self.headshots as f32 / self.kills as f32) * 100.0
+            };
+            let mut bot_lines: Vec<SurfaceElement<'a, String>> = Vec::new();
+            for b in &self.bots {
+                let status = if b.alive {
+                    format!("ACTIVE  {:.0} HP", b.hp)
+                } else {
+                    "ELIMINATED".to_owned()
+                };
+                bot_lines.push(
+                    row![
+                        text(b.display_name.clone()).size(13).color(if b.is_boss { gold } else { coral }).width(150),
+                        text(status).size(13).color(if b.alive { slate } else { emerald }),
+                    ]
+                    .into(),
+                );
+            }
+            container(
+                container(
+                    column![
+                        text(format!("TACTICAL SCOREBOARD — {} ({})", self.stage_name.to_uppercase(), stance)).size(18).color(gold),
+                        row![
+                            text("OPERATOR").size(12).color(cyan).width(150),
+                            text("KILLS").size(12).color(cyan).width(65),
+                            text("HS%").size(12).color(cyan).width(65),
+                            text("ACC%").size(12).color(cyan).width(65),
+                            text("DMG").size(12).color(cyan).width(70),
+                            text("CASH").size(12).color(cyan).width(70),
+                        ],
+                        row![
+                            text("PLAYER (CT)").size(14).color(Color::WHITE).width(150),
+                            text(format!("{}", self.kills)).size(14).color(emerald).width(65),
+                            text(format!("{hs_pct:.0}%")).size(14).color(gold).width(65),
+                            text(format!("{:.0}%", self.accuracy_pct())).size(14).color(Color::WHITE).width(65),
+                            text(format!("{:.0}", self.damage_dealt)).size(14).color(Color::WHITE).width(70),
+                            text(format!("${}", self.cash)).size(14).color(emerald).width(70),
+                        ],
+                        Space::new().height(6),
+                        text(format!("ROUND {}/{} HOSTILES", self.wave, self.total_waves)).size(12).color(coral),
+                        column(bot_lines).spacing(3),
+                    ]
+                    .spacing(6),
+                )
+                .padding([18, 26])
+                .style(move |_| hud_panel_style(cyan)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
         } else {
-            let spread = 6.0 + self.cross_spread * 10.0;
+            let spread = 4.0 + self.dynamic_inaccuracy_px(false) * 0.42 + self.cross_spread * 7.0;
             let ret_color = if self.hitmarker_timer > 0.0 {
                 match self.hitmarker_kind {
-                    HitmarkerKind::Kill | HitmarkerKind::Crit => coral,
-                    HitmarkerKind::Hit => gold,
+                    HitmarkerKind::Kill => coral,
+                    HitmarkerKind::Crit => gold,
+                    HitmarkerKind::Hit => Color::WHITE,
                 }
             } else if self.damage_flash_timer > 0.0 {
                 coral
             } else {
-                cyan
+                cs_green
             };
             let hit_badge = if self.hitmarker_timer > 0.0 {
                 match self.hitmarker_kind {
-                    HitmarkerKind::Kill => "ELIMINATED!",
-                    HitmarkerKind::Crit => "CRITICAL!",
+                    HitmarkerKind::Kill => "KILL!",
+                    HitmarkerKind::Crit => "HEADSHOT!",
                     HitmarkerKind::Hit => "HIT",
                 }
             } else if self.reload_timer > 0.0 {
                 "RELOADING..."
-            } else if self.damage_flash_timer > 0.0 {
-                "! TAKING FIRE !"
+            } else if self.damage_dir_timer > 0.0 {
+                let rel = self.damage_dir_rel_yaw;
+                if rel.abs() < std::f32::consts::FRAC_PI_4 {
+                    "^ INCOMING FRONT ^"
+                } else if rel.abs() > 3.0 * std::f32::consts::FRAC_PI_4 {
+                    "v INCOMING REAR v"
+                } else if rel > 0.0 {
+                    "< INCOMING LEFT <"
+                } else {
+                    "> INCOMING RIGHT >"
+                }
             } else {
                 ""
             };
-            let cx = (win_w * 0.5).max(100.0);
-            let cy = (win_h * 0.5).max(80.0) - 96.0;
             let crosshair_box = column![
                 container(Space::new().width(2.0).height(8.0)).style(move |_| {
                     iced::widget::container::Style {
@@ -1009,7 +1931,7 @@ impl FpsHudState {
                     }
                 }),
                 if !hit_badge.is_empty() {
-                    text(hit_badge).size(13).color(ret_color)
+                    text(hit_badge).size(13).color(if self.damage_dir_timer > 0.0 && self.hitmarker_timer <= 0.0 { coral } else { ret_color })
                 } else {
                     text("").size(12)
                 },
@@ -1017,7 +1939,6 @@ impl FpsHudState {
             .spacing(2)
             .align_x(Alignment::Center);
 
-            let _ = (cx, cy);
             let toast_banner: SurfaceElement<'a, String> = if let Some((msg, _)) = toast {
                 container(text(msg.clone()).size(16).color(gold))
                     .padding([7, 16])
@@ -1026,6 +1947,20 @@ impl FpsHudState {
             } else {
                 Space::new().height(0).into()
             };
+
+            let lock_hint: SurfaceElement<'a, String> = if !self.mouse_locked {
+                container(
+                    text("CLICK VIEW TO LOCK MOUSE AIM  |  ESC: RELEASE/QUIT  |  ARROWS: LOOK BACKUP  |  [ / ]: SENS")
+                        .size(12)
+                        .color(gold),
+                )
+                .padding([6, 12])
+                .style(move |_| hud_panel_style(Color::from_rgba8(255, 212, 78, 0.7)))
+                .into()
+            } else {
+                Space::new().height(0).into()
+            };
+
             stack![
                 container(toast_banner)
                     .width(Length::Fill)
@@ -1038,13 +1973,19 @@ impl FpsHudState {
                     .height(Length::Fill)
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center),
+                container(lock_hint)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding([8, 0])
+                    .align_x(Alignment::Center)
+                    .align_y(iced::alignment::Vertical::Bottom),
             ]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
         };
 
-        // Bottom-left: HP / Shield + controls
+        // Bottom-left: HP / Kevlar Armor + CS controls
         let bar_w = 152.0_f32;
         let hp_fill = ((self.hp / self.max_hp) * bar_w).clamp(0.0, bar_w);
         let sh_fill = ((self.shield / self.max_shield) * bar_w).clamp(0.0, bar_w);
@@ -1052,7 +1993,7 @@ impl FpsHudState {
         let vitals_card = container(
             column![
                 row![
-                    text(format!("HP {:03.0}", self.hp)).size(14).color(hp_color).width(58),
+                    text(format!("HP {:03.0}", self.hp)).size(14).color(hp_color).width(62),
                     container(row![
                         container(Space::new().width(hp_fill).height(8.0)).style(move |_| {
                             iced::widget::container::Style {
@@ -1074,7 +2015,7 @@ impl FpsHudState {
                 .spacing(6)
                 .align_y(Alignment::Center),
                 row![
-                    text(format!("SHD {:02.0}", self.shield)).size(13).color(cyan).width(58),
+                    text(format!("ARM {:03.0}", self.shield)).size(13).color(cyan).width(62),
                     container(row![
                         container(Space::new().width(sh_fill).height(7.0)).style(move |_| {
                             iced::widget::container::Style {
@@ -1095,8 +2036,8 @@ impl FpsHudState {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                text("[WASD] Move · [SHIFT] Sprint · [SPACE] Jump · [LMB/RMB] Fire · [R] Reload · [1/2] Weapon · [F1-F3] Arena")
-                    .size(11)
+                text("[WASD] Move · [CTRL/C] Crouch · [SHIFT] Walk · [SPACE] Jump · [G] HE · [RMB] Scope/Stab · [Q] Switch · [TAB] Board")
+                    .size(10)
                     .color(slate),
             ]
             .spacing(5),
@@ -1104,12 +2045,17 @@ impl FpsHudState {
         .padding([10, 14])
         .style(move |_| hud_panel_style(Color::from_rgba8(86, 226, 248, 0.45)));
 
-        // Bottom-right: Weapon & Ammo
+        // Bottom-right: CS Weapon Slots & Ammo
         let cur_ammo = self.current_ammo();
         let mag_sz = self.weapon.mag_size();
-        let ammo_color = if cur_ammo == 0 {
+        let ammo_str = if self.weapon.is_melee() {
+            "INF".to_owned()
+        } else {
+            format!("{cur_ammo:02} / {mag_sz:02}")
+        };
+        let ammo_color = if !self.weapon.is_melee() && cur_ammo == 0 {
             coral
-        } else if cur_ammo * 3 <= mag_sz {
+        } else if !self.weapon.is_melee() && cur_ammo * 3 <= mag_sz {
             gold
         } else {
             Color::WHITE
@@ -1118,21 +2064,28 @@ impl FpsHudState {
             column![
                 row![
                     text(self.weapon.name()).size(15).color(cyan),
-                    text(format!("{:02} / {:02}", cur_ammo, mag_sz))
-                        .size(28)
-                        .color(ammo_color),
+                    text(ammo_str).size(26).color(ammo_color),
                 ]
                 .spacing(14)
                 .align_y(Alignment::Center),
                 row![
-                    text("[1] PULSE-X7")
-                        .size(12)
-                        .color(if matches!(self.weapon, FpsWeaponKind::PulseRifle) { gold } else { slate }),
-                    text("[2] RAIL-9")
-                        .size(12)
-                        .color(if matches!(self.weapon, FpsWeaponKind::IonRailgun) { gold } else { slate }),
+                    text("[1] AK")
+                        .size(11)
+                        .color(if matches!(self.weapon, FpsWeaponKind::AkRifle) { gold } else { slate }),
+                    text("[2] AWP")
+                        .size(11)
+                        .color(if matches!(self.weapon, FpsWeaponKind::AwpSniper) { gold } else { slate }),
+                    text("[3] DEAGLE")
+                        .size(11)
+                        .color(if matches!(self.weapon, FpsWeaponKind::DeaglePistol) { gold } else { slate }),
+                    text("[4] KNIFE")
+                        .size(11)
+                        .color(if matches!(self.weapon, FpsWeaponKind::TacticalKnife) { gold } else { slate }),
+                    text(format!("[G] HE x{}", self.grenades))
+                        .size(11)
+                        .color(if self.grenades > 0 { emerald } else { slate }),
                 ]
-                .spacing(12),
+                .spacing(10),
             ]
             .spacing(4)
             .align_x(Alignment::End),
@@ -1144,7 +2097,7 @@ impl FpsHudState {
             .align_y(Alignment::End)
             .width(Length::Fill);
 
-        container(
+        let base_hud = container(
             column![top_bar, center_overlay, bottom_bar]
                 .spacing(4)
                 .height(Length::Fill)
@@ -1152,8 +2105,16 @@ impl FpsHudState {
         )
         .padding(14)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+
+        if let (Some(zoom_label), false, false) = (self.scope_zoom_label(), self.victory, self.defeated) {
+            stack![self.view_scope_overlay(win_w, win_h, zoom_label), base_hud]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            base_hud.into()
+        }
     }
 }
 
@@ -1164,9 +2125,10 @@ pub(super) fn fps_autopilot_step(
     look_sensitivity: f32,
     dt: f32,
     scene: Option<&LightingEnvSession>,
-) -> (f32, f32, bool, bool, CameraControlInput, bool, Option<FpsWeaponKind>) {
+) -> (f32, f32, bool, bool, bool, CameraControlInput, bool, bool, bool, Option<FpsWeaponKind>) {
     fps.auto_strafe_timer += dt;
     fps.auto_jump_timer += dt;
+    fps.auto_crouch_timer += dt;
 
     let mut target_pos: Option<(Vec3, bool)> = None;
     let mut best_d2 = f32::MAX;
@@ -1177,7 +2139,7 @@ pub(super) fn fps_autopilot_step(
         let d2 = (bot.last_pos - cam.eye).length_squared();
         if d2 < best_d2 {
             best_d2 = d2;
-            target_pos = Some((bot.last_pos + Vec3::Y * 0.35, bot.is_boss));
+            target_pos = Some((bot.last_pos + Vec3::Y * 0.36, bot.is_boss));
         }
     }
 
@@ -1187,13 +2149,15 @@ pub(super) fn fps_autopilot_step(
             0.0,
             false,
             false,
+            false,
             CameraControlInput::default(),
+            false,
+            false,
             false,
             None,
         );
     };
 
-    // Aim using finite mouse look deltas (respects CameraController3d pointer_lock sign convention)
     let to_aim = aim_pt - cam.eye;
     let aim_dir = to_aim.normalize_or_zero();
     let cur_fwd = (cam.target - cam.eye).normalize_or_zero();
@@ -1207,15 +2171,16 @@ pub(super) fn fps_autopilot_step(
     let pitch_err = desired_pitch - cur_pitch;
 
     let sens = look_sensitivity.max(0.0005);
-    let max_step = 4.2 * dt;
+    let max_step = 4.4 * dt;
     let look_x = -(yaw_err.clamp(-max_step, max_step)) / sens;
     let look_y = -(pitch_err.clamp(-max_step, max_step)) / sens;
 
     let dist = to_aim.length();
-    let want_weapon = if is_boss || dist > 16.0 {
-        FpsWeaponKind::IonRailgun
+    let use_awp = is_boss || dist > 11.0 || (aim_pt.y - cam.eye.y).abs() > 1.25;
+    let want_weapon = if use_awp {
+        FpsWeaponKind::AwpSniper
     } else {
-        FpsWeaponKind::PulseRifle
+        FpsWeaponKind::AkRifle
     };
     let switch_weapon = if fps.weapon != want_weapon {
         Some(want_weapon)
@@ -1223,15 +2188,49 @@ pub(super) fn fps_autopilot_step(
         None
     };
 
-    // Tactical strafing + medkit seek when low HP + spacing control
-    let mut forward = if dist > 11.5 {
+    let aim_angle = cur_fwd.dot(aim_dir).clamp(-1.0, 1.0).acos();
+    let los_clear = match scene {
+        Some(s) if dist > 1.2 => {
+            let check_dist = (dist - 1.0).max(0.2);
+            match s.physics_raycast(cam.eye + aim_dir * 0.65, aim_dir, check_dist) {
+                Ok(Some(hit)) => hit.body.name.starts_with("sentinel"),
+                _ => true,
+            }
+        }
+        _ => true,
+    };
+
+    // Use CS AWP scope zoom when engaged at long range / elevated perch; settle 1+ frame before firing
+    let want_scope = switch_weapon.is_none()
+        && fps.weapon == FpsWeaponKind::AwpSniper
+        && fps.scope_level == 0
+        && fps.fire_cooldown <= 0.0
+        && fps.reload_timer <= 0.0
+        && los_clear
+        && aim_angle < 0.30;
+
+    // Crouch for precision AWP shot or close-in AK spray burst
+    let crouch = (fps.weapon == FpsWeaponKind::AwpSniper && los_clear && aim_angle < 0.22)
+        || (fps.auto_crouch_timer % 5.0 > 3.6);
+
+    let throw_grenade = fps.grenades > 0
+        && fps.time_elapsed > 1.5
+        && dist < 14.5
+        && aim_angle < 0.16
+        && fps.active_grenades.is_empty();
+
+    let mut forward = if fps.weapon == FpsWeaponKind::AwpSniper && los_clear {
+        if dist > 15.5 { 0.8 } else { 0.0 }
+    } else if dist > 11.5 {
         1.0
     } else if dist < 5.5 {
         -1.0
     } else {
         0.0
     };
-    let mut strafe = if ((fps.auto_strafe_timer / 1.4) as u32) % 2 == 0 {
+    let mut strafe = if fps.weapon == FpsWeaponKind::AwpSniper && fps.scope_level > 0 {
+        0.0
+    } else if ((fps.auto_strafe_timer / 1.4) as u32) % 2 == 0 {
         1.0
     } else {
         -1.0
@@ -1253,29 +2252,28 @@ pub(super) fn fps_autopilot_step(
         false
     };
 
-    let aim_angle = cur_fwd.dot(aim_dir).clamp(-1.0, 1.0).acos();
-    let los_clear = match scene {
-        Some(s) if dist > 1.2 => {
-            let check_dist = (dist - 1.0).max(0.2);
-            match s.physics_raycast(cam.eye + aim_dir * 0.65, aim_dir, check_dist) {
-                Ok(Some(hit)) => hit.body.name.starts_with("sentinel"),
-                _ => true,
-            }
-        }
-        _ => true,
-    };
     if !los_clear {
-        // Peek laterally around cover and close distance smoothly
         forward = if dist > 6.5 { 0.85 } else { 0.0 };
     }
-    let fire = los_clear && aim_angle < 0.095 && fps.reload_timer <= 0.0;
+    let fire = !want_scope && los_clear && aim_angle < 0.085 && fps.reload_timer <= 0.0;
 
     let cam_in = CameraControlInput {
         look: Vec2::new(look_x, look_y),
         pointer_locked: true,
         ..Default::default()
     };
-    (forward, strafe, jump, true, cam_in, fire, switch_weapon)
+    (
+        forward,
+        strafe,
+        jump,
+        crouch,
+        false,
+        cam_in,
+        fire,
+        want_scope,
+        throw_grenade,
+        switch_weapon,
+    )
 }
 
 #[cfg(test)]
@@ -1284,7 +2282,7 @@ mod tests {
     use agp::render3d::Projection;
 
     #[test]
-    fn fps_manifest_and_multistage_parsing() {
+    fn fps_manifest_and_cs_arsenal_specs() {
         let json = r#"{
             "total_waves": 5,
             "bot_nodes": ["target_proxy", "target_proxy_2", "target_proxy_3"],
@@ -1298,12 +2296,57 @@ mod tests {
         let state = FpsHudState::from_manifest(Some(&mf));
         assert_eq!(state.bots.len(), 3);
         assert_eq!(state.total_waves, 5);
+        assert_eq!(state.grenades, 2);
+        assert_eq!(state.cash, 800);
+        assert_eq!(FpsWeaponKind::AkRifle.mag_size(), 30);
+        assert!(FpsWeaponKind::AkRifle.is_auto());
+        assert!(!FpsWeaponKind::AwpSniper.is_auto());
+        assert!(FpsWeaponKind::TacticalKnife.is_melee());
+        assert!(FpsWeaponKind::TacticalKnife.move_speed_scale() > FpsWeaponKind::AwpSniper.move_speed_scale());
     }
 
     #[test]
-    fn fps_autopilot_aims_and_fires_at_nearest_bot() {
+    fn fps_cs_crouch_walk_and_scope_accuracy_math() {
         let mut fps = FpsHudState::from_manifest(None);
-        fps.bots[0].last_pos = Vec3::new(4.0, 1.0, -6.0);
+        let still_ak = fps.dynamic_inaccuracy_px(false);
+        let run_ak = fps.dynamic_inaccuracy_px(true);
+        assert!(run_ak > still_ak);
+
+        fps.set_crouch_and_walk(false, true);
+        let walk_ak = fps.dynamic_inaccuracy_px(true);
+        assert!(walk_ak < run_ak && walk_ak > still_ak);
+
+        fps.set_crouch_and_walk(true, false);
+        let crouch_ak = fps.dynamic_inaccuracy_px(false);
+        assert!(crouch_ak < still_ak);
+        assert!(fps.movement_speed_scale() < 0.45);
+
+        fps.weapon = FpsWeaponKind::AwpSniper;
+        fps.scope_level = 2;
+        assert_eq!(fps.scope_fov(), Some(16.0));
+        assert!(fps.effective_mouse_sens_mult() < 0.3);
+        assert_eq!(fps.dynamic_inaccuracy_px(false), 0.0);
+    }
+
+    #[test]
+    fn fps_recoil_kick_and_recovery_work() {
+        let mut fps = FpsHudState::from_manifest(None);
+        fps.pending_recoil_pitch = 0.03;
+        fps.pending_recoil_yaw = 0.01;
+        fps.recoil_accum_pitch = 0.03;
+        let kick = fps.take_camera_recoil_look(1.0 / 60.0, 0.003);
+        assert!(kick.y < 0.0, "upward pitch kick must produce negative look.y, got {kick:?}");
+        assert!(kick.x > 0.0);
+
+        fps.spray_reset_timer = 0.0;
+        let recover = fps.take_camera_recoil_look(0.05, 0.003);
+        assert!(recover.y > 0.0, "recoil recovery must pitch downward, got {recover:?}");
+    }
+
+    #[test]
+    fn fps_autopilot_aims_upward_at_elevated_bot_and_uses_scope() {
+        let mut fps = FpsHudState::from_manifest(None);
+        fps.bots[0].last_pos = Vec3::new(4.0, 4.2, -9.0);
         fps.bots[1].alive = false;
         fps.bots[2].alive = false;
 
@@ -1318,37 +2361,49 @@ mod tests {
                 far: 200.0,
             },
         };
-        let (_, _, _, _, look_off, fire_off, _) = fps_autopilot_step(&mut fps, &cam_off, 0.0029, 1.0 / 60.0, None);
-        // Target is to the RIGHT (+X) while camera looks along -Z => look.x > 0 turns yaw negative (+X)
-        assert!(look_off.look.x > 0.0, "look_off={:?}", look_off.look);
+        let (_, _, _, _, _, look_off, fire_off, _, _, switch_w) =
+            fps_autopilot_step(&mut fps, &cam_off, 0.0029, 1.0 / 60.0, None);
+        assert!(look_off.look.x > 0.0, "expected +X yaw look, got {:?}", look_off.look);
+        assert!(look_off.look.y < 0.0, "expected upward pitch look (<0), got {:?}", look_off.look);
         assert!(!fire_off);
+        assert_eq!(switch_w, Some(FpsWeaponKind::AwpSniper));
 
-        // Aligned camera aims straight at bot and fires
-        let aim_pt = fps.bots[0].last_pos + Vec3::Y * 0.35;
+        fps.weapon = FpsWeaponKind::AwpSniper;
+        let aim_pt = fps.bots[0].last_pos + Vec3::Y * 0.36;
         let cam_aligned = Camera3d {
             eye: Vec3::new(0.0, 1.46, 8.4),
             target: aim_pt,
             up: Vec3::Y,
             projection: cam_off.projection,
         };
-        let (_, _, _, _, _, fire_on, _) = fps_autopilot_step(&mut fps, &cam_aligned, 0.0029, 1.0 / 60.0, None);
+        let (_, _, _, crouch, _, _, fire_scoping, want_scope, _, _) =
+            fps_autopilot_step(&mut fps, &cam_aligned, 0.0029, 1.0 / 60.0, None);
+        assert!(want_scope);
+        assert!(!fire_scoping);
+        assert!(crouch);
+
+        fps.scope_level = 1;
+        let (_, _, _, _, _, _, fire_on, want_scope_2, _, _) =
+            fps_autopilot_step(&mut fps, &cam_aligned, 0.0029, 1.0 / 60.0, None);
+        assert!(!want_scope_2);
         assert!(fire_on);
     }
 
     #[test]
-    fn fps_weapon_damage_crit_and_player_shield_absorb() {
+    fn fps_weapon_damage_crit_and_player_armor_absorb() {
         let mut fps = FpsHudState::from_manifest(None);
         assert_eq!(fps.hp, 100.0);
-        assert_eq!(fps.shield, 50.0);
+        assert_eq!(fps.shield, 100.0);
 
         let mut no_audio = None;
-        fps.apply_player_damage(30.0, &mut no_audio);
-        assert_eq!(fps.shield, 20.0);
-        assert_eq!(fps.hp, 100.0);
-
-        fps.apply_player_damage(35.0, &mut no_audio);
-        assert_eq!(fps.shield, 0.0);
-        assert_eq!(fps.hp, 85.0);
+        fps.player_pos = Vec3::ZERO;
+        fps.player_yaw = 0.0;
+        fps.apply_player_damage_from(40.0, Some(Vec3::new(5.0, 0.0, 0.0)), &mut no_audio);
+        // Armor absorbs 65% of damage (26) and HP takes remaining 14
+        assert!((fps.shield - 74.0).abs() < 0.01);
+        assert!((fps.hp - 86.0).abs() < 0.01);
+        assert!(fps.damage_dir_timer > 0.5);
+        assert!(fps.damage_dir_rel_yaw < 0.0, "attacker on +X right side => negative rel yaw");
         assert!(!fps.defeated);
     }
 }

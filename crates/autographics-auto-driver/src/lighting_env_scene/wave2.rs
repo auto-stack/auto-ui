@@ -549,6 +549,8 @@ impl LightingEnvSession {
             effects.place_emitters(&self.current)?;
             effects.advance(input.seconds)?;
         }
+        let eye_y_offset = self.camera_eye_y_offset;
+        let fov_override = self.camera_fov_override;
         let physics = &mut self.physics;
         let current = &self.current;
         let surface = self.surface;
@@ -559,7 +561,13 @@ impl LightingEnvSession {
                 projection.dispatch(&mut events.borrow_mut(), name, args, required)
             };
             let mut finish = |candidate: &mut ProjectedLightingEnv| {
-                candidate.advance_camera(current, input.camera, input.seconds)?;
+                candidate.advance_camera_with_overrides(
+                    current,
+                    input.camera,
+                    input.seconds,
+                    eye_y_offset,
+                    fov_override,
+                )?;
                 if let Some(effects) = &mut effects {
                     effects.place_emitters(candidate)?;
                     if let Some(("RaycastDown", args)) = input.pointer {

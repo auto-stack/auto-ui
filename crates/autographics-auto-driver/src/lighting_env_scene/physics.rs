@@ -772,6 +772,8 @@ impl LightingEnvSession {
             .ok_or("physics.world: missing resident profile")?;
         let event_session = profile.events.as_ref();
         let limits = ExecLimits::default();
+        let eye_y_offset = self.camera_eye_y_offset;
+        let fov_override = self.camera_fov_override;
         let physical = self
             .physics
             .as_mut()
@@ -824,7 +826,13 @@ impl LightingEnvSession {
                     .map(PhysicsProjection::Replace)
                 },
                 |candidate| {
-                    candidate.advance_camera(&self.current, camera, seconds)?;
+                    candidate.advance_camera_with_overrides(
+                        &self.current,
+                        camera,
+                        seconds,
+                        eye_y_offset,
+                        fov_override,
+                    )?;
                     publish(runtime, self.surface, candidate)
                 },
             )
