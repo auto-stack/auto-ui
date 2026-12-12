@@ -5031,6 +5031,8 @@ pub fn generate_shell_pack_lib_sources(pack_dir: &Path) -> AutoResult<(String, S
             crate::util::http_base_url()
         ));
     }
+    // Shell components use the same dynamic string and index operators as generated apps.
+    lib.push_str(AT_BUILTIN_METHOD_SHIMS);
     lib.push_str(&cleaned);
     lib.push_str("\n// —— SHELL_MANIFEST（shell_projection 同形装配清单——D5）——\n");
     lib.push_str(

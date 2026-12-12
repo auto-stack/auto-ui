@@ -893,11 +893,13 @@ fn queue_package_event(
             .package_frame(instance)
             .filter(|frame| frame.revision == revision && frame.accepts_target(target, &input))
         {
-            // Ordinary clicks may wait for the worker already processing this
-            // frame. Clicks queued before a worker starts retain their frame-only semantics.
+            // RQ batches may contain several clicks before the worker wakes.
+            // Carry only a checked action, revalidated by queued_action_target
+            // after a revision change. Local pre-worker clicks stay frame-only.
             let action = frame.queued_action(target).filter(|_| {
                 origin == PackageEventOrigin::AwaitedScript
                     || session.package_workers_pending[instance]
+                    || std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_some()
                     || !frame.actions()[target]
                         .source
                         .key
@@ -9328,7 +9330,31 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
     run_node_desktop_window(bridge, access)
 }
 
-/// 装载完成后的公共收尾：打开会话、跑真窗、关闭。
+/// A desktop launch must never fall back to a local window on transport failure.
+fn run_desktop_rq(endpoint: std::ffi::OsString) -> Result<(), String> {
+    use super::desktop_protocol::client_entry::{run_native_client, ClientOpts, ClientTarget};
+    use super::desktop_protocol::message::FrameMode;
+
+    let required = |key| std::env::var(key).ok().filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("desktop RQ: missing {key}"));
+    let endpoint = endpoint.into_string().ok().filter(|s| !s.is_empty())
+        .ok_or("desktop RQ: invalid endpoint")?;
+    let app_name = required("AUTO_OS_RQ_APP")?;
+    let route = required("AUTO_OS_RQ_ROUTE")?;
+    let size = crate::ui::iced::renderer::startup_window_size();
+    let opts = ClientOpts {
+        title: std::env::var("AUTO_VM_TITLE").unwrap_or_else(|_| app_name.clone()),
+        app_name,
+        width: size.width,
+        height: size.height,
+        frame_mode: FrameMode::Commands,
+        auto_downgraded: false,
+        remote: true,
+    };
+    run_native_client(AceNodeDesktopWindow, opts, ClientTarget::Desktop { endpoint, app_name: route })
+}
+
+/// 装载完成后的公共收尾：打开会话、运行、关闭。
 fn run_node_desktop_window(
     mut bridge: NodeDesktopBridge,
     access: Option<(
@@ -9413,7 +9439,8 @@ fn run_node_desktop_window(
             })
         });
     #[cfg(windows)]
-    let _pointer_clock = crate::ui::iced::native_pointer_time::Capture::start();
+    let _pointer_clock = std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_none()
+        .then(crate::ui::iced::native_pointer_time::Capture::start);
     let previous_dark = dark_mode();
     let dark = match theme_pref_from_env() {
         "light" => false,
@@ -9421,8 +9448,12 @@ fn run_node_desktop_window(
         _ => true,
     };
     set_dark_mode(dark);
-    let result = run_app_with_theme::<AceNodeDesktopWindow>(shadcn_theme(dark))
-        .map_err(|e| format!("node desktop window: {e:?}"));
+    let result = if let Some(endpoint) = std::env::var_os("AUTO_OS_RQ_ENDPOINT") {
+        run_desktop_rq(endpoint)
+    } else {
+        run_app_with_theme::<AceNodeDesktopWindow>(shadcn_theme(dark))
+            .map_err(|e| format!("node desktop window: {e:?}"))
+    };
     set_dark_mode(previous_dark);
     // Signal early exit and join watcher BEFORE taking `BRIDGE`, so a manual
     // window close snapshots live bridge evidence and exits promptly.

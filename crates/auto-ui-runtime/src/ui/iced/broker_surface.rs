@@ -322,6 +322,10 @@ pub(crate) fn resolve_drawlist_image(src: &str, w: u32, h: u32) -> Option<ImageH
     }
     // lucide:{name}[#{rrggbb}]（029 T-07 D5）：字形栅格化真渲（ink 缺省
     // #FFFFFF——深色壳面约定；tint 可选）。缓存键含尺寸。
+    if let Some(stem) = src.strip_prefix("iconfile:") {
+        return super::icon_file::load_sized(src, crate::ui::style::theme::dark_mode(), w.min(h) as f32)
+            .or_else(|| resolve_drawlist_image(&format!("lucide:{stem}"), w, h));
+    }
     if let Some(rest) = src.strip_prefix("lucide:") {
         return resolve_lucide(src, rest, w, h);
     }
@@ -869,7 +873,7 @@ where
     ordered_geometries(renderer, list.clear, size, runs, paint_ops::<R>)
 }
 
-fn paint_display_list<R>(
+pub(crate) fn paint_display_list<R>(
     renderer: &R,
     list: &DisplayList,
     size: iced::Size,

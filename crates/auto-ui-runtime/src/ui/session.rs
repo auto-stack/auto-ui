@@ -25,6 +25,8 @@ pub struct AceAppRecord {
     pub pid: u32,
     pub slot: Option<u64>,
     pub hwnd: Option<isize>,
+    /// Set only after the desktop accepted an application DisplayList.
+    pub rq_surface: Option<u64>,
     pub title: String,
     pub state: AceAppState,
     pub generation: u32,
@@ -34,6 +36,8 @@ pub struct AceAppRecord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AceAppState {
+    /// Launched, awaiting a validated first frame or native window.
+    Starting,
     /// Child process is running and docked in a desktop slot.
     Docked,
     /// Child process exited and slot was reclaimed.
@@ -82,6 +86,17 @@ pub fn take_pending_ace_launches() -> Vec<String> {
         .and_then(|q| q.lock().ok())
         .map(|mut g| std::mem::take(&mut *g))
         .unwrap_or_default()
+}
+
+static CLOSE_SLOTS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+/// Close by slot so a delayed request cannot close a replacement generation.
+pub fn request_ace_close(slot: u64) {
+    CLOSE_SLOTS.lock().unwrap().push(slot);
+}
+
+pub(crate) fn take_pending_closes() -> Vec<u64> {
+    std::mem::take(&mut *CLOSE_SLOTS.lock().unwrap())
 }
 
 /// PLAN-064 B-HOST-I: Named prefix for ACE dispatch failures.

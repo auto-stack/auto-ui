@@ -6763,8 +6763,15 @@ fn collect_local_elems(
                         (Some(icon), None) => {
                             format!("\"\\u{{EE01}}{}\\u{{EE02}}\".to_string()", icon)
                         }
-                        (None, Some(tp)) => tp.clone(),
-                        (None, None) => "\"\".to_string()".to_string(),
+                        (None, text) => {
+                            let plain = text.as_deref().unwrap_or("\"\"");
+                            if let Some(AuraPropValue::Expr(expr)) = props.get("icon") {
+                                let value = self.ast_expr_to_rust(expr);
+                                format!("format!(\"\\u{{EE01}}{{}}\\u{{EE02}}{{}}\", {value}, {plain})")
+                            } else {
+                                plain.to_owned()
+                            }
+                        }
                     };
                     let mut builder = format!("View::button({})", label_expr);
                     for (key, value) in props_sorted.clone() {
@@ -8491,7 +8498,9 @@ fn collect_local_elems(
                         // 先例推广)——ForLoop 的 col 包装会令 row 内按钮纵向
                         // 堆叠;横向 spread 才是 row 语义(VM 臂 convert_row
                         // Plan 047 既有同款)。col 臂不动防扰存量。
-                        if tag == "row" {
+                        // taskbar lowers to a row too. A column would hide all
+                        // but the first running app below the dock's clip.
+                        if tag == "row" || tag == "taskbar" {
                             if matches!(child, AuraNode::ForLoop { .. }) {
                                 let map_expr = self.generate_for_loop_cells(child);
                                 builder = format!(
@@ -21303,28 +21312,29 @@ widget TabBar {
     }
 }
 "#;
-        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
-        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
-        let ast = crate::parse_ui(&src).expect("parse");
-        let decl = ast
-            .domain_stmts()
-            .find_map(|s| match s {
-                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
-                _ => None,
-            })
-            .expect("widget decl");
-        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
-        let mut gen = RustGenerator::new();
-        let code = gen.generate(&widget).expect("generate");
+        for tag in ["row", "taskbar"] {
+            let src = src.replace("row {", &format!("{tag} {{"));
+            let ast = crate::parse_ui(&src).expect("parse");
+            let decl = ast
+                .domain_stmts()
+                .find_map(|s| match s {
+                    auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                    _ => None,
+                })
+                .expect("widget decl");
+            let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+            let mut gen = RustGenerator::new();
+            let code = gen.generate(&widget).expect("generate");
 
-        assert!(
-            code.contains("View::row().children("),
-            "row 直属 for 必须摊平为 children 批量加:\n{code}"
-        );
-        assert!(
-            !code.contains("View::row().child(View::col().children("),
-            "row 内不得再出现 for 的 col 包装单子:\n{code}"
-        );
+            assert!(
+                code.contains("View::row().children("),
+                "row 直属 for 必须摊平为 children 批量加:\n{code}"
+            );
+            assert!(
+                !code.contains("View::row().child(View::col().children("),
+                "row 内不得再出现 for 的 col 包装单子:\n{code}"
+            );
+        }
     }
 
     #[test]

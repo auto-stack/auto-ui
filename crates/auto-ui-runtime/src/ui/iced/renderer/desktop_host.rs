@@ -6,7 +6,7 @@
 //!   connected over the typed `Broker` IPC channel and rendered via
 //!   [`crate::ui::iced::broker_surface::drawlist_element`];
 //! - Out-of-process `launch:"ace"` child dispatch via [`AceLauncher`],
-//!   loopback `/api/health` daemon discovery, Win32 native slot docking, and
+//!   loopback `/api/health` daemon discovery, desktop RQ or explicit native windows, and
 //!   the process-wide ACE dispatch ledger (`publish_ace_ledger`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,16 +16,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use iced::widget::{container, Stack};
 use iced::{Alignment, Element, Event, Length, Size, Task};
 
 use crate::ui::app_registry::{
-    self, aggregate_scan, host_extra_roots, manifest_daemon_lookup_in_root, AppRegistryEntry,
-    ScanOptions,
+    aggregate_scan, host_extra_roots, manifest_daemon_lookup_in_root, AppRegistryEntry, ScanOptions,
 };
-use crate::ui::desktop_config::{ensure_desktop_icons_seeded, load as load_desktop_config, DesktopConfig};
+use crate::ui::desktop_config::{
+    ensure_desktop_icons_seeded, load as load_desktop_config, DesktopConfig,
+};
 use crate::ui::desktop_protocol::broker::{Broker, Incubation};
 use crate::ui::desktop_protocol::host::SurfaceStore;
 use crate::ui::desktop_protocol::message::{
@@ -45,8 +46,7 @@ use crate::ui::session::{
     ACE_DISPATCH_ERROR_PREFIX,
 };
 use crate::ui::shell_projection::{
-    DesktopIconEntry, DesktopSurfaceSnapshot, DockPin, ShellClock, ShellProjection, ShellWin,
-    ShellWorkspace,
+    DesktopIconEntry, DesktopSurfaceSnapshot, DockPin, ShellProjection, ShellWin, ShellWorkspace,
 };
 use crate::ui::theme_policy;
 use crate::AppResult;
@@ -63,6 +63,10 @@ pub(super) enum DesktopHostMsg {
     Tick,
     WindowOpened(iced::window::Id),
     Resized(f32, f32),
+    Scale(f32),
+    Modifiers(u8),
+    Live(rqhost::LiveInput),
+    Focus(bool),
     PointerMoved(f32, f32),
     PointerPressed(MouseButton),
     PointerReleased(MouseButton),
@@ -74,6 +78,7 @@ pub(crate) enum DesktopBusCmd {
     Activate(String),
     FocusWid(u64),
     CloseWid(u64),
+    Minimize(u64),
     DockPin(String),
     DockUnpin(String),
     DashboardToggle,
@@ -96,8 +101,14 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             .parse::<u64>()
             .map(DesktopBusCmd::CloseWid)
             .unwrap_or(DesktopBusCmd::Other),
+        (Some("win_min"), Some(w)) => w
+            .parse()
+            .map(DesktopBusCmd::Minimize)
+            .unwrap_or(DesktopBusCmd::Other),
         (Some("dock_pin"), Some(id)) if !id.is_empty() => DesktopBusCmd::DockPin(id.to_string()),
-        (Some("dock_unpin"), Some(id)) if !id.is_empty() => DesktopBusCmd::DockUnpin(id.to_string()),
+        (Some("dock_unpin"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::DockUnpin(id.to_string())
+        }
         (Some("dashboard_toggle"), _) => DesktopBusCmd::DashboardToggle,
         (Some("notes_toggle"), _) => DesktopBusCmd::NotesToggle,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
@@ -211,25 +222,35 @@ impl ShellConn {
     }
 
     fn send_projection_push(&mut self, face: u8, payload: Vec<u8>) {
-        let _ = self.end.send(&ProtocolMsg::Control(ControlMsg::ShellProjectionPush {
-            face,
-            payload,
-        }));
+        let _ = self
+            .end
+            .send(&ProtocolMsg::Control(ControlMsg::ShellProjectionPush {
+                face,
+                payload,
+            }));
     }
 
     fn push_clock(&mut self, time: &str, date: &str) {
-        let _ = self.end.send(&ProtocolMsg::Control(ControlMsg::ShellClockTick {
-            face: shell_face::SHELL,
-            time: time.to_string(),
-            date: date.to_string(),
-        }));
+        let _ = self
+            .end
+            .send(&ProtocolMsg::Control(ControlMsg::ShellClockTick {
+                face: shell_face::SHELL,
+                time: time.to_string(),
+                date: date.to_string(),
+            }));
     }
 }
 
 #[path = "desktop_surface_io.rs"]
 mod surface_io;
 
+#[path = "desktop_rq.rs"]
+mod desktop_rq;
+use crate::ui::desktop_protocol::rqhost;
+use desktop_rq::{Capture, VirtualWindow};
+
 struct SpawnedApp {
+    window: Option<VirtualWindow>,
     surface: Option<surface_io::Surface>,
     record: AceAppRecord,
     child: Child,
@@ -240,6 +261,9 @@ pub(crate) struct DesktopHostState {
     window_id: Option<iced::window::Id>,
     viewport: Size,
     cursor: (f32, f32),
+    capture: Option<Capture>,
+    scale: f32,
+    modifiers: u8,
     config: DesktopConfig,
     apps_dir: PathBuf,
     manifest_root: PathBuf,
@@ -320,6 +344,9 @@ impl DesktopHostState {
             window_id: None,
             viewport,
             cursor: (0.0, 0.0),
+            capture: None,
+            scale: 1.,
+            modifiers: 0,
             config,
             apps_dir,
             manifest_root,
@@ -341,10 +368,14 @@ impl DesktopHostState {
     }
 
     fn cleanup_processes(&mut self) {
-        self.broker_stop.store(true, Ordering::SeqCst);
+        if self.broker_stop.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let _ = transport::connect(&self.broker_pipe, 30);
         if let Some(conn) = self.shell.as_mut() {
-            let _ = conn.end.send(&ProtocolMsg::Control(ControlMsg::Close { wid: BG_WID }));
+            let _ = conn
+                .end
+                .send(&ProtocolMsg::Control(ControlMsg::Close { wid: BG_WID }));
         }
         self.shell = None;
         if let Some(mut child) = self.shell_child.take() {
@@ -363,20 +394,52 @@ impl DesktopHostState {
     }
 
     fn update(&mut self, msg: DesktopHostMsg) -> Task<DesktopHostMsg> {
+        if self.shutting_down {
+            return Task::none();
+        }
         match msg {
             DesktopHostMsg::WindowOpened(win_id) => {
                 self.window_id = Some(win_id);
-                if self.opts.fullscreen {
-                    return iced::window::set_mode(win_id, iced::window::Mode::Fullscreen);
-                }
+                let scale =
+                    iced::window::scale_factor(win_id).map(|s| DesktopHostMsg::Scale(s as f32));
+                return if self.opts.fullscreen {
+                    Task::batch([
+                        scale,
+                        iced::window::set_mode(win_id, iced::window::Mode::Fullscreen),
+                    ])
+                } else {
+                    scale
+                };
             }
             DesktopHostMsg::Resized(w, h) => {
                 if w >= 100.0 && h >= 100.0 {
                     self.viewport = Size::new(w, h);
+                    for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
+                        window.fit(self.viewport);
+                    }
+                    return self
+                        .window_id
+                        .map(|id| {
+                            iced::window::scale_factor(id).map(|s| DesktopHostMsg::Scale(s as f32))
+                        })
+                        .unwrap_or_else(Task::none);
                 }
             }
+            DesktopHostMsg::Scale(scale) => self.scale = scale,
+            DesktopHostMsg::Modifiers(modifiers) => self.modifiers = modifiers,
+            DesktopHostMsg::Focus(active) => {
+                if !active {
+                    self.capture = None;
+                    self.modifiers = 0;
+                }
+                self.notify_focus(active);
+            }
+            DesktopHostMsg::Live(input) => self.live(&input),
             DesktopHostMsg::PointerMoved(x, y) => {
                 self.cursor = (x, y);
+                if self.pointer(None) {
+                    return Task::none();
+                }
                 let (wid, lx, ly) = self.hit_surface(x, y);
                 if let Some(conn) = self.shell.as_mut() {
                     let _ = conn.end.send(&ProtocolMsg::Input(InputMsg::PointerMoved {
@@ -387,6 +450,9 @@ impl DesktopHostState {
                 }
             }
             DesktopHostMsg::PointerPressed(button) => {
+                if self.pointer(Some((button, true))) {
+                    return Task::none();
+                }
                 let (wid, lx, ly) = self.hit_surface(self.cursor.0, self.cursor.1);
                 if let Some(conn) = self.shell.as_mut() {
                     let _ = conn.end.send(&ProtocolMsg::Input(InputMsg::PointerPressed {
@@ -399,15 +465,20 @@ impl DesktopHostState {
                 }
             }
             DesktopHostMsg::PointerReleased(button) => {
+                if self.pointer(Some((button, false))) {
+                    return Task::none();
+                }
                 let (wid, lx, ly) = self.hit_surface(self.cursor.0, self.cursor.1);
                 if let Some(conn) = self.shell.as_mut() {
-                    let _ = conn.end.send(&ProtocolMsg::Input(InputMsg::PointerReleased {
-                        wid,
-                        button,
-                        x: lx,
-                        y: ly,
-                        modifiers: 0,
-                    }));
+                    let _ = conn
+                        .end
+                        .send(&ProtocolMsg::Input(InputMsg::PointerReleased {
+                            wid,
+                            button,
+                            x: lx,
+                            y: ly,
+                            modifiers: 0,
+                        }));
                 }
             }
             DesktopHostMsg::CloseRequested => {
@@ -427,7 +498,11 @@ impl DesktopHostState {
 
                 // 1. Accept outproc compiled shell when broker hands it over.
                 while let Ok(inc) = self.broker_rx.try_recv() {
-                    self.attach_shell_incubation(inc);
+                    if inc.adopt {
+                        self.attach_application(inc);
+                    } else {
+                        self.attach_shell_incubation(inc);
+                    }
                 }
 
                 // 2. Dispatch boot apps once.
@@ -444,18 +519,18 @@ impl DesktopHostState {
                     self.launch_or_activate(&id);
                 }
 
-                // 4. Poll spawned ACE children: dock newly opened windows & reap exited children.
-                let mut changed = self.poll_ace_children();
+                for slot in crate::ui::session::take_pending_closes() {
+                    self.close_slot(slot);
+                }
+                // Advance application surfaces even while hidden to return frame credits.
+                let changed = self.poll_ace_children();
 
                 // 5. Pump attached outproc shell frames + DesktopBus commands.
-                let (should_shutdown, shell_frame) = self.pump_shell();
+                let (should_shutdown, _) = self.pump_shell();
                 if should_shutdown {
                     self.shutting_down = true;
                     self.cleanup_processes();
                     return iced::exit();
-                }
-                if shell_frame {
-                    changed = true;
                 }
 
                 // 6. Push updated shell projection + clock when needed.
@@ -624,20 +699,9 @@ impl DesktopHostState {
         for cmd in bus_cmds {
             match cmd {
                 DesktopBusCmd::Activate(id) => self.launch_or_activate(&id),
-                DesktopBusCmd::FocusWid(wid) => {
-                    if let Some(item) = self.spawned.iter().find(|s| s.record.slot == Some(wid)) {
-                        if let Some(h) = item.record.hwnd {
-                            native_dock::win32::focus_window(NativeHwnd(h));
-                        }
-                    }
-                }
-                DesktopBusCmd::CloseWid(wid) => {
-                    if let Some(item) = self.spawned.iter().find(|s| s.record.slot == Some(wid)) {
-                        if let Some(h) = item.record.hwnd {
-                            let _ = native_dock::win32::request_close(NativeHwnd(h));
-                        }
-                    }
-                }
+                DesktopBusCmd::FocusWid(wid) => self.raise_slot(wid),
+                DesktopBusCmd::CloseWid(wid) => self.close_slot(wid),
+                DesktopBusCmd::Minimize(wid) => self.minimize_slot(wid),
                 DesktopBusCmd::DockPin(id) => {
                     if !self.dock_pinned.iter().any(|x| x == &id) {
                         self.dock_pinned.push(id);
@@ -678,14 +742,13 @@ impl DesktopHostState {
 
     fn sync_shell_projection(&mut self, force: bool) {
         let running_csv = self.running_csv();
-        let running_set: BTreeSet<&str> = self
-            .spawned
-            .iter()
-            .map(|s| s.record.app.as_str())
-            .collect();
+        let running_set: BTreeSet<&str> =
+            self.spawned.iter().map(|s| s.record.app.as_str()).collect();
         let focused_app = self
             .spawned
-            .last()
+            .iter()
+            .rev()
+            .find(|s| s.visible())
             .map(|s| s.record.app.clone())
             .unwrap_or_default();
         let dock_pinned_csv = if self.dock_pinned.is_empty() {
@@ -693,9 +756,11 @@ impl DesktopHostState {
         } else {
             format!(",{},", self.dock_pinned.join(","))
         };
-        let wins: Vec<ShellWin> = self
-            .spawned
-            .iter()
+        // Raising a window must not rearrange the dock under the pointer.
+        let mut by_launch: Vec<_> = self.spawned.iter().collect();
+        by_launch.sort_by_key(|s| s.record.slot);
+        let wins: Vec<ShellWin> = by_launch
+            .into_iter()
             .map(|s| {
                 let is_focused = s.record.app == focused_app;
                 let pinned = self.dock_pinned.iter().any(|p| p == &s.record.app);
@@ -793,13 +858,12 @@ impl DesktopHostState {
     }
 
     fn publish_ledger(&self) {
-        let mut records: Vec<AceAppRecord> = Vec::with_capacity(
-            self.exited_records.len() + self.spawned.len(),
-        );
+        let mut records: Vec<AceAppRecord> =
+            Vec::with_capacity(self.exited_records.len() + self.spawned.len());
+        records.extend(self.exited_records.iter().cloned());
         for item in &self.spawned {
             records.push(item.record.clone());
         }
-        records.extend(self.exited_records.iter().cloned());
         publish_ace_ledger(&records);
     }
 
@@ -807,8 +871,8 @@ impl DesktopHostState {
         eprintln!("[session] launch_app(ace) {id}");
         if let Some(existing) = self.spawned.iter_mut().find(|s| s.record.app == id) {
             existing.record.activations += 1;
-            if let Some(h) = existing.record.hwnd {
-                native_dock::win32::focus_window(NativeHwnd(h));
+            if let Some(slot) = existing.record.slot {
+                self.raise_slot(slot);
             }
             self.publish_ledger();
             return;
@@ -857,6 +921,23 @@ impl DesktopHostState {
             }
         }
 
+        let window = if self.opts.native_windows {
+            cmd.env_remove("AUTO_OS_RQ_ENDPOINT");
+            None
+        } else {
+            let mut window = VirtualWindow::new(self.next_slot + 1, self.viewport, id);
+            if let Some(front) = self
+                .spawned
+                .iter()
+                .rev()
+                .find(|s| s.visible())
+                .and_then(|s| s.window.as_ref())
+            {
+                window.place_beside(front, self.viewport);
+            }
+            window.prepare(&mut cmd, &self.broker_pipe, id, &title);
+            Some(window)
+        };
         surface_io::prepare(&mut cmd, id);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -880,15 +961,18 @@ impl DesktopHostState {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "-".to_string());
         eprintln!("[session] ace dispatched app={id} pid={pid} slot={slot} entry={entry_display}");
+        self.notify_focus(false);
         self.spawned.push(SpawnedApp {
+            window,
             surface: surface_io::Surface::attach(&mut child, id, &self.registry),
             record: AceAppRecord {
                 app: id.to_string(),
                 pid,
                 slot: Some(slot),
                 hwnd: None,
+                rq_surface: None,
                 title,
-                state: AceAppState::Exited, // transitions to Docked once top-level HWND is docked
+                state: AceAppState::Starting,
                 generation: gen_val,
                 activations: 1,
                 daemon_url,
@@ -906,12 +990,24 @@ impl DesktopHostState {
         let mut still_running = Vec::with_capacity(self.spawned.len());
         #[cfg(windows)]
         let mut idx = 0usize;
+        let old_focus = self.focus_slot();
         for mut item in self.spawned.drain(..) {
             let proc_exited = matches!(item.child.try_wait(), Ok(Some(_)));
             let hwnd_gone = item
                 .record
                 .hwnd
                 .is_some_and(|h| !native_dock::win32::is_alive(NativeHwnd(h)));
+            if !proc_exited {
+                if let Some(window) = item.window.as_mut() {
+                    if window.poll(&mut item.record, &mut item.child) {
+                        window.fit(self.viewport);
+                        if let Some(c) = &mut window.client {
+                            c.forward_focus(item.record.slot == old_focus);
+                        }
+                        changed = true;
+                    }
+                }
+            }
             if proc_exited || hwnd_gone {
                 eprintln!(
                     "[session] ace reclaimed app={} pid={} slot={:?}",
@@ -929,7 +1025,7 @@ impl DesktopHostState {
             }
 
             #[cfg(windows)]
-            if item.record.hwnd.is_none() {
+            if item.window.is_none() && item.record.hwnd.is_none() {
                 if let Some(hwnd) = native_dock::win32::find_top_level_by_pid(item.record.pid) {
                     let (ox, oy) = native_dock::win32::find_largest_own_window()
                         .and_then(native_dock::win32::client_origin)
@@ -957,7 +1053,12 @@ impl DesktopHostState {
             }
             still_running.push(item);
         }
+
         self.spawned = still_running;
+        if old_focus != self.focus_slot() {
+            self.capture = None;
+            self.notify_focus(true);
+        }
         for id in launches {
             self.launch_or_activate(&id);
             changed = true;
@@ -1020,6 +1121,21 @@ fn desktop_subscription(_state: &DesktopHostState) -> iced::Subscription<Desktop
         iced::Event::Window(iced::window::Event::Resized(size)) => {
             Some(DesktopHostMsg::Resized(size.width, size.height))
         }
+        Event::Window(iced::window::Event::Focused) => Some(DesktopHostMsg::Focus(true)),
+        Event::Window(iced::window::Event::Unfocused) => Some(DesktopHostMsg::Focus(false)),
+        Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => {
+            Some(DesktopHostMsg::Modifiers(rqhost::wire_modifiers(&m)))
+        }
+        Event::Keyboard(kb) => rqhost::live_inputs_from_keyboard(&kb)
+            .into_iter()
+            .next()
+            .map(DesktopHostMsg::Live),
+        Event::InputMethod(im) => {
+            rqhost::live_input_from_input_method(&im).map(DesktopHostMsg::Live)
+        }
+        Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
+            rqhost::live_input_from_wheel(&delta).map(DesktopHostMsg::Live)
+        }
         Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             Some(DesktopHostMsg::PointerMoved(position.x, position.y))
         }
@@ -1033,9 +1149,7 @@ fn desktop_subscription(_state: &DesktopHostState) -> iced::Subscription<Desktop
         },
         Event::Mouse(iced::mouse::Event::ButtonReleased(btn)) => match btn {
             iced::mouse::Button::Left => Some(DesktopHostMsg::PointerReleased(MouseButton::Left)),
-            iced::mouse::Button::Right => {
-                Some(DesktopHostMsg::PointerReleased(MouseButton::Right))
-            }
+            iced::mouse::Button::Right => Some(DesktopHostMsg::PointerReleased(MouseButton::Right)),
             iced::mouse::Button::Middle => {
                 Some(DesktopHostMsg::PointerReleased(MouseButton::Middle))
             }
@@ -1071,6 +1185,9 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         if let Some(bg_list) = conn.face_drawlist(BG_WID) {
             layers.push(drawlist_element(bg_list));
         }
+    }
+    state.window_layers(&mut layers);
+    if let Some(conn) = &state.shell {
         if let Some(chrome_list) = conn.face_drawlist(CHROME_WID) {
             let chrome = container(
                 container(drawlist_element(chrome_list))
@@ -1111,7 +1228,7 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
 
 /// Entry point for [`crate::ui::iced::renderer::run_desktop_with_options`]:
 /// zero-AutoVM desktop host with compiled `shell-pack` outproc shell and
-/// out-of-process `launch:"ace"` child dispatch + native slot docking.
+/// out-of-process `launch:"ace"` child dispatch with shared desktop presentation.
 pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
     let _ = theme_policy::init_catalog_from_discovery();
     let dark = load_desktop_config().dark_theme;

@@ -267,6 +267,8 @@ pub struct DesktopOptions {
     pub hole_mode: bool,
     pub pixels: bool,
     pub rqhost_endpoint: Option<String>,
+    /// Explicit compatibility mode for native application windows.
+    pub native_windows: bool,
     pub ace_launcher: Option<crate::ui::session::AceLauncher>,
     pub boot_launch: Vec<String>,
 }
@@ -281,6 +283,7 @@ impl std::fmt::Debug for DesktopOptions {
             .field("hole_mode", &self.hole_mode)
             .field("pixels", &self.pixels)
             .field("rqhost_endpoint", &self.rqhost_endpoint)
+            .field("native_windows", &self.native_windows)
             .field("ace_launcher", &self.ace_launcher.is_some())
             .field("boot_launch", &self.boot_launch)
             .finish()

@@ -193,6 +193,10 @@ impl Compositor {
                             "[WGPU-DEGRADE] uncaptured wgpu error (degraded, no panic): {error}"
                         );
                     }));
+                    if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
+                        eprintln!("[desktop-rq] device ready pid={} adapter={:?}",
+                            std::process::id(), adapter.get_info());
+                    }
                     let engine = Engine::new(
                         &adapter,
                         device,
@@ -254,6 +258,12 @@ pub fn present(
             // Present the frame
             on_pre_present();
             frame.present();
+            static FIRST_PRESENT: std::sync::Once = std::sync::Once::new();
+            FIRST_PRESENT.call_once(|| {
+                if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
+                    eprintln!("[desktop-rq] first wgpu present pid={}", std::process::id());
+                }
+            });
 
             Ok(())
         }
@@ -308,6 +318,9 @@ impl graphics::Compositor for Compositor {
     }
 
     fn create_renderer(&self) -> Self::Renderer {
+        if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
+            eprintln!("[desktop-rq] output renderer pid={}", std::process::id());
+        }
         Renderer::new(
             self.engine.clone(),
             self.settings.default_font,
@@ -321,6 +334,9 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
+        if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
+            eprintln!("[desktop-rq] creating output {width}x{height}");
+        }
         let mut surface = self
             .instance
             .create_surface(window)

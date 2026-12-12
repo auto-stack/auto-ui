@@ -564,6 +564,15 @@ pub struct RqClient {
 }
 
 impl RqClient {
+    // Also used when an embedded child exits before the final Reclaim/EOF pump.
+    pub(crate) fn release_bitmaps(&mut self) {
+        for keys in std::mem::take(&mut self.inner.bitmap_keys).into_values() {
+            for key in keys {
+                crate::ui::iced::broker_surface::bitmap_cache_evict(&key);
+            }
+        }
+    }
+
     pub fn forward_input(&mut self, message: impl FnOnce(u64) -> InputMsg) {
         if let Some(wid) = self.inner.wid {
             let _ = self.inner.end.send(&ProtocolMsg::Input(message(wid.0)));
@@ -584,6 +593,11 @@ pub struct RqIds {
 }
 
 impl RqIds {
+    // One desktop adoption allocates an app id followed by a window id.
+    pub(crate) fn for_slot(slot: u64) -> Self {
+        Self { next: slot * 2 }
+    }
+
     fn next(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -1405,7 +1419,7 @@ fn wire_button(b: iced::mouse::Button) -> MouseButton {
 
 /// live 输入 → 协议 InputMsg（029 六型逐映射；`broker_*` 路由族语义的
 /// 纯函数化——桌面按焦点窗/hit_test 选窗，rqhost 按发生窗，映射同源）。
-fn live_input_msgs(wid: u64, input: &LiveInput) -> Vec<InputMsg> {
+pub(crate) fn live_input_msgs(wid: u64, input: &LiveInput) -> Vec<InputMsg> {
     use LiveInput;
     match input {
         LiveInput::KeyPressed { key, modifiers } => {
@@ -1622,11 +1636,7 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
                 }
                 // PLAN-034：断连清位图键（键不逐出会占内存，pid 复用
                 // 还会串扰）。
-                for keys in client.inner.bitmap_keys.values() {
-                    for key in keys {
-                        crate::ui::iced::broker_surface::bitmap_cache_evict(key);
-                    }
-                }
+                client.release_bitmaps();
                 eprintln!("[rqhost] client `{}` 断连（EOF）——窗回收", client.app_name);
             }
             iced::Task::batch(tasks)

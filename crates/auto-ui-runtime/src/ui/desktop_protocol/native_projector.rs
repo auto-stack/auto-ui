@@ -1942,7 +1942,13 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
             ..
         } => {
             let size = style.font_size.unwrap_or(14.0);
-            let label_w = measure_text(label, size);
+            // The compiled shell encodes an icon before the human-readable label.
+            // Never measure the private-use delimiters or emit them as text.
+            let (icon, caption) = label.strip_prefix('\u{EE01}')
+                .and_then(|s| s.split_once('\u{EE02}'))
+                .map_or((None, label.as_str()), |(name, text)| (Some(name), text));
+            let icon_w = if icon.is_some() { size + if caption.is_empty() { 0. } else { 6. } } else { 0. };
+            let label_w = measure_text(caption, size) + icon_w;
             let w = style
                 .fixed_w()
                 .unwrap_or((label_w + BUTTON_PAD * 2.0).max(BUTTON_MIN_W))
@@ -1967,14 +1973,25 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
                 );
             } else {
                 let line_h = size * LINE_H_FACTOR;
-                ctx.ops.push(DrawOp::Text {
-                    x: x + (w - label_w) / 2.0,
-                    y: y + (h - line_h) / 2.0,
-                    size,
-                    line_height: line_h,
-                    color: dim_if(*disabled, style.fg.unwrap_or(text_fg())),
-                    text: label.clone(),
-                });
+                let start = x + (w - label_w) / 2.;
+                if let Some(icon) = icon {
+                    let src = if icon.contains(':') { icon.to_owned() } else { format!("iconfile:{icon}") };
+                    ctx.ops.push(DrawOp::Image {
+                        rect: WRect::new(start, y + (h - size) / 2., size, size),
+                        src,
+                        fit: ImageFit::Stretch,
+                    });
+                }
+                if !caption.is_empty() {
+                    ctx.ops.push(DrawOp::Text {
+                        x: start + icon_w,
+                        y: y + (h - line_h) / 2.0,
+                        size,
+                        line_height: line_h,
+                        color: dim_if(*disabled, style.fg.unwrap_or(text_fg())),
+                        text: caption.to_string(),
+                    });
+                }
             }
             if !disabled {
                 ctx.hits.push(HitEntry::Msg {

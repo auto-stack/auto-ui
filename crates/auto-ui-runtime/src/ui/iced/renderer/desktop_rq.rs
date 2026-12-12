@@ -1,0 +1,687 @@
+//! The desktop owns all geometry. Each slot lives for exactly one child process.
+//! Only the first accepted DisplayList marks a virtual window as docked.
+use super::*;
+use iced::{Color, Point, Rectangle};
+use rqhost::{RqClient, RqEvent, RqIds};
+use std::time::Instant;
+
+const BAR: f32 = 32.;
+const CONTROL: f32 = 38.;
+
+pub(super) struct VirtualWindow {
+    slot: u64,
+    rect: Rectangle,
+    restore: Option<Rectangle>,
+    minimized: bool,
+    closing: Option<Instant>,
+    incoming: Option<mpsc::Receiver<RqClient>>,
+    pub(super) client: Option<RqClient>,
+    ids: RqIds,
+}
+
+fn workspace(view: Size) -> Rectangle {
+    Rectangle::new(
+        Point::ORIGIN,
+        Size::new(view.width, (view.height - SHELL_BAND_H).max(BAR + 1.)),
+    )
+}
+
+impl Drop for VirtualWindow {
+    fn drop(&mut self) {
+        // try_wait can observe a process exit before we read transport EOF.
+        if let Some(client) = &mut self.client {
+            client.release_bitmaps();
+        }
+    }
+}
+
+impl VirtualWindow {
+    pub(super) fn new(slot: u64, view: Size, app: &str) -> Self {
+        let (w, h) = match app {
+            "011-calculator" => (392., 498.),
+            "012-clock" => (510., 590.),
+            _ => (view.width * 0.68, view.height * 0.72),
+        };
+        let offset = ((slot - 1) % 6) as f32 * 38.;
+        let mut win = Self {
+            slot,
+            rect: Rectangle {
+                x: 52. + offset,
+                y: 36. + offset,
+                width: w,
+                height: h + BAR,
+            },
+            restore: None,
+            minimized: false,
+            closing: None,
+            client: None,
+            incoming: None,
+            ids: RqIds::for_slot(slot),
+        };
+        win.fit(view);
+        win
+    }
+
+    pub(super) fn place_beside(&mut self, front: &Self, view: Size) {
+        let left = front.rect.x + front.rect.width + 20.;
+        if left + self.rect.width <= view.width - 12. {
+            self.rect.x = left;
+            self.rect.y = front.rect.y;
+        } else if front.rect.x >= self.rect.width + 32. {
+            self.rect.x = front.rect.x - self.rect.width - 20.;
+            self.rect.y = front.rect.y;
+        }
+        self.fit(view);
+    }
+
+    pub(super) fn prepare(
+        &self,
+        cmd: &mut std::process::Command,
+        pipe: &str,
+        app: &str,
+        title: &str,
+    ) {
+        cmd.env("AUTO_OS_RQ_ENDPOINT", pipe)
+            .env("AUTO_OS_RQ_ROUTE", self.slot.to_string())
+            .env("AUTO_OS_RQ_APP", app)
+            .env("AUTO_VM_TITLE", title)
+            .env(
+                "AUTO_VM_WINDOW",
+                format!("{}x{}", self.rect.width, self.rect.height - BAR),
+            );
+    }
+
+    pub(super) fn fit(&mut self, view: Size) {
+        let area = workspace(view);
+        let r = &mut self.rect;
+        if self.restore.is_some() {
+            *r = area;
+        }
+        r.width = r.width.round().max(280.).min(area.width);
+        r.height = r.height.round().max(BAR + 200.).min(area.height);
+        r.x = r.x.round().clamp(0., area.width - r.width);
+        r.y = r.y.round().clamp(0., area.height - r.height);
+        if let Some(c) = &mut self.client {
+            let (width, height) = (r.width, r.height - BAR);
+            if (width, height) != (c.width, c.height) {
+                if let Some(surface) = c.inner.endpoint.surface {
+                    let _ = c.inner.end.send(&ProtocolMsg::Frame(FrameMsg::Resize {
+                        surface,
+                        width,
+                        height,
+                    }));
+                    c.width = width;
+                    c.height = height;
+                }
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        if self.closing.is_some() {
+            return;
+        }
+        if let Some(c) = &mut self.client {
+            if let Some(wid) = c.inner.wid {
+                let _ = c
+                    .inner
+                    .end
+                    .send(&ProtocolMsg::Control(ControlMsg::Close { wid: wid.0 }));
+            }
+        }
+        self.closing = Some(Instant::now());
+    }
+
+    pub(super) fn poll(&mut self, record: &mut AceAppRecord, child: &mut Child) -> bool {
+        if self
+            .closing
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(3))
+        {
+            let _ = child.kill();
+            return false;
+        }
+        // A cold ACE launch can still be compiling the app backend. Let the
+        // caller bound a probe, and keep the in-progress window closable.
+        if let Some(rx) = &self.incoming {
+            match rx.try_recv() {
+                Ok(c) => {
+                    self.incoming = None;
+                    self.client = Some(c);
+                }
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(_) => {
+                    eprintln!("[desktop-rq] handshake failed app={}", record.app);
+                    self.incoming = None;
+                    self.close();
+                    return false;
+                }
+            }
+        }
+        let Some(c) = &mut self.client else {
+            return false;
+        };
+        let (events, alive) = rqhost::pump_client(c, &mut self.ids);
+        let mut ended = !alive;
+        for event in events {
+            match event {
+                RqEvent::SetCursor { kind } => c.cursor_kind = kind,
+                RqEvent::ImeRequest { enabled } => c.ime_applied = enabled,
+                RqEvent::Reclaimed { .. } => ended = true,
+                _ => {}
+            }
+        }
+        if ended {
+            self.closing.get_or_insert_with(Instant::now);
+            c.release_bitmaps();
+            self.client = None;
+            return false;
+        }
+        if record.state == AceAppState::Starting && rqhost::composed_v2(c).is_some() {
+            record.rq_surface = c.inner.endpoint.surface;
+            record.state = AceAppState::Docked;
+            eprintln!(
+                "[desktop-rq] first frame app={} pid={} slot={} surface={:?} rect={:?}",
+                record.app, record.pid, self.slot, c.inner.endpoint.surface, self.rect
+            );
+            return true;
+        }
+        false
+    }
+}
+
+impl SpawnedApp {
+    pub(super) fn visible(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_none_or(|w| !w.minimized && w.closing.is_none())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Capture {
+    Drag(u64, f32, f32),
+    Resize(u64, f32, f32),
+    Content(u64),
+    Chrome,
+}
+
+impl DesktopHostState {
+    pub(super) fn attach_application(&mut self, inc: Incubation) {
+        let Ok(slot) = inc.name.parse::<u64>() else {
+            return;
+        };
+        let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.record.slot == Some(slot))
+        else {
+            return;
+        };
+        let Some(win) = &mut item.window else { return };
+        if win.client.is_some() || win.incoming.is_some() || win.closing.is_some() {
+            return;
+        }
+        let app = item.record.app.clone();
+        let (tx, rx) = mpsc::channel();
+        win.incoming = Some(rx);
+        // Never wait for the client's Hello on the desktop event thread.
+        std::thread::spawn(move || {
+            let mut ids = RqIds::for_slot(slot);
+            if let Some((c, _)) = rqhost::adopt_one(app.clone(), inc.end, &mut ids, 5000) {
+                if c.app_name == app {
+                    let _ = tx.send(c);
+                }
+            }
+        });
+    }
+
+    pub(super) fn focus_slot(&self) -> Option<u64> {
+        self.spawned
+            .iter()
+            .rev()
+            .find(|s| s.visible())
+            .and_then(|s| s.record.slot)
+    }
+    fn win(&mut self, slot: u64) -> Option<&mut VirtualWindow> {
+        self.spawned
+            .iter_mut()
+            .find(|s| s.record.slot == Some(slot))?
+            .window
+            .as_mut()
+    }
+    pub(super) fn notify_focus(&mut self, focus: bool) {
+        if let Some(c) = self
+            .focus_slot()
+            .and_then(|s| self.win(s))
+            .and_then(|w| w.client.as_mut())
+        {
+            c.forward_focus(focus);
+        }
+    }
+    pub(super) fn raise_slot(&mut self, slot: u64) {
+        let Some(i) = self
+            .spawned
+            .iter()
+            .position(|s| s.record.slot == Some(slot))
+        else {
+            return;
+        };
+        if let Some(h) = self.spawned[i].record.hwnd {
+            native_dock::win32::focus_window(NativeHwnd(h));
+            return;
+        }
+        if self.focus_slot() == Some(slot) {
+            return;
+        }
+        self.notify_focus(false);
+        let mut app = self.spawned.remove(i);
+        if let Some(w) = &mut app.window {
+            w.minimized = false;
+        }
+        self.spawned.push(app);
+        self.notify_focus(true);
+        self.sync_shell_projection(true);
+    }
+    pub(super) fn minimize_slot(&mut self, slot: u64) {
+        let Some(w) = self.win(slot) else { return };
+        if let Some(c) = &mut w.client {
+            c.forward_focus(false);
+        }
+        w.minimized = true;
+        self.notify_focus(true);
+        self.sync_shell_projection(true);
+    }
+    pub(super) fn close_slot(&mut self, slot: u64) {
+        if let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.record.slot == Some(slot))
+        {
+            if let Some(w) = &mut item.window {
+                w.close();
+            } else if let Some(h) = item.record.hwnd {
+                let _ = native_dock::win32::request_close(NativeHwnd(h));
+            }
+        }
+        self.notify_focus(true);
+        self.sync_shell_projection(true);
+    }
+    fn hit_window(&self) -> Option<u64> {
+        let (x, y) = self.cursor;
+        if self.shell.as_ref().is_some_and(|s| {
+            s.notes_visible
+                || (s.dashboard_visible && y < 204. && (x - self.viewport.width / 2.).abs() < 360.)
+        }) {
+            return None;
+        }
+        self.spawned
+            .iter()
+            .rev()
+            .filter(|s| s.visible())
+            .filter_map(|s| s.window.as_ref())
+            .find(|w| w.rect.contains(Point::new(x, y)))
+            .map(|w| w.slot)
+    }
+    pub(super) fn live(&mut self, input: &rqhost::LiveInput) {
+        let slot = if matches!(input, rqhost::LiveInput::Wheel { .. }) {
+            self.hit_window()
+        } else {
+            self.focus_slot()
+        };
+        if let Some(c) = slot
+            .and_then(|s| self.win(s))
+            .and_then(|w| w.client.as_mut())
+        {
+            if let Some(wid) = c.inner.wid {
+                for msg in rqhost::live_input_msgs(wid.0, input) {
+                    let _ = c.inner.end.send(&ProtocolMsg::Input(msg));
+                }
+            }
+        }
+    }
+    pub(super) fn pointer(&mut self, event: Option<(MouseButton, bool)>) -> bool {
+        let (px, py) = self.cursor;
+        let view = self.viewport;
+        let modifiers = self.modifiers;
+        let capture = self.capture;
+        if matches!(event, Some((_, false))) {
+            self.capture = None;
+        }
+        let slot = match capture {
+            Some(Capture::Drag(slot, dx, dy)) => {
+                if let Some(w) = self.win(slot) {
+                    w.rect.x = px - dx;
+                    w.rect.y = py - dy;
+                    w.fit(view);
+                }
+                return true;
+            }
+            Some(Capture::Resize(slot, dx, dy)) => {
+                if let Some(w) = self.win(slot) {
+                    w.rect.width = (px + dx - w.rect.x).min(view.width - w.rect.x);
+                    w.rect.height = (py + dy - w.rect.y).min(workspace(view).height - w.rect.y);
+                    w.fit(view);
+                }
+                return true;
+            }
+            Some(Capture::Chrome) => return true,
+            Some(Capture::Content(slot)) => slot,
+            None => match self.hit_window() {
+                Some(s) => s,
+                None => return false,
+            },
+        };
+        let pressed = matches!(event, Some((_, true)));
+        if pressed {
+            self.raise_slot(slot);
+        }
+        let Some(w) = self.win(slot) else { return true };
+        let r = w.rect;
+        let (x, y) = (px - r.x, py - r.y - BAR);
+        if capture.is_none() && y < 0. {
+            if matches!(event, Some((MouseButton::Left, true))) {
+                let right = r.width - x;
+                if right <= CONTROL {
+                    self.close_slot(slot);
+                } else if right <= 2. * CONTROL {
+                    if let Some(old) = w.restore.take() {
+                        w.rect = old;
+                    } else {
+                        w.restore = Some(r);
+                    }
+                    w.fit(view);
+                } else if right <= 3. * CONTROL {
+                    self.minimize_slot(slot);
+                } else if w.restore.is_none() {
+                    self.capture = Some(Capture::Drag(slot, x, py - r.y));
+                    return true;
+                }
+                self.capture = Some(Capture::Chrome);
+            }
+            return true;
+        }
+        if capture.is_none()
+            && w.restore.is_none()
+            && r.width - x < 16.
+            && r.height - BAR - y < 16.
+            && matches!(event, Some((MouseButton::Left, true)))
+        {
+            self.capture = Some(Capture::Resize(slot, r.width - x, r.height - BAR - y));
+            return true;
+        }
+        if let Some(c) = &mut w.client {
+            c.forward_input(|wid| match event {
+                None => InputMsg::PointerMoved { wid, x, y },
+                Some((button, true)) => InputMsg::PointerPressed {
+                    wid,
+                    x,
+                    y,
+                    button,
+                    modifiers,
+                },
+                Some((button, false)) => InputMsg::PointerReleased {
+                    wid,
+                    x,
+                    y,
+                    button,
+                    modifiers,
+                },
+            });
+        }
+        if pressed {
+            self.capture = Some(Capture::Content(slot));
+        }
+        true
+    }
+}
+
+// Our frames have opaque backplates. Only these rectangles may occlude lower
+// content. Shell overlays and shadows must never enter this subtraction.
+fn visible_parts(body: Rectangle, covers: impl Iterator<Item = Rectangle>) -> Vec<Rectangle> {
+    let mut parts = vec![body];
+    for cover in covers {
+        if parts.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        for p in parts {
+            let Some(c) = p.intersection(&cover) else {
+                next.push(p);
+                continue;
+            };
+            for (x, y, width, height) in [
+                (p.x, p.y, p.width, c.y - p.y),
+                (
+                    p.x,
+                    c.y + c.height,
+                    p.width,
+                    p.y + p.height - c.y - c.height,
+                ),
+                (p.x, c.y, c.x - p.x, c.height),
+                (c.x + c.width, c.y, p.x + p.width - c.x - c.width, c.height),
+            ] {
+                if width > 0. && height > 0. {
+                    next.push(Rectangle {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                }
+            }
+        }
+        parts = next;
+    }
+    parts
+}
+
+use crate::ui::desktop_protocol::message::DisplayList;
+use iced::advanced::{layout, renderer, widget::Tree, Layout, Widget};
+
+struct Body<'a> {
+    list: &'a DisplayList,
+    parts: Vec<Rectangle>,
+    scale: f32,
+}
+impl Widget<DesktopHostMsg, iced::Theme, iced::Renderer> for Body<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(
+        &mut self,
+        _: &mut Tree,
+        _: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+    fn draw(
+        &self,
+        _: &Tree,
+        renderer: &mut iced::Renderer,
+        _: &iced::Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: iced::mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::{graphics::geometry::Renderer as _, Renderer as _};
+        let b = layout.bounds();
+        for part in &self.parts {
+            if let Some(clip) = part.intersection(viewport).and_then(|c| c.intersection(&b)) {
+                renderer.with_layer(clip, |renderer| {
+                    renderer.with_translation(iced::Vector::new(b.x, b.y), |renderer| {
+                        for g in crate::ui::iced::broker_surface::paint_display_list(
+                            renderer,
+                            self.list,
+                            b.size(),
+                            self.scale,
+                        ) {
+                            renderer.draw_geometry(g);
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
+impl DesktopHostState {
+    pub(super) fn window_layers<'a>(&'a self, layers: &mut Vec<Element<'a, DesktopHostMsg>>) {
+        use iced::widget::{column, mouse_area, row, text};
+        let visible: Vec<_> = self
+            .spawned
+            .iter()
+            .filter(|s| s.visible())
+            .filter_map(|s| Some((&s.record, s.window.as_ref()?)))
+            .collect();
+        for (i, (record, w)) in visible.iter().enumerate() {
+            let r = w.rect;
+            let body = Rectangle {
+                y: r.y + BAR,
+                height: r.height - BAR,
+                ..r
+            };
+            let covers = || visible[i + 1..].iter().map(|(_, w)| w.rect);
+            if visible_parts(r, covers()).is_empty() {
+                continue;
+            }
+            let focused = i + 1 == visible.len();
+            let dark = self.config.dark_theme;
+            let title = container(text(record.title.as_str()).size(13))
+                .width(Length::Fill)
+                .padding(iced::Padding::default().left(12))
+                .clip(true);
+            let control = |label: &'static str, idx: f32| {
+                let dx = r.x + r.width - self.cursor.0;
+                let hover = focused
+                    && self.cursor.1 >= r.y
+                    && self.cursor.1 < r.y + BAR
+                    && dx > idx * CONTROL
+                    && dx <= (idx + 1.) * CONTROL;
+                container(text(label).size(16))
+                    .center_x(CONTROL)
+                    .center_y(BAR)
+                    .style(move |_| container::Style {
+                        background: hover.then(|| {
+                            if idx == 0. {
+                                Color::from_rgb8(193, 52, 66).into()
+                            } else {
+                                Color::from_rgb8(69, 91, 135).into()
+                            }
+                        }),
+                        ..Default::default()
+                    })
+            };
+            let header = container(
+                row![
+                    title,
+                    control("−", 2.),
+                    control(if w.restore.is_some() { "❐" } else { "□" }, 1.),
+                    control("×", 0.)
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(BAR)
+            .style(move |_| container::Style {
+                text_color: Some(Color::WHITE),
+                background: Some(
+                    if focused {
+                        Color::from_rgb8(36, 55, 91)
+                    } else {
+                        Color::from_rgb8(66, 75, 94)
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            });
+            let content: Element<'a, DesktopHostMsg> =
+                if let Some(list) = w.client.as_ref().and_then(rqhost::composed_v2) {
+                    Element::new(Body {
+                        list,
+                        parts: visible_parts(body, covers()),
+                        scale: self.scale,
+                    })
+                } else {
+                    container(text("正在启动…").size(14))
+                        .center(Length::Fill)
+                        .into()
+                };
+            let interaction = if w.restore.is_none()
+                && self.cursor.0 >= r.x + r.width - 16.
+                && self.cursor.1 >= r.y + r.height - 16.
+            {
+                iced::mouse::Interaction::ResizingDiagonallyDown
+            } else {
+                crate::ui::desktop_protocol::headless::cursor_kind_icon(
+                    w.client.as_ref().map_or(0, |c| c.cursor_kind),
+                )
+            };
+            let content = mouse_area(content).interaction(interaction);
+            let panel = container(column![header, content])
+                .width(r.width)
+                .height(r.height)
+                .clip(true)
+                .style(move |_| container::Style {
+                    background: Some(
+                        if dark {
+                            Color::from_rgb8(17, 24, 39)
+                        } else {
+                            Color::WHITE
+                        }
+                        .into(),
+                    ),
+                    shadow: iced::Shadow {
+                        color: Color::from_rgba8(0, 0, 0, if focused { 0.25 } else { 0.13 }),
+                        offset: iced::Vector::new(2., 3.),
+                        blur_radius: 0.,
+                    },
+                    ..Default::default()
+                });
+            layers.push(
+                container(panel)
+                    .padding(iced::Padding::default().left(r.x).top(r.y))
+                    .into(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn covered_surfaces_reappear_without_overdraw() {
+        let r = Rectangle::new(Point::ORIGIN, Size::new(400., 300.));
+        let center = Rectangle {
+            x: 50.,
+            y: 30.,
+            width: 200.,
+            height: 180.,
+        };
+        let right = Rectangle { x: 160., ..r };
+        let visible = visible_parts(r, [center, right].into_iter());
+        assert_eq!(
+            visible.iter().map(|p| p.width * p.height).sum::<f32>(),
+            160. * 300. - 110. * 180.
+        );
+        for (i, p) in visible.iter().enumerate() {
+            assert!(p.intersection(&center).is_none() && p.intersection(&right).is_none());
+            assert!(visible[..i].iter().all(|q| p.intersection(q).is_none()));
+        }
+        assert!(visible_parts(r, [r].into_iter()).is_empty());
+        assert_eq!(visible_parts(r, std::iter::empty()), vec![r]);
+    }
+    #[test]
+    fn resize_keeps_titlebar_and_controls_in_workspace() {
+        let view = Size::new(640., 460.);
+        let mut win = VirtualWindow::new(7, view, "011-calculator");
+        win.rect.x = 2000.;
+        win.rect.y = -800.;
+        win.fit(view);
+        assert_eq!(win.rect.x + win.rect.width, view.width);
+        assert_eq!(win.rect.y, 0.);
+        assert!(win.rect.height <= view.height - SHELL_BAND_H);
+    }
+}

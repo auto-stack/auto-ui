@@ -110,8 +110,8 @@ impl Broker {
             _ => return Ok(None),
         };
         let mut parts = record.split('\u{1f}');
-        let verb = match (parts.next(), parts.next()) {
-            (Some(v @ ("adopt" | "incubate")), Some(name)) if !name.is_empty() => v,
+        let (verb, name) = match (parts.next(), parts.next()) {
+            (Some(v @ ("adopt" | "incubate")), Some(name)) if !name.is_empty() => (v, name.to_owned()),
             _ => return Err(TransportError::Io("bad incubate record".into())),
         };
         let render = record
@@ -129,6 +129,7 @@ impl Broker {
         client.send(&reply)?;
         let end = app_listener.wait_connect()?;
         Ok(Some(Incubation {
+            name,
             pipe_name,
             end,
             render,
@@ -142,6 +143,8 @@ impl Broker {
 
 /// 一次孵化落成的宿主侧材料（Plan 500：含帧模式位 + auto 降级标记）。
 pub struct Incubation {
+    /// Rendezvous identity; validate it against a pending launch before accepting Hello.
+    pub name: String,
     pub pipe_name: String,
     pub end: Box<dyn Transport + Send>,
     pub render: RequestedRender,
