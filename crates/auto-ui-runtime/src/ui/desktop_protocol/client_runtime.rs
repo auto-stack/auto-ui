@@ -914,13 +914,20 @@ impl<S: FrameSource> ClientPump<S> {
             }
         };
         if let Some(frame) = frame {
+            // The headless renderer discovers images while lowering this very
+            // frame. Send their ready messages before the referencing frame.
+            if self.v2 {
+                self.drain_bitmap_uploads();
+            }
             if self.app_end.send(&frame).is_ok() {
                 if let ProtocolMsg::Frame(
                     FrameMsg::FrameReadyShared { frame_id, slot, .. }
                     | FrameMsg::FrameReadyV2 { frame_id, slot, .. },
                 ) = frame
                 {
-                    app.session.on_frame_sent(frame_id, slot);
+                    if let Some(app) = self.endpoint.as_mut() {
+                        app.session.on_frame_sent(frame_id, slot);
+                    }
                 }
             }
         }

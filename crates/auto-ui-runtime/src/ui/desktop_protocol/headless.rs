@@ -201,6 +201,8 @@ pub struct ResourceCache {
     pub shadow_patch_hits: u64,
     /// SVG 设备像素栅格缓存（内容+尺寸不变 → 不重复 resvg 栅格化，P-02）。
     rasters: std::collections::HashMap<([u8; 32], u32, u32), Vec<u8>>,
+    raster_order: std::collections::VecDeque<([u8; 32], u32, u32)>,
+    raster_bytes: usize,
     pub raster_hits: u64,
     /// per-App 上传预算（PLAN-062 T-04 / 061 冻结 ≤8 MiB·s⁻¹）：滑动窗口内
     /// 的上传字节上限；超限则本帧资源登记回滚并让产帧背压（不丢内容）。
@@ -228,6 +230,22 @@ struct ResidentBitmap {
     bytes: usize,
 }
 
+#[test]
+fn rq_svg_raster_cache_is_bounded_independently_of_bitmap_leases() {
+    let mut cache = ResourceCache::default().with_limit_bytes(8);
+    for i in 0..16 {
+        cache.raster_store([i; 32], 1, 1, vec![i; 4]);
+    }
+    cache.raster_store([15; 32], 1, 1, vec![15; 4]);
+    cache.raster_store([16; 32], 3, 1, vec![16; 12]);
+    assert_eq!((cache.raster_order.len(), cache.raster_bytes), (2, 8));
+    assert!(cache.raster_lookup([13; 32], 1, 1).is_none());
+    assert_eq!(cache.raster_lookup([14; 32], 1, 1), Some(vec![14; 4]));
+    let cache = cache.with_limit_bytes(0);
+    assert!(cache.rasters.is_empty() && cache.raster_order.is_empty());
+    assert!(cache.released.is_empty());
+}
+
 impl Default for ResourceCache {
     fn default() -> Self {
         Self {
@@ -243,6 +261,8 @@ impl Default for ResourceCache {
             shadow_patches: std::collections::HashMap::new(),
             shadow_patch_hits: 0,
             rasters: std::collections::HashMap::new(),
+            raster_order: Default::default(),
+            raster_bytes: 0,
             raster_hits: 0,
             rate_limit_bytes: 8 * 1024 * 1024,
             rate_window: std::time::Duration::from_secs(1),
@@ -282,11 +302,34 @@ impl ResourceCache {
     }
 
     fn raster_store(&mut self, key: [u8; 32], w: u32, h: u32, bytes: Vec<u8>) {
-        self.rasters.insert((key, w, h), bytes);
+        // Animated SVGs (notably Clock) generate a fresh key every second.
+        // Raw RGBA is a recomputable CPU cache, independent of bitmap leases.
+        let id = (key, w, h);
+        if bytes.is_empty() || bytes.len() > self.raster_limit() || self.rasters.contains_key(&id) {
+            return;
+        }
+        self.raster_bytes += bytes.len();
+        self.rasters.insert(id, bytes);
+        self.raster_order.push_back(id);
+        self.trim_rasters();
+    }
+
+    fn raster_limit(&self) -> usize {
+        self.limit_bytes.min(8 * 1024 * 1024)
+    }
+
+    fn trim_rasters(&mut self) {
+        while self.raster_bytes > self.raster_limit() {
+            let Some(oldest) = self.raster_order.pop_front() else { break };
+            if let Some(pixels) = self.rasters.remove(&oldest) {
+                self.raster_bytes -= pixels.len();
+            }
+        }
     }
 
     /// 按最早键驱逐直到驻留字节回落到上限内（预算收紧也立即生效）。
     fn enforce_limit(&mut self) {
+        self.trim_rasters();
         while self.resident_bytes > self.limit_bytes {
             let Some(oldest) = self.order.pop_front() else {
                 break;

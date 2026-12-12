@@ -561,6 +561,8 @@ pub struct RqClient {
     pub scale: f64,
     /// PLAN-690 T-06：上一观测拍的帧计数（fps 分母——与 mem 行同拍）。
     pub last_perf_frames: u64,
+    /// Content changes only, independent of transport frame credits.
+    pub(crate) visual_revision: u64,
 }
 
 impl RqClient {
@@ -800,6 +802,7 @@ fn apply_actions(
                         super::shm::display_list_from_slot_payload(payload).ok()
                     }).filter(|payload| !expects_age || payload.age_scene().is_some());
                     if let Some(payload) = ready_v2 {
+                        let changed = client.inner.surfaces.front_v2(surface) != Some(&payload);
                         match crate::ui::desktop_protocol::host::compose_v2_counted(
                             &mut client.inner.surfaces,
                             &mut client.inner.refs,
@@ -809,6 +812,7 @@ fn apply_actions(
                             payload,
                         ) {
                             Ok((Some(freed), _)) => {
+                                client.visual_revision += u64::from(changed);
                                 client.frames += 1;
                                 note_revision(client, revision);
                                 to_app.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
@@ -864,6 +868,7 @@ fn apply_actions(
                     to_app.push(reject_age_frame(surface, wid, frame_id, slot));
                     continue;
                 }
+                let changed = client.inner.surfaces.front_v2(surface) != Some(&payload);
                 match crate::ui::desktop_protocol::host::compose_v2_counted(
                     &mut client.inner.surfaces,
                     &mut client.inner.refs,
@@ -873,6 +878,7 @@ fn apply_actions(
                     payload,
                 ) {
                     Ok((Some(freed), _)) => {
+                        client.visual_revision += u64::from(changed);
                         client.frames += 1;
                         note_revision(client, revision);
                         to_app.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
@@ -934,12 +940,11 @@ fn apply_actions(
                             );
                         }
                     }
-                    client
-                        .inner
-                        .bitmap_keys
-                        .entry(surface)
-                        .or_default()
-                        .push(key.clone());
+                    client.visual_revision += 1;
+                    let keys = client.inner.bitmap_keys.entry(surface).or_default();
+                    if !keys.contains(&key) {
+                        keys.push(key.clone());
+                    }
                 }
                 // 观测行（e2e 断言锚点：位图过线 + 缓存命中面）。
                 eprintln!("[rqhost] bitmap `{key}` {w}x{h} slot={slot} cached={cached}");
@@ -1047,6 +1052,7 @@ pub fn adopt_one_with_capabilities(
         ime_applied: None,
         scale: 1.0,
         last_perf_frames: 0,
+        visual_revision: 0,
     };
     client.inner.endpoint.set_supported(capabilities.clone());
     client.inner.surfaces.set_capabilities(capabilities);

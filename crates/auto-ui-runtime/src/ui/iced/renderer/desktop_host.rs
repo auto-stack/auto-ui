@@ -269,6 +269,7 @@ pub(crate) struct DesktopHostState {
     manifest_root: PathBuf,
     registry: Vec<AppRegistryEntry>,
     boot_launched: bool,
+    visible_revisions: Vec<(u64, u64)>,
     shutting_down: bool,
     next_slot: u64,
     generations: BTreeMap<String, u32>,
@@ -352,6 +353,7 @@ impl DesktopHostState {
             manifest_root,
             registry,
             boot_launched: false,
+            visible_revisions: Vec::new(),
             shutting_down: false,
             next_slot: 0,
             generations: BTreeMap::new(),
@@ -396,6 +398,10 @@ impl DesktopHostState {
     fn update(&mut self, msg: DesktopHostMsg) -> Task<DesktopHostMsg> {
         if self.shutting_down {
             return Task::none();
+        }
+        #[cfg(feature = "desktop-rq-present")]
+        if !matches!(msg, DesktopHostMsg::Tick) {
+            iced_wgpu::window::compositor::desktop_redraw(true);
         }
         match msg {
             DesktopHostMsg::WindowOpened(win_id) => {
@@ -526,7 +532,7 @@ impl DesktopHostState {
                 let changed = self.poll_ace_children();
 
                 // 5. Pump attached outproc shell frames + DesktopBus commands.
-                let (should_shutdown, _) = self.pump_shell();
+                let (should_shutdown, shell_changed) = self.pump_shell();
                 if should_shutdown {
                     self.shutting_down = true;
                     self.cleanup_processes();
@@ -535,6 +541,9 @@ impl DesktopHostState {
 
                 // 6. Push updated shell projection + clock when needed.
                 self.sync_shell_projection(changed);
+                let _redraw = self.visible_changes() || shell_changed || changed;
+                #[cfg(feature = "desktop-rq-present")]
+                iced_wgpu::window::compositor::desktop_redraw(_redraw);
             }
         }
         Task::none()
@@ -679,13 +688,13 @@ impl DesktopHostState {
                         ..
                     }) => {
                         if let Some((surf_id, _)) = conn.wid_to_surface.get(&wid).copied() {
+                            any_frame |= conn.surfaces.front(surf_id) != Some(&payload);
                             conn.surfaces.compose(surf_id, slot, payload);
                             let _ = conn.end.send(&ProtocolMsg::Frame(FrameMsg::FrameAck {
                                 wid,
                                 frame_id,
                                 slot,
                             }));
-                            any_frame = true;
                         }
                     }
                     ProtocolMsg::Control(ControlMsg::DesktopBus { record, .. }) => {
@@ -696,6 +705,7 @@ impl DesktopHostState {
             }
         }
         let mut should_shutdown = false;
+        any_frame |= !bus_cmds.is_empty();
         for cmd in bus_cmds {
             match cmd {
                 DesktopBusCmd::Activate(id) => self.launch_or_activate(&id),

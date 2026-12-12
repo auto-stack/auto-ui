@@ -234,6 +234,21 @@ pub async fn new<W: compositor::Window>(
     Compositor::request(settings, Some(compatible_window), shell).await
 }
 
+// A desktop timer advances the broker even when no visible pixels change.
+// Coalesce requests until the next present. A redraw from the OS without
+// a desktop hint always presents, as do unrelated iced applications.
+thread_local! {
+    static DESKTOP_REDRAW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn desktop_redraw(changed: bool) {
+    DESKTOP_REDRAW.with(|hint| hint.set(Some(hint.get().unwrap_or(false) || changed)));
+}
+
+fn take_redraw() -> bool {
+    DESKTOP_REDRAW.with(|hint| hint.take().unwrap_or(true))
+}
+
 /// Presents the given primitives with the given [`Compositor`].
 pub fn present(
     renderer: &mut Renderer,
@@ -242,6 +257,9 @@ pub fn present(
     background_color: Color,
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
+    if !take_redraw() {
+        return Ok(());
+    }
     match surface.get_current_texture() {
         Ok(frame) => {
             let view = &frame
@@ -258,6 +276,16 @@ pub fn present(
             // Present the frame
             on_pre_present();
             frame.present();
+            static METRICS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *METRICS.get_or_init(|| std::env::var_os("AUTO_OS_RQ_METRICS").is_some()) {
+                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let pid = std::process::id();
+                eprintln!("[rq-present] pid={pid} seq={seq}");
+                renderer.engine.queue.on_submitted_work_done(move || {
+                    eprintln!("[rq-complete] pid={pid} seq={seq}");
+                });
+            }
             static FIRST_PRESENT: std::sync::Once = std::sync::Once::new();
             FIRST_PRESENT.call_once(|| {
                 if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
@@ -355,6 +383,7 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
+        DESKTOP_REDRAW.with(|hint| hint.set(None));
         surface.configure(
             &self.engine.device,
             &wgpu::SurfaceConfiguration {

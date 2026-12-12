@@ -17,6 +17,8 @@ pub(super) struct VirtualWindow {
     incoming: Option<mpsc::Receiver<RqClient>>,
     pub(super) client: Option<RqClient>,
     ids: RqIds,
+    replay: std::cell::RefCell<Option<Replay>>,
+    group: cache::Group,
 }
 
 fn workspace(view: Size) -> Rectangle {
@@ -29,6 +31,19 @@ fn workspace(view: Size) -> Rectangle {
 impl Drop for VirtualWindow {
     fn drop(&mut self) {
         // try_wait can observe a process exit before we read transport EOF.
+        if metrics() {
+            eprintln!(
+                "[rq-release] slot={} cached={} bitmap_keys={}",
+                self.slot,
+                self.replay.get_mut().is_some(),
+                self.client.as_ref().map_or(0, |c| c
+                    .inner
+                    .bitmap_keys
+                    .values()
+                    .map(Vec::len)
+                    .sum::<usize>())
+            );
+        }
         if let Some(client) = &mut self.client {
             client.release_bitmaps();
         }
@@ -57,6 +72,8 @@ impl VirtualWindow {
             client: None,
             incoming: None,
             ids: RqIds::for_slot(slot),
+            replay: Default::default(),
+            group: cache::Group::unique(),
         };
         win.fit(view);
         win
@@ -117,6 +134,13 @@ impl VirtualWindow {
         }
     }
 
+    fn accepts_route(&self, slot: u64) -> bool {
+        slot == self.slot
+            && self.client.is_none()
+            && self.incoming.is_none()
+            && self.closing.is_none()
+    }
+
     fn close(&mut self) {
         if self.closing.is_some() {
             return;
@@ -160,7 +184,14 @@ impl VirtualWindow {
         let Some(c) = &mut self.client else {
             return false;
         };
+        let previous = c.frames;
         let (events, alive) = rqhost::pump_client(c, &mut self.ids);
+        if metrics() && c.frames != previous {
+            eprintln!(
+                "[rq-frame] slot={} frames={} rev={}",
+                self.slot, c.frames, c.visual_revision
+            );
+        }
         let mut ended = !alive;
         for event in events {
             match event {
@@ -218,7 +249,7 @@ impl DesktopHostState {
             return;
         };
         let Some(win) = &mut item.window else { return };
-        if win.client.is_some() || win.incoming.is_some() || win.closing.is_some() {
+        if !win.accepts_route(slot) {
             return;
         }
         let app = item.record.app.clone();
@@ -438,6 +469,12 @@ impl DesktopHostState {
 // Our frames have opaque backplates. Only these rectangles may occlude lower
 // content. Shell overlays and shadows must never enter this subtraction.
 fn visible_parts(body: Rectangle, covers: impl Iterator<Item = Rectangle>) -> Vec<Rectangle> {
+    // Opt-in reference path for pixel and submission comparisons on the
+    // same binary. Ignore the override outside the diagnostic session.
+    static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *REFERENCE.get_or_init(|| metrics() && std::env::var_os("AUTO_OS_RQ_NO_CULL").is_some()) {
+        return vec![body];
+    }
     let mut parts = vec![body];
     for cover in covers {
         if parts.is_empty() {
@@ -475,10 +512,37 @@ fn visible_parts(body: Rectangle, covers: impl Iterator<Item = Rectangle>) -> Ve
     parts
 }
 
-use crate::ui::desktop_protocol::message::DisplayList;
+use crate::ui::desktop_protocol::message::{DisplayList, DisplayOp};
+use iced::advanced::graphics::cache::{self, Cached};
+
+type Geometry = <iced::Renderer as iced::advanced::graphics::geometry::Renderer>::Geometry;
+struct Replay {
+    revision: u64,
+    size: Size,
+    scale: f32,
+    layers: Vec<<Geometry as Cached>::Cache>,
+}
+
+fn metrics() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("AUTO_OS_RQ_METRICS").is_some())
+}
+
+fn continuous(list: &DisplayList) -> bool {
+    // Asynchronous network image completion and external scenes can change
+    // independently of the command stream.
+    list.ops.iter().any(|op| match op {
+        DisplayOp::AgeScene(_) => true,
+        DisplayOp::Image { src, .. } => src.starts_with("http://") || src.starts_with("https://"),
+        _ => false,
+    })
+}
+
 use iced::advanced::{layout, renderer, widget::Tree, Layout, Widget};
 
 struct Body<'a> {
+    window: &'a VirtualWindow,
+    revision: u64,
     list: &'a DisplayList,
     parts: Vec<Rectangle>,
     scale: f32,
@@ -507,17 +571,56 @@ impl Widget<DesktopHostMsg, iced::Theme, iced::Renderer> for Body<'_> {
     ) {
         use iced::advanced::{graphics::geometry::Renderer as _, Renderer as _};
         let b = layout.bounds();
+        if self.parts.is_empty() {
+            self.window.replay.borrow_mut().take();
+            return;
+        }
+        let mut replay = self.window.replay.borrow_mut();
+        if replay.as_ref().is_none_or(|r| {
+            r.revision != self.revision
+                || r.size != b.size()
+                || r.scale != self.scale
+                || continuous(self.list)
+        }) {
+            let mut previous = replay
+                .take()
+                .map(|r| r.layers)
+                .unwrap_or_default()
+                .into_iter();
+            let layers = crate::ui::iced::broker_surface::paint_display_list(
+                renderer,
+                self.list,
+                b.size(),
+                self.scale,
+            )
+            .into_iter()
+            .map(|g| g.cache(self.window.group, previous.next()))
+            .collect();
+            *replay = Some(Replay {
+                revision: self.revision,
+                size: b.size(),
+                scale: self.scale,
+                layers,
+            });
+            if metrics() {
+                let pixels: f32 = self.parts.iter().map(|p| p.width * p.height).sum();
+                eprintln!(
+                    "[rq-replay] slot={} rev={} clips={} area={pixels}",
+                    self.window.slot,
+                    self.revision,
+                    self.parts.len()
+                );
+            }
+        }
+        let Some(replay) = replay.as_ref() else {
+            return;
+        };
         for part in &self.parts {
             if let Some(clip) = part.intersection(viewport).and_then(|c| c.intersection(&b)) {
                 renderer.with_layer(clip, |renderer| {
                     renderer.with_translation(iced::Vector::new(b.x, b.y), |renderer| {
-                        for g in crate::ui::iced::broker_surface::paint_display_list(
-                            renderer,
-                            self.list,
-                            b.size(),
-                            self.scale,
-                        ) {
-                            renderer.draw_geometry(g);
+                        for layer in &replay.layers {
+                            renderer.draw_geometry(Geometry::load(layer));
                         }
                     });
                 });
@@ -527,6 +630,39 @@ impl Widget<DesktopHostMsg, iced::Theme, iced::Renderer> for Body<'_> {
 }
 
 impl DesktopHostState {
+    // Called after pumping *all* clients. Only exposed content participates
+    // in scheduling. Moving a cover or restoring a window invalidates through
+    // the input/shell path and replays the latest acknowledged list.
+    pub(super) fn visible_changes(&mut self) -> bool {
+        let mut covers = Vec::new();
+        let mut revisions = Vec::new();
+        let mut dynamic = false;
+        for item in self.spawned.iter().rev() {
+            let Some(w) = &item.window else { continue };
+            if !item.visible() {
+                w.replay.borrow_mut().take();
+                continue;
+            }
+            let body = Rectangle {
+                y: w.rect.y + BAR,
+                height: w.rect.height - BAR,
+                ..w.rect
+            };
+            let exposed = !visible_parts(body, covers.iter().copied()).is_empty();
+            covers.push(w.rect);
+            if !exposed {
+                w.replay.borrow_mut().take();
+                continue;
+            }
+            let client = w.client.as_ref();
+            revisions.push((w.slot, client.map_or(0, |c| c.visual_revision)));
+            dynamic |= client.and_then(rqhost::composed_v2).is_some_and(continuous);
+        }
+        let dirty = revisions != self.visible_revisions;
+        self.visible_revisions = revisions;
+        dynamic || dirty
+    }
+
     pub(super) fn window_layers<'a>(&'a self, layers: &mut Vec<Element<'a, DesktopHostMsg>>) {
         use iced::widget::{column, mouse_area, row, text};
         let visible: Vec<_> = self
@@ -599,6 +735,8 @@ impl DesktopHostState {
             let content: Element<'a, DesktopHostMsg> =
                 if let Some(list) = w.client.as_ref().and_then(rqhost::composed_v2) {
                     Element::new(Body {
+                        window: w,
+                        revision: w.client.as_ref().unwrap().visual_revision,
                         list,
                         parts: visible_parts(body, covers()),
                         scale: self.scale,
@@ -673,6 +811,21 @@ mod tests {
         assert!(visible_parts(r, [r].into_iter()).is_empty());
         assert_eq!(visible_parts(r, std::iter::empty()), vec![r]);
     }
+    #[test]
+    fn stale_routes_never_bind_to_a_reopened_window() {
+        let view = Size::new(1200., 800.);
+        let mut old = VirtualWindow::new(6, view, "012-clock");
+        assert!(old.accepts_route(6));
+        old.close();
+        assert!(!old.accepts_route(6));
+        let mut next = VirtualWindow::new(7, view, "012-clock");
+        assert!(!next.accepts_route(6));
+        assert!(next.accepts_route(7));
+        let (_tx, rx) = mpsc::channel();
+        next.incoming = Some(rx);
+        assert!(!next.accepts_route(7));
+    }
+
     #[test]
     fn resize_keeps_titlebar_and_controls_in_workspace() {
         let view = Size::new(640., 460.);
