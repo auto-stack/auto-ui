@@ -3664,7 +3664,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--steer-sens low|medium|high] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -4247,7 +4247,7 @@ fn mount_session(
     Ok((session, guard))
 }
 
-/// Quantized human-like digital keyboard driver (`W/S/A/D/E`) for full-race self-play verification.
+/// Applies `VehicleHandling::arcade_gt()` to the active vehicle when running a Rally scene.
 fn apply_rally_handling(session: &mut ActiveSession, hud: &HudState) {
     if hud.is_rally() {
         if let ActiveSession::Lighting(scene) = session {
@@ -4935,7 +4935,7 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(test)]
-mod rally_hud_tests {
+mod interaction_tests {
     use super::*;
 
     #[test]

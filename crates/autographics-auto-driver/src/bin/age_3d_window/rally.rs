@@ -1228,6 +1228,7 @@ impl HudState {
     }
 }
 
+/// Quantized human-like digital keyboard driver (`W/S/A/D/E`) for full-race self-play verification.
 pub(super) fn rally_autopilot_keys(
     rally: &RallyHudState,
     tel: &VehicleTelemetry,
