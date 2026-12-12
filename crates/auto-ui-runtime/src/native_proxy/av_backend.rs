@@ -389,6 +389,12 @@ fn strip_stream_declarations(source: &str, routes: &[EndpointContract]) -> Strin
         .filter(|route| route.response == ResponseKind::Stream)
         .filter_map(|route| {
             let decl = route.response_decl.trim().trim_start_matches('~').trim();
+            // ApiExtractor normalizes ~Stream<T> to Future<Stream<T>>.
+            let decl = decl
+                .strip_prefix("Future<")
+                .and_then(|inner| inner.strip_suffix('>'))
+                .map(str::trim)
+                .unwrap_or(decl);
             decl.strip_prefix("Stream<")
                 .and_then(|rest| rest.strip_suffix('>'))
                 .map(|inner| inner.trim().to_string())
