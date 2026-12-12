@@ -551,6 +551,13 @@ impl LightingEnvSession {
         }
         let eye_y_offset = self.camera_eye_y_offset;
         let fov_override = self.camera_fov_override;
+        let lateral_offset = self.camera_lateral_offset;
+        let roll_rad = self.camera_roll_rad;
+        let tp_dist = self.camera_third_person_dist;
+        let tp_offset = self.camera_third_person_offset;
+        let hide_view_space = self.hide_view_space;
+        let dynamic_poses = &self.dynamic_poses;
+        let view_space_poses = &self.view_space_poses;
         let physics = &mut self.physics;
         let current = &self.current;
         let surface = self.surface;
@@ -560,7 +567,8 @@ impl LightingEnvSession {
             let dispatch = |name: &str, args: &[SceneEventArg<'_>], required| {
                 projection.dispatch(&mut events.borrow_mut(), name, args, required)
             };
-            let mut finish = |candidate: &mut ProjectedLightingEnv| {
+            let mut finish = |candidate: &mut ProjectedLightingEnv,
+                              world: Option<&agp::physics3d::PhysicsWorldState>| {
                 candidate.advance_camera_with_overrides(
                     current,
                     input.camera,
@@ -568,6 +576,26 @@ impl LightingEnvSession {
                     eye_y_offset,
                     fov_override,
                 )?;
+                candidate.apply_fps_tactical_camera(
+                    lateral_offset,
+                    roll_rad,
+                    tp_dist,
+                    tp_offset,
+                    hide_view_space,
+                    |origin, dir, range| {
+                        let w = world?;
+                        let skip = 0.36_f32;
+                        if range <= skip {
+                            return None;
+                        }
+                        match w.raycast(origin + dir * skip, dir, range - skip, false) {
+                            Ok(Some(hit)) if hit.body.name != "player" => Some(skip + hit.distance),
+                            _ => None,
+                        }
+                    },
+                );
+                LightingEnvSession::apply_pose_map(dynamic_poses, candidate);
+                LightingEnvSession::apply_view_space_pose_map(view_space_poses, candidate);
                 if let Some(effects) = &mut effects {
                     effects.place_emitters(candidate)?;
                     if let Some(("RaycastDown", args)) = input.pointer {
@@ -651,7 +679,7 @@ impl LightingEnvSession {
                 } else {
                     current.clone()
                 };
-                let uploads = finish(&mut candidate)?;
+                let uploads = finish(&mut candidate, None)?;
                 Ok(((candidate, uploads), elapsed))
             }
         };

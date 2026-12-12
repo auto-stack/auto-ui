@@ -642,6 +642,10 @@ impl InstancedLitBatch {
         self
     }
 
+    pub fn set_view_space(&mut self, view_space: bool) {
+        self.view_space = view_space;
+    }
+
     pub fn with_deformation(mut self, deformation: DeformDraw) -> Self {
         self.deformation = Some(deformation);
         self
