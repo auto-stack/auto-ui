@@ -128,6 +128,8 @@ pub enum LeafKind {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct SpanStyle {
+    fg: Option<(u8, u8, u8)>,
+    bg: Option<(u8, u8, u8)>,
     strong: bool,
     em: bool,
     code: bool,
@@ -194,6 +196,18 @@ fn flatten_inlines(inlines: &[InlineSpan]) -> (String, Vec<MarkInterval>, Vec<Li
                 Mark::Del => style.del = true,
                 Mark::Link | Mark::Image => style.link = true,
                 Mark::Underline => style.underline = true,
+            }
+        }
+        for attr in &s.attrs {
+            let Value::Str(token) = &attr.value else { continue };
+            match (attr.key.as_str(), token.as_str()) {
+                ("fg", "red") => style.fg = Some((180, 35, 53)),
+                ("fg", "green") => style.fg = Some((8, 107, 76)),
+                ("fg", "blue") => style.fg = Some((23, 76, 162)),
+                ("bg", "yellow") => style.bg = Some((255, 238, 153)),
+                ("bg", "pink") => style.bg = Some((255, 213, 225)),
+                ("bg", "blue") => style.bg = Some((207, 232, 255)),
+                _ => (),
             }
         }
         let wiki = attrGetStr(s.attrs.clone(), "wikilink", "");
@@ -924,6 +938,24 @@ impl AutodownEditorCore {
         let mut order = Vec::new();
         dfs_leaf_order(&self.segs.lock().unwrap(), &mut order);
         order
+    }
+
+    /// Reconcile authoritative AutoDown spans after a successful source edit.
+    /// A stale projection must never move colours or links to a different word.
+    pub fn refresh_inline_styles(&self, block: usize, spans: &[InlineSpan]) -> bool {
+        let mut blocks = self.blocks.lock().unwrap();
+        let Some(b) = blocks.get_mut(block) else { return false };
+        if !matches!(b.kind, LeafKind::Heading(_) | LeafKind::Paragraph) {
+            return false;
+        }
+        let (text, intervals, links) = flatten_inlines(spans);
+        if SendEdit::of(b).text() != text {
+            return false;
+        }
+        b.snapshot = text;
+        b.intervals = intervals;
+        b.links = links;
+        true
     }
 
     /// Read the live selection, including a block-local range or collapsed
@@ -3421,7 +3453,15 @@ fn push_styled_pieces(
         // jade 反馈②：行内 code 芯片底色（文字基色不动——vue 轨引擎 CSS
         // `color: var(--ad-fg)` 同语义；mono family 由
         // ensure_code_family_spans 承担，芯片补齐第三轨缺的底色件）。
-        if st.code {
+        if let Some(bg) = st.bg {
+            if let Some(x1) = index_x(run, e) {
+                let h = (size * 1.25).min(line_h);
+                fills.push((
+                    Rect::new(x_origin + x0.min(x1), y_top + (line_h - h) / 2., (x1 - x0).abs(), h),
+                    rgb8(bg),
+                ));
+            }
+        } else if st.code {
             if let Some(x1) = index_x(run, e) {
                 let (cr, cg, cb, ca) = autodown_blocks::inline_code_bg_rgba();
                 let pad_x = 4.0;
@@ -3443,6 +3483,7 @@ fn push_styled_pieces(
             }
         }
         let color = match color {
+            _ if st.fg.is_some() => rgb8(st.fg.unwrap()),
             Some(c) => Rgba {
                 r: c.r() as f32 / 255.0,
                 g: c.g() as f32 / 255.0,
@@ -7549,6 +7590,26 @@ $callout(type: \"info\", title: \"B\") {
         assert_eq!(c.emit_document(), "原文。新");
         ctrl(c, 'z');
         assert_eq!(c.emit_document(), "原文。");
+    }
+
+    #[test]
+    fn palette_runs_and_fills_follow_exact_live_text() {
+        let c = core_for("palette-live", "前==**研究**=={fg=red bg=yellow}后");
+        let frame = run_fs(|fs| c.render_frame(fs, 600., WHITE, None));
+        let red = rgb8((180, 35, 53));
+        let yellow = rgb8((255, 238, 153));
+        assert!(frame.list.runs.iter().any(|r| r.text == "研究" && r.color == red && r.bold));
+        assert!(frame.list.fills.iter().any(|(_, color)| *color == yellow));
+        assert!(!frame.list.runs.iter().any(|r| r.text == "前" && r.color == red));
+        let stale = autodown_core::markdown_parser::parse_blocks("==错=={fg=blue}", true);
+        assert!(!c.refresh_inline_styles(0, &stale.children[0].inlines));
+        assert!(c.focus_text_range(0, 3, 3));
+        let live = autodown_core::markdown_parser::parse_blocks("前==研究=={fg=green}后", true);
+        assert!(c.refresh_inline_styles(0, &live.children[0].inlines));
+        let frame = run_fs(|fs| c.render_frame(fs, 600., WHITE, None));
+        assert!(frame.list.runs.iter().any(|r| r.text == "研究" && r.color == rgb8((8, 107, 76))));
+        assert!(!frame.list.fills.iter().any(|(_, color)| *color == yellow));
+        assert_eq!(c.text_selection().unwrap().0.offset, 3);
     }
 
     #[test]
