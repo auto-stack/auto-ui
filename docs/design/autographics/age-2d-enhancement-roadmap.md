@@ -102,11 +102,11 @@
 | **W2D-1B** | [PLAN-198](../../plans/archive/198-age-w2d-1b-autobump-elevation-rapier2d-and-window2d.md)（`AutoBump` + 2.5D 高度/跳跃轴 + `rapier2d` + `age-2d-window`） | [PLAN-056](../../../../age-examples/docs/plans/archived/056-age-w2d-1b-autobump-jump-physics-and-windrest-upgrade.md)（物理跳跃示例 + 《风栖桃源》接入） | **已交付归档** |
 | **W2D-2A** | [PLAN-201](../../plans/archive/201-age-w2d-2a-sprite-fx-lighting-particles-camera2d-and-paperdoll.md)（Sprite 进阶 + 2D 光影/粒子 + `Camera2D` + 纸娃娃/`AnimNotify`） | [PLAN-059](../../../../age-examples/docs/plans/archived/059-age-w2d-2a-lighting-particles-paperdoll-examples-and-windrest-upgrade.md)（光影粒子/纸娃娃示例 + 《风栖桃源》氛围动画升级） | **已交付归档** |
 | **W2D-2B** | [PLAN-202](../../plans/archive/202-age-w2d-2b-astar-inventory-clock-schedule-save-v2-and-hud.md)（`AStarGrid2D` + 背包/制作/日程/Warp/Save v2 + AutoUI HUD） | [PLAN-060](../../../../age-examples/docs/plans/archived/060-age-w2d-2b-astar-inventory-examples-and-windrest-day-cycle.md)（寻路日程/背包制作示例 + 《风栖桃源》完整一天循环） | **已交付归档** |
-| **W2D-3A** | **`PLAN-204`**（`age-2d-studio` TileSet & TileMap 编辑器） | **`PLAN-062`**（编辑器闭环回归） | **实施中** |
-| **W2D-3B** | 拟动态取号（`age-2d-studio` 精灵动画编辑器 + AI 提示词动画生成） | — | 待 W2D-3A 归档后立项 |
+| **W2D-3A** | [PLAN-204](../../plans/archive/204-age-w2d-3a-studio2d-tileset-and-tilemap-editor.md)（`age-2d-studio` TileSet & TileMap 编辑器） | [PLAN-062](../../../../age-examples/docs/plans/archived/062-age-w2d-3a-studio-authoring-roundtrip-gate.md)（编辑器闭环回归） | **已交付归档** |
+| **W2D-3B** | 拟动态取号（`age-2d-studio` 精灵动画编辑器 + AI 提示词动画生成） | 拟动态取号 | **下一批次** |
 | **W2D-4** | 拟动态取号（AV/AC/A2R 三端对齐 + 大地图 60fps 门禁） | 拟动态取号（《风栖桃源》完全体收官） | 待 Wave 2D-3 归档后立项 |
 
 ### 5.2 执行纪律
-1. **串行打透原则**：同一时间仅激活当前小波 Plan（`W2D-1A`、`W2D-1B`、`W2D-2A`、`W2D-2B` 已交付归档；下一步启动 `W2D-3A`），通过独立复审、真机/无头门禁与归档清理后再动态取下一批无冲突 Plan 号。
+1. **串行打透原则**：同一时间仅激活当前小波 Plan（`W2D-1A`、`W2D-1B`、`W2D-2A`、`W2D-2B`、`W2D-3A` 已交付归档；下一步启动 `W2D-3B`），通过独立复审、真机/无头门禁与归档清理后再动态取下一批无冲突 Plan 号。
 2. **双仓工作流**：代码改造均在独立 `.worktree/plan-<NNN>`（或 `.wt/plan-<NNN>`）中实施；严格保护既有 M2 `TileMap v1` 与 `games/farming` 回归基线不被破坏。
 3. **离线合规与零参数体验**：`windrest-haven` 所有像素图集、音效与字体资产均须登记完整许可（`LICENSE.txt`）并保持完全离线可运行，延续零参数 `.exe` 直启体验。
