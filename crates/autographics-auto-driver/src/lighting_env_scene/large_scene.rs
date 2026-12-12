@@ -20,7 +20,7 @@ use agp::render3d::culling::{BatchedLodSpec, BatchedLodState, BatchedLodStats};
 use agp::render3d::lighting_env::PointLightDef;
 use agp::render3d::raycast::ScreenRay;
 use agp::render3d::terrain::{TerrainMesh, TerrainSpec, TerrainStats};
-use agp::render3d::voxel::{VoxelChunk, VoxelChunkSpec, VoxelMeshStats, VoxelPreset};
+use agp::render3d::voxel::{VoxelChunk, VoxelChunkSpec, VoxelHit, VoxelMeshStats, VoxelPreset};
 use glam::{Mat4, Vec3};
 use serde::Serialize;
 
@@ -407,6 +407,51 @@ impl LargeSceneState {
             .values()
             .next()
             .map(|t| t.sample_world_height(x, z))
+    }
+
+    fn find_voxel(&self, chunk_id: &str) -> Option<&VoxelChunk> {
+        if chunk_id.is_empty() {
+            self.voxels.values().next()
+        } else {
+            self.voxels.get(chunk_id)
+        }
+    }
+
+    pub(super) fn raycast_voxel(
+        &self,
+        chunk_id: &str,
+        origin: Vec3,
+        dir: Vec3,
+        near: f32,
+        far: f32,
+    ) -> Option<VoxelHit> {
+        self.find_voxel(chunk_id)
+            .and_then(|chunk| chunk.raycast(origin, dir, near, far))
+    }
+
+    pub(super) fn set_voxel(
+        &mut self,
+        chunk_id: &str,
+        x: u32,
+        y: u32,
+        z: u32,
+        block: u8,
+    ) -> Result<bool, String> {
+        let chunk = if chunk_id.is_empty() {
+            self.voxels.values_mut().next()
+        } else {
+            self.voxels.get_mut(chunk_id)
+        }
+        .ok_or_else(|| format!("large_scene.voxel: unknown voxelChunk3d {chunk_id:?}"))?;
+        chunk.set_voxel(x, y, z, block).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn voxel_stats(&self, chunk_id: &str) -> Option<VoxelMeshStats> {
+        self.find_voxel(chunk_id).map(|c| c.stats.clone())
+    }
+
+    pub(super) fn voxel_spec(&self, chunk_id: &str) -> Option<VoxelChunkSpec> {
+        self.find_voxel(chunk_id).map(|c| c.spec.clone())
     }
 }
 

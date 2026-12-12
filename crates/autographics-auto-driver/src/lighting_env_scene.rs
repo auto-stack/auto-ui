@@ -173,6 +173,7 @@ pub struct LightingEnvSession {
     wave3: Option<Wave3State>,
     dynamic_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
     follow_target_override: Option<Vec3>,
+    night_factor: f32,
 }
 
 impl PreparedLightingEnv {
@@ -599,6 +600,7 @@ impl PreparedLightingEnv {
             wave3: None,
             dynamic_poses: BTreeMap::new(),
             follow_target_override: None,
+            night_factor: 0.0,
         })
     }
 }
@@ -615,6 +617,61 @@ impl LightingEnvSession {
 
     pub fn set_follow_target(&mut self, target: Option<Vec3>) {
         self.follow_target_override = target;
+    }
+
+    pub fn set_night_factor(&mut self, factor: f32) {
+        self.night_factor = factor.clamp(0.0, 1.0);
+    }
+
+    pub fn raycast_voxel(
+        &self,
+        chunk_id: &str,
+        origin: Vec3,
+        dir: Vec3,
+        near: f32,
+        far: f32,
+    ) -> Option<agp::render3d::voxel::VoxelHit> {
+        let ls = self
+            .wave3
+            .as_ref()
+            .map(|w| &w.large_scene)
+            .or(self.large_scene.as_ref())?;
+        ls.raycast_voxel(chunk_id, origin, dir, near, far)
+    }
+
+    pub fn set_voxel(
+        &mut self,
+        chunk_id: &str,
+        x: u32,
+        y: u32,
+        z: u32,
+        block: u8,
+    ) -> Result<bool, String> {
+        if let Some(w3) = &mut self.wave3 {
+            w3.large_scene.set_voxel(chunk_id, x, y, z, block)
+        } else if let Some(ls) = &mut self.large_scene {
+            ls.set_voxel(chunk_id, x, y, z, block)
+        } else {
+            Err("set_voxel: no active voxel scene".into())
+        }
+    }
+
+    pub fn voxel_stats(&self, chunk_id: &str) -> Option<agp::render3d::voxel::VoxelMeshStats> {
+        let ls = self
+            .wave3
+            .as_ref()
+            .map(|w| &w.large_scene)
+            .or(self.large_scene.as_ref())?;
+        ls.voxel_stats(chunk_id)
+    }
+
+    pub fn voxel_spec(&self, chunk_id: &str) -> Option<agp::render3d::voxel::VoxelChunkSpec> {
+        let ls = self
+            .wave3
+            .as_ref()
+            .map(|w| &w.large_scene)
+            .or(self.large_scene.as_ref())?;
+        ls.voxel_spec(chunk_id)
     }
 
     pub fn terrain_height_at(&self, x: f32, z: f32) -> Option<f32> {
