@@ -672,13 +672,33 @@ where
             // PLAN-063 T-03：事件路径同接 OS 桥剪贴板（与 drive_and_draw
             // 同面——Ctrl+V 粘贴在 KeyPressed 事件轮内读 OS 剪贴板）。
             let mut clipboard = OsClipboard;
-            let _ = ui.update(
+            let (_, statuses) = ui.update(
                 events,
                 self.cursor,
                 &mut renderer,
                 &mut clipboard,
                 &mut messages,
             );
+            // Match the standalone keyboard subscription. A focused widget owns
+            // captured input, including the arrows used by text editors.
+            for (event, status) in events.iter().zip(statuses) {
+                if status == iced::event::Status::Captured {
+                    continue;
+                }
+                if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    ..
+                }) = event
+                {
+                    if let Some(msg) =
+                        crate::ui::iced::renderer::component_shortcut_key(key.clone(), *modifiers)
+                            .and_then(|name| self.component.key_message(&name))
+                    {
+                        messages.push(msg);
+                    }
+                }
+            }
             // 截获面不在事件路径：iced_winit 只在 RedrawRequested 处理臂
             // 消费 input_method/mouse_interaction（lib.rs:940-970）——事件
             // 轮的 shell 态是瞬态 Disabled（text_input 仅在 Redraw 臂请求
@@ -2962,6 +2982,38 @@ mod tests {
         });
         source.on_input(&InputMsg::CharTyped { wid: 1, ch: 'x' });
         assert_eq!(source.component().0, "x");
+    }
+
+    #[test]
+    fn native_headless_dispatches_only_bound_shortcuts_once() {
+        use crate::ui::desktop_protocol::{endpoint::FrameSource, message::InputMsg};
+        use crate::ui::view::View;
+
+        #[derive(Debug)]
+        struct Count(i32);
+        impl Component for Count {
+            type Msg = i32;
+            fn on(&mut self, msg: i32) {
+                self.0 += msg;
+            }
+            fn view(&self) -> View<i32> {
+                View::text(self.0.to_string())
+            }
+            fn key_message(&self, name: &str) -> Option<i32> {
+                (name == "ArrowUp").then_some(1)
+            }
+        }
+        let mut source = HeadlessFrameSource::new(Count(0), 320.0, 200.0);
+        let revision = source.revision();
+        for (key, count) in [(40, 0), (38, 1), (38, 2), (13, 2)] {
+            source.on_input(&InputMsg::KeyPressed {
+                wid: 1,
+                key,
+                modifiers: 0,
+            });
+            assert_eq!(source.surface.component.0, count);
+            assert_eq!(source.revision(), revision + count as u64);
+        }
     }
 
     #[test]

@@ -1194,7 +1194,7 @@ pub use subscriptions::{
     host_exit_generation, host_exit_window_begin, inject_shell_event, request_host_exit,
 };
 pub(crate) use devtools::column_layer_partition;
-pub(crate) use devtools::track_input_text;
+pub(crate) use devtools::{component_shortcut_key, track_input_text};
 pub(crate) use media::{load_image_bytes, lucide_svg_doc_with};
 pub use media::shadcn_theme;
 pub use devtools::run_app_with_theme;
