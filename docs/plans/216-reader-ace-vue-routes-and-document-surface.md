@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-216
-status: drafting
+status: executing
 feature_name: reader-ace-vue-routes-and-document-surface
 author: [codex]
 created_at: 2026-12-13
 updated_at: 2026-12-13
 plan_revision: 1
-current_step: 0
+current_step: 2
 total_steps: 5
 depends_on: []
 affects: [auto-ui, auto-reader]
@@ -75,10 +75,10 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 
 ## 8. 执行步骤
 
-拟使用 C:/Users/zhaop/.codex/worktrees/reader-216/auto-ui，分支 codex/reader-216。共享计划留主检出。独立输出 D:/autostack/plan-artifacts/plan-216/。有任务跟踪器时按以下编号登记。
+使用 C:/Users/zhaop/.codex/worktrees/reader-216/auto-ui，分支 codex/reader-216。共享计划留主检出。独立输出 D:/autostack/plan-artifacts/plan-216/。有任务跟踪器时按以下编号登记。
 
-- [ ] T-00 work，无依赖。固定工具与消费提交，在 vue.rs 和 ace_route.rs 上用 V1～3 分离首错、核现有可用实现、冻结责任和实际复现，记录 AC-01～03 基线。
-- [ ] T-01 work，依赖 T-00。修复路由页实际依赖闭包和 Store 作用域，补 V2 与 SD-01，验 AC-02。
+- [x] T-00 work，无依赖。固定工具与消费提交，在 vue.rs 和 ace_route.rs 上用 V1～3 分离首错、核现有可用实现、冻结责任和实际复现，记录 AC-01～03 基线。
+- [x] T-01 work，依赖 T-00。修复路由页实际依赖闭包和 Store 作用域，补 V2 与 SD-01，验 AC-02。
 - [ ] T-02 work，依赖 T-00、01 及已确认的接口。接通受检端口与资源，补 V1、V3 和 SD-02，复跑 V2，验 AC-01～03。
 - [ ] T-03 review，依赖 T-02。冻结实施写入，独立复演 V1～3 并绑定提交，验 AC-04。
 - [ ] T-04 merge，依赖 T-03 通过。交付、归档、核对合同和消费回执，验 AC-05。
@@ -87,6 +87,20 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 
 2026-12-13 · stage: new · PLAN-216 r1 · outcome: pass · next: work T-00。起草证据为 Reader 的 D:/autostack/plan-artifacts/plan-012/continue-012/vue/auto-reader/gen/front/vue/src/pages/ace-route-error-{0..3}.vue。历史命令 `auto run -r vue --server vm -B 17927 -F 17926` 仅取生成结果，工具 SHA-256 为 1cd45d0571e8eced87fc5da728b79563781d63f6a7fbf54c395e0f2b6bff622e。尚无当前 AutoUI 重建、产品通过、独立复审或交付结论。
 
+### 2026-12-13 · stage: work · r1 · outcome: blocked · 2/5
+
+工作树与分支见 §8，基线 7eaa00c2。依赖为同级 git archive 的 AutoLang aced76190406ae5f4eaa9315837efdbaf908065f、AutoWeb 9d263973a289f36bfa5b4588db818fd4b1ad1055 和 AutoDown 84f67df7be8546eaece576146506f46a5fa128b2，取材分别 24.926、0.408、3.066 s。只跑定向用例，无统一队列等待。目录 D:/autostack/plan-artifacts/plan-216/。Reader 只读消费提交 d3f9d579ff632b04fd7ef2974759bb348b45b3dc，复制 pac.at、src、vendor 和同级 Notes 组件。浏览器离线依赖 pnpm install --offline --ignore-scripts --config.node-linker=hoisted，17.118 s。
+
+**T-00。** cargo build --offline --locked -j 4 -p auto-ui-tools --bin auto-ui-tool --features ace-vue，518.380 s。工具 9110d5812cf7919b31c3cae64b6c99c25936eece10fc5ad935ef5b717a4e5f8e。case.py 通过 gen-vue 生成普通三页成功 0.9869 s；Store 显式与别名的设置页均失败 0.6349、0.8074 s；孤立 Store 正确拒绝 0.1838 s；本地函数、转发 TS、缺实现均误报 use.web，0.4524、0.4699、0.4386 s。首次完整生成准备 50 s 超时，独立重做 149.396 s 退出 0，四页均为 §4 所述错误。V1 最小实参、负控与接口责任见 [AutoLang PLAN-1350 §9](../../../auto-lang/docs/plans/1350-checked-vue-web-function-bindings.md)。受检组件路径只识别已登记的挂起操作。绑定 ES 导出及 Promise 返回需要可复用的受检接口，不能用 VM 空函数替代。
+
+**T-01、V2、AC-02。** 7922a19a03e4df71257c4a16964bc0b5e3c3aa1e 按壳已绑定的独立 Store 模块及投影后的导入保留消费者，设置页不再带无关 Store。显式、别名恢复，孤立仍拒绝，0.6539、0.6293、0.1541 s。受检 VueProject 复核 17.165 s 暴露字符串 Init 错误，再用完整 widget 转移后 37.728 s 产出 settings.vue。浏览器宿主接存储前改字号仅当前页可见，刷新验证失败。接通后最小三页 Vite 打包 2.416 s，static3.py 真实按钮计数 0→1→2，进入设置改大字号并返回仍为 2，设置页刷新仍为 large，1.763895 s。此前开发服务器和隔离冷启动超时 56.003、9.712、40.049 s，切预构建静态发布件实测。首轮准备 59.914 s，124 与新增测试 3+2 通过，18.914 s。后续准备 43.683 s，三项 1.81 s。一次并发链接磁盘空间不足 33.768 s，改 -j 1 和系统临时目录，5.991 s 成功，3+3 通过 20.674 s。
+
+**实际入口的后续故障。** Reader 生成 100.168 s、打包 1.946 s，首测静态服务缺 /api/books，4.592 s，接真实服务仍报 ace.widget.http: invalid request，8.220 s。定位到 crates/a2x-ts/src/lower/mod.rs 发出带 method GET 的文本请求，checked_widget_view.js 只接收字符串 GET。1fef4facd73722f45eea2653c3052c7a2a215a2c 补上文本 GET 和同型 PATCH，写请求保持不可重试。初次准备 40.420 s，回归 33.563 s，新夹具模型字段发生语法拒绝。改为明确的 report_text 字段并保留实际 GET 和 PATCH。http-check.py 通过同源 HTTP 服务独立读回 GET 无请求体、PATCH 为 patch-body，浏览器显示 observed→updated，1.252974 s。
+
+**最终复验。** §6 命令 -j 1，准备 4.396 s、运行 17.989 s。原 124 为 3/3、15.64 s，216 为 4/4、1.47 s，逐例另测含进程退出依次为共享及增量 0.787122 s、字符串 0.611993 s、孤立 0.130158 s、HTTP 0.655229 s。工具 SHA-256 fb99de7a829bc007d84cfec5e75ccc0f1ecd7bb56dd79b53fcdb2df0a56cf095。Reader 全量 gen-vue 113.379 s，vite build 2.028 s。settings-http.py 将 /api 转发到隔离 Reader 生成服务 9577b421…，访问 /#/settings，实际点 A Large、Compact，读 localStorage 的 br-font-size 与 br-line-height 后刷新，两个选中样式都保留，零页面异常，含清理 1.799637 s。reader-settings.png SHA-256 22679215970ce99562794b3f3ac739b762241700112b40694ebb47ede302f1fd。测试服务转发只作独立验证。其余三个页面仍为 source.use-rs.syntax，构建成功不能计 V3 通过。
+
+**接续。** T-02、AC-01/03 待 1350 确认接口，AutoUI 仍需完成本地端口解析、依赖与资源更新、受检调用、错误隔离、四页产品、旧格式和桌面复验。AC-04/05 未执行。仅实施分支，未发布。
+
 ## 10. 待澄清事项
 
-AutoUI T-00 需以最小调用证实受检外部绑定可用性。若需改语言接口，给出精确输入、错误与对照，转实际 owner。Reader 的解除条件是获得可重建提交并复验真实路由，不取决于计划编号。
+AutoLang PLAN-1350 负责核实并提供受检调用接口，AutoUI T-02 消费。Reader 的解除条件是获得可重建提交并复验真实路由，不取决于计划编号。
