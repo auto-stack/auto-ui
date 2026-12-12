@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-187
-status: executing
+status: archived
 feature_name: AGE W3-2 GPU Compute 粒子与受控自定义 WGSL 材质
 author: [Antigravity]
 created_at: 2026-12-12
 updated_at: 2026-12-12
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: [auto-ui/PLAN-186]
 supersedes_spec_components: []
