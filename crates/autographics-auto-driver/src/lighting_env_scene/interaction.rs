@@ -196,6 +196,41 @@ impl ProjectedLightingEnv {
         self.place_view_space();
         Ok(())
     }
+
+    pub(super) fn apply_ots_spring_arm(
+        &mut self,
+        ots_offset: Vec3,
+        distance_override: Option<f32>,
+        floor_y: Option<f32>,
+        terrain_clearance: f32,
+    ) {
+        let fwd = (self.camera.target - self.camera.eye).normalize_or_zero();
+        if fwd.length_squared() < 0.01 {
+            return;
+        }
+        let right = fwd.cross(self.camera.up).normalize_or_zero();
+        let cam_up = right.cross(fwd);
+        if let Some(dist) = distance_override {
+            self.camera.eye = self.camera.target - fwd * dist;
+        }
+        if ots_offset != Vec3::ZERO {
+            let shift = right * ots_offset.x + cam_up * ots_offset.y;
+            self.camera.eye += shift;
+            self.camera.target += shift;
+        }
+        if terrain_clearance > 0.0 {
+            if let Some(fy) = floor_y {
+                let min_eye_y = fy + terrain_clearance;
+                if self.camera.eye.y < min_eye_y {
+                    self.camera.eye.y = min_eye_y;
+                }
+            }
+        }
+        self.view_proj = self.camera.view_proj();
+        self.frame.eye_pos = self.camera.eye;
+        self.frame.camera_vp = Some(self.view_proj);
+        self.place_view_space();
+    }
 }
 
 impl LightingEnvSession {

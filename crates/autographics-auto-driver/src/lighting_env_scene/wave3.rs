@@ -530,6 +530,11 @@ impl LightingEnvSession {
         let follow_target = self.follow_target_override;
         let dynamic_poses = &self.dynamic_poses;
         let night_factor = self.night_factor;
+        let fov_override = self.camera_fov_override;
+        let eye_y_offset = self.camera_eye_y_offset;
+        let ots_offset = self.camera_ots_offset;
+        let distance_override = self.camera_distance_override;
+        let terrain_clearance = self.camera_terrain_clearance;
 
         let mut dispatch_slot = dispatch;
         let mut operation = |writer: &mut EventWriter<'_>| {
@@ -553,7 +558,24 @@ impl LightingEnvSession {
             if let Some(target) = follow_target {
                 candidate.camera_target = target;
             }
-            candidate.advance_camera(current, input, seconds)?;
+            candidate.advance_camera_with_overrides(
+                current,
+                input,
+                seconds,
+                eye_y_offset,
+                fov_override,
+            )?;
+            if ots_offset != Vec3::ZERO || distance_override.is_some() || terrain_clearance > 0.0 {
+                let floor_y = w3
+                    .large_scene
+                    .terrain_height_at(candidate.camera.eye.x, candidate.camera.eye.z);
+                candidate.apply_ots_spring_arm(
+                    ots_offset,
+                    distance_override,
+                    floor_y,
+                    terrain_clearance,
+                );
+            }
             w3.synchronize(&mut candidate, elapsed, seconds, pixels)?;
             w3.apply_night_mood(&mut candidate, night_factor);
             LightingEnvSession::apply_pose_map(dynamic_poses, &mut candidate);
