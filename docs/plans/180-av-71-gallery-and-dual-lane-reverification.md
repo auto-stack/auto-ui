@@ -4,7 +4,7 @@ status: executing               # drafting → executing → execution_done → 
 feature_name: av-71-gallery-and-dual-lane-reverification
 author: []
 created_at: 2026-12-10
-updated_at: 2026-12-12
+updated_at: 2026-12-13
 plan_revision: 1
 depends_on:
   - archived/172-av-backend-and-40-demos-closure
@@ -94,6 +94,12 @@ total_steps: 4
 - widgets-gallery r5 独立数据、OpenGL、同版工具，首窗 8.165s，首屏 11.334s。已核验 组件标题、70 Widgets、搜索与导航。主进程退出 0、子进程自行结束、残留 0。PNG SHA-256 `a7eef3e06c859ce63a7d08e19bf2f935c5133ed1c897d69464eb3c75c630ac7f`。
 - ui-gallery r4 独立数据、OpenGL、同版工具，首窗 27.995s，首屏 31.064s。已核验 示例列表、002-counter 的嵌入视口和计数器。主进程退出 0、子进程自行结束、残留 0。PNG SHA-256 `a9df8f35985a058fcd36bdfca49ead3f8d08b74eccbeafd4fa6e8767e10c20b1`。
 - 冻结提交的 AutoOS 工作树执行 `python -B scripts/tests/test_v_neg_and_ba01.py --candidate-dir <v12/install> --json-out <证据根>/negative1.json`，5/5。A2R 的 verify_repos 和 app_inputs 通过全部 28 个入口预检。T-03、T-04 仍在执行，Vue 金样按同一文件的新路径复核。
+
+### 7.2 2026-12-13 · 双轨复验进展
+
+- 取得用户确认，159 原始留存已缺失。仅用归档列明的 67 项出窗和 4 项失败分别对账，逐项留空 159 图片与耗时，明确资料缺失。155 留存图按原 CSV 核 SHA-256，展示 155 和本轮实拍。index.html、report.md、results.csv、verification.json 由证据根 report.py 生成。
+- A2R 对账 28/28。AutoOS 冻结工作树执行 python -B scripts/tests/audit_a2r_apps.py，候选为 v12/install，显式 repo-pins.json、app-pins.json、host-commit 4b9448dd11a3f8770720bfa902e373d018bfc1c6，原 240s 上限。audit1 17/28，未通过项含隔离档 sccache、JadeEdit 工作区超限和设置冷编译超时。后续仅用 --only 补缺，隔离中文工作区、清空 RUSTC_WRAPPER，audit2 2/2、audit3 6/9、audit4 2/3、audit5 1/1。Tetris 冷编译超时重放 26.404s，日历零帧重放 42.926s，Notes 两次冷编译超时后 156.955s。每轮结束 input_readback=verified，三工具相同，五份 report.json 的 SHA256 前十二位依次为 405431080878、0f18e9638888、34929a6c6587、3ad3f2257740、e2d23f03cbca。未把 AutoScape 计入 A2R。
+- AV 示例首屏 40/40 已核图，均按公开 auto run -r av。增量 5c185baa 仅动 6 个示例，原始 SHA 与修复 SHA 逐文件核对，见 demo-delta.json。Notes 修复搜索和数组所有权、Reader 修正标题类型、Database 对可选整数做显式回退。Chat、RealWorld 与 File Manager 使用现有 desktop_api 选择 AV 桌面后端，保留 Web 端 Rust。Chat 保留原 GET /api/stream，以 Stream<ChatEvent> 声明避免被解释成 Future<Stream<ChatEvent>>，r7 首屏可见联系人与对话。App 中 AutoGet 按原测试脚本构建和启动独立下载服务，回环 4247、PID 9376、服务 SHA256 dc789bed60b26d689e8a63c494d4065e7b876daab09757ed0ba4e4130430bfb9，r6 9.059s 无错误条，关闭后按夹具终止服务并核 PID 回收。设置后端冷编译两次超过 540s，相册首屏存在扫描错误，均未计通过。
 
 ## 8. 复审记录
 
