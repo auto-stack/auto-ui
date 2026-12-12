@@ -35,6 +35,14 @@
 | [PLAN-177](archive/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | AGE W2-3 3D Billboard 粒子系统与 glTF 骨骼蒙皮/变形目标 AV 扩展（协同 [age-examples/PLAN-042](../../../age-examples/docs/plans/archived/042-age-w2-3-threejs-particles-and-skinning-examples.md)） | archived, 10/10 |
 | [PLAN-178](archive/178-age-w2-ac-a2r-three-backend-parity.md) | AGE Wave 2 收口门（一）：W2-1..W2-3 AC / A2R 三端对齐与会话输入扩展（协同 [age-examples/PLAN-043](../../../age-examples/docs/plans/043-age-w2-closing-gate-track-b-and-three-backend.md)） | archived, 10/10 |
 
+## AGE 3D 旗舰 Demo 可玩化攻坚（路线 A，2026-12-12）
+
+依据 [AGE 3D 旗舰示例可玩化攻坚路线图（Route A）](../design/autographics/age-3d-flagship-playability-overhaul.md)，逐个打透四阶段旗舰切片；3DGS 专项路线已记录于 [age-3dgs-production-roadmap.md](../design/autographics/age-3dgs-production-roadmap.md)（暂缓立项）。
+
+| 计划 | 主题 | 状态 |
+|---|---|---|
+| [PLAN-191](191-age-f1-rally-vehicle-hud-and-audio-runtime.md) | AGE F1 赛车可玩化引擎底座：漂移/氮气物理与复位、模块化 2D Rally HUD、多通道 `kira` 游戏音频与 `Wave3` Profile 宿主（协同 [age-examples/PLAN-049](../../../age-examples/docs/plans/049-age-f1-prism-coast-rally-playable-overhaul.md)） | drafting, 0/8 |
+
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
 | 计划 | 主题 | 状态 |

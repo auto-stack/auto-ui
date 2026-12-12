@@ -1,6 +1,6 @@
 # AGE 后 M2 3D 能力增强路线图（Three.js 能力对标与示例复刻）
 
-> **2026-12-12 · Wave 1 & Wave 2 里程碑已交付归档；Wave 3 协同实施计划（`PLAN-186..190` / `PLAN-044..048`）已立项进入分阶段执行**。总体架构依据见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md)，轨道 B 旗舰示例游戏的四阶段品类选型与演进规划见 [AGE 3D 旗舰示例游戏演进路线图](age-3d-flagship-games-roadmap.md)。本路线以 **“每一波能力切片 + 对应 Three.js 官方示例复刻 + 社区 AI 生成 3D 游戏综合复刻”** 驱动迭代，优先补足 AI 无需重型美术管线即可写出高质量 3D 游戏与交互应用的关键能力。
+> **2026-12-12 · Wave 1–3 已全部交付归档（三波路线收官）**。后继演进拆分为两条新路线：[AGE 3D 旗舰示例可玩化攻坚路线图（Route A，当前优先）](age-3d-flagship-playability-overhaul.md) 与 [AGE 3DGS 生产级增强路线图（Route B，已记录暂缓）](age-3dgs-production-roadmap.md)。总体架构依据见 [AGE 后 M2 3D 架构设计](age-3d-threejs-wgpu-architecture.md)，轨道 B 旗舰示例游戏的四阶段品类选型与演进规划见 [AGE 3D 旗舰示例游戏演进路线图](age-3d-flagship-games-roadmap.md)。本路线以 **“每一波能力切片 + 对应 Three.js 官方示例复刻 + 社区 AI 生成 3D 游戏综合复刻”** 驱动迭代，优先补足 AI 无需重型美术管线即可写出高质量 3D 游戏与交互应用的关键能力。
 
 ## 1. 起点基线（AGE M2-ready）
 
