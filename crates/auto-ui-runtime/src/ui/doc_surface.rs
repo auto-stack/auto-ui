@@ -325,6 +325,23 @@ fn surfaces() -> &'static Mutex<HashMap<String, SurfaceMeta>> {
     SURFACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(feature = "ace-bridge")]
+type SurfaceBackend = std::sync::Weak<crate::native_proxy::FileBackendSession>;
+
+#[cfg(feature = "ace-bridge")]
+thread_local! {
+    static BACKENDS: std::cell::RefCell<HashMap<String, SurfaceBackend>> = Default::default();
+}
+
+#[cfg(feature = "ace-bridge")]
+pub(crate) fn bind_backend(key: &str, backend: SurfaceBackend) {
+    BACKENDS.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        entries.retain(|_, value| value.strong_count() != 0);
+        entries.insert(key.to_string(), backend);
+    });
+}
+
 fn debug_enabled() -> bool {
     std::env::var("AUTO_DOC_SURFACE_DEBUG").as_deref() == Ok("1")
 }
@@ -394,7 +411,11 @@ impl DocSurfaceState {
             }
         });
         if last {
-            hide_surface(&key);
+            if key.starts_with("package/") {
+                release_surface(&key);
+            } else {
+                hide_surface(&key);
+            }
         }
     }
 }
@@ -521,9 +542,19 @@ pub fn sync_surface(key: &str, url: &str, bounds: &Rectangle) {
     let has_webview = WEBVIEWS.with(|w| w.borrow_mut().contains_key(key));
     if !has_webview || s.hwnd != popup {
         let popup_handle = RawHwndHost(popup);
-        let built = wry::WebViewBuilder::new()
-            .with_url(url)
-            .build_as_child(&popup_handle);
+        let builder = wry::WebViewBuilder::new();
+        #[cfg(feature = "ace-bridge")]
+        let builder = if let Some(backend) = BACKENDS.with(|entries| entries.borrow().get(key).cloned()) {
+            builder.with_custom_protocol("autodoc".into(), move |_, request| {
+                backend.upgrade()
+                    .and_then(|session| session.document_response(request))
+                    .unwrap_or_else(|| wry::http::Response::builder().status(403)
+                        .body(std::borrow::Cow::Owned(Vec::new())).unwrap())
+            })
+        } else {
+            builder
+        };
+        let built = builder.with_url(url).build_as_child(&popup_handle);
         match built {
             Ok(wv) => {
                 // 弹出窗内部坐标：webview 填满弹出窗客户区 (0,0,sw,sh)——
@@ -664,6 +695,20 @@ mod plan068_mount_tests {
         let surface = &map[key];
         assert_eq!(surface.visible, expected);
         assert_eq!(surface.popup_visible, expected);
+    }
+
+    #[test]
+    fn checked_package_releases_surface_after_last_mount() {
+        let key = "package/42/0/[1]";
+        let first = DocSurfaceState::default();
+        let second = DocSurfaceState::default();
+        first.bind(key);
+        second.bind(key);
+        visible(key);
+        drop(first);
+        assert_visibility(key, true);
+        drop(second);
+        assert!(!surfaces().lock().unwrap().contains_key(key));
     }
 
     #[test]

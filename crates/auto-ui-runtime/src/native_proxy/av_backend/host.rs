@@ -21,6 +21,7 @@ use super::{ProxyReply, ProxyRequest};
 
 mod files;
 pub(super) use files::serve_file;
+mod terminal;
 mod uploads;
 
 static SERVICE_RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
@@ -50,6 +51,46 @@ const UPLOAD_RECEIPT: &str = "__DesktopAvUploadReceipt";
 
 type Operation = (&'static str, &'static str, &'static str, &'static str);
 const OPERATIONS: &[Operation] = &[
+    ("json.keys", "json_keys", "object str", "List<Str>"),
+    ("Env.local_data_dir", "local_data_dir", "", "str"),
+    (
+        "http.post_json",
+        "http_post_json",
+        "url str, body str",
+        "str",
+    ),
+    (
+        "Term.engine_spawn",
+        "term_engine_spawn",
+        "cols int, rows int",
+        "int",
+    ),
+    ("Term.engine_free", "term_engine_free", "handle int", "bool"),
+    (
+        "Term.engine_write_line",
+        "term_engine_write_line",
+        "handle int, line str",
+        "bool",
+    ),
+    (
+        "Term.engine_interrupt",
+        "term_engine_interrupt",
+        "handle int",
+        "int",
+    ),
+    (
+        "Term.engine_resize",
+        "term_engine_resize",
+        "handle int, cols int, rows int",
+        "bool",
+    ),
+    ("Term.engine_rows", "term_engine_rows", "handle int", "List<Str>"),
+    (
+        "Term.engine_is_exited",
+        "term_engine_is_exited",
+        "handle int",
+        "bool",
+    ),
     (
         "http.file_response",
         "file_response",
@@ -100,8 +141,20 @@ const OPERATIONS: &[Operation] = &[
         "__DesktopAvHttpReply",
     ),
     (
+        "http.post_json_reply",
+        "http_post_json_reply",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
+    (
         "http.put",
         "http_put",
+        "url str, body str",
+        "__DesktopAvHttpReply",
+    ),
+    (
+        "http.put_json",
+        "http_put_json",
         "url str, body str",
         "__DesktopAvHttpReply",
     ),
@@ -114,10 +167,22 @@ const OPERATIONS: &[Operation] = &[
         "bool",
     ),
     ("fs.metadata", "file_size", "path str", "int"),
+    ("Hash.file_sha256", "file_sha256", "path str", "str"),
+    ("time.local_timestamp", "local_timestamp", "", "str"),
     ("fs.list_dir", "walk", "path str", "str"),
+    ("fs.dir_names", "dir_names", "path str", "List<str>"),
+    ("fs.read_dir", "read_dir", "path str", "str"),
+    ("fs.canonical", "canonical", "path str", "str"),
+    ("fs.join", "file_join", "path str, child str", "str"),
+    ("fs.parent", "file_parent", "path str", "str"),
+    ("fs.ext", "file_ext", "path str", "str"),
+    ("fs.mtime", "mtime", "path str", "int"),
     ("fs.is_dir", "is_dir", "path str", "bool"),
+    ("fs.create_dir", "create_dir", "path str", "int"),
     ("fs.copy_recursive", "copy_tree", "src str, dst str", "bool"),
+    ("fs.rename", "rename", "src str, dst str", "bool"),
     ("fs.remove_dir", "remove_dir", "path str", "bool"),
+    ("fs.remove_dir_all", "remove_dir_all", "path str", "bool"),
     ("fs.delete", "delete", "path str", "int"),
     ("sys.cpu_usage", "sys_cpu_usage", "", "float"),
     ("sys.cpu_count", "sys_cpu_count", "", "int"),
@@ -264,6 +329,31 @@ pub(super) fn adapt(
         .collect::<Vec<_>>();
     let mut edits = Vec::new();
     let mut imports = BTreeSet::new();
+    for (index, _) in tokens.iter().enumerate() {
+        let Some(&[(_, _, "use"), (start, _, "auto"), (_, _, "."), (_, end, "term"), (_, _, ":")]) =
+            tokens.get(index..index + 5)
+        else {
+            continue;
+        };
+        edits.push((start..end, MODULE.to_string()));
+        let mut members = index + 5;
+        while let Some(&(_, _, symbol)) = tokens.get(members) {
+            if let Some(&(_, operation, _, _)) =
+                terminal::OPERATIONS.iter().find(|entry| entry.0 == symbol)
+            {
+                used.insert(operation);
+            }
+            members += if tokens.get(members + 1).is_some_and(|token| token.2 == "as") {
+                3
+            } else {
+                1
+            };
+            if !tokens.get(members).is_some_and(|token| token.2 == ",") {
+                break;
+            }
+            members += 1;
+        }
+    }
     let mut i = 0;
     while i < tokens.len() {
         let (start, _, token) = tokens[i];
@@ -360,14 +450,6 @@ pub(super) fn adapt(
         i += 1;
     }
     for (index, &(start, end, token)) in tokens.iter().enumerate() {
-        if token == "use" {
-            if let Some([(module_start, _, "auto"), (_, _, "."), (_, module_end, "env"), (_, _, ":")]) =
-                tokens.get(index + 1..index + 5)
-            {
-                used.insert("env_get");
-                edits.push((*module_start..*module_end, MODULE.to_string()));
-            }
-        }
         // Keep a multiline source literal's original value while giving
         // the package grammar a single-line spelling.
         if token.starts_with('"') && token.ends_with('"') && token.contains(['\r', '\n']) {
@@ -404,6 +486,14 @@ pub(super) fn adapt(
             used.insert(operation);
             edits.push((start..end, private_type.to_string()));
             continue;
+        }
+        if token == "use" {
+            if let Some([(module_start, _, "auto"), (_, _, "."), (_, module_end, "env"), (_, _, ":")]) =
+                tokens.get(index + 1..index + 5)
+            {
+                used.insert("env_get");
+                edits.push((*module_start..*module_end, MODULE.to_string()));
+            }
         }
         if token == "type"
             && tokens
@@ -527,14 +617,6 @@ pub(super) fn legacy_module(
 
 pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     let mut source = String::new();
-    if used.contains("env_get") {
-        source.push_str("pub fn get(name str) str {\n    return Env.get(name)\n}\n\n");
-    }
-    if used.iter().any(|name| name.starts_with("http_")) {
-        source.push_str(
-            "pub type __DesktopAvHttpReply {\n    code int\n    payload Str\n    fn status() int { return .code }\n    fn body() Str { return .payload.clone() }\n}\n\n",
-        );
-    }
     if used.contains("upload_resources") {
         for resource in [UPLOAD_REQUEST, UPLOAD_SESSION, UPLOAD_RECEIPT] {
             writeln!(source, "pub type {resource} {{ handle int }}\n").unwrap();
@@ -542,6 +624,14 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     }
     if used.contains("file_response") {
         writeln!(source, "pub type {FILE_RESPONSE} {{ handle int }}\n").unwrap();
+    }
+    if used.contains("env_get") {
+        source.push_str("pub fn get(name str) str {\n    return Env.get(name)\n}\n\n");
+    }
+    if used.iter().any(|name| name.starts_with("http_")) {
+        source.push_str(
+            "pub type __DesktopAvHttpReply {\n    code int\n    payload Str\n    fn status() int { return .code }\n    fn body() Str { return .payload.clone() }\n}\n\n",
+        );
     }
     if used.contains("sys_processes") {
         source.push_str(
@@ -556,7 +646,10 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     if used.contains("sys_users") {
         source.push_str("pub type __DesktopAvUser {\n    name Str\n}\n\n");
     }
-    for &(_, name, parameters, result) in OPERATIONS {
+    let operations = OPERATIONS.iter().map(|operation| (operation, false)).chain(
+        terminal::OPERATIONS.iter().map(|operation| (operation, true)),
+    );
+    for (&(symbol, name, parameters, result), imported_terminal) in operations {
         if !used.contains(name) {
             continue;
         }
@@ -578,6 +671,20 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
                 .join(", ");
             format!("json.stringify({{{fields}}})")
         };
+        let request = format!("Http.post_json(\"{PREFIX}{name}\", {body_json})");
+        let binding = if imported_terminal {
+            symbol.to_string()
+        } else {
+            format!("__desktop_av_{name}")
+        };
+        if result == "void" {
+            writeln!(
+                source,
+                "pub fn {binding}({parameters}) int {{\n    {request}\n    return 0\n}}\n"
+            )
+            .unwrap();
+            continue;
+        }
         let conversion = if matches!(result, UPLOAD_SESSION | UPLOAD_RECEIPT | FILE_RESPONSE) {
             format!("let handle int = response\n    return {result} {{ handle: handle }}")
         } else {
@@ -585,7 +692,7 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
         };
         writeln!(
             source,
-            "pub fn __desktop_av_{name}({parameters}) {result} {{\n    let response = json.parse(Http.post_json(\"{PREFIX}{name}\", {body_json}))\n    {conversion}\n}}\n"
+            "pub fn {binding}({parameters}) {result} {{\n    let response = json.parse({request})\n    {conversion}\n}}\n"
         )
         .unwrap();
     }
@@ -603,11 +710,19 @@ enum HostJob {
 pub(super) struct Host {
     next: u64,
     jobs: HashMap<u64, HostJob>,
+    terminal: std::sync::Arc<std::sync::Mutex<terminal::Sessions>>,
     uploads: uploads::Uploads,
     pub(super) files: files::Files,
 }
 
 impl Host {
+    pub(super) fn for_request(&self) -> Self {
+        Self {
+            terminal: self.terminal.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn begin_upload(&mut self, request: &ProxyRequest) -> Result<i32, String> {
         self.uploads.begin(request)
     }
@@ -637,19 +752,18 @@ impl HttpProvider for Host {
                 let operation = operation.to_owned();
                 HostJob::Network(std::thread::spawn(move || host_reply(&operation, &args)))
             }
-            Some((operation, args)) if operation.starts_with("upload_") => HostJob::Ready(
-                self.uploads
-                    .dispatch(operation, &args)
-                    .map(|value| value.to_string())
-                    .ok_or_else(invalid_host_request),
-            ),
-            Some((operation, args)) if operation == "file_response" => HostJob::Ready(
-                self.files
-                    .create(&args)
-                    .map(|value| value.to_string())
-                    .ok_or_else(invalid_host_request),
-            ),
-            Some((operation, args)) => HostJob::Ready(host_reply(operation, &args)),
+            Some((operation, args)) => {
+                let value = if operation.starts_with("upload_") {
+                    self.uploads.dispatch(operation, &args)
+                } else if operation == "file_response" {
+                    self.files.create(&args)
+                } else if operation.starts_with("term_") {
+                    self.terminal.lock().unwrap().dispatch(operation, &args)
+                } else {
+                    dispatch(operation, &args)
+                };
+                HostJob::Ready(value.map(|value| value.to_string()).ok_or_else(invalid_host_request))
+            }
             None => HostJob::Ready(Err(invalid_host_request())),
         };
         self.jobs.insert(self.next, job);
@@ -711,19 +825,73 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "http_get" => http_reply(http::get(text("url")?)),
         "http_delete" => http_reply(http::delete(text("url")?)),
         "http_post" => http_reply(http::post(text("url")?, text("body")?)),
+        "http_post_json_reply" => http_reply(
+            http::request("POST", text("url")?)
+                .header("Content-Type", "application/json")
+                .body(text("body")?)
+                .timeout(5_000)
+                .send(),
+        ),
         "http_put" => http_reply(http::put(text("url")?, text("body")?)),
+        "http_put_json" => http_reply(
+            http::request("PUT", text("url")?)
+                .header("Content-Type", "application/json")
+                .body(text("body")?)
+                .send(),
+        ),
+        "json_keys" => match serde_json::from_str::<Value>(text("object")?) {
+            Ok(Value::Object(object)) => json!(object.into_iter().map(|(name, _)| name).collect::<Vec<_>>()),
+            _ => json!([]),
+        },
+        "local_data_dir" => json!(dirs::data_local_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default()),
+        "http_post_json" => {
+            let response = a2r_std::http::request("POST", text("url")?)
+                .header("Content-Type", "application/json")
+                .body(text("body")?)
+                .send();
+            json!(String::from_utf8_lossy(&response.body_bytes()))
+        }
         "fs_session_root" => json!(""),
         "fs_session_list" => json!(""),
         "fs_session_mutate" => json!(false),
         "file_size" => json!(fs::file_size(text("path")?)),
+        "file_sha256" => json!(a2r_std::hash::try_file_sha256(text("path")?).unwrap_or_default()),
+        "local_timestamp" => json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()),
+        "dir_names" => json!(fs::dir_names(text("path")?)),
+        "read_dir" => {
+            let Ok(entries) = std::fs::read_dir(text("path")?) else {
+                return Some(json!(""));
+            };
+            let mut names: Vec<_> = entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            json!(serde_json::to_string(&names).ok()?)
+        }
+        "canonical" => json!(canonical_file_path(text("path")?)),
+        "file_join" => json!(Path::new(text("path")?).join(text("child")?).to_string_lossy()),
+        "file_parent" => json!(Path::new(text("path")?).parent().map(Path::to_string_lossy).unwrap_or_default()),
+        "file_ext" => json!(Path::new(text("path")?).extension().map(|part| part.to_string_lossy()).unwrap_or_default()),
+        "mtime" => json!(std::fs::metadata(text("path")?)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_secs().min(i32::MAX as u64) as i32)
+            .unwrap_or_default()),
         "walk" => {
             let mut paths = Vec::new();
             walk(Path::new(text("path")?), &mut paths);
             json!(serde_json::to_string(&paths).ok()?)
         }
         "is_dir" => json!(fs::is_dir(text("path")?)),
+        "create_dir" => json!(fs::create_dir(text("path")?)),
         "copy_tree" => json!(fs::copy_recursive(text("src")?, text("dst")?)),
+        "rename" => json!(std::fs::rename(text("src")?, text("dst")?).is_ok()),
         "remove_dir" => json!(fs::remove_dir(text("path")?)),
+        "remove_dir_all" => json!(std::fs::remove_dir_all(text("path")?).is_ok()),
         "delete" => json!(fs::delete(text("path")?)),
         "sys_cpu_usage" => json!(sys::cpu_usage()),
         "sys_cpu_count" => json!(sys::cpu_count()),
@@ -796,6 +964,25 @@ fn http_reply(response: http::Response) -> Value {
         "code": response.status_code(),
         "payload": String::from_utf8_lossy(&response.body_bytes()),
     })
+}
+
+fn canonical_file_path(path: &str) -> String {
+    let Ok(path) = Path::new(path).canonicalize() else {
+        return String::new();
+    };
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(dos) = text.strip_prefix(r"\\?\") {
+            if dos.as_bytes().get(1) == Some(&b':') {
+                return dos.to_owned();
+            }
+        }
+    }
+    text.into_owned()
 }
 
 fn walk(root: &Path, paths: &mut Vec<String>) {

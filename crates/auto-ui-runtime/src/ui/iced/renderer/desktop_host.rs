@@ -226,7 +226,11 @@ impl ShellConn {
     }
 }
 
+#[path = "desktop_surface_io.rs"]
+mod surface_io;
+
 struct SpawnedApp {
+    surface: Option<surface_io::Surface>,
     record: AceAppRecord,
     child: Child,
 }
@@ -853,7 +857,8 @@ impl DesktopHostState {
             }
         }
 
-        let child = match cmd.spawn() {
+        surface_io::prepare(&mut cmd, id);
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
                 eprintln!("{ACE_DISPATCH_ERROR_PREFIX} {id}: spawn failed: {err}");
@@ -876,6 +881,7 @@ impl DesktopHostState {
             .unwrap_or_else(|| "-".to_string());
         eprintln!("[session] ace dispatched app={id} pid={pid} slot={slot} entry={entry_display}");
         self.spawned.push(SpawnedApp {
+            surface: surface_io::Surface::attach(&mut child, id, &self.registry),
             record: AceAppRecord {
                 app: id.to_string(),
                 pid,
@@ -896,6 +902,7 @@ impl DesktopHostState {
         self.reaping_children
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         let mut changed = false;
+        let mut launches = Vec::new();
         let mut still_running = Vec::with_capacity(self.spawned.len());
         #[cfg(windows)]
         let mut idx = 0usize;
@@ -943,9 +950,18 @@ impl DesktopHostState {
             {
                 idx += 1;
             }
+            if let Some(surface) = item.surface.as_mut() {
+                if let Some(id) = surface.poll(&self.registry) {
+                    launches.push(id);
+                }
+            }
             still_running.push(item);
         }
         self.spawned = still_running;
+        for id in launches {
+            self.launch_or_activate(&id);
+            changed = true;
+        }
         if changed {
             self.publish_ledger();
         }

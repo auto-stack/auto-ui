@@ -59,8 +59,14 @@ pub fn register(api: &Path, artifact: PreparedMergedBackend) -> Result<Registrat
 }
 
 pub(crate) fn spawn_registered(spec: &SessionSpec) -> io::Result<Option<SessionHandle>> {
-    let key = spec.back_entry.canonicalize()?;
-    let library = BACKENDS.lock().unwrap().active.get(&key).cloned();
+    let library = {
+        let backends = BACKENDS.lock().unwrap();
+        if backends.active.is_empty() {
+            return Ok(None);
+        }
+        let key = spec.back_entry.canonicalize()?;
+        backends.active.get(&key).cloned()
+    };
     let Some(library) = library else {
         return Ok(None);
     };
@@ -168,6 +174,13 @@ impl Backend {
         };
         let head: ResponseHead =
             serde_json::from_slice(unsafe { raw.head.as_slice() }).map_err(io::Error::other)?;
+        // Evidence runs need to observe the routes handled by the in-process backend.
+        if let Some(route) = route.filter(|_| std::env::var_os("AUTO_UI_EVIDENCE_PATH").is_some()) {
+            eprintln!(
+                "[ace-rust-backend] {} {} {}",
+                route.method, route.path, head.status
+            );
+        }
         if route.is_some_and(|route| route.response == ResponseKind::File) {
             return file_reply(head, reader);
         }

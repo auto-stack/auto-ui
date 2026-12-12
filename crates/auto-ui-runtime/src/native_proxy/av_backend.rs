@@ -173,6 +173,7 @@ struct Backend {
     routes: Vec<EndpointContract>,
     session: WidgetSession,
     limits: ExecLimits,
+    host: host::Host,
 }
 
 const ENTRY: &str = "back::api";
@@ -260,12 +261,13 @@ impl Backend {
         .map_err(|diagnostics| format!("ACE/AV backend {}: {diagnostics:?}", api.display()))?;
         let program = WidgetProgram::prepare(&compiled, ENTRY)?;
         let limits = ExecLimits::default();
-        let host = Arc::new(Mutex::new(host::Host::default()));
+        let host = host::Host::default();
+        let startup = Arc::new(Mutex::new(host.for_request()));
         let session = program.open_with_http_worker_and_host(
             1,
             0,
             &limits,
-            host,
+            startup,
             crate::ui::ace_widget_host::UiWidgetHostProvider::shared(),
             TIMEOUT,
         )?;
@@ -273,6 +275,7 @@ impl Backend {
             routes,
             session,
             limits,
+            host,
         })
     }
 
@@ -290,10 +293,12 @@ impl Backend {
             Ok(args) => args,
             Err(error) => return ProxyReply::json(400, error_json(&error)),
         };
-        let host = Arc::new(Mutex::new(host::Host::default()));
+        // Bind resource handles and asynchronous work to this request. Only
+        // the checked backend's terminal sessions survive between requests.
+        let request_host = Arc::new(Mutex::new(self.host.for_request()));
         let upload = route.params.iter().find(|param| param.source == ParamSource::Upload);
         if let Some(param) = upload {
-            let handle = match host.lock().unwrap().begin_upload(request) {
+            let handle = match request_host.lock().unwrap().begin_upload(request) {
                 Ok(handle) => handle,
                 Err(error) => return ProxyReply::json(500, error_json(&error)),
             };
@@ -302,7 +307,7 @@ impl Backend {
                 .insert(param.name.clone(), handle.into());
         }
         if route.response == ResponseKind::File {
-            if let Err(error) = host.lock().unwrap().files.begin() {
+            if let Err(error) = request_host.lock().unwrap().files.begin() {
                 return ProxyReply::json(500, error_json(&error));
             }
         }
@@ -311,7 +316,7 @@ impl Backend {
             .with_http_worker(
                 // Each request owns its jobs, so timed-out requests do not
                 // leave stale completions in the resident backend.
-                Arc::clone(&host) as _,
+                request_host.clone(),
                 Arc::new(CancelFlag::default()),
                 TIMEOUT,
                 || {
@@ -333,13 +338,13 @@ impl Backend {
                     .ok_or_else(|| "ACE/AV backend produced no response".to_string())
             });
         if upload.is_some() {
-            return match host.lock().unwrap().finish_upload(result) {
+            return match request_host.lock().unwrap().finish_upload(result) {
                 Ok(reply) => reply,
                 Err(error) => ProxyReply::json(500, error_json(&error)),
             };
         }
         if route.response == ResponseKind::File {
-            let descriptor = host.lock().unwrap().files.finish(result);
+            let descriptor = request_host.lock().unwrap().files.finish(result);
             return match descriptor.and_then(|descriptor| host::serve_file(descriptor, request)) {
                 Ok(reply) => ProxyReply::File(reply),
                 Err(error) => ProxyReply::json(500, error_json(&error)),
@@ -384,6 +389,12 @@ fn strip_stream_declarations(source: &str, routes: &[EndpointContract]) -> Strin
         .filter(|route| route.response == ResponseKind::Stream)
         .filter_map(|route| {
             let decl = route.response_decl.trim().trim_start_matches('~').trim();
+            // ApiExtractor normalizes ~Stream<T> to Future<Stream<T>>.
+            let decl = decl
+                .strip_prefix("Future<")
+                .and_then(|inner| inner.strip_suffix('>'))
+                .map(str::trim)
+                .unwrap_or(decl);
             decl.strip_prefix("Stream<")
                 .and_then(|rest| rest.strip_suffix('>'))
                 .map(|inner| inner.trim().to_string())

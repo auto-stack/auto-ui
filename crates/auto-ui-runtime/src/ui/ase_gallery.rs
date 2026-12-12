@@ -28,7 +28,7 @@ pub const TODO_SESSION_KEY: &str = "todo";
 /// 冻结的 Todo 发布版本（pac.at `version`，三条入口共用）。
 pub const TODO_VERSION: &str = "1.0.0";
 /// Todo 来源闭包修订（本计划冻结的七个文件，见 [`todo_closure_files`]）。
-pub const TODO_REVISION: &str = "482f0c2c879055915592bd1b7b99e5f755cb1b8920dc7fc4b8bbfee45d74759a";
+pub const TODO_REVISION: &str = "75bdb1c8728bd9b2ad667348ba30e1b7aec0aa8dd5e64b0d1fd3899a401ef281";
 /// Todo 教程相对路径与摘要（原 013 README）。
 pub const TODO_TUTORIAL_PATH: &str = "README.md";
 pub const TODO_TUTORIAL_SHA256: &str =
@@ -49,12 +49,12 @@ pub const TODO_SOURCES: &[(&str, &str, &str)] = &[
     (
         "后端 db.at",
         "src/back/db.at",
-        "b1fec8905fda20dd9ea3cbcbfab10fa15d6e3fad08f337b2913ba188c541737d",
+        "4c6273ad56ff232f6244f6b3941557dd1df567b707db8cbf2a93cf53242c721a",
     ),
     (
         "后端 api.at",
         "src/back/api.at",
-        "3e9c2bc6fede2b1967e014e3503828f6280da50fdf514cb0c5de4fe89089e13d",
+        "437eba5b49bdebf275d35fe13b30dd5a2188ad6c13db10321fcf4b556ff24ee7",
     ),
 ];
 

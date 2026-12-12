@@ -947,7 +947,7 @@ impl<C: Component + Debug> Debug for TickWrap<C> {
     }
 }
 
-fn component_shortcut_key(
+pub(crate) fn component_shortcut_key(
     key: iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
 ) -> Option<String> {

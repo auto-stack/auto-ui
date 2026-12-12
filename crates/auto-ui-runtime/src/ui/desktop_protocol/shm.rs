@@ -126,15 +126,14 @@ mod windows_map {
 #[cfg(windows)]
 use windows_map::Mapping;
 
-// Plan 509：Linux 编译缺口修补——非 Windows Mapping（inproc_map 占位）
-// 用 Arc/Mutex，导入不随门控（Windows 行为零变化）。
-#[cfg(not(windows))]
-use std::sync::{Arc, Mutex};
+// PLAN-062 T-03：Linux 共享段 = runtime 目录中的 mmap 文件（0600）。
+// 名称语义与 Windows 命名映射一致（按名 create/open），跨进程生效；
+// 创建者负责在 Drop 时 unlink，打开者只 munmap+close。
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(unix)))]
 mod inproc_map {
-    /// 非 Windows v1 占位：进程内命名映射表（接口不变；Linux memfd 随
-    /// libcosmic 宿主单独生长）。同进程 create/open 互通，测试可跑。
+    /// 其余平台 v1 占位：进程内命名映射表（接口不变）。同进程
+    /// create/open 互通，测试可跑。
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -150,32 +149,31 @@ mod inproc_map {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(unix)))]
 struct Mapping {
-    shared: Arc<Mutex<Vec<u8>>>,
+    shared: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     size: u32,
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(unix)))]
 impl Mapping {
     fn create(name: &str, size: u32) -> Result<Self, String> {
-        let shared = Arc::new(Mutex::new(vec![0u8; size as usize]));
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(vec![0u8; size as usize]));
         inproc_map::registry()
             .lock()
             .unwrap()
             .map
-            .insert(name.to_string(), Arc::clone(&shared));
+            .insert(name.to_string(), std::sync::Arc::clone(&shared));
         Ok(Self { shared, size })
     }
 
     fn open(name: &str, size: u32) -> Result<Self, String> {
-        inproc_map::registry()
-            .lock()
-            .unwrap()
+        let registry = inproc_map::registry().lock().unwrap();
+        registry
             .map
             .get(name)
             .map(|shared| Self {
-                shared: Arc::clone(shared),
+                shared: std::sync::Arc::clone(shared),
                 size,
             })
             .ok_or_else(|| format!("open {name}: not found"))
@@ -186,6 +184,125 @@ impl Mapping {
         f(&mut bytes[..self.size as usize])
     }
 }
+
+#[cfg(unix)]
+mod unix_map {
+    use std::path::PathBuf;
+
+    use crate::ui::desktop_protocol::linux_ipc;
+
+    /// 文件映射段：`create` 覆盖并拥有文件，`open` 只读长度校验后映射。
+    pub struct Mapping {
+        path: PathBuf,
+        ptr: *mut u8,
+        size: u32,
+        owner: bool,
+        _file: std::fs::File,
+    }
+
+    impl Mapping {
+        pub fn create(name: &str, size: u32) -> Result<Self, String> {
+            use std::os::unix::io::AsRawFd;
+            let path = linux_ipc::seg_path(name)?;
+            let file = linux_ipc::open_private(&path, true)
+                .map_err(|e| format!("create segment {}: {e}", path.display()))?;
+            file.set_len(size as u64)
+                .map_err(|e| format!("size segment {}: {e}", path.display()))?;
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    size as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(format!(
+                    "mmap segment {}: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(Self {
+                path,
+                ptr: ptr as *mut u8,
+                size,
+                owner: true,
+                _file: file,
+            })
+        }
+
+        pub fn open(name: &str, size: u32) -> Result<Self, String> {
+            use std::os::unix::io::AsRawFd;
+            let path = linux_ipc::seg_path(name)?;
+            let file = linux_ipc::open_private(&path, false)
+                .map_err(|e| format!("open segment {}: {e}", path.display()))?;
+            let real = file
+                .metadata()
+                .map_err(|e| format!("stat segment {}: {e}", path.display()))?
+                .len();
+            // 先验证真实段长度再映射：宣称长度超过真实段即拒绝（越界映射
+            // 会触发 SIGBUS）。
+            if real < size as u64 {
+                return Err(format!(
+                    "segment {} is {real} bytes, declared {size}",
+                    path.display()
+                ));
+            }
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    size as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(format!(
+                    "mmap segment {}: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(Self {
+                path,
+                ptr: ptr as *mut u8,
+                size,
+                owner: false,
+                _file: file,
+            })
+        }
+
+        pub fn with_bytes<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+            let bytes = unsafe { std::slice::from_raw_parts_mut(self.ptr, self.size as usize) };
+            f(bytes)
+        }
+    }
+
+    // SAFETY: the mapping is owned by the frame-buffer handle; access is
+    // protocol-synchronised (single writer/reader per slot) and the memory is
+    // process-shared by design.
+    unsafe impl Send for Mapping {}
+    unsafe impl Sync for Mapping {}
+
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            unsafe {
+                libc::munmap(self.ptr as *mut libc::c_void, self.size as usize);
+            }
+            if self.owner {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+use unix_map::Mapping;
 
 enum Inner {
     Mapped(Mapping),

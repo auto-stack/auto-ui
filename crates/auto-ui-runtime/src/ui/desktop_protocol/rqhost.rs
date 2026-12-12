@@ -188,7 +188,7 @@ pub fn adopt(
 pub type RqhostSpawner = Arc<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
 
 /// 生产孵化器：spawn `auto rqhost --pipe <wellknown>`（current_exe 寻址，
-/// `outproc_auto_binary` 同型三级向上探测）。Child 句柄即弃——daemon 寿命
+/// `outproc_auto_binary` 同型三级向上探测）。daemon 寿命
 /// 独立于客户端（末窗自退）；NEXTEST_* 剥除防测试上下文串染。
 fn spawn_rqhost_default(wellknown: &str) -> std::io::Result<()> {
     let exe = rqhost_auto_binary()?;
@@ -199,7 +199,48 @@ fn spawn_rqhost_default(wellknown: &str) -> std::io::Result<()> {
             cmd.env_remove(&key);
         }
     }
-    cmd.spawn().map(|_| ())
+    spawn_daemon(&mut cmd).map(|_| ())
+}
+
+// Two clients can race to start the host. The loser exits immediately after
+// checking the lock. Reap it while its client stays open, without tying the
+// winning daemon's lifetime to the client that happened to start it.
+fn spawn_daemon(cmd: &mut std::process::Command) -> std::io::Result<u32> {
+    #[cfg(unix)]
+    let tx = {
+        // Allocate the waiter first so thread creation failure cannot orphan a child.
+        let (tx, rx) = std::sync::mpsc::channel::<std::process::Child>();
+        std::thread::Builder::new()
+            .name("rqhost-wait".into())
+            .spawn(move || {
+                if let Ok(mut child) = rx.recv() {
+                    let _ = child.wait();
+                }
+            })?;
+        tx
+    };
+    let child = cmd.spawn()?;
+    let pid = child.id();
+    #[cfg(unix)]
+    tx.send(child)
+        .map_err(|_| std::io::Error::other("rqhost waiter stopped"))?;
+    Ok(pid)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn rqhost_reaps_early_exit_without_waiting_for_client_exit() {
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "exit 0"]);
+    let pid = spawn_daemon(&mut cmd).expect("spawn short-lived host");
+    let stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
+    for _ in 0..100 {
+        if !stat.try_exists().unwrap() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("short-lived rqhost was not reaped: {pid}");
 }
 
 /// `auto` 本体候选名（Windows 含 `auto.cmd` 包装——CLAUDE.md 记录的
@@ -1308,6 +1349,7 @@ fn open_window_for(client: &mut RqClient, cascade: u64) -> iced::Task<RqMessage>
 
 /// PLAN-690 T-02：App IME 请求 → daemon 窗 IMM 应用 + 子类桥挂载
 ///（`window::run` 在事件循环线程派发——win_ime 模块文档载全链路勘定）。
+#[cfg(not(target_os = "linux"))]
 fn apply_ime_request(
     window: iced::window::Id,
     enabled: Option<ImeReq>,
@@ -1433,6 +1475,11 @@ fn pump_one_client(
                 // 扰动候选窗状态）。
                 if client.ime_applied != enabled {
                     client.ime_applied = enabled.clone();
+                    #[cfg(target_os = "linux")]
+                    tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+                        iced_runtime::window::Action::RedrawAll,
+                    )));
+                    #[cfg(not(target_os = "linux"))]
                     if let Some(window) = client.window {
                         let scale = client.scale;
                         tasks.push(apply_ime_request(window, enabled, scale, &client.app_name));
@@ -1721,6 +1768,10 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
 /// iced_winit 每帧 `update_mouse` 以 daemon 自身 UI 的 interaction 刷
 /// OS 光标，Win32 直设会被覆盖；mouse_area 的 interaction 在内容
 /// Interaction::None 且悬停时生效（恰好 remote 窗内容恒 None）。
+#[cfg(target_os = "linux")]
+#[path = "rqhost_ime.rs"]
+mod rqhost_ime;
+
 fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMessage> {
     // PLAN-683：v2 合成面优先（remote 窗——DisplayListPainter 原生重放）；
     // 无 v2 帧 = v1 既有路径（queue 臂 DrawListPainter）。
@@ -1741,11 +1792,20 @@ fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMe
                 .into(),
         }
     };
-    iced::widget::mouse_area(content)
+    let content = iced::widget::mouse_area(content)
         .interaction(crate::ui::desktop_protocol::headless::cursor_kind_icon(
             cursor_kind,
         ))
-        .into()
+        .into();
+    #[cfg(target_os = "linux")]
+    {
+        let ime = rqhost_ime::RqIme(client.and_then(|c| c.ime_applied.clone()));
+        iced::widget::stack([content, iced::Element::new(ime)]).into()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        content
+    }
 }
 
 /// daemon 订阅：帧泵 + 窗事件流 + 输入流（键盘/滚轮/IME Ignored
@@ -1866,6 +1926,9 @@ pub fn run_daemon(wellknown: &str) -> Result<(), String> {
         }
     };
     eprintln!("[rqhost] serving on {wellknown}");
+    // Glyph runs refer to exact font bytes. Load the same bundled faces as the
+    // headless producer before composing the first window.
+    super::headless::ensure_headless_fonts();
     let state = RqDaemon {
         serve,
         claim: Some(claim),
@@ -2181,6 +2244,8 @@ mod tests {
 
     /// PLAN-876 REV2（F-876-R-07）：`auto` 目录探测含 Windows `auto.cmd`
     /// 包装名；名字优先级 `.exe` > `.cmd` > 无后缀，且只认真实存在的文件。
+    /// Windows-only oracle；Linux 候选名集合见 `auto_binary_names`。
+    #[cfg(windows)]
     #[test]
     fn p876_find_auto_prefers_exe_then_cmd() {
         let dir = std::env::temp_dir().join(format!("p876-auto-{}", std::process::id()));

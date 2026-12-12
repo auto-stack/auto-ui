@@ -1,14 +1,14 @@
 //! ParserBridge —— 方言外部化的最小解析桥面（PLAN-778）。
 //!
 //! 设计冻结见 `docs/plans/778-ui-dialect-externalization-pilot.md` §T-01 冻结矩阵：
-//! 外部 crate 实现 `Dialect` 时只见到本桥面的 pub 方法（游标 / checkpoint /
+//! 外部 crate 实现 `DomainDialect` 时只见到本桥面的 pub 方法（游标 / checkpoint /
 //! core expr/type / context / diagnostics），不接触 `Parser` 本体、lexer、
 //! scope/符号表或 db/type_store —— 这些不在外部契约中。
 //!
 //! PLAN-841：UI 由 `Parser::parse_domain` 显式组合；本桥面同时实现
 //! 中立 `DomainParseContext`，不包含 UI 类型或第二份 UI 算法。
 //!
-//! 恢复不变量由派发器（`Parser::try_dialect_stmt` / `try_token_dialect_stmt`）
+//! 恢复不变量由派发器（`Parser::try_domain_item`）
 //! 兜底保证，不依赖方言自律：Ok(None) 后强制 `restore(checkpoint)` 回滚游标；
 //! Err 路径方言注册永不丢失。方言内部投机解析同样可用 checkpoint 自行回滚。
 
@@ -35,7 +35,7 @@ pub struct BridgeCheckpoint<'a> {
     pub(crate) body_depth: u32,
 }
 
-/// `Dialect` 实现方可见的最小解析桥面（PLAN-778）。
+/// `DomainDialect` 实现方可见的最小解析桥面（PLAN-778）。
 ///
 /// `'p` 桥接的 Parser 可变借用；`'a` 源码生命周期（checkpoint 携带）。
 pub struct ParserBridge<'p, 'a> {

@@ -418,6 +418,26 @@ impl FrameView<'_> {
         if matches!(element.tag.as_str(), "code_editor" | "code-editor") {
             return self.code_editor(element, path, style);
         }
+        #[cfg(all(windows, feature = "doc-surface"))]
+        if element.tag == "doc-surface" {
+            let url = prop(element, "url").unwrap_or_default();
+            let split = crate::ui::ace_state_bridge::checked_back_split_base();
+            let merged = split.is_none() && self.frame.document_backend.strong_count() > 0;
+            let base = split.as_deref().unwrap_or("autodoc://localhost");
+            if (merged || split.is_some()) && url.strip_prefix(base).is_some_and(|path| path.starts_with("/api/")) {
+                let key = format!("package/{}/{}/{path:?}", self.session, self.instance);
+                if merged {
+                    crate::ui::doc_surface::bind_backend(&key, self.frame.document_backend.clone());
+                }
+                let mut props = vec![("key".to_owned(), key)];
+                for name in ["url", "width", "height"] {
+                    if let Some(value) = prop(element, name) {
+                        props.push((name.to_owned(), value.to_owned()));
+                    }
+                }
+                return View::Custom { name: element.tag.clone(), props, events: Vec::new(), style };
+            }
+        }
         if element.tag == "video" {
             return self.video(element, path, style);
         }
@@ -1959,6 +1979,7 @@ mod plan132_package_view_defaults_tests {
                 key: "onclose".to_owned(),
                 message: "Close".to_owned(),
                 args: Vec::new(),
+                captures_view: false,
                 input_text: None,
                 image_surface_payload: None,
             });
@@ -1980,6 +2001,7 @@ mod plan132_package_view_defaults_tests {
                 key: "onclose".to_owned(),
                 message: "Close".to_owned(),
                 args: Vec::new(),
+                captures_view: false,
                 input_text: None,
                 image_surface_payload: None,
             });

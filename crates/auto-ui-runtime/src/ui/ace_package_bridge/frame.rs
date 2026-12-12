@@ -24,6 +24,8 @@ pub struct PackageViewport {
 /// A rendered package and the events offered by that exact revision.
 #[derive(Debug)]
 pub struct PackageFrame {
+    #[cfg(all(windows, feature = "doc-surface"))]
+    pub(crate) document_backend: std::sync::Weak<crate::native_proxy::FileBackendSession>,
     pub revision: u64,
     /// The fingerprint of the frame's events (see [`PackageFrame::structure`]).
     pub(super) structure: u64,
@@ -593,6 +595,8 @@ pub(super) fn assemble(
     frame.walk(&view, &mut Vec::new())?;
     let structure = structure_of(&frame.actions, frame.destinations.len());
     Ok(PackageFrame {
+        #[cfg(all(windows, feature = "doc-surface"))]
+        document_backend: Default::default(),
         viewports: Vec::new(),
         revision,
         structure,
@@ -626,6 +630,8 @@ impl PackageFrame {
     #[cfg(test)]
     pub(crate) fn for_test(view: Vec<WidgetViewItem>, clicks: Vec<(Vec<usize>, usize)>) -> Self {
         Self {
+            #[cfg(all(windows, feature = "doc-surface"))]
+            document_backend: Default::default(),
             revision: 1,
             structure: 0,
             view,

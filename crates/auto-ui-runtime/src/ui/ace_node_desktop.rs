@@ -306,18 +306,39 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
     }
     auto_lang_ace_host::install().map_err(|e| format!("ace host install: {e}"))?;
     let root = stable_ui980_root();
+    // Both registration paths verify the exact source against the host ABI.
+    let source = UI980_PROVIDER_SOURCE.replacen(
+        "target=x86_64-pc-windows-msvc",
+        &format!("target={}", ace_abi::rust_provider::host_rust_target()),
+        1,
+    );
     let path = match std::env::var("ACE_NODE_DESKTOP_PREPARED_RUSTC") {
         Ok(rustc) => auto_lang_ace_host::register_prepared_source_provider(
             UI980_PROVIDER_NAME,
             &root,
-            UI980_PROVIDER_SOURCE,
+            &source,
             &rustc,
         )?,
-        Err(std::env::VarError::NotPresent) => auto_lang_ace_host::register_source_provider(
-            UI980_PROVIDER_NAME,
-            &root,
-            UI980_PROVIDER_SOURCE,
-        )?,
+        Err(std::env::VarError::NotPresent) => {
+            // Multiple desktop children can enter with the same cold provider root.
+            // Hold the file lock through cache validation, compilation and registration.
+            std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+            let lock_path = root.join("ui980-build.lock");
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .map_err(|error| format!("ui980 provider lock {}: {error}", lock_path.display()))?;
+            lock.lock()
+                .map_err(|error| format!("ui980 provider lock {}: {error}", lock_path.display()))?;
+            auto_lang_ace_host::register_source_provider(
+                UI980_PROVIDER_NAME,
+                &root,
+                &source,
+            )?
+        }
         Err(error) => return Err(error.to_string()),
     };
     *cached = Some(path.clone());
@@ -2131,6 +2152,7 @@ pub struct NodeDesktopBridge {
     awaited_script_actions: VecDeque<(usize, String, Option<String>)>,
     enqueued_awaited_events: usize,
     tick_no: usize,
+    surface: Option<surface_client::SurfaceClient>,
     /// PLAN-110（Q8）：宿主流订阅（SSE）——读线程共享态与「变体 → 根消息」路由。
     streams: Option<Arc<StreamHub>>,
     stream_routes: Vec<StreamRoute>,
@@ -3472,6 +3494,11 @@ fn require_guest_platform() -> Result<(), String> {
     Ok(())
 }
 
+// The fast cache restores rewritten code before it reads any source units.
+// Include a full HTTP call so each proxy origin contributes to the cache key.
+const APP_FAST_REWRITE_PROBE: &str = "Http.get_json(\"/api/__ace_cache_probe__\")\n\
+    Http.get_json(\"auto:back:/api/__ace_cache_probe__\")";
+
 impl NodeDesktopBridge {
     /// 装载：投影 view 形状（文本叶/按钮目标）+ 文本叶 AV 真值（静态观察面）
     /// + states-only 引擎挂载（keyed 实例、世代纪律；无 model/msg 的 Hello 类
@@ -4222,6 +4249,7 @@ impl NodeDesktopBridge {
             awaited_script_actions: VecDeque::new(),
             enqueued_awaited_events: 0,
             tick_no: 0,
+            surface: None,
             streams: None,
             stream_routes: Vec::new(),
             view_items: node.view.tree.clone(),
@@ -4359,6 +4387,7 @@ impl NodeDesktopBridge {
             awaited_script_actions: VecDeque::new(),
             enqueued_awaited_events: 0,
             tick_no: 0,
+            surface: None,
             streams: None,
             stream_routes: Vec::new(),
             view_items: Vec::new(),
@@ -4437,7 +4466,7 @@ impl NodeDesktopBridge {
             let guest_active = false;
             let modules = front_route_modules(app_at)?;
             let back_files = back_dir_at_files(app_at);
-            let rewrite_probe = rewrite("/api/__ace_cache_probe__");
+            let rewrite_probe = rewrite(APP_FAST_REWRITE_PROBE);
             if let Some(dir) = cache_dir.filter(|_| !guest_active) {
                 if let Some((restored, backend)) = super::ace_package_bridge::cache::try_restore_app_fast_at(
                     dir,
@@ -4852,6 +4881,7 @@ impl NodeDesktopBridge {
             awaited_script_actions: VecDeque::new(),
             enqueued_awaited_events: 0,
             tick_no: 0,
+            surface: None,
             streams: None,
             stream_routes: Vec::new(),
             view_items: node.view_items,
@@ -5465,6 +5495,12 @@ impl NodeDesktopBridge {
     /// 受控事件步：注入到期脚本 → AV poll → AV 重放 dispatch → 差量 apply。
     pub fn step(&mut self) -> StepOutcome {
         UI_STEP_ENTERED.fetch_add(1, Ordering::Relaxed);
+        if self.tick_no == 0 {
+            self.surface = surface_client::SurfaceClient::connect();
+        }
+        if let Some(body) = self.surface.as_ref().and_then(|s| s.receive()) {
+            self.dispatch_typed(0, "HostSnapshot", &[AceStateValue::Str(body)]);
+        }
         let outcome = self.step_inner();
         UI_STEP_EXITED.fetch_add(1, Ordering::Relaxed);
         outcome
@@ -6219,6 +6255,11 @@ impl NodeDesktopBridge {
         let frame = engine
             .package_frame(&self.identities[instance])
             .expect("checked dispatch produced a frame");
+        if instance == 0 {
+            if let Some(surface) = self.surface.as_mut() {
+                surface.publish(&states);
+            }
+        }
         let states: Vec<_> = states
             .iter()
             .map(|(name, value)| (name.clone(), state_display(value)))
@@ -6447,10 +6488,13 @@ impl NodeDesktopBridge {
             .cloned()
             .or_else(|| self.states(instance));
         #[cfg(windows)]
-        let overlay_dispatch = self
-            .a2r_overlay
-            .as_ref()
-            .is_some_and(|overlay| overlay.has_handler(msg_name));
+        let overlay_dispatch = self.a2r_overlay.as_ref().is_some_and(|overlay| {
+            overlay.has_handler(msg_name)
+                && match self.engine.as_ref() {
+                    Some(BridgeEngine::Package(engine)) => engine.allows_guest_message(msg_name),
+                    _ => true,
+                }
+        });
         let package_checked =
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
@@ -7283,7 +7327,11 @@ impl NodeDesktopBridge {
     /// 当前各实例业务状态（AV 真值；证据/断言消费）。
     pub fn states(&self, instance: usize) -> Option<Vec<(String, AceStateValue)>> {
         let identity = self.identities.get(instance)?;
-        let mut states = self.engine.as_ref()?.read_all(identity)?;
+        let engine = self.engine.as_ref()?;
+        let mut states = engine.read_all(identity)?;
+        if matches!(engine, BridgeEngine::Package(package) if package.owns_imported_store()) {
+            return Some(states);
+        }
         #[cfg(windows)]
         if let Some(overlay) = self.a2r_overlay.as_ref() {
             if let Some(own) = overlay.read_all(identity) {
@@ -8948,9 +8996,9 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .unwrap_or(instances);
-    let single_file_app_pkg = !auto_host_runtime::use_scanner::scan_use_statements(src)
-        .iter()
-        .any(|import| import.module == "back.api")
+    let imports_backend =
+        super::ace_source_prep::source_imports_app_backend(std::path::Path::new(path), src)?;
+    let single_file_app_pkg = !imports_backend
         && ace_core::source::age_component::project_component_candidates(src).is_ok_and(|nodes| {
             nodes.first().is_some_and(|n| n.name.name == "App")
                 && nodes.iter().any(|n| {
@@ -8962,10 +9010,7 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     let bridge = if single_file_app_pkg {
         NodeDesktopBridge::load_single_file_app_package(src, path, effective_instances)?
     } else {
-        let prepared = if auto_host_runtime::use_scanner::scan_use_statements(src)
-            .iter()
-            .any(|import| import.module == "back.api")
-        {
+        let prepared = if imports_backend {
             src.to_string()
         } else if let Some(root) = std::path::Path::new(path)
             .ancestors()
@@ -9876,7 +9921,7 @@ node BytecodeCounter {
     }
 
     #[test]
-    fn checked_http_root_action_rejects_stale_or_unknown_targets() {
+    fn checked_http_root_action_keeps_captured_arguments_in_the_rendering_session() {
         use super::{BridgeEngine, NodeDesktopBridge, PackageModuleInput};
 
         let units = vec![PackageModuleInput {
@@ -9885,13 +9930,27 @@ node BytecodeCounter {
             id: "app".into(),
             source: r#"
 node Probe {
-    model { var out int = 0 }
-    msg { Fetch }
-    view { button "Fetch" { onclick: .Fetch } }
+    model {
+        var out int = 0
+        var labels List<str> = ["first", "second"]
+    }
+    msg { Fetch, Select(int) }
+    view {
+        col {
+            button "Fetch" { onclick: .Fetch }
+            button "Literal" { onclick: .Select(0) }
+            for i, label in .labels {
+                button (text: label) { onclick: .Select(i) }
+            }
+        }
+    }
     on {
         .Fetch -> {
             let number int = Http.get_json("auto:back:/api/inc?n=40")
             .out = number
+        }
+        .Select(i) -> {
+            .out = .labels[i].len()
         }
     }
 }
@@ -9910,13 +9969,98 @@ node Probe {
             engine.root_guest_action(identity, frame.revision, 0).map(|(msg, _)| msg),
             Some("Fetch"),
         );
+        assert_eq!(
+            engine.root_guest_action(identity, frame.revision, 1).map(|(msg, _)| msg),
+            Some("Select"),
+        );
+        assert_eq!(frame.actions()[2].message(), "Select");
+        assert!(frame.actions()[2].source.captures_view);
+        assert!(engine.root_guest_action(identity, frame.revision, 2).is_none());
         assert!(engine.root_guest_action(identity, frame.revision + 1, 0).is_none());
         assert!(engine.root_guest_action(identity, frame.revision, usize::MAX).is_none());
         bridge.close_session().expect("close checked window");
     }
 
     #[test]
-    fn app_fast_cache_hits_and_invalidates_on_edit_or_new_file() {
+    fn checked_http_commands_use_the_imported_stores_current_state() {
+        use super::{AceStateValue, BridgeEngine, NodeDesktopBridge, PackageModuleInput};
+
+        let units = [("app", r#"
+use editor_store: EditorStore
+widget App {
+    model { var status int = 0 }
+    msg { Edit(str), Apply, Fetch }
+    view {
+        col {
+            input { oninput: .Edit($event) }
+            button "Apply" { onclick: .Apply }
+            text .store.applied
+        }
+    }
+    on {
+        .Edit(text) -> { store.Edit(text) }
+        .Apply -> { store.Apply() }
+        .Fetch -> { .status = Http.get_json("auto:back:/api/status") }
+    }
+}
+"#), ("editor_store", r#"
+store EditorStore {
+    model {
+        var input str = ""
+        var applied str = ""
+    }
+    msg { Edit(str), Apply }
+    on {
+        .Edit(text) -> { .input = text }
+        .Apply -> { .applied = .input }
+    }
+}
+"#)].into_iter().map(|(id, source)| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }).collect();
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+            .expect("checked HTTP package with a store");
+        bridge.open().expect("open checked window");
+        let identity = &bridge.identities[0];
+        let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
+            panic!("expected checked package");
+        };
+        assert!(engine.uses_http());
+        assert!(!engine.allows_guest_message("Edit"));
+        assert!(!engine.allows_guest_message("Apply"));
+        assert!(!engine.allows_guest_message("Fetch"));
+        let frame = engine.package_frame(identity).expect("mounted frame");
+        let target = frame.actions().iter().position(|action| action.message() == "Apply").unwrap();
+        let revision = frame.revision;
+        assert!(engine.root_guest_action(identity, revision, target).is_none());
+        let draft = AceStateValue::Str("edited after mount".into());
+        assert!(matches!(engine.dispatch_with_args(identity, "Edit", &[draft.clone()])
+            .expect("edit store"), super::DispatchOutcome::InFlight));
+        let (_, outcome) = engine.dispatch_frame(
+            identity, revision, target, super::PackageEventInput::Activation,
+        ).expect("apply through checked frame");
+        assert!(matches!(outcome, super::DispatchOutcome::InFlight));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let applied = loop {
+            if let Some((_, message, _, result)) = engine.poll_http_progress() {
+                let states = result.expect("store transition committed");
+                if message == "Apply" {
+                    break states;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "store command did not commit");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(applied.contains(&("st_applied".into(), draft)));
+        bridge.close_session().expect("close checked window");
+    }
+
+    #[test]
+    fn app_fast_cache_hits_and_invalidates_on_proxy_or_source_change() {
         use std::path::PathBuf;
 
         let uniq = std::time::SystemTime::now()
@@ -9957,20 +10101,27 @@ widget App {
         )
         .unwrap();
 
-        let id_rewrite = |s: &str| s.to_string();
+        let media_rewrite = |s: &str| {
+            auto_host_runtime::back_prefix::prefix_api_url_literals(
+                s,
+                "http://127.0.0.1:40001",
+                "fast-demo",
+            )
+        };
+        let rewrite_probe = media_rewrite(super::APP_FAST_REWRITE_PROBE);
         let modules = super::front_route_modules(&app_at).unwrap();
         let back_files: Vec<PathBuf> = Vec::new();
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules,
             &back_files,
         )
         .is_none());
 
         // 1. Cold load populates both ManagedStore and AppFastManifest.
-        let mut cold = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+        let mut cold = super::NodeDesktopBridge::load_app_in(&app_at, 1, &media_rewrite, Some(&cache))
             .expect("cold load_app_in");
         cold.open().unwrap();
         let cold_states = cold.states(0).unwrap();
@@ -9981,13 +10132,28 @@ widget App {
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules,
             &back_files,
         )
         .is_some());
 
-        let mut warm = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+        // A proxy restart uses a new port even when the source is unchanged.
+        let restarted_probe = auto_host_runtime::back_prefix::prefix_api_url_literals(
+            super::APP_FAST_REWRITE_PROBE,
+            "http://127.0.0.1:40002",
+            "fast-demo",
+        );
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            &restarted_probe,
+            &modules,
+            &back_files,
+        )
+        .is_none());
+
+        let mut warm = super::NodeDesktopBridge::load_app_in(&app_at, 1, &media_rewrite, Some(&cache))
             .expect("warm load_app_in");
         warm.open().unwrap();
         assert_eq!(warm.states(0).unwrap(), cold_states);
@@ -10008,12 +10174,12 @@ store CounterStore {
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules,
             &back_files,
         )
         .is_none());
-        let mut edited = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+        let mut edited = super::NodeDesktopBridge::load_app_in(&app_at, 1, &media_rewrite, Some(&cache))
             .expect("edited load_app_in");
         edited.open().unwrap();
         assert!(edited.states(0).unwrap().iter().any(|(k, v)| k.ends_with("count") && v == &super::AceStateValue::Int(42)));
@@ -10025,7 +10191,7 @@ store CounterStore {
         assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
             &cache,
             &app_at,
-            "/api/__ace_cache_probe__",
+            &rewrite_probe,
             &modules_after,
             &back_files,
         )
@@ -10035,3 +10201,6 @@ store CounterStore {
         let _ = std::fs::remove_dir_all(&cache);
     }
 }
+
+mod surface_client;
+pub use surface_client::accept_surface_snapshot;

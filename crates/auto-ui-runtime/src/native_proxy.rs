@@ -51,6 +51,8 @@ pub use browser_files::{
 };
 #[cfg(feature = "ace-bridge")]
 pub(crate) mod native_files;
+#[cfg(all(windows, feature = "doc-surface", feature = "ace-bridge"))]
+mod document;
 
 /// 一个 app 后端的装载描述。
 #[derive(Debug, Clone, PartialEq)]
@@ -354,6 +356,9 @@ fn vm_retired_error(app_id: &str) -> std::io::Error {
 fn spawn_app_session(spec: &SessionSpec) -> std::io::Result<SessionHandle> {
     #[cfg(feature = "ace-bridge")]
     {
+        if let Some(handle) = av_backend::merged::spawn_registered(spec)? {
+            return Ok(handle);
+        }
         av_backend::spawn(spec)
     }
     #[cfg(not(feature = "ace-bridge"))]

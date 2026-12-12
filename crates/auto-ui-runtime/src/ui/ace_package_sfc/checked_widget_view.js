@@ -296,7 +296,9 @@ function checkedViewItems(tape) {
       }
       const types = kind === 'onwheel' ? ['f32'] : ['f32', 'f32', 'str'];
       current.events.push({ kind, message, types, values: [], imageInput: true });
-    } else if (operation === 'event') {
+        // Both opcodes use the same scalar payload. Captured values belong
+    // to this render: dispatchActions rejects callbacks from stale frames.
+    } else if (operation === 'event' || operation === 'view-event') {
       const event = { kind: next(), message: next(), types: [], values: [] };
       const count = Number(next());
       if (!Number.isInteger(count) || count < 0 || count * 2 > cells.length - index) {

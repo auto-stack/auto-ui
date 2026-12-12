@@ -311,6 +311,11 @@ fn run_internal_vm_session_ace(entry: &str) -> i32 {
             let stdin = std::io::stdin();
             for line in stdin.lock().lines() {
                 let Ok(line) = line else { break };
+                #[cfg(feature = "ace-vue")]
+                if line.starts_with('"') {
+                    auto_ui_runtime::ui::ace_node_desktop::accept_surface_snapshot(&line);
+                    continue;
+                }
                 let trimmed = line.trim();
                 if trimmed == "q" || trimmed == "quit" || trimmed == "exit" {
                     auto_ui_runtime::ui::iced::renderer::request_host_exit();

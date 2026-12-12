@@ -57,6 +57,8 @@ pub const RUN_UI_SERVED_PROFILES: &[&str] =
 /// 到受检 AV 臂（见 `tool_ops::run_report_with`）；`generate_ui`/`build_ui`
 /// 不服务它（沿各自的 named rejection）。
 pub const AV_RUN_PROFILE: &str = "av";
+/// Run-only profile for checked A2R desktop packages.
+pub const RS_RUN_PROFILE: &str = "rs";
 
 /// Renders the `generate_ui` operation serves in this build (T-06: full
 /// matrix — every generator closure lives in this crate since T-04).
