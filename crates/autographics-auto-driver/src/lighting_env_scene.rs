@@ -176,6 +176,9 @@ pub struct LightingEnvSession {
     night_factor: f32,
     camera_fov_override: Option<f32>,
     camera_eye_y_offset: f32,
+    camera_ots_offset: Vec3,
+    camera_distance_override: Option<f32>,
+    camera_terrain_clearance: f32,
 }
 
 impl PreparedLightingEnv {
@@ -605,6 +608,9 @@ impl PreparedLightingEnv {
             night_factor: 0.0,
             camera_fov_override: None,
             camera_eye_y_offset: 0.0,
+            camera_ots_offset: Vec3::ZERO,
+            camera_distance_override: None,
+            camera_terrain_clearance: 0.0,
         })
     }
 }
@@ -636,6 +642,28 @@ impl LightingEnvSession {
     pub fn set_camera_eye_y_offset(&mut self, offset: f32) {
         self.camera_eye_y_offset = if offset.is_finite() {
             offset.clamp(-0.8, 0.8)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_camera_ots_offset(&mut self, offset: Vec3) {
+        self.camera_ots_offset = if offset.is_finite() {
+            offset.clamp(Vec3::splat(-3.0), Vec3::splat(3.0))
+        } else {
+            Vec3::ZERO
+        };
+    }
+
+    pub fn set_camera_distance_override(&mut self, distance: Option<f32>) {
+        self.camera_distance_override = distance
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(1.5, 24.0));
+    }
+
+    pub fn set_camera_terrain_clearance(&mut self, clearance: f32) {
+        self.camera_terrain_clearance = if clearance.is_finite() {
+            clearance.clamp(0.0, 3.0)
         } else {
             0.0
         };

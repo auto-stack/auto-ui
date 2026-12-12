@@ -2362,6 +2362,7 @@ impl WindowHost {
             return false;
         };
         let wants_lock = self.hud.is_fps()
+            || self.hud.is_action()
             || scene.camera_controls().is_some_and(|config| {
                 config.pointer_lock && matches!(config.mode, CameraMode::FirstPerson | CameraMode::Fly)
             });
@@ -2386,6 +2387,9 @@ impl WindowHost {
             if let Some(fps) = self.hud.fps_mut() {
                 fps.mouse_locked = true;
             }
+            if let Some(act) = self.hud.action_mut() {
+                act.mouse_locked = true;
+            }
             true
         } else {
             false
@@ -2403,6 +2407,10 @@ impl WindowHost {
         if let Some(fps) = self.hud.fps_mut() {
             fps.mouse_locked = false;
             fps.scoreboard_open = false;
+        }
+        if let Some(act) = self.hud.action_mut() {
+            act.mouse_locked = false;
+            act.ots_aiming = false;
         }
     }
 
@@ -2560,19 +2568,48 @@ impl WindowHost {
             };
             scene.step_physics_input(&mut self.runtime, dt, cam_input, physics)
         } else if is_action {
-            let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
             let scalar = |pressed| f32::from(u8::from(pressed));
-            let forward = scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp))
-                - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown));
-            let strafe = scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight))
-                - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft));
+            let forward = scalar(pointer.held.contains(&KeyCode::KeyW))
+                - scalar(pointer.held.contains(&KeyCode::KeyS));
+            let strafe = scalar(pointer.held.contains(&KeyCode::KeyD))
+                - scalar(pointer.held.contains(&KeyCode::KeyA));
             let sprint = pointer.held.contains(&KeyCode::ShiftLeft)
                 || pointer.held.contains(&KeyCode::ShiftRight);
             let jump_held = pointer.held.contains(&KeyCode::Space);
             let jump_just_pressed = std::mem::take(&mut pointer.jump_pending);
+            let descend_held = pointer.held.contains(&KeyCode::ControlLeft)
+                || pointer.held.contains(&KeyCode::ControlRight)
+                || pointer.held.contains(&KeyCode::KeyC);
             let cam = scene.camera().clone();
+            let look_sens = scene
+                .camera_controls()
+                .map_or(0.0025, |c| c.look_sensitivity)
+                .max(0.0005);
+            let mut cam_input = CameraControlInput {
+                movement: Vec3::ZERO,
+                ..input
+            };
+            let arrow_yaw = scalar(pointer.held.contains(&KeyCode::ArrowRight))
+                - scalar(pointer.held.contains(&KeyCode::ArrowLeft));
+            let arrow_pitch = scalar(pointer.held.contains(&KeyCode::ArrowDown))
+                - scalar(pointer.held.contains(&KeyCode::ArrowUp));
+            let (sens_scale, y_sign) = self.hud.action().map_or((1.0, 1.0), |a| {
+                (
+                    a.effective_mouse_sens_mult(),
+                    if a.invert_y { -1.0 } else { 1.0 },
+                )
+            });
+            if arrow_yaw.abs() > 0.0 || arrow_pitch.abs() > 0.0 {
+                cam_input.look.x += (arrow_yaw * 2.2 * dt / look_sens) * sens_scale;
+                cam_input.look.y += (arrow_pitch * 1.6 * dt / look_sens) * sens_scale * y_sign;
+            }
+            let rmb_aiming = pointer.rmb_held;
+            let locked_now = pointer.input.pointer_locked;
             let mut pending_toast = None;
             if let Some(act) = self.hud.action_mut() {
+                act.ots_aiming = rmb_aiming;
+                act.mouse_locked = locked_now;
+                cam_input.look += act.lock_on_camera_look(&cam, look_sens, dt);
                 if let Some(toast) = act.step_action(
                     dt,
                     forward,
@@ -2580,6 +2617,7 @@ impl WindowHost {
                     sprint,
                     jump_held,
                     jump_just_pressed,
+                    descend_held,
                     &cam,
                     scene,
                     &mut self.audio,
@@ -2587,17 +2625,13 @@ impl WindowHost {
                     pending_toast = Some(toast);
                 }
             }
+            if cam_input.look.length_squared() > 0.0 {
+                cam_input.pointer_locked = true;
+            }
             if let Some(toast) = pending_toast {
                 self.hud.toast = Some(toast);
             }
-            scene.step_camera(
-                &mut self.runtime,
-                dt,
-                CameraControlInput {
-                    movement: Vec3::ZERO,
-                    ..input
-                },
-            )
+            scene.step_camera(&mut self.runtime, dt, cam_input)
         } else if is_voxel {
             let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
             let scalar = |pressed| f32::from(u8::from(pressed));
@@ -3059,7 +3093,7 @@ impl ApplicationHandler for WindowHost {
         self.hud_quad = Some(hud_quad);
         self.iced = Some(iced);
         self.last_tick = Instant::now();
-        if self.hud.is_fps() && self.hud.status == PlayStatus::Playing {
+        if (self.hud.is_fps() || self.hud.is_action()) && self.hud.status == PlayStatus::Playing {
             let _ = self.lock_pointer();
         }
     }
@@ -3103,7 +3137,7 @@ impl ApplicationHandler for WindowHost {
                 self.release_pointer();
             }
             WindowEvent::Focused(true) => {
-                if self.hud.is_fps() && self.hud.status == PlayStatus::Playing {
+                if (self.hud.is_fps() || self.hud.is_action()) && self.hud.status == PlayStatus::Playing {
                     let _ = self.lock_pointer();
                 }
             }
@@ -3111,10 +3145,13 @@ impl ApplicationHandler for WindowHost {
                 let Some(pointer) = &mut self.interaction else { return; };
                 let next = Vec2::new(position.x as f32, position.y as f32);
                 let scale = self.window.as_ref().map_or(1.0, |window| window.scale_factor().max(1.0)) as f32;
-                let (sens_mult, invert_y) = self
-                    .hud
-                    .fps()
-                    .map_or((1.0, false), |f| (f.effective_mouse_sens_mult(), f.invert_y));
+                let (sens_mult, invert_y) = if let Some(fps) = self.hud.fps() {
+                    (fps.effective_mouse_sens_mult(), fps.invert_y)
+                } else if let Some(act) = self.hud.action() {
+                    (act.effective_mouse_sens_mult(), act.invert_y)
+                } else {
+                    (1.0, false)
+                };
                 if pointer.input.pointer_locked {
                     let Some(window) = &self.window else { return; };
                     let size = window.inner_size();
@@ -3151,7 +3188,7 @@ impl ApplicationHandler for WindowHost {
                     }
                 }
                 pointer.cursor = Some(next);
-                pointer.cursor_moved = !self.hud.is_fps();
+                pointer.cursor_moved = !(self.hud.is_fps() || self.hud.is_action());
             }
             WindowEvent::CursorLeft { .. } => {
                 if let Some(pointer) = &mut self.interaction {
@@ -3162,11 +3199,11 @@ impl ApplicationHandler for WindowHost {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let scroll_y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
                 if self.hud.is_fps() {
-                    let scroll_y = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                    };
                     if scroll_y.abs() > 0.01 {
                         if let (ActiveSession::Lighting(scene), Some(fps)) =
                             (&mut self.session, self.hud.fps_mut())
@@ -3178,6 +3215,14 @@ impl ApplicationHandler for WindowHost {
                             {
                                 self.hud.toast = Some((format!("WEAPON: {name}"), 1.1));
                             }
+                        }
+                    }
+                    return;
+                }
+                if self.hud.is_action() {
+                    if scroll_y.abs() > 0.01 {
+                        if let Some(act) = self.hud.action_mut() {
+                            act.adjust_ots_distance(scroll_y);
                         }
                     }
                     return;
@@ -3231,13 +3276,37 @@ impl ApplicationHandler for WindowHost {
                     return;
                 }
                 if is_action {
+                    let was_locked = self
+                        .interaction
+                        .as_ref()
+                        .is_some_and(|p| p.input.pointer_locked);
+                    if pressed && !was_locked && self.lock_pointer() {
+                        if let Some(pointer) = &mut self.interaction {
+                            pointer.lmb_held = false;
+                            pointer.dragging = false;
+                        }
+                        self.hud.toast = Some(("OTS MOUSE AIM LOCKED — ESC TO RELEASE".to_owned(), 1.2));
+                        return;
+                    }
+                    let aiming = self
+                        .interaction
+                        .as_ref()
+                        .is_some_and(|p| p.rmb_held);
                     if let Some(pointer) = &mut self.interaction {
-                        pointer.dragging = pressed;
+                        pointer.lmb_held = pressed;
+                        pointer.dragging = pointer.lmb_held || pointer.rmb_held;
                     }
                     if pressed {
                         let mut pending_toast = None;
-                        if let Some(act) = self.hud.action_mut() {
-                            pending_toast = act.melee_attack(&mut self.audio);
+                        if let (ActiveSession::Lighting(scene), Some(act)) =
+                            (&self.session, self.hud.action_mut())
+                        {
+                            let cam = scene.camera().clone();
+                            pending_toast = if aiming {
+                                act.cast_spell(&cam, &mut self.audio)
+                            } else {
+                                act.melee_attack(&cam, &mut self.audio)
+                            };
                         }
                         if let Some(t) = pending_toast {
                             self.hud.toast = Some(t);
@@ -3320,6 +3389,12 @@ impl ApplicationHandler for WindowHost {
                     pointer.rmb_held = pressed;
                     pointer.dragging = pointer.lmb_held || pointer.rmb_held;
                 }
+                if self.hud.is_action() {
+                    if let Some(act) = self.hud.action_mut() {
+                        act.ots_aiming = pressed;
+                    }
+                    return;
+                }
                 if !pressed {
                     return;
                 }
@@ -3377,16 +3452,26 @@ impl ApplicationHandler for WindowHost {
                     if let Some(t) = pending_toast {
                         self.hud.toast = Some(t);
                     }
-                } else if self.hud.is_action() {
+                } else if !self.hud.fps().is_some_and(|f| f.victory || f.defeated) {
+                    self.launch_projectile();
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Middle,
+                ..
+            } => {
+                if self.hud.is_action() {
                     let mut pending_toast = None;
-                    if let Some(act) = self.hud.action_mut() {
-                        pending_toast = act.qi_wave(&mut self.audio);
+                    if let (ActiveSession::Lighting(scene), Some(act)) =
+                        (&self.session, self.hud.action_mut())
+                    {
+                        let cam = scene.camera().clone();
+                        pending_toast = act.toggle_lock_on(&cam, &mut self.audio);
                     }
                     if let Some(t) = pending_toast {
                         self.hud.toast = Some(t);
                     }
-                } else if !self.hud.fps().is_some_and(|f| f.victory || f.defeated) {
-                    self.launch_projectile();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3685,6 +3770,14 @@ impl ApplicationHandler for WindowHost {
                         if event.state == ElementState::Pressed && !event.repeat {
                             match code {
                                 KeyCode::Escape => {
+                                    if self.interaction.as_ref().is_some_and(|p| p.input.pointer_locked) {
+                                        self.release_pointer();
+                                        self.hud.toast = Some((
+                                            "MOUSE RELEASED — CLICK TO AIM / ESC AGAIN TO QUIT".to_owned(),
+                                            1.8,
+                                        ));
+                                        return;
+                                    }
                                     let _ = self.session.close(&mut self.runtime);
                                     event_loop.exit();
                                     return;
@@ -3725,10 +3818,63 @@ impl ApplicationHandler for WindowHost {
                                         return;
                                     }
                                 }
-                                KeyCode::KeyE => {
+                                KeyCode::Digit1 => {
+                                    if let Some(act) = self.hud.action_mut() {
+                                        self.hud.toast = Some(act.select_spell(
+                                            action::ActionSpellKind::QiBolt,
+                                            &mut self.audio,
+                                        ));
+                                    }
+                                    return;
+                                }
+                                KeyCode::Digit2 => {
+                                    if let Some(act) = self.hud.action_mut() {
+                                        self.hud.toast = Some(act.select_spell(
+                                            action::ActionSpellKind::HomingBarrage,
+                                            &mut self.audio,
+                                        ));
+                                    }
+                                    return;
+                                }
+                                KeyCode::Digit3 => {
+                                    if let Some(act) = self.hud.action_mut() {
+                                        self.hud.toast = Some(act.select_spell(
+                                            action::ActionSpellKind::SkybreakerLance,
+                                            &mut self.audio,
+                                        ));
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyF => {
                                     let mut pending = None;
                                     if let Some(act) = self.hud.action_mut() {
-                                        pending = act.qi_wave(&mut self.audio);
+                                        pending = act.toggle_flight(&mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::Tab => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(act)) =
+                                        (&self.session, self.hud.action_mut())
+                                    {
+                                        let cam = scene.camera().clone();
+                                        pending = act.toggle_lock_on(&cam, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyE => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(act)) =
+                                        (&self.session, self.hud.action_mut())
+                                    {
+                                        let cam = scene.camera().clone();
+                                        pending = act.cast_spell(&cam, &mut self.audio);
                                     }
                                     if let Some(t) = pending {
                                         self.hud.toast = Some(t);
@@ -3745,6 +3891,24 @@ impl ApplicationHandler for WindowHost {
                                     }
                                     return;
                                 }
+                                KeyCode::BracketLeft => {
+                                    if let Some(act) = self.hud.action_mut() {
+                                        self.hud.toast = Some(act.adjust_sensitivity(-0.15));
+                                    }
+                                    return;
+                                }
+                                KeyCode::BracketRight => {
+                                    if let Some(act) = self.hud.action_mut() {
+                                        self.hud.toast = Some(act.adjust_sensitivity(0.15));
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyI => {
+                                    if let Some(act) = self.hud.action_mut() {
+                                        self.hud.toast = Some(act.toggle_invert_y());
+                                    }
+                                    return;
+                                }
                                 KeyCode::KeyN => {
                                     if self.hud.action().is_some_and(|a| a.victory)
                                         && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
@@ -3755,6 +3919,10 @@ impl ApplicationHandler for WindowHost {
                                 }
                                 KeyCode::KeyR | KeyCode::F5 => {
                                     if let ActiveSession::Lighting(scene) = &mut self.session {
+                                        scene.set_camera_fov_override(None);
+                                        scene.set_camera_ots_offset(Vec3::ZERO);
+                                        scene.set_camera_distance_override(None);
+                                        scene.set_camera_terrain_clearance(0.0);
                                         if scene.reset_elapsed(&mut self.runtime).is_ok() {
                                             self.hud.reset_run();
                                             if let Some(pointer) = &mut self.interaction {
@@ -3779,6 +3947,9 @@ impl ApplicationHandler for WindowHost {
                                 | KeyCode::ArrowRight
                                 | KeyCode::ShiftLeft
                                 | KeyCode::ShiftRight
+                                | KeyCode::ControlLeft
+                                | KeyCode::ControlRight
+                                | KeyCode::KeyC
                                 | KeyCode::Space
                         ) {
                             if let Some(pointer) = &mut self.interaction {
@@ -4208,17 +4379,22 @@ impl ApplicationHandler for WindowHost {
         let Some(pointer) = &mut self.interaction else { return; };
         if let DeviceEvent::MouseMotion { delta } = event {
             if pointer.input.pointer_locked {
-                let (sens_mult, invert_y, is_fps_playing) = if let Some(fps) = self.hud.fps() {
-                    let _ = fps;
+                let (sens_mult, invert_y, is_playing) = if let Some(fps) = self.hud.fps() {
                     (
                         fps.effective_mouse_sens_mult(),
                         fps.invert_y,
                         self.hud.status == PlayStatus::Playing,
                     )
+                } else if let Some(act) = self.hud.action() {
+                    (
+                        act.effective_mouse_sens_mult(),
+                        act.invert_y,
+                        self.hud.status == PlayStatus::Playing,
+                    )
                 } else {
                     (1.0, false, true)
                 };
-                if is_fps_playing && (delta.0 != 0.0 || delta.1 != 0.0) {
+                if is_playing && (delta.0 != 0.0 || delta.1 != 0.0) {
                     pointer.last_raw_motion = Some(Instant::now());
                     let mut d = Vec2::new(delta.0 as f32, delta.1 as f32) * sens_mult;
                     if invert_y {
@@ -4226,7 +4402,7 @@ impl ApplicationHandler for WindowHost {
                     }
                     pointer.input.look += d;
                 }
-                if !self.hud.is_fps() {
+                if !(self.hud.is_fps() || self.hud.is_action()) {
                     pointer.cursor_moved = true;
                 }
             }
@@ -5414,20 +5590,49 @@ fn run_smoke(
                 let cam = scene.camera().clone();
                 let mut pending_toast = None;
                 let cam_in = if let Some(act) = hud.action_mut() {
-                    let (fwd, strf, sprint, glide, jump, melee, qi, dash, cam_in) =
-                        action::action_autopilot_step(act, &cam, look_sens, dt);
+                    act.mouse_locked = true;
+                    let (
+                        fwd,
+                        strf,
+                        sprint,
+                        jump_held,
+                        jump_just,
+                        descend_held,
+                        ots_aim,
+                        melee,
+                        cast_spell,
+                        dash,
+                        toggle_flight,
+                        toggle_lock,
+                        switch_spell,
+                        cam_in,
+                    ) = action::action_autopilot_step(act, &cam, look_sens, dt);
+                    act.ots_aiming = ots_aim;
+                    if toggle_lock {
+                        if let Some(t) = act.toggle_lock_on(&cam, &mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if toggle_flight {
+                        if let Some(t) = act.toggle_flight(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if let Some(skind) = switch_spell {
+                        pending_toast = Some(act.select_spell(skind, &mut smoke_audio));
+                    }
                     if dash {
                         if let Some(t) = act.spirit_dash(&mut smoke_audio) {
                             pending_toast = Some(t);
                         }
                     }
                     if melee {
-                        if let Some(t) = act.melee_attack(&mut smoke_audio) {
+                        if let Some(t) = act.melee_attack(&cam, &mut smoke_audio) {
                             pending_toast = Some(t);
                         }
                     }
-                    if qi {
-                        if let Some(t) = act.qi_wave(&mut smoke_audio) {
+                    if cast_spell {
+                        if let Some(t) = act.cast_spell(&cam, &mut smoke_audio) {
                             pending_toast = Some(t);
                         }
                     }
@@ -5436,8 +5641,9 @@ fn run_smoke(
                         fwd,
                         strf,
                         sprint,
-                        glide || jump,
-                        jump,
+                        jump_held,
+                        jump_just,
+                        descend_held,
                         &cam,
                         scene,
                         &mut smoke_audio,
@@ -5802,6 +6008,13 @@ fn run_smoke(
         report["action_qi"] = act.qi.into();
         report["action_score"] = act.score.into();
         report["action_time"] = act.time_elapsed.into();
+        report["action_yaw_span_deg"] = act.yaw_span_deg().into();
+        report["action_pitch_span_deg"] = act.pitch_span_deg().into();
+        report["action_peak_altitude"] = act.peak_altitude.into();
+        report["action_flight_frames"] = act.flight_frames.into();
+        report["action_spells_cast"] = act.spells_cast.into();
+        report["action_lockon_frames"] = act.lockon_frames.into();
+        report["action_aerial_hits"] = act.aerial_hits.into();
     }
     if let Some(vox) = hud.voxel() {
         report["voxel_stage"] = vox.stage_name.clone().into();
