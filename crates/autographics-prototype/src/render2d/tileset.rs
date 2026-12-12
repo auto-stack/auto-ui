@@ -125,6 +125,33 @@ pub struct TileDef {
     pub props: BTreeMap<String, PropValue>,
 }
 
+impl TileDef {
+    pub fn new(
+        id: u32,
+        name: impl Into<String>,
+        atlas: impl Into<String>,
+        rect: [u32; 4],
+    ) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            atlas: atlas.into(),
+            rect,
+            size_world: None,
+            anchor: default_anchor(),
+            anim: None,
+            variants: Vec::new(),
+            solid: false,
+            collider_height: 0.0,
+            bump: None,
+            bump_locked: false,
+            elevation: 0,
+            y_sort_origin: 0.0,
+            props: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct TileSetDoc {
@@ -327,6 +354,99 @@ impl TileSetV2 {
             terrain_sets: doc.terrain_sets,
             terrain_by_id,
         })
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            tile_px: None,
+            atlases: Vec::new(),
+            atlas_by_id: BTreeMap::new(),
+            tiles: Vec::new(),
+            tile_by_id: BTreeMap::new(),
+            tile_by_name: BTreeMap::new(),
+            terrain_sets: Vec::new(),
+            terrain_by_id: BTreeMap::new(),
+        }
+    }
+
+    pub fn add_atlas(&mut self, atlas: TileSetAtlas) -> Result<(), String> {
+        if atlas.id.trim().is_empty() || !is_safe_relative(&atlas.path) {
+            return Err(format!("tileset.atlas: invalid id/path {:?}", atlas.id));
+        }
+        if atlas.width == 0
+            || atlas.height == 0
+            || atlas.width > MAX_TILESET_ATLAS_EDGE
+            || atlas.height > MAX_TILESET_ATLAS_EDGE
+        {
+            return Err(format!("tileset.atlas-extent: {}x{}", atlas.width, atlas.height));
+        }
+        if let Some(&idx) = self.atlas_by_id.get(&atlas.id) {
+            self.atlases[idx] = atlas;
+        } else {
+            let idx = self.atlases.len();
+            self.atlas_by_id.insert(atlas.id.clone(), idx);
+            self.atlases.push(atlas);
+        }
+        Ok(())
+    }
+
+    pub fn upsert_tile(&mut self, tile: TileDef) -> Result<(), String> {
+        let Some(&atlas_idx) = self.atlas_by_id.get(&tile.atlas) else {
+            return Err(format!("tileset.tile-atlas: unknown atlas {:?}", tile.atlas));
+        };
+        let atlas = &self.atlases[atlas_idx];
+        validate_rect(tile.rect, atlas.width, atlas.height, tile.id)?;
+        if let Some(&idx) = self.tile_by_id.get(&tile.id) {
+            let old_name = self.tiles[idx].name.clone();
+            if !old_name.is_empty() {
+                self.tile_by_name.remove(&old_name);
+            }
+            if !tile.name.is_empty() {
+                self.tile_by_name.insert(tile.name.clone(), tile.id);
+            }
+            self.tiles[idx] = tile;
+        } else {
+            let idx = self.tiles.len();
+            self.tile_by_id.insert(tile.id, idx);
+            if !tile.name.is_empty() {
+                self.tile_by_name.insert(tile.name.clone(), tile.id);
+            }
+            self.tiles.push(tile);
+        }
+        Ok(())
+    }
+
+    pub fn tile_mut(&mut self, id: u32) -> Option<&mut TileDef> {
+        self.tile_by_id.get(&id).copied().map(|idx| &mut self.tiles[idx])
+    }
+
+    pub fn upsert_terrain_set(&mut self, set: TerrainSetDef) {
+        if let Some(&idx) = self.terrain_by_id.get(&set.id) {
+            self.terrain_sets[idx] = set;
+        } else {
+            let idx = self.terrain_sets.len();
+            self.terrain_by_id.insert(set.id, idx);
+            self.terrain_sets.push(set);
+        }
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, String> {
+        let doc = TileSetDoc {
+            schema: TILESET_V2_SCHEMA.to_string(),
+            tile_px: self.tile_px,
+            atlases: self.atlases.clone(),
+            tiles: self.tiles.clone(),
+            terrain_sets: self.terrain_sets.clone(),
+        };
+        serde_json::to_string_pretty(&doc).map_err(|e| format!("tileset.serialize: {e}"))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let json = self.to_json_pretty()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("tileset.mkdir: {e}"))?;
+        }
+        fs::write(path, json).map_err(|e| format!("tileset.write: {e}"))
     }
 
     pub fn atlases(&self) -> &[TileSetAtlas] {

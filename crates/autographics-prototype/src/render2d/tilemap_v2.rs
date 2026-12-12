@@ -317,6 +317,26 @@ impl TileMapV2 {
         &self.tileset
     }
 
+    pub fn set_tileset(&mut self, tileset: TileSetV2) {
+        self.tileset = tileset;
+        self.mark_all_dirty();
+    }
+
+    pub fn set_projection(&mut self, proj: GridProjection) -> Result<(), String> {
+        proj.validate()?;
+        self.projection = proj;
+        self.mark_all_dirty();
+        Ok(())
+    }
+
+    pub fn save(&self, path: &Path, tileset_rel: Option<&str>) -> Result<(), String> {
+        let json = self.to_json_string(tileset_rel)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("tilemap_v2.mkdir: {e}"))?;
+        }
+        fs::write(path, json).map_err(|e| format!("tilemap_v2.write: {e}"))
+    }
+
     pub fn layers(&self) -> &[TileLayerV2] {
         &self.layers
     }
