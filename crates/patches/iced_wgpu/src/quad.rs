@@ -12,7 +12,9 @@ use bytemuck::{Pod, Zeroable};
 
 use std::mem;
 
-const INITIAL_INSTANCES: usize = 2_000;
+// Most desktop layers contain only a panel and its controls. Buffers
+// grow on demand in both the solid and gradient pipelines.
+const INITIAL_INSTANCES: usize = 32;
 
 /// The properties of a quad.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

@@ -1242,6 +1242,8 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
 pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
     let _ = theme_policy::init_catalog_from_discovery();
     let dark = load_desktop_config().dark_theme;
+    #[cfg(feature = "desktop-rq-present")]
+    iced_wgpu::window::compositor::desktop_redraw(true);
     let seed = startup_window_size();
     let boot_opts = opts.clone();
 
@@ -1265,6 +1267,8 @@ pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
     .run()
     .map(|()| "Desktop closed".to_string())
     .map_err(|e| e.into());
+    #[cfg(feature = "desktop-rq-present")]
+    iced_wgpu::window::compositor::desktop_end();
     host_exit_window_end();
     res
 }

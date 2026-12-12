@@ -96,18 +96,30 @@ pub fn font_id_for_hash(hash: &FontHash) -> Option<cosmic_text::fontdb::ID> {
     let mut system = iced::advanced::graphics::text::font_system()
         .write()
         .expect("Write font system");
-    let candidates: Vec<cosmic_text::fontdb::ID> =
-        system.raw().db_mut().faces().map(|f| f.id).collect();
-    for id in candidates {
-        if let Some(font) = system.raw().get_font(id, cosmic_text::Weight::NORMAL) {
-            if font_hash(font.data()) == *hash {
-                drop(system);
-                registry().lock().unwrap().insert(*hash, id);
+    // get_font keeps the parsed face and its backing data alive. Scanning
+    // every installed font that way retains unrelated families for the life
+    // of the desktop. Inspect the borrowed bytes, cache only their identity,
+    // and let the glyph rasterizer load the selected face at the wire weight.
+    let db = system.raw().db();
+    let mut ids = id_to_hash().lock().unwrap();
+    let id = db.faces().find_map(|face| {
+        let id = face.id;
+        let candidate = match ids.get(&id) {
+            Some(Some(known)) => Some(*known),
+            _ => db.with_face_data(id, |data, _| font_hash(data)),
+        };
+        if let Some(candidate) = candidate {
+            ids.insert(id, Some(candidate));
+            if &candidate == hash {
                 return Some(id);
             }
         }
-    }
-    None
+        None
+    })?;
+    drop(ids);
+    drop(system);
+    registry().lock().unwrap().insert(*hash, id);
+    Some(id)
 }
 
 #[cfg(test)]

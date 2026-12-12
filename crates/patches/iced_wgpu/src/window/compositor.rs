@@ -256,11 +256,17 @@ thread_local! {
 }
 
 pub fn desktop_redraw(changed: bool) {
+    crate::desktop::activate();
     DESKTOP_REDRAW.with(|hint| hint.set(Some(hint.get().unwrap_or(false) || changed)));
 }
 
+pub fn desktop_end() {
+    DESKTOP_REDRAW.set(None);
+    crate::desktop::end_session();
+}
+
 fn take_redraw() -> bool {
-    DESKTOP_REDRAW.with(|hint| hint.take().unwrap_or(true))
+    DESKTOP_REDRAW.with(|hint| hint.take().unwrap_or(true)) || crate::desktop::needs_retirement()
 }
 
 /// Presents the given primitives with the given [`Compositor`].
@@ -271,7 +277,12 @@ pub fn present(
     background_color: Color,
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
-    if !take_redraw() {
+    #[cfg(feature = "image")]
+    let pending = crate::desktop::active() && renderer.image_cache.borrow().has_pending();
+    #[cfg(not(feature = "image"))]
+    let pending = false;
+    if !take_redraw() && !pending {
+        crate::desktop::poll(renderer);
         return Ok(());
     }
     match surface.get_current_texture() {
@@ -290,6 +301,7 @@ pub fn present(
             // Present the frame
             on_pre_present();
             frame.present();
+            crate::desktop::finish_frame(renderer);
             static METRICS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if *METRICS.get_or_init(|| std::env::var_os("AUTO_OS_RQ_METRICS").is_some()) {
                 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -299,6 +311,7 @@ pub fn present(
                 renderer.engine.queue.on_submitted_work_done(move || {
                     eprintln!("[rq-complete] pid={pid} seq={seq}");
                 });
+                crate::desktop::submitted(renderer, seq);
             }
             static FIRST_PRESENT: std::sync::Once = std::sync::Once::new();
             FIRST_PRESENT.call_once(|| {

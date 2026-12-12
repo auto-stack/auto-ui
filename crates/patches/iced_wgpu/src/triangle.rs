@@ -10,9 +10,6 @@ use rustc_hash::FxHashMap;
 use std::collections::hash_map;
 use std::sync::Weak;
 
-const INITIAL_INDEX_COUNT: usize = 1_000;
-const INITIAL_VERTEX_COUNT: usize = 1_000;
-
 pub type Batch = Vec<Item>;
 
 #[derive(Debug)]
@@ -87,7 +84,8 @@ impl Storage {
                 }
             }
             hash_map::Entry::Vacant(entry) => {
-                let mut layer = Layer::new(device, solid, gradient);
+                let mut layer =
+                    Layer::new(device, solid, gradient, cache.batch());
 
                 layer.prepare(
                     device,
@@ -133,9 +131,17 @@ pub struct State {
     layers: Vec<Layer>,
     prepare_layer: usize,
     storage: Storage,
+    passes: Vec<std::ops::Range<usize>>,
+    tiles: Vec<Tile>,
+    instances: Buffer<[f32; 6]>,
+    render_layer: usize,
 }
 
 impl State {
+    pub(crate) fn contains(&self, id: &mesh::Id) -> bool {
+        self.storage.uploads.contains_key(id)
+    }
+
     pub fn new(device: &wgpu::Device, pipeline: &Pipeline) -> Self {
         Self {
             msaa: pipeline
@@ -145,6 +151,15 @@ impl State {
             layers: Vec::new(),
             prepare_layer: 0,
             storage: Storage::new(),
+            passes: Vec::new(),
+            tiles: Vec::new(),
+            instances: Buffer::new(
+                device,
+                "iced.triangle.clips",
+                64,
+                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
+            ),
+            render_layer: 0,
         }
     }
 
@@ -157,11 +172,53 @@ impl State {
         items: &[Item],
         scale: Transformation,
         target_size: Size<u32>,
+        bounds: Rectangle,
     ) {
+        let start = self.tiles.len();
+        if self.msaa.is_some() && crate::desktop::tiled() {
+            if let Some(area) = bounds.snap() {
+                for row in area.y / TILE..(area.y + area.height).div_ceil(TILE)
+                {
+                    for col in
+                        area.x / TILE..(area.x + area.width).div_ceil(TILE)
+                    {
+                        let tile = Rectangle {
+                            x: (col * TILE) as f32,
+                            y: (row * TILE) as f32,
+                            width: TILE as f32,
+                            height: TILE as f32,
+                        };
+                        if let Some(clip) =
+                            bounds.intersection(&tile).and_then(Rectangle::snap)
+                        {
+                            self.tiles.push(Tile {
+                                col,
+                                row,
+                                raster: tile,
+                                clip,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if let Some(clip) = bounds.snap() {
+            self.tiles.push(Tile {
+                col: 0,
+                row: 0,
+                raster: bounds,
+                clip,
+            });
+        }
+        self.passes.push(start..self.tiles.len());
         let projection = if let Some((state, pipeline)) =
             self.msaa.as_mut().zip(pipeline.msaa.as_ref())
         {
-            state.prepare(device, encoder, belt, pipeline, target_size) * scale
+            let size = if crate::desktop::tiled() {
+                Size::new(TILE, TILE)
+            } else {
+                target_size
+            };
+            state.prepare(device, encoder, belt, pipeline, size) * scale
         } else {
             Transformation::orthographic(target_size.width, target_size.height)
                 * scale
@@ -178,6 +235,7 @@ impl State {
                             device,
                             &pipeline.solid,
                             &pipeline.gradient,
+                            meshes,
                         ));
                     }
 
@@ -212,6 +270,20 @@ impl State {
         }
     }
 
+    pub fn upload_clips(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        belt: &mut wgpu::util::StagingBelt,
+    ) {
+        if self.tiles.is_empty() {
+            return;
+        }
+        let data: Vec<_> = self.tiles.iter().map(Tile::instance).collect();
+        let _ = self.instances.resize(device, data.len());
+        let _ = self.instances.write(device, encoder, belt, 0, &data);
+    }
+
     pub fn render(
         &mut self,
         pipeline: &Pipeline,
@@ -219,7 +291,6 @@ impl State {
         target: &wgpu::TextureView,
         start: usize,
         batch: &Batch,
-        bounds: Rectangle,
         screen_transformation: Transformation,
     ) -> usize {
         let mut layer_count = 0;
@@ -252,21 +323,29 @@ impl State {
             }
         });
 
-        render(
-            encoder,
-            target,
-            self.msaa.as_ref().zip(pipeline.msaa.as_ref()),
-            &pipeline.solid,
-            &pipeline.gradient,
-            bounds,
-            items,
-        );
-
+        // The same uploaded meshes are reused across intersecting tiles.
+        let group: Vec<_> = items.collect();
+        for index in self.passes[self.render_layer].clone() {
+            render(
+                encoder,
+                target,
+                self.msaa.as_ref().zip(pipeline.msaa.as_ref()),
+                &pipeline.solid,
+                &pipeline.gradient,
+                &self.tiles[index],
+                self.instances.range(index, index + 1),
+                group.iter().copied(),
+            );
+        }
+        self.render_layer += 1;
         layer_count
     }
 
     pub fn trim(&mut self) {
         self.storage.trim();
+        self.render_layer = 0;
+        self.tiles.clear();
+        self.passes.clear();
 
         self.prepare_layer = 0;
     }
@@ -286,13 +365,51 @@ impl Pipeline {
     }
 }
 
+// Reuse one multisample pair for the entire desktop. Integer offsets
+// retain the physical sample grid. Powers of two also avoid rounding the
+// projection differently when a window becomes partially obscured.
+const TILE: u32 = 1024;
+
+struct Tile {
+    col: u32,
+    row: u32,
+    raster: Rectangle,
+    clip: Rectangle<u32>,
+}
+
+impl Tile {
+    fn instance(&self) -> [f32; 6] {
+        let x = self.clip.x - self.col * TILE;
+        let y = self.clip.y - self.row * TILE;
+        [
+            x as f32,
+            y as f32,
+            (x + self.clip.width) as f32,
+            (y + self.clip.height) as f32,
+            -2. * self.col as f32,
+            2. * self.row as f32,
+        ]
+    }
+
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+            wgpu::vertex_attr_array!(7 => Float32x4, 8 => Float32x2);
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 6]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ATTRIBUTES,
+        }
+    }
+}
+
 fn render<'a>(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     mut msaa: Option<(&msaa::State, &msaa::Pipeline)>,
     solid: &solid::Pipeline,
     gradient: &gradient::Pipeline,
-    bounds: Rectangle,
+    tile: &Tile,
+    instance: wgpu::BufferSlice<'_>,
     group: impl Iterator<Item = (&'a Layer, &'a [Mesh], Transformation)>,
 ) {
     {
@@ -316,20 +433,22 @@ fn render<'a>(
             })
         };
 
+        render_pass.set_vertex_buffer(1, instance);
         for (layer, meshes, transformation) in group {
             layer.render(
                 solid,
                 gradient,
                 meshes,
-                bounds,
+                tile.raster,
                 transformation,
+                (tile.col, tile.row),
                 &mut render_pass,
             );
         }
     }
 
     if let Some((state, pipeline)) = msaa {
-        state.render(pipeline, encoder, target);
+        state.render(pipeline, encoder, target, tile.clip);
     }
 }
 
@@ -345,16 +464,29 @@ impl Layer {
         device: &wgpu::Device,
         solid: &solid::Pipeline,
         gradient: &gradient::Pipeline,
+        meshes: &[Mesh],
     ) -> Self {
+        // Cached runs frequently contain one rectangle. Size buffers
+        // from the first upload instead of reserving both vertex formats
+        // for 1,000 vertices per run. Later uploads grow on demand.
+        let count = mesh::attribute_count_of(meshes);
         Self {
             index_buffer: Buffer::new(
                 device,
                 "iced_wgpu.triangle.index_buffer",
-                INITIAL_INDEX_COUNT,
+                count.indices.max(1),
                 wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             ),
-            solid: solid::Layer::new(device, &solid.constants_layout),
-            gradient: gradient::Layer::new(device, &gradient.constants_layout),
+            solid: solid::Layer::new(
+                device,
+                &solid.constants_layout,
+                count.solid_vertices,
+            ),
+            gradient: gradient::Layer::new(
+                device,
+                &gradient.constants_layout,
+                count.gradient_vertices,
+            ),
         }
     }
 
@@ -479,6 +611,7 @@ impl Layer {
         meshes: &[Mesh],
         bounds: Rectangle,
         transformation: Transformation,
+        (col, row): (u32, u32),
         render_pass: &mut wgpu::RenderPass<'a>,
     ) {
         let mut num_solids = 0;
@@ -493,6 +626,9 @@ impl Layer {
                 .intersection(&(mesh.clip_bounds() * transformation))
                 .and_then(Rectangle::snap)
             else {
+                // Clipped meshes still occupy their range in the shared
+                // index buffer. Keep indices and vertices in lockstep.
+                index_offset += mesh.indices().len();
                 match mesh {
                     Mesh::Solid { buffers, .. } => {
                         solid_offset += buffers.vertices.len();
@@ -507,8 +643,8 @@ impl Layer {
             };
 
             render_pass.set_scissor_rect(
-                clip_bounds.x,
-                clip_bounds.y,
+                clip_bounds.x - col * TILE,
+                clip_bounds.y - row * TILE,
                 clip_bounds.width,
                 clip_bounds.height,
             );
@@ -573,8 +709,6 @@ impl Layer {
             );
 
             render_pass.draw_indexed(0..mesh.indices().len() as u32, 0, 0..1);
-
-            index_offset += mesh.indices().len();
         }
     }
 }
@@ -667,11 +801,12 @@ mod solid {
         pub fn new(
             device: &wgpu::Device,
             constants_layout: &wgpu::BindGroupLayout,
+            vertices: usize,
         ) -> Self {
             let vertices = Buffer::new(
                 device,
                 "iced_wgpu.triangle.solid.vertex_buffer",
-                triangle::INITIAL_VERTEX_COUNT,
+                vertices.max(1),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             );
 
@@ -749,15 +884,15 @@ mod solid {
                     ),
                 });
 
-            let pipeline =
-                device.create_render_pipeline(
-                    &wgpu::RenderPipelineDescriptor {
-                        label: Some("iced_wgpu::triangle::solid pipeline"),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("solid_vs_main"),
-                            buffers: &[wgpu::VertexBufferLayout {
+            let pipeline = device.create_render_pipeline(
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some("iced_wgpu::triangle::solid pipeline"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("solid_vs_main"),
+                        buffers: &[
+                            wgpu::VertexBufferLayout {
                                 array_stride: std::mem::size_of::<
                                     mesh::SolidVertex2D,
                                 >(
@@ -770,24 +905,26 @@ mod solid {
                                     // Color
                                     1 => Float32x4,
                                 ),
-                            }],
-                            compilation_options:
-                                wgpu::PipelineCompilationOptions::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("solid_fs_main"),
-                            targets: &[Some(triangle::fragment_target(format))],
-                            compilation_options:
-                                wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: triangle::primitive_state(),
-                        depth_stencil: None,
-                        multisample: triangle::multisample_state(antialiasing),
-                        multiview: None,
-                        cache: None,
+                            },
+                            triangle::Tile::layout(),
+                        ],
+                        compilation_options:
+                            wgpu::PipelineCompilationOptions::default(),
                     },
-                );
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("solid_fs_main"),
+                        targets: &[Some(triangle::fragment_target(format))],
+                        compilation_options:
+                            wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: triangle::primitive_state(),
+                    depth_stencil: None,
+                    multisample: triangle::multisample_state(antialiasing),
+                    multiview: None,
+                    cache: None,
+                },
+            );
 
             Self {
                 pipeline,
@@ -820,11 +957,12 @@ mod gradient {
         pub fn new(
             device: &wgpu::Device,
             constants_layout: &wgpu::BindGroupLayout,
+            vertices: usize,
         ) -> Self {
             let vertices = Buffer::new(
                 device,
                 "iced_wgpu.triangle.gradient.vertex_buffer",
-                triangle::INITIAL_VERTEX_COUNT,
+                vertices.max(1),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             );
 
@@ -913,29 +1051,33 @@ mod gradient {
                     vertex: wgpu::VertexState {
                         module: &shader,
                         entry_point: Some("gradient_vs_main"),
-                        buffers: &[wgpu::VertexBufferLayout {
-                            array_stride: std::mem::size_of::<
-                                mesh::GradientVertex2D,
-                            >()
-                                as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array!(
-                                // Position
-                                0 => Float32x2,
-                                // Colors 1-2
-                                1 => Uint32x4,
-                                // Colors 3-4
-                                2 => Uint32x4,
-                                // Colors 5-6
-                                3 => Uint32x4,
-                                // Colors 7-8
-                                4 => Uint32x4,
-                                // Offsets
-                                5 => Uint32x4,
-                                // Direction
-                                6 => Float32x4
-                            ),
-                        }],
+                        buffers: &[
+                            wgpu::VertexBufferLayout {
+                                array_stride: std::mem::size_of::<
+                                    mesh::GradientVertex2D,
+                                >(
+                                )
+                                    as u64,
+                                step_mode: wgpu::VertexStepMode::Vertex,
+                                attributes: &wgpu::vertex_attr_array!(
+                                    // Position
+                                    0 => Float32x2,
+                                    // Colors 1-2
+                                    1 => Uint32x4,
+                                    // Colors 3-4
+                                    2 => Uint32x4,
+                                    // Colors 5-6
+                                    3 => Uint32x4,
+                                    // Colors 7-8
+                                    4 => Uint32x4,
+                                    // Offsets
+                                    5 => Uint32x4,
+                                    // Direction
+                                    6 => Float32x4
+                                ),
+                            },
+                            triangle::Tile::layout(),
+                        ],
                         compilation_options:
                             wgpu::PipelineCompilationOptions::default(),
                     },

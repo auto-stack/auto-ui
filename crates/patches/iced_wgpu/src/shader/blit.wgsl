@@ -33,5 +33,8 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(u_texture, u_sampler, input.uv);
+    // One resolved texel per physical pixel, also at the right and bottom
+    // edges of a partial tile. Non-tiled targets cover the viewport.
+    let texel = vec2<u32>(input.position.xy) % textureDimensions(u_texture);
+    return textureLoad(u_texture, texel, 0);
 }

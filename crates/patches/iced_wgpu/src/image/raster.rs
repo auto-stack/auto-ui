@@ -58,6 +58,10 @@ pub struct Cache {
 }
 
 impl Cache {
+    pub(crate) fn contains_id(&self, id: &image::Id) -> bool {
+        self.map.contains_key(id)
+    }
+
     pub fn get_mut(&mut self, handle: &image::Handle) -> Option<&mut Memory> {
         let _ = self.hits.insert(handle.id());
 
@@ -66,7 +70,11 @@ impl Cache {
 
     pub fn insert(&mut self, handle: &image::Handle, memory: Memory) {
         let _ = self.map.insert(handle.id(), memory);
-        let _ = self.hits.insert(handle.id());
+        // Late asynchronous uploads can arrive after the owner closed.
+        // In desktop mode only get_mut (a real consumer) counts as a hit.
+        if !crate::desktop::active() {
+            let _ = self.hits.insert(handle.id());
+        }
 
         self.should_trim = true;
     }
@@ -80,8 +88,9 @@ impl Cache {
         atlas: &mut Atlas,
         on_drop: impl Fn(Arc<wgpu::BindGroup>),
     ) {
-        // Only trim if new entries have landed in the `Cache`
-        if !self.should_trim {
+        // A desktop redraw can remove the last image window without
+        // inserting anything. Its atlas regions are reusable immediately.
+        if !self.should_trim && !crate::desktop::active() {
             return;
         }
 

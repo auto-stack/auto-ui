@@ -21,6 +21,16 @@ pub struct Cache {
 }
 
 impl Cache {
+    #[cfg(feature = "image")]
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.raster.pending.is_empty()
+    }
+
+    #[cfg(feature = "image")]
+    pub(crate) fn contains(&self, id: &core::image::Id) -> bool {
+        self.raster.cache.contains_id(id) || self.raster.pending.contains_key(id)
+    }
+
     pub fn new(
         device: &wgpu::Device,
         _queue: &wgpu::Queue,
@@ -311,6 +321,12 @@ impl Cache {
         #[cfg(not(target_arch = "wasm32"))]
         while let Ok(work) = self.worker.try_recv() {
             use crate::image::raster::Memory;
+
+            // A completion may land at trim time, after this frame's
+            // image pass. Present it even if the app's list is unchanged.
+            if crate::desktop::active() {
+                crate::window::compositor::desktop_redraw(true);
+            }
 
             match work {
                 worker::Work::Upload {

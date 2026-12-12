@@ -35,7 +35,7 @@ pub enum Item {
 
 #[derive(Debug, Clone)]
 pub struct Cache {
-    id: Id,
+    pub(crate) id: Id,
     group: cache::Group,
     text: Arc<[Text]>,
     version: usize,
@@ -311,6 +311,10 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn contains(&self, id: &Id) -> bool {
+        self.storage.uploads.contains_key(id)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -381,7 +385,10 @@ impl State {
                         &pipeline.cache,
                         cache,
                         layer_transformation * *transformation,
-                        layer_bounds * layer_transformation,
+                        // One upload can be drawn through several disjoint
+                        // scissors. Only the glyph's own clip belongs in
+                        // the cache. Apply the layer scissor at draw time.
+                        Rectangle::with_size(Size::INFINITE),
                     );
                 }
             }

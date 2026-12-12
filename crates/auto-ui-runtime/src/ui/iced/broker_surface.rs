@@ -192,11 +192,15 @@ pub(crate) fn bitmap_cache_put(src: &str, w: u32, h: u32, stride: u32, rgba: Vec
         }
         packed
     };
-    let hash_input = if pixels.len() == tight * h as usize && w > 0 && h > 0 {
-        Some(pixels.clone())
-    } else {
-        None
-    };
+    // Hash before transferring ownership. A full-size movie frame must
+    // not require a second RGBA allocation just to record its digest.
+    let digest = (pixels.len() == tight * h as usize && w > 0 && h > 0).then(|| {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&w.to_le_bytes());
+        hasher.update(&h.to_le_bytes());
+        hasher.update(&pixels);
+        *hasher.finalize().as_bytes()
+    });
     let handle = if pixels.len() == tight * h as usize && w > 0 && h > 0 {
         Some(ImageHandle::from_rgba(w, h, pixels))
     } else {
@@ -208,14 +212,8 @@ pub(crate) fn bitmap_cache_put(src: &str, w: u32, h: u32, stride: u32, rgba: Vec
     };
     // PLAN-073 T-05：宿主侧独立内容哈希账（V-02 读回；put 即记）。
     handle_cache_insert(src, handle);
-    match hash_input {
-        Some(px) => {
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(&(w as u32).to_le_bytes());
-            hasher.update(&(h as u32).to_le_bytes());
-            hasher.update(&px);
-            let mut out = [0u8; 32];
-            out.copy_from_slice(hasher.finalize().as_bytes());
+    match digest {
+        Some(out) => {
             bitmap_content_hashes()
                 .lock()
                 .unwrap()
@@ -1323,7 +1321,10 @@ fn paint_glyph_run<R>(
             cosmic_text::fontdb::Weight(weight),
             cosmic_text::CacheKeyFlags::from_bits_truncate(flags),
         );
-        let rgba = match cache.get(&key) {
+        // The uploaded mask is already tinted. A second window may use
+        // exactly the same glyph at the same offset with a different ink.
+        let glyph_key = (key, [color.r, color.g, color.b, color.a]);
+        let rgba = match cache.get(&glyph_key) {
             Some(cached) => cached.clone(),
             None => {
                 let mut swash = cosmic_text::SwashCache::new();
@@ -1334,7 +1335,7 @@ fn paint_glyph_run<R>(
                     continue;
                 };
                 let rgba = std::sync::Arc::new(rgba);
-                glyph_cache_insert(&mut cache, key, rgba.clone());
+                glyph_cache_insert(&mut cache, glyph_key, rgba.clone());
                 rgba
             }
         };
@@ -1360,13 +1361,13 @@ struct CachedGlyph {
     height: u32,
     left: i32,
     top: i32,
-    pixels: Vec<u8>,
     /// iced 图像句柄按 CacheKey 复用（每次 draw 新建句柄会每字形每帧重建
     /// GPU 纹理，P-02 违约 + 8–13ms 级重放开销）。
     handle: iced::widget::image::Handle,
 }
 
-type GlyphCacheMap = std::collections::HashMap<cosmic_text::CacheKey, std::sync::Arc<CachedGlyph>>;
+type GlyphKey = (cosmic_text::CacheKey, [u8; 4]);
+type GlyphCacheMap = std::collections::HashMap<GlyphKey, std::sync::Arc<CachedGlyph>>;
 
 fn glyph_cache() -> &'static Mutex<GlyphCacheMap> {
     static CACHE: OnceLock<Mutex<GlyphCacheMap>> = OnceLock::new();
@@ -1379,7 +1380,7 @@ const GLYPH_CACHE_CAP: usize = 4096;
 
 fn glyph_cache_insert(
     cache: &mut GlyphCacheMap,
-    key: cosmic_text::CacheKey,
+    key: GlyphKey,
     glyph: std::sync::Arc<CachedGlyph>,
 ) {
     if cache.len() >= GLYPH_CACHE_CAP {
@@ -1410,13 +1411,12 @@ fn glyph_rgba(image: &cosmic_text::SwashImage, color: Rgba8) -> Option<CachedGly
         }
         cosmic_text::SwashContent::SubpixelMask => return None,
     }
-    let handle = iced::widget::image::Handle::from_rgba(width, height, pixels.clone());
+    let handle = iced::widget::image::Handle::from_rgba(width, height, pixels);
     Some(CachedGlyph {
         width,
         height,
         left: image.placement.left,
         top: image.placement.top,
-        pixels,
         handle,
     })
 }

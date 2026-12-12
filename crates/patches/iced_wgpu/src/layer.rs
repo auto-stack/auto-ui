@@ -178,6 +178,14 @@ impl Layer {
             clip_bounds: clip_bounds * transformation,
         };
 
+        if crate::desktop::active() {
+            if image.bounds().intersection(&self.bounds).is_none() {
+                return;
+            }
+            if let Image::Raster { image, .. } = &image {
+                crate::desktop::observe_image(image.handle.id());
+            }
+        }
         self.images.push(image);
     }
 

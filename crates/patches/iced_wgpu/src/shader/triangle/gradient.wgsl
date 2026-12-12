@@ -1,4 +1,6 @@
 struct GradientVertexInput {
+    @location(7) clip: vec4<f32>,
+    @location(8) offset: vec2<f32>,
     @location(0) v_pos: vec2<f32>,
     @location(1) @interpolate(flat) colors_1: vec4<u32>,
     @location(2) @interpolate(flat) colors_2: vec4<u32>,
@@ -9,6 +11,7 @@ struct GradientVertexInput {
 }
 
 struct GradientVertexOutput {
+    @location(7) @interpolate(flat) clip: vec4<f32>,
     @builtin(position) position: vec4<f32>,
     @location(0) raw_position: vec2<f32>,
     @location(1) @interpolate(flat) colors_1: vec4<u32>,
@@ -23,7 +26,8 @@ struct GradientVertexOutput {
 fn gradient_vs_main(input: GradientVertexInput) -> GradientVertexOutput {
     var output: GradientVertexOutput;
 
-    output.position = globals.transform * vec4<f32>(input.v_pos, 0.0, 1.0);
+    output.position = globals.transform * vec4<f32>(input.v_pos, 0.0, 1.0) + vec4<f32>(input.offset, 0.0, 0.0);
+    output.clip = input.clip;
     output.raw_position = input.v_pos;
     output.colors_1 = input.colors_1;
     output.colors_2 = input.colors_2;
@@ -86,6 +90,7 @@ fn gradient(
 
 @fragment
 fn gradient_fs_main(input: GradientVertexOutput) -> @location(0) vec4<f32> {
+    if outside_clip(input.position.xy, input.clip) { discard; }
     let colors = array<vec4<f32>, 8>(
         unpack_color(input.colors_1.xy),
         unpack_color(input.colors_1.zw),

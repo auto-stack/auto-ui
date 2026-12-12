@@ -335,6 +335,7 @@ impl State {
         pipeline: &Pipeline,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        clip: crate::core::Rectangle<u32>,
     ) {
         let mut render_pass =
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -353,6 +354,10 @@ impl State {
                 occlusion_query_set: None,
             });
 
+        // Resolve only the same pixels that the layer can change. A
+        // fullscreen blend for every disjoint strip also touches pixels
+        // belonging to earlier strips, even for a clear source.
+        render_pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
         render_pass.set_pipeline(&pipeline.raw);
         render_pass.set_bind_group(0, &self.constants, &[]);
         render_pass.set_bind_group(

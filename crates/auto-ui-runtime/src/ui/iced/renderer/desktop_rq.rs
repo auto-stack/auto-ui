@@ -30,6 +30,7 @@ fn workspace(view: Size) -> Rectangle {
 
 impl Drop for VirtualWindow {
     fn drop(&mut self) {
+        self.retire();
         // try_wait can observe a process exit before we read transport EOF.
         if metrics() {
             eprintln!(
@@ -141,6 +142,14 @@ impl VirtualWindow {
             && self.closing.is_none()
     }
 
+    fn retire(&mut self) {
+        if self.closing.is_none() {
+            #[cfg(feature = "desktop-rq-present")]
+            iced_wgpu::desktop::retire(self.slot, metrics());
+            self.closing = Some(Instant::now());
+        }
+    }
+
     fn close(&mut self) {
         if self.closing.is_some() {
             return;
@@ -153,7 +162,7 @@ impl VirtualWindow {
                     .send(&ProtocolMsg::Control(ControlMsg::Close { wid: wid.0 }));
             }
         }
-        self.closing = Some(Instant::now());
+        self.retire();
     }
 
     pub(super) fn poll(&mut self, record: &mut AceAppRecord, child: &mut Child) -> bool {
@@ -202,9 +211,9 @@ impl VirtualWindow {
             }
         }
         if ended {
-            self.closing.get_or_insert_with(Instant::now);
             c.release_bitmaps();
             self.client = None;
+            self.retire();
             return false;
         }
         if record.state == AceAppState::Starting && rqhost::composed_v2(c).is_some() {
@@ -631,9 +640,16 @@ impl Widget<DesktopHostMsg, iced::Theme, iced::Renderer> for Body<'_> {
             if let Some(clip) = part.intersection(viewport).and_then(|c| c.intersection(&b)) {
                 renderer.with_layer(clip, |renderer| {
                     renderer.with_translation(iced::Vector::new(b.x, b.y), |renderer| {
-                        for layer in &replay.layers {
-                            renderer.draw_geometry(Geometry::load(layer));
+                        let mut draw = || {
+                            for layer in &replay.layers {
+                                renderer.draw_geometry(Geometry::load(layer));
+                            }
+                        };
+                        #[cfg(feature = "desktop-rq-present")]
+                        if metrics() {
+                            return iced_wgpu::desktop::trace_slot(self.window.slot, draw);
                         }
+                        draw();
                     });
                 });
             }

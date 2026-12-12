@@ -22,6 +22,7 @@
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![allow(missing_docs)]
+pub mod desktop;
 pub mod layer;
 pub mod primitive;
 pub mod settings;
@@ -332,11 +333,10 @@ impl Renderer {
         for layer in self.layers.iter() {
             let clip_bounds = layer.bounds * scale_factor;
 
-            if physical_bounds
-                .intersection(&clip_bounds)
-                .and_then(Rectangle::snap)
-                .is_none()
-            {
+            let Some(visible) = physical_bounds.intersection(&clip_bounds) else {
+                continue;
+            };
+            if visible.snap().is_none() {
                 continue;
             }
 
@@ -367,6 +367,7 @@ impl Renderer {
                     &layer.triangles,
                     Transformation::scale(scale_factor),
                     viewport.physical_size(),
+                    visible,
                 );
 
                 prepare_span.finish();
@@ -430,6 +431,7 @@ impl Renderer {
                 prepare_span.finish();
             }
         }
+        self.triangle.upload_clips(&self.engine.device, encoder, &mut self.staging_belt);
     }
 
     fn render(
@@ -522,7 +524,6 @@ impl Renderer {
                     frame,
                     mesh_layer,
                     &layer.triangles,
-                    physical_bounds,
                     scale,
                 );
                 render_span.finish();
@@ -715,6 +716,7 @@ impl core::Renderer for Renderer {
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
+        desktop::reset_draws();
         self.layers.reset(new_bounds);
     }
 
@@ -898,6 +900,7 @@ impl graphics::geometry::Renderer for Renderer {
                 layer.draw_text_group(text, transformation);
             }
             Geometry::Cached(cache) => {
+                desktop::observe(&cache);
                 if let Some(meshes) = cache.meshes {
                     layer.draw_mesh_cache(meshes, transformation);
                 }
