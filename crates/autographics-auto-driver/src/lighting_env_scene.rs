@@ -174,6 +174,8 @@ pub struct LightingEnvSession {
     dynamic_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
     follow_target_override: Option<Vec3>,
     night_factor: f32,
+    camera_fov_override: Option<f32>,
+    camera_eye_y_offset: f32,
 }
 
 impl PreparedLightingEnv {
@@ -601,6 +603,8 @@ impl PreparedLightingEnv {
             dynamic_poses: BTreeMap::new(),
             follow_target_override: None,
             night_factor: 0.0,
+            camera_fov_override: None,
+            camera_eye_y_offset: 0.0,
         })
     }
 }
@@ -621,6 +625,20 @@ impl LightingEnvSession {
 
     pub fn set_night_factor(&mut self, factor: f32) {
         self.night_factor = factor.clamp(0.0, 1.0);
+    }
+
+    pub fn set_camera_fov_override(&mut self, fov_y_deg: Option<f32>) {
+        self.camera_fov_override = fov_y_deg
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(12.0, 110.0));
+    }
+
+    pub fn set_camera_eye_y_offset(&mut self, offset: f32) {
+        self.camera_eye_y_offset = if offset.is_finite() {
+            offset.clamp(-0.8, 0.8)
+        } else {
+            0.0
+        };
     }
 
     pub fn raycast_voxel(

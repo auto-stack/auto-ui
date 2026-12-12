@@ -140,8 +140,19 @@ impl ProjectedLightingEnv {
     pub(super) fn advance_camera(
         &mut self,
         previous: &Self,
+        input: CameraControlInput,
+        dt: f32,
+    ) -> Result<(), String> {
+        self.advance_camera_with_overrides(previous, input, dt, 0.0, None)
+    }
+
+    pub(super) fn advance_camera_with_overrides(
+        &mut self,
+        previous: &Self,
         mut input: CameraControlInput,
         dt: f32,
+        eye_y_offset: f32,
+        fov_override: Option<f32>,
     ) -> Result<(), String> {
         let Some(controller) = &mut self.controller else {
             if input != CameraControlInput::default() {
@@ -163,14 +174,21 @@ impl ProjectedLightingEnv {
         }
         if first_person_body {
             // Rapier owns translation, while the controller retains mouse look.
+            self.camera_target.y += eye_y_offset;
             controller.attach_eye(self.camera_target);
             input.movement = Vec3::ZERO;
         }
         if let Some((yaw, bank)) = self.physics_camera_heading {
             controller.track_heading(yaw, bank);
         }
+        let mut projection = self.camera.projection;
+        if let (Some(fov_deg), agp::render3d::Projection::Perspective { fov_y_deg, .. }) =
+            (fov_override, &mut projection)
+        {
+            *fov_y_deg = fov_deg;
+        }
         self.camera = controller
-            .step(input, self.camera_target, dt, self.camera.projection)
+            .step(input, self.camera_target, dt, projection)
             .map_err(|error| error.to_string())?;
         self.view_proj = self.camera.view_proj();
         self.frame.eye_pos = self.camera.eye;
