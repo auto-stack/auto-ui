@@ -904,6 +904,17 @@ fn prepare_checked_back_topology(entry: &Path) -> Result<CheckedBackTopologyGuar
     prepare_checked_back_topology_for_plan(&plan)
 }
 
+/// Package through the same entry resolver used by desktop children.
+#[cfg(feature = "ace-vue")]
+pub fn package_rq_backend(entry: &Path, dir: &Path) -> Result<(), String> {
+    let plan = resolve_ace_desktop_package_plan(entry).map_err(|e| e.to_string())?;
+    if plan.rust_backend {
+        let root = plan.project_root.as_deref().ok_or("Rust backend project missing")?;
+        auto_web::api_gen::package_desktop_backend(root, dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "ace-vue")]
 fn prepare_checked_rust_backend(
     plan: &AceDesktopPackagePlan,
@@ -913,8 +924,16 @@ fn prepare_checked_rust_backend(
     }
     let project = plan.project_root.as_deref().ok_or("Rust backend project missing")?;
     let api = plan.back_api.as_deref().ok_or("Rust backend API missing")?;
-    let artifact = auto_web::api_gen::prepare_merged_backend(project)
-        .map_err(|error| format!("checked Rust backend: {error}"))?;
+    let started = std::time::Instant::now();
+    let bundle = std::env::var_os("AUTO_OS_PREPARED_BACKEND");
+    let artifact = match &bundle {
+        Some(dir) => auto_web::api_gen::open_desktop_backend(project, Path::new(dir)),
+        None => auto_web::api_gen::prepare_merged_backend(project),
+    }.map_err(|error| format!("checked Rust backend {}: {error}", project.display()))?;
+    if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
+        eprintln!("[rq-backend] pid={} ready packaged={} elapsed_ms={}",
+            std::process::id(), bundle.is_some(), started.elapsed().as_millis());
+    }
     auto_ui_runtime::native_proxy::register_checked_rust_backend(api, artifact).map(Some)
 }
 

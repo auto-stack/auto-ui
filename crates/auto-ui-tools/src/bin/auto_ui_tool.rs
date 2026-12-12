@@ -53,6 +53,22 @@ fn main() {
         }
         // PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口——同 `--internal-vm-exec`
         // 的会话体（stdin `q` 收口、退出码），入口一律交 ACE 分支（Node 源可达）。
+        #[cfg(feature = "ace-vue")]
+        [flag, entry, dir] if flag == "--prepare-rq-backend" => {
+            if let Err(error) = auto_ui_tools::run_vm::package_rq_backend(entry.as_ref(), dir.as_ref()) {
+                eprintln!("RQ backend preparation: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(feature = "ace-vue")]
+        [flag] if flag == "--prepare-rq-provider" => {
+            if let Err(error) = auto_ui_runtime::ui::ace_node_desktop::ensure_ui980_provider() {
+                eprintln!("RQ provider preparation: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         [flag, entry] if flag == "--internal-vm-exec-ace" => {
             std::process::exit(run_internal_vm_session_ace(entry));
         }
