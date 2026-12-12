@@ -6278,6 +6278,7 @@ fn delivery_guard_root(delivery_root: &Path) -> AutoResult<()> {
 /// 判红（失败保留旧交付字节，满足"失败不切换任何旧生产产物"）。
 fn delivery_preflight_producer(
     producer_root: &Path,
+    ui_root: &Path,
     receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
 ) -> AutoResult<()> {
     // Unmanaged developer roots have no receipt; validate their actual Cargo
@@ -6297,7 +6298,7 @@ fn delivery_preflight_producer(
         }
     }
     for p in DELIVERY_PATCHES {
-        if !producer_root
+        if !ui_root
             .join("crates")
             .join("patches")
             .join(p)
@@ -7035,7 +7036,15 @@ fn generate_rust_ui_delivery_inner(
     };
 
     // R1-F02：producer 完整性预检（触碰旧交付/staging 之前）。
-    delivery_preflight_producer(&producer_root, installed_receipt.as_ref())?;
+    // PLAN-900 T-04：UI owner 根前置（pin 族并锁来源 + git 身份共用）。
+    let ui_crate_source = delivery_crate_source(&producer_root, "auto-ui-compiler")?;
+    let ui_root = ui_crate_source
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("delivery: producer UI owner 根无效")?;
+    // Widget APIs and the UI runtime must come from the same checkout.
+    // A language checkout may still contain a pre-split copy of this patch.
+    delivery_preflight_producer(&producer_root, ui_root, installed_receipt.as_ref())?;
 
     // R1-F03：sidecar 外部 path 显式拒绝（registry 版本依赖/项目内模块照常）。
     let sidecar = source.sidecar_spec(project_dir);
@@ -7227,7 +7236,7 @@ fn generate_rust_ui_delivery_inner(
         );
     }
     for name in DELIVERY_PATCHES {
-        let src = producer_root.join("crates").join("patches").join(name);
+        let src = ui_root.join("crates").join("patches").join(name);
         if !src.is_dir() {
             return Err(format!(
                 "delivery: producer 缺受管 patch 源（crates/patches/{name}）——受管判红"
@@ -7236,7 +7245,7 @@ fn generate_rust_ui_delivery_inner(
         }
         let dst = delivery_root.join("crates").join("patches").join(name);
         let copied = delivery_copy_dir(&src, &dst, &DELIVERY_COPY_SKIP_DIRS)?;
-        if let Some(receipt) = &installed_receipt {
+        if let Some(receipt) = ui_receipt {
             let rel = format!("crates/patches/{name}");
             let owner = if receipt.is_ace_candidate() {
                 "auto-ui"
@@ -7297,12 +7306,6 @@ fn generate_rust_ui_delivery_inner(
     fs::write(&root_manifest_path, &root_manifest)
         .map_err(|e| format!("delivery: 写交付根 manifest 失败: {e}"))?;
 
-    // PLAN-900 T-04：UI owner 根前置（pin 族并锁来源 + git 身份共用）。
-    let ui_crate_source = delivery_crate_source(&producer_root, "auto-ui-compiler")?;
-    let ui_root = ui_crate_source
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("delivery: producer UI owner 根无效")?;
     let (pins, multi_slot) =
         delivery_pins(&producer_root, Some(ui_root), installed_receipt.as_ref())?;
 
@@ -11958,6 +11961,13 @@ test-cases = []
         assert!(delivery
             .join("crates/patches/iced_widget/src/lib.rs")
             .is_file());
+        let runtime = delivery_crate_source(&producer, "auto-ui-runtime").unwrap();
+        let input = "patches/iced_widget/src/text_input.rs";
+        assert_eq!(
+            std::fs::read(delivery.join("crates").join(input)).unwrap(),
+            std::fs::read(runtime.parent().unwrap().join(input)).unwrap(),
+            "delivery must use the UI owner's widget implementation"
+        );
         for rel in DELIVERY_ROOT_INPUTS {
             assert!(delivery.join(rel).is_file(), "根级编译输入缺失：{rel}");
         }
