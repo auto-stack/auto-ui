@@ -302,7 +302,17 @@ impl Vehicle {
             .iter_mut()
             .zip(&self.spec.wheels)
         {
-            if handbrake {
+            if is_gt_powertrain {
+                if handbrake {
+                    wheel.friction_slip = if spec.steerable { 6.5 } else { 2.8 };
+                    wheel.side_friction_stiffness = if spec.steerable { 0.90 } else { 0.45 };
+                } else {
+                    // Keep contact-patch side stiffness moderate so tires don't trip/flip the chassis;
+                    // high-speed carving grip is applied cleanly through COM in arcade_carve below.
+                    wheel.friction_slip = 6.0;
+                    wheel.side_friction_stiffness = 0.85;
+                }
+            } else if handbrake {
                 wheel.friction_slip = if spec.steerable { 9.0 } else { 3.8 };
                 wheel.side_friction_stiffness = if spec.steerable { 0.95 } else { 0.52 };
             } else {
@@ -385,7 +395,7 @@ impl Vehicle {
             self.last_drift_ratio = if grounded_count >= 2 && forward_speed.abs() > 2.5 {
                 let raw = (lateral_speed.abs() / forward_speed.abs().max(4.0)).clamp(0.0, 1.0);
                 if handbrake {
-                    raw.max((self.input.steer.abs() * 0.45).min(0.65))
+                    raw.max((self.input.steer.abs() * 0.72).min(0.78))
                 } else if raw > 0.16 {
                     raw
                 } else {
@@ -396,9 +406,32 @@ impl Vehicle {
             };
 
             let mass = body.mass().max(1.0);
-            if boost > 0.0 && grounded_count >= 2 && forward_speed < 54.0 {
+            if boost > 0.0 && grounded_count >= 2 && forward_speed < 49.0 {
                 let boost_impulse = forward * (boost * 9.5 * dt * mass);
                 body.apply_impulse(to_physics_vector(boost_impulse), true);
+            }
+            if is_gt_powertrain && forward_speed > 51.0 {
+                let aero_drag = -forward * ((forward_speed - 51.0) * 1.8 * dt * mass);
+                body.apply_impulse(to_physics_vector(aero_drag), true);
+            }
+            if is_gt_powertrain && !handbrake && grounded_count >= 2 && forward_speed > 5.0 {
+                // Arcade carving grip: damp excess sideways slide and convert into clean cornering drive.
+                let lateral_cancel = lateral_speed * (8.5 * dt).min(0.75);
+                let mut carve_impulse = -right * (lateral_cancel * mass);
+                if self.input.steer.abs() > 0.05 && forward_speed < 44.0 {
+                    carve_impulse += forward * (lateral_cancel.abs() * 0.55 * mass);
+                }
+                body.apply_impulse(to_physics_vector(carve_impulse), true);
+
+                if self.input.steer.abs() > 0.03 && forward_speed > 4.0 {
+                    let max_yaw = (42.0 / forward_speed.max(15.0)).clamp(0.88, 1.80);
+                    let steer_cmd = (self.input.steer * 2.75).clamp(-1.0, 1.0);
+                    let target_yaw_rate = steer_cmd * max_yaw;
+                    let cur_yaw_rate = angvel.dot(up);
+                    let yaw_impulse = up
+                        * ((target_yaw_rate - cur_yaw_rate).clamp(-2.8, 2.8) * mass * 0.85 * dt);
+                    body.apply_torque_impulse(to_physics_vector(yaw_impulse), true);
+                }
             }
             if handbrake && grounded_count >= 3 && forward_speed > 3.5 {
                 let yaw_assist = self.input.steer * 0.16 * mass * dt;
@@ -412,15 +445,21 @@ impl Vehicle {
                 body.apply_torque_impulse(to_physics_vector(yaw_damp), true);
             }
             if grounded_count >= 2 && forward_speed > 10.0 && up.y > 0.65 {
-                let downforce = (forward_speed - 10.0).min(38.0) * 0.28 * mass * dt;
+                let downforce_coeff = if is_gt_powertrain { 0.14 } else { 0.28 };
+                let downforce = (forward_speed - 10.0).min(40.0) * downforce_coeff * mass * dt;
                 body.apply_impulse(to_physics_vector(-up * downforce), true);
             }
             // Always-on anti-rollover stabilizer (bank-aware via road_up) + emergency self-righting.
             if grounded_count >= 1 || up.y < 0.78 {
                 let roll_err = right.dot(road_up);
                 let roll_vel = angvel.dot(forward);
+                let (roll_gain, roll_damp) = if is_gt_powertrain {
+                    (12.0, 3.2)
+                } else {
+                    (9.5, 1.8)
+                };
                 let mut stabilize =
-                    forward * (-roll_err * mass * 9.5 * dt - roll_vel * mass * 1.8 * dt);
+                    forward * (-roll_err * mass * roll_gain * dt - roll_vel * mass * roll_damp * dt);
                 if grounded_count >= 2 {
                     let pitch_vel = angvel.dot(right);
                     stabilize -= right * (pitch_vel * mass * 0.55 * dt);
@@ -428,9 +467,16 @@ impl Vehicle {
                 if forward.y.abs() > 0.50 {
                     stabilize += right * (forward.y * mass * 6.0 * dt);
                 }
-                if up.y < 0.70 {
+                if is_gt_powertrain && grounded_count >= 1 && linvel.y > 4.5 && forward.y < 0.25 {
+                    let launch_clamp = -Vec3::Y * ((linvel.y - 4.5) * 0.35 * mass);
+                    body.apply_impulse(to_physics_vector(launch_clamp), true);
+                }
+                let upright_thresh = if is_gt_powertrain { 0.85 } else { 0.70 };
+                let upright_gain = if is_gt_powertrain { 16.0 } else { 14.0 };
+                let upright_damp = if is_gt_powertrain { 1.5 } else { 1.2 };
+                if up.y < upright_thresh {
                     stabilize +=
-                        up.cross(Vec3::Y) * (mass * 14.0 * dt) - angvel * (mass * 1.2 * dt);
+                        up.cross(Vec3::Y) * (mass * upright_gain * dt) - angvel * (mass * upright_damp * dt);
                 }
                 body.apply_torque_impulse(to_physics_vector(stabilize), true);
             }
@@ -644,9 +690,7 @@ mod tests {
         assert!(rev.speed < -5.0, "expected brisk reverse speed < -5 m/s, got {}", rev.speed);
     }
 
-    #[test]
-    fn five_gear_curve_reaches_high_cruise_speed_and_boost_exceeds_it() {
-        let dt = WorldConfig::default().fixed_dt;
+    fn test_gt_world_with_car() -> (PhysicsWorldState, BodyId) {
         let floor = BodySpec {
             id: BodyId { name: "floor".into(), instance: None },
             kind: BodyKind::Fixed,
@@ -672,7 +716,7 @@ mod tests {
             transform: Transform { translation: Vec3::new(0.0, 0.86, 0.0), ..Transform::default() },
             linear_velocity: Vec3::ZERO,
             linear_damping: 0.11,
-            angular_damping: 1.4,
+            angular_damping: 2.0,
             ccd_enabled: true,
         };
         let chassis_col = ColliderSpec {
@@ -680,7 +724,7 @@ mod tests {
             shape: ColliderShape::Box { half_extents: Vec3::new(0.90, 0.40, 2.05) },
             local_transform: Transform::default(),
             density: 1.0,
-            friction: 0.48,
+            friction: 0.18,
             restitution: 0.05,
             mass: Some(160.0),
             is_sensor: false,
@@ -707,25 +751,63 @@ mod tests {
             max_brake_force: 1800.0,
         };
         world.add_vehicle(&spec).unwrap();
+        let dt = WorldConfig::default().fixed_dt;
+        for _ in 0..20 {
+            world.advance(dt).unwrap();
+        }
+        (world, chassis.id)
+    }
+
+    #[test]
+    fn five_gear_curve_reaches_high_cruise_speed_and_boost_exceeds_it() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut world, car) = test_gt_world_with_car();
         world
-            .vehicle_drive(&chassis.id, VehicleInput { throttle: 1.0, ..Default::default() })
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, ..Default::default() })
             .unwrap();
         for _ in 0..420 {
             world.advance(dt).unwrap();
         }
-        let cruise_speed = world.vehicle_state(&chassis.id).unwrap().speed;
+        let cruise_speed = world.vehicle_state(&car).unwrap().speed;
         assert!(cruise_speed > 36.0, "expected cruise > 36 m/s (130 km/h), got {cruise_speed}");
         let (gear, _, _) = arcade_gear_curve(cruise_speed);
         assert!(gear >= 4, "expected G4 or G5 at cruise speed {cruise_speed}, got G{gear}");
 
         world
-            .vehicle_drive(&chassis.id, VehicleInput { throttle: 1.0, boost: 1.0, ..Default::default() })
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, boost: 1.0, ..Default::default() })
             .unwrap();
         for _ in 0..120 {
             world.advance(dt).unwrap();
         }
-        let nitro_speed = world.vehicle_state(&chassis.id).unwrap().speed;
+        let nitro_speed = world.vehicle_state(&car).unwrap().speed;
         assert!(nitro_speed > 45.0 && nitro_speed > cruise_speed + 4.0, "cruise={cruise_speed}, nitro={nitro_speed}");
+    }
+
+    #[test]
+    fn gt_arcade_carving_turns_tight_radius_at_high_speed_without_spinning() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut world, car) = test_gt_world_with_car();
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, ..Default::default() })
+            .unwrap();
+        for _ in 0..240 {
+            world.advance(dt).unwrap();
+        }
+        let pre_speed = world.vehicle_state(&car).unwrap().speed;
+        assert!(pre_speed > 30.0, "expected > 30 m/s before corner, got {pre_speed}");
+
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, steer: 0.6, ..Default::default() })
+            .unwrap();
+        for _ in 0..60 {
+            world.advance(dt).unwrap();
+        }
+        let turned = world.vehicle_state(&car).unwrap();
+        let up = world.state(&car).unwrap().transform.rotation * Vec3::Y;
+        assert!(turned.yaw.abs() > 0.7, "expected crisp turn > 0.7 rad, got {}", turned.yaw);
+        assert!(up.y > 0.90, "car rolled excessively during high-speed carve: up.y={}", up.y);
+        assert!(turned.grounded_wheels >= 3, "{turned:?}");
+        assert!(turned.drift_ratio < 0.35, "expected clean carving grip without spinout: drift={}", turned.drift_ratio);
     }
 
     #[test]

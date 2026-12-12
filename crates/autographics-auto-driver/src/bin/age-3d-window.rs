@@ -283,6 +283,7 @@ struct LaunchConfig {
     smoke_out: Option<PathBuf>,
     smoke_hit: bool,
     smoke_rally_drive: bool,
+    smoke_rally_autopilot: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -469,6 +470,8 @@ struct RallyHudState {
     stage_difficulty: String,
     stage_index: usize,
     stage_count: usize,
+    wall_hits: u32,
+    respawns: u32,
 }
 
 impl RallyHudState {
@@ -560,6 +563,8 @@ impl RallyHudState {
             stage_difficulty: String::new(),
             stage_index: 0,
             stage_count: 1,
+            wall_hits: 0,
+            respawns: 0,
         }
     }
 
@@ -600,6 +605,8 @@ impl RallyHudState {
         self.last_checkpoint_time = 0.0;
         self.rival_laps.clear();
         self.rival_prev_frac.clear();
+        self.wall_hits = 0;
+        self.respawns = 0;
         self.player_2d = normalize_minimap_point(self.spawn_position, self.min_xz, self.span_xz);
         self.rivals_2d.clear();
     }
@@ -612,7 +619,10 @@ impl RallyHudState {
         let mut best_idx = 0usize;
         let mut best_d2 = f32::MAX;
         for (idx, wp) in self.waypoints.iter().enumerate() {
-            let d2 = (Vec2::new(pos.x - wp.x, pos.z - wp.z)).length_squared();
+            let dx = pos.x - wp.x;
+            let dy = pos.y - wp.y;
+            let dz = pos.z - wp.z;
+            let d2 = dx * dx + dz * dz + 4.0 * dy * dy;
             if d2 < best_d2 {
                 best_d2 = d2;
                 best_idx = idx;
@@ -635,10 +645,18 @@ impl RallyHudState {
                 self.rival_prev_frac[i] = self.track_fraction(*pos);
             }
         }
+        if self.finished {
+            return;
+        }
 
         let sector_count = self.checkpoints.len().max(1) as f32;
-        let player_score = (self.lap.saturating_sub(1) as f32)
-            + (self.sector as f32 / sector_count).max(self.track_fraction(player_pos));
+        let player_frac = self.track_fraction(player_pos);
+        let effective_frac = if self.sector + 1 >= self.checkpoints.len() && player_frac < 0.25 {
+            0.96 + player_frac * 0.16
+        } else {
+            (self.sector as f32 / sector_count).max(player_frac)
+        };
+        let player_score = (self.lap.saturating_sub(1) as f32) + effective_frac;
         let mut ahead = 0u32;
         for (i, pos) in rival_positions.iter().enumerate() {
             let cur_frac = self.track_fraction(*pos);
@@ -1029,26 +1047,26 @@ impl HudState {
                     (0.0, false)
                 };
 
-                // Progressive non-linear steering ramp + speed attenuation for calm precision lane control.
+                // Progressive non-linear steering ramp + speed attenuation with crisp cornering authority.
                 let steer_target = steer_held.clamp(-1.0, 1.0);
                 let reversing_steer = rally.smoothed_steer.abs() > 0.05
                     && steer_target.signum() != rally.smoothed_steer.signum();
                 let ramp_rate = if steer_target.abs() < 0.05 || reversing_steer {
-                    6.5
+                    10.5
                 } else {
-                    2.7
+                    5.5
                 };
                 let max_delta = ramp_rate * dt;
                 let delta = (steer_target - rally.smoothed_steer).clamp(-max_delta, max_delta);
                 rally.smoothed_steer = (rally.smoothed_steer + delta).clamp(-1.0, 1.0);
 
                 let shaped_steer =
-                    rally.smoothed_steer.signum() * rally.smoothed_steer.abs().powf(1.6);
+                    rally.smoothed_steer.signum() * rally.smoothed_steer.abs().powf(1.25);
                 let abs_speed = rally.signed_speed_mps.abs();
                 let base_scale =
-                    (1.0 - (abs_speed / 44.0).clamp(0.0, 1.0) * 0.76).clamp(0.24, 1.0);
+                    (1.0 - (abs_speed / 44.0).clamp(0.0, 1.0) * 0.64).clamp(0.36, 1.0);
                 let speed_scale = if handbrake_held {
-                    base_scale.max(0.45)
+                    base_scale.max(0.52)
                 } else {
                     base_scale
                 };
@@ -1178,13 +1196,14 @@ impl HudState {
 
                 let offtrack = tel.position.y < -1.8
                     || (rally.countdown_done
-                        && tel.grounded_wheels == 0
-                        && tel.position.y < 0.25);
+                        && tel.grounded_wheels <= 1
+                        && (tel.speed.abs() < 4.0 || tel.position.y < 0.25));
                 if offtrack {
                     rally.offtrack_timer += dt;
-                    if rally.offtrack_timer >= 1.5 {
+                    if rally.offtrack_timer >= 1.2 {
                         respawn = Some((rally.last_safe_pos, rally.last_safe_yaw));
                         rally.offtrack_timer = 0.0;
+                        rally.respawns += 1;
                     }
                 } else {
                     rally.offtrack_timer = 0.0;
@@ -1216,6 +1235,7 @@ impl HudState {
                         && rally.countdown_done
                     {
                         sound_collision = true;
+                        rally.wall_hits += 1;
                     }
                 }
             }
@@ -1998,6 +2018,7 @@ impl WindowHost {
             smoke_out: None,
             smoke_hit: false,
             smoke_rally_drive: false,
+            smoke_rally_autopilot: false,
         };
         let _ = self.session.close(&mut self.runtime);
         match mount_session(&next_cfg, &mut self.runtime) {
@@ -3057,7 +3078,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -3102,6 +3123,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut smoke_out: Option<PathBuf> = None;
     let mut smoke_hit = false;
     let mut smoke_rally_drive = false;
+    let mut smoke_rally_autopilot = false;
 
     if let Some(mf) = manifest {
         if let Some(p) = &mf.profile {
@@ -3198,6 +3220,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-rally-drive" => {
                 smoke_rally_drive = true;
             }
+            "--smoke-rally-autopilot" => {
+                smoke_rally_autopilot = true;
+            }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
         i += 1;
@@ -3268,6 +3293,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         smoke_out,
         smoke_hit,
         smoke_rally_drive,
+        smoke_rally_autopilot,
     })
 }
 
@@ -3592,6 +3618,156 @@ fn mount_session(
     Ok((session, guard))
 }
 
+/// Quantized human-like digital keyboard driver (`W/S/A/D/E`) for full-race self-play verification.
+fn rally_autopilot_keys(rally: &RallyHudState, tel: &VehicleTelemetry) -> (f32, f32, bool, bool, bool) {
+    let n = rally.waypoints.len();
+    if n < 3 {
+        return (1.0, 0.0, false, false, false);
+    }
+    let mut nearest = 0usize;
+    let mut best_d2 = f32::MAX;
+    for (idx, wp) in rally.waypoints.iter().enumerate() {
+        let dx = tel.position.x - wp.x;
+        let dy = tel.position.y - wp.y;
+        let dz = tel.position.z - wp.z;
+        let d2 = dx * dx + dz * dz + 4.0 * dy * dy;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            nearest = idx;
+        }
+    }
+
+    let car_fwd = Vec2::new(tel.yaw.sin(), tel.yaw.cos());
+    let wp_prev = rally.waypoints[(nearest + n - 1) % n];
+    let wp_cur = rally.waypoints[nearest];
+    let wp_next = rally.waypoints[(nearest + 1) % n];
+    let seg_cur = Vec2::new(wp_next.x - wp_cur.x, wp_next.z - wp_cur.z);
+    let rel_cur = Vec2::new(tel.position.x - wp_cur.x, tel.position.z - wp_cur.z);
+    let base_idx = if seg_cur.dot(rel_cur) < 0.0 {
+        let seg_prev = Vec2::new(wp_cur.x - wp_prev.x, wp_cur.z - wp_prev.z);
+        if seg_prev.normalize_or_zero().dot(car_fwd) > 0.35
+            && seg_prev.dot(Vec2::new(tel.position.x - wp_prev.x, tel.position.z - wp_prev.z)) >= 0.0
+        {
+            (nearest + n - 1) % n
+        } else {
+            nearest
+        }
+    } else {
+        nearest
+    };
+
+    let mut seg_i = base_idx;
+    let a0 = rally.waypoints[seg_i];
+    let b0 = rally.waypoints[(seg_i + 1) % n];
+    let seg0_xz = Vec2::new(b0.x - a0.x, b0.z - a0.z);
+    let seg0_len = seg0_xz.length().max(0.01);
+    let t0 = (Vec2::new(tel.position.x - a0.x, tel.position.z - a0.z).dot(seg0_xz)
+        / (seg0_len * seg0_len))
+        .clamp(0.0, 1.0);
+    let mut cursor_pos = a0.lerp(b0, t0);
+    let seg_tan = seg0_xz / seg0_len;
+    let to_car = Vec2::new(tel.position.x - cursor_pos.x, tel.position.z - cursor_pos.z);
+    let lateral_dist = (to_car.x * seg_tan.y - to_car.y * seg_tan.x).abs();
+
+    // Physics-derived corner braking envelope along upcoming scan_m (26..76m) + local bend for lookahead/nitro.
+    let seg_dir = |idx: usize| -> Vec2 {
+        let p = rally.waypoints[idx % n];
+        let q = rally.waypoints[(idx + 1) % n];
+        Vec2::new(q.x - p.x, q.z - p.z).normalize_or_zero()
+    };
+    let scan_m = (tel.speed.abs() * 1.65).clamp(26.0, 76.0);
+    let mut turn_angle = 0.0_f32;
+    let mut target_speed = 46.0_f32;
+    let mut prev_dir = seg_dir(base_idx);
+    let base_dir = prev_dir;
+    let mut walk_m = 0.0_f32;
+    for k in 1..=14.min(n) {
+        let p_prev = rally.waypoints[(base_idx + k - 1) % n];
+        let p_cur = rally.waypoints[(base_idx + k) % n];
+        let step_len = Vec2::new(p_cur.x - p_prev.x, p_cur.z - p_prev.z).length();
+        walk_m += step_len;
+        if walk_m > scan_m {
+            break;
+        }
+        let next_dir = seg_dir(base_idx + k);
+        let local_bend = prev_dir.dot(next_dir).clamp(-1.0, 1.0).acos();
+        let total_bend = base_dir.dot(next_dir).clamp(-1.0, 1.0).acos();
+        if walk_m <= 36.0 {
+            turn_angle = turn_angle.max(local_bend).max(total_bend * 0.65);
+        }
+        let kappa_local = local_bend / step_len.max(4.0);
+        let kappa_arc = total_bend / walk_m.max(8.0);
+        let kappa = kappa_local.max(kappa_arc * 1.15);
+        if kappa > 0.008 {
+            let v_safe = (30.0 / kappa).sqrt().clamp(20.0, 46.0);
+            let v_allowed = (v_safe * v_safe + 2.0 * 16.0 * (walk_m - 10.0).max(0.0)).sqrt();
+            target_speed = target_speed.min(v_allowed);
+        }
+        prev_dir = next_dir;
+    }
+
+    // Curvature- and lateral-aware lookahead along the 3D waypoint polyline.
+    let mut look_dist = (tel.speed.abs() * 0.55).clamp(9.0, 26.0);
+    if turn_angle > 0.45 {
+        look_dist = look_dist.min(13.0);
+    }
+    if lateral_dist > 4.0 {
+        look_dist = look_dist.min(9.5);
+    }
+    if lateral_dist > 5.5 && tel.speed.abs() < 10.0 {
+        look_dist = 7.0;
+    }
+    let mut remaining = look_dist;
+    let mut target = b0;
+    for step in 0..n {
+        let end_pt = rally.waypoints[(seg_i + 1) % n];
+        let seg_len = (Vec2::new(end_pt.x - cursor_pos.x, end_pt.z - cursor_pos.z))
+            .length()
+            .max(0.01);
+        if remaining <= seg_len || step + 1 == n {
+            let frac = (remaining / seg_len).clamp(0.0, 1.0);
+            target = cursor_pos.lerp(end_pt, frac);
+            break;
+        }
+        remaining -= seg_len;
+        seg_i = (seg_i + 1) % n;
+        cursor_pos = end_pt;
+    }
+
+    let dx = target.x - tel.position.x;
+    let dz = target.z - tel.position.z;
+    let desired_yaw = dx.atan2(dz);
+    let err = (desired_yaw - tel.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+
+    let dz_steer = if tel.speed > 32.0 { 0.065 } else { 0.05 };
+    let steer_key = if err > dz_steer {
+        -1.0
+    } else if err < -dz_steer {
+        1.0
+    } else {
+        0.0
+    };
+
+    let speed = tel.speed;
+
+    let (throttle, brake) = if (speed > target_speed + 4.5) || (err.abs() > 0.48 && speed > 24.0) {
+        (-1.0, true)
+    } else if (speed > target_speed) || (err.abs() > 0.34 && speed > 26.0) {
+        (0.0, false)
+    } else {
+        (1.0, false)
+    };
+
+    let nitro = throttle > 0.0
+        && err.abs() < 0.08
+        && turn_angle < 0.16
+        && rally.nitro >= 0.40
+        && speed > 18.0
+        && speed < 42.0;
+    (throttle, steer_key, brake, false, nitro)
+}
+
 fn run_smoke(
     cfg: &LaunchConfig,
     frames: u32,
@@ -3618,8 +3794,68 @@ fn run_smoke(
     let mut smoke_audio: Option<SceneAudio> = None;
     let dt = 1.0f32 / 60.0;
     let loop_start = Instant::now();
+    let mut executed_frames = 0u32;
+    let mut post_finish_frames = 0u32;
+    let mut autopilot_stuck_timer = 0.0_f32;
+    let mut autopilot_reverse_timer = 0.0_f32;
     for f in 0..frames {
-        if cfg.smoke_rally_drive && hud.is_rally() {
+        executed_frames = f + 1;
+        if cfg.smoke_rally_autopilot && hud.is_rally() {
+            if f == 0 {
+                if let Some(rally) = hud.rally_mut() {
+                    rally.countdown_timer = 0.10;
+                }
+            }
+            let (mut throttle, mut steer, mut brake, handbrake, mut nitro) =
+                match (&session, hud.rally()) {
+                    (ActiveSession::Lighting(scene), Some(rally)) => {
+                        if let Some(tel) = scene.vehicle_telemetry() {
+                            rally_autopilot_keys(rally, &tel)
+                        } else {
+                            (1.0, 0.0, false, false, false)
+                        }
+                    }
+                    _ => (1.0, 0.0, false, false, false),
+                };
+            if hud
+                .rally()
+                .is_some_and(|r| r.countdown_done && !r.finished && r.total_time > 2.0)
+            {
+                if autopilot_reverse_timer > 0.0 {
+                    autopilot_reverse_timer = (autopilot_reverse_timer - dt).max(0.0);
+                    throttle = -1.0;
+                    brake = false;
+                    nitro = false;
+                    steer = -steer;
+                } else if let ActiveSession::Lighting(scene) = &session {
+                    if scene.vehicle_telemetry().is_some_and(|t| t.speed.abs() < 1.5) {
+                        autopilot_stuck_timer += dt;
+                        if autopilot_stuck_timer >= 0.45 {
+                            autopilot_reverse_timer = 0.75;
+                            autopilot_stuck_timer = 0.0;
+                        }
+                    } else {
+                        autopilot_stuck_timer = 0.0;
+                    }
+                }
+            }
+            let physics_in = hud.rally_prepare_input(
+                dt,
+                throttle,
+                steer,
+                brake,
+                handbrake,
+                nitro,
+                &mut smoke_audio,
+            );
+            if let ActiveSession::Lighting(scene) = &mut session {
+                scene.step_physics_input(&mut runtime, dt, CameraControlInput::default(), physics_in)?;
+                hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
+            }
+            if hud.rally().is_some_and(|r| r.finished) {
+                post_finish_frames += 1;
+            }
+        } else if cfg.smoke_rally_drive && hud.is_rally() {
             if f == 0 {
                 if let Some(rally) = hud.rally_mut() {
                     // Fast-forward to the final 0.1s of countdown to test GO + launch boost.
@@ -3689,12 +3925,19 @@ fn run_smoke(
         }
         hud.sync_ship_x(session.current_frame());
         hud.advance_timers(dt, &mut session, &mut runtime);
-        runtime
-            .frame(None, &Default::default())
-            .map_err(|error| error.to_string())?;
-        let _ = iced.frame(&mut hud, &[], iced_wgpu::core::mouse::Cursor::Unavailable);
+        let finish_stop = cfg.smoke_rally_autopilot && post_finish_frames >= 30;
+        let should_render = !cfg.smoke_rally_autopilot || f % 60 == 0 || f + 1 == frames || finish_stop;
+        if should_render {
+            runtime
+                .frame(None, &Default::default())
+                .map_err(|error| error.to_string())?;
+            let _ = iced.frame(&mut hud, &[], iced_wgpu::core::mouse::Cursor::Unavailable);
+        }
+        if finish_stop {
+            break;
+        }
     }
-    let avg_frame_ms = loop_start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
+    let avg_frame_ms = loop_start.elapsed().as_secs_f64() * 1000.0 / f64::from(executed_frames.max(1));
 
     let surface_id = session.surface();
     let stats = runtime.last_scene_stats(surface_id).unwrap_or_default();
@@ -3752,6 +3995,11 @@ fn run_smoke(
         report["rally_sector"] = rally.sector.into();
         report["rally_place"] = rally.place.into();
         report["rally_countdown"] = rally.countdown_done.into();
+        report["rally_finished"] = rally.finished.into();
+        report["rally_total_time"] = rally.total_time.into();
+        report["rally_best_lap"] = rally.best_lap.into();
+        report["rally_wall_hits"] = rally.wall_hits.into();
+        report["rally_respawns"] = rally.respawns.into();
     }
     if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2 | SceneProfile::Wave3) {
         report["active_particles"] = stats.active_particles.into();
@@ -3985,5 +4233,51 @@ mod rally_hud_tests {
         assert_eq!(parse_stage_index(&stages, "2").unwrap(), 1);
         assert_eq!(parse_stage_index(&stages, "skyway-coaster").unwrap(), 2);
         assert!(parse_stage_index(&stages, "9").is_err());
+    }
+
+    #[test]
+    fn rally_autopilot_keys_steers_cleanly_toward_next_waypoint() {
+        let rally = RallyHudState::from_manifest(None);
+        let tel_at = |x: f32, z: f32, yaw: f32| VehicleTelemetry {
+            speed: 25.0,
+            lateral_speed: 0.0,
+            drift_ratio: 0.0,
+            grounded_wheels: 4,
+            position: Vec3::new(x, 0.78, z),
+            yaw,
+        };
+        // Facing straight along +Z toward next waypoint at x=0: zero steer, full throttle
+        let (thr, steer, _, _, _) = rally_autopilot_keys(&rally, &tel_at(0.0, -20.0, 0.0));
+        assert_eq!(thr, 1.0);
+        assert_eq!(steer, 0.0);
+
+        // Deviated right (x < 0) facing +Z: target x=0 is to our LEFT -> press A (-1.0)
+        let (_, steer_left, _, _, _) = rally_autopilot_keys(&rally, &tel_at(-5.0, -20.0, 0.0));
+        assert_eq!(steer_left, -1.0);
+
+        // Deviated left (x > 0) facing +Z: target x=0 is to our RIGHT -> press D (+1.0)
+        let (_, steer_right, _, _, _) = rally_autopilot_keys(&rally, &tel_at(5.0, -20.0, 0.0));
+        assert_eq!(steer_right, 1.0);
+    }
+
+    #[test]
+    fn rally_finish_freezes_podium_place_against_trailing_rivals() {
+        let mut rally = RallyHudState::from_manifest(None);
+        rally.lap = 3;
+        rally.sector = rally.checkpoints.len() - 1;
+        rally.lap_time = 21.5;
+        rally.rival_laps = vec![2];
+        rally.rival_prev_frac = vec![0.6];
+
+        // Player on final home-straight approach (waypoints[0] wrapped past finish) ahead of trailing rival at final turn
+        let trailing_rival = rally.waypoints[rally.waypoints.len() - 1];
+        rally.update_ranking(rally.waypoints[0], &[trailing_rival]);
+        assert_eq!(rally.place, 1);
+
+        // Crossing finish gate sets finished=true & resets sector=0; podium place must stay frozen at 1st
+        assert_eq!(rally.apply_sensor_event("grid_zone"), Some(("FINISH!", "finish")));
+        assert!(rally.finished);
+        rally.update_ranking(rally.waypoints[0], &[rally.waypoints[3]]);
+        assert_eq!(rally.place, 1);
     }
 }
