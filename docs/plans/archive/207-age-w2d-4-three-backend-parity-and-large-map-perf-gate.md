@@ -1,7 +1,7 @@
 ---
 id: 207
 title: "AGE 2D W2D-4: Tri-Backend AV/AC/A2R Parity & 120x120x6 60fps Performance Gate"
-status: drafting
+status: done
 parent_design: docs/design/autographics/age-2d-enhancement-roadmap.md
 sibling_plan: ../age-examples/docs/plans/065-age-w2d-4-windrest-haven-complete-edition-and-final-gate.md
 ---
