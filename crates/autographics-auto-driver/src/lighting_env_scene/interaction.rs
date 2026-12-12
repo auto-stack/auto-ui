@@ -231,6 +231,75 @@ impl ProjectedLightingEnv {
         self.frame.camera_vp = Some(self.view_proj);
         self.place_view_space();
     }
+
+    pub(super) fn apply_fps_tactical_camera(
+        &mut self,
+        lateral_offset: f32,
+        roll_rad: f32,
+        third_person_dist: Option<f32>,
+        third_person_offset: Vec3,
+        hide_view_space: bool,
+        wall_raycast: impl Fn(Vec3, Vec3, f32) -> Option<f32>,
+    ) {
+        if lateral_offset.abs() <= 1e-4
+            && roll_rad.abs() <= 1e-4
+            && third_person_dist.is_none()
+            && !hide_view_space
+        {
+            return;
+        }
+        let fwd = (self.camera.target - self.camera.eye).normalize_or_zero();
+        if fwd.length_squared() < 0.01 {
+            return;
+        }
+        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let cam_up = right.cross(fwd);
+
+        if lateral_offset.abs() > 1e-4 {
+            let dir = right * lateral_offset.signum();
+            let req = lateral_offset.abs();
+            let clamped = match wall_raycast(self.camera.eye, dir, req + 0.22) {
+                Some(hit_dist) => (hit_dist - 0.22).clamp(0.0, req),
+                None => req,
+            };
+            let shift = dir * clamped;
+            self.camera.eye += shift;
+            self.camera.target += shift;
+        }
+
+        if roll_rad.abs() > 1e-4 {
+            self.camera.up = glam::Quat::from_axis_angle(fwd, roll_rad) * Vec3::Y;
+        }
+
+        if let Some(req_dist) = third_person_dist {
+            let head = self.camera.eye;
+            let shift_vec =
+                -fwd * req_dist + right * third_person_offset.x + cam_up * third_person_offset.y;
+            let shift_len = shift_vec.length();
+            if shift_len > 1e-4 {
+                let shift_dir = shift_vec / shift_len;
+                let clamped_len = match wall_raycast(head, shift_dir, shift_len + 0.25) {
+                    Some(hit_dist) => (hit_dist - 0.25).clamp(0.55, shift_len),
+                    None => shift_len,
+                };
+                self.camera.eye = head + shift_dir * clamped_len;
+                self.camera.target = head + fwd * 18.0 + right * (third_person_offset.x * 0.25);
+            }
+        }
+
+        self.view_proj = self.camera.view_proj();
+        self.frame.eye_pos = self.camera.eye;
+        self.frame.camera_vp = Some(self.view_proj);
+        if hide_view_space {
+            for &(index, _) in &self.view_space {
+                if let Some(item) = self.frame.batches[index].items.first_mut() {
+                    item.model = Mat4::ZERO;
+                }
+            }
+        } else {
+            self.place_view_space();
+        }
+    }
 }
 
 impl LightingEnvSession {
