@@ -9,6 +9,7 @@ pub mod a2r_asset;
 #[cfg(windows)]
 pub use ac_asset::AssetProfile;
 pub mod tilemap;
+pub mod tilemap_v2;
 pub mod scene_asset;
 pub mod procedural_scene;
 pub mod lighting_env_scene;
