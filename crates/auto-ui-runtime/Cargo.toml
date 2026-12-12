@@ -231,6 +231,9 @@ tree-sitter-powershell = { version = "0.26", optional = true }
 tree-sitter-ini = { version = "1.4", optional = true }
 ureq = { version = "2", features = ["json"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 accesskit = "=0.25.2"
 accesskit_windows = "=0.35.2"

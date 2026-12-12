@@ -1308,6 +1308,7 @@ fn open_window_for(client: &mut RqClient, cascade: u64) -> iced::Task<RqMessage>
 
 /// PLAN-690 T-02：App IME 请求 → daemon 窗 IMM 应用 + 子类桥挂载
 ///（`window::run` 在事件循环线程派发——win_ime 模块文档载全链路勘定）。
+#[cfg(not(target_os = "linux"))]
 fn apply_ime_request(
     window: iced::window::Id,
     enabled: Option<ImeReq>,
@@ -1433,6 +1434,11 @@ fn pump_one_client(
                 // 扰动候选窗状态）。
                 if client.ime_applied != enabled {
                     client.ime_applied = enabled.clone();
+                    #[cfg(target_os = "linux")]
+                    tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+                        iced_runtime::window::Action::RedrawAll,
+                    )));
+                    #[cfg(not(target_os = "linux"))]
                     if let Some(window) = client.window {
                         let scale = client.scale;
                         tasks.push(apply_ime_request(window, enabled, scale, &client.app_name));
@@ -1721,6 +1727,10 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
 /// iced_winit 每帧 `update_mouse` 以 daemon 自身 UI 的 interaction 刷
 /// OS 光标，Win32 直设会被覆盖；mouse_area 的 interaction 在内容
 /// Interaction::None 且悬停时生效（恰好 remote 窗内容恒 None）。
+#[cfg(target_os = "linux")]
+#[path = "rqhost_ime.rs"]
+mod rqhost_ime;
+
 fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMessage> {
     // PLAN-683：v2 合成面优先（remote 窗——DisplayListPainter 原生重放）；
     // 无 v2 帧 = v1 既有路径（queue 臂 DrawListPainter）。
@@ -1741,11 +1751,20 @@ fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMe
                 .into(),
         }
     };
-    iced::widget::mouse_area(content)
+    let content = iced::widget::mouse_area(content)
         .interaction(crate::ui::desktop_protocol::headless::cursor_kind_icon(
             cursor_kind,
         ))
-        .into()
+        .into();
+    #[cfg(target_os = "linux")]
+    {
+        let ime = rqhost_ime::RqIme(client.and_then(|c| c.ime_applied.clone()));
+        iced::widget::stack([content, iced::Element::new(ime)]).into()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        content
+    }
 }
 
 /// daemon 订阅：帧泵 + 窗事件流 + 输入流（键盘/滚轮/IME Ignored
@@ -1866,6 +1885,9 @@ pub fn run_daemon(wellknown: &str) -> Result<(), String> {
         }
     };
     eprintln!("[rqhost] serving on {wellknown}");
+    // Glyph runs refer to exact font bytes. Load the same bundled faces as the
+    // headless producer before composing the first window.
+    super::headless::ensure_headless_fonts();
     let state = RqDaemon {
         serve,
         claim: Some(claim),
@@ -2181,6 +2203,8 @@ mod tests {
 
     /// PLAN-876 REV2（F-876-R-07）：`auto` 目录探测含 Windows `auto.cmd`
     /// 包装名；名字优先级 `.exe` > `.cmd` > 无后缀，且只认真实存在的文件。
+    /// Windows-only oracle；Linux 候选名集合见 `auto_binary_names`。
+    #[cfg(windows)]
     #[test]
     fn p876_find_auto_prefers_exe_then_cmd() {
         let dir = std::env::temp_dir().join(format!("p876-auto-{}", std::process::id()));

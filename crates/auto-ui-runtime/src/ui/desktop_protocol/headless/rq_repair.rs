@@ -249,6 +249,7 @@ fn sample_mem(tag: &str) -> Option<(u64, u64)> {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn rq_repair_fr2_memory_prototype_direct_vs_rq() {
     let baseline = sample_mem("baseline");

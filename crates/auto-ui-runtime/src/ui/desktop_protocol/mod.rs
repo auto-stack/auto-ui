@@ -43,6 +43,11 @@ pub mod glyph_fonts;
 /// 构建/布局/绘制，渲染原语经 tiny_skia 记录层截获降格为 DrawList 过线。
 pub mod headless;
 pub mod host;
+/// PLAN-062 T-03 —— Linux 本地 IPC 的 runtime 目录/命名/权限（UDS 与共享段共用）。
+#[cfg(unix)]
+pub mod linux_ipc;
+#[cfg(all(test, unix))]
+mod linux_ipc_tests;
 pub mod loopback;
 pub mod message;
 pub mod native_projector;
