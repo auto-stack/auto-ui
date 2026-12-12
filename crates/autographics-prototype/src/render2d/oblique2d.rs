@@ -97,6 +97,14 @@ impl Oblique2dRenderer {
         })
     }
 
+    pub fn store(&self) -> &SpriteStore {
+        &self.store
+    }
+
+    pub fn atlas_sizes(&self) -> &HashMap<String, [u32; 2]> {
+        &self.atlas_sizes
+    }
+
     /// Decode and upload a static PNG atlas (up to 2048x2048), optionally checking SHA-256.
     pub fn register_png(
         &mut self,

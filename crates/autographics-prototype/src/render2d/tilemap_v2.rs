@@ -572,6 +572,14 @@ impl TileMapV2Renderer {
         })
     }
 
+    pub fn store(&self) -> &SpriteStore {
+        &self.store
+    }
+
+    pub fn atlas_sizes(&self) -> &HashMap<String, [u32; 2]> {
+        &self.atlas_sizes
+    }
+
     pub fn register_atlas_image(
         &mut self,
         gpu: &GpuDevice,

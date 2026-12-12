@@ -11,9 +11,16 @@ use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, ElevationState,
     PhysicsWorld2d,
 };
+use agp::render2d::anim2d::{
+    AnimClipDef, AnimNotifyEvent, FacingDir, PaperDollRig, PaperDollSlot, SpriteAnimGraph,
+};
 use agp::render2d::autobump::{
     autobump_rect, merge_solid_cells, AutoBumpConfig, AutoBumpMode, BumpShape,
 };
+use agp::render2d::camera2d::Camera2d;
+use agp::render2d::lighting2d::{CanvasModulate, Lighting2dPass, PointLight2d};
+use agp::render2d::particles2d::{ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
+use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 use agp::render2d::tilemap_v2::{
     v2_chunk_of, TileMapV2, TileMapV2Camera, TileMapV2Entity, TileMapV2Renderer,
     DEFAULT_TILEMAP_V2_CAPACITY, V2_CHUNK_EDGE,
@@ -21,6 +28,7 @@ use agp::render2d::tilemap_v2::{
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative};
 use agp::renderer::{
     capture::{capture_png, sha256_hex},
+    sprite::frame_uv,
     target::OffscreenTarget,
     GpuDevice,
 };
@@ -47,6 +55,14 @@ pub struct PlayerDoc {
     pub shadow_rect: Option<[u32; 4]>,
 }
 
+fn default_pivot_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+
+fn default_white3() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropDoc {
@@ -62,6 +78,14 @@ pub struct PropDoc {
     pub foot_ratio: Option<f32>,
     #[serde(default)]
     pub collider_height: Option<f32>,
+    #[serde(default)]
+    pub effect: Option<SpriteEffect>,
+    #[serde(default)]
+    pub blend_mode: SpriteBlendMode,
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default = "default_pivot_center")]
+    pub pivot: [f32; 2],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -94,6 +118,57 @@ fn default_restitution() -> f32 {
     0.55
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraFxDoc {
+    #[serde(default)]
+    pub deadzone: [f32; 2],
+    #[serde(default)]
+    pub smooth_speed: Option<f32>,
+    #[serde(default)]
+    pub bounds: Option<[f32; 4]>,
+    #[serde(default)]
+    pub pixels_per_unit: Option<f32>,
+    #[serde(default)]
+    pub integer_zoom: bool,
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub max_shake_offset: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightingDoc {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub time_of_day: Option<f32>,
+    #[serde(default)]
+    pub ambient: Option<[f32; 3]>,
+    #[serde(default)]
+    pub lights: Vec<PointLight2d>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleDoc {
+    pub id: String,
+    #[serde(default)]
+    pub preset: Option<ParticlePreset>,
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub origin: [f32; 2],
+    #[serde(default)]
+    pub box_extents: Option<[f32; 2]>,
+    #[serde(default)]
+    pub rate: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub initial_burst: Option<usize>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Game2dProjectDoc {
@@ -110,6 +185,16 @@ pub struct Game2dProjectDoc {
     pub triggers: Vec<TriggerDoc>,
     #[serde(default)]
     pub drops: Vec<DropDoc>,
+    #[serde(default)]
+    pub camera_fx: Option<CameraFxDoc>,
+    #[serde(default)]
+    pub lighting: Option<LightingDoc>,
+    #[serde(default)]
+    pub particles: Vec<ParticleDoc>,
+    #[serde(default)]
+    pub anim_clips: BTreeMap<String, AnimClipDef>,
+    #[serde(default)]
+    pub paper_doll: Option<PaperDollRig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -135,6 +220,30 @@ pub enum Game2dAction {
         origin: [f32; 2],
         dir: [f32; 2],
         max_toi: f32,
+    },
+    SetTimeOfDay {
+        t: f32,
+    },
+    TriggerAnim {
+        state: String,
+        #[serde(default)]
+        return_state: Option<String>,
+    },
+    AddTrauma {
+        amount: f32,
+    },
+    BurstParticle {
+        id: String,
+        count: usize,
+    },
+    SetPaperDollTint {
+        slot: PaperDollSlot,
+        color: [f32; 4],
+    },
+    SetPlayerHitFlash {
+        amount: f32,
+        #[serde(default = "default_white3")]
+        color: [f32; 3],
     },
     Capture {
         label: String,
@@ -164,6 +273,11 @@ pub struct Game2dReport {
     pub triggered_sensors: Vec<String>,
     pub raycast_hits: Vec<Option<RaycastHitRecord>>,
     pub captures: Vec<CaptureRecord>,
+    pub anim_notifies: Vec<AnimNotifyEvent>,
+    pub active_particles: usize,
+    pub camera_rect: [f32; 4],
+    pub ambient_rgb: [f32; 3],
+    pub paper_doll_layers_drawn: usize,
 }
 
 struct DropRuntime {
@@ -194,7 +308,20 @@ pub struct Window2dSession {
     sensor_names: BTreeMap<BodyId2d, String>,
     triggered_sensors: BTreeSet<String>,
     raycast_hits: Vec<Option<RaycastHitRecord>>,
+    camera_fx_enabled: bool,
+    pub camera2d: Camera2d,
+    pub lighting_enabled: bool,
+    pub modulate: CanvasModulate,
+    pub lights: Vec<PointLight2d>,
+    emitters: BTreeMap<String, ParticleEmitter2d>,
+    pub anim_graph: Option<SpriteAnimGraph>,
+    pub paper_doll: Option<PaperDollRig>,
+    pub anim_notifies: Vec<AnimNotifyEvent>,
+    player_hit_flash: Option<(f32, [f32; 3])>,
+    paper_doll_layers_drawn: usize,
     renderer: Option<TileMapV2Renderer>,
+    fx_pipeline: Option<SpriteFxPipeline>,
+    lighting_pass: Option<Lighting2dPass>,
 }
 
 impl Window2dSession {
@@ -368,6 +495,78 @@ impl Window2dSession {
         };
         let viewport = doc.viewport.unwrap_or([640, 360]);
 
+        let camera_fx_enabled = doc.camera_fx.is_some();
+        let mut camera2d = Camera2d {
+            position: [
+                doc.camera.left + doc.camera.width * 0.5,
+                doc.camera.top + doc.camera.height * 0.5,
+            ],
+            view_size: [doc.camera.width, doc.camera.height],
+            ..Default::default()
+        };
+        if let Some(cfx) = &doc.camera_fx {
+            camera2d.deadzone = cfx.deadzone;
+            if let Some(sp) = cfx.smooth_speed {
+                camera2d.smooth_speed = sp;
+            }
+            camera2d.bounds = cfx.bounds;
+            camera2d.pixels_per_unit = cfx.pixels_per_unit;
+            camera2d.integer_zoom = cfx.integer_zoom;
+            if let Some(z) = cfx.zoom {
+                camera2d.zoom = z;
+            }
+            if let Some(m) = cfx.max_shake_offset {
+                camera2d.max_shake_offset = m;
+            }
+            camera2d.snap_to(doc.player.spawn);
+        }
+
+        let (lighting_enabled, modulate, lights) = if let Some(ld) = &doc.lighting {
+            let m = if let Some(t) = ld.time_of_day {
+                let mut cm = CanvasModulate::from_time_of_day(t);
+                cm.enabled = ld.enabled;
+                cm
+            } else {
+                CanvasModulate {
+                    enabled: ld.enabled,
+                    ambient: ld.ambient.unwrap_or([1.0, 1.0, 1.0]),
+                }
+            };
+            (ld.enabled, m, ld.lights.clone())
+        } else {
+            (false, CanvasModulate::default(), Vec::new())
+        };
+
+        let mut emitters = BTreeMap::new();
+        for pd in &doc.particles {
+            let preset = pd.preset.unwrap_or(ParticlePreset::Petals);
+            let mut cfg = ParticleEmitterConfig::preset(preset, &pd.atlas, pd.rect, pd.origin);
+            if let Some(ext) = pd.box_extents {
+                cfg.box_extents = ext;
+            }
+            if let Some(rate) = pd.rate {
+                cfg.rate = rate;
+            }
+            if let Some(seed) = pd.seed {
+                cfg.seed = seed;
+            }
+            let mut em = ParticleEmitter2d::new(cfg);
+            if let Some(b) = pd.initial_burst {
+                em.burst(b);
+            }
+            emitters.insert(pd.id.clone(), em);
+        }
+
+        let anim_graph = if doc.anim_clips.is_empty() {
+            None
+        } else {
+            let mut g = SpriteAnimGraph::new("idle");
+            for (k, v) in doc.anim_clips {
+                g.add_clip(k, v);
+            }
+            Some(g)
+        };
+
         Ok(Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -388,7 +587,20 @@ impl Window2dSession {
             sensor_names,
             triggered_sensors: BTreeSet::new(),
             raycast_hits: Vec::new(),
+            camera_fx_enabled,
+            camera2d,
+            lighting_enabled,
+            modulate,
+            lights,
+            emitters,
+            anim_graph,
+            paper_doll: doc.paper_doll,
+            anim_notifies: Vec::new(),
+            player_hit_flash: None,
+            paper_doll_layers_drawn: 0,
             renderer: None,
+            fx_pipeline: None,
+            lighting_pass: None,
         })
     }
 
@@ -424,22 +636,51 @@ impl Window2dSession {
         for drop in &mut self.drops {
             drop.elev.step(dt, 0.0);
         }
+        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            if self.camera_fx_enabled {
+                self.camera2d.follow(ppos, dt);
+                self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+            }
+        }
+        if let Some(g) = &mut self.anim_graph {
+            if let Some(dir) = FacingDir::from_delta(ndx, ndy, true) {
+                g.facing = dir;
+            }
+            if g.return_state.is_none() {
+                if len2 > 1e-6 {
+                    g.set_state("walk", None);
+                } else {
+                    g.set_state("idle", None);
+                }
+            }
+            let evs = g.step(dt);
+            self.anim_notifies.extend(evs);
+        }
+        for em in self.emitters.values_mut() {
+            em.step(dt);
+        }
         Ok(())
+    }
+
+    fn has_fx_prop(p: &PropDoc) -> bool {
+        p.effect.is_some() || p.rotation.abs() > 1e-4 || p.blend_mode != SpriteBlendMode::Alpha
     }
 
     fn build_entities(&self) -> Vec<TileMapV2Entity> {
         let mut ents = Vec::new();
         let elev_scale = self.map.projection().elev_scale;
         for prop in &self.props {
-            ents.push(TileMapV2Entity {
-                atlas: prop.atlas.clone(),
-                rect: prop.rect,
-                world_pos: prop.world_pos,
-                size: prop.size,
-                foot_y: prop.foot_y,
-                flip_x: false,
-                color: [1.0; 4],
-            });
+            if !Self::has_fx_prop(prop) {
+                ents.push(TileMapV2Entity {
+                    atlas: prop.atlas.clone(),
+                    rect: prop.rect,
+                    world_pos: prop.world_pos,
+                    size: prop.size,
+                    foot_y: prop.foot_y,
+                    flip_x: false,
+                    color: [1.0; 4],
+                });
+            }
         }
         if let Some(ppos) = self.physics.body_pos(self.player_body) {
             if let (Some(sa), Some(sr)) = (
@@ -460,18 +701,25 @@ impl Window2dSession {
                     color: [1.0, 1.0, 1.0, 0.72 * s_alpha],
                 });
             }
-            ents.push(TileMapV2Entity {
-                atlas: self.player_doc.atlas.clone(),
-                rect: self.player_doc.rect,
-                world_pos: [
-                    ppos[0],
-                    ppos[1] - self.player_doc.size[1] * 0.45 - self.player_elev.z * elev_scale,
-                ],
-                size: self.player_doc.size,
-                foot_y: ppos[1],
-                flip_x: false,
-                color: [1.0; 4],
-            });
+            if self.paper_doll.is_none() && self.player_hit_flash.is_none() {
+                let (rect, flip_x) = if let Some(s) = self.anim_graph.as_ref().and_then(|g| g.sample()) {
+                    (s.rect, s.flip_x)
+                } else {
+                    (self.player_doc.rect, false)
+                };
+                ents.push(TileMapV2Entity {
+                    atlas: self.player_doc.atlas.clone(),
+                    rect,
+                    world_pos: [
+                        ppos[0],
+                        ppos[1] - self.player_doc.size[1] * 0.45 - self.player_elev.z * elev_scale,
+                    ],
+                    size: self.player_doc.size,
+                    foot_y: ppos[1],
+                    flip_x,
+                    color: [1.0; 4],
+                });
+            }
         }
         for drop in &self.drops {
             ents.push(TileMapV2Entity {
@@ -512,9 +760,142 @@ impl Window2dSession {
             &ents,
         );
         let delta = renderer.rebuilt_chunks - before;
-        let drawn = renderer.total_quads_drawn;
+        let mut drawn = renderer.total_quads_drawn;
+        if let Err(e) = res {
+            self.renderer = Some(renderer);
+            return Err(e);
+        }
+
+        // Build FX commands (props with Shader FX, PaperDoll / HitFlash character, particles).
+        let atlas_sizes: BTreeMap<String, [u32; 2]> = renderer
+            .atlas_sizes()
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let mut fx_cmds: Vec<SpriteFxCmd> = Vec::new();
+        for prop in &self.props {
+            if Self::has_fx_prop(prop) {
+                if let Some(&dims) = atlas_sizes.get(&prop.atlas) {
+                    let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                    fx_cmds.push(SpriteFxCmd {
+                        center: prop.world_pos,
+                        size: prop.size,
+                        pivot: prop.pivot,
+                        rotation: prop.rotation,
+                        uv,
+                        color: [1.0; 4],
+                        texture: prop.atlas.clone(),
+                        blend_mode: prop.blend_mode,
+                        effect: prop.effect.unwrap_or(SpriteEffect::None),
+                    });
+                }
+            }
+        }
+        let effect = match self.player_hit_flash {
+            Some((amt, color)) if amt > 0.0 => SpriteEffect::HitFlash { amount: amt, color },
+            _ => SpriteEffect::None,
+        };
+        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            if let Some(rig) = &self.paper_doll {
+                let sample = self
+                    .anim_graph
+                    .as_ref()
+                    .and_then(|g| g.sample())
+                    .unwrap_or(agp::render2d::anim2d::AnimSample {
+                        state: "idle".into(),
+                        facing: FacingDir::South,
+                        frame_index: 0,
+                        rect: self.player_doc.rect,
+                        flip_x: false,
+                        finished: false,
+                    });
+                let doll_cmds = rig.compose(
+                    &sample,
+                    ppos,
+                    self.player_doc.size,
+                    self.player_elev.z,
+                    self.map.projection().elev_scale,
+                    effect,
+                    &atlas_sizes,
+                )?;
+                self.paper_doll_layers_drawn = doll_cmds.len();
+                fx_cmds.extend(doll_cmds);
+            } else if self.player_hit_flash.is_some() {
+                if let Some(&dims) = atlas_sizes.get(&self.player_doc.atlas) {
+                    let uv = frame_uv(self.player_doc.rect, dims[0], dims[1], false)?;
+                    fx_cmds.push(SpriteFxCmd {
+                        center: [
+                            ppos[0],
+                            ppos[1]
+                                - self.player_doc.size[1] * 0.45
+                                - self.player_elev.z * self.map.projection().elev_scale,
+                        ],
+                        size: self.player_doc.size,
+                        pivot: [0.5, 0.5],
+                        rotation: 0.0,
+                        uv,
+                        color: [1.0; 4],
+                        texture: self.player_doc.atlas.clone(),
+                        blend_mode: SpriteBlendMode::Alpha,
+                        effect,
+                    });
+                }
+            }
+        }
+        for em in self.emitters.values() {
+            if let Some(&dims) = atlas_sizes.get(&em.config.atlas) {
+                fx_cmds.extend(em.emit_cmds(dims)?);
+            }
+        }
+
+        if !fx_cmds.is_empty() {
+            let fx = if let Some(p) = self.fx_pipeline.take() {
+                p
+            } else {
+                SpriteFxPipeline::new(gpu, format)
+                    .map_err(|e| format!("SpriteFxPipeline: {e}"))?
+            };
+            fx.set_ortho_camera_with(
+                gpu.queue(),
+                self.cam.left,
+                self.cam.left + self.cam.width,
+                self.cam.top + self.cam.height,
+                self.cam.top,
+                self.elapsed_sec,
+            );
+            let r = fx.render_with(gpu.device(), gpu.queue(), view, &fx_cmds, renderer.store());
+            self.fx_pipeline = Some(fx);
+            r.map_err(|e| format!("fx render_with: {e}"))?;
+            drawn += fx_cmds.len();
+        }
+
         self.renderer = Some(renderer);
-        res?;
+
+        if self.lighting_enabled || self.camera2d.fade_alpha > 0.001 {
+            let mut lp = if let Some(p) = self.lighting_pass.take() {
+                p
+            } else {
+                Lighting2dPass::new(gpu, format, self.viewport[0], self.viewport[1])
+                    .map_err(|e| format!("Lighting2dPass: {e}"))?
+            };
+            lp.ensure_size(gpu, self.viewport[0], self.viewport[1]);
+            let fade = if self.camera2d.fade_alpha > 0.001 {
+                Some((self.camera2d.fade_color, self.camera2d.fade_alpha))
+            } else {
+                None
+            };
+            let r = lp.apply(
+                gpu,
+                view,
+                [self.cam.left, self.cam.top, self.cam.width, self.cam.height],
+                &self.modulate,
+                &self.lights,
+                fade,
+            );
+            self.lighting_pass = Some(lp);
+            r.map_err(|e| format!("Lighting2dPass::apply: {e}"))?;
+        }
+
         Ok((delta, drawn))
     }
 
@@ -564,6 +945,38 @@ impl Window2dSession {
                     });
                     self.raycast_hits.push(rec);
                 }
+                Game2dAction::SetTimeOfDay { t } => {
+                    self.modulate = CanvasModulate::from_time_of_day(*t);
+                    self.modulate.enabled = self.lighting_enabled;
+                }
+                Game2dAction::TriggerAnim {
+                    state,
+                    return_state,
+                } => {
+                    if let Some(g) = &mut self.anim_graph {
+                        g.set_state(state, return_state.clone());
+                    }
+                }
+                Game2dAction::AddTrauma { amount } => {
+                    self.camera2d.add_trauma(*amount);
+                }
+                Game2dAction::BurstParticle { id, count } => {
+                    if let Some(em) = self.emitters.get_mut(id) {
+                        em.burst(*count);
+                    }
+                }
+                Game2dAction::SetPaperDollTint { slot, color } => {
+                    if let Some(rig) = &mut self.paper_doll {
+                        rig.set_slot_tint(*slot, *color);
+                    }
+                }
+                Game2dAction::SetPlayerHitFlash { amount, color } => {
+                    if *amount > 0.0 {
+                        self.player_hit_flash = Some((*amount, *color));
+                    } else {
+                        self.player_hit_flash = None;
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -588,6 +1001,13 @@ impl Window2dSession {
         }
 
         let player_pos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let active_particles: usize = self.emitters.values().map(|e| e.active_count()).sum();
+        let camera_rect = [
+            self.cam.left,
+            self.cam.top,
+            self.cam.width,
+            self.cam.height,
+        ];
         Ok(Game2dReport {
             title: self.title.clone(),
             raw_solid_tiles: self.raw_solid_tiles,
@@ -599,6 +1019,11 @@ impl Window2dSession {
             triggered_sensors: self.triggered_sensors.iter().cloned().collect(),
             raycast_hits: self.raycast_hits.clone(),
             captures,
+            anim_notifies: self.anim_notifies.clone(),
+            active_particles,
+            camera_rect,
+            ambient_rgb: self.modulate.ambient,
+            paper_doll_layers_drawn: self.paper_doll_layers_drawn,
         })
     }
 }
@@ -706,6 +1131,95 @@ mod tests {
             session.step_player(1.0, 0.0, 1.0 / 60.0).unwrap();
         }
         assert!(session.triggered_sensors.contains("east_zone"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_lighting_particles_paperdoll_and_anim_notify() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_2a_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 64 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[200, 200, 200, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(64, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "ground", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 2, "y": 2, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/1",
+                "title": "win2d_2a_test",
+                "tilemap": "map.json",
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 6.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.5, 2.5], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0},
+                "lighting": {"enabled": true, "time_of_day": 0.78, "lights": [{"position": [2.5, 2.5], "radius": 2.5, "color": [1.0, 0.85, 0.5], "intensity": 1.0}]},
+                "particles": [{"id": "dust", "preset": "soil_burst", "atlas": "a", "rect": [16, 0, 8, 8], "origin": [2.5, 2.5], "initial_burst": 4}],
+                "anim_clips": {
+                    "idle:south": {"fps": 4.0, "looping": true, "frames": [[0, 0, 16, 16]]},
+                    "tool_use:south": {"fps": 10.0, "looping": false, "frames": [[0, 0, 16, 16], [16, 0, 16, 16]], "notifies": [{"frame": 1, "event": "hoe_strike"}]}
+                },
+                "paper_doll": {
+                    "layers": [
+                        {"slot": "body", "atlas": "a", "z_order": 0},
+                        {"slot": "shirt", "atlas": "a", "z_order": 1, "tint": [0.9, 0.3, 0.2, 1.0]}
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::TriggerAnim {
+                        state: "tool_use".into(),
+                        return_state: Some("idle".into()),
+                    },
+                    Game2dAction::Step {
+                        steps: 15,
+                        dt: 1.0 / 60.0,
+                    },
+                    Game2dAction::Capture {
+                        label: "frame".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(report.paper_doll_layers_drawn, 2);
+        assert!(report.anim_notifies.iter().any(|e| e.event == "hoe_strike"));
+        assert!(report.active_particles > 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
