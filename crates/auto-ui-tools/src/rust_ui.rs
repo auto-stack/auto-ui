@@ -5242,17 +5242,33 @@ const DELIVERY_VENDOR_TREES: [(&str, &str); 1] = [
 const DELIVERY_LANGUAGE_TREES: [(&str, &str); 2] =
     [("stdlib/ace", "stdlib/ace"), ("grammars", "grammars")];
 
+// The native app does not activate ace-bridge. The checked tool included
+// alongside it needs this extra closure to generate Vue and run AV.
+const CHECKED_TOOL_CRATES: [&str; 8] = [
+    "abi", "a2x-c", "a2x-store", "native", "a2x-python", "a2x-ts",
+    "auto-lang-ace-host", "ace-session-host",
+];
+
+const DOWN_ENGINE: &str = "auto-down/autodown/packages/engine/rust";
+const CHECKED_TOOL_TREES: [&str; 2] = ["experimental/ase-m0", DOWN_ENGINE];
+
+fn checked_tool_trees() -> impl Iterator<Item = &'static str> {
+    CHECKED_TOOL_TREES.into_iter().filter(|_| cfg!(feature = "ace-vue"))
+}
+
 fn delivery_crates(
     receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
 ) -> impl Iterator<Item = &'static str> {
     let ace_sdk = receipt.is_some_and(|receipt| receipt.is_ace_candidate());
-    DELIVERY_CRATES.into_iter().filter(move |name| {
-        !ace_sdk
-            || !matches!(
-                *name,
-                "auto-lang" | "auto-macros" | "auto-test-case" | "auto-test-cases"
-            )
-    })
+    DELIVERY_CRATES.into_iter()
+        .chain(CHECKED_TOOL_CRATES.into_iter().filter(|_| cfg!(feature = "ace-vue")))
+        .filter(move |name| {
+            !ace_sdk
+                || !matches!(
+                    *name,
+                    "auto-lang" | "auto-macros" | "auto-test-case" | "auto-test-cases"
+                )
+        })
 }
 
 /// 随包发行的本地 patch（相对 crates/patches/）。
@@ -5413,6 +5429,29 @@ const PROJECTION_ACE_SDK_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjection
     ..PROJECTION_AUTO_UI_RUNTIME
 };
 
+// The checked producer keeps bridge dependencies optional and rewrites
+// their paths into the bundle. The SDK has already normalized those paths.
+const CHECKED_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_deps: &[
+        "agp = { path = \"../autographics-prototype\", optional = true }",
+        "autographics-auto-driver = { path = \"../autographics-auto-driver\", optional = true }",
+    ],
+    feature_rewrites: &[PROJECTION_AUTO_UI_RUNTIME.feature_rewrites[2]],
+    path_rewrites: &[
+        ("../../../auto-lang/crates/", "../"),
+        ("../../../auto-web/crates/", "../"),
+        ("../../../auto-lang/experimental/", "../../experimental/"),
+        ("../../../auto-down/", "../../auto-down/"),
+    ],
+    ..PROJECTION_AUTO_UI_RUNTIME
+};
+
+const CHECKED_SDK_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_deps: &[],
+    feature_rewrites: &[],
+    ..PROJECTION_ACE_SDK_UI_RUNTIME
+};
+
 // Cargo lockfile resolution includes member dev-dependencies. The external
 // language backend test runners are outside the application delivery.
 const PROJECTION_AV_TEST_DEPS: DeliveryProjectionSpec = DeliveryProjectionSpec {
@@ -5477,7 +5516,9 @@ const PROJECTION_ACE_SDK_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectio
 const PROJECTION_AUTO_UI_TOOLS: DeliveryProjectionSpec = DeliveryProjectionSpec {
     strip_deps: &[],
     strip_dev_deps: &[],
-    feature_rewrites: &[],
+    // Native Rust source bundles strip the checked desktop bridge above.
+    // Keep the full SDK default untouched outside the bundle.
+    feature_rewrites: &[(r#"default = ["ace-vue"]"#, "default = []")],
     installed_rewrites: &[],
     dep_rewrites: &[(
         "auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }",
@@ -5487,6 +5528,12 @@ const PROJECTION_AUTO_UI_TOOLS: DeliveryProjectionSpec = DeliveryProjectionSpec 
         ("../../../auto-lang/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
     ],
+};
+
+const CHECKED_TOOLS: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    feature_rewrites: &[],
+    dep_rewrites: &[],
+    ..PROJECTION_AUTO_UI_TOOLS
 };
 
 /// PLAN-901 r2/§5.5：auto-api-gen 投影——语言基础 path 已是包内兄弟形
@@ -5932,7 +5979,9 @@ fn generate_delivery_root_manifest(
     // "multiple workspace roots" 红。随 DELIVERY_VENDOR_TREES 派生。
     let excludes: Vec<String> = DELIVERY_VENDOR_TREES
         .iter()
-        .map(|(_, dst)| format!("    \"{dst}\""))
+        .map(|(_, dst)| *dst)
+        .chain(checked_tool_trees())
+        .map(|dst| format!("    \"{dst}\""))
         .collect();
     let exclude_block = if excludes.is_empty() {
         String::new()
@@ -6281,7 +6330,7 @@ fn delivery_guard_root(delivery_root: &Path) -> AutoResult<()> {
 fn delivery_preflight_producer(
     producer_root: &Path,
     receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
-) -> AutoResult<()> {
+) -> AutoResult<PathBuf> {
     // Unmanaged developer roots have no receipt; validate their actual Cargo
     // path graph before creating staging or changing a previous delivery.
     if !auto_api_gen::source_owner::is_managed_sdk(producer_root) {
@@ -6298,8 +6347,18 @@ fn delivery_preflight_producer(
             missing.push(format!("crates/{c}/Cargo.toml"));
         }
     }
+    // PLAN-900 T-04：UI owner 根前置（pin 族并锁来源 + git 身份共用）。
+    let ui_crate_source = delivery_crate_source(producer_root, "auto-ui-compiler")
+        .map_err(|err| format!("delivery: producer 预检失败: {err}"))?;
+    let ui_root = ui_crate_source
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("delivery: producer 预检失败: UI owner 根无效")?
+        .to_path_buf();
+    // Widget APIs and the UI runtime must come from the same checkout.
+    // A language checkout may still contain a pre-split copy of this patch.
     for p in DELIVERY_PATCHES {
-        if !producer_root
+        if !ui_root
             .join("crates")
             .join("patches")
             .join(p)
@@ -6327,7 +6386,7 @@ fn delivery_preflight_producer(
         )
         .into());
     }
-    Ok(())
+    Ok(ui_root)
 }
 
 /// staging/换出残桩的兄弟路径（与交付根同父同卷——rename 不跨卷）。
@@ -7037,7 +7096,8 @@ fn generate_rust_ui_delivery_inner(
     };
 
     // R1-F02：producer 完整性预检（触碰旧交付/staging 之前）。
-    delivery_preflight_producer(&producer_root, installed_receipt.as_ref())?;
+    let ui_root = delivery_preflight_producer(&producer_root, installed_receipt.as_ref())?;
+    let ui_root = ui_root.as_path();
 
     // R1-F03：sidecar 外部 path 显式拒绝（registry 版本依赖/项目内模块照常）。
     let sidecar = source.sidecar_spec(project_dir);
@@ -7121,10 +7181,12 @@ fn generate_rust_ui_delivery_inner(
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_LANG)?;
             projection_edits = edits.clone();
         } else if name == "auto-ui-runtime" {
-            let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
-                &PROJECTION_ACE_SDK_UI_RUNTIME
-            } else {
-                &PROJECTION_AUTO_UI_RUNTIME
+            let sdk = ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate());
+            let spec = match (cfg!(feature = "ace-vue"), sdk) {
+                (true, true) => &CHECKED_SDK_RUNTIME,
+                (true, false) => &CHECKED_RUNTIME,
+                (false, true) => &PROJECTION_ACE_SDK_UI_RUNTIME,
+                (false, false) => &PROJECTION_AUTO_UI_RUNTIME,
             };
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
             projection_edits_runtime = edits.clone();
@@ -7138,7 +7200,12 @@ fn generate_rust_ui_delivery_inner(
         } else if name == "auto-ui-tools" {
             // PLAN-930 T-04：tools 专用投影（通用前缀改写 + autodown feature
             // 请求剥除——036 V05a 根因闭合）。
-            edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_TOOLS)?;
+            let spec = if cfg!(feature = "ace-vue") {
+                &CHECKED_TOOLS
+            } else {
+                &PROJECTION_AUTO_UI_TOOLS
+            };
+            edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
         } else if name == "auto-ui-compiler" {
             // PLAN-980 RUST：compiler 专用投影（剥 dev-only ace-core，见 spec 注记）。
             let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
@@ -7197,8 +7264,14 @@ fn generate_rust_ui_delivery_inner(
     for (src_rel, dst_rel) in DELIVERY_VENDOR_TREES
         .into_iter()
         .chain(DELIVERY_LANGUAGE_TREES)
+        .chain(checked_tool_trees().map(|tree| (tree, tree)))
     {
-        let src = producer_root.join(src_rel);
+        let src = if src_rel == DOWN_ENGINE && installed_receipt.is_none() {
+            // Use the same group as the actual UI runtime Cargo dependency.
+            ui_root.join("..").join(src_rel)
+        } else {
+            producer_root.join(src_rel)
+        };
         if !src.is_dir() {
             return Err(
                 format!("delivery: producer 缺受管 vendor 树（{src_rel}）——受管判红").into(),
@@ -7214,8 +7287,8 @@ fn generate_rust_ui_delivery_inner(
         crate_entries.push(serde_json::json!({
             "name": dst_rel,
             "kind": "vendor_tree",
-            "origin_repo": "auto-lang",
-            "origin_rel": src_rel,
+            "origin_repo": if src_rel == DOWN_ENGINE { "auto-down" } else { "auto-lang" },
+            "origin_rel": src_rel.strip_prefix("auto-down/").unwrap_or(src_rel),
             "files": copied.records.len(),
             "bytes": copied.records.iter().map(|r| r.bytes).sum::<u64>(),
             "digest": copied.digest,
@@ -7229,7 +7302,7 @@ fn generate_rust_ui_delivery_inner(
         );
     }
     for name in DELIVERY_PATCHES {
-        let src = producer_root.join("crates").join("patches").join(name);
+        let src = ui_root.join("crates").join("patches").join(name);
         if !src.is_dir() {
             return Err(format!(
                 "delivery: producer 缺受管 patch 源（crates/patches/{name}）——受管判红"
@@ -7238,7 +7311,7 @@ fn generate_rust_ui_delivery_inner(
         }
         let dst = delivery_root.join("crates").join("patches").join(name);
         let copied = delivery_copy_dir(&src, &dst, &DELIVERY_COPY_SKIP_DIRS)?;
-        if let Some(receipt) = &installed_receipt {
+        if let Some(receipt) = ui_receipt {
             let rel = format!("crates/patches/{name}");
             let owner = if receipt.is_ace_candidate() {
                 "auto-ui"
@@ -7299,12 +7372,6 @@ fn generate_rust_ui_delivery_inner(
     fs::write(&root_manifest_path, &root_manifest)
         .map_err(|e| format!("delivery: 写交付根 manifest 失败: {e}"))?;
 
-    // PLAN-900 T-04：UI owner 根前置（pin 族并锁来源 + git 身份共用）。
-    let ui_crate_source = delivery_crate_source(&producer_root, "auto-ui-compiler")?;
-    let ui_root = ui_crate_source
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("delivery: producer UI owner 根无效")?;
     let (pins, multi_slot) =
         delivery_pins(&producer_root, Some(ui_root), installed_receipt.as_ref())?;
 
@@ -11555,33 +11622,31 @@ pub fn create_work(title str) Work {
         // rewrite (the shape moved over from auto-lang by 814-T-04), idempotent,
         // drift-red, each holding on its own.
         let rt = dir.path().join("runtime.toml");
-        // PLAN-018 T-04：ui-iced 拍平后 producer 的 autodown feature 为
-        // `["dep:autodown-core"]`——投影剥跨仓 dep 行并同步摘 dep: 转发
-        //（feature 名保留，空表体）。
-        std::fs::write(
-            &rt,
-            "[features]
-autodown = [\"dep:autodown-core\"]
-
-[dependencies]
-# comment
-autodown-core = { path = \"../../../auto-down/autodown/packages/engine/rust\", optional = true }
-",
-        )
-        .unwrap();
+        // Projection validates all required dependency and feature lines.
+        // Keep the two original autodown edits observable on the real input.
+        let runtime_manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../auto-ui-runtime/Cargo.toml");
+        std::fs::copy(runtime_manifest, &rt).unwrap();
         let rt_edits = delivery_apply_projection(&rt, &PROJECTION_AUTO_UI_RUNTIME).unwrap();
-        assert_eq!(rt_edits.len(), 2, "1 strip + 1 rewrite");
+        assert_eq!(
+            rt_edits.iter().filter(|edit| edit.contains("autodown-core")).count(),
+            2,
+            "1 strip + 1 rewrite: {rt_edits:?}"
+        );
         let rt_text = std::fs::read_to_string(&rt).unwrap();
+        let parsed: toml::Value = toml::from_str(&rt_text).unwrap();
         assert!(
-            !rt_text.contains("autodown-core"),
+            parsed["dependencies"].get("autodown-core").is_none(),
             "cross-repo optional dep stripped"
         );
+        assert_eq!(parsed["features"]["autodown"].as_array().unwrap().len(), 0);
         assert!(
             rt_text.contains("autodown = []"),
             "feature name kept, dep forwarding dropped"
         );
         let rt_stripped = std::fs::read_to_string(&rt).unwrap();
-        delivery_apply_projection(&rt, &PROJECTION_AUTO_UI_RUNTIME).unwrap();
+        let again = delivery_apply_projection(&rt, &PROJECTION_AUTO_UI_RUNTIME).unwrap();
+        assert!(again.is_empty(), "unexpected second edits: {again:?}");
         assert_eq!(std::fs::read_to_string(&rt).unwrap(), rt_stripped);
         let rt_drift = dir.path().join("runtime-drift.toml");
         std::fs::write(
@@ -11603,14 +11668,21 @@ auto-val = { path = \"../auto-val\" }
     fn plan930_tools_dep_rewrite_strips_autodown_feature_request() {
         let dir = tempfile::tempdir().unwrap();
         let m = dir.path().join("tools.toml");
-        let original = "[dependencies]
+        let original = "[features]
+default = [\"ace-vue\"]
+[dependencies]
 auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }
 ";
         std::fs::write(&m, original).unwrap();
         let edits = delivery_apply_projection(&m, &PROJECTION_AUTO_UI_TOOLS).unwrap();
-        assert_eq!(edits.len(), 1, "恰一次依赖行改写: {edits:?}");
-        assert!(edits[0].starts_with("rewrite dep: "), "{edits:?}");
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        assert!(edits.iter().any(|e| e.starts_with("rewrite feature: ")));
+        assert!(edits.iter().any(|e| e.starts_with("rewrite dep: ")));
         let text = std::fs::read_to_string(&m).unwrap();
+        assert!(text.contains("default = []"), "{text}");
+        std::fs::write(&m, original.replace("ace-vue", "unexpected")).unwrap();
+        assert!(delivery_apply_projection(&m, &PROJECTION_AUTO_UI_TOOLS).is_err());
+        std::fs::write(&m, &text).unwrap();
         assert!(
             text.contains("auto-ui-runtime = { path = \"../auto-ui-runtime\" }"),
             "feature 请求剥除: {text}"
@@ -11632,7 +11704,9 @@ auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }
         let drift = dir.path().join("tools-drift.toml");
         std::fs::write(
             &drift,
-            "[dependencies]
+            "[features]
+default = [\"ace-vue\"]
+[dependencies]
 auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [] }
 ",
         )
@@ -11640,7 +11714,9 @@ auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [] }
         assert!(delivery_apply_projection(&drift, &PROJECTION_AUTO_UI_TOOLS).is_err());
         // 无关依赖/其他 feature 请求零影响（合法共存面）。
         let unrelated = dir.path().join("tools-unrelated.toml");
-        let unrelated_input = "[dependencies]
+        let unrelated_input = "[features]
+default = [\"ace-vue\"]
+[dependencies]
 auto-ui-runtime = { path = \"../auto-ui-runtime\", features = [\"autodown\"] }
 auto-lang-core = { path = \"../auto-lang-core\", features = [\"code-editor\"] }
 ";
@@ -11648,8 +11724,8 @@ auto-lang-core = { path = \"../auto-lang-core\", features = [\"code-editor\"] }
         let u_edits = delivery_apply_projection(&unrelated, &PROJECTION_AUTO_UI_TOOLS).unwrap();
         assert_eq!(
             u_edits.len(),
-            1,
-            "仅 runtime feature 请求被改写: {u_edits:?}"
+            2,
+            "only default and runtime features change: {u_edits:?}"
         );
         let u_text = std::fs::read_to_string(&unrelated).unwrap();
         assert!(
@@ -11960,6 +12036,13 @@ test-cases = []
         assert!(delivery
             .join("crates/patches/iced_widget/src/lib.rs")
             .is_file());
+        let runtime = delivery_crate_source(&producer, "auto-ui-runtime").unwrap();
+        let input = "patches/iced_widget/src/text_input.rs";
+        assert_eq!(
+            std::fs::read(delivery.join("crates").join(input)).unwrap(),
+            std::fs::read(runtime.parent().unwrap().join(input)).unwrap(),
+            "delivery must use the UI owner's widget implementation"
+        );
         for rel in DELIVERY_ROOT_INPUTS {
             assert!(delivery.join(rel).is_file(), "根级编译输入缺失：{rel}");
         }
@@ -12045,6 +12128,26 @@ test-cases = []
                 && root_manifest.contains("vendor/autodown-test-parser"),
             "冻结快照树随包独立解析（producer 同款 exclude）"
         );
+        if cfg!(feature = "ace-vue") {
+            for name in CHECKED_TOOL_CRATES {
+                assert!(delivery.join("crates").join(name).join("Cargo.toml").exists());
+            }
+            for tree in CHECKED_TOOL_TREES {
+                assert!(root_manifest.contains(tree));
+                assert!(delivery.join(tree).join("Cargo.toml").exists());
+            }
+            let manifest = |name: &str| -> toml::Value {
+                let path = delivery.join("crates").join(name).join("Cargo.toml");
+                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+            };
+            let runtime = manifest("auto-ui-runtime");
+            assert_eq!(runtime["features"]["default"][0].as_str(), Some("ui-iced"));
+            assert_eq!(runtime["dependencies"]["ace-av"]["optional"].as_bool(), Some(true));
+            assert_eq!(runtime["dependencies"]["ace-av"]["path"].as_str(), Some("../av"));
+            let tools = manifest("auto-ui-tools");
+            assert_eq!(tools["features"]["default"][0].as_str(), Some("ace-vue"));
+            assert_eq!(tools["features"]["ace-vue"][0].as_str(), Some("auto-ui-runtime/ace-bridge"));
+        }
         // 应用清单：自包含 path 依赖 + pin 块；无 workspace 继承
         let app_manifest = std::fs::read_to_string(delivery.join("app/Cargo.toml")).unwrap();
         assert!(!app_manifest.contains("auto-lang = { path = \"../crates/auto-lang\" }"));

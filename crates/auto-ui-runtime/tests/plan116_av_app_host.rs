@@ -136,6 +136,9 @@ fn load_app_builds_the_entry_with_its_sibling_units_through_the_rewrite() {
     let mut bridge = load(&root, Some(&seen), true);
     // 三个单元的原始源都先经过 rewrite：入口、兄弟 widget、store 单元。
     let seen = seen.into_inner().unwrap();
+    let probe = "Http.get_json(\"/api/__ace_cache_probe__\")\nHttp.get_json(\"auto:back:/api/__ace_cache_probe__\")";
+    assert_eq!(seen.iter().filter(|s| s.as_str() == probe).count(), 1);
+    let seen: Vec<_> = seen.into_iter().filter(|s| s != probe).collect();
     assert_eq!(seen.len(), 3, "one raw source per unit: {seen:?}");
     assert!(seen.iter().any(|s| s.contains("widget App")));
     assert!(seen.iter().any(|s| s.contains("widget Panel")));
