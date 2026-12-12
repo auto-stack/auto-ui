@@ -1,10 +1,10 @@
 ---
 plan_id: PLAN-180
-status: drafting               # drafting → executing → execution_done → reviewed → archived
+status: executing               # drafting → executing → execution_done → reviewed → archived
 feature_name: av-71-gallery-and-dual-lane-reverification
 author: []
 created_at: 2026-12-10
-updated_at: 2026-12-10
+updated_at: 2026-12-12
 plan_revision: 1
 depends_on:
   - archived/172-av-backend-and-40-demos-closure
@@ -17,7 +17,7 @@ new_spec_components: []
 touched_goals: []             # 引用 docs/specs/goals.md 的 GOAL-NNN
 
 affects: [auto-ui-runtime, auto-ui-tools, av-gallery]
-current_step: 0
+current_step: 1
 total_steps: 4
 ---
 
@@ -29,13 +29,13 @@ total_steps: 4
 
 ## 1. 目标
 
-在 [AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（独立产品仓清理与 `auto-os-config` 后端收口）与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)（A2R codegen / `record->A2xDyn` / AV 后端宿主原语）合入后，用同一对锁定指纹的二进制跑通 [PLAN-155](155-av-startup-screenshot-audit.md) 的 **71/71** AV 启动实窗截图全矩阵（40 demos + 29 apps + 2 host-galleries），交付逐项对照 PLAN-155/PLAN-159 的前后视觉对比画廊，并同步对照双轨结果交接 [AutoLang PLAN-1324](../../../auto-lang/docs/plans/1324-m2-windows-app-acceptance.md)。
+在 [AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（独立产品仓清理与 `auto-os-config` 后端收口）与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)（A2R codegen / `record->A2xDyn` / AV 后端宿主原语）合入后，用同一对锁定指纹的二进制跑通 [PLAN-155](155-av-startup-screenshot-audit.md) 的 **71/71** AV 启动实窗截图全矩阵（40 demos + 29 apps + 2 host-galleries），交付逐项对照 PLAN-155/PLAN-159 的前后视觉对比画廊，并同步对照双轨结果交接 [AutoLang PLAN-1324](../../../auto-lang/docs/plans/archive/1324-m2-windows-app-acceptance.md)。
 
 ## 2. 架构方案
 
 - **职责边界（不重复造轮子）**：
   - `os-config` 缺口与 App 源码问题由 [AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（及 `PLAN-1324 T-02`）在产品仓主改。
-  - `ACE/AV` 后端缺失宿主原语（`json.*`、`http`、`fs.write`、`sys.*`、`auto.env`）与 A2R 前端编译器由 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md) / [PLAN-1328](../../../auto-lang/docs/plans/1328-a2r-module-size-and-compile-time.md) 主改。
+  - `ACE/AV` 后端缺失宿主原语（`json.*`、`http`、`fs.write`、`sys.*`、`auto.env`）与 A2R 前端编译器由 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md) / [PLAN-1328](../../../auto-lang/docs/plans/archive/1328-a2r-module-size-and-compile-time.md) 主改。
   - 本计划在 `auto-ui` 主导：① 候选指纹冻结；② 剩余 2 项 host-gallery（`widgets-gallery` 路由与 `ui-gallery` 模组根）阻塞扫清；③ **71/71 AV 实窗截图 + 前后对比画廊** 生成与人工/脚本复核；④ 与 `auto-os` 28 应用 A2R 审计结果同指纹对照。
 
 ## 3. 需求分析与背景调查
@@ -68,10 +68,25 @@ total_steps: 4
 
 ## 7. 执行步骤
 
-- [ ] **T-01** 验证前置依赖（[AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) 与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)）已合入，构建并冻结单一组候选二进制与 SHA-256。
+- [✅] **T-01** 验证前置依赖（[AutoOS PLAN-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) 与 [AutoLang PLAN-1327](../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)）已合入，构建并冻结单一组候选二进制与 SHA-256。
 - [ ] **T-02** 解决 `host-gallery/widgets-gallery` 与 `host-gallery/ui-gallery` 剩余启动/路由阻塞。
 - [ ] **T-03** 执行 71/71 全量 `auto run -r av` 首屏截图采集，并同指纹对照 28 应用 A2R 审计结果。
 - [ ] **T-04** 生成 71/71 前后对比画廊与报告，完成逐项视觉核验、交付 `PLAN-1324` 收据并归档。
+
+### 7.1 冻结记录
+
+2026-12-12 用户确认 r1 采用 PLAN-1324 Windows v12。原件保留，单项阻塞修正另记增量。1324 已归档，双轨收据按其原候选身份回链，由 1336 接收。画廊只跑独立 AV 首屏，不重放桌面派发。工作树 `C:/Users/zhaop/.codex/worktrees/ui-180/auto-ui`。证据根 `D:/autostack/plan-artifacts/plan-180/auto-ui`。
+
+- T-01 在工作树执行 `python -B <证据根>/freeze.py --stage` 返回 0。核对 1322、1323、1326、1327、1328 及 OS-096 均为相应候选祖先。原始清单 SHA-256 `498d1ee9063100a48408adf8309700660831163e9899489d3aae901dc8242c54`。6 仓提交、5 份 Cargo.lock、25 个 gitlink、32 份源码 tar 的 SHA-256 与归档提交均符合原件，详见 identity.json。71 个原入口均有 pac.at。
+- auto-lang `dc6dedd2b206b059ca6887a81a7f34f67e585770`
+- auto-ui `ae77a0c238afe2dd8d35d8842f89aa52cd27bcb5`
+- auto-man `92a1acb710959179a53f352484c145b3bc544395`
+- auto-web `2fdcb7aaefca91a6f3f020b2d2f2e804147f2e4c`
+- auto-down `84f67df7be8546eaece576146506f46a5fa128b2`
+- auto-os `4b9448dd11a3f8770720bfa902e373d018bfc1c6`
+- auto-ui-tool.exe SHA-256 `d207573581e5a15a6bf58710e4475a8dd95be113dd5f88f17beb679d345960a5`
+- ui-desktop.exe SHA-256 `307e18dda9ffbe72e3b8f908a88847261e8bc1fd9f20852289d92dd63b84f7b3`
+- auto.exe SHA-256 `20e3591c98aaf3bad59006cae737a50f076e6b9edc20cfaacdaa319216179f53`
 
 ## 8. 复审记录
 
