@@ -171,3 +171,37 @@ fn independent_route_dispatches_checked_text_payloads() {
             && !code.contains("app::shared_store")
     }));
 }
+
+#[test]
+fn routed_text_reads_keep_the_checked_http_descriptors() {
+    let (workspace, request) = fixture();
+    let root = workspace.path();
+    fs::write(
+        root.join("src/front/pages/settings.at"),
+        r#"use shared_store: SharedStore
+widget Report {
+    msg { Init, Save }
+    model { var report_text str = "waiting" }
+    view {
+        col {
+            text .report_text
+            button (onclick: .Save) { text "Save" }
+        }
+    }
+    on {
+        .Init -> { .report_text = Http.get("/api/report") }
+        .Save -> { .report_text = Http.patch("/api/report", "patch-body") }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let project = VueProject::from_workspace_with_request(root, &request).unwrap();
+    let (_, _, code, _) = project
+        .components
+        .iter()
+        .find(|(dir, name, _, _)| dir == "pages" && name == "settings")
+        .unwrap_or_else(|| panic!("{}", project.generate_router_file()));
+    assert!(code.contains("method: 'GET'"));
+    assert!(code.contains("method: 'PATCH'"));
+}

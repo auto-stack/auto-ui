@@ -2458,13 +2458,16 @@ function render(items, owner, parentPath, suppliedSlot) {
   }
 
   function parkWidgetHttp(transition, request) {
+    // Http.get_json yields a URL. Http.get yields a typed GET descriptor
+    // because its continuation consumes text, just like the write methods.
+    const read = typeof request === 'string' || request?.method === 'GET';
     const validRequest = typeof request === 'string' || (typeof request?.url === 'string' &&
-      (request.method === 'DELETE' || (['PUT', undefined, 'POST'].includes(request.method) &&
-        typeof request.json === 'string')));
+      (['GET', 'DELETE'].includes(request.method) ? request.json === undefined
+        : ['PUT', 'PATCH', undefined, 'POST'].includes(request.method) && typeof request.json === 'string'));
     if (!validRequest) {
       throw new Error('ace.widget.http: invalid request');
     }
-    transition.retryable &&= typeof request === 'string';
+    transition.retryable &&= read;
     if (transition.controller === null) {
       transition.models = new Map(transition.models);
       transition.controller = new AbortController();

@@ -71,6 +71,11 @@ initializes its own model. Removing the page revokes its Store access,
 including any outstanding transition. Closing the shell releases the
 application's Store values.
 
+The checked Vue host accepts both URL-only JSON reads and typed text
+GET requests. Both are read-only for retry purposes. POST, PUT, PATCH
+and DELETE remain non-retryable. A write with a required body must
+provide a string payload. The same-origin rules apply to all methods.
+
 ## Declared backend APIs
 
 Routed project entry points bind referenced `back.api` imports to the project's
