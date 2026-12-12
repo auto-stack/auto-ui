@@ -7,7 +7,23 @@ AGE M2 已于 2026-12-06 正式签章交付（[age-m2-acceptance.md](../../../ag
 | 设计 | 范围 |
 |---|---|
 | [AGE 后 M2 3D 架构设计](autographics/age-3d-threejs-wgpu-architecture.md) | 2026-12-09 target-state：Three.js/WebGPU 与 `wgpu` 同构路线、AutoForge 协同及双轨复刻验收机制 |
-| [AGE 后 M2 3D 能力增强路线图](autographics/age-3d-enhancement-roadmap.md) | 2026-12-09 target-state：Wave 1–3 能力矩阵与 Three.js r187 官方示例 / 社区 AI 3D 游戏配套复刻 |
+| [AGE 后 M2 3D 能力增强路线图](autographics/age-3d-enhancement-roadmap.md) | 2026-12-09 target-state：Wave 1–3 能力矩阵与 Three.js r187 官方示例 / 社区 AI 3D 游戏配套复刻（Wave 1–3 已全量交付归档） |
+| [AGE 3D 旗舰示例游戏演进路线图](autographics/age-3d-flagship-games-roadmap.md) | 2026-12-10 target-state r2（D-01=B 阳光海滨彩虹赛道、D-02 直接纳入 Wave 2 PLAN-043 落地，保留 `neon_tunnel_runner`）：四阶段 3D 旗舰示例选型与引擎能力倒逼阶梯 |
+| [AGE 3D 旗舰示例可玩化攻坚路线图（Route A）](autographics/age-3d-flagship-playability-overhaul.md) | 2026-12-12 target-state r1（当前优先）：逐个打透 Stage 1→4 旗舰 Demo 至真正可玩标准（F1 赛车先行立项：`PLAN-191` / `PLAN-049`） |
+| [AGE 3DGS 生产级增强路线图（Route B）](autographics/age-3dgs-production-roadmap.md) | 2026-12-12 target-state r1（已记录暂缓）：GS-1 大规模 GPU 排序剔除 → GS-2 完整 SH/压缩与 `.rad` LoD 流式 → GS-3 混合碰撞漫游切片 |
+
+## AGE 后 M2 2D 能力增强与《风栖桃源》旗舰路线（2026-12-12，当前）
+
+| 设计 | 范围 |
+|---|---|
+| [AGE 后 M2 2D 能力增强与《风栖桃源》旗舰路线图](autographics/age-2d-enhancement-roadmap.md) | 2026-12-12 target-state r1（冻结 `D-2D-01..04`）：`GridProjection`（正交/等距）+ `TileSetV2`/`AutoTile`/`AutoBump` + 2.5D 高度跳跃/`rapier2d` + 2D 光影/纸娃娃/背包游戏系统 + `age-2d-studio`（含 AI 提示词动画生成）；Wave 2D-1A 先行立项（`PLAN-196` / `PLAN-054`） |
+| [《风栖桃源》（WindRest Haven）设计基线](../../../age-examples/docs/design/games/windrest-haven.md) | 2D 旗舰载体（`games/windrest-haven/`），从 3/4 斜俯视村落展示演进为国风《星露谷物语》级完整 2D 游戏 |
+
+## v0.6 AGE × AutoUI 生产融合、桌面合成与 WebGPU 跨仓路线（2026-12-10，当前）
+
+| 设计 | 范围 |
+|---|---|
+| [v0.6 跨仓设计路线图（Design 10）](../../../auto-os/docs/design/10-v0.6-age-autoui-desktop-web-roadmap.md) | 2026-12-10 target-state r1（跨仓唯一权威入口，未取新 Plan 号）：冻结 D-01～D-04；`auto-ui` 主责 **Track A**（生产 UI + `view-2d`/`view-3d` 统一 `AgeViewport` 契约融合）与 **Track C**（WebGPU-first、纯 `<canvas>` 零 DOM、Dev `AV-in-WASM`/Release `a2r→WASM` 与 `A2Vue` `<AgeViewport>` 同构），并对齐 `auto-os` 主责 **Track B**（`PLAN-075` 共享 wgpu 桌面合成及后续 AGE 桌面接入）的接口边界与阶段验收门 |
 
 ## AGE M2三路线当前入口（2026-11-17，仅规划）
 

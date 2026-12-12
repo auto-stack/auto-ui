@@ -38,7 +38,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Stage 1** | **高速 3D 赛车漂移**<br>（阳光海滨彩虹赛道，`D-01=B`） | 《马力欧赛车》<br>《SuperTuxKart》<br>《极限竞速：地平线》 | 晴朗蓝天碧海、彩虹/海滨高架大坡道、鲜艳金属车漆反光与加速带、过弯甩尾侧倾（Roll）、氮气加速动态拉宽 FOV 与 HDR Bloom 尾焰 | `SuperTuxKart` 赛道/漂移参考；CC0 跑车与场景 `.glb` | **W1 既有能力 + W2-1/2/3**：样条赛道生成、动态阻尼 `Follow` 相机、`rapier3d` `vehicleController3d` 四轮悬架/漂移物理、Billboard 烟雾/火花/尾迹粒子 |
 | **Stage 2** | **立体战术竞技场 FPS**<br>（CS 枪感 × Quake 机动） | 《反恐精英 CS》（Dust2 美学）<br>×《Quake III》/《Apex》 | 明朗砂岩/现代战术建筑、精致枪械 Viewmodel 后坐力、Jump Pad 能量跳板腾空 360° 拉枪、实时落影 | `Urban Terror` / `AssaultCube`（CS 战术）；`ioquake3` / `OpenArena` / `Xonotic`（Quake 立体）；Three.js `games_fps` | **W2-1/2/3 + 生产增量**：鼠标指针锁定（Pointer Lock）、3D Raycasting、`rapier3d` 胶囊体斜坡/台阶/跳板触发、Viewmodel 深度隔离防穿墙层、方向光实时阴影增强 |
-| **Stage 3A** | **云海古台硬核动作 Boss 战**<br>（国风仙侠动作切片） | 《黑神话：悟空》<br>《只狼》 | 悬崖飞檐演武台与青峰云海、轻重变招、完美闪避残影慢动作、识破弹反与刀光拖尾、锁定双人构图镜头 | VRoid/VRM（glTF 骨骼角色）+ Mixamo 动作；延续 [风栖桃源](../../../../age-examples/docs/design/games/fengqi-haven.md) 国风矩阵 | **W2-3 + 动作核心系统**：glTF `SkinnedMesh` 与动作混合、**动作帧事件与判定窗（`AnimNotify`）**、**打击感三件套（Hitstop 顿帧 / 刀光拖尾 / 闪白震屏）**、双态弹簧臂锁定相机 |
+| **Stage 3A** | **云海古台硬核动作 Boss 战**<br>（国风仙侠动作切片） | 《黑神话：悟空》<br>《只狼》 | 悬崖飞檐演武台与青峰云海、轻重变招、完美闪避残影慢动作、识破弹反与刀光拖尾、锁定双人构图镜头 | VRoid/VRM（glTF 骨骼角色）+ Mixamo 动作；延续 [风栖桃源](../../../../age-examples/docs/design/games/windrest-haven.md) 国风矩阵 | **W2-3 + 动作核心系统**：glTF `SkinnedMesh` 与动作混合、**动作帧事件与判定窗（`AnimNotify`）**、**打击感三件套（Hitstop 顿帧 / 刀光拖尾 / 闪白震屏）**、双态弹簧臂锁定相机 |
 | **Stage 3B** | **明快国风仙侠开放世界**<br>（探索 × 动作闭环） | 《原神》（璃月）<br>《塞尔达：旷野之息》 | 青绿山谷、GPU 实例化风动草海与竹林、遗迹锚点、水面瀑布、**高空御剑/轻功滑翔俯冲**接 Boss 战 | 社区 MIT/CC0 BoTW/Genshin 草原与滑翔原型 + 3A 动作资产复用 | **W3-1/2/3**：高度图地形与视锥剔除/LOD、自定义 WGSL 国风三渲二（Toon Shading + 描边/青绿雾）、水面与云海着色、IK 贴地 |
 | **Stage 4** | **光影体素沙盒**<br>（全年龄体素世界） | 《Minecraft》（光影包）<br>《Veloren》 | 继承 Stage 1–3 实时阴影/大气/水面/Bloom 的高颜值方块世界、昼夜变化与实时挖掘建造 | `Veloren`（Rust 开源体素参考）、`Luanti (Minetest)`、`Craft` | **W3-1 扩展**：运行时动态 Chunk 网格与 **Greedy Meshing**、异步流式区块加载/卸载、体素 AO 与高密度碰撞增量更新 |
 
@@ -85,7 +85,7 @@
 * **战略定位与品牌联动**：
   * 视觉基调保持**明快通透的东方青绿山水仙侠风**（对标《原神》璃月与《塞尔达：旷野之息》的阳光、云海与色彩通透感），避免传统魂类游戏偏阴暗压抑造成的截图辨识度损失；
   * 玩法深度对标**《黑神话：悟空》/《只狼》级别的硬核动作战斗**，使之既具备开放世界的大作外观，又具备 3D 动作游戏的最高操作上限；
-  * 与仓库既有 2D 国风村落作品 [风栖桃源](../../../../age-examples/docs/design/games/fengqi-haven.md) 形成呼应，共同构成 **AGE 2D → 3D 国风原创旗舰产品矩阵**。
+  * 与仓库既有 2D 国风村落作品 [风栖桃源](../../../../age-examples/docs/design/games/windrest-haven.md) 形成呼应，共同构成 **AGE 2D → 3D 国风原创旗舰产品矩阵**。
 * **分步演进策略（拆分为可独立演示的 Stage 3A → Stage 3B）**：
 
 #### Stage 3A：云海古台硬核 Boss 战切片（先打透骨骼与动作手感）
