@@ -190,6 +190,10 @@ struct Slot {
 
 impl Slot {
     fn publish_frame(&mut self, mut frame: PackageFrame, now: Instant) {
+        #[cfg(all(windows, feature = "doc-surface"))]
+        if let Some(backend) = &self.file_backend {
+            frame.document_backend = Arc::downgrade(backend);
+        }
         frame.inherit_media_generations(self.frame.as_deref());
         let mut due = BTreeMap::new();
         for timer in &frame.child_timers {

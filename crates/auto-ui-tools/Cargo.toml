@@ -16,7 +16,8 @@ ape-ts = ["auto-ui-runtime/highlight-treesitter"]
 # 非默认：792 交付闭包不含 experimental/ace 树（auto-ui-runtime/ace-bridge
 # 的 optional path 同款投影剥除）；需要 lane 的工具按
 # `--features ace-vue` 构建。
-ace-vue = ["auto-ui-runtime/ace-bridge"]
+# Checked Windows packages use the native document surface for EPUB content.
+ace-vue = ["auto-ui-runtime/ace-bridge", "auto-ui-runtime/doc-surface"]
 
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }

@@ -51,6 +51,8 @@ pub use browser_files::{
 };
 #[cfg(feature = "ace-bridge")]
 pub(crate) mod native_files;
+#[cfg(all(windows, feature = "doc-surface", feature = "ace-bridge"))]
+mod document;
 
 /// 一个 app 后端的装载描述。
 #[derive(Debug, Clone, PartialEq)]
