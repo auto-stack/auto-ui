@@ -76,6 +76,7 @@ fn quad(
             },
             visual: Some(MeshVisual {
                 uv,
+                vertex_colors: None,
                 image: Some(image),
                 sampling,
                 double_sided: double,

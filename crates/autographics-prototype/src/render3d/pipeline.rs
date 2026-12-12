@@ -199,7 +199,11 @@ impl MeshStore {
         let visual = mesh.visual.as_ref();
         let has_uv = force_uv || visual.is_some_and(|v| v.image.is_some());
         if visual.is_some_and(|v| {
-            v.uv.len() != mesh.positions.len() || v.uv.iter().flatten().any(|n| !n.is_finite())
+            v.uv.len() != mesh.positions.len()
+                || v.uv.iter().flatten().any(|n| !n.is_finite())
+                || v.vertex_colors.as_ref().is_some_and(|c| {
+                    c.len() != mesh.positions.len() || c.iter().flatten().any(|n| !n.is_finite())
+                })
         }) {
             return Err(RendererError::ReportIo("invalid mesh UV".into()));
         }
@@ -221,12 +225,17 @@ impl MeshStore {
                 ));
             }
         }
+        let vertex_colors = visual.and_then(|v| v.vertex_colors.as_deref());
         let mut verts: Vec<f32> =
             Vec::with_capacity(mesh.positions.len() * if has_uv { 12 } else { 10 });
         for (i, p) in mesh.positions.iter().enumerate() {
             verts.extend_from_slice(p);
             verts.extend_from_slice(&mesh.normals[i]);
-            verts.extend_from_slice(&mesh.material.base_color);
+            verts.extend_from_slice(
+                vertex_colors
+                    .and_then(|cs| cs.get(i))
+                    .unwrap_or(&mesh.material.base_color),
+            );
             if has_uv {
                 if let Some(v) = visual {
                     verts.extend_from_slice(&v.uv[i]);

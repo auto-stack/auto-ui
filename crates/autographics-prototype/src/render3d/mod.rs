@@ -9,7 +9,9 @@
 pub mod anim;
 pub mod camera;
 pub mod camera_controls;
+pub mod clustered_lights;
 pub mod collision;
+pub mod culling;
 pub mod editor_grid;
 pub mod instancing;
 pub mod light;
@@ -22,6 +24,8 @@ pub mod postfx;
 pub mod procedural;
 pub mod raycast;
 pub mod physics_sync;
+pub mod terrain;
+pub mod voxel;
 
 pub use anim::BobAnimation;
 pub use camera::{Camera3d, Projection};

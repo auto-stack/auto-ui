@@ -517,6 +517,7 @@ pub fn generate_primitive(spec: &PrimitiveSpec) -> Result<ModelData, ProceduralE
         meshes: vec![MeshData {
             visual: Some(MeshVisual {
                 uv: uvs,
+                vertex_colors: None,
                 image: spec.image.clone(),
                 sampling: Sampling::default(),
                 double_sided: spec.double_sided,

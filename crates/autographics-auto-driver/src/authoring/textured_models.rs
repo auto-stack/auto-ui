@@ -1048,6 +1048,7 @@ fn decode(
                 }
                 visuals.push(MeshVisual {
                     uv,
+                    vertex_colors: None,
                     image: material.and_then(|m| m.image.map(|i| images[i].clone())),
                     sampling: material.map_or(Sampling::default(), |m| m.sampling),
                     double_sided: material.is_some_and(|m| m.double),

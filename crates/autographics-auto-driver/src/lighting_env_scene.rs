@@ -45,12 +45,15 @@ use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
 mod interaction;
+mod large_scene;
 mod physics;
 mod effects;
 mod wave2;
 
 use effects::{EffectsProjection, EffectsScene};
 pub use effects::EffectsWitness;
+use large_scene::LargeSceneState;
+pub use large_scene::LargeSceneWitness;
 use interaction::camera_config;
 use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
@@ -77,6 +80,7 @@ struct ProjectedLightingEnv {
     view_space: Vec<(usize, Mat4)>,
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
+    large_scene_batch_start: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -135,6 +139,7 @@ pub struct LightingEnvSession {
     interaction: Option<InteractionProfile>,
     physics: Option<PhysicsScene>,
     effects: Option<EffectsScene>,
+    large_scene: Option<LargeSceneState>,
     wave2: Option<wave2::SessionState>,
 }
 
@@ -554,6 +559,7 @@ impl PreparedLightingEnv {
             interaction,
             physics,
             effects,
+            large_scene: None,
             wave2,
         })
     }
@@ -744,6 +750,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_effects(runtime);
+        }
+        if self.large_scene.is_some() && matches!(message, "Restart" | ".Restart") {
+            return self.reset_large_scene(runtime);
         }
         if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
             return self.dispatch_interaction(runtime, 0.0, |events, limits| events.send(message, limits));
@@ -959,6 +968,9 @@ impl LightingEnvSession {
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
+        if self.large_scene.is_some() {
+            return self.step_large_scene(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
+        }
         let next = self.next_generation(runtime)?;
         let next_elapsed = self.elapsed + seconds;
         if !seconds.is_finite() || seconds < 0.0 || !next_elapsed.is_finite() {
@@ -1020,6 +1032,9 @@ impl LightingEnvSession {
             effects.synchronize(&mut candidate)?;
         }
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
+        if let Some(large_scene) = &mut self.large_scene {
+            large_scene.synchronize(&mut candidate, self.elapsed, pixels)?;
+        }
         runtime
             .resize_surface(self.surface, pixels)
             .map_err(|error| error.to_string())?;
@@ -1049,6 +1064,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() {
             return self.reset_effects(runtime);
+        }
+        if self.large_scene.is_some() {
+            return self.reset_large_scene(runtime);
         }
         let next = self.next_generation(runtime)?;
         let mut candidate = self.project_for(None, self.pixels, self.default_vp)?;
@@ -1133,6 +1151,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, input, None, None);
+        }
+        if self.large_scene.is_some() {
+            return self.step_large_scene(runtime, seconds, input, None, None);
         }
         let next = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
@@ -1916,6 +1937,7 @@ fn build_projected(
         view_space,
         effect_projection,
         effect_batch_start: None,
+        large_scene_batch_start: None,
     };
     projected.place_view_space();
     Ok(projected)

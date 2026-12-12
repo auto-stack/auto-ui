@@ -7,6 +7,7 @@ use glam::{Mat4, Vec3};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
+use super::clustered_lights::ClusteredLightGrid;
 use super::instancing::{MAX_INSTANCED_BATCH, MAX_SURFACE_INSTANCES};
 use super::pipeline::{MeshStore, Render3dStats};
 use super::postfx::{PostFxDef, PostFxGpu, HDR_FORMAT};
@@ -657,6 +658,8 @@ pub struct LightingEnvFrame {
     pub batches: Vec<InstancedLitBatch>,
     pub total_instances: usize,
     pub postfx: Option<PostFxDef>,
+    pub clustered_lights: Vec<PointLightDef>,
+    pub clustered_far: f32,
 }
 
 impl LightingEnvFrame {
@@ -704,12 +707,36 @@ impl LightingEnvFrame {
             batches,
             total_instances,
             postfx: None,
+            clustered_lights: Vec::new(),
+            clustered_far: 200.0,
         })
     }
 
     pub fn with_postfx(mut self, postfx: Option<PostFxDef>) -> Self {
         self.postfx = postfx;
         self
+    }
+
+    pub fn with_clustered_lights(
+        mut self,
+        lights: Vec<PointLightDef>,
+        far: f32,
+    ) -> Result<Self, LightingEnvError> {
+        self.set_clustered_lights(lights, far)?;
+        Ok(self)
+    }
+
+    pub fn set_clustered_lights(
+        &mut self,
+        lights: Vec<PointLightDef>,
+        far: f32,
+    ) -> Result<(), LightingEnvError> {
+        if lights.len() > super::clustered_lights::MAX_CLUSTERED_POINT_LIGHTS {
+            return Err(LightingEnvError::Budget("clustered point lights exceed 256"));
+        }
+        self.clustered_lights = lights;
+        self.clustered_far = if far.is_finite() && far > 1.0 { far } else { 200.0 };
+        Ok(())
     }
 
     pub fn replace_batch_suffix(&mut self, start: usize, batches: Vec<InstancedLitBatch>) -> Result<(), LightingEnvError> {
@@ -772,6 +799,11 @@ pub(super) struct LightingEnvGpu {
     sky_uniform_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
     skinning: SkinningGpu,
+    clustered_lights_buf: wgpu::Buffer,
+    cluster_grid_buf: wgpu::Buffer,
+    clustered_lights_cap: usize,
+    cluster_grid_cap: usize,
+    clustered_active: bool,
     instance_capacity: usize,
     postfx: Option<PostFxGpu>,
 }
@@ -815,10 +847,41 @@ impl LightingEnvGpu {
             mapped_at_creation: false,
         });
         let skinning = SkinningGpu::new(device);
+        let empty_grid = ClusteredLightGrid::empty();
+        let clustered_lights_cap = 16usize;
+        let cluster_grid_cap = empty_grid.grid_words.len().max(1);
+        let clustered_lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp3d clustered lights storage"),
+            size: (clustered_lights_cap * 48) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cluster_grid_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp3d cluster grid storage"),
+            size: (cluster_grid_cap * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let grid_bytes: Vec<u8> = empty_grid
+            .grid_words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        queue.write_buffer(&cluster_grid_buf, 0, &grid_bytes);
 
         let vertex_storage = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let fragment_storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
@@ -842,6 +905,8 @@ impl LightingEnvGpu {
                 vertex_storage(1),
                 vertex_storage(2),
                 vertex_storage(3),
+                fragment_storage(4),
+                fragment_storage(5),
             ],
         });
         let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -857,7 +922,15 @@ impl LightingEnvGpu {
                 count: None,
             }],
         });
-        let bind_group = make_scene_bg(device, &scene_layout, &uniform_buf, &instance_buf, &skinning);
+        let bind_group = make_scene_bg(
+            device,
+            &scene_layout,
+            &uniform_buf,
+            &instance_buf,
+            &skinning,
+            &clustered_lights_buf,
+            &cluster_grid_buf,
+        );
         let sky_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agp3d sky bg"),
             layout: &sky_layout,
@@ -1070,6 +1143,11 @@ impl LightingEnvGpu {
             sky_uniform_buf,
             instance_buf,
             skinning,
+            clustered_lights_buf,
+            cluster_grid_buf,
+            clustered_lights_cap,
+            cluster_grid_cap,
+            clustered_active: false,
             instance_capacity: initial_cap,
             postfx: None,
         })
@@ -1373,6 +1451,54 @@ impl LightingEnvGpu {
             return Err(LightingEnvError::Budget("surface instances exceed 65536"));
         }
 
+        let active_vp = frame.camera_vp.as_ref().unwrap_or(default_vp);
+        let mut cluster_buffers_changed = false;
+        if !frame.clustered_lights.is_empty() {
+            let grid = ClusteredLightGrid::build(
+                &frame.clustered_lights,
+                *active_vp,
+                frame.eye_pos,
+                width,
+                height,
+                frame.clustered_far,
+            )?;
+            if frame.clustered_lights.len() > self.clustered_lights_cap {
+                let next_cap = frame.clustered_lights.len().next_power_of_two();
+                self.clustered_lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("agp3d clustered lights storage"),
+                    size: (next_cap * 48) as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.clustered_lights_cap = next_cap;
+                cluster_buffers_changed = true;
+            }
+            if grid.grid_words.len() > self.cluster_grid_cap {
+                let next_cap = grid.grid_words.len().next_power_of_two();
+                self.cluster_grid_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("agp3d cluster grid storage"),
+                    size: (next_cap * 4) as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.cluster_grid_cap = next_cap;
+                cluster_buffers_changed = true;
+            }
+            queue.write_buffer(&self.clustered_lights_buf, 0, &grid.lights_bytes);
+            let grid_bytes: Vec<u8> = grid
+                .grid_words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            queue.write_buffer(&self.cluster_grid_buf, 0, &grid_bytes);
+            uploads.record((grid.lights_bytes.len() + grid_bytes.len()) as u64);
+            self.clustered_active = true;
+        } else if self.clustered_active {
+            let zero = 0u32.to_le_bytes();
+            queue.write_buffer(&self.cluster_grid_buf, 12, &zero);
+            self.clustered_active = false;
+        }
+
         let (deform_poses, skin_buffers_changed) = self.skinning.stage(
             device, queue, frame.batches.iter().map(|batch| batch.deformation.as_ref()), uploads,
         )?;
@@ -1387,13 +1513,18 @@ impl LightingEnvGpu {
             });
             self.instance_capacity = next_cap;
         }
-        if resize_instances || skin_buffers_changed {
+        if resize_instances || skin_buffers_changed || cluster_buffers_changed {
             self.bind_group = make_scene_bg(
-                device, &self.scene_layout, &self.uniform_buf, &self.instance_buf, &self.skinning,
+                device,
+                &self.scene_layout,
+                &self.uniform_buf,
+                &self.instance_buf,
+                &self.skinning,
+                &self.clustered_lights_buf,
+                &self.cluster_grid_buf,
             );
         }
 
-        let active_vp = frame.camera_vp.as_ref().unwrap_or(default_vp);
         let uniform_bytes = pack_scene_uniform(active_vp, frame);
         queue.write_buffer(&self.uniform_buf, 0, &uniform_bytes);
         uploads.record(uniform_bytes.len() as u64);
@@ -1998,6 +2129,8 @@ fn make_scene_bg(
     uniform_buf: &wgpu::Buffer,
     instance_buf: &wgpu::Buffer,
     skinning: &SkinningGpu,
+    clustered_lights_buf: &wgpu::Buffer,
+    cluster_grid_buf: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("agp3d lighting env bg"),
@@ -2018,6 +2151,14 @@ fn make_scene_bg(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: skinning.poses.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: clustered_lights_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: cluster_grid_buf.as_entire_binding(),
             },
         ],
     })

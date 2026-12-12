@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ace_av::age_package::{EffectsCommand, PhysicsCommand};
+use ace_av::age_package::{EffectsCommand, LargeSceneCommand, PhysicsCommand};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
@@ -65,7 +65,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\nwave2 projectile action: --launch-projectile BODY,SPEED\neffects actions: --effects-command JSON --effects-json PATH --send Restart";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2|--large-scene] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\nwave2 projectile action: --launch-projectile BODY,SPEED\neffects actions: --effects-command JSON --effects-json PATH --send Restart\nlarge-scene actions: --large-scene-command JSON --large-scene-json PATH --send Restart";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -80,7 +80,8 @@ fn run() -> Result<(), String> {
         .first()
         .is_some_and(|arg| arg == "--particles-skinning");
     let wave2 = options.first().is_some_and(|arg| arg == "--wave2");
-    let wave2_profile = interaction || physics || effects || wave2;
+    let large_scene = options.first().is_some_and(|arg| arg == "--large-scene");
+    let wave2_profile = interaction || physics || effects || wave2 || large_scene;
     let options = &options
         [usize::from(pbr || clips || instancing || lighting_env || postfx || wave2_profile)..];
     enum BackendInput {
@@ -124,12 +125,14 @@ fn run() -> Result<(), String> {
         Physics(PhysicsCommand),
         LaunchProjectile(&'a str, f32),
         Effects(EffectsCommand),
+        LargeScene(LargeSceneCommand),
     }
     let mut actions = Vec::new();
     let mut stats_json: Option<PathBuf> = None;
     let mut interaction_json = None;
     let mut physics_json = None;
     let mut effects_json = None;
+    let mut large_scene_json = None;
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return Err(usage.into());
@@ -184,6 +187,17 @@ fn run() -> Result<(), String> {
                 let command = serde_json::from_str(raw)
                     .map_err(|error| format!("effects.command: {error}"))?;
                 actions.push(Action::Effects(command));
+            }
+            Some("--large-scene-json") if large_scene => {
+                large_scene_json = Some(PathBuf::from(value))
+            }
+            Some("--large-scene-command") if large_scene => {
+                let raw = value
+                    .to_str()
+                    .ok_or("large_scene.command: argument must be UTF-8")?;
+                let command = serde_json::from_str(raw)
+                    .map_err(|error| format!("large_scene.command: {error}"))?;
+                actions.push(Action::LargeScene(command));
             }
             Some("--interaction-json") if wave2_profile => {
                 interaction_json = Some(PathBuf::from(value))
@@ -243,7 +257,9 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if wave2 {
+        let label = if large_scene {
+            "large-scene"
+        } else if wave2 {
             "wave2"
         } else if physics {
             "physics"
@@ -260,6 +276,9 @@ fn run() -> Result<(), String> {
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
         let prepared = match (&backend_input, postfx) {
+            (Some(_), _) if large_scene => {
+                return Err("large-scene supports AV backend in W3-1 (AC/A2R deferred to Wave 3 closing gate)".into());
+            }
             (Some(module), _) if wave2_profile => {
                 let profile = if interaction {
                     Wave2SceneProfile::InteractionCamera
@@ -421,6 +440,10 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let mut scene = match prepared {
             Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if large_scene => LightingEnvSession::mount_large_scene(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?,
             None if wave2 => PreparedLightingEnv::prepare_wave2(
                 &modules,
                 "main",
@@ -461,7 +484,12 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if wave2 {
+        let mut scene = if large_scene {
+            LightingEnvSession::mount_large_scene(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?
+        } else if wave2 {
             PreparedLightingEnv::prepare_wave2(
                 &modules,
                 "main",
@@ -555,6 +583,7 @@ fn run() -> Result<(), String> {
                 Action::Physics(command) => scene.physics_command(&mut runtime, command)?,
                 Action::LaunchProjectile(body, speed) => scene.launch_projectile(&mut runtime, body, speed)?,
                 Action::Effects(command) => scene.effects_command(&mut runtime, &command)?,
+                Action::LargeScene(command) => scene.large_scene_command(&mut runtime, &command)?,
             }
         }
         if let Some(path) = interaction_json {
@@ -580,6 +609,11 @@ fn run() -> Result<(), String> {
         }
         if let Some(path) = effects_json {
             let witness = scene.effects_witness()?;
+            fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(path) = large_scene_json {
+            let witness = scene.large_scene_witness()?;
             fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
         }
@@ -846,9 +880,14 @@ fn finish_w1_scene_player(
             .map_err(|error| format!("{}: {error}", stats_path.display()))?;
     }
     close_fn(runtime)?;
+    let profile_suffix = if label == "large-scene" {
+        " profile=age3d.large-scene-perf.v1"
+    } else {
+        ""
+    };
     if let Some(sha) = module_sha {
         println!(
-            "{width}x{height} {digest} {} backend={backend} module_sha256={sha} draw_calls={} instances={} mesh_uploads={}",
+            "{width}x{height} {digest} {} backend={backend} module_sha256={sha} draw_calls={} instances={} mesh_uploads={}{profile_suffix}",
             output.display(),
             stats.draw_calls,
             stats.instances,
@@ -856,7 +895,7 @@ fn finish_w1_scene_player(
         );
     } else {
         println!(
-            "{width}x{height} {digest} {} backend={backend} draw_calls={} instances={} mesh_uploads={}",
+            "{width}x{height} {digest} {} backend={backend} draw_calls={} instances={} mesh_uploads={}{profile_suffix}",
             output.display(),
             stats.draw_calls,
             stats.instances,
