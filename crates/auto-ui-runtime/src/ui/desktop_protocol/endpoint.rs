@@ -543,7 +543,12 @@ impl<S: FrameSource> AppEndpoint<S> {
         }
         let slot = self.take_bitmap_slot()?;
 
-        shm.write_slot(slot, &up.rgba).map_err(ProtocolError::Shm)?;
+        if let Err(error) = shm.write_slot(slot, &up.rgba) {
+            // No BitmapReady was sent, so no peer can return this credit.
+            self.bm_in_flight.remove(&slot);
+            self.bm_free_slots.push(slot);
+            return Err(ProtocolError::Shm(error));
+        }
         // PLAN-062（AC-03）：宿主声明 `resource/generation/1` 时随上传带显式
         // generation（会话内单调）；未声明 = 旧宿主，仍发 tag 10 字节不变。
         self.bitmap_generation += 1;
@@ -753,8 +758,9 @@ impl<S: FrameSource> AppEndpoint<S> {
             }
             // PLAN-034（D3）：位图槽归还——同 FrameAck 纪律。
             (Active, ProtocolMsg::Frame(super::message::FrameMsg::BitmapAck { slot, .. })) => {
-                self.bm_in_flight.remove(&slot);
-                self.bm_free_slots.push(slot);
+                if self.bm_in_flight.remove(&slot) {
+                    self.bm_free_slots.push(slot);
+                }
                 Ok(vec![])
             }
             // 握手尾随的缓冲分配 / 宿主侧 resize 重协商：登记即接受。
@@ -1872,6 +1878,18 @@ mod tests {
             stride: 8,
             rgba: vec![7u8; 16],
         };
+
+        // A failed write will not receive an ACK. No credit may be lost.
+        for _ in 0..3 {
+            let oversized = BitmapUpload {
+                id: "oversized".into(),
+                w: 64,
+                h: 64,
+                stride: 256,
+                rgba: vec![0; 16384],
+            };
+            assert!(matches!(app.produce_bitmap(&shm, &oversized), Err(ProtocolError::Shm(_))));
+        }
 
         // ① 未协商：旧 tag 10（旧宿主字节流不变）。
         app.peer_caps = CapabilitySet::default();

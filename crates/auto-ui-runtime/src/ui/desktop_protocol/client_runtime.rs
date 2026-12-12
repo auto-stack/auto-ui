@@ -390,6 +390,10 @@ pub struct ClientPump<S: FrameSource> {
     /// PLAN-062 T-04：被背压推迟的帧（槽用尽时不丢帧——credit 归还后补发，
     /// 输入/资源依赖与 revision 前进一起保留）。
     frame_pending: bool,
+    // At most one lowered frame and its upload batch. While it waits for
+    // bitmap credits we still handle input, ticks, close, and acknowledgments.
+    bitmap_batch: std::collections::VecDeque<super::endpoint::BitmapUpload>,
+    waiting_frame: Option<ProtocolMsg>,
 }
 
 /// 进程级泵起点（诊断时间戳基准）。
@@ -420,6 +424,8 @@ impl<S: FrameSource> ClientPump<S> {
             v2: false,
             glyphrun_optin: true,
             frame_pending: false,
+            bitmap_batch: Default::default(),
+            waiting_frame: None,
         };
         pump.attach(projector);
         pump
@@ -599,8 +605,7 @@ impl<S: FrameSource> ClientPump<S> {
 
     /// PLAN-034 T-05（D3）：位图上传排水（drain_desktop_bus 同点位）——
     /// 会话产出 [`BitmapUpload`] 批 → 写位图段槽 → BitmapReady 上行。
-    /// 无段（宿主 v1.14 前/开段失败）= 观测弃置；超槽 = 观测弃置
-    /// （v1 边界：高频流背压 not-yet，canvas 快照级低频）。
+    /// v2 位图槽耗尽时保留当前批，收到 BitmapAck 后继续发送。
     fn drain_bitmap_uploads(&mut self) {
         let Some(app) = self.endpoint.as_mut() else {
             return;
@@ -608,11 +613,14 @@ impl<S: FrameSource> ClientPump<S> {
         if app.state != AppState::Active {
             return;
         }
+        if !self.bitmap_batch.is_empty() {
+            return;
+        }
         let uploads = app.session.drain_bitmap_uploads();
         if uploads.is_empty() {
             return;
         }
-        let Some(shm) = self.bm_shm.as_ref() else {
+        if self.bm_shm.is_none() {
             eprintln!(
                 "[rq-client] bitmap upload 无段（{}/{}）——通道缺席弃置",
                 uploads.len(),
@@ -620,8 +628,20 @@ impl<S: FrameSource> ClientPump<S> {
             );
             return;
         };
-        for up in uploads {
-            match app.produce_bitmap(shm, &up) {
+        self.bitmap_batch = uploads.into();
+        self.flush_bitmap_batch();
+    }
+
+    fn flush_bitmap_batch(&mut self) {
+        let (Some(app), Some(shm)) = (&mut self.endpoint, &self.bm_shm) else {
+            return;
+        };
+        if app.state != AppState::Active {
+            return;
+        }
+        while let Some(up) = self.bitmap_batch.front() {
+            match app.produce_bitmap(shm, up) {
+                Err(super::endpoint::ProtocolError::Backpressure { .. }) if self.v2 => return,
                 Ok(msg) => {
                     let _ = self.app_end.send(&msg);
                 }
@@ -630,6 +650,10 @@ impl<S: FrameSource> ClientPump<S> {
                     up.id
                 ),
             }
+            self.bitmap_batch.pop_front();
+        }
+        if let Some(frame) = self.waiting_frame.take() {
+            self.send_frame(frame);
         }
     }
 
@@ -637,6 +661,9 @@ impl<S: FrameSource> ClientPump<S> {
     /// 批量经线上报。仅在宿主声明 `resource/release/1` 时发送（旧宿主零未知
     /// 消息）；宿主按帧引用记账决定立即驱逐还是延后。
     fn drain_resource_releases(&mut self) {
+        if self.waiting_frame.is_some() || !self.bitmap_batch.is_empty() {
+            return;
+        }
         let Some(app) = self.endpoint.as_mut() else {
             return;
         };
@@ -858,6 +885,7 @@ impl<S: FrameSource> ClientPump<S> {
             }
             other => {
                 let app = self.endpoint.as_mut()?;
+                let bitmap_ack = matches!(&other, ProtocolMsg::Frame(FrameMsg::BitmapAck { .. }));
                 let result = app.on_message(other);
                 let detached = matches!(&result, Ok(_) if app.state == AppState::Detached);
                 if result.is_err() {
@@ -866,6 +894,9 @@ impl<S: FrameSource> ClientPump<S> {
                 if detached {
                     // BufferRelease 等回收确认 = Close 生命周期走完。
                     return self.finish(ClientExit::Closed);
+                }
+                if bitmap_ack && !self.bitmap_batch.is_empty() {
+                    self.flush_bitmap_batch();
                 }
                 None
             }
@@ -879,6 +910,10 @@ impl<S: FrameSource> ClientPump<S> {
     ///（v1 合法变体，宿主 ComposeFrame 臂现成）——大帧降档不丢帧，
     /// 桌面 broker / rqhost 共享路径同益。
     fn push_frame(&mut self) {
+        if self.waiting_frame.is_some() || !self.bitmap_batch.is_empty() {
+            self.frame_pending = true;
+            return;
+        }
         if self.shm.is_none() {
             return;
         }
@@ -919,15 +954,23 @@ impl<S: FrameSource> ClientPump<S> {
             if self.v2 {
                 self.drain_bitmap_uploads();
             }
-            if self.app_end.send(&frame).is_ok() {
-                if let ProtocolMsg::Frame(
-                    FrameMsg::FrameReadyShared { frame_id, slot, .. }
-                    | FrameMsg::FrameReadyV2 { frame_id, slot, .. },
-                ) = frame
-                {
-                    if let Some(app) = self.endpoint.as_mut() {
-                        app.session.on_frame_sent(frame_id, slot);
-                    }
+            if self.bitmap_batch.is_empty() {
+                self.send_frame(frame);
+            } else {
+                self.waiting_frame = Some(frame);
+            }
+        }
+    }
+
+    fn send_frame(&mut self, frame: ProtocolMsg) {
+        if self.app_end.send(&frame).is_ok() {
+            if let ProtocolMsg::Frame(
+                FrameMsg::FrameReadyShared { frame_id, slot, .. }
+                | FrameMsg::FrameReadyV2 { frame_id, slot, .. },
+            ) = frame
+            {
+                if let Some(app) = self.endpoint.as_mut() {
+                    app.session.on_frame_sent(frame_id, slot);
                 }
             }
         }
@@ -941,6 +984,8 @@ impl<S: FrameSource> ClientPump<S> {
         }
         self.shm = None;
         self.bm_shm = None;
+        self.waiting_frame = None;
+        self.bitmap_batch.clear();
         if self.disconnected_at.is_none() {
             self.disconnected_at = Some(std::time::Instant::now());
         }

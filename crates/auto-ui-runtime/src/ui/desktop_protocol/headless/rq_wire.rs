@@ -777,6 +777,42 @@ impl WireCell {
     }
 }
 
+#[test]
+fn rq_wire_first_frame_waits_for_more_images_than_bitmap_slots() {
+    let view = View::col()
+        .child(View::image("lucide:bell"))
+        .child(View::image("lucide:folder"))
+        .child(View::image("lucide:check"))
+        .child(View::image("lucide:heart"))
+        .child(View::image("lucide:star"))
+        .build();
+    let mut cell = WireCell::start(
+        "bitmap-burst",
+        WireSource::Rust(HeadlessFrameSource::new(StaticView { view }, W, H)),
+    )
+    .expect("five icons on a two-slot channel");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while cell.composed().is_none() && Instant::now() < deadline {
+        assert!(cell.pump_both());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let frame = cell.composed().expect("first composed frame");
+    let mut images = std::collections::BTreeSet::new();
+    for op in &frame.ops {
+        if let DisplayOp::Image { src, .. } = op {
+            if src.starts_with("bitmap://") {
+                assert!(crate::ui::iced::broker_surface::bitmap_content_hash_of(src).is_some());
+                images.insert(src.clone());
+            }
+        }
+    }
+    assert_eq!(images.len(), 5);
+    cell.client.release_bitmaps();
+    for src in images {
+        assert!(crate::ui::iced::broker_surface::bitmap_content_hash_of(&src).is_none());
+    }
+}
+
 impl Drop for WireCell {
     fn drop(&mut self) {
         self.serve.stop(&self.wellknown);
