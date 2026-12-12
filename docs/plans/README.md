@@ -49,7 +49,7 @@
 
 | 计划 | 主题 | 状态 |
 |---|---|---|
-| [PLAN-210](210-age-racing-handling-api-and-softer-steering.md) | 赛车操控 API（`VehicleHandling` / `arcade_gt`）、三档转向灵敏度与 `rally.rs` 模块拆出 | pending |
+| [PLAN-210](archive/210-age-racing-handling-api-and-softer-steering.md) | 赛车操控 API（`VehicleHandling` / `arcade_gt`）、三档转向灵敏度与 `rally.rs` 模块拆出 | archived, 5/5 |
 | [PLAN-211](211-age-racing-ai-drivers-and-random-grid.md) | `agp::gameplay3d::racing` AI 赛车手内核、Wave2 `set_node_pose` 生效与随机发车格（协同 [age-examples/PLAN-069](../../../age-examples/docs/plans/069-age-racing-ai-grid-and-builder-refactor.md)） | pending |
 | [PLAN-212](212-age-racing-car-roster-overlay-and-audio.md) | 9 款车型清单解析、三端 Resource Overlay、分车物理与 V8/V12/W16/EV 声浪分型（协同 [age-examples/PLAN-070](../../../age-examples/docs/plans/070-age-racing-high-detail-cars-and-wheels.md)） | pending |
 | [PLAN-213](213-age-racing-garage-showroom-and-flow.md) | 3D 旋转车库展厅与 `RaceFlow` 前端选车/选赛道流程（协同 [age-examples/PLAN-071](../../../age-examples/docs/plans/071-age-racing-garage-showroom-scene.md)） | pending |
