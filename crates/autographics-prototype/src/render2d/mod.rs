@@ -38,4 +38,7 @@ pub use tilemap_v2::{
     LayerPass, TileCellV2, TileLayerV2, TileMapV2, TileMapV2Camera, TileMapV2Entity,
     TileMapV2Renderer,
 };
-pub use tileset::{AutoTileMode, PropValue, TerrainSetDef, TileDef, TileSetV2};
+pub use tileset::{
+    AutoTileMode, AutoTileRule, PropValue, TerrainDef, TerrainSetDef, TileDef, TileSetAtlas,
+    TileSetV2,
+};

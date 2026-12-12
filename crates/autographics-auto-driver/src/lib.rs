@@ -10,6 +10,7 @@ pub mod a2r_asset;
 pub use ac_asset::AssetProfile;
 pub mod tilemap;
 pub mod tilemap_v2;
+pub mod studio2d;
 pub mod window2d;
 pub mod scene_asset;
 pub mod procedural_scene;

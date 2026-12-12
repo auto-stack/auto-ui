@@ -1,0 +1,620 @@
+//! End-to-end `age-2d-studio` authoring session (`age.studio2d/1`),
+//! combining [`TileSetEditor`], [`TileMapEditor`], [`Studio2dUi`] (`IcedSurface`),
+//! live `wgpu` viewport capture, JSON project export, and one-click `Window2dSession`
+//! play preview.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use agp::assets::{decode_png_bytes, ImageData};
+use agp::gameplay2d::WarpPortal;
+use agp::host::iced_surface::IcedSurface;
+use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
+use agp::render2d::tilemap_v2::{DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2Camera, TileMapV2Renderer};
+use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative, AutoTileRule, PropValue, TerrainDef, TileSetAtlas};
+use agp::render2d::{AutoTileMode, GridLayout, GridProjection, LayerPass, TileCellV2, TileSetV2};
+use agp::renderer::{capture::{capture_png, sha256_hex}, target::OffscreenTarget, GpuDevice};
+use iced_wgpu::core::{mouse, Size};
+use serde::{Deserialize, Serialize};
+
+use crate::tilemap_v2::CaptureRecord;
+use crate::window2d::{Game2dAction, PropDoc, Window2dSession};
+
+use super::studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
+use super::tilemap_editor::TileMapEditor;
+use super::tileset_editor::TileSetEditor;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Studio2dAction {
+    AddAtlas {
+        id: String,
+        path: String,
+        width: u32,
+        height: u32,
+    },
+    SliceGrid {
+        atlas_id: String,
+        cell_w: u32,
+        cell_h: u32,
+        start_id: u32,
+    },
+    ConfigureTerrainSet {
+        id: u16,
+        name: String,
+        mode: AutoTileMode,
+        terrains: Vec<TerrainDef>,
+        rules: Vec<AutoTileRule>,
+    },
+    SetTileCollision {
+        tile_id: u32,
+        solid: bool,
+        #[serde(default)]
+        collider_height: f32,
+    },
+    SetTileProp {
+        tile_id: u32,
+        key: String,
+        value: PropValue,
+    },
+    RunAutoBump {
+        tile_id: u32,
+        atlas_id: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        foot_ratio: Option<f32>,
+    },
+    SetManualBumpPolygon {
+        tile_id: u32,
+        vertices: Vec<[f32; 2]>,
+        #[serde(default = "default_true")]
+        lock: bool,
+    },
+    TilesetUndo,
+    TilesetRedo,
+    SetProjection {
+        layout: GridLayout,
+        tile_w: f32,
+        tile_h: f32,
+    },
+    EnsureLayer {
+        name: String,
+        #[serde(default)]
+        pass: LayerPass,
+        #[serde(default)]
+        order: i32,
+        #[serde(default)]
+        elevation: i8,
+    },
+    PaintTile {
+        layer: usize,
+        x: i32,
+        y: i32,
+        tile_id: u32,
+    },
+    EraseTile {
+        layer: usize,
+        x: i32,
+        y: i32,
+    },
+    PaintTerrain {
+        layer: usize,
+        x: i32,
+        y: i32,
+        terrain_set: u16,
+        terrain_id: u8,
+    },
+    TilemapUndo,
+    TilemapRedo,
+    PlaceSpawn {
+        pos: [f32; 2],
+    },
+    PlaceProp {
+        prop: PropDoc,
+    },
+    PlaceWarp {
+        warp: WarpPortal,
+    },
+    SetPlayerDoc {
+        atlas: String,
+        rect: [u32; 4],
+        size: [f32; 2],
+    },
+    SetCamera {
+        left: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+    },
+    SwitchTab {
+        tab: String,
+    },
+    SaveProject {
+        #[serde(default = "default_tileset_name")]
+        tileset_file: String,
+        #[serde(default = "default_tilemap_name")]
+        tilemap_file: String,
+        #[serde(default = "default_project_name")]
+        project_file: String,
+        title: String,
+    },
+    CaptureViewport {
+        label: String,
+    },
+    CaptureStudioUi {
+        label: String,
+    },
+    PlayPreview {
+        label: String,
+        actions: Vec<Game2dAction>,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tileset_name() -> String {
+    "tileset.json".into()
+}
+
+fn default_tilemap_name() -> String {
+    "map.json".into()
+}
+
+fn default_project_name() -> String {
+    "project.json".into()
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Studio2dReport {
+    pub tile_count: usize,
+    pub layer_count: usize,
+    pub layout: GridLayout,
+    pub spawn: [f32; 2],
+    pub autobump_skipped_locked: usize,
+    pub validation_issues: Vec<String>,
+    pub saved_files: Vec<String>,
+    pub viewport_captures: Vec<CaptureRecord>,
+    pub ui_captures: Vec<String>,
+    pub play_preview_captures: Vec<CaptureRecord>,
+}
+
+pub struct Studio2dSession {
+    pub work_dir: PathBuf,
+    pub ts_editor: TileSetEditor,
+    pub map_editor: TileMapEditor,
+    pub ui: Studio2dUi,
+    pub camera: [f32; 4],
+    pub player_atlas: String,
+    pub player_rect: [u32; 4],
+    pub player_size: [f32; 2],
+    atlas_images: BTreeMap<String, ImageData>,
+}
+
+impl Studio2dSession {
+    pub fn new(work_dir: &Path) -> Result<Self, String> {
+        let ts = TileSetV2::empty();
+        let proj = GridProjection::square(1.0);
+        let ts_editor = TileSetEditor::new(ts.clone());
+        let map_editor = TileMapEditor::new(proj, ts)?;
+        Ok(Self {
+            work_dir: work_dir.to_path_buf(),
+            ts_editor,
+            map_editor,
+            ui: Studio2dUi::default(),
+            camera: [0.0, 0.0, 10.0, 6.0],
+            player_atlas: "main".into(),
+            player_rect: [0, 0, 16, 16],
+            player_size: [1.0, 1.0],
+            atlas_images: BTreeMap::new(),
+        })
+    }
+
+    fn load_atlas_image(&mut self, id: &str, rel_path: &str) -> Result<(), String> {
+        let p = resolve_safe_relative(&self.work_dir, rel_path)?;
+        let raw = fs::read(&p).map_err(|e| format!("studio2d.atlas {}: {e}", p.display()))?;
+        let sha = sha256_hex(&raw);
+        let img = decode_png_bytes(&raw, &sha)?;
+        self.atlas_images.insert(id.to_string(), img);
+        Ok(())
+    }
+
+    fn sync_ui(&mut self) {
+        self.ui.layout = self.map_editor.map.projection().layout;
+        self.ui.tile_count = self.ts_editor.tileset.tiles().len();
+        self.ui.layer_count = self.map_editor.map.layers().len();
+        if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
+            self.ui.selected_solid = t.solid;
+            self.ui.bump_locked = t.bump_locked;
+        }
+        let mut issues = self.ts_editor.validate();
+        issues.extend(self.map_editor.validate());
+        self.ui.validation_issues = issues.len();
+        self.ui.status_line = if issues.is_empty() {
+            "Valid".into()
+        } else {
+            issues.join("; ")
+        };
+    }
+
+    fn export_project_files(
+        &self,
+        tileset_file: &str,
+        tilemap_file: &str,
+        project_file: &str,
+        title: &str,
+    ) -> Result<Vec<String>, String> {
+        let ts_path = resolve_safe_relative(&self.work_dir, tileset_file)?;
+        let map_path = resolve_safe_relative(&self.work_dir, tilemap_file)?;
+        let proj_path = resolve_safe_relative(&self.work_dir, project_file)?;
+        self.ts_editor.tileset.save(&ts_path)?;
+        self.map_editor.map.save(&map_path, Some(tileset_file))?;
+
+        let props_json: Vec<serde_json::Value> = self
+            .map_editor
+            .props
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "atlas": p.atlas,
+                    "rect": p.rect,
+                    "world_pos": p.world_pos,
+                    "size": p.size,
+                    "foot_y": p.foot_y,
+                    "autobump": p.autobump,
+                    "foot_ratio": p.foot_ratio,
+                    "collider_height": p.collider_height,
+                })
+            })
+            .collect();
+
+        let proj_doc = serde_json::json!({
+            "schema": "age.game2d/1",
+            "title": title,
+            "tilemap": tilemap_file,
+            "viewport": [640, 360],
+            "camera": {
+                "left": self.camera[0],
+                "top": self.camera[1],
+                "width": self.camera[2],
+                "height": self.camera[3],
+                "clear_color": [0.10, 0.14, 0.16, 1.0]
+            },
+            "player": {
+                "atlas": self.player_atlas,
+                "rect": self.player_rect,
+                "spawn": self.map_editor.spawn,
+                "size": self.player_size,
+                "radius": 0.28,
+                "speed": 4.2,
+                "jump_impulse": 8.5
+            },
+            "props": props_json,
+            "warps": self.map_editor.warps,
+            "nav_enabled": true
+        });
+        let proj_bytes =
+            serde_json::to_vec_pretty(&proj_doc).map_err(|e| format!("studio2d.proj: {e}"))?;
+        fs::write(&proj_path, proj_bytes).map_err(|e| format!("studio2d.write proj: {e}"))?;
+        Ok(vec![
+            ts_path.to_string_lossy().into_owned(),
+            map_path.to_string_lossy().into_owned(),
+            proj_path.to_string_lossy().into_owned(),
+        ])
+    }
+
+    pub fn run_script(
+        &mut self,
+        gpu: &GpuDevice,
+        actions: &[Studio2dAction],
+        out_dir: &Path,
+    ) -> Result<Studio2dReport, String> {
+        fs::create_dir_all(out_dir)
+            .map_err(|e| format!("studio2d.out {}: {e}", out_dir.display()))?;
+        let mut saved_files = Vec::new();
+        let mut viewport_captures = Vec::new();
+        let mut ui_captures = Vec::new();
+        let mut play_preview_captures = Vec::new();
+        let mut renderer: Option<TileMapV2Renderer> = None;
+
+        for action in actions {
+            match action {
+                Studio2dAction::AddAtlas {
+                    id,
+                    path,
+                    width,
+                    height,
+                } => {
+                    self.load_atlas_image(id, path)?;
+                    self.ts_editor.add_atlas(TileSetAtlas {
+                        id: id.clone(),
+                        path: path.clone(),
+                        sha256: None,
+                        width: *width,
+                        height: *height,
+                    })?;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::SliceGrid {
+                    atlas_id,
+                    cell_w,
+                    cell_h,
+                    start_id,
+                } => {
+                    self.ts_editor
+                        .slice_grid(atlas_id, *cell_w, *cell_h, *start_id)?;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::ConfigureTerrainSet {
+                    id,
+                    name,
+                    mode,
+                    terrains,
+                    rules,
+                } => {
+                    self.ts_editor.configure_terrain_set(
+                        *id,
+                        name.clone(),
+                        *mode,
+                        terrains.clone(),
+                        rules.clone(),
+                    );
+                    self.ui.autotile_mode = *mode;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::SetTileCollision {
+                    tile_id,
+                    solid,
+                    collider_height,
+                } => {
+                    self.ts_editor
+                        .set_tile_collision(*tile_id, *solid, *collider_height)?;
+                    self.ui.selected_tile_id = *tile_id;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::SetTileProp {
+                    tile_id,
+                    key,
+                    value,
+                } => {
+                    self.ts_editor
+                        .set_tile_prop(*tile_id, key.clone(), value.clone())?;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::RunAutoBump {
+                    tile_id,
+                    atlas_id,
+                    mode,
+                    foot_ratio,
+                } => {
+                    let img = self
+                        .atlas_images
+                        .get(atlas_id)
+                        .ok_or_else(|| format!("studio2d.autobump: unknown atlas {atlas_id:?}"))?
+                        .clone();
+                    let cfg = match mode.as_deref() {
+                        Some("silhouette") => AutoBumpConfig::silhouette_default(),
+                        _ => AutoBumpConfig {
+                            mode: AutoBumpMode::TopDownFootprint {
+                                foot_ratio: foot_ratio.unwrap_or(0.30),
+                            },
+                            alpha_threshold: 16,
+                            padding_px: 0.0,
+                        },
+                    };
+                    self.ts_editor.run_autobump(*tile_id, &img, &cfg)?;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::SetManualBumpPolygon {
+                    tile_id,
+                    vertices,
+                    lock,
+                } => {
+                    self.ts_editor
+                        .set_manual_bump_polygon(*tile_id, vertices.clone(), *lock)?;
+                    self.ui.selected_tile_id = *tile_id;
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::TilesetUndo => {
+                    self.ts_editor.undo();
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::TilesetRedo => {
+                    self.ts_editor.redo();
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                }
+                Studio2dAction::SetProjection {
+                    layout,
+                    tile_w,
+                    tile_h,
+                } => {
+                    let proj = match layout {
+                        GridLayout::Square => GridProjection::square(*tile_w),
+                        GridLayout::IsometricDiamond => GridProjection::isometric_diamond(*tile_w, *tile_h),
+                        GridLayout::IsometricStaggered => {
+                            GridProjection::isometric_staggered(*tile_w, *tile_h)
+                        }
+                    };
+                    self.map_editor.set_projection(proj)?;
+                }
+                Studio2dAction::EnsureLayer {
+                    name,
+                    pass,
+                    order,
+                    elevation,
+                } => {
+                    self.map_editor
+                        .ensure_layer(name, *pass, *order, *elevation);
+                }
+                Studio2dAction::PaintTile {
+                    layer,
+                    x,
+                    y,
+                    tile_id,
+                } => {
+                    self.map_editor
+                        .paint_tile(*layer, *x, *y, TileCellV2::new(*tile_id))?;
+                }
+                Studio2dAction::EraseTile { layer, x, y } => {
+                    self.map_editor.erase_tile(*layer, *x, *y)?;
+                }
+                Studio2dAction::PaintTerrain {
+                    layer,
+                    x,
+                    y,
+                    terrain_set,
+                    terrain_id,
+                } => {
+                    self.map_editor.paint_terrain_brush(
+                        *layer,
+                        *x,
+                        *y,
+                        *terrain_set,
+                        *terrain_id,
+                    )?;
+                }
+                Studio2dAction::TilemapUndo => {
+                    self.map_editor.undo();
+                }
+                Studio2dAction::TilemapRedo => {
+                    self.map_editor.redo();
+                }
+                Studio2dAction::PlaceSpawn { pos } => {
+                    self.map_editor.place_spawn(*pos);
+                }
+                Studio2dAction::PlaceProp { prop } => {
+                    self.map_editor.place_prop(prop.clone());
+                }
+                Studio2dAction::PlaceWarp { warp } => {
+                    self.map_editor.place_warp(warp.clone());
+                }
+                Studio2dAction::SetPlayerDoc { atlas, rect, size } => {
+                    self.player_atlas = atlas.clone();
+                    self.player_rect = *rect;
+                    self.player_size = *size;
+                }
+                Studio2dAction::SetCamera {
+                    left,
+                    top,
+                    width,
+                    height,
+                } => {
+                    self.camera = [*left, *top, *width, *height];
+                }
+                Studio2dAction::SwitchTab { tab } => {
+                    let msg = if tab == "tilemap" {
+                        StudioUiMsg::SelectTab(StudioUiTab::TileMap)
+                    } else {
+                        StudioUiMsg::SelectTab(StudioUiTab::TileSet)
+                    };
+                    use agp::host::iced_surface::SurfaceUi;
+                    self.ui.update(msg);
+                }
+                Studio2dAction::SaveProject {
+                    tileset_file,
+                    tilemap_file,
+                    project_file,
+                    title,
+                } => {
+                    saved_files = self.export_project_files(
+                        tileset_file,
+                        tilemap_file,
+                        project_file,
+                        title,
+                    )?;
+                }
+                Studio2dAction::CaptureViewport { label } => {
+                    if !is_safe_relative(&format!("{label}.png")) {
+                        return Err(format!("studio2d.capture: unsafe label {label:?}"));
+                    }
+                    let target = OffscreenTarget::new(gpu, 640, 360)
+                        .map_err(|e| format!("OffscreenTarget: {e}"))?;
+                    let mut r = if let Some(existing) = renderer.take() {
+                        existing
+                    } else {
+                        let mut nr = TileMapV2Renderer::new(
+                            gpu,
+                            OffscreenTarget::FORMAT,
+                            DEFAULT_TILEMAP_V2_CAPACITY,
+                        )?;
+                        nr.register_tileset_atlases(gpu, &self.work_dir, &self.ts_editor.tileset)?;
+                        nr
+                    };
+                    let cam = TileMapV2Camera {
+                        left: self.camera[0],
+                        top: self.camera[1],
+                        width: self.camera[2],
+                        height: self.camera[3],
+                        clear_color: iced_wgpu::wgpu::Color {
+                            r: 0.10,
+                            g: 0.14,
+                            b: 0.18,
+                            a: 1.0,
+                        },
+                    };
+                    let before = r.rebuilt_chunks;
+                    r.sync_and_render(gpu, target.view(), &mut self.map_editor.map, &cam, 0.0, &[])?;
+                    let delta = r.rebuilt_chunks - before;
+                    let drawn = r.total_quads_drawn;
+                    renderer = Some(r);
+
+                    let (png, _) = capture_png(gpu, &target).map_err(|e| format!("capture: {e}"))?;
+                    let sha = sha256_hex(&png);
+                    let path = resolve_safe_relative(out_dir, &format!("{label}.png"))?;
+                    fs::write(&path, &png).map_err(|e| format!("write png: {e}"))?;
+                    viewport_captures.push(CaptureRecord {
+                        label: label.clone(),
+                        path: path.to_string_lossy().into_owned(),
+                        sha256: sha,
+                        rebuilt_chunks_delta: delta,
+                        total_quads_drawn: drawn,
+                    });
+                }
+                Studio2dAction::CaptureStudioUi { label } => {
+                    if !is_safe_relative(&format!("{label}.png")) {
+                        return Err(format!("studio2d.ui_capture: unsafe label {label:?}"));
+                    }
+                    self.sync_ui();
+                    let mut surf = IcedSurface::new(gpu, Size::new(720.0, 220.0), 1.0)
+                        .map_err(|e| format!("IcedSurface: {e}"))?;
+                    surf.frame(&mut self.ui, &[], mouse::Cursor::Unavailable);
+                    let (png, _) = capture_png(gpu, surf.target())
+                        .map_err(|e| format!("ui capture: {e}"))?;
+                    let path = resolve_safe_relative(out_dir, &format!("{label}.png"))?;
+                    fs::write(&path, &png).map_err(|e| format!("write ui png: {e}"))?;
+                    ui_captures.push(path.to_string_lossy().into_owned());
+                }
+                Studio2dAction::PlayPreview { label, actions } => {
+                    if !is_safe_relative(label) {
+                        return Err(format!("studio2d.play: unsafe label {label:?}"));
+                    }
+                    let play_out = resolve_safe_relative(out_dir, label)?;
+                    let mut play = Window2dSession::load(&self.work_dir)?;
+                    let rep = play.run_script(gpu, actions, &play_out)?;
+                    play_preview_captures.extend(rep.captures);
+                }
+            }
+        }
+
+        self.sync_ui();
+        let mut validation_issues = self.ts_editor.validate();
+        validation_issues.extend(self.map_editor.validate());
+
+        Ok(Studio2dReport {
+            tile_count: self.ts_editor.tileset.tiles().len(),
+            layer_count: self.map_editor.map.layers().len(),
+            layout: self.map_editor.map.projection().layout,
+            spawn: self.map_editor.spawn,
+            autobump_skipped_locked: self.ts_editor.autobump_skipped_locked,
+            validation_issues,
+            saved_files,
+            viewport_captures,
+            ui_captures,
+            play_preview_captures,
+        })
+    }
+}
