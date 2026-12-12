@@ -1959,6 +1959,7 @@ mod plan132_package_view_defaults_tests {
                 key: "onclose".to_owned(),
                 message: "Close".to_owned(),
                 args: Vec::new(),
+                captures_view: false,
                 input_text: None,
                 image_surface_payload: None,
             });
@@ -1980,6 +1981,7 @@ mod plan132_package_view_defaults_tests {
                 key: "onclose".to_owned(),
                 message: "Close".to_owned(),
                 args: Vec::new(),
+                captures_view: false,
                 input_text: None,
                 image_surface_payload: None,
             });

@@ -21,7 +21,7 @@ use agp::assets::ModelData;
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
 use agp::render3d::camera_controls::{
-    CameraControlInput, CameraController3d,
+    CameraControlInput, CameraController3d, CameraMode,
 };
 use agp::render3d::lighting_env::{
     BlendMode, DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch,
@@ -47,6 +47,7 @@ use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 mod interaction;
 mod physics;
 mod effects;
+mod wave2;
 
 use effects::{EffectsProjection, EffectsScene};
 pub use effects::EffectsWitness;
@@ -55,6 +56,8 @@ use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
 pub use physics::{PhysicsInput, PhysicsWitness};
 use physics::{PhysicsScene, VisualRow};
+#[cfg(windows)]
+pub use wave2::{Wave2Module, Wave2SceneProfile};
 
 #[derive(Clone)]
 struct ProjectedLightingEnv {
@@ -68,7 +71,10 @@ struct ProjectedLightingEnv {
     picks: Vec<PickBatch>,
     scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
     physics_visuals: BTreeMap<String, VisualRow>,
-    physics_camera_target: Option<(String, Vec3)>,
+    physics_camera_target: Option<(String, Vec3, bool)>,
+    physics_camera_attached: bool,
+    physics_camera_heading: Option<(f32, f32)>,
+    view_space: Vec<(usize, Mat4)>,
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
 }
@@ -103,6 +109,8 @@ pub struct PreparedLightingEnv {
     project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
     interaction: Option<InteractionProfile>,
+    wave2_life_ticks: bool,
+    wave2_effects: Option<EffectsScene>,
 }
 
 pub struct LightingEnvSession {
@@ -127,6 +135,7 @@ pub struct LightingEnvSession {
     interaction: Option<InteractionProfile>,
     physics: Option<PhysicsScene>,
     effects: Option<EffectsScene>,
+    wave2: Option<wave2::SessionState>,
 }
 
 impl PreparedLightingEnv {
@@ -375,6 +384,8 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction: None,
+            wave2_life_ticks: false,
+            wave2_effects: None,
         })
     }
 
@@ -441,6 +452,8 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction: None,
+            wave2_life_ticks: false,
+            wave2_effects: None,
         })
     }
 
@@ -460,7 +473,18 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction,
+            wave2_life_ticks,
+            wave2_effects,
         } = self;
+        let mut current = current;
+        let (wave2, physics, effects) = wave2::initialize(
+            &session,
+            interaction.as_ref(),
+            &mut current,
+            project_root.as_deref(),
+            wave2_life_ticks,
+            wave2_effects,
+        )?;
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
 
@@ -528,8 +552,9 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction,
-            physics: None,
-            effects: None,
+            physics,
+            effects,
+            wave2,
         })
     }
 }
@@ -559,6 +584,8 @@ impl LightingEnvSession {
             project_root: Some(project_root),
             current,
             interaction: Some(interaction),
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)
     }
@@ -637,6 +664,8 @@ impl LightingEnvSession {
             project_root,
             current,
             interaction: None,
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)
     }
@@ -698,6 +727,18 @@ impl LightingEnvSession {
     }
 
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        if self.wave2.is_some() {
+            if matches!(message, "Restart" | ".Restart") {
+                return self.reset_wave2(runtime);
+            }
+            return self.step_wave2(
+                runtime,
+                wave2::Wave2Input {
+                    messages: &[message],
+                    ..Default::default()
+                },
+            );
+        }
         if self.physics.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_physics(runtime);
         }
@@ -781,6 +822,16 @@ impl LightingEnvSession {
     ) -> Result<(), String> {
         if messages.is_empty() {
             return self.tick(runtime, seconds);
+        }
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                wave2::Wave2Input {
+                    messages,
+                    seconds,
+                    ..Default::default()
+                },
+            );
         }
         if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
             return self.dispatch_interaction(runtime, seconds, |events, limits| {
@@ -990,6 +1041,9 @@ impl LightingEnvSession {
 
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.reset_wave2(runtime);
+        }
         if self.physics.is_some() {
             return self.reset_physics(runtime);
         }
@@ -1013,6 +1067,9 @@ impl LightingEnvSession {
         pixels: [f32; 2],
         default_vp: Mat4,
     ) -> Result<ProjectedLightingEnv, String> {
+        if self.wave2.is_some() {
+            return self.project_wave2(time_override, pixels, default_vp);
+        }
         if let Some(profile) = &self.interaction {
             return project_interaction(
                 profile, self.session.compiled(), time_override, self.project_root.as_deref(),
@@ -1061,6 +1118,16 @@ impl LightingEnvSession {
         seconds: f32,
         input: CameraControlInput,
     ) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                wave2::Wave2Input {
+                    seconds,
+                    camera: input,
+                    ..Default::default()
+                },
+            );
+        }
         if self.physics.is_some() {
             return self.step_physics(runtime, seconds, input, &[], None);
         }
@@ -1391,7 +1458,7 @@ fn project_interaction(
     let limits = ExecLimits::default();
     let index = profile.component;
     let description = &compiled.description;
-    let (observed, mut assets) = if let Some(events) = &profile.events {
+    let (observed, assets) = if let Some(events) = &profile.events {
         (
             events.project(description, index, time, &limits)?,
             project_interaction_models(description, index, |row, attr, axis| {
@@ -1404,10 +1471,34 @@ fn project_interaction(
             observe_interaction_models(compiled, index, &limits)?,
         )
     };
-    let observed = observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
-    let has_physics = description.components[index].scene.iter().any(|row| {
-        matches!(row.element, ace_core::source::age_package::AgeSceneElement::Physics3d(_))
-    });
+    build_interaction(
+        compiled,
+        index,
+        observed,
+        assets,
+        root,
+        pixels,
+        default_eye,
+        default_vp,
+        previous,
+    )
+}
+
+fn build_interaction(
+    compiled: &AgePackageCompilation,
+    index: usize,
+    observed: Option<ObservedLightingEnvScene>,
+    mut assets: Vec<ObservedInteractionModel3d>,
+    root: Option<&Path>,
+    pixels: [f32; 2],
+    default_eye: Vec3,
+    default_vp: Mat4,
+    previous: Option<&ProjectedLightingEnv>,
+) -> Result<ProjectedLightingEnv, String> {
+    let description = &compiled.description;
+    let observed =
+        observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
+    let has_physics = wave2::has_physics(compiled, index);
     let effects = project_effects3d(description, index).map(|description| {
         let mut model_rows = Vec::new();
         assets.retain(|row| {
@@ -1420,6 +1511,24 @@ fn project_interaction(
         });
         EffectsProjection { description, model_rows }
     });
+    if let Some(effects) = &effects {
+        if let Some(row) = effects.model_rows.iter().find(|row| row.pickable) {
+            return Err(format!(
+                "deformation.pickable: model {:?} requires a separate pickable primitive",
+                row.name,
+            ));
+        }
+        if let Some((body, rigid)) = ace_av::age_package::project_physics3d(description, index)
+            .and_then(|world| world.bodies.into_iter().find(|(_, body)| {
+                effects.model_rows.iter().any(|row| row.name == body.target_node)
+            }))
+        {
+            return Err(format!(
+                "physics.target: body {body:?} cannot bind deformable model {:?}",
+                rigid.target_node,
+            ));
+        }
+    }
     build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, has_physics, effects)
 }
 
@@ -1440,6 +1549,7 @@ fn build_projected(
     let mut picks = Vec::new();
     let mut positions = BTreeMap::new();
     let mut physics_visuals = BTreeMap::new();
+    let mut view_space = Vec::new();
     if let Some(effects) = &effect_projection {
         for model in &effects.model_rows {
             positions.insert(model.name.as_str(), Vec3::from_array(model.position));
@@ -1467,7 +1577,12 @@ fn build_projected(
             };
             let key = (model.source_sha256.clone(), mesh_name);
             models.entry(key.clone()).or_insert_with(|| (Arc::new(model), 0, needs_uv));
-            positions.insert(prim.name.as_str(), Vec3::from_array(prim.position));
+            if prim.view_space && prim.pickable {
+                return Err(format!("view_space.pickable: primitive {:?} cannot be picked", prim.name));
+            }
+            if !prim.view_space {
+                positions.insert(prim.name.as_str(), Vec3::from_array(prim.position));
+            }
             if prim.pickable {
                 picks.push(PickBatch { batch: batches.len(), name: prim.name.clone(), instanced: false });
             }
@@ -1483,7 +1598,9 @@ fn build_projected(
                 rot,
                 Vec3::from_array(prim.position),
             );
-            if record_physics {
+            if prim.view_space {
+                view_space.push((batches.len(), matrix));
+            } else if record_physics {
                 physics_visuals.insert(prim.name.clone(), VisualRow::single(matrix, vec![(batches.len(), Mat4::IDENTITY)]));
             }
             let item = InstancedLitItem::admit(
@@ -1499,7 +1616,8 @@ fn build_projected(
             batches.push(
                 InstancedLitBatch::admit(key, vec![item])
                     .map_err(|e| e.to_string())?
-                    .with_material(prim.transparent, blending, maps),
+                    .with_material(prim.transparent, blending, maps)
+                    .with_view_space(prim.view_space),
             );
         }
 
@@ -1638,12 +1756,15 @@ fn build_projected(
     let mut physics_camera_target = None;
     let controller = observed.controller.as_ref().map(|control| {
         let mut config = camera_config(control)?;
+        if control.follow_heading && (config.mode != CameraMode::Follow || control.target_node.is_none()) {
+            return Err("cameraController3d: follow_heading requires follow mode and target_node".into());
+        }
         if let Some(name) = &control.target_node {
             config.target += positions.get(name.as_str()).ok_or_else(|| {
                 format!("cameraController3d: target_node {name:?} has no projected position")
             })?;
             if let Some(origin) = physics_visuals.get(name).and_then(VisualRow::origin) {
-                physics_camera_target = Some((name.clone(), config.target - origin));
+                physics_camera_target = Some((name.clone(), config.target - origin, control.follow_heading));
             }
         }
         let mut controller = CameraController3d::new(config).map_err(|error| {
@@ -1778,7 +1899,7 @@ fn build_projected(
     .map_err(|e| e.to_string())?
     .with_postfx(postfx);
 
-    Ok(ProjectedLightingEnv {
+    let mut projected = ProjectedLightingEnv {
         models,
         frame,
         view_proj,
@@ -1790,9 +1911,14 @@ fn build_projected(
         scene_assets: loaded,
         physics_visuals,
         physics_camera_target,
+        physics_camera_attached: false,
+        physics_camera_heading: None,
+        view_space,
         effect_projection,
         effect_batch_start: None,
-    })
+    };
+    projected.place_view_space();
+    Ok(projected)
 }
 
 fn publish(

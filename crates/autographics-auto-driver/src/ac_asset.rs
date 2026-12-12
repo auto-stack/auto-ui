@@ -10,11 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ace_av::age_gfx::AgeGfxHost;
-use ace_av::age_package::project_scene_asset_rows;
+use ace_av::age_package::{project_deform_model_paths, project_scene_asset_rows};
 use ace_av_core::contract::Value;
 use ace_av_core::owned_text::StrArena;
 use ace_core::source::age_h0::LegacyWidgetAlias;
-use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
+use ace_core::source::age_package::w2::{self, SceneEventArg};
+use ace_core::source::age_package::{
+    compile_age_package_event_program_with_node, AgePackageDescription, AgeSceneElement, AgeViewExit,
+};
 use ace_core::source::age_resources::{
     CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_RESOURCE, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE,
     CAP_AGE2D_TILEMAP, CAP_AGE3D_LIGHTING_ENV, CAP_AGE3D_MATERIALS_POSTFX, CAP_AGE3D_OPAQUE_PBR,
@@ -50,6 +53,7 @@ pub enum AssetProfile {
     Instancing,
     LightingEnv,
     PostFx,
+    Wave2,
     Model,
     Material,
     Editor,
@@ -76,6 +80,7 @@ impl AssetProfile {
                 CAP_AGE3D_TRANSFORM_CLIPS,
             ],
             Self::Instancing => &[CAP_AGE3D_PROCEDURAL_INSTANCING],
+            Self::Wave2 => crate::age_session::WAVE2_CAPABILITIES,
             Self::LightingEnv => &[CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_LIGHTING_ENV],
             Self::PostFx => &[
                 CAP_AGE3D_PROCEDURAL_INSTANCING,
@@ -89,7 +94,7 @@ impl AssetProfile {
         match self {
             Self::Map => Some(TILE_MAP_LOAD_SYMBOL),
             Self::Topdown => Some(IMAGE_SYMBOL),
-            Self::Model => Some(MODEL3D_GLB_SYMBOL),
+            Self::Model | Self::Wave2 => Some(MODEL3D_GLB_SYMBOL),
             Self::Scene | Self::Pbr | Self::Clips => Some(SCENE_ASSET_LOAD_SYMBOL),
             Self::Material
             | Self::Editor
@@ -97,6 +102,11 @@ impl AssetProfile {
             | Self::LightingEnv
             | Self::PostFx => None,
         }
+    }
+
+    pub(crate) fn admits_resource(self, symbol: &str) -> bool {
+        self.resource_symbol() == Some(symbol)
+            || (self == Self::Wave2 && symbol == SCENE_ASSET_LOAD_SYMBOL)
     }
 }
 
@@ -233,7 +243,7 @@ impl AcAssetModule {
         Self::build_authored(sources, entry, output, profile, None, None)
     }
 
-    fn build_authored(
+    pub(crate) fn build_authored(
         sources: Vec<(String, String)>,
         entry: &str,
         output: &Path,
@@ -252,7 +262,7 @@ impl AcAssetModule {
             support_libs.push(text);
         } else if !matches!(
             profile,
-            AssetProfile::Instancing | AssetProfile::LightingEnv | AssetProfile::PostFx
+            AssetProfile::Instancing | AssetProfile::LightingEnv | AssetProfile::PostFx | AssetProfile::Wave2
         ) {
             return Err(error(
                 "ACE_TEXT_RUNTIME_LIB must name a prepared text runtime",
@@ -289,6 +299,16 @@ impl AcAssetModule {
         directory: &Path,
         profile: AssetProfile,
     ) -> Result<Rc<Self>, MapError> {
+        Self::load_with_node(sources, entry, directory, profile, None)
+    }
+
+    pub(crate) fn load_with_node(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        directory: &Path,
+        profile: AssetProfile,
+        entry_node: Option<&str>,
+    ) -> Result<Rc<Self>, MapError> {
         if !cfg!(target_arch = "x86_64") {
             return Err(error("the AC asset player requires Windows x64"));
         }
@@ -300,6 +320,24 @@ impl AcAssetModule {
             .map_err(|failure| error(failure.to_string()))?;
         let receipt = std::fs::read_to_string(directory.join(format!("{entry}.acmod.json")))
             .map_err(|failure| error(failure.to_string()))?;
+        let receipt = acmod_load::parse_receipt(&receipt)
+            .map_err(|failure| error(failure.to_string()))?;
+        if profile == AssetProfile::Wave2 {
+            let node = entry_node.ok_or_else(|| error("AC Wave 2 requires a checked entry node"))?;
+            let program = compile_age_package_event_program_with_node(
+                &Self::asset_inputs(&sources),
+                &format!("app::{entry}"),
+                LegacyWidgetAlias::Reject,
+                &Self::asset_capabilities(profile, false),
+                None,
+                true,
+                Some(node),
+            )
+            .map_err(|diagnostics| error(format!("AC Wave 2 event projection: {diagnostics:?}")))?;
+            receipt
+                .verify_wave2_reads(&program)
+                .map_err(|failure| error(failure.to_string()))?;
+        }
         let path = directory.join(format!("{entry}.acmod.dll"));
         let manifest = std::fs::read(directory.join(format!("{entry}.ac-assets.json")))
             .map_err(|failure| error(failure.to_string()))?;
@@ -310,11 +348,36 @@ impl AcAssetModule {
             entry,
             profile,
             &path,
-            &receipt,
+            receipt,
             None,
             None,
             Some(manifest),
         )
+    }
+
+    fn asset_inputs(sources: &[(String, String)]) -> Vec<PackageModuleInput> {
+        sources.iter().map(|(id, source)| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.clone(),
+            source: source.clone(),
+            provider: None,
+        }).collect()
+    }
+
+    fn asset_capabilities(profile: AssetProfile, hook: bool) -> Vec<String> {
+        let mut capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
+            .into_iter()
+            .chain(profile.capabilities().iter().copied())
+            .map(str::to_owned)
+            .collect();
+        if hook && !matches!(profile, AssetProfile::Topdown) {
+            capabilities.extend(
+                [CAP_AGE2D_QUERY, CAP_AGE2D_INPUT, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE]
+                    .map(str::to_owned),
+            );
+        }
+        capabilities
     }
 
     fn build_revision(
@@ -327,32 +390,8 @@ impl AcAssetModule {
         let output = revision
             .as_ref()
             .map_or(&compiler.output_root, |revision| &revision.path);
-        let inputs: Vec<_> = sources
-            .iter()
-            .map(|(id, source)| PackageModuleInput {
-                package: "app".into(),
-                version: "1.0.0".into(),
-                id: id.clone(),
-                source: source.clone(),
-                provider: None,
-            })
-            .collect();
-        let mut capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
-            .into_iter()
-            .chain(profile.capabilities().iter().copied())
-            .map(str::to_owned)
-            .collect();
-        if compiler.hook.is_some() && !matches!(profile, AssetProfile::Topdown) {
-            capabilities.extend(
-                [
-                    CAP_AGE2D_QUERY,
-                    CAP_AGE2D_INPUT,
-                    CAP_AGE2D_SCENE,
-                    CAP_AGE2D_SPRITE,
-                ]
-                .map(str::to_owned),
-            );
-        }
+        let inputs = Self::asset_inputs(&sources);
+        let capabilities = Self::asset_capabilities(profile, compiler.hook.is_some());
         let product = if let Some(entry_node) = compiler.entry_node.as_deref() {
             acmod::build_root_package_with_node(
                 &inputs,
@@ -384,7 +423,8 @@ impl AcAssetModule {
             entry,
             profile,
             &product.module_path,
-            &product.receipt_json,
+            acmod_load::parse_receipt(&product.receipt_json)
+                .map_err(|failure| error(failure.to_string()))?,
             Some(compiler),
             revision,
             None,
@@ -396,13 +436,11 @@ impl AcAssetModule {
         entry: &str,
         profile: AssetProfile,
         path: &Path,
-        receipt_json: &str,
+        receipt: Receipt,
         compiler: Option<BuildContext>,
         revision: Option<RevisionOutput>,
         frozen_assets: Option<AssetManifest>,
     ) -> Result<Rc<Self>, MapError> {
-        let receipt = acmod_load::parse_receipt(receipt_json)
-            .map_err(|failure| error(failure.to_string()))?;
         if receipt.state.is_none() {
             return Err(error("AC asset products require a state root"));
         }
@@ -423,7 +461,7 @@ impl AcAssetModule {
         if let Some(binding) = &receipt.host {
             if !binding.bind_before_init()
                 || !binding.services.iter().all(|service| {
-                    Some(service.symbol.as_str()) == profile.resource_symbol()
+                    profile.admits_resource(&service.symbol)
                         || (matches!(profile, AssetProfile::Map) && receipt.graphics_hook.is_some()
                             || matches!(profile, AssetProfile::Topdown))
                             && host::graphics_service_id(&service.symbol).is_some()
@@ -545,6 +583,30 @@ impl AcAssetModule {
         Ok((candidate, direct))
     }
 
+    fn wave2_candidate(&self, message: &str) -> Result<Option<Wave2CandidateEntry>, MapError> {
+        let Some((ordinal, entry)) = self.receipt.entries.iter().enumerate().find(|(_, entry)| {
+            entry.kind == AcmodEntryKind::Handler && entry.message.as_deref() == Some(message)
+        }) else {
+            return Ok(None);
+        };
+        if entry.payload.is_empty() {
+            return Ok(None);
+        }
+        let expected = ace_native::acmod_state::wave2_candidate_symbol(ordinal as u32);
+        if self.profile != AssetProfile::Wave2
+            || self.receipt.candidate_symbols[ordinal].as_deref() != Some(expected.as_str())
+            || !w2::matches_event_payload(message, &entry.payload)
+        {
+            return Err(error(format!(
+                "invalid AC Wave 2 scene message {message:?}"
+            )));
+        }
+        // The verified receipt pairs this symbol with the Wave 2 candidate ABI.
+        Ok(Some(unsafe {
+            std::mem::transmute(self.address(&expected)?)
+        }))
+    }
+
     fn camera(&self, root: i64, name: &str) -> Result<i32, String> {
         let cell = self
             .receipt
@@ -639,6 +701,28 @@ pub(crate) struct AssetHost {
     pub(crate) graphics: Option<Box<dyn AgeGfxHost>>,
 }
 
+pub(crate) struct AssetCheckpoint {
+    admitted: BTreeMap<String, ImportedAsset>,
+    identities: BTreeSet<String>,
+    retained: [usize; 3],
+}
+
+impl AssetHost {
+    pub(crate) fn checkpoint(&self) -> AssetCheckpoint {
+        AssetCheckpoint {
+            admitted: self.admitted.clone(),
+            identities: self.scene_identities.clone(),
+            retained: self.retained,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, previous: AssetCheckpoint) {
+        self.admitted = previous.admitted;
+        self.scene_identities = previous.identities;
+        self.retained = previous.retained;
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ImportedAsset {
     Map(Arc<TileMapFiles>),
@@ -683,6 +767,20 @@ pub(crate) fn model_registry(admitted: &BTreeMap<String, ImportedAsset>) -> asse
             _ => None,
         })
         .collect()
+}
+
+pub(crate) fn wave2_deform_paths(
+    description: &AgePackageDescription,
+) -> Result<BTreeSet<String>, MapError> {
+    let (index, _) = description
+        .components
+        .iter()
+        .enumerate()
+        .find(|(_, component)| {
+            component.module == description.entry && component.exits.contains(&AgeViewExit::View3d)
+        })
+        .ok_or_else(|| error("Wave 2 package requires a view-3d root"))?;
+    project_deform_model_paths(description, index).map_err(error)
 }
 
 fn model_path(root: &Path, declared: &str) -> Result<PathBuf, MapError> {
@@ -734,12 +832,24 @@ impl AssetHost {
                     AssetProfile::Map => {
                         ImportedAsset::Map(Arc::new(TileMapFiles::load(&self.root, path)?))
                     }
-                    AssetProfile::Scene | AssetProfile::Pbr | AssetProfile::Clips => {
+                    AssetProfile::Scene
+                    | AssetProfile::Pbr
+                    | AssetProfile::Clips
+                    | AssetProfile::Wave2 => {
                         if count >= MAX_ASSETS {
                             return Err(error("resource limit: mounted scene asset count"));
                         }
                         let host = NeutralGfxHost::new(Vec::new(), &self.root);
-                        let imported = if self.animated_paths.contains(path) {
+                        let imported = if self.profile == AssetProfile::Wave2 {
+                            if !self.origins.contains_key(path) {
+                                return Err(error("Wave 2 model requires a declared GLB path"));
+                            }
+                            if self.animated_paths.contains(path) {
+                                SceneAsset::load_deformable(&self.root, path)
+                            } else {
+                                SceneAsset::load(&self.root, path)
+                            }
+                        } else if self.animated_paths.contains(path) {
                             host.animated_scene_asset(path)
                         } else {
                             host.scene_asset(path)
@@ -861,7 +971,9 @@ pub(crate) unsafe extern "system" fn asset_call(
             }
         };
     }
-    if context.profile.resource_symbol().and_then(host::service_id) != Some(service) {
+    if !host::SERVICES.get(service as usize).is_some_and(|spec| {
+        context.profile.admits_resource(spec.symbol)
+    }) {
         return host::ST_FRAME;
     }
     if host::SERVICES
@@ -930,6 +1042,7 @@ pub(crate) unsafe extern "system" fn asset_call(
 type RootEntry = extern "C" fn(i64) -> i32;
 type BindEntry = extern "C" fn(i64, i64) -> i32;
 type CandidateEntry = extern "C" fn(i64, i64, i64) -> i32;
+type Wave2CandidateEntry = extern "C" fn(i64, i64, i32, i64, i64) -> i32;
 
 pub(crate) struct CandidateState<'a> {
     module: &'a AcAssetModule,
@@ -1149,6 +1262,18 @@ pub struct AcAssetGuest {
     host: Box<RefCell<AssetHost>>,
     table: Box<HostTable>,
     release: RootEntry,
+    checkpoint: Option<extern "C" fn(i64, i64) -> i32>,
+}
+
+struct AcRootCheckpoint {
+    root: Vec<u64>,
+    release: RootEntry,
+}
+
+impl Drop for AcRootCheckpoint {
+    fn drop(&mut self) {
+        (self.release)(self.root.as_mut_ptr() as i64);
+    }
 }
 
 impl AcAssetGuest {
@@ -1196,7 +1321,7 @@ impl AcAssetGuest {
         let origins = description
             .resources
             .iter()
-            .filter(|resource| Some(resource.op.as_str()) == module.profile.resource_symbol())
+            .filter(|resource| module.profile.admits_resource(&resource.op))
             .filter_map(|resource| {
                 let path = resource.symbol.as_ref()?;
                 let span = resource.path_span?;
@@ -1207,7 +1332,47 @@ impl AcAssetGuest {
             })
             .collect();
         let mut animated_paths = BTreeSet::new();
-        if matches!(module.profile, AssetProfile::Clips) {
+        let mut checkpoint = None;
+        if module.profile == AssetProfile::Wave2 {
+            let symbol = state
+                .wave2_checkpoint
+                .as_deref()
+                .ok_or_else(|| error("ac.wave2.checkpoint: missing state checkpoint"))?;
+            // The verified receipt pins this export to the two-root frame.
+            checkpoint = Some(unsafe { std::mem::transmute(module.address(symbol)?) });
+            let view = description
+                .components
+                .iter()
+                .find(|component| {
+                    component.module == description.entry
+                        && component.exits.contains(&AgeViewExit::View3d)
+                })
+                .ok_or_else(|| error("Wave 2 package requires a view-3d root"))?;
+            let source = module
+                .sources
+                .iter()
+                .find(|(id, _)| id == &module.entry)
+                .ok_or_else(|| error("missing Wave 2 entry source"))?;
+            module
+                .receipt
+                .verify_root_component(Some(&view.name), &source.1)
+                .map_err(|failure| error(failure.to_string()))?;
+            for msg in &view.handler_msgs {
+                let entry = module
+                    .receipt
+                    .entries
+                    .iter()
+                    .find(|entry| {
+                        entry.kind == AcmodEntryKind::Handler
+                            && entry.message.as_deref() == Some(msg)
+                    })
+                    .ok_or_else(|| error(format!("missing AC Wave 2 scene message {msg:?}")))?;
+                if w2::is_scene_event(msg) && !entry.payload.is_empty() {
+                    module.wave2_candidate(msg)?;
+                }
+            }
+            animated_paths = wave2_deform_paths(description)?;
+        } else if matches!(module.profile, AssetProfile::Clips) {
             if let Some((index, component)) =
                 description
                     .components
@@ -1272,6 +1437,7 @@ impl AcAssetGuest {
             host,
             table,
             release,
+            checkpoint,
         };
         let root = guest.root.as_mut_ptr() as i64;
         if let Some(bind) = bind {
@@ -1295,6 +1461,29 @@ impl AcAssetGuest {
                 ace_native::acmod_state::status_name(status).unwrap_or("ac.state.failure")
             )))
         }
+    }
+
+    pub(crate) fn with_wave2_checkpoint<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let checkpoint = self.checkpoint.ok_or("ac.wave2.checkpoint: missing export")?;
+        let mut previous = AcRootCheckpoint {
+            root: vec![0; self.root.len()],
+            release: self.release,
+        };
+        let status = checkpoint(
+            self.root.as_mut_ptr() as i64,
+            previous.root.as_mut_ptr() as i64,
+        );
+        Self::check(status).map_err(|error| format!("ac.wave2.checkpoint: {error}"))?;
+        let assets = self.host.borrow().checkpoint();
+        let result = operation(self);
+        if result.is_err() {
+            std::mem::swap(&mut self.root, &mut previous.root);
+            self.host.borrow_mut().restore(assets);
+        }
+        result
     }
 
     pub(crate) fn model_registry(&self) -> assets::Registry {
@@ -1388,26 +1577,55 @@ impl AcAssetGuest {
         outcome
     }
 
+    pub(crate) fn dispatch_scene_event(
+        &mut self,
+        message: &str,
+        args: &[SceneEventArg<'_>],
+    ) -> Result<(), MapError> {
+        if let Some(entry) = self.module.wave2_candidate(message)? {
+            let root = self.root.as_mut_ptr() as i64;
+            return w2::with_event_words(message, args, |words| {
+                self.validate_candidate(
+                    |context, validate| {
+                        entry(
+                            root,
+                            words.as_ptr() as i64,
+                            words.len() as i32,
+                            context,
+                            validate,
+                        )
+                    },
+                    |_| Ok(()),
+                )
+            })
+            .map_err(error)?;
+        }
+        self.send(message, |_| Ok(()))
+    }
+
     fn candidate<T, F>(&mut self, entry: CandidateEntry, root: i64, check: F) -> Result<T, MapError>
     where
         F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
     {
-        let (admitted, identities, retained) = {
-            let host = self.host.borrow();
-            (
-                host.admitted.clone(),
-                host.scene_identities.clone(),
-                host.retained,
-            )
-        };
+        self.validate_candidate(|context, validate| entry(root, context, validate), check)
+    }
+
+    fn validate_candidate<T, F>(
+        &mut self,
+        call_entry: impl FnOnce(i64, i64) -> i32,
+        check: F,
+    ) -> Result<T, MapError>
+    where
+        F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
+    {
+        let previous = self.host.borrow().checkpoint();
         let mut call = CandidateCall {
             module: &self.module,
             host: &self.host,
             check: Some(check),
             result: None,
         };
-        let status = entry(
-            root,
+        let status = call_entry(
             (&mut call as *mut CandidateCall<'_, F, T>) as i64,
             check_candidate::<F, T> as *const () as i64,
         );
@@ -1420,9 +1638,7 @@ impl AcAssetGuest {
             }),
         };
         if result.is_err() {
-            host.admitted = admitted;
-            host.scene_identities = identities;
-            host.retained = retained;
+            host.restore(previous);
         }
         result
     }

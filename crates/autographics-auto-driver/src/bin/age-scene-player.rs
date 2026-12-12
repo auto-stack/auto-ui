@@ -3,20 +3,21 @@ use std::path::PathBuf;
 
 use ace_av::age_package::{EffectsCommand, PhysicsCommand};
 use agp::host::surface_runtime::SurfaceRuntime;
+use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
 #[cfg(windows)]
-use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
-use agp::render3d::camera_controls::CameraControlInput;
-use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PointerPhase3d};
-use glam::Vec2;
+use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile};
+use autographics_auto_driver::lighting_env_scene::{
+    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
+};
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
 #[cfg(windows)]
 use autographics_auto_driver::scene_asset::SceneAssetProfile;
 use autographics_auto_driver::scene_asset::{PreparedSceneAsset, SceneAssetSession};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
 
@@ -64,7 +65,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\neffects actions: --effects-command JSON --effects-json PATH --send Restart";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics|--particles-skinning|--wave2] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart\nwave2 projectile action: --launch-projectile BODY,SPEED\neffects actions: --effects-command JSON --effects-json PATH --send Restart";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -75,8 +76,13 @@ fn run() -> Result<(), String> {
     let postfx = options.first().is_some_and(|arg| arg == "--postfx");
     let interaction = options.first().is_some_and(|arg| arg == "--interaction-camera");
     let physics = options.first().is_some_and(|arg| arg == "--physics");
-    let effects = options.first().is_some_and(|arg| arg == "--particles-skinning");
-    let options = &options[usize::from(pbr || clips || instancing || lighting_env || postfx || interaction || physics || effects)..];
+    let effects = options
+        .first()
+        .is_some_and(|arg| arg == "--particles-skinning");
+    let wave2 = options.first().is_some_and(|arg| arg == "--wave2");
+    let wave2_profile = interaction || physics || effects || wave2;
+    let options = &options
+        [usize::from(pbr || clips || instancing || lighting_env || postfx || wave2_profile)..];
     enum BackendInput {
         Ac { prebuilt: bool, directory: PathBuf },
         A2r { prebuilt: bool, directory: PathBuf },
@@ -104,15 +110,6 @@ fn run() -> Result<(), String> {
         }
         _ => (None, options),
     };
-    if interaction && backend_input.is_some() {
-        return Err("age3d.interaction-camera.v1: requires AV".into());
-    }
-    if physics && backend_input.is_some() {
-        return Err("age3d.physics-rapier3d.v1: requires AV".into());
-    }
-    if effects && backend_input.is_some() {
-        return Err("age3d.particles-skinning.v1: requires AV".into());
-    }
     enum Action<'a> {
         Send(&'a str),
         Tick(f32),
@@ -125,6 +122,7 @@ fn run() -> Result<(), String> {
         Resize([f32; 2]),
         Scale(f32),
         Physics(PhysicsCommand),
+        LaunchProjectile(&'a str, f32),
         Effects(EffectsCommand),
     }
     let mut actions = Vec::new();
@@ -146,7 +144,9 @@ fn run() -> Result<(), String> {
                     .ok_or("scene action argument must be UTF-8")?;
                 actions.push(Action::Send(value));
             }
-            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env || postfx || interaction || physics || effects => {
+            Some(name @ ("--tick" | "--step"))
+                if clips || instancing || lighting_env || postfx || wave2_profile =>
+            {
                 let value = value
                     .to_str()
                     .ok_or("scene action argument must be UTF-8")?;
@@ -162,20 +162,33 @@ fn run() -> Result<(), String> {
                     Action::Step(seconds)
                 });
             }
-            Some("--physics-json") if physics => physics_json = Some(PathBuf::from(value)),
-            Some("--physics-command") if physics => {
-                let raw = value.to_str().ok_or("physics.command: argument must be UTF-8")?;
-                let command = serde_json::from_str(raw).map_err(|error| format!("physics.command: {error}"))?;
+            Some("--physics-json") if physics || wave2 => physics_json = Some(PathBuf::from(value)),
+            Some("--physics-command") if physics || wave2 => {
+                let raw = value
+                    .to_str()
+                    .ok_or("physics.command: argument must be UTF-8")?;
+                let command = serde_json::from_str(raw)
+                    .map_err(|error| format!("physics.command: {error}"))?;
                 actions.push(Action::Physics(command));
             }
-            Some("--effects-json") if effects => effects_json = Some(PathBuf::from(value)),
-            Some("--effects-command") if effects => {
-                let raw = value.to_str().ok_or("effects.command: argument must be UTF-8")?;
-                let command = serde_json::from_str(raw).map_err(|error| format!("effects.command: {error}"))?;
+            Some("--launch-projectile") if wave2 => {
+                let raw = value.to_str().ok_or("projectile argument must be UTF-8")?;
+                let (body, speed) = raw.split_once(',').ok_or("projectile requires BODY,SPEED")?;
+                actions.push(Action::LaunchProjectile(body, parse_finite(speed)?));
+            }
+            Some("--effects-json") if effects || wave2 => effects_json = Some(PathBuf::from(value)),
+            Some("--effects-command") if effects || wave2 => {
+                let raw = value
+                    .to_str()
+                    .ok_or("effects.command: argument must be UTF-8")?;
+                let command = serde_json::from_str(raw)
+                    .map_err(|error| format!("effects.command: {error}"))?;
                 actions.push(Action::Effects(command));
             }
-            Some("--interaction-json") if interaction || physics || effects => interaction_json = Some(PathBuf::from(value)),
-            Some(flag) if interaction || physics || effects => {
+            Some("--interaction-json") if wave2_profile => {
+                interaction_json = Some(PathBuf::from(value))
+            }
+            Some(flag) if wave2_profile => {
                 let raw = value.to_str().ok_or("interaction action must be UTF-8")?;
                 let action = match flag {
                     "--pointer-move" => Action::Pointer(PointerPhase3d::Move, parse_pair(raw)?),
@@ -208,13 +221,13 @@ fn run() -> Result<(), String> {
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
 
-    if postfx || lighting_env || interaction || physics || effects {
+    if postfx || lighting_env || wave2_profile {
         #[cfg(not(windows))]
         if backend_input.is_some() {
             return Err("the AC/A2R scene player requires Windows x64".into());
         }
         let modules = load_instancing_modules(&project)?;
-        let tex_root = if postfx || interaction || physics || effects {
+        let tex_root = if postfx || wave2_profile {
             Some(
                 if project.file_name().and_then(|s| s.to_str()) == Some("src")
                     && !project.join("textures").is_dir()
@@ -230,11 +243,61 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if physics { "physics" } else if effects { "particles-skinning" } else if interaction { "interaction-camera" } else if postfx { "postfx" } else { "lighting-env" };
+        let label = if wave2 {
+            "wave2"
+        } else if physics {
+            "physics"
+        } else if effects {
+            "particles-skinning"
+        } else if interaction {
+            "interaction-camera"
+        } else if postfx {
+            "postfx"
+        } else {
+            "lighting-env"
+        };
         let pixels = [480.0, 320.0];
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
         let prepared = match (&backend_input, postfx) {
+            (Some(module), _) if wave2_profile => {
+                let profile = if interaction {
+                    Wave2SceneProfile::InteractionCamera
+                } else if physics {
+                    Wave2SceneProfile::Physics
+                } else if effects {
+                    Wave2SceneProfile::Effects
+                } else {
+                    Wave2SceneProfile::Unified
+                };
+                let module = match module {
+                    BackendInput::Ac {
+                        directory,
+                        prebuilt,
+                    } => Wave2Module::Ac {
+                        directory,
+                        prebuilt: *prebuilt,
+                        profile,
+                    },
+                    BackendInput::A2r {
+                        directory,
+                        prebuilt,
+                    } => Wave2Module::A2r {
+                        directory,
+                        prebuilt: *prebuilt,
+                        profile,
+                    },
+                };
+                Some(PreparedLightingEnv::prepare_wave2_module(
+                    &modules,
+                    "main",
+                    tex_root.clone().unwrap_or_else(|| project.clone()),
+                    module,
+                    pixels,
+                    DEFAULT_EYE,
+                    default_vp,
+                )?)
+            }
             (
                 Some(BackendInput::Ac {
                     prebuilt: true,
@@ -358,6 +421,15 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let mut scene = match prepared {
             Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if wave2 => PreparedLightingEnv::prepare_wave2(
+                &modules,
+                "main",
+                tex_root.unwrap_or_else(|| project.clone()),
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?
+            .mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
             None if physics => LightingEnvSession::mount_physics(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -389,7 +461,17 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if physics {
+        let mut scene = if wave2 {
+            PreparedLightingEnv::prepare_wave2(
+                &modules,
+                "main",
+                tex_root.unwrap_or_else(|| project.clone()),
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?
+            .mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?
+        } else if physics {
             LightingEnvSession::mount_physics(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -428,12 +510,25 @@ fn run() -> Result<(), String> {
         let module_sha = scene.module_sha256().map(str::to_owned);
         let mut input = CameraControlInput::default();
         let mut scale = 1.0;
+        let mut physics_keys = None;
         let mut picks = Vec::new();
         for action in actions {
             match action {
                 Action::Send(message) => scene.send(&mut runtime, message)?,
                 Action::Tick(seconds) | Action::Step(seconds) => {
-                    scene.step_camera(&mut runtime, seconds, input)?;
+                    if let Some(keys) = physics_keys.filter(|_| scene.has_physics()) {
+                        let camera = if scene.camera_controls().is_some() {
+                            CameraControlInput {
+                                movement: Vec3::ZERO,
+                                ..input
+                            }
+                        } else {
+                            CameraControlInput::default()
+                        };
+                        scene.step_physics_input(&mut runtime, seconds, camera, keys)?;
+                    } else {
+                        scene.step_camera(&mut runtime, seconds, input)?;
+                    }
                     input.look = Vec2::ZERO;
                     input.wheel = 0.0;
                 }
@@ -446,11 +541,19 @@ fn run() -> Result<(), String> {
                         - f32::from(u8::from(keys.contains(negative)));
                     input.movement = Vec3::new(axis('d', 'a'), axis('r', 'c'), axis('w', 's'));
                     input.roll = axis('e', 'q');
+                    if wave2 {
+                        physics_keys = Some(PhysicsInput {
+                            forward: input.movement.z,
+                            strafe: input.movement.x,
+                            ..Default::default()
+                        });
+                    }
                 }
                 Action::Lock(locked) => input.pointer_locked = locked,
                 Action::Resize(size) => scene.resize(&mut runtime, size)?,
                 Action::Scale(factor) => scale = factor,
                 Action::Physics(command) => scene.physics_command(&mut runtime, command)?,
+                Action::LaunchProjectile(body, speed) => scene.launch_projectile(&mut runtime, body, speed)?,
                 Action::Effects(command) => scene.effects_command(&mut runtime, &command)?,
             }
         }

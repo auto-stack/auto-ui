@@ -166,6 +166,22 @@ impl ParticleEmitter {
         self.playing = playing;
     }
 
+    pub fn set_position(&mut self, position: Vec3) -> Result<(), LightingEnvError> {
+        if !position.is_finite() {
+            return Err(LightingEnvError::Invalid("particles.position: expected finite coordinates"));
+        }
+        self.spec.position = position;
+        Ok(())
+    }
+
+    pub fn burst_at(&mut self, count: u32, position: Vec3) -> Result<(), LightingEnvError> {
+        let previous = self.spec.position;
+        self.set_position(position)?;
+        let result = self.burst(count);
+        self.spec.position = previous;
+        result
+    }
+
     pub fn burst(&mut self, count: u32) -> Result<(), LightingEnvError> {
         let count = u64::from(count);
         if count > self.spec.max_particles as u64 {

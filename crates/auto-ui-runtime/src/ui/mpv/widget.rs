@@ -801,6 +801,12 @@ mod tests {
         RUNTIMES.with(|runtimes| runtimes.borrow().contains_key(&id))
     }
 
+    fn drop_state(id: u64) {
+        let mut state = VideoWidgetState::default();
+        state.id = id;
+        drop(state);
+    }
+
     /// PLAN-115（V-03 "会话退出后释放播放资源"）：`RUNTIMES` 原先没有任何释放路径。
     /// 控件树状态被丢弃（卸载/会话关闭）时，不再被任何活动状态引用的非稳定键运行时
     /// 必须移除（引擎随之析构）。
@@ -819,18 +825,18 @@ mod tests {
         assert!(runtime_exists(7_001) && runtime_exists(7_002));
 
         // 仍被另一个活动状态引用：保留。
-        drop(VideoWidgetState { id: 1, ..Default::default() });
+        drop_state(1);
         assert!(runtime_exists(7_001), "a runtime still referenced by a live state must survive");
 
         // 最后一个引用解除：移除。
-        drop(VideoWidgetState { id: 2, ..Default::default() });
+        drop_state(2);
         assert!(!runtime_exists(7_001), "the last dropped state must release the runtime");
 
         // 从未登记过的状态：不影响任何运行时。
-        drop(VideoWidgetState { id: 99, ..Default::default() });
+        drop_state(99);
         assert!(runtime_exists(7_002));
 
-        drop(VideoWidgetState { id: 3, ..Default::default() });
+        drop_state(3);
         assert!(!runtime_exists(7_002));
     }
 
@@ -843,7 +849,7 @@ mod tests {
             runtimes.borrow_mut().insert(8_001, runtime_without_engine());
         });
         bind_state(11, 8_001, true);
-        drop(VideoWidgetState { id: 11, ..Default::default() });
+        drop_state(11);
         assert!(runtime_exists(8_001), "a stable-key runtime is shared across mounts");
     }
 }

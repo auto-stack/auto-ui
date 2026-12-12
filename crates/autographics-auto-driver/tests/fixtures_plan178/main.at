@@ -1,0 +1,173 @@
+use std.age_math3d.Mat4
+use std.age_math3d.Vec3
+use resources: rig
+
+fn target_transform(i int, t float) Mat4 {
+    return math3d.mat4_from_trs(math3d.vec3(i as float * 2.5, 0.0, 0.0), math3d.quat_identity(), math3d.vec3_one())
+}
+
+fn near(actual float, expected float) bool {
+    return actual - expected < 0.000002 && expected - actual < 0.000002
+}
+
+node ParityWorld {
+    msg { RaycastDown(bool, str, int, Vec3, Vec3, float), TriggerEnter(str, int, str, int), EmitBurst(str, int), BadCamera, AddState, PoisonState, CheckState, ShowTicks }
+    model {
+        var red float = 0.10
+        var green float = 0.10
+        var model_height float = 0.55
+        var distance float = 6.0
+        var ticks int = 0
+        var values []int = []
+        var label str = "initial"
+    }
+    on {
+        .RaycastDown(hit bool, id str, index int, point Vec3, normal Vec3, range float) -> {
+            if hit && id == "target" && index == 0 && point.z > 0.49 && normal.z > 0.99 && range > 5.49 {
+                let damped = math3d.damp(2.0, 9.0, 0.8, 0.3)
+                let noise = math3d.fbm2(-1.25, 0.875, 23i64, 3)
+                if near(damped, 3.493604973) && near(noise, 0.329975011) && math3d.hash_u32(23i64, -91i64, 91i64, 17i64) == 399624932i64 {
+                    .red = math3d.smoothstep(0.0, 1.0, 0.5)
+                }
+            }
+        }
+        .TriggerEnter(sensor str, sensor_index int, body str, body_index int) -> {
+            if sensor == "gate" && sensor_index == -1 && body == "box_body" && body_index == -1 {
+                .green = 0.80
+            }
+        }
+        .EmitBurst(id str, count int) -> {
+            if id == "sparks" && count == 3 { .model_height = 0.80 }
+        }
+        .BadCamera -> { .distance = -4.0 }
+        Life.Tick -> { .ticks = .ticks + 1 }
+        .AddState -> {
+            .values.push(17)
+            if .values.len() == 1 { .label = "saved" }
+        }
+        .PoisonState -> {
+            .values.push(91)
+            .label = "rejected"
+        }
+        .CheckState -> {
+            if .values.len() == 513 && .values[512] == 17 && .label == "saved" {
+                .red = 0.75
+            }
+        }
+        .ShowTicks -> {
+            .red = .ticks as float * 0.25
+        }
+    }
+    view-3d {
+        cameraController3d orbit {
+            mode: "orbit"
+            distance: .distance
+            damping: 0.0
+        }
+        hemisphereLight ambient { energy: 1.4 }
+        primitive3d indicator {
+            kind: "box"
+            width: 0.3
+            height: 0.3
+            depth: 0.3
+            position: (0.0, 0.95, 0.0)
+            color: (.red, .green, .model_height)
+        }
+        instancedMesh target {
+            kind: "box"
+            count: 2
+            transform: target_transform
+            pickable: true
+        }
+        primitive3d falling {
+            kind: "box"
+            width: 0.5
+            height: 0.5
+            depth: 0.5
+            position: (-1.5, 2.5, 0.0)
+            color: (0.55, 0.16, 0.45)
+        }
+        primitive3d floor_mesh {
+            kind: "box"
+            width: 10.0
+            height: 0.4
+            depth: 10.0
+            position: (0.0, -1.2, 0.0)
+        }
+        primitive3d gate_mesh {
+            kind: "box"
+            width: 0.15
+            height: 0.15
+            depth: 0.15
+            position: (-1.5, 1.25, 0.0)
+        }
+        primitive3d walker_mesh {
+            kind: "capsule"
+            radius: 0.3
+            height: 0.8
+            position: (1.45, -0.26, 0.0)
+        }
+        physicsWorld3d world { max_substeps: 8 }
+        rigidBody3d box_body {
+            target_node: "falling"
+            body_type: "dynamic"
+        }
+        rigidBody3d floor {
+            target_node: "floor_mesh"
+            body_type: "fixed"
+        }
+        rigidBody3d gate {
+            target_node: "gate_mesh"
+            body_type: "fixed"
+        }
+        rigidBody3d walker {
+            target_node: "walker_mesh"
+            body_type: "kinematic"
+        }
+        collider3d box_shape {
+            body: "box_body"
+            shape: "box"
+            half_extents: (0.25, 0.25, 0.25)
+        }
+        collider3d floor_shape {
+            body: "floor"
+            shape: "box"
+            half_extents: (5.0, 0.2, 5.0)
+        }
+        collider3d gate_shape {
+            body: "gate"
+            shape: "box"
+            half_extents: (0.5, 0.1, 0.5)
+            is_sensor: true
+        }
+        collider3d walker_shape {
+            body: "walker"
+            shape: "capsule"
+            half_height: 0.4
+            radius: 0.3
+        }
+        characterController3d character {
+            body: "walker"
+            half_height: 0.4
+            radius: 0.3
+        }
+        model3d actor {
+            model: rig
+            deform: true
+            position: (0.8, .model_height, -0.3)
+            clip: "Idle"
+            blend_to: "Reach"
+            blend_weight: 0.25
+            looping: false
+        }
+        particleEmitter3d sparks {
+            position: (-0.8, 0.6, 0.7)
+            max_particles: 16
+            lifetime_min: 2.0
+            size_start: 0.12
+            color_start: (1.0, 0.5, 0.1)
+            albedo_map: "spark.png"
+            seed: 31
+        }
+    }
+}

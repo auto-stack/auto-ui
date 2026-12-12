@@ -583,6 +583,7 @@ pub struct InstancedLitBatch {
     pub transparent: bool,
     pub blending: BlendMode,
     pub maps: MaterialMaps,
+    view_space: bool,
     billboards: bool,
     deformation: Option<DeformDraw>,
 }
@@ -604,6 +605,7 @@ impl InstancedLitBatch {
             transparent: false,
             blending: BlendMode::Opaque,
             maps: MaterialMaps::default(),
+            view_space: false,
             billboards: false,
             deformation: None,
         })
@@ -627,6 +629,11 @@ impl InstancedLitBatch {
 
     pub(super) fn with_billboards(mut self) -> Self {
         self.billboards = true;
+        self
+    }
+
+    pub fn with_view_space(mut self, view_space: bool) -> Self {
+        self.view_space = view_space;
         self
     }
 
@@ -1400,6 +1407,7 @@ impl LightingEnvGpu {
         let use_w13 = frame.postfx.is_some()
             || frame.batches.iter().any(|b| {
                 b.transparent
+                    || b.view_space
                     || b.blending != BlendMode::Opaque
                     || !b.maps.is_empty()
                     || b.items.iter().any(|it| (it.normal_scale - 1.0).abs() > 1e-6)
@@ -1613,20 +1621,32 @@ impl LightingEnvGpu {
             label: Some("agp3d lighting env w13 frame"),
         });
         let mut draw_calls = 0u32;
-        {
+        let has_view_space = frame.batches.iter().any(|batch| batch.view_space);
+        for is_view_pass in [false, true] {
+            if is_view_pass && !has_view_space {
+                break;
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("agp3d lighting env w13 pass"),
+                label: Some(if is_view_pass {
+                    "agp3d camera-space pass"
+                } else {
+                    "agp3d lighting env w13 pass"
+                }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: scene_target_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear[0] as f64,
-                            g: clear[1] as f64,
-                            b: clear[2] as f64,
-                            a: clear[3] as f64,
-                        }),
+                        load: if is_view_pass {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color {
+                                r: clear[0] as f64,
+                                g: clear[1] as f64,
+                                b: clear[2] as f64,
+                                a: clear[3] as f64,
+                            })
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1644,7 +1664,10 @@ impl LightingEnvGpu {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(1, &self.empty_bg, &[]);
 
-            for (b_idx, first, count) in opaque_draws {
+            for (b_idx, first, count) in opaque_draws.iter().copied() {
+                if frame.batches[b_idx].view_space != is_view_pass {
+                    continue;
+                }
                 let (ref bg_key, blend, ds, has_uv) = map_keys[b_idx];
                 if let Some(pipe) = self.maps_pipelines.get(&(hdr, blend as u8, ds, has_uv)) {
                     pass.set_pipeline(pipe);
@@ -1661,7 +1684,7 @@ impl LightingEnvGpu {
                 }
             }
 
-            if frame.sky.is_some() {
+            if !is_view_pass && frame.sky.is_some() {
                 let sky_pipe = if hdr {
                     self.hdr_sky_pipeline.as_ref().unwrap_or(&self.sky_pipeline)
                 } else {
@@ -1676,7 +1699,10 @@ impl LightingEnvGpu {
                 pass.set_bind_group(1, &self.empty_bg, &[]);
             }
 
-            for (b_idx, first, count) in trans_draws {
+            for (b_idx, first, count) in trans_draws.iter().copied() {
+                if frame.batches[b_idx].view_space != is_view_pass {
+                    continue;
+                }
                 let (ref bg_key, blend, ds, has_uv) = map_keys[b_idx];
                 if let Some(pipe) = self.maps_pipelines.get(&(hdr, blend as u8, ds, has_uv)) {
                     pass.set_pipeline(pipe);

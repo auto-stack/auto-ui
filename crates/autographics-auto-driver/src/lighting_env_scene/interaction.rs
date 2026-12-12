@@ -10,7 +10,7 @@ use agp::render3d::camera_controls::{
 };
 use agp::render3d::raycast::{PickMesh, RaycastQuery, ScreenRay, Viewport3d};
 use agp::render3d::Camera3d;
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::collections::{btree_map::Entry, BTreeMap};
 
 use super::{LightingEnvSession, ProjectedLightingEnv};
@@ -21,11 +21,7 @@ pub(super) struct InteractionProfile {
 }
 
 impl InteractionProfile {
-    pub(super) fn open(
-        compiled: &AgePackageCompilation,
-        modules: &[(String, String)],
-        capabilities: &[&str],
-    ) -> Result<Self, String> {
+    pub(super) fn component(compiled: &AgePackageCompilation) -> Result<usize, String> {
         let entry = &compiled.description.entry;
         let mut roots = compiled
             .description
@@ -33,12 +29,23 @@ impl InteractionProfile {
             .iter()
             .enumerate()
             .filter(|(_, node)| &node.module == entry && node.exits.contains(&AgeViewExit::View3d));
-        let (component, root) = roots
+        let (component, _) = roots
             .next()
             .ok_or("interaction-camera: entry requires a view-3d node")?;
         if roots.next().is_some() {
             return Err("interaction-camera: entry must name a single view-3d node".into());
         }
+        Ok(component)
+    }
+
+    pub(super) fn open(
+        compiled: &AgePackageCompilation,
+        modules: &[(String, String)],
+        capabilities: &[&str],
+    ) -> Result<Self, String> {
+        let component = Self::component(compiled)?;
+        let entry = &compiled.description.entry;
+        let root = &compiled.description.components[component];
         let file_backed_scene = root
             .scene
             .iter()
@@ -108,10 +115,32 @@ impl PointerPhase3d {
 }
 
 impl ProjectedLightingEnv {
+    pub(super) fn camera_to_world(&self) -> Mat4 {
+        let forward = (self.camera.target - self.camera.eye).normalize();
+        let right = forward.cross(self.camera.up).normalize();
+        let up = right.cross(forward);
+        Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            (-forward).extend(0.0),
+            self.camera.eye.extend(1.0),
+        )
+    }
+
+    pub(super) fn place_view_space(&mut self) {
+        if self.view_space.is_empty() {
+            return;
+        }
+        let camera_to_world = self.camera_to_world();
+        for &(index, local) in &self.view_space {
+            self.frame.batches[index].items[0].model = camera_to_world * local;
+        }
+    }
+
     pub(super) fn advance_camera(
         &mut self,
         previous: &Self,
-        input: CameraControlInput,
+        mut input: CameraControlInput,
         dt: f32,
     ) -> Result<(), String> {
         let Some(controller) = &mut self.controller else {
@@ -121,14 +150,24 @@ impl ProjectedLightingEnv {
             return Ok(());
         };
         let config = controller.config();
+        let first_person_body =
+            config.mode == CameraMode::FirstPerson && self.physics_camera_attached;
         if let Some(old) = &previous.controller {
             let mut old_config = old.config();
-            if matches!(config.mode, CameraMode::Orbit | CameraMode::Follow) {
+            if first_person_body || matches!(config.mode, CameraMode::Orbit | CameraMode::Follow) {
                 old_config.target = config.target;
             }
             if old_config == config {
                 *controller = old.clone();
             }
+        }
+        if first_person_body {
+            // Rapier owns translation, while the controller retains mouse look.
+            controller.attach_eye(self.camera_target);
+            input.movement = Vec3::ZERO;
+        }
+        if let Some((yaw, bank)) = self.physics_camera_heading {
+            controller.track_heading(yaw, bank);
         }
         self.camera = controller
             .step(input, self.camera_target, dt, self.camera.projection)
@@ -136,6 +175,7 @@ impl ProjectedLightingEnv {
         self.view_proj = self.camera.view_proj();
         self.frame.eye_pos = self.camera.eye;
         self.frame.camera_vp = Some(self.view_proj);
+        self.place_view_space();
         Ok(())
     }
 }
@@ -226,6 +266,24 @@ impl LightingEnvSession {
             .iter()
             .any(|message| message == phase.message())
         {
+            if self.wave2.is_some() {
+                let args = ace_core::source::age_package::w2::raycast_args(
+                    hit.hit,
+                    &hit.node_id,
+                    hit.instance_id.map_or(-1, |id| id as i32),
+                    hit.point,
+                    hit.normal,
+                    hit.distance,
+                );
+                self.step_wave2(
+                    runtime,
+                    super::wave2::Wave2Input {
+                        pointer: Some((phase.message(), &args)),
+                        ..Default::default()
+                    },
+                )?;
+                return Ok(hit);
+            }
             self.dispatch_interaction(runtime, 0.0, |events, limits| {
                 events.pick(
                     phase.message(),

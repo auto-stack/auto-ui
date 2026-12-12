@@ -46,6 +46,17 @@ const EFFECTS_CAPABILITIES: &[&str] = &[
     CAP_AGE3D_PARTICLES_SKINNING,
 ];
 
+pub(crate) const WAVE2_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+    CAP_AGE3D_RAPIER_PHYSICS,
+    CAP_AGE3D_PARTICLES_SKINNING,
+];
+
 /// 一个已打开（已受检）的 AGE Session。
 pub struct AgeSession {
     compiled: AgePackageCompilation,
@@ -224,6 +235,13 @@ impl AgeSession {
         entry: &str,
     ) -> Result<Self, Vec<String>> {
         Self::open_module_set(modules, entry, 1, Vec::new(), EFFECTS_CAPABILITIES)
+    }
+
+    pub fn open_wave2_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), WAVE2_CAPABILITIES)
     }
 
     pub fn scene_capabilities(&self) -> &'static [&'static str] {

@@ -1,6 +1,6 @@
-//! Interactive desktop 3D game window and composited HUD player for AGE Wave 1 scenes.
+//! Interactive desktop 3D game window and composited HUD player for AGE scenes.
 //!
-//! Renders `--postfx`, `--lighting-env`, or `--instancing` Auto 3D projects into a live
+//! Renders Auto 3D projects into a live
 //! resizable `winit` desktop window over `SurfaceRuntime` + `WindowTarget` + `IcedSurface`
 //! (transparent HUD composited via `PortalQuadPipeline`), and also supports headless
 //! `--smoke-frames` verification without claiming OS window focus.
@@ -22,8 +22,10 @@ use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
 use agp::renderer::target::OffscreenTarget;
 use agp::renderer::{GpuDevice, WindowTarget};
 #[cfg(windows)]
-use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
-use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PhysicsInput, PointerPhase3d};
+use autographics_auto_driver::lighting_env_scene::{Wave2Module, Wave2SceneProfile};
+use autographics_auto_driver::lighting_env_scene::{
+    LightingEnvSession, PhysicsInput, PointerPhase3d, PreparedLightingEnv,
+};
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
@@ -38,6 +40,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+#[path = "age_3d_window/audio.rs"]
+mod audio;
+use audio::{SceneAudio, SceneAudioManifest};
+
 const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
@@ -50,11 +56,15 @@ enum SceneProfile {
     InteractionCamera,
     Physics,
     Effects,
+    Wave2,
 }
 
 impl SceneProfile {
     fn uses_interaction(self) -> bool {
-        matches!(self, Self::InteractionCamera | Self::Physics | Self::Effects)
+        matches!(
+            self,
+            Self::InteractionCamera | Self::Physics | Self::Effects | Self::Wave2
+        )
     }
 }
 
@@ -111,6 +121,15 @@ struct GameManifest {
     size: Option<String>,
     title: Option<String>,
     game: Option<String>,
+    projectile: Option<ProjectileManifest>,
+    audio: Option<SceneAudioManifest>,
+}
+
+#[derive(serde::Deserialize)]
+struct ProjectileManifest {
+    body: String,
+    speed: f32,
+    cooldown_seconds: f32,
 }
 
 struct LaunchConfig {
@@ -123,6 +142,8 @@ struct LaunchConfig {
     height: u32,
     title: String,
     game_mode: bool,
+    projectile: Option<ProjectileManifest>,
+    audio: Option<SceneAudioManifest>,
     smoke_frames: Option<u32>,
     smoke_out: Option<PathBuf>,
     smoke_hit: bool,
@@ -668,6 +689,9 @@ struct WindowHost {
     physics_accum: f32,
     last_tick: Instant,
     interaction: Option<WindowInteraction>,
+    projectile: Option<ProjectileManifest>,
+    last_projectile: Option<Instant>,
+    audio: Option<SceneAudio>,
     _temp_guard: TempDirGuard,
 }
 
@@ -681,7 +705,47 @@ struct WindowInteraction {
     jump_pending: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SceneKey {
+    Restart,
+    Burst,
+    Physics,
+}
+
+fn scene_key(code: KeyCode, has_physics: bool, has_effects: bool) -> Option<SceneKey> {
+    use KeyCode::*;
+    match code {
+        KeyR if has_physics || has_effects => Some(SceneKey::Restart),
+        KeyA | KeyD | KeyW | KeyS | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Space
+            if has_physics =>
+        {
+            Some(SceneKey::Physics)
+        }
+        Space if has_effects => Some(SceneKey::Burst),
+        _ => None,
+    }
+}
+
 impl WindowHost {
+    fn launch_projectile(&mut self) {
+        let (Some(projectile), ActiveSession::Lighting(scene)) =
+            (&self.projectile, &mut self.session) else { return; };
+        if self.last_projectile.is_some_and(|fired| {
+            fired.elapsed().as_secs_f32() < projectile.cooldown_seconds
+        }) {
+            return;
+        }
+        match scene.launch_projectile(&mut self.runtime, &projectile.body, projectile.speed) {
+            Ok(()) => {
+                self.last_projectile = Some(Instant::now());
+                if let Some(audio) = &mut self.audio {
+                    audio.fire(true);
+                }
+            }
+            Err(error) => eprintln!("{error}"),
+        }
+    }
+
     fn release_pointer(&mut self) {
         if let Some(pointer) = &mut self.interaction {
             if let Some(window) = &self.window {
@@ -698,8 +762,14 @@ impl WindowHost {
         else { return; };
         let Some(position) = pointer.cursor else { return; };
         let scale = window.scale_factor() as f32;
-        if let Err(error) = scene.pointer_event(&mut self.runtime, phase, position / scale, scale) {
-            eprintln!("{error}");
+        match scene.pointer_event(&mut self.runtime, phase, position / scale, scale) {
+            Ok(_) if matches!(phase, PointerPhase3d::Down) => {
+                if let Some(audio) = &mut self.audio {
+                    audio.fire(false);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("{error}"),
         }
     }
 
@@ -737,6 +807,9 @@ impl WindowHost {
         };
         if let Err(error) = result {
             eprintln!("{error}");
+        }
+        if let (Some(audio), Some(speed)) = (&mut self.audio, scene.vehicle_speed()) {
+            audio.drive(speed);
         }
         pointer.input.look = Vec2::ZERO;
         pointer.input.wheel = 0.0;
@@ -1177,6 +1250,11 @@ impl ApplicationHandler for WindowHost {
                 }
                 self.pick_pointer(if pressed { PointerPhase3d::Down } else { PointerPhase3d::Up });
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.launch_projectile(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if let Some(pointer) = &mut self.interaction {
@@ -1185,48 +1263,47 @@ impl ApplicationHandler for WindowHost {
                             return;
                         }
                         if let ActiveSession::Lighting(scene) = &mut self.session {
-                            if scene.effects_controls().is_some() && matches!(code, KeyCode::Space | KeyCode::KeyR) {
-                                if event.state == ElementState::Pressed && !event.repeat {
-                                    let result = if code == KeyCode::Space {
-                                        scene.burst_first_emitter(&mut self.runtime)
+                            let action = scene_key(
+                                code,
+                                scene.has_physics(),
+                                scene.effects_controls().is_some(),
+                            );
+                            match action {
+                                Some(SceneKey::Physics) => {
+                                    if event.state == ElementState::Pressed {
+                                        pointer.held.insert(code);
+                                        if code == KeyCode::Space && !event.repeat {
+                                            pointer.jump_pending = true;
+                                        }
                                     } else {
-                                        scene.reset_elapsed(&mut self.runtime)
-                                    };
-                                    if let Err(error) = result {
-                                        eprintln!("{error}");
+                                        pointer.held.remove(&code);
                                     }
+                                    return;
                                 }
-                                return;
+                                Some(action @ (SceneKey::Restart | SceneKey::Burst)) => {
+                                    if event.state == ElementState::Pressed && !event.repeat {
+                                        let result = if action == SceneKey::Restart {
+                                            let result = scene.reset_elapsed(&mut self.runtime);
+                                            if result.is_ok() {
+                                                self.last_projectile = None;
+                                            }
+                                            result
+                                        } else {
+                                            scene.burst_first_emitter(&mut self.runtime)
+                                        };
+                                        if let Err(error) = result {
+                                            eprintln!("{error}");
+                                        }
+                                    }
+                                    return;
+                                }
+                                None => {}
                             }
                         }
                         let mode = match &self.session {
                             ActiveSession::Lighting(scene) => scene.camera_controls().map(|control| control.mode),
                             ActiveSession::Procedural(_) => None,
                         };
-                        let physics = matches!(&self.session, ActiveSession::Lighting(scene) if scene.has_physics());
-                        if physics && code == KeyCode::KeyR {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                if let Err(error) = self.session.reset_elapsed(&mut self.runtime) {
-                                    eprintln!("{error}");
-                                }
-                            }
-                            return;
-                        }
-                        if physics && matches!(code,
-                            KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS
-                            | KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown
-                            | KeyCode::Space
-                        ) {
-                            if event.state == ElementState::Pressed {
-                                pointer.held.insert(code);
-                                if code == KeyCode::Space && !event.repeat {
-                                    pointer.jump_pending = true;
-                                }
-                            } else {
-                                pointer.held.remove(&code);
-                            }
-                            return;
-                        }
                         let camera_key = match code {
                             KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS => {
                                 matches!(mode, Some(CameraMode::FirstPerson | CameraMode::Fly))
@@ -1277,6 +1354,29 @@ impl ApplicationHandler for WindowHost {
         event_loop.set_control_flow(ControlFlow::WaitUntil(
             Instant::now() + Duration::from_millis(8),
         ));
+    }
+}
+
+#[cfg(test)]
+mod scene_key_tests {
+    use super::{scene_key, KeyCode, SceneKey};
+
+    #[test]
+    fn combined_scene_reserves_space_for_jump_and_brake() {
+        assert_eq!(
+            scene_key(KeyCode::Space, true, true),
+            Some(SceneKey::Physics)
+        );
+        assert_eq!(
+            scene_key(KeyCode::Space, true, false),
+            Some(SceneKey::Physics)
+        );
+        assert_eq!(
+            scene_key(KeyCode::Space, false, true),
+            Some(SceneKey::Burst)
+        );
+        assert_eq!(scene_key(KeyCode::Space, false, false), None);
+        assert_eq!(scene_key(KeyCode::KeyR, true, true), Some(SceneKey::Restart));
     }
 }
 
@@ -1385,7 +1485,8 @@ fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
         "interaction-camera" => Ok(SceneProfile::InteractionCamera),
         "physics" => Ok(SceneProfile::Physics),
         "particles-skinning" => Ok(SceneProfile::Effects),
-        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning)")),
+        "wave2" => Ok(SceneProfile::Wave2),
+        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics|particles-skinning|wave2)")),
     }
 }
 
@@ -1445,7 +1546,7 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
 
     let has_explicit_project = args
         .first()
@@ -1470,6 +1571,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut height = DEFAULT_HEIGHT;
     let mut title: Option<String> = None;
     let mut game_choice = GameModeChoice::Auto;
+    let mut projectile = None;
+    let mut audio = None;
     let mut smoke_frames: Option<u32> = None;
     let mut smoke_out: Option<PathBuf> = None;
     let mut smoke_hit = false;
@@ -1490,6 +1593,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         if let Some(g) = &mf.game {
             game_choice = parse_game_choice(g)?;
         }
+        projectile = mf.projectile;
+        audio = mf.audio;
     }
 
     let mut i = 0usize;
@@ -1504,6 +1609,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--interaction-camera" => profile = SceneProfile::InteractionCamera,
             "--physics" => profile = SceneProfile::Physics,
             "--particles-skinning" => profile = SceneProfile::Effects,
+            "--wave2" => profile = SceneProfile::Wave2,
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
@@ -1558,6 +1664,14 @@ fn parse_args() -> Result<LaunchConfig, String> {
     if smoke_frames.is_some() != smoke_out.is_some() {
         return Err("--smoke-frames and --smoke-out must be supplied together".into());
     }
+    if let Some(config) = &projectile {
+        if profile != SceneProfile::Wave2 || config.body.is_empty()
+            || !config.speed.is_finite() || config.speed <= 0.0
+            || !config.cooldown_seconds.is_finite() || config.cooldown_seconds <= 0.0
+        {
+            return Err("game.json: projectile requires a Wave 2 body, positive speed and positive cooldown".into());
+        }
+    }
 
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
         BackendKind::Ac
@@ -1583,6 +1697,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         height,
         title,
         game_mode,
+        projectile,
+        audio,
         smoke_frames,
         smoke_out,
         smoke_hit,
@@ -1614,32 +1730,102 @@ fn mount_session(
     let mut guard = TempDirGuard(None);
 
     let session = match cfg.profile {
-        SceneProfile::Physics => {
+        SceneProfile::Physics
+        | SceneProfile::Effects
+        | SceneProfile::InteractionCamera
+        | SceneProfile::Wave2 => {
+            let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
+            #[cfg(windows)]
             if cfg.backend != BackendKind::Av {
-                return Err("age3d.physics-rapier3d.v1: requires AV".into());
+                let (name, prebuilt_dir) = match cfg.backend {
+                    BackendKind::Ac => ("ac", &cfg.ac_load),
+                    BackendKind::A2r => ("a2r", &cfg.a2r_load),
+                    BackendKind::Av => unreachable!("selected a native backend"),
+                };
+                let src = match prebuilt_dir {
+                    Some(dir) => PrebuiltSource::LoadDir(dir.clone()),
+                    None => {
+                        let dir = temp_module_dir(name);
+                        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                        PrebuiltSource::TempPrepare(dir)
+                    }
+                };
+                guard.0 = Some(src);
+                let src = guard.0.as_ref().expect("assigned native module source");
+                let directory = src.path();
+                let prebuilt = src.is_load();
+                let profile = match cfg.profile {
+                    SceneProfile::Physics => Wave2SceneProfile::Physics,
+                    SceneProfile::Effects => Wave2SceneProfile::Effects,
+                    SceneProfile::InteractionCamera => Wave2SceneProfile::InteractionCamera,
+                    SceneProfile::Wave2 => Wave2SceneProfile::Unified,
+                    _ => unreachable!("selected a Wave 2 profile"),
+                };
+                let module = match cfg.backend {
+                    BackendKind::Ac => Wave2Module::Ac {
+                        directory,
+                        prebuilt,
+                        profile,
+                    },
+                    BackendKind::A2r => Wave2Module::A2r {
+                        directory,
+                        prebuilt,
+                        profile,
+                    },
+                    BackendKind::Av => unreachable!("selected a native backend"),
+                };
+                let prepared = PreparedLightingEnv::prepare_wave2_module(
+                    &modules,
+                    "main",
+                    tex_root,
+                    module,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?;
+                let scene = prepared.mount(runtime, pixels, DEFAULT_EYE, vp)?;
+                return Ok((ActiveSession::Lighting(scene), guard));
             }
-            ActiveSession::Lighting(LightingEnvSession::mount_physics(
-                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
-                pixels, DEFAULT_EYE, vp,
-            )?)
-        }
-        SceneProfile::Effects => {
-            if cfg.backend != BackendKind::Av {
-                return Err("age3d.particles-skinning.v1: requires AV".into());
-            }
-            ActiveSession::Lighting(LightingEnvSession::mount_effects(
-                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
-                pixels, DEFAULT_EYE, vp,
-            )?)
-        }
-        SceneProfile::InteractionCamera => {
-            if cfg.backend != BackendKind::Av {
-                return Err("age3d.interaction-camera.v1: requires AV".into());
-            }
-            ActiveSession::Lighting(LightingEnvSession::mount_interaction_camera(
-                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
-                pixels, DEFAULT_EYE, vp,
-            )?)
+            let scene = match cfg.profile {
+                SceneProfile::Physics => LightingEnvSession::mount_physics(
+                    runtime,
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?,
+                SceneProfile::Effects => LightingEnvSession::mount_effects(
+                    runtime,
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?,
+                SceneProfile::InteractionCamera => LightingEnvSession::mount_interaction_camera(
+                    runtime,
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?,
+                SceneProfile::Wave2 => PreparedLightingEnv::prepare_wave2(
+                    &modules,
+                    "main",
+                    tex_root,
+                    pixels,
+                    DEFAULT_EYE,
+                    vp,
+                )?
+                .mount(runtime, pixels, DEFAULT_EYE, vp)?,
+                _ => unreachable!("selected an interaction profile"),
+            };
+            ActiveSession::Lighting(scene)
         }
         SceneProfile::PostFx | SceneProfile::LightingEnv => {
             let is_postfx = cfg.profile == SceneProfile::PostFx;
@@ -1891,7 +2077,7 @@ fn run_smoke(
         "hud_active": true,
         "sha256": sha256,
     });
-    if cfg.profile == SceneProfile::Effects {
+    if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2) {
         report["active_particles"] = stats.active_particles.into();
     }
     println!("{report}");
@@ -1914,6 +2100,11 @@ fn run() -> Result<(), String> {
         hud.interaction_controls = Some(session.interaction_controls());
     }
 
+    let scene_audio = if let Some(audio) = &cfg.audio {
+        SceneAudio::load(&cfg.project, audio)?
+    } else {
+        None
+    };
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
     let mut host = WindowHost {
         title: cfg.title,
@@ -1933,6 +2124,9 @@ fn run() -> Result<(), String> {
         physics_accum: 0.0,
         last_tick: Instant::now(),
         interaction: cfg.profile.uses_interaction().then(WindowInteraction::default),
+        projectile: cfg.projectile,
+        last_projectile: None,
+        audio: scene_audio,
         _temp_guard: temp_guard,
     };
     event_loop.run_app(&mut host).map_err(|error| error.to_string())

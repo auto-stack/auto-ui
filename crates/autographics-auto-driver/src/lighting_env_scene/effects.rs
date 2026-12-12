@@ -6,13 +6,16 @@ use std::sync::Arc;
 
 use ace_av::age_package::{
     DeformModel, EffectsCommand, ExecLimits, InteractionEventSession, ObservedEffectsScene,
-    ObservedInteractionModel3d, ParticleBlending, ParticleShape,
+    ObservedInteractionModel3d, ParticleBlending, ParticleBurstBinding, ParticleBurstEvent,
+    ParticleShape,
 };
+use ace_core::source::age_package::w2::SceneEventArg;
 use ace_core::source::age_resources::CAP_AGE3D_PARTICLES_SKINNING;
 use agp::assets::glb::MAX_MORPH_TARGETS;
 use agp::assets::node_animation::deformation::{DeformPhase, DeformPose};
 use agp::assets::ModelData;
 use agp::host::surface_runtime::SurfaceRuntime;
+use agp::physics3d::{PhysicsEvent, PhysicsEventKind};
 use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::lighting_env::{
     BlendMode, InstancedLitBatch, InstancedLitItem, MaterialImage, MaterialMaps,
@@ -41,6 +44,31 @@ pub(super) struct EffectsProjection {
 struct Emitter {
     state: ParticleEmitter,
     maps: MaterialMaps,
+    offset: Vec3,
+    anchor: EmitterAnchor,
+    event_burst: Option<ParticleBurstBinding>,
+}
+
+#[derive(Clone)]
+enum EmitterAnchor {
+    World,
+    Camera,
+    Visual(String),
+}
+
+impl EmitterAnchor {
+    fn position(&self, projected: &ProjectedLightingEnv, offset: Vec3) -> Result<Vec3, String> {
+        match self {
+            Self::World => Ok(offset),
+            Self::Camera => Ok(projected.camera_to_world().transform_point3(offset)),
+            Self::Visual(name) => projected
+                .physics_visuals
+                .get(name)
+                .and_then(|row| row.mounted_pose(projected))
+                .map(|pose| pose.transform_point3(offset))
+                .ok_or_else(|| format!("particles.target: unresolved physics visual {name:?}")),
+        }
+    }
 }
 
 struct ModelFile {
@@ -122,6 +150,14 @@ impl EffectsScene {
             .transpose()?;
         let mut emitters = BTreeMap::new();
         for (name, config) in &description.emitters {
+            let offset = Vec3::from_array(config.position);
+            let anchor = if config.view_space {
+                EmitterAnchor::Camera
+            } else if let Some(name) = &config.target_node {
+                EmitterAnchor::Visual(name.clone())
+            } else {
+                EmitterAnchor::World
+            };
             let shape = match config.shape {
                 ParticleShape::Point => EmitShape::Point,
                 ParticleShape::Sphere(radius) => EmitShape::Sphere { radius },
@@ -134,7 +170,7 @@ impl EffectsScene {
                 ParticleBlending::Additive => ParticleBlend::Additive,
             };
             let state = ParticleEmitter::new(EmitterSpec {
-                position: Vec3::from_array(config.position),
+                position: anchor.position(projected, offset)?,
                 shape,
                 rate: config.rate,
                 burst_count: config.burst,
@@ -155,7 +191,13 @@ impl EffectsScene {
             let maps =
                 project_material_maps(root, config.albedo_map.as_deref(), None, None, None, None)
                     .map_err(|error| format!("particles.texture {name:?}: {error}"))?;
-            emitters.insert(name.clone(), Emitter { state, maps });
+            emitters.insert(name.clone(), Emitter {
+                state,
+                maps,
+                offset,
+                anchor,
+                event_burst: config.event_burst.clone(),
+            });
         }
         let descriptors = projected
             .effect_projection
@@ -234,6 +276,12 @@ impl EffectsScene {
         };
         scene.synchronize(projected)?;
         Ok(scene)
+    }
+
+    pub(super) fn emitter_texture_digests(&self) -> BTreeMap<String, String> {
+        self.emitters.iter().filter_map(|(id, emitter)| {
+            emitter.maps.albedo.as_ref().map(|image| (id.clone(), image.sha256.clone()))
+        }).collect()
     }
 
     pub(super) fn synchronize(&self, projected: &mut ProjectedLightingEnv) -> Result<(), String> {
@@ -338,7 +386,66 @@ impl EffectsScene {
         Ok(())
     }
 
-    fn advance(&mut self, seconds: f32) -> Result<(), String> {
+    pub(super) fn place_emitters(&mut self, projected: &ProjectedLightingEnv) -> Result<(), String> {
+        for emitter in self.emitters.values_mut() {
+            if !matches!(emitter.anchor, EmitterAnchor::World) {
+                emitter.state.set_position(emitter.anchor.position(projected, emitter.offset)?)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn burst_event(
+        &mut self,
+        event: ParticleBurstEvent,
+        sources: &[&str],
+        point: Option<Vec3>,
+    ) -> Result<(), String> {
+        for emitter in self.emitters.values_mut() {
+            let Some(binding) = &emitter.event_burst else { continue };
+            if binding.event != event
+                || binding.source.as_deref().is_some_and(|name| !sources.contains(&name))
+            {
+                continue;
+            }
+            let result = if let Some(point) = point {
+                emitter.state.burst_at(binding.count, point + emitter.offset)
+            } else {
+                emitter.state.burst(binding.count)
+            };
+            result.map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn pointer_burst(&mut self, args: &[SceneEventArg<'_>]) -> Result<(), String> {
+        use SceneEventArg::{Bool, Float, Int, Text};
+        let [Bool(hit), Text(node), Int(_), Float(x), Float(y), Float(z), ..] = args else {
+            return Err("particles.event: invalid raycast arguments".into());
+        };
+        self.burst_event(ParticleBurstEvent::PointerDown, &[node], None)?;
+        if *hit {
+            self.burst_event(ParticleBurstEvent::PointerHit, &[node], Some(Vec3::new(*x, *y, *z)))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn physics_burst(&mut self, event: &PhysicsEvent) -> Result<(), String> {
+        match event.kind {
+            PhysicsEventKind::TriggerEnter => {
+                self.burst_event(ParticleBurstEvent::TriggerEnter, &[&event.first.name], None)
+            }
+            PhysicsEventKind::CollisionStart => self.burst_event(
+                ParticleBurstEvent::CollisionStart,
+                &[&event.first.name, &event.second.name],
+                None,
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn advance(&mut self, seconds: f32) -> Result<(), String> {
         for emitter in self.emitters.values_mut() {
             emitter
                 .state
@@ -358,7 +465,7 @@ impl EffectsScene {
         Ok(())
     }
 
-    fn command(&mut self, command: &EffectsCommand) -> Result<(), String> {
+    pub(super) fn command(&mut self, command: &EffectsCommand) -> Result<(), String> {
         match command {
             EffectsCommand::EmitBurst { id, count } => self
                 .emitter(id)?
@@ -565,6 +672,8 @@ impl LightingEnvSession {
             project_root: Some(project_root),
             current,
             interaction: Some(interaction),
+            wave2_life_ticks: false,
+            wave2_effects: None,
         }
         .mount(runtime, pixels, default_eye, default_vp)?;
         mounted.effects = Some(effects);
@@ -654,6 +763,17 @@ impl LightingEnvSession {
         command: Option<&EffectsCommand>,
         dispatch: Option<Box<Dispatch<'_>>>,
     ) -> Result<(), String> {
+        if self.wave2.is_some() {
+            return self.step_wave2(
+                runtime,
+                super::wave2::Wave2Input {
+                    seconds,
+                    camera: input,
+                    effects: command,
+                    ..Default::default()
+                },
+            );
+        }
         let next = self.next_generation(runtime)?;
         let elapsed = self.elapsed + seconds;
         if !seconds.is_finite() || seconds < 0.0 || !elapsed.is_finite() {

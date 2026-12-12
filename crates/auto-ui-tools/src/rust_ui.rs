@@ -102,6 +102,7 @@ fn view_decl_has_pascal_child(node: &auto_ui_dialect::ast::ViewNode) -> bool {
 /// 编译，调用点按声明序重排需要跨文件视图；生成期组件自注册仍在 =
 /// 双保险，幂等）。klondike CardFace 参数错位株的配套面。
 fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
+    let mut front_records = std::collections::HashMap::new();
     for at_path in at_files {
         if let Ok(code) = std::fs::read_to_string(at_path) {
             let session = CompilerSession::ui().with_backend("rust");
@@ -111,6 +112,19 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
                 .map(auto_ui_dialect::UiCode)
                 .and_then(|ui| auto_ui_compiler::ui_ast::lower_ui(&ui).map(|lowered| lowered.ui))
             {
+                for stmt in ast.core_stmts() {
+                    if let auto_ui_dialect::ir::Stmt::TypeDecl(decl) = stmt {
+                        if is_plain_front_record(decl) {
+                            front_records.insert(
+                                decl.name.to_string(),
+                                decl.members.iter().map(|field| (
+                                    field.name.to_string(),
+                                    auto_ui_compiler::ui_gen::rust::rust_type_of(&field.ty),
+                                )).collect(),
+                            );
+                        }
+                    }
+                }
                 for stmt in ast.domain_stmts() {
                     if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
                         let order: Vec<String> = widget_decl
@@ -195,6 +209,7 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
             }
         }
     }
+    RustGenerator::new().register_front_records(front_records);
 }
 
 /// PLAN-052：路由页 canonical store / Init 处理器**文本级**预扫——不解析
@@ -301,6 +316,11 @@ fn register_api_typed_fns_for(project_dir: &Path) {
             .map(|e| (e.fn_name.clone(), auto_type_to_rust(e.return_type.trim())))
             .collect();
         primer.register_api_fn_ret_types(ret_types);
+    } else {
+        let mut primer = RustGenerator::new();
+        primer.register_api_typed_fns(Default::default());
+        primer.register_api_structs(Default::default(), Default::default());
+        primer.register_api_fn_ret_types(Default::default());
     }
 }
 
@@ -619,7 +639,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     deduplicate_imports(&mut all_api_imports);
     if !all_api_imports.is_empty() {
         all_components.push('\n');
-        all_components.push_str(&generate_api_client(project_dir, &all_api_imports));
+        all_components.push_str(&generate_api_client(project_dir, &all_api_imports)?);
     } else if let Some(module) = parse_api_module(project_dir) {
         // PLAN-052：无 `use back.api` 调用的工程（chat 全走 Http.* 直连）
         // 仍需要 back api.at 的实体型——F2 裁决后 front 同名 TypeDecl 被
@@ -904,7 +924,7 @@ pub(crate) fn compile_rust_ui_app(
     deduplicate_imports(&mut all_api_imports);
     if !all_api_imports.is_empty() {
         all_components.push('\n');
-        all_components.push_str(&generate_api_client(project_dir, &all_api_imports));
+        all_components.push_str(&generate_api_client(project_dir, &all_api_imports)?);
     } else if let Some(module) = parse_api_module(project_dir) {
         // PLAN-052：无 `use back.api` 调用的工程（chat 全走 Http.* 直连）
         // 仍需要 back api.at 的实体型——F2 裁决后 front 同名 TypeDecl 被
@@ -1343,12 +1363,7 @@ fn compile_at_file(
         }
     }
 
-    // Plan 374: Generate Rust type aliases from Auto type declarations.
-    // User-defined types (like Note) are aliased to serde_json::Value since
-    // the code generator uses Value-based dynamic field access (["field"]).
-    // PLAN-052 F2：back api.at `pub type` 已由 generate_api_type_structs
-    // 直编为实体 struct（typed store/点访问语义的依赖面）——同名再发
-    // Value alias 会撞 E0428/E0117；api 型名集合内的 TypeDecl 跳过。
+    // Back API records already have a declaration in the generated client.
     for stmt in ast.core_stmts() {
         if let auto_ui_dialect::ir::Stmt::TypeDecl(type_decl) = stmt {
             if api_type_names.contains(type_decl.name.as_str()) {
@@ -1617,11 +1632,26 @@ fn merged_absorb(
     .map_err(|error| eprintln!("[merged-back] db transpilation failed: {error}"))
     .ok()?;
     let db_code = auto_api_gen::api_gen::post_process_db_rs(db_rs);
+    // Use the authored signatures, including asynchronous resource returns.
+    // The shared Web emitter verifies the original endpoint producer references.
+    let api_at = std::fs::read_to_string(back.join("api.at")).ok()?;
+    let (api_impl_rs, _) = auto_api_gen::api_gen::transpile_back_module_to_rs_with_proofs(
+        "api",
+        &api_at,
+        Some(back.clone()),
+    )
+    .map_err(|error| eprintln!("[merged-back] endpoint transpilation failed: {error}"))
+    .ok()?;
+    let api_impl_code =
+        auto_api_gen::api_gen::post_process_db_rs(api_impl_rs).replace(" -> impl ", " -> ");
+    let api_impl_code =
+        auto_api_gen::api_gen::promote_api_types_in_companion(&api_impl_code, &module.types);
     let mut modules: Vec<(String, String)> = Vec::new();
     // 传递闭包：db 引用的 back 模块一并转译；types 由调用方以 api.at 类型面
     // 生成（back 侧 types.rs 同源），此处不重复。
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut queue: Vec<String> = crate_refs(&db_code).into_iter().collect();
+    queue.extend(crate_refs(&api_impl_code));
     let mut guard = 0;
     while let Some(name) = queue.pop() {
         guard += 1;
@@ -1651,42 +1681,19 @@ fn merged_absorb(
         queue.extend(crate_refs(&rs));
         modules.push((name, rs));
     }
-    // PLAN-060：api.at 端点体（去 #[api]，保留类型供解析）转译为 api_impl——
-    // api 函数体形如 `return db.all_notes()`，是端点真实现（db 里未必同名）。
-    let api_at = std::fs::read_to_string(back.join("api.at")).ok()?;
-    // Retain type declarations during parsing: endpoint bodies can construct
-    // them in return expressions. Unify emitted structs with back types below.
-    let api_body = add_return_arrows(
-        &api_at
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("#[api"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-    // 模块名 "db" 触发 a2r 的 db 代码形态（无 `impl ` 前缀的结构返回）；
-    // 产物作为 front 的 api_impl 模块内嵌。
-    let (api_impl_rs, _) = auto_api_gen::api_gen::transpile_back_module_to_rs_with_proofs(
-        "db",
-        &api_body,
-        Some(back.clone()),
-    )
-    .map_err(|error| eprintln!("[merged-back] endpoint transpilation failed: {error}"))
-    .ok()?;
-    // db 同款后处理：去掉转译器对结构返回型的 `impl ` 前缀（companion 版不带）。
-    // a2r 对 api 接口形态的返回型加 `impl ` 前缀（接口语义）；内嵌实现不需要。
-    let api_impl_code =
-        auto_api_gen::api_gen::post_process_db_rs(api_impl_rs).replace(" -> impl ", " -> ");
-    let api_impl_code =
-        auto_api_gen::api_gen::promote_api_types_in_companion(&api_impl_code, &module.types);
+    let api_impl_code = rewrite_calls_in(&api_impl_code, &[("db", parse_db_fn_sigs(&db_code))], 0);
     let api_impl_fns = parse_db_fn_sigs(&api_impl_code);
-    modules.push((
-        "api_impl".to_string(),
-        format!("use crate::types::*;\n{api_impl_code}"),
-    ));
+    let api_impl_code = match api_impl_code.split_once('\n') {
+        Some((attributes, body)) if attributes.starts_with("#![") => {
+            format!("{attributes}\nuse crate::types::*;\n{body}")
+        }
+        _ => format!("use crate::types::*;\n{api_impl_code}"),
+    };
+    modules.push(("api_impl".to_string(), api_impl_code));
     let companions_for_rewrite: Vec<(String, String)> =
         modules.iter().filter(|(n, _)| n != "db").cloned().collect();
     let mut db_code = db_code;
-    rewrite_companion_str_args(&mut db_code, &companions_for_rewrite);
+    rewrite_companion_args(&mut db_code, &companions_for_rewrite);
     let db_fns = parse_db_fn_sigs(&db_code);
     modules.push(("db".to_string(), db_code));
     Some(MergedAbsorb {
@@ -1696,62 +1703,32 @@ fn merged_absorb(
     })
 }
 
-/// api.at 的 `pub fn f(args) RetType {` 无 `->`（back 生成器特化语法）；
-/// 通用转译器会把它当 impl 块。给单行签名补 `->`（无返回类型则不动）。
-fn add_return_arrows(src: &str) -> String {
-    let mut out = String::new();
-    for line in src.lines() {
-        let t = line.trim_start();
-        if t.starts_with("pub fn ") && !line.contains("->") {
-            if let Some(close) = line.rfind(')') {
-                let rest = line[close + 1..].trim();
-                if !rest.is_empty() && rest.starts_with('{') == false {
-                    let mut l = String::new();
-                    l.push_str(&line[..close + 1]);
-                    l.push_str(" -> ");
-                    l.push_str(rest);
-                    out.push_str(&l);
-                    out.push('\n');
-                    continue;
-                }
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-/// PLAN-060 T-04（workaround）：内嵌 back 模块时，db 代码对 companion
-/// （repository/p2probe…）的调用未带 `&`（a2r 生成 back 时的 import 签名
-/// 解析在 front 侧不可得）；按 companion 转译件的 `&str` 形参位置给实参补
-/// `&`（已是 &/字面量则跳过）。纯机械改写，仅作用于内嵌副本。
-fn rewrite_companion_str_args(db_code: &mut String, companions: &[(String, String)]) {
-    let sigs: Vec<DbFnSig> = companions
+/// Align the generated calls with the signatures of the embedded backend modules.
+fn rewrite_companion_args(db_code: &mut String, companions: &[(String, String)]) {
+    let modules: Vec<_> = companions
         .iter()
-        .flat_map(|(_, src)| parse_db_fn_sigs(src))
+        .map(|(name, src)| (name.as_str(), parse_db_fn_sigs(src)))
         .collect();
-    let names: Vec<String> = companions.iter().map(|(n, _)| n.clone()).collect();
-    *db_code = rewrite_calls_in(db_code, &names, &sigs, 0);
+    *db_code = rewrite_calls_in(db_code, &modules, 0);
 }
 
-/// 递归改写 `mod::fn(...)` 调用的 `&str` 实参（含嵌套调用）。
-fn rewrite_calls_in(text: &str, names: &[String], sigs: &[DbFnSig], depth: u8) -> String {
+fn rewrite_calls_in(text: &str, modules: &[(&str, Vec<DbFnSig>)], depth: u8) -> String {
     if depth > 6 {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
-        let mut best: Option<(usize, &String)> = None;
-        for n in names {
-            let pat = format!("{n}::");
+        let mut best: Option<(usize, &str, &[DbFnSig])> = None;
+        for (name, signatures) in modules {
+            let pat = format!("{name}::");
             if let Some(p) = rest.find(&pat) {
-                if best.map_or(true, |(bp, _)| p < bp) {
-                    best = Some((p, n));
+                if best.is_none_or(|(position, _, _)| p < position) {
+                    best = Some((p, name, signatures));
                 }
             }
         }
-        let Some((pos, name)) = best else {
+        let Some((pos, name, signatures)) = best else {
             out.push_str(rest);
             break;
         };
@@ -1784,23 +1761,28 @@ fn rewrite_calls_in(text: &str, names: &[String], sigs: &[DbFnSig], depth: u8) -
             break;
         };
         let args = split_top_level_args(&after[..end]);
-        let sig = sigs.iter().find(|s| s.name == fname);
+        let sig = signatures.iter().find(|s| s.name == fname);
         let rewritten: Vec<String> = args
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                let inner = rewrite_calls_in(a, names, sigs, depth + 1);
-                let wants_ref = sig
+                let inner = rewrite_calls_in(a, modules, depth + 1);
+                let parameter = sig
                     .and_then(|s| s.params.get(i))
-                    .map(|(_, ty)| ty == "&str")
-                    .unwrap_or(false);
-                if wants_ref
-                    && !inner.trim_start().starts_with('&')
-                    && !inner.trim_start().starts_with('"')
-                {
-                    format!("&{inner}")
-                } else {
-                    inner
+                    .map(|(_, ty)| ty.as_str());
+                match parameter {
+                    Some("&str") if !inner.starts_with('&') && !inner.starts_with('"') => {
+                        format!("&{inner}")
+                    }
+                    Some("bool" | "i32" | "i64" | "u32" | "u64" | "f32" | "f64") => {
+                        // The API transpiler may borrow a scalar argument. Only
+                        // remove a borrow around a plain identifier or literal.
+                        inner.strip_prefix('&').filter(|value| {
+                            !value.is_empty()
+                                && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                        }).map(str::to_owned).unwrap_or(inner)
+                    }
+                    _ => inner,
                 }
             })
             .collect();
@@ -2106,12 +2088,25 @@ fn merged_db_delegate(
 /// Generate API client functions for Rust UI.
 /// Parses the API definition from src/back/api.at and generates reqwest HTTP calls (Plan 388 W1: migrated from ureq).
 /// Falls back to heuristic stubs if the API file can't be parsed.
-fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
+fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> AutoResult<String> {
     // AUTO_HTTP_PORT lets multiple `auto run` instances coexist; default 8080.
     let base_url = crate::util::http_base_url();
 
     // Try to parse api.at to get real endpoint definitions
-    let api_module = parse_api_module(project_dir);
+    let mut api_module = parse_api_module(project_dir);
+    if let Some(module) = &mut api_module {
+        // Resource endpoints remain on the backend HTTP transport. The Rust UI
+        // call generator handles JSON arguments and results.
+        if let Some(endpoint) = module.endpoints.iter().find(|endpoint| {
+            endpoint.response.is_http_exclusive() && api_imports.contains(&endpoint.fn_name)
+        }) {
+            return Err(format!(
+                "Rust UI endpoint {} requires a resource HTTP client ({:?})",
+                endpoint.fn_name, endpoint.response
+            ).into());
+        }
+        module.endpoints.retain(|endpoint| !endpoint.response.is_http_exclusive());
+    }
     eprintln!(
         "[plan060] api_client project_dir={} merged={} module={:?} endpoints={}",
         project_dir.display(),
@@ -2136,10 +2131,10 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
 
     if merged_mode {
         if let Some(module) = &api_module {
-            return generate_merged_api_client(module, project_dir, &api_type_structs);
+            return Ok(generate_merged_api_client(module, project_dir, &api_type_structs));
         }
         // Fallback to stubs if no api.at found
-        return generate_api_stubs(api_imports);
+        return Ok(generate_api_stubs(api_imports));
     }
 
     // Split mode: generate HTTP client functions.
@@ -2153,7 +2148,7 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
         if merged_db_impl(project_dir, module).is_some()
             || merged_absorb(project_dir, module).is_some()
         {
-            return generate_merged_api_client(module, project_dir, &api_type_structs);
+            return Ok(generate_merged_api_client(module, project_dir, &api_type_structs));
         }
     }
     if let Some(module) = &api_module {
@@ -2173,11 +2168,11 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
             }
             code.push('\n');
         }
-        return code;
+        return Ok(code);
     }
 
     // Fallback: heuristic stubs based on function name convention
-    generate_api_stubs(api_imports)
+    Ok(generate_api_stubs(api_imports))
 }
 
 /// PLAN-039 T-13（批次 E，E-D5-A 类型化株）：back api.at `pub type` →
@@ -2195,7 +2190,7 @@ fn generate_api_type_structs(module: &ApiModule) -> String {
             .map(|f| format!("    pub {}: {},", f.name, auto_type_to_rust(&f.ty)))
             .collect();
         code.push_str(&format!(
-            "#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n{}\n}}\n\n",
+            "#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n{}\n}}\n\n",
             t.name,
             fields.join("\n")
         ));
@@ -5241,13 +5236,30 @@ const DELIVERY_VENDOR_TREES: [(&str, &str); 1] = [
     ("vendor/autodown-test-parser", "vendor/autodown-test-parser"),
 ];
 
+/// Compile-time input trees used by the checked compiler crates.
+const DELIVERY_LANGUAGE_TREES: [(&str, &str); 2] =
+    [("stdlib/ace", "stdlib/ace"), ("grammars", "grammars")];
+
+fn delivery_crates(
+    receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
+) -> impl Iterator<Item = &'static str> {
+    let ace_sdk = receipt.is_some_and(|receipt| receipt.is_ace_candidate());
+    DELIVERY_CRATES.into_iter().filter(move |name| {
+        !ace_sdk
+            || !matches!(
+                *name,
+                "auto-lang" | "auto-macros" | "auto-test-case" | "auto-test-cases"
+            )
+    })
+}
+
 /// 随包发行的本地 patch（相对 crates/patches/）。
 pub const DELIVERY_PATCHES: [&str; 1] = ["iced_widget"];
 
 /// 仓库根级编译期输入（auto-lang include_str! 越界引用面：stdlib_assembly
 /// 的 loader/manifest/providers + native_registry + aura/schema_loader——
 /// 缺一即受管 build 红，受管阶段判红不回退主检出）。
-const DELIVERY_ROOT_INPUTS: [&str; 6] = [
+const DELIVERY_ROOT_INPUTS: [&str; 7] = [
     "stdlib/assembly-providers.json",
     "stdlib/auto/image.at",
     "stdlib/auto/image.rs.at",
@@ -5260,6 +5272,8 @@ const DELIVERY_ROOT_INPUTS: [&str; 6] = [
     // 目标经扫描仅此两项未覆盖。
     "stdlib/contracts/operations.toml",
     "stdlib/contracts/compatibility.toml",
+    // The stdlib fingerprint reads this file even when the SDK omits the macro crate.
+    "crates/auto-macros/src/lib.rs",
 ];
 
 /// 投影修剪 spec：vendored manifest 剥除的 optional path 依赖行（不在交付
@@ -5342,6 +5356,7 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     ],
     strip_dev_deps: &[
         "ace-av = { path = \"../../../auto-lang/crates/av\" }",
+        "ace-native = { path = \"../../../auto-lang/crates/native\" }",
     ],
     // PLAN-018 T-04：ui-iced 拍平后 runtime 的 autodown feature 定义为
     // `["dep:autodown-core"]`（原 `["ui-iced", "dep:autodown-core"]`）——
@@ -5349,7 +5364,7 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     feature_rewrites: &[
         ("autodown = [\"dep:autodown-core\"]", "autodown = []"),
         (
-            "ace-bridge = [\"dep:ace-av\", \"dep:auto-lang-ace-host\", \"dep:ace-abi\", \"dep:ace-a2x-core\", \"dep:ace-a2x-rust\", \"dep:ace-source-query\", \"dep:ace-syntax-runtime\", \"dep:ace-foreign-contract\", \"dep:ace-core\", \"dep:ace-av-core\", \"dep:ace-native\", \"dep:ace-a2x-ts\", \"dep:ase-m0\", \"dep:libloading\", \"autodown\"]",
+            "ace-bridge = [\"dep:ace-av\", \"dep:auto-lang-ace-host\", \"dep:ace-abi\", \"dep:ace-a2x-core\", \"dep:ace-a2x-rust\", \"dep:ace-source-query\", \"dep:ace-syntax-runtime\", \"dep:ace-foreign-contract\", \"dep:ace-core\", \"dep:ace-av-core\", \"dep:ace-native\", \"dep:ace-a2x-ts\", \"dep:ase-m0\", \"dep:libloading\", \"dep:auto-web\", \"autodown\"]",
             "ace-bridge = []",
         ),
         (
@@ -5363,6 +5378,55 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
         ("../../../auto-lang/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
     ],
+};
+
+// The ACE installer already normalizes paths and projects AGE's absent
+// graphics crates. Independently strip the checked bridge from the native
+// Rust application bundle, whose compiled UI uses the normal renderer.
+const PROJECTION_ACE_SDK_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_deps: &[
+        "autodown-core = { path = \"../../auto-down/autodown/packages/engine/rust\", optional = true }",
+        "ace-av = { path = \"../av\", optional = true }",
+        "ace-av-core = { path = \"../av-core\", optional = true }",
+        "ase-m0 = { path = \"../../experimental/ase-m0\", optional = true }",
+        "ace-core = { path = \"../core\", optional = true }",
+        "ace-native = { path = \"../native\", optional = true }",
+        "ace-a2x-ts = { path = \"../a2x-ts\", optional = true }",
+        "auto-lang-ace-host = { path = \"../auto-lang-ace-host\", optional = true }",
+        "ace-abi = { path = \"../abi\", optional = true }",
+        "ace-a2x-core = { path = \"../a2x-core\", optional = true }",
+        "ace-a2x-rust = { path = \"../a2x-rust\", optional = true }",
+        "ace-source-query = { path = \"../source-query\", optional = true }",
+        "ace-syntax-runtime = { path = \"../syntax-runtime\", optional = true }",
+        "ace-foreign-contract = { path = \"../foreign-contract\", optional = true }",
+    ],
+    strip_dev_deps: &[
+        "ace-av = { path = \"../av\" }",
+        "ace-native = { path = \"../native\" }",
+    ],
+    feature_rewrites: &[
+        PROJECTION_AUTO_UI_RUNTIME.feature_rewrites[0],
+        PROJECTION_AUTO_UI_RUNTIME.feature_rewrites[1],
+    ],
+    ..PROJECTION_AUTO_UI_RUNTIME
+};
+
+// Cargo lockfile resolution includes member dev-dependencies. The external
+// language backend test runners are outside the application delivery.
+const PROJECTION_AV_TEST_DEPS: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_dev_deps: &[
+        "ace-a2x-store = { path = \"../a2x-store\" }",
+        "ace-a2x-c = { path = \"../a2x-c\" }",
+        "ace-a2x-python = { path = \"../a2x-python\" }",
+        "ace-a2x-ts = { path = \"../a2x-ts\" }",
+        "ace-native = { path = \"../native\" }",
+    ],
+    ..PROJECTION_AUTO_UI_CRATE
+};
+
+const PROJECTION_AV_WORKER_TEST: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_dev_deps: &["ace-a2x-worker = { path = \"../a2x-worker\" }"],
+    ..PROJECTION_AUTO_UI_CRATE
 };
 
 /// PLAN-831 T-06 起 UI 仓侧受管 crate 的通用投影：跨仓语言基础 path 前缀
@@ -5395,6 +5459,11 @@ const PROJECTION_AUTO_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectionSp
         ("../../../auto-lang/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
     ],
+};
+
+const PROJECTION_ACE_SDK_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_dev_deps: &["ace-core = { path = \"../core\" }"],
+    ..PROJECTION_AUTO_UI_COMPILER
 };
 
 /// PLAN-930 T-04：auto-ui-tools 专用投影（在通用 PROJECTION_AUTO_UI_CRATE
@@ -5551,7 +5620,11 @@ fn delivery_dir_digest(records: &[DeliveryFileRecord]) -> String {
 /// 兄弟/主检出）→ 编译期 CARGO_MANIFEST_DIR 上溯。候选必须含
 /// crates/auto-lang 与根 Cargo.toml，否则受管判红。
 fn delivery_producer_root() -> AutoResult<PathBuf> {
-    let valid = |p: &Path| p.join("crates/auto-lang").is_dir() && p.join("Cargo.toml").is_file();
+    let valid = |p: &Path| {
+        p.join("Cargo.toml").is_file()
+            && (p.join("crates/auto-host-runtime/Cargo.toml").is_file()
+                || p.join("crates/auto-lang").is_dir())
+    };
     // A caller-supplied root is authoritative: do not silently replace it with
     // an installed or ambient checkout when it is absent or malformed.
     for key in ["AUTO_DELIVERY_SOURCE_ROOT", "AUTO_LANG_ROOT"] {
@@ -5590,7 +5663,7 @@ fn delivery_producer_root() -> AutoResult<PathBuf> {
         candidates.push(root.to_path_buf());
     }
     candidates.into_iter().find(|root| valid(root)).ok_or_else(||
-        "delivery: producer 源根未解析（需含 crates/auto-lang 与根 Cargo.toml；可用 AUTO_DELIVERY_SOURCE_ROOT 钉死）".into())
+        "delivery: producer 源根未解析（缺少语言宿主或根 Cargo.toml；可用 AUTO_DELIVERY_SOURCE_ROOT 指定）".into())
 }
 
 #[cfg(test)]
@@ -5829,15 +5902,15 @@ fn generate_delivery_root_manifest(
     // 仓、显式字段）——组内 web 根 [workspace.package] 表字节副本随根发行；
     // 语言成员不继承、不受影响。
     // fixture/独立 producer 无组内 web 根时省略（交付 E2E 须能解析 web 继承）。
-    let ws_package = std::path::Path::new(producer_root)
-        .parent()
-        .and_then(|parent| std::fs::read_to_string(parent.join("auto-web/Cargo.toml")).ok())
-        .and_then(|text| {
-            delivery_extract_toml_section(&text, "[workspace.package]")
-                .ok()
-                .filter(|section| !section.trim().is_empty())
-        })
-        .unwrap_or_default();
+    let ws_package = if receipt.is_some() {
+        delivery_extract_toml_section(&root_manifest, "[workspace.package]")?
+    } else {
+        producer_root
+            .parent()
+            .and_then(|parent| fs::read_to_string(parent.join("auto-web/Cargo.toml")).ok())
+            .and_then(|text| delivery_extract_toml_section(&text, "[workspace.package]").ok())
+            .unwrap_or_default()
+    };
     let ws_package_block = if ws_package.is_empty() {
         String::new()
     } else {
@@ -5847,7 +5920,7 @@ fn generate_delivery_root_manifest(
     };
     let mut members: Vec<String> = Vec::new();
     members.push(format!("    \"app\""));
-    for c in DELIVERY_CRATES {
+    for c in delivery_crates(receipt) {
         members.push(format!("    \"crates/{c}\""));
     }
     let members_toml = members.join(",\n");
@@ -6089,7 +6162,11 @@ fn delivery_apply_projection(
             .zip(spec.feature_rewrites)
             .all(|(item, (_, to))| item.is_some_and(|item| source_line(item) == *to));
     if !original && !installed && !projected {
-        return Err("delivery: 投影修剪不完整——producer 清单结构漂移，受管判红".into());
+        return Err(format!(
+            "delivery: producer manifest projection does not match {}",
+            vendored_manifest.display()
+        )
+        .into());
     }
 
     // PLAN-930 T-04：依赖行改写独立于 strip/feature 三态校验——原形
@@ -6199,7 +6276,10 @@ fn delivery_guard_root(delivery_root: &Path) -> AutoResult<()> {
 /// R1-F02：producer 输入预检——闭包 crate manifest/patch/根级编译输入/根
 /// manifest 与根锁逐项在位检查。任何缺失在触碰旧交付或建 staging 之前
 /// 判红（失败保留旧交付字节，满足"失败不切换任何旧生产产物"）。
-fn delivery_preflight_producer(producer_root: &Path) -> AutoResult<()> {
+fn delivery_preflight_producer(
+    producer_root: &Path,
+    receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
+) -> AutoResult<()> {
     // Unmanaged developer roots have no receipt; validate their actual Cargo
     // path graph before creating staging or changing a previous delivery.
     if !auto_api_gen::source_owner::is_managed_sdk(producer_root) {
@@ -6209,7 +6289,7 @@ fn delivery_preflight_producer(producer_root: &Path) -> AutoResult<()> {
         .map_err(|err| format!("delivery: producer 预检失败: {err}"))?;
     }
     let mut missing: Vec<String> = Vec::new();
-    for c in DELIVERY_CRATES {
+    for c in delivery_crates(receipt) {
         let source = delivery_crate_source(producer_root, c)
             .map_err(|err| format!("delivery: producer 预检失败: {err}"))?;
         if !source.join("Cargo.toml").is_file() {
@@ -6955,7 +7035,7 @@ fn generate_rust_ui_delivery_inner(
     };
 
     // R1-F02：producer 完整性预检（触碰旧交付/staging 之前）。
-    delivery_preflight_producer(&producer_root)?;
+    delivery_preflight_producer(&producer_root, installed_receipt.as_ref())?;
 
     // R1-F03：sidecar 外部 path 显式拒绝（registry 版本依赖/项目内模块照常）。
     let sidecar = source.sidecar_spec(project_dir);
@@ -6994,7 +7074,7 @@ fn generate_rust_ui_delivery_inner(
     let mut projection_edits: Vec<String> = Vec::new();
     let projection_edits_core: Vec<String> = Vec::new();
     let mut projection_edits_runtime: Vec<String> = Vec::new();
-    for name in DELIVERY_CRATES {
+    for name in delivery_crates(installed_receipt.as_ref()) {
         let src = delivery_crate_source(&producer_root, name)?;
         let dst = delivery_root.join("crates").join(name);
         let copied = delivery_copy_dir(&src, &dst, &DELIVERY_COPY_SKIP_DIRS)?;
@@ -7039,17 +7119,32 @@ fn generate_rust_ui_delivery_inner(
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_LANG)?;
             projection_edits = edits.clone();
         } else if name == "auto-ui-runtime" {
-            edits =
-                delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_RUNTIME)?;
+            let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
+                &PROJECTION_ACE_SDK_UI_RUNTIME
+            } else {
+                &PROJECTION_AUTO_UI_RUNTIME
+            };
+            edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
             projection_edits_runtime = edits.clone();
+        } else if name == "av" {
+            let manifest = dst.join("Cargo.toml");
+            edits = delivery_apply_projection(&manifest, &PROJECTION_AV_TEST_DEPS)?;
+            edits.extend(delivery_apply_projection(
+                &manifest,
+                &PROJECTION_AV_WORKER_TEST,
+            )?);
         } else if name == "auto-ui-tools" {
             // PLAN-930 T-04：tools 专用投影（通用前缀改写 + autodown feature
             // 请求剥除——036 V05a 根因闭合）。
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_TOOLS)?;
         } else if name == "auto-ui-compiler" {
             // PLAN-980 RUST：compiler 专用投影（剥 dev-only ace-core，见 spec 注记）。
-            edits =
-                delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_COMPILER)?;
+            let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
+                &PROJECTION_ACE_SDK_UI_COMPILER
+            } else {
+                &PROJECTION_AUTO_UI_COMPILER
+            };
+            edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
         } else if matches!(name, "auto-ui-dialect" | "shell-pack") {
             // PLAN-831 T-06：UI 仓侧受管 crate——跨仓语言基础 path 前缀投影
             // （PLAN-901 r2：spec 内补 web 仓前缀改写）。
@@ -7097,7 +7192,10 @@ fn generate_rust_ui_delivery_inner(
     }
     // PLAN-901：producer 仓根级 vendor 树随包交付（auto-test-case 的冻结
     // parser 快照——交付根同形路径，crates/auto-test-case 的相对依赖零改写）。
-    for (src_rel, dst_rel) in DELIVERY_VENDOR_TREES {
+    for (src_rel, dst_rel) in DELIVERY_VENDOR_TREES
+        .into_iter()
+        .chain(DELIVERY_LANGUAGE_TREES)
+    {
         let src = producer_root.join(src_rel);
         if !src.is_dir() {
             return Err(
@@ -7106,6 +7204,9 @@ fn generate_rust_ui_delivery_inner(
         }
         let dst = delivery_root.join(dst_rel);
         let copied = delivery_copy_dir(&src, &dst, &DELIVERY_COPY_SKIP_DIRS)?;
+        if let Some(receipt) = &installed_receipt {
+            receipt.verify_tree(src_rel, &dst)?;
+        }
         total_files += copied.records.len() as u64;
         total_bytes += copied.records.iter().map(|r| r.bytes).sum::<u64>();
         crate_entries.push(serde_json::json!({
@@ -7137,7 +7238,12 @@ fn generate_rust_ui_delivery_inner(
         let copied = delivery_copy_dir(&src, &dst, &DELIVERY_COPY_SKIP_DIRS)?;
         if let Some(receipt) = &installed_receipt {
             let rel = format!("crates/patches/{name}");
-            receipt.require_package(name, "auto-lang", &rel)?;
+            let owner = if receipt.is_ace_candidate() {
+                "auto-ui"
+            } else {
+                "auto-lang"
+            };
+            receipt.require_package(name, owner, &rel)?;
             receipt.verify_tree(&rel, &dst)?;
         }
         total_files += copied.records.len() as u64;
@@ -8103,14 +8209,37 @@ fn front_needs_regeneration(
 /// once published A's image from the shared `counter.exe`). Fail closed when
 /// cargo reports no bin artifact for this member.
 fn verify_publishable_image(path: &Path) -> AutoResult<()> {
-    let mut header = [0u8; 2];
-    let read = std::fs::File::open(path)
-        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut header));
-    match read {
-        Ok(()) if cfg!(windows) && header == *b"MZ" => Ok(()),
-        Ok(()) if !cfg!(windows) && header[0] == 0x7f => Ok(()),
-        Ok(()) => Err(format!(
-            "cached artifact {} is not a publishable image (header {:02x?});              remove the unit fingerprint / managed root and rebuild",
+    use std::io::Read as _;
+
+    let inspect = || -> std::io::Result<(bool, Vec<u8>)> {
+        let mut file = std::fs::File::open(path)?;
+        let mut header = vec![0; if cfg!(windows) { 2 } else { 20 }];
+        file.read_exact(&mut header)?;
+        let valid = if cfg!(windows) {
+            header == b"MZ"
+        } else {
+            let header_size = match header[4] {
+                1 => 52,
+                2 => 64,
+                _ => return Ok((false, header)),
+            };
+            let kind = match header[5] {
+                1 => u16::from_le_bytes([header[16], header[17]]),
+                2 => u16::from_be_bytes([header[16], header[17]]),
+                _ => return Ok((false, header)),
+            };
+            header.starts_with(&[0x7f, b'E', b'L', b'F'])
+                && header[6] == 1
+                && matches!(kind, 2 | 3)
+                && file.metadata()?.len() >= header_size
+        };
+        Ok((valid, header))
+    };
+
+    match inspect() {
+        Ok((true, _)) => Ok(()),
+        Ok((false, header)) => Err(format!(
+            "cached artifact {} is not a publishable image (header {:02x?}); remove the unit fingerprint / managed root and rebuild",
             path.display(),
             header
         )
@@ -8607,11 +8736,27 @@ fn apply_pac_theme_decl(project_dir: &Path) -> Option<String> {
     }
 }
 
-/// Generate a Rust type alias from an Auto TypeDecl.
-/// Uses serde_json::Value as the underlying type to maintain compatibility
-/// with the dynamic-typing code generator (field access via ["field"]).
+fn is_plain_front_record(decl: &auto_ui_dialect::ir::TypeDecl) -> bool {
+    decl.kind == auto_ui_dialect::ir::TypeDeclKind::UserType
+        && decl.parent.is_none()
+        && decl.has.is_empty()
+        && decl.generic_params.is_empty()
+        && !decl.members.is_empty()
+        && decl.members.iter().all(|member| member.value.is_none())
+}
+
 fn generate_type_struct(type_decl: &auto_ui_dialect::ir::TypeDecl) -> String {
-    format!("pub type {} = serde_json::Value;\n", type_decl.name)
+    if !is_plain_front_record(type_decl) {
+        return format!("pub type {} = serde_json::Value;\n", type_decl.name);
+    }
+    let fields = type_decl.members.iter().map(|member| {
+        let ty = auto_ui_compiler::ui_gen::rust::rust_type_of(&member.ty);
+        format!("    pub {}: {ty},\n", member.name)
+    }).collect::<String>();
+    format!(
+        "#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]\npub struct {} {{\n{fields}}}\n",
+        type_decl.name
+    )
 }
 
 /// PLAN-039 T-12（批次 E，E-D4）：`.at` 内建方法的 Value 接收者 shim 家族
@@ -8964,6 +9109,32 @@ mod tests {
             !edits2.iter().any(|e| e.contains("strip dep: ace-")),
             "second run clean"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_executable_publication_rejects_corrupt_images() {
+        use super::verify_publishable_image;
+
+        let area = tempfile::tempdir().unwrap();
+        let candidate = area.path().join("candidate");
+        let mut image = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        verify_publishable_image(&std::env::current_exe().unwrap()).unwrap();
+
+        std::fs::write(&candidate, &image[..20]).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
+        image[1] = b'X';
+        std::fs::write(&candidate, &image).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
+        image[1] = b'E';
+        image[16] = 1;
+        image[17] = 0;
+        std::fs::write(&candidate, &image).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
+
+        image[..2].copy_from_slice(b"MZ");
+        std::fs::write(&candidate, &image).unwrap();
+        assert!(verify_publishable_image(&candidate).is_err());
     }
 
     #[test]
@@ -10316,6 +10487,71 @@ pub struct Timer {
     /// PLAN-648 T-03 生成器行为锁定 ①:db.at 吸收臂优先于 CRUD 原型。
     /// api.at 端点在 db.at 有同名实现且标量面 → 生成的 merged client
     /// 直接委托 `db::<fn>`,零 API_DATA 运行时触碰(路由语义 = 真实现)。
+    #[test]
+    fn rust_ui_resolves_http_resource_identity_before_generating_wrappers() {
+        let app = tempfile::tempdir().unwrap();
+        let back = app.path().join("src/back");
+        std::fs::create_dir_all(&back).unwrap();
+        std::fs::write(back.join("api.at"), r#"
+pub type FileResponse = { label: str }
+
+#[api(method = "GET", path = "/label")]
+pub fn read_label() FileResponse { return FileResponse { label: "hello" } }
+
+#[api(method = "GET", path = "/download")]
+pub fn download() http.FileResponse { return http.file_response("sample.txt", "{}") }
+"#).unwrap();
+
+        let code = super::generate_api_client(app.path(), &["read_label".into()]).unwrap();
+        assert!(code.contains("fn read_label("), "{code}");
+        assert!(!code.contains("fn download("), "{code}");
+        let error = super::generate_api_client(app.path(), &["download".into()]).unwrap_err();
+        assert!(error.to_string().contains("endpoint download requires a resource HTTP client"));
+    }
+
+    #[test]
+    fn merged_api_preserves_authored_async_resource_and_its_companion() {
+        let app = tempfile::tempdir().unwrap();
+        let back = app.path().join("src/back");
+        std::fs::create_dir_all(&back).unwrap();
+        std::fs::write(back.join("db.at"), "pub fn seed() int { return 1 }\n").unwrap();
+        std::fs::write(
+            back.join("upload_impl.at"),
+            r#"pub fn reject() UploadReceipt {
+    return http.upload_error(409, "conflict")
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            back.join("api.at"),
+            r#"pub type Note = { body: str }
+
+use upload_impl
+
+#[api(method = "GET", path = "/note")]
+pub fn note() Note { return Note { body: "draft" } }
+
+#[api(method = "POST", path = "/upload")]
+pub fn upload(req UploadRequest) ~UploadReceipt { return upload_impl.reject() }
+"#,
+        )
+        .unwrap();
+        let contract = super::parse_api_module(app.path()).expect("API contract");
+        let absorbed = super::merged_absorb(app.path(), &contract).expect("strict merged backend");
+        let implementation = absorbed
+            .modules
+            .iter()
+            .find(|(name, _)| name == "api_impl")
+            .unwrap();
+        assert!(implementation.1.contains("async fn upload("), "{}", implementation.1);
+        assert!(implementation.1.contains("crate::upload_impl::reject()"), "{}", implementation.1);
+        let mut lines = implementation.1.lines();
+        assert!(lines.next().is_some_and(|line| line.starts_with("#![allow")));
+        assert_eq!(lines.next(), Some("use crate::types::*;"));
+        assert!(absorbed.modules.iter().any(|(name, _)| name == "upload_impl"));
+    }
+
     #[test]
     fn merged_api_client_db_absorption_wins_over_crud() {
         let tmp = tempfile::tempdir().unwrap();

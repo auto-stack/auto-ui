@@ -113,6 +113,10 @@ impl LivePackage {
         self.program.uses_http()
     }
 
+    pub(super) fn owns_imported_store(&self) -> bool {
+        !self.description.components[self.root].imported_stores.is_empty()
+    }
+
     pub(super) fn lazy_stats(&self) -> Option<WidgetLazyStats> {
         self.program.lazy_stats()
     }

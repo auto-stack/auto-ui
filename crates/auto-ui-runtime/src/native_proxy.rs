@@ -44,6 +44,8 @@ mod browser_files;
 mod photo_query;
 #[cfg(feature = "ace-bridge")]
 mod av_backend;
+#[cfg(feature = "ace-bridge")]
+pub use av_backend::merged::{register as register_checked_rust_backend, Registration as CheckedRustBackend};
 pub use browser_files::{
     start_file_browser, start_file_browser_with_writes, start_file_viewer, BrowserFileServer,
 };
@@ -324,6 +326,8 @@ enum ProxyReply {
         content_length: u64,
         reader: Box<dyn std::io::Read + Send>,
     },
+    #[cfg(feature = "ace-bridge")]
+    File(auto_web::http_file_service::FileReply),
     #[allow(dead_code)]
     Sse(std::sync::mpsc::Receiver<String>),
 }
@@ -350,6 +354,9 @@ fn vm_retired_error(app_id: &str) -> std::io::Error {
 fn spawn_app_session(spec: &SessionSpec) -> std::io::Result<SessionHandle> {
     #[cfg(feature = "ace-bridge")]
     {
+        if let Some(handle) = av_backend::merged::spawn_registered(spec)? {
+            return Ok(handle);
+        }
         av_backend::spawn(spec)
     }
     #[cfg(not(feature = "ace-bridge"))]
@@ -1014,6 +1021,43 @@ fn media_reply(response: auto_media_core::image_pipeline::MediaHttpResponse) -> 
     }
 }
 
+#[cfg(feature = "ace-bridge")]
+fn write_file_response(
+    stream: &mut impl std::io::Write,
+    reply: auto_web::http_file_service::FileReply,
+    no_store: bool,
+) -> std::io::Result<()> {
+    use auto_web::http_file_service::FileReplyBody;
+    use futures::StreamExt;
+
+    let status = reqwest::StatusCode::from_u16(reply.status).map_err(std::io::Error::other)?;
+    write!(
+        stream,
+        "HTTP/1.1 {} {}\r\nConnection: close\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or(""),
+    )?;
+    if no_store {
+        stream.write_all(b"Cache-Control: no-store\r\n")?;
+    }
+    for (key, value) in reply.headers {
+        if !no_store || !key.eq_ignore_ascii_case("Cache-Control") {
+            write!(stream, "{key}: {value}\r\n")?;
+        }
+    }
+    stream.write_all(b"\r\n")?;
+    match reply.body {
+        FileReplyBody::None => Ok(()),
+        FileReplyBody::Inline(body) => stream.write_all(&body),
+        FileReplyBody::Stream(mut body) => {
+            while let Some(chunk) = futures::executor::block_on(body.next()) {
+                stream.write_all(&chunk?)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn write_response(stream: &mut TcpStream, reply: ProxyReply, no_store: bool) -> std::io::Result<()> {
     let reply = match reply {
         ProxyReply::Sse(rx) => {
@@ -1029,9 +1073,13 @@ fn write_response(stream: &mut TcpStream, reply: ProxyReply, no_store: bool) -> 
             }
             return Ok(());
         }
+        #[cfg(feature = "ace-bridge")]
+        ProxyReply::File(reply) => return write_file_response(stream, reply, no_store),
         other => other,
     };
     let (status, content_type, extra_headers, body_source) = match reply {
+        #[cfg(feature = "ace-bridge")]
+        ProxyReply::File(_) => unreachable!("File handled in the outer match"),
         ProxyReply::Response {
             status,
             content_type,
