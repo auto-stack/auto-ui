@@ -1183,14 +1183,34 @@ mod tests {
 
     #[test]
     fn checked_post_without_response_dispatches_without_json_decoding() {
-        let out = bindings(
-            "#[api(method = \"POST\", path = \"/api/cancel\")]\npub fn cancel() {}",
-            &["cancel"],
-        );
+        let api = "#[api(method = \"POST\", path = \"/api/cancel\")]\npub fn cancel() {}";
+        let out = bindings(api, &["cancel"]);
         assert_eq!(
             out,
             "pub fn cancel() Str {\n    let url = \"auto:back:/api/cancel\"\n    let payload = \"{}\"\n    return Http.post_json(url, payload)\n}\n"
         );
+        // Compile through the checked widget profile. Text alone misses
+        // inference, owned string and MIR profile failures.
+        let project = scratch("post-action", Some(api));
+        let entry = project.0.join("src/front/app.at");
+        std::fs::write(
+            &entry,
+            r#"use back.api: cancel
+widget App {
+    msg { Stop }
+    model { var stopped bool = false }
+    view { button "Stop" { onclick: .Stop } }
+    on { .Stop -> { cancel()
+        .stopped = true
+    } }
+}
+"#,
+        )
+        .unwrap();
+        super::super::ace_node_desktop::NodeDesktopBridge::load_app_in(
+            &entry, 1, &str::to_owned, None,
+        )
+        .expect("a POST action must compile in the desktop widget profile");
     }
 
     const META_API: &str = r#"
@@ -1213,7 +1233,7 @@ pub fn get_profile(username str, meta List<int>) User {
     fn plan111_meta_argument_travels_as_query_key_on_get() {
         let out = bindings(META_API, &["current_user"]);
         assert!(
-            out.contains("pub fn current_user(arg0 str) User {"),
+            out.contains("pub fn current_user(arg0 str) ~User {"),
             "{out}"
         );
         // PLAN-1146: a GET carries its parameters as a query string, never as
@@ -1226,7 +1246,7 @@ pub fn get_profile(username str, meta List<int>) User {
         assert!(out.contains("Http.get_json(url)"), "{out}");
     }
 
-    /// PLAN-1273：在系统临时目录里搭一个最小工程，返回入口文件路径。
+    /// PLAN-1273：在系统临时目录里搭一个最小工程，返回工程根目录。
     fn scratch_project(tag: &str, api_at: Option<&str>) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -1242,7 +1262,7 @@ pub fn get_profile(username str, meta List<int>) User {
             std::fs::create_dir_all(root.join("src/back")).unwrap();
             std::fs::write(root.join("src/back/api.at"), api).unwrap();
         }
-        front.join("app.at")
+        root
     }
 
     /// 用完即删的临时工程。
@@ -1255,7 +1275,7 @@ pub fn get_profile(username str, meta List<int>) User {
     }
 
     fn scratch(tag: &str, api_at: Option<&str>) -> Scratch {
-        Scratch(scratch_project(tag, api_at).parent().unwrap().parent().unwrap().to_path_buf())
+        Scratch(scratch_project(tag, api_at))
     }
 
     const SCRATCH_API: &str = "#[api(method = \"GET\", path = \"/api/notes\")]\npub fn list_notes() []Note {\n    return []\n}\n";
@@ -1271,7 +1291,6 @@ pub fn get_profile(username str, meta List<int>) User {
     #[test]
     fn plan1273_an_imported_back_api_selects_the_app_backend() {
         let root = scratch("import", Some(SCRATCH_API));
-        let path = root.0.join("src/front/app.at");
         let path = root.0.join("src/front/app.at");
         for import in ["use back.api: list_notes", "use back.api", "use back.api::list_notes"] {
             assert!(
@@ -1372,7 +1391,7 @@ pub fn delete_note(id int) bool {
     fn plan111_meta_argument_travels_as_body_field_after_the_path_slug_on_post() {
         let out = bindings(META_API, &["create_article"]);
         assert!(
-            out.contains("pub fn create_article(arg0 str, arg1 str) User {"),
+            out.contains("pub fn create_article(arg0 str, arg1 str) ~User {"),
             "{out}"
         );
         assert!(
@@ -1428,7 +1447,7 @@ pub fn update_article(slug str, title str, description str, body str) Article {
             &["update_article"],
         );
         assert!(
-            out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"),
+            out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) ~Article {"),
             "{out}"
         );
         assert!(
@@ -1544,9 +1563,11 @@ pub fn update_tags(id int, tags []str) ?Note {
             pin.contains("let wire = json.parse(Http.patch_json(url, payload))"),
             "{pin}"
         );
-        assert!(pin.contains("if wire == nil { return None }"), "{pin}");
+        assert!(pin.contains("pub fn toggle_pin(arg0 int) ~?Note {"), "{pin}");
+        assert!(pin.contains("let none_value ?Note = None"), "{pin}");
+        assert!(pin.contains("if wire == nil { return none_value }"), "{pin}");
         assert!(
-            out.contains("pub fn update_tags(arg0 int, arg1 List<Str>) ?Note {"),
+            out.contains("pub fn update_tags(arg0 int, arg1 List<Str>) ~?Note {"),
             "{out}"
         );
         assert!(
