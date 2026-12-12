@@ -104,7 +104,7 @@
 | **W2D-2B** | [PLAN-202](../../plans/archive/202-age-w2d-2b-astar-inventory-clock-schedule-save-v2-and-hud.md)（`AStarGrid2D` + 背包/制作/日程/Warp/Save v2 + AutoUI HUD） | [PLAN-060](../../../../age-examples/docs/plans/archived/060-age-w2d-2b-astar-inventory-examples-and-windrest-day-cycle.md)（寻路日程/背包制作示例 + 《风栖桃源》完整一天循环） | **已交付归档** |
 | **W2D-3A** | [PLAN-204](../../plans/archive/204-age-w2d-3a-studio2d-tileset-and-tilemap-editor.md)（`age-2d-studio` TileSet & TileMap 编辑器） | [PLAN-062](../../../../age-examples/docs/plans/archived/062-age-w2d-3a-studio-authoring-roundtrip-gate.md)（编辑器闭环回归） | **已交付归档** |
 | **W2D-3B** | [PLAN-205](../../plans/archive/205-age-w2d-3b-sprite-anim-editor-and-prompt-to-anim.md)（`age-2d-studio` 精灵动画编辑器 + AI 提示词动画生成） | [PLAN-063](../../../../age-examples/docs/plans/archived/063-age-w2d-3b-prompt-anim-roundtrip-and-windrest-critter.md)（提示词动画生成与风栖桃源 NPC/生物资产闭环） | **已交付归档** |
-| **W2D-4** | 拟动态取号（AV/AC/A2R 三端对齐 + 大地图 60fps 门禁） | 拟动态取号（《风栖桃源》完全体收官） | **下一批次** |
+| **W2D-4** | [PLAN-207](../../plans/207-age-w2d-4-three-backend-parity-and-large-map-perf-gate.md)（AV/AC/A2R 三端对齐 + 大地图 60fps 门禁） | [PLAN-065](../../../../age-examples/docs/plans/065-age-w2d-4-windrest-haven-complete-edition-and-final-gate.md)（《风栖桃源》完全体收官与总验收门禁） | **实施中** |
 
 ### 5.2 执行纪律
 1. **串行打透原则**：同一时间仅激活当前小波 Plan（`W2D-1A`、`W2D-1B`、`W2D-2A`、`W2D-2B`、`W2D-3A`、`W2D-3B` 已交付归档；下一步启动最终批次 `W2D-4`），通过独立复审、真机/无头门禁与归档清理后再动态取下一批无冲突 Plan 号。
