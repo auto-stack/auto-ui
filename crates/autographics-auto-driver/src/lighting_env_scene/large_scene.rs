@@ -401,6 +401,13 @@ impl LargeSceneState {
             last_pick: self.last_pick.clone(),
         }
     }
+
+    pub fn terrain_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.terrains
+            .values()
+            .next()
+            .map(|t| t.sample_world_height(x, z))
+    }
 }
 
 impl LightingEnvSession {

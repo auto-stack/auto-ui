@@ -41,10 +41,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+#[path = "age_3d_window/action.rs"]
+mod action;
 #[path = "age_3d_window/audio.rs"]
 mod audio;
 #[path = "age_3d_window/fps.rs"]
 mod fps;
+use action::{ActionHudState, ActionManifest};
 use audio::{SceneAudio, SceneAudioManifest};
 use fps::{FpsHudState, FpsManifest};
 
@@ -243,6 +246,8 @@ struct RallyStageEntry {
     rally: Option<RallyManifest>,
     #[serde(default)]
     fps: Option<FpsManifest>,
+    #[serde(default)]
+    action: Option<ActionManifest>,
 }
 
 #[derive(serde::Deserialize)]
@@ -257,6 +262,8 @@ struct GameManifest {
     rally: Option<RallyManifest>,
     #[serde(default)]
     fps: Option<FpsManifest>,
+    #[serde(default)]
+    action: Option<ActionManifest>,
     #[serde(default)]
     stages: Option<Vec<RallyStageEntry>>,
     projectile: Option<ProjectileManifest>,
@@ -284,6 +291,7 @@ struct LaunchConfig {
     hud_choice: HudChoice,
     rally: Option<RallyManifest>,
     fps: Option<FpsManifest>,
+    action: Option<ActionManifest>,
     stages: Vec<RallyStageEntry>,
     active_stage: usize,
     projectile: Option<ProjectileManifest>,
@@ -294,6 +302,7 @@ struct LaunchConfig {
     smoke_rally_drive: bool,
     smoke_rally_autopilot: bool,
     smoke_fps_autopilot: bool,
+    smoke_action_autopilot: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -422,6 +431,7 @@ enum GameHudKind {
     LegacyTunnel,
     Rally(Box<RallyHudState>),
     Fps(Box<FpsHudState>),
+    Action(Box<ActionHudState>),
 }
 
 impl GameHudKind {
@@ -431,6 +441,7 @@ impl GameHudKind {
             Self::LegacyTunnel => "tunnel",
             Self::Rally(_) => "rally",
             Self::Fps(_) => "fps",
+            Self::Action(_) => "action",
         }
     }
 }
@@ -845,6 +856,8 @@ impl HudState {
             s.toast = Some(("GET READY — HOLD [W] AT GO FOR LAUNCH BOOST!".to_owned(), 2.5));
         } else if matches!(s.kind, GameHudKind::Fps(_)) {
             s.toast = Some(("CLICK WINDOW TO LOCK AIM — ELIMINATE ALL HOSTILE WAVES!".to_owned(), 2.8));
+        } else if matches!(s.kind, GameHudKind::Action(_)) {
+            s.toast = Some(("WASD MOVE · SPACE JUMP/GLIDE · LMB SLASH · RMB/E QI WAVE · Q DASH".to_owned(), 2.8));
         }
         s
     }
@@ -855,6 +868,10 @@ impl HudState {
 
     fn is_fps(&self) -> bool {
         matches!(self.kind, GameHudKind::Fps(_))
+    }
+
+    fn is_action(&self) -> bool {
+        matches!(self.kind, GameHudKind::Action(_))
     }
 
     fn rally(&self) -> Option<&RallyHudState> {
@@ -885,6 +902,20 @@ impl HudState {
         }
     }
 
+    fn action(&self) -> Option<&ActionHudState> {
+        match &self.kind {
+            GameHudKind::Action(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn action_mut(&mut self) -> Option<&mut ActionHudState> {
+        match &mut self.kind {
+            GameHudKind::Action(a) => Some(a),
+            _ => None,
+        }
+    }
+
     fn reset_run(&mut self) {
         self.status = PlayStatus::Playing;
         self.lives = 3;
@@ -906,6 +937,9 @@ impl HudState {
         } else if let GameHudKind::Fps(fps) = &mut self.kind {
             fps.reset();
             self.toast = Some(("ARENA RESET — ENGAGE HOSTILES!".to_owned(), 1.8));
+        } else if let GameHudKind::Action(act) = &mut self.kind {
+            act.reset();
+            self.toast = Some(("REALM RESET — ENGAGE SPIRITS!".to_owned(), 1.8));
         } else {
             self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.5));
         }
@@ -1780,6 +1814,14 @@ impl SurfaceUi for HudState {
                 DEFAULT_HEIGHT as f32,
             );
         }
+        if let GameHudKind::Action(act) = &self.kind {
+            return act.view_action(
+                self.fps_smooth,
+                self.toast.as_ref(),
+                DEFAULT_WIDTH as f32,
+                DEFAULT_HEIGHT as f32,
+            );
+        }
         let cyan = Color::from_rgb8(118, 206, 238);
         let magenta = Color::from_rgb8(232, 128, 152);
         let amber = Color::from_rgb8(232, 192, 118);
@@ -2054,6 +2096,7 @@ impl WindowHost {
             hud_choice: self.launch_cfg.hud_choice,
             rally: stage.rally.clone(),
             fps: stage.fps.clone(),
+            action: stage.action.clone(),
             stages: self.launch_cfg.stages.clone(),
             active_stage: index,
             projectile: None,
@@ -2064,6 +2107,7 @@ impl WindowHost {
             smoke_rally_drive: false,
             smoke_rally_autopilot: false,
             smoke_fps_autopilot: false,
+            smoke_action_autopilot: false,
         };
         let _ = self.session.close(&mut self.runtime);
         match mount_session(&next_cfg, &mut self.runtime) {
@@ -2079,6 +2123,7 @@ impl WindowHost {
                 self.launch_cfg.project = std::mem::take(&mut next_cfg.project);
                 self.launch_cfg.rally = next_cfg.rally;
                 self.launch_cfg.fps = next_cfg.fps;
+                self.launch_cfg.action = next_cfg.action;
                 self.launch_cfg.active_stage = index;
                 self.title = next_cfg.title;
                 if let Some(window) = &self.window {
@@ -2086,10 +2131,16 @@ impl WindowHost {
                 }
                 let is_fps_stage = self.launch_cfg.fps.is_some()
                     || self.launch_cfg.hud_choice == HudChoice::Fps;
+                let is_action_stage = self.launch_cfg.action.is_some()
+                    || self.launch_cfg.hud_choice == HudChoice::Action;
                 let hud_kind = if is_fps_stage {
                     let mut fps_hud = FpsHudState::from_manifest(self.launch_cfg.fps.as_ref());
                     fps_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Fps(Box::new(fps_hud))
+                } else if is_action_stage {
+                    let mut act_hud = ActionHudState::from_manifest(self.launch_cfg.action.as_ref());
+                    act_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
+                    GameHudKind::Action(Box::new(act_hud))
                 } else {
                     let mut rally_hud = RallyHudState::from_manifest(self.launch_cfg.rally.as_ref());
                     rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
@@ -2098,7 +2149,13 @@ impl WindowHost {
                 self.hud = HudState::new(hud_kind, self.session.backend());
                 self.hud.interaction_controls = Some(self.session.interaction_controls());
                 let diff_label = if stage.difficulty.is_empty() {
-                    if is_fps_stage { "ARENA" } else { "RALLY" }
+                    if is_fps_stage {
+                        "ARENA"
+                    } else if is_action_stage {
+                        "REALM"
+                    } else {
+                        "RALLY"
+                    }
                 } else {
                     stage.difficulty.as_str()
                 };
@@ -2191,6 +2248,7 @@ impl WindowHost {
         };
         let is_rally = self.hud.is_rally();
         let is_fps = self.hud.is_fps();
+        let is_action = self.hud.is_action();
         let fps_locked = self.hud.fps().is_some_and(|f| f.victory || f.defeated);
         let mut fps_moving = false;
         let result = if scene.has_physics() {
@@ -2254,6 +2312,45 @@ impl WindowHost {
                 movement: Vec3::ZERO,
                 ..input
             }, physics)
+        } else if is_action {
+            let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
+            let scalar = |pressed| f32::from(u8::from(pressed));
+            let forward = scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp))
+                - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown));
+            let strafe = scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight))
+                - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft));
+            let sprint = pointer.held.contains(&KeyCode::ShiftLeft)
+                || pointer.held.contains(&KeyCode::ShiftRight);
+            let jump_held = pointer.held.contains(&KeyCode::Space);
+            let jump_just_pressed = std::mem::take(&mut pointer.jump_pending);
+            let cam = scene.camera().clone();
+            let mut pending_toast = None;
+            if let Some(act) = self.hud.action_mut() {
+                if let Some(toast) = act.step_action(
+                    dt,
+                    forward,
+                    strafe,
+                    sprint,
+                    jump_held,
+                    jump_just_pressed,
+                    &cam,
+                    scene,
+                    &mut self.audio,
+                ) {
+                    pending_toast = Some(toast);
+                }
+            }
+            if let Some(toast) = pending_toast {
+                self.hud.toast = Some(toast);
+            }
+            scene.step_camera(
+                &mut self.runtime,
+                dt,
+                CameraControlInput {
+                    movement: Vec3::ZERO,
+                    ..input
+                },
+            )
         } else {
             scene.step_camera(&mut self.runtime, dt, input)
         };
@@ -2485,7 +2582,10 @@ impl WindowHost {
         self.last_tick = now;
         self.hud.update_fps(wall_dt);
 
-        let sim_dt = if (!self.hud.game_mode && !self.hud.is_rally() && !self.hud.is_fps())
+        let sim_dt = if (!self.hud.game_mode
+            && !self.hud.is_rally()
+            && !self.hud.is_fps()
+            && !self.hud.is_action())
             || self.hud.status == PlayStatus::Playing
         {
             wall_dt * self.hud.speed_mult
@@ -2749,7 +2849,23 @@ impl ApplicationHandler for WindowHost {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let is_fps = self.hud.is_fps();
+                let is_action = self.hud.is_action();
                 let pressed = state == ElementState::Pressed;
+                if is_action {
+                    if let Some(pointer) = &mut self.interaction {
+                        pointer.dragging = pressed;
+                    }
+                    if pressed {
+                        let mut pending_toast = None;
+                        if let Some(act) = self.hud.action_mut() {
+                            pending_toast = act.melee_attack(&mut self.audio);
+                        }
+                        if let Some(t) = pending_toast {
+                            self.hud.toast = Some(t);
+                        }
+                    }
+                    return;
+                }
                 let mut did_fps_fire = false;
                 {
                     let (Some(pointer), Some(window), ActiveSession::Lighting(scene)) =
@@ -2800,7 +2916,15 @@ impl ApplicationHandler for WindowHost {
                 button: MouseButton::Right,
                 ..
             } => {
-                if !self.hud.fps().is_some_and(|f| f.victory || f.defeated) {
+                if self.hud.is_action() {
+                    let mut pending_toast = None;
+                    if let Some(act) = self.hud.action_mut() {
+                        pending_toast = act.qi_wave(&mut self.audio);
+                    }
+                    if let Some(t) = pending_toast {
+                        self.hud.toast = Some(t);
+                    }
+                } else if !self.hud.fps().is_some_and(|f| f.victory || f.defeated) {
                     self.launch_projectile();
                 }
             }
@@ -3021,6 +3145,118 @@ impl ApplicationHandler for WindowHost {
                             if let Some(pointer) = &mut self.interaction {
                                 if event.state == ElementState::Pressed {
                                     pointer.held.insert(code);
+                                } else {
+                                    pointer.held.remove(&code);
+                                }
+                            }
+                            return;
+                        }
+                    } else if self.hud.is_action() {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            match code {
+                                KeyCode::Escape => {
+                                    let _ = self.session.close(&mut self.runtime);
+                                    event_loop.exit();
+                                    return;
+                                }
+                                KeyCode::KeyP => {
+                                    self.hud.status = match self.hud.status {
+                                        PlayStatus::Playing => {
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                                pointer.dragging = false;
+                                            }
+                                            self.hud.toast = Some(("PAUSED".to_owned(), 1.0));
+                                            PlayStatus::Paused
+                                        }
+                                        PlayStatus::Paused => {
+                                            self.hud.toast = Some(("RESUMED!".to_owned(), 0.9));
+                                            PlayStatus::Playing
+                                        }
+                                        PlayStatus::GameOver => PlayStatus::GameOver,
+                                    };
+                                    return;
+                                }
+                                KeyCode::F1 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(0);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F2 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F3 => {
+                                    if self.launch_cfg.stages.len() > 2 {
+                                        self.switch_stage(2);
+                                        return;
+                                    }
+                                }
+                                KeyCode::KeyE => {
+                                    let mut pending = None;
+                                    if let Some(act) = self.hud.action_mut() {
+                                        pending = act.qi_wave(&mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyQ => {
+                                    let mut pending = None;
+                                    if let Some(act) = self.hud.action_mut() {
+                                        pending = act.spirit_dash(&mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyN => {
+                                    if self.hud.action().is_some_and(|a| a.victory)
+                                        && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
+                                    {
+                                        self.switch_stage(self.launch_cfg.active_stage + 1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::KeyR | KeyCode::F5 => {
+                                    if let ActiveSession::Lighting(scene) = &mut self.session {
+                                        if scene.reset_elapsed(&mut self.runtime).is_ok() {
+                                            self.hud.reset_run();
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                            }
+                                        }
+                                    }
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(
+                            code,
+                            KeyCode::KeyW
+                                | KeyCode::KeyA
+                                | KeyCode::KeyS
+                                | KeyCode::KeyD
+                                | KeyCode::ArrowUp
+                                | KeyCode::ArrowDown
+                                | KeyCode::ArrowLeft
+                                | KeyCode::ArrowRight
+                                | KeyCode::ShiftLeft
+                                | KeyCode::ShiftRight
+                                | KeyCode::Space
+                        ) {
+                            if let Some(pointer) = &mut self.interaction {
+                                if event.state == ElementState::Pressed {
+                                    pointer.held.insert(code);
+                                    if code == KeyCode::Space && !event.repeat {
+                                        pointer.jump_pending = true;
+                                    }
                                 } else {
                                     pointer.held.remove(&code);
                                 }
@@ -3300,11 +3536,24 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
         }
         GameHudKind::Fps(Box::new(f))
     };
+    let make_action = || {
+        let mut a = ActionHudState::from_manifest(cfg.action.as_ref());
+        if let Some(stage) = cfg.stages.get(cfg.active_stage) {
+            a.set_stage_meta(
+                cfg.active_stage,
+                cfg.stages.len(),
+                &stage.name,
+                &stage.difficulty,
+            );
+        }
+        GameHudKind::Action(Box::new(a))
+    };
     match cfg.hud_choice {
         HudChoice::Rally => make_rally(),
         HudChoice::Fps => make_fps(),
+        HudChoice::Action => make_action(),
         HudChoice::Tunnel => GameHudKind::LegacyTunnel,
-        HudChoice::None | HudChoice::Action | HudChoice::Voxel => {
+        HudChoice::None | HudChoice::Voxel => {
             if cfg.game_mode {
                 GameHudKind::LegacyTunnel
             } else {
@@ -3316,6 +3565,8 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
                 make_rally()
             } else if cfg.fps.is_some() {
                 make_fps()
+            } else if cfg.action.is_some() {
+                make_action()
             } else if cfg.game_mode {
                 GameHudKind::LegacyTunnel
             } else {
@@ -3396,7 +3647,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -3433,6 +3684,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut hud_choice = HudChoice::Auto;
     let mut rally = None;
     let mut fps = None;
+    let mut action = None;
     let mut stages: Vec<RallyStageEntry> = Vec::new();
     let mut active_stage = 0usize;
     let mut stage_arg: Option<String> = None;
@@ -3444,6 +3696,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut smoke_rally_drive = false;
     let mut smoke_rally_autopilot = false;
     let mut smoke_fps_autopilot = false;
+    let mut smoke_action_autopilot = false;
 
     if let Some(mf) = manifest {
         if let Some(p) = &mf.profile {
@@ -3466,6 +3719,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         }
         rally = mf.rally;
         fps = mf.fps;
+        action = mf.action;
         if let Some(list) = mf.stages {
             stages = list;
         }
@@ -3547,6 +3801,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-fps-autopilot" => {
                 smoke_fps_autopilot = true;
             }
+            "--smoke-action-autopilot" => {
+                smoke_action_autopilot = true;
+            }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
         i += 1;
@@ -3576,6 +3833,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         project = root.join(&stage.project);
         rally = stage.rally.clone();
         fps = stage.fps.clone();
+        action = stage.action.clone();
     }
 
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
@@ -3611,6 +3869,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         hud_choice,
         rally,
         fps,
+        action,
         stages,
         active_stage,
         projectile,
@@ -3621,6 +3880,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         smoke_rally_drive,
         smoke_rally_autopilot,
         smoke_fps_autopilot,
+        smoke_action_autopilot,
     })
 }
 
@@ -4126,10 +4386,61 @@ fn run_smoke(
     let mut autopilot_stuck_timer = 0.0_f32;
     let mut autopilot_reverse_timer = 0.0_f32;
     let is_autopilot = (cfg.smoke_rally_autopilot && hud.is_rally())
-        || (cfg.smoke_fps_autopilot && hud.is_fps());
+        || (cfg.smoke_fps_autopilot && hud.is_fps())
+        || (cfg.smoke_action_autopilot && hud.is_action());
     for f in 0..frames {
         executed_frames = f + 1;
-        if cfg.smoke_fps_autopilot && hud.is_fps() {
+        if cfg.smoke_action_autopilot && hud.is_action() {
+            if let ActiveSession::Lighting(scene) = &mut session {
+                let look_sens = scene
+                    .camera_controls()
+                    .map_or(0.0025, |c| c.look_sensitivity);
+                let cam = scene.camera().clone();
+                let mut pending_toast = None;
+                let cam_in = if let Some(act) = hud.action_mut() {
+                    let (fwd, strf, sprint, glide, jump, melee, qi, dash, cam_in) =
+                        action::action_autopilot_step(act, &cam, look_sens, dt);
+                    if dash {
+                        if let Some(t) = act.spirit_dash(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if melee {
+                        if let Some(t) = act.melee_attack(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if qi {
+                        if let Some(t) = act.qi_wave(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if let Some(t) = act.step_action(
+                        dt,
+                        fwd,
+                        strf,
+                        sprint,
+                        glide || jump,
+                        jump,
+                        &cam,
+                        scene,
+                        &mut smoke_audio,
+                    ) {
+                        pending_toast = Some(t);
+                    }
+                    if act.victory || act.defeated {
+                        post_finish_frames += 1;
+                    }
+                    cam_in
+                } else {
+                    CameraControlInput::default()
+                };
+                if let Some(t) = pending_toast {
+                    hud.toast = Some(t);
+                }
+                scene.step_camera(&mut runtime, dt, cam_in)?;
+            }
+        } else if cfg.smoke_fps_autopilot && hud.is_fps() {
             if let ActiveSession::Lighting(scene) = &mut session {
                 let look_sens = scene
                     .camera_controls()
@@ -4415,6 +4726,17 @@ fn run_smoke(
         report["fps_shield"] = fps.shield.into();
         report["fps_score"] = fps.score.into();
         report["fps_time"] = fps.time_elapsed.into();
+    }
+    if let Some(act) = hud.action() {
+        report["action_stage"] = act.stage_name.clone().into();
+        report["action_victory"] = act.victory.into();
+        report["action_defeated"] = act.defeated.into();
+        report["action_boss_defeated"] = act.boss_defeated.into();
+        report["action_kills"] = act.kills.into();
+        report["action_hp"] = act.hp.into();
+        report["action_qi"] = act.qi.into();
+        report["action_score"] = act.score.into();
+        report["action_time"] = act.time_elapsed.into();
     }
     if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2 | SceneProfile::Wave3) {
         report["active_particles"] = stats.active_particles.into();

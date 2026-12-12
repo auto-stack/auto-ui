@@ -171,6 +171,8 @@ pub struct LightingEnvSession {
     gaussian_splat: Option<GaussianSplatState>,
     wave2: Option<wave2::SessionState>,
     wave3: Option<Wave3State>,
+    dynamic_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
+    follow_target_override: Option<Vec3>,
 }
 
 impl PreparedLightingEnv {
@@ -595,11 +597,59 @@ impl PreparedLightingEnv {
             gaussian_splat: None,
             wave2,
             wave3: None,
+            dynamic_poses: BTreeMap::new(),
+            follow_target_override: None,
         })
     }
 }
 
 impl LightingEnvSession {
+    pub fn set_node_pose(&mut self, node: &str, pos: Vec3, rot: Quat, scale: Vec3) {
+        self.dynamic_poses
+            .insert(node.to_owned(), (pos, rot, scale));
+    }
+
+    pub fn clear_node_poses(&mut self) {
+        self.dynamic_poses.clear();
+    }
+
+    pub fn set_follow_target(&mut self, target: Option<Vec3>) {
+        self.follow_target_override = target;
+    }
+
+    pub fn terrain_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let ls = self
+            .wave3
+            .as_ref()
+            .map(|w| &w.large_scene)
+            .or(self.large_scene.as_ref())?;
+        ls.terrain_height_at(x, z)
+    }
+
+    pub(in crate::lighting_env_scene) fn apply_pose_map(
+        dynamic_poses: &BTreeMap<String, (Vec3, Quat, Vec3)>,
+        candidate: &mut ProjectedLightingEnv,
+    ) {
+        if dynamic_poses.is_empty() {
+            return;
+        }
+        for (node_name, &(pos, rot, scale)) in dynamic_poses {
+            if let Some(row) = candidate.physics_visuals.get(node_name) {
+                let world = Mat4::from_scale_rotation_translation(scale, rot, pos);
+                for &(batch_idx, local) in &row.parts {
+                    if let Some(item) = candidate
+                        .frame
+                        .batches
+                        .get_mut(batch_idx)
+                        .and_then(|batch| batch.items.first_mut())
+                    {
+                        item.model = world * local;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn mount_interaction_camera(
         runtime: &mut SurfaceRuntime,
         modules: &[(String, String)],
@@ -1734,7 +1784,6 @@ fn build_interaction(
     let description = &compiled.description;
     let observed =
         observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
-    let has_physics = wave2::has_physics(compiled, index);
     let effects = project_effects3d(description, index).map(|description| {
         let mut model_rows = Vec::new();
         assets.retain(|row| {
@@ -1765,7 +1814,7 @@ fn build_interaction(
             ));
         }
     }
-    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, has_physics, effects)
+    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, true, effects)
 }
 
 fn build_projected(

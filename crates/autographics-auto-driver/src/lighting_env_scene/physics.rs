@@ -32,7 +32,7 @@ type Dispatch<'a> = dyn FnOnce(&InteractionEventSession, &ExecLimits) -> Result<
 #[derive(Clone)]
 pub(super) struct VisualRow {
     poses: Vec<Mat4>,
-    parts: Vec<(usize, Mat4)>,
+    pub(super) parts: Vec<(usize, Mat4)>,
     instanced: bool,
 }
 
