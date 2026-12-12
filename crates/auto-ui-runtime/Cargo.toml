@@ -41,7 +41,7 @@ ui-iced = [
 ]
 # code-editor 双 owner 语义保持：SDK 侧 a2r diff 双轨（auto-lang-core/
 # code-editor）+ 本包 editor 注册表/provider（ui/code_editor）。
-code-editor = ["ui", "auto-host-runtime/code-editor", "dep:auto-ape"]
+code-editor = ["ui", "auto-host-runtime/code-editor"]
 ape-av = ["code-editor", "auto-ape/av"]
 highlight-treesitter = [
     "code-editor",
@@ -96,7 +96,8 @@ auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
 auto-api-contract = { path = "../../../auto-lang/crates/auto-api-contract" }
 auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
-auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }
+# ui::code_editor::core::ape is compiled even without the ui-iced profile.
+auto-ape = { path = "../../../auto-lang/crates/auto-ape" }
 # PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
 # 既有摘要算法；registry 依赖已在本 workspace 图内，无新增传递闭包）。
 sha2 = "0.10"

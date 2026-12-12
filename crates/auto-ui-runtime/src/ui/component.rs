@@ -231,7 +231,6 @@ impl FocusRequest {
         self.select_all
     }
 
-    #[cfg(feature = "ui-iced")]
     pub fn operation<T>(self) -> impl iced::advanced::widget::Operation<T> {
         crate::ui::iced::focus_target::guarded_focus(
             iced::widget::Id::from(self.target),
@@ -240,7 +239,6 @@ impl FocusRequest {
         )
     }
 
-    #[cfg(feature = "ui-iced")]
     pub fn select_all_operation<T>(&self) -> Option<impl iced::advanced::widget::Operation<T>> {
         self.select_all.then(|| {
             crate::ui::iced::focus_target::guarded_select_all(
