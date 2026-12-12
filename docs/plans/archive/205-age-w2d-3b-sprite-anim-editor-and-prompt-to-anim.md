@@ -1,7 +1,7 @@
 ---
 id: 205
 title: "AGE 2D W2D-3B: age-2d-studio Sprite Animation Editor & AI Prompt-to-Anim Pipeline"
-status: drafting
+status: done
 parent_design: docs/design/autographics/age-2d-enhancement-roadmap.md
 sibling_plan: ../age-examples/docs/plans/063-age-w2d-3b-prompt-anim-roundtrip-and-windrest-critter.md
 ---
