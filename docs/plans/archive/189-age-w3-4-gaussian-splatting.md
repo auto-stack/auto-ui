@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-189
-status: completed
+status: archived
 feature_name: AGE W3-4 3D Gaussian Splatting（splat3d + GPU Radix Sort + Mesh 深度混合）
 author: [Antigravity]
 created_at: 2026-12-12
