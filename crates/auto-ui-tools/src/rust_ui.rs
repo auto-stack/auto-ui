@@ -5240,17 +5240,33 @@ const DELIVERY_VENDOR_TREES: [(&str, &str); 1] = [
 const DELIVERY_LANGUAGE_TREES: [(&str, &str); 2] =
     [("stdlib/ace", "stdlib/ace"), ("grammars", "grammars")];
 
+// The native app does not activate ace-bridge. The checked tool included
+// alongside it needs this extra closure to generate Vue and run AV.
+const CHECKED_TOOL_CRATES: [&str; 8] = [
+    "abi", "a2x-c", "a2x-store", "native", "a2x-python", "a2x-ts",
+    "auto-lang-ace-host", "ace-session-host",
+];
+
+const DOWN_ENGINE: &str = "auto-down/autodown/packages/engine/rust";
+const CHECKED_TOOL_TREES: [&str; 2] = ["experimental/ase-m0", DOWN_ENGINE];
+
+fn checked_tool_trees() -> impl Iterator<Item = &'static str> {
+    CHECKED_TOOL_TREES.into_iter().filter(|_| cfg!(feature = "ace-vue"))
+}
+
 fn delivery_crates(
     receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
 ) -> impl Iterator<Item = &'static str> {
     let ace_sdk = receipt.is_some_and(|receipt| receipt.is_ace_candidate());
-    DELIVERY_CRATES.into_iter().filter(move |name| {
-        !ace_sdk
-            || !matches!(
-                *name,
-                "auto-lang" | "auto-macros" | "auto-test-case" | "auto-test-cases"
-            )
-    })
+    DELIVERY_CRATES.into_iter()
+        .chain(CHECKED_TOOL_CRATES.into_iter().filter(|_| cfg!(feature = "ace-vue")))
+        .filter(move |name| {
+            !ace_sdk
+                || !matches!(
+                    *name,
+                    "auto-lang" | "auto-macros" | "auto-test-case" | "auto-test-cases"
+                )
+        })
 }
 
 /// 随包发行的本地 patch（相对 crates/patches/）。
@@ -5411,6 +5427,29 @@ const PROJECTION_ACE_SDK_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjection
     ..PROJECTION_AUTO_UI_RUNTIME
 };
 
+// The checked producer keeps bridge dependencies optional and rewrites
+// their paths into the bundle. The SDK has already normalized those paths.
+const CHECKED_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_deps: &[
+        "agp = { path = \"../autographics-prototype\", optional = true }",
+        "autographics-auto-driver = { path = \"../autographics-auto-driver\", optional = true }",
+    ],
+    feature_rewrites: &[PROJECTION_AUTO_UI_RUNTIME.feature_rewrites[2]],
+    path_rewrites: &[
+        ("../../../auto-lang/crates/", "../"),
+        ("../../../auto-web/crates/", "../"),
+        ("../../../auto-lang/experimental/", "../../experimental/"),
+        ("../../../auto-down/", "../../auto-down/"),
+    ],
+    ..PROJECTION_AUTO_UI_RUNTIME
+};
+
+const CHECKED_SDK_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    strip_deps: &[],
+    feature_rewrites: &[],
+    ..PROJECTION_ACE_SDK_UI_RUNTIME
+};
+
 // Cargo lockfile resolution includes member dev-dependencies. The external
 // language backend test runners are outside the application delivery.
 const PROJECTION_AV_TEST_DEPS: DeliveryProjectionSpec = DeliveryProjectionSpec {
@@ -5487,6 +5526,12 @@ const PROJECTION_AUTO_UI_TOOLS: DeliveryProjectionSpec = DeliveryProjectionSpec 
         ("../../../auto-lang/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
     ],
+};
+
+const CHECKED_TOOLS: DeliveryProjectionSpec = DeliveryProjectionSpec {
+    feature_rewrites: &[],
+    dep_rewrites: &[],
+    ..PROJECTION_AUTO_UI_TOOLS
 };
 
 /// PLAN-901 r2/§5.5：auto-api-gen 投影——语言基础 path 已是包内兄弟形
@@ -5932,7 +5977,9 @@ fn generate_delivery_root_manifest(
     // "multiple workspace roots" 红。随 DELIVERY_VENDOR_TREES 派生。
     let excludes: Vec<String> = DELIVERY_VENDOR_TREES
         .iter()
-        .map(|(_, dst)| format!("    \"{dst}\""))
+        .map(|(_, dst)| *dst)
+        .chain(checked_tool_trees())
+        .map(|dst| format!("    \"{dst}\""))
         .collect();
     let exclude_block = if excludes.is_empty() {
         String::new()
@@ -7132,10 +7179,12 @@ fn generate_rust_ui_delivery_inner(
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_LANG)?;
             projection_edits = edits.clone();
         } else if name == "auto-ui-runtime" {
-            let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
-                &PROJECTION_ACE_SDK_UI_RUNTIME
-            } else {
-                &PROJECTION_AUTO_UI_RUNTIME
+            let sdk = ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate());
+            let spec = match (cfg!(feature = "ace-vue"), sdk) {
+                (true, true) => &CHECKED_SDK_RUNTIME,
+                (true, false) => &CHECKED_RUNTIME,
+                (false, true) => &PROJECTION_ACE_SDK_UI_RUNTIME,
+                (false, false) => &PROJECTION_AUTO_UI_RUNTIME,
             };
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
             projection_edits_runtime = edits.clone();
@@ -7149,7 +7198,12 @@ fn generate_rust_ui_delivery_inner(
         } else if name == "auto-ui-tools" {
             // PLAN-930 T-04：tools 专用投影（通用前缀改写 + autodown feature
             // 请求剥除——036 V05a 根因闭合）。
-            edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_UI_TOOLS)?;
+            let spec = if cfg!(feature = "ace-vue") {
+                &CHECKED_TOOLS
+            } else {
+                &PROJECTION_AUTO_UI_TOOLS
+            };
+            edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
         } else if name == "auto-ui-compiler" {
             // PLAN-980 RUST：compiler 专用投影（剥 dev-only ace-core，见 spec 注记）。
             let spec = if ui_receipt.is_some_and(|receipt| receipt.is_ace_candidate()) {
@@ -7208,8 +7262,14 @@ fn generate_rust_ui_delivery_inner(
     for (src_rel, dst_rel) in DELIVERY_VENDOR_TREES
         .into_iter()
         .chain(DELIVERY_LANGUAGE_TREES)
+        .chain(checked_tool_trees().map(|tree| (tree, tree)))
     {
-        let src = producer_root.join(src_rel);
+        let src = if src_rel == DOWN_ENGINE && installed_receipt.is_none() {
+            // Use the same group as the actual UI runtime Cargo dependency.
+            ui_root.join("..").join(src_rel)
+        } else {
+            producer_root.join(src_rel)
+        };
         if !src.is_dir() {
             return Err(
                 format!("delivery: producer 缺受管 vendor 树（{src_rel}）——受管判红").into(),
@@ -7225,8 +7285,8 @@ fn generate_rust_ui_delivery_inner(
         crate_entries.push(serde_json::json!({
             "name": dst_rel,
             "kind": "vendor_tree",
-            "origin_repo": "auto-lang",
-            "origin_rel": src_rel,
+            "origin_repo": if src_rel == DOWN_ENGINE { "auto-down" } else { "auto-lang" },
+            "origin_rel": src_rel.strip_prefix("auto-down/").unwrap_or(src_rel),
             "files": copied.records.len(),
             "bytes": copied.records.iter().map(|r| r.bytes).sum::<u64>(),
             "digest": copied.digest,
@@ -12066,6 +12126,26 @@ test-cases = []
                 && root_manifest.contains("vendor/autodown-test-parser"),
             "冻结快照树随包独立解析（producer 同款 exclude）"
         );
+        if cfg!(feature = "ace-vue") {
+            for name in CHECKED_TOOL_CRATES {
+                assert!(delivery.join("crates").join(name).join("Cargo.toml").exists());
+            }
+            for tree in CHECKED_TOOL_TREES {
+                assert!(root_manifest.contains(tree));
+                assert!(delivery.join(tree).join("Cargo.toml").exists());
+            }
+            let manifest = |name: &str| -> toml::Value {
+                let path = delivery.join("crates").join(name).join("Cargo.toml");
+                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+            };
+            let runtime = manifest("auto-ui-runtime");
+            assert_eq!(runtime["features"]["default"][0].as_str(), Some("ui-iced"));
+            assert_eq!(runtime["dependencies"]["ace-av"]["optional"].as_bool(), Some(true));
+            assert_eq!(runtime["dependencies"]["ace-av"]["path"].as_str(), Some("../av"));
+            let tools = manifest("auto-ui-tools");
+            assert_eq!(tools["features"]["default"][0].as_str(), Some("ace-vue"));
+            assert_eq!(tools["features"]["ace-vue"][0].as_str(), Some("auto-ui-runtime/ace-bridge"));
+        }
         // 应用清单：自包含 path 依赖 + pin 块；无 workspace 继承
         let app_manifest = std::fs::read_to_string(delivery.join("app/Cargo.toml")).unwrap();
         assert!(!app_manifest.contains("auto-lang = { path = \"../crates/auto-lang\" }"));
