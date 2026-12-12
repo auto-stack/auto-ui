@@ -101,7 +101,7 @@
 | **W2D-1A** | [PLAN-196](../../plans/archive/196-age-w2d-1a-tileset-v2-projections-and-autotile.md)（`GridProjection` + `TileSetV2` + `AutoTile` + `TileMapV2`） | [PLAN-054](../../../../age-examples/docs/plans/archived/054-age-w2d-1a-tilemap-projections-and-autotile-examples.md)（`examples/2d/` 3 例 + `windrest-haven` 试点） | **已交付归档** |
 | **W2D-1B** | [PLAN-198](../../plans/archive/198-age-w2d-1b-autobump-elevation-rapier2d-and-window2d.md)（`AutoBump` + 2.5D 高度/跳跃轴 + `rapier2d` + `age-2d-window`） | [PLAN-056](../../../../age-examples/docs/plans/archived/056-age-w2d-1b-autobump-jump-physics-and-windrest-upgrade.md)（物理跳跃示例 + 《风栖桃源》接入） | **已交付归档** |
 | **W2D-2A** | [PLAN-201](../../plans/archive/201-age-w2d-2a-sprite-fx-lighting-particles-camera2d-and-paperdoll.md)（Sprite 进阶 + 2D 光影/粒子 + `Camera2D` + 纸娃娃/`AnimNotify`） | [PLAN-059](../../../../age-examples/docs/plans/archived/059-age-w2d-2a-lighting-particles-paperdoll-examples-and-windrest-upgrade.md)（光影粒子/纸娃娃示例 + 《风栖桃源》氛围动画升级） | **已交付归档** |
-| **W2D-2B** | 拟动态取号（`AStarGrid2D` + 背包/制作/日程/Warp/Save v2 + AutoUI HUD） | 拟动态取号 | **下一批次** |
+| **W2D-2B** | **`PLAN-202`**（`AStarGrid2D` + 背包/制作/日程/Warp/Save v2 + AutoUI HUD） | **`PLAN-060`**（寻路日程/背包制作示例 + 《风栖桃源》完整一天循环） | **实施中** |
 | **W2D-3A** | 拟动态取号（`age-2d-studio` TileSet & TileMap 编辑器） | — | 待 Wave 2D-2 归档后立项 |
 | **W2D-3B** | 拟动态取号（`age-2d-studio` 精灵动画编辑器 + AI 提示词动画生成） | — | 待 W2D-3A 归档后立项 |
 | **W2D-4** | 拟动态取号（AV/AC/A2R 三端对齐 + 大地图 60fps 门禁） | 拟动态取号（《风栖桃源》完全体收官） | 待 Wave 2D-3 归档后立项 |
