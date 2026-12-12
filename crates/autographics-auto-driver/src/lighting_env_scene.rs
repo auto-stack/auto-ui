@@ -45,11 +45,18 @@ use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
 mod interaction;
+mod advanced_sim;
 mod compute_shader;
 mod large_scene;
 mod physics;
 mod effects;
 mod wave2;
+
+pub use advanced_sim::{
+    AdvancedSimWitness, IkWitness, KeyframeWitness, NavAgentWitness, PostFxAdvWitness,
+    TransmissionWitness,
+};
+use advanced_sim::AdvancedSimState;
 
 pub use compute_shader::{
     ComputeParticlesWitnessEntry, ComputeShaderWitness, CustomMaterialWitnessEntry,
@@ -87,6 +94,7 @@ struct ProjectedLightingEnv {
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
     large_scene_batch_start: Option<usize>,
+    advanced_sim_batch_start: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -147,6 +155,7 @@ pub struct LightingEnvSession {
     effects: Option<EffectsScene>,
     large_scene: Option<LargeSceneState>,
     compute_shader: Option<ComputeShaderState>,
+    advanced_sim: Option<AdvancedSimState>,
     wave2: Option<wave2::SessionState>,
 }
 
@@ -568,6 +577,7 @@ impl PreparedLightingEnv {
             effects,
             large_scene: None,
             compute_shader: None,
+            advanced_sim: None,
             wave2,
         })
     }
@@ -758,6 +768,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_effects(runtime);
+        }
+        if self.advanced_sim.is_some() && matches!(message, "Restart" | ".Restart") {
+            return self.reset_advanced_sim(runtime);
         }
         if self.compute_shader.is_some() && matches!(message, "Restart" | ".Restart") {
             return self.reset_compute_shader(runtime);
@@ -979,6 +992,9 @@ impl LightingEnvSession {
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
+        if self.advanced_sim.is_some() {
+            return self.step_advanced_sim(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
+        }
         if self.compute_shader.is_some() {
             return self.step_compute_shader(runtime, seconds, CameraControlInput::default(), None, Some(Box::new(dispatch)));
         }
@@ -1046,6 +1062,9 @@ impl LightingEnvSession {
             effects.synchronize(&mut candidate)?;
         }
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
+        if let Some(advanced_sim) = &mut self.advanced_sim {
+            advanced_sim.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
+        }
         if let Some(compute_shader) = &mut self.compute_shader {
             compute_shader.synchronize(&mut candidate, self.elapsed, 0.0, pixels)?;
         }
@@ -1081,6 +1100,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() {
             return self.reset_effects(runtime);
+        }
+        if self.advanced_sim.is_some() {
+            return self.reset_advanced_sim(runtime);
         }
         if self.compute_shader.is_some() {
             return self.reset_compute_shader(runtime);
@@ -1171,6 +1193,9 @@ impl LightingEnvSession {
         }
         if self.effects.is_some() {
             return self.step_effects(runtime, seconds, input, None, None);
+        }
+        if self.advanced_sim.is_some() {
+            return self.step_advanced_sim(runtime, seconds, input, None, None);
         }
         if self.compute_shader.is_some() {
             return self.step_compute_shader(runtime, seconds, input, None, None);
@@ -1961,6 +1986,7 @@ fn build_projected(
         effect_projection,
         effect_batch_start: None,
         large_scene_batch_start: None,
+        advanced_sim_batch_start: None,
     };
     projected.place_view_space();
     Ok(projected)

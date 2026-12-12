@@ -15,9 +15,12 @@ pub mod compute_particles;
 pub mod culling;
 pub mod custom_material;
 pub mod editor_grid;
+pub mod ik;
 pub mod instancing;
+pub mod keyframe_anim;
 pub mod light;
 pub mod lighting_env;
+pub mod navmesh;
 pub mod particles;
 pub mod skinning;
 pub mod pbr;
@@ -27,6 +30,7 @@ pub mod procedural;
 pub mod raycast;
 pub mod physics_sync;
 pub mod terrain;
+pub mod transmission;
 pub mod voxel;
 
 pub use anim::BobAnimation;
@@ -38,6 +42,16 @@ pub use compute_particles::{
 pub use custom_material::{
     CustomMaterialCompileStatus, CustomMaterialPreset, CustomMaterialSpec, MAX_CUSTOM_WGSL_BYTES,
 };
+pub use ik::{
+    solve_ccd, solve_two_bone, IkChainSpec, IkChainState, IkChainStats, IkSolverKind,
+    MAX_IK_JOINTS,
+};
+pub use keyframe_anim::{KeyframePreset, KeyframeRigSpec, KeyframeRigState, KeyframeRigStats};
+pub use navmesh::{
+    NavAgentSpec, NavAgentState, NavAgentStats, NavMeshGrid, NavMeshPreset, NavMeshSpec,
+    NavObstacleSpec, MAX_NAVMESH_GRID_CELLS,
+};
+pub use transmission::{TransmissionSpec, MAX_TRANSMISSION_SURFACES};
 pub use collision::*;
 pub use instancing::{
     InstancedBatch, InstancedFrame, InstancedItem, InstancingError, MAX_INSTANCED_BATCH,

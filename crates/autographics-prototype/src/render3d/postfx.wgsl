@@ -1,12 +1,15 @@
 struct PostFxUniform {
     params: vec4<f32>,       // x = mode (0=None,1=Linear,2=Reinhard,3=Aces,4=Agx), y = exposure, z = bloom_enabled, w = threshold
     bloom_params: vec4<f32>, // x = strength, y = radius, z = texel_x, w = texel_y
+    ssao_params: vec4<f32>,  // x = ssao_enabled, y = radius, z = intensity, w = width
+    dof_params: vec4<f32>,   // x = dof_enabled, y = focus_dist, z = focus_range, w = bokeh_radius
 };
 
 @group(0) @binding(0) var<uniform> pf: PostFxUniform;
 @group(0) @binding(1) var src_tex: texture_2d<f32>;
 @group(0) @binding(2) var bloom_tex: texture_2d<f32>;
 @group(0) @binding(3) var pf_sampler: sampler;
+@group(0) @binding(4) var scene_depth: texture_depth_2d;
 
 struct FsOut {
     @builtin(position) clip: vec4<f32>,
@@ -122,9 +125,69 @@ fn tonemap_agx(col_in: vec3<f32>) -> vec3<f32> {
     return clamp(val, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn linear_depth_pf(ndc_z: f32) -> f32 {
+    let near = 0.1;
+    let far = 200.0;
+    return (near * far) / max(far - ndc_z * (far - near), 0.0001);
+}
+
 @fragment
 fn fs_composite(in: FsOut) -> @location(0) vec4<f32> {
     var hdr = textureSample(src_tex, pf_sampler, in.uv).rgb;
+    let ssao_on = pf.ssao_params.x > 0.5;
+    let dof_on = pf.dof_params.x > 0.5;
+    if ssao_on || dof_on {
+        let dims = vec2<i32>(max(textureDimensions(scene_depth), vec2<u32>(1u)));
+        let center_pix = clamp(vec2<i32>(in.uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
+        let center_ndc = textureLoad(scene_depth, center_pix, 0);
+        let center_z = linear_depth_pf(center_ndc);
+        let ts = pf.bloom_params.zw;
+
+        if dof_on {
+            let focus_dist = pf.dof_params.y;
+            let focus_range = max(pf.dof_params.z, 0.2);
+            let bokeh = clamp(pf.dof_params.w, 0.0, 8.0);
+            let coc = clamp((abs(center_z - focus_dist) - focus_range * 0.2) / focus_range, 0.0, 1.0) * bokeh;
+            if coc > 0.05 {
+                let taps = array<vec2<f32>, 8>(
+                    vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
+                    vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
+                    vec2<f32>(0.707, 0.707), vec2<f32>(-0.707, 0.707),
+                    vec2<f32>(0.707, -0.707), vec2<f32>(-0.707, -0.707),
+                );
+                var acc = hdr;
+                for (var k = 0; k < 8; k = k + 1) {
+                    let s_uv = clamp(in.uv + taps[k] * ts * (coc * 1.6), vec2<f32>(0.001), vec2<f32>(0.999));
+                    acc += textureSampleLevel(src_tex, pf_sampler, s_uv, 0.0).rgb;
+                }
+                let blurred = acc * (1.0 / 9.0);
+                hdr = mix(hdr, blurred, clamp(coc * 0.42, 0.0, 0.92));
+            }
+        }
+
+        if ssao_on && center_ndc < 0.9999 {
+            let radius_px = clamp(pf.ssao_params.y * 10.0 / max(center_z * 0.15, 0.6), 2.0, 18.0);
+            let dirs = array<vec2<f32>, 8>(
+                vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
+                vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
+                vec2<f32>(0.707, 0.707), vec2<f32>(-0.707, 0.707),
+                vec2<f32>(0.707, -0.707), vec2<f32>(-0.707, -0.707),
+            );
+            var occ = 0.0;
+            for (var k = 0; k < 8; k = k + 1) {
+                let spix = clamp(center_pix + vec2<i32>(dirs[k] * radius_px), vec2<i32>(0), dims - vec2<i32>(1));
+                let sz = linear_depth_pf(textureLoad(scene_depth, spix, 0));
+                let dz = center_z - sz;
+                if dz > 0.03 && dz < pf.ssao_params.y * 2.5 {
+                    let range_w = 1.0 - smoothstep(0.0, pf.ssao_params.y * 2.5, dz);
+                    occ += range_w;
+                }
+            }
+            let ao = 1.0 - clamp((occ / 8.0) * pf.ssao_params.z, 0.0, 0.78);
+            hdr *= ao;
+        }
+    }
+
     if pf.params.z > 0.5 {
         let bloom = textureSample(bloom_tex, pf_sampler, in.uv).rgb;
         hdr += bloom * pf.bloom_params.x * 0.25;

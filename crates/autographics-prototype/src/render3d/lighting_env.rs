@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use super::clustered_lights::ClusteredLightGrid;
 use super::compute_particles::{ComputeParticlesDraw, ComputeParticlesGpu};
 use super::custom_material::{CustomMaterialCompileStatus, CustomMaterialGpu, CustomMaterialPreset, CustomMaterialSpec};
+use super::transmission::{TransmissionGpu, TransmissionSpec};
 use super::instancing::{MAX_INSTANCED_BATCH, MAX_SURFACE_INSTANCES};
 use super::pipeline::{MeshStore, Render3dStats};
 use super::postfx::{PostFxDef, PostFxGpu, HDR_FORMAT};
@@ -665,6 +666,7 @@ pub struct LightingEnvFrame {
     pub compute_particles: Vec<ComputeParticlesDraw>,
     pub custom_batches: Vec<CustomMaterialSpec>,
     pub custom_time: f32,
+    pub transmission_batches: Vec<TransmissionSpec>,
 }
 
 impl LightingEnvFrame {
@@ -717,7 +719,12 @@ impl LightingEnvFrame {
             compute_particles: Vec::new(),
             custom_batches: Vec::new(),
             custom_time: 0.0,
+            transmission_batches: Vec::new(),
         })
+    }
+
+    pub fn set_transmission(&mut self, batches: Vec<TransmissionSpec>) {
+        self.transmission_batches = batches;
     }
 
     pub fn set_compute_and_custom(
@@ -827,6 +834,7 @@ pub(super) struct LightingEnvGpu {
     postfx: Option<PostFxGpu>,
     compute_particles: ComputeParticlesGpu,
     custom_materials: CustomMaterialGpu,
+    transmission: TransmissionGpu,
 }
 
 impl LightingEnvGpu {
@@ -871,6 +879,8 @@ impl LightingEnvGpu {
         let compute_particles = ComputeParticlesGpu::new(device, target)
             .map_err(|e| RendererError::BadShader { stage: "compute_particles", message: e.to_string() })?;
         let custom_materials = CustomMaterialGpu::new(device, target);
+        let transmission = TransmissionGpu::new(device)
+            .map_err(|e| RendererError::BadShader { stage: "transmission", message: e.to_string() })?;
         let empty_grid = ClusteredLightGrid::empty();
         let clustered_lights_cap = 16usize;
         let cluster_grid_cap = empty_grid.grid_words.len().max(1);
@@ -1176,6 +1186,7 @@ impl LightingEnvGpu {
             postfx: None,
             compute_particles,
             custom_materials,
+            transmission,
         })
     }
 
@@ -1577,6 +1588,7 @@ impl LightingEnvGpu {
         let use_w13 = frame.postfx.is_some()
             || !frame.compute_particles.is_empty()
             || !frame.custom_batches.is_empty()
+            || !frame.transmission_batches.is_empty()
             || frame.batches.iter().any(|b| {
                 b.transparent
                     || b.view_space
@@ -1661,7 +1673,10 @@ impl LightingEnvGpu {
         }
 
         // W1-3 path: material maps + back-to-front transparent sorting + HDR/Bloom/ToneMapping
-        let hdr = frame.postfx.is_some();
+        let effective_postfx = frame
+            .postfx
+            .or_else(|| (!frame.transmission_batches.is_empty()).then(PostFxDef::passthrough));
+        let hdr = effective_postfx.is_some();
         if hdr {
             if self.postfx.is_none() {
                 let pf = PostFxGpu::new(device, self.present_format)
@@ -1839,6 +1854,26 @@ impl LightingEnvGpu {
             .map(|c| c.spec.count as usize)
             .sum();
 
+        let mut transmission_meshes = Vec::with_capacity(frame.transmission_batches.len());
+        for tb in &frame.transmission_batches {
+            let Some(mesh) = store.get(&tb.mesh.0, &tb.mesh.1) else {
+                return Err(LightingEnvError::MissingMesh(format!("{}:{}", tb.mesh.0, tb.mesh.1)));
+            };
+            self.transmission.prepare(
+                device,
+                queue,
+                tb,
+                mesh,
+                active_vp,
+                frame.eye_pos.into(),
+                width,
+                height,
+                primary_light_dir,
+                uploads,
+            )?;
+            transmission_meshes.push(mesh);
+        }
+
         let mut draw_calls = 0u32;
         let has_view_space = frame.batches.iter().any(|batch| batch.view_space);
         for is_view_pass in [false, true] {
@@ -1927,7 +1962,7 @@ impl LightingEnvGpu {
                     pass.set_bind_group(1, &self.empty_bg, &[]);
                 }
 
-                if is_view_pass || frame.compute_particles.is_empty() {
+                if is_view_pass || (frame.compute_particles.is_empty() && frame.transmission_batches.is_empty()) {
                     for (b_idx, first, count) in trans_draws.iter().copied() {
                         if frame.batches[b_idx].view_space != is_view_pass {
                             continue;
@@ -1957,8 +1992,15 @@ impl LightingEnvGpu {
                 }
             }
 
-            if !is_view_pass && !frame.compute_particles.is_empty() {
-                self.compute_particles.copy_scene_depth(&mut encoder, depth_tex, width, height);
+            if !is_view_pass && (!frame.compute_particles.is_empty() || !frame.transmission_batches.is_empty()) {
+                if !frame.compute_particles.is_empty() {
+                    self.compute_particles.copy_scene_depth(&mut encoder, depth_tex, width, height);
+                }
+                if !frame.transmission_batches.is_empty() {
+                    if let Some(hdr_tex) = self.postfx.as_ref().and_then(PostFxGpu::hdr_texture) {
+                        self.transmission.copy_backdrop(&mut encoder, hdr_tex, width, height);
+                    }
+                }
                 let mut tpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("agp3d lighting env soft-particles & trans pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2007,13 +2049,20 @@ impl LightingEnvGpu {
                         draw_calls += 1;
                     }
                 }
-                draw_calls += self.compute_particles.draw_pass(&mut tpass, &frame.compute_particles, hdr);
+                for (t_idx, tb) in frame.transmission_batches.iter().enumerate() {
+                    if self.transmission.draw(&mut tpass, tb, transmission_meshes[t_idx]) {
+                        draw_calls += 1;
+                    }
+                }
+                if !frame.compute_particles.is_empty() {
+                    draw_calls += self.compute_particles.draw_pass(&mut tpass, &frame.compute_particles, hdr);
+                }
             }
         }
 
-        if let Some(pf_def) = &frame.postfx {
+        if let Some(pf_def) = &effective_postfx {
             if let Some(pf) = &self.postfx {
-                pf.encode(device, queue, &mut encoder, view, pf_def, uploads);
+                pf.encode(device, queue, &mut encoder, view, Some(depth_tex), pf_def, uploads);
             }
         }
         queue.submit([encoder.finish()]);

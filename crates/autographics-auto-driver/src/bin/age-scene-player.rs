@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ace_av::age_package::{ComputeShaderCommand, EffectsCommand, LargeSceneCommand, PhysicsCommand};
+use ace_av::age_package::{
+    AdvancedSimCommand, ComputeShaderCommand, EffectsCommand, LargeSceneCommand, PhysicsCommand,
+};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::{Camera3d, Projection};
@@ -82,7 +84,8 @@ fn run() -> Result<(), String> {
     let wave2 = options.first().is_some_and(|arg| arg == "--wave2");
     let large_scene = options.first().is_some_and(|arg| arg == "--large-scene");
     let compute_shader = options.first().is_some_and(|arg| arg == "--compute-shader");
-    let wave2_profile = interaction || physics || effects || wave2 || large_scene || compute_shader;
+    let advanced_sim = options.first().is_some_and(|arg| arg == "--advanced-sim");
+    let wave2_profile = interaction || physics || effects || wave2 || large_scene || compute_shader || advanced_sim;
     let options = &options
         [usize::from(pbr || clips || instancing || lighting_env || postfx || wave2_profile)..];
     enum BackendInput {
@@ -128,6 +131,7 @@ fn run() -> Result<(), String> {
         Effects(EffectsCommand),
         LargeScene(LargeSceneCommand),
         ComputeShader(ComputeShaderCommand),
+        AdvancedSim(AdvancedSimCommand),
     }
     let mut actions = Vec::new();
     let mut stats_json: Option<PathBuf> = None;
@@ -136,6 +140,7 @@ fn run() -> Result<(), String> {
     let mut effects_json = None;
     let mut large_scene_json = None;
     let mut compute_shader_json = None;
+    let mut advanced_sim_json = None;
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return Err(usage.into());
@@ -213,6 +218,17 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("compute_shader.command: {error}"))?;
                 actions.push(Action::ComputeShader(command));
             }
+            Some("--advanced-sim-json") if advanced_sim => {
+                advanced_sim_json = Some(PathBuf::from(value))
+            }
+            Some("--advanced-sim-command") if advanced_sim => {
+                let raw = value
+                    .to_str()
+                    .ok_or("advanced_sim.command: argument must be UTF-8")?;
+                let command = serde_json::from_str(raw)
+                    .map_err(|error| format!("advanced_sim.command: {error}"))?;
+                actions.push(Action::AdvancedSim(command));
+            }
             Some("--interaction-json") if wave2_profile => {
                 interaction_json = Some(PathBuf::from(value))
             }
@@ -271,7 +287,9 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if compute_shader {
+        let label = if advanced_sim {
+            "advanced-sim"
+        } else if compute_shader {
             "compute-shader"
         } else if large_scene {
             "large-scene"
@@ -292,6 +310,9 @@ fn run() -> Result<(), String> {
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
         let prepared = match (&backend_input, postfx) {
+            (Some(_), _) if advanced_sim => {
+                return Err("advanced-sim supports AV backend in W3-3 (AC/A2R deferred to Wave 3 closing gate)".into());
+            }
             (Some(_), _) if compute_shader => {
                 return Err("compute-shader supports AV backend in W3-2 (AC/A2R deferred to Wave 3 closing gate)".into());
             }
@@ -459,6 +480,10 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let mut scene = match prepared {
             Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if advanced_sim => LightingEnvSession::mount_advanced_sim(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?,
             None if compute_shader => LightingEnvSession::mount_compute_shader(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -507,7 +532,12 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if compute_shader {
+        let mut scene = if advanced_sim {
+            LightingEnvSession::mount_advanced_sim(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?
+        } else if compute_shader {
             LightingEnvSession::mount_compute_shader(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -613,6 +643,7 @@ fn run() -> Result<(), String> {
                 Action::Effects(command) => scene.effects_command(&mut runtime, &command)?,
                 Action::LargeScene(command) => scene.large_scene_command(&mut runtime, &command)?,
                 Action::ComputeShader(command) => scene.compute_shader_command(&mut runtime, &command)?,
+                Action::AdvancedSim(command) => scene.advanced_sim_command(&mut runtime, &command)?,
             }
         }
         if let Some(path) = interaction_json {
@@ -648,6 +679,11 @@ fn run() -> Result<(), String> {
         }
         if let Some(path) = compute_shader_json {
             let witness = scene.compute_shader_witness()?;
+            fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(path) = advanced_sim_json {
+            let witness = scene.advanced_sim_witness()?;
             fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
         }
@@ -917,6 +953,7 @@ fn finish_w1_scene_player(
     let profile_suffix = match label {
         "large-scene" => " profile=age3d.large-scene-perf.v1",
         "compute-shader" => " profile=age3d.compute-custom-wgsl.v1",
+        "advanced-sim" => " profile=age3d.advanced-sim-render.v1",
         _ => "",
     };
     if let Some(sha) = module_sha {
