@@ -468,6 +468,18 @@ impl DesktopHostState {
 
 // Our frames have opaque backplates. Only these rectangles may occlude lower
 // content. Shell overlays and shadows must never enter this subtraction.
+// The panel shader anti-aliases its outside edges. At fractional DPI, an
+// edge can cut through a physical pixel. Its background is still required
+// there, as well as under the offset shadow outside the panel.
+fn opaque_panel(rect: Rectangle) -> Rectangle {
+    Rectangle {
+        x: rect.x + 1.,
+        y: rect.y + 1.,
+        width: (rect.width - 2.).max(0.),
+        height: (rect.height - 2.).max(0.),
+    }
+}
+
 fn visible_parts(body: Rectangle, covers: impl Iterator<Item = Rectangle>) -> Vec<Rectangle> {
     // Opt-in reference path for pixel and submission comparisons on the
     // same binary. Ignore the override outside the diagnostic session.
@@ -649,7 +661,7 @@ impl DesktopHostState {
                 ..w.rect
             };
             let exposed = !visible_parts(body, covers.iter().copied()).is_empty();
-            covers.push(w.rect);
+            covers.push(opaque_panel(w.rect));
             if !exposed {
                 w.replay.borrow_mut().take();
                 continue;
@@ -678,7 +690,7 @@ impl DesktopHostState {
                 height: r.height - BAR,
                 ..r
             };
-            let covers = || visible[i + 1..].iter().map(|(_, w)| w.rect);
+            let covers = || visible[i + 1..].iter().map(|(_, w)| opaque_panel(w.rect));
             if visible_parts(r, covers()).is_empty() {
                 continue;
             }
@@ -811,6 +823,18 @@ mod tests {
         assert!(visible_parts(r, [r].into_iter()).is_empty());
         assert_eq!(visible_parts(r, std::iter::empty()), vec![r]);
     }
+    #[test]
+    fn partial_cover_keeps_the_fractional_edge_background() {
+        let body = Rectangle::new(Point::new(464., 68.), Size::new(510., 590.));
+        let panel = Rectangle::new(Point::new(297., 80.), Size::new(392., 530.));
+        let parts = visible_parts(body, [opaque_panel(panel)].into_iter());
+        // Center of the bottom-edge pixel at 225% scale.
+        assert!(parts.iter().any(|p| p.contains(Point::new(600., 1372.5 / 2.25))));
+        assert!(!parts.iter().any(|p| p.contains(Point::new(600., 608.))));
+        let full = Rectangle::new(Point::ORIGIN, Size::new(1200., 744.));
+        assert!(visible_parts(body, [opaque_panel(full)].into_iter()).is_empty());
+    }
+
     #[test]
     fn stale_routes_never_bind_to_a_reopened_window() {
         let view = Size::new(1200., 800.);
