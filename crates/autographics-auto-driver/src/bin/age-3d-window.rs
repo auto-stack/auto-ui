@@ -47,9 +47,12 @@ mod action;
 mod audio;
 #[path = "age_3d_window/fps.rs"]
 mod fps;
+#[path = "age_3d_window/voxel.rs"]
+mod voxel;
 use action::{ActionHudState, ActionManifest};
 use audio::{SceneAudio, SceneAudioManifest};
 use fps::{FpsHudState, FpsManifest};
+use voxel::{VoxelHudState, VoxelManifest};
 
 const DEFAULT_EYE: Vec3 = Vec3::new(0.0, 4.0, 10.0);
 const DEFAULT_WIDTH: u32 = 1280;
@@ -248,6 +251,8 @@ struct RallyStageEntry {
     fps: Option<FpsManifest>,
     #[serde(default)]
     action: Option<ActionManifest>,
+    #[serde(default)]
+    voxel: Option<VoxelManifest>,
 }
 
 #[derive(serde::Deserialize)]
@@ -264,6 +269,8 @@ struct GameManifest {
     fps: Option<FpsManifest>,
     #[serde(default)]
     action: Option<ActionManifest>,
+    #[serde(default)]
+    voxel: Option<VoxelManifest>,
     #[serde(default)]
     stages: Option<Vec<RallyStageEntry>>,
     projectile: Option<ProjectileManifest>,
@@ -292,6 +299,7 @@ struct LaunchConfig {
     rally: Option<RallyManifest>,
     fps: Option<FpsManifest>,
     action: Option<ActionManifest>,
+    voxel: Option<VoxelManifest>,
     stages: Vec<RallyStageEntry>,
     active_stage: usize,
     projectile: Option<ProjectileManifest>,
@@ -303,6 +311,7 @@ struct LaunchConfig {
     smoke_rally_autopilot: bool,
     smoke_fps_autopilot: bool,
     smoke_action_autopilot: bool,
+    smoke_voxel_autopilot: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -432,6 +441,7 @@ enum GameHudKind {
     Rally(Box<RallyHudState>),
     Fps(Box<FpsHudState>),
     Action(Box<ActionHudState>),
+    Voxel(Box<VoxelHudState>),
 }
 
 impl GameHudKind {
@@ -442,6 +452,7 @@ impl GameHudKind {
             Self::Rally(_) => "rally",
             Self::Fps(_) => "fps",
             Self::Action(_) => "action",
+            Self::Voxel(_) => "voxel",
         }
     }
 }
@@ -858,6 +869,8 @@ impl HudState {
             s.toast = Some(("CLICK WINDOW TO LOCK AIM — ELIMINATE ALL HOSTILE WAVES!".to_owned(), 2.8));
         } else if matches!(s.kind, GameHudKind::Action(_)) {
             s.toast = Some(("WASD MOVE · SPACE JUMP/GLIDE · LMB SLASH · RMB/E QI WAVE · Q DASH".to_owned(), 2.8));
+        } else if matches!(s.kind, GameHudKind::Voxel(_)) {
+            s.toast = Some(("WASD PAN · Q/E ELEV · LMB MINE · RMB/F PLACE · [1-5] BLOCK · [T] NIGHT".to_owned(), 2.8));
         }
         s
     }
@@ -872,6 +885,10 @@ impl HudState {
 
     fn is_action(&self) -> bool {
         matches!(self.kind, GameHudKind::Action(_))
+    }
+
+    fn is_voxel(&self) -> bool {
+        matches!(self.kind, GameHudKind::Voxel(_))
     }
 
     fn rally(&self) -> Option<&RallyHudState> {
@@ -916,6 +933,20 @@ impl HudState {
         }
     }
 
+    fn voxel(&self) -> Option<&VoxelHudState> {
+        match &self.kind {
+            GameHudKind::Voxel(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn voxel_mut(&mut self) -> Option<&mut VoxelHudState> {
+        match &mut self.kind {
+            GameHudKind::Voxel(v) => Some(v),
+            _ => None,
+        }
+    }
+
     fn reset_run(&mut self) {
         self.status = PlayStatus::Playing;
         self.lives = 3;
@@ -940,6 +971,9 @@ impl HudState {
         } else if let GameHudKind::Action(act) = &mut self.kind {
             act.reset();
             self.toast = Some(("REALM RESET — ENGAGE SPIRITS!".to_owned(), 1.8));
+        } else if let GameHudKind::Voxel(vox) = &mut self.kind {
+            vox.reset();
+            self.toast = Some(("ISLAND RESET — BUILD YOUR SANCTUARY!".to_owned(), 1.8));
         } else {
             self.toast = Some(("RUN RESET - LAUNCH!".to_owned(), 1.5));
         }
@@ -1822,6 +1856,14 @@ impl SurfaceUi for HudState {
                 DEFAULT_HEIGHT as f32,
             );
         }
+        if let GameHudKind::Voxel(vox) = &self.kind {
+            return vox.view_voxel(
+                self.fps_smooth,
+                self.toast.as_ref(),
+                DEFAULT_WIDTH as f32,
+                DEFAULT_HEIGHT as f32,
+            );
+        }
         let cyan = Color::from_rgb8(118, 206, 238);
         let magenta = Color::from_rgb8(232, 128, 152);
         let amber = Color::from_rgb8(232, 192, 118);
@@ -2097,6 +2139,7 @@ impl WindowHost {
             rally: stage.rally.clone(),
             fps: stage.fps.clone(),
             action: stage.action.clone(),
+            voxel: stage.voxel.clone(),
             stages: self.launch_cfg.stages.clone(),
             active_stage: index,
             projectile: None,
@@ -2108,6 +2151,7 @@ impl WindowHost {
             smoke_rally_autopilot: false,
             smoke_fps_autopilot: false,
             smoke_action_autopilot: false,
+            smoke_voxel_autopilot: false,
         };
         let _ = self.session.close(&mut self.runtime);
         match mount_session(&next_cfg, &mut self.runtime) {
@@ -2124,6 +2168,7 @@ impl WindowHost {
                 self.launch_cfg.rally = next_cfg.rally;
                 self.launch_cfg.fps = next_cfg.fps;
                 self.launch_cfg.action = next_cfg.action;
+                self.launch_cfg.voxel = next_cfg.voxel;
                 self.launch_cfg.active_stage = index;
                 self.title = next_cfg.title;
                 if let Some(window) = &self.window {
@@ -2133,6 +2178,8 @@ impl WindowHost {
                     || self.launch_cfg.hud_choice == HudChoice::Fps;
                 let is_action_stage = self.launch_cfg.action.is_some()
                     || self.launch_cfg.hud_choice == HudChoice::Action;
+                let is_voxel_stage = self.launch_cfg.voxel.is_some()
+                    || self.launch_cfg.hud_choice == HudChoice::Voxel;
                 let hud_kind = if is_fps_stage {
                     let mut fps_hud = FpsHudState::from_manifest(self.launch_cfg.fps.as_ref());
                     fps_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
@@ -2141,6 +2188,10 @@ impl WindowHost {
                     let mut act_hud = ActionHudState::from_manifest(self.launch_cfg.action.as_ref());
                     act_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Action(Box::new(act_hud))
+                } else if is_voxel_stage {
+                    let mut vox_hud = VoxelHudState::from_manifest(self.launch_cfg.voxel.as_ref());
+                    vox_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
+                    GameHudKind::Voxel(Box::new(vox_hud))
                 } else {
                     let mut rally_hud = RallyHudState::from_manifest(self.launch_cfg.rally.as_ref());
                     rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
@@ -2153,6 +2204,8 @@ impl WindowHost {
                         "ARENA"
                     } else if is_action_stage {
                         "REALM"
+                    } else if is_voxel_stage {
+                        "ISLAND"
                     } else {
                         "RALLY"
                     }
@@ -2249,6 +2302,7 @@ impl WindowHost {
         let is_rally = self.hud.is_rally();
         let is_fps = self.hud.is_fps();
         let is_action = self.hud.is_action();
+        let is_voxel = self.hud.is_voxel();
         let fps_locked = self.hud.fps().is_some_and(|f| f.victory || f.defeated);
         let mut fps_moving = false;
         let result = if scene.has_physics() {
@@ -2337,6 +2391,35 @@ impl WindowHost {
                     scene,
                     &mut self.audio,
                 ) {
+                    pending_toast = Some(toast);
+                }
+            }
+            if let Some(toast) = pending_toast {
+                self.hud.toast = Some(toast);
+            }
+            scene.step_camera(
+                &mut self.runtime,
+                dt,
+                CameraControlInput {
+                    movement: Vec3::ZERO,
+                    ..input
+                },
+            )
+        } else if is_voxel {
+            let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
+            let scalar = |pressed| f32::from(u8::from(pressed));
+            let forward = scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp))
+                - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown));
+            let strafe = scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight))
+                - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft));
+            let vertical = scalar(pointer.held.contains(&KeyCode::KeyE))
+                - scalar(pointer.held.contains(&KeyCode::KeyQ));
+            let cam = scene.camera().clone();
+            let mut pending_toast = None;
+            if let Some(vox) = self.hud.voxel_mut() {
+                if let Some(toast) =
+                    vox.step_voxel(dt, forward, strafe, vertical, &cam, scene, &mut self.audio)
+                {
                     pending_toast = Some(toast);
                 }
             }
@@ -2585,7 +2668,8 @@ impl WindowHost {
         let sim_dt = if (!self.hud.game_mode
             && !self.hud.is_rally()
             && !self.hud.is_fps()
-            && !self.hud.is_action())
+            && !self.hud.is_action()
+            && !self.hud.is_voxel())
             || self.hud.status == PlayStatus::Playing
         {
             wall_dt * self.hud.speed_mult
@@ -2850,7 +2934,25 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let is_fps = self.hud.is_fps();
                 let is_action = self.hud.is_action();
+                let is_voxel = self.hud.is_voxel();
                 let pressed = state == ElementState::Pressed;
+                if is_voxel {
+                    if let Some(pointer) = &mut self.interaction {
+                        pointer.dragging = pressed;
+                    }
+                    if pressed {
+                        let mut pending_toast = None;
+                        if let (ActiveSession::Lighting(scene), Some(vox)) =
+                            (&mut self.session, self.hud.voxel_mut())
+                        {
+                            pending_toast = vox.mine_voxel(scene, &mut self.audio);
+                        }
+                        if let Some(t) = pending_toast {
+                            self.hud.toast = Some(t);
+                        }
+                    }
+                    return;
+                }
                 if is_action {
                     if let Some(pointer) = &mut self.interaction {
                         pointer.dragging = pressed;
@@ -2916,7 +3018,17 @@ impl ApplicationHandler for WindowHost {
                 button: MouseButton::Right,
                 ..
             } => {
-                if self.hud.is_action() {
+                if self.hud.is_voxel() {
+                    let mut pending_toast = None;
+                    if let (ActiveSession::Lighting(scene), Some(vox)) =
+                        (&mut self.session, self.hud.voxel_mut())
+                    {
+                        pending_toast = vox.place_voxel(scene, &mut self.audio);
+                    }
+                    if let Some(t) = pending_toast {
+                        self.hud.toast = Some(t);
+                    }
+                } else if self.hud.is_action() {
                     let mut pending_toast = None;
                     if let Some(act) = self.hud.action_mut() {
                         pending_toast = act.qi_wave(&mut self.audio);
@@ -3263,6 +3375,137 @@ impl ApplicationHandler for WindowHost {
                             }
                             return;
                         }
+                    } else if self.hud.is_voxel() {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            match code {
+                                KeyCode::Escape => {
+                                    let _ = self.session.close(&mut self.runtime);
+                                    event_loop.exit();
+                                    return;
+                                }
+                                KeyCode::KeyP => {
+                                    self.hud.status = match self.hud.status {
+                                        PlayStatus::Playing => {
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                                pointer.dragging = false;
+                                            }
+                                            self.hud.toast = Some(("PAUSED".to_owned(), 1.0));
+                                            PlayStatus::Paused
+                                        }
+                                        PlayStatus::Paused => {
+                                            self.hud.toast = Some(("RESUMED!".to_owned(), 0.9));
+                                            PlayStatus::Playing
+                                        }
+                                        PlayStatus::GameOver => PlayStatus::GameOver,
+                                    };
+                                    return;
+                                }
+                                KeyCode::F1 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(0);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F2 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::F3 => {
+                                    if self.launch_cfg.stages.len() > 2 {
+                                        self.switch_stage(2);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit1
+                                | KeyCode::Digit2
+                                | KeyCode::Digit3
+                                | KeyCode::Digit4
+                                | KeyCode::Digit5 => {
+                                    let slot = match code {
+                                        KeyCode::Digit1 => 1,
+                                        KeyCode::Digit2 => 2,
+                                        KeyCode::Digit3 => 3,
+                                        KeyCode::Digit4 => 4,
+                                        _ => 5,
+                                    };
+                                    let mut pending = None;
+                                    if let Some(vox) = self.hud.voxel_mut() {
+                                        pending = vox.select_block(slot, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyF => {
+                                    let mut pending = None;
+                                    if let (ActiveSession::Lighting(scene), Some(vox)) =
+                                        (&mut self.session, self.hud.voxel_mut())
+                                    {
+                                        pending = vox.place_voxel(scene, &mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyT => {
+                                    let mut pending = None;
+                                    if let Some(vox) = self.hud.voxel_mut() {
+                                        pending = vox.toggle_day_night(&mut self.audio);
+                                    }
+                                    if let Some(t) = pending {
+                                        self.hud.toast = Some(t);
+                                    }
+                                    return;
+                                }
+                                KeyCode::KeyN => {
+                                    if self.hud.voxel().is_some_and(|v| v.victory)
+                                        && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
+                                    {
+                                        self.switch_stage(self.launch_cfg.active_stage + 1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::KeyR | KeyCode::F5 => {
+                                    if let ActiveSession::Lighting(scene) = &mut self.session {
+                                        if scene.reset_elapsed(&mut self.runtime).is_ok() {
+                                            self.hud.reset_run();
+                                            if let Some(pointer) = &mut self.interaction {
+                                                pointer.held.clear();
+                                            }
+                                        }
+                                    }
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(
+                            code,
+                            KeyCode::KeyW
+                                | KeyCode::KeyA
+                                | KeyCode::KeyS
+                                | KeyCode::KeyD
+                                | KeyCode::KeyQ
+                                | KeyCode::KeyE
+                                | KeyCode::ArrowUp
+                                | KeyCode::ArrowDown
+                                | KeyCode::ArrowLeft
+                                | KeyCode::ArrowRight
+                        ) {
+                            if let Some(pointer) = &mut self.interaction {
+                                if event.state == ElementState::Pressed {
+                                    pointer.held.insert(code);
+                                } else {
+                                    pointer.held.remove(&code);
+                                }
+                            }
+                            return;
+                        }
                     }
                     if let Some(pointer) = &mut self.interaction {
                         if code == KeyCode::Escape && pointer.input.pointer_locked {
@@ -3548,12 +3791,25 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
         }
         GameHudKind::Action(Box::new(a))
     };
+    let make_voxel = || {
+        let mut v = VoxelHudState::from_manifest(cfg.voxel.as_ref());
+        if let Some(stage) = cfg.stages.get(cfg.active_stage) {
+            v.set_stage_meta(
+                cfg.active_stage,
+                cfg.stages.len(),
+                &stage.name,
+                &stage.difficulty,
+            );
+        }
+        GameHudKind::Voxel(Box::new(v))
+    };
     match cfg.hud_choice {
         HudChoice::Rally => make_rally(),
         HudChoice::Fps => make_fps(),
         HudChoice::Action => make_action(),
+        HudChoice::Voxel => make_voxel(),
         HudChoice::Tunnel => GameHudKind::LegacyTunnel,
-        HudChoice::None | HudChoice::Voxel => {
+        HudChoice::None => {
             if cfg.game_mode {
                 GameHudKind::LegacyTunnel
             } else {
@@ -3567,6 +3823,8 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
                 make_fps()
             } else if cfg.action.is_some() {
                 make_action()
+            } else if cfg.voxel.is_some() {
+                make_voxel()
             } else if cfg.game_mode {
                 GameHudKind::LegacyTunnel
             } else {
@@ -3685,6 +3943,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut rally = None;
     let mut fps = None;
     let mut action = None;
+    let mut voxel = None;
     let mut stages: Vec<RallyStageEntry> = Vec::new();
     let mut active_stage = 0usize;
     let mut stage_arg: Option<String> = None;
@@ -3697,6 +3956,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut smoke_rally_autopilot = false;
     let mut smoke_fps_autopilot = false;
     let mut smoke_action_autopilot = false;
+    let mut smoke_voxel_autopilot = false;
 
     if let Some(mf) = manifest {
         if let Some(p) = &mf.profile {
@@ -3720,6 +3980,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         rally = mf.rally;
         fps = mf.fps;
         action = mf.action;
+        voxel = mf.voxel;
         if let Some(list) = mf.stages {
             stages = list;
         }
@@ -3804,6 +4065,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-action-autopilot" => {
                 smoke_action_autopilot = true;
             }
+            "--smoke-voxel-autopilot" => {
+                smoke_voxel_autopilot = true;
+            }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
         i += 1;
@@ -3834,6 +4098,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         rally = stage.rally.clone();
         fps = stage.fps.clone();
         action = stage.action.clone();
+        voxel = stage.voxel.clone();
     }
 
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
@@ -3870,6 +4135,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         rally,
         fps,
         action,
+        voxel,
         stages,
         active_stage,
         projectile,
@@ -3881,6 +4147,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         smoke_rally_autopilot,
         smoke_fps_autopilot,
         smoke_action_autopilot,
+        smoke_voxel_autopilot,
     })
 }
 
@@ -4387,10 +4654,55 @@ fn run_smoke(
     let mut autopilot_reverse_timer = 0.0_f32;
     let is_autopilot = (cfg.smoke_rally_autopilot && hud.is_rally())
         || (cfg.smoke_fps_autopilot && hud.is_fps())
-        || (cfg.smoke_action_autopilot && hud.is_action());
+        || (cfg.smoke_action_autopilot && hud.is_action())
+        || (cfg.smoke_voxel_autopilot && hud.is_voxel());
     for f in 0..frames {
         executed_frames = f + 1;
-        if cfg.smoke_action_autopilot && hud.is_action() {
+        if cfg.smoke_voxel_autopilot && hud.is_voxel() {
+            if let ActiveSession::Lighting(scene) = &mut session {
+                let cam = scene.camera().clone();
+                let mut pending_toast = None;
+                let cam_in = if let Some(vox) = hud.voxel_mut() {
+                    let (fwd, strf, vert, mine, place, select_slot, toggle_night, cam_in) =
+                        voxel::voxel_autopilot_step(vox, &cam, dt);
+                    if let Some(slot) = select_slot {
+                        if let Some(t) = vox.select_block(slot, &mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if toggle_night {
+                        if let Some(t) = vox.toggle_day_night(&mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if mine {
+                        if let Some(t) = vox.mine_voxel(scene, &mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if place {
+                        if let Some(t) = vox.place_voxel(scene, &mut smoke_audio) {
+                            pending_toast = Some(t);
+                        }
+                    }
+                    if let Some(t) =
+                        vox.step_voxel(dt, fwd, strf, vert, &cam, scene, &mut smoke_audio)
+                    {
+                        pending_toast = Some(t);
+                    }
+                    if vox.victory {
+                        post_finish_frames += 1;
+                    }
+                    cam_in
+                } else {
+                    CameraControlInput::default()
+                };
+                if let Some(t) = pending_toast {
+                    hud.toast = Some(t);
+                }
+                scene.step_camera(&mut runtime, dt, cam_in)?;
+            }
+        } else if cfg.smoke_action_autopilot && hud.is_action() {
             if let ActiveSession::Lighting(scene) = &mut session {
                 let look_sens = scene
                     .camera_controls()
@@ -4737,6 +5049,21 @@ fn run_smoke(
         report["action_qi"] = act.qi.into();
         report["action_score"] = act.score.into();
         report["action_time"] = act.time_elapsed.into();
+    }
+    if let Some(vox) = hud.voxel() {
+        report["voxel_stage"] = vox.stage_name.clone().into();
+        report["voxel_victory"] = vox.victory.into();
+        report["voxel_mined"] = vox.mined_count.into();
+        report["voxel_placed"] = vox.placed_count.into();
+        report["voxel_lanterns"] = vox.lanterns_placed.into();
+        report["voxel_night_mode"] = vox.night_mode.into();
+        report["voxel_score"] = vox.score.into();
+        report["voxel_time"] = vox.time_elapsed.into();
+        if let Some(st) = &vox.stats {
+            report["voxel_solid"] = st.solid_voxels.into();
+            report["voxel_quads"] = st.emitted_quads.into();
+            report["voxel_reduction_pct"] = (st.reduction_ratio * 100.0).into();
+        }
     }
     if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2 | SceneProfile::Wave3) {
         report["active_particles"] = stats.active_particles.into();

@@ -50,6 +50,12 @@ pub(super) struct SceneAudioManifest {
     dash: Option<String>,
     #[serde(default)]
     boss_warn: Option<String>,
+    #[serde(default)]
+    mine: Option<String>,
+    #[serde(default)]
+    place: Option<String>,
+    #[serde(default)]
+    slot: Option<String>,
 }
 
 pub(super) struct SceneAudio {
@@ -75,6 +81,9 @@ pub(super) struct SceneAudio {
     qi_wave: Option<StaticSoundData>,
     dash: Option<StaticSoundData>,
     boss_warn: Option<StaticSoundData>,
+    mine: Option<StaticSoundData>,
+    place: Option<StaticSoundData>,
+    slot: Option<StaticSoundData>,
 }
 
 impl SceneAudio {
@@ -133,6 +142,9 @@ impl SceneAudio {
         let qi_wave = read(&manifest.qi_wave)?;
         let dash = read(&manifest.dash)?;
         let boss_warn = read(&manifest.boss_warn)?;
+        let mine = read(&manifest.mine)?;
+        let place = read(&manifest.place)?;
+        let slot = read(&manifest.slot)?;
         let mut manager = match AudioManager::new(AudioManagerSettings::default()) {
             Ok(manager) => manager,
             Err(error) => {
@@ -171,6 +183,9 @@ impl SceneAudio {
             qi_wave,
             dash,
             boss_warn,
+            mine,
+            place,
+            slot,
         }))
     }
 
@@ -316,6 +331,29 @@ impl SceneAudio {
     pub(super) fn play_boss_warn(&mut self) {
         if let Some(sound) = &self.boss_warn {
             let _ = self.manager.play(sound.volume(Volume::Amplitude(0.38)));
+        }
+    }
+
+    pub(super) fn play_mine(&mut self) {
+        if let Some(sound) = self.mine.as_ref().or(self.hit.as_ref()) {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.36)));
+        }
+    }
+
+    pub(super) fn play_place(&mut self, lantern: bool) {
+        let sound = if lantern {
+            self.pickup.as_ref().or(self.place.as_ref())
+        } else {
+            self.place.as_ref().or(self.pickup.as_ref())
+        };
+        if let Some(sound) = sound {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.34)));
+        }
+    }
+
+    pub(super) fn play_slot(&mut self) {
+        if let Some(sound) = self.slot.as_ref().or(self.reload.as_ref()) {
+            let _ = self.manager.play(sound.volume(Volume::Amplitude(0.26)));
         }
     }
 }

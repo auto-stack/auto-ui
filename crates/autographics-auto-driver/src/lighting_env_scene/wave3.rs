@@ -95,6 +95,7 @@ pub(super) struct Wave3State {
     pub(super) compute_shader: ComputeShaderState,
     pub(super) advanced_sim: AdvancedSimState,
     pub(super) gaussian_splat: GaussianSplatState,
+    pub(super) base_lighting: Option<(Vec<f32>, Option<f32>, Option<f32>)>,
 }
 
 impl Wave3State {
@@ -114,7 +115,38 @@ impl Wave3State {
                 component,
                 project_root,
             )?,
+            base_lighting: None,
         })
+    }
+
+    pub(super) fn apply_night_mood(
+        &mut self,
+        candidate: &mut ProjectedLightingEnv,
+        night_factor: f32,
+    ) {
+        let nf = night_factor.clamp(0.0, 1.0);
+        let (dir_bases, hemi_base, sky_base) = self.base_lighting.get_or_insert_with(|| {
+            (
+                candidate.frame.directionals.iter().map(|d| d.energy).collect(),
+                candidate.frame.hemisphere.as_ref().map(|h| h.energy),
+                candidate.frame.sky.as_ref().map(|s| s.exposure),
+            )
+        });
+        for (idx, d) in candidate.frame.directionals.iter_mut().enumerate() {
+            let base = dir_bases.get(idx).copied().unwrap_or(d.energy);
+            d.energy = base * (1.0 - 0.80 * nf);
+        }
+        if let (Some(hemi), Some(base)) = (&mut candidate.frame.hemisphere, *hemi_base) {
+            hemi.energy = base * (1.0 - 0.65 * nf);
+        }
+        if let (Some(sky), Some(base)) = (&mut candidate.frame.sky, *sky_base) {
+            sky.exposure = base * (1.0 - 0.60 * nf);
+        }
+        if nf > 0.01 {
+            for light in &mut candidate.frame.clustered_lights {
+                light.energy *= 1.0 + 1.55 * nf;
+            }
+        }
     }
 
     pub(super) fn synchronize(
@@ -497,6 +529,7 @@ impl LightingEnvSession {
         let pixels = self.pixels;
         let follow_target = self.follow_target_override;
         let dynamic_poses = &self.dynamic_poses;
+        let night_factor = self.night_factor;
 
         let mut dispatch_slot = dispatch;
         let mut operation = |writer: &mut EventWriter<'_>| {
@@ -522,6 +555,7 @@ impl LightingEnvSession {
             }
             candidate.advance_camera(current, input, seconds)?;
             w3.synchronize(&mut candidate, elapsed, seconds, pixels)?;
+            w3.apply_night_mood(&mut candidate, night_factor);
             LightingEnvSession::apply_pose_map(dynamic_poses, &mut candidate);
             let uploads = publish(runtime, surface, &candidate)?;
             Ok((candidate, uploads))
