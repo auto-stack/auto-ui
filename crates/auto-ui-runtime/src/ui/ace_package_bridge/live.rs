@@ -113,6 +113,18 @@ impl LivePackage {
         self.program.uses_http()
     }
 
+    /// A checked frame may omit model fields (for example list cells).
+    /// Never treat its scalar subset as proof that the full model is scalar.
+    pub(super) fn exposes_root_model(&self, frame: &PackageFrame) -> bool {
+        self.description.components[self.root].fields.iter().all(|(field, _)| {
+            frame.states.iter().any(|(name, _)| name == field)
+        })
+    }
+
+    pub(super) fn has_root_init(&self) -> bool {
+        self.description.components[self.root].handler_msgs.iter().any(|msg| msg == "Init")
+    }
+
     pub(super) fn owns_imported_store(&self) -> bool {
         !self.description.components[self.root].imported_stores.is_empty()
     }
