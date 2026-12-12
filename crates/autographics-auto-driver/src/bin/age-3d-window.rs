@@ -106,12 +106,13 @@ enum PlayStatus {
 enum PrebuiltSource {
     LoadDir(PathBuf),
     TempPrepare(PathBuf),
+    CachedPrepare(PathBuf),
 }
 
 impl PrebuiltSource {
     fn path(&self) -> &Path {
         match self {
-            Self::LoadDir(p) | Self::TempPrepare(p) => p.as_path(),
+            Self::LoadDir(p) | Self::TempPrepare(p) | Self::CachedPrepare(p) => p.as_path(),
         }
     }
 
@@ -124,6 +125,68 @@ impl PrebuiltSource {
             let _ = fs::remove_dir_all(dir);
         }
     }
+}
+
+#[cfg(windows)]
+fn resolve_native_module_source(
+    backend: BackendKind,
+    profile: SceneProfile,
+    prebuilt_dir: &Option<PathBuf>,
+    modules: &[(String, String)],
+) -> Result<PrebuiltSource, String> {
+    if let Some(dir) = prebuilt_dir {
+        return Ok(PrebuiltSource::LoadDir(dir.clone()));
+    }
+    if backend == BackendKind::Ac {
+        let mut sorted: Vec<(&str, &str)> = modules
+            .iter()
+            .map(|(name, src)| (name.as_str(), src.as_str()))
+            .collect();
+        sorted.sort_by_key(|(name, _)| *name);
+        let mut fingerprint = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(meta) = fs::metadata(exe) {
+                fingerprint.extend_from_slice(&meta.len().to_le_bytes());
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                        fingerprint.extend_from_slice(&dur.as_nanos().to_le_bytes());
+                    }
+                }
+            }
+        }
+        let profile_tag = match profile {
+            SceneProfile::Wave3 => "w3",
+            SceneProfile::Wave2 => "w2",
+            SceneProfile::Physics => "ph",
+            SceneProfile::Effects => "fx",
+            SceneProfile::InteractionCamera => "ic",
+            SceneProfile::PostFx => "pf",
+            SceneProfile::LightingEnv => "le",
+            SceneProfile::Instancing => "in",
+        };
+        fingerprint.extend_from_slice(profile_tag.as_bytes());
+        for (name, src) in sorted {
+            fingerprint.push(0);
+            fingerprint.extend_from_slice(name.as_bytes());
+            fingerprint.push(0);
+            fingerprint.extend_from_slice(src.as_bytes());
+        }
+        let hash = sha256_hex(&fingerprint);
+        let cache_dir = std::env::temp_dir()
+            .join("age_3d_window_ac_cache")
+            .join(format!("{profile_tag}_{}", &hash[..16]));
+        let has_mod = cache_dir.join("main.acmod.json").is_file();
+        let has_tex = !matches!(profile, SceneProfile::Wave2 | SceneProfile::Wave3)
+            || cache_dir.join("main.wave2-textures.json").is_file();
+        if has_mod && has_tex {
+            return Ok(PrebuiltSource::LoadDir(cache_dir));
+        }
+        fs::create_dir_all(&cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
+        return Ok(PrebuiltSource::CachedPrepare(cache_dir));
+    }
+    let dir = temp_module_dir("a2r");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(PrebuiltSource::TempPrepare(dir))
 }
 
 fn default_total_laps() -> u32 {
@@ -368,7 +431,9 @@ struct RallyHudState {
     finished: bool,
     place: u32,
     speed_kmh: f32,
+    signed_speed_mps: f32,
     peak_speed_kmh: f32,
+    smoothed_steer: f32,
     gear: u8,
     drift_charge: f32,
     drift_tier: u8,
@@ -450,7 +515,9 @@ impl RallyHudState {
             finished: false,
             place: 1,
             speed_kmh: 0.0,
+            signed_speed_mps: 0.0,
             peak_speed_kmh: 0.0,
+            smoothed_steer: 0.0,
             gear: 1,
             drift_charge: 0.0,
             drift_tier: 0,
@@ -478,7 +545,9 @@ impl RallyHudState {
         self.finished = false;
         self.place = 1;
         self.speed_kmh = 0.0;
+        self.signed_speed_mps = 0.0;
         self.peak_speed_kmh = 0.0;
+        self.smoothed_steer = 0.0;
         self.gear = 1;
         self.drift_charge = 0.0;
         self.drift_tier = 0;
@@ -827,7 +896,7 @@ impl HudState {
         dt: f32,
         throttle_held: f32,
         steer_held: f32,
-        brake_held: bool,
+        _brake_held: bool,
         handbrake_held: bool,
         nitro_held: bool,
         audio: &mut Option<SceneAudio>,
@@ -842,7 +911,7 @@ impl HudState {
                     forward: throttle_held,
                     strafe: steer_held,
                     jump: false,
-                    brake: brake_held,
+                    brake: false,
                     handbrake: handbrake_held,
                     boost: 0.0,
                 };
@@ -867,6 +936,7 @@ impl HudState {
                         toast_msg = Some(("GO!", 0.9));
                     }
                 }
+                rally.smoothed_steer = 0.0;
                 PhysicsInput {
                     forward: 0.0,
                     strafe: 0.0,
@@ -876,6 +946,7 @@ impl HudState {
                     boost: 0.0,
                 }
             } else if rally.finished {
+                rally.smoothed_steer = 0.0;
                 PhysicsInput {
                     forward: 0.0,
                     strafe: 0.0,
@@ -887,6 +958,43 @@ impl HudState {
             } else {
                 rally.lap_time += dt;
                 rally.total_time += dt;
+
+                // Clean Brake -> Reverse state machine: brake when moving forward,
+                // release brake once slowed/stopped to engage full-power reverse.
+                let (out_throttle, out_brake) = if throttle_held > 0.05 {
+                    if rally.signed_speed_mps < -1.0 {
+                        (0.0, true)
+                    } else {
+                        (throttle_held, false)
+                    }
+                } else if throttle_held < -0.05 {
+                    if rally.signed_speed_mps > 1.2 {
+                        (0.0, true)
+                    } else {
+                        (-0.88, false)
+                    }
+                } else {
+                    (0.0, false)
+                };
+
+                // Smooth steering ramp + speed-sensitive attenuation for planted cornering.
+                let steer_target = steer_held.clamp(-1.0, 1.0);
+                let ramp_rate = if steer_target.abs() < 0.05
+                    || (rally.smoothed_steer.abs() > 0.05
+                        && steer_target.signum() != rally.smoothed_steer.signum())
+                {
+                    9.0
+                } else {
+                    5.2
+                };
+                let max_delta = ramp_rate * dt;
+                let delta = (steer_target - rally.smoothed_steer).clamp(-max_delta, max_delta);
+                rally.smoothed_steer = (rally.smoothed_steer + delta).clamp(-1.0, 1.0);
+
+                let kmh = rally.signed_speed_mps.abs() * 3.6;
+                let min_scale = if handbrake_held { 0.52 } else { 0.36 };
+                let speed_scale = (1.0 / (1.0 + (kmh / 72.0).powi(2))).clamp(min_scale, 1.0);
+                let out_steer = rally.smoothed_steer * speed_scale;
 
                 // Drift charge & Mini-Turbo release
                 let is_drifting = handbrake_held
@@ -922,7 +1030,7 @@ impl HudState {
 
                 // Manual Nitro spending
                 rally.manual_boost_active = false;
-                if nitro_held && rally.nitro >= 0.05 && throttle_held > 0.0 {
+                if nitro_held && rally.nitro >= 0.05 && out_throttle > 0.0 {
                     if rally.nitro >= 0.20 || rally.boost_timer > 0.0 {
                         rally.nitro = (rally.nitro - 0.42 * dt).max(0.0);
                         rally.manual_boost_active = true;
@@ -941,10 +1049,10 @@ impl HudState {
                 };
 
                 PhysicsInput {
-                    forward: throttle_held,
-                    strafe: steer_held,
+                    forward: out_throttle,
+                    strafe: out_steer,
                     jump: false,
-                    brake: brake_held,
+                    brake: out_brake,
                     handbrake: handbrake_held,
                     boost: boost_val,
                 }
@@ -995,6 +1103,7 @@ impl HudState {
         if let Some(rally) = self.rally_mut() {
             rally.event_cursor = next_cursor;
             if let Some(tel) = telemetry {
+                rally.signed_speed_mps = tel.speed;
                 let kmh = (tel.speed.abs() * 3.6).min(240.0);
                 rally.speed_kmh = kmh;
                 rally.peak_speed_kmh = rally.peak_speed_kmh.max(kmh);
@@ -1017,7 +1126,7 @@ impl HudState {
                     audio.update_drift(tel.drift_ratio);
                 }
 
-                let offtrack = tel.position.y < -2.2
+                let offtrack = tel.position.y < -1.8
                     || (rally.countdown_done
                         && tel.grounded_wheels == 0
                         && tel.position.y < 0.25);
@@ -2899,19 +3008,17 @@ fn mount_session(
             let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
             #[cfg(windows)]
             if cfg.backend != BackendKind::Av {
-                let (name, prebuilt_dir) = match cfg.backend {
-                    BackendKind::Ac => ("ac", &cfg.ac_load),
-                    BackendKind::A2r => ("a2r", &cfg.a2r_load),
+                let prebuilt_dir = match cfg.backend {
+                    BackendKind::Ac => &cfg.ac_load,
+                    BackendKind::A2r => &cfg.a2r_load,
                     BackendKind::Av => unreachable!("selected a native backend"),
                 };
-                let src = match prebuilt_dir {
-                    Some(dir) => PrebuiltSource::LoadDir(dir.clone()),
-                    None => {
-                        let dir = temp_module_dir(name);
-                        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                        PrebuiltSource::TempPrepare(dir)
-                    }
-                };
+                let src = resolve_native_module_source(
+                    cfg.backend,
+                    cfg.profile,
+                    prebuilt_dir,
+                    &modules,
+                )?;
                 guard.0 = Some(src);
                 let src = guard.0.as_ref().expect("assigned native module source");
                 let directory = src.path();
@@ -2960,19 +3067,17 @@ fn mount_session(
             let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
             #[cfg(windows)]
             if cfg.backend != BackendKind::Av {
-                let (name, prebuilt_dir) = match cfg.backend {
-                    BackendKind::Ac => ("ac", &cfg.ac_load),
-                    BackendKind::A2r => ("a2r", &cfg.a2r_load),
+                let prebuilt_dir = match cfg.backend {
+                    BackendKind::Ac => &cfg.ac_load,
+                    BackendKind::A2r => &cfg.a2r_load,
                     BackendKind::Av => unreachable!("selected a native backend"),
                 };
-                let src = match prebuilt_dir {
-                    Some(dir) => PrebuiltSource::LoadDir(dir.clone()),
-                    None => {
-                        let dir = temp_module_dir(name);
-                        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                        PrebuiltSource::TempPrepare(dir)
-                    }
-                };
+                let src = resolve_native_module_source(
+                    cfg.backend,
+                    cfg.profile,
+                    prebuilt_dir,
+                    &modules,
+                )?;
                 guard.0 = Some(src);
                 let src = guard.0.as_ref().expect("assigned native module source");
                 let directory = src.path();
@@ -3217,6 +3322,7 @@ fn run_smoke(
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let mut smoke_audio: Option<SceneAudio> = None;
     let dt = 1.0f32 / 60.0;
+    let loop_start = Instant::now();
     for f in 0..frames {
         if cfg.smoke_rally_drive && hud.is_rally() {
             if f == 0 {
@@ -3225,14 +3331,16 @@ fn run_smoke(
                     rally.countdown_timer = 0.10;
                 }
             }
-            let (throttle, steer, brake, handbrake, nitro) = if f < 90 {
+            let (throttle, steer, brake, handbrake, nitro) = if f < 80 {
                 (1.0, 0.0, false, false, false)
-            } else if f < 138 {
-                (1.0, 0.38, false, true, false)
-            } else if f < 185 {
-                (1.0, 0.25, false, false, true)
+            } else if f < 110 {
+                (1.0, 0.28, false, true, false)
+            } else if f < 142 {
+                (1.0, -0.28, false, true, false)
+            } else if f < 190 {
+                (1.0, 0.0, false, false, true)
             } else {
-                (0.75, 0.15, false, false, false)
+                (1.0, 0.05, false, false, false)
             };
             let physics_in = hud.rally_prepare_input(
                 dt,
@@ -3291,6 +3399,7 @@ fn run_smoke(
             .map_err(|error| error.to_string())?;
         let _ = iced.frame(&mut hud, &[], iced_wgpu::core::mouse::Cursor::Unavailable);
     }
+    let avg_frame_ms = loop_start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
 
     let surface_id = session.surface();
     let stats = runtime.last_scene_stats(surface_id).unwrap_or_default();
@@ -3329,6 +3438,7 @@ fn run_smoke(
         "width": w,
         "height": h,
         "frames": frames,
+        "avg_frame_ms": avg_frame_ms,
         "draw_calls": stats.draw_calls,
         "instances": stats.instances,
         "mesh_uploads": mesh_uploads,
@@ -3463,5 +3573,58 @@ mod rally_hud_tests {
         assert_eq!(reset.lap, 1);
         assert_eq!(reset.sector, 0);
         assert!(!reset.countdown_done);
+    }
+
+    #[test]
+    fn rally_brake_transitions_cleanly_to_reverse() {
+        let mut hud = HudState::new(
+            GameHudKind::Rally(Box::new(RallyHudState::from_manifest(None))),
+            "av",
+        );
+        let mut audio = None;
+        let _ = hud.rally_prepare_input(3.1, 0.0, 0.0, false, false, false, &mut audio);
+
+        hud.rally_mut().unwrap().signed_speed_mps = 12.0;
+        let braking = hud.rally_prepare_input(1.0 / 60.0, -1.0, 0.0, true, false, false, &mut audio);
+        assert!(braking.brake);
+        assert_eq!(braking.forward, 0.0);
+
+        hud.rally_mut().unwrap().signed_speed_mps = 0.0;
+        let rev_start = hud.rally_prepare_input(1.0 / 60.0, -1.0, 0.0, true, false, false, &mut audio);
+        assert!(!rev_start.brake);
+        assert!(rev_start.forward < -0.8);
+
+        hud.rally_mut().unwrap().signed_speed_mps = -4.0;
+        let rev_hold = hud.rally_prepare_input(1.0 / 60.0, -1.0, 0.0, true, false, false, &mut audio);
+        assert!(!rev_hold.brake);
+        assert!(rev_hold.forward < -0.8);
+    }
+
+    #[test]
+    fn rally_steering_smooths_and_attenuates_with_speed() {
+        let mut hud = HudState::new(
+            GameHudKind::Rally(Box::new(RallyHudState::from_manifest(None))),
+            "av",
+        );
+        let mut audio = None;
+        let _ = hud.rally_prepare_input(3.1, 0.0, 0.0, false, false, false, &mut audio);
+
+        hud.rally_mut().unwrap().signed_speed_mps = 2.0;
+        let step1 = hud.rally_prepare_input(1.0 / 60.0, 1.0, 1.0, false, false, false, &mut audio);
+        assert!(step1.strafe > 0.0 && step1.strafe < 0.25, "step1={:?}", step1.strafe);
+
+        for _ in 0..30 {
+            let _ = hud.rally_prepare_input(1.0 / 60.0, 1.0, 1.0, false, false, false, &mut audio);
+        }
+        let low_speed_full = hud.rally_prepare_input(1.0 / 60.0, 1.0, 1.0, false, false, false, &mut audio);
+
+        hud.rally_mut().unwrap().signed_speed_mps = 33.3;
+        let high_speed_full = hud.rally_prepare_input(1.0 / 60.0, 1.0, 1.0, false, false, false, &mut audio);
+        assert!(
+            high_speed_full.strafe < low_speed_full.strafe * 0.55,
+            "low={} high={}",
+            low_speed_full.strafe,
+            high_speed_full.strafe
+        );
     }
 }

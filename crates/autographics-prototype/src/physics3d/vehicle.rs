@@ -243,6 +243,23 @@ impl Vehicle {
         let boost = self.input.boost;
         let default_tuning = WheelTuning::default();
 
+        let current_forward_speed = world
+            .bodies
+            .get(self.controller.chassis)
+            .map(|body| {
+                let rot = Quat::from_array(body.rotation().to_array());
+                from_physics_vector(body.linvel()).dot(rot * Vec3::Z)
+            })
+            .unwrap_or(self.controller.current_vehicle_speed);
+
+        let forward_limit_scale = if self.input.throttle > 0.0 && boost <= 0.0 && current_forward_speed > 38.0 {
+            ((41.0 - current_forward_speed) / 3.0).clamp(0.0, 1.0)
+        } else if self.input.throttle < 0.0 && current_forward_speed < -13.0 {
+            ((current_forward_speed + 15.0) / 2.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
         for (wheel, spec) in self
             .controller
             .wheels_mut()
@@ -250,14 +267,14 @@ impl Vehicle {
             .zip(&self.spec.wheels)
         {
             if handbrake {
-                wheel.friction_slip = if spec.steerable { 9.5 } else { 4.2 };
-                wheel.side_friction_stiffness = if spec.steerable { 1.0 } else { 0.58 };
+                wheel.friction_slip = if spec.steerable { 9.0 } else { 3.8 };
+                wheel.side_friction_stiffness = if spec.steerable { 0.95 } else { 0.52 };
             } else {
                 wheel.friction_slip = default_tuning.friction_slip;
                 wheel.side_friction_stiffness = default_tuning.side_friction_stiffness;
             }
             let base_force = if spec.driven {
-                self.input.throttle * self.spec.max_engine_force
+                self.input.throttle * self.spec.max_engine_force * forward_limit_scale
                     + boost * self.spec.max_engine_force * 0.95
             } else {
                 0.0
@@ -330,20 +347,36 @@ impl Vehicle {
                 0.0
             };
 
-            if handbrake || boost > 0.0 {
-                let mass = body.mass().max(1.0);
-                if boost > 0.0 && grounded_count >= 2 && forward_speed < 26.5 {
-                    let boost_impulse = forward * (boost * 11.5 * dt * mass);
-                    body.apply_impulse(to_physics_vector(boost_impulse), true);
+            let mass = body.mass().max(1.0);
+            if boost > 0.0 && grounded_count >= 2 && forward_speed < 48.0 {
+                let boost_impulse = forward * (boost * 9.5 * dt * mass);
+                body.apply_impulse(to_physics_vector(boost_impulse), true);
+            }
+            if handbrake && grounded_count >= 3 && forward_speed > 3.5 {
+                let yaw_assist = self.input.steer * 0.16 * mass * dt;
+                body.apply_torque_impulse(to_physics_vector(Vec3::Y * yaw_assist), true);
+            }
+            if grounded_count >= 2 && forward_speed > 10.0 {
+                let downforce = (forward_speed - 10.0).min(35.0) * 0.28 * mass * dt;
+                body.apply_impulse(to_physics_vector(-Vec3::Y * downforce), true);
+            }
+            // Always-on anti-rollover stabilizer + emergency self-righting keeps corners planted.
+            if grounded_count >= 1 || up.y < 0.78 {
+                let roll_err = right.y;
+                let roll_vel = angvel.dot(forward);
+                let mut stabilize =
+                    forward * (-roll_err * mass * 9.5 * dt - roll_vel * mass * 1.8 * dt);
+                if grounded_count >= 2 {
+                    let pitch_vel = angvel.dot(right);
+                    stabilize -= right * (pitch_vel * mass * 0.55 * dt);
                 }
-                if handbrake && grounded_count >= 3 && forward_speed > 3.5 {
-                    let yaw_assist = -self.input.steer * 0.14 * mass * dt;
-                    body.apply_torque_impulse(to_physics_vector(Vec3::Y * yaw_assist), true);
+                if forward.y.abs() > 0.50 {
+                    stabilize += right * (forward.y * mass * 6.0 * dt);
                 }
-                // PD anti-roll/pitch stabilizer keeps high-speed drifts & boosts planted.
-                let roll_axis = up.cross(Vec3::Y);
-                let horizontal_angvel = Vec3::new(angvel.x, 0.0, angvel.z);
-                let stabilize = roll_axis * (mass * 4.5 * dt) - horizontal_angvel * (mass * 0.95 * dt);
+                if up.y < 0.70 {
+                    stabilize +=
+                        up.cross(Vec3::Y) * (mass * 14.0 * dt) - angvel * (mass * 1.2 * dt);
+                }
                 body.apply_torque_impulse(to_physics_vector(stabilize), true);
             }
         }
@@ -514,5 +547,45 @@ mod tests {
         assert!((reset.position - target_pos).length() < 0.01);
         assert!(body.linear_velocity.length() < 0.001);
         assert_eq!(reset.drift_ratio, 0.0);
+    }
+
+    #[test]
+    fn anti_roll_stabilizer_prevents_high_speed_flip() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut world, car) = test_world_with_car();
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: 1.0, steer: 1.0, ..Default::default() })
+            .unwrap();
+        for _ in 0..45 {
+            world.advance(dt).unwrap();
+        }
+        let pose = world.state(&car).unwrap().transform;
+        let tilted = Transform {
+            rotation: Quat::from_rotation_z(0.35) * pose.rotation,
+            ..pose
+        };
+        world.teleport(&car, tilted).unwrap();
+        for _ in 0..90 {
+            world.advance(dt).unwrap();
+        }
+        let final_pose = world.state(&car).unwrap().transform;
+        let up = final_pose.rotation * Vec3::Y;
+        let final_state = world.vehicle_state(&car).unwrap();
+        assert!(up.y > 0.88, "car rolled excessively: up.y={}", up.y);
+        assert!(final_state.grounded_wheels >= 3, "{final_state:?}");
+    }
+
+    #[test]
+    fn reverse_drive_reaches_brisk_reverse_speed() {
+        let dt = WorldConfig::default().fixed_dt;
+        let (mut world, car) = test_world_with_car();
+        world
+            .vehicle_drive(&car, VehicleInput { throttle: -0.88, steer: 0.0, brake: 0.0, ..Default::default() })
+            .unwrap();
+        for _ in 0..90 {
+            world.advance(dt).unwrap();
+        }
+        let rev = world.vehicle_state(&car).unwrap();
+        assert!(rev.speed < -5.0, "expected brisk reverse speed < -5 m/s, got {}", rev.speed);
     }
 }

@@ -880,7 +880,9 @@ impl PhysicsScene {
             commands.push(PhysicsCommand::VehicleDrive {
                 id: name.clone(),
                 throttle: input.forward,
-                steer: input.strafe,
+                // Chassis forward is +Z (chase camera looks toward +Z, so screen-right is -X).
+                // Rapier positive steering rotates +Z toward +X (left), so right strafe (+1) negates steer.
+                steer: -input.strafe,
                 brake: f32::from(u8::from(input.brake)),
             });
         }
@@ -1196,5 +1198,78 @@ fn event_witness(event: &PhysicsEvent) -> EventWitness {
         kind: message(event.kind).name(),
         first: body_ref(&event.first),
         second: body_ref(&event.second),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agp::physics3d::WorldConfig;
+    use agp::render3d::Camera3d;
+
+    #[test]
+    fn input_commands_maps_right_strafe_to_right_turn_steer() {
+        let mut vehicles = BTreeMap::new();
+        vehicles.insert(
+            "driver".to_owned(),
+            VehicleBinding {
+                chassis: single_id("car".to_owned()),
+                wheels: std::array::from_fn(|_| WheelBinding {
+                    parts: Vec::new(),
+                    mesh_rotation: Quat::IDENTITY,
+                    mesh_scale: Vec3::ONE,
+                }),
+            },
+        );
+        let scene = PhysicsScene {
+            world: PhysicsWorldState::new(WorldConfig::default(), &[], &[]).unwrap(),
+            seed: 0,
+            body_order: Vec::new(),
+            body_by_visual: BTreeMap::new(),
+            bodies: Vec::new(),
+            authored: Vec::new(),
+            authored_poses_can_change: false,
+            characters: BTreeMap::new(),
+            vehicles,
+            trigger_velocities: BTreeMap::new(),
+            events: VecDeque::new(),
+            total_events: 0,
+        };
+        let cam = Camera3d {
+            eye: Vec3::new(0.0, 3.0, -8.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            projection: agp::render3d::Projection::Perspective {
+                fov_y_deg: 60.0,
+                aspect: 16.0 / 9.0,
+                near: 0.1,
+                far: 200.0,
+            },
+        };
+        let right_cmds = scene.input_commands(
+            &cam,
+            PhysicsInput {
+                forward: 1.0,
+                strafe: 1.0,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            right_cmds.as_slice(),
+            [PhysicsCommand::VehicleDrive { throttle, steer, brake, .. }]
+                if (*throttle - 1.0).abs() < 1e-6 && (*steer + 1.0).abs() < 1e-6 && *brake == 0.0
+        ));
+        let left_cmds = scene.input_commands(
+            &cam,
+            PhysicsInput {
+                forward: 1.0,
+                strafe: -1.0,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            left_cmds.as_slice(),
+            [PhysicsCommand::VehicleDrive { steer, .. }] if (*steer - 1.0).abs() < 1e-6
+        ));
     }
 }

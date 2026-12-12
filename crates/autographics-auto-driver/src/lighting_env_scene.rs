@@ -95,7 +95,9 @@ struct ProjectedLightingEnv {
     camera_target: Vec3,
     time_varying: bool,
     picks: Vec<PickBatch>,
-    scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
+    scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>, Arc<Vec<MaterialMaps>>)>,
+    primitive_cache: BTreeMap<String, Arc<ModelData>>,
+    texture_cache: BTreeMap<(Option<PathBuf>, String, bool), MaterialImage>,
     physics_visuals: BTreeMap<String, VisualRow>,
     physics_camera_target: Option<(String, Vec3, bool)>,
     physics_camera_attached: bool,
@@ -1407,6 +1409,8 @@ impl LightingEnvSession {
         }
         self.current.models.clear();
         self.current.scene_assets.clear();
+        self.current.primitive_cache.clear();
+        self.current.texture_cache.clear();
         self.current.picks.clear();
         self.current.physics_visuals.clear();
         self.interaction = None;
@@ -1480,6 +1484,37 @@ fn load_material_image(
         .map_err(|e| format!("materials-postfx.image: {}: {e}", canonical_file.display()))
 }
 
+fn load_material_image_cached(
+    cache: &mut BTreeMap<(Option<PathBuf>, String, bool), MaterialImage>,
+    root: Option<&Path>,
+    rel: &str,
+    srgb: bool,
+) -> Result<MaterialImage, String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
+        return Err(format!(
+            "materials-postfx.path-escape: texture path '{rel}' escapes project root"
+        ));
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err(format!(
+            "materials-postfx.path-escape: texture path '{rel}' escapes project root"
+        ));
+    }
+    let key = (root.map(Path::to_path_buf), rel.to_owned(), srgb);
+    if let Some(cached) = cache.get(&key) {
+        return Ok(cached.clone());
+    }
+    let loaded = load_material_image(root, rel, srgb)?;
+    cache.insert(key, loaded.clone());
+    Ok(loaded)
+}
+
 fn project_material_maps(
     root: Option<&Path>,
     albedo_map: Option<&str>,
@@ -1505,6 +1540,74 @@ fn project_material_maps(
             .map(|p| load_material_image(root, p, true))
             .transpose()?,
     })
+}
+
+fn project_material_maps_cached(
+    cache: &mut BTreeMap<(Option<PathBuf>, String, bool), MaterialImage>,
+    root: Option<&Path>,
+    albedo_map: Option<&str>,
+    normal_map: Option<&str>,
+    roughness_map: Option<&str>,
+    metallic_map: Option<&str>,
+    emissive_map: Option<&str>,
+) -> Result<MaterialMaps, String> {
+    Ok(MaterialMaps {
+        albedo: albedo_map
+            .map(|p| load_material_image_cached(cache, root, p, true))
+            .transpose()?,
+        normal: normal_map
+            .map(|p| load_material_image_cached(cache, root, p, false))
+            .transpose()?,
+        roughness: roughness_map
+            .map(|p| load_material_image_cached(cache, root, p, false))
+            .transpose()?,
+        metallic: metallic_map
+            .map(|p| load_material_image_cached(cache, root, p, false))
+            .transpose()?,
+        emissive: emissive_map
+            .map(|p| load_material_image_cached(cache, root, p, true))
+            .transpose()?,
+    })
+}
+
+fn cached_primitive(
+    cache: &mut BTreeMap<String, Arc<ModelData>>,
+    spec: &agp::render3d::PrimitiveSpec,
+) -> Result<Arc<ModelData>, String> {
+    let spec_key = format!("{spec:?}");
+    if let Some(model) = cache.get(&spec_key) {
+        return Ok(Arc::clone(model));
+    }
+    let model = Arc::new(generate_primitive(spec).map_err(|e| e.to_string())?);
+    cache.insert(spec_key, Arc::clone(&model));
+    Ok(model)
+}
+
+fn extract_model_maps(model: &ModelData) -> Result<Vec<MaterialMaps>, String> {
+    model
+        .meshes
+        .iter()
+        .map(|mesh| {
+            let albedo = mesh
+                .visual
+                .as_ref()
+                .and_then(|visual| visual.image.as_ref())
+                .map(|image| {
+                    MaterialImage::admit(
+                        image.width,
+                        image.height,
+                        image.rgba.clone(),
+                        true,
+                    )
+                })
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            Ok(MaterialMaps {
+                albedo,
+                ..MaterialMaps::default()
+            })
+        })
+        .collect()
 }
 
 #[cfg(windows)]
@@ -1683,6 +1786,12 @@ fn build_projected(
     let mut positions = BTreeMap::new();
     let mut physics_visuals = BTreeMap::new();
     let mut view_space = Vec::new();
+    let mut primitive_cache = previous
+        .map(|scene| scene.primitive_cache.clone())
+        .unwrap_or_default();
+    let mut texture_cache = previous
+        .map(|scene| scene.texture_cache.clone())
+        .unwrap_or_default();
     if let Some(effects) = &effect_projection {
         for model in &effects.model_rows {
             positions.insert(model.name.as_str(), Vec3::from_array(model.position));
@@ -1693,8 +1802,9 @@ fn build_projected(
     if let Some(proc_scene) = &observed.procedural {
         for prim in &proc_scene.primitives {
             let spec = spec_from_observed(&prim.spec)?;
-            let model = generate_primitive(&spec).map_err(|e| e.to_string())?;
-            let maps = project_material_maps(
+            let model = cached_primitive(&mut primitive_cache, &spec)?;
+            let maps = project_material_maps_cached(
+                &mut texture_cache,
                 project_root,
                 prim.albedo_map.as_deref(),
                 prim.normal_map.as_deref(),
@@ -1709,7 +1819,7 @@ fn build_projected(
                 model.meshes[0].name.clone()
             };
             let key = (model.source_sha256.clone(), mesh_name);
-            models.entry(key.clone()).or_insert_with(|| (Arc::new(model), 0, needs_uv));
+            models.entry(key.clone()).or_insert_with(|| (Arc::clone(&model), 0, needs_uv));
             if prim.view_space && prim.pickable {
                 return Err(format!("view_space.pickable: primitive {:?} cannot be picked", prim.name));
             }
@@ -1756,8 +1866,9 @@ fn build_projected(
 
         for inst in &proc_scene.instanced {
             let spec = spec_from_observed(&inst.spec)?;
-            let model = generate_primitive(&spec).map_err(|e| e.to_string())?;
-            let maps = project_material_maps(
+            let model = cached_primitive(&mut primitive_cache, &spec)?;
+            let maps = project_material_maps_cached(
+                &mut texture_cache,
                 project_root,
                 inst.albedo_map.as_deref(),
                 inst.normal_map.as_deref(),
@@ -1772,7 +1883,7 @@ fn build_projected(
                 model.meshes[0].name.clone()
             };
             let key = (model.source_sha256.clone(), mesh_name);
-            models.entry(key.clone()).or_insert_with(|| (Arc::new(model), 0, needs_uv));
+            models.entry(key.clone()).or_insert_with(|| (Arc::clone(&model), 0, needs_uv));
             if inst.pickable {
                 picks.push(PickBatch { batch: batches.len(), name: inst.name.clone(), instanced: true });
             }
@@ -1807,20 +1918,21 @@ fn build_projected(
     if assets.iter().map(|row| row.path.as_str()).collect::<BTreeSet<_>>().len() > MAX_ASSETS {
         return Err("interaction-camera.model3d: mounted asset count exceeds budget".into());
     }
-    let mut loaded = BTreeMap::<String, (Arc<SceneAsset>, Arc<ModelData>)>::new();
+    let mut loaded = BTreeMap::<String, (Arc<SceneAsset>, Arc<ModelData>, Arc<Vec<MaterialMaps>>)>::new();
     let mut retained = [0usize; 3];
     let mut admitted = BTreeSet::new();
     for row in assets {
         let root = project_root.ok_or("interaction-camera.model3d: missing project root")?;
-        let (asset, model) = match loaded.entry(row.path.clone()) {
+        let (asset, model, asset_maps) = match loaded.entry(row.path.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let (asset, model) = if let Some(loaded) = previous.and_then(|scene| scene.scene_assets.get(&row.path)) {
+                let (asset, model, asset_maps) = if let Some(loaded) = previous.and_then(|scene| scene.scene_assets.get(&row.path)) {
                     loaded.clone()
                 } else {
                     let asset = Arc::new(SceneAsset::load(root, &row.path)?);
                     let model = Arc::new(asset.model.clone());
-                    (asset, model)
+                    let asset_maps = Arc::new(extract_model_maps(&model)?);
+                    (asset, model, asset_maps)
                 };
                 if admitted.insert(asset.identity.closure_sha256.clone()) {
                     for (total, bytes) in retained.iter_mut().zip(asset.retained_bytes) {
@@ -1830,7 +1942,7 @@ fn build_projected(
                         return Err("interaction-camera.model3d: mounted asset closure exceeds budget".into());
                     }
                 }
-                entry.insert((asset, model))
+                entry.insert((asset, model, asset_maps))
             }
         };
         let row_transform = Mat4::from_scale_rotation_translation(
@@ -1857,8 +1969,15 @@ fn build_projected(
         for (index, local) in parts {
             let transform = row_transform * local;
             let mesh = &model.meshes[index];
-            let key = (model.source_sha256.clone(), mesh.name.clone());
-            models.entry(key.clone()).or_insert_with(|| (Arc::clone(model), index, false));
+            let maps = asset_maps.get(index).cloned().unwrap_or_default();
+            let needs_uv = !maps.is_empty();
+            let mesh_name = if needs_uv {
+                format!("{}#uv", mesh.name)
+            } else {
+                mesh.name.clone()
+            };
+            let key = (model.source_sha256.clone(), mesh_name);
+            models.entry(key.clone()).or_insert_with(|| (Arc::clone(model), index, needs_uv));
             if row.pickable {
                 picks.push(PickBatch { batch: batches.len(), name: row.name.clone(), instanced: false });
             }
@@ -1869,15 +1988,23 @@ fn build_projected(
                 mesh.material.roughness.max(0.04),
                 [0.0; 3],
             ).map_err(|error| error.to_string())?;
-            batches.push(InstancedLitBatch::admit(key, vec![item]).map_err(|error| error.to_string())?);
+            let mut batch = InstancedLitBatch::admit(key, vec![item]).map_err(|error| error.to_string())?;
+            if needs_uv {
+                batch = batch.with_material(false, BlendMode::Opaque, maps);
+            }
+            batches.push(batch);
         }
     }
 
+    let far = observed
+        .fog
+        .as_ref()
+        .map_or(200.0, |f| (f.far * 2.5).clamp(200.0, 1200.0));
     let projection = Projection::Perspective {
         fov_y_deg: observed.camera.as_ref().map_or(45.0, |cam| cam.fov),
         aspect: pixels[0].max(1.0) / pixels[1].max(1.0),
         near: 0.1,
-        far: 200.0,
+        far,
     };
     let mut camera = Camera3d {
         eye: observed.camera.as_ref().map_or(default_eye, |cam| Vec3::from_array(cam.eye)),
@@ -2042,6 +2169,8 @@ fn build_projected(
         time_varying,
         picks,
         scene_assets: loaded,
+        primitive_cache,
+        texture_cache,
         physics_visuals,
         physics_camera_target,
         physics_camera_attached: false,
@@ -2093,8 +2222,10 @@ fn publish(
 
 #[cfg(test)]
 mod tests {
-    use super::load_material_image;
+    use super::{load_material_image, project_material_maps_cached};
+    use std::collections::BTreeMap;
     use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn runtime_material_loader_rejects_escape_and_missing_root() {
@@ -2108,5 +2239,40 @@ mod tests {
         }
         let no_root = load_material_image(None, "textures/albedo.png", true).unwrap_err();
         assert!(no_root.contains("materials-postfx.no-root"), "got: {no_root}");
+    }
+
+    #[test]
+    fn material_map_cache_reuses_decoded_image_and_checks_escapes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("age_tex_cache_test_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tex_path = dir.join("albedo.png");
+        let png_1x1: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 184, 227,
+            160, 240, 31, 0, 5, 116, 2, 60, 217, 181, 235, 244, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+        std::fs::write(&tex_path, png_1x1).unwrap();
+
+        let mut cache = BTreeMap::new();
+        let first = project_material_maps_cached(&mut cache, Some(&dir), Some("albedo.png"), None, None, None, None)
+            .unwrap();
+        assert!(first.albedo.is_some());
+        assert_eq!(cache.len(), 1);
+
+        // Remove disk file to prove the second call hits the in-memory cache without disk I/O.
+        std::fs::remove_file(&tex_path).unwrap();
+        let second = project_material_maps_cached(&mut cache, Some(&dir), Some("albedo.png"), None, None, None, None)
+            .unwrap();
+        assert_eq!(first.albedo, second.albedo);
+
+        let esc = project_material_maps_cached(&mut cache, Some(&dir), Some("../albedo.png"), None, None, None, None)
+            .unwrap_err();
+        assert!(esc.contains("materials-postfx.path-escape"), "{esc}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
