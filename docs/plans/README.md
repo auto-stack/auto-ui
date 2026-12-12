@@ -43,6 +43,19 @@
 |---|---|---|
 | [PLAN-191](archive/191-age-f1-rally-vehicle-hud-and-audio-runtime.md) | AGE F1 赛车可玩化引擎底座：漂移/氮气物理与复位、模块化 2D Rally HUD、多通道 `kira` 游戏音频与 `Wave3` Profile 宿主（协同 [age-examples/PLAN-049](../../../age-examples/docs/plans/archived/049-age-f1-prism-coast-rally-playable-overhaul.md)） | archived, 8/8 |
 
+### F1.8+ 赛车 World Tour 强化（2026-12-13）
+
+依据 [AGE 3D 旗舰赛车 World Tour 体验强化设计](../design/autographics/age-racing-world-tour-enhancement.md)，对标《地平线》与《极品飞车》分六期持续深化赛车引擎与宿主体验：
+
+| 计划 | 主题 | 状态 |
+|---|---|---|
+| [PLAN-210](210-age-racing-handling-api-and-softer-steering.md) | 赛车操控 API（`VehicleHandling` / `arcade_gt`）、三档转向灵敏度与 `rally.rs` 模块拆出 | pending |
+| [PLAN-211](211-age-racing-ai-drivers-and-random-grid.md) | `agp::gameplay3d::racing` AI 赛车手内核、Wave2 `set_node_pose` 生效与随机发车格（协同 [age-examples/PLAN-069](../../../age-examples/docs/plans/069-age-racing-ai-grid-and-builder-refactor.md)） | pending |
+| [PLAN-212](212-age-racing-car-roster-overlay-and-audio.md) | 9 款车型清单解析、三端 Resource Overlay、分车物理与 V8/V12/W16/EV 声浪分型（协同 [age-examples/PLAN-070](../../../age-examples/docs/plans/070-age-racing-high-detail-cars-and-wheels.md)） | pending |
+| [PLAN-213](213-age-racing-garage-showroom-and-flow.md) | 3D 旋转车库展厅与 `RaceFlow` 前端选车/选赛道流程（协同 [age-examples/PLAN-071](../../../age-examples/docs/plans/071-age-racing-garage-showroom-scene.md)） | pending |
+| [PLAN-214](214-age-racing-track-respawn-and-biomes.md) | 通用赛道高度跌落复位与多地貌元信息（协同 [age-examples/PLAN-072](../../../age-examples/docs/plans/072-age-racing-four-new-world-tracks.md)） | pending |
+| [PLAN-215](215-age-racing-horizon-nfs-polish.md) | 多视角、特技连击、尾流、战绩塔、错向警报、起跑灯架与记录持久化（协同 [age-examples/PLAN-073](../../../age-examples/docs/plans/073-age-racing-world-tour-polish-and-gate.md)） | pending |
+
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
 | 计划 | 主题 | 状态 |

@@ -1,0 +1,21 @@
+---
+id: 212
+title: "AGE Racing F1.10: Car Roster Overlay, Per-Car Handling & Engine Audio Profiles"
+status: pending
+parent_design: docs/design/autographics/age-racing-world-tour-enhancement.md
+sibling_plan: ../age-examples/docs/plans/070-age-racing-high-detail-cars-and-wheels.md
+---
+
+# PLAN-212 — 车型清单解析、资源路径覆盖、分车调校与声浪分型
+
+## 目标
+支撑 9 款高精度经典跑车（LaFerrari、Aventador SVJ、Veyron、仰望 U9 Extreme、小米 SU7 Ultra 等）的运行时装配：支持 `game.json` 的 `cars[]` 与 `--car <id>` 选择、无需复制 `.at` 源码的三端 `resource_overlay` 替换、分车型物理参数覆盖与极速缩放换挡曲线、对手车型随机分配以及 `V8 / V12 / W16 / EV` 声浪分型。
+
+## 检查清单
+- [ ] **T1 (`age-3d-window.rs` / `rally.rs` / `frontend.rs`)**：解析 `CarEntry`（stats/ratings/handling/audio）与 `default_car`；支持 `--car <id>` 且切关保持所选车型；在 `mount_session` 读取模块后严格解析并重写 `resources` 模块的 `let <name> = model3d.glb("<path>")` 绑定（未知绑定报错），同步喂入 AV/AC/A2R 三端；切关为各对手分配去重乱序车型。
+- [ ] **T2 (`agp/src/physics3d/vehicle.rs` + `race.rs`)**：将 `arcade_gear_curve` 泛化为 `arcade_gear_curve_scaled(speed, top_speed)`（`46.0` 下与原版完全一致），用于扭矩、HUD 与声浪；合并车型局部 `handling` 覆盖到 `arcade_gt()` 并传给 `AiDriver` `CarPerformance`。
+- [ ] **T3 (`age_3d_window/audio.rs` + HUD)**：新增 `set_engine_profile(kind, pitch)` 支持 `v8`、`v12`、`w16`、`ev`（EV 为平滑电机啸叫无齿轮锯齿）；HUD 显示当前车型名；smoke JSON 增加 `rally_car` 与 `rally_rival_cars`。
+- [ ] **T4 (Verify)**：
+  - `cargo test -p agp physics3d::vehicle` 与 `--bin age-3d-window` 全绿
+  - 协同 `age-examples/PLAN-070`：9 台车逐台 `--car <id> --smoke-frames 30` 验证通过并视觉抽检，`avg_frame_ms < 16.6`，旧校验与 `verify_wave2_gate.py --controls` 全绿
+- [ ] **T5 (Review & Archive)**：独立复审、归档、合并清理。
