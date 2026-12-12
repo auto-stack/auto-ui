@@ -6278,9 +6278,8 @@ fn delivery_guard_root(delivery_root: &Path) -> AutoResult<()> {
 /// 判红（失败保留旧交付字节，满足"失败不切换任何旧生产产物"）。
 fn delivery_preflight_producer(
     producer_root: &Path,
-    ui_root: &Path,
     receipt: Option<&auto_api_gen::source_owner::InstalledSdkReceipt>,
-) -> AutoResult<()> {
+) -> AutoResult<PathBuf> {
     // Unmanaged developer roots have no receipt; validate their actual Cargo
     // path graph before creating staging or changing a previous delivery.
     if !auto_api_gen::source_owner::is_managed_sdk(producer_root) {
@@ -6297,6 +6296,16 @@ fn delivery_preflight_producer(
             missing.push(format!("crates/{c}/Cargo.toml"));
         }
     }
+    // PLAN-900 T-04：UI owner 根前置（pin 族并锁来源 + git 身份共用）。
+    let ui_crate_source = delivery_crate_source(producer_root, "auto-ui-compiler")
+        .map_err(|err| format!("delivery: producer 预检失败: {err}"))?;
+    let ui_root = ui_crate_source
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("delivery: producer 预检失败: UI owner 根无效")?
+        .to_path_buf();
+    // Widget APIs and the UI runtime must come from the same checkout.
+    // A language checkout may still contain a pre-split copy of this patch.
     for p in DELIVERY_PATCHES {
         if !ui_root
             .join("crates")
@@ -6326,7 +6335,7 @@ fn delivery_preflight_producer(
         )
         .into());
     }
-    Ok(())
+    Ok(ui_root)
 }
 
 /// staging/换出残桩的兄弟路径（与交付根同父同卷——rename 不跨卷）。
@@ -7036,15 +7045,8 @@ fn generate_rust_ui_delivery_inner(
     };
 
     // R1-F02：producer 完整性预检（触碰旧交付/staging 之前）。
-    // PLAN-900 T-04：UI owner 根前置（pin 族并锁来源 + git 身份共用）。
-    let ui_crate_source = delivery_crate_source(&producer_root, "auto-ui-compiler")?;
-    let ui_root = ui_crate_source
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("delivery: producer UI owner 根无效")?;
-    // Widget APIs and the UI runtime must come from the same checkout.
-    // A language checkout may still contain a pre-split copy of this patch.
-    delivery_preflight_producer(&producer_root, ui_root, installed_receipt.as_ref())?;
+    let ui_root = delivery_preflight_producer(&producer_root, installed_receipt.as_ref())?;
+    let ui_root = ui_root.as_path();
 
     // R1-F03：sidecar 外部 path 显式拒绝（registry 版本依赖/项目内模块照常）。
     let sidecar = source.sidecar_spec(project_dir);
@@ -11556,33 +11558,31 @@ pub fn create_work(title str) Work {
         // rewrite (the shape moved over from auto-lang by 814-T-04), idempotent,
         // drift-red, each holding on its own.
         let rt = dir.path().join("runtime.toml");
-        // PLAN-018 T-04：ui-iced 拍平后 producer 的 autodown feature 为
-        // `["dep:autodown-core"]`——投影剥跨仓 dep 行并同步摘 dep: 转发
-        //（feature 名保留，空表体）。
-        std::fs::write(
-            &rt,
-            "[features]
-autodown = [\"dep:autodown-core\"]
-
-[dependencies]
-# comment
-autodown-core = { path = \"../../../auto-down/autodown/packages/engine/rust\", optional = true }
-",
-        )
-        .unwrap();
+        // Projection validates all required dependency and feature lines.
+        // Keep the two original autodown edits observable on the real input.
+        let runtime_manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../auto-ui-runtime/Cargo.toml");
+        std::fs::copy(runtime_manifest, &rt).unwrap();
         let rt_edits = delivery_apply_projection(&rt, &PROJECTION_AUTO_UI_RUNTIME).unwrap();
-        assert_eq!(rt_edits.len(), 2, "1 strip + 1 rewrite");
+        assert_eq!(
+            rt_edits.iter().filter(|edit| edit.contains("autodown-core")).count(),
+            2,
+            "1 strip + 1 rewrite: {rt_edits:?}"
+        );
         let rt_text = std::fs::read_to_string(&rt).unwrap();
+        let parsed: toml::Value = toml::from_str(&rt_text).unwrap();
         assert!(
-            !rt_text.contains("autodown-core"),
+            parsed["dependencies"].get("autodown-core").is_none(),
             "cross-repo optional dep stripped"
         );
+        assert_eq!(parsed["features"]["autodown"].as_array().unwrap().len(), 0);
         assert!(
             rt_text.contains("autodown = []"),
             "feature name kept, dep forwarding dropped"
         );
         let rt_stripped = std::fs::read_to_string(&rt).unwrap();
-        delivery_apply_projection(&rt, &PROJECTION_AUTO_UI_RUNTIME).unwrap();
+        let again = delivery_apply_projection(&rt, &PROJECTION_AUTO_UI_RUNTIME).unwrap();
+        assert!(again.is_empty(), "unexpected second edits: {again:?}");
         assert_eq!(std::fs::read_to_string(&rt).unwrap(), rt_stripped);
         let rt_drift = dir.path().join("runtime-drift.toml");
         std::fs::write(
