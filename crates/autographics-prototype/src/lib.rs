@@ -15,6 +15,7 @@ pub mod audio;
 pub mod core;
 pub mod games;
 pub mod host;
+pub mod physics2d;
 pub mod physics3d;
 pub mod render2d;
 pub mod render3d;
