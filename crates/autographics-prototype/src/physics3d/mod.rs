@@ -8,7 +8,9 @@ mod world;
 
 pub use character::{CharacterSpec, CharacterState};
 pub use queries::{PhysicsHit, SweepShape};
-pub use vehicle::{VehicleInput, VehicleSpec, VehicleState, WheelSpec, WheelState};
+pub use vehicle::{
+    arcade_gear_curve, VehicleInput, VehicleSpec, VehicleState, WheelSpec, WheelState,
+};
 pub use world::{
     BodyId, BodyKind, BodySpec, BodyState, ColliderShape, ColliderSpec, PhysicsError, PhysicsEvent,
     PhysicsEventKind, PhysicsStep, PhysicsWorldState, WorldConfig,

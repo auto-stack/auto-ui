@@ -385,7 +385,7 @@ impl PhysicsScene {
             .any(|row| {
                 row.kind == "instancedMesh"
                     || row.cpu.iter().any(|(key, value)| {
-                        matches!(key.as_str(), "position" | "rotation" | "scale")
+                        matches!(key.as_str(), "position" | "rotation" | "scale" | "yaw" | "pitch")
                             && !matches!(value, AgeSceneValue::Floats(_))
                     })
             });
@@ -1271,5 +1271,118 @@ mod tests {
             left_cmds.as_slice(),
             [PhysicsCommand::VehicleDrive { steer, .. }] if (*steer - 1.0).abs() < 1e-6
         ));
+    }
+
+    #[test]
+    fn kinematic_rival_collision_emits_event_and_deflects_car() {
+        use agp::physics3d::{BodyKind, BodySpec, ColliderShape, ColliderSpec};
+        let floor = BodySpec {
+            id: single_id("floor".to_owned()),
+            kind: BodyKind::Fixed,
+            transform: Transform {
+                translation: Vec3::new(0.0, -0.5, 0.0),
+                ..Transform::default()
+            },
+            linear_velocity: Vec3::ZERO,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            ccd_enabled: false,
+        };
+        let floor_col = ColliderSpec {
+            body: floor.id.clone(),
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(80.0, 0.5, 80.0),
+            },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.9,
+            restitution: 0.0,
+            mass: None,
+            is_sensor: false,
+        };
+        let car = BodySpec {
+            id: single_id("car".to_owned()),
+            kind: BodyKind::Dynamic,
+            transform: Transform {
+                translation: Vec3::new(0.0, 0.6, 0.0),
+                ..Transform::default()
+            },
+            linear_velocity: Vec3::new(0.0, 0.0, 12.0),
+            linear_damping: 0.0,
+            angular_damping: 1.0,
+            ccd_enabled: true,
+        };
+        let car_col = ColliderSpec {
+            body: car.id.clone(),
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(0.9, 0.45, 2.0),
+            },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.3,
+            restitution: 0.35,
+            mass: Some(160.0),
+            is_sensor: false,
+        };
+        let rival = BodySpec {
+            id: single_id("rival_1_body".to_owned()),
+            kind: BodyKind::Kinematic,
+            transform: Transform {
+                translation: Vec3::new(0.4, 0.6, 4.5),
+                ..Transform::default()
+            },
+            linear_velocity: Vec3::ZERO,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            ccd_enabled: false,
+        };
+        let rival_col = ColliderSpec {
+            body: rival.id.clone(),
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(0.9, 0.45, 2.0),
+            },
+            local_transform: Transform::default(),
+            density: 1.0,
+            friction: 0.25,
+            restitution: 0.35,
+            mass: None,
+            is_sensor: false,
+        };
+        let mut world = PhysicsWorldState::new(
+            WorldConfig::default(),
+            &[floor, car.clone(), rival.clone()],
+            &[floor_col, car_col, rival_col],
+        )
+        .unwrap();
+        let dt = WorldConfig::default().fixed_dt;
+        let mut saw_collision = false;
+        for step in 0..24 {
+            let rival_z = 4.5 - step as f32 * 0.08;
+            world
+                .teleport(
+                    &rival.id,
+                    Transform {
+                        translation: Vec3::new(0.4, 0.6, rival_z),
+                        ..Transform::default()
+                    },
+                )
+                .unwrap();
+            let result = world.advance(dt).unwrap();
+            if result.events.iter().any(|ev| {
+                ev.kind == PhysicsEventKind::CollisionStart
+                    && ((ev.first == car.id && ev.second == rival.id)
+                        || (ev.first == rival.id && ev.second == car.id))
+            }) {
+                saw_collision = true;
+            }
+        }
+        assert!(saw_collision, "expected CollisionStart between dynamic car and kinematic rival");
+        let car_state = world.state(&car.id).unwrap();
+        assert!(
+            car_state.transform.rotation * Vec3::Y != Vec3::ZERO
+                && (car_state.transform.rotation * Vec3::Y).y > 0.7,
+            "car flipped after rival bump: {:?}",
+            car_state.transform.rotation
+        );
     }
 }

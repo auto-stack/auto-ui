@@ -124,6 +124,18 @@ impl SceneAudio {
         }
     }
 
+    pub(super) fn drive_geared(&mut self, speed: f32, gear: u8, rpm_norm: f32) {
+        if let Some(motor) = &mut self.motor {
+            let rpm = f64::from(rpm_norm.clamp(0.0, 1.0));
+            let gear_idx = f64::from(gear.clamp(1, 5).saturating_sub(1));
+            let rev = if speed.abs() < 0.3 { 0.0 } else { rpm };
+            let pitch = 0.78 + 1.05 * rev + 0.05 * gear_idx;
+            let vol = 0.08 + 0.14 * (0.35 + 0.65 * rev);
+            motor.set_playback_rate(PlaybackRate::Factor(pitch), Tween::default());
+            motor.set_volume(Volume::Amplitude(vol), Tween::default());
+        }
+    }
+
     pub(super) fn update_drift(&mut self, drift_ratio: f32) {
         if let Some(drift) = &mut self.drift {
             let ratio = f64::from(drift_ratio.clamp(0.0, 1.0));

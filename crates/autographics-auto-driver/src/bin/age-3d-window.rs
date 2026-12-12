@@ -229,6 +229,16 @@ struct RallyManifest {
     rival_nodes: Vec<String>,
 }
 
+#[derive(Clone, serde::Deserialize)]
+struct RallyStageEntry {
+    id: String,
+    name: String,
+    #[serde(default)]
+    difficulty: String,
+    project: String,
+    rally: RallyManifest,
+}
+
 #[derive(serde::Deserialize)]
 struct GameManifest {
     project: Option<String>,
@@ -239,6 +249,8 @@ struct GameManifest {
     game: Option<String>,
     hud: Option<String>,
     rally: Option<RallyManifest>,
+    #[serde(default)]
+    stages: Option<Vec<RallyStageEntry>>,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
 }
@@ -252,6 +264,7 @@ struct ProjectileManifest {
 
 struct LaunchConfig {
     project: PathBuf,
+    manifest_root: Option<PathBuf>,
     profile: SceneProfile,
     backend: BackendKind,
     ac_load: Option<PathBuf>,
@@ -262,6 +275,8 @@ struct LaunchConfig {
     game_mode: bool,
     hud_choice: HudChoice,
     rally: Option<RallyManifest>,
+    stages: Vec<RallyStageEntry>,
+    active_stage: usize,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
     smoke_frames: Option<u32>,
@@ -435,6 +450,7 @@ struct RallyHudState {
     peak_speed_kmh: f32,
     smoothed_steer: f32,
     gear: u8,
+    rpm_norm: f32,
     drift_charge: f32,
     drift_tier: u8,
     drift_peak: f32,
@@ -447,6 +463,12 @@ struct RallyHudState {
     last_safe_pos: Vec3,
     last_safe_yaw: f32,
     last_checkpoint_time: f32,
+    rival_laps: Vec<u32>,
+    rival_prev_frac: Vec<f32>,
+    stage_name: String,
+    stage_difficulty: String,
+    stage_index: usize,
+    stage_count: usize,
 }
 
 impl RallyHudState {
@@ -519,6 +541,7 @@ impl RallyHudState {
             peak_speed_kmh: 0.0,
             smoothed_steer: 0.0,
             gear: 1,
+            rpm_norm: 0.0,
             drift_charge: 0.0,
             drift_tier: 0,
             drift_peak: 0.0,
@@ -531,7 +554,20 @@ impl RallyHudState {
             last_safe_pos: spawn_position,
             last_safe_yaw: spawn_yaw,
             last_checkpoint_time: 0.0,
+            rival_laps: Vec::new(),
+            rival_prev_frac: Vec::new(),
+            stage_name: String::new(),
+            stage_difficulty: String::new(),
+            stage_index: 0,
+            stage_count: 1,
         }
+    }
+
+    fn set_stage_meta(&mut self, index: usize, count: usize, name: &str, difficulty: &str) {
+        self.stage_index = index;
+        self.stage_count = count.max(1);
+        self.stage_name = name.to_owned();
+        self.stage_difficulty = difficulty.to_owned();
     }
 
     fn reset(&mut self) {
@@ -549,6 +585,7 @@ impl RallyHudState {
         self.peak_speed_kmh = 0.0;
         self.smoothed_steer = 0.0;
         self.gear = 1;
+        self.rpm_norm = 0.0;
         self.drift_charge = 0.0;
         self.drift_tier = 0;
         self.drift_peak = 0.0;
@@ -561,6 +598,8 @@ impl RallyHudState {
         self.last_safe_pos = self.spawn_position;
         self.last_safe_yaw = self.spawn_yaw;
         self.last_checkpoint_time = 0.0;
+        self.rival_laps.clear();
+        self.rival_prev_frac.clear();
         self.player_2d = normalize_minimap_point(self.spawn_position, self.min_xz, self.span_xz);
         self.rivals_2d.clear();
     }
@@ -589,13 +628,26 @@ impl RallyHudState {
             .map(|p| normalize_minimap_point(*p, self.min_xz, self.span_xz))
             .collect();
 
+        if self.rival_laps.len() != rival_positions.len() {
+            self.rival_laps.resize(rival_positions.len(), 0);
+            self.rival_prev_frac.resize(rival_positions.len(), 0.0);
+            for (i, pos) in rival_positions.iter().enumerate() {
+                self.rival_prev_frac[i] = self.track_fraction(*pos);
+            }
+        }
+
         let sector_count = self.checkpoints.len().max(1) as f32;
         let player_score = (self.lap.saturating_sub(1) as f32)
             + (self.sector as f32 / sector_count).max(self.track_fraction(player_pos));
         let mut ahead = 0u32;
-        let elapsed_laps = self.total_time / 22.0;
-        for pos in rival_positions {
-            let rival_score = elapsed_laps.floor() + self.track_fraction(*pos);
+        for (i, pos) in rival_positions.iter().enumerate() {
+            let cur_frac = self.track_fraction(*pos);
+            let prev_frac = self.rival_prev_frac[i];
+            if prev_frac > 0.75 && cur_frac < 0.25 {
+                self.rival_laps[i] += 1;
+            }
+            self.rival_prev_frac[i] = cur_frac;
+            let rival_score = self.rival_laps[i] as f32 + cur_frac;
             if rival_score > player_score {
                 ahead += 1;
             }
@@ -977,24 +1029,30 @@ impl HudState {
                     (0.0, false)
                 };
 
-                // Smooth steering ramp + speed-sensitive attenuation for planted cornering.
+                // Progressive non-linear steering ramp + speed attenuation for calm precision lane control.
                 let steer_target = steer_held.clamp(-1.0, 1.0);
-                let ramp_rate = if steer_target.abs() < 0.05
-                    || (rally.smoothed_steer.abs() > 0.05
-                        && steer_target.signum() != rally.smoothed_steer.signum())
-                {
-                    9.0
+                let reversing_steer = rally.smoothed_steer.abs() > 0.05
+                    && steer_target.signum() != rally.smoothed_steer.signum();
+                let ramp_rate = if steer_target.abs() < 0.05 || reversing_steer {
+                    6.5
                 } else {
-                    5.2
+                    2.7
                 };
                 let max_delta = ramp_rate * dt;
                 let delta = (steer_target - rally.smoothed_steer).clamp(-max_delta, max_delta);
                 rally.smoothed_steer = (rally.smoothed_steer + delta).clamp(-1.0, 1.0);
 
-                let kmh = rally.signed_speed_mps.abs() * 3.6;
-                let min_scale = if handbrake_held { 0.52 } else { 0.36 };
-                let speed_scale = (1.0 / (1.0 + (kmh / 72.0).powi(2))).clamp(min_scale, 1.0);
-                let out_steer = rally.smoothed_steer * speed_scale;
+                let shaped_steer =
+                    rally.smoothed_steer.signum() * rally.smoothed_steer.abs().powf(1.6);
+                let abs_speed = rally.signed_speed_mps.abs();
+                let base_scale =
+                    (1.0 - (abs_speed / 44.0).clamp(0.0, 1.0) * 0.76).clamp(0.24, 1.0);
+                let speed_scale = if handbrake_held {
+                    base_scale.max(0.45)
+                } else {
+                    base_scale
+                };
+                let out_steer = shaped_steer * speed_scale;
 
                 // Drift charge & Mini-Turbo release
                 let is_drifting = handbrake_held
@@ -1107,22 +1165,14 @@ impl HudState {
                 let kmh = (tel.speed.abs() * 3.6).min(240.0);
                 rally.speed_kmh = kmh;
                 rally.peak_speed_kmh = rally.peak_speed_kmh.max(kmh);
-                rally.gear = if kmh < 22.0 {
-                    1
-                } else if kmh < 45.0 {
-                    2
-                } else if kmh < 72.0 {
-                    3
-                } else if kmh < 98.0 {
-                    4
-                } else {
-                    5
-                };
+                let (gear, rpm_norm, _) = agp::physics3d::arcade_gear_curve(tel.speed.abs());
+                rally.gear = gear;
+                rally.rpm_norm = rpm_norm;
                 rally.drift_peak = rally.drift_peak.max(tel.drift_ratio);
                 rally.update_ranking(tel.position, &rival_positions);
 
                 if let Some(audio) = audio {
-                    audio.drive(tel.speed);
+                    audio.drive_geared(tel.speed, rally.gear, rally.rpm_norm);
                     audio.update_drift(tel.drift_ratio);
                 }
 
@@ -1208,9 +1258,38 @@ impl HudState {
             _ => coral,
         };
         let total_racers = 1 + rally.rivals_2d.len().max(rally.rival_nodes.len());
+        let header_label = if !rally.stage_name.is_empty() {
+            if rally.stage_difficulty.is_empty() {
+                format!("{}. {}", rally.stage_index + 1, rally.stage_name.to_uppercase())
+            } else {
+                format!(
+                    "{}. {} [{}]",
+                    rally.stage_index + 1,
+                    rally.stage_name.to_uppercase(),
+                    rally.stage_difficulty.to_uppercase()
+                )
+            }
+        } else {
+            "PRISM COAST RALLY".to_owned()
+        };
+        let sector_text = if rally.stage_count > 1 {
+            format!(
+                "SECTOR {}/{}   TRACK {}/{}",
+                rally.sector + 1,
+                rally.checkpoints.len().max(1),
+                rally.stage_index + 1,
+                rally.stage_count
+            )
+        } else {
+            format!(
+                "SECTOR {}/{}",
+                rally.sector + 1,
+                rally.checkpoints.len().max(1)
+            )
+        };
         let top_left = container(
             column![
-                text("PRISM COAST RALLY").size(13).color(cyan),
+                text(header_label).size(13).color(cyan),
                 row![
                     text(format!("POS {} / {total_racers}", ordinal_place(rally.place)))
                         .size(22)
@@ -1221,13 +1300,9 @@ impl HudState {
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),
-                text(format!(
-                    "SECTOR {}/{}",
-                    rally.sector + 1,
-                    rally.checkpoints.len().max(1)
-                ))
-                .size(12)
-                .color(slate),
+                text(sector_text)
+                    .size(12)
+                    .color(slate),
             ]
             .spacing(3),
         )
@@ -1389,9 +1464,13 @@ impl HudState {
                         text(format!("TOP SPEED {:.0} KM/H", rally.peak_speed_kmh))
                             .size(14)
                             .color(slate),
-                        text("Press [R] to Race Again   |   [ESC] to Quit")
-                            .size(15)
-                            .color(Color::WHITE),
+                        text(if rally.stage_index + 1 < rally.stage_count {
+                            "Press [N] Next Stage   |   [R] Race Again   |   [ESC] Quit"
+                        } else {
+                            "Press [R] to Race Again   |   [ESC] to Quit"
+                        })
+                        .size(15)
+                        .color(Color::WHITE),
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center),
@@ -1446,6 +1525,14 @@ impl HudState {
         };
 
         let bar_w = 148.0_f32;
+        let rpm_fill = (rally.rpm_norm * bar_w).clamp(0.0, bar_w);
+        let rpm_color = if rally.rpm_norm >= 0.90 {
+            coral
+        } else if rally.rpm_norm >= 0.72 {
+            gold
+        } else {
+            emerald
+        };
         let drift_fill = ((rally.drift_charge / 2.0) * bar_w).clamp(0.0, bar_w);
         let drift_color = match rally.drift_tier {
             2 => Color::from_rgb8(255, 138, 42),
@@ -1468,6 +1555,30 @@ impl HudState {
                     .spacing(1),
                 ]
                 .spacing(10)
+                .align_y(Alignment::Center),
+                row![
+                    text("RPM").size(11).color(rpm_color).width(44),
+                    container(
+                        row![
+                            container(Space::new().width(rpm_fill).height(7.0)).style(move |_| {
+                                iced::widget::container::Style {
+                                    background: Some(Background::Color(rpm_color)),
+                                    border: Border { radius: 3.5.into(), ..Default::default() },
+                                    ..Default::default()
+                                }
+                            }),
+                            Space::new().width(Length::Fill),
+                        ]
+                    )
+                    .width(bar_w)
+                    .height(7.0)
+                    .style(|_| iced::widget::container::Style {
+                        background: Some(Background::Color(Color::from_rgba8(24, 36, 52, 0.9))),
+                        border: Border { radius: 3.5.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(6)
                 .align_y(Alignment::Center),
                 row![
                     text("DRIFT").size(11).color(drift_color).width(44),
@@ -1523,13 +1634,14 @@ impl HudState {
         .padding([10, 14])
         .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
 
-        let controls_pill = container(
-            text("[W/S] Throttle/Brake  ·  [A/D] Steer  ·  [SPACE/SHIFT] Drift  ·  [E] Nitro  ·  [R] Restart  ·  [P] Pause")
-                .size(12)
-                .color(slate),
-        )
-        .padding([6, 12])
-        .style(move |_| hud_panel_style(Color::from_rgba8(120, 160, 210, 0.35)));
+        let controls_hint = if rally.stage_count > 1 {
+            "[W/S] Throttle/Brake  ·  [A/D] Steer  ·  [SPACE] Drift  ·  [E] Nitro  ·  [1-3] Tracks  ·  [R] Restart"
+        } else {
+            "[W/S] Throttle/Brake  ·  [A/D] Steer  ·  [SPACE/SHIFT] Drift  ·  [E] Nitro  ·  [R] Restart  ·  [P] Pause"
+        };
+        let controls_pill = container(text(controls_hint).size(12).color(slate))
+            .padding([6, 12])
+            .style(move |_| hud_panel_style(Color::from_rgba8(120, 160, 210, 0.35)));
 
         let bottom_bar = row![controls_pill, Space::new().width(Length::Fill), speed_card]
             .align_y(Alignment::End)
@@ -1797,6 +1909,7 @@ impl SurfaceUi for HudState {
 }
 
 struct WindowHost {
+    base_title: String,
     title: String,
     initial_logical: [u32; 2],
     window: Option<Arc<Window>>,
@@ -1807,6 +1920,7 @@ struct WindowHost {
     runtime: SurfaceRuntime,
     session: ActiveSession,
     hud: HudState,
+    launch_cfg: LaunchConfig,
     supports_smooth_steer: bool,
     left_held: bool,
     right_held: bool,
@@ -1852,6 +1966,90 @@ fn scene_key(code: KeyCode, has_physics: bool, has_effects: bool) -> Option<Scen
 }
 
 impl WindowHost {
+    fn switch_stage(&mut self, index: usize) {
+        let Some(stage) = self.launch_cfg.stages.get(index).cloned() else {
+            return;
+        };
+        let stage_count = self.launch_cfg.stages.len();
+        let root = self
+            .launch_cfg
+            .manifest_root
+            .clone()
+            .unwrap_or_else(|| self.launch_cfg.project.clone());
+        let stage_project = root.join(&stage.project);
+        let mut next_cfg = LaunchConfig {
+            project: stage_project,
+            manifest_root: Some(root),
+            profile: self.launch_cfg.profile,
+            backend: self.launch_cfg.backend,
+            ac_load: None,
+            a2r_load: None,
+            width: self.launch_cfg.width,
+            height: self.launch_cfg.height,
+            title: format!("{} — {} ({})", self.base_title, stage.name, stage.difficulty),
+            game_mode: self.launch_cfg.game_mode,
+            hud_choice: self.launch_cfg.hud_choice,
+            rally: Some(stage.rally.clone()),
+            stages: self.launch_cfg.stages.clone(),
+            active_stage: index,
+            projectile: None,
+            audio: None,
+            smoke_frames: None,
+            smoke_out: None,
+            smoke_hit: false,
+            smoke_rally_drive: false,
+        };
+        let _ = self.session.close(&mut self.runtime);
+        match mount_session(&next_cfg, &mut self.runtime) {
+            Ok((mut new_session, new_guard)) => {
+                if let Some(target) = &self.target {
+                    let _ = new_session.resize(
+                        &mut self.runtime,
+                        [target.width.max(1) as f32, target.height.max(1) as f32],
+                    );
+                }
+                self.session = new_session;
+                self._temp_guard = new_guard;
+                self.launch_cfg.project = std::mem::take(&mut next_cfg.project);
+                self.launch_cfg.rally = next_cfg.rally;
+                self.launch_cfg.active_stage = index;
+                self.title = next_cfg.title;
+                if let Some(window) = &self.window {
+                    window.set_title(&self.title);
+                }
+                let mut rally_hud = RallyHudState::from_manifest(self.launch_cfg.rally.as_ref());
+                rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
+                self.hud = HudState::new(GameHudKind::Rally(Box::new(rally_hud)), self.session.backend());
+                self.hud.interaction_controls = Some(self.session.interaction_controls());
+                let diff_label = if stage.difficulty.is_empty() {
+                    "RALLY"
+                } else {
+                    stage.difficulty.as_str()
+                };
+                self.hud.toast = Some((
+                    format!(
+                        "STAGE {}: {} [{}]",
+                        index + 1,
+                        stage.name.to_uppercase(),
+                        diff_label.to_uppercase()
+                    ),
+                    2.4,
+                ));
+                if let Some(pointer) = &mut self.interaction {
+                    pointer.held.clear();
+                }
+                if let Some(audio) = &mut self.audio {
+                    audio.drive(0.0);
+                    audio.update_drift(0.0);
+                }
+                self.physics_accum = 0.0;
+            }
+            Err(error) => {
+                eprintln!("stage switch failed: {error}");
+            }
+        }
+    }
+
     fn launch_projectile(&mut self) {
         let (Some(projectile), ActiveSession::Lighting(scene)) =
             (&self.projectile, &mut self.session) else { return; };
@@ -2449,6 +2647,32 @@ impl ApplicationHandler for WindowHost {
                                     };
                                     return;
                                 }
+                                KeyCode::Digit1 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(0);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit2 => {
+                                    if self.launch_cfg.stages.len() > 1 {
+                                        self.switch_stage(1);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit3 => {
+                                    if self.launch_cfg.stages.len() > 2 {
+                                        self.switch_stage(2);
+                                        return;
+                                    }
+                                }
+                                KeyCode::KeyN => {
+                                    if self.hud.rally().is_some_and(|r| r.finished)
+                                        && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
+                                    {
+                                        self.switch_stage(self.launch_cfg.active_stage + 1);
+                                        return;
+                                    }
+                                }
                                 KeyCode::KeyR => {
                                     if let ActiveSession::Lighting(scene) = &mut self.session {
                                         if scene.reset_elapsed(&mut self.runtime).is_ok() {
@@ -2728,8 +2952,20 @@ fn parse_hud_choice(raw: &str) -> Result<HudChoice, String> {
 }
 
 fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
+    let make_rally = || {
+        let mut r = RallyHudState::from_manifest(cfg.rally.as_ref());
+        if let Some(stage) = cfg.stages.get(cfg.active_stage) {
+            r.set_stage_meta(
+                cfg.active_stage,
+                cfg.stages.len(),
+                &stage.name,
+                &stage.difficulty,
+            );
+        }
+        GameHudKind::Rally(Box::new(r))
+    };
     match cfg.hud_choice {
-        HudChoice::Rally => GameHudKind::Rally(Box::new(RallyHudState::from_manifest(cfg.rally.as_ref()))),
+        HudChoice::Rally => make_rally(),
         HudChoice::Tunnel => GameHudKind::LegacyTunnel,
         HudChoice::None | HudChoice::Fps | HudChoice::Action | HudChoice::Voxel => {
             if cfg.game_mode {
@@ -2740,7 +2976,7 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
         }
         HudChoice::Auto => {
             if cfg.rally.is_some() {
-                GameHudKind::Rally(Box::new(RallyHudState::from_manifest(cfg.rally.as_ref())))
+                make_rally()
             } else if cfg.game_mode {
                 GameHudKind::LegacyTunnel
             } else {
@@ -2768,7 +3004,7 @@ fn parse_game_choice(raw: &str) -> Result<GameModeChoice, String> {
     }
 }
 
-fn discover_in_dir(dir: &Path) -> Result<Option<(PathBuf, Option<GameManifest>)>, String> {
+fn discover_in_dir(dir: &Path) -> Result<Option<(PathBuf, Option<PathBuf>, Option<GameManifest>)>, String> {
     let manifest_path = dir.join("game.json");
     if manifest_path.is_file() {
         let raw = fs::read_to_string(&manifest_path)
@@ -2777,18 +3013,18 @@ fn discover_in_dir(dir: &Path) -> Result<Option<(PathBuf, Option<GameManifest>)>
             .map_err(|e| format!("{}: invalid game.json: {e}", manifest_path.display()))?;
         let rel = manifest.project.as_deref().unwrap_or("src");
         let project = dir.join(rel);
-        return Ok(Some((project, Some(manifest))));
+        return Ok(Some((project, Some(dir.to_path_buf()), Some(manifest))));
     }
     if dir.join("src").join("main.at").is_file() {
-        return Ok(Some((dir.join("src"), None)));
+        return Ok(Some((dir.join("src"), None, None)));
     }
     if dir.join("main.at").is_file() {
-        return Ok(Some((dir.to_path_buf(), None)));
+        return Ok(Some((dir.to_path_buf(), None, None)));
     }
     Ok(None)
 }
 
-fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, String> {
+fn discover_default_launch() -> Result<Option<(PathBuf, Option<PathBuf>, Option<GameManifest>)>, String> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             if let Some(found) = discover_in_dir(dir)? {
@@ -2804,24 +3040,48 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
     Ok(None)
 }
 
+fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, String> {
+    if stages.is_empty() {
+        return Err("--stage supplied but game.json defines no stages".into());
+    }
+    if let Ok(num) = raw.parse::<usize>() {
+        if num >= 1 && num <= stages.len() {
+            return Ok(num - 1);
+        }
+    }
+    if let Some(pos) = stages.iter().position(|s| s.id.eq_ignore_ascii_case(raw)) {
+        return Ok(pos);
+    }
+    Err(format!("unknown stage `{raw}` (expected 1..={})", stages.len()))
+}
+
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive]";
 
     let has_explicit_project = args
         .first()
         .and_then(|s| s.to_str())
         .is_some_and(|s| !s.starts_with("--"));
 
-    let (project, manifest, rest): (PathBuf, Option<GameManifest>, &[std::ffi::OsString]) =
-        if has_explicit_project {
-            (PathBuf::from(&args[0]), None, &args[1..])
+    let (mut project, mut manifest_root, manifest, rest): (
+        PathBuf,
+        Option<PathBuf>,
+        Option<GameManifest>,
+        &[std::ffi::OsString],
+    ) = if has_explicit_project {
+        let explicit = PathBuf::from(&args[0]);
+        if let Some((proj, root, mf)) = discover_in_dir(&explicit)? {
+            (proj, root, mf, &args[1..])
         } else {
-            let Some((proj, mf)) = discover_default_launch()? else {
-                return Err(usage.into());
-            };
-            (proj, mf, &args[..])
+            (explicit, None, None, &args[1..])
+        }
+    } else {
+        let Some((proj, root, mf)) = discover_default_launch()? else {
+            return Err(usage.into());
         };
+        (proj, root, mf, &args[..])
+    };
 
     let mut profile = SceneProfile::PostFx;
     let mut backend = None;
@@ -2833,6 +3093,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut game_choice = GameModeChoice::Auto;
     let mut hud_choice = HudChoice::Auto;
     let mut rally = None;
+    let mut stages: Vec<RallyStageEntry> = Vec::new();
+    let mut active_stage = 0usize;
+    let mut stage_arg: Option<String> = None;
     let mut projectile = None;
     let mut audio = None;
     let mut smoke_frames: Option<u32> = None;
@@ -2860,6 +3123,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             hud_choice = parse_hud_choice(h)?;
         }
         rally = mf.rally;
+        if let Some(list) = mf.stages {
+            stages = list;
+        }
         projectile = mf.projectile;
         audio = mf.audio;
     }
@@ -2908,6 +3174,11 @@ fn parse_args() -> Result<LaunchConfig, String> {
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
                 game_choice = parse_game_choice(val)?;
             }
+            "--stage" => {
+                i += 1;
+                let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
+                stage_arg = Some(val.to_owned());
+            }
             "--smoke-frames" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
@@ -2944,22 +3215,41 @@ fn parse_args() -> Result<LaunchConfig, String> {
         }
     }
 
+    if let Some(raw_stage) = &stage_arg {
+        active_stage = parse_stage_index(&stages, raw_stage)?;
+    }
+    if let Some(stage) = stages.get(active_stage) {
+        let root = manifest_root
+            .clone()
+            .or_else(|| project.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| project.clone());
+        manifest_root = Some(root.clone());
+        project = root.join(&stage.project);
+        rally = Some(stage.rally.clone());
+    }
+
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
         BackendKind::Ac
     } else {
         BackendKind::Av
     });
     let game_mode = detect_neon_tunnel_runner(&project, game_choice);
-    let title = title.unwrap_or_else(|| {
+    let base_title = title.unwrap_or_else(|| {
         if game_mode {
             "Neon Tunnel Runner - AGE 3D Live Game".to_owned()
         } else {
             "AGE 3D Live Window".to_owned()
         }
     });
+    let title = if let Some(stage) = stages.get(active_stage) {
+        format!("{base_title} — {} ({})", stage.name, stage.difficulty)
+    } else {
+        base_title
+    };
 
     Ok(LaunchConfig {
         project,
+        manifest_root,
         profile,
         backend,
         ac_load,
@@ -2970,6 +3260,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         game_mode,
         hud_choice,
         rally,
+        stages,
+        active_stage,
         projectile,
         audio,
         smoke_frames,
@@ -2992,7 +3284,10 @@ fn mount_session(
     runtime: &mut SurfaceRuntime,
 ) -> Result<(ActiveSession, TempDirGuard), String> {
     let modules = load_modules(&cfg.project)?;
-    let tex_root = resolve_tex_root(&cfg.project, cfg.profile);
+    let tex_root = cfg
+        .manifest_root
+        .clone()
+        .or_else(|| resolve_tex_root(&cfg.project, cfg.profile));
     let pixels = [cfg.width as f32, cfg.height as f32];
     let vp = default_instancing_view_proj(pixels[0] / pixels[1]);
 
@@ -3449,6 +3744,7 @@ fn run_smoke(
         "sha256": sha256,
     });
     if let Some(rally) = hud.rally() {
+        report["rally_stage"] = rally.stage_name.clone().into();
         report["rally_speed"] = rally.speed_kmh.into();
         report["rally_peak_speed"] = rally.peak_speed_kmh.into();
         report["rally_drift_peak"] = rally.drift_peak.into();
@@ -3465,7 +3761,7 @@ fn run_smoke(
 }
 
 fn run() -> Result<(), String> {
-    let cfg = parse_args()?;
+    let mut cfg = parse_args()?;
     if let (Some(frames), Some(out_path)) = (cfg.smoke_frames, cfg.smoke_out.as_deref()) {
         return run_smoke(&cfg, frames, out_path);
     }
@@ -3480,15 +3776,32 @@ fn run() -> Result<(), String> {
         hud.interaction_controls = Some(session.interaction_controls());
     }
 
+    let profile_uses_interaction = cfg.profile.uses_interaction();
+    let audio_root = cfg
+        .manifest_root
+        .as_deref()
+        .unwrap_or(&cfg.project);
     let scene_audio = if let Some(audio) = &cfg.audio {
-        SceneAudio::load(&cfg.project, audio)?
+        SceneAudio::load(audio_root, audio)?
     } else {
         None
     };
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
+    let base_title = cfg
+        .title
+        .split(" — ")
+        .next()
+        .unwrap_or(&cfg.title)
+        .to_owned();
+    let title = cfg.title.clone();
+    let initial_logical = [cfg.width, cfg.height];
+    let projectile = cfg.projectile.take();
+    let mut cfg = cfg;
+    cfg.audio = None;
     let mut host = WindowHost {
-        title: cfg.title,
-        initial_logical: [cfg.width, cfg.height],
+        base_title,
+        title,
+        initial_logical,
         window: None,
         target: None,
         blit: None,
@@ -3497,14 +3810,15 @@ fn run() -> Result<(), String> {
         runtime,
         session,
         hud,
+        launch_cfg: cfg,
         supports_smooth_steer,
         left_held: false,
         right_held: false,
         active_steer: 0,
         physics_accum: 0.0,
         last_tick: Instant::now(),
-        interaction: cfg.profile.uses_interaction().then(WindowInteraction::default),
-        projectile: cfg.projectile,
+        interaction: profile_uses_interaction.then(WindowInteraction::default),
+        projectile,
         last_projectile: None,
         audio: scene_audio,
         _temp_guard: temp_guard,
@@ -3626,5 +3940,50 @@ mod rally_hud_tests {
             low_speed_full.strafe,
             high_speed_full.strafe
         );
+    }
+
+    #[test]
+    fn rally_rival_lap_wrap_updates_ranking_fairly() {
+        let mut rally = RallyHudState::from_manifest(None);
+        rally.lap = 1;
+        rally.sector = 1;
+        let wp_len = rally.waypoints.len();
+        let near_end = rally.waypoints[wp_len - 1];
+        let near_start = rally.waypoints[1];
+
+        // Player at ~35% track; rival starts near end of lap 0 (frac > 0.75) -> rival ahead (2nd)
+        rally.update_ranking(rally.waypoints[wp_len / 3], &[near_end]);
+        assert_eq!(rally.place, 2);
+
+        // Rival wraps from >0.75 to <0.25 -> rival now on lap 1 + 0.14 > player lap 0 -> still ahead
+        rally.update_ranking(rally.waypoints[wp_len / 3], &[near_start]);
+        assert_eq!(rally.rival_laps, vec![1]);
+        assert_eq!(rally.place, 2);
+
+        // Player advances to lap 2 -> overtakes rival cleanly
+        rally.lap = 2;
+        rally.update_ranking(rally.waypoints[wp_len / 3], &[near_start]);
+        assert_eq!(rally.place, 1);
+    }
+
+    #[test]
+    fn parse_multistage_manifest_and_stage_selection() {
+        let json = r#"{
+          "project": "src",
+          "profile": "wave2",
+          "hud": "rally",
+          "stages": [
+            { "id": "prism-coast", "name": "Prism Coast", "difficulty": "Beginner", "project": "src", "rally": { "total_laps": 3 } },
+            { "id": "azure-canyon", "name": "Azure Canyon", "difficulty": "Intermediate", "project": "stages/azure_canyon", "rally": { "total_laps": 3 } },
+            { "id": "skyway-coaster", "name": "Skyway Coaster", "difficulty": "Expert 3D", "project": "stages/skyway_coaster", "rally": { "total_laps": 3 } }
+          ]
+        }"#;
+        let mf: GameManifest = serde_json::from_str(json).unwrap();
+        let stages = mf.stages.unwrap();
+        assert_eq!(stages.len(), 3);
+        assert_eq!(parse_stage_index(&stages, "1").unwrap(), 0);
+        assert_eq!(parse_stage_index(&stages, "2").unwrap(), 1);
+        assert_eq!(parse_stage_index(&stages, "skyway-coaster").unwrap(), 2);
+        assert!(parse_stage_index(&stages, "9").is_err());
     }
 }
