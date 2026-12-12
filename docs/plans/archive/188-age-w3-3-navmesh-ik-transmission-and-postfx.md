@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-188
-status: executing
+status: archived
 feature_name: AGE W3-3 导航网格寻路、双骨/CCD IK、关键帧形变与折射材质 + SSAO/DOF PostFX
 author: [Antigravity]
 created_at: 2026-12-12
 updated_at: 2026-12-12
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: [auto-ui/PLAN-187]
 supersedes_spec_components: []
