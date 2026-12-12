@@ -149,8 +149,12 @@ impl Compositor {
             .using_resolution(adapter.limits())];
 
         #[cfg(not(target_arch = "wasm32"))]
-        let limits =
-            [wgpu::Limits::default(), wgpu::Limits::downlevel_defaults()];
+        let limits = [
+            wgpu::Limits::default(),
+            // Lower non-display requirements on retry, but keep the adapter's
+            // supported resolution. A 1200x800 desktop at 225% needs 2700x1800.
+            wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        ];
 
         let limits = limits.into_iter().map(|limits| wgpu::Limits {
             max_bind_groups: 2,
@@ -160,7 +164,16 @@ impl Compositor {
 
         let mut errors = Vec::new();
 
-        for required_limits in limits {
+        for (index, required_limits) in limits.enumerate() {
+            // Allow a desktop diagnostic run to exercise the real fallback
+            // without inducing a device failure.
+            #[cfg(not(target_arch = "wasm32"))]
+            if index == 0
+                && std::env::var_os("AUTO_OS_RQ_METRICS").is_some()
+                && std::env::var_os("AUTO_OS_RQ_TEST_DOWNLEVEL").is_some()
+            {
+                continue;
+            }
             let result = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some(
@@ -194,8 +207,9 @@ impl Compositor {
                         );
                     }));
                     if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
-                        eprintln!("[desktop-rq] device ready pid={} adapter={:?}",
-                            std::process::id(), adapter.get_info());
+                        eprintln!("[desktop-rq] device ready pid={} max_texture_2d={} profile_index={} adapter={:?}",
+                            std::process::id(), device.limits().max_texture_dimension_2d,
+                            index, adapter.get_info());
                     }
                     let engine = Engine::new(
                         &adapter,
