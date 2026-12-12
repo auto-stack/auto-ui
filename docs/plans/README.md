@@ -53,8 +53,8 @@
 | [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
 | [PLAN-159](archived/159-av-full-matrix-reverification-and-diff.md) | AV 全量矩阵复测与前后对比交付 | archived (67/71 出窗) |
 | [PLAN-160](archived/160-av-external-back-autobuild-and-remaining-four.md) | AV 外部后端自动构建与剩余 4 项验证收口 | archived (原 4 项全部出窗，总 67/71) |
-| [PLAN-172](archived/172-av-backend-and-40-demos-closure.md) | AV `av_backend` 共性、外部 Rust 后端混合桥与 40 项 Demo 收口（`auto-lang@8437af87b4`、`auto-ui@3f1370c5`） | archived (40/40 Demo + widgets-gallery = 41/42 SHOT；os-config 与 71/71 后续正式立项 [PLAN-180](180-av-71-gallery-and-dual-lane-reverification.md) / [OS-096](../../../auto-os/docs/plans/096-os-apps-source-cleanup-and-config-backend.md) / [Lang-1324](../../../auto-lang/docs/plans/1324-m2-windows-app-acceptance.md)) |
-| [PLAN-180](180-av-71-gallery-and-dual-lane-reverification.md) | AV 71/71 前后对比画廊与双轨复验收口（承接 PLAN-172 占位号 `PLAN-173`，协同 [OS-096](../../../auto-os/docs/plans/096-os-apps-source-cleanup-and-config-backend.md) 与 [Lang-1327](../../../auto-lang/docs/plans/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)） | drafting, 0/4 |
+| [PLAN-172](archived/172-av-backend-and-40-demos-closure.md) | AV `av_backend` 共性、外部 Rust 后端混合桥与 40 项 Demo 收口（`auto-lang@8437af87b4`、`auto-ui@3f1370c5`） | archived (40/40 Demo + widgets-gallery = 41/42 SHOT；os-config 与 71/71 后续正式立项 [PLAN-180](archive/180-av-71-gallery-and-dual-lane-reverification.md) / [OS-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) / [Lang-1324](../../../auto-lang/docs/plans/archive/1324-m2-windows-app-acceptance.md)) |
+| [PLAN-180](archive/180-av-71-gallery-and-dual-lane-reverification.md) | AV 71/71 前后对比画廊与双轨复验收口（承接 PLAN-172 占位号 `PLAN-173`，协同 [OS-096](../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md) 与 [Lang-1327](../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)） | archived, 4/4 · AV 71/71 · A2R 28/28 |
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
