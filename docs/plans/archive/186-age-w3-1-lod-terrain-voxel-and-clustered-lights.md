@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-186
-status: executing
+status: archived
 feature_name: AGE W3-1 大规模场景优化：视锥剔除/LOD/BVH、高度图地形、体素贪心网格与 Clustered 光照
 author: [Antigravity]
 created_at: 2026-12-12
 updated_at: 2026-12-12
 plan_revision: 1
-current_step: 7
+current_step: 8
 total_steps: 8
 depends_on: [auto-ui/PLAN-178, age-examples/PLAN-043]
 supersedes_spec_components: []
