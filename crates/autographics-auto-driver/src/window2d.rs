@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, ImageData};
+use agp::audio::{AudioEngine, AudioListener2d, AudioStreamPlayer2d};
 use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 use agp::gameplay2d::{
     check_warp, load_verified, save_atomic, AStarGrid2d, Container, CraftRecipe, CraftingBook,
@@ -15,7 +16,8 @@ use agp::gameplay2d::{
 };
 use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, ElevationState,
-    PhysicsWorld2d,
+    MovingPlatform2d, OneWayPlatform2d, PhysicsWorld2d, PlatformerBody2d, PlatformerConfig,
+    SlopeSurface2d,
 };
 use agp::input2d::{GamepadSnapshot, InputMapDoc, InputState2D};
 use agp::render2d::anim2d::{
@@ -284,6 +286,18 @@ pub struct Game2dProjectDoc {
     pub postfx: Option<PostFx2dConfig>,
     #[serde(default)]
     pub gpu_particles: Vec<GpuParticles2dConfig>,
+    #[serde(default)]
+    pub platformer: Option<PlatformerConfig>,
+    #[serde(default)]
+    pub solid_boxes: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub one_way_platforms: Vec<OneWayPlatform2d>,
+    #[serde(default)]
+    pub slopes: Vec<SlopeSurface2d>,
+    #[serde(default)]
+    pub moving_platforms: Vec<MovingPlatform2d>,
+    #[serde(default)]
+    pub audio_emitters: Vec<AudioStreamPlayer2d>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -454,6 +468,19 @@ pub enum Game2dAction {
         dx: f32,
         dy: f32,
     },
+    StepPlatformer {
+        ix: f32,
+        #[serde(default)]
+        jump: bool,
+        #[serde(default)]
+        drop_through: bool,
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    TriggerSpatialAudio {
+        emitter_id: String,
+    },
     Capture {
         label: String,
     },
@@ -508,6 +535,10 @@ pub struct Game2dReport {
     pub gpu_particle_count: u32,
     pub vector_primitives_drawn: usize,
     pub postfx_enabled: bool,
+    pub platformer_on_floor: bool,
+    pub platformer_on_slope: bool,
+    pub platformer_carried_by: Option<String>,
+    pub spatial_audio_samples: Vec<(String, f64, f64)>,
 }
 
 struct DropRuntime {
@@ -593,6 +624,14 @@ pub struct Window2dSession {
     gpu_particle_systems: Vec<GpuParticles2dSystem>,
     custom_material_sprites_drawn: usize,
     vector_primitives_drawn: usize,
+    pub platformer_body: Option<PlatformerBody2d>,
+    pub solid_boxes: Vec<[f32; 4]>,
+    pub one_way_platforms: Vec<OneWayPlatform2d>,
+    pub slopes: Vec<SlopeSurface2d>,
+    pub moving_platforms: Vec<MovingPlatform2d>,
+    pub audio_emitters: Vec<AudioStreamPlayer2d>,
+    pub audio_engine: AudioEngine,
+    pub spatial_audio_samples: Vec<(String, f64, f64)>,
 }
 
 impl Window2dSession {
@@ -920,6 +959,7 @@ impl Window2dSession {
             None
         };
 
+        let player_spawn = doc.player.spawn;
         Ok(Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -1002,6 +1042,16 @@ impl Window2dSession {
             gpu_particle_systems: Vec::new(),
             custom_material_sprites_drawn: 0,
             vector_primitives_drawn: 0,
+            platformer_body: doc
+                .platformer
+                .map(|cfg| PlatformerBody2d::new(player_spawn, cfg)),
+            solid_boxes: doc.solid_boxes,
+            one_way_platforms: doc.one_way_platforms,
+            slopes: doc.slopes,
+            moving_platforms: doc.moving_platforms,
+            audio_emitters: doc.audio_emitters,
+            audio_engine: AudioEngine::new_mock(44100),
+            spatial_audio_samples: Vec::new(),
         })
     }
 
@@ -1593,20 +1643,63 @@ impl Window2dSession {
             }
         }
 
-        // Vector2d primitives (Polygon2d, Line2d, Trail2d)
+        // Vector2d primitives (Polygon2d, Line2d, Trail2d + platformer shapes)
         let trails: Vec<&Trail2d> = if self.trail.is_empty() {
             Vec::new()
         } else {
             vec![&self.trail]
         };
-        if !self.lines.is_empty() || !self.polygons.is_empty() || !trails.is_empty() {
+        let mut draw_polys = self.polygons.clone();
+        let mut draw_lines = self.lines.clone();
+        if self.platformer_body.is_some()
+            || !self.solid_boxes.is_empty()
+            || !self.one_way_platforms.is_empty()
+            || !self.slopes.is_empty()
+            || !self.moving_platforms.is_empty()
+        {
+            for b in &self.solid_boxes {
+                draw_polys.push(Polygon2d {
+                    points: vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]],
+                    fill_color: [0.22, 0.28, 0.38, 1.0],
+                    outline_width: 0.05,
+                    outline_color: [0.48, 0.62, 0.80, 1.0],
+                });
+            }
+            for ow in &self.one_way_platforms {
+                draw_lines.push(Line2d {
+                    points: vec![[ow.min_x, ow.top_y], [ow.max_x, ow.top_y]],
+                    width: 0.14,
+                    color_start: [0.98, 0.82, 0.28, 1.0],
+                    color_end: [0.98, 0.82, 0.28, 1.0],
+                    closed: false,
+                });
+            }
+            for sl in &self.slopes {
+                draw_polys.push(Polygon2d {
+                    points: vec![sl.a, sl.b, [sl.b[0], sl.a[1].max(sl.b[1]) + 0.35], [sl.a[0], sl.a[1].max(sl.b[1]) + 0.35]],
+                    fill_color: [0.25, 0.56, 0.38, 1.0],
+                    outline_width: 0.06,
+                    outline_color: [0.62, 0.95, 0.68, 1.0],
+                });
+            }
+            for mp in &self.moving_platforms {
+                let a = mp.aabb();
+                draw_polys.push(Polygon2d {
+                    points: vec![[a[0], a[1]], [a[2], a[1]], [a[2], a[3]], [a[0], a[3]]],
+                    fill_color: [0.24, 0.78, 0.92, 1.0],
+                    outline_width: 0.05,
+                    outline_color: [0.85, 0.98, 1.0, 1.0],
+                });
+            }
+        }
+        if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
             let vp = if let Some(p) = self.vector_pipeline.take() {
                 p
             } else {
                 Vector2dPipeline::new(gpu, format).map_err(|e| format!("Vector2dPipeline: {e}"))?
             };
             self.vector_primitives_drawn =
-                vp.render(gpu, world_view, cam_rect, &self.lines, &self.polygons, &trails);
+                vp.render(gpu, world_view, cam_rect, &draw_lines, &draw_polys, &trails);
             self.vector_pipeline = Some(vp);
         } else {
             self.vector_primitives_drawn = 0;
@@ -2048,6 +2141,67 @@ impl Window2dSession {
                     self.cam.left += *dx;
                     self.cam.top += *dy;
                 }
+                Game2dAction::StepPlatformer {
+                    ix,
+                    jump,
+                    drop_through,
+                    steps,
+                    dt,
+                } => {
+                    for i in 0..*steps {
+                        self.elapsed_sec += *dt;
+                        for mp in &mut self.moving_platforms {
+                            mp.step(*dt);
+                        }
+                        if let Some(pb) = &mut self.platformer_body {
+                            pb.step(
+                                *dt,
+                                *ix,
+                                *jump && i == 0,
+                                *drop_through && i == 0,
+                                &self.solid_boxes,
+                                &self.one_way_platforms,
+                                &self.slopes,
+                                &self.moving_platforms,
+                            );
+                            let ppos = pb.pos;
+                            self.physics.set_body_pos(self.player_body, ppos)?;
+                            if self.camera_fx_enabled {
+                                self.camera2d.follow(ppos, *dt);
+                                self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+                            }
+                        }
+                    }
+                }
+                Game2dAction::TriggerSpatialAudio { emitter_id } => {
+                    if let Some(em) = self
+                        .audio_emitters
+                        .iter()
+                        .find(|e| e.id == *emitter_id)
+                        .cloned()
+                    {
+                        if !self.audio_engine.has_sound(&em.sound_key) {
+                            let wav = build_dummy_wav_bytes(22050, 880);
+                            self.audio_engine.load_bytes(&em.sound_key, wav)?;
+                        }
+                        let lpos = self
+                            .platformer_body
+                            .as_ref()
+                            .map(|p| p.pos)
+                            .or_else(|| self.physics.body_pos(self.player_body))
+                            .unwrap_or([0.0, 0.0]);
+                        let listener = AudioListener2d {
+                            position: lpos,
+                            pan_range: 6.0,
+                        };
+                        let sample = self.audio_engine.play_sfx_spatial(&em, listener, 1.0)?;
+                        self.spatial_audio_samples.push((
+                            em.id,
+                            sample.volume,
+                            sample.pan,
+                        ));
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -2133,8 +2287,41 @@ impl Window2dSession {
                 .sum(),
             vector_primitives_drawn: self.vector_primitives_drawn,
             postfx_enabled: self.postfx_cfg.enabled,
+            platformer_on_floor: self.platformer_body.as_ref().is_some_and(|p| p.on_floor),
+            platformer_on_slope: self.platformer_body.as_ref().is_some_and(|p| p.on_slope),
+            platformer_carried_by: self
+                .platformer_body
+                .as_ref()
+                .and_then(|p| p.carried_by.clone()),
+            spatial_audio_samples: self.spatial_audio_samples.clone(),
         })
     }
+}
+
+fn build_dummy_wav_bytes(sample_rate: u32, num_samples: usize) -> Vec<u8> {
+    let data_bytes = (num_samples * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..num_samples {
+        let phase = (i as f32) * 440.0 * std::f32::consts::TAU / (sample_rate as f32);
+        let s = (phase.sin() * 4000.0) as i16;
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
 }
 
 fn find_occupied_bounds(map: &TileMapV2) -> ([i32; 2], [i32; 2]) {
@@ -2969,6 +3156,97 @@ mod tests {
         assert_eq!(report.vector_primitives_drawn, 3);
         assert!(report.postfx_enabled);
         assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_platformer_slopes_oneway_moving_and_spatial_audio() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d8_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let rgba = [120u8, 200, 240, 255].repeat(16 * 16);
+        let png = agp::assets::encode_png_rgba(16, 16, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 16, "height": 16}],
+                "tiles": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": []}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d8_test",
+                "tilemap": "map.json",
+                "viewport": [160, 120],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 7.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 5.4], "size": [0.7, 0.9], "radius": 0.25, "speed": 4.0, "jump_impulse": 6.0},
+                "platformer": {},
+                "solid_boxes": [[0.0, 5.9, 3.0, 7.0]],
+                "one_way_platforms": [{"id": "deck", "min_x": 6.0, "max_x": 9.0, "top_y": 4.0}],
+                "slopes": [{"id": "ramp", "a": [2.8, 5.9], "b": [6.2, 4.0]}],
+                "moving_platforms": [{"id": "ferry", "half_extents": [0.9, 0.2], "start": [7.5, 4.2], "end": [9.5, 4.2], "speed": 2.0}],
+                "audio_emitters": [
+                    {"id": "left_bell", "sound_key": "bell", "position": [0.5, 5.0]},
+                    {"id": "right_bell", "sound_key": "bell", "position": [9.5, 5.0]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepPlatformer {
+                        ix: 1.0,
+                        jump: false,
+                        drop_through: false,
+                        steps: 35,
+                        dt: 0.02,
+                    },
+                    Game2dAction::TriggerSpatialAudio {
+                        emitter_id: "left_bell".into(),
+                    },
+                    Game2dAction::TriggerSpatialAudio {
+                        emitter_id: "right_bell".into(),
+                    },
+                    Game2dAction::Capture {
+                        label: "slope".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.platformer_on_floor);
+        assert!(report.platformer_on_slope);
+        assert_eq!(report.spatial_audio_samples.len(), 2);
+        assert!(report.spatial_audio_samples[0].2 < -0.3);
+        assert!(report.spatial_audio_samples[1].2 > 0.3);
         let _ = fs::remove_dir_all(&dir);
     }
 }
