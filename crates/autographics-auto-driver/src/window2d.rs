@@ -31,6 +31,11 @@ use agp::render2d::tilemap_v2::{
     DEFAULT_TILEMAP_V2_CAPACITY, V2_CHUNK_EDGE,
 };
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative};
+use agp::scene2d::{
+    AnimTrackClip, AnimationPlayer2D, DispatchedSignal, EaseType, NodeId, NodeKind2D,
+    NodeOverride, Prefab2D, SceneDoc2D, SceneTree2D, SignalBus2D, SignalPayload, TransitionType,
+    TweenManager, TweenProp, TweenValue,
+};
 use agp::renderer::{
     capture::{capture_png, sha256_hex},
     sprite::frame_uv,
@@ -43,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use crate::tilemap_v2::{CameraDoc, CaptureRecord};
 
 pub const GAME2D_SCHEMA: &str = "age.game2d/1";
+pub const GAME2D_V2_SCHEMA: &str = "age.game2d/2";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +228,10 @@ pub struct Game2dProjectDoc {
     pub clock_start: Option<WorldClock>,
     #[serde(default)]
     pub machines: Vec<MachineInstance>,
+    #[serde(default)]
+    pub scene2d: Option<String>,
+    #[serde(default)]
+    pub track_anims: BTreeMap<String, AnimTrackClip>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -318,6 +328,37 @@ pub enum Game2dAction {
         choice: usize,
     },
     CheckWarp,
+    InstantiatePrefab {
+        prefab: String,
+        name: String,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        overrides: Vec<NodeOverride>,
+    },
+    TweenNode {
+        target: String,
+        prop: TweenProp,
+        #[serde(default)]
+        from: Option<TweenValue>,
+        to: TweenValue,
+        duration: f32,
+        #[serde(default)]
+        trans: TransitionType,
+        #[serde(default)]
+        ease: EaseType,
+    },
+    PlayTrackAnim {
+        name: String,
+        #[serde(default)]
+        backwards: bool,
+    },
+    EmitSignal {
+        source: String,
+        signal: String,
+        #[serde(default)]
+        payload: SignalPayload,
+    },
     Capture {
         label: String,
     },
@@ -360,6 +401,10 @@ pub struct Game2dReport {
     pub dialogue_flags: Vec<String>,
     pub machines_ready: Vec<String>,
     pub save_verified: bool,
+    pub scene_nodes: usize,
+    pub signals_dispatched: Vec<DispatchedSignal>,
+    pub active_tweens: usize,
+    pub anim_player_clip: Option<String>,
 }
 
 struct DropRuntime {
@@ -416,6 +461,10 @@ pub struct Window2dSession {
     pub dialogue_flags: BTreeSet<String>,
     pub machines: Vec<MachineInstance>,
     pub save_verified: bool,
+    pub scene_tree: SceneTree2D,
+    pub signal_bus: SignalBus2D,
+    pub tween_mgr: TweenManager,
+    pub track_anim_player: AnimationPlayer2D,
     renderer: Option<TileMapV2Renderer>,
     fx_pipeline: Option<SpriteFxPipeline>,
     lighting_pass: Option<Lighting2dPass>,
@@ -428,9 +477,9 @@ impl Window2dSession {
             .map_err(|e| format!("game2d.project: {}: {e}", project_path.display()))?;
         let doc: Game2dProjectDoc =
             serde_json::from_slice(&bytes).map_err(|e| format!("game2d.project: {e}"))?;
-        if doc.schema != GAME2D_SCHEMA {
+        if doc.schema != GAME2D_SCHEMA && doc.schema != GAME2D_V2_SCHEMA {
             return Err(format!(
-                "game2d.schema: expected {GAME2D_SCHEMA}, got {}",
+                "game2d.schema: expected {GAME2D_SCHEMA} or {GAME2D_V2_SCHEMA}, got {}",
                 doc.schema
             ));
         }
@@ -686,6 +735,33 @@ impl Window2dSession {
         }
         let clock = doc.clock_start.unwrap_or_default();
 
+        let mut scene_tree = SceneTree2D::new();
+        let mut signal_bus = SignalBus2D::new();
+        if let Some(scene_rel) = &doc.scene2d {
+            if !is_safe_relative(scene_rel) {
+                return Err(format!("game2d.path: unsafe scene2d path {scene_rel:?}"));
+            }
+            let scene_path = resolve_safe_relative(project_dir, scene_rel)?;
+            let scene_doc = SceneDoc2D::load_file(&scene_path)?;
+            let base_dir = scene_path.parent().unwrap_or(project_dir);
+            scene_tree.load_scene_doc(
+                &scene_doc,
+                |prefab_rel| {
+                    if !is_safe_relative(prefab_rel) {
+                        return Err(format!("unsafe prefab path {prefab_rel:?}"));
+                    }
+                    let pp = resolve_safe_relative(base_dir, prefab_rel)?;
+                    Prefab2D::load_file(&pp)
+                },
+                &mut signal_bus,
+            )?;
+        }
+        let scene_owner = scene_tree.roots().first().copied().unwrap_or(NodeId::INVALID);
+        let mut track_anim_player = AnimationPlayer2D::new(scene_owner);
+        for (k, clip) in doc.track_anims {
+            track_anim_player.add_clip(k, clip);
+        }
+
         Ok(Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -732,6 +808,10 @@ impl Window2dSession {
             dialogue_flags: BTreeSet::new(),
             machines: doc.machines,
             save_verified: false,
+            scene_tree,
+            signal_bus,
+            tween_mgr: TweenManager::new(),
+            track_anim_player,
             renderer: None,
             fx_pipeline: None,
             lighting_pass: None,
@@ -793,6 +873,11 @@ impl Window2dSession {
         for em in self.emitters.values_mut() {
             em.step(dt);
         }
+        self.scene_tree.step(dt, &mut self.signal_bus);
+        self.tween_mgr
+            .step(dt, &mut self.scene_tree, &mut self.signal_bus);
+        self.track_anim_player
+            .step(dt, &mut self.scene_tree, &mut self.signal_bus);
         Ok(())
     }
 
@@ -994,6 +1079,60 @@ impl Window2dSession {
                 fx_cmds.extend(em.emit_cmds(dims)?);
             }
         }
+        let mut scene_sprites: Vec<(i32, f32, SpriteFxCmd)> = Vec::new();
+        let elev_scale = self.map.projection().elev_scale;
+        for nid in self.scene_tree.iter_preorder() {
+            let Some(node) = self.scene_tree.get(nid) else {
+                continue;
+            };
+            if !node.world_visible || node.queued_for_free {
+                continue;
+            }
+            if let NodeKind2D::Sprite2D {
+                atlas,
+                rect,
+                size,
+                pivot,
+                flip_h,
+                flip_v,
+            } = &node.kind
+            {
+                if let Some(&dims) = atlas_sizes.get(atlas) {
+                    let mut uv = frame_uv(*rect, dims[0], dims[1], *flip_h)?;
+                    if *flip_v {
+                        uv.swap(1, 3);
+                    }
+                    let y_sort_val = if node.y_sort_enabled {
+                        node.world.position[1]
+                    } else {
+                        0.0
+                    };
+                    scene_sprites.push((
+                        node.z_index,
+                        y_sort_val,
+                        SpriteFxCmd {
+                            center: [
+                                node.world.position[0],
+                                node.world.position[1] - node.elevation * elev_scale,
+                            ],
+                            size: [
+                                size[0] * node.world.scale[0],
+                                size[1] * node.world.scale[1],
+                            ],
+                            pivot: *pivot,
+                            rotation: node.world.rotation,
+                            uv,
+                            color: node.modulate,
+                            texture: atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        },
+                    ));
+                }
+            }
+        }
+        scene_sprites.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        fx_cmds.extend(scene_sprites.into_iter().map(|(_, _, cmd)| cmd));
 
         if !fx_cmds.is_empty() {
             let fx = if let Some(p) = self.fx_pipeline.take() {
@@ -1277,6 +1416,77 @@ impl Window2dSession {
                         }
                     }
                 }
+                Game2dAction::InstantiatePrefab {
+                    prefab,
+                    name,
+                    parent,
+                    overrides,
+                } => {
+                    if !is_safe_relative(prefab) {
+                        return Err(format!("game2d.prefab: unsafe path {prefab:?}"));
+                    }
+                    let pp = resolve_safe_relative(&self.root, prefab)?;
+                    let pf = Prefab2D::load_file(&pp)?;
+                    let pid = match parent {
+                        None => None,
+                        Some(ppath) => Some(
+                            self.scene_tree
+                                .find_by_path(ppath)
+                                .ok_or_else(|| format!("game2d.prefab: parent {ppath:?} missing"))?,
+                        ),
+                    };
+                    self.scene_tree.instantiate_prefab(
+                        &pf,
+                        Some(name),
+                        pid,
+                        overrides,
+                        &mut self.signal_bus,
+                    )?;
+                }
+                Game2dAction::TweenNode {
+                    target,
+                    prop,
+                    from,
+                    to,
+                    duration,
+                    trans,
+                    ease,
+                } => {
+                    let tid = self
+                        .scene_tree
+                        .find_by_path(target)
+                        .ok_or_else(|| format!("game2d.tween: target {target:?} missing"))?;
+                    self.tween_mgr.create_tween(tid).tween_property(
+                        tid,
+                        prop.clone(),
+                        from.clone(),
+                        to.clone(),
+                        *duration,
+                        *trans,
+                        *ease,
+                    );
+                }
+                Game2dAction::PlayTrackAnim { name, backwards } => {
+                    if *backwards {
+                        self.track_anim_player.play_backwards(name)?;
+                    } else {
+                        self.track_anim_player.play(name)?;
+                    }
+                }
+                Game2dAction::EmitSignal {
+                    source,
+                    signal,
+                    payload,
+                } => {
+                    let sid = if source == "." {
+                        NodeId::INVALID
+                    } else {
+                        self.scene_tree
+                            .find_by_path(source)
+                            .ok_or_else(|| format!("game2d.signal: source {source:?} missing"))?
+                    };
+                    self.signal_bus.emit(sid, signal, payload.clone());
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -1346,6 +1556,10 @@ impl Window2dSession {
             dialogue_flags: self.dialogue_flags.iter().cloned().collect(),
             machines_ready,
             save_verified: self.save_verified,
+            scene_nodes: self.scene_tree.live_count(),
+            signals_dispatched: self.signal_bus.history().to_vec(),
+            active_tweens: self.tween_mgr.active_count(),
+            anim_player_clip: self.track_anim_player.current_clip().map(str::to_string),
         })
     }
 }
@@ -1642,6 +1856,140 @@ mod tests {
         assert!(report.save_verified);
         assert!(report.machines_ready.contains(&"mill".to_string()));
         assert!(report.npc_positions["elder"][0] > 5.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_scene2d_prefab_signals_tween_and_anim_player() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_5a_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[240, 190, 90, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 2, "y": 2, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("orb.prefab2d.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.prefab2d/1",
+                "nodes": [{
+                    "name": "orb",
+                    "kind": "sprite2d",
+                    "atlas": "a",
+                    "rect": [0, 0, 16, 16],
+                    "size": [1.0, 1.0],
+                    "groups": ["orbs"]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("scene.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.scene2d/1",
+                "nodes": [
+                    {"name": "stage", "kind": "node2d", "transform": {"position": [2.0, 2.0]}},
+                    {"name": "hero_node", "parent": "stage", "kind": "sprite2d", "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_5a_test",
+                "tilemap": "map.json",
+                "scene2d": "scene.json",
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 6.0, "height": 4.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0},
+                "track_anims": {
+                    "pulse": {
+                        "duration": 0.2,
+                        "looping": false,
+                        "tracks": [
+                            {"node_path": "stage/hero_node", "property": "position_x", "interpolation": "linear", "keyframes": [{"time": 0.0, "value": {"type": "float", "value": 0.0}}, {"time": 0.2, "value": {"type": "float", "value": 2.0}}]}
+                        ]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::InstantiatePrefab {
+                        prefab: "orb.prefab2d.json".into(),
+                        name: "orb_a".into(),
+                        parent: Some("stage".into()),
+                        overrides: vec![NodeOverride {
+                            target_path: ".".into(),
+                            position: Some([1.5, 0.5]),
+                            ..Default::default()
+                        }],
+                    },
+                    Game2dAction::TweenNode {
+                        target: "stage/orb_a".into(),
+                        prop: TweenProp::Scale,
+                        from: None,
+                        to: TweenValue::Vec2([1.8, 1.8]),
+                        duration: 0.2,
+                        trans: TransitionType::Back,
+                        ease: EaseType::Out,
+                    },
+                    Game2dAction::PlayTrackAnim {
+                        name: "pulse".into(),
+                        backwards: false,
+                    },
+                    Game2dAction::Step {
+                        steps: 15,
+                        dt: 1.0 / 60.0,
+                    },
+                    Game2dAction::Capture {
+                        label: "frame".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(report.scene_nodes, 3);
+        assert_eq!(report.active_tweens, 0);
+        assert!(report.signals_dispatched.iter().any(|s| s.signal == "tween_finished"));
+        assert!(report.signals_dispatched.iter().any(|s| s.signal == "animation_finished"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

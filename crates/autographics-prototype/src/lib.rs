@@ -22,3 +22,4 @@ pub mod physics3d;
 pub mod render2d;
 pub mod render3d;
 pub mod renderer;
+pub mod scene2d;
