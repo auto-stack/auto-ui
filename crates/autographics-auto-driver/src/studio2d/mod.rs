@@ -3,7 +3,10 @@
 //! IcedSurface UI + `Window2dSession` live play preview).
 
 pub mod ai_anim;
+pub mod debug_profiler;
+pub mod packager;
 pub mod postprocess;
+pub mod scene_editor;
 pub mod session;
 pub mod sprite_editor;
 pub mod studio_ui;
@@ -11,10 +14,16 @@ pub mod tilemap_editor;
 pub mod tileset_editor;
 
 pub use ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimOutput, PromptToAnimPipeline};
+pub use debug_profiler::{
+    DebugOverlay2d, DebugOverlayFlags, DebugOverlayScene, FrameProfiler2d, FrameProfilerSummary,
+    ProfileFrameSample,
+};
+pub use packager::{ExportManifest, ExportPlatform, PckEntry, PckPackager, PCK_MAGIC};
 pub use postprocess::{
     calibrate_sheet_autobump, extract_palette_from_image, quantize_palette,
     remove_background_chroma, slice_and_align_foot_centroid, ChromaKeyConfig,
 };
+pub use scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord};
 pub use session::{Studio2dAction, Studio2dReport, Studio2dSession};
 pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRITE_SHEET_SCHEMA};
 pub use studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
@@ -354,6 +363,96 @@ mod tests {
         assert_eq!(reloaded.doc.schema, SPRITE_SHEET_SCHEMA);
         assert_eq!(reloaded.doc.frames.len(), 16);
         assert!(reloaded.doc.frames.iter().all(|f| f.bump.is_some()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio2d_v2_scene_editor_debug_overlay_profiler_and_pck_export() {
+        let mut dir = std::env::temp_dir();
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        dir.push(format!("age_studio2d_w2d10_{uniq}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("sample.json"), br#"{"hello":"studio2"}"#).unwrap();
+
+        let actions = vec![
+            Studio2dAction::SwitchTab {
+                tab: "scene2d".into(),
+            },
+            Studio2dAction::SceneAddNode {
+                name: "Player".into(),
+                parent: None,
+                pos: [2.0, 2.5],
+                kind: agp::scene2d::NodeKind2D::Node2D,
+            },
+            Studio2dAction::SceneAddNode {
+                name: "Lantern".into(),
+                parent: None,
+                pos: [6.0, 2.2],
+                kind: agp::scene2d::NodeKind2D::Node2D,
+            },
+            Studio2dAction::SceneSelectNode {
+                path: "Root/Player".into(),
+            },
+            Studio2dAction::SceneSetGizmo {
+                mode: Gizmo2dMode::Rotate,
+            },
+            Studio2dAction::SceneGizmoTransform {
+                delta_pos: [1.5, 0.5],
+                delta_rot: 0.25,
+                scale_mul: [1.0, 1.0],
+            },
+            Studio2dAction::SceneInspectorSet {
+                patch: InspectorPropPatch::ZIndex { value: 4 },
+            },
+            Studio2dAction::SceneAddSignal {
+                source: "Root/Player".into(),
+                signal: "interacted".into(),
+                target: "Root/Lantern".into(),
+                method: "toggle".into(),
+            },
+            Studio2dAction::SceneAddAnimKey {
+                clip: "glow".into(),
+                node_path: "Root/Lantern".into(),
+                property: "alpha".into(),
+                duration: 0.4,
+                time: 0.4,
+                value: agp::scene2d::TrackValue::Float(1.0),
+            },
+            Studio2dAction::AddDebugShapes {
+                solid_rects: vec![[1.0, 4.0, 9.0, 5.2]],
+                nav_polys: vec![vec![[0.8, 0.8], [9.2, 0.8], [9.2, 3.6], [0.8, 3.6]]],
+                light_circles: vec![([6.0, 2.2], 1.8)],
+            },
+            Studio2dAction::CaptureDebugOverlay {
+                label: "studio_debug_overlay".into(),
+                flags: DebugOverlayFlags::default(),
+            },
+            Studio2dAction::RecordProfileFrame {
+                frame_ms: 3.2,
+                draw_calls: 18,
+                pass_ms: std::collections::BTreeMap::from([("shadow".into(), 0.7)]),
+            },
+            Studio2dAction::ExportPck {
+                title: "Studio2Demo".into(),
+                platform: ExportPlatform::DesktopWin64,
+                entry_point: "sample.json".into(),
+                out_pck: "dist/demo.pck".into(),
+                out_manifest: "dist/export_manifest.json".into(),
+            },
+        ];
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess.run_script(&gpu, &actions, &dir.join("out")).unwrap();
+        assert!(rep.scene_nodes >= 3);
+        let pos = rep.scene_selected_pos.unwrap();
+        assert!((pos[0] - 3.5).abs() < 1e-4);
+        assert_eq!(rep.scene_signal_bindings, 1);
+        assert_eq!(rep.scene_anim_clips, 1);
+        assert_eq!(rep.debug_overlay_captures.len(), 1);
+        assert_eq!(rep.profiler_summary.frame_count, 1);
+        assert!(rep.pck_verified_entries >= 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

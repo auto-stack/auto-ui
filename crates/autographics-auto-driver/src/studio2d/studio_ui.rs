@@ -5,11 +5,15 @@ use agp::render2d::{AutoTileMode, GridLayout};
 use iced::widget::{button, column, container, row, text};
 use iced_wgpu::core::Color;
 
+use super::scene_editor::Gizmo2dMode;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudioUiTab {
     TileSet,
     TileMap,
     SpriteAnim,
+    Scene2d,
+    Profiler,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +47,9 @@ pub struct Studio2dUi {
     pub sprite_frames: usize,
     pub sprite_max_jitter_px: f32,
     pub onion_skin_enabled: bool,
+    pub scene_nodes: usize,
+    pub gizmo_mode: Gizmo2dMode,
+    pub profiler_avg_ms: f32,
     pub status_line: String,
     pub last_msg: Option<StudioUiMsg>,
 }
@@ -63,6 +70,9 @@ impl Default for Studio2dUi {
             sprite_frames: 0,
             sprite_max_jitter_px: 0.0,
             onion_skin_enabled: true,
+            scene_nodes: 0,
+            gizmo_mode: Gizmo2dMode::Translate,
+            profiler_avg_ms: 0.0,
             status_line: "Ready".into(),
             last_msg: None,
         }
@@ -88,6 +98,8 @@ impl SurfaceUi for Studio2dUi {
             button(text("TileSet").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
             button(text("TileMap").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
             button(text("SpriteAnim").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
+            button(text("Scene2D").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Scene2d)),
+            button(text("Profiler").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Profiler)),
             button(text("Undo").size(13)).on_press(StudioUiMsg::Undo),
             button(text("Redo").size(13)).on_press(StudioUiMsg::Redo),
             button(text(format!("Layout: {layout_str}")).size(13)).on_press(StudioUiMsg::ToggleLayout),
@@ -123,8 +135,8 @@ impl SurfaceUi for Studio2dUi {
                 ]
                 .spacing(6),
                 text(format!(
-                    "Validation: {} issues | {}",
-                    self.validation_issues, self.status_line
+                    "SceneNodes: {} | Gizmo: {:?} | AvgFrame: {:.2}ms | Validation: {} issues | {}",
+                    self.scene_nodes, self.gizmo_mode, self.profiler_avg_ms, self.validation_issues, self.status_line
                 ))
                 .size(12),
             ]

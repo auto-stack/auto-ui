@@ -1,7 +1,7 @@
 ---
 id: 233
 title: "AGE W2D-10: age-2d-studio 2.0 (SceneEditor2D, Gizmos, DebugOverlay, FrameProfiler2D, PckPackager) & Roadmap Delivery"
-status: in_progress
+status: done
 design: ../design/autographics/age-2d-godot-parity-roadmap.md
 ---
 
