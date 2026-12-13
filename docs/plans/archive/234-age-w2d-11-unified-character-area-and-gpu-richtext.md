@@ -3,7 +3,7 @@
 > **Owner**: `auto-ui` (`autographics-prototype`, `autographics-auto-driver`)  
 > **Phase / Design**: Phase 3 Wave 1 (`W2D-11`), governed by `D-2D-09` & `D-2D-11` in [age-2d-phase3-godot-deep-parity-design.md](../design/autographics/age-2d-phase3-godot-deep-parity-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d11` (`branch: plan-234-w2d11`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `DONE` (verified & archived)
 
 ---
 
@@ -42,7 +42,7 @@
 
 ## 3. Acceptance Checklist & Verification
 
-- [ ] `agp` unit tests (`cargo test --lib` in `crates/autographics-prototype`): all existing + `>= 11` new W2D-11 tests pass, 0 warnings in modified/new modules.
-- [ ] `window2d` unit tests (`cargo test --lib window2d` in `crates/autographics-auto-driver`): all existing + W2D-11 GPU test pass.
-- [ ] `age-2d-window --release` builds cleanly (`CARGO_BUILD_JOBS=2`).
-- [ ] Plan archived to `docs/plans/archive/`, merged `--no-ff` to `master`, worktree removed.
+- [x] `agp` unit tests (`cargo test --lib` in `crates/autographics-prototype`): **138/138 passed, 0 failed, 0 warnings** (`CharacterBody2d` x3, `PhysicsArea2d` x2, `Groove` joint, `ConcavePolygon` ear-clip, `DynamicTextRenderer` CJK+Latin GPU pack, `RichTextLayout` & `tr_n` x3).
+- [x] `window2d` unit tests (`cargo test --lib window2d` in `crates/autographics-auto-driver`): **10/10 passed, 0 failed, 0 warnings in `window2d.rs`** (including `test_w2d11_character_area_and_gpu_richtext`).
+- [x] `age-2d-window --release` built cleanly (`CARGO_BUILD_JOBS=2`) and verified end-to-end with `examples/2d/character_area_richtext_2d` (`floor=True, bus=CaveReverb, enters=4, glyphs=434, lines=2, url=quest:elder`).
+- [x] Plan archived to `docs/plans/archive/`, merged `--no-ff` to `master`, worktree removed.

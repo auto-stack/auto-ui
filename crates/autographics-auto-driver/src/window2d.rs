@@ -10,15 +10,17 @@ use agp::assets::{decode_png_bytes, ImageData};
 use agp::audio::{AudioEngine, AudioListener2d, AudioStreamPlayer2d};
 use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 use agp::gameplay2d::{
-    check_warp, load_verified, save_atomic, AStarGrid2d, Container, CraftRecipe, CraftingBook,
-    DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef, ItemQuality, ItemRegistry,
-    ItemStack, MachineInstance, NavPolygon2d, NavigationRegion2d, NpcAgent, RichTextEffect,
-    RichTextLabelState, RvoCrowd2d, SaveV2Payload, WarpPortal, WorldClock,
+    check_warp, layout_rich_text, load_verified, save_atomic, AStarGrid2d, Container,
+    CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef,
+    ItemQuality, ItemRegistry, ItemStack, MachineInstance, NavPolygon2d, NavigationRegion2d,
+    NpcAgent, RichTextLabelState, RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, WarpPortal,
+    WorldClock,
 };
 use agp::physics2d::{
-    project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, ElevationState,
-    MovingPlatform2d, OneWayPlatform2d, PhysicsWorld2d, PlatformerBody2d, PlatformerConfig,
-    SlopeSurface2d,
+    project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
+    CharacterBody2dConfig, ColliderShape2d, ElevationState, Joint2dSpec, MotionMode2d,
+    MovingPlatform2d, OneWayPlatform2d, PhysicsArea2dSpec, PhysicsWorld2d, PlatformerBody2d,
+    PlatformerConfig, SlopeSurface2d,
 };
 use agp::input2d::{GamepadSnapshot, InputMapDoc, InputState2D};
 use agp::render2d::anim2d::{
@@ -46,6 +48,7 @@ use agp::render2d::primitives2d::{
 };
 use agp::render2d::skeleton2d::{FabrikIk2d, Skeleton2d, TwoBoneIk2d};
 use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
+use agp::render2d::text::{DynamicTextRenderer, RichTextRenderStyle};
 use agp::render2d::tilemap_v2::{
     v2_chunk_of, TileMapV2, TileMapV2Camera, TileMapV2Entity, TileMapV2Renderer,
     DEFAULT_TILEMAP_V2_CAPACITY, V2_CHUNK_EDGE,
@@ -310,6 +313,21 @@ pub struct Game2dProjectDoc {
     pub i18n: Option<I18nTable>,
     #[serde(default)]
     pub rich_text_key: Option<String>,
+    #[serde(default)]
+    pub character_body: Option<CharacterBody2dConfig>,
+    #[serde(default)]
+    pub physics_areas: Vec<PhysicsArea2dSpec>,
+    #[serde(default)]
+    pub physics_bodies: Vec<BodySpec2d>,
+    #[serde(default)]
+    pub physics_joints: Vec<Joint2dSceneSpec>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Joint2dSceneSpec {
+    pub body_a_index: usize,
+    pub body_b_index: usize,
+    pub spec: Joint2dSpec,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -524,6 +542,21 @@ pub enum Game2dAction {
         #[serde(default)]
         text_key: Option<String>,
     },
+    StepCharacterBody {
+        #[serde(default)]
+        move_x: f32,
+        #[serde(default)]
+        move_y: f32,
+        #[serde(default)]
+        jump: bool,
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    ClickRichText {
+        screen_x: f32,
+        screen_y: f32,
+    },
     Capture {
         label: String,
     },
@@ -594,6 +627,17 @@ pub struct Game2dReport {
     pub rich_text_visible: usize,
     pub rich_text_rendered: String,
     pub active_locale: String,
+    pub char_on_floor: bool,
+    pub char_on_wall: bool,
+    pub char_on_ceiling: bool,
+    pub char_floor_normal: [f32; 2],
+    pub char_wall_normal: [f32; 2],
+    pub char_active_area_bus: Option<String>,
+    pub char_effective_gravity: [f32; 2],
+    pub area_enter_events: usize,
+    pub rich_text_glyphs_drawn: usize,
+    pub rich_text_line_count: usize,
+    pub clicked_url: Option<String>,
 }
 
 struct DropRuntime {
@@ -694,6 +738,13 @@ pub struct Window2dSession {
     pub rich_text: Option<RichTextLabelState>,
     pub rich_text_key: Option<String>,
     pub ik_end_effector_err: f32,
+    pub character_body: Option<CharacterBody2d>,
+    dynamic_text: Option<DynamicTextRenderer>,
+    last_rich_text_layout: Option<RichTextLayoutOutput>,
+    clicked_url: Option<String>,
+    rich_text_glyphs_drawn: usize,
+    area_enter_events: usize,
+    physics_body_visuals: Vec<(BodySpec2d, BodyId2d)>,
 }
 
 impl Window2dSession {
@@ -740,6 +791,27 @@ impl Window2dSession {
             height: 1.0,
             tag: "player".into(),
         })?;
+        let mut physics_body_visuals = Vec::with_capacity(doc.physics_bodies.len());
+        let mut extra_body_ids = Vec::with_capacity(doc.physics_bodies.len());
+        for spec in &doc.physics_bodies {
+            let bid = physics.add_body(spec.clone())?;
+            extra_body_ids.push(bid);
+            physics_body_visuals.push((spec.clone(), bid));
+        }
+        for j in &doc.physics_joints {
+            if let (Some(&ba), Some(&bb)) = (
+                extra_body_ids.get(j.body_a_index),
+                extra_body_ids.get(j.body_b_index),
+            ) {
+                physics.add_joint(ba, bb, j.spec.clone())?;
+            }
+        }
+        for area in &doc.physics_areas {
+            physics.add_area(area.clone())?;
+        }
+        let character_body = doc
+            .character_body
+            .map(|cfg| CharacterBody2d::new(player_body, doc.player.spawn, cfg));
 
         // Merge solid tile cells per (layer_elevation, collider_height) group.
         let mut groups: BTreeMap<(i32, i32), Vec<[i32; 2]>> = BTreeMap::new();
@@ -1130,6 +1202,13 @@ impl Window2dSession {
             rich_text,
             rich_text_key: doc.rich_text_key,
             ik_end_effector_err: 0.0,
+            character_body,
+            dynamic_text: None,
+            last_rich_text_layout: None,
+            clicked_url: None,
+            rich_text_glyphs_drawn: 0,
+            area_enter_events: 0,
+            physics_body_visuals,
         })
     }
 
@@ -1840,43 +1919,64 @@ impl Window2dSession {
                 });
             }
         }
-        if let Some(rt) = &self.rich_text {
-            let box_l = self.cam.left + 0.5;
-            let box_r = self.cam.left + self.cam.width - 0.5;
-            let box_t = self.cam.top + self.cam.height - 1.15;
-            let box_b = self.cam.top + self.cam.height - 0.25;
+        if !self.physics_body_visuals.is_empty()
+            || self.physics.area_count() > 0
+            || self.character_body.is_some()
+        {
+            for area in self.physics.area_specs() {
+                if let Some(pts) = shape_outline_polygon(area.pos, &area.shape) {
+                    draw_polys.push(Polygon2d {
+                        points: pts,
+                        fill_color: [0.16, 0.58, 0.86, 0.28],
+                        outline_width: 0.06,
+                        outline_color: [0.42, 0.90, 1.0, 0.88],
+                    });
+                }
+            }
+            for (spec, bid) in &self.physics_body_visuals {
+                let pos = self.physics.body_pos(*bid).unwrap_or(spec.pos);
+                if let Some(pts) = shape_outline_polygon(pos, &spec.shape) {
+                    draw_polys.push(Polygon2d {
+                        points: pts,
+                        fill_color: [0.24, 0.30, 0.42, 1.0],
+                        outline_width: 0.06,
+                        outline_color: [0.58, 0.76, 0.96, 1.0],
+                    });
+                }
+            }
+            if let Some(cb) = &self.character_body {
+                if let Some(pts) = shape_outline_polygon(
+                    cb.pos,
+                    &ColliderShape2d::Circle {
+                        radius: self.player_doc.radius.max(0.24),
+                    },
+                ) {
+                    draw_polys.push(Polygon2d {
+                        points: pts,
+                        fill_color: [0.98, 0.76, 0.26, 1.0],
+                        outline_width: 0.06,
+                        outline_color: [1.0, 0.96, 0.82, 1.0],
+                    });
+                }
+            }
+        }
+        if self.rich_text.is_some() {
+            let vw = self.viewport[0].max(320) as f32;
+            let vh = self.viewport[1].max(240) as f32;
+            let left_px = 40.0f32;
+            let box_h_px = 108.0f32;
+            let box_top_frac = (vh - box_h_px - 16.0) / vh;
+            let box_bot_frac = (vh - 16.0) / vh;
+            let box_l = self.cam.left + self.cam.width * (left_px / vw);
+            let box_r = self.cam.left + self.cam.width * (1.0 - left_px / vw);
+            let box_t = self.cam.top + self.cam.height * box_top_frac;
+            let box_b = self.cam.top + self.cam.height * box_bot_frac;
             draw_polys.push(Polygon2d {
                 points: vec![[box_l, box_t], [box_r, box_t], [box_r, box_b], [box_l, box_b]],
-                fill_color: [0.06, 0.09, 0.16, 0.88],
-                outline_width: 0.04,
+                fill_color: [0.05, 0.08, 0.15, 0.90],
+                outline_width: 0.05,
                 outline_color: [0.45, 0.78, 0.96, 0.95],
             });
-            let mut cursor_x = box_l + 0.25;
-            let total = rt.total_chars.max(1) as f32;
-            let usable_w = (box_r - box_l - 0.5).max(1.0);
-            for (si, sp) in rt.visible_spans().iter().enumerate() {
-                let c_len = sp.text.chars().count().max(1) as f32;
-                let w = (usable_w * (c_len / total)).max(0.18);
-                let dy = match sp.effect {
-                    RichTextEffect::Wave => (self.elapsed_sec * 5.0 + si as f32).sin() * 0.08,
-                    RichTextEffect::Shake => ((self.elapsed_sec * 18.0 + si as f32).sin()) * 0.04,
-                    RichTextEffect::None => 0.0,
-                };
-                let bar_y = (box_t + box_b) * 0.5 + dy;
-                let h = if sp.bold { 0.22 } else { 0.15 };
-                draw_polys.push(Polygon2d {
-                    points: vec![
-                        [cursor_x, bar_y - h],
-                        [cursor_x + w, bar_y - h],
-                        [cursor_x + w, bar_y + h],
-                        [cursor_x, bar_y + h],
-                    ],
-                    fill_color: sp.color,
-                    outline_width: 0.0,
-                    outline_color: sp.color,
-                });
-                cursor_x += w + 0.08;
-            }
         }
         if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
             let vp = if let Some(p) = self.vector_pipeline.take() {
@@ -1945,6 +2045,33 @@ impl Window2dSession {
                     drawn += ui_cmds.len();
                 }
             }
+        }
+
+        // Real GPU CJK+Latin RichText glyph overlay rendered post-PostFX in pixel coordinates
+        if let Some(rt) = &self.rich_text {
+            let vw = self.viewport[0].max(320) as f32;
+            let vh = self.viewport[1].max(240) as f32;
+            let mut dyn_txt = if let Some(dt) = self.dynamic_text.take() {
+                dt
+            } else {
+                DynamicTextRenderer::load_default_with_cjk(gpu, format, 22.0)
+                    .map_err(|e| format!("DynamicTextRenderer: {e}"))?
+            };
+            let origin = [58.0f32, vh - 106.0f32];
+            let max_w = (vw - 116.0).max(160.0);
+            let spans = rt.visible_spans();
+            let layout = layout_rich_text(&spans, origin, max_w, 28.0, self.elapsed_sec, |ch| {
+                dyn_txt.measure_char(ch)
+            });
+            let quads = dyn_txt.build_rich_quads(gpu, &layout, &RichTextRenderStyle::default());
+            dyn_txt.set_ortho_camera(gpu, 0.0, vw, vh, 0.0);
+            dyn_txt.render(gpu, view, &quads);
+            self.rich_text_glyphs_drawn = quads.len();
+            self.last_rich_text_layout = Some(layout);
+            self.dynamic_text = Some(dyn_txt);
+            drawn += quads.len();
+        } else {
+            self.rich_text_glyphs_drawn = 0;
         }
 
         Ok((delta, drawn))
@@ -2445,6 +2572,44 @@ impl Window2dSession {
                             Some(RichTextLabelState::new(txt, [0.95, 0.96, 1.0, 1.0], 24.0));
                     }
                 }
+                Game2dAction::StepCharacterBody {
+                    move_x,
+                    move_y,
+                    jump,
+                    dt,
+                    steps,
+                } => {
+                    for i in 0..*steps {
+                        self.elapsed_sec += *dt;
+                        self.physics.step(*dt);
+                        if let Some(cb) = &mut self.character_body {
+                            cb.velocity[0] = *move_x;
+                            if cb.config.motion_mode == MotionMode2d::Floating {
+                                cb.velocity[1] = *move_y;
+                            }
+                            if *jump && i == 0 {
+                                cb.queue_jump();
+                            }
+                            cb.move_and_slide(&mut self.physics, *dt)?;
+                            let events = self.physics.step_area_overlaps();
+                            self.area_enter_events +=
+                                events.into_iter().filter(|e| e.entered).count();
+                            if self.camera_fx_enabled {
+                                self.camera2d.follow(cb.pos, *dt);
+                                self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+                            }
+                        }
+                    }
+                }
+                Game2dAction::ClickRichText { screen_x, screen_y } => {
+                    if let Some(hit) = self
+                        .last_rich_text_layout
+                        .as_ref()
+                        .and_then(|l| l.hit_test_url([*screen_x, *screen_y]))
+                    {
+                        self.clicked_url = Some(hit.to_string());
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -2560,7 +2725,79 @@ impl Window2dSession {
                 .map(|rt| rt.visible_text())
                 .unwrap_or_default(),
             active_locale: self.i18n.active_locale.clone(),
+            char_on_floor: self.character_body.as_ref().is_some_and(|c| c.on_floor),
+            char_on_wall: self.character_body.as_ref().is_some_and(|c| c.on_wall),
+            char_on_ceiling: self.character_body.as_ref().is_some_and(|c| c.on_ceiling),
+            char_floor_normal: self
+                .character_body
+                .as_ref()
+                .map(|c| c.floor_normal)
+                .unwrap_or([0.0, 0.0]),
+            char_wall_normal: self
+                .character_body
+                .as_ref()
+                .map(|c| c.wall_normal)
+                .unwrap_or([0.0, 0.0]),
+            char_active_area_bus: self
+                .character_body
+                .as_ref()
+                .and_then(|c| c.active_space.audio_bus.clone()),
+            char_effective_gravity: self
+                .character_body
+                .as_ref()
+                .map(|c| c.active_space.gravity)
+                .unwrap_or([0.0, 0.0]),
+            area_enter_events: self.area_enter_events,
+            rich_text_glyphs_drawn: self.rich_text_glyphs_drawn,
+            rich_text_line_count: self
+                .last_rich_text_layout
+                .as_ref()
+                .map(|l| l.line_count)
+                .unwrap_or(0),
+            clicked_url: self.clicked_url.clone(),
         })
+    }
+}
+
+fn shape_outline_polygon(pos: [f32; 2], shape: &ColliderShape2d) -> Option<Vec<[f32; 2]>> {
+    match shape {
+        ColliderShape2d::Box { half_extents } => {
+            let [hx, hy] = *half_extents;
+            Some(vec![
+                [pos[0] - hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] + hy],
+                [pos[0] - hx, pos[1] + hy],
+            ])
+        }
+        ColliderShape2d::Circle { radius } => {
+            let mut pts = Vec::with_capacity(12);
+            for i in 0..12 {
+                let ang = std::f32::consts::TAU * (i as f32 / 12.0);
+                pts.push([pos[0] + radius * ang.cos(), pos[1] + radius * ang.sin()]);
+            }
+            Some(pts)
+        }
+        ColliderShape2d::CapsuleY {
+            half_height,
+            radius,
+        } => {
+            let hy = half_height + radius;
+            let hx = *radius;
+            Some(vec![
+                [pos[0] - hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] + hy],
+                [pos[0] - hx, pos[1] + hy],
+            ])
+        }
+        ColliderShape2d::ConvexPolygon { points } | ColliderShape2d::ConcavePolygon { points } => {
+            if points.len() < 3 {
+                None
+            } else {
+                Some(points.iter().map(|p| [pos[0] + p[0], pos[1] + p[1]]).collect())
+            }
+        }
     }
 }
 
@@ -3619,6 +3856,112 @@ mod tests {
         assert_eq!(report.active_locale, "zh_CN");
         assert!(report.rich_text_rendered.contains("风栖桃源"));
         assert!(report.rich_text_visible >= 6);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d11_character_area_and_gpu_richtext() {
+        let dir = std::env::temp_dir().join("age_win2d_w2d11_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rgba = [64u8, 88, 128, 255].repeat(16 * 16);
+        fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(16, 16, &rgba).unwrap()).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 16, "height": 16}],
+                "tiles": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": []}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d11_test",
+                "tilemap": "map.json",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 16.0, "height": 9.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.0, 3.0], "size": [0.6, 0.8], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "character_body": {"motion_mode": "grounded", "gravity": 22.0},
+                "physics_bodies": [
+                    {
+                        "kind": "static",
+                        "pos": [8.0, 5.8],
+                        "shape": {"shape_type": "box", "half_extents": [8.0, 0.4]},
+                        "tag": "floor"
+                    },
+                    {
+                        "kind": "static",
+                        "pos": [0.0, 0.0],
+                        "shape": {"shape_type": "concave_polygon", "points": [[4.0, 5.4], [8.0, 4.0], [8.0, 5.4]]},
+                        "tag": "ramp"
+                    }
+                ],
+                "physics_areas": [
+                    {
+                        "name": "spirit_zone",
+                        "pos": [6.5, 4.2],
+                        "shape": {"shape_type": "box", "half_extents": [2.5, 2.0]},
+                        "priority": 1,
+                        "space_override": "replace",
+                        "gravity_override": [0.0, 6.0],
+                        "linear_damp_override": 0.4,
+                        "audio_bus_override": "CaveReverb"
+                    }
+                ],
+                "i18n": {
+                    "default_locale": "zh_CN",
+                    "active_locale": "zh_CN",
+                    "tables": {
+                        "zh_CN": {
+                            "msg": "[b][color=#FFD966]风栖桃源[/color][/b]：前往[url=quest:elder]灵泉洞窟[/url]探索古代遗迹与四季物产。"
+                        }
+                    }
+                },
+                "rich_text_key": "msg"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepCharacterBody {
+                        move_x: 3.5,
+                        move_y: 0.0,
+                        jump: false,
+                        dt: 1.0 / 60.0,
+                        steps: 80,
+                    },
+                    Game2dAction::AdvanceRichText { dt: 0.1, skip: true },
+                    Game2dAction::Capture { label: "w2d11".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.char_on_floor, "expected CharacterBody2d on floor/ramp");
+        assert_eq!(report.char_active_area_bus.as_deref(), Some("CaveReverb"));
+        assert!(report.area_enter_events >= 1);
+        assert!(report.rich_text_glyphs_drawn >= 40, "expected real GPU glyphs drawn, got {}", report.rich_text_glyphs_drawn);
         let _ = fs::remove_dir_all(&dir);
     }
 }
