@@ -2224,7 +2224,7 @@ mod plan132_checked_defaults_tests {
             source: source.to_owned(),
             provider: None,
         };
-        let sfc = super::checked_widgets::generate(&[unit], "app::main", &["ac.source.modules.packages/v1".to_owned()], None, false)
+        let sfc = super::checked_widgets::generate(&[unit], "app::main", &["ac.source.modules.packages/v1".to_owned()], None, false, None)
             .expect("checked package SFC")
             .source;
         assert!(sfc.contains("const aceBaseDefaults = {"), "defaults table is embedded");
