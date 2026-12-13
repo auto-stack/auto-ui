@@ -1,7 +1,7 @@
 ---
 id: 212
 title: "AGE Racing F1.10: Car Roster Overlay, Per-Car Handling & Engine Audio Profiles"
-status: pending
+status: completed
 parent_design: docs/design/autographics/age-racing-world-tour-enhancement.md
 sibling_plan: ../age-examples/docs/plans/070-age-racing-high-detail-cars-and-wheels.md
 ---
@@ -19,7 +19,7 @@ sibling_plan: ../age-examples/docs/plans/070-age-racing-high-detail-cars-and-whe
   - `cargo test -p agp --lib physics3d::vehicle`（`11/11` 通过）与 `--bin age-3d-window`（`47/47` 通过）全绿
   - 协同 `age-examples/PLAN-070`：9 台 Blender 车逐台 `--car <id> --smoke-frames 30` 验证通过（AV `avg_frame_ms = 7.52–11.00 ms < 16.6`，AC `--car laferrari` `3.49 ms`），`verify_f1_rally_playable.py` 通过（`Easy=[53.58s, 81.02s, 127.68s]`，`Normal=[P1/6 53.58s, P2/6 78.67s, P1/4 125.26s]`，与 `master` 一致）
   - *Baseline 说明*：在分叉基线 `a1ac7742` 与 `plan-212` 上分别以 `-- --test-threads=1` 串行对照运行：`public_sprite_frames` 均为 **6 pass / 11 fail**，`textured_model_resources` 均为 **10 pass / 11 fail**（包含 `raw_byte_union_refuses_over_32_mib...` 均通过），双方失败测试名单完全一致（全为既有的 `ace.driver/vm-retired: legacy AutoVM Session::new is retired; use Session::new_age`；默认并发模式下因 `DECODE_ATTEMPTS` 全局原子计数竞争会出现波动）。`plan-212` 未引入任何新增回归。`verify_wave2_gate.py --controls` 14 组三端场景与 4 项 negative control 全绿，`regressions/verify_wave1_gate` 仅停止于既有的 `2d: example.json missing`。
-- [ ] **T5 (Review & Archive)**：独立复审、归档、合并清理。
+- [x] **T5 (Review & Archive)**：独立复审（`VERDICT: PASS`，零 must-fix）、归档、合并清理。
 
 ## 设计调整说明
 1. **局部场景资产上限 `MAX_SCENE_ASSETS = 32`**：在 `crates/autographics-auto-driver/src/authoring/assets.rs` 新增 `pub const MAX_SCENE_ASSETS: usize = 32;` 专用于 3D 已挂载场景 / `interaction-camera` / Wave2 / Wave3 去重 GLB 预算，并仅接入 `scene_asset.rs`、`lighting_env_scene.rs`、`lighting_env_scene/effects.rs` 与 `ac_asset.rs` 的 `Scene|Pbr|Clips|Wave2|Wave3` 分支；`MAX_ASSETS = 8`、`AssetProfile::Model`、作者器及 `public_sprite_frames.rs` 契约保持不变，`MAX_RAW_TOTAL = 32 MiB` 与 `MAX_GEOMETRY` 不变。
