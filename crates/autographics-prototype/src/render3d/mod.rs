@@ -29,6 +29,7 @@ pub mod pbr;
 pub mod pipeline;
 pub mod postfx;
 pub mod procedural;
+pub mod procedural_pbr;
 pub mod raycast;
 pub mod physics_sync;
 pub mod terrain;
@@ -74,3 +75,4 @@ pub use procedural::{
     cylinder_mesh, generate_primitive, ground_mesh, PrimitiveKind, PrimitiveSpec, ProceduralError,
     CYLINDER_POSITIONS, MAX_PRIMITIVE_SEGMENTS,
 };
+pub use procedural_pbr::{ProceduralMaterialPreset, ProceduralPbrBaker, ProceduralPbrSpec};
