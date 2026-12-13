@@ -1,7 +1,7 @@
 ---
 id: 221
 title: "AGE W2D-5A: agp::scene2d Hierarchy, Prefab2D, SignalBus2D, Tween2D, AnimationPlayer2D & age.game2d/2"
-status: in_progress
+status: done
 design: ../design/autographics/age-2d-godot-parity-roadmap.md
 ---
 
@@ -23,3 +23,8 @@ Implement the engine runtime foundation for Godot-style hierarchical 2D scenes a
 - `$env:CARGO_INCREMENTAL="0"; cargo test --manifest-path crates/autographics-auto-driver/Cargo.toml --lib window2d`
 - `$env:CARGO_INCREMENTAL="0"; cargo build --manifest-path crates/autographics-auto-driver/Cargo.toml --bin age-2d-window --release`
 - Zero warnings on `scene2d` and `window2d`.
+
+## Verification Results
+- `cargo test --lib --manifest-path crates/autographics-prototype/Cargo.toml scene2d`: 12 passed; 0 failed (0 warnings in `agp`).
+- `cargo test --lib --manifest-path crates/autographics-auto-driver/Cargo.toml window2d`: 4 passed; 0 failed (0 warnings in `window2d.rs`).
+- `cargo build --manifest-path crates/autographics-auto-driver/Cargo.toml --bin age-2d-window --release`: succeeded (0 warnings in `window2d.rs` / `age-2d-window.rs`).
