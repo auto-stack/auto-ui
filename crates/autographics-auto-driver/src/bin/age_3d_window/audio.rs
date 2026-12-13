@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use kira::manager::{AudioManager, AudioManagerSettings};
@@ -5,6 +6,68 @@ use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::sound::PlaybackRate;
 use kira::tween::Tween;
 use kira::Volume;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum EngineKind {
+    #[default]
+    V8,
+    V12,
+    W16,
+    Ev,
+}
+
+impl EngineKind {
+    pub(super) fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "v8" => Ok(Self::V8),
+            "v12" => Ok(Self::V12),
+            "w16" => Ok(Self::W16),
+            "ev" => Ok(Self::Ev),
+            other => Err(format!(
+                "unknown engine profile `{other}` (expected v8|v12|w16|ev)"
+            )),
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::V8 => "v8",
+            Self::V12 => "v12",
+            Self::W16 => "w16",
+            Self::Ev => "ev",
+        }
+    }
+}
+
+/// Computes motor playback pitch factor for a given engine archetype and drive state.
+pub(super) fn engine_pitch(
+    kind: EngineKind,
+    base_pitch: f32,
+    speed_mps: f32,
+    top_speed_mps: f32,
+    gear: u8,
+    rpm_norm: f32,
+) -> f64 {
+    let base = f64::from(base_pitch.clamp(0.5, 2.0));
+    match kind {
+        EngineKind::Ev => {
+            let ratio = f64::from((speed_mps.abs() / top_speed_mps.max(1.0)).clamp(0.0, 1.1));
+            base * (0.55 + 1.55 * ratio)
+        }
+        EngineKind::V8 | EngineKind::V12 | EngineKind::W16 => {
+            let (min_k, span_k) = match kind {
+                EngineKind::V8 => (0.72, 1.00),
+                EngineKind::V12 => (0.85, 1.20),
+                EngineKind::W16 => (0.62, 0.90),
+                EngineKind::Ev => unreachable!(),
+            };
+            let rpm = f64::from(rpm_norm.clamp(0.0, 1.0));
+            let gear_idx = f64::from(gear.clamp(1, 5).saturating_sub(1));
+            let rev = if speed_mps.abs() < 0.3 { 0.0 } else { rpm };
+            base * (min_k + span_k * rev + 0.05 * gear_idx)
+        }
+    }
+}
 
 #[derive(Clone, Default, serde::Deserialize)]
 pub(super) struct SceneAudioManifest {
@@ -14,6 +77,8 @@ pub(super) struct SceneAudioManifest {
     secondary: Option<String>,
     #[serde(default)]
     drive_loop: Option<String>,
+    #[serde(default)]
+    engine_loops: Option<BTreeMap<String, String>>,
     #[serde(default)]
     drift_loop: Option<String>,
     #[serde(default)]
@@ -69,6 +134,11 @@ pub(super) struct SceneAudio {
     primary: Option<StaticSoundData>,
     secondary: Option<StaticSoundData>,
     motor: Option<StaticSoundHandle>,
+    motor_default_data: Option<StaticSoundData>,
+    engine_loop_data: BTreeMap<EngineKind, StaticSoundData>,
+    engine_kind: EngineKind,
+    engine_base_pitch: f32,
+    top_speed_mps: f32,
     drift: Option<StaticSoundHandle>,
     boost: Option<StaticSoundData>,
     checkpoint: Option<StaticSoundData>,
@@ -132,7 +202,16 @@ impl SceneAudio {
         };
         let primary = read(&manifest.primary)?;
         let secondary = read(&manifest.secondary)?;
-        let motor = read(&manifest.drive_loop)?;
+        let motor_default_data = read(&manifest.drive_loop)?;
+        let mut engine_loop_data = BTreeMap::new();
+        if let Some(loops) = &manifest.engine_loops {
+            for (k, rel) in loops {
+                let kind = EngineKind::parse(k)?;
+                if let Some(data) = read(&Some(rel.clone()))? {
+                    engine_loop_data.insert(kind, data);
+                }
+            }
+        }
         let drift = read(&manifest.drift_loop)?;
         let boost = read(&manifest.boost)?;
         let checkpoint = read(&manifest.checkpoint)?;
@@ -164,8 +243,9 @@ impl SceneAudio {
                 return Ok(None);
             }
         };
-        let motor = motor
-            .map(|data| manager.play(data.loop_region(..).volume(Volume::Amplitude(0.11))))
+        let motor = motor_default_data
+            .as_ref()
+            .map(|data| manager.play(data.clone().loop_region(..).volume(Volume::Amplitude(0.11))))
             .transpose()
             .map_err(|error| error.to_string())?;
         let drift = drift
@@ -177,6 +257,11 @@ impl SceneAudio {
             primary,
             secondary,
             motor,
+            motor_default_data,
+            engine_loop_data,
+            engine_kind: EngineKind::V8,
+            engine_base_pitch: 1.0,
+            top_speed_mps: 46.0,
             drift,
             boost,
             checkpoint,
@@ -223,12 +308,50 @@ impl SceneAudio {
         }
     }
 
+    pub(super) fn set_top_speed(&mut self, top_speed_mps: f32) {
+        if top_speed_mps.is_finite() && top_speed_mps > 1.0 {
+            self.top_speed_mps = top_speed_mps;
+        }
+    }
+
+    pub(super) fn set_engine_profile(&mut self, kind: EngineKind, pitch: f32) -> Result<(), String> {
+        self.engine_kind = kind;
+        self.engine_base_pitch = pitch.clamp(0.5, 2.0);
+        if let Some(mut old) = self.motor.take() {
+            old.stop(Tween::default());
+        }
+        if let Some(data) = self
+            .engine_loop_data
+            .get(&kind)
+            .or(self.motor_default_data.as_ref())
+            .cloned()
+        {
+            let handle = self
+                .manager
+                .play(data.loop_region(..).volume(Volume::Amplitude(0.11)))
+                .map_err(|error| error.to_string())?;
+            self.motor = Some(handle);
+        }
+        Ok(())
+    }
+
     pub(super) fn drive_geared(&mut self, speed: f32, gear: u8, rpm_norm: f32) {
         if let Some(motor) = &mut self.motor {
-            let rpm = f64::from(rpm_norm.clamp(0.0, 1.0));
-            let gear_idx = f64::from(gear.clamp(1, 5).saturating_sub(1));
-            let rev = if speed.abs() < 0.3 { 0.0 } else { rpm };
-            let pitch = 0.78 + 1.05 * rev + 0.05 * gear_idx;
+            let pitch = engine_pitch(
+                self.engine_kind,
+                self.engine_base_pitch,
+                speed,
+                self.top_speed_mps,
+                gear,
+                rpm_norm,
+            );
+            let rev = if self.engine_kind == EngineKind::Ev {
+                f64::from((speed.abs() / self.top_speed_mps.max(1.0)).clamp(0.0, 1.0))
+            } else if speed.abs() < 0.3 {
+                0.0
+            } else {
+                f64::from(rpm_norm.clamp(0.0, 1.0))
+            };
             let vol = 0.08 + 0.14 * (0.35 + 0.65 * rev);
             motor.set_playback_rate(PlaybackRate::Factor(pitch), Tween::default());
             motor.set_volume(Volume::Amplitude(vol), Tween::default());
@@ -426,5 +549,31 @@ mod tests {
         let err = SceneAudio::load(&temp, &manifest).err().expect("reject traversal");
         assert!(err.contains("invalid local audio path"));
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn ev_pitch_is_continuous_and_monotonic_across_ice_shift_points() {
+        let mut prev = engine_pitch(EngineKind::Ev, 1.0, 0.0, 48.0, 1, 0.0);
+        for step in 1..=104 {
+            let speed = step as f32 * 0.5;
+            let (gear, rpm, _) = agp::physics3d::arcade_gear_curve_scaled(speed, 48.0);
+            let p = engine_pitch(EngineKind::Ev, 1.0, speed, 48.0, gear, rpm);
+            assert!(
+                p >= prev - 1e-9 && (p - prev) < 0.05,
+                "EV pitch discontinuity at speed={speed}: prev={prev}, p={p}"
+            );
+            prev = p;
+        }
+    }
+
+    #[test]
+    fn ice_pitch_drops_across_upshift_and_rejects_unknown_kind() {
+        let (g_hi, rpm_hi, _) = agp::physics3d::arcade_gear_curve_scaled(10.50, 46.0);
+        let (g_lo, rpm_lo, _) = agp::physics3d::arcade_gear_curve_scaled(10.65, 46.0);
+        assert_eq!((g_hi, g_lo), (1, 2));
+        let p_hi = engine_pitch(EngineKind::V12, 1.15, 10.50, 46.0, g_hi, rpm_hi);
+        let p_lo = engine_pitch(EngineKind::V12, 1.15, 10.65, 46.0, g_lo, rpm_lo);
+        assert!(p_lo < p_hi, "expected upshift pitch drop: {p_hi} -> {p_lo}");
+        assert!(EngineKind::parse("rotary").is_err());
     }
 }

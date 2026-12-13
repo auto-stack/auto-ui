@@ -6,11 +6,153 @@ use agp::gameplay3d::racing::{
     DriverStyle, GridConfig, OpponentView, ProgressTracker, RaceContext, RaceStandings, RaceTrack,
     SplitMix64, StandingEntry,
 };
+use agp::physics3d::VehicleHandling;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use super::audio::EngineKind;
+use super::overlay::assign_rival_cars;
 use super::rally::RallyManifest;
 use super::LightingEnvSession;
+
+/// Normalized 0..10 garage comparison bars for a playable vehicle.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub(super) struct CarRatings {
+    pub speed: f32,
+    pub accel: f32,
+    pub handling: f32,
+    pub braking: f32,
+}
+
+/// Optional per-car physics overrides merged onto `VehicleHandling::arcade_gt()`.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub(super) struct HandlingOverride {
+    pub cruise_speed: Option<f32>,
+    pub top_speed: Option<f32>,
+    pub boost_speed: Option<f32>,
+    pub aero_limit: Option<f32>,
+    pub accel_mult: Option<f32>,
+    pub brake_mult: Option<f32>,
+}
+
+impl HandlingOverride {
+    pub fn merge_arcade_gt(self) -> VehicleHandling {
+        let mut h = VehicleHandling::arcade_gt();
+        if let Some(v) = self.cruise_speed {
+            h.cruise_speed = v;
+        }
+        if let Some(v) = self.top_speed {
+            h.top_speed = v;
+        }
+        if let Some(v) = self.boost_speed {
+            h.boost_speed = v;
+        }
+        if let Some(v) = self.aero_limit {
+            h.aero_limit = v;
+        }
+        if let Some(v) = self.accel_mult {
+            h.accel_mult = v;
+        }
+        if let Some(v) = self.brake_mult {
+            h.brake_mult = v;
+        }
+        h
+    }
+}
+
+/// Engine loop & pitch configuration for a playable vehicle.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct CarAudioSpec {
+    pub engine: String,
+    pub pitch: f32,
+}
+
+/// Playable supercar roster entry deserialized from `game.json` top-level `cars[]`.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct CarEntry {
+    pub id: String,
+    pub name: String,
+    pub maker: String,
+    pub class: String,
+    pub model: String,
+    pub wheel: String,
+    pub color: [f32; 3],
+    #[allow(dead_code)] // Populated in game.json for Garage spec sheet (PLAN-213).
+    #[serde(default)]
+    pub stats: Value,
+    pub ratings: CarRatings,
+    #[serde(default)]
+    pub handling: Option<HandlingOverride>,
+    pub audio: CarAudioSpec,
+}
+
+impl CarEntry {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty()
+            || self.name.trim().is_empty()
+            || self.maker.trim().is_empty()
+            || self.class.trim().is_empty()
+        {
+            return Err(format!("car `{}` has empty metadata field", self.id));
+        }
+        if self
+            .color
+            .iter()
+            .any(|c| !c.is_finite() || !(0.0..=1.0).contains(c))
+        {
+            return Err(format!("car `{}` has out-of-range RGB color", self.id));
+        }
+        let ratings = [
+            self.ratings.speed,
+            self.ratings.accel,
+            self.ratings.handling,
+            self.ratings.braking,
+        ];
+        if ratings
+            .iter()
+            .any(|r| !r.is_finite() || !(0.0..=10.0).contains(r))
+        {
+            return Err(format!("car `{}` has out-of-range ratings", self.id));
+        }
+        self.merged_handling()?;
+        self.engine_kind()?;
+        Ok(())
+    }
+
+    pub fn merged_handling(&self) -> Result<VehicleHandling, String> {
+        let handling = self
+            .handling
+            .map_or_else(VehicleHandling::arcade_gt, HandlingOverride::merge_arcade_gt);
+        handling
+            .validate()
+            .map_err(|e| format!("car `{}` invalid handling: {e}", self.id))?;
+        Ok(handling)
+    }
+
+    pub fn engine_kind(&self) -> Result<EngineKind, String> {
+        EngineKind::parse(&self.audio.engine)
+            .map_err(|e| format!("car `{}` audio: {e}", self.id))
+    }
+
+    pub fn rival_performance(&self) -> CarPerformance {
+        let base_top = VehicleHandling::arcade_gt().top_speed.max(1.0);
+        let (top_raw, accel_raw) = match self.handling {
+            Some(ov) => (
+                ov.top_speed.unwrap_or(base_top),
+                ov.accel_mult.unwrap_or(1.0),
+            ),
+            None => (base_top, 1.0),
+        };
+        let top_scale = (top_raw / base_top).clamp(0.97, 1.03);
+        let accel_scale = accel_raw.clamp(0.97, 1.03);
+        CarPerformance {
+            top_speed: AI_CAR_PERFORMANCE.top_speed * top_scale,
+            accel: AI_CAR_PERFORMANCE.accel * accel_scale,
+            ..AI_CAR_PERFORMANCE
+        }
+    }
+}
 
 /// Staggered grid configuration deserialized from `game.json`.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -97,6 +239,7 @@ struct AiRacerState {
     driver_seed: u64,
     profile: DriverProfile,
     perf: CarPerformance,
+    profile_speeds: Vec<f32>,
     driver: AiDriver,
 }
 
@@ -105,7 +248,6 @@ struct AiRacerState {
 pub(super) struct RaceDirector {
     track: RaceTrack,
     line: Vec<f32>,
-    profile_speeds: Vec<f32>,
     field_size: usize,
     player_slot: usize,
     player_slot_s_signed: f32,
@@ -125,6 +267,7 @@ pub(super) struct RaceDirector {
     player_tracker: ProgressTracker,
     player_finished_time: Option<f32>,
     rivals: Vec<AiRacerState>,
+    rival_car_ids: Vec<String>,
     standings: Vec<StandingRow>,
     post_finish_wait: f32,
 }
@@ -138,10 +281,37 @@ const AI_CAR_PERFORMANCE: CarPerformance = CarPerformance {
     lat_accel: 11.5,
 };
 
+pub(super) fn effective_field_size(manifest: &RallyManifest) -> Option<usize> {
+    let max_field = 1 + manifest.rival_nodes.len();
+    if max_field < 2 {
+        return None;
+    }
+    Some(manifest.field_size.unwrap_or(max_field).clamp(2, max_field))
+}
+
+pub(super) fn assign_manifest_rival_cars(
+    manifest: &RallyManifest,
+    cars: &[CarEntry],
+    player_car_id: Option<&str>,
+    seed: u64,
+) -> Vec<String> {
+    if cars.is_empty() {
+        return Vec::new();
+    }
+    let Some(field_size) = effective_field_size(manifest) else {
+        return Vec::new();
+    };
+    let roster: Vec<String> = cars.iter().map(|c| c.id.clone()).collect();
+    let player = player_car_id.unwrap_or(roster[0].as_str());
+    assign_rival_cars(&roster, player, field_size - 1, seed)
+}
+
 impl RaceDirector {
     pub fn from_manifest(
         manifest: &RallyManifest,
         drivers: &[DriverEntry],
+        cars: &[CarEntry],
+        player_car_id: Option<&str>,
         seed: u64,
         grid_slot_override: Option<usize>,
         difficulty: Difficulty,
@@ -169,11 +339,7 @@ impl RaceDirector {
         let line = racing_line(&track, 1.5, 80);
         let profile_speeds = speed_profile(&track, &line, &perf);
 
-        let max_field = 1 + manifest.rival_nodes.len();
-        if max_field < 2 {
-            return None;
-        }
-        let field_size = manifest.field_size.unwrap_or(max_field).clamp(2, max_field);
+        let field_size = effective_field_size(manifest)?;
         let grid = manifest.grid.unwrap_or(GridManifest {
             anchor_s: 0.0,
             cfg: GridConfig::default(),
@@ -206,6 +372,8 @@ impl RaceDirector {
             .map(|(_, &(s, d))| (grid.anchor_s + s, d))
             .collect();
 
+        let assigned_cars = assign_manifest_rival_cars(manifest, cars, player_car_id, seed);
+
         let mut rivals = Vec::with_capacity(field_size - 1);
         for (k, node_name) in manifest
             .rival_nodes
@@ -215,10 +383,20 @@ impl RaceDirector {
         {
             let (slot_s_signed, slot_d) = rival_slots[k];
             let profile = roster[(k + (seed as usize)) % roster.len()].clone();
+            let car_id = assigned_cars.get(k).cloned();
+            let rival_perf = car_id
+                .as_deref()
+                .and_then(|cid| cars.iter().find(|c| c.id == cid))
+                .map_or(perf, CarEntry::rival_performance);
+            let rival_profile_speeds = if rival_perf == perf {
+                profile_speeds.clone()
+            } else {
+                speed_profile(&track, &line, &rival_perf)
+            };
             let driver_seed = seed ^ ((k as u64).wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let driver = AiDriver::new(
                 profile.clone(),
-                perf,
+                rival_perf,
                 slot_s_signed,
                 slot_d,
                 driver_seed,
@@ -238,7 +416,8 @@ impl RaceDirector {
                 slot_d,
                 driver_seed,
                 profile,
-                perf,
+                perf: rival_perf,
+                profile_speeds: rival_profile_speeds,
                 driver,
             });
         }
@@ -257,7 +436,6 @@ impl RaceDirector {
         let mut director = Self {
             track,
             line,
-            profile_speeds,
             field_size,
             player_slot,
             player_slot_s_signed,
@@ -277,6 +455,7 @@ impl RaceDirector {
             player_tracker: ProgressTracker::new(track_len, player_slot_s_signed),
             player_finished_time: None,
             rivals,
+            rival_car_ids: assigned_cars,
             standings: Vec::new(),
             post_finish_wait: 0.0,
         };
@@ -320,6 +499,10 @@ impl RaceDirector {
 
     pub fn difficulty(&self) -> Difficulty {
         self.difficulty
+    }
+
+    pub fn rival_cars(&self) -> &[String] {
+        &self.rival_car_ids
     }
 
     pub fn player_start_pose(&self) -> (Vec3, f32) {
@@ -432,11 +615,12 @@ impl RaceDirector {
                 } else {
                     0.0
                 };
-                let lap = self.rivals[i].driver.lap();
+                let r = &mut self.rivals[i];
+                let lap = r.driver.lap();
                 let ctx = RaceContext {
                     track: &self.track,
                     line: &self.line,
-                    profile_speeds: &self.profile_speeds,
+                    profile_speeds: &r.profile_speeds,
                     others: &others,
                     lap,
                     total_laps: self.total_laps,
@@ -444,7 +628,7 @@ impl RaceDirector {
                     difficulty: self.difficulty,
                     rubber,
                 };
-                self.rivals[i].driver.step(dt, &ctx);
+                r.driver.step(dt, &ctx);
             }
         }
         self.sync_poses_to_scene(scene);
@@ -617,8 +801,9 @@ mod tests {
     #[test]
     fn director_builds_from_synthetic_manifest() {
         let (mf, drivers) = synthetic_manifest();
-        let director = RaceDirector::from_manifest(&mf, &drivers, 7, None, Difficulty::Normal)
-            .expect("ai_rivals manifest must create RaceDirector");
+        let director =
+            RaceDirector::from_manifest(&mf, &drivers, &[], None, 7, None, Difficulty::Normal)
+                .expect("ai_rivals manifest must create RaceDirector");
         assert_eq!(director.field_size(), 6);
         assert_eq!(director.standings().len(), 6);
         let (pos, yaw) = director.player_start_pose();
@@ -628,13 +813,15 @@ mod tests {
     #[test]
     fn grid_slot_is_deterministic_for_seed_and_varies_across_seeds() {
         let (mf, drivers) = synthetic_manifest();
-        let d1 = RaceDirector::from_manifest(&mf, &drivers, 7, None, Difficulty::Normal).unwrap();
-        let d2 = RaceDirector::from_manifest(&mf, &drivers, 7, None, Difficulty::Normal).unwrap();
+        let d1 = RaceDirector::from_manifest(&mf, &drivers, &[], None, 7, None, Difficulty::Normal)
+            .unwrap();
+        let d2 = RaceDirector::from_manifest(&mf, &drivers, &[], None, 7, None, Difficulty::Normal)
+            .unwrap();
         assert_eq!(d1.player_slot(), d2.player_slot());
 
         let slots: std::collections::BTreeSet<usize> = (1..=8)
             .map(|seed| {
-                RaceDirector::from_manifest(&mf, &drivers, seed, None, Difficulty::Normal)
+                RaceDirector::from_manifest(&mf, &drivers, &[], None, seed, None, Difficulty::Normal)
                     .unwrap()
                     .player_slot()
             })
@@ -649,7 +836,8 @@ mod tests {
     fn standings_include_player_and_reflect_finish() {
         let (mf, drivers) = synthetic_manifest();
         let mut director =
-            RaceDirector::from_manifest(&mf, &drivers, 1, Some(5), Difficulty::Normal).unwrap();
+            RaceDirector::from_manifest(&mf, &drivers, &[], None, 1, Some(5), Difficulty::Normal)
+                .unwrap();
         assert_eq!(director.player_slot(), 5);
         director.observe_player_and_contacts(Vec3::new(0.0, 0.3, 4.0), 30.0, true, 41.25, &[]);
         assert_eq!(director.player_place(), 1);

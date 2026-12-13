@@ -1,12 +1,12 @@
 use agp::gameplay3d::racing::Difficulty;
 use agp::host::iced_surface::SurfaceElement;
-use agp::physics3d::arcade_gear_curve;
+use agp::physics3d::{arcade_gear_curve_scaled, VehicleHandling};
 use glam::{Vec2, Vec3};
 use iced::widget::{column, container, row, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 
-use super::audio::SceneAudio;
-use super::race::{DriverEntry, GridManifest, RaceDirector, TrackManifest};
+use super::audio::{EngineKind, SceneAudio};
+use super::race::{CarEntry, DriverEntry, GridManifest, RaceDirector, TrackManifest};
 use super::{
     hud_panel_style, HudState, LightingEnvSession, PhysicsInput, PlayStatus, SurfaceRuntime,
     VehicleTelemetry,
@@ -224,6 +224,13 @@ pub(super) struct RallyHudState {
     pub stage_difficulty: String,
     pub stage_index: usize,
     pub stage_count: usize,
+    pub car_id: Option<String>,
+    pub car_name: String,
+    pub engine_kind: EngineKind,
+    pub engine_pitch: f32,
+    pub top_speed_mps: f32,
+    pub handling: VehicleHandling,
+    pub rival_car_ids: Vec<String>,
     pub wall_hits: u32,
     pub respawns: u32,
 }
@@ -231,12 +238,14 @@ pub(super) struct RallyHudState {
 impl RallyHudState {
     #[cfg(test)]
     pub(super) fn from_manifest(manifest: Option<&RallyManifest>) -> Self {
-        Self::from_manifest_with_race(manifest, &[], 1, None, Difficulty::Normal)
+        Self::from_manifest_with_race(manifest, &[], &[], None, 1, None, Difficulty::Normal)
     }
 
     pub(super) fn from_manifest_with_race(
         manifest: Option<&RallyManifest>,
         drivers: &[DriverEntry],
+        cars: &[CarEntry],
+        selected_car: Option<&CarEntry>,
         seed: u64,
         grid_slot_override: Option<usize>,
         difficulty: Difficulty,
@@ -246,8 +255,26 @@ impl RallyHudState {
             .map(|m| Vec3::from_array(m.spawn_position))
             .unwrap_or_else(|| Vec3::new(0.0, 1.03, -12.0));
         let spawn_yaw = manifest.map_or(0.0, |m| m.spawn_yaw);
+        let handling = selected_car
+            .and_then(|c| c.merged_handling().ok())
+            .unwrap_or_else(VehicleHandling::arcade_gt);
+        let engine_kind = selected_car
+            .and_then(|c| c.engine_kind().ok())
+            .unwrap_or(EngineKind::V8);
+        let engine_pitch = selected_car.map_or(1.0, |c| c.audio.pitch);
+        let car_id = selected_car.map(|c| c.id.clone());
+        let car_name = selected_car.map(|c| c.name.clone()).unwrap_or_default();
+        let top_speed_mps = handling.top_speed;
         let director = manifest.and_then(|m| {
-            RaceDirector::from_manifest(m, drivers, seed, grid_slot_override, difficulty)
+            RaceDirector::from_manifest(
+                m,
+                drivers,
+                cars,
+                car_id.as_deref(),
+                seed,
+                grid_slot_override,
+                difficulty,
+            )
         });
         let waypoints: Vec<Vec3> = manifest
             .map(|m| m.waypoints.iter().copied().map(Vec3::from_array).collect())
@@ -288,6 +315,15 @@ impl RallyHudState {
             .as_ref()
             .map(|d| d.rival_colors())
             .unwrap_or_default();
+
+        let rival_car_ids = director
+            .as_ref()
+            .map(|d| d.rival_cars().to_vec())
+            .unwrap_or_else(|| {
+                manifest
+                    .map(|m| super::race::assign_manifest_rival_cars(m, cars, car_id.as_deref(), seed))
+                    .unwrap_or_default()
+            });
 
         let initial_place = director.as_ref().map_or(1, RaceDirector::player_place);
         Self {
@@ -340,6 +376,13 @@ impl RallyHudState {
             stage_difficulty: String::new(),
             stage_index: 0,
             stage_count: 1,
+            car_id,
+            car_name,
+            engine_kind,
+            engine_pitch,
+            top_speed_mps,
+            handling,
+            rival_car_ids,
             wall_hits: 0,
             respawns: 0,
         }
@@ -883,7 +926,8 @@ impl HudState {
                 let kmh = (tel.speed.abs() * 3.6).min(240.0);
                 rally.speed_kmh = kmh;
                 rally.peak_speed_kmh = rally.peak_speed_kmh.max(kmh);
-                let (gear, rpm_norm, _) = arcade_gear_curve(tel.speed.abs());
+                let (gear, rpm_norm, _) =
+                    arcade_gear_curve_scaled(tel.speed.abs(), rally.top_speed_mps);
                 rally.gear = gear;
                 rally.rpm_norm = rpm_norm;
                 rally.drift_peak = rally.drift_peak.max(tel.drift_ratio);
@@ -1002,27 +1046,36 @@ impl HudState {
                 rally.steer_sens.label(),
             )
         };
-        let top_left_card = container(
-            column![
-                text(header_label).size(13).color(cyan),
-                row![
-                    text(format!("POS {} / {total_racers}", ordinal_place(rally.place)))
-                        .size(22)
-                        .color(place_color),
-                    text(format!("LAP {} / {}", rally.lap.min(rally.total_laps), rally.total_laps))
-                        .size(20)
-                        .color(Color::WHITE),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-                text(sector_text)
-                    .size(12)
-                    .color(slate),
+        let mut card_rows: Vec<SurfaceElement<'a, String>> = vec![text(header_label).size(13).color(cyan).into()];
+        if !rally.car_name.is_empty() {
+            card_rows.push(
+                text(format!(
+                    "{} · {}",
+                    rally.car_name.to_uppercase(),
+                    rally.engine_kind.as_str().to_uppercase()
+                ))
+                .size(11)
+                .color(gold)
+                .into(),
+            );
+        }
+        card_rows.push(
+            row![
+                text(format!("POS {} / {total_racers}", ordinal_place(rally.place)))
+                    .size(22)
+                    .color(place_color),
+                text(format!("LAP {} / {}", rally.lap.min(rally.total_laps), rally.total_laps))
+                    .size(20)
+                    .color(Color::WHITE),
             ]
-            .spacing(3),
-        )
-        .padding([10, 16])
-        .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        card_rows.push(text(sector_text).size(12).color(slate).into());
+        let top_left_card = container(column(card_rows).spacing(3))
+            .padding([10, 16])
+            .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
 
         let top_left: SurfaceElement<'a, String> = if let Some(director) = &rally.director {
             let standings = director.standings();
@@ -1205,6 +1258,16 @@ impl HudState {
                     .size(34)
                     .color(gold)
                     .into(),
+            ];
+            if !rally.car_name.is_empty() {
+                body_items.push(
+                    text(format!("VEHICLE: {}", rally.car_name.to_uppercase()))
+                        .size(14)
+                        .color(emerald)
+                        .into(),
+                );
+            }
+            body_items.extend([
                 text(format!(
                     "TOTAL TIME {}    BEST LAP {best_label}",
                     format_race_time(rally.total_time)
@@ -1216,7 +1279,7 @@ impl HudState {
                     .size(14)
                     .color(slate)
                     .into(),
-            ];
+            ]);
             if let Some(director) = &rally.director {
                 let mut rows_col: Vec<SurfaceElement<'a, String>> = Vec::new();
                 for row_item in director.standings() {
