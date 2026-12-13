@@ -16,7 +16,11 @@ pub use inventory::{
     MachineInstance, RecipeIngredient,
 };
 pub use navmesh2d::{NavPolygon2d, NavTri2d, NavigationRegion2d, RvoAgent2d, RvoCrowd2d};
-pub use richtext_i18n::{parse_bbcode, I18nTable, RichTextEffect, RichTextLabelState, RichTextSpan};
+pub use richtext_i18n::{
+    layout_rich_text, parse_bbcode, I18nTable, InlineImgRef, PositionedInlineImg,
+    PositionedRichGlyph, RichTextEffect, RichTextLabelState, RichTextLayoutOutput, RichTextSpan,
+    UrlHitRect,
+};
 pub use world_sim::{
     check_warp, load_verified, save_atomic, DialogueChoice, DialogueEffect, DialogueNode,
     DialogueSession, DialogueTree, NpcAgent, NpcScheduleEntry, SaveV2Doc, SaveV2Payload, Season,

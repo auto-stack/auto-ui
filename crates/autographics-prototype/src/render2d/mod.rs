@@ -61,7 +61,7 @@ pub use skeleton2d::{
     TwoBoneIk2d,
 };
 pub use sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
-pub use text::{GlyphQuad, TextRenderer};
+pub use text::{DynamicTextRenderer, GlyphQuad, RichTextRenderStyle, TextRenderer};
 pub use tilemap_v2::{
     LayerPass, TileCellV2, TileLayerV2, TileMapV2, TileMapV2Camera, TileMapV2Entity,
     TileMapV2Renderer,
