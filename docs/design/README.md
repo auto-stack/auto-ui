@@ -1,5 +1,21 @@
 # auto-ui设计索引
 
+## AutoUI Charting 与数据可视化（2026-12-13）
+
+**Charting 成为 AutoUI 独立技术路线，从 v0.7 开始深入设计与实现。** 首个候选场景是 AutoMonitor 实时趋势与 AutoCharts 制图导出共用绘图计算。当前未立项，后续阶段按验证结果排期。
+
+[设计方向与职责](autoui/charting-design.md) · [v0.7 启动与候选路线图](autoui/charting-roadmap.md) · [现状、对标与抽测](autoui/charting-assessment.md)
+
+## AutoUI Diagram（2026-12-13）
+
+**Diagram** 的实施安排在 v0.7 开展，当前只保留[设计与 D2 对照实验](autoui/diagram-design.md)和[候选路线图](autoui/diagram-roadmap.md)。DG0 尚未立项。
+
+## AutoUI Flow 节点编排界面（2026-12-13）
+
+**Flow 暂归 AutoUI，v0.7 再讨论实现。** 沿用 CL-25 NodeGraphEditor，覆盖工作流、AI 视频生成和节点式 AI 管线。当前未立项，交付版本待定。
+
+[设计与职责](autoui/flow-design.md) · [v0.7 评审问题与候选路线图](autoui/flow-roadmap.md)
+
 ## AGE 后 M2 3D 增强战略与路线（2026-12-09，当前）
 
 AGE M2 已于 2026-12-06 正式签章交付（[age-m2-acceptance.md](../../../age-examples/docs/specs/auto-graphics/age-m2-acceptance.md)，`93b9f90e85720475bd47c7e15357167a1a49f321`）。后 M2 阶段 3D 能力强化确立为 **Three.js/WebGPU 能力与表达层 + AGE 轻量玩法骨架 + 双轨示例复刻**：
@@ -17,6 +33,8 @@ AGE M2 已于 2026-12-06 正式签章交付（[age-m2-acceptance.md](../../../ag
 | 设计 | 范围 |
 |---|---|
 | [AGE 后 M2 2D 能力增强与《风栖桃源》旗舰路线图](autographics/age-2d-enhancement-roadmap.md) | 2026-12-12 target-state r1（冻结 `D-2D-01..04`）：`GridProjection`（正交/等距）+ `TileSetV2`/`AutoTile`/`AutoBump` + 2.5D 高度跳跃/`rapier2d` + 2D 光影/纸娃娃/背包游戏系统 + `age-2d-studio`（含 AI 提示词动画生成）；Wave 2D-1A 先行立项（`PLAN-196` / `PLAN-054`） |
+| [AGE 2D Phase 2 Godot 4 2D 对标路线图](autographics/age-2d-godot-parity-roadmap.md) | 2026-12-13 target-state r1（冻结 `D-2D-05..08`，Wave 2D-5..W2D-10 已全量交付归档）：`SceneTree2D` + `Tween2D` + `AnimationPlayer2D`、`InputMap` + XInput、`LightOccluder2D` + 2D 法线光、`CanvasMaterial2D` (WGSL) + PostFX + GPU 粒子、`PlatformerBody2d` + `rapier2d` + `AudioEngine`、`Skeleton2d` + `NavigationRegion2d` + RVO2 + `age-2d-studio` 2.0 / PCK |
+| [AGE 2D Phase 3 Godot 4 2D 深度对齐架构设计](autographics/age-2d-phase3-godot-deep-parity-design.md) | 2026-12-13 target-state r1（冻结 `D-2D-09..13`；对标 `D:\github\godot` 源码级差距审计，规划 **W2D-11..W2D-15**）：统一 `CharacterBody2d` / `PhysicsArea2d`、动态 GPU 富文本字体图集、2D 合成图/`MultiMesh2D`/`CanvasGroup`、真实时音频 DSP/流式追踪、`AnimationTree`/`Path2D`/带洞 NavMesh 及工作台真交互与 `.pck` 挂载 |
 | [《风栖桃源》（WindRest Haven）设计基线](../../../age-examples/docs/design/games/windrest-haven.md) | 2D 旗舰载体（`games/windrest-haven/`），从 3/4 斜俯视村落展示演进为国风《星露谷物语》级完整 2D 游戏 |
 
 ## v0.6 AGE × AutoUI 生产融合、桌面合成与 WebGPU 跨仓路线（2026-12-10，当前）
@@ -41,7 +59,7 @@ AGE（Auto Graphics Engine；旧称AG/AutoGraphics）实验代码与实现计划
 
 | 专题 | 范围/状态 |
 |---|---|
-| [AutoUI 组件库扩展路线 strategy](autoui/component-library-extension-strategy.md) | r13，2026-12-02。137 ComboBox、138 FormField、139 正式图表包、140 MapView，四项参考图及后续图表顺序。 |
+| [AutoUI 组件库扩展路线 strategy](autoui/component-library-extension-strategy.md) | r19，2026-12-13。组件交付记录和专业组件候选。CL-25 关联 Flow 设计与路线图，CL-31 与 CL-32 的图表扩展接续 Charting 独立路线。 |
 | [AGE两阶段当前路线与ACE M2接洽](autographics/age-three-milestones-and-ace-m2.md) | 2026-11-09：原M2增强与M3融合合并M2，执行/二维/三维/生产融合四线并行规划；979 r5、980 r4、981 r7、UI058/AG023 r2；传统UI全支持与完整AGE语法为独立必需门，仍未实施。下方旧M3/M4文件名/日期快照为历史映射，当前口径以本路线为准 |
 | [两游戏Windows独立运行与二进制发行](autographics/games-windows-player-and-release.md) | UI072已交5fd25be8、10/10；AG028已归档11/11，原两游戏exe＋资源便携包已交。ACE/A2R新发行归981，不重做原游戏 |
 | [RQ完整功能与直接渲染一致性](autoui/renderqueue-complete-fidelity.md) / [子路线](autoui/renderqueue-refactoring-roadmap.md) | UI061–063及OS063草案r3；VM/Rust六格、三类Host、ACE/AGE；异步批量/复用/调度/隔离与direct性能对照，仅规划 |
