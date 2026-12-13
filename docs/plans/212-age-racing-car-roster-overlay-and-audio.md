@@ -19,3 +19,8 @@ sibling_plan: ../age-examples/docs/plans/070-age-racing-high-detail-cars-and-whe
   - `cargo test -p agp physics3d::vehicle` 与 `--bin age-3d-window` 全绿
   - 协同 `age-examples/PLAN-070`：9 台车逐台 `--car <id> --smoke-frames 30` 验证通过并视觉抽检，`avg_frame_ms < 16.6`，旧校验与 `verify_wave2_gate.py --controls` 全绿
 - [ ] **T5 (Review & Archive)**：独立复审、归档、合并清理。
+
+## 设计调整说明
+1. **局部场景资产上限 `MAX_SCENE_ASSETS = 32`**：在 `crates/autographics-auto-driver/src/authoring/assets.rs` 新增 `pub const MAX_SCENE_ASSETS: usize = 32;` 专用于 3D 已挂载场景 / `interaction-camera` / Wave2 / Wave3 去重 GLB 预算，并仅接入 `scene_asset.rs`、`lighting_env_scene.rs`、`lighting_env_scene/effects.rs` 与 `ac_asset.rs` 的 `Scene|Pbr|Clips|Wave2|Wave3` 分支；`MAX_ASSETS = 8`、`AssetProfile::Model`、作者器及 `public_sprite_frames.rs` 契约保持不变，`MAX_RAW_TOTAL = 32 MiB` 与 `MAX_GEOMETRY` 不变。
+2. **Blender 5.3 无头建模与共享硬点**：前端高精车型与轮毂资产由本地 Blender 5.3.1（`E:\soft\Blender 5.3\blender.exe`）按 `tools/rally/car_specs.py` 共享参数生成；统一 glTF 硬点（车头 `+Z`、车顶 `+Y`、轮毂 `(±0.88, -0.13, ±1.32)`、轮半径 `0.35`、胎半宽 `0.13`、地面 `y = -0.48`、车身长 `4.10–4.70` / `|x| <= 1.02` / 顶高 `<= 0.82` / 底高 `>= -0.42`），不改动车身/对手碰撞体与 `0.54` 车高偏移。
+3. **资源覆盖绑定方案与性能缩放**：每关 `resources.at` 声明 `racer`、`racer_wheel`、`rival_car_k`、`rival_wheel_k`（`k = 1..field_size-1`）、`coast_circuit`、`coast_scenery`（当前最多 22 个独立 GLB）；使用不透明深色玻璃、通用圆形徽标盘、卡钳随轮旋转；`coral_arrow` 保持 `VehicleHandling::arcade_gt()`，`RaceDirector` 将对手 `CarPerformance` 按车型比例夹紧在 `±3%`（`[0.97, 1.03]`）内。

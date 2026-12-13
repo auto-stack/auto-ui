@@ -55,6 +55,10 @@ auto-ui (引擎与宿主层)
 2. **资源路径覆盖（Resource Overlay）**：为支持 9 台玩家车与随机分配的对手涂装而不复制 `7 × 9` 份 `.at` 源码，在 `mount_session` 读取 `resources.at` 后，通过严格解析替换 `let <binding> = model3d.glb("<path>")` 路径并同步传给 AV / AC / A2R 三端管线。
 3. **无真实商标原则**：法拉利 LaFerrari、兰博基尼 Aventador SVJ、布加迪威龙、仰望 U9 Extreme、小米 SU7 Ultra 等车型采用原创致敬轮廓与通用圆形徽标盘，不含受保护商标矢量或文字。
 4. **物理限幅与宿主转向预设解耦**：`VehicleHandling::arcade_gt()`（`lat_accel = 30.0`、`steer_gain = 1.35`、`high_speed_steer_scale = 0.45` 及前轮运动学摆角限幅 `1.25×`）已在物理层限制高速侧向加速度与侧翻风险；因此宿主 `SteeringProfile` 对 `Low`/`Medium` 仅保留平滑起手斜坡与适度衰减（`Low`: `atten=0.55, floor=0.40`；`Medium`: `atten=0.45, floor=0.50`），避免与物理限幅双重叠加导致高速推头撞墙，`High` 保留历史值。
+5. **Blender 5.3 建模、共享硬点与 3D 场景资产预算（PLAN-212 / PLAN-070）**：
+   - 采用本地 Blender 5.3.1 无头建模替代纯 Python 放样，由纯数据文件 `tools/rally/car_specs.py` 统一驱动 Blender 与清单生成器。
+   - 新增 `MAX_SCENE_ASSETS = 32` 专用于 3D 已挂载场景 / `interaction-camera` / Wave2 / Wave3 去重 GLB 预算，保留 `MAX_ASSETS = 8` 约束作者器与旧资产门禁及 `MAX_RAW_TOTAL = 32 MiB`。
+   - 9 款车型统一底盘硬点（`+Z` 车头、`+Y` 车顶、轮毂 `(±0.88, -0.13, ±1.32)`、半径 `0.35`、地面 `-0.48`、车长 `4.10–4.70` / `|x| <= 1.02` / 顶 `<= 0.82` / 底 `>= -0.42`）、不透明深色座舱玻璃、无内饰、卡钳随轮毂旋转，并在每关 `resources.at` 使用 `racer`/`racer_wheel` 与 `rival_car_k`/`rival_wheel_k` 绑定；默认 `coral_arrow` 严格保留 `arcade_gt()`，AI 对手 `CarPerformance` 缩放夹紧在 `±3%`。
 
 ---
 
