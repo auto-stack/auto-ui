@@ -1,12 +1,12 @@
 ---
 plan_id: auto-ui/PLAN-068
-status: executing
+status: archived
 feature_name: Reader 原生异步路由状态、结果投影与系统无障碍收口
 author: [Codex]
 created_at: 2026-11-06
-updated_at: 2026-11-07
-plan_revision: 3
-current_step: 8
+updated_at: 2026-12-13
+plan_revision: 4
+current_step: 9
 total_steps: 9
 base_branch: master
 base_commit: 7ac0455bf4cd743248749e4bc4eb9d0aed657266
@@ -113,12 +113,13 @@ Rust AutoUI runtime/dialect/handler codegen、VM实例及parked续体、iced/win
 | T02 [x] | work | T00；T01可独立推进 | 真实系统可访问整链有界可行核查，冻结角色/事件/实例/失效/布局owner、可用库/feature与拒绝行为；不可行则具名设计阻挡，不先写虚假Spec | AC03/05 |
 | T03 [x] | work | T02 | 实现最小Windows provider/语义发布及真实系统树/焦点/操作V03；按需处理wry正文已有接缝，保原native表面合同 | AC03/05 |
 | T04 [x] | work | T01/T03 | 新tool从独立树实际构建，固定Reader消费V04及受影响V05；源/依赖前后不漂移，补Spec提案，work-owned全通过才execution_done | AC01～05 |
-| T05 | review | T04 | 同树独立终审，重放高风险原红/合法控制、真实产品与系统树；绑定reviewed_commit/当前revision | AC06 |
+| T05 [x] | review | T04 | 同树独立终审，重放高风险原红/合法控制、真实产品与系统树；绑定reviewed_commit/当前revision | AC06 |
 | T06 [x] | merge | T05 pass | 精确落地、冻结受影响并集与canonical核验、归档导航/计数；需要Lang变更则同门成对交付 | AC07 |
 | T07 [x] | merge | T06 |
 | T08 | work | 用户2026-11-07裁定：009诊断发现VM-mode MCP type_text值写臂静默未执行（handler解析ok但值不达VM状态，无CALL_HANDLER；press类正常）——修复值写臂+永久反例+消费门重跑 | AC09 | Reader009更新只读消费pin/工具并记录可用交接；原证据不动，guard clean后清本树/分支/自有scope，最终8/8 | AC08 |
+|    | **superseded** | | 2026-12-13：值写臂根因（`clear_first` 双派发）与永久反例由 [PLAN-069](069-vm-synthetic-input-value-write-and-route-commit-closure.md) 交付并归档（8/8），本 phase 不再单独施工；收据见 §9 | |
 
-当前3/8，T00/T01/T02已闭，T03进行中。T01真实View carrier红绿闭环已补：14路由/9系统机制/11旧路径均通过，旧读回与真实系统选区证据保留。批注对话须用新二进制继续，T03/04仍未完整通过，尚未终审/交付。
+当前9/9（2026-12-13 核对：T00～T07 已闭，T08 由 PLAN-069 接替后关闭）。以下为历史进度批注：当前3/8，T00/T01/T02已闭，T03进行中。T01真实View carrier红绿闭环已补：14路由/9系统机制/11旧路径均通过，旧读回与真实系统选区证据保留。批注对话须用新二进制继续，T03/04仍未完整通过，尚未终审/交付。
 
 ## 9. 复审记录
 
@@ -275,6 +276,11 @@ Rust AutoUI runtime/dialect/handler codegen、VM实例及parked续体、iced/win
 ### 2026-11-07 phase T08接入（用户裁定路由）：VM-mode MCP type_text值写臂修复
 
 - stage: new | plan_id: auto-ui/PLAN-068 | plan_revision: r3 | outcome: pass（phase接入） | 路由: 用户2026-11-07裁定"在reader 009用过的对应计划上直接加新phase修复"（对应本计划：缺陷域=本计划交付的runtime） | 变更: 重开archived→executing、r2→r3、新增T08/AC09（total 9步） | 缺陷包: READER-009 §9 2026-11-07 T-03单元3/诊断轮（VM-mode MCP type_text解析handler ok但值写静默不达VM状态；press类正常；四假设已排除——时序/缓存/runtime版本/Reader侧绑定） | next: work T08（新worktree于master tip，修复+永久反例+消费门重跑+phase评审→落地→009消费）。
+
+### 2026-12-13 · stage: archive · PLAN-068 r4 · outcome: superseded → archived · 跨仓簿记（auto-lang PLAN-1351）
+
+- **核对**：T08 要修的“VM-mode MCP `type_text` 值写臂静默不写值”由 [PLAN-069](069-vm-synthetic-input-value-write-and-route-commit-closure.md) 继承并取代（069 §0：“本计划继承并取代 PLAN-068 重开的 T08 phase……068/T08 phase 应由其所有者记 superseded 回执”）。根因为 `clear_first` 双派发，修复落在 `crates/auto-ui-runtime/src/ui/mcp_server.rs`（单次派发语义，回归用例 “PLAN-069 T-02（F2）”），069 已于 2026-11-08 归档 8/8。READER-009（r4 交付 ffde2bf）终轮记录 “F1/F2 typing/query 绑定实证（warm-query 193/193 稳定）”。该路径属于 auto-ui runtime 而非已退役的旧 VM，现役存在且已修复。
+- **处置**：T08 记 superseded（勾选并注明由 069 交付）；恢复被 r3 重开编辑覆盖掉的 T05 勾选（§9 已有 r2 终审 pass，reviewed_commit ca4c8acd）；状态 archived、9/9；`git mv` 回 `docs/plans/archived/`。未改动任何代码与原证据。
 
 ## 10. 待澄清事项
 

@@ -7,6 +7,7 @@ pub mod autobump;
 pub mod autotile;
 pub mod camera2d;
 pub mod lighting2d;
+pub mod lit_sprite2d;
 pub mod oblique2d;
 pub mod particles2d;
 pub mod projection;
@@ -26,7 +27,16 @@ pub use autobump::{
 };
 pub use autotile::{blob47_index, blob47_mask, cardinal_mask, dirty_neighborhood, solve_cell};
 pub use camera2d::Camera2d;
-pub use lighting2d::{evaluate_light_at, CanvasModulate, Lighting2dPass, PointLight2d};
+pub use lighting2d::{
+    evaluate_light_at, evaluate_light_with_shadows, ray_segment_occluded, shadow_visibility_at,
+    shadow_visibility_segments, CanvasModulate, DayNightCurve2D, DayNightKeyframe, DayNightSample,
+    LightBlendMode, LightOccluder2D, Lighting2dPass, OccluderCullMode, PointLight2d,
+    ShadowFilter2D, ShadowSegment2d,
+};
+pub use lit_sprite2d::{
+    evaluate_lit_surface, generate_normal_map_from_rgba, generate_specular_map_from_rgba,
+    LitSprite2dCmd, LitSprite2dPipeline,
+};
 pub use oblique2d::{
     Oblique2dRenderer, ObliqueFrame, ObliqueSprite, SpriteAnimClip, YSortedSprite,
 };

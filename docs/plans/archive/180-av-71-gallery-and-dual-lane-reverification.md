@@ -29,7 +29,7 @@ total_steps: 4
 
 ## 1. 目标
 
-在 [AutoOS PLAN-096](../../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（独立产品仓清理与 `auto-os-config` 后端收口）与 [AutoLang PLAN-1327](../../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)（A2R codegen / `record->A2xDyn` / AV 后端宿主原语）合入后，用同一对锁定指纹的二进制跑通 [PLAN-155](../155-av-startup-screenshot-audit.md) 的 **71/71** AV 启动实窗截图全矩阵（40 demos + 29 apps + 2 host-galleries），交付逐项对照 PLAN-155/PLAN-159 的前后视觉对比画廊，并同步对照双轨结果交接 [AutoLang PLAN-1324](../../../../auto-lang/docs/plans/archive/1324-m2-windows-app-acceptance.md)。
+在 [AutoOS PLAN-096](../../../../auto-os/docs/plans/archive/096-os-apps-source-cleanup-and-config-backend.md)（独立产品仓清理与 `auto-os-config` 后端收口）与 [AutoLang PLAN-1327](../../../../auto-lang/docs/plans/archive/1327-a2r-codegen-record-pack-and-av-backend-builtins.md)（A2R codegen / `record->A2xDyn` / AV 后端宿主原语）合入后，用同一对锁定指纹的二进制跑通 [PLAN-155](155-av-startup-screenshot-audit.md) 的 **71/71** AV 启动实窗截图全矩阵（40 demos + 29 apps + 2 host-galleries），交付逐项对照 PLAN-155/PLAN-159 的前后视觉对比画廊，并同步对照双轨结果交接 [AutoLang PLAN-1324](../../../../auto-lang/docs/plans/archive/1324-m2-windows-app-acceptance.md)。
 
 ## 2. 架构方案
 
@@ -41,7 +41,7 @@ total_steps: 4
 ## 3. 需求分析与背景调查
 
 - **基线参照**：
-  - [PLAN-155](../155-av-startup-screenshot-audit.md)（基线）：36 / 71 出窗（Demo 20/40、App 15/29、Host Gallery 1/2）。
+  - [PLAN-155](155-av-startup-screenshot-audit.md)（基线）：36 / 71 出窗（Demo 20/40、App 15/29、Host Gallery 1/2）。
   - [PLAN-159](../archived/159-av-full-matrix-reverification-and-diff.md)：67 / 71 出窗（Demo 39/40、App 27/29、Host Gallery 1/2）。
   - [PLAN-172](../archived/172-av-backend-and-40-demos-closure.md)：Demo 40/40 SHOT + `widgets-gallery` SHOT（页面内容提示 `app::index: module is missing`）；`app/os-config` 因 `auto-os-config-back` 仅注册 17/54 端点与旧 VM 语法而报 404，已明文转出。
 - **号段勘误**：`auto-ui` `docs/plans/archive/173-age-3d-window-smooth-steering-and-multi-obstacles.md` 与 `174` 已归档，`175–179` 为 AGE Wave 2 与原生输入计划；故本计划以 `180` 正式立项并在 `docs/plans/README.md` 回链替代旧占位号 `PLAN-173`。
@@ -50,7 +50,7 @@ total_steps: 4
 
 - **T-01（候选冻结与基线核对）**：待 `PLAN-096` 与 `PLAN-1327`（及适用的 `PLAN-1328`）合入后，构建并锁定同一组 `--release` / candidate 工具链（`auto.exe`、`auto-ui-tool.exe`、`ui-desktop.exe`），记录各仓提交 SHA、gitlink 及二进制 SHA-256。
 - **T-02（`host-gallery` 剩余 2 项收口）**：排查并打通 `host-gallery/widgets-gallery` 内容区 `app::index: module is missing` 与 `host-gallery/ui-gallery` 多示例根装配，确保 2/2 host-gallery 正常渲染。
-- **T-03（71/71 AV 全量运行与双轨对照）**：按 [PLAN-155](../155-av-startup-screenshot-audit.md) 矩阵逐项运行 `auto run -r av`（40 demos + 29 apps + 2 host-galleries），保存首屏 PNG、stdout/stderr 日志与 `results.json`/`results.csv`；同时用同一候选跑通 `auto-os` 28 应用 A2R 审计对账。
+- **T-03（71/71 AV 全量运行与双轨对照）**：按 [PLAN-155](155-av-startup-screenshot-audit.md) 矩阵逐项运行 `auto run -r av`（40 demos + 29 apps + 2 host-galleries），保存首屏 PNG、stdout/stderr 日志与 `results.json`/`results.csv`；同时用同一候选跑通 `auto-os` 28 应用 A2R 审计对账。
 - **T-04（71/71 前后对比画廊与交接）**：生成 `D:/autostack/plan-artifacts/plan-180/auto-ui/index.html` 与 `report.md`（与 PLAN-155 / PLAN-159 逐项对比截图、视觉状态与首屏耗时），逐张核验（重点包含 `os-config`、`025-sys-monitor`、`031-paint`、`auto-get`、`012-clock`、`jade-edit` 等此前首屏异常或失败项），向 `PLAN-1324` 提交双轨收据后归档。
 
 ## 5. 测试设计

@@ -60,7 +60,7 @@
 
 | 计划 | 主题 | 状态 |
 |---|---|---|
-| [PLAN-155](155-av-startup-screenshot-audit.md) | AutoUI 示例与 AutoOS 应用 AV 启动截图审计 | execution_done |
+| [PLAN-155](archive/155-av-startup-screenshot-audit.md) | AutoUI 示例与 AutoOS 应用 AV 启动截图审计 | archived |
 | [PLAN-156](archived/156-av-framework-rendering-and-runtime-fixes.md) | AV 框架渲染与运行时共性问题修复 | archived |
 | [PLAN-157](archived/157-av-cli-backend-unblock-and-rust-api-apps.md) | AV CLI 后端放行与 api=rust 应用适配 | archived |
 | [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
