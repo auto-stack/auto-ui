@@ -267,3 +267,10 @@ fn normal_map_mip_chain_and_npot_textures_render_cleanly() {
         assert!(p[0] > 40 && p[1] > 30, "NPOT mipmapped PBR cube must render lit surface cleanly: {p:?}");
     }
 }
+
+#[test]
+fn plan227_material_image_clone_is_zero_copy_arc() {
+    let img = MaterialImage::admit(4, 4, vec![128; 4 * 4 * 4], true).unwrap();
+    let cloned = img.clone();
+    assert!(std::sync::Arc::ptr_eq(&img.rgba, &cloned.rgba));
+}
