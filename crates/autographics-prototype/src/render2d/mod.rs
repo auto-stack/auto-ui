@@ -7,6 +7,7 @@ pub mod autobump;
 pub mod autotile;
 pub mod camera2d;
 pub mod canvas_material2d;
+pub mod compositor2d;
 pub mod gpu_particles2d;
 pub mod lighting2d;
 pub mod lit_sprite2d;
@@ -15,6 +16,7 @@ pub mod particles2d;
 pub mod postfx2d;
 pub mod primitives2d;
 pub mod projection;
+pub mod sdf2d;
 pub mod skeleton2d;
 pub mod sprite_fx;
 pub mod text;
@@ -35,13 +37,18 @@ pub use camera2d::Camera2d;
 pub use canvas_material2d::{
     CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
 };
+pub use compositor2d::{
+    sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig, CanvasGroup2dPass, CanvasLayer2d,
+    MultiMesh2dInstance, MultiMesh2dPipeline, MAX_MULTIMESH_2D_INSTANCES,
+};
 pub use gpu_particles2d::{GpuParticlePreset, GpuParticles2dConfig, GpuParticles2dSystem};
 pub use lighting2d::{
     evaluate_light_at, evaluate_light_with_shadows, ray_segment_occluded, shadow_visibility_at,
     shadow_visibility_segments, CanvasModulate, DayNightCurve2D, DayNightKeyframe, DayNightSample,
-    LightBlendMode, LightOccluder2D, Lighting2dPass, OccluderCullMode, PointLight2d,
-    ShadowFilter2D, ShadowSegment2d,
+    DirectionalLight2D, LightBlendMode, LightOccluder2D, Lighting2dPass, OccluderCullMode,
+    PointLight2d, ShadowFilter2D, ShadowSegment2d,
 };
+pub use sdf2d::{evaluate_sdf_cpu, GpuSdf2dPass};
 pub use lit_sprite2d::{
     evaluate_lit_surface, generate_normal_map_from_rgba, generate_specular_map_from_rgba,
     LitSprite2dCmd, LitSprite2dPipeline,

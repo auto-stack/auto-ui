@@ -18,6 +18,7 @@ pub enum CanvasMaterialPreset {
     OutlineGlow,
     WaterRipple,
     HologramShimmer,
+    ScreenRefraction,
 }
 
 /// Source selector for a [`CanvasMaterial2D`] pipeline.
@@ -113,6 +114,25 @@ impl CanvasMaterialPreset {
     let rgb = mix(base.rgb, holo_col.rgb * (0.65 + 0.55 * base.rgb), 0.65) * scan;
     return vec4<f32>(rgb, base.a * holo_col.a);
 "#,
+            Self::ScreenRefraction => r#"
+    let base = textureSampleLevel(diffuse_tex, mat_sampler, in.uv, 0.0) * in.color;
+    if base.a < 0.02 {
+        discard;
+    }
+    let amp = select(in.p0.x, 0.035, in.p0.x <= 0.0);
+    let freq = select(in.p0.y, 18.0, in.p0.y <= 0.0);
+    let spd = select(in.p0.z, 3.2, in.p0.z <= 0.0);
+    let tint = select(in.p1, vec4<f32>(0.62, 0.90, 1.0, 0.28), in.p1.a <= 0.001);
+    let wave = vec2<f32>(
+        sin(in.uv_local.y * freq + in.time * spd),
+        cos(in.uv_local.x * freq * 0.8 - in.time * spd * 1.1)
+    ) * amp;
+    let suv = clamp(in.screen_uv + wave, vec2<f32>(0.002), vec2<f32>(0.998));
+    let bg = textureSampleLevel(screen_tex, mat_sampler, suv, 0.0).rgb;
+    let edge = smoothstep(0.32, 0.50, length(in.uv_local - vec2<f32>(0.5)));
+    let refracted = mix(bg, tint.rgb, clamp(tint.a + edge * 0.22, 0.0, 0.85));
+    return vec4<f32>(clamp(refracted, vec3<f32>(0.0), vec3<f32>(1.0)), base.a);
+"#,
         }
     }
 }
@@ -202,6 +222,7 @@ struct VsOut {
 struct CanvasFragIn {
     uv: vec2<f32>,
     uv_local: vec2<f32>,
+    screen_uv: vec2<f32>,
     color: vec4<f32>,
     world_pos: vec2<f32>,
     time: f32,
@@ -253,6 +274,8 @@ fn fs_main(vs: VsOut) -> @location(0) vec4<f32> {
     var fin: CanvasFragIn;
     fin.uv = vs.uv;
     fin.uv_local = vs.uv_local;
+    let sdims = max(vec2<f32>(textureDimensions(screen_tex)), vec2<f32>(1.0));
+    fin.screen_uv = vs.position.xy / sdims;
     fin.color = vs.color;
     fin.world_pos = vs.world_pos;
     fin.time = uniforms.time_vp.x;

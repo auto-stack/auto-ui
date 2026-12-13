@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::sdf2d::GpuSdf2dPass;
 use crate::renderer::{error::RendererError, GpuDevice};
 
 pub const MAX_GPU_PARTICLES_2D: u32 = 16384;
@@ -39,6 +40,15 @@ pub struct GpuParticles2dConfig {
     pub seed: u32,
     /// `0` = soft disc, `1` = petal, `2` = diamond spark, `3` = snowflake
     pub shape: u32,
+    pub flipbook_cols: u32,
+    pub flipbook_rows: u32,
+    pub flipbook_fps: f32,
+    pub trail_length: f32,
+    pub collision_enabled: bool,
+    pub collision_bounce: f32,
+    pub collision_friction: f32,
+    pub floor_y: Option<f32>,
+    pub sub_emitter_burst: bool,
 }
 
 impl Default for GpuParticles2dConfig {
@@ -55,92 +65,38 @@ impl GpuParticles2dConfig {
         count: u32,
     ) -> Self {
         let count = count.clamp(1, MAX_GPU_PARTICLES_2D);
+        let mk = |vel_min, vel_max, gravity, wind, turbulence, lifetime_range, size_range, color_start, color_end, additive, seed, shape| Self {
+            count,
+            origin,
+            box_extents,
+            vel_min,
+            vel_max,
+            gravity,
+            wind,
+            turbulence,
+            lifetime_range,
+            size_range,
+            color_start,
+            color_end,
+            additive,
+            seed,
+            shape,
+            flipbook_cols: 1,
+            flipbook_rows: 1,
+            flipbook_fps: 0.0,
+            trail_length: 0.0,
+            collision_enabled: false,
+            collision_bounce: 0.65,
+            collision_friction: 0.15,
+            floor_y: None,
+            sub_emitter_burst: false,
+        };
         match preset {
-            GpuParticlePreset::SpringPetals => Self {
-                count,
-                origin,
-                box_extents,
-                vel_min: [0.4, 0.6],
-                vel_max: [1.6, 1.9],
-                gravity: [0.0, 0.08],
-                wind: [0.65, 0.0],
-                turbulence: 1.1,
-                lifetime_range: [2.2, 4.6],
-                size_range: [0.08, 0.16],
-                color_start: [1.0, 0.72, 0.84, 0.92],
-                color_end: [1.0, 0.88, 0.94, 0.0],
-                additive: false,
-                seed: 0x51A7,
-                shape: 1,
-            },
-            GpuParticlePreset::SummerFireflies => Self {
-                count,
-                origin,
-                box_extents,
-                vel_min: [-0.45, -0.45],
-                vel_max: [0.45, 0.45],
-                gravity: [0.0, -0.05],
-                wind: [0.1, -0.05],
-                turbulence: 1.6,
-                lifetime_range: [1.8, 3.8],
-                size_range: [0.09, 0.19],
-                color_start: [0.78, 1.0, 0.36, 0.95],
-                color_end: [1.0, 0.94, 0.45, 0.0],
-                additive: true,
-                seed: 0xF1AE,
-                shape: 0,
-            },
-            GpuParticlePreset::AutumnLeaves => Self {
-                count,
-                origin,
-                box_extents,
-                vel_min: [-0.6, 0.9],
-                vel_max: [1.2, 2.2],
-                gravity: [0.0, 0.18],
-                wind: [0.85, 0.0],
-                turbulence: 1.4,
-                lifetime_range: [2.0, 4.2],
-                size_range: [0.10, 0.18],
-                color_start: [0.96, 0.52, 0.18, 0.95],
-                color_end: [0.76, 0.24, 0.12, 0.0],
-                additive: false,
-                seed: 0xAEAF,
-                shape: 1,
-            },
-            GpuParticlePreset::WinterSnow => Self {
-                count,
-                origin,
-                box_extents,
-                vel_min: [-0.5, 1.4],
-                vel_max: [0.5, 2.8],
-                gravity: [0.0, 0.12],
-                wind: [0.25, 0.0],
-                turbulence: 0.9,
-                lifetime_range: [2.0, 4.0],
-                size_range: [0.06, 0.14],
-                color_start: [0.95, 0.98, 1.0, 0.95],
-                color_end: [0.82, 0.92, 1.0, 0.0],
-                additive: false,
-                seed: 0x50FE,
-                shape: 3,
-            },
-            GpuParticlePreset::ArcaneSparks => Self {
-                count,
-                origin,
-                box_extents,
-                vel_min: [-1.4, -1.8],
-                vel_max: [1.4, 0.6],
-                gravity: [0.0, -0.35],
-                wind: [0.0, 0.0],
-                turbulence: 2.0,
-                lifetime_range: [0.9, 2.1],
-                size_range: [0.08, 0.18],
-                color_start: [0.42, 0.92, 1.0, 1.0],
-                color_end: [0.68, 0.45, 1.0, 0.0],
-                additive: true,
-                seed: 0xA4CA,
-                shape: 2,
-            },
+            GpuParticlePreset::SpringPetals => mk([0.4, 0.6], [1.6, 1.9], [0.0, 0.08], [0.65, 0.0], 1.1, [2.2, 4.6], [0.08, 0.16], [1.0, 0.72, 0.84, 0.92], [1.0, 0.88, 0.94, 0.0], false, 0x51A7, 1),
+            GpuParticlePreset::SummerFireflies => mk([-0.45, -0.45], [0.45, 0.45], [0.0, -0.05], [0.1, -0.05], 1.6, [1.8, 3.8], [0.09, 0.19], [0.78, 1.0, 0.36, 0.95], [1.0, 0.94, 0.45, 0.0], true, 0xF1AE, 0),
+            GpuParticlePreset::AutumnLeaves => mk([-0.6, 0.9], [1.2, 2.2], [0.0, 0.18], [0.85, 0.0], 1.4, [2.0, 4.2], [0.10, 0.18], [0.96, 0.52, 0.18, 0.95], [0.76, 0.24, 0.12, 0.0], false, 0xAEAF, 1),
+            GpuParticlePreset::WinterSnow => mk([-0.5, 1.4], [0.5, 2.8], [0.0, 0.12], [0.25, 0.0], 0.9, [2.0, 4.0], [0.06, 0.14], [0.95, 0.98, 1.0, 0.95], [0.82, 0.92, 1.0, 0.0], false, 0x50FE, 3),
+            GpuParticlePreset::ArcaneSparks => mk([-1.4, -1.8], [1.4, 0.6], [0.0, -0.35], [0.0, 0.0], 2.0, [0.9, 2.1], [0.08, 0.18], [0.42, 0.92, 1.0, 1.0], [0.68, 0.45, 1.0, 0.0], true, 0xA4CA, 2),
         }
     }
 }
@@ -154,7 +110,10 @@ struct SimUniforms {
     col_start: vec4<f32>,
     col_end: vec4<f32>,
     step_cfg: vec4<f32>,      // dt, turb, time_sec, count_f32
-    u_cfg: vec4<u32>,         // count, seed, shape, 0
+    u_cfg: vec4<u32>,         // count, seed, shape, sdf_grid
+    sdf_bounds: vec4<f32>,    // x0, y0, inv_w, inv_h
+    phys_cfg: vec4<f32>,      // bounce, friction, floor_y, trail_len
+    u_cfg2: vec4<u32>,        // collision_flags (bit0=coll,bit1=sub), cols, rows, has_floor
 };
 
 struct Particle {
@@ -169,6 +128,9 @@ var<uniform> sim: SimUniforms;
 
 @group(0) @binding(1)
 var<storage, read_write> particles: array<Particle>;
+
+@group(0) @binding(2)
+var sdf_tex: texture_2d<f32>;
 
 fn hash_u32(x: u32) -> u32 {
     var v = x * 747796405u + 2891336453u;
@@ -200,7 +162,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let rl = rand01(idx, 5u);
         let rs = rand01(idx, 6u);
         let max_l = mix(sim.life_size.x, sim.life_size.y, rl);
-        // Stagger initial spawn phase slightly if never initialized
         let init_age = select(0.0, rl * max_l * 0.9, p.life_size.y <= 0.001);
         p.pos_vel = vec4<f32>(
             sim.origin_box.x + rx * sim.origin_box.z,
@@ -220,6 +181,39 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         p.pos_vel.x += (p.pos_vel.z + sim.forces.z) * dt;
         p.pos_vel.y += (p.pos_vel.w + sim.forces.w) * dt;
         p.life_size.w += dt * (1.2 + turb * 0.5);
+
+        if (sim.u_cfg2.x & 1u) != 0u {
+            var bounced = false;
+            if sim.u_cfg2.w == 1u && p.pos_vel.y >= sim.phys_cfg.z && p.pos_vel.w > 0.0 {
+                p.pos_vel.y = sim.phys_cfg.z - 0.01;
+                p.pos_vel.w = -abs(p.pos_vel.w) * sim.phys_cfg.x;
+                p.pos_vel.z *= (1.0 - sim.phys_cfg.y);
+                bounced = true;
+            }
+            if sim.u_cfg.w > 1u {
+                let u = clamp((p.pos_vel.x - sim.sdf_bounds.x) * sim.sdf_bounds.z, 0.0, 0.999);
+                let v = clamp((p.pos_vel.y - sim.sdf_bounds.y) * sim.sdf_bounds.w, 0.0, 0.999);
+                let tx = i32(u * f32(sim.u_cfg.w));
+                let ty = i32(v * f32(sim.u_cfg.w));
+                let sample_sdf = textureLoad(sdf_tex, vec2<i32>(tx, ty), 0);
+                if sample_sdf.w > 0.5 && sample_sdf.x < p.life_size.z * 1.4 {
+                    let n = normalize(sample_sdf.yz + vec2<f32>(1e-5, -1e-5));
+                    let vn = dot(p.pos_vel.zw, n);
+                    if vn < 0.0 {
+                        let refl = p.pos_vel.zw - (1.0 + sim.phys_cfg.x) * vn * n;
+                        p.pos_vel.z = refl.x * (1.0 - sim.phys_cfg.y);
+                        p.pos_vel.w = refl.y * (1.0 - sim.phys_cfg.y);
+                        p.pos_vel.x += n.x * (p.life_size.z * 1.4 - sample_sdf.x + 0.02);
+                        p.pos_vel.y += n.y * (p.life_size.z * 1.4 - sample_sdf.x + 0.02);
+                        bounced = true;
+                    }
+                }
+            }
+            if bounced && (sim.u_cfg2.x & 2u) != 0u {
+                p.col_start = vec4<f32>(1.0, 0.92, 0.55, 1.0);
+                p.life_size.z *= 1.15;
+            }
+        }
     }
 
     particles[idx] = p;
@@ -229,7 +223,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 const GPU_PARTICLES_RENDER_SHADER: &str = r#"
 struct RenderUniforms {
     camera: mat4x4<f32>,
-    cfg_u32: vec4<u32>, // shape, 0, 0, 0
+    cfg_u32: vec4<u32>, // shape, cols, rows, 0
+    cfg_f32: vec4<f32>, // trail_length, flipbook_fps, time_sec, 0
 };
 
 struct Particle {
@@ -259,11 +254,19 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         f32((vi << 1u) & 2u) - 1.0,
         f32(vi & 2u) - 1.0,
     );
-    let ang = p.life_size.w;
-    let c = cos(ang);
-    let s = sin(ang);
-    let r = vec2<f32>(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * p.life_size.z;
-    let world = p.pos_vel.xy + r;
+    var world = p.pos_vel.xy;
+    if uniforms.cfg_f32.x > 0.001 && length(p.pos_vel.zw) > 0.05 {
+        let dir = normalize(p.pos_vel.zw);
+        let perp = vec2<f32>(-dir.y, dir.x);
+        let streak = length(p.pos_vel.zw) * uniforms.cfg_f32.x;
+        world = p.pos_vel.xy + dir * (corner.x * (p.life_size.z + streak * 0.5)) + perp * (corner.y * p.life_size.z);
+    } else {
+        let ang = p.life_size.w;
+        let c = cos(ang);
+        let s = sin(ang);
+        let r = vec2<f32>(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * p.life_size.z;
+        world = p.pos_vel.xy + r;
+    }
     let age_t = clamp(p.life_size.x / max(p.life_size.y, 0.001), 0.0, 1.0);
     let col = mix(p.col_start, p.col_end, age_t);
 
@@ -271,7 +274,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.position = uniforms.camera * vec4<f32>(world, 0.0, 1.0);
     out.local = corner;
     out.color = col;
-    out.angle = ang;
+    out.angle = p.life_size.w;
     return out;
 }
 
@@ -313,6 +316,8 @@ pub struct GpuParticles2dSystem {
     sim_buf: wgpu::Buffer,
     render_buf: wgpu::Buffer,
     particle_buf: wgpu::Buffer,
+    compute_bgl: wgpu::BindGroupLayout,
+    _dummy_sdf_tex: wgpu::Texture,
     compute_bg: wgpu::BindGroup,
     render_bg: wgpu::BindGroup,
     pub config: GpuParticles2dConfig,
@@ -340,13 +345,13 @@ impl GpuParticles2dSystem {
 
         let sim_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp gpu_particles2d sim_u"),
-            size: 128,
+            size: 192,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let render_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp gpu_particles2d ren_u"),
-            size: 80,
+            size: 96,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -356,6 +361,45 @@ impl GpuParticles2dSystem {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        let dummy_sdf_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agp gpu_particles2d dummy sdf"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut init_px = [0u8; 16];
+        for (i, f) in [999.0f32, 0.0, -1.0, 0.0].iter().enumerate() {
+            init_px[i * 4..i * 4 + 4].copy_from_slice(&f.to_ne_bytes());
+        }
+        gpu.queue().write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &dummy_sdf_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &init_px,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let dummy_sdf_view = dummy_sdf_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let compute_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agp gpu_particles2d compute bgl"),
@@ -380,6 +424,16 @@ impl GpuParticles2dSystem {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let compute_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -393,6 +447,10 @@ impl GpuParticles2dSystem {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: particle_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&dummy_sdf_view),
                 },
             ],
         });
@@ -515,6 +573,8 @@ impl GpuParticles2dSystem {
             sim_buf,
             render_buf,
             particle_buf,
+            compute_bgl,
+            _dummy_sdf_tex: dummy_sdf_tex,
             compute_bg,
             render_bg,
             config: cfg,
@@ -534,9 +594,21 @@ impl GpuParticles2dSystem {
     }
 
     pub fn step(&mut self, gpu: &GpuDevice, dt: f32) {
+        self.step_with_sdf(gpu, dt, None);
+    }
+
+    /// Advances compute particle simulation by `dt`, colliding and bouncing against `sdf`
+    /// (plus optional `floor_y`) when `config.collision_enabled` is true.
+    pub fn step_with_sdf(&mut self, gpu: &GpuDevice, dt: f32, sdf: Option<&GpuSdf2dPass>) {
         self.elapsed_sec += dt.max(0.0);
         let count = self.active_count();
         let cfg = &self.config;
+        let (sdf_grid, sdf_bounds) = if let Some(s) = sdf {
+            let b = s.world_bounds();
+            (s.grid_size(), [b[0], b[1], 1.0 / b[2].max(1e-4), 1.0 / b[3].max(1e-4)])
+        } else {
+            (0u32, [0.0, 0.0, 1.0, 1.0])
+        };
         let floats = [
             cfg.origin[0],
             cfg.origin[1],
@@ -567,14 +639,57 @@ impl GpuParticles2dSystem {
             self.elapsed_sec,
             count as f32,
         ];
-        let mut sbytes = Vec::with_capacity(128);
+        let mut sbytes = Vec::with_capacity(192);
         for f in floats {
             sbytes.extend_from_slice(&f.to_ne_bytes());
         }
-        for u in [count, cfg.seed, cfg.shape, 0u32] {
+        for u in [count, cfg.seed, cfg.shape, sdf_grid] {
+            sbytes.extend_from_slice(&u.to_ne_bytes());
+        }
+        for f in sdf_bounds {
+            sbytes.extend_from_slice(&f.to_ne_bytes());
+        }
+        for f in [
+            cfg.collision_bounce.clamp(0.0, 1.2),
+            cfg.collision_friction.clamp(0.0, 1.0),
+            cfg.floor_y.unwrap_or(0.0),
+            cfg.trail_length.max(0.0),
+        ] {
+            sbytes.extend_from_slice(&f.to_ne_bytes());
+        }
+        let coll_flags = u32::from(cfg.collision_enabled) | (u32::from(cfg.sub_emitter_burst) << 1);
+        let has_floor = u32::from(cfg.floor_y.is_some());
+        for u in [
+            coll_flags,
+            cfg.flipbook_cols.max(1),
+            cfg.flipbook_rows.max(1),
+            has_floor,
+        ] {
             sbytes.extend_from_slice(&u.to_ne_bytes());
         }
         gpu.queue().write_buffer(&self.sim_buf, 0, &sbytes);
+
+        let dynamic_bg = sdf.map(|s| {
+            gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("agp gpu_particles2d sdf bg"),
+                layout: &self.compute_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.sim_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.particle_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(s.sdf_view()),
+                    },
+                ],
+            })
+        });
+        let bg = dynamic_bg.as_ref().unwrap_or(&self.compute_bg);
 
         let wg = count.div_ceil(64);
         let mut enc = gpu
@@ -588,7 +703,7 @@ impl GpuParticles2dSystem {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.compute_pipeline);
-            pass.set_bind_group(0, &self.compute_bg, &[]);
+            pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(wg, 1, 1);
         }
         gpu.queue().submit([enc.finish()]);
@@ -619,12 +734,25 @@ impl GpuParticles2dSystem {
             0.0,
             1.0,
         ];
-        let mut rbytes = Vec::with_capacity(80);
+        let mut rbytes = Vec::with_capacity(96);
         for f in cam {
             rbytes.extend_from_slice(&f.to_ne_bytes());
         }
-        for u in [self.config.shape, 0u32, 0u32, 0u32] {
+        for u in [
+            self.config.shape,
+            self.config.flipbook_cols.max(1),
+            self.config.flipbook_rows.max(1),
+            0u32,
+        ] {
             rbytes.extend_from_slice(&u.to_ne_bytes());
+        }
+        for f in [
+            self.config.trail_length.max(0.0),
+            self.config.flipbook_fps.max(0.0),
+            self.elapsed_sec,
+            0.0,
+        ] {
+            rbytes.extend_from_slice(&f.to_ne_bytes());
         }
         gpu.queue().write_buffer(&self.render_buf, 0, &rbytes);
 
@@ -735,5 +863,39 @@ mod tests {
         assert_eq!(sys.active_count(), 16384);
         sys.step(&gpu, 0.016);
         sys.render(&gpu, target.view(), [0.0, 0.0, 4.0, 4.0]);
+    }
+
+    #[test]
+    fn gpu_particles2d_sdf_collision_bounces_sparks_and_trails_render() {
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
+        let mut sdf = GpuSdf2dPass::new(&gpu, 64).unwrap();
+        let floor_wall = crate::render2d::lighting2d::LightOccluder2D::rect("floor", [0.0, 2.8], [4.0, 3.6]);
+        sdf.rebuild(&gpu, [0.0, 0.0, 4.0, 4.0], &[floor_wall]);
+
+        let mut cfg = GpuParticles2dConfig::preset(
+            GpuParticlePreset::ArcaneSparks,
+            [2.0, 1.5],
+            [0.8, 0.3],
+            1024,
+        );
+        cfg.gravity = [0.0, 8.0];
+        cfg.vel_min = [-0.5, 1.5];
+        cfg.vel_max = [0.5, 3.0];
+        cfg.collision_enabled = true;
+        cfg.collision_bounce = 0.75;
+        cfg.floor_y = Some(2.8);
+        cfg.trail_length = 0.14;
+        cfg.sub_emitter_burst = true;
+
+        let mut sys = GpuParticles2dSystem::new(&gpu, OffscreenTarget::FORMAT, cfg).unwrap();
+        for _ in 0..20 {
+            sys.step_with_sdf(&gpu, 0.03, Some(&sdf));
+        }
+        sys.render(&gpu, target.view(), [0.0, 0.0, 4.0, 4.0]);
+        let (png, _) = capture_png(&gpu, &target).unwrap();
+        let im = image::load_from_memory(&png).unwrap().to_rgba8();
+        let lit = im.pixels().filter(|p| p[0] > 40 || p[1] > 40 || p[2] > 40).count();
+        assert!(lit > 40, "expected visible trailed/bounced spark pixels, got {lit}");
     }
 }
