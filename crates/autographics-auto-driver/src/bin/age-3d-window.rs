@@ -1012,6 +1012,8 @@ struct WindowHost {
     active_steer: i8,
     physics_accum: f32,
     last_tick: Instant,
+    window_focused: bool,
+    raw_mouse_seen: bool,
     interaction: Option<WindowInteraction>,
     projectile: Option<ProjectileManifest>,
     last_projectile: Option<Instant>,
@@ -1019,11 +1021,21 @@ struct WindowHost {
     _temp_guard: TempDirGuard,
 }
 
+const RAW_MOUSE_BASE_SCALE: f32 = 0.28;
+const RAW_MOUSE_SPIKE_DISCARD: f64 = 400.0;
+const RAW_MOUSE_EVENT_CLAMP: f32 = 180.0;
+const LOCK_WARMUP_MS: u64 = 40;
+const FALLBACK_WARP_RADIUS_SQ: f32 = 256.0;
+const FALLBACK_WARP_MATCH_SQ: f32 = 16.0;
+const FALLBACK_WARP_GRACE_MS: u64 = 25;
+const FALLBACK_JUMP_DISCARD: f32 = 300.0;
+
 #[derive(Default)]
 struct WindowInteraction {
     cursor: Option<Vec2>,
     ignore_warp_pos: Option<Vec2>,
-    last_raw_motion: Option<Instant>,
+    lock_grace_until: Option<Instant>,
+    warp_grace_until: Option<Instant>,
     cursor_moved: bool,
     dragging: bool,
     lmb_held: bool,
@@ -1033,40 +1045,90 @@ struct WindowInteraction {
     jump_pending: bool,
 }
 
+fn sanitize_raw_mouse_delta(
+    delta: (f64, f64),
+    sens_mult: f32,
+    invert_y: bool,
+    base_scale: f32,
+) -> Vec2 {
+    if !delta.0.is_finite()
+        || !delta.1.is_finite()
+        || delta.0.abs() > RAW_MOUSE_SPIKE_DISCARD
+        || delta.1.abs() > RAW_MOUSE_SPIKE_DISCARD
+    {
+        return Vec2::ZERO;
+    }
+    let dx = (delta.0 as f32).clamp(-RAW_MOUSE_EVENT_CLAMP, RAW_MOUSE_EVENT_CLAMP);
+    let mut dy = (delta.1 as f32).clamp(-RAW_MOUSE_EVENT_CLAMP, RAW_MOUSE_EVENT_CLAMP);
+    if invert_y {
+        dy = -dy;
+    }
+    Vec2::new(dx, dy) * (base_scale * sens_mult)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_locked_cursor_moved(
     cursor: &mut Option<Vec2>,
     ignore_warp_pos: &mut Option<Vec2>,
-    last_raw_motion: Option<Instant>,
+    warp_grace_until: &mut Option<Instant>,
+    lock_grace_until: Option<Instant>,
+    raw_mouse_seen: bool,
     now: Instant,
     next: Vec2,
+    window_size: Vec2,
     scale: f32,
     center: Vec2,
     sens_mult: f32,
+    base_scale: f32,
     invert_y: bool,
 ) -> (Vec2, bool) {
-    if ignore_warp_pos.is_some_and(|p| (p - next).length_squared() < 4.0) {
+    if raw_mouse_seen {
+        *cursor = Some(next);
         *ignore_warp_pos = None;
+        *warp_grace_until = None;
+        let half_x = (window_size.x * 0.25).max(64.0);
+        let half_y = (window_size.y * 0.25).max(64.0);
+        let need_warp =
+            (next.x - center.x).abs() > half_x || (next.y - center.y).abs() > half_y;
+        return (Vec2::ZERO, need_warp);
+    }
+    if lock_grace_until.is_some_and(|t| now < t) {
         *cursor = Some(next);
         return (Vec2::ZERO, false);
     }
-    let raw_active =
-        last_raw_motion.is_some_and(|t| now.duration_since(t) < Duration::from_millis(50));
-    let look_delta = if !raw_active {
-        if let Some(previous) = *cursor {
-            let mut d = (next - previous) / scale.max(1.0) * sens_mult;
+    if ignore_warp_pos.is_some_and(|p| (p - next).length_squared() <= FALLBACK_WARP_MATCH_SQ) {
+        *ignore_warp_pos = None;
+        *warp_grace_until = None;
+        *cursor = Some(next);
+        return (Vec2::ZERO, false);
+    }
+    if warp_grace_until.is_some_and(|t| now < t)
+        && (next - center).length_squared() <= FALLBACK_WARP_RADIUS_SQ
+    {
+        *cursor = Some(next);
+        return (Vec2::ZERO, false);
+    }
+    let look_delta = if let Some(previous) = *cursor {
+        let raw_d = (next - previous) / scale.max(1.0);
+        if raw_d.x.abs() > FALLBACK_JUMP_DISCARD || raw_d.y.abs() > FALLBACK_JUMP_DISCARD {
+            Vec2::ZERO
+        } else {
+            let mut d = Vec2::new(
+                raw_d.x.clamp(-RAW_MOUSE_EVENT_CLAMP, RAW_MOUSE_EVENT_CLAMP),
+                raw_d.y.clamp(-RAW_MOUSE_EVENT_CLAMP, RAW_MOUSE_EVENT_CLAMP),
+            ) * (base_scale * sens_mult);
             if invert_y {
                 d.y = -d.y;
             }
             d
-        } else {
-            Vec2::ZERO
         }
     } else {
         Vec2::ZERO
     };
-    let need_warp = (next - center).length_squared() > 16.0;
+    let need_warp = (next - center).length_squared() > FALLBACK_WARP_RADIUS_SQ;
     if need_warp {
         *ignore_warp_pos = Some(center);
+        *warp_grace_until = Some(now + Duration::from_millis(FALLBACK_WARP_GRACE_MS));
         *cursor = Some(center);
     } else {
         *cursor = Some(next);
@@ -1272,14 +1334,17 @@ impl WindowHost {
             .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
         if grabbed.is_ok() {
             pointer.input.pointer_locked = true;
-            pointer.last_raw_motion = None;
+            pointer.input.look = Vec2::ZERO;
             window.set_cursor_visible(false);
             let size = window.inner_size();
-            let center = Vec2::new(size.width as f32 * 0.5, size.height as f32 * 0.5);
+            let center = Vec2::new((size.width / 2) as f32, (size.height / 2) as f32);
             let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(
                 center.x as f64,
                 center.y as f64,
             ));
+            let grace = Instant::now() + Duration::from_millis(LOCK_WARMUP_MS);
+            pointer.lock_grace_until = Some(grace);
+            pointer.warp_grace_until = Some(grace);
             pointer.ignore_warp_pos = Some(center);
             pointer.cursor = Some(center);
             if let Some(fps) = self.hud.fps_mut() {
@@ -1991,6 +2056,7 @@ impl ApplicationHandler for WindowHost {
 
         self.window = Some(window.clone());
         window.focus_window();
+        self.window_focused = true;
         self.target = Some(target);
         self.blit = Some(blit);
         self.hud_quad = Some(hud_quad);
@@ -2031,23 +2097,30 @@ impl ApplicationHandler for WindowHost {
                     .resize(&mut self.runtime, [size.width as f32, size.height as f32]);
                 if let Some(pointer) = &mut self.interaction {
                     if pointer.input.pointer_locked {
-                        pointer.cursor = Some(Vec2::new(size.width as f32, size.height as f32) * 0.5);
+                        pointer.cursor = Some(Vec2::new((size.width / 2) as f32, (size.height / 2) as f32));
+                        pointer.ignore_warp_pos = None;
+                        pointer.warp_grace_until = None;
                     }
                 }
             }
             WindowEvent::Focused(false) => {
+                self.window_focused = false;
                 self.release_steering();
                 self.release_pointer();
             }
             WindowEvent::Focused(true) => {
+                self.window_focused = true;
                 if (self.hud.is_fps() || self.hud.is_action()) && self.hud.status == PlayStatus::Playing {
                     let _ = self.lock_pointer();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let Some(pointer) = &mut self.interaction else { return; };
-                let next = Vec2::new(position.x as f32, position.y as f32);
-                let scale = self.window.as_ref().map_or(1.0, |window| window.scale_factor().max(1.0)) as f32;
+                let raw_mouse_seen = self.raw_mouse_seen;
+                let base_scale = if self.hud.is_fps() || self.hud.is_action() {
+                    RAW_MOUSE_BASE_SCALE
+                } else {
+                    1.0
+                };
                 let (sens_mult, invert_y) = if let Some(fps) = self.hud.fps() {
                     (fps.effective_mouse_sens_mult(), fps.invert_y)
                 } else if let Some(act) = self.hud.action() {
@@ -2055,19 +2128,27 @@ impl ApplicationHandler for WindowHost {
                 } else {
                     (1.0, false)
                 };
+                let scale = self.window.as_ref().map_or(1.0, |window| window.scale_factor().max(1.0)) as f32;
+                let Some(pointer) = &mut self.interaction else { return; };
+                let next = Vec2::new(position.x as f32, position.y as f32);
                 if pointer.input.pointer_locked {
                     let Some(window) = &self.window else { return; };
                     let size = window.inner_size();
-                    let center = Vec2::new(size.width as f32 * 0.5, size.height as f32 * 0.5);
+                    let center = Vec2::new((size.width / 2) as f32, (size.height / 2) as f32);
+                    let window_size = Vec2::new(size.width as f32, size.height as f32);
                     let (look_delta, need_warp) = process_locked_cursor_moved(
                         &mut pointer.cursor,
                         &mut pointer.ignore_warp_pos,
-                        pointer.last_raw_motion,
+                        &mut pointer.warp_grace_until,
+                        pointer.lock_grace_until,
+                        raw_mouse_seen,
                         Instant::now(),
                         next,
+                        window_size,
                         scale,
                         center,
                         sens_mult,
+                        base_scale,
                         invert_y,
                     );
                     if self.hud.status == PlayStatus::Playing {
@@ -2083,7 +2164,7 @@ impl ApplicationHandler for WindowHost {
                 }
                 if pointer.dragging {
                     if let Some(previous) = pointer.cursor {
-                        let mut d = (next - previous) / scale * sens_mult;
+                        let mut d = (next - previous) / scale * (base_scale * sens_mult);
                         if invert_y {
                             d.y = -d.y;
                         }
@@ -2232,24 +2313,27 @@ impl ApplicationHandler for WindowHost {
                         return;
                     }
                 }
+                let need_scene_lock = pressed
+                    && self
+                        .interaction
+                        .as_ref()
+                        .is_some_and(|p| !p.input.pointer_locked)
+                    && matches!(
+                        &self.session,
+                        ActiveSession::Lighting(scene) if scene.camera_controls().is_some_and(|config| {
+                            config.pointer_lock
+                                && matches!(config.mode, CameraMode::FirstPerson | CameraMode::Fly)
+                        })
+                    );
+                if need_scene_lock {
+                    let _ = self.lock_pointer();
+                }
                 {
                     let (Some(pointer), Some(window), ActiveSession::Lighting(scene)) =
                         (&mut self.interaction, &self.window, &mut self.session)
                     else { return; };
                     pointer.lmb_held = pressed;
                     pointer.dragging = pointer.lmb_held || pointer.rmb_held;
-                    if pressed && !pointer.input.pointer_locked && scene.camera_controls().is_some_and(|config| {
-                        config.pointer_lock && matches!(config.mode, CameraMode::FirstPerson | CameraMode::Fly)
-                    }) {
-                        let grabbed = window.set_cursor_grab(CursorGrabMode::Locked)
-                            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-                        if grabbed.is_ok() {
-                            pointer.input.pointer_locked = true;
-                            window.set_cursor_visible(false);
-                            let size = window.inner_size();
-                            pointer.cursor = Some(Vec2::new(size.width as f32, size.height as f32) * 0.5);
-                        }
-                    }
                     if is_fps {
                         did_fps_fire = true;
                         if pressed {
@@ -3366,35 +3450,46 @@ impl ApplicationHandler for WindowHost {
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device_id: DeviceId, event: DeviceEvent) {
-        let Some(pointer) = &mut self.interaction else { return; };
+        if !self.window_focused {
+            return;
+        }
         if let DeviceEvent::MouseMotion { delta } = event {
-            if pointer.input.pointer_locked {
-                let (sens_mult, invert_y, is_playing) = if let Some(fps) = self.hud.fps() {
-                    (
-                        fps.effective_mouse_sens_mult(),
-                        fps.invert_y,
-                        self.hud.status == PlayStatus::Playing,
-                    )
-                } else if let Some(act) = self.hud.action() {
-                    (
-                        act.effective_mouse_sens_mult(),
-                        act.invert_y,
-                        self.hud.status == PlayStatus::Playing,
-                    )
-                } else {
-                    (1.0, false, true)
-                };
-                if is_playing && (delta.0 != 0.0 || delta.1 != 0.0) {
-                    pointer.last_raw_motion = Some(Instant::now());
-                    let mut d = Vec2::new(delta.0 as f32, delta.1 as f32) * sens_mult;
-                    if invert_y {
-                        d.y = -d.y;
-                    }
-                    pointer.input.look += d;
-                }
-                if !(self.hud.is_fps() || self.hud.is_action()) {
-                    pointer.cursor_moved = true;
-                }
+            let is_fps_or_action = self.hud.is_fps() || self.hud.is_action();
+            let base_scale = if is_fps_or_action { RAW_MOUSE_BASE_SCALE } else { 1.0 };
+            let (sens_mult, invert_y, is_playing) = if let Some(fps) = self.hud.fps() {
+                (
+                    fps.effective_mouse_sens_mult(),
+                    fps.invert_y,
+                    self.hud.status == PlayStatus::Playing,
+                )
+            } else if let Some(act) = self.hud.action() {
+                (
+                    act.effective_mouse_sens_mult(),
+                    act.invert_y,
+                    self.hud.status == PlayStatus::Playing,
+                )
+            } else {
+                (1.0, false, true)
+            };
+            let is_locked = self
+                .interaction
+                .as_ref()
+                .is_some_and(|p| p.input.pointer_locked);
+            if !is_locked {
+                return;
+            }
+            if delta.0.is_finite() && delta.1.is_finite() && (delta.0 != 0.0 || delta.1 != 0.0) {
+                self.raw_mouse_seen = true;
+            }
+            let Some(pointer) = &mut self.interaction else { return; };
+            if pointer.lock_grace_until.is_some_and(|t| Instant::now() < t) {
+                return;
+            }
+            if is_playing && (delta.0 != 0.0 || delta.1 != 0.0) {
+                pointer.input.look += sanitize_raw_mouse_delta(delta, sens_mult, invert_y, base_scale);
+            }
+            if !is_fps_or_action {
+                pointer.cursor_moved = true;
             }
         }
     }
@@ -4990,6 +5085,8 @@ fn run() -> Result<(), String> {
         active_steer: 0,
         physics_accum: 0.0,
         last_tick: Instant::now(),
+        window_focused: false,
+        raw_mouse_seen: false,
         interaction: profile_uses_interaction.then(WindowInteraction::default),
         projectile,
         last_projectile: None,
@@ -5017,54 +5114,159 @@ mod interaction_tests {
     fn fps_locked_cursor_fallback_and_warp_suppression_work() {
         let now = Instant::now();
         let center = Vec2::new(640.0, 360.0);
+        let window_size = Vec2::new(1280.0, 720.0);
         let mut cursor = Some(center);
         let mut ignore_warp = None;
+        let mut warp_grace = None;
 
-        // Without recent raw MouseMotion, CursorMoved supplies look delta and triggers center warp
+        // Without raw MouseMotion, CursorMoved supplies scaled look delta and triggers center warp past 16px
         let (delta, need_warp) = process_locked_cursor_moved(
             &mut cursor,
             &mut ignore_warp,
+            &mut warp_grace,
             None,
+            false,
             now,
             Vec2::new(670.0, 340.0),
+            window_size,
             1.0,
             center,
             1.5,
+            RAW_MOUSE_BASE_SCALE,
             false,
         );
         assert!(need_warp);
-        assert!((delta.x - 45.0).abs() < 0.01);
-        assert!((delta.y - (-30.0)).abs() < 0.01);
+        let expected_x = 30.0 * RAW_MOUSE_BASE_SCALE * 1.5;
+        let expected_y = -20.0 * RAW_MOUSE_BASE_SCALE * 1.5;
+        assert!((delta.x - expected_x).abs() < 0.01);
+        assert!((delta.y - expected_y).abs() < 0.01);
         assert_eq!(ignore_warp, Some(center));
 
-        // Synthetic warp event back to center must be ignored cleanly
+        // Synthetic warp event back to center (within 4px) must be absorbed cleanly
         let (warp_delta, warp_again) = process_locked_cursor_moved(
             &mut cursor,
             &mut ignore_warp,
+            &mut warp_grace,
             None,
-            now,
-            center,
+            false,
+            now + Duration::from_millis(5),
+            Vec2::new(642.0, 359.0),
+            window_size,
             1.0,
             center,
             1.5,
+            RAW_MOUSE_BASE_SCALE,
             false,
         );
         assert_eq!(warp_delta, Vec2::ZERO);
         assert!(!warp_again);
         assert_eq!(ignore_warp, None);
 
-        // When raw MouseMotion was seen within 50ms, CursorMoved must not double-count delta
-        let (suppressed, _) = process_locked_cursor_moved(
+        // Lock warmup window must suppress initial cursor burst
+        let lock_grace = Some(now + Duration::from_millis(LOCK_WARMUP_MS));
+        let (warmup_delta, warmup_warp) = process_locked_cursor_moved(
             &mut cursor,
             &mut ignore_warp,
-            Some(now),
-            now,
-            Vec2::new(655.0, 372.0),
+            &mut warp_grace,
+            lock_grace,
+            false,
+            now + Duration::from_millis(10),
+            Vec2::new(720.0, 420.0),
+            window_size,
             1.0,
             center,
             1.0,
+            RAW_MOUSE_BASE_SCALE,
             false,
         );
-        assert_eq!(suppressed, Vec2::ZERO);
+        assert_eq!(warmup_delta, Vec2::ZERO);
+        assert!(!warmup_warp);
+
+        // Huge cursor teleport (> FALLBACK_JUMP_DISCARD) in fallback must be rejected as non-mouse warp
+        cursor = Some(center);
+        let (spike_delta, _) = process_locked_cursor_moved(
+            &mut cursor,
+            &mut ignore_warp,
+            &mut warp_grace,
+            None,
+            false,
+            now + Duration::from_millis(80),
+            Vec2::new(1050.0, 360.0),
+            window_size,
+            1.0,
+            center,
+            1.0,
+            RAW_MOUSE_BASE_SCALE,
+            false,
+        );
+        assert_eq!(spike_delta, Vec2::ZERO);
+
+        // Once raw_mouse_seen is true (sticky), CursorMoved NEVER contributes delta even after >1s idle,
+        // and only requests silent recenter when leaving the central 50% box.
+        let (idle_suppressed, idle_warp) = process_locked_cursor_moved(
+            &mut cursor,
+            &mut ignore_warp,
+            &mut warp_grace,
+            None,
+            true,
+            now + Duration::from_secs(5),
+            Vec2::new(680.0, 390.0),
+            window_size,
+            1.0,
+            center,
+            1.0,
+            RAW_MOUSE_BASE_SCALE,
+            false,
+        );
+        assert_eq!(idle_suppressed, Vec2::ZERO);
+        assert!(!idle_warp);
+
+        let (edge_suppressed, edge_warp) = process_locked_cursor_moved(
+            &mut cursor,
+            &mut ignore_warp,
+            &mut warp_grace,
+            None,
+            true,
+            now + Duration::from_secs(6),
+            Vec2::new(1100.0, 390.0),
+            window_size,
+            1.0,
+            center,
+            1.0,
+            RAW_MOUSE_BASE_SCALE,
+            false,
+        );
+        assert_eq!(edge_suppressed, Vec2::ZERO);
+        assert!(edge_warp);
+    }
+
+    #[test]
+    fn fps_raw_mouse_sanitization_and_cs_scaling_work() {
+        let normal = sanitize_raw_mouse_delta((10.0, -5.0), 1.5, false, RAW_MOUSE_BASE_SCALE);
+        assert!((normal.x - 10.0 * RAW_MOUSE_BASE_SCALE * 1.5).abs() < 1e-4);
+        assert!((normal.y - (-5.0 * RAW_MOUSE_BASE_SCALE * 1.5)).abs() < 1e-4);
+
+        let inverted = sanitize_raw_mouse_delta((10.0, -5.0), 1.0, true, RAW_MOUSE_BASE_SCALE);
+        assert!((inverted.y - (5.0 * RAW_MOUSE_BASE_SCALE)).abs() < 1e-4);
+
+        // Hardware/RDP/alt-tab >400 count spikes and non-finite inputs must discard cleanly
+        assert_eq!(
+            sanitize_raw_mouse_delta((450.0, 12.0), 1.0, false, RAW_MOUSE_BASE_SCALE),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            sanitize_raw_mouse_delta((f64::NAN, 1.0), 1.0, false, RAW_MOUSE_BASE_SCALE),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            sanitize_raw_mouse_delta((1.0, f64::INFINITY), 1.0, false, RAW_MOUSE_BASE_SCALE),
+            Vec2::ZERO
+        );
+
+        // Fast 250-count flick is clamped to RAW_MOUSE_EVENT_CLAMP
+        let flick = sanitize_raw_mouse_delta((250.0, -250.0), 1.0, false, RAW_MOUSE_BASE_SCALE);
+        let expected_clamp = RAW_MOUSE_EVENT_CLAMP * RAW_MOUSE_BASE_SCALE;
+        assert!((flick.x - expected_clamp).abs() < 1e-4);
+        assert!((flick.y - (-expected_clamp)).abs() < 1e-4);
     }
 }
