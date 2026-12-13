@@ -31,7 +31,7 @@ use super::{
     extract_model_maps, join, project_interaction, project_material_maps, publish, AgeSession,
     InteractionProfile, LightingEnvSession, PreparedLightingEnv, ProjectedLightingEnv, SceneAsset,
 };
-use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
+use crate::authoring::assets::{MAX_GEOMETRY, MAX_RAW_TOTAL, MAX_SCENE_ASSETS};
 
 type Dispatch<'a> = dyn FnOnce(&InteractionEventSession, &ExecLimits) -> Result<(), String> + 'a;
 
@@ -223,7 +223,7 @@ impl EffectsScene {
                         for (total, size) in retained.iter_mut().zip(asset.retained_bytes) {
                             *total += size;
                         }
-                        if identities.len() + projected.scene_assets.len() > MAX_ASSETS
+                        if identities.len() + projected.scene_assets.len() > MAX_SCENE_ASSETS
                             || retained[0] > MAX_RAW_TOTAL
                             || retained[1] > MAX_GEOMETRY
                             || retained[2] > MAX_GEOMETRY

@@ -17,6 +17,8 @@ use std::{
 pub const MAX_RAW: usize = 8 * 1024 * 1024;
 pub const MAX_JSON: usize = 1024 * 1024;
 pub const MAX_ASSETS: usize = 8;
+/// Distinct-GLB budget for 3D mounted scenes, interaction-camera, and Wave 2/3 runtime modules.
+pub const MAX_SCENE_ASSETS: usize = 32;
 pub const MAX_RAW_TOTAL: usize = 32 * 1024 * 1024;
 pub const MAX_GEOMETRY: usize = 64 * 1024 * 1024;
 pub const MAX_SCENE_RAW: usize = 24 * 1024 * 1024;
@@ -1161,4 +1163,15 @@ fn import_png_raw(
     let mut r = existing.clone();
     insert(&mut r, asset.clone())?;
     Ok(asset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_ASSETS, MAX_SCENE_ASSETS};
+
+    #[test]
+    fn scene_asset_budget_preserves_legacy_authoring_limit() {
+        assert_eq!(MAX_ASSETS, 8);
+        assert!(MAX_SCENE_ASSETS >= 26, "MAX_SCENE_ASSETS={MAX_SCENE_ASSETS}");
+    }
 }

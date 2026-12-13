@@ -49,6 +49,8 @@ mod audio;
 mod fps;
 #[path = "age_3d_window/museum.rs"]
 mod museum;
+#[path = "age_3d_window/overlay.rs"]
+mod overlay;
 #[path = "age_3d_window/race.rs"]
 mod race;
 #[path = "age_3d_window/rally.rs"]
@@ -59,7 +61,7 @@ use action::{ActionHudState, ActionManifest};
 use audio::{SceneAudio, SceneAudioManifest};
 use fps::{FpsHudState, FpsManifest};
 use museum::{MuseumHudState, MuseumManifest};
-use race::DriverEntry;
+use race::{CarEntry, DriverEntry};
 use rally::{rally_autopilot_keys, RallyHudState, RallyManifest, SteeringSensitivity};
 use voxel::{VoxelHudState, VoxelManifest};
 
@@ -193,27 +195,12 @@ fn resolve_native_module_source(
         }
         if let Some(root) = asset_root {
             let mut asset_entries: Vec<(String, u64, u128)> = Vec::new();
-            for cand in [root.join("assets"), root.parent().map_or_else(|| root.join("assets"), |p| p.join("assets"))] {
-                if let Ok(rd) = fs::read_dir(&cand) {
-                    for entry in rd.flatten() {
-                        let p = entry.path();
-                        if !p.is_file() {
-                            continue;
-                        }
-                        if let Some(ext) = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) {
-                            if matches!(ext.as_str(), "glb" | "gltf" | "png" | "jpg" | "jpeg" | "bin") {
-                                if let Ok(meta) = entry.metadata() {
-                                    let nanos = meta
-                                        .modified()
-                                        .ok()
-                                        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-                                        .map_or(0, |d| d.as_nanos());
-                                    asset_entries.push((p.to_string_lossy().into_owned(), meta.len(), nanos));
-                                }
-                            }
-                        }
-                    }
-                }
+            for cand in [
+                root.join("assets"),
+                root.parent()
+                    .map_or_else(|| root.join("assets"), |p| p.join("assets")),
+            ] {
+                collect_fingerprint_assets(&cand, &mut asset_entries);
             }
             asset_entries.sort();
             asset_entries.dedup();
@@ -283,6 +270,10 @@ struct GameManifest {
     stages: Option<Vec<RallyStageEntry>>,
     #[serde(default)]
     drivers: Vec<DriverEntry>,
+    #[serde(default)]
+    cars: Vec<CarEntry>,
+    #[serde(default)]
+    default_car: Option<String>,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
 }
@@ -313,6 +304,8 @@ struct LaunchConfig {
     museum: Option<MuseumManifest>,
     stages: Vec<RallyStageEntry>,
     drivers: Vec<DriverEntry>,
+    cars: Vec<CarEntry>,
+    selected_car: Option<String>,
     active_stage: usize,
     steer_sens: SteeringSensitivity,
     seed: u64,
@@ -1276,6 +1269,8 @@ impl WindowHost {
             museum: stage.museum.clone(),
             stages: self.launch_cfg.stages.clone(),
             drivers: self.launch_cfg.drivers.clone(),
+            cars: self.launch_cfg.cars.clone(),
+            selected_car: self.launch_cfg.selected_car.clone(),
             active_stage: index,
             steer_sens: self.launch_cfg.steer_sens,
             seed: self.launch_cfg.seed,
@@ -1340,9 +1335,12 @@ impl WindowHost {
                     mus_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Museum(Box::new(mus_hud))
                 } else {
+                    let chosen_car = selected_car_entry(&self.launch_cfg.cars, self.launch_cfg.selected_car.as_deref());
                     let mut rally_hud = RallyHudState::from_manifest_with_race(
                         self.launch_cfg.rally.as_ref(),
                         &self.launch_cfg.drivers,
+                        &self.launch_cfg.cars,
+                        chosen_car,
                         self.launch_cfg.seed,
                         self.launch_cfg.grid_slot,
                         self.launch_cfg.difficulty,
@@ -1353,6 +1351,7 @@ impl WindowHost {
                 };
                 self.hud = HudState::new(hud_kind, self.session.backend());
                 apply_rally_handling(&mut self.session, &self.hud);
+                apply_rally_audio(&mut self.audio, &self.hud);
                 apply_fps_aaa_visuals(&mut self.session, &self.hud);
                 start_rally_grid(&mut self.session, &mut self.hud, &mut self.runtime);
                 self.hud.interaction_controls = Some(self.session.interaction_controls());
@@ -3774,9 +3773,12 @@ fn parse_hud_choice(raw: &str) -> Result<HudChoice, String> {
 
 fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
     let make_rally = || {
+        let chosen_car = selected_car_entry(&cfg.cars, cfg.selected_car.as_deref());
         let mut r = RallyHudState::from_manifest_with_race(
             cfg.rally.as_ref(),
             &cfg.drivers,
+            &cfg.cars,
+            chosen_car,
             cfg.seed,
             cfg.grid_slot,
             cfg.difficulty,
@@ -3945,7 +3947,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--car ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -3987,6 +3989,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut museum = None;
     let mut stages: Vec<RallyStageEntry> = Vec::new();
     let mut drivers: Vec<DriverEntry> = Vec::new();
+    let mut cars: Vec<CarEntry> = Vec::new();
+    let mut default_car: Option<String> = None;
+    let mut car_arg: Option<String> = None;
     let mut active_stage = 0usize;
     let mut stage_arg: Option<String> = None;
     let mut steer_sens = SteeringSensitivity::Medium;
@@ -4033,6 +4038,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
             stages = list;
         }
         drivers = mf.drivers;
+        cars = mf.cars;
+        default_car = mf.default_car;
         projectile = mf.projectile;
         audio = mf.audio;
     }
@@ -4085,6 +4092,11 @@ fn parse_args() -> Result<LaunchConfig, String> {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
                 stage_arg = Some(val.to_owned());
+            }
+            "--car" => {
+                i += 1;
+                let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
+                car_arg = Some(val.to_owned());
             }
             "--steer-sens" => {
                 i += 1;
@@ -4210,6 +4222,23 @@ fn parse_args() -> Result<LaunchConfig, String> {
         }
     };
 
+    for car in &cars {
+        car.validate()?;
+    }
+    let selected_car = if let Some(req) = &car_arg {
+        let Some(found) = cars.iter().find(|c| c.id.eq_ignore_ascii_case(req)) else {
+            return Err(format!("unknown --car `{req}`"));
+        };
+        Some(found.id.clone())
+    } else if let Some(def) = &default_car {
+        let Some(found) = cars.iter().find(|c| c.id.eq_ignore_ascii_case(def)) else {
+            return Err(format!("game.json: unknown default_car `{def}`"));
+        };
+        Some(found.id.clone())
+    } else {
+        cars.first().map(|c| c.id.clone())
+    };
+
     Ok(LaunchConfig {
         project,
         manifest_root,
@@ -4229,6 +4258,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         museum,
         stages,
         drivers,
+        cars,
+        selected_car,
         active_stage,
         steer_sens,
         seed: resolved_seed,
@@ -4260,11 +4291,14 @@ fn mount_session(
     cfg: &LaunchConfig,
     runtime: &mut SurfaceRuntime,
 ) -> Result<(ActiveSession, TempDirGuard), String> {
-    let modules = load_modules(&cfg.project)?;
+    let mut modules = load_modules(&cfg.project)?;
     let tex_root = cfg
         .manifest_root
         .clone()
         .or_else(|| resolve_tex_root(&cfg.project, cfg.profile));
+    let overrides = build_rally_resource_overrides(cfg)?;
+    let overlay_root = tex_root.as_deref().unwrap_or(&cfg.project);
+    overlay::apply_resource_overlay(&mut modules, &overrides, overlay_root)?;
     let pixels = [cfg.width as f32, cfg.height as f32];
     let vp = default_instancing_view_proj(pixels[0] / pixels[1]);
 
@@ -4571,12 +4605,82 @@ fn mount_session(
     Ok((session, guard))
 }
 
-/// Applies `VehicleHandling::arcade_gt()` to the active vehicle when running a Rally scene.
+/// Applies the selected car's merged `VehicleHandling` (or `arcade_gt()`) when running a Rally scene.
 fn apply_rally_handling(session: &mut ActiveSession, hud: &HudState) {
-    if hud.is_rally() {
+    if let Some(rally) = hud.rally() {
         if let ActiveSession::Lighting(scene) = session {
             if scene.has_physics() {
-                let _ = scene.set_vehicle_handling(agp::physics3d::VehicleHandling::arcade_gt());
+                let _ = scene.set_vehicle_handling(rally.handling);
+            }
+        }
+    }
+}
+
+fn apply_rally_audio(audio: &mut Option<SceneAudio>, hud: &HudState) {
+    if let (Some(audio), Some(rally)) = (audio.as_mut(), hud.rally()) {
+        audio.set_top_speed(rally.top_speed_mps);
+        if let Err(err) = audio.set_engine_profile(rally.engine_kind, rally.engine_pitch) {
+            eprintln!("{err}");
+        }
+    }
+}
+
+fn selected_car_entry<'a>(cars: &'a [CarEntry], id: Option<&str>) -> Option<&'a CarEntry> {
+    let target = id?;
+    cars.iter().find(|c| c.id == target)
+}
+
+fn build_rally_resource_overrides(
+    cfg: &LaunchConfig,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let Some(rally) = &cfg.rally else {
+        return Ok(map);
+    };
+    if cfg.cars.is_empty() {
+        return Ok(map);
+    }
+    let Some(player) = selected_car_entry(&cfg.cars, cfg.selected_car.as_deref()) else {
+        return Ok(map);
+    };
+    map.insert("racer".to_owned(), player.model.clone());
+    map.insert("racer_wheel".to_owned(), player.wheel.clone());
+    let assigned = race::assign_manifest_rival_cars(rally, &cfg.cars, Some(&player.id), cfg.seed);
+    for (idx, rid) in assigned.into_iter().enumerate() {
+        if let Some(rcar) = cfg.cars.iter().find(|c| c.id == rid) {
+            let k = idx + 1;
+            map.insert(format!("rival_car_{k}"), rcar.model.clone());
+            map.insert(format!("rival_wheel_{k}"), rcar.wheel.clone());
+        }
+    }
+    Ok(map)
+}
+
+fn collect_fingerprint_assets(dir: &Path, out: &mut Vec<(String, u64, u128)>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_fingerprint_assets(&p, out);
+            continue;
+        }
+        if !p.is_file() {
+            continue;
+        }
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) {
+            if matches!(ext.as_str(), "glb" | "gltf" | "png" | "jpg" | "jpeg" | "bin") {
+                if let Ok(meta) = entry.metadata() {
+                    let nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos());
+                    out.push((p.to_string_lossy().into_owned(), meta.len(), nanos));
+                }
             }
         }
     }
@@ -5142,6 +5246,13 @@ fn run_smoke(
         report["rally_respawns"] = rally.respawns.into();
         report["rally_min_up_y"] = rally.min_up_y.into();
         report["rally_steer_sens"] = rally.steer_sens.cli_tag().into();
+        if let Some(car_id) = &rally.car_id {
+            report["rally_car"] = car_id.clone().into();
+        }
+        report["rally_engine"] = rally.engine_kind.as_str().into();
+        if !rally.rival_car_ids.is_empty() {
+            report["rally_rival_cars"] = serde_json::json!(rally.rival_car_ids);
+        }
         if let Some(director) = &rally.director {
             report["rally_field_size"] = director.field_size().into();
             report["rally_grid_slot"] = (director.player_slot() + 1).into();
@@ -5266,11 +5377,12 @@ fn run() -> Result<(), String> {
         .manifest_root
         .as_deref()
         .unwrap_or(&cfg.project);
-    let scene_audio = if let Some(audio) = &cfg.audio {
+    let mut scene_audio = if let Some(audio) = &cfg.audio {
         SceneAudio::load(audio_root, audio)?
     } else {
         None
     };
+    apply_rally_audio(&mut scene_audio, &hud);
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
     event_loop.listen_device_events(winit::event_loop::DeviceEvents::Always);
     let base_title = cfg
@@ -5570,5 +5682,114 @@ mod interaction_tests {
         assert!(!warp2);
         assert!((d2.x - 2.0 * CURSOR_FALLBACK_BASE_SCALE).abs() < 1e-3);
         assert!(d2.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn overlay_assignment_matches_director_rival_cars() {
+        let cars: Vec<CarEntry> = [
+            "coral_arrow",
+            "laferrari",
+            "lambo_aventador_svj",
+            "bugatti_veyron",
+            "yangwang_u9_xtreme",
+            "xiaomi_su7_ultra",
+        ]
+        .into_iter()
+        .map(|id| CarEntry {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            maker: "Maker".into(),
+            class: "S2".into(),
+            model: format!("assets/cars/{id}.glb"),
+            wheel: format!("assets/cars/{id}-wheel.glb"),
+            color: [0.5, 0.5, 0.5],
+            stats: serde_json::json!({}),
+            ratings: race::CarRatings::default(),
+            handling: None,
+            audio: race::CarAudioSpec {
+                engine: "v8".into(),
+                pitch: 1.0,
+            },
+        })
+        .collect();
+        let samples: Vec<[f32; 5]> = (0..32)
+            .map(|i| {
+                let th = std::f32::consts::TAU * (i as f32 / 32.0);
+                [-40.0 + 40.0 * th.cos(), 0.3, 40.0 * th.sin(), 0.0, 8.5]
+            })
+            .collect();
+        let rally_manifest: RallyManifest = serde_json::from_value(serde_json::json!({
+            "total_laps": 3,
+            "spawn_position": [0.0, 0.78, 4.0],
+            "spawn_yaw": 0.0,
+            "rival_nodes": ["rival_1", "rival_2", "rival_3", "rival_4", "rival_5"],
+            "field_size": 6,
+            "ai_rivals": true,
+            "track": { "samples": samples }
+        }))
+        .unwrap();
+        let seed = 7u64;
+        let selected = "laferrari";
+        let director = race::RaceDirector::from_manifest(
+            &rally_manifest,
+            &[],
+            &cars,
+            Some(selected),
+            seed,
+            None,
+            agp::gameplay3d::racing::Difficulty::Normal,
+        )
+        .unwrap();
+        let cfg = LaunchConfig {
+            project: PathBuf::from("."),
+            manifest_root: None,
+            profile: SceneProfile::Wave2,
+            backend: BackendKind::Av,
+            ac_load: None,
+            a2r_load: None,
+            width: 1280,
+            height: 720,
+            title: "test".into(),
+            game_mode: false,
+            hud_choice: HudChoice::Rally,
+            rally: Some(rally_manifest),
+            fps: None,
+            action: None,
+            voxel: None,
+            museum: None,
+            stages: Vec::new(),
+            drivers: Vec::new(),
+            cars,
+            selected_car: Some(selected.to_owned()),
+            active_stage: 0,
+            steer_sens: SteeringSensitivity::Medium,
+            seed,
+            grid_slot: None,
+            difficulty: agp::gameplay3d::racing::Difficulty::Normal,
+            projectile: None,
+            audio: None,
+            smoke_frames: None,
+            smoke_out: None,
+            smoke_hit: false,
+            smoke_rally_drive: false,
+            smoke_rally_autopilot: false,
+            smoke_fps_autopilot: false,
+            smoke_action_autopilot: false,
+            smoke_voxel_autopilot: false,
+            smoke_museum_autopilot: false,
+        };
+        let overrides = build_rally_resource_overrides(&cfg).unwrap();
+        assert_eq!(overrides["racer"], "assets/cars/laferrari.glb");
+        assert_eq!(overrides["racer_wheel"], "assets/cars/laferrari-wheel.glb");
+        let rival_ids = director.rival_cars();
+        assert_eq!(rival_ids.len(), 5);
+        for (idx, rid) in rival_ids.iter().enumerate() {
+            let k = idx + 1;
+            assert_eq!(overrides[&format!("rival_car_{k}")], format!("assets/cars/{rid}.glb"));
+            assert_eq!(
+                overrides[&format!("rival_wheel_{k}")],
+                format!("assets/cars/{rid}-wheel.glb")
+            );
+        }
     }
 }
