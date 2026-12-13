@@ -289,6 +289,7 @@ impl RallyHudState {
             .map(|d| d.rival_colors())
             .unwrap_or_default();
 
+        let initial_place = director.as_ref().map_or(1, RaceDirector::player_place);
         Self {
             total_laps,
             spawn_position,
@@ -312,7 +313,7 @@ impl RallyHudState {
             best_lap: None,
             total_time: 0.0,
             finished: false,
-            place: 1,
+            place: initial_place,
             speed_kmh: 0.0,
             signed_speed_mps: 0.0,
             peak_speed_kmh: 0.0,
@@ -588,14 +589,19 @@ pub(super) fn format_race_time(seconds: f32) -> String {
     format!("{mins:02}:{secs:05.2}")
 }
 
-pub(super) fn ordinal_place(place: u32) -> &'static str {
-    match place {
-        1 => "1ST",
-        2 => "2ND",
-        3 => "3RD",
-        4 => "4TH",
-        _ => "5TH+",
-    }
+pub(super) fn ordinal_place(place: u32) -> String {
+    let rem100 = place % 100;
+    let suffix = if (11..=13).contains(&rem100) {
+        "TH"
+    } else {
+        match place % 10 {
+            1 => "ST",
+            2 => "ND",
+            3 => "RD",
+            _ => "TH",
+        }
+    };
+    format!("{place}{suffix}")
 }
 
 impl HudState {

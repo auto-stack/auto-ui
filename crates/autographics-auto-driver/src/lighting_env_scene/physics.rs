@@ -801,11 +801,12 @@ impl LightingEnvSession {
         let limits = ExecLimits::default();
         let eye_y_offset = self.camera_eye_y_offset;
         let fov_override = self.camera_fov_override;
+        let dynamic_poses = &self.dynamic_poses;
         let physical = self
             .physics
             .as_mut()
             .ok_or("physics.world: no active physics")?;
-        physical.apply_host_poses(&self.dynamic_poses)?;
+        physical.apply_host_poses(dynamic_poses)?;
         let operation = || {
             let mut dispatch = dispatch;
             physical.advance(
@@ -861,6 +862,7 @@ impl LightingEnvSession {
                         eye_y_offset,
                         fov_override,
                     )?;
+                    super::LightingEnvSession::apply_pose_map(dynamic_poses, candidate);
                     publish(runtime, self.surface, candidate)
                 },
             )

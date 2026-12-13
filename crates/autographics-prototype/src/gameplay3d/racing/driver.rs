@@ -504,9 +504,10 @@ impl AiDriver {
             }
 
             // Defensive mirror/block when an opponent threatens within 10 m behind.
-            if ds < 0.0 && ds > -10.0 && self.profile.defense > 0.5 && overtake_shift.abs() < 0.1
+            let defense = self.profile.defense.clamp(0.0, 1.0);
+            if ds < 0.0 && ds > -10.0 && defense > 0.5 && overtake_shift.abs() < 0.1
             {
-                let weight = (self.profile.defense - 0.5) * 0.85;
+                let weight = (defense - 0.5) * 0.85;
                 block_target = Some(other.d * weight + target_d * (1.0 - weight));
             }
 

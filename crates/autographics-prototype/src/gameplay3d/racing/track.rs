@@ -267,7 +267,9 @@ impl RaceTrack {
 
         let flat_r = flat_right(tangent);
         let flat_up = flat_r.cross(tangent).normalize_or(Vec3::Y);
-        let bank_rot = Quat::from_axis_angle(tangent, bank);
+        // (flat_r, flat_up, tangent) is left-handed, so -bank lifts +right when bank > 0
+        // to match `tools/rally/spline.py`'s banked right/up frame.
+        let bank_rot = Quat::from_axis_angle(tangent, -bank);
         let right = (bank_rot * flat_r).normalize_or(flat_r);
         let up = (bank_rot * flat_up).normalize_or(flat_up);
 
@@ -292,7 +294,7 @@ impl RaceTrack {
     /// when `p` is far from the hint or no hint is supplied.
     pub fn project(&self, p: Vec3, hint: Option<f32>) -> (f32, f32) {
         let n = self.samples.len();
-        let best_seg = |i: usize| -> (f32, f32, f32) {
+        let best_seg = |i: usize| -> (f32, f32) {
             let next = (i + 1) % n;
             let a = self.samples[i].pos;
             let b = self.samples[next].pos;
@@ -303,7 +305,7 @@ impl RaceTrack {
             let dist_sq = p.distance_squared(closest);
             let seg_len = self.cum_s[i + 1] - self.cum_s[i];
             let s = self.wrap(self.cum_s[i] + t * seg_len);
-            (dist_sq, s, p.distance_squared(closest))
+            (dist_sq, s)
         };
 
         let mut best_dist_sq = f32::INFINITY;
@@ -314,7 +316,7 @@ impl RaceTrack {
             let window = (n / 8).clamp(8, 24);
             for offset in -(window as isize)..=(window as isize) {
                 let idx = (center_idx as isize + offset).rem_euclid(n as isize) as usize;
-                let (dist_sq, s, _) = best_seg(idx);
+                let (dist_sq, s) = best_seg(idx);
                 if dist_sq < best_dist_sq {
                     best_dist_sq = dist_sq;
                     best_s = s;
@@ -323,7 +325,7 @@ impl RaceTrack {
             let max_hw = self.frame_at(best_s).half_width + 18.0;
             if best_dist_sq > max_hw * max_hw {
                 for idx in 0..n {
-                    let (dist_sq, s, _) = best_seg(idx);
+                    let (dist_sq, s) = best_seg(idx);
                     if dist_sq < best_dist_sq {
                         best_dist_sq = dist_sq;
                         best_s = s;
@@ -332,7 +334,7 @@ impl RaceTrack {
             }
         } else {
             for idx in 0..n {
-                let (dist_sq, s, _) = best_seg(idx);
+                let (dist_sq, s) = best_seg(idx);
                 if dist_sq < best_dist_sq {
                     best_dist_sq = dist_sq;
                     best_s = s;
@@ -467,6 +469,24 @@ pub(crate) mod tests {
         assert!(
             cw_sum > 1.0 && ccw_sum < -1.0,
             "expected opposite signs: cw={cw_sum}, ccw={ccw_sum}"
+        );
+    }
+
+    #[test]
+    fn positive_bank_raises_right_side_matching_spline() {
+        let samples: Vec<[f32; 5]> = (0..16)
+            .map(|i| {
+                let th = std::f32::consts::TAU * (i as f32 / 16.0);
+                [-40.0 + 40.0 * th.cos(), 0.0, 40.0 * th.sin(), 0.25, 8.0]
+            })
+            .collect();
+        let track = RaceTrack::from_samples(&samples).unwrap();
+        let frame = track.frame_at(0.0);
+        assert!(
+            frame.right.y > 0.2 && frame.up.y > 0.9,
+            "positive bank should tilt +right upward: right={:?}, up={:?}",
+            frame.right,
+            frame.up
         );
     }
 }

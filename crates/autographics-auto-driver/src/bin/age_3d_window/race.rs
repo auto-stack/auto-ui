@@ -245,7 +245,12 @@ impl RaceDirector {
 
         let wheel_offsets = manifest.rival_wheel_offsets.map(Vec3::from_array);
         let q_arr = manifest.rival_wheel_base_rot;
-        let wheel_base_rot = Quat::from_xyzw(q_arr[0], q_arr[1], q_arr[2], q_arr[3]).normalize();
+        let q_raw = Quat::from_xyzw(q_arr[0], q_arr[1], q_arr[2], q_arr[3]);
+        let wheel_base_rot = if q_raw.is_finite() && q_raw.length_squared() > 1e-8 {
+            q_raw.normalize()
+        } else {
+            Quat::IDENTITY
+        };
         let track_len = track.length();
         let player_s = track.wrap(player_slot_s_signed);
 
