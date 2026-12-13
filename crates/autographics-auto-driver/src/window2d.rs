@@ -11,8 +11,9 @@ use agp::audio::{AudioEngine, AudioListener2d, AudioStreamPlayer2d};
 use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 use agp::gameplay2d::{
     check_warp, load_verified, save_atomic, AStarGrid2d, Container, CraftRecipe, CraftingBook,
-    DialogueEffect, DialogueSession, DialogueTree, ItemDef, ItemQuality, ItemRegistry, ItemStack,
-    MachineInstance, NpcAgent, SaveV2Payload, WarpPortal, WorldClock,
+    DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef, ItemQuality, ItemRegistry,
+    ItemStack, MachineInstance, NavPolygon2d, NavigationRegion2d, NpcAgent, RichTextEffect,
+    RichTextLabelState, RvoCrowd2d, SaveV2Payload, WarpPortal, WorldClock,
 };
 use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, ElevationState,
@@ -43,6 +44,7 @@ use agp::render2d::postfx2d::{PostFx2dConfig, PostFx2dPass};
 use agp::render2d::primitives2d::{
     Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d, Vector2dPipeline,
 };
+use agp::render2d::skeleton2d::{FabrikIk2d, Skeleton2d, TwoBoneIk2d};
 use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 use agp::render2d::tilemap_v2::{
     v2_chunk_of, TileMapV2, TileMapV2Camera, TileMapV2Entity, TileMapV2Renderer,
@@ -298,6 +300,16 @@ pub struct Game2dProjectDoc {
     pub moving_platforms: Vec<MovingPlatform2d>,
     #[serde(default)]
     pub audio_emitters: Vec<AudioStreamPlayer2d>,
+    #[serde(default)]
+    pub skeletons: Vec<Skeleton2d>,
+    #[serde(default)]
+    pub nav_region: Option<NavPolygon2d>,
+    #[serde(default)]
+    pub rvo_crowd: Option<RvoCrowd2d>,
+    #[serde(default)]
+    pub i18n: Option<I18nTable>,
+    #[serde(default)]
+    pub rich_text_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -481,6 +493,37 @@ pub enum Game2dAction {
     TriggerSpatialAudio {
         emitter_id: String,
     },
+    StepSkeletonIk {
+        skeleton_id: String,
+        upper_idx: usize,
+        lower_idx: usize,
+        target: [f32; 2],
+        #[serde(default = "default_bend_sign")]
+        bend_sign: f32,
+    },
+    StepSkeletonFabrik {
+        skeleton_id: String,
+        chain: Vec<usize>,
+        target: [f32; 2],
+        #[serde(default = "default_fabrik_iters")]
+        max_iters: usize,
+    },
+    StepNavCrowd {
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    AdvanceRichText {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        #[serde(default)]
+        skip: bool,
+    },
+    SetLocale {
+        locale: String,
+        #[serde(default)]
+        text_key: Option<String>,
+    },
     Capture {
         label: String,
     },
@@ -488,6 +531,12 @@ pub enum Game2dAction {
 
 fn default_dt() -> f32 {
     1.0 / 60.0
+}
+fn default_bend_sign() -> f32 {
+    1.0
+}
+fn default_fabrik_iters() -> usize {
+    16
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -539,6 +588,12 @@ pub struct Game2dReport {
     pub platformer_on_slope: bool,
     pub platformer_carried_by: Option<String>,
     pub spatial_audio_samples: Vec<(String, f64, f64)>,
+    pub ik_end_effector_err: f32,
+    pub nav_path_len: usize,
+    pub rvo_min_clearance: f32,
+    pub rich_text_visible: usize,
+    pub rich_text_rendered: String,
+    pub active_locale: String,
 }
 
 struct DropRuntime {
@@ -632,6 +687,13 @@ pub struct Window2dSession {
     pub audio_emitters: Vec<AudioStreamPlayer2d>,
     pub audio_engine: AudioEngine,
     pub spatial_audio_samples: Vec<(String, f64, f64)>,
+    pub skeletons: Vec<Skeleton2d>,
+    pub nav_region: Option<NavigationRegion2d>,
+    pub rvo_crowd: Option<RvoCrowd2d>,
+    pub i18n: I18nTable,
+    pub rich_text: Option<RichTextLabelState>,
+    pub rich_text_key: Option<String>,
+    pub ik_end_effector_err: f32,
 }
 
 impl Window2dSession {
@@ -959,6 +1021,15 @@ impl Window2dSession {
             None
         };
 
+        let nav_region = match doc.nav_region {
+            Some(poly) => Some(NavigationRegion2d::from_polygon(&poly.vertices)?),
+            None => None,
+        };
+        let i18n = doc.i18n.unwrap_or_default();
+        let rich_text = doc.rich_text_key.as_deref().map(|k| {
+            let txt = i18n.tr(k);
+            RichTextLabelState::new(txt, [0.95, 0.96, 1.0, 1.0], 24.0)
+        });
         let player_spawn = doc.player.spawn;
         Ok(Self {
             root: project_dir.to_path_buf(),
@@ -1052,6 +1123,13 @@ impl Window2dSession {
             audio_emitters: doc.audio_emitters,
             audio_engine: AudioEngine::new_mock(44100),
             spatial_audio_samples: Vec::new(),
+            skeletons: doc.skeletons,
+            nav_region,
+            rvo_crowd: doc.rvo_crowd,
+            i18n,
+            rich_text,
+            rich_text_key: doc.rich_text_key,
+            ik_end_effector_err: 0.0,
         })
     }
 
@@ -1692,6 +1770,114 @@ impl Window2dSession {
                 });
             }
         }
+        if let Some(nav) = &self.nav_region {
+            for tri in &nav.triangles {
+                draw_polys.push(Polygon2d {
+                    points: tri.vertices.to_vec(),
+                    fill_color: [0.14, 0.44, 0.48, 0.35],
+                    outline_width: 0.04,
+                    outline_color: [0.35, 0.85, 0.88, 0.75],
+                });
+            }
+            if let Some(crowd) = &self.rvo_crowd {
+                if let Some(first_ag) = crowd.agents.first() {
+                    let path = nav.find_path(first_ag.pos, first_ag.goal);
+                    if path.len() >= 2 {
+                        draw_lines.push(Line2d {
+                            points: path,
+                            width: 0.08,
+                            color_start: [1.0, 0.86, 0.25, 0.95],
+                            color_end: [1.0, 0.55, 0.18, 0.95],
+                            closed: false,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(crowd) = &self.rvo_crowd {
+            for (idx, ag) in crowd.agents.iter().enumerate() {
+                let mut ring = Vec::with_capacity(8);
+                for s in 0..8 {
+                    let ang = std::f32::consts::TAU * (s as f32 / 8.0);
+                    ring.push([
+                        ag.pos[0] + ag.radius * ang.cos(),
+                        ag.pos[1] + ag.radius * ang.sin(),
+                    ]);
+                }
+                let hue = if idx % 2 == 0 {
+                    [0.32, 0.86, 0.98, 0.95]
+                } else {
+                    [0.98, 0.54, 0.32, 0.95]
+                };
+                draw_polys.push(Polygon2d {
+                    points: ring,
+                    fill_color: hue,
+                    outline_width: 0.04,
+                    outline_color: [1.0, 1.0, 1.0, 0.95],
+                });
+            }
+        }
+        for skel in &self.skeletons {
+            for pose in skel.world_poses() {
+                draw_lines.push(Line2d {
+                    points: vec![pose.origin, pose.tip],
+                    width: 0.14,
+                    color_start: [0.98, 0.82, 0.28, 1.0],
+                    color_end: [0.96, 0.42, 0.22, 1.0],
+                    closed: false,
+                });
+                let r = 0.11;
+                draw_polys.push(Polygon2d {
+                    points: vec![
+                        [pose.origin[0], pose.origin[1] - r],
+                        [pose.origin[0] + r, pose.origin[1]],
+                        [pose.origin[0], pose.origin[1] + r],
+                        [pose.origin[0] - r, pose.origin[1]],
+                    ],
+                    fill_color: [1.0, 0.95, 0.82, 1.0],
+                    outline_width: 0.03,
+                    outline_color: [0.18, 0.16, 0.24, 1.0],
+                });
+            }
+        }
+        if let Some(rt) = &self.rich_text {
+            let box_l = self.cam.left + 0.5;
+            let box_r = self.cam.left + self.cam.width - 0.5;
+            let box_t = self.cam.top + self.cam.height - 1.15;
+            let box_b = self.cam.top + self.cam.height - 0.25;
+            draw_polys.push(Polygon2d {
+                points: vec![[box_l, box_t], [box_r, box_t], [box_r, box_b], [box_l, box_b]],
+                fill_color: [0.06, 0.09, 0.16, 0.88],
+                outline_width: 0.04,
+                outline_color: [0.45, 0.78, 0.96, 0.95],
+            });
+            let mut cursor_x = box_l + 0.25;
+            let total = rt.total_chars.max(1) as f32;
+            let usable_w = (box_r - box_l - 0.5).max(1.0);
+            for (si, sp) in rt.visible_spans().iter().enumerate() {
+                let c_len = sp.text.chars().count().max(1) as f32;
+                let w = (usable_w * (c_len / total)).max(0.18);
+                let dy = match sp.effect {
+                    RichTextEffect::Wave => (self.elapsed_sec * 5.0 + si as f32).sin() * 0.08,
+                    RichTextEffect::Shake => ((self.elapsed_sec * 18.0 + si as f32).sin()) * 0.04,
+                    RichTextEffect::None => 0.0,
+                };
+                let bar_y = (box_t + box_b) * 0.5 + dy;
+                let h = if sp.bold { 0.22 } else { 0.15 };
+                draw_polys.push(Polygon2d {
+                    points: vec![
+                        [cursor_x, bar_y - h],
+                        [cursor_x + w, bar_y - h],
+                        [cursor_x + w, bar_y + h],
+                        [cursor_x, bar_y + h],
+                    ],
+                    fill_color: sp.color,
+                    outline_width: 0.0,
+                    outline_color: sp.color,
+                });
+                cursor_x += w + 0.08;
+            }
+        }
         if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
             let vp = if let Some(p) = self.vector_pipeline.take() {
                 p
@@ -2202,6 +2388,63 @@ impl Window2dSession {
                         ));
                     }
                 }
+                Game2dAction::StepSkeletonIk {
+                    skeleton_id,
+                    upper_idx,
+                    lower_idx,
+                    target,
+                    bend_sign,
+                } => {
+                    if let Some(sk) = self.skeletons.iter_mut().find(|s| s.id == *skeleton_id) {
+                        TwoBoneIk2d::apply_to_skeleton(sk, *upper_idx, *lower_idx, *target, *bend_sign);
+                        if let Some(tip) = sk.end_effector(*lower_idx) {
+                            self.ik_end_effector_err =
+                                (tip[0] - target[0]).hypot(tip[1] - target[1]);
+                        }
+                    }
+                }
+                Game2dAction::StepSkeletonFabrik {
+                    skeleton_id,
+                    chain,
+                    target,
+                    max_iters,
+                } => {
+                    if let Some(sk) = self.skeletons.iter_mut().find(|s| s.id == *skeleton_id) {
+                        self.ik_end_effector_err =
+                            FabrikIk2d::apply_to_chain(sk, chain, *target, *max_iters);
+                    }
+                }
+                Game2dAction::StepNavCrowd { steps, dt } => {
+                    let nav_ref = self.nav_region.as_ref();
+                    if let Some(crowd) = &mut self.rvo_crowd {
+                        for _ in 0..*steps {
+                            self.elapsed_sec += *dt;
+                            crowd.step(*dt, nav_ref);
+                        }
+                    }
+                }
+                Game2dAction::AdvanceRichText { dt, skip } => {
+                    self.elapsed_sec += *dt;
+                    if let Some(rt) = &mut self.rich_text {
+                        if *skip {
+                            rt.skip();
+                        } else {
+                            rt.step(*dt);
+                        }
+                    }
+                }
+                Game2dAction::SetLocale { locale, text_key } => {
+                    self.i18n.set_locale(locale)?;
+                    let k = text_key
+                        .clone()
+                        .or_else(|| self.rich_text_key.clone());
+                    if let Some(key) = k {
+                        let txt = self.i18n.tr(&key);
+                        self.rich_text_key = Some(key);
+                        self.rich_text =
+                            Some(RichTextLabelState::new(txt, [0.95, 0.96, 1.0, 1.0], 24.0));
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -2294,6 +2537,29 @@ impl Window2dSession {
                 .as_ref()
                 .and_then(|p| p.carried_by.clone()),
             spatial_audio_samples: self.spatial_audio_samples.clone(),
+            ik_end_effector_err: self.ik_end_effector_err,
+            nav_path_len: self
+                .nav_region
+                .as_ref()
+                .zip(self.rvo_crowd.as_ref())
+                .and_then(|(nav, cr)| cr.agents.first().map(|ag| nav.find_path(ag.pos, ag.goal).len()))
+                .unwrap_or(0),
+            rvo_min_clearance: self
+                .rvo_crowd
+                .as_ref()
+                .map(|cr| cr.min_pairwise_clearance())
+                .unwrap_or(0.0),
+            rich_text_visible: self
+                .rich_text
+                .as_ref()
+                .map(|rt| rt.visible_count())
+                .unwrap_or(0),
+            rich_text_rendered: self
+                .rich_text
+                .as_ref()
+                .map(|rt| rt.visible_text())
+                .unwrap_or_default(),
+            active_locale: self.i18n.active_locale.clone(),
         })
     }
 }
@@ -3247,6 +3513,112 @@ mod tests {
         assert_eq!(report.spatial_audio_samples.len(), 2);
         assert!(report.spatial_audio_samples[0].2 < -0.3);
         assert!(report.spatial_audio_samples[1].2 > 0.3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_skeleton_ik_navmesh_rvo_and_richtext_i18n() {
+        let mut dir = std::env::temp_dir();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        dir.push(format!("age_win2d_w2d9_{unique}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let rgba = [90u8, 120, 160, 255].repeat(16 * 16);
+        fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(16, 16, &rgba).unwrap()).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 16, "height": 16}],
+                "tiles": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": []}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d9_test",
+                "tilemap": "map.json",
+                "viewport": [320, 240],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 7.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [0.6, 0.6], "radius": 0.25, "speed": 3.0, "jump_impulse": 6.0},
+                "skeletons": [{
+                    "id": "crane",
+                    "root_pos": [2.0, 2.0],
+                    "bones": [
+                        {"name": "b0", "parent": null, "local_pos": [0.0, 0.0], "local_angle_rad": 0.0, "length": 1.5},
+                        {"name": "b1", "parent": 0, "local_pos": [1.5, 0.0], "local_angle_rad": 0.0, "length": 1.2}
+                    ]
+                }],
+                "nav_region": {"vertices": [[0.5, 0.5], [9.0, 0.5], [9.0, 3.0], [3.0, 3.0], [3.0, 6.5], [0.5, 6.5]]},
+                "rvo_crowd": {
+                    "agents": [
+                        {"id": "n1", "pos": [8.0, 1.8], "goal": [1.8, 5.5], "radius": 0.35, "max_speed": 2.6},
+                        {"id": "n2", "pos": [1.8, 5.5], "goal": [8.0, 1.8], "radius": 0.35, "max_speed": 2.6}
+                    ]
+                },
+                "i18n": {
+                    "default_locale": "en",
+                    "active_locale": "en",
+                    "tables": {
+                        "en": {"hello": "[b]Welcome[/b] to [wave]WindRest[/wave]!"},
+                        "zh_CN": {"hello": "[b][color=#FFCC44]欢迎来到风栖桃源[/color][/b]！"}
+                    }
+                },
+                "rich_text_key": "hello"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepSkeletonIk {
+                        skeleton_id: "crane".into(),
+                        upper_idx: 0,
+                        lower_idx: 1,
+                        target: [3.6, 3.1],
+                        bend_sign: 1.0,
+                    },
+                    Game2dAction::StepNavCrowd { steps: 30, dt: 0.03 },
+                    Game2dAction::SetLocale {
+                        locale: "zh_CN".into(),
+                        text_key: Some("hello".into()),
+                    },
+                    Game2dAction::AdvanceRichText { dt: 0.05, skip: true },
+                    Game2dAction::Capture { label: "w2d9".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.ik_end_effector_err < 1e-3);
+        assert!(report.nav_path_len >= 2);
+        assert!(report.rvo_min_clearance >= -0.02);
+        assert_eq!(report.active_locale, "zh_CN");
+        assert!(report.rich_text_rendered.contains("风栖桃源"));
+        assert!(report.rich_text_visible >= 6);
         let _ = fs::remove_dir_all(&dir);
     }
 }
