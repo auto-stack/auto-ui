@@ -3,7 +3,7 @@
 > **Owner**: `auto-ui` (`autographics-prototype`, `autographics-auto-driver`)  
 > **Phase / Design**: Phase 3 Wave 2 (`W2D-12`), governed by `D-2D-10` and Section 5 (`W2D-12`) in [age-2d-phase3-godot-deep-parity-design.md](../design/autographics/age-2d-phase3-godot-deep-parity-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d12` (`branch: plan-236-w2d12`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `DONE`
 
 ---
 
@@ -38,7 +38,7 @@
 
 ## 3. Acceptance Checklist & Verification
 
-- [ ] `agp` unit tests (`cargo test --lib` in `crates/autographics-prototype`): all existing + `>= 8` new W2D-12 tests pass, 0 warnings in modified/new modules.
-- [ ] `window2d` unit tests (`cargo test --lib window2d` in `crates/autographics-auto-driver`): all existing + W2D-12 GPU test pass.
-- [ ] `age-2d-window --release` builds cleanly (`CARGO_BUILD_JOBS=2`).
-- [ ] Plan archived to `docs/plans/archive/`, merged `--no-ff` to `master`, worktree removed.
+- [x] `agp` unit tests (`cargo test --manifest-path D:\autostack\auto-ui-w2d12\crates\autographics-prototype\Cargo.toml --lib -- --test-threads=1`): **146 passed; 0 failed** (including `compositor2d` 4/4, `sdf2d` 1/1, `directional_light2d` 1/1, `light_blend_mode_mix` 1/1, `gpu_particles2d_sdf_collision` 1/1), 0 warnings in modified/new modules.
+- [x] `window2d` unit tests (`cargo test --manifest-path D:\autostack\auto-ui-w2d12\crates\autographics-auto-driver\Cargo.toml --lib window2d -- --test-threads=1`): **11 passed; 0 failed** (`test_w2d12_compositor_sdf_multimesh_and_particles` verified live capture + telemetry), 0 warnings in `window2d.rs`.
+- [x] `age-2d-window --release` built cleanly (`Finished release profile [optimized]`).
+- [x] Plan archived to `docs/plans/archive/`, merged `--no-ff` to `master`, worktree removed.

@@ -31,11 +31,16 @@ use agp::render2d::autobump::{
 };
 use agp::render2d::camera2d::Camera2d;
 use agp::render2d::canvas_material2d::{
-    CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialSource,
+    CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
+};
+use agp::render2d::compositor2d::{
+    sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig, CanvasGroup2dPass, CanvasLayer2d,
+    MultiMesh2dInstance, MultiMesh2dPipeline,
 };
 use agp::render2d::gpu_particles2d::{GpuParticles2dConfig, GpuParticles2dSystem};
 use agp::render2d::lighting2d::{
-    CanvasModulate, DayNightCurve2D, LightOccluder2D, Lighting2dPass, PointLight2d, ShadowFilter2D,
+    CanvasModulate, DayNightCurve2D, DirectionalLight2D, LightOccluder2D, Lighting2dPass,
+    PointLight2d, ShadowFilter2D,
 };
 use agp::render2d::lit_sprite2d::{
     generate_normal_map_from_rgba, generate_specular_map_from_rgba, LitSprite2dCmd,
@@ -46,6 +51,7 @@ use agp::render2d::postfx2d::{PostFx2dConfig, PostFx2dPass};
 use agp::render2d::primitives2d::{
     Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d, Vector2dPipeline,
 };
+use agp::render2d::sdf2d::GpuSdf2dPass;
 use agp::render2d::skeleton2d::{FabrikIk2d, Skeleton2d, TwoBoneIk2d};
 use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 use agp::render2d::text::{DynamicTextRenderer, RichTextRenderStyle};
@@ -321,6 +327,22 @@ pub struct Game2dProjectDoc {
     pub physics_bodies: Vec<BodySpec2d>,
     #[serde(default)]
     pub physics_joints: Vec<Joint2dSceneSpec>,
+    #[serde(default)]
+    pub canvas_layers: Vec<CanvasLayer2d>,
+    #[serde(default)]
+    pub canvas_group: Option<CanvasGroup2dConfig>,
+    #[serde(default)]
+    pub canvas_group_props: Vec<PropDoc>,
+    #[serde(default)]
+    pub refraction_props: Vec<PropDoc>,
+    #[serde(default)]
+    pub directional_lights: Vec<DirectionalLight2D>,
+    #[serde(default)]
+    pub multimesh_instances: Vec<MultiMesh2dInstance>,
+    #[serde(default)]
+    pub multimesh_wind: [f32; 2],
+    #[serde(default)]
+    pub gpu_sdf_enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -557,6 +579,25 @@ pub enum Game2dAction {
         screen_x: f32,
         screen_y: f32,
     },
+    SetCanvasGroupAlpha {
+        alpha: f32,
+    },
+    SetDirectionalLight {
+        index: usize,
+        #[serde(default)]
+        direction: Option<[f32; 2]>,
+        #[serde(default)]
+        intensity: Option<f32>,
+        #[serde(default)]
+        color: Option<[f32; 3]>,
+        #[serde(default)]
+        shadow_enabled: Option<bool>,
+    },
+    StepGpuParticles {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
     Capture {
         label: String,
     },
@@ -638,6 +679,12 @@ pub struct Game2dReport {
     pub rich_text_glyphs_drawn: usize,
     pub rich_text_line_count: usize,
     pub clicked_url: Option<String>,
+    pub canvas_layer_count: usize,
+    pub canvas_group_alpha: f32,
+    pub back_buffer_copies: u64,
+    pub directional_light_count: usize,
+    pub sdf_grid_size: u32,
+    pub multimesh_drawn: usize,
 }
 
 struct DropRuntime {
@@ -745,6 +792,20 @@ pub struct Window2dSession {
     rich_text_glyphs_drawn: usize,
     area_enter_events: usize,
     physics_body_visuals: Vec<(BodySpec2d, BodyId2d)>,
+    pub canvas_layers: Vec<CanvasLayer2d>,
+    pub canvas_group: CanvasGroup2dConfig,
+    pub canvas_group_props: Vec<PropDoc>,
+    pub refraction_props: Vec<PropDoc>,
+    pub directional_lights: Vec<DirectionalLight2D>,
+    pub multimesh_instances: Vec<MultiMesh2dInstance>,
+    pub multimesh_wind: [f32; 2],
+    pub gpu_sdf_enabled: bool,
+    canvas_group_pass: Option<CanvasGroup2dPass>,
+    back_buffer_copy: Option<BackBufferCopy2d>,
+    multimesh_pipeline: Option<MultiMesh2dPipeline>,
+    gpu_sdf_pass: Option<GpuSdf2dPass>,
+    multimesh_drawn: usize,
+    sdf_grid_size: u32,
 }
 
 impl Window2dSession {
@@ -1209,6 +1270,24 @@ impl Window2dSession {
             rich_text_glyphs_drawn: 0,
             area_enter_events: 0,
             physics_body_visuals,
+            canvas_layers: {
+                let mut l = doc.canvas_layers;
+                sort_canvas_layers(&mut l);
+                l
+            },
+            canvas_group: doc.canvas_group.unwrap_or_default(),
+            canvas_group_props: doc.canvas_group_props,
+            refraction_props: doc.refraction_props,
+            directional_lights: doc.directional_lights,
+            multimesh_instances: doc.multimesh_instances,
+            multimesh_wind: doc.multimesh_wind,
+            gpu_sdf_enabled: doc.gpu_sdf_enabled,
+            canvas_group_pass: None,
+            back_buffer_copy: None,
+            multimesh_pipeline: None,
+            gpu_sdf_pass: None,
+            multimesh_drawn: 0,
+            sdf_grid_size: 0,
         })
     }
 
@@ -1403,8 +1482,9 @@ impl Window2dSession {
         format: wgpu::TextureFormat,
         view: &wgpu::TextureView,
     ) -> Result<(u64, usize), String> {
+        let need_scene_rt = self.postfx_cfg.enabled || !self.refraction_props.is_empty();
         let mut postfx_opt = self.postfx_pass.take();
-        if self.postfx_cfg.enabled {
+        if need_scene_rt {
             let mut p = if let Some(existing) = postfx_opt {
                 existing
             } else {
@@ -1416,7 +1496,7 @@ impl Window2dSession {
             postfx_opt = Some(p);
         }
         let world_view: &wgpu::TextureView = if let Some(p) = postfx_opt.as_ref() {
-            if self.postfx_cfg.enabled {
+            if need_scene_rt {
                 p.scene_view()
             } else {
                 view
@@ -1618,9 +1698,95 @@ impl Window2dSession {
             drawn += fx_cmds.len();
         }
 
+        // MultiMesh2d instanced foliage / props in 1 draw call
+        if !self.multimesh_instances.is_empty() {
+            let mm = if let Some(p) = self.multimesh_pipeline.take() {
+                p
+            } else {
+                MultiMesh2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?
+            };
+            let tex_key = renderer.atlas_sizes().keys().next().map(String::as_str);
+            let mm_drawn = mm
+                .render(
+                    gpu,
+                    world_view,
+                    cam_rect,
+                    self.elapsed_sec,
+                    self.multimesh_wind[0],
+                    self.multimesh_wind[1].max(0.1),
+                    &self.multimesh_instances,
+                    Some(renderer.store()),
+                    tex_key,
+                )
+                .map_err(|e| format!("MultiMesh2dPipeline::render: {e}"))?;
+            self.multimesh_drawn = mm_drawn;
+            self.multimesh_pipeline = Some(mm);
+            drawn += mm_drawn;
+        } else {
+            self.multimesh_drawn = 0;
+        }
+
+        // CanvasGroup2d flattened subtree pass (uniform alpha without overlap seams)
+        if !self.canvas_group_props.is_empty() {
+            let mut cg = if let Some(g) = self.canvas_group_pass.take() {
+                g
+            } else {
+                CanvasGroup2dPass::new(gpu, format, self.viewport[0], self.viewport[1])
+                    .map_err(|e| format!("CanvasGroup2dPass: {e}"))?
+            };
+            let group_view = cg
+                .begin_group(gpu, self.viewport[0], self.viewport[1])
+                .map_err(|e| format!("CanvasGroup2dPass::begin_group: {e}"))?;
+            let mut grp_cmds = Vec::with_capacity(self.canvas_group_props.len());
+            for prop in &self.canvas_group_props {
+                if let Some(&dims) = atlas_sizes.get(&prop.atlas) {
+                    let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                    grp_cmds.push(SpriteFxCmd {
+                        center: prop.world_pos,
+                        size: prop.size,
+                        pivot: prop.pivot,
+                        rotation: prop.rotation,
+                        uv,
+                        color: [1.0; 4],
+                        texture: prop.atlas.clone(),
+                        blend_mode: prop.blend_mode,
+                        effect: prop.effect.unwrap_or(SpriteEffect::None),
+                    });
+                }
+            }
+            if !grp_cmds.is_empty() {
+                let fx = if let Some(p) = self.fx_pipeline.take() {
+                    p
+                } else {
+                    SpriteFxPipeline::new(gpu, format)
+                        .map_err(|e| format!("SpriteFxPipeline: {e}"))?
+                };
+                fx.set_ortho_camera_with(
+                    gpu.queue(),
+                    self.cam.left,
+                    self.cam.left + self.cam.width,
+                    self.cam.top + self.cam.height,
+                    self.cam.top,
+                    self.elapsed_sec,
+                );
+                let r = fx.render_with(gpu.device(), gpu.queue(), group_view, &grp_cmds, renderer.store());
+                self.fx_pipeline = Some(fx);
+                r.map_err(|e| format!("canvas_group fx render_with: {e}"))?;
+                drawn += grp_cmds.len();
+            }
+            let modulate = if self.canvas_group.enabled {
+                self.canvas_group.modulate
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            };
+            cg.composite_to(gpu, world_view, modulate);
+            self.canvas_group_pass = Some(cg);
+        }
+
         self.renderer = Some(renderer);
 
-        if self.lighting_enabled || self.camera2d.fade_alpha > 0.001 {
+        if self.lighting_enabled || !self.directional_lights.is_empty() || self.camera2d.fade_alpha > 0.001 {
             let mut lp = if let Some(p) = self.lighting_pass.take() {
                 p
             } else {
@@ -1633,17 +1799,18 @@ impl Window2dSession {
             } else {
                 None
             };
-            let r = lp.apply_with_occluders(
+            let r = lp.apply_full(
                 gpu,
                 world_view,
                 [self.cam.left, self.cam.top, self.cam.width, self.cam.height],
                 &self.modulate,
                 &self.lights,
+                &self.directional_lights,
                 &self.occluders,
                 fade,
             );
             self.lighting_pass = Some(lp);
-            r.map_err(|e| format!("Lighting2dPass::apply_with_occluders: {e}"))?;
+            r.map_err(|e| format!("Lighting2dPass::apply_full: {e}"))?;
         }
 
         // Draw normal/specular-mapped props AFTER Lighting2dPass so they receive
@@ -1797,6 +1964,55 @@ impl Window2dSession {
                     self.custom_material_sprites_drawn += 1;
                     drawn += 1;
                 }
+            }
+        }
+
+        // BackBufferCopy2d snapshot + ScreenRefraction props
+        if !self.refraction_props.is_empty() {
+            if let Some(p) = postfx_opt.as_ref() {
+                let mut bbc = self.back_buffer_copy.take().unwrap_or_else(|| {
+                    BackBufferCopy2d::new(gpu, format, self.viewport[0], self.viewport[1])
+                });
+                bbc.copy_from_texture(gpu, p.scene_texture(), self.viewport[0], self.viewport[1], None)
+                    .map_err(|e| format!("BackBufferCopy2d: {e}"))?;
+                if let Some(store) = self.renderer.as_ref().map(|r| r.store()) {
+                    for prop in &self.refraction_props {
+                        let Some(&dims) = atlas_sizes.get(&prop.atlas) else {
+                            continue;
+                        };
+                        let src = prop
+                            .custom_material
+                            .clone()
+                            .unwrap_or(CanvasMaterialSource::Preset {
+                                preset: CanvasMaterialPreset::ScreenRefraction,
+                            });
+                        if !self.custom_mat_cache.contains_key(&src) {
+                            let mat = CanvasMaterial2D::from_source(gpu, format, &src, prop.blend_mode)
+                                .map_err(|e| format!("CanvasMaterial2D refraction: {e}"))?;
+                            self.custom_mat_cache.insert(src.clone(), mat);
+                        }
+                        let mat = self.custom_mat_cache.get(&src).unwrap();
+                        let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                        let mut cmd =
+                            CanvasMaterialCmd::new(prop.world_pos, prop.size, uv, &prop.atlas);
+                        cmd.pivot = prop.pivot;
+                        cmd.rotation = prop.rotation;
+                        cmd.params = prop.material_params;
+                        mat.render_with(
+                            gpu,
+                            world_view,
+                            cam_rect,
+                            self.elapsed_sec,
+                            &[cmd],
+                            store,
+                            Some(bbc.view()),
+                        )
+                        .map_err(|e| format!("ScreenRefraction::render_with: {e}"))?;
+                        self.custom_material_sprites_drawn += 1;
+                        drawn += 1;
+                    }
+                }
+                self.back_buffer_copy = Some(bbc);
             }
         }
 
@@ -1991,25 +2207,46 @@ impl Window2dSession {
             self.vector_primitives_drawn = 0;
         }
 
-        // GPU Compute Particle systems
+        // GPU SDF Rebuild + Compute Particle systems
+        if self.gpu_sdf_enabled && self.gpu_sdf_pass.is_none() {
+            let sdf = GpuSdf2dPass::new(gpu, 128).map_err(|e| format!("GpuSdf2dPass: {e}"))?;
+            self.sdf_grid_size = sdf.grid_size();
+            self.gpu_sdf_pass = Some(sdf);
+        }
+        if let Some(sdf) = &mut self.gpu_sdf_pass {
+            sdf.rebuild(gpu, cam_rect, &self.occluders);
+        }
         if !self.gpu_particle_configs.is_empty() && self.gpu_particle_systems.is_empty() {
             for cfg in &self.gpu_particle_configs {
                 let mut sys = GpuParticles2dSystem::new(gpu, format, cfg.clone())
                     .map_err(|e| format!("GpuParticles2dSystem: {e}"))?;
-                sys.step(gpu, 0.016);
-                sys.step(gpu, 0.016);
+                sys.step_with_sdf(gpu, 0.016, self.gpu_sdf_pass.as_ref());
+                sys.step_with_sdf(gpu, 0.016, self.gpu_sdf_pass.as_ref());
                 self.gpu_particle_systems.push(sys);
             }
         }
         for sys in &mut self.gpu_particle_systems {
-            sys.step(gpu, 0.016);
+            sys.step_with_sdf(gpu, 0.016, self.gpu_sdf_pass.as_ref());
             sys.render(gpu, world_view, cam_rect);
         }
 
         // Final PostFX composite (WaterReflection + Bloom + Vignette + Grading)
-        if self.postfx_cfg.enabled {
+        if need_scene_rt {
             if let Some(p) = postfx_opt.as_ref() {
-                p.composite_to(gpu, view, cam_rect, self.elapsed_sec, &self.postfx_cfg)
+                let cfg = if self.postfx_cfg.enabled {
+                    self.postfx_cfg.clone()
+                } else {
+                    PostFx2dConfig {
+                        enabled: true,
+                        bloom_enabled: false,
+                        vignette_strength: 0.0,
+                        saturation: 1.0,
+                        contrast: 1.0,
+                        temperature: 0.0,
+                        ..Default::default()
+                    }
+                };
+                p.composite_to(gpu, view, cam_rect, self.elapsed_sec, &cfg)
                     .map_err(|e| format!("PostFx2dPass::composite_to: {e}"))?;
             }
         }
@@ -2610,6 +2847,60 @@ impl Window2dSession {
                         self.clicked_url = Some(hit.to_string());
                     }
                 }
+                Game2dAction::SetCanvasGroupAlpha { alpha } => {
+                    self.canvas_group.enabled = true;
+                    self.canvas_group.modulate[3] = alpha.clamp(0.0, 1.0);
+                }
+                Game2dAction::SetDirectionalLight {
+                    index,
+                    direction,
+                    intensity,
+                    color,
+                    shadow_enabled,
+                } => {
+                    if let Some(dl) = self.directional_lights.get_mut(*index) {
+                        if let Some(d) = direction {
+                            dl.direction = *d;
+                        }
+                        if let Some(inten) = intensity {
+                            dl.intensity = *inten;
+                        }
+                        if let Some(c) = color {
+                            dl.color = *c;
+                        }
+                        if let Some(se) = shadow_enabled {
+                            dl.shadow_enabled = *se;
+                        }
+                    }
+                }
+                Game2dAction::StepGpuParticles { dt, steps } => {
+                    if !self.gpu_particle_configs.is_empty() && self.gpu_particle_systems.is_empty() {
+                        for cfg in &self.gpu_particle_configs {
+                            let sys = GpuParticles2dSystem::new(gpu, target.format, cfg.clone())
+                                .map_err(|e| format!("GpuParticles2dSystem: {e}"))?;
+                            self.gpu_particle_systems.push(sys);
+                        }
+                    }
+                    if self.gpu_sdf_enabled && self.gpu_sdf_pass.is_none() {
+                        let mut sdf =
+                            GpuSdf2dPass::new(gpu, 128).map_err(|e| format!("GpuSdf2dPass: {e}"))?;
+                        let cam_rect = [
+                            self.cam.left,
+                            self.cam.top,
+                            self.cam.width,
+                            self.cam.height,
+                        ];
+                        sdf.rebuild(gpu, cam_rect, &self.occluders);
+                        self.sdf_grid_size = sdf.grid_size();
+                        self.gpu_sdf_pass = Some(sdf);
+                    }
+                    for _ in 0..*steps {
+                        self.elapsed_sec += *dt;
+                        for sys in &mut self.gpu_particle_systems {
+                            sys.step_with_sdf(gpu, *dt, self.gpu_sdf_pass.as_ref());
+                        }
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -2755,6 +3046,15 @@ impl Window2dSession {
                 .map(|l| l.line_count)
                 .unwrap_or(0),
             clicked_url: self.clicked_url.clone(),
+            canvas_layer_count: self.canvas_layers.len(),
+            canvas_group_alpha: self.canvas_group.modulate[3],
+            back_buffer_copies: self
+                .back_buffer_copy
+                .as_ref()
+                .map_or(0, |b| b.copy_count()),
+            directional_light_count: self.directional_lights.len(),
+            sdf_grid_size: self.sdf_grid_size,
+            multimesh_drawn: self.multimesh_drawn,
         })
     }
 }
@@ -3962,6 +4262,153 @@ mod tests {
         assert_eq!(report.char_active_area_bus.as_deref(), Some("CaveReverb"));
         assert!(report.area_enter_events >= 1);
         assert!(report.rich_text_glyphs_drawn >= 40, "expected real GPU glyphs drawn, got {}", report.rich_text_glyphs_drawn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d12_compositor_sdf_multimesh_and_particles() {
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d12_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut atlas_rgba = vec![240u8; 32 * 32 * 4];
+        for px in atlas_rgba.chunks_exact_mut(4) {
+            px[0] = 64;
+            px[1] = 210;
+            px[2] = 180;
+            px[3] = 255;
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [
+                    {"x": 1, "y": 1, "tile_id": 1},
+                    {"x": 2, "y": 1, "tile_id": 1},
+                    {"x": 3, "y": 1, "tile_id": 1}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let blades: Vec<serde_json::Value> = (0..128)
+            .map(|i| {
+                serde_json::json!({
+                    "pos": [1.5 + (i % 16) as f32 * 0.5, 1.5 + (i / 16) as f32 * 0.45],
+                    "size": [0.16, 0.36],
+                    "rotation": 0.0,
+                    "wind_phase": 0.85 + i as f32 * 0.07,
+                    "color": [0.28, 0.82, 0.36, 1.0],
+                    "uv_rect": [0.0, 0.0, 1.0, 1.0]
+                })
+            })
+            .collect();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d12_test",
+                "tilemap": "map.json",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 12.0, "height": 6.75},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.0, 3.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "canvas_layers": [
+                    {"id": "bg", "layer": -1},
+                    {"id": "world", "layer": 0},
+                    {"id": "hud", "layer": 5}
+                ],
+                "canvas_group": {"enabled": true, "modulate": [1.0, 1.0, 1.0, 0.52]},
+                "canvas_group_props": [
+                    {"id": "canopy_a", "atlas": "a", "rect": [0, 0, 16, 16], "world_pos": [4.0, 3.0], "size": [1.6, 1.4], "foot_y": 3.5},
+                    {"id": "canopy_b", "atlas": "a", "rect": [0, 0, 16, 16], "world_pos": [4.6, 3.0], "size": [1.6, 1.4], "foot_y": 3.5}
+                ],
+                "refraction_props": [
+                    {"id": "creek_glass", "atlas": "a", "rect": [0, 0, 16, 16], "world_pos": [7.5, 4.2], "size": [3.0, 1.6], "foot_y": 5.0, "material_params": [[0.035, 16.0, 3.0, 0.0], [0.55, 0.88, 1.0, 0.25], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]}
+                ],
+                "lighting": {
+                    "enabled": true,
+                    "ambient": [0.35, 0.38, 0.52],
+                    "occluders": [
+                        {"id": "wall", "polygon": [[5.2, 2.2], [6.2, 2.2], [6.2, 3.2], [5.2, 3.2]]}
+                    ]
+                },
+                "directional_lights": [
+                    {"direction": [0.8, 0.6], "color": [1.0, 0.85, 0.65], "intensity": 0.95, "shadow_enabled": true, "max_distance": 12.0}
+                ],
+                "multimesh_instances": blades,
+                "multimesh_wind": [0.22, 2.4],
+                "gpu_sdf_enabled": true,
+                "gpu_particles": [{
+                    "count": 256,
+                    "origin": [5.7, 1.6],
+                    "box_extents": [0.4, 0.2],
+                    "vel_min": [-0.4, 1.2],
+                    "vel_max": [0.4, 2.2],
+                    "gravity": [0.0, 3.5],
+                    "lifetime_range": [1.0, 2.0],
+                    "size_range": [0.08, 0.14],
+                    "color_start": [1.0, 0.85, 0.35, 1.0],
+                    "color_end": [1.0, 0.45, 0.15, 0.0],
+                    "collision_enabled": true,
+                    "bounce": 0.65,
+                    "trail_length": 0.18
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::SetCanvasGroupAlpha { alpha: 0.48 },
+                    Game2dAction::SetDirectionalLight {
+                        index: 0,
+                        direction: Some([0.9, 0.45]),
+                        intensity: Some(1.05),
+                        color: None,
+                        shadow_enabled: Some(true),
+                    },
+                    Game2dAction::StepGpuParticles { dt: 0.016, steps: 6 },
+                    Game2dAction::Capture { label: "w2d12".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.canvas_layer_count, 3);
+        assert!((report.canvas_group_alpha - 0.48).abs() < 0.01);
+        assert!(report.back_buffer_copies >= 1);
+        assert_eq!(report.directional_light_count, 1);
+        assert!(report.sdf_grid_size >= 64);
+        assert_eq!(report.multimesh_drawn, 128);
+        assert!(report.gpu_particle_count >= 256);
+        let cap_bytes = fs::read(&report.captures[0].path).unwrap();
+        let cap_img = decode_png_bytes(&cap_bytes, &report.captures[0].sha256).unwrap();
+        let lit = cap_img
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] > 15 || p[1] > 15 || p[2] > 15)
+            .count();
+        assert!(lit > 1000, "expected rendered W2D-12 scene pixels, got {lit}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

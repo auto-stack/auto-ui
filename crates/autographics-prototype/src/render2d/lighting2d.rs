@@ -38,6 +38,7 @@ pub enum LightBlendMode {
     #[default]
     Add,
     Sub,
+    Mix,
 }
 
 /// Polygon edge winding cull mode matching Godot `OccluderPolygon2D.cull_mode`.
@@ -341,6 +342,9 @@ pub struct PointLight2d {
     pub light_mask: u32,
     #[serde(default)]
     pub blend_mode: LightBlendMode,
+    /// `0` = smooth radial/cone, `1` = stained-glass radial ribs, `2` = concentric lantern rings.
+    #[serde(default)]
+    pub pattern_mode: u32,
 }
 
 impl PointLight2d {
@@ -360,6 +364,7 @@ impl PointLight2d {
             shadow_color: [0.0, 0.0, 0.0, 0.0],
             light_mask: 1,
             blend_mode: LightBlendMode::Add,
+            pattern_mode: 0,
         }
     }
 
@@ -593,6 +598,12 @@ pub fn evaluate_light_with_shadows(
                 acc[1] = (acc[1] - contrib[1]).max(0.0);
                 acc[2] = (acc[2] - contrib[2]).max(0.0);
             }
+            LightBlendMode::Mix => {
+                let m = contrib[0].max(contrib[1]).max(contrib[2]).clamp(0.0, 1.0);
+                for c in 0..3 {
+                    acc[c] = acc[c] * (1.0 - m) + contrib[c];
+                }
+            }
         }
     }
     [
@@ -601,6 +612,52 @@ pub fn evaluate_light_with_shadows(
         acc[2].clamp(0.0, 1.0),
     ]
 }
+
+fn default_dir2() -> [f32; 2] {
+    [0.35, 0.93]
+}
+fn default_white3() -> [f32; 3] {
+    [1.0, 0.95, 0.85]
+}
+fn default_dir_shadow_dist() -> f32 {
+    12.0
+}
+
+/// Global parallel directional 2D light (`Godot DirectionalLight2D`) casting parallel rays across the viewport.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DirectionalLight2D {
+    pub direction: [f32; 2],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub shadow_enabled: bool,
+    pub shadow_max_distance: f32,
+    pub shadow_filter: ShadowFilter2D,
+    pub shadow_smooth: f32,
+    pub shadow_color: [f32; 4],
+    pub light_mask: u32,
+    pub blend_mode: LightBlendMode,
+}
+
+impl Default for DirectionalLight2D {
+    fn default() -> Self {
+        Self {
+            direction: default_dir2(),
+            color: default_white3(),
+            intensity: 0.75,
+            shadow_enabled: true,
+            shadow_max_distance: default_dir_shadow_dist(),
+            shadow_filter: ShadowFilter2D::Pcf5,
+            shadow_smooth: 0.08,
+            shadow_color: [0.06, 0.08, 0.16, 0.72],
+            light_mask: 1,
+            blend_mode: LightBlendMode::Add,
+        }
+    }
+}
+
+const MAX_DIR_LIGHTS_2D: usize = 16;
+const DIR_LIGHT_STRIDE: usize = 64; // 4 x vec4<f32>
 
 const LIGHT_SHADER: &str = r#"
 @group(0) @binding(0)
@@ -612,7 +669,7 @@ struct LightInst {
     cone: vec4<f32>,       // dir_x, dir_y, cos_half_angle, has_cone
     shadow_cfg: vec4<f32>, // enabled (>0.5), filter (0/1/2), smooth, mask_f32
     shadow_col: vec4<f32>, // r, g, b, a
-    extra: vec4<f32>,      // height, blend_sub, 0, 0
+    extra: vec4<f32>,      // height, blend_mode (0=Add,1=Sub,2=Mix), pattern_mode, 0
 };
 
 @group(0) @binding(1)
@@ -639,6 +696,7 @@ struct LightOut {
     @location(5) light_pos: vec2<f32>,
     @location(6) shadow_cfg: vec4<f32>,
     @location(7) shadow_col: vec4<f32>,
+    @location(8) extra: vec4<f32>,
 };
 
 @vertex
@@ -659,6 +717,7 @@ fn vs_light(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     out.light_pos = l.pos_rad.xy;
     out.shadow_cfg = l.shadow_cfg;
     out.shadow_col = l.shadow_col;
+    out.extra = l.extra;
     return out;
 }
 
@@ -698,6 +757,13 @@ fn fs_light(in: LightOut) -> @location(0) vec4<f32> {
         discard;
     }
     var atten = pow(clamp(1.0 - d, 0.0, 1.0), in.falloff_int.x) * in.falloff_int.y;
+    let pmode = u32(max(in.extra.z, 0.0) + 0.5);
+    if pmode == 1u && d > 1e-4 {
+        let ang = atan2(in.local.y, in.local.x);
+        atten = atten * (0.55 + 0.45 * cos(ang * 12.0));
+    } else if pmode == 2u {
+        atten = atten * (0.65 + 0.35 * cos(d * 18.0));
+    }
     if in.cone.w > 0.5 && d > 1e-4 {
         let dir = normalize(in.local);
         let c = dot(dir, in.cone.xy);
@@ -746,7 +812,109 @@ fn fs_light(in: LightOut) -> @location(0) vec4<f32> {
     let lit = in.color * atten;
     let scol = in.shadow_col.rgb * in.shadow_col.a * clamp(atten, 0.0, 1.0);
     let final_rgb = mix(scol, lit, vis);
-    return vec4<f32>(final_rgb, 1.0);
+    let out_a = select(1.0, clamp(atten * vis, 0.0, 1.0), in.extra.y > 1.5);
+    return vec4<f32>(final_rgb, out_a);
+}
+"#;
+
+const DIR_LIGHT_SHADER: &str = r#"
+struct DirLightInst {
+    dir_dist: vec4<f32>,   // norm_dx, norm_dy, shadow_max_dist, intensity
+    color_cfg: vec4<f32>,  // r, g, b, shadow_enabled (>0.5)
+    shadow_cfg: vec4<f32>, // filter (0/1/2), smooth, mask_f32, blend_mix (>0.5)
+    shadow_col: vec4<f32>, // r, g, b, a
+};
+
+struct ShadowSeg {
+    a_b: vec4<f32>,
+    seg_info: vec4<u32>,
+};
+
+@group(0) @binding(0)
+var<uniform> cam_rect: vec4<f32>; // left, top, width, height
+
+@group(0) @binding(1)
+var<storage, read> dir_lights: array<DirLightInst>;
+
+@group(0) @binding(2)
+var<storage, read> segments: array<ShadowSeg>;
+
+@group(0) @binding(3)
+var<uniform> shadow_params: vec4<u32>; // x = seg_count
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) idx: u32,
+};
+
+@vertex
+fn vs_dir(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+    let x = f32((vi & 1u) << 2u) - 1.0;
+    let y = f32((vi & 2u) << 1u) - 1.0;
+    var out: VsOut;
+    out.pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+    out.idx = ii;
+    return out;
+}
+
+fn dir_ray_occluded(lpos: vec2<f32>, p: vec2<f32>, seg: ShadowSeg) -> bool {
+    let r = p - lpos;
+    let s = seg.a_b.zw - seg.a_b.xy;
+    let denom = r.x * s.y - r.y * s.x;
+    if abs(denom) < 1e-6 {
+        return false;
+    }
+    if seg.seg_info.y == 1u && denom > 0.0 {
+        return false;
+    }
+    if seg.seg_info.y == 2u && denom < 0.0 {
+        return false;
+    }
+    let qp = seg.a_b.xy - lpos;
+    let t = (qp.x * s.y - qp.y * s.x) / denom;
+    let u = (qp.x * r.y - qp.y * r.x) / denom;
+    return t > 0.002 && t < 0.996 && u >= 0.0 && u <= 1.0;
+}
+
+fn dir_visible(lpos: vec2<f32>, p: vec2<f32>, lmask: u32, scount: u32) -> f32 {
+    for (var i: u32 = 0u; i < scount; i = i + 1u) {
+        let seg = segments[i];
+        if (seg.seg_info.x & lmask) != 0u && dir_ray_occluded(lpos, p, seg) {
+            return 0.0;
+        }
+    }
+    return 1.0;
+}
+
+@fragment
+fn fs_dir(in: VsOut) -> @location(0) vec4<f32> {
+    let dl = dir_lights[in.idx];
+    let world_p = cam_rect.xy + in.uv * cam_rect.zw;
+    let sun_origin = world_p - dl.dir_dist.xy * max(dl.dir_dist.z, 1.0);
+    var vis = 1.0;
+    let scount = shadow_params.x;
+    if dl.color_cfg.w > 0.5 && scount > 0u {
+        let lmask = u32(max(dl.shadow_cfg.z, 0.0) + 0.5);
+        let fid = u32(dl.shadow_cfg.x + 0.5);
+        let perp = vec2<f32>(-dl.dir_dist.y, dl.dir_dist.x) * max(dl.shadow_cfg.y, 0.02);
+        if fid == 0u {
+            vis = dir_visible(sun_origin, world_p, lmask, scount);
+        } else {
+            var acc = dir_visible(sun_origin, world_p, lmask, scount);
+            acc += dir_visible(sun_origin + perp, world_p, lmask, scount);
+            acc += dir_visible(sun_origin - perp, world_p, lmask, scount);
+            acc += dir_visible(sun_origin + perp * 0.5, world_p, lmask, scount);
+            acc += dir_visible(sun_origin - perp * 0.5, world_p, lmask, scount);
+            vis = acc * 0.2;
+        }
+    }
+    let lit = dl.color_cfg.rgb * max(dl.dir_dist.w, 0.0);
+    let scol = dl.shadow_col.rgb * dl.shadow_col.a;
+    let final_rgb = mix(scol, lit, vis);
+    let out_a = select(1.0, clamp(dl.dir_dist.w * vis, 0.0, 1.0), dl.shadow_cfg.w > 0.5);
+    return vec4<f32>(final_rgb, out_a);
 }
 "#;
 
@@ -817,25 +985,61 @@ pub(crate) fn pack_light_inst(l: &PointLight2d) -> [f32; 24] {
         l.shadow_color[2],
         l.shadow_color[3],
         l.height,
-        if l.blend_mode == LightBlendMode::Sub { 1.0 } else { 0.0 },
-        0.0,
+        match l.blend_mode {
+            LightBlendMode::Add => 0.0,
+            LightBlendMode::Sub => 1.0,
+            LightBlendMode::Mix => 2.0,
+        },
+        l.pattern_mode as f32,
         0.0,
     ]
 }
 
+fn pack_dir_light_inst(dl: &DirectionalLight2D) -> [f32; 16] {
+    let len = (dl.direction[0] * dl.direction[0] + dl.direction[1] * dl.direction[1])
+        .sqrt()
+        .max(1e-5);
+    let nx = dl.direction[0] / len;
+    let ny = dl.direction[1] / len;
+    [
+        nx,
+        ny,
+        dl.shadow_max_distance.max(1.0),
+        dl.intensity.max(0.0),
+        dl.color[0],
+        dl.color[1],
+        dl.color[2],
+        if dl.shadow_enabled { 1.0 } else { 0.0 },
+        dl.shadow_filter.as_u32() as f32,
+        dl.shadow_smooth,
+        (dl.light_mask & 0xFFFF) as f32,
+        if dl.blend_mode == LightBlendMode::Mix { 1.0 } else { 0.0 },
+        dl.shadow_color[0],
+        dl.shadow_color[1],
+        dl.shadow_color[2],
+        dl.shadow_color[3],
+    ]
+}
+
 /// GPU 2D lighting pass with `LightOccluder2D` real-time shadow casting,
-/// Add/Sub blending, lightmap multiply composition, and screen fade.
+/// Add/Sub/Mix blending, parallel `DirectionalLight2D`, lightmap multiply composition, and screen fade.
 pub struct Lighting2dPass {
     light_pipeline: wgpu::RenderPipeline,
     sub_light_pipeline: wgpu::RenderPipeline,
+    mix_light_pipeline: wgpu::RenderPipeline,
+    dir_add_pipeline: wgpu::RenderPipeline,
+    dir_mix_pipeline: wgpu::RenderPipeline,
     multiply_pipeline: wgpu::RenderPipeline,
     fade_pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
+    dir_cam_buf: wgpu::Buffer,
+    dir_buf: wgpu::Buffer,
     seg_buf: wgpu::Buffer,
     shadow_params_buf: wgpu::Buffer,
     fade_buf: wgpu::Buffer,
     light_bg: wgpu::BindGroup,
+    dir_bg: wgpu::BindGroup,
     composite_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     lightmap_tex: wgpu::Texture,
@@ -866,6 +1070,10 @@ impl Lighting2dPass {
             label: Some("agp light2d composite"),
             source: wgpu::ShaderSource::Wgsl(COMPOSITE_SHADER.into()),
         });
+        let dir_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("agp light2d dir"),
+            source: wgpu::ShaderSource::Wgsl(DIR_LIGHT_SHADER.into()),
+        });
 
         let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp light2d camera"),
@@ -876,6 +1084,18 @@ impl Lighting2dPass {
         let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp light2d instances"),
             size: (capacity * LIGHT_INSTANCE_STRIDE) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dir_cam_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp light2d dir cam"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dir_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp light2d dirs"),
+            size: (MAX_DIR_LIGHTS_2D * DIR_LIGHT_STRIDE) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -965,6 +1185,73 @@ impl Lighting2dPass {
                 },
             ],
         });
+        let dir_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("agp light2d dir bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let dir_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("agp light2d dir bg"),
+            layout: &dir_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dir_cam_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: dir_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: seg_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: shadow_params_buf.as_entire_binding(),
+                },
+            ],
+        });
 
         let composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agp light2d composite bgl"),
@@ -1012,6 +1299,11 @@ impl Lighting2dPass {
             bind_group_layouts: &[&light_bgl],
             push_constant_ranges: &[],
         });
+        let dir_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("agp light2d dir pl"),
+            bind_group_layouts: &[&dir_bgl],
+            push_constant_ranges: &[],
+        });
         let comp_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("agp light2d comp pl"),
             bind_group_layouts: &[&composite_bgl],
@@ -1019,14 +1311,61 @@ impl Lighting2dPass {
         });
 
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let light_pipeline =
-            Self::build_light_pipeline(device, &light_pl_layout, &light_shader, wgpu::BlendOperation::Add, "agp light2d accum");
+        let light_pipeline = Self::build_light_pipeline(
+            device,
+            &light_pl_layout,
+            &light_shader,
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            },
+            "agp light2d accum",
+        );
         let sub_light_pipeline = Self::build_light_pipeline(
             device,
             &light_pl_layout,
             &light_shader,
-            wgpu::BlendOperation::ReverseSubtract,
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::ReverseSubtract,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            },
             "agp light2d sub",
+        );
+        let mix_light_pipeline = Self::build_light_pipeline(
+            device,
+            &light_pl_layout,
+            &light_shader,
+            wgpu::BlendState::ALPHA_BLENDING,
+            "agp light2d mix",
+        );
+        let dir_add_pipeline = Self::build_dir_pipeline(
+            device,
+            &dir_pl_layout,
+            &dir_shader,
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            },
+            "agp light2d dir add",
+        );
+        let dir_mix_pipeline = Self::build_dir_pipeline(
+            device,
+            &dir_pl_layout,
+            &dir_shader,
+            wgpu::BlendState::ALPHA_BLENDING,
+            "agp light2d dir mix",
         );
 
         crate::renderer::record_pipeline_creation();
@@ -1103,14 +1442,20 @@ impl Lighting2dPass {
         Ok(Self {
             light_pipeline,
             sub_light_pipeline,
+            mix_light_pipeline,
+            dir_add_pipeline,
+            dir_mix_pipeline,
             multiply_pipeline,
             fade_pipeline,
             camera_buf,
             instance_buf,
+            dir_cam_buf,
+            dir_buf,
             seg_buf,
             shadow_params_buf,
             fade_buf,
             light_bg,
+            dir_bg,
             composite_bgl,
             sampler,
             lightmap_tex,
@@ -1126,7 +1471,7 @@ impl Lighting2dPass {
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
         shader: &wgpu::ShaderModule,
-        op: wgpu::BlendOperation,
+        blend: wgpu::BlendState,
         label: &str,
     ) -> wgpu::RenderPipeline {
         crate::renderer::record_pipeline_creation();
@@ -1145,14 +1490,7 @@ impl Lighting2dPass {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: op,
-                        },
-                        alpha: wgpu::BlendComponent::OVER,
-                    }),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -1160,6 +1498,41 @@ impl Lighting2dPass {
                 topology: wgpu::PrimitiveTopology::TriangleStrip,
                 ..Default::default()
             },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        })
+    }
+
+    fn build_dir_pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        blend: wgpu::BlendState,
+        label: &str,
+    ) -> wgpu::RenderPipeline {
+        crate::renderer::record_pipeline_creation();
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_dir"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_dir"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
@@ -1247,7 +1620,7 @@ impl Lighting2dPass {
     }
 
     /// Accumulates `modulate` + `lights` with real-time [`LightOccluder2D`]
-    /// hard/PCF soft shadow casting and Add/Sub light blending.
+    /// hard/PCF soft shadow casting and Add/Sub/Mix light blending.
     pub fn apply_with_occluders(
         &self,
         gpu: &GpuDevice,
@@ -1258,10 +1631,27 @@ impl Lighting2dPass {
         occluders: &[LightOccluder2D],
         fade: Option<([f32; 3], f32)>,
     ) -> Result<(), RendererError> {
+        self.apply_full(gpu, target_view, cam_rect, modulate, lights, &[], occluders, fade)
+    }
+
+    /// Accumulates `modulate` + radial/spot `point_lights` (Add/Sub/Mix) + parallel
+    /// `dir_lights` (`DirectionalLight2D`) with real-time `LightOccluder2D` shadows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_full(
+        &self,
+        gpu: &GpuDevice,
+        target_view: &wgpu::TextureView,
+        cam_rect: [f32; 4],
+        modulate: &CanvasModulate,
+        point_lights: &[PointLight2d],
+        dir_lights: &[DirectionalLight2D],
+        occluders: &[LightOccluder2D],
+        fade: Option<([f32; 3], f32)>,
+    ) -> Result<(), RendererError> {
         let queue = gpu.queue();
         let device = gpu.device();
 
-        if modulate.enabled || !lights.is_empty() {
+        if modulate.enabled || !point_lights.is_empty() || !dir_lights.is_empty() {
             let [left, top, cw, ch] = cam_rect;
             let right = left + cw;
             let bottom = top + ch;
@@ -1289,24 +1679,58 @@ impl Lighting2dPass {
             }
             queue.write_buffer(&self.camera_buf, 0, &cam_bytes);
 
+            let mut dcam_bytes = Vec::with_capacity(16);
+            for f in [left, top, cw.max(1e-4), ch.max(1e-4)] {
+                dcam_bytes.extend_from_slice(&f.to_ne_bytes());
+            }
+            queue.write_buffer(&self.dir_cam_buf, 0, &dcam_bytes);
+
             let mut add_lights = Vec::new();
             let mut sub_lights = Vec::new();
-            for l in lights.iter().take(self.capacity) {
+            let mut mix_lights = Vec::new();
+            for l in point_lights.iter().take(self.capacity) {
                 match l.blend_mode {
                     LightBlendMode::Add => add_lights.push(l),
                     LightBlendMode::Sub => sub_lights.push(l),
+                    LightBlendMode::Mix => mix_lights.push(l),
                 }
             }
             let add_count = add_lights.len();
-            let total_count = add_count + sub_lights.len();
-            let mut lbytes = Vec::with_capacity(total_count * LIGHT_INSTANCE_STRIDE);
-            for l in add_lights.into_iter().chain(sub_lights) {
+            let sub_end = add_count + sub_lights.len();
+            let mix_end = sub_end + mix_lights.len();
+            let mut lbytes = Vec::with_capacity(mix_end * LIGHT_INSTANCE_STRIDE);
+            for l in add_lights
+                .into_iter()
+                .chain(sub_lights)
+                .chain(mix_lights)
+            {
                 for f in pack_light_inst(l) {
                     lbytes.extend_from_slice(&f.to_ne_bytes());
                 }
             }
             if !lbytes.is_empty() {
                 queue.write_buffer(&self.instance_buf, 0, &lbytes);
+            }
+
+            let mut dir_add = Vec::new();
+            let mut dir_mix = Vec::new();
+            for dl in dir_lights.iter().take(MAX_DIR_LIGHTS_2D) {
+                if dl.blend_mode == LightBlendMode::Mix {
+                    dir_mix.push(dl);
+                } else {
+                    dir_add.push(dl);
+                }
+            }
+            let dir_add_count = dir_add.len();
+            let dir_total = dir_add_count + dir_mix.len();
+            let mut dl_bytes = Vec::with_capacity(dir_total * DIR_LIGHT_STRIDE);
+            for dl in dir_add.into_iter().chain(dir_mix) {
+                for f in pack_dir_light_inst(dl) {
+                    dl_bytes.extend_from_slice(&f.to_ne_bytes());
+                }
+            }
+            if !dl_bytes.is_empty() {
+                queue.write_buffer(&self.dir_buf, 0, &dl_bytes);
             }
 
             let mut segs = Vec::new();
@@ -1371,10 +1795,25 @@ impl Lighting2dPass {
                     lpass.set_bind_group(0, &self.light_bg, &[]);
                     lpass.draw(0..4, 0..add_count as u32);
                 }
-                if total_count > add_count {
+                if sub_end > add_count {
                     lpass.set_pipeline(&self.sub_light_pipeline);
                     lpass.set_bind_group(0, &self.light_bg, &[]);
-                    lpass.draw(0..4, add_count as u32..total_count as u32);
+                    lpass.draw(0..4, add_count as u32..sub_end as u32);
+                }
+                if mix_end > sub_end {
+                    lpass.set_pipeline(&self.mix_light_pipeline);
+                    lpass.set_bind_group(0, &self.light_bg, &[]);
+                    lpass.draw(0..4, sub_end as u32..mix_end as u32);
+                }
+                if dir_add_count > 0 {
+                    lpass.set_pipeline(&self.dir_add_pipeline);
+                    lpass.set_bind_group(0, &self.dir_bg, &[]);
+                    lpass.draw(0..3, 0..dir_add_count as u32);
+                }
+                if dir_total > dir_add_count {
+                    lpass.set_pipeline(&self.dir_mix_pipeline);
+                    lpass.set_bind_group(0, &self.dir_bg, &[]);
+                    lpass.draw(0..3, dir_add_count as u32..dir_total as u32);
                 }
             }
             {
@@ -1595,5 +2034,102 @@ mod tests {
             front[0] > shadow[0] + 60,
             "expected illuminated front ({front:?}) much brighter than occluded shadow ({shadow:?})"
         );
+    }
+
+    #[test]
+    fn directional_light2d_casts_parallel_shadow_behind_occluder() {
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let target = OffscreenTarget::new(&gpu, 128, 128).expect("OffscreenTarget");
+        let pass = Lighting2dPass::new(&gpu, OffscreenTarget::FORMAT, 128, 128).unwrap();
+
+        let mut enc = gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        gpu.queue().submit([enc.finish()]);
+
+        let modulate = CanvasModulate {
+            enabled: true,
+            ambient: [0.15, 0.15, 0.22],
+        };
+        let sun = DirectionalLight2D {
+            direction: [1.0, 0.0],
+            color: [1.0, 0.85, 0.65],
+            intensity: 0.9,
+            shadow_enabled: true,
+            shadow_max_distance: 8.0,
+            shadow_filter: ShadowFilter2D::Pcf5,
+            shadow_smooth: 0.05,
+            shadow_color: [0.05, 0.05, 0.1, 0.8],
+            light_mask: 1,
+            blend_mode: LightBlendMode::Add,
+        };
+        let wall = LightOccluder2D::rect("pillar", [3.5, 2.5], [4.5, 5.5]);
+        pass.apply_full(&gpu, target.view(), [0.0, 0.0, 8.0, 8.0], &modulate, &[], &[sun], &[wall], None)
+            .unwrap();
+
+        let (png, _) = capture_png(&gpu, &target).unwrap();
+        let im = image::load_from_memory(&png).unwrap().to_rgba8();
+        let lit_px = im.get_pixel(24, 64); // left of wall (sunlit)
+        let shadow_px = im.get_pixel(96, 64); // right of wall (parallel shadow)
+        assert!(lit_px[0] > shadow_px[0] + 50, "expected sunlit {lit_px:?} > shadow {shadow_px:?}");
+    }
+
+    #[test]
+    fn light_blend_mode_mix_and_pattern_spotlight_render_cleanly() {
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let target = OffscreenTarget::new(&gpu, 64, 64).expect("OffscreenTarget");
+        let pass = Lighting2dPass::new(&gpu, OffscreenTarget::FORMAT, 64, 64).unwrap();
+        let mut enc = gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        gpu.queue().submit([enc.finish()]);
+
+        let modulate = CanvasModulate {
+            enabled: true,
+            ambient: [0.25, 0.25, 0.30],
+        };
+        let mut spot = PointLight2d::radial([4.0, 4.0], 3.5, [0.3, 0.85, 1.0], 1.1);
+        spot.blend_mode = LightBlendMode::Mix;
+        spot.pattern_mode = 1;
+        pass.apply_full(&gpu, target.view(), [0.0, 0.0, 8.0, 8.0], &modulate, &[spot], &[], &[], None)
+            .unwrap();
+        let (png, _) = capture_png(&gpu, &target).unwrap();
+        let im = image::load_from_memory(&png).unwrap().to_rgba8();
+        let center = im.get_pixel(32, 32);
+        assert!(center[2] > 140, "expected cyan Mix pattern light center, got {center:?}");
     }
 }

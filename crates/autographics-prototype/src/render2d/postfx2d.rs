@@ -488,6 +488,10 @@ impl PostFx2dPass {
         self.scene_vp.view()
     }
 
+    pub fn scene_texture(&self) -> &wgpu::Texture {
+        self.scene_vp.texture()
+    }
+
     pub fn scene_size(&self) -> [u32; 2] {
         [self.scene_vp.width, self.scene_vp.height]
     }
