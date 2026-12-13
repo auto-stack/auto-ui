@@ -1544,11 +1544,16 @@ pub(super) fn rally_autopilot_keys(
         let kappa_arc = total_bend / walk_m.max(8.0);
         let kappa = kappa_local.max(kappa_arc * 1.15);
         if kappa > 0.008 {
-            let v_safe = (26.5 / kappa).sqrt().clamp(20.5, 46.0);
+            let v_safe = (20.0 / kappa).sqrt().clamp(18.0, 46.0);
             let v_allowed = (v_safe * v_safe + 2.0 * 15.5 * (walk_m - 10.0).max(0.0)).sqrt();
             target_speed = target_speed.min(v_allowed);
         }
         prev_dir = next_dir;
+    }
+
+    // Trim corner target speed while boost-pad/nitro acceleration is active so tight turns don't overspeed.
+    if rally.boost_timer > 0.0 && target_speed < 44.0 {
+        target_speed = (target_speed - 4.0).max(18.0);
     }
 
     // Curvature- and lateral-aware lookahead along the 3D waypoint polyline.
@@ -1596,13 +1601,15 @@ pub(super) fn rally_autopilot_keys(
 
     let speed = tel.speed;
 
-    let (throttle, brake) = if (speed > target_speed + 4.0) || (err.abs() > 0.55 && speed > 25.0) {
-        (-1.0, true)
-    } else if (speed > target_speed) || (err.abs() > 0.42 && speed > 28.0) {
-        (0.0, false)
-    } else {
-        (1.0, false)
-    };
+    let brake_overspeed = if rally.boost_timer > 0.0 { 1.0 } else { 4.0 };
+    let (throttle, brake) =
+        if (speed > target_speed + brake_overspeed) || (err.abs() > 0.55 && speed > 25.0) {
+            (-1.0, true)
+        } else if (speed > target_speed) || (err.abs() > 0.42 && speed > 28.0) {
+            (0.0, false)
+        } else {
+            (1.0, false)
+        };
 
     let nitro = throttle > 0.0
         && err.abs() < 0.08
