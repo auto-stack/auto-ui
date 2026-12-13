@@ -48,8 +48,8 @@ M2除原M2-01..09外，明确增加**M2-10：一个真实Auto应用用Node/use/m
 | [auto-ui/048](../../plans/archived/048-age-node-basic-ui-and-auto-events.md) | 基础UI Node/真实Auto事件已交付cd1e161a | 同会话final边界保留；必需复用面由054/AG021在新候选独立核验 |
 | [auto-ui/049](../../plans/archived/049-age-ui-2d-3d-composition.md) | root有限混合切片已交付b7f01267 | 条件区域/非root组件实例尚缺，不据归档关闭AG021原义务 |
 | [auto-ui/054](../../plans/054-age-mixed-regions-components-and-lifecycle.md) | metadata驱动区域组件实例/挂卸代次/真实原生接线与独立final | 仅规划；完整最小链先证，保旧档/预算/来源 |
-| [ag-examples/021 r2](../../../../ag-examples/docs/plans/021-age-mixed-ui-2d-3d-application.md) | 正常Auto同应用/冷包/M2-01..10及旧项目新候选兼容 | T-01/02可独立准备；T-03等054实际交付/独立核验/来源，不追tip |
-| [ag-examples/020 r2](../../../../ag-examples/docs/plans/020-age-examples-repository-rename.md) | 未来同仓更名/历史身份保持 | M2必需门收口后维护窗口；不是功能前置 |
+| [ag-examples/021 r2](../../../../age-examples/docs/plans/archived/021-age-mixed-ui-2d-3d-application.md) | 正常Auto同应用/冷包/M2-01..10及旧项目新候选兼容 | T-01/02可独立准备；T-03等054实际交付/独立核验/来源，不追tip |
+| [ag-examples/020 r2](../../../../age-examples/docs/plans/020-age-examples-repository-rename.md) | 未来同仓更名/历史身份保持 | M2必需门收口后维护窗口；不是功能前置 |
 
 新示例永久放`ag-examples/showcases/ui-2d-3d/`（新增独立综合示例区），不改G01..G12的22入口/47变体分母，也不塞进两游戏玩法。共用本仓编号与已有包/来源验证工具，可按实际代码抽公共帮助，不新造内容平台。021含新候选下旧两游戏/Gallery的明确影响分析与必要同版消费：AG019旧fc82061c证据按原身份保留，不能直接改SHA盖成新版本绿；新混合应用和被纳入最终同版集的项目明确消费054实际交付新候选，未变原oracle仅在身份/输入/代码等价有证时具名复用，受影响部分真重验。若公共修改使原必需行为不成立，交引擎owner修复后再闭M2，不删分母。
 

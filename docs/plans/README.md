@@ -33,7 +33,7 @@
 | [PLAN-175](archive/175-age-w2-1-raycasting-camera-controls-and-math3d.md) | AGE W2-1 射线拾取、通用相机控制器与 3D 数学/噪声人体工学 AV 扩展（协同 [age-examples/PLAN-040](../../../age-examples/docs/plans/archived/040-age-w2-1-threejs-raycasting-and-camera-examples.md)） | archived, 10/10 |
 | [PLAN-176](archive/176-age-w2-2-rapier3d-physics-service.md) | AGE W2-2 轻量 3D 物理中立服务（`rapier3d`）AV 扩展（协同 [age-examples/PLAN-041](../../../age-examples/docs/plans/archived/041-age-w2-2-threejs-rapier3d-physics-examples.md)） | archived, 10/10 |
 | [PLAN-177](archive/177-age-w2-3-billboard-particles-and-skinned-mesh.md) | AGE W2-3 3D Billboard 粒子系统与 glTF 骨骼蒙皮/变形目标 AV 扩展（协同 [age-examples/PLAN-042](../../../age-examples/docs/plans/archived/042-age-w2-3-threejs-particles-and-skinning-examples.md)） | archived, 10/10 |
-| [PLAN-178](archive/178-age-w2-ac-a2r-three-backend-parity.md) | AGE Wave 2 收口门（一）：W2-1..W2-3 AC / A2R 三端对齐与会话输入扩展（协同 [age-examples/PLAN-043](../../../age-examples/docs/plans/043-age-w2-closing-gate-track-b-and-three-backend.md)） | archived, 10/10 |
+| [PLAN-178](archive/178-age-w2-ac-a2r-three-backend-parity.md) | AGE Wave 2 收口门（一）：W2-1..W2-3 AC / A2R 三端对齐与会话输入扩展（协同 [age-examples/PLAN-043](../../../age-examples/docs/plans/archived/043-age-w2-closing-gate-track-b-and-three-backend.md)） | archived, 10/10 |
 
 ## AGE 3D 旗舰 Demo 可玩化攻坚（路线 A，2026-12-12）
 
@@ -51,7 +51,7 @@
 |---|---|---|
 | [PLAN-210](archive/210-age-racing-handling-api-and-softer-steering.md) | 赛车操控 API（`VehicleHandling` / `arcade_gt`）、三档转向灵敏度与 `rally.rs` 模块拆出 | archived, 5/5 |
 | [PLAN-211](archive/211-age-racing-ai-drivers-and-random-grid.md) | `agp::gameplay3d::racing` AI 赛车手内核、Wave2 `set_node_pose` 生效与随机发车格（协同 [age-examples/PLAN-069](../../../age-examples/docs/plans/archived/069-age-racing-ai-grid-and-builder-refactor.md)） | archived, 5/5 |
-| [PLAN-212](212-age-racing-car-roster-overlay-and-audio.md) | 9 款车型清单解析、三端 Resource Overlay、分车物理与 V8/V12/W16/EV 声浪分型（协同 [age-examples/PLAN-070](../../../age-examples/docs/plans/070-age-racing-high-detail-cars-and-wheels.md)） | pending |
+| [PLAN-212](212-age-racing-car-roster-overlay-and-audio.md) | 9 款车型清单解析、三端 Resource Overlay、分车物理与 V8/V12/W16/EV 声浪分型（协同 [age-examples/PLAN-070](../../../age-examples/docs/plans/archive/070-age-racing-high-detail-cars-and-wheels.md)） | pending |
 | [PLAN-213](213-age-racing-garage-showroom-and-flow.md) | 3D 旋转车库展厅与 `RaceFlow` 前端选车/选赛道流程（协同 [age-examples/PLAN-071](../../../age-examples/docs/plans/071-age-racing-garage-showroom-scene.md)） | pending |
 | [PLAN-214](214-age-racing-track-respawn-and-biomes.md) | 通用赛道高度跌落复位与多地貌元信息（协同 [age-examples/PLAN-072](../../../age-examples/docs/plans/072-age-racing-four-new-world-tracks.md)） | pending |
 | [PLAN-215](215-age-racing-horizon-nfs-polish.md) | 多视角、特技连击、尾流、战绩塔、错向警报、起跑灯架与记录持久化（协同 [age-examples/PLAN-073](../../../age-examples/docs/plans/073-age-racing-world-tour-polish-and-gate.md)） | pending |
@@ -271,9 +271,9 @@ AGE M1已由AG026完成11/11及三仓v0.6-AGE-M1签章，双债closed；当前�
 | [UI076 scale轨迹与N4语义](archived/076-m1-native-scale-trail-and-n4-semantics.md) | archived r1，7/7 | 8b4ff336已交：F-SCALE-02 observe_window 合并语义＋f64 真实读数、F-N4-01 方案b收窄（SD-01/02 沉淀）；AG026 重判 N4 关 DEBT-001 提示见 debts.md DEBT-002 |
 | [UI071 本机clip/取证支撑](archived/071-age-m1-local-clip-and-native-evidence-support.md) | archived r1，9/9 | a20fa04d已交，026/027该前置已满足 |
 | [UI072 独立游戏宿主](archived/072-age-games-standalone-windows-player.md) | archived r1，10/10 | 5fd25be8已交，已供028消费 |
-| [AG028 两游戏exe＋资源发行](../../../ag-examples/docs/plans/archived/028-age-games-windows-binary-and-resource-release.md) | archived r1，11/11 | 两Windows便携ZIP及清单已交，REL-DELIVERY-001仅持有最终文件待用户接管；不重开 |
-| [AG027 OS编辑20/34](../../../ag-examples/docs/plans/archived/027-age-m1-editor-native-stage-debt-closure.md) | archived r2，10/10 | 已交4bfbb15；后续由AG026真实双会话350检查关闭DEBT-002，原归档不重开 |
-| [AG026 双DPI/最终M1收口](../../../ag-examples/docs/plans/archived/026-age-m1-dpi-native-debt-and-final-closure.md) | archived r1，11/11 | 交付9264fac、清理70d6e36、签章ea0fc59；双债closed，三仓标签已核 |
+| [AG028 两游戏exe＋资源发行](../../../age-examples/docs/plans/archived/028-age-games-windows-binary-and-resource-release.md) | archived r1，11/11 | 两Windows便携ZIP及清单已交，REL-DELIVERY-001仅持有最终文件待用户接管；不重开 |
+| [AG027 OS编辑20/34](../../../age-examples/docs/plans/archived/027-age-m1-editor-native-stage-debt-closure.md) | archived r2，10/10 | 已交4bfbb15；后续由AG026真实双会话350检查关闭DEBT-002，原归档不重开 |
+| [AG026 双DPI/最终M1收口](../../../age-examples/docs/plans/archived/026-age-m1-dpi-native-debt-and-final-closure.md) | archived r1，11/11 | 交付9264fac、清理70d6e36、签章ea0fc59；双债closed，三仓标签已核 |
 
 M1当前无待实施收口合同；N4具名覆盖边界与旧历史限制沿现行Spec保留，不扩大能力。完整传统UI、完整AGE语法和真实OS仍是M2硬门；M1签章不代新链已交。
 
@@ -381,7 +381,7 @@ OS055现已归档11/11，真实系统事件及载体闭环完成，OS061已execu
 
 r2文档原貌保留于本仓提交`6c7bcdccb08b6320e5920e704990ab6eaa515e41`；r1保留于auto-lang提交`a5d8a4fa8`。编号更正不重写这些历史。
 
-用户批准按仓拆分（2026-10-29）：002仅auto-ui引擎/夹具/消费证据；[ag-examples/001](../../../ag-examples/docs/plans/archived/001-autographics-gallery-runtime-objects.md)独立承接G11，硬等002实际交付。两份分别review/merge，无反向依赖。
+用户批准按仓拆分（2026-10-29）：002仅auto-ui引擎/夹具/消费证据；[ag-examples/001](../../../age-examples/docs/plans/archived/001-autographics-gallery-runtime-objects.md)独立承接G11，硬等002实际交付。两份分别review/merge，无反向依赖。
 
 
 2026-11-05 UI055研究已交付：当前结论见[canonical可行性与容量](../specs/auto-graphics/topdown2d-feasibility.md)及[同号归档](archived/055-age-m3-topdown2d-feasibility-and-capacity.md)；055的旧规划状态由实际研究收据替代。AG022/058继续按其自身合同和已交付前置推进。

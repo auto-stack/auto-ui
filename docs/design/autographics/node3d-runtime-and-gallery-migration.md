@@ -15,7 +15,7 @@ Gallery当前12逻辑项/22入口；原21入口已迁8个，另新增HUD一个�
 | 合同 | 所有权与交付 | 实施前置 |
 |---|---|---|
 | [auto-ui/027](../../plans/archived/027-autographics-node3d-character-and-runtime-camera.md) | 公共3D角色/运行相机Node接线；必要的原内置3D模型声明透传；只写引擎与永久消费夹具 | 已交付020/024；不等待025/AG010 |
-| [ag-examples/011](../../../../ag-examples/docs/plans/archived/011-autographics-gallery-node3d-basics.md) | 仅G02/main、G03/3d迁移，普通use、资源symbol、组件及原主/父移/隐藏变体；保完整G02/G03包 | G02可先固定024先证；G03及整体交付硬等027内置模型支持实际交付 |
+| [ag-examples/011](../../../../age-examples/docs/plans/archived/011-autographics-gallery-node3d-basics.md) | 仅G02/main、G03/3d迁移，普通use、资源symbol、组件及原主/父移/隐藏变体；保完整G02/G03包 | G02可先固定024先证；G03及整体交付硬等027内置模型支持实际交付 |
 
 两份均drafting r1、0/10。不得把“可以规划”写成“已授权开工”。025、027共享AST/load/translate/CLI，010、011共享Gallery工具/注册/包，只在各自独立树开发并按实际owner短窗串行接线。GPU/窗口/音频重型门同机单实例，OS键鼠/焦点自动化继续暂停。
 

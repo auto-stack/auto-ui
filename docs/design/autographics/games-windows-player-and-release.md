@@ -13,7 +13,7 @@
 ## 2. 职责拆分
 
 - [auto-ui/072](../../plans/archived/072-age-games-standalone-windows-player.md)：公共standalone player、winit持续窗口、Play/GameInput/相机/音频/渲染与生命周期；提供正式release二进制/配置合同及来源。游戏业务仍为原Auto，无Rust重写规则。
-- [ag-examples/028](../../../../ag-examples/docs/plans/archived/028-age-games-windows-binary-and-resource-release.md)：两游戏资源闭包、相对路径、发行打包/许可清单/校验值、最终ZIP仓外试玩验收与用户移交；依赖072真实交付。
+- [ag-examples/028](../../../../age-examples/docs/plans/archived/028-age-games-windows-binary-and-resource-release.md)：两游戏资源闭包、相对路径、发行打包/许可清单/校验值、最终ZIP仓外试玩验收与用户移交；依赖072真实交付。
 - 071/026/027继续M1原生债务线，不成为本首版便携游戏的整包前置。两游戏发布候选不冒AGE M1完整签章；若公共接口交集变更需稳定SHA单写，实证受影响面归各owner。
 
 ## 3. 运行数据流与先证
