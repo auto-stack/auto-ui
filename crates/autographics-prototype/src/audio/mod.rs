@@ -5,7 +5,14 @@
 //! ducking, mute toggling, and safe `Silent` fallback when no hardware audio
 //! output device is available.
 
-use std::collections::HashMap;
+pub mod spatial2d;
+
+pub use spatial2d::{
+    evaluate_spatial_2d, AudioBus, AudioListener2d, AudioStreamPlayer2d, BusEffectPreset,
+    SpatialMixSample,
+};
+
+use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
@@ -51,6 +58,8 @@ pub struct AudioEngine {
     voice_handle: Option<StaticSoundHandle>,
     muted: bool,
     ducked: bool,
+    bus_volumes: BTreeMap<AudioBus, f64>,
+    bus_effects: BTreeMap<AudioBus, BusEffectPreset>,
 }
 
 impl AudioEngine {
@@ -78,6 +87,16 @@ impl AudioEngine {
     }
 
     fn with_backend(backend: BackendKind) -> Self {
+        let mut bus_volumes = BTreeMap::new();
+        for b in [
+            AudioBus::Master,
+            AudioBus::Bgm,
+            AudioBus::Sfx,
+            AudioBus::Ambience,
+            AudioBus::Voice,
+        ] {
+            bus_volumes.insert(b, 1.0);
+        }
         Self {
             backend,
             sounds: HashMap::new(),
@@ -86,7 +105,74 @@ impl AudioEngine {
             voice_handle: None,
             muted: false,
             ducked: false,
+            bus_volumes,
+            bus_effects: BTreeMap::new(),
         }
+    }
+
+    pub fn set_bus_volume(&mut self, bus: AudioBus, gain: f64) {
+        self.bus_volumes.insert(bus, gain.clamp(0.0, 2.0));
+        if matches!(bus, AudioBus::Master | AudioBus::Bgm) {
+            self.apply_bgm_volume(120);
+        }
+    }
+
+    pub fn bus_volume(&self, bus: AudioBus) -> f64 {
+        self.bus_volumes.get(&bus).copied().unwrap_or(1.0)
+    }
+
+    pub fn set_bus_effect(&mut self, bus: AudioBus, preset: BusEffectPreset) {
+        self.bus_effects.insert(bus, preset);
+    }
+
+    pub fn bus_effect(&self, bus: AudioBus) -> BusEffectPreset {
+        self.bus_effects.get(&bus).copied().unwrap_or(BusEffectPreset::Dry)
+    }
+
+    pub fn effective_bus_gain(&self, bus: AudioBus) -> f64 {
+        let master = self.bus_volume(AudioBus::Master);
+        if bus == AudioBus::Master {
+            master
+        } else {
+            master * self.bus_volume(bus)
+        }
+    }
+
+    /// Plays a spatial 2D SFX emitter relative to `listener`, computing distance attenuation,
+    /// Kira stereo panning (`-1..+1` mapped to `0..1`), and cave reverb tail tap when active.
+    pub fn play_sfx_spatial(
+        &mut self,
+        emitter: &AudioStreamPlayer2d,
+        listener: AudioListener2d,
+        playback_rate: f64,
+    ) -> Result<SpatialMixSample, String> {
+        let bus_gain = self.effective_bus_gain(emitter.bus);
+        let effect = self.bus_effect(emitter.bus);
+        let sample = evaluate_spatial_2d(emitter, listener, bus_gain, effect);
+        if self.muted || !sample.in_range {
+            return Ok(sample);
+        }
+        let data = self
+            .sounds
+            .get(&emitter.sound_key)
+            .cloned()
+            .ok_or_else(|| format!("unknown spatial sound key `{}`", emitter.sound_key))?;
+        let kira_pan = (sample.pan * 0.5 + 0.5).clamp(0.0, 1.0);
+        let main = data
+            .clone()
+            .volume(Volume::Amplitude(sample.volume))
+            .panning(kira_pan)
+            .playback_rate(playback_rate.clamp(0.5, 2.0));
+        let _ = self.backend.play(main)?;
+        if sample.reverb_tail {
+            let tail = data
+                .start_time(kira::StartTime::Delayed(Duration::from_millis(75)))
+                .volume(Volume::Amplitude((sample.volume * 0.34).clamp(0.0, 1.5)))
+                .panning((1.0 - kira_pan * 0.3).clamp(0.0, 1.0))
+                .playback_rate((playback_rate * 0.94).clamp(0.5, 2.0));
+            let _ = self.backend.play(tail)?;
+        }
+        Ok(sample)
     }
 
     /// Returns true if an active hardware or mock audio mixer is available.
@@ -318,5 +404,43 @@ mod tests {
         assert!(eng.is_muted());
         assert!(!eng.toggle_mute());
         assert!(!eng.is_muted());
+    }
+
+    #[test]
+    fn spatial2d_attenuation_pan_and_cave_reverb_tail_work_on_mock_backend() {
+        let mut eng = AudioEngine::new_mock(44100);
+        eng.load_bytes("chime", synthetic_wav_bytes(22050, 1100))
+            .unwrap();
+        eng.set_bus_volume(AudioBus::Sfx, 0.8);
+        eng.set_bus_effect(AudioBus::Sfx, BusEffectPreset::CaveReverb);
+
+        let listener = AudioListener2d {
+            position: [10.0, 5.0],
+            pan_range: 8.0,
+        };
+        let left = AudioStreamPlayer2d {
+            id: "creek_l".into(),
+            sound_key: "chime".into(),
+            position: [4.0, 5.0],
+            max_distance: 12.0,
+            attenuation_exp: 1.5,
+            base_volume: 1.0,
+            bus: AudioBus::Sfx,
+        };
+        let right_far = AudioStreamPlayer2d {
+            id: "creek_r".into(),
+            sound_key: "chime".into(),
+            position: [19.0, 5.0],
+            max_distance: 12.0,
+            attenuation_exp: 1.5,
+            base_volume: 1.0,
+            bus: AudioBus::Sfx,
+        };
+        let s_l = eng.play_sfx_spatial(&left, listener, 1.0).unwrap();
+        let s_r = eng.play_sfx_spatial(&right_far, listener, 1.0).unwrap();
+        assert!(s_l.in_range && s_l.reverb_tail);
+        assert!(s_l.pan < -0.5, "expected negative left pan, got {}", s_l.pan);
+        assert!(s_r.pan > 0.8, "expected positive right pan, got {}", s_r.pan);
+        assert!(s_l.volume > s_r.volume);
     }
 }
