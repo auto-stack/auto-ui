@@ -565,6 +565,7 @@ impl LightingEnvSession {
         let world_weathering = self.world_weathering;
         let postfx_override = self.postfx_override;
         let dynamic_point_lights = &self.dynamic_point_lights;
+        let surface_decals = &self.surface_decals;
         let dynamic_poses = &self.dynamic_poses;
         let view_space_poses = &self.view_space_poses;
         let physics = &mut self.physics;
@@ -622,8 +623,9 @@ impl LightingEnvSession {
                     for event in physics_bursts.borrow().iter() {
                         effects.physics_burst(event)?;
                     }
-                    effects.synchronize(candidate)?;
+                    effects.synchronize_with_poses(candidate, dynamic_poses, view_space_poses)?;
                 }
+                LightingEnvSession::apply_surface_decals(surface_decals, candidate);
                 publish(runtime, surface, candidate)
             };
             let effects_event = input

@@ -31,7 +31,7 @@ use agp::render3d::lighting_env::{
 };
 use agp::render3d::postfx::PostFxDef;
 use agp::render3d::pipeline::{MeshPipeline, MeshStore, Render3dStats};
-use agp::render3d::procedural::generate_primitive;
+use agp::render3d::procedural::{generate_primitive, PrimitiveKind, PrimitiveSpec};
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::target::OffscreenTarget;
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -107,9 +107,28 @@ struct ProjectedLightingEnv {
     view_space: Vec<(usize, Mat4)>,
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
+    decal_batch_start: Option<usize>,
     large_scene_batch_start: Option<usize>,
     advanced_sim_batch_start: Option<usize>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceDecalKind {
+    BulletHole,
+    BlastScorch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceDecal {
+    pub kind: SurfaceDecalKind,
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub size: f32,
+    pub rotation: f32,
+    pub alpha: f32,
+}
+
+pub const MAX_SURFACE_DECALS: usize = 64;
 
 #[derive(Clone)]
 struct PickBatch {
@@ -192,6 +211,7 @@ pub struct LightingEnvSession {
     world_weathering: f32,
     postfx_override: Option<PostFxDef>,
     dynamic_point_lights: Vec<PointLightDef>,
+    surface_decals: Vec<SurfaceDecal>,
     hide_view_space: bool,
     vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
@@ -637,6 +657,7 @@ impl PreparedLightingEnv {
             world_weathering: 0.0,
             postfx_override: None,
             dynamic_point_lights: Vec::new(),
+            surface_decals: Vec::new(),
             hide_view_space: false,
             vehicle_handling: None,
         })
@@ -736,6 +757,28 @@ impl LightingEnvSession {
 
     pub fn set_dynamic_point_lights(&mut self, lights: Vec<PointLightDef>) {
         self.dynamic_point_lights = lights;
+    }
+
+    pub fn set_surface_decals(&mut self, mut decals: Vec<SurfaceDecal>) {
+        if decals.len() > MAX_SURFACE_DECALS {
+            let drain = decals.len() - MAX_SURFACE_DECALS;
+            decals.drain(..drain);
+        }
+        self.surface_decals = decals;
+    }
+
+    pub fn set_deform_actor_clip(
+        &mut self,
+        name: &str,
+        clip: Option<&str>,
+        blend_to: Option<&str>,
+        blend_weight: f32,
+        looping: bool,
+        reset_time: bool,
+    ) -> bool {
+        self.effects
+            .as_mut()
+            .is_some_and(|e| e.set_actor_clip(name, clip, blend_to, blend_weight, looping, reset_time))
     }
 
     pub fn set_camera_lateral_offset(&mut self, offset: f32) {
@@ -921,6 +964,80 @@ impl LightingEnvSession {
                 break;
             }
             candidate.frame.points.push(pl);
+        }
+    }
+
+    pub(in crate::lighting_env_scene) fn apply_surface_decals(
+        decals: &[SurfaceDecal],
+        candidate: &mut ProjectedLightingEnv,
+    ) {
+        if decals.is_empty() {
+            if let Some(start) = candidate.decal_batch_start.take() {
+                let _ = candidate.frame.replace_batch_suffix(start, Vec::new());
+            }
+            return;
+        }
+        let assets = decal_assets();
+        let mesh = &assets.plane;
+        let mesh_key = (
+            mesh.source_sha256.clone(),
+            format!("{}#uv", mesh.meshes[0].name),
+        );
+        candidate
+            .models
+            .entry(mesh_key.clone())
+            .or_insert_with(|| (Arc::clone(mesh), 0, true));
+
+        let mut bullet_items = Vec::new();
+        let mut scorch_items = Vec::new();
+        for decal in decals.iter().take(MAX_SURFACE_DECALS) {
+            if !decal.position.is_finite()
+                || !decal.normal.is_finite()
+                || !decal.size.is_finite()
+                || !decal.rotation.is_finite()
+                || !decal.alpha.is_finite()
+            {
+                continue;
+            }
+            let n = decal.normal.normalize_or_zero();
+            if n.length_squared() < 0.5 {
+                continue;
+            }
+            let size = decal.size.clamp(0.04, 8.0);
+            let alpha = decal.alpha.clamp(0.0, 1.0);
+            let align = if n.dot(Vec3::Z) < -0.999 {
+                Quat::from_rotation_y(std::f32::consts::PI)
+            } else {
+                Quat::from_rotation_arc(Vec3::Z, n)
+            };
+            let rot = align * Quat::from_rotation_z(decal.rotation);
+            let pos = decal.position + n * 0.012;
+            let model = Mat4::from_scale_rotation_translation(Vec3::new(size, size, 1.0), rot, pos);
+            let Ok(item) = InstancedLitItem::admit(model, [1.0, 1.0, 1.0, alpha], 0.0, 0.92, [0.0; 3]) else {
+                continue;
+            };
+            match decal.kind {
+                SurfaceDecalKind::BulletHole => bullet_items.push(item),
+                SurfaceDecalKind::BlastScorch => scorch_items.push(item),
+            }
+        }
+
+        let mut batches = Vec::new();
+        if !bullet_items.is_empty() {
+            if let Ok(batch) = InstancedLitBatch::admit(mesh_key.clone(), bullet_items) {
+                batches.push(batch.with_material(true, BlendMode::Normal, assets.bullet_maps.clone()));
+            }
+        }
+        if !scorch_items.is_empty() {
+            if let Ok(batch) = InstancedLitBatch::admit(mesh_key, scorch_items) {
+                batches.push(batch.with_material(true, BlendMode::Normal, assets.scorch_maps.clone()));
+            }
+        }
+        let start = candidate
+            .decal_batch_start
+            .unwrap_or(candidate.frame.batches.len());
+        if candidate.frame.replace_batch_suffix(start, batches).is_ok() {
+            candidate.decal_batch_start = Some(start);
         }
     }
 
@@ -1931,7 +2048,7 @@ fn cached_primitive(
     Ok(model)
 }
 
-fn extract_model_maps(model: &ModelData) -> Result<Vec<MaterialMaps>, String> {
+pub(super) fn extract_model_maps(model: &ModelData) -> Result<Vec<MaterialMaps>, String> {
     let admit_opt = |opt: Option<&agp::assets::ImageData>, srgb: bool| -> Result<Option<MaterialImage>, String> {
         opt.map(|image| {
             MaterialImage::admit(image.width, image.height, image.rgba.clone(), srgb)
@@ -2546,11 +2663,105 @@ fn build_projected(
         view_space,
         effect_projection,
         effect_batch_start: None,
+        decal_batch_start: None,
         large_scene_batch_start: None,
         advanced_sim_batch_start: None,
     };
     projected.place_view_space();
     Ok(projected)
+}
+
+struct DecalAssets {
+    plane: Arc<ModelData>,
+    bullet_maps: MaterialMaps,
+    scorch_maps: MaterialMaps,
+}
+
+fn decal_assets() -> &'static DecalAssets {
+    static ASSETS: std::sync::OnceLock<DecalAssets> = std::sync::OnceLock::new();
+    ASSETS.get_or_init(|| {
+        let plane = Arc::new(
+            generate_primitive(&PrimitiveSpec::new(PrimitiveKind::Plane {
+                width: 1.0,
+                height: 1.0,
+                width_segments: 1,
+                height_segments: 1,
+            }))
+            .expect("unit plane decal mesh"),
+        );
+
+        let size = 64u32;
+        let mut bullet_rgba = Vec::with_capacity((size * size * 4) as usize);
+        let mut bullet_nrm = Vec::with_capacity((size * size * 4) as usize);
+        let mut scorch_rgba = Vec::with_capacity((size * size * 4) as usize);
+
+        for y in 0..size {
+            let fy = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            for x in 0..size {
+                let fx = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+                let r = (fx * fx + fy * fy).sqrt();
+                let ang = fy.atan2(fx);
+                let crack = (ang * 7.0).sin() * 0.14 + (ang * 13.0 + 1.1).cos() * 0.08;
+
+                // Bullet hole: dark core + ragged chip ring + dust falloff
+                let hole_r = r + crack * 0.25;
+                let core = 1.0 - ((hole_r - 0.16) / 0.14).clamp(0.0, 1.0);
+                let rim = ((hole_r - 0.18) / 0.12).clamp(0.0, 1.0)
+                    * (1.0 - ((hole_r - 0.34) / 0.32).clamp(0.0, 1.0));
+                let b_alpha = (core * 0.96 + rim * 0.52).clamp(0.0, 1.0);
+                let b_shade = (30.0 * (1.0 - core) + 64.0 * rim).clamp(16.0, 110.0) as u8;
+                bullet_rgba.extend_from_slice(&[
+                    b_shade,
+                    b_shade.saturating_sub(3),
+                    b_shade.saturating_sub(6),
+                    (b_alpha * 255.0).round() as u8,
+                ]);
+
+                // Pitted radial normal for crisp catchlight on the impact rim
+                let n_push = if r < 0.42 && r > 1e-4 {
+                    (0.42 - r) * 1.4
+                } else {
+                    0.0
+                };
+                let nvec = Vec3::new(-fx * n_push, -fy * n_push, 1.0).normalize_or(Vec3::Z);
+                bullet_nrm.extend_from_slice(&[
+                    ((nvec.x * 0.5 + 0.5) * 255.0).round() as u8,
+                    ((nvec.y * 0.5 + 0.5) * 255.0).round() as u8,
+                    ((nvec.z * 0.5 + 0.5) * 255.0).round() as u8,
+                    255,
+                ]);
+
+                // Grenade scorch mark: radial soot rays
+                let flame = (ang * 9.0 + 0.4).sin() * 0.16 + (ang * 5.0 - 0.7).cos() * 0.12;
+                let s_r = (r + flame * (r * 0.45)).max(0.0);
+                let soot = (1.0 - (s_r / 0.92).clamp(0.0, 1.0)).powf(1.55);
+                let s_col = (24.0 + 28.0 * s_r).clamp(20.0, 72.0) as u8;
+                scorch_rgba.extend_from_slice(&[
+                    s_col,
+                    s_col.saturating_sub(3),
+                    s_col.saturating_sub(6),
+                    (soot * 225.0).round() as u8,
+                ]);
+            }
+        }
+
+        let bullet_albedo = MaterialImage::admit(size, size, bullet_rgba, true).expect("bullet decal albedo");
+        let bullet_normal = MaterialImage::admit(size, size, bullet_nrm, false).expect("bullet decal normal");
+        let scorch_albedo = MaterialImage::admit(size, size, scorch_rgba, true).expect("scorch decal albedo");
+
+        DecalAssets {
+            plane,
+            bullet_maps: MaterialMaps {
+                albedo: Some(bullet_albedo),
+                normal: Some(bullet_normal),
+                ..MaterialMaps::default()
+            },
+            scorch_maps: MaterialMaps {
+                albedo: Some(scorch_albedo),
+                ..MaterialMaps::default()
+            },
+        }
+    })
 }
 
 fn publish(

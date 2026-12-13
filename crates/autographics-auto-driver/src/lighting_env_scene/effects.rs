@@ -13,12 +13,13 @@ use ace_core::source::age_package::w2::SceneEventArg;
 use ace_core::source::age_resources::CAP_AGE3D_PARTICLES_SKINNING;
 use agp::assets::glb::MAX_MORPH_TARGETS;
 use agp::assets::node_animation::deformation::{DeformPhase, DeformPose};
+use agp::assets::textured::AlphaModeDef;
 use agp::assets::ModelData;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::physics3d::{PhysicsEvent, PhysicsEventKind};
 use agp::render3d::camera_controls::CameraControlInput;
 use agp::render3d::lighting_env::{
-    BlendMode, InstancedLitBatch, InstancedLitItem, MaterialImage, MaterialMaps,
+    BlendMode, InstancedLitBatch, InstancedLitItem, MaterialMaps,
 };
 use agp::render3d::particles::{EmitShape, EmitterSpec, ParticleBlend, ParticleEmitter};
 use agp::render3d::skinning::DeformDraw;
@@ -27,8 +28,8 @@ use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use serde::Serialize;
 
 use super::{
-    join, project_interaction, project_material_maps, publish, AgeSession, InteractionProfile,
-    LightingEnvSession, PreparedLightingEnv, ProjectedLightingEnv, SceneAsset,
+    extract_model_maps, join, project_interaction, project_material_maps, publish, AgeSession,
+    InteractionProfile, LightingEnvSession, PreparedLightingEnv, ProjectedLightingEnv, SceneAsset,
 };
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
 
@@ -233,30 +234,7 @@ impl EffectsScene {
                         }
                     }
                     let model = Arc::new(asset.model.clone());
-                    let maps = model
-                        .meshes
-                        .iter()
-                        .map(|mesh| {
-                            let albedo = mesh
-                                .visual
-                                .as_ref()
-                                .and_then(|visual| visual.image.as_ref())
-                                .map(|image| {
-                                    MaterialImage::admit(
-                                        image.width,
-                                        image.height,
-                                        image.rgba.clone(),
-                                        true,
-                                    )
-                                })
-                                .transpose()
-                                .map_err(|error| error.to_string())?;
-                            Ok::<_, String>(MaterialMaps {
-                                albedo,
-                                ..MaterialMaps::default()
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let maps = extract_model_maps(&model)?;
                     Arc::clone(entry.insert(Arc::new(ModelFile { asset, model, maps })))
                 }
             };
@@ -285,6 +263,16 @@ impl EffectsScene {
     }
 
     pub(super) fn synchronize(&self, projected: &mut ProjectedLightingEnv) -> Result<(), String> {
+        let empty = BTreeMap::new();
+        self.synchronize_with_poses(projected, &empty, &empty)
+    }
+
+    pub(super) fn synchronize_with_poses(
+        &self,
+        projected: &mut ProjectedLightingEnv,
+        dynamic_poses: &BTreeMap<String, (Vec3, Quat, Vec3)>,
+        view_space_poses: &BTreeMap<String, (Vec3, Quat, Vec3)>,
+    ) -> Result<(), String> {
         let mut batches = Vec::new();
         if let Some(quad) = &self.quad {
             let key = (
@@ -320,11 +308,18 @@ impl EffectsScene {
                 .deformation
                 .as_ref()
                 .ok_or("deformation.model: missing admitted geometry")?;
-            let author = Mat4::from_scale_rotation_translation(
-                Vec3::from_array(row.scale),
-                Quat::from_euler(EulerRot::YXZ, row.yaw, row.pitch, 0.0),
-                Vec3::from_array(row.position),
-            );
+            let is_view_space = view_space_poses.contains_key(&row.name);
+            let author = if let Some(&(pos, rot, scale)) = view_space_poses.get(&row.name) {
+                projected.camera_to_world() * Mat4::from_scale_rotation_translation(scale, rot, pos)
+            } else if let Some(&(pos, rot, scale)) = dynamic_poses.get(&row.name) {
+                Mat4::from_scale_rotation_translation(scale, rot, pos)
+            } else {
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(row.scale),
+                    Quat::from_euler(EulerRot::YXZ, row.yaw, row.pitch, 0.0),
+                    Vec3::from_array(row.position),
+                )
+            };
             for node in &file.asset.nodes {
                 let source = node.source_index;
                 let world = pose
@@ -336,7 +331,14 @@ impl EffectsScene {
                 for &index in &node.primitives {
                     let mesh = &file.model.meshes[index];
                     let maps = file.maps[index].clone();
-                    let needs_uv = maps.albedo.is_some();
+                    let vis = mesh.visual.as_ref();
+                    let double_sided = vis.is_some_and(|v| v.double_sided);
+                    let alpha_mode = vis.map_or(AlphaModeDef::Opaque, |v| v.alpha_mode);
+                    let emissive_factor = vis.map_or([0.0; 3], |v| v.emissive_factor);
+                    let normal_scale = vis.map_or(1.0, |v| v.normal_scale);
+                    let alpha_mask = matches!(alpha_mode, AlphaModeDef::Mask(_));
+                    let is_blend = matches!(alpha_mode, AlphaModeDef::Blend);
+                    let needs_uv = !maps.is_empty();
                     let mesh_name = if needs_uv {
                         format!("{}#uv", mesh.name)
                     } else {
@@ -346,21 +348,31 @@ impl EffectsScene {
                     projected
                         .models
                         .insert(key.clone(), (file.model.clone(), index, needs_uv));
-                    let item = InstancedLitItem::admit(
+                    let mut item = InstancedLitItem::admit(
                         author * world,
                         mesh.material.base_color,
                         mesh.material.metallic,
                         mesh.material.roughness.max(0.04),
-                        [0.0; 3],
+                        emissive_factor,
                     )
                     .map_err(|error| error.to_string())?;
+                    if (normal_scale - 1.0).abs() > 1e-6 {
+                        item = item
+                            .with_normal_scale(normal_scale)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    let blend = if is_blend {
+                        BlendMode::Normal
+                    } else {
+                        BlendMode::Opaque
+                    };
                     let mut batch = InstancedLitBatch::admit(key, vec![item])
                         .map_err(|error| error.to_string())?
-                        .with_material(false, BlendMode::Opaque, maps);
-                    let visual = mesh
-                        .visual
-                        .as_ref()
-                        .ok_or("deformation.model: missing primitive address")?;
+                        .with_material(is_blend, blend, maps)
+                        .with_double_sided(double_sided)
+                        .with_alpha_mask(alpha_mask)
+                        .with_view_space(is_view_space);
+                    let visual = vis.ok_or("deformation.model: missing primitive address")?;
                     if let Some(geometry) = deformation.geometry.meshes[visual.mesh_index]
                         .primitives[visual.primitive_index]
                         .as_ref()
@@ -383,7 +395,34 @@ impl EffectsScene {
             .replace_batch_suffix(start, batches)
             .map_err(|error| error.to_string())?;
         projected.effect_batch_start = Some(start);
+        projected.decal_batch_start = None;
         Ok(())
+    }
+
+    pub(super) fn set_actor_clip(
+        &mut self,
+        name: &str,
+        clip: Option<&str>,
+        blend_to: Option<&str>,
+        blend_weight: f32,
+        looping: bool,
+        reset_time: bool,
+    ) -> bool {
+        let Some(model) = self.models.get_mut(name) else {
+            return false;
+        };
+        model.config.clip = clip.map(str::to_owned);
+        model.config.blend_to = blend_to.map(str::to_owned);
+        model.config.blend_weight = if blend_weight.is_finite() {
+            blend_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        model.config.looping = looping;
+        if reset_time {
+            model.elapsed = 0.0;
+        }
+        true
     }
 
     pub(super) fn place_emitters(&mut self, projected: &ProjectedLightingEnv) -> Result<(), String> {
