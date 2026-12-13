@@ -18,7 +18,7 @@ sibling_plan: ../age-examples/docs/plans/070-age-racing-high-detail-cars-and-whe
 - [ ] **T4 (Verify)**：
   - `cargo test -p agp physics3d::vehicle` 与 `--bin age-3d-window` 全绿
   - 协同 `age-examples/PLAN-070`：9 台车逐台 `--car <id> --smoke-frames 30` 验证通过并视觉抽检，`avg_frame_ms < 16.6`，旧校验与 `verify_wave2_gate.py --controls` 全绿
-  - *Baseline 说明*：在分叉基线 `a1ac7742` 上对照运行 `cargo test --test public_sprite_frames`（6 pass / 11 fail）与 `--test textured_model_resources`（5 pass / 16 fail in default parallel run；`plan-212` 为 7 pass / 14 fail），失败均为既有的 `ace.driver/vm-retired: legacy AutoVM Session::new is retired; use Session::new_age` 及并行下的 `DECODE_ATTEMPTS` 全局计数竞争；`plan-212` 未引入任何新增回归。`verify_wave2_gate.py --controls` 14 组三端场景与 4 项 negative control 全绿，`regressions/verify_wave1_gate` 仅停止于既有的 `2d: example.json missing`。
+  - *Baseline 说明*：在分叉基线 `a1ac7742` 与 `plan-212` 上分别以 `-- --test-threads=1` 串行对照运行：`public_sprite_frames` 均为 **6 pass / 11 fail**，`textured_model_resources` 均为 **10 pass / 11 fail**（包含 `raw_byte_union_refuses_over_32_mib...` 均通过），双方失败测试名单完全一致（全为既有的 `ace.driver/vm-retired: legacy AutoVM Session::new is retired; use Session::new_age`；默认并发模式下因 `DECODE_ATTEMPTS` 全局原子计数竞争会出现波动）。`plan-212` 未引入任何新增回归。`verify_wave2_gate.py --controls` 14 组三端场景与 4 项 negative control 全绿，`regressions/verify_wave1_gate` 仅停止于既有的 `2d: example.json missing`。
 - [ ] **T5 (Review & Archive)**：独立复审、归档、合并清理。
 
 ## 设计调整说明
