@@ -530,6 +530,10 @@ impl RaceDirector {
             .map_or(1, |r| r.place)
     }
 
+    pub fn player_track_height(&self) -> f32 {
+        self.track.frame_at(self.player_s).pos.y
+    }
+
     pub fn standings(&self) -> &[StandingRow] {
         &self.standings
     }
@@ -745,6 +749,7 @@ mod tests {
         }
         let manifest = RallyManifest {
             total_laps: 3,
+            respawn_drop: 6.0,
             spawn_position: [0.0, 0.78, 4.0],
             spawn_yaw: 0.0,
             waypoints: Vec::new(),

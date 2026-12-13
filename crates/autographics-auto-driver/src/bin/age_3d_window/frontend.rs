@@ -63,6 +63,7 @@ impl RaceFlow {
 #[derive(Clone, Debug)]
 pub(super) struct StageSummary {
     pub name: String,
+    pub biome: String,
     pub difficulty: String,
     pub field_size: usize,
     pub total_laps: u32,
@@ -402,26 +403,26 @@ impl GarageHudState {
                     Color::from_rgba8(14, 20, 32, 0.72)
                 };
                 let title_c = if active { gold } else { Color::WHITE };
+                let badge = if st.biome.is_empty() {
+                    st.difficulty.to_uppercase()
+                } else {
+                    st.biome.to_uppercase()
+                };
                 stage_rows.push(
                     container(
                         row![
                             text(format!("{}. {}", idx + 1, st.name.to_uppercase()))
-                                .size(14)
+                                .size(13)
                                 .color(title_c),
                             Space::new().width(Length::Fill),
-                            text(format!(
-                                "[{}]  {} CARS  {} LAPS",
-                                st.difficulty.to_uppercase(),
-                                st.field_size,
-                                st.total_laps
-                            ))
-                            .size(11)
-                            .color(slate),
+                            text(format!("[{badge}]  {} CARS  {} LAPS", st.field_size, st.total_laps))
+                                .size(11)
+                                .color(slate),
                         ]
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding([8, 12])
+                    .padding([5, 10])
                     .style(move |_| iced::widget::container::Style {
                         background: Some(Background::Color(bg_c)),
                         border: Border {
@@ -447,32 +448,32 @@ impl GarageHudState {
             container(
                 column![
                     text("SELECT TRACK & RACE SETTINGS")
-                        .size(16)
+                        .size(15)
                         .color(gold),
                     text(format!("SELECTED CAR: {chosen_name}"))
                         .size(12)
                         .color(cyan),
-                    column(stage_rows).spacing(6),
+                    column(stage_rows).spacing(4),
                     row![
                         text("AI DIFFICULTY").size(12).color(slate),
                         Space::new().width(Length::Fill),
-                        text(diff_text).size(14).color(emerald),
+                        text(diff_text).size(13).color(emerald),
                     ]
                     .align_y(Alignment::Center),
                     row![
                         text("STEER SENSITIVITY").size(12).color(slate),
                         Space::new().width(Length::Fill),
-                        text(self.steer_sens.label()).size(13).color(gold),
+                        text(self.steer_sens.label()).size(12).color(gold),
                     ]
                     .align_y(Alignment::Center),
                     text("[W/S] Track  |  [A/D] Difficulty  |  [T] Steer  |  [ENTER] Start  |  [ESC] Back")
                         .size(11)
                         .color(slate),
                 ]
-                .spacing(10),
+                .spacing(7),
             )
-            .width(380.0)
-            .padding([16, 18])
+            .width(452.0)
+            .padding([12, 16])
             .style(move |_| hud_panel_style(gold))
             .into()
         } else {
@@ -735,18 +736,21 @@ mod tests {
         vec![
             StageSummary {
                 name: "Prism Coast".into(),
+                biome: "Coast".into(),
                 difficulty: "Beginner".into(),
                 field_size: 6,
                 total_laps: 3,
             },
             StageSummary {
                 name: "Azure Canyon".into(),
+                biome: "Canyon".into(),
                 difficulty: "Intermediate".into(),
                 field_size: 6,
                 total_laps: 3,
             },
             StageSummary {
                 name: "Skyway Coaster".into(),
+                biome: "Skyway".into(),
                 difficulty: "Expert 3D".into(),
                 field_size: 4,
                 total_laps: 3,
