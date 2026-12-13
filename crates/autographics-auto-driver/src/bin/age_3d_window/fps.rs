@@ -1,5 +1,7 @@
 use agp::host::iced_surface::SurfaceElement;
 use agp::render3d::camera_controls::CameraControlInput;
+use agp::render3d::lighting_env::{DirectionalShadowDef, PointLightDef};
+use agp::render3d::postfx::{PostFxCinematicDef, PostFxDef};
 use agp::render3d::Camera3d;
 use glam::{EulerRot, Quat, Vec2, Vec3};
 use iced::widget::{column, container, row, stack, text, Space};
@@ -419,6 +421,10 @@ pub(super) struct FpsHudState {
     pub damage_dir_timer: f32,
     pub damage_dir_rel_yaw: f32,
     pub explosion_flash_timer: f32,
+    pub muzzle_flash_timer: f32,
+    pub muzzle_flash_pos: Vec3,
+    pub blast_light_timer: f32,
+    pub blast_light_pos: Vec3,
     pub weapon: FpsWeaponKind,
     pub last_weapon: FpsWeaponKind,
     pub owned: [bool; 4],
@@ -575,6 +581,10 @@ impl FpsHudState {
             damage_dir_timer: 0.0,
             damage_dir_rel_yaw: 0.0,
             explosion_flash_timer: 0.0,
+            muzzle_flash_timer: 0.0,
+            muzzle_flash_pos: Vec3::ZERO,
+            blast_light_timer: 0.0,
+            blast_light_pos: Vec3::ZERO,
             weapon: FpsWeaponKind::AkRifle,
             last_weapon: FpsWeaponKind::DeaglePistol,
             owned: [true, true, true, true],
@@ -778,6 +788,10 @@ impl FpsHudState {
         self.damage_dir_timer = 0.0;
         self.damage_dir_rel_yaw = 0.0;
         self.explosion_flash_timer = 0.0;
+        self.muzzle_flash_timer = 0.0;
+        self.muzzle_flash_pos = Vec3::ZERO;
+        self.blast_light_timer = 0.0;
+        self.blast_light_pos = Vec3::ZERO;
         self.weapon = FpsWeaponKind::AkRifle;
         self.last_weapon = FpsWeaponKind::DeaglePistol;
         self.owned = [true, true, true, true];
@@ -1558,6 +1572,9 @@ impl FpsHudState {
         self.spray_reset_timer = 0.34;
         self.cross_spread = (self.cross_spread + 0.45).min(1.0);
         self.vm_recoil_kick = 1.0;
+        self.muzzle_flash_timer = 0.065;
+        let cam_rot = Quat::from_euler(EulerRot::YXZ, self.player_yaw, self.player_pitch, 0.0);
+        self.muzzle_flash_pos = self.player_eye + cam_rot * Vec3::new(0.14, -0.08, -0.85);
         self.shots_fired += 1;
 
         if let Some(a) = audio {
@@ -1874,6 +1891,8 @@ impl FpsHudState {
         audio: &mut Option<SceneAudio>,
     ) -> Option<(String, f32)> {
         self.explosion_flash_timer = 0.35;
+        self.blast_light_timer = 0.32;
+        self.blast_light_pos = pos + Vec3::Y * 0.7;
         if let Some(a) = audio {
             a.play_grenade();
             a.play_hit(true);
@@ -2157,6 +2176,8 @@ impl FpsHudState {
         self.damage_flash_timer = (self.damage_flash_timer - dt).max(0.0);
         self.damage_dir_timer = (self.damage_dir_timer - dt).max(0.0);
         self.explosion_flash_timer = (self.explosion_flash_timer - dt).max(0.0);
+        self.muzzle_flash_timer = (self.muzzle_flash_timer - dt).max(0.0);
+        self.blast_light_timer = (self.blast_light_timer - dt).max(0.0);
         if let Some(grounded) = scene.character_grounded() {
             self.grounded = grounded;
         }
@@ -2543,7 +2564,65 @@ impl FpsHudState {
         };
 
         self.sync_visual_actors(scene, player_moving);
+        self.apply_aaa_rendering_overrides(scene);
         toast
+    }
+
+    pub fn apply_aaa_rendering_overrides(&self, scene: &mut LightingEnvSession) {
+        let shadow_center = Vec3::new(
+            (self.player_pos.x * 2.0).round() * 0.5,
+            1.0,
+            (self.player_pos.z * 2.0).round() * 0.5,
+        );
+        if let Ok(shadow) = DirectionalShadowDef::admit(shadow_center, 26.0, 0.0014, 0.82) {
+            scene.set_directional_shadow(Some(shadow));
+        }
+        scene.set_pmrem_ibl(true);
+        scene.set_world_weathering(0.45);
+
+        let blast_boost = (self.explosion_flash_timer / 0.35).clamp(0.0, 1.0);
+        let exposure = 1.02 + 0.22 * blast_boost;
+        if let Ok(base_pf) = PostFxDef::admit("aces", exposure, true, 1.85, 0.14, 0.40) {
+            let mut cinematic = PostFxCinematicDef::fps_tactical();
+            cinematic.ads_blur = (self.ads_blend * 0.45)
+                .max(if self.scope_level > 0 { 0.35 } else { 0.0 });
+            cinematic.damage_flash = (self.damage_flash_timer / 0.35).clamp(0.0, 1.0) * 0.75;
+            cinematic.time_seconds = self.time_elapsed;
+            if let Ok(pf) = base_pf
+                .with_ssao_dof(true, 0.65, 1.4, false, 10.0, 6.0, 2.5)
+                .and_then(|p| p.with_cinematic(cinematic))
+            {
+                scene.set_postfx_override(Some(pf));
+            }
+        }
+
+        let mut lights = Vec::with_capacity(2);
+        if self.muzzle_flash_timer > 0.0 {
+            let energy = 9.5 * (self.muzzle_flash_timer / 0.065).clamp(0.0, 1.0);
+            if let Ok(pl) = PointLightDef::admit(
+                self.muzzle_flash_pos.to_array(),
+                [1.0, 0.68, 0.28],
+                energy,
+                11.0,
+                2.0,
+            ) {
+                lights.push(pl);
+            }
+        }
+        if self.blast_light_timer > 0.0 {
+            let k = (self.blast_light_timer / 0.32).clamp(0.0, 1.0);
+            let energy = 26.0 * k * k;
+            if let Ok(pl) = PointLightDef::admit(
+                self.blast_light_pos.to_array(),
+                [1.0, 0.52, 0.16],
+                energy,
+                18.0,
+                1.8,
+            ) {
+                lights.push(pl);
+            }
+        }
+        scene.set_dynamic_point_lights(lights);
     }
 
     pub fn yaw_span_deg(&self) -> f32 {

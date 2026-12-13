@@ -106,6 +106,27 @@ impl IblBakeSpec {
             sun_intensity: 1.5,
         }
     }
+
+    pub fn cache_key(&self) -> [u32; 16] {
+        [
+            self.kind as u32,
+            self.face_size,
+            self.sky_color[0].to_bits(),
+            self.sky_color[1].to_bits(),
+            self.sky_color[2].to_bits(),
+            self.horizon_color[0].to_bits(),
+            self.horizon_color[1].to_bits(),
+            self.horizon_color[2].to_bits(),
+            self.ground_color[0].to_bits(),
+            self.ground_color[1].to_bits(),
+            self.ground_color[2].to_bits(),
+            self.sun_direction.x.to_bits(),
+            self.sun_direction.y.to_bits(),
+            self.sun_direction.z.to_bits(),
+            self.sun_color[0].to_bits() ^ self.sun_color[1].to_bits().rotate_left(11) ^ self.sun_color[2].to_bits().rotate_left(23),
+            self.sun_intensity.to_bits(),
+        ]
+    }
 }
 
 pub struct IblEnvironment {
@@ -133,8 +154,13 @@ pub struct IblGpu {
 
 impl IblGpu {
     pub fn new(gpu: &GpuDevice) -> Result<Self, RendererError> {
-        let device = gpu.device();
-        let queue = gpu.queue();
+        Self::new_from_device(gpu.device(), gpu.queue())
+    }
+
+    pub fn new_from_device(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Self, RendererError> {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -347,13 +373,28 @@ impl IblGpu {
         &self.brdf_lut_view
     }
 
+    pub fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
+    pub fn dummy_cube_view(&self) -> &wgpu::TextureView {
+        &self.dummy_cube_view
+    }
+
     pub fn bake_environment(
         &self,
         gpu: &GpuDevice,
         spec: &IblBakeSpec,
     ) -> Result<IblEnvironment, LightingEnvError> {
-        let device = gpu.device();
-        let queue = gpu.queue();
+        self.bake_from_device(gpu.device(), gpu.queue(), spec)
+    }
+
+    pub fn bake_from_device(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        spec: &IblBakeSpec,
+    ) -> Result<IblEnvironment, LightingEnvError> {
         let face_size = spec.face_size;
         let mip_count = IBL_PREFILTER_MIPS;
 

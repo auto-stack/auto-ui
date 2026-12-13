@@ -27,7 +27,7 @@ use agp::render3d::camera_controls::{
 use agp::render3d::lighting_env::{
     BlendMode, DirLightDef, DirectionalShadowDef, EnvLightDef, FogDef, HemisphereLightDef,
     InstancedLitBatch, InstancedLitItem, LightingEnvFrame, MaterialImage, MaterialMaps,
-    PointLightDef, SkyDef, SpotLightDef,
+    PointLightDef, SkyDef, SpotLightDef, MAX_POINT_LIGHTS,
 };
 use agp::render3d::postfx::PostFxDef;
 use agp::render3d::pipeline::{MeshPipeline, MeshStore, Render3dStats};
@@ -188,6 +188,10 @@ pub struct LightingEnvSession {
     camera_third_person_offset: Vec3,
     directional_shadow: Option<DirectionalShadowDef>,
     stylized_cel_rim: f32,
+    pmrem_ibl: bool,
+    world_weathering: f32,
+    postfx_override: Option<PostFxDef>,
+    dynamic_point_lights: Vec<PointLightDef>,
     hide_view_space: bool,
     vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
@@ -629,6 +633,10 @@ impl PreparedLightingEnv {
             camera_third_person_offset: Vec3::ZERO,
             directional_shadow: None,
             stylized_cel_rim: 0.0,
+            pmrem_ibl: false,
+            world_weathering: 0.0,
+            postfx_override: None,
+            dynamic_point_lights: Vec::new(),
             hide_view_space: false,
             vehicle_handling: None,
         })
@@ -708,6 +716,26 @@ impl LightingEnvSession {
         } else {
             0.0
         };
+    }
+
+    pub fn set_pmrem_ibl(&mut self, enabled: bool) {
+        self.pmrem_ibl = enabled;
+    }
+
+    pub fn set_world_weathering(&mut self, strength: f32) {
+        self.world_weathering = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_postfx_override(&mut self, postfx: Option<PostFxDef>) {
+        self.postfx_override = postfx;
+    }
+
+    pub fn set_dynamic_point_lights(&mut self, lights: Vec<PointLightDef>) {
+        self.dynamic_point_lights = lights;
     }
 
     pub fn set_camera_lateral_offset(&mut self, offset: f32) {
@@ -858,6 +886,41 @@ impl LightingEnvSession {
                     }
                 }
             }
+        }
+    }
+
+    pub(in crate::lighting_env_scene) fn apply_frame_overrides(
+        directional_shadow: Option<DirectionalShadowDef>,
+        stylized_cel_rim: f32,
+        pmrem_ibl: bool,
+        world_weathering: f32,
+        postfx_override: Option<PostFxDef>,
+        dynamic_point_lights: &[PointLightDef],
+        candidate: &mut ProjectedLightingEnv,
+    ) {
+        candidate.frame.directional_shadow = directional_shadow;
+        candidate.frame.stylized_cel_rim = stylized_cel_rim;
+        candidate.frame.pmrem_ibl = pmrem_ibl;
+        candidate.frame.world_weathering = world_weathering;
+        if pmrem_ibl && candidate.frame.env.is_none() {
+            if let Ok(env) = EnvLightDef::admit(
+                "sky",
+                0.65,
+                [0.42, 0.62, 0.90],
+                [0.80, 0.70, 0.56],
+                [0.28, 0.22, 0.16],
+            ) {
+                candidate.frame.env = Some(env);
+            }
+        }
+        if let Some(pf) = postfx_override {
+            candidate.frame.postfx = Some(pf);
+        }
+        for &pl in dynamic_point_lights {
+            if candidate.frame.points.len() >= MAX_POINT_LIGHTS {
+                break;
+            }
+            candidate.frame.points.push(pl);
         }
     }
 
