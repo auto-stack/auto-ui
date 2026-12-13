@@ -1,7 +1,7 @@
 ---
 id: 224
 title: "AGE W2D-5B: agp::input2d InputMap, Windows XInput Gamepad, Input Buffer, HotReloadWatcher & age-2d-window"
-status: in_progress
+status: done
 design: ../design/autographics/age-2d-godot-parity-roadmap.md
 ---
 
@@ -23,3 +23,9 @@ design: ../design/autographics/age-2d-godot-parity-roadmap.md
 - `$env:CARGO_INCREMENTAL="0"; $env:RUSTC_WRAPPER=""; cargo test --lib --manifest-path crates/autographics-auto-driver/Cargo.toml window2d`
 - `$env:CARGO_INCREMENTAL="0"; $env:RUSTC_WRAPPER=""; cargo build --manifest-path crates/autographics-auto-driver/Cargo.toml --bin age-2d-window --release`
 - Zero warnings on all new/modified modules.
+
+## Verification Results
+- `cargo test --lib --manifest-path crates/autographics-prototype/Cargo.toml input2d`: 7 passed; 0 failed (0 warnings in `agp`).
+- `cargo test --lib --manifest-path crates/autographics-prototype/Cargo.toml hot_reload`: 1 passed; 0 failed (0 warnings in `agp`).
+- `cargo test --lib --manifest-path crates/autographics-auto-driver/Cargo.toml window2d`: 5 passed; 0 failed (0 warnings in `window2d.rs`).
+- `cargo build --manifest-path crates/autographics-auto-driver/Cargo.toml --bin age-2d-window --release`: succeeded cleanly (0 warnings in `window2d.rs` / `age-2d-window.rs`).
