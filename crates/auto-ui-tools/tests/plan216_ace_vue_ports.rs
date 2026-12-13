@@ -291,7 +291,10 @@ fn generated(root: &Path) -> BTreeMap<String, String> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().unwrap().to_string_lossy().to_string();
-            files.insert(format!("ext/src/front/{name}"), fs::read_to_string(&path).unwrap());
+            files.insert(
+                format!("ext/src/front/{name}"),
+                fs::read_to_string(&path).unwrap(),
+            );
         }
     }
     files
@@ -323,19 +326,41 @@ fn checked_web_ports_bind_local_and_forwarded_functions() {
         .unwrap();
     let clean = generated(root);
     let first = &clean["pages/first.vue"];
-    assert!(!first.contains("ace-route-error"), "{}", page_diagnostic(&clean));
-    assert!(page_diagnostic(&clean).is_empty(), "{}", page_diagnostic(&clean));
+    assert!(
+        !first.contains("ace-route-error"),
+        "{}",
+        page_diagnostic(&clean)
+    );
+    assert!(
+        page_diagnostic(&clean).is_empty(),
+        "{}",
+        page_diagnostic(&clean)
+    );
     // The forwarded exports are imported from the ext copy and bound under
     // their call symbols; the awaited one suspends its handler.
-    let imports: Vec<&str> = first.lines().filter(|line| line.contains("ace_web_")).collect();
+    let imports: Vec<&str> = first
+        .lines()
+        .filter(|line| line.contains("ace_web_"))
+        .collect();
     assert!(
-        imports.iter().any(|line| line.contains("{ stamp as ace_web_") && line.contains("'@/ext/src/front/stamp.ts'")),
+        imports
+            .iter()
+            .any(|line| line.contains("{ stamp as ace_web_")
+                && line.contains("'@/ext/src/front/stamp.ts'")),
         "{imports:#?}"
     );
-    assert!(imports.iter().any(|line| line.contains("{ mark as ace_web_")), "{imports:#?}");
+    assert!(
+        imports
+            .iter()
+            .any(|line| line.contains("{ mark as ace_web_")),
+        "{imports:#?}"
+    );
     assert!(first.contains("globalThis.__a2xWebImports") && first.contains("onBeforeUnmount("));
     assert!(first.contains("[\"Stamp\"]: { run: ") && first.contains("suspends: true"));
-    assert!(!first.contains("vm "), "the desktop adapter reached the Web page");
+    assert!(
+        !first.contains("vm "),
+        "the desktop adapter reached the Web page"
+    );
     assert_eq!(clean["ext/src/front/stamp.ts"], STAMP_TS);
     assert!(clean.contains_key("pages/other.vue"));
 
@@ -380,10 +405,16 @@ fn checked_web_ports_bind_local_and_forwarded_functions() {
             fs::write(root.join("src/front/stamp.ts"), renamed).unwrap();
         }
         fs::write(&first_at, &source).unwrap();
-        assert!(incremental_compile_changed(root, None).unwrap() > 0, "{expected}");
+        assert!(
+            incremental_compile_changed(root, None).unwrap() > 0,
+            "{expected}"
+        );
         let files = generated(root);
         let diagnostic = page_diagnostic(&files);
-        assert!(diagnostic.contains(expected), "want {expected}: {diagnostic}");
+        assert!(
+            diagnostic.contains(expected),
+            "want {expected}: {diagnostic}"
+        );
         assert!(files.contains_key("pages/other.vue"));
         if source == FIRST {
             fs::write(root.join("src/front/stamp.ts"), STAMP_TS).unwrap();
@@ -408,11 +439,14 @@ fn checked_web_ports_bind_local_and_forwarded_functions() {
     fs::write(root.join("src/front/stamp.ts"), &stamp_ts).unwrap();
     assert!(incremental_compile_changed(root, None).unwrap() > 0);
     let changed = generated(root);
-    let first = changed.get("pages/first.vue").unwrap_or_else(|| {
-        panic!("{}", page_diagnostic(&changed))
-    });
+    let first = changed
+        .get("pages/first.vue")
+        .unwrap_or_else(|| panic!("{}", page_diagnostic(&changed)));
     assert!(
-        first.lines().any(|line| line.contains("{ greet as ace_web_") && line.contains("'@/ext/src/front/greet.ts'")),
+        first
+            .lines()
+            .any(|line| line.contains("{ greet as ace_web_")
+                && line.contains("'@/ext/src/front/greet.ts'")),
         "{}",
         page_diagnostic(&changed)
     );

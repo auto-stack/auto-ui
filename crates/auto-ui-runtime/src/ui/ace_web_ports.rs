@@ -52,7 +52,8 @@ pub fn scan_web_fn_imports(source: &str) -> Vec<WebFnImport> {
             let rest = rest.trim_start();
             // `use.web component X from` / `use.web composable useT from`.
             let is_named_kind = ["component", "composable"].iter().any(|kind| {
-                rest.strip_prefix(kind).is_some_and(|after| after.starts_with(char::is_whitespace))
+                rest.strip_prefix(kind)
+                    .is_some_and(|after| after.starts_with(char::is_whitespace))
             });
             if is_named_kind {
                 return None;
@@ -65,8 +66,10 @@ pub fn scan_web_fn_imports(source: &str) -> Vec<WebFnImport> {
                 .collect::<Option<Vec<_>>>()?;
             // A `refs:` list binds local names, not a function.
             let path = tail.strip_prefix('"')?.split('"').next()?;
-            (!syms.is_empty() && !path.is_empty())
-                .then_some(WebFnImport { syms, path: path.to_string() })
+            (!syms.is_empty() && !path.is_empty()).then_some(WebFnImport {
+                syms,
+                path: path.to_string(),
+            })
         })
         .collect()
 }
@@ -90,7 +93,10 @@ pub fn resolve_web_ports(
     root: &Path,
     units: &mut Vec<PackageModuleInput>,
 ) -> Result<Option<WebPortPlan>, String> {
-    if !units.first().is_some_and(|unit| unit.source.contains("use.web")) {
+    if !units
+        .first()
+        .is_some_and(|unit| unit.source.contains("use.web"))
+    {
         return Ok(None);
     }
     let mut plan = WebPortPlan::default();
@@ -218,17 +224,36 @@ fn declares_fn(line: &str, name: &str) -> bool {
 }
 
 fn fresh_port_id(target: &Path, units: &[PackageModuleInput]) -> String {
-    let stem = target.file_stem().and_then(|stem| stem.to_str()).unwrap_or("web_port");
+    let stem = target
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("web_port");
     let mut base: String = stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if base.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) {
         base.insert_str(0, "m_");
     }
     (1..)
-        .map(|suffix| if suffix == 1 { base.clone() } else { format!("{base}_{suffix}") })
-        .find(|id| !units.iter().any(|unit| unit.package == "app" && unit.id == *id))
+        .map(|suffix| {
+            if suffix == 1 {
+                base.clone()
+            } else {
+                format!("{base}_{suffix}")
+            }
+        })
+        .find(|id| {
+            !units
+                .iter()
+                .any(|unit| unit.package == "app" && unit.id == *id)
+        })
         .expect("a fresh port id")
 }
 
@@ -237,7 +262,9 @@ fn fresh_port_id(target: &Path, units: &[PackageModuleInput]) -> String {
 fn locate(root: &Path, written: &str) -> Result<PathBuf, String> {
     let written_path = Path::new(written);
     if written_path.is_absolute()
-        || written_path.components().any(|part| matches!(part, Component::ParentDir))
+        || written_path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
     {
         return Err(format!(
             "`{written}` must stay inside the project: absolute paths and `..` are not Web ports"
@@ -256,8 +283,14 @@ fn locate(root: &Path, written: &str) -> Result<PathBuf, String> {
             return Ok(plain);
         }
     }
-    let adapter = if written.ends_with(".at") { " or its `.web.at` adapter" } else { "" };
-    Err(format!("no Web source for `{written}`{adapter} in the project"))
+    let adapter = if written.ends_with(".at") {
+        " or its `.web.at` adapter"
+    } else {
+        ""
+    };
+    Err(format!(
+        "no Web source for `{written}`{adapter} in the project"
+    ))
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -325,7 +358,9 @@ pub fn parse_ts_export(text: &str, name: &str) -> Result<TsExport, String> {
         }
     }
     if cleaned.contains("export {") || cleaned.contains("export *") {
-        return Err(format!("`{name}` is re-exported; import it from the module that declares it"));
+        return Err(format!(
+            "`{name}` is re-exported; import it from the module that declares it"
+        ));
     }
     Err(format!("`{name}` is not exported by this module"))
 }
@@ -344,7 +379,14 @@ fn parse_function(tail: &str, asynchronous: bool) -> Result<(&str, TsExport), St
     let params = parse_params(params)?;
     let result = parse_return(tail.trim_start())?;
     let (result, asynchronous) = resolved_return(asynchronous, result)?;
-    Ok((declared, TsExport { params, result, asynchronous }))
+    Ok((
+        declared,
+        TsExport {
+            params,
+            result,
+            asynchronous,
+        },
+    ))
 }
 
 fn parse_const(tail: &str) -> Result<(&str, TsExport), String> {
@@ -389,7 +431,14 @@ fn parse_const(tail: &str) -> Result<(&str, TsExport), String> {
             (parse_params(initializer_params)?, result, asynchronous)
         }
     };
-    Ok((declared, TsExport { params, result, asynchronous }))
+    Ok((
+        declared,
+        TsExport {
+            params,
+            result,
+            asynchronous,
+        },
+    ))
 }
 
 /// `async` names a Promise; a plain function may return either.
@@ -431,7 +480,9 @@ fn map_type(text: &str) -> Result<AgeWebType, String> {
         "string" => Ok(AgeWebType::Str),
         "boolean" => Ok(AgeWebType::Bool),
         "number" => Ok(AgeWebType::Int),
-        other => Err(format!("type `{other}` is not one of string, boolean or number")),
+        other => Err(format!(
+            "type `{other}` is not one of string, boolean or number"
+        )),
     }
 }
 
@@ -441,33 +492,38 @@ fn parse_params(params: &str) -> Result<Vec<(String, AgeWebType)>, String> {
     }
     split_top_level(params)
         .into_iter()
-        .map(|param| {
-            let param = param.trim();
-            let unsupported = |kind: &str| {
-                Err(format!("{kind} parameters are not supported by checked Web calls"))
-            };
-            if param.starts_with("...") {
-                return unsupported("rest");
-            }
-            if param.starts_with(['{', '[']) {
-                return unsupported("destructuring");
-            }
-            let (name, rest) = word(param);
-            let rest = rest.trim_start();
-            if rest.starts_with('?') {
-                return Err(format!(
-                    "parameter `{name}` is optional; a checked call always passes every argument"
-                ));
-            }
-            let rest = rest
-                .strip_prefix(':')
-                .ok_or_else(|| format!("parameter `{name}` has no type annotation"))?;
-            match parse_type(rest.trim_start())?.0 {
-                TsReturn::Plain(ty) => Ok((name.to_string(), ty)),
-                TsReturn::Promise(_) => Err(format!("parameter `{name}` takes a Promise")),
-            }
-        })
+        // A trailing comma (common in multi-line signatures) is not a parameter.
+        .filter(|param| !param.trim().is_empty())
+        .map(|param| parse_param(param.trim()))
         .collect()
+}
+
+fn parse_param(param: &str) -> Result<(String, AgeWebType), String> {
+    let unsupported = |kind: &str| {
+        Err(format!(
+            "{kind} parameters are not supported by checked Web calls"
+        ))
+    };
+    if param.starts_with("...") {
+        return unsupported("rest");
+    }
+    if param.starts_with(['{', '[']) {
+        return unsupported("destructuring");
+    }
+    let (name, rest) = word(param);
+    let rest = rest.trim_start();
+    if rest.starts_with('?') {
+        return Err(format!(
+            "parameter `{name}` is optional; a checked call always passes every argument"
+        ));
+    }
+    let rest = rest
+        .strip_prefix(':')
+        .ok_or_else(|| format!("parameter `{name}` has no type annotation"))?;
+    match parse_type(rest.trim_start())?.0 {
+        TsReturn::Plain(ty) => Ok((name.to_string(), ty)),
+        TsReturn::Promise(_) => Err(format!("parameter `{name}` takes a Promise")),
+    }
 }
 
 /// The leading identifier and what follows it.
@@ -549,7 +605,9 @@ fn strip_comments_and_strings(text: &str) -> String {
                 }
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                let end = text[index..].find("*/").map_or(bytes.len(), |at| index + at + 2);
+                let end = text[index..]
+                    .find("*/")
+                    .map_or(bytes.len(), |at| index + at + 2);
                 while index < end {
                     if bytes[index] != b'\n' {
                         bytes[index] = b' ';
@@ -609,6 +667,12 @@ export function optional(text?: string): string { return text ?? ''; }
 export function untyped(text): string { return text; }
 export function wide(text: string[] | null): string { return ''; }
 export function bare(text: string) { return text; }
+// The Reader engine host: a multi-line signature with a trailing comma.
+export async function mountProductEngine(
+    sessionId: string,
+    bookId: string,
+    sourceHash: string,
+): Promise<string> { return 'ok'; }
 "#;
 
     #[test]
@@ -616,7 +680,11 @@ export function bare(text: string) { return text; }
         let str_ = AgeWebType::Str;
         assert_eq!(
             export(HOST, "pickLocalFiles"),
-            Ok(TsExport { params: vec![], result: str_, asynchronous: true })
+            Ok(TsExport {
+                params: vec![],
+                result: str_,
+                asynchronous: true
+            })
         );
         assert_eq!(
             export(HOST, "transferLocalFile"),
@@ -628,7 +696,11 @@ export function bare(text: string) { return text; }
         );
         assert_eq!(
             export(HOST, "enabled"),
-            Ok(TsExport { params: vec![], result: AgeWebType::Bool, asynchronous: false })
+            Ok(TsExport {
+                params: vec![],
+                result: AgeWebType::Bool,
+                asynchronous: false
+            })
         );
         assert_eq!(
             export(HOST, "count"),
@@ -640,11 +712,28 @@ export function bare(text: string) { return text; }
         );
         assert_eq!(
             export(HOST, "mounted"),
-            Ok(TsExport { params: vec![("pdf".into(), str_)], result: str_, asynchronous: true })
+            Ok(TsExport {
+                params: vec![("pdf".into(), str_)],
+                result: str_,
+                asynchronous: true
+            })
         );
         assert_eq!(
             export(HOST, "plain"),
-            Ok(TsExport { params: vec![("text".into(), str_)], result: str_, asynchronous: false })
+            Ok(TsExport {
+                params: vec![("text".into(), str_)],
+                result: str_,
+                asynchronous: false
+            })
+        );
+        let engine = ("sessionId".to_string(), str_);
+        assert_eq!(
+            export(HOST, "mountProductEngine"),
+            Ok(TsExport {
+                params: vec![engine, ("bookId".into(), str_), ("sourceHash".into(), str_),],
+                result: str_,
+                asynchronous: true,
+            })
         );
     }
 
@@ -654,15 +743,28 @@ export function bare(text: string) { return text; }
             export(HOST, "optional").unwrap_err(),
             "parameter `text` is optional; a checked call always passes every argument"
         );
-        assert_eq!(export(HOST, "untyped").unwrap_err(), "parameter `text` has no type annotation");
+        assert_eq!(
+            export(HOST, "untyped").unwrap_err(),
+            "parameter `text` has no type annotation"
+        );
         assert_eq!(
             export(HOST, "wide").unwrap_err(),
             "type `string[] | null` is not one of string, boolean or number"
         );
-        assert_eq!(export(HOST, "bare").unwrap_err(), "the export has no return type annotation");
-        assert_eq!(export(HOST, "missing").unwrap_err(), "`missing` is not exported by this module");
         assert_eq!(
-            export("export { pickLocalFiles } from './other';", "pickLocalFiles").unwrap_err(),
+            export(HOST, "bare").unwrap_err(),
+            "the export has no return type annotation"
+        );
+        assert_eq!(
+            export(HOST, "missing").unwrap_err(),
+            "`missing` is not exported by this module"
+        );
+        assert_eq!(
+            export(
+                "export { pickLocalFiles } from './other';",
+                "pickLocalFiles"
+            )
+            .unwrap_err(),
             "`pickLocalFiles` is re-exported; import it from the module that declares it"
         );
     }
