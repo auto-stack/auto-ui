@@ -290,6 +290,51 @@ A `use back.api` contract forms a `back::api` package unit and the checked
 package view runs with that backend session. Its `auto:back:` requests go to
 the session through the same path and query validation, same-origin only.
 
+## Local Web ports on a checked route page (PLAN-216, SD-02)
+
+A routed page imports a Web function with `use.web <fn>[, <fn>] from
+"<path>"`. The import stays as written. AutoUI resolves it for the Web target
+before the page compiles and hands AutoLang one binding per (module, written
+path, name); the language owns the call and its checks.
+
+- A `.at` path selects its Web adapter, `X.web.at` over `X.at`, which is the
+  rule the ext copy already uses. A `.vm.at` file is never selected for the
+  browser. A function the selected port declares is a local binding and the
+  port file joins the page closure as a sibling unit. A name the port forwards
+  to a Web module, or a `.ts`/`.js` path written directly, is a host binding
+  whose signature is read from the module's export: `export [async] function`
+  or `export const … =>`, with `string`, `boolean` and `number` parameters and
+  results and `Promise<T>` for an export the page must `.wait`.
+- The path is project-root relative, then `src/front`. An absolute path or `..`
+  is a page diagnostic (`ace.web-port`), and so is a missing file. A name the
+  port neither declares nor forwards, a missing or re-exported export, or a
+  signature a checked call cannot carry (optional or rest parameters, another
+  type, a missing annotation) stays unbound and the binder names it
+  (`source.use-web.signature`). A conflicting name and a wrong argument list
+  keep the binder's own diagnostics. Each rejection is its page's diagnostic;
+  the sibling pages are generated.
+- A page that declares a function import is emitted through the checked widget
+  lane whatever else it contains, because only that lane emits the call. Its
+  SFC imports each bound export from the ext copy (`@/ext/<path>`). The Vue
+  project copies the export module to `src/ext/<path>` on the full and on the
+  incremental build alike, so an edited module reaches the page without a
+  clean build, and a clean build of the same sources is byte-identical.
+- The SFC registers each export under its call symbol
+  (`globalThis.__a2xWebImports`) for the life of its component instance and
+  releases it when its last mounted user leaves. A call after that is the
+  runtime's named trap.
+- A synchronous call returns its value. An awaited call suspends its handler
+  the way an HTTP read does, but it is neither cancelled nor retried: the
+  export already runs. A Web wait is user-paced (a picked file), so while it
+  is parked a sibling transition may replace the page model or move the shared
+  Store. The waiting transition is not cancelled by that. It adopts the
+  current owners when its reply arrives and carries over what it changed
+  before waiting, so the reply lands on the page the user sees now. A
+  transition that left the Store as it found it commits on the Store's current
+  value; one that wrote Store fields keeps its base and is still dropped when
+  the Store moved. An owner whose widget definition changed, or a destroyed
+  page, is never resumed.
+
 ## Source normalizations before the checked compile (PLAN-115)
 
 AutoUI normalizes authored front sources before the checked compile. The AGE

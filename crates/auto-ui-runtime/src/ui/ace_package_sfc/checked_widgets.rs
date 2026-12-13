@@ -364,6 +364,9 @@ const aceFocusRing = {};",
             crate::ui::ace_actions::ToolbarItem::Separator => serde_json::json!({ "kind": "sep" }),
         }).collect::<Vec<_>>(),
     })).map_err(|error| error.to_string())?;
+    // Inside the factory, which runs in the component's setup scope whether
+    // the SFC keeps it inline or Vue moves it to its own module.
+    script.push_str(&web_import_registry(&web_calls));
     writeln!(
         script,
         "\nreturn createCheckedWidgetView({root_index}, {file_directory}, {file_mutation}, {preferences}, {file_open}, {file_backend}, {shortcuts}, {actions});\n}})();"
@@ -380,7 +383,6 @@ const aceFocusRing = {};",
             }
         }
     }
-    script.push_str(&web_import_registry(&web_calls));
     let source = format!(
         "<template><AcePackageView /></template>\n<script setup>\n{}</script>\n",
         escape_script(&script)

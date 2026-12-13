@@ -1035,6 +1035,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'menubar-checkbox-item': 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-accent text-left',
     'menubar-label': 'px-2 py-1 text-xs font-medium text-muted-foreground',
     badge: 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs',
+    progress: 'w-full h-2 rounded',
   };
   // PLAN-132：未写 style/class 的元素取共用默认表（aceBaseDefaults，与 Iced 投影同一
   // 来源）；写了则整体替换默认值。按钮按 variant × size 查预设，裸按钮无预设。
@@ -1052,6 +1053,14 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     ...(ring ? [ring] : []),
     ...(flagged('disabled') ? ['disabled:pointer-events-none disabled:opacity-50'] : []),
   ];
+  if (tag === 'scroll-pane') {
+    // PLAN-216: the axis picks the overflow class, as in the template lane;
+    // the pane scrolls natively. Controller-driven positioning is not wired.
+    const axis = properties.get('axis') ?? properties.get('direction') ?? 'y';
+    props.class.push(axis === 'x' || axis === 'horizontal' ? 'overflow-x-auto'
+      : axis === 'both' ? 'overflow-auto' : 'overflow-y-auto');
+    props['data-scroll-pane'] = '';
+  }
   if (flagged('disabled')) props.disabled = true;
   props.style = logicalBoxStyle(properties.get('coords'), props.class);
   if (tag === 'grid') {
@@ -1243,6 +1252,24 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       }
     },
   });
+  // PLAN-216: the plain image and the progress bar of the template lane. An
+  // image is contained unless its fit is `cover`.
+  if (tag === 'image' || tag === 'img') {
+    const { class: classes, style, ...image } = props;
+    return h('img', {
+      ...image,
+      src: properties.get('src') ?? undefined,
+      alt: properties.get('alt') ?? '',
+      class: classes,
+      draggable: false,
+      style: { ...(style ?? {}), objectFit: properties.get('fit') === 'cover' ? 'cover' : 'contain' },
+    });
+  }
+  if (tag === 'progress') {
+    const max = Number(properties.get('max') ?? 100);
+    const value = Number(properties.get('value') ?? 0);
+    return h('progress', { ...props, max, value: Number.isFinite(value) ? value : 0 });
+  }
   // PLAN-115（019 A2Vue）：`video` 是 HTML `<video>`，由 src/controls/paused/
   // muted/volume/rate/position 驱动；媒体事件不回传模型。
   if (tag === 'video') {
@@ -1410,7 +1437,11 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     return h('button', { type: 'button', ...props, disabled: properties.get('disabled') === 'true' }, children);
   }
   const native = {
-    col: 'div', row: 'div', grid: 'div', 'mouse-area': 'div', scroll: 'div', 'preview-card': 'section', text: 'span',
+    col: 'div', row: 'div', grid: 'div', 'mouse-area': 'div', scroll: 'div', 'scroll-pane': 'div',
+    // PLAN-216：`doc-surface` is the host's mount point (a plain container
+    // the page's engine port fills), as in the template lane.
+    'doc-surface': 'div',
+    'preview-card': 'section', text: 'span',
     sidebar_provider: 'div', sidebar_content: 'div', sidebar_group: 'div',
     sidebar_group_label: 'div', sidebar_group_content: 'div', sidebar_menu: 'ul',
     sidebar_menu_item: 'li',
