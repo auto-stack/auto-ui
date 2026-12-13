@@ -2125,7 +2125,8 @@ function render(items, owner, parentPath, suppliedSlot) {
       frame.storeBase = routedStore.read();
     }
     for (const transaction of pendingHttp) {
-      if (!httpOwnersCurrent(transaction, frame)) cancelWidgetHttp(transaction);
+      // A Web wait rebases onto the current owners when its reply arrives.
+      if (!transaction.web && !httpOwnersCurrent(transaction, frame)) cancelWidgetHttp(transaction);
     }
     keep(frame);
     if (current !== null) {
@@ -2442,7 +2443,7 @@ function render(items, owner, parentPath, suppliedSlot) {
         pendingHttp.delete(transition);
         const previousOutlet = outletReady;
         outletReady ||= transition.opensOutlet;
-        if (!commitWidgetChanges(current, transition.changes, transition.effects, transition.storeBase)) {
+        if (!commitWidgetChanges(current, transition.changes, transition.effects, currentStoreBase(transition))) {
           outletReady = previousOutlet;
           keep(current);
         }
@@ -2468,6 +2469,7 @@ function render(items, owner, parentPath, suppliedSlot) {
       value = error;
     }
     if (!pendingHttp.has(transition)) return;
+    rebaseWebWait(transition);
     a2x_widget_begin_frame(transition.workBudget);
     try {
       advanceWidgetActions(transition, method, value);
@@ -2477,11 +2479,35 @@ function render(items, owner, parentPath, suppliedSlot) {
     }
   }
 
+  // PLAN-216: a Web wait is user-paced (a picked file), so a sibling
+  // transition may well replace the page model meanwhile. The waiting
+  // transition adopts the current owners and carries over what it changed
+  // before waiting, so its reply lands on the page the user sees now. An
+  // owner whose widget definition changed is still left alone.
+  function rebaseWebWait(transition) {
+    for (const path of transition.touched) {
+      const before = transition.models.get(path);
+      const after = current?.models.get(path);
+      if (before === undefined || after === undefined) continue;
+      if (after.definition !== before.definition || after.model === before.model) continue;
+      const mine = transition.changes.get(path);
+      if (mine !== undefined) {
+        const merged = { ...after.model };
+        for (const [key, value] of Object.entries(mine)) {
+          if (value !== before.model[key]) merged[key] = value;
+        }
+        transition.changes.set(path, merged);
+      }
+      transition.models.set(path, after);
+    }
+  }
+
   function parkWidgetHttp(transition, request) {
     // PLAN-216: a host-bound Web call (`use.web <fn>` awaited with `.wait`)
     // yields its own Promise. It is neither cancellable nor retryable: the
     // export already runs, so the transition only waits for its outcome.
     if (typeof request?.then === 'function') {
+      transition.web = true;
       if (transition.controller === null) {
         transition.models = new Map(transition.models);
         transition.controller = new AbortController();
@@ -2546,6 +2572,23 @@ function render(items, owner, parentPath, suppliedSlot) {
       };
       requestIssue.value = issue;
     }
+  }
+
+  // PLAN-216: a transition that waited (a picked file, an HTTP read) and left
+  // the Store exactly as it found it commits on the Store's current value.
+  // Its page changes came from the awaited reply, not from the stale Store. A
+  // transition that wrote Store fields keeps its base and is still dropped
+  // when the Store moved: that is the lost update the base guards against.
+  function currentStoreBase(transition) {
+    const base = transition.storeBase;
+    const live = routedStore?.read();
+    const root = transition.changes.get('root');
+    if (routedStore === null || base === null || live === base || root === undefined) return base;
+    const wrote = routedStores.some((entry, at) => entry.fields.some((field, index) =>
+      !sameWidgetValue(storeData(root[field]), base[at][index])));
+    if (wrote) return base;
+    transition.changes.set('root', installRoutedStore(root, live));
+    return live;
   }
 
   function commitWidgetChanges(frame, changes, effects, storeBase) {
