@@ -17,6 +17,7 @@ pub mod gameplay2d;
 pub mod gameplay3d;
 pub mod games;
 pub mod host;
+pub mod input2d;
 pub mod physics2d;
 pub mod physics3d;
 pub mod render2d;

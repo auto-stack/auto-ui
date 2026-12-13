@@ -1,11 +1,11 @@
 //! Unified 2D desktop game window & headless oracle runner (`age.game2d/1`).
 
-use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agp::input2d::{default_gamepad_backend, GamepadBackend};
 use agp::renderer::{GpuDevice, WindowTarget};
 use autographics_auto_driver::window2d::{Game2dAction, Window2dSession};
 use winit::application::ApplicationHandler;
@@ -88,7 +88,7 @@ struct Window2dApp {
     gpu: Option<GpuDevice>,
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
-    keys: HashSet<KeyCode>,
+    gamepad: Box<dyn GamepadBackend>,
     last_tick: std::time::Instant,
 }
 
@@ -119,19 +119,17 @@ impl ApplicationHandler for Window2dApp {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    let key_name = format!("{code:?}");
                     match event.state {
                         ElementState::Pressed => {
                             if code == KeyCode::Escape {
                                 event_loop.exit();
                                 return;
                             }
-                            if code == KeyCode::Space || code == KeyCode::KeyJ {
-                                self.session.jump(None);
-                            }
-                            self.keys.insert(code);
+                            self.session.input_state.set_key(&key_name, true);
                         }
                         ElementState::Released => {
-                            self.keys.remove(&code);
+                            self.session.input_state.set_key(&key_name, false);
                         }
                     }
                 }
@@ -146,21 +144,19 @@ impl ApplicationHandler for Window2dApp {
                 let dt = (now - self.last_tick).as_secs_f32().clamp(0.0, 0.05);
                 self.last_tick = now;
 
-                let mut dx = 0.0f32;
-                let mut dy = 0.0f32;
-                if self.keys.contains(&KeyCode::KeyA) || self.keys.contains(&KeyCode::ArrowLeft) {
-                    dx -= 1.0;
+                self.session.input_state.set_gamepad(self.gamepad.poll());
+                self.session.input_state.step(dt);
+                if self.session.input_state.is_action_just_pressed("hot_reload") {
+                    let _ = self.session.hot_reload();
                 }
-                if self.keys.contains(&KeyCode::KeyD) || self.keys.contains(&KeyCode::ArrowRight) {
-                    dx += 1.0;
+                if self.session.input_state.consume_buffered("jump") {
+                    self.session.jump(None);
                 }
-                if self.keys.contains(&KeyCode::KeyW) || self.keys.contains(&KeyCode::ArrowUp) {
-                    dy -= 1.0;
-                }
-                if self.keys.contains(&KeyCode::KeyS) || self.keys.contains(&KeyCode::ArrowDown) {
-                    dy += 1.0;
-                }
-                let _ = self.session.step_player(dx, dy, dt);
+                let mv = self
+                    .session
+                    .input_state
+                    .get_vector("move_left", "move_right", "move_up", "move_down");
+                let _ = self.session.step_player(mv[0], mv[1], dt);
 
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let format = target.format();
@@ -193,7 +189,7 @@ fn main() {
             gpu: None,
             window: None,
             target: None,
-            keys: HashSet::new(),
+            gamepad: default_gamepad_backend(),
             last_tick: std::time::Instant::now(),
         };
         event_loop.run_app(&mut app).expect("run_app");

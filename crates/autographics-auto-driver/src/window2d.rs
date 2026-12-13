@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, ImageData};
+use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 use agp::gameplay2d::{
     check_warp, load_verified, save_atomic, AStarGrid2d, Container, CraftRecipe, CraftingBook,
     DialogueEffect, DialogueSession, DialogueTree, ItemDef, ItemQuality, ItemRegistry, ItemStack,
@@ -16,6 +17,7 @@ use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, ColliderShape2d, ElevationState,
     PhysicsWorld2d,
 };
+use agp::input2d::{GamepadSnapshot, InputMapDoc, InputState2D};
 use agp::render2d::anim2d::{
     AnimClipDef, AnimNotifyEvent, FacingDir, PaperDollRig, PaperDollSlot, SpriteAnimGraph,
 };
@@ -232,6 +234,10 @@ pub struct Game2dProjectDoc {
     pub scene2d: Option<String>,
     #[serde(default)]
     pub track_anims: BTreeMap<String, AnimTrackClip>,
+    #[serde(default)]
+    pub input_map: Option<String>,
+    #[serde(default)]
+    pub hot_reload: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -359,6 +365,22 @@ pub enum Game2dAction {
         #[serde(default)]
         payload: SignalPayload,
     },
+    InjectInput {
+        #[serde(default)]
+        keys_down: Vec<String>,
+        #[serde(default)]
+        keys_up: Vec<String>,
+        #[serde(default)]
+        wheel_dir: i8,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    InjectGamepad {
+        snapshot: GamepadSnapshot,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    TriggerHotReload,
     Capture {
         label: String,
     },
@@ -405,6 +427,8 @@ pub struct Game2dReport {
     pub signals_dispatched: Vec<DispatchedSignal>,
     pub active_tweens: usize,
     pub anim_player_clip: Option<String>,
+    pub hot_reload_count: usize,
+    pub input_vector: [f32; 2],
 }
 
 struct DropRuntime {
@@ -465,6 +489,10 @@ pub struct Window2dSession {
     pub signal_bus: SignalBus2D,
     pub tween_mgr: TweenManager,
     pub track_anim_player: AnimationPlayer2D,
+    pub input_state: InputState2D,
+    input_map_rel: Option<String>,
+    pub hot_watcher: Option<HotReloadWatcher>,
+    pub hot_reload_count: usize,
     renderer: Option<TileMapV2Renderer>,
     fx_pipeline: Option<SpriteFxPipeline>,
     lighting_pass: Option<Lighting2dPass>,
@@ -762,6 +790,22 @@ impl Window2dSession {
             track_anim_player.add_clip(k, clip);
         }
 
+        let input_map_doc = if let Some(im_rel) = &doc.input_map {
+            if !is_safe_relative(im_rel) {
+                return Err(format!("game2d.path: unsafe input_map path {im_rel:?}"));
+            }
+            let im_path = resolve_safe_relative(project_dir, im_rel)?;
+            InputMapDoc::load_file(&im_path)?
+        } else {
+            InputMapDoc::default_rpg_and_platform()
+        };
+        let input_state = InputState2D::new(input_map_doc);
+        let hot_watcher = if doc.hot_reload {
+            Some(HotReloadWatcher::with_project_root(project_dir))
+        } else {
+            None
+        };
+
         Ok(Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -812,6 +856,10 @@ impl Window2dSession {
             signal_bus,
             tween_mgr: TweenManager::new(),
             track_anim_player,
+            input_state,
+            input_map_rel: doc.input_map,
+            hot_watcher,
+            hot_reload_count: 0,
             renderer: None,
             fx_pipeline: None,
             lighting_pass: None,
@@ -821,6 +869,23 @@ impl Window2dSession {
     pub fn jump(&mut self, impulse: Option<f32>) -> bool {
         self.player_elev
             .jump(impulse.unwrap_or(self.player_doc.jump_impulse))
+    }
+
+    pub fn hot_reload(&mut self) -> Result<ReloadDelta, String> {
+        let watcher = self
+            .hot_watcher
+            .get_or_insert_with(|| HotReloadWatcher::with_project_root(&self.root));
+        let delta = watcher.poll()?;
+        if let Some(im_rel) = &self.input_map_rel {
+            let im_path = resolve_safe_relative(&self.root, im_rel)?;
+            if let Ok(doc) = InputMapDoc::load_file(&im_path) {
+                self.input_state.reload_map(doc);
+            }
+        }
+        if !delta.is_empty() {
+            self.hot_reload_count += 1;
+        }
+        Ok(delta)
     }
 
     pub fn step_player(&mut self, input_dx: f32, input_dy: f32, dt: f32) -> Result<(), String> {
@@ -1487,6 +1552,40 @@ impl Window2dSession {
                     };
                     self.signal_bus.emit(sid, signal, payload.clone());
                 }
+                Game2dAction::InjectInput {
+                    keys_down,
+                    keys_up,
+                    wheel_dir,
+                    dt,
+                } => {
+                    for k in keys_down {
+                        self.input_state.set_key(k, true);
+                    }
+                    for k in keys_up {
+                        self.input_state.set_key(k, false);
+                    }
+                    if *wheel_dir != 0 {
+                        self.input_state.push_wheel_step(*wheel_dir);
+                    }
+                    self.input_state.step(*dt);
+                    if self.input_state.consume_buffered("jump") {
+                        self.jump(None);
+                    }
+                    let v = self.input_state.get_vector("move_left", "move_right", "move_up", "move_down");
+                    self.step_player(v[0], v[1], *dt)?;
+                }
+                Game2dAction::InjectGamepad { snapshot, dt } => {
+                    self.input_state.set_gamepad(snapshot.clone());
+                    self.input_state.step(*dt);
+                    if self.input_state.consume_buffered("jump") {
+                        self.jump(None);
+                    }
+                    let v = self.input_state.get_vector("move_left", "move_right", "move_up", "move_down");
+                    self.step_player(v[0], v[1], *dt)?;
+                }
+                Game2dAction::TriggerHotReload => {
+                    let _ = self.hot_reload()?;
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -1560,6 +1659,8 @@ impl Window2dSession {
             signals_dispatched: self.signal_bus.history().to_vec(),
             active_tweens: self.tween_mgr.active_count(),
             anim_player_clip: self.track_anim_player.current_clip().map(str::to_string),
+            hot_reload_count: self.hot_reload_count,
+            input_vector: self.input_state.get_vector("move_left", "move_right", "move_up", "move_down"),
         })
     }
 }
@@ -1990,6 +2091,96 @@ mod tests {
         assert_eq!(report.active_tweens, 0);
         assert!(report.signals_dispatched.iter().any(|s| s.signal == "tween_finished"));
         assert!(report.signals_dispatched.iter().any(|s| s.signal == "animation_finished"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_handles_inputmap_gamepad_and_hot_reload() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_5b_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[120, 210, 140, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 1, "y": 1, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        InputMapDoc::default()
+            .save_file(&dir.join("input_map.json"))
+            .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_5b_test",
+                "tilemap": "map.json",
+                "input_map": "input_map.json",
+                "hot_reload": true,
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 6.0, "height": 4.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let mut gp = GamepadSnapshot {
+            connected: true,
+            ..Default::default()
+        };
+        gp.buttons.insert(agp::input2d::GamepadBtn::South);
+        gp.axes[agp::input2d::GamepadAxis::LeftX.index()] = 1.0;
+
+        let mut im_doc = InputMapDoc::default();
+        im_doc.buffer_secs = 0.25;
+        im_doc.save_file(&dir.join("input_map.json")).unwrap();
+
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::InjectGamepad {
+                        snapshot: gp,
+                        dt: 0.05,
+                    },
+                    Game2dAction::TriggerHotReload,
+                    Game2dAction::Capture {
+                        label: "frame".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert!(report.player_pos[0] > 1.05);
+        assert!(report.peak_player_z > 0.0);
+        assert_eq!(report.hot_reload_count, 1);
+        assert!((session.input_state.map.buffer_secs - 0.25).abs() < 1e-4);
         let _ = fs::remove_dir_all(&dir);
     }
 }
