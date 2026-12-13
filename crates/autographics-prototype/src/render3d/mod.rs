@@ -15,6 +15,7 @@ pub mod compute_particles;
 pub mod culling;
 pub mod custom_material;
 pub mod editor_grid;
+pub mod ibl;
 pub mod ik;
 pub mod instancing;
 pub mod keyframe_anim;
@@ -58,6 +59,10 @@ pub use splat::{SplatSpec, SplatStats};
 pub use splat_loader::{SplatPreset, SplatSortMode, MAX_SPLATS};
 pub use transmission::{TransmissionSpec, MAX_TRANSMISSION_SURFACES};
 pub use collision::*;
+pub use ibl::{
+    IblBakeSpec, IblEnvironment, IblGpu, IBL_BRDF_LUT_SIZE, IBL_DEFAULT_FACE_SIZE,
+    IBL_IRRADIANCE_SIZE, IBL_PREFILTER_MIPS,
+};
 pub use instancing::{
     InstancedBatch, InstancedFrame, InstancedItem, InstancingError, MAX_INSTANCED_BATCH,
     MAX_SURFACE_INSTANCES,
