@@ -5112,13 +5112,18 @@ export default router
         let output_dir = root_dir.join("gen").join("front").join("vue");
         let public_dir = front_dir.join("public");
         let ace_route_product = ace_front(&front_dir)?;
+        // PLAN-216: the Web exports of routed `use.web <fn>` ports travel to
+        // `src/ext/<path>` so the pages import them as `@/ext/<path>`.
+        let web_exports = ace_route_product
+            .as_ref()
+            .map_or_default(|product| product.web_exports.clone());
 
         // Compile .at files
         let mut all_components: Vec<(String, String, String, String)> = Vec::new();
         let mut all_shadcn_components = HashSet::new();
         let mut all_routes: Vec<AuraRoute> = Vec::new();
         // Project-local files referenced by widget `use { ... }` imports
-        let mut ext_file_set: std::collections::BTreeSet<String> = Default::default();
+        let mut ext_file_set: std::collections::BTreeSet<String> = web_exports;
         // Plan 043 store-codegen: collect store composable files explicitly.
         // The STORE_EXTRA_FILES thread-local is cleared at the start of every
         // generate_component_from_file call (api.rs), so it only ever holds
@@ -9074,6 +9079,12 @@ pub fn incremental_compile_changed(
         {
             crate::run_vue::write_file_browser_client(&output_dir)?;
         }
+        // PLAN-216: keep the Web exports of the pages' `use.web <fn>` ports in
+        // step with their sources (the same `src/ext/<path>` layout as `generate`).
+        for rel in &product.web_exports {
+            let bytes = fs::read(root_dir.join(rel))?;
+            auto_api_gen::generated_build::write_if_changed(&src.join("ext").join(rel), &bytes)?;
+        }
         let mut queue = |path: PathBuf, code: String, name: String| {
             if oversized_checked_package_sfc(&code)
                 || fs::read_to_string(&path).ok().as_deref() != Some(&code)
@@ -9398,6 +9409,8 @@ struct AceFront {
     runtime_mjs: Option<String>,
     embedded_widget_sources: std::collections::BTreeSet<PathBuf>,
     embedded_store_sources: std::collections::BTreeSet<PathBuf>,
+    /// PLAN-216: project-relative Web export modules the routed pages import.
+    web_exports: std::collections::BTreeSet<String>,
 }
 
 fn route_embeds_widget_source(sources: &std::collections::BTreeSet<PathBuf>, path: &Path) -> bool {
@@ -9542,6 +9555,7 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             runtime_mjs: product.runtime_mjs,
             embedded_widget_sources: product.embedded_widget_sources,
             embedded_store_sources: product.embedded_store_sources,
+            web_exports: product.web_export_modules,
             routes: product
                 .paths
                 .into_iter()

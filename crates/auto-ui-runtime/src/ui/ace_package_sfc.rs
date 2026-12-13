@@ -50,7 +50,7 @@ pub fn generate_package_sfc(units: &[PackageModuleInput], entry: &str) -> Result
     if let Some(product) = generate_routed_package_sfcs(units, entry)? {
         return Ok(product.app);
     }
-    Ok(generate_package_sfc_leaf(units, entry, None, false)?.source)
+    Ok(generate_package_sfc_leaf(units, entry, None, false, None)?.source)
 }
 
 /// Resolve the package closure of a standalone front/app.at.
@@ -103,7 +103,7 @@ pub fn generate_package_front_sfc(
     };
         let root = candidates.first().ok_or("no AGE node candidate in the entry module")?;
         append_widget_packages(app_at, source, &candidates, &mut units)?;
-        let sfc = generate_package_sfc_leaf(&units, "app::app", None, false)?;
+        let sfc = generate_package_sfc_leaf(&units, "app::app", None, false, None)?;
         Ok::<_, String>((root.name.name.clone(), sfc.source))
     };
     generate().map_err(|error| format!("ace.package.app: {}: {error}", app_at.display()))
@@ -120,6 +120,9 @@ pub struct RoutedPackageSfc {
     /// Canonical files whose widgets were all emitted as part of a checked route.
     pub embedded_widget_sources: BTreeSet<PathBuf>,
     pub embedded_store_sources: BTreeSet<PathBuf>,
+    /// PLAN-216: project-relative Web export modules the pages import; the
+    /// Vue project copies each to `src/ext/<path>`.
+    pub web_export_modules: BTreeSet<String>,
 }
 
 struct PackageSfc {
@@ -128,6 +131,8 @@ struct PackageSfc {
     uses_routed_store: bool,
     embedded_store_modules: Vec<String>,
     embedded_widget_modules: BTreeSet<String>,
+    /// PLAN-216: host Web export modules the SFC imports (`@/ext/<path>`).
+    web_exports: BTreeSet<String>,
 }
 
 /// Resolve a routed app from the standard front/app.at and front/pages layout.
@@ -237,7 +242,7 @@ fn non_routed_store_product(
     // 没有路由器：外壳只持有应用级 Store，不装 Outlet。
     context.router = false;
     scoped[0].source = context.source.clone();
-    let sfc = generate_package_sfc_leaf(&scoped, "app::app", Some(context), true)
+    let sfc = generate_package_sfc_leaf(&scoped, "app::app", Some(context), true, None)
         .map_err(|error| format!("{}: {error}", app_at.display()))?;
     if !sfc.uses_routed_store {
         return Err(format!(
@@ -263,6 +268,7 @@ fn non_routed_store_product(
         }),
         embedded_widget_sources,
         embedded_store_sources,
+        web_export_modules: BTreeSet::new(),
     })
 }
 
@@ -336,9 +342,9 @@ fn linked_front_legacy(
     // The projected host declarations already select the checked widget
     // runtime. Its compiler validates the full closure before emission.
     let sfc = if checked_host {
-        checked_widgets::generate(&units, "app::app", &package_caps(), None, false)
+        checked_widgets::generate(&units, "app::app", &package_caps(), None, false, None)
     } else {
-        generate_package_sfc_leaf(&units, "app::app", None, false)
+        generate_package_sfc_leaf(&units, "app::app", None, false, None)
     }
     .map_err(|error| format!("{}: {error}", app_at.display()))?;
     let embedded_widget_sources = widget_paths.into_iter()
@@ -354,6 +360,7 @@ fn linked_front_legacy(
         }),
         embedded_widget_sources,
         embedded_store_sources: BTreeSet::new(),
+        web_export_modules: BTreeSet::new(),
     }))
 }
 
@@ -410,6 +417,7 @@ fn generate_routed_package_sfcs_with_paths(
     let store_paths = |sfc: &PackageSfc| sfc.embedded_store_modules.iter()
         .filter_map(|module| paths_by_module.get(module)).filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>();
     let mut embedded_store_sources: BTreeSet<_> = store_paths(&app).into_iter().collect();
+    let mut web_export_modules = app.web_exports.clone();
     let mut pages = std::collections::BTreeMap::new();
     let mut paths = Vec::new();
     for route in table.routes() {
@@ -426,6 +434,7 @@ fn generate_routed_package_sfcs_with_paths(
                 uses_routed_store |= sfc.uses_routed_store;
                 embedded_store_sources.extend(store_paths(&sfc));
                 embedded_widget_sources.extend(sources);
+                web_export_modules.extend(sfc.web_exports.iter().cloned());
                 pages.insert(route.module.clone(), sfc.source);
                 route.module.clone()
             }
@@ -455,6 +464,7 @@ fn generate_routed_package_sfcs_with_paths(
         }),
         embedded_widget_sources,
         embedded_store_sources,
+        web_export_modules,
     }))
 }
 
@@ -467,6 +477,17 @@ fn generate_route_file(
     source_path: Option<&Path>,
 ) -> Result<(PackageSfc, BTreeSet<PathBuf>), String> {
     let mut scoped = table.entry_units(units, entry);
+    // PLAN-216: a page's `use.web <fn>` ports resolve for the Web target
+    // before projection. Local port functions join the closure as units; the
+    // bindings travel with every compile of this page.
+    let web = if scoped[0].source.contains("use.web") {
+        let root = super::ace_source_prep::project_root_of(
+            source_path.ok_or("ace.web-port: a page with Web ports needs its source file")?,
+        );
+        super::ace_web_ports::resolve_web_ports(&root, &mut scoped)?
+    } else {
+        None
+    };
     let unit = scoped.first().ok_or_else(|| format!("route entry `{entry}` is missing"))?;
     let syntax = super::ace_route::route_syntax(unit, &scoped)?;
     let candidates: Vec<_> = syntax.age_components.into_iter().map(|(node, _, _)| node).collect();
@@ -504,11 +525,39 @@ fn generate_route_file(
             scoped.retain(|module| !owns(module));
         }
     }
-    let sfc = generate_package_sfc_leaf(&scoped, entry, Some(context), shell)?;
+    let sfc = generate_package_sfc_leaf(
+        &scoped, entry, Some(context), shell, web.as_ref().map(|plan| &plan.imports),
+    )?;
+    let sfc = PackageSfc {
+        web_exports: web.map_or_else(BTreeSet::new, |plan| plan.export_modules),
+        ..sfc
+    };
     let sources = widget_paths.into_iter()
         .filter_map(|(module, path)| sfc.embedded_widget_modules.contains(&module).then_some(path))
         .collect();
     Ok((sfc, sources))
+}
+
+/// The widget-runtime compile of a route page, under its Web bindings when it
+/// declares `use.web` ports (PLAN-216).
+fn compile_route_runtime(
+    units: &[PackageModuleInput],
+    entry: &str,
+    alias: ace_av::age_component::LegacyWidgetAlias,
+    caps: &[String],
+    web: Option<&ace_core::source::web_imports::AgeWebImports>,
+) -> Result<
+    ace_core::source::age_package::AgePackageCompilation,
+    Vec<ace_core::atom_text::Diagnostic>,
+> {
+    match web {
+        Some(web) => ace_core::source::age_package::compile_age_package_widget_runtime_web(
+            units, entry, alias, caps, web,
+        ),
+        None => ace_core::source::age_package::compile_age_package_widget_runtime(
+            units, entry, alias, caps,
+        ),
+    }
 }
 
 fn generate_package_sfc_leaf(
@@ -516,6 +565,7 @@ fn generate_package_sfc_leaf(
     entry: &str,
     route: Option<RouteSource>,
     shell: bool,
+    web: Option<&ace_core::source::web_imports::AgeWebImports>,
 ) -> Result<PackageSfc, String> {
     // 受检描述：字段/初值/处理器赋值（同名一次编译）。
     let caps = package_caps();
@@ -527,9 +577,10 @@ fn generate_package_sfc_leaf(
     // 受检模块，外加 widget 运行时入口），所以先按它编译一次——下面走受检 widget 分支
     // 时直接复用，不必把整个包再编译第二遍（025 实测 14.8 s → 约一半）。它失败时回退
     // 到带场景模式，后续路径与此前逐字节一致。
-    let runtime_compiled = ace_core::source::age_package::compile_age_package_widget_runtime(
-        units, entry, alias, &caps,
-    ).ok();
+    let runtime_result = compile_route_runtime(units, entry, alias, &caps, web);
+    // A Web port is rejected without its host scope; keep the runtime's cause.
+    let runtime_error = runtime_result.as_ref().err().cloned();
+    let runtime_compiled = runtime_result.ok();
     let scenario_compiled;
     let compiled: &ace_core::source::age_package::AgePackageCompilation = match &runtime_compiled {
         Some(compiled) => compiled,
@@ -544,7 +595,10 @@ fn generate_package_sfc_leaf(
                     ops: Vec::new(),
                 },
             )
-            .map_err(&diagnostics)?;
+            .map_err(&diagnostics)
+            .or_else(|scenario_error| {
+                runtime_error.map_or(Err(scenario_error), |errors| Err(diagnostics(errors)))
+            })?;
             &scenario_compiled
         }
     };
@@ -560,7 +614,9 @@ fn generate_package_sfc_leaf(
             || entry_component.requests_navigation
             || (!shell && node.messages.iter().any(|msg| {
                 msg.payload.iter().any(|ty| matches!(ty.as_str(), "str" | "Str"))
-            })));
+            }))
+            // A Web port call is emitted only by the checked JS target.
+            || web.is_some());
     if routed_live || compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
         if route.as_ref().is_some_and(|page| page.legacy_only) {
             return Err("source.age.sfc-widget-route: route command requires legacy replay".into());
@@ -575,7 +631,7 @@ fn generate_package_sfc_leaf(
         return match (&runtime_compiled, live_units.as_deref()) {
             (Some(compiled), None) => checked_widgets::generate_compiled(units, entry, compiled, route.as_ref(), shell),
             _ => checked_widgets::generate(
-                live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell,
+                live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell, web,
             ),
         };
     }
@@ -925,6 +981,7 @@ fn generate_package_sfc_leaf(
         uses_routed_store: false,
         embedded_store_modules: Vec::new(),
         embedded_widget_modules: BTreeSet::new(),
+        web_exports: BTreeSet::new(),
     })
 }
 /// PLAN-105 T-02（U03 真语料）：带工程根的 SFC 生成——entry 源先过组件面源准备
@@ -984,7 +1041,7 @@ pub fn generate_package_sfc_with_root(
             }
         })
         .collect();
-    Ok(generate_package_sfc_leaf(&prepared_units, entry, route, shell)?.source)
+    Ok(generate_package_sfc_leaf(&prepared_units, entry, route, shell, None)?.source)
 }
 
 struct TmplCtx<'a> {

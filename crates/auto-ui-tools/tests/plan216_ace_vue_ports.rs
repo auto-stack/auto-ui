@@ -3,7 +3,9 @@
 
 use auto_project_model::{descriptor::SourceInfo, generation_request::GenerationRequest};
 use auto_ui_tools::vue::{incremental_compile_changed, VueProject};
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 const SHELL: &str = r#"widget App {
     routes {
@@ -204,4 +206,238 @@ widget Report {
         .unwrap_or_else(|| panic!("{}", project.generate_router_file()));
     assert!(code.contains("method: 'GET'"));
     assert!(code.contains("method: 'PATCH'"));
+}
+
+const FIRST: &str = r#"use.web greet, stamp, mark from "src/front/ports/greet.at"
+widget First {
+    msg { Greet, Stamp, Mark }
+    model { var value str = "start" }
+    view {
+        col {
+            text .value
+            button (onclick: .Greet) { text "Change" }
+            button (onclick: .Stamp) { text "Stamp" }
+            button (onclick: .Mark) { text "Mark" }
+        }
+    }
+    on {
+        .Greet -> { .value = greet(.value) }
+        .Stamp -> { .value = stamp().wait }
+        .Mark -> { .value = mark(.value) }
+    }
+}
+"#;
+/// The stable port name carries a local function and forwards two others.
+const GREET_WEB: &str = "use.web stamp, mark from \"src/front/stamp.ts\"\n\
+    fn greet(name str) str { return \"web \" + name }\n";
+/// The desktop adapter: the Web page must never read it.
+const GREET_VM: &str = "fn greet(name str) str { return \"vm \" + name }\n";
+const STAMP_TS: &str = "let stamps = 0;\n\
+    // `export function decoy()` inside a string is not an export.\n\
+    export const note = 'export function decoy(): string';\n\
+    export async function stamp(): Promise<string> { return 'ts ' + ++stamps; }\n\
+    export function mark(name: string): string { return 'ts ' + name; }\n";
+
+/// A routed app with one page that calls Web ports through `X.at`.
+fn portal() -> (tempfile::TempDir, GenerationRequest) {
+    let (workspace, request) = fixture();
+    let front = workspace.path().join("src/front");
+    fs::remove_file(front.join("shared_store.at")).unwrap();
+    fs::create_dir_all(front.join("ports")).unwrap();
+    fs::write(
+        front.join("app.at"),
+        r#"widget App {
+    routes {
+        "/" -> use first
+        "/other" -> use other
+    }
+    view {
+        col {
+            text "App"
+            outlet
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(front.join("ports/greet.web.at"), GREET_WEB).unwrap();
+    fs::write(front.join("ports/greet.vm.at"), GREET_VM).unwrap();
+    fs::write(front.join("stamp.ts"), STAMP_TS).unwrap();
+    fs::write(front.join("pages/first.at"), FIRST).unwrap();
+    fs::write(
+        front.join("pages/other.at"),
+        "widget Other { view { text \"other\" } }\n",
+    )
+    .unwrap();
+    fs::remove_file(front.join("pages/settings.at")).unwrap();
+    (workspace, request)
+}
+
+/// The pages the router names (so a stale file left by an earlier run does
+/// not count) and the ext copies.
+fn generated(root: &Path) -> BTreeMap<String, String> {
+    let src = root.join("gen/front/vue/src");
+    let mut files = BTreeMap::new();
+    let router = fs::read_to_string(src.join("router/index.ts")).unwrap();
+    for module in router.split("@/pages/").skip(1) {
+        let name = module.split(".vue").next().unwrap();
+        files.insert(
+            format!("pages/{name}.vue"),
+            fs::read_to_string(src.join("pages").join(format!("{name}.vue"))).unwrap(),
+        );
+    }
+    if let Ok(entries) = fs::read_dir(src.join("ext/src/front")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            files.insert(format!("ext/src/front/{name}"), fs::read_to_string(&path).unwrap());
+        }
+    }
+    files
+}
+
+/// The diagnostic line of every routed error page.
+fn page_diagnostic(files: &BTreeMap<String, String>) -> String {
+    files
+        .iter()
+        .filter(|(name, _)| name.contains("ace-route-error"))
+        .map(|(_, code)| {
+            code.lines()
+                .find(|line| line.contains("data-ace-route-error"))
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn checked_web_ports_bind_local_and_forwarded_functions() {
+    let (workspace, request) = portal();
+    let root = workspace.path();
+    let first_at = root.join("src/front/pages/first.at");
+    VueProject::from_workspace_with_request(root, &request)
+        .unwrap()
+        .generate()
+        .unwrap();
+    let clean = generated(root);
+    let first = &clean["pages/first.vue"];
+    assert!(!first.contains("ace-route-error"), "{}", page_diagnostic(&clean));
+    assert!(page_diagnostic(&clean).is_empty(), "{}", page_diagnostic(&clean));
+    // The forwarded exports are imported from the ext copy and bound under
+    // their call symbols; the awaited one suspends its handler.
+    let imports: Vec<&str> = first.lines().filter(|line| line.contains("ace_web_")).collect();
+    assert!(
+        imports.iter().any(|line| line.contains("{ stamp as ace_web_") && line.contains("'@/ext/src/front/stamp.ts'")),
+        "{imports:#?}"
+    );
+    assert!(imports.iter().any(|line| line.contains("{ mark as ace_web_")), "{imports:#?}");
+    assert!(first.contains("globalThis.__a2xWebImports") && first.contains("onBeforeUnmount("));
+    assert!(first.contains("[\"Stamp\"]: { run: ") && first.contains("suspends: true"));
+    assert!(!first.contains("vm "), "the desktop adapter reached the Web page");
+    assert_eq!(clean["ext/src/front/stamp.ts"], STAMP_TS);
+    assert!(clean.contains_key("pages/other.vue"));
+
+    // A wrong argument count is a named rejection, for this page only: the
+    // binder's for a Web export, the ordinary one for a local port function.
+    for (source, expected) in [
+        (
+            FIRST.replace("mark(.value)", "mark(.value, .value)"),
+            "source.use-web.argument: app::first",
+        ),
+        (
+            FIRST.replace("greet(.value)", "greet(.value, .value)"),
+            "source.argument: app::first",
+        ),
+        // One name from two written paths, both resolvable.
+        (
+            format!("use.web mark from \"src/front/stamp.ts\"\n{FIRST}"),
+            "source.use-web.conflict",
+        ),
+        (
+            format!("use.web missing from \"src/front/ports/greet.at\"\n{FIRST}"),
+            "source.use-web.signature",
+        ),
+        // A port that declares no function and forwards no export for the name.
+        (
+            FIRST.replace("greet, stamp, mark", "greet, stamp, mark, absent"),
+            "declares no function `absent`",
+        ),
+        // Outside the project root.
+        (
+            FIRST.replace("src/front/ports/greet.at", "../outside/greet.ts"),
+            "ace.web-port",
+        ),
+        // An export deleted from its Web module.
+        (
+            FIRST.to_string(),
+            "`mark` forwarded to `src/front/stamp.ts`: `mark` is not exported by this module",
+        ),
+    ] {
+        if source == FIRST {
+            let renamed = STAMP_TS.replace("function mark(", "function marks(");
+            fs::write(root.join("src/front/stamp.ts"), renamed).unwrap();
+        }
+        fs::write(&first_at, &source).unwrap();
+        assert!(incremental_compile_changed(root, None).unwrap() > 0, "{expected}");
+        let files = generated(root);
+        let diagnostic = page_diagnostic(&files);
+        assert!(diagnostic.contains(expected), "want {expected}: {diagnostic}");
+        assert!(files.contains_key("pages/other.vue"));
+        if source == FIRST {
+            fs::write(root.join("src/front/stamp.ts"), STAMP_TS).unwrap();
+        }
+    }
+    // Restored: the page is the original again.
+    fs::write(&first_at, FIRST).unwrap();
+    assert!(incremental_compile_changed(root, None).unwrap() > 0);
+    assert_eq!(generated(root), clean);
+
+    // A changed port moves `greet` from a local function to a forwarded
+    // export; the export modules are re-copied and the page follows.
+    let greet_ts = "export function greet(name: string): string { return 'ts ' + name; }\n";
+    let stamp_ts = STAMP_TS.replace("'ts ' + ++stamps", "'ts2 ' + ++stamps");
+    fs::write(root.join("src/front/greet.ts"), greet_ts).unwrap();
+    fs::write(
+        root.join("src/front/ports/greet.web.at"),
+        "use.web greet from \"src/front/greet.ts\"\n\
+         use.web stamp, mark from \"src/front/stamp.ts\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/front/stamp.ts"), &stamp_ts).unwrap();
+    assert!(incremental_compile_changed(root, None).unwrap() > 0);
+    let changed = generated(root);
+    let first = changed.get("pages/first.vue").unwrap_or_else(|| {
+        panic!("{}", page_diagnostic(&changed))
+    });
+    assert!(
+        first.lines().any(|line| line.contains("{ greet as ace_web_") && line.contains("'@/ext/src/front/greet.ts'")),
+        "{}",
+        page_diagnostic(&changed)
+    );
+    assert!(!first.contains("vm "));
+    assert_eq!(changed["ext/src/front/greet.ts"], greet_ts);
+    assert_eq!(changed["ext/src/front/stamp.ts"], stamp_ts);
+    // A clean build of the same sources is byte-identical to the incremental one.
+    let fresh = tempfile::tempdir().unwrap();
+    fs::copy(root.join("pac.at"), fresh.path().join("pac.at")).unwrap();
+    copy_tree(&root.join("src"), &fresh.path().join("src"));
+    VueProject::from_workspace_with_request(fresh.path(), &request)
+        .unwrap()
+        .generate()
+        .unwrap();
+    assert_eq!(generated(fresh.path()), changed);
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if source.is_dir() {
+            copy_tree(&source, &target);
+        } else {
+            fs::copy(&source, target).unwrap();
+        }
+    }
 }

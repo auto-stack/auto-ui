@@ -2457,7 +2457,41 @@ function render(items, owner, parentPath, suppliedSlot) {
     }
   }
 
+  async function resumeWidgetWeb(transition, request) {
+    let method = 'next';
+    let value;
+    try {
+      // The runtime settles a Web call itself: `{ ok, value }` or a trap input.
+      value = await request;
+    } catch (error) {
+      method = 'throw';
+      value = error;
+    }
+    if (!pendingHttp.has(transition)) return;
+    a2x_widget_begin_frame(transition.workBudget);
+    try {
+      advanceWidgetActions(transition, method, value);
+    } catch (error) {
+      if (method !== 'throw' || error !== value) throw error;
+      requestIssue.value = { retry: null };
+    }
+  }
+
   function parkWidgetHttp(transition, request) {
+    // PLAN-216: a host-bound Web call (`use.web <fn>` awaited with `.wait`)
+    // yields its own Promise. It is neither cancellable nor retryable: the
+    // export already runs, so the transition only waits for its outcome.
+    if (typeof request?.then === 'function') {
+      if (transition.controller === null) {
+        transition.models = new Map(transition.models);
+        transition.controller = new AbortController();
+      }
+      transition.workBudget = a2x_widget_work_budget();
+      pendingHttp.add(transition);
+      keep(current);
+      void resumeWidgetWeb(transition, request);
+      return;
+    }
     // Http.get_json yields a URL. Http.get yields a typed GET descriptor
     // because its continuation consumes text, just like the write methods.
     const read = typeof request === 'string' || request?.method === 'GET';

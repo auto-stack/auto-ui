@@ -9,7 +9,7 @@ use ace_a2x_ts::{
 };
 use ace_core::source::age_component::ComponentViewItem;
 use ace_core::source::age_package::{
-    compile_age_package_widget_runtime, AgePackageCompilation, AgeWidgetProperty,
+    AgePackageCompilation, AgeWidgetProperty,
     AgeWidgetWatchSource, WIDGET_FOCUS_FIELD, WIDGET_NAVIGATION_FIELD, WIDGET_OUTBOUND_FIELD,
 };
 use ace_core::source::packages::PackageModuleInput;
@@ -31,12 +31,14 @@ pub(super) fn generate(
     caps: &[String],
     route: Option<&RouteSource>,
     shell: bool,
+    web: Option<&ace_core::source::web_imports::AgeWebImports>,
 ) -> Result<PackageSfc, String> {
-    let compiled = compile_age_package_widget_runtime(
+    let compiled = super::compile_route_runtime(
         units,
         entry,
         ace_av::age_component::LegacyWidgetAlias::Accept,
         caps,
+        web,
     )
     .map_err(|errors| {
         errors
@@ -131,6 +133,23 @@ pub(super) fn generate_compiled(
             script,
             "import {{ {} }} from 'lucide-vue-next'",
             icon_symbols.into_iter().collect::<Vec<_>>().join(", ")
+        )
+        .unwrap();
+    }
+    // PLAN-216: host-bound Web exports (`use.web <fn> from "<path>"`). The
+    // project copies each module to `src/ext/<path>`, keeping its root layout.
+    // One import per call symbol: a page and its port may import one export.
+    let mut web_calls: Vec<&ace_core::source::web_imports::AgeWebCallFact> = Vec::new();
+    for call in &compiled.web_calls {
+        if !web_calls.iter().any(|kept| kept.symbol == call.symbol) {
+            web_calls.push(call);
+        }
+    }
+    for (index, call) in web_calls.iter().enumerate() {
+        writeln!(
+            script,
+            "import {{ {} as ace_web_{index} }} from '@/ext/{}';",
+            call.host.export_name, call.host.export_module
         )
         .unwrap();
     }
@@ -361,6 +380,7 @@ const aceFocusRing = {};",
             }
         }
     }
+    script.push_str(&web_import_registry(&web_calls));
     let source = format!(
         "<template><AcePackageView /></template>\n<script setup>\n{}</script>\n",
         escape_script(&script)
@@ -401,7 +421,43 @@ const aceFocusRing = {};",
         uses_routed_store: !routed_stores.is_empty(),
         embedded_widget_modules,
         embedded_store_modules,
+        web_exports: web_calls
+            .iter()
+            .map(|call| call.host.export_module.clone())
+            .collect(),
     })
+}
+
+/// PLAN-216: bind each Web export under its call symbol for the life of this
+/// component instance. Pages share one registry, so a symbol is released by
+/// its last mounted user; a call after that is the runtime's named trap.
+fn web_import_registry(web_calls: &[&ace_core::source::web_imports::AgeWebCallFact]) -> String {
+    if web_calls.is_empty() {
+        return String::new();
+    }
+    let rows = web_calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| format!("  {}: ace_web_{index},", quoted(call.symbol.as_str())))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "const aceWebImports = {{\n{rows}\n}};\n\
+         const aceWebRefs = (globalThis.__a2xWebImportRefs ??= {{}});\n\
+         const aceWebBound = (globalThis.__a2xWebImports ??= {{}});\n\
+         for (const [symbol, fn] of Object.entries(aceWebImports)) {{\n\
+         \x20 aceWebBound[symbol] = fn;\n\
+         \x20 aceWebRefs[symbol] = (aceWebRefs[symbol] ?? 0) + 1;\n\
+         }}\n\
+         onBeforeUnmount(() => {{\n\
+         \x20 for (const [symbol, fn] of Object.entries(aceWebImports)) {{\n\
+         \x20   if (--aceWebRefs[symbol] <= 0) {{\n\
+         \x20     delete aceWebRefs[symbol];\n\
+         \x20     if (aceWebBound[symbol] === fn) delete aceWebBound[symbol];\n\
+         \x20   }}\n\
+         \x20 }}\n\
+         }});\n"
+    )
 }
 
 fn checked_appearance(
