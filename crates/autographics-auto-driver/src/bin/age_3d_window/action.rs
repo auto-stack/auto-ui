@@ -1,5 +1,6 @@
 use agp::host::iced_surface::SurfaceElement;
 use agp::render3d::camera_controls::CameraControlInput;
+use agp::render3d::lighting_env::DirectionalShadowDef;
 use agp::render3d::Camera3d;
 use glam::{Quat, Vec2, Vec3};
 use iced::widget::{column, container, row, stack, text, Space};
@@ -841,6 +842,10 @@ impl ActionHudState {
         scene.set_camera_distance_override(Some(dist));
         scene.set_camera_fov_override(fov);
         scene.set_camera_terrain_clearance(clearance);
+        scene.set_directional_shadow(
+            DirectionalShadowDef::admit(self.hero_pos, 32.0, 0.0022, 0.68).ok(),
+        );
+        scene.set_stylized_cel_rim(0.62);
     }
 
     fn compute_ots_spell_ray(&self, cam: &Camera3d) -> (Vec3, Vec3, Option<LockTarget>) {

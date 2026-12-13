@@ -1,8 +1,8 @@
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
 use agp::render3d::lighting_env::{
-    BlendMode, DirLightDef, HemisphereLightDef, InstancedLitBatch, InstancedLitItem,
-    LightingEnvError, LightingEnvFrame, MaterialImage, MaterialMaps,
+    BlendMode, DirLightDef, DirectionalShadowDef, HemisphereLightDef, InstancedLitBatch,
+    InstancedLitItem, LightingEnvError, LightingEnvFrame, MaterialImage, MaterialMaps,
 };
 use agp::render3d::postfx::{PostFxDef, ToneMapping};
 use agp::render3d::{
@@ -640,4 +640,91 @@ fn v_admit_negative_controls_and_lifecycle() {
             .unwrap();
         runtime.frame(None, &Default::default()).unwrap();
     }
+}
+
+#[test]
+fn v_directional_shadow_and_stylized_cel_rim() {
+    let gpu = GpuDevice::new().expect("headless GPU adapter available");
+    let mut runtime = SurfaceRuntime::new(gpu).unwrap();
+    let cube = generate_primitive(&PrimitiveSpec::new(PrimitiveKind::Box {
+        width: 1.4,
+        height: 1.4,
+        depth: 1.4,
+    }))
+    .unwrap();
+    let ground = generate_primitive(&PrimitiveSpec::new(PrimitiveKind::Plane {
+        width: 12.0,
+        height: 12.0,
+        width_segments: 1,
+        height_segments: 1,
+    }))
+    .unwrap();
+    let mut store = MeshStore::default();
+    let cube_name = store.get_or_upload_scene(runtime.gpu(), &cube, 0).unwrap().0;
+    let ground_name = store.get_or_upload_scene(runtime.gpu(), &ground, 0).unwrap().0;
+    let cube_key = (cube.source_sha256.clone(), cube_name);
+    let ground_key = (ground.source_sha256.clone(), ground_name);
+
+    let eye = Vec3::new(0.0, 5.5, 7.5);
+    let vp = perspective_vp(eye, Vec3::ZERO, 50.0, 1.0);
+    let sun = DirLightDef::admit([0.5, 0.85, 0.25], [1.0, 0.98, 0.92], 1.8).unwrap();
+    let blocker = InstancedLitItem::admit(
+        Mat4::from_translation(Vec3::new(1.5, 1.2, 0.75)),
+        [0.85, 0.25, 0.25, 1.0],
+        0.1,
+        0.4,
+        [0.0; 3],
+    )
+    .unwrap();
+    let floor_item = InstancedLitItem::admit(
+        Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        [0.85, 0.85, 0.85, 1.0],
+        0.0,
+        0.8,
+        [0.0; 3],
+    )
+    .unwrap();
+
+    let make_frame = |shadow: Option<DirectionalShadowDef>, cel: f32| {
+        LightingEnvFrame::admit(
+            eye,
+            Some(vp),
+            None,
+            vec![sun],
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            vec![
+                InstancedLitBatch::admit(ground_key.clone(), vec![floor_item]).unwrap(),
+                InstancedLitBatch::admit(cube_key.clone(), vec![blocker]).unwrap(),
+            ],
+        )
+        .unwrap()
+        .with_directional_shadow(shadow)
+        .with_stylized_cel_rim(cel)
+    };
+
+    let (surface, _view) = mount_frame(&mut runtime, store, make_frame(None, 0.0), [128.0, 128.0], vp);
+    runtime.frame(None, &Default::default()).unwrap();
+    let center_lit = runtime.probe_pixels(surface, &[[64.0, 64.0]]).unwrap()[0];
+
+    let sh_def = DirectionalShadowDef::admit(Vec3::ZERO, 12.0, 0.0015, 0.85).unwrap();
+    runtime
+        .with_scene3d_mut(surface, |scene, gpu| {
+            scene.mesh.set_lighting_env_frame(gpu, Some(make_frame(Some(sh_def), 0.6))).unwrap();
+        })
+        .unwrap();
+    runtime.frame(None, &Default::default()).unwrap();
+    let center_dark = runtime.probe_pixels(surface, &[[64.0, 64.0]]).unwrap()[0];
+    let stats = runtime
+        .with_scene3d_mut(surface, |scene, _| scene.mesh.last_render_stats())
+        .unwrap()
+        .unwrap();
+    assert!(stats.shadow_enabled, "expected directional shadow pass to be active");
+    assert!(
+        center_dark[0] < center_lit[0] - 15 && center_dark[1] < center_lit[1] - 15,
+        "expected blocker cube to cast a shadow onto floor center: lit={center_lit:?}, dark={center_dark:?}"
+    );
 }

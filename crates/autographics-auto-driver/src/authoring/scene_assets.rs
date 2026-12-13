@@ -109,7 +109,7 @@ impl SceneAsset {
             .canonicalize()
             .map_err(|error| error.to_string())?;
         let source = inside_root(&root, &root, path)?;
-        let raw = assets::read_blob(&source)?;
+        let raw = assets::read_scene_blob(&source)?;
         let mut files = DependencyReader {
             root: &root,
             directory: source.parent().ok_or("invalid: scene directory")?,
@@ -151,8 +151,8 @@ impl SceneAsset {
         });
         let cpu_bytes = plan.cpu + image_bytes + plan.animation_bytes() + deform_cpu;
         let gpu_bytes = plan.gpu + image_bytes + deform_gpu;
-        if cpu_bytes > assets::MAX_GEOMETRY
-            || gpu_bytes > assets::MAX_GEOMETRY
+        if cpu_bytes > assets::MAX_SCENE_GEOMETRY
+            || gpu_bytes > assets::MAX_SCENE_GEOMETRY
         {
             return Err("resource limit: scene geometry and image union".into());
         }
@@ -162,10 +162,7 @@ impl SceneAsset {
             let image = if let Some(image) = decoded.get(&reference.sha256) {
                 Arc::clone(image)
             } else {
-                let image = Arc::new(agp::assets::decode_png_bytes(&bytes, &reference.sha256)?);
-                if image.rgba.chunks_exact(4).any(|pixel| pixel[3] != 255) {
-                    return Err("unsupported: opaque model PNG required".into());
-                }
+                let image = Arc::new(agp::assets::decode_image_bytes(&bytes, &reference.sha256)?);
                 decoded.insert(reference.sha256.clone(), Arc::clone(&image));
                 image
             };
@@ -231,6 +228,18 @@ impl SceneAsset {
                     image: visual
                         .and_then(|entry| entry.image)
                         .map(|index| Arc::clone(&images[index])),
+                    normal_image: visual
+                        .and_then(|entry| entry.normal_image)
+                        .map(|index| Arc::clone(&images[index])),
+                    normal_scale: visual.map_or(1.0, |entry| entry.normal_scale),
+                    metallic_roughness_image: visual
+                        .and_then(|entry| entry.mr_image)
+                        .map(|index| Arc::clone(&images[index])),
+                    emissive_image: visual
+                        .and_then(|entry| entry.emissive_image)
+                        .map(|index| Arc::clone(&images[index])),
+                    emissive_factor: visual.map_or([0.0; 3], |entry| entry.emissive_factor),
+                    alpha_mode: visual.map_or(Default::default(), |entry| entry.alpha_mode),
                     sampling: visual.map(|entry| entry.sampling).unwrap_or_default(),
                     double_sided: visual.is_some_and(|entry| entry.double),
                     node_index: usize::MAX,
@@ -518,4 +527,121 @@ fn build_identity(
         byte_length: raw.len(),
         dependencies,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agp::assets::textured::AlphaModeDef;
+
+    #[test]
+    fn scene_asset_admits_multimap_pbr_glb_with_mask_doublesided_and_emissive() {
+        let png = agp::assets::encode_png_rgba(2, 2, &[200, 120, 80, 180].repeat(4)).unwrap();
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let normals: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let uvs: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let indices: [u16; 3] = [0, 1, 2];
+
+        let mut bin = Vec::new();
+        let mut push_aligned = |slice: &[u8]| -> (usize, usize) {
+            let off = bin.len();
+            bin.extend_from_slice(slice);
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            (off, slice.len())
+        };
+        let (p_off, p_len) = push_aligned(unsafe {
+            std::slice::from_raw_parts(positions.as_ptr() as *const u8, positions.len() * 4)
+        });
+        let (n_off, n_len) = push_aligned(unsafe {
+            std::slice::from_raw_parts(normals.as_ptr() as *const u8, normals.len() * 4)
+        });
+        let (u_off, u_len) = push_aligned(unsafe {
+            std::slice::from_raw_parts(uvs.as_ptr() as *const u8, uvs.len() * 4)
+        });
+        let (i_off, i_len) = push_aligned(unsafe {
+            std::slice::from_raw_parts(indices.as_ptr() as *const u8, indices.len() * 2)
+        });
+        let (img_off, img_len) = push_aligned(&png);
+
+        let doc = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "hero", "mesh": 0 }],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": p_off, "byteLength": p_len },
+                { "buffer": 0, "byteOffset": n_off, "byteLength": n_len },
+                { "buffer": 0, "byteOffset": u_off, "byteLength": u_len },
+                { "buffer": 0, "byteOffset": i_off, "byteLength": i_len },
+                { "buffer": 0, "byteOffset": img_off, "byteLength": img_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+                { "bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR" }
+            ],
+            "images": [{ "bufferView": 4, "mimeType": "image/png" }],
+            "textures": [{ "source": 0 }],
+            "materials": [{
+                "name": "PBR",
+                "doubleSided": true,
+                "alphaMode": "MASK",
+                "alphaCutoff": 0.4,
+                "emissiveFactor": [0.2, 0.6, 0.9],
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": { "index": 0 },
+                    "metallicRoughnessTexture": { "index": 0 }
+                },
+                "normalTexture": { "index": 0, "scale": 1.25 },
+                "emissiveTexture": { "index": 0 }
+            }],
+            "meshes": [{
+                "name": "mesh0",
+                "primitives": [{
+                    "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                    "indices": 3,
+                    "material": 0
+                }]
+            }]
+        });
+        let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2_u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_pbr_scene_asset_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pbr.glb"), &glb).unwrap();
+
+        let loaded = SceneAsset::load(&dir, "pbr.glb").unwrap();
+        let vis = loaded.model.meshes[0].visual.as_ref().unwrap();
+        assert!(vis.image.is_some());
+        assert!(vis.normal_image.is_some());
+        assert!(vis.metallic_roughness_image.is_some());
+        assert!(vis.emissive_image.is_some());
+        assert!((vis.normal_scale - 1.25).abs() < 1e-5);
+        assert_eq!(vis.emissive_factor, [0.2, 0.6, 0.9]);
+        assert!(vis.double_sided);
+        assert_eq!(vis.alpha_mode, AlphaModeDef::Mask(0.4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

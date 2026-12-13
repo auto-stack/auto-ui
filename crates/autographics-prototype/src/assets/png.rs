@@ -166,6 +166,73 @@ pub fn decode_png_bytes(bytes: &[u8], source_sha256: &str) -> Result<ImageData, 
     })
 }
 
+/// Decode an admitted PNG or JPEG (<= 4096px, auto-downscaled cleanly to <= 2048px) into RGBA8.
+pub fn preflight_image(bytes: &[u8]) -> Result<PngHeader, String> {
+    if bytes.starts_with(&SIGNATURE) {
+        if let Ok(hdr) = preflight(bytes) {
+            return Ok(hdr);
+        }
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("invalid: image header {e}"))?;
+    let fmt = reader.format().ok_or("unsupported: expected PNG or JPEG image")?;
+    if !matches!(fmt, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err("unsupported: expected PNG or JPEG image".into());
+    }
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("invalid: image dimensions {e}"))?;
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return Err(format!(
+            "resource limit: image side {w}x{h} outside 1..=4096"
+        ));
+    }
+    let (cw, ch) = clamp_dimensions(w, h);
+    Ok(PngHeader {
+        width: cw,
+        height: ch,
+        bit_depth: 8,
+        color_type: 6,
+    })
+}
+
+fn clamp_dimensions(w: u32, h: u32) -> (u32, u32) {
+    let max_dim = w.max(h);
+    if max_dim <= MAX_SIDE {
+        return (w, h);
+    }
+    let scale = MAX_SIDE as f64 / max_dim as f64;
+    let cw = ((w as f64 * scale).round() as u32).clamp(1, MAX_SIDE);
+    let ch = ((h as f64 * scale).round() as u32).clamp(1, MAX_SIDE);
+    (cw, ch)
+}
+
+pub fn decode_image_bytes(bytes: &[u8], source_sha256: &str) -> Result<ImageData, String> {
+    let header = preflight_image(bytes)?;
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| format!("invalid: image decoder {e}"))?;
+    let mut rgba = img.to_rgba8();
+    if rgba.width() > MAX_SIDE || rgba.height() > MAX_SIDE {
+        let (cw, ch) = clamp_dimensions(rgba.width(), rgba.height());
+        rgba = image::imageops::resize(&rgba, cw, ch, image::imageops::FilterType::Triangle);
+    }
+    let (w, h) = (rgba.width(), rgba.height());
+    if w != header.width || h != header.height {
+        return Err("invalid: decoded image dimensions mismatch".into());
+    }
+    let raw = rgba.into_raw();
+    if raw.len() > MAX_DECODED {
+        return Err("invalid: decoded RGBA length".into());
+    }
+    Ok(ImageData {
+        width: w,
+        height: h,
+        rgba: raw,
+        source_sha256: source_sha256.to_owned(),
+    })
+}
+
 /// Encode one RGBA8 image as a static PNG. Fixture and test support only: the
 /// production path never writes an image, it only admits and decodes one.
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {

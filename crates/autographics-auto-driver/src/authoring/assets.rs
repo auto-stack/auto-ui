@@ -19,6 +19,8 @@ pub const MAX_JSON: usize = 1024 * 1024;
 pub const MAX_ASSETS: usize = 8;
 pub const MAX_RAW_TOTAL: usize = 32 * 1024 * 1024;
 pub const MAX_GEOMETRY: usize = 64 * 1024 * 1024;
+pub const MAX_SCENE_RAW: usize = 24 * 1024 * 1024;
+pub const MAX_SCENE_GEOMETRY: usize = 128 * 1024 * 1024;
 /// Largest accepted PNG side and decoded RGBA payload (PLAN-004 5.1).
 pub const MAX_IMAGE_SIDE: u32 = 2048;
 pub const MAX_IMAGE_DECODED: usize = 16 * 1024 * 1024;
@@ -275,17 +277,23 @@ pub fn regular_path(path: &Path, allow_missing: bool) -> Result<(), String> {
     Ok(())
 }
 pub fn read_blob(path: &Path) -> Result<Vec<u8>, String> {
+    read_blob_limit(path, MAX_RAW, "resource limit: asset 8MiB")
+}
+pub fn read_scene_blob(path: &Path) -> Result<Vec<u8>, String> {
+    read_blob_limit(path, MAX_SCENE_RAW, "resource limit: scene asset 24MiB")
+}
+fn read_blob_limit(path: &Path, limit: usize, limit_err: &str) -> Result<Vec<u8>, String> {
     regular_path(path, false)?;
     let f = fs::File::open(path).map_err(|e| format!("io: {e}"))?;
     if !f.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("unsupported: regular GLB file required".into());
     }
     let mut bytes = vec![];
-    f.take(MAX_RAW as u64 + 1)
+    f.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("io: {e}"))?;
-    if bytes.len() > MAX_RAW {
-        return Err("resource limit: asset 8MiB".into());
+    if bytes.len() > limit {
+        return Err(limit_err.into());
     }
     Ok(bytes)
 }
@@ -490,7 +498,7 @@ pub(super) fn preflight_deformable(bytes: &[u8]) -> Result<(usize, usize, usize,
 }
 
 fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<(usize, usize, usize, bool), String> {
-    let max_raw = if scene_asset { MAX_RAW_TOTAL + MAX_JSON + 28 } else { MAX_RAW };
+    let max_raw = if scene_asset { MAX_SCENE_RAW + MAX_JSON + 28 } else { MAX_RAW };
     if bytes.len() > max_raw {
         return Err("resource limit: asset 8MiB".into());
     }
@@ -788,14 +796,16 @@ fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<
                 gpu_bytes += count * 40 + ((ic * 2 + 3) & !3);
             }
             parts += 1;
-            if parts > 16 || vertices > 262144 || indices > 786432 {
+            let max_parts = if scene_asset { 64 } else { 16 };
+            if parts > max_parts || vertices > 262144 || indices > 786432 {
                 return Err("resource limit: declared mesh geometry".into());
             }
         }
         declared.0 += parts;
         declared.1 += vertices;
         declared.2 += indices;
-        if declared.0 > 16 || declared.1 > 262144 || declared.2 > 786432 {
+        let max_parts = if scene_asset { 64 } else { 16 };
+        if declared.0 > max_parts || declared.1 > 262144 || declared.2 > 786432 {
             return Err("resource limit: declared file geometry".into());
         }
         mesh_parts.push(parts);
@@ -859,7 +869,8 @@ fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<
             total_gpu += mesh_gpu[i];
         }
     }
-    if total.0 > 16 || total.1 > 262144 || total.2 > 786432 {
+    let max_parts = if scene_asset { 64 } else { 16 };
+    if total.0 > max_parts || total.1 > 262144 || total.2 > 786432 {
         return Err("resource limit: expanded geometry".into());
     }
     let mut roots = BTreeSet::new();
