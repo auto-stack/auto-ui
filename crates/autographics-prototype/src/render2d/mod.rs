@@ -15,6 +15,7 @@ pub mod particles2d;
 pub mod postfx2d;
 pub mod primitives2d;
 pub mod projection;
+pub mod skeleton2d;
 pub mod sprite_fx;
 pub mod text;
 pub mod tilemap;
@@ -55,6 +56,10 @@ pub use primitives2d::{
     Vector2dPipeline,
 };
 pub use projection::{GridLayout, GridProjection};
+pub use skeleton2d::{
+    Bone2d, BoneWorldPose, FabrikIk2d, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d,
+    TwoBoneIk2d,
+};
 pub use sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 pub use text::{GlyphQuad, TextRenderer};
 pub use tilemap_v2::{

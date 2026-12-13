@@ -1,7 +1,7 @@
 ---
 id: 232
 title: "AGE W2D-9: 2D Skeletal/IK + Polygon NavMesh/RVO Crowd + RichText BBCode/I18n"
-status: in_progress
+status: done
 design: ../design/autographics/age-2d-godot-parity-roadmap.md
 ---
 

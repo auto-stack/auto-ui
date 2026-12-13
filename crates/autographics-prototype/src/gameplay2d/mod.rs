@@ -5,6 +5,8 @@
 pub mod astar;
 pub mod hud_ui;
 pub mod inventory;
+pub mod navmesh2d;
+pub mod richtext_i18n;
 pub mod world_sim;
 
 pub use astar::AStarGrid2d;
@@ -13,6 +15,8 @@ pub use inventory::{
     Container, CraftRecipe, CraftingBook, ItemDef, ItemQuality, ItemRegistry, ItemStack,
     MachineInstance, RecipeIngredient,
 };
+pub use navmesh2d::{NavPolygon2d, NavTri2d, NavigationRegion2d, RvoAgent2d, RvoCrowd2d};
+pub use richtext_i18n::{parse_bbcode, I18nTable, RichTextEffect, RichTextLabelState, RichTextSpan};
 pub use world_sim::{
     check_warp, load_verified, save_atomic, DialogueChoice, DialogueEffect, DialogueNode,
     DialogueSession, DialogueTree, NpcAgent, NpcScheduleEntry, SaveV2Doc, SaveV2Payload, Season,
