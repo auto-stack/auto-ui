@@ -15,7 +15,7 @@ use agp::core::composition::SurfaceId;
 use agp::host::iced_surface::{IcedSurface, SurfaceElement, SurfaceUi};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::camera_controls::{CameraControlInput, CameraMode};
-use agp::render3d::lighting_env::LightingEnvFrame;
+use agp::render3d::lighting_env::{DirectionalShadowDef, LightingEnvFrame};
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::capture::{capture_png, sha256_hex};
 use agp::renderer::composition::{FullScreenBlit, PortalQuadPipeline};
@@ -47,6 +47,8 @@ mod action;
 mod audio;
 #[path = "age_3d_window/fps.rs"]
 mod fps;
+#[path = "age_3d_window/frontend.rs"]
+mod frontend;
 #[path = "age_3d_window/museum.rs"]
 mod museum;
 #[path = "age_3d_window/overlay.rs"]
@@ -60,6 +62,7 @@ mod voxel;
 use action::{ActionHudState, ActionManifest};
 use audio::{SceneAudio, SceneAudioManifest};
 use fps::{FpsHudState, FpsManifest};
+use frontend::{GarageHudState, GarageManifest, RaceFlow, StageSummary};
 use museum::{MuseumHudState, MuseumManifest};
 use race::{CarEntry, DriverEntry};
 use rally::{rally_autopilot_keys, RallyHudState, RallyManifest, SteeringSensitivity};
@@ -274,6 +277,8 @@ struct GameManifest {
     cars: Vec<CarEntry>,
     #[serde(default)]
     default_car: Option<String>,
+    #[serde(default)]
+    garage: Option<GarageManifest>,
     projectile: Option<ProjectileManifest>,
     audio: Option<SceneAudioManifest>,
 }
@@ -306,6 +311,8 @@ struct LaunchConfig {
     drivers: Vec<DriverEntry>,
     cars: Vec<CarEntry>,
     selected_car: Option<String>,
+    garage: Option<GarageManifest>,
+    start_in_garage: bool,
     active_stage: usize,
     steer_sens: SteeringSensitivity,
     seed: u64,
@@ -322,6 +329,9 @@ struct LaunchConfig {
     smoke_action_autopilot: bool,
     smoke_voxel_autopilot: bool,
     smoke_museum_autopilot: bool,
+    smoke_garage: bool,
+    smoke_garage_cycle: bool,
+    smoke_flow: bool,
 }
 
 struct TempDirGuard(Option<PrebuiltSource>);
@@ -448,6 +458,7 @@ impl ActiveSession {
 enum GameHudKind {
     Standard,
     LegacyTunnel,
+    Garage(Box<GarageHudState>),
     Rally(Box<RallyHudState>),
     Fps(Box<FpsHudState>),
     Action(Box<ActionHudState>),
@@ -460,6 +471,7 @@ impl GameHudKind {
         match self {
             Self::Standard => "standard",
             Self::LegacyTunnel => "tunnel",
+            Self::Garage(_) => "garage",
             Self::Rally(_) => "rally",
             Self::Fps(_) => "fps",
             Self::Action(_) => "action",
@@ -524,6 +536,8 @@ impl HudState {
         };
         if game_mode {
             s.toast = Some(("ASTEROID TUNNEL RUNNER - HOLD [LEFT]/[RIGHT] TO STEER".to_owned(), 2.4));
+        } else if matches!(s.kind, GameHudKind::Garage(_)) {
+            s.toast = Some(("GARAGE SHOWROOM — [A/D] BROWSE CARS · [ENTER] TRACK SELECT".to_owned(), 2.6));
         } else if matches!(s.kind, GameHudKind::Rally(_)) {
             s.toast = Some(("GET READY — HOLD [W] AT GO FOR LAUNCH BOOST!".to_owned(), 2.5));
         } else if matches!(s.kind, GameHudKind::Fps(_)) {
@@ -536,6 +550,10 @@ impl HudState {
             s.toast = Some(("WASD WALK · [1-3] EXHIBIT · SPACE/LMB STAMP · [Z/X][C/V][M][G] 3DGS".to_owned(), 2.8));
         }
         s
+    }
+
+    fn is_garage(&self) -> bool {
+        matches!(self.kind, GameHudKind::Garage(_))
     }
 
     fn is_rally(&self) -> bool {
@@ -556,6 +574,20 @@ impl HudState {
 
     fn is_museum(&self) -> bool {
         matches!(self.kind, GameHudKind::Museum(_))
+    }
+
+    fn garage(&self) -> Option<&GarageHudState> {
+        match &self.kind {
+            GameHudKind::Garage(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    fn garage_mut(&mut self) -> Option<&mut GarageHudState> {
+        match &mut self.kind {
+            GameHudKind::Garage(g) => Some(g),
+            _ => None,
+        }
     }
 
     fn rally(&self) -> Option<&RallyHudState> {
@@ -803,6 +835,9 @@ impl SurfaceUi for HudState {
     type Message = String;
 
     fn view(&self) -> SurfaceElement<'_, String> {
+        if let GameHudKind::Garage(garage) = &self.kind {
+            return garage.view_garage(self.fps_smooth, self.toast.as_ref());
+        }
         if let GameHudKind::Rally(rally) = &self.kind {
             return self.view_rally(rally);
         }
@@ -1271,6 +1306,8 @@ impl WindowHost {
             drivers: self.launch_cfg.drivers.clone(),
             cars: self.launch_cfg.cars.clone(),
             selected_car: self.launch_cfg.selected_car.clone(),
+            garage: self.launch_cfg.garage.clone(),
+            start_in_garage: false,
             active_stage: index,
             steer_sens: self.launch_cfg.steer_sens,
             seed: self.launch_cfg.seed,
@@ -1287,6 +1324,9 @@ impl WindowHost {
             smoke_action_autopilot: false,
             smoke_voxel_autopilot: false,
             smoke_museum_autopilot: false,
+            smoke_garage: false,
+            smoke_garage_cycle: false,
+            smoke_flow: false,
         };
         let _ = self.session.close(&mut self.runtime);
         match mount_session(&next_cfg, &mut self.runtime) {
@@ -1300,6 +1340,7 @@ impl WindowHost {
                 self.session = new_session;
                 self._temp_guard = new_guard;
                 self.launch_cfg.project = std::mem::take(&mut next_cfg.project);
+                self.launch_cfg.start_in_garage = false;
                 self.launch_cfg.rally = next_cfg.rally;
                 self.launch_cfg.fps = next_cfg.fps;
                 self.launch_cfg.action = next_cfg.action;
@@ -1346,6 +1387,7 @@ impl WindowHost {
                         self.launch_cfg.difficulty,
                     );
                     rally_hud.steer_sens = self.launch_cfg.steer_sens;
+                    rally_hud.has_garage = self.launch_cfg.garage.is_some();
                     rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
                     GameHudKind::Rally(Box::new(rally_hud))
                 };
@@ -1391,6 +1433,62 @@ impl WindowHost {
             }
             Err(error) => {
                 eprintln!("stage switch failed: {error}");
+            }
+        }
+    }
+
+    fn enter_garage(&mut self) {
+        let Some(garage_manifest) = self.launch_cfg.garage.clone() else {
+            return;
+        };
+        if self.launch_cfg.cars.is_empty() {
+            return;
+        }
+        let root = self
+            .launch_cfg
+            .manifest_root
+            .clone()
+            .unwrap_or_else(|| self.launch_cfg.project.clone());
+        let garage_project = root.join(&garage_manifest.project);
+        let _ = self.session.close(&mut self.runtime);
+        match mount_session_with_overrides(
+            &self.launch_cfg,
+            &garage_project,
+            std::collections::BTreeMap::new(),
+            &mut self.runtime,
+        ) {
+            Ok((mut new_session, new_guard)) => {
+                if let Some(target) = &self.target {
+                    let _ = new_session.resize(
+                        &mut self.runtime,
+                        [target.width.max(1) as f32, target.height.max(1) as f32],
+                    );
+                }
+                self.session = new_session;
+                self._temp_guard = new_guard;
+                self.launch_cfg.project = garage_project;
+                self.launch_cfg.start_in_garage = true;
+                self.title = format!("{} — Garage Showroom", self.base_title);
+                if let Some(window) = &self.window {
+                    window.set_title(&self.title);
+                }
+                self.release_pointer();
+                let hud_kind = build_garage_hud_kind(&self.launch_cfg);
+                self.hud = HudState::new(hud_kind, self.session.backend());
+                apply_garage_visuals(&mut self.session, &self.hud);
+                step_garage_initial(&mut self.session, &mut self.hud);
+                self.hud.interaction_controls = Some(self.session.interaction_controls());
+                if let Some(pointer) = &mut self.interaction {
+                    pointer.held.clear();
+                }
+                if let Some(audio) = &mut self.audio {
+                    audio.drive(0.0);
+                    audio.update_drift(0.0);
+                }
+                self.physics_accum = 0.0;
+            }
+            Err(error) => {
+                eprintln!("enter garage failed: {error}");
             }
         }
     }
@@ -1515,6 +1613,7 @@ impl WindowHost {
         let is_action = self.hud.is_action();
         let is_voxel = self.hud.is_voxel();
         let is_museum = self.hud.is_museum();
+        let is_garage = self.hud.is_garage();
         let fps_locked = self.hud.fps().is_some_and(|f| f.victory || f.defeated);
         let mut fps_moving = false;
         let result = if scene.has_physics() {
@@ -1748,6 +1847,18 @@ impl WindowHost {
             }
             if let Some(toast) = pending_toast {
                 self.hud.toast = Some(toast);
+            }
+            scene.step_camera(
+                &mut self.runtime,
+                dt,
+                CameraControlInput {
+                    movement: Vec3::ZERO,
+                    ..input
+                },
+            )
+        } else if is_garage {
+            if let Some(garage) = self.hud.garage_mut() {
+                garage.step_turntable(dt, scene);
             }
             scene.step_camera(
                 &mut self.runtime,
@@ -2567,13 +2678,124 @@ impl ApplicationHandler for WindowHost {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    if self.hud.is_rally() {
+                    if self.hud.is_garage() {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            let flow = self.hud.garage().map_or(RaceFlow::Garage, |g| g.flow);
+                            match flow {
+                                RaceFlow::Garage => match code {
+                                    KeyCode::ArrowLeft | KeyCode::KeyA => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.prev_car();
+                                            self.launch_cfg.selected_car =
+                                                garage.selected_car().map(|c| c.id.clone());
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::ArrowRight | KeyCode::KeyD => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.next_car();
+                                            self.launch_cfg.selected_car =
+                                                garage.selected_car().map(|c| c.id.clone());
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::Enter | KeyCode::Space => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.open_track_select();
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::KeyT => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            let next = garage.cycle_steer_sens();
+                                            self.launch_cfg.steer_sens = next;
+                                            self.hud.toast =
+                                                Some((format!("STEERING: {}", next.label()), 1.4));
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::Escape => {
+                                        let _ = self.session.close(&mut self.runtime);
+                                        event_loop.exit();
+                                        return;
+                                    }
+                                    _ => {}
+                                },
+                                RaceFlow::TrackSelect => match code {
+                                    KeyCode::ArrowUp | KeyCode::KeyW => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.prev_stage();
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::ArrowDown | KeyCode::KeyS => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.next_stage();
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::ArrowLeft | KeyCode::KeyA => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.prev_difficulty();
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::ArrowRight | KeyCode::KeyD => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.next_difficulty();
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::KeyT => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            let next = garage.cycle_steer_sens();
+                                            self.launch_cfg.steer_sens = next;
+                                            self.hud.toast =
+                                                Some((format!("STEERING: {}", next.label()), 1.4));
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::Escape => {
+                                        if let Some(garage) = self.hud.garage_mut() {
+                                            garage.close_track_select();
+                                        }
+                                        return;
+                                    }
+                                    KeyCode::Enter | KeyCode::Space => {
+                                        if let Some(garage) = self.hud.garage() {
+                                            let stage_idx = garage.selected_stage_idx;
+                                            self.launch_cfg.selected_car =
+                                                garage.selected_car().map(|c| c.id.clone());
+                                            self.launch_cfg.difficulty = garage.difficulty;
+                                            self.launch_cfg.steer_sens = garage.steer_sens;
+                                            self.switch_stage(stage_idx);
+                                        }
+                                        return;
+                                    }
+                                    _ => {}
+                                },
+                                RaceFlow::Racing | RaceFlow::Results => {}
+                            }
+                        }
+                    } else if self.hud.is_rally() {
                         if event.state == ElementState::Pressed && !event.repeat {
                             match code {
                                 KeyCode::Escape => {
-                                    let _ = self.session.close(&mut self.runtime);
-                                    event_loop.exit();
+                                    if self.launch_cfg.garage.is_some() {
+                                        self.enter_garage();
+                                    } else {
+                                        let _ = self.session.close(&mut self.runtime);
+                                        event_loop.exit();
+                                    }
                                     return;
+                                }
+                                KeyCode::Enter => {
+                                    if self.launch_cfg.garage.is_some()
+                                        && self.hud.rally().is_some_and(|r| r.finished)
+                                    {
+                                        self.enter_garage();
+                                        return;
+                                    }
                                 }
                                 KeyCode::KeyP => {
                                     self.hud.status = match self.hud.status {
@@ -3771,7 +3993,58 @@ fn parse_hud_choice(raw: &str) -> Result<HudChoice, String> {
     }
 }
 
+fn stage_summaries(stages: &[RallyStageEntry]) -> Vec<StageSummary> {
+    stages
+        .iter()
+        .map(|st| StageSummary {
+            name: st.name.clone(),
+            difficulty: st.difficulty.clone(),
+            field_size: st.rally.as_ref().and_then(|r| r.field_size).unwrap_or(4),
+            total_laps: st.rally.as_ref().map_or(3, |r| r.total_laps),
+        })
+        .collect()
+}
+
+fn build_garage_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
+    let turntable_speed = cfg.garage.as_ref().map_or(0.45, |g| g.turntable_speed);
+    GameHudKind::Garage(Box::new(GarageHudState::new(
+        cfg.cars.clone(),
+        stage_summaries(&cfg.stages),
+        cfg.selected_car.as_deref(),
+        cfg.active_stage,
+        cfg.difficulty,
+        cfg.steer_sens,
+        turntable_speed,
+    )))
+}
+
+fn should_start_in_garage(
+    has_garage: bool,
+    has_cars: bool,
+    force_garage: bool,
+    has_stage_arg: bool,
+    smoke_frames: Option<u32>,
+    any_rally_smoke: bool,
+    any_garage_smoke: bool,
+) -> Result<bool, String> {
+    if force_garage || any_garage_smoke {
+        if !has_garage || !has_cars {
+            return Err(
+                "garage mode requires `garage` and non-empty `cars` in game.json".into(),
+            );
+        }
+        return Ok(true);
+    }
+    if has_stage_arg || any_rally_smoke || smoke_frames.is_some() {
+        return Ok(false);
+    }
+    Ok(has_garage && has_cars)
+}
+
 fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
+    if cfg.start_in_garage {
+        return build_garage_hud_kind(cfg);
+    }
     let make_rally = || {
         let chosen_car = selected_car_entry(&cfg.cars, cfg.selected_car.as_deref());
         let mut r = RallyHudState::from_manifest_with_race(
@@ -3784,6 +4057,7 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
             cfg.difficulty,
         );
         r.steer_sens = cfg.steer_sens;
+        r.has_garage = cfg.garage.is_some();
         if let Some(stage) = cfg.stages.get(cfg.active_stage) {
             r.set_stage_meta(
                 cfg.active_stage,
@@ -3947,7 +4221,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--stage 1|2|3|ID] [--car ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--garage] [--stage 1|2|3|ID] [--car ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-garage] [--smoke-garage-cycle] [--smoke-flow] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -3991,6 +4265,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut drivers: Vec<DriverEntry> = Vec::new();
     let mut cars: Vec<CarEntry> = Vec::new();
     let mut default_car: Option<String> = None;
+    let mut garage: Option<GarageManifest> = None;
+    let mut force_garage = false;
     let mut car_arg: Option<String> = None;
     let mut active_stage = 0usize;
     let mut stage_arg: Option<String> = None;
@@ -4009,6 +4285,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
     let mut smoke_action_autopilot = false;
     let mut smoke_voxel_autopilot = false;
     let mut smoke_museum_autopilot = false;
+    let mut smoke_garage = false;
+    let mut smoke_garage_cycle = false;
+    let mut smoke_flow = false;
 
     if let Some(mf) = manifest {
         if let Some(p) = &mf.profile {
@@ -4040,6 +4319,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         drivers = mf.drivers;
         cars = mf.cars;
         default_car = mf.default_car;
+        garage = mf.garage;
         projectile = mf.projectile;
         audio = mf.audio;
     }
@@ -4087,6 +4367,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
                 game_choice = parse_game_choice(val)?;
+            }
+            "--garage" => {
+                force_garage = true;
             }
             "--stage" => {
                 i += 1;
@@ -4156,6 +4439,15 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--smoke-museum-autopilot" => {
                 smoke_museum_autopilot = true;
             }
+            "--smoke-garage" => {
+                smoke_garage = true;
+            }
+            "--smoke-garage-cycle" => {
+                smoke_garage_cycle = true;
+            }
+            "--smoke-flow" => {
+                smoke_flow = true;
+            }
             _ => return Err(format!("unknown option `{flag}`\n{usage}")),
         }
         i += 1;
@@ -4173,6 +4465,16 @@ fn parse_args() -> Result<LaunchConfig, String> {
         }
     }
 
+    let start_in_garage = should_start_in_garage(
+        garage.is_some(),
+        !cars.is_empty(),
+        force_garage,
+        stage_arg.is_some(),
+        smoke_frames,
+        smoke_rally_drive || smoke_rally_autopilot,
+        smoke_garage || smoke_garage_cycle || smoke_flow,
+    )?;
+
     if let Some(raw_stage) = &stage_arg {
         active_stage = parse_stage_index(&stages, raw_stage)?;
     }
@@ -4189,6 +4491,16 @@ fn parse_args() -> Result<LaunchConfig, String> {
         voxel = stage.voxel.clone();
         museum = stage.museum.clone();
     }
+    if start_in_garage {
+        if let Some(g) = &garage {
+            let root = manifest_root
+                .clone()
+                .or_else(|| project.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| project.clone());
+            manifest_root = Some(root.clone());
+            project = root.join(&g.project);
+        }
+    }
 
     let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
         BackendKind::Ac
@@ -4203,7 +4515,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "AGE 3D Live Window".to_owned()
         }
     });
-    let title = if let Some(stage) = stages.get(active_stage) {
+    let title = if start_in_garage {
+        format!("{base_title} — Garage Showroom")
+    } else if let Some(stage) = stages.get(active_stage) {
         format!("{base_title} — {} ({})", stage.name, stage.difficulty)
     } else {
         base_title
@@ -4260,6 +4574,8 @@ fn parse_args() -> Result<LaunchConfig, String> {
         drivers,
         cars,
         selected_car,
+        garage,
+        start_in_garage,
         active_stage,
         steer_sens,
         seed: resolved_seed,
@@ -4276,6 +4592,9 @@ fn parse_args() -> Result<LaunchConfig, String> {
         smoke_action_autopilot,
         smoke_voxel_autopilot,
         smoke_museum_autopilot,
+        smoke_garage,
+        smoke_garage_cycle,
+        smoke_flow,
     })
 }
 
@@ -4291,13 +4610,26 @@ fn mount_session(
     cfg: &LaunchConfig,
     runtime: &mut SurfaceRuntime,
 ) -> Result<(ActiveSession, TempDirGuard), String> {
-    let mut modules = load_modules(&cfg.project)?;
+    let overrides = if cfg.start_in_garage {
+        std::collections::BTreeMap::new()
+    } else {
+        build_rally_resource_overrides(cfg)?
+    };
+    mount_session_with_overrides(cfg, &cfg.project, overrides, runtime)
+}
+
+fn mount_session_with_overrides(
+    cfg: &LaunchConfig,
+    project: &Path,
+    overrides: std::collections::BTreeMap<String, String>,
+    runtime: &mut SurfaceRuntime,
+) -> Result<(ActiveSession, TempDirGuard), String> {
+    let mut modules = load_modules(project)?;
     let tex_root = cfg
         .manifest_root
         .clone()
-        .or_else(|| resolve_tex_root(&cfg.project, cfg.profile));
-    let overrides = build_rally_resource_overrides(cfg)?;
-    let overlay_root = tex_root.as_deref().unwrap_or(&cfg.project);
+        .or_else(|| resolve_tex_root(project, cfg.profile));
+    let overlay_root = tex_root.as_deref().unwrap_or(project);
     overlay::apply_resource_overlay(&mut modules, &overrides, overlay_root)?;
     let pixels = [cfg.width as f32, cfg.height as f32];
     let vp = default_instancing_view_proj(pixels[0] / pixels[1]);
@@ -4311,7 +4643,7 @@ fn mount_session(
 
     let session = match cfg.profile {
         SceneProfile::Wave3 => {
-            let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
+            let tex_root = tex_root.unwrap_or_else(|| project.to_path_buf());
             #[cfg(windows)]
             if cfg.backend != BackendKind::Av {
                 let prebuilt_dir = match cfg.backend {
@@ -4371,7 +4703,7 @@ fn mount_session(
         | SceneProfile::Effects
         | SceneProfile::InteractionCamera
         | SceneProfile::Wave2 => {
-            let tex_root = tex_root.unwrap_or_else(|| cfg.project.clone());
+            let tex_root = tex_root.unwrap_or_else(|| project.to_path_buf());
             #[cfg(windows)]
             if cfg.backend != BackendKind::Av {
                 let prebuilt_dir = match cfg.backend {
@@ -4686,6 +5018,24 @@ fn collect_fingerprint_assets(dir: &Path, out: &mut Vec<(String, u64, u128)>) {
     }
 }
 
+/// Applies studio shadow + PMREM IBL reflections when running the Garage Showroom scene.
+fn apply_garage_visuals(session: &mut ActiveSession, hud: &HudState) {
+    if let (ActiveSession::Lighting(scene), true) = (session, hud.is_garage()) {
+        if let Ok(shadow) = DirectionalShadowDef::admit(Vec3::new(0.0, 0.4, 0.0), 8.5, 0.0012, 0.78)
+        {
+            scene.set_directional_shadow(Some(shadow));
+        }
+        scene.set_pmrem_ibl(true);
+    }
+}
+
+/// Pushes initial active car + parked offstage car transforms before the first rendered frame.
+fn step_garage_initial(session: &mut ActiveSession, hud: &mut HudState) {
+    if let (ActiveSession::Lighting(scene), Some(garage)) = (session, hud.garage_mut()) {
+        garage.step_turntable(0.0, scene);
+    }
+}
+
 /// Applies AAA rendering settings (shadows, PMREM IBL, weathering, bilateral SSAO + FXAA + grading) when running FPS mode.
 fn apply_fps_aaa_visuals(session: &mut ActiveSession, hud: &HudState) {
     if let (ActiveSession::Lighting(scene), Some(fps)) = (session, hud.fps()) {
@@ -4707,19 +5057,452 @@ fn start_rally_grid(
     }
 }
 
+fn derived_out_path(out_path: &Path, suffix: &str) -> PathBuf {
+    let stem = out_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("smoke");
+    let ext = out_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png");
+    out_path.with_file_name(format!("{stem}-{suffix}.{ext}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_composite_png(
+    runtime: &mut SurfaceRuntime,
+    session: &ActiveSession,
+    iced: &mut IcedSurface,
+    hud: &mut HudState,
+    blit: &FullScreenBlit,
+    hud_quad: &PortalQuadPipeline,
+    composite: &OffscreenTarget,
+    w: u32,
+    h: u32,
+    out_path: &Path,
+) -> Result<String, String> {
+    runtime
+        .frame(None, &Default::default())
+        .map_err(|error| error.to_string())?;
+    let _ = iced.frame(hud, &[], iced_wgpu::core::mouse::Cursor::Unavailable);
+    let surface_id = session.surface();
+    let gpu_ref = runtime.gpu();
+    let scene_view = runtime
+        .slot(surface_id)
+        .ok_or("age-3d-window.smoke: missing 3D surface slot")?
+        .target
+        .view();
+    let hud_view = iced.content();
+    composite_scene_and_hud(
+        gpu_ref,
+        blit,
+        hud_quad,
+        composite.view(),
+        scene_view,
+        hud_view,
+        w as f32,
+        h as f32,
+        "age-3d-window smoke composite",
+    );
+    let (png_bytes, _) = capture_png(gpu_ref, composite).map_err(|error| error.to_string())?;
+    let sha256 = sha256_hex(&png_bytes);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+    }
+    fs::write(out_path, &png_bytes).map_err(|e| format!("{}: {e}", out_path.display()))?;
+    Ok(sha256)
+}
+
+fn step_garage_smoke_frames(
+    session: &mut ActiveSession,
+    hud: &mut HudState,
+    runtime: &mut SurfaceRuntime,
+    frames: u32,
+    dt: f32,
+) -> Result<(), String> {
+    for _ in 0..frames {
+        if let ActiveSession::Lighting(scene) = session {
+            if let Some(garage) = hud.garage_mut() {
+                garage.step_turntable(dt, scene);
+            }
+            scene.step_camera(runtime, dt, CameraControlInput::default())?;
+        } else {
+            session.step(runtime, dt)?;
+        }
+        hud.advance_timers(dt, session, runtime);
+    }
+    Ok(())
+}
+
+fn run_smoke_garage_cycle(cfg: &LaunchConfig, frames: u32, out_path: &Path) -> Result<(), String> {
+    let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
+    let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
+    let (mut session, _guard) = mount_session(cfg, &mut runtime)?;
+    let (w, h) = (cfg.width, cfg.height);
+    let mut hud = HudState::new(build_hud_kind(cfg), session.backend());
+    apply_garage_visuals(&mut session, &mut hud);
+    step_garage_initial(&mut session, &mut hud);
+
+    let mut iced = IcedSurface::new(runtime.gpu(), Size::new(w as f32, h as f32), 1.0)
+        .map_err(|error| error.to_string())?;
+    let composite = OffscreenTarget::new_sampled(runtime.gpu(), w, h)
+        .map_err(|error| error.to_string())?;
+    let blit = FullScreenBlit::new(runtime.gpu().device(), OffscreenTarget::FORMAT);
+    let hud_quad = PortalQuadPipeline::new(runtime.gpu().device(), OffscreenTarget::FORMAT);
+    let dt = 1.0f32 / 60.0;
+    let loop_start = Instant::now();
+    let mut total_frames = 0u32;
+
+    // Rotation verification on car 0 across 45 frames (~0.75s turntable rotation).
+    step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, 5, dt)?;
+    total_frames += 5;
+    let rot0_hash = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        &derived_out_path(out_path, "rot0"),
+    )?;
+    step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, 45, dt)?;
+    total_frames += 45;
+    let rot1_hash = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        &derived_out_path(out_path, "rot1"),
+    )?;
+
+    let cars_len = hud.garage().map_or(0, |g| g.cars.len());
+    let settle_frames = frames.max(25);
+    let mut cycle_cars = Vec::with_capacity(cars_len);
+    let mut cycle_hashes = Vec::with_capacity(cars_len);
+
+    for idx in 0..cars_len {
+        let car_id = if let Some(garage) = hud.garage_mut() {
+            garage.select_car_index(idx);
+            garage.cars[idx].id.clone()
+        } else {
+            break;
+        };
+        step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, settle_frames, dt)?;
+        total_frames += settle_frames;
+        let car_png = derived_out_path(out_path, &car_id);
+        let sha = capture_composite_png(
+            &mut runtime,
+            &session,
+            &mut iced,
+            &mut hud,
+            &blit,
+            &hud_quad,
+            &composite,
+            w,
+            h,
+            &car_png,
+        )?;
+        cycle_cars.push(car_id);
+        cycle_hashes.push(sha);
+    }
+    let final_sha = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        out_path,
+    )?;
+    let avg_frame_ms = loop_start.elapsed().as_secs_f64() * 1000.0 / f64::from(total_frames.max(1));
+    let stats = runtime.last_scene_stats(session.surface()).unwrap_or_default();
+    let backend = session.backend();
+    let garage_car = hud
+        .garage()
+        .and_then(|g| g.selected_car())
+        .map(|c| c.id.clone());
+    session.close(&mut runtime)?;
+
+    let report = serde_json::json!({
+        "width": w,
+        "height": h,
+        "frames": total_frames,
+        "avg_frame_ms": avg_frame_ms,
+        "draw_calls": stats.draw_calls,
+        "instances": stats.instances,
+        "backend": backend,
+        "hud_kind": "garage",
+        "hud_active": true,
+        "flow_state": "garage",
+        "garage_car": garage_car,
+        "garage_cars_count": cars_len,
+        "garage_cycle_cars": cycle_cars,
+        "garage_cycle_hashes": cycle_hashes,
+        "garage_rot0_sha256": rot0_hash,
+        "garage_rot1_sha256": rot1_hash,
+        "garage_rotation_changed": rot0_hash != rot1_hash,
+        "sha256": final_sha,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+fn run_smoke_flow(cfg: &LaunchConfig, frames: u32, out_path: &Path) -> Result<(), String> {
+    let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
+    let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
+    let (mut session, mut _guard) = mount_session(cfg, &mut runtime)?;
+    let (w, h) = (cfg.width, cfg.height);
+    let mut hud = HudState::new(build_hud_kind(cfg), session.backend());
+    apply_garage_visuals(&mut session, &mut hud);
+    step_garage_initial(&mut session, &mut hud);
+
+    let mut iced = IcedSurface::new(runtime.gpu(), Size::new(w as f32, h as f32), 1.0)
+        .map_err(|error| error.to_string())?;
+    let composite = OffscreenTarget::new_sampled(runtime.gpu(), w, h)
+        .map_err(|error| error.to_string())?;
+    let blit = FullScreenBlit::new(runtime.gpu().device(), OffscreenTarget::FORMAT);
+    let hud_quad = PortalQuadPipeline::new(runtime.gpu().device(), OffscreenTarget::FORMAT);
+    let dt = 1.0f32 / 60.0;
+    let loop_start = Instant::now();
+    let mut total_frames = 0u32;
+
+    // 1. Garage: step, cycle next car, settle > 0.35s, capture garage PNG.
+    step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, 15, dt)?;
+    total_frames += 15;
+    if let Some(garage) = hud.garage_mut() {
+        garage.next_car();
+    }
+    step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, 25, dt)?;
+    total_frames += 25;
+    let _ = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        &derived_out_path(out_path, "garage"),
+    )?;
+
+    // 2. TrackSelect: open overlay, pick next stage (Azure Canyon) + next difficulty, capture PNG.
+    let (selected_car, stage_idx, difficulty, steer_sens) = {
+        let Some(garage) = hud.garage_mut() else {
+            return Err("--smoke-flow requires garage state".into());
+        };
+        garage.open_track_select();
+        garage.next_stage();
+        garage.next_difficulty();
+        (
+            garage.selected_car().map(|c| c.id.clone()),
+            garage.selected_stage_idx,
+            garage.difficulty,
+            garage.steer_sens,
+        )
+    };
+    step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, 5, dt)?;
+    total_frames += 5;
+    let _ = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        &derived_out_path(out_path, "track-select"),
+    )?;
+
+    // 3. Transition to Racing on selected stage + car.
+    session.close(&mut runtime)?;
+    let root = cfg
+        .manifest_root
+        .clone()
+        .unwrap_or_else(|| cfg.project.clone());
+    let stage = cfg
+        .stages
+        .get(stage_idx)
+        .ok_or("no stages configured for --smoke-flow")?;
+    let mut race_cfg = LaunchConfig {
+        project: root.join(&stage.project),
+        manifest_root: Some(root.clone()),
+        profile: cfg.profile,
+        backend: cfg.backend,
+        ac_load: None,
+        a2r_load: None,
+        width: cfg.width,
+        height: cfg.height,
+        title: cfg.title.clone(),
+        game_mode: false,
+        hud_choice: HudChoice::Rally,
+        rally: stage.rally.clone(),
+        fps: None,
+        action: None,
+        voxel: None,
+        museum: None,
+        stages: cfg.stages.clone(),
+        drivers: cfg.drivers.clone(),
+        cars: cfg.cars.clone(),
+        selected_car: selected_car.clone(),
+        garage: cfg.garage.clone(),
+        start_in_garage: false,
+        active_stage: stage_idx,
+        steer_sens,
+        seed: cfg.seed,
+        grid_slot: cfg.grid_slot,
+        difficulty,
+        projectile: None,
+        audio: None,
+        smoke_frames: None,
+        smoke_out: None,
+        smoke_hit: false,
+        smoke_rally_drive: false,
+        smoke_rally_autopilot: false,
+        smoke_fps_autopilot: false,
+        smoke_action_autopilot: false,
+        smoke_voxel_autopilot: false,
+        smoke_museum_autopilot: false,
+        smoke_garage: false,
+        smoke_garage_cycle: false,
+        smoke_flow: false,
+    };
+    let (race_session, race_guard) = mount_session(&race_cfg, &mut runtime)?;
+    session = race_session;
+    _guard = race_guard;
+    hud = HudState::new(build_hud_kind(&race_cfg), session.backend());
+    apply_rally_handling(&mut session, &hud);
+    start_rally_grid(&mut session, &mut hud, &mut runtime);
+    if let Some(rally) = hud.rally_mut() {
+        rally.countdown_timer = 0.10;
+    }
+    let mut smoke_audio: Option<SceneAudio> = None;
+    let drive_frames = frames.max(30);
+    for _ in 0..drive_frames {
+        let physics_in = hud.rally_prepare_input(dt, 1.0, 0.0, false, false, false, &mut smoke_audio);
+        if let ActiveSession::Lighting(scene) = &mut session {
+            hud.rally_step_rivals(dt, scene);
+            scene.step_physics_input(&mut runtime, dt, CameraControlInput::default(), physics_in)?;
+            hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
+        }
+        hud.advance_timers(dt, &mut session, &mut runtime);
+    }
+    total_frames += drive_frames;
+    let rally_car = hud.rally().and_then(|r| r.car_id.clone());
+    let rally_stage = hud.rally().map(|r| r.stage_name.clone()).unwrap_or_default();
+    let _ = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        &derived_out_path(out_path, "racing"),
+    )?;
+
+    // 4. Transition back from Racing to Garage preserving selection.
+    session.close(&mut runtime)?;
+    let garage_rel = cfg
+        .garage
+        .as_ref()
+        .map_or("garage", |g| g.project.as_str());
+    race_cfg.project = root.join(garage_rel);
+    race_cfg.start_in_garage = true;
+    let (back_session, back_guard) = mount_session(&race_cfg, &mut runtime)?;
+    session = back_session;
+    _guard = back_guard;
+    hud = HudState::new(build_hud_kind(&race_cfg), session.backend());
+    apply_garage_visuals(&mut session, &mut hud);
+    step_garage_initial(&mut session, &mut hud);
+    step_garage_smoke_frames(&mut session, &mut hud, &mut runtime, 15, dt)?;
+    total_frames += 15;
+    let final_sha = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
+        &blit,
+        &hud_quad,
+        &composite,
+        w,
+        h,
+        out_path,
+    )?;
+    let avg_frame_ms = loop_start.elapsed().as_secs_f64() * 1000.0 / f64::from(total_frames.max(1));
+    let stats = runtime.last_scene_stats(session.surface()).unwrap_or_default();
+    let backend = session.backend();
+    let final_car = hud
+        .garage()
+        .and_then(|g| g.selected_car())
+        .map(|c| c.id.clone());
+    session.close(&mut runtime)?;
+
+    let report = serde_json::json!({
+        "width": w,
+        "height": h,
+        "frames": total_frames,
+        "avg_frame_ms": avg_frame_ms,
+        "draw_calls": stats.draw_calls,
+        "instances": stats.instances,
+        "backend": backend,
+        "hud_kind": "garage",
+        "hud_active": true,
+        "flow_state": "garage",
+        "flow_transitions": ["garage", "track_select", "racing", "garage"],
+        "garage_car": final_car,
+        "rally_car": rally_car,
+        "rally_stage": rally_stage,
+        "rally_difficulty": difficulty.as_str(),
+        "sha256": final_sha,
+    });
+    println!("{report}");
+    Ok(())
+}
+
 fn run_smoke(
     cfg: &LaunchConfig,
     frames: u32,
     out_path: &Path,
 ) -> Result<(), String> {
+    if cfg.smoke_garage_cycle {
+        return run_smoke_garage_cycle(cfg, frames, out_path);
+    }
+    if cfg.smoke_flow {
+        return run_smoke_flow(cfg, frames, out_path);
+    }
     let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
     let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
     let (mut session, _guard) = mount_session(cfg, &mut runtime)?;
 
     let (w, h) = (cfg.width, cfg.height);
     let mut hud = HudState::new(build_hud_kind(cfg), session.backend());
+    if cfg.smoke_garage && !hud.is_garage() {
+        return Err("--smoke-garage requires garage mode".into());
+    }
     apply_rally_handling(&mut session, &hud);
     apply_fps_aaa_visuals(&mut session, &hud);
+    apply_garage_visuals(&mut session, &hud);
+    step_garage_initial(&mut session, &mut hud);
     start_rally_grid(&mut session, &mut hud, &mut runtime);
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
@@ -5143,15 +5926,26 @@ fn run_smoke(
                     hud.toast = Some(("ASTEROID IMPACT! -1 LIFE".to_owned(), 1.4));
                 }
             }
-            if hud.is_rally() {
+            if hud.is_garage() {
                 if let ActiveSession::Lighting(scene) = &mut session {
-                    hud.rally_step_rivals(dt, scene);
+                    if let Some(garage) = hud.garage_mut() {
+                        garage.step_turntable(dt, scene);
+                    }
+                    scene.step_camera(&mut runtime, dt, CameraControlInput::default())?;
+                } else {
+                    session.step(&mut runtime, dt)?;
                 }
-            }
-            if supports_smooth_steer {
-                session.step_with_messages(&mut runtime, &["PhysicsStep"], dt)?;
             } else {
-                session.step(&mut runtime, dt)?;
+                if hud.is_rally() {
+                    if let ActiveSession::Lighting(scene) = &mut session {
+                        hud.rally_step_rivals(dt, scene);
+                    }
+                }
+                if supports_smooth_steer {
+                    session.step_with_messages(&mut runtime, &["PhysicsStep"], dt)?;
+                } else {
+                    session.step(&mut runtime, dt)?;
+                }
             }
             if hud.is_rally() {
                 if let ActiveSession::Lighting(scene) = &mut session {
@@ -5183,37 +5977,21 @@ fn run_smoke(
     }
     let avg_frame_ms = loop_start.elapsed().as_secs_f64() * 1000.0 / f64::from(executed_frames.max(1));
 
-    let surface_id = session.surface();
-    let stats = runtime.last_scene_stats(surface_id).unwrap_or_default();
+    let stats = runtime.last_scene_stats(session.surface()).unwrap_or_default();
     let mesh_uploads = session.mesh_uploads();
     let backend = session.backend();
-    let gpu_ref = runtime.gpu();
-    let scene_view = runtime
-        .slot(surface_id)
-        .ok_or("age-3d-window.smoke: missing 3D surface slot")?
-        .target
-        .view();
-    let hud_view = iced.content();
-    composite_scene_and_hud(
-        gpu_ref,
+    let sha256 = capture_composite_png(
+        &mut runtime,
+        &session,
+        &mut iced,
+        &mut hud,
         &blit,
         &hud_quad,
-        composite.view(),
-        scene_view,
-        hud_view,
-        w as f32,
-        h as f32,
-        "age-3d-window smoke composite",
-    );
-
-    let (png_bytes, _) = capture_png(gpu_ref, &composite).map_err(|error| error.to_string())?;
-    let sha256 = sha256_hex(&png_bytes);
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-    }
-    fs::write(out_path, &png_bytes).map_err(|e| format!("{}: {e}", out_path.display()))?;
+        &composite,
+        w,
+        h,
+        out_path,
+    )?;
     session.close(&mut runtime)?;
 
     let mut report = serde_json::json!({
@@ -5230,6 +6008,14 @@ fn run_smoke(
         "hud_active": true,
         "sha256": sha256,
     });
+    if let Some(garage) = hud.garage() {
+        report["flow_state"] = garage.flow.as_str().into();
+        if let Some(car) = garage.selected_car() {
+            report["garage_car"] = car.id.clone().into();
+        }
+        report["garage_angle"] = garage.turntable_angle.into();
+        report["garage_cars_count"] = garage.cars.len().into();
+    }
     if let Some(rally) = hud.rally() {
         report["rally_stage"] = rally.stage_name.clone().into();
         report["rally_speed"] = rally.speed_kmh.into();
@@ -5367,6 +6153,8 @@ fn run() -> Result<(), String> {
     let mut hud = HudState::new(build_hud_kind(&cfg), session.backend());
     apply_rally_handling(&mut session, &hud);
     apply_fps_aaa_visuals(&mut session, &hud);
+    apply_garage_visuals(&mut session, &hud);
+    step_garage_initial(&mut session, &mut hud);
     start_rally_grid(&mut session, &mut hud, &mut runtime);
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
@@ -5703,7 +6491,7 @@ mod interaction_tests {
             model: format!("assets/cars/{id}.glb"),
             wheel: format!("assets/cars/{id}-wheel.glb"),
             color: [0.5, 0.5, 0.5],
-            stats: serde_json::json!({}),
+            stats: race::CarStats::default(),
             ratings: race::CarRatings::default(),
             handling: None,
             audio: race::CarAudioSpec {
@@ -5761,6 +6549,8 @@ mod interaction_tests {
             drivers: Vec::new(),
             cars,
             selected_car: Some(selected.to_owned()),
+            garage: None,
+            start_in_garage: false,
             active_stage: 0,
             steer_sens: SteeringSensitivity::Medium,
             seed,
@@ -5777,6 +6567,9 @@ mod interaction_tests {
             smoke_action_autopilot: false,
             smoke_voxel_autopilot: false,
             smoke_museum_autopilot: false,
+            smoke_garage: false,
+            smoke_garage_cycle: false,
+            smoke_flow: false,
         };
         let overrides = build_rally_resource_overrides(&cfg).unwrap();
         assert_eq!(overrides["racer"], "assets/cars/laferrari.glb");
@@ -5791,5 +6584,34 @@ mod interaction_tests {
                 format!("assets/cars/{rid}-wheel.glb")
             );
         }
+    }
+
+    #[test]
+    fn garage_entry_rule_preserves_direct_stage_and_smoke_flags() {
+        assert_eq!(
+            should_start_in_garage(true, true, false, false, None, false, false).unwrap(),
+            true
+        );
+        assert_eq!(
+            should_start_in_garage(true, true, true, true, None, false, false).unwrap(),
+            true
+        );
+        assert_eq!(
+            should_start_in_garage(true, true, false, true, None, false, false).unwrap(),
+            false
+        );
+        assert_eq!(
+            should_start_in_garage(true, true, false, false, Some(30), true, false).unwrap(),
+            false
+        );
+        assert_eq!(
+            should_start_in_garage(true, true, false, false, Some(20), false, false).unwrap(),
+            false
+        );
+        assert_eq!(
+            should_start_in_garage(true, true, false, false, Some(20), false, true).unwrap(),
+            true
+        );
+        assert!(should_start_in_garage(false, true, true, false, None, false, false).is_err());
     }
 }
