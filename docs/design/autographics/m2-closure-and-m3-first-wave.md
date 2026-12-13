@@ -10,7 +10,7 @@ AG020是目录更名维护任务，不增加M2功能，不是M2完成前置。AG
 
 实际源码还显示：driver `src/node_mixed.rs::parse_mixed_artifact`拒绝非root；`enqueue_region_click`按区域名和实例0派发；`node_mixed_host.rs::MixedHost`持固定s2d/s3d，`absorb/refresh_mounts`依赖REGION2/REGION3及固定layout key，尚非任意作者区域/组件实例驱动的公共装配；这些是静态观察，本轮未跑新反例。不能由旧夹具绿推导改名/重复实例/挂卸已支持。
 
-新增[UI054](../../plans/054-age-mixed-regions-components-and-lifecycle.md)补M2真实缺口：metadata驱动区域装配、普通use组件实例、条件挂卸/代次、布局输入/原生证据，保现有profile和旧源身份；完整最小链先证后实现，并在独立final对新候选及复用048/049必需能力重新核验，不倒签旧记录。尚未实施的[AG021 r2](../../../../ag-examples/docs/plans/021-age-mixed-ui-2d-3d-application.md)增加054前置，G-M01..09/AC与原预算分母保持，不能以缩样例绕过缺口。
+新增[UI054](../../plans/054-age-mixed-regions-components-and-lifecycle.md)补M2真实缺口：metadata驱动区域装配、普通use组件实例、条件挂卸/代次、布局输入/原生证据，保现有profile和旧源身份；完整最小链先证后实现，并在独立final对新候选及复用048/049必需能力重新核验，不倒签旧记录。尚未实施的[AG021 r2](../../../../age-examples/docs/plans/archived/021-age-mixed-ui-2d-3d-application.md)增加054前置，G-M01..09/AC与原预算分母保持，不能以缩样例绕过缺口。
 
 M2剩余还有原生编辑OS20/34、旧runner/历史来源与批门等具名边界，沿019 canonical保留。AG021 T-06逐条说明“当前必需”“可证等价复用”“历史保留/另owner”的证据和依据；缺少必需证据不称完成，不自动批准豁免。M1标签映射等历史身份不得重打或改SHA来造关闭。AG021实际交付且全部必需门齐后可收M2，不需等国风游戏、three.js扩展或M4。020在此后的既定维护窗口另行实施。
 
@@ -24,7 +24,7 @@ M2剩余还有原生编辑OS20/34、旧runner/历史来源与批门等具名边�
 |---|---|---|
 | UI054 | M2混合区域组件/寿命/原生接线补齐，独立核验实际候选 | 先完整链先证，不扩完整生产UI/Schema；AG021正式消费等其交付 |
 | [UI055](../../plans/archived/055-age-m3-topdown2d-feasibility-and-capacity.md) | 已交付有界研究：通用对象无地面最小链 bounded-go；完整铺地图元与角色35-credit组合 no-go | [实际边界与AG022输入](../../specs/auto-graphics/topdown2d-feasibility.md)；不认领M3产品能力 |
-| [AG022](../../../../ag-examples/docs/plans/022-age-m3-farming-slice-and-threejs-inventory.md) | 国风种田首个可玩切片合同/素材许可与2DHD选项；固定three.js目录逐项差距/owner/依赖/首批候选 | 只读引擎；可独立盘点，最终容量建议消费055结果，不制造游戏实现/三维效果或另取一串ID |
+| [AG022](../../../../age-examples/docs/plans/archived/022-age-m3-farming-slice-and-threejs-inventory.md) | 国风种田首个可玩切片合同/素材许可与2DHD选项；固定three.js目录逐项差距/owner/依赖/首批候选 | 只读引擎；可独立盘点，最终容量建议消费055结果，不制造游戏实现/三维效果或另取一串ID |
 
 UI取号时主.next-id仍050，但主archive已有050/051，注册UI052树里有本仓052/053在途合同；本轮排除外仓OS同号，独占锁下核主/归档/各注册树本地号后取054/055，next056。AG取022，next023。不覆盖052/053或替其簿记。
 

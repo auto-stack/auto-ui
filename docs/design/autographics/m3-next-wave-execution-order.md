@@ -11,11 +11,11 @@ AGE M1由AG026完成11/11并签三仓v0.6-AGE-M1，DEBT-001/002已闭。UI055交
 | 合同 | 当前状态 | 职责与最小交接 |
 |---|---|---|
 | [UI058](../../plans/058-age-topdown2d-queries-and-sprites.md) | drafting r3，0/10 | 原Player+两障碍+双Target、query/sprite同Tick/原费用，加可见非阻挡地面；T-02中立机制先行，最终作者链等981所需A正式切片 |
-| [AG023](../../../../ag-examples/docs/plans/023-age-m3-topdown2d-example.md) | drafting r3，0/10 | 教学小例与源码双端冷包，不扩完整种田；实现等UI058与981所需A正式来源 |
-| [AG029](../../../../ag-examples/docs/plans/029-age-farming-first-playable-slice.md) | drafting r1，0/10 | 纯2D国风小院/两田种收/暂停/最小存档/原创许可和最终同源AV/A2R包；存档公共接口归973，不在内容复制引擎 |
+| [AG023](../../../../age-examples/docs/plans/archived/023-age-m3-topdown2d-example.md) | drafting r3，0/10 | 教学小例与源码双端冷包，不扩完整种田；实现等UI058与981所需A正式来源 |
+| [AG029](../../../../age-examples/docs/plans/archived/029-age-farming-first-playable-slice.md) | drafting r1，0/10 | 纯2D国风小院/两田种收/暂停/最小存档/原创许可和最终同源AV/A2R包；存档公共接口归973，不在内容复制引擎 |
 | [UI080](../../plans/080-age-node3d-directional-light-and-shadow.md) | drafting r1，0/10 | 正式Node单方向光、硬阴影、六项typed公共能力/资源；复用059，非新研究 |
-| [AG030](../../../../ag-examples/docs/plans/030-age-directional-light-content-and-oracles.md) | drafting r1，0/10 | 原创平面/立方体、六项独立Lambert/遮挡/ROI、双端冷包，partial映射不冒621整项 |
-| [AG031](../../../../ag-examples/docs/plans/031-age-m2-joint-acceptance-and-signoff.md) | drafting r1，0/10 | E/G2/G3/F+真实OS+增强混合实际运行、独立review与落地签章，不重复各线实现 |
+| [AG030](../../../../age-examples/docs/plans/archived/030-age-directional-light-content-and-oracles.md) | drafting r1，0/10 | 原创平面/立方体、六项独立Lambert/遮挡/ROI、双端冷包，partial映射不冒621整项 |
+| [AG031](../../../../age-examples/docs/plans/archived/031-age-m2-joint-acceptance-and-signoff.md) | drafting r1，0/10 | E/G2/G3/F+真实OS+增强混合实际运行、独立review与落地签章，不重复各线实现 |
 
 ## 执行顺序与并行
 

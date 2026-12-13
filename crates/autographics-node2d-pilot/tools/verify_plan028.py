@@ -66,19 +66,19 @@ DRIVER_API_PINS = {
 }
 GALLERY_BASELINE = [
     (
-        os.path.join("D:/autostack/ag-examples", "checks/g11/gallery_runtime.rs"),
+        os.path.join("D:/autostack/age-examples", "checks/g11/gallery_runtime.rs"),
         "fae22bd4cdc2e3071e7c35004d75b4976b8a5bc158715be7b914993fecc9f90f",
     ),
     (
-        os.path.join("D:/autostack/ag-examples", "examples/g11-runtime-objects/3d/main.at"),
+        os.path.join("D:/autostack/age-examples", "examples/g11-runtime-objects/3d/main.at"),
         "83a210e0802255db93fed64e4b966c690153297a4bdffd5b65520b73df52f75d",
     ),
     (
-        os.path.join("D:/autostack/ag-examples", "examples/g11-runtime-objects/3d/main-alt.at"),
+        os.path.join("D:/autostack/age-examples", "examples/g11-runtime-objects/3d/main-alt.at"),
         "e5ea5c4cec89554028bfca677b71b06ed246ccfc561c8c3a1adfacfed1f3abc3",
     ),
     (
-        os.path.join("D:/autostack/ag-examples", "examples/g11-runtime-objects/3d/scene.agscene"),
+        os.path.join("D:/autostack/age-examples", "examples/g11-runtime-objects/3d/scene.agscene"),
         "a397079839ffc5d621be30d0a8d7c2a685d82e94fa2943340ad87242b02776fa",
     ),
 ]

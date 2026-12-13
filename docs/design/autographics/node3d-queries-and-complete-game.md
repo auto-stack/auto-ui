@@ -16,8 +16,8 @@
 | 责任线 | 合同 | 可独立准备/实现范围 | 完整接线硬门 |
 |---|---|---|---|
 | auto-ui引擎 | [UI039](../../plans/archived/039-autographics-node3d-queries-and-mixed-markers.md) | 已交付021/024/030之上，三维segment/sweep typed查询、动态group、有限3D＋2D诊断层；不等035 | T-02最多两机制全链先证，准确profile/refs/收费和旧档边界冻结后T-03实现 |
-| ag-examples完整游戏 | [AG016](../../../../ag-examples/docs/plans/016-autographics-complete-3d-platformer.md) | T-01/02原G3八项/资源许可/模块草图/oracle/预算/包准备 | T-03等035实际交付/独立final/Spec/工具及相关034证据核；不等039/AG017 |
-| ag-examples Demo | [AG017](../../../../ag-examples/docs/plans/017-autographics-gallery-node3d-queries.md) | T-01原G05三变体/九义务/GLB/2d冻结/包与政策准备 | T-02等039实际交付/独立final/Spec/工具；不等035/AG016 |
+| ag-examples完整游戏 | [AG016](../../../../age-examples/docs/plans/archived/016-autographics-complete-3d-platformer.md) | T-01/02原G3八项/资源许可/模块草图/oracle/预算/包准备 | T-03等035实际交付/独立final/Spec/工具及相关034证据核；不等039/AG017 |
+| ag-examples Demo | [AG017](../../../../age-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md) | T-01原G05三变体/九义务/GLB/2d冻结/包与政策准备 | T-02等039实际交付/独立final/Spec/工具；不等035/AG016 |
 
 035继续由原owner实施，039可独立成为下一引擎能力；两者在parser/load/translate/assembly交叠处短窗单写并核合入影响。AG016游戏与AG017示例互不整项等待，固定各自上游delivery，不追开发tip。各Plan每仓唯一树、独立target/材料scope；共享gallery/packager/锁注册短窗协调，GPU/窗口焦点/音频重型门机器单实例。并行准备不等于全链依赖已满足，当前不自动启动任何计划。
 
@@ -33,7 +33,7 @@
 
 ## 4. 完整G3与原预算
 
-正式内容见[AG016游戏设计](../../../../ag-examples/docs/design/g3-game-contract.md)，原G3-01..08/原坐标与输入来自auto-lang [样本矩阵](../../../../auto-lang/docs/design/autographics/m2-game-sample-matrix.md)。根＋Player＋三Coin＋Hazard＋Goal＋Boundary八状态Node；普通use与具名资源事件、局部model/msg/on，不靠业务字段名生成Rust行为。原三平台/三个不同币/危险/越界/缺币不能赢/胜败Enterfresh、相机相对运动与归一、接地单跳、原模型idle/walk/jump/朝向、jump/land/coin一次cue和n/3＋终局HUD同一程序齐验。
+正式内容见[AG016游戏设计](../../../../age-examples/docs/design/g3-game-contract.md)，原G3-01..08/原坐标与输入来自auto-lang [样本矩阵](../../../../auto-lang/docs/design/autographics/m2-game-sample-matrix.md)。根＋Player＋三Coin＋Hazard＋Goal＋Boundary八状态Node；普通use与具名资源事件、局部model/msg/on，不靠业务字段名生成Rust行为。原三平台/三个不同币/危险/越界/缺币不能赢/胜败Enterfresh、相机相对运动与归一、接地单跳、原模型idle/walk/jump/朝向、jump/land/coin一次cue和n/3＋终局HUD同一程序齐验。
 
 沿原32credits/物理写32/8slot/8pair/8状态Node/120base+8reserved128、deep/contact64/mesh512、raw8身份32MiB单件8MiB/CPU-GPU各64MiB、VM/source/time和音频/HUD/动画上限。035候选31/32只是上游先证，游戏仍实测完整最高分支；原地图不可达峰值独立容量夹具列明，不能移币/静音/停移动/拆玩法过预算。固定Kenney版本/原GLB纹理和四clip/原soundbank span/字体许可，不因同仓新游戏而升级AG014/其它Demo。
 

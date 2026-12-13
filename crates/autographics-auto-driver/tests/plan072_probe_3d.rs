@@ -6,7 +6,7 @@
 use autographics_auto_driver::authoring::{game_input, host::Host, storage::Storage};
 use std::time::Instant;
 
-const SCENE: &str = "D:/autostack/ag-examples/games/platformer-3d/generated/platformer/scene.agscene";
+const SCENE: &str = "D:/autostack/age-examples/games/platformer-3d/generated/platformer/scene.agscene";
 
 fn settle(h: &mut Host) -> Result<(), String> {
     let end = Instant::now() + std::time::Duration::from_secs(31);

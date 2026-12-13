@@ -12,10 +12,10 @@
 | [UI055俯视二维容量研究](../../plans/archived/055-age-m3-topdown2d-feasibility-and-capacity.md) | r1研究交付，独立final pass；归档/清理见同号收据 | [canonical结论](../../specs/auto-graphics/topdown2d-feasibility.md)：无地面原型bounded-go；铺地/角色组合no-go，供AG022消费 |
 | [UI058俯视控制/查询/精灵组合](../../plans/058-age-topdown2d-queries-and-sprites.md) | 本批drafting/r1/0-10，无树/实施 | T-01只读准备可先；T-02等055/AG022实际输入及M2必需门真实收口；先证不过或需提预算须replan |
 | [UI059三维方向光/阴影作者链研究](../../plans/archived/059-age-node3d-lighting-and-shadow-feasibility.md) | 已交付研究/r1/10-10；bounded-go，独立final pass | Auto动态标量→受检研究桥→GPU已证；正式Light能力另立约，非生产Host/原生输入 |
-| [AG020内容仓更名](../../../../ag-examples/docs/plans/020-age-examples-repository-rename.md) | drafting/r2/0-10，无实现树 | M2所有必需门实际收口后的维护窗口；不是功能门、不是058/059前置 |
-| [AG021混合UI/2D/3D综合应用](../../../../ag-examples/docs/plans/021-age-mixed-ui-2d-3d-application.md) | executing/r2/2-10，原owner已有ag-021唯一树，T-01/02完成记录；工作会话曾标等待/blocked | T-03等054实际交付/独立final/canonical及048/049复用必需面独立核验；保原G-M及M2-01..10/两游戏/22入口47变体 |
-| [AG022国风首切片/three.js盘点](../../../../ag-examples/docs/plans/022-age-m3-farming-slice-and-threejs-inventory.md) | drafting/r1/0-10，无ag-022树或研究结论 | T-01..05可独立准备，T-06等055实际研究交付（含no-go） |
-| [AG023俯视组合小例](../../../../ag-examples/docs/plans/023-age-m3-topdown2d-example.md) | 本批drafting/r1/0-10，无树/实施 | T-01/02准备可先；T-03等058实际交付/独立final/准确来源、AG022实际输入及M2收口 |
+| [AG020内容仓更名](../../../../age-examples/docs/plans/archived/020-age-examples-repository-rename.md) | drafting/r2/0-10，无实现树 | M2所有必需门实际收口后的维护窗口；不是功能门、不是058/059前置 |
+| [AG021混合UI/2D/3D综合应用](../../../../age-examples/docs/plans/archived/021-age-mixed-ui-2d-3d-application.md) | executing/r2/2-10，原owner已有ag-021唯一树，T-01/02完成记录；工作会话曾标等待/blocked | T-03等054实际交付/独立final/canonical及048/049复用必需面独立核验；保原G-M及M2-01..10/两游戏/22入口47变体 |
+| [AG022国风首切片/three.js盘点](../../../../age-examples/docs/plans/archived/022-age-m3-farming-slice-and-threejs-inventory.md) | drafting/r1/0-10，无ag-022树或研究结论 | T-01..05可独立准备，T-06等055实际研究交付（含no-go） |
+| [AG023俯视组合小例](../../../../age-examples/docs/plans/archived/023-age-m3-topdown2d-example.md) | 本批drafting/r1/0-10，无树/实施 | T-01/02准备可先；T-03等058实际交付/独立final/准确来源、AG022实际输入及M2收口 |
 
 ## 2. auto-ui已交付AGE合同（30份）
 
@@ -56,25 +56,25 @@
 
 | 合同 | 范围 | 交付提交/当前边界 |
 |---|---|---|
-| [AG001](../../../../ag-examples/docs/plans/archived/001-autographics-gallery-runtime-objects.md) | AutoGraphics Gallery G11对象触发与新局示例 | 已交付/归档 `cb4e23c`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG002](../../../../ag-examples/docs/plans/archived/002-autographics-gallery-sprites-and-frame-animation.md) | AutoGraphics Gallery G09精灵与帧动画 | 已交付/归档 `d1b4f9b`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG003](../../../../ag-examples/docs/plans/archived/003-autographics-gallery-textured-models.md) | AutoGraphics Gallery G10a纹理模型与UV | 已交付/归档 `4816807`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG004](../../../../ag-examples/docs/plans/archived/004-autographics-gallery-node-animation-and-facing.md) | AutoGraphics Gallery G10b节点动画与视觉朝向 | 已交付/归档 `a279797`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG005](../../../../ag-examples/docs/plans/archived/005-autographics-gallery-audio-actions.md) | AutoGraphics Gallery G12a动作与一次音效 | 已交付/归档 `5996d8f`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG006](../../../../ag-examples/docs/plans/archived/006-autographics-gallery-event-hud.md) | AutoGraphics Gallery G12b事件HUD与G12新Node作者路线 | 已交付/归档 `e574b58`；声学具名边界保留 |
-| [AG007](../../../../ag-examples/docs/plans/archived/007-autographics-gallery-g11-2d-node-migration.md) | AutoGraphics Gallery G11二维Node源码迁移 | 已交付/归档 `939f20c`；旧runner负报告具名待判，不默改来源 |
-| [AG008](../../../../ag-examples/docs/plans/archived/008-autographics-gallery-node2d-first-wave.md) | AutoGraphics Gallery二维新作者形式首波迁移 | 已交付/归档 `8a01a34`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG009](../../../../ag-examples/docs/plans/archived/009-autographics-gallery-node2d-queries.md) | AutoGraphics Gallery G05二维查询新Node作者迁移 | 已交付/归档 `062081d`；OS阶段pending按原记录 |
-| [AG010](../../../../ag-examples/docs/plans/archived/010-autographics-gallery-node2d-sprites-and-frame-animation.md) | AutoGraphics Gallery G09精灵与角色帧动画新Node作者迁移 | 已交付/归档 `8bfddca`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG011](../../../../ag-examples/docs/plans/archived/011-autographics-gallery-node3d-basics.md) | AutoGraphics Gallery G02与G03三维内容Node作者迁移 | 已交付/归档 `f35236dc`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG012](../../../../ag-examples/docs/plans/archived/012-autographics-gallery-node3d-character-and-cameras.md) | AutoGraphics Gallery G07与G08三维角色相机Node作者迁移 | 已交付/归档 `05f1b498`；原玩法/oracle/锁与许可、包边界按归档保持 |
-| [AG013](../../../../ag-examples/docs/plans/archived/013-autographics-gallery-g11-3d-node-migration.md) | AutoGraphics Gallery G11三维具名组件作者迁移 | 已交付/归档 `b48b304`；二维/三维原锁及旧runner持有保持 |
-| [AG014](../../../../ag-examples/docs/plans/archived/014-autographics-complete-2d-platformer.md) | AutoGraphics完整2D平台游戏 | 已交付/归档 `c141df8`；完整2D游戏已交，不计Gallery分母 |
-| [AG015](../../../../ag-examples/docs/plans/archived/015-autographics-gallery-g10-node-migration.md) | AutoGraphicsGalleryG10纹理动画双入口Node作者迁移 | 已交付/归档 `80e0b65`；内容/上游原final同会话限制与hold保留 |
-| [AG016](../../../../ag-examples/docs/plans/archived/016-autographics-complete-3d-platformer.md) | AutoGraphics完整三维平台探索收集游戏 | 已交付/归档 `55c39a2`；完整3D游戏已交，不计Gallery分母 |
-| [AG017](../../../../ag-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md) | AutoGraphicsGalleryG05三维查询Node迁移 | 已交付/归档 `273b070`；原二维锁/旧runner与OS边界保持 |
-| [AG018](../../../../ag-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md) | AutoGraphicsGalleryG04双维编辑教程Node迁移 | 已交付/归档 `4cb297d`；双维编辑教程交付，OS20/34分层pending保留 |
-| [AG019](../../../../ag-examples/docs/plans/archived/019-autographics-m2-unified-release-validation.md) | AutoGraphicsM2统一引擎版本与独立发行联验 | 已交付/归档 `3daf2eb`；统一旧候选fc82061c已交，收据明确不称完整M2；原holds保留 |
+| [AG001](../../../../age-examples/docs/plans/archived/001-autographics-gallery-runtime-objects.md) | AutoGraphics Gallery G11对象触发与新局示例 | 已交付/归档 `cb4e23c`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG002](../../../../age-examples/docs/plans/archived/002-autographics-gallery-sprites-and-frame-animation.md) | AutoGraphics Gallery G09精灵与帧动画 | 已交付/归档 `d1b4f9b`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG003](../../../../age-examples/docs/plans/archived/003-autographics-gallery-textured-models.md) | AutoGraphics Gallery G10a纹理模型与UV | 已交付/归档 `4816807`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG004](../../../../age-examples/docs/plans/archived/004-autographics-gallery-node-animation-and-facing.md) | AutoGraphics Gallery G10b节点动画与视觉朝向 | 已交付/归档 `a279797`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG005](../../../../age-examples/docs/plans/archived/005-autographics-gallery-audio-actions.md) | AutoGraphics Gallery G12a动作与一次音效 | 已交付/归档 `5996d8f`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG006](../../../../age-examples/docs/plans/archived/006-autographics-gallery-event-hud.md) | AutoGraphics Gallery G12b事件HUD与G12新Node作者路线 | 已交付/归档 `e574b58`；声学具名边界保留 |
+| [AG007](../../../../age-examples/docs/plans/archived/007-autographics-gallery-g11-2d-node-migration.md) | AutoGraphics Gallery G11二维Node源码迁移 | 已交付/归档 `939f20c`；旧runner负报告具名待判，不默改来源 |
+| [AG008](../../../../age-examples/docs/plans/archived/008-autographics-gallery-node2d-first-wave.md) | AutoGraphics Gallery二维新作者形式首波迁移 | 已交付/归档 `8a01a34`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG009](../../../../age-examples/docs/plans/archived/009-autographics-gallery-node2d-queries.md) | AutoGraphics Gallery G05二维查询新Node作者迁移 | 已交付/归档 `062081d`；OS阶段pending按原记录 |
+| [AG010](../../../../age-examples/docs/plans/archived/010-autographics-gallery-node2d-sprites-and-frame-animation.md) | AutoGraphics Gallery G09精灵与角色帧动画新Node作者迁移 | 已交付/归档 `8bfddca`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG011](../../../../age-examples/docs/plans/archived/011-autographics-gallery-node3d-basics.md) | AutoGraphics Gallery G02与G03三维内容Node作者迁移 | 已交付/归档 `f35236dc`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG012](../../../../age-examples/docs/plans/archived/012-autographics-gallery-node3d-character-and-cameras.md) | AutoGraphics Gallery G07与G08三维角色相机Node作者迁移 | 已交付/归档 `05f1b498`；原玩法/oracle/锁与许可、包边界按归档保持 |
+| [AG013](../../../../age-examples/docs/plans/archived/013-autographics-gallery-g11-3d-node-migration.md) | AutoGraphics Gallery G11三维具名组件作者迁移 | 已交付/归档 `b48b304`；二维/三维原锁及旧runner持有保持 |
+| [AG014](../../../../age-examples/docs/plans/archived/014-autographics-complete-2d-platformer.md) | AutoGraphics完整2D平台游戏 | 已交付/归档 `c141df8`；完整2D游戏已交，不计Gallery分母 |
+| [AG015](../../../../age-examples/docs/plans/archived/015-autographics-gallery-g10-node-migration.md) | AutoGraphicsGalleryG10纹理动画双入口Node作者迁移 | 已交付/归档 `80e0b65`；内容/上游原final同会话限制与hold保留 |
+| [AG016](../../../../age-examples/docs/plans/archived/016-autographics-complete-3d-platformer.md) | AutoGraphics完整三维平台探索收集游戏 | 已交付/归档 `55c39a2`；完整3D游戏已交，不计Gallery分母 |
+| [AG017](../../../../age-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md) | AutoGraphicsGalleryG05三维查询Node迁移 | 已交付/归档 `273b070`；原二维锁/旧runner与OS边界保持 |
+| [AG018](../../../../age-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md) | AutoGraphicsGalleryG04双维编辑教程Node迁移 | 已交付/归档 `4cb297d`；双维编辑教程交付，OS20/34分层pending保留 |
+| [AG019](../../../../age-examples/docs/plans/archived/019-autographics-m2-unified-release-validation.md) | AutoGraphicsM2统一引擎版本与独立发行联验 | 已交付/归档 `3daf2eb`；统一旧候选fc82061c已交，收据明确不称完整M2；原holds保留 |
 
 ## 4. 实际执行顺序
 

@@ -9,7 +9,7 @@
 用普通 Auto 模块、`node/model/view-2d/on`、`Life.Start/Tick`、匿名 `msg` 与具名引用，表达原 G11/2d 的完整玩法。作者维护声明源码；场景 JSON、对象 ID、槽和生成单元由工具生成。生成后仍可复用既有运行服务，不要求一个模块对应一个 VM。
 
 - [auto-ui/017](../../plans/archived/017-autographics-g11-2d-node-authoring.md)：已交付有限 Node2D 作者入口、声明驱动的资源/几何/绑定生成、完整左右输入、事件路由、原额调度及新 Run 接线。
-- [ag-examples/007](../../../../ag-examples/docs/plans/archived/007-autographics-gallery-g11-2d-node-migration.md)：已固定消费017改写G11/2d，承接原51项二维oracle、目录、参数变体、公开启动与单项离线包；旧3d runner供给仍有具名裁决项，不由本设计默示豁免。
+- [ag-examples/007](../../../../age-examples/docs/plans/archived/007-autographics-gallery-g11-2d-node-migration.md)：已固定消费017改写G11/2d，承接原51项二维oracle、目录、参数变体、公开启动与单项离线包；旧3d runner供给仍有具名裁决项，不由本设计默示豁免。
 
 017 不写 Gallery，007 不在内容仓实现转译器或玩法服务。G11/3d 的源码、旧锁与 25 项历史验收保持；仅二维升级，因此 Gallery 必须按子入口选择锁与验收，不能把整个 G11 静默升引擎。
 

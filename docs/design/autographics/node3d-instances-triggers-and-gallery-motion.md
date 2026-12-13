@@ -14,7 +14,7 @@ AG011由用户告知正在开发；本轮初核主检出合同仍drafting0/10、
 
 | 合同 | 范围 | 进入/并行条件 |
 |---|---|---|
-| [ag-examples/012](../../../../ag-examples/docs/plans/012-autographics-gallery-node3d-character-and-cameras.md) | G07两布局与各main/main-fast、G08/3d主alt，普通模块/局部控制器/具名角色相机引用，三入口净增0 | 固定027实际交付f3dea0d；不等011/028，不追引擎开发tip；完整G08包仍包含固定019的2d |
+| [ag-examples/012](../../../../age-examples/docs/plans/archived/012-autographics-gallery-node3d-character-and-cameras.md) | G07两布局与各main/main-fast、G08/3d主alt，普通模块/局部控制器/具名角色相机引用，三入口净增0 | 固定027实际交付f3dea0d；不等011/028，不追引擎开发tip；完整G08包仍包含固定019的2d |
 | [auto-ui/028](../../plans/archived/028-autographics-node3d-instances-triggers-and-rounds.md) | 在020/024/027上接三维template/instance/trigger/round与局部事件，补G11原Mob模板静态缩放，给后续G11/3d内容提供前置 | 027与公共001/002已经实际交付；不等待AG011/012，不写Gallery内容 |
 
 两份均drafting r1、0/10，本轮不实施、不建树/源码/资产/探针、不构建/跑GPU、不创建agent。012与011只在各自权威树写内容，共享registry/gallery.py/包工具按owner短窗顺序接线；028只改引擎。各自target/报告/消费者独占，真实GPU/窗口/音频重型门同机单实例，OS键鼠/焦点自动化继续暂停。

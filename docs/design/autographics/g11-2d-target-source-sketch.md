@@ -2,7 +2,7 @@
 
 2026-10-30，讨论稿 v4，取代同路径v3草图；v1/v2/v3保留在Git历史。依据[共同作者模型](declarative-authoring-model.md)和用户本轮命名决定。只写Markdown，不创建或运行产品源码，不分配Plan或更改在途合同。
 
-2026-10-31状态补记：016、[auto-ui/017](../../plans/archived/017-autographics-g11-2d-node-authoring.md)与[ag-examples/007](../../../../ag-examples/docs/plans/archived/007-autographics-gallery-g11-2d-node-migration.md)现已交付有限Node2D与原G11/2d等价迁移，实际源码见[Gallery src/main.at](../../../../ag-examples/examples/g11-runtime-objects/2d/src/main.at)。本文完整草图仍非可原样编译的产品示例；保原事件节奏/危险图形写策略/accepted新Run与51项检查的实际边界见[阶段设计](g11-2d-node-authoring-completion.md)。下文“去除预算技巧”、集合API、App/key局部重建等仍为目标提案。其余入口后继见[全量迁移设计](gallery-node-authoring-migration.md)。
+2026-10-31状态补记：016、[auto-ui/017](../../plans/archived/017-autographics-g11-2d-node-authoring.md)与[ag-examples/007](../../../../age-examples/docs/plans/archived/007-autographics-gallery-g11-2d-node-migration.md)现已交付有限Node2D与原G11/2d等价迁移，实际源码见[Gallery src/main.at](../../../../age-examples/examples/g11-runtime-objects/2d/src/main.at)。本文完整草图仍非可原样编译的产品示例；保原事件节奏/危险图形写策略/accepted新Run与51项检查的实际边界见[阶段设计](g11-2d-node-authoring-completion.md)。下文“去除预算技巧”、集合API、App/key局部重建等仍为目标提案。其余入口后继见[全量迁移设计](gallery-node-authoring-migration.md)。
 
 ## 1. 已确认写法与仍属提案的部分
 
@@ -10,7 +10,7 @@
 
 以下源码是**目标表示，当前不能直接编译运行**。资源构造器、节点名/refs/公开端口、输入服务、集合API、emit和key重建仍为语义占位。msg属性的类型化签名也尚待收敛。本轮已确定Life.Tick(dt)为固定步长逻辑更新，Life.Frame(dt)为呈现帧节奏更新；一帧可对应零次或多次Tick。本例只使用Tick，Frame留后继、不纳入016最小验证的实现或验收，也不增加Frame处理器。具体呈现调度后议，Frame不等于直接GPU绘制回调。
 
-规则参照[原G11/2d](../../../../ag-examples/examples/g11-runtime-objects/2d/main.at)：左右运动、三个不同外观物品一次收集、独立巡逻危险物、集齐才通过的终点、左侧界外失败、终局Enter按下沿重开。无跳跃/新增声音/HUD验收。去除原预算导致的漏处理/跳巡逻技巧，故不是原逐tick轨迹等价声明。
+规则参照[原G11/2d](../../../../age-examples/examples/g11-runtime-objects/2d/main.at)：左右运动、三个不同外观物品一次收集、独立巡逻危险物、集齐才通过的终点、左侧界外失败、终局Enter按下沿重开。无跳跃/新增声音/HUD验收。去除原预算导致的漏处理/跳巡逻技巧，故不是原逐tick轨迹等价声明。
 
 ```text
 src/

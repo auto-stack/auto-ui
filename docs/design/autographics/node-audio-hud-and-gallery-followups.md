@@ -26,9 +26,9 @@
 | 仓/计划 | 范围 | 实施硬前置 | 首次规划时状态 |
 |---|---|---|---|
 | [UI023](../../plans/archived/023-autographics-node2d-audio-and-hud.md) | 二维Node bank/cue/font/HUD槽、必要ASCII、快照/typed触发与一次呈现收口；复用012/013 | 020实际交付、013已交付 | drafting r1，0/10 |
-| [AG006 r2](../../../../ag-examples/docs/plans/archived/006-autographics-gallery-event-hud.md) | 原G12b三收集/胜败/音效/HUD，新作者形式；原audio同项迁移/保八旧oracle/完整双入口包 | UI023实际交付、AG005/008已交付 | drafting r2，0/10 |
-| [AG009](../../../../ag-examples/docs/plans/archived/009-autographics-gallery-node2d-queries.md) | G05/2d segment/sweep/changed、九旧义务/14阶段与完整混合维度包 | UI021实际交付、AG008已交付 | drafting r1，0/10 |
-| [AG010](../../../../ag-examples/docs/plans/archived/010-autographics-gallery-node2d-sprites-and-frame-animation.md) | G09 atlas/character与main/alt、原图/局部状态/18旧oracle/完整包 | UI022实际交付、AG008已交付 | drafting r1，0/10 |
+| [AG006 r2](../../../../age-examples/docs/plans/archived/006-autographics-gallery-event-hud.md) | 原G12b三收集/胜败/音效/HUD，新作者形式；原audio同项迁移/保八旧oracle/完整双入口包 | UI023实际交付、AG005/008已交付 | drafting r2，0/10 |
+| [AG009](../../../../age-examples/docs/plans/archived/009-autographics-gallery-node2d-queries.md) | G05/2d segment/sweep/changed、九旧义务/14阶段与完整混合维度包 | UI021实际交付、AG008已交付 | drafting r1，0/10 |
+| [AG010](../../../../age-examples/docs/plans/archived/010-autographics-gallery-node2d-sprites-and-frame-animation.md) | G09 atlas/character与main/alt、原图/局部状态/18旧oracle/完整包 | UI022实际交付、AG008已交付 | drafting r1，0/10 |
 
 020交付后，021/022/023没有相互功能依赖；各自独立模块可并行，shared AST/load/translate/CLI接线必须owner短窗顺序进行，不能同树并发写。023当前只程序化图元＋无sprite的呈现(kind=-1)，G12原audio也无sprite/PNG，因此不强制等待022；将来需要sprite呈现写入另按真实022合同衔接，不能复制图像/帧实现。
 

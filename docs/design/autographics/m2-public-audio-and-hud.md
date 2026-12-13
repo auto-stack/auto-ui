@@ -8,9 +8,9 @@
 |---|---|---|
 | [auto-ui/012 公共声音](../../plans/archived/012-autographics-public-audio-and-accepted-cues.md) | 有界音频资源/cue、真实Auto请求、接受后一次播放、生命周期与消费 | 006实际delivery |
 | [auto-ui/013 公共HUD](../../plans/archived/013-autographics-public-hud-and-presentation-state.md) | 有限GPU文本HUD、Auto状态、画面/声音/HUD共同接受 | 012实际delivery |
-| [ag-examples/004 G10b](../../../../ag-examples/docs/plans/archived/004-autographics-gallery-node-animation-and-facing.md) | 原character四clip/朝向、G10双入口和单项包 | 006实际delivery、内容003实际交付 |
-| [ag-examples/005 G12a](../../../../ag-examples/docs/plans/archived/005-autographics-gallery-audio-actions.md) | 动作/有限cue声音示例与声音单项包 | 012实际delivery、内容004实际交付（共享目录串行） |
-| [ag-examples/006 G12b](../../../../ag-examples/docs/plans/006-autographics-gallery-event-hud.md) | r2新Node作者形式：原三币/HUD义务＋旧audio一并迁移/原八项、完整G12包 | 新UI023实际delivery（其依赖020与已交付013）；内容005/008已交付 |
+| [ag-examples/004 G10b](../../../../age-examples/docs/plans/archived/004-autographics-gallery-node-animation-and-facing.md) | 原character四clip/朝向、G10双入口和单项包 | 006实际delivery、内容003实际交付 |
+| [ag-examples/005 G12a](../../../../age-examples/docs/plans/archived/005-autographics-gallery-audio-actions.md) | 动作/有限cue声音示例与声音单项包 | 012实际delivery、内容004实际交付（共享目录串行） |
+| [ag-examples/006 G12b](../../../../age-examples/docs/plans/archived/006-autographics-gallery-event-hud.md) | r2新Node作者形式：原三币/HUD义务＋旧audio一并迁移/原八项、完整G12包 | 新UI023实际delivery（其依赖020与已交付013）；内容005/008已交付 |
 
 引擎006→012→013共享资产/assembly/Frame/prepare协议，实施串行；Gallery004可与引擎012并行，Gallery005可与013并行，各自只消费已交付pin。Gallery共享catalog/gallery.py/package变更按004→005→006落地，素材/合同准备可独立，运行验收不追开发tip。011仍固定004＋008，不自动借006聚合输入或后继服务改写其研究结论；完整游戏整链在新能力交付后另约。
 

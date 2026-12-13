@@ -22,7 +22,7 @@ CPU/GPU/磁盘/运行预算沿前序实际交付。新图片/UV/纹理/节点cli
 
 ## 3. 内容与并行边界
 
-[ag-examples/001 G11](../../../../ag-examples/docs/plans/archived/001-autographics-gallery-runtime-objects.md)继续固定消费002已交付版本，可与004/005/006开发并行；独立树/SDK准备/target/报告，真实GPU/共享重型门机器单实例。新引擎不反向升级G11锁，内容仓遇002合同缺口应反馈owner，不由本轮接管。
+[ag-examples/001 G11](../../../../age-examples/docs/plans/archived/001-autographics-gallery-runtime-objects.md)继续固定消费002已交付版本，可与004/005/006开发并行；独立树/SDK准备/target/报告，真实GPU/共享重型门机器单实例。新引擎不反向升级G11锁，内容仓遇002合同缺口应反馈owner，不由本轮接管。
 
 下一份Gallery本地号当前为002，**本轮不预占**。G09待004实际交付且ag-001共享目录/工具基线落地后另建本仓内容Plan；G10a待005、G10b待006，届时按实际写面拆一至两份。资源准备可提前只读/自有素材分析，改共享catalog/gallery.py/verify_packages的内容计划仍需串行；不能因为“2D/3D分开”假定可并写。G09/G10的README、目录、按项锁、真实公开启动、资源许可、单项ZIP离线A→B由各自内容合同认领，不塞引擎Plan、不省验收。
 
@@ -39,7 +39,7 @@ CPU/GPU/磁盘/运行预算沿前序实际交付。新图片/UV/纹理/节点cli
 | owner合同 | 范围/前置 | 与主线的并行方式 |
 |---|---|---|
 | [auto-ui/011 2D完整玩法整链预算](../../plans/011-autographics-g2-full-loop-budget-feasibility.md) | 新drafting r1、0/10；固定004＋008公共profile，跑跳/敌人/三币/胜负/新Run/相机/精灵同程序与最坏callback；G2-09缺公共服务单列 | 不等005/006，不改其engine/API/身份/根Cargo，只写独立研究harness；负研究结论可交付，不静默抬限 |
-| [ag-examples/003 G10a](../../../../ag-examples/docs/plans/archived/003-autographics-gallery-textured-models.md) | 新drafting r1、0/10；原件纹理/UV/闭包/许可/阶段目录/单项离线包，硬等005实际delivery | 现在仅规划；005交付后可与006并行实施内容，不消费005开发tip |
+| [ag-examples/003 G10a](../../../../age-examples/docs/plans/archived/003-autographics-gallery-textured-models.md) | 新drafting r1、0/10；原件纹理/UV/闭包/许可/阶段目录/单项离线包，硬等005实际delivery | 现在仅规划；005交付后可与006并行实施内容，不消费005开发tip |
 
 011与003无相互完成依赖；T-02分别冻结自己的实验/素材与验收合同，不互相借准备目录/target。GPU和重型门仍机器单实例，OS抢焦点暂停，新增Plan只做受影响检查。声音/HUD未因记录事件意图而通过，完整游戏仍以后各自独立仓；G10a只新增g10/textures，当前inventory预期11逻辑项19入口，G10b动画/朝向仍pending，不能宣布G10/首12项已齐。
 
@@ -53,9 +53,9 @@ CPU/GPU/磁盘/运行预算沿前序实际交付。新图片/UV/纹理/节点cli
 |---|---|
 | [auto-ui/012](../../plans/archived/012-autographics-public-audio-and-accepted-cues.md) | 公共有限音频/cue/接受后一次播放；硬等006实际delivery |
 | [auto-ui/013](../../plans/013-autographics-public-hud-and-presentation-state.md) | 公共有限文字HUD/字体/音画共同呈现；硬等012实际delivery |
-| [ag-examples/004](../../../../ag-examples/docs/plans/004-autographics-gallery-node-animation-and-facing.md) | G10b，硬等006；整个G10切006并重验textures，保005历史 |
-| [ag-examples/005](../../../../ag-examples/docs/plans/005-autographics-gallery-audio-actions.md) | G12a音效，硬等012与内容004；HUD仍pending |
-| [ag-examples/006](../../../../ag-examples/docs/plans/006-autographics-gallery-event-hud.md) | G12b事件HUD，硬等013与内容005；整个G12切013并重验audio，保012历史 |
+| [ag-examples/004](../../../../age-examples/docs/plans/archived/004-autographics-gallery-node-animation-and-facing.md) | G10b，硬等006；整个G10切006并重验textures，保005历史 |
+| [ag-examples/005](../../../../age-examples/docs/plans/archived/005-autographics-gallery-audio-actions.md) | G12a音效，硬等012与内容004；HUD仍pending |
+| [ag-examples/006](../../../../age-examples/docs/plans/archived/006-autographics-gallery-event-hud.md) | G12b事件HUD，硬等013与内容005；整个G12切013并重验audio，保012历史 |
 
 引擎006→012→013实施串行；内容004→005→006串行合入共享目录/工具，可分别与引擎012/013交错并行。011仍固定004＋008的旧基线，不因新API而自动变更实验/标go。新服务输入、资源/32credit、有限bundle、真实PCM/字形、前后接受失败边界见[正式设计](m2-public-audio-and-hud.md)。
 

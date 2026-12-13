@@ -19,34 +19,34 @@ auto-ui 017的g11-2d模式仍要求恰一个character2d，solid/camera限根，�
 | 入口 | 当前作者形式/能力 | 迁移波次与必须保留的观察 |
 |---|---|---|
 | g01/main | Node源码，AG008/019；四图元/alpha/显隐/数组序变体 | W1已交付；base+color/position/order/visible，保原alpha排序和等alpha数组序，不改成任意图层能力 |
-| g02/main | Node源码，固定027纯静态 | W3 [AG011](../../../../ag-examples/docs/plans/archived/011-autographics-gallery-node3d-basics.md)已交付f35236dc；原GLB/红绿像素/许可/完整包保持，无假角色/用户VM |
+| g02/main | Node源码，固定027纯静态 | W3 [AG011](../../../../age-examples/docs/plans/archived/011-autographics-gallery-node3d-basics.md)已交付f35236dc；原GLB/红绿像素/许可/完整包保持，无假角色/用户VM |
 | g03/2d | Node源码，AG008/019；父子group | W1已交付；父平移继承/祖先显隐/深层world坐标与Stop恢复 |
 | g03/3d | Node源码，原Player/Mob与group | W3 AG011已交付；原几何/材质/父移/隐藏保持，固定027，完整G03包保019二维 |
-| g04/2d | Node源码，固定040纯声明编辑工程 | W6 [AG018](../../../../ag-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md)已交付4cb297d；原九义务/20阶段和实际项目保存重开承接，OS分层D-02保持 |
+| g04/2d | Node源码，固定040纯声明编辑工程 | W6 [AG018](../../../../age-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md)已交付4cb297d；原九义务/20阶段和实际项目保存重开承接，OS分层D-02保持 |
 | g04/3d | Node源码，固定040纯声明编辑工程 | W6 AG018已交付；原34阶段/默认文档对照/项目编辑保存与完整包，OS分层D-02保持 |
-| g05/2d | Node源码，固定021；segment/sweep/changed | W2a [AG009](../../../../ag-examples/docs/plans/archived/009-autographics-gallery-node2d-queries.md)已交付062081d；九旧义务/39oracle/完整混合维度包，OS阶段具名pending |
-| g05/3d | Node源码，固定039、GLB/group＋二维标记 | W4a [AG017](../../../../ag-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md)已交付273b070；原三变体/九义务/混合包保持，旧2d021链/runner及AG009 D-03边界保留 |
+| g05/2d | Node源码，固定021；segment/sweep/changed | W2a [AG009](../../../../age-examples/docs/plans/archived/009-autographics-gallery-node2d-queries.md)已交付062081d；九旧义务/39oracle/完整混合维度包，OS阶段具名pending |
+| g05/3d | Node源码，固定039、GLB/group＋二维标记 | W4a [AG017](../../../../age-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md)已交付273b070；原三变体/九义务/混合包保持，旧2d021链/runner及AG009 D-03边界保留 |
 | g06/layout-a | Node源码，AG008/019；台阶/跳跃 | W1已交付；输入沿、重力/支撑/碰撞、速度4→5对照、布局A原几何 |
 | g06/layout-b | Node源码，AG008/019；坑道/跳跃 | W1已交付；同输入与A产生原几何差异，保无双跳/无缓冲跳与Stop恢复 |
-| g07/layout-a | Node源码，固定027，AG012已交付 | W3 [AG012](../../../../ag-examples/docs/plans/archived/012-autographics-gallery-node3d-character-and-cameras.md)交付05f1b498；保main/main-fast/原六动作/支撑与完整包 |
+| g07/layout-a | Node源码，固定027，AG012已交付 | W3 [AG012](../../../../age-examples/docs/plans/archived/012-autographics-gallery-node3d-character-and-cameras.md)交付05f1b498；保main/main-fast/原六动作/支撑与完整包 |
 | g07/layout-b | Node源码，固定027，AG012已交付 | W3 AG012；原坑道/几何/main-fast/速度对照及24项保持，实际独立模块参数边界见交付Spec |
 | g08/2d | Node源码，AG008/019；跟随/夹界/letterbox | W1已交付；主alt相机配置、同tick角色与相机、实际条带和Pause |
 | g08/3d | Node源码，固定027，AG012已交付 | W3 AG012；保二次n/主alt物理参数/同tick/投影，完整G08包保持固定019二维 |
-| g09/atlas | Node源码，固定022 | W2b [AG010](../../../../ag-examples/docs/plans/archived/010-autographics-gallery-node2d-sprites-and-frame-animation.md)已交付8bfddca；原PNG/UV/alpha/九oracle与完整包保持 |
+| g09/atlas | Node源码，固定022 | W2b [AG010](../../../../age-examples/docs/plans/archived/010-autographics-gallery-node2d-sprites-and-frame-animation.md)已交付8bfddca；原PNG/UV/alpha/九oracle与完整包保持 |
 | g09/character | Node源码，固定022 | W2b AG010已交付；真实走跳/状态/帧像素/原九oracle与完整包，不跟升027/028 |
-| g10/textures | Node源码，固定UI034 93eaa907 | W4b [AG015](../../../../ag-examples/docs/plans/archived/015-autographics-gallery-g10-node-migration.md)已交付80e0b65；原九项/六面UV/遮挡/图像变体/许可与完整包保持，独立复审证据限制见收据 |
+| g10/textures | Node源码，固定UI034 93eaa907 | W4b [AG015](../../../../age-examples/docs/plans/archived/015-autographics-gallery-g10-node-migration.md)已交付80e0b65；原九项/六面UV/遮挡/图像变体/许可与完整包保持，独立复审证据限制见收据 |
 | g10/animation | Node源码，固定UI034 93eaa907 | W4b AG015已交付；原四clip/主alt相位/朝向/颜色阴影/物理隔离与八项保持，不跟升035 |
 | g11/2d | Node源码，AG007/017 | 已交付；保51原项+新增负控，后续共同端口修改选真实受影响回归 |
-| g11/3d | Node源码，固定030，AG013已交付 | W3 [AG013](../../../../ag-examples/docs/plans/archived/013-autographics-gallery-g11-3d-node-migration.md)交付b48b304；具名引用/三同定义Coin局部状态、原25和完整双维包保持 |
+| g11/3d | Node源码，固定030，AG013已交付 | W3 [AG013](../../../../age-examples/docs/plans/archived/013-autographics-gallery-g11-3d-node-migration.md)交付b48b304；具名引用/三同定义Coin局部状态、原25和完整双维包保持 |
 | g12/audio | Node源码，固定023有限game档 | W5 AG006已交付e574b58；原两币/八oracle/ordinal/PCM/素材保持，025通用服务亦已交付，不自动重开006 |
-| g12/hud | Node源码，新增入口、固定023有限game档 | W5 [AG006](../../../../ag-examples/docs/plans/archived/006-autographics-gallery-event-hud.md)已交付；三币/字形/PCM/共同接受/完整包，声学等具名gap保留，新增1而非旧项迁移 |
+| g12/hud | Node源码，新增入口、固定023有限game档 | W5 [AG006](../../../../age-examples/docs/plans/archived/006-autographics-gallery-event-hud.md)已交付；三币/字形/PCM/共同接受/完整包，声学等具名gap保留，新增1而非旧项迁移 |
 
 已完成原21项迁移，加HUD新增1，当前22/22。AG017贡献+1、AG018贡献+2，入口净增0；按活源/生成物/metadata实算，不能据此认领M2完成。
 
 ## 第一轮交付与后继边界
 
 - [auto-ui/019](../../plans/archived/019-autographics-node2d-scenes-character-camera.md)：已交付c93adb7；纯视觉叶子/二维group、零或一个角色、跳跃/支撑、可选跟随相机与完整主alt源变体；公共准备/来源消费能力。018已被UI构建配置路线占用，不能覆盖。
-- [ag-examples/008](../../../../ag-examples/docs/plans/archived/008-autographics-gallery-node2d-first-wave.md)：已完成并合并8a01a34（archived/r1，10/10，归档/清理见合同最终收据）；固定消费019实际交付，已迁G01、G03/2d、G06两布局、G08/2d。每个入口的旧行为/素材/变体/验收在计划中逐项承接；原3D和其它项不跟升。
+- [ag-examples/008](../../../../age-examples/docs/plans/archived/008-autographics-gallery-node2d-first-wave.md)：已完成并合并8a01a34（archived/r1，10/10，归档/清理见合同最终收据）；固定消费019实际交付，已迁G01、G03/2d、G06两布局、G08/2d。每个入口的旧行为/素材/变体/验收在计划中逐项承接；原3D和其它项不跟升。
 
 先引擎交付、再内容；下一波引擎可与上一波固定消费的内容并行，读端不追开发tip。查询、二维图片、三维资源和声音的端口应复用共同领域表示，但共享文件要约定owner短窗，GPU/窗口/音频重型门单实例。当前018、语言901与UI014的真实写面由开工核对，不凭标题加全量串行前置。
 
@@ -64,7 +64,7 @@ auto-ui 017的g11-2d模式仍要求恰一个character2d，solid/camera限根，�
 
 当前清理政策删除计划临时二进制；PE受路径/构建环境影响，固定源码重建哈希可能不同。AG007新2d锁仍只接受历史6ceeb384…，用户试玩使用9a8a5be固定源码重建39a8e27b…，两者不能混称。后续迁移必须提供实际可用的消费/重建方案，不能靠把旧exe当证据永久保留、改写旧锁或静默跳过hash门。
 
-019/008已交付并冻结**仅适用于其新迁移入口**的版本化来源消费合同，内容消费规范见[AG008 Spec](../../../../ag-examples/docs/specs/auto-graphics/gallery-node2d-basics.md)：固定source/SDK681/依赖锁/工具链与构建参数；本地重建记录绑定实际二进制hash并验证真实消费者。它必须区别原已认证runner与本机重建，原锁模式继续严格拒绝不匹配。不得把任意自填JSON、当前tip或source字面SHA当已证明来源；若同源重建的闭合验证做不到，须带实际反例回规划，不让内容仓自行豁免。
+019/008已交付并冻结**仅适用于其新迁移入口**的版本化来源消费合同，内容消费规范见[AG008 Spec](../../../../age-examples/docs/specs/auto-graphics/gallery-node2d-basics.md)：固定source/SDK681/依赖锁/工具链与构建参数；本地重建记录绑定实际二进制hash并验证真实消费者。它必须区别原已认证runner与本机重建，原锁模式继续严格拒绝不匹配。不得把任意自填JSON、当前tip或source字面SHA当已证明来源；若同源重建的闭合验证做不到，须带实际反例回规划，不让内容仓自行豁免。
 
 另有一次真实试玩观察：G11/2d在本机重建版到tick112出现`auto-Pause: tick backlog >4`。此为观察而非根因结论（窗口捕获/背景负载与执行路径尚未区分），不反推Node语法不行，也不能以51个离屏检查绿宣称桌面持续流畅。首轮整链验证需记录同机背景、完整Tick/pump与原码/新码对照，保暂停守护，改新路径引入的回归由其owner修复；无证据不调额度或删除暂停。
 

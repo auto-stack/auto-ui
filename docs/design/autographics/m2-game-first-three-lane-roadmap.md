@@ -9,7 +9,7 @@
 
 2026-11-05，设计v10。AGE作者模型仍是AutoUI式Node/use、局部model/msg/on、view-2d/view-3d及具名资源/事件；桌面M2原两游戏/编辑/必要音画/资源离线/Gallery/统一最终引擎版本分母保持。ACE/AOT/ECS/CPC/跨端不新增前置。
 
-> **命名与物理目录分开**：采用Auto Graphics Engine（AGE），详见[命名决议](age-naming-and-content-repository.md)。[内容仓020](../../../../ag-examples/docs/plans/020-age-examples-repository-rename.md)仅规划ag-examples→age-examples，默认019＋021及扩展M2必需门收口后维护窗口实施；保历史号与交付身份，不成为019前置。
+> **命名与物理目录分开**：采用Auto Graphics Engine（AGE），详见[命名决议](age-naming-and-content-repository.md)。[内容仓020](../../../../age-examples/docs/plans/archived/020-age-examples-repository-rename.md)仅规划ag-examples→age-examples，默认019＋021及扩展M2必需门收口后维护窗口实施；保历史号与交付身份，不成为019前置。
 
 > **2026-11-05 实际交付后的收口路线**：048基础UI（cd1e161a）/049有限root混合（b7f01267）已交付/归档，尚缺AG021原要求的普通use区域组件与条件挂卸/代次，且两份final均记同实现会话。详见[当前缺口与下一批](m2-closure-and-m3-first-wave.md)。本轮规划UI054补公共混合接线并独立核验新候选，AG021修订r2固定消费054实际交付，原G-M01..09/验收分母保持；019历史不改，020仅M2必需门闭合后更名维护。UI055/AG022可并行准备M3研究，不成为M2前置；均暂不实施。
 
@@ -17,10 +17,10 @@
 
 | 事项 | 已核事实及边界 |
 |---|---|
-| 完整2D | [UI032](../../plans/archived/032-autographics-node2d-full-game-composition.md)交付a8c04d22；[AG014](../../../../ag-examples/docs/plans/archived/014-autographics-complete-2d-platformer.md)交付c141df8；其保存复用边界保原收据，不外推新G3豁免 |
+| 完整2D | [UI032](../../plans/archived/032-autographics-node2d-full-game-composition.md)交付a8c04d22；[AG014](../../../../age-examples/docs/plans/archived/014-autographics-complete-2d-platformer.md)交付c141df8；其保存复用边界保原收据，不外推新G3豁免 |
 | 3D表现/音画/查询 | [UI034](../../plans/archived/034-autographics-node3d-materials-and-animation.md)93eaa907、[UI035](../../plans/archived/035-autographics-node3d-audio-hud-composition.md)5903839e、[UI039](../../plans/archived/039-autographics-node3d-queries-and-mixed-markers.md)8f577a34已实际落主/有canonical/旧树已清；同实现会话final限制如实记录，不称独立上下文pass |
-| Gallery | [AG017](../../../../ag-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md)273b070、[AG018](../../../../ag-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md)4cb297d已交付，当前活Node源**22/22**；12逻辑项/22入口不增，旧锁/来源边界保持 |
-| 完整3D与原合同候选 | AG016交付55c39a2；[AG019](../../../../ag-examples/docs/plans/archived/019-autographics-m2-unified-release-validation.md)交付3daf2eb/独立R2/归档清理，原候选fc82061c；最终收据明确“不称M2完成”，原holds保持 |
+| Gallery | [AG017](../../../../age-examples/docs/plans/archived/017-autographics-gallery-node3d-queries.md)273b070、[AG018](../../../../age-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md)4cb297d已交付，当前活Node源**22/22**；12逻辑项/22入口不增，旧锁/来源边界保持 |
+| 完整3D与原合同候选 | AG016交付55c39a2；[AG019](../../../../age-examples/docs/plans/archived/019-autographics-m2-unified-release-validation.md)交付3daf2eb/独立R2/归档清理，原候选fc82061c；最终收据明确“不称M2完成”，原holds保持 |
 | 编辑交付及新后继 | UI040交付fc82061c/canonical/独立final/清理齐，D-02 OS层15项仍pending；AG018/019原合同保持。UI043模型模板/UI044源码诊断均已交付归档/清理 |
 
 权威分母仍为auto-lang [M2-01..09](../../../../auto-lang/docs/design/autographics/m2-editor-and-public-game-prototypes.md)、[G2-01..09/G3-01..08/原关卡](../../../../auto-lang/docs/design/autographics/m2-game-sample-matrix.md)。Gallery22/22不是M2完成比例，游戏不计Gallery分母。
@@ -32,8 +32,8 @@
 | 线/责任仓 | 合同 | 可独立推进 | 完整后续硬门 |
 |---|---|---|---|
 | 引擎/auto-ui | [UI040](../../plans/archived/040-autographics-node-editor-projects.md)已交付 | editor-projects纯声明身份入口/项目化编辑7门/固定生成物/独立final齐 | AG018可固定消费；原OS层15项仍待真实证据，归档不等M2完成 |
-| Demo/ag-examples | [AG018](../../../../ag-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md)已交付 | G04双维Node源/原教程与包已落主 | 原OS层20/34分层及D-02具名边界按归档收据，不自动抹平 |
-| 原合同里程碑集成/ag-examples | [AG019](../../../../ag-examples/docs/plans/archived/019-autographics-m2-unified-release-validation.md)已交付3daf2eb | 原九项/两游戏/22入口47变体在fc82061c候选对账，边界/holds按归档 | 不重开019；新增UI混用由048/049已交付切片→054→AG021 r2承担，不向旧合同塞任务 |
+| Demo/ag-examples | [AG018](../../../../age-examples/docs/plans/archived/018-autographics-gallery-node-editor-tutorials.md)已交付 | G04双维Node源/原教程与包已落主 | 原OS层20/34分层及D-02具名边界按归档收据，不自动抹平 |
+| 原合同里程碑集成/ag-examples | [AG019](../../../../age-examples/docs/plans/archived/019-autographics-m2-unified-release-validation.md)已交付3daf2eb | 原九项/两游戏/22入口47变体在fc82061c候选对账，边界/holds按归档 | 不重开019；新增UI混用由048/049已交付切片→054→AG021 r2承担，不向旧合同塞任务 |
 
 AG016/017/018/019均已合并，不接管/重开。019交付原合同候选不等扩展M2完成；共享gallery/packager/锁注册短窗，GPU/音频/焦点单实例及OS政策保持。本轮只规划054/055/AG022及AG021 r2前置衔接。
 
@@ -41,7 +41,7 @@ AG016/017/018/019均已合并，不接管/重开。019交付原合同候选不�
 
 UI043模型模板/UI044源码诊断已交付（044 delivery 9bf9874a），实际支持/来源/预算依各归档和canonical；旧AG016/019不自动升级锁。这两份不再计未完成，041/042与在途052/053属于其它UI路线，不接管或复用其号。
 
-新[UI055](../../plans/archived/055-age-m3-topdown2d-feasibility-and-capacity.md)固定已交付源研究俯视移动/交互/场景链与容量；[AG022](../../../../ag-examples/docs/plans/archived/022-age-m3-farming-slice-and-threejs-inventory.md)整理国风首切片/素材及固定three.js全目录差距。研究准备可与054/AG021并行，022 T-06等055实际结果；go/bounded-go/no-go均须真实证据，不把研究归档当产品能力。共享源只读，材料/target独占，GPU/原生焦点错峰。
+新[UI055](../../plans/archived/055-age-m3-topdown2d-feasibility-and-capacity.md)固定已交付源研究俯视移动/交互/场景链与容量；[AG022](../../../../age-examples/docs/plans/archived/022-age-m3-farming-slice-and-threejs-inventory.md)整理国风首切片/素材及固定three.js全目录差距。研究准备可与054/AG021并行，022 T-06等055实际结果；go/bounded-go/no-go均须真实证据，不把研究归档当产品能力。共享源只读，材料/target独占，GPU/原生焦点错峰。
 
 ## 4. G04不是简单的单维重写
 
