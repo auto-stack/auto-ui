@@ -1,7 +1,7 @@
 ---
 id: 228
 title: "AGE W2D-7: CanvasMaterial2D (WGSL), PostFx2dPass, Vector/Parallax/NinePatch Primitives & GPUParticles2D"
-status: in_progress
+status: done
 design: ../design/autographics/age-2d-godot-parity-roadmap.md
 ---
 
@@ -24,3 +24,8 @@ design: ../design/autographics/age-2d-godot-parity-roadmap.md
 - `$env:CARGO_INCREMENTAL="0"; $env:RUSTC_WRAPPER=""; cargo test --lib --manifest-path crates/autographics-auto-driver/Cargo.toml window2d`
 - `$env:CARGO_INCREMENTAL="0"; $env:RUSTC_WRAPPER=""; cargo build --bin age-2d-window --release --manifest-path crates/autographics-auto-driver/Cargo.toml`
 - Zero warnings on all new/modified modules.
+
+## Results
+- `agp` (`--lib`): 111 passed, 0 failed (28 in `render2d::`, including 15 new W2D-7 tests).
+- `autographics-auto-driver` (`--lib window2d`): 7 passed, 0 failed.
+- `age-2d-window --release`: clean build, 0 warnings in `canvas_material2d.rs`, `postfx2d.rs`, `primitives2d.rs`, `gpu_particles2d.rs`, `render2d/mod.rs`, and `window2d.rs`.
