@@ -15,6 +15,7 @@ use agp::render2d::tilemap_v2::{DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2Camera, Ti
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative, AutoTileRule, PropValue, TerrainDef, TileSetAtlas};
 use agp::render2d::{AutoTileMode, GridLayout, GridProjection, LayerPass, TileCellV2, TileSetV2};
 use agp::renderer::{capture::{capture_png, sha256_hex}, target::OffscreenTarget, GpuDevice};
+use agp::scene2d::{NodeKind2D, TrackValue};
 use iced_wgpu::core::{mouse, Size};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,12 @@ use crate::tilemap_v2::CaptureRecord;
 use crate::window2d::{Game2dAction, PropDoc, Window2dSession};
 
 use super::ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimPipeline};
+use super::debug_profiler::{
+    DebugOverlay2d, DebugOverlayFlags, DebugOverlayScene, FrameProfiler2d, FrameProfilerSummary,
+    ProfileFrameSample,
+};
+use super::packager::{ExportManifest, ExportPlatform, PckPackager};
+use super::scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d};
 use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
 use super::studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
 use super::tilemap_editor::TileMapEditor;
@@ -201,6 +208,81 @@ pub enum Studio2dAction {
         #[serde(default)]
         frame: usize,
     },
+    SceneAddNode {
+        name: String,
+        #[serde(default)]
+        parent: Option<String>,
+        pos: [f32; 2],
+        #[serde(default = "default_node_kind")]
+        kind: NodeKind2D,
+    },
+    SceneSelectNode {
+        path: String,
+    },
+    SceneSetGizmo {
+        mode: Gizmo2dMode,
+    },
+    SceneGizmoTransform {
+        delta_pos: [f32; 2],
+        #[serde(default)]
+        delta_rot: f32,
+        #[serde(default = "default_scale_one")]
+        scale_mul: [f32; 2],
+    },
+    SceneUndo,
+    SceneRedo,
+    SceneInspectorSet {
+        patch: InspectorPropPatch,
+    },
+    SceneAddSignal {
+        source: String,
+        signal: String,
+        target: String,
+        method: String,
+    },
+    SceneAddAnimKey {
+        clip: String,
+        node_path: String,
+        property: String,
+        duration: f32,
+        time: f32,
+        value: TrackValue,
+    },
+    AddDebugShapes {
+        #[serde(default)]
+        solid_rects: Vec<[f32; 4]>,
+        #[serde(default)]
+        nav_polys: Vec<Vec<[f32; 2]>>,
+        #[serde(default)]
+        light_circles: Vec<([f32; 2], f32)>,
+    },
+    CaptureDebugOverlay {
+        label: String,
+        #[serde(default)]
+        flags: DebugOverlayFlags,
+    },
+    RecordProfileFrame {
+        frame_ms: f32,
+        draw_calls: u32,
+        #[serde(default)]
+        pass_ms: BTreeMap<String, f32>,
+    },
+    ExportPck {
+        title: String,
+        #[serde(default)]
+        platform: ExportPlatform,
+        entry_point: String,
+        out_pck: String,
+        out_manifest: String,
+    },
+}
+
+fn default_node_kind() -> NodeKind2D {
+    NodeKind2D::Node2D
+}
+
+fn default_scale_one() -> [f32; 2] {
+    [1.0, 1.0]
 }
 
 fn default_frame_dim() -> u32 {
@@ -265,6 +347,14 @@ pub struct Studio2dReport {
     pub sprite_notifies: usize,
     pub sprite_sockets: usize,
     pub onion_skin_captures: Vec<String>,
+    pub scene_nodes: usize,
+    pub scene_selected_pos: Option<[f32; 2]>,
+    pub scene_signal_bindings: usize,
+    pub scene_anim_clips: usize,
+    pub debug_overlay_captures: Vec<String>,
+    pub profiler_summary: FrameProfilerSummary,
+    pub pck_exports: Vec<ExportManifest>,
+    pub pck_verified_entries: usize,
 }
 
 pub struct Studio2dSession {
@@ -273,6 +363,11 @@ pub struct Studio2dSession {
     pub map_editor: TileMapEditor,
     pub sprite_editor: SpriteAnimEditor,
     pub sprite_image: Option<ImageData>,
+    pub scene_editor: SceneEditor2d,
+    pub profiler: FrameProfiler2d,
+    pub solid_rects_debug: Vec<[f32; 4]>,
+    pub nav_polys_debug: Vec<Vec<[f32; 2]>>,
+    pub light_circles_debug: Vec<([f32; 2], f32)>,
     pub ui: Studio2dUi,
     pub camera: [f32; 4],
     pub player_atlas: String,
@@ -292,12 +387,18 @@ impl Studio2dSession {
             "sprite.png",
             [32, 32],
         ));
+        let scene_editor = SceneEditor2d::new()?;
         Ok(Self {
             work_dir: work_dir.to_path_buf(),
             ts_editor,
             map_editor,
             sprite_editor,
             sprite_image: None,
+            scene_editor,
+            profiler: FrameProfiler2d::new(128),
+            solid_rects_debug: Vec::new(),
+            nav_polys_debug: Vec::new(),
+            light_circles_debug: Vec::new(),
             ui: Studio2dUi::default(),
             camera: [0.0, 0.0, 10.0, 6.0],
             player_atlas: "main".into(),
@@ -318,11 +419,11 @@ impl Studio2dSession {
 
     fn collect_validation_issues(&self) -> Vec<String> {
         let mut issues = Vec::new();
-        let sprite_only = self.ui.tab == StudioUiTab::SpriteAnim
-            && !self.sprite_editor.doc.frames.is_empty()
+        let skip_tile = (self.ui.tab == StudioUiTab::SpriteAnim && !self.sprite_editor.doc.frames.is_empty()
+            || matches!(self.ui.tab, StudioUiTab::Scene2d | StudioUiTab::Profiler))
             && self.ts_editor.tileset.tiles().is_empty()
             && self.map_editor.map.layers().is_empty();
-        if !sprite_only {
+        if !skip_tile {
             issues.extend(self.ts_editor.validate());
             issues.extend(self.map_editor.validate());
         }
@@ -339,6 +440,9 @@ impl Studio2dSession {
         self.ui.sprite_clips = self.sprite_editor.doc.clips.len();
         self.ui.sprite_frames = self.sprite_editor.doc.frames.len();
         self.ui.sprite_max_jitter_px = self.sprite_editor.doc.max_foot_jitter_px;
+        self.ui.scene_nodes = self.scene_editor.tree.live_count();
+        self.ui.gizmo_mode = self.scene_editor.gizmo_mode;
+        self.ui.profiler_avg_ms = self.profiler.summary().avg_frame_ms;
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -432,6 +536,10 @@ impl Studio2dSession {
         let mut ui_captures = Vec::new();
         let mut play_preview_captures = Vec::new();
         let mut onion_skin_captures = Vec::new();
+        let mut debug_overlay_captures = Vec::new();
+        let mut pck_exports = Vec::new();
+        let mut pck_verified_entries = 0usize;
+        let mut frame_counter = 0u64;
         let mut renderer: Option<TileMapV2Renderer> = None;
 
         for action in actions {
@@ -622,6 +730,8 @@ impl Studio2dSession {
                     let msg = match tab.as_str() {
                         "tilemap" => StudioUiMsg::SelectTab(StudioUiTab::TileMap),
                         "sprite_anim" | "sprite" => StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim),
+                        "scene2d" | "scene" => StudioUiMsg::SelectTab(StudioUiTab::Scene2d),
+                        "profiler" => StudioUiMsg::SelectTab(StudioUiTab::Profiler),
                         _ => StudioUiMsg::SelectTab(StudioUiTab::TileSet),
                     };
                     use agp::host::iced_surface::SurfaceUi;
@@ -780,6 +890,126 @@ impl Studio2dSession {
                     fs::write(&path, &png).map_err(|e| format!("write onion png: {e}"))?;
                     onion_skin_captures.push(path.to_string_lossy().into_owned());
                 }
+                Studio2dAction::SceneAddNode {
+                    name,
+                    parent,
+                    pos,
+                    kind,
+                } => {
+                    self.scene_editor
+                        .add_node(name, parent.as_deref(), *pos, kind.clone())?;
+                }
+                Studio2dAction::SceneSelectNode { path } => {
+                    self.scene_editor.select_by_path(path)?;
+                }
+                Studio2dAction::SceneSetGizmo { mode } => {
+                    self.scene_editor.set_gizmo_mode(*mode);
+                }
+                Studio2dAction::SceneGizmoTransform {
+                    delta_pos,
+                    delta_rot,
+                    scale_mul,
+                } => {
+                    self.scene_editor
+                        .apply_gizmo_transform(*delta_pos, *delta_rot, *scale_mul)?;
+                }
+                Studio2dAction::SceneUndo => {
+                    self.scene_editor.undo();
+                }
+                Studio2dAction::SceneRedo => {
+                    self.scene_editor.redo();
+                }
+                Studio2dAction::SceneInspectorSet { patch } => {
+                    self.scene_editor.apply_inspector(patch.clone())?;
+                }
+                Studio2dAction::SceneAddSignal {
+                    source,
+                    signal,
+                    target,
+                    method,
+                } => {
+                    self.scene_editor
+                        .add_signal_binding(source, signal, target, method)?;
+                }
+                Studio2dAction::SceneAddAnimKey {
+                    clip,
+                    node_path,
+                    property,
+                    duration,
+                    time,
+                    value,
+                } => {
+                    self.scene_editor.add_anim_keyframe(
+                        clip,
+                        node_path,
+                        property,
+                        *duration,
+                        *time,
+                        value.clone(),
+                    )?;
+                }
+                Studio2dAction::AddDebugShapes {
+                    solid_rects,
+                    nav_polys,
+                    light_circles,
+                } => {
+                    self.solid_rects_debug.extend_from_slice(solid_rects);
+                    self.nav_polys_debug.extend_from_slice(nav_polys);
+                    self.light_circles_debug.extend_from_slice(light_circles);
+                }
+                Studio2dAction::CaptureDebugOverlay { label, flags } => {
+                    if !is_safe_relative(&format!("{label}.png")) {
+                        return Err(format!("studio2d.debug_overlay: unsafe label {label:?}"));
+                    }
+                    let nodes = self.scene_editor.node_world_positions();
+                    let scene = DebugOverlayScene {
+                        width: 640,
+                        height: 360,
+                        cam: self.camera,
+                        solid_rects: self.solid_rects_debug.clone(),
+                        nav_polys: self.nav_polys_debug.clone(),
+                        light_circles: self.light_circles_debug.clone(),
+                        nodes,
+                        gizmo_mode: self.scene_editor.gizmo_mode,
+                    };
+                    let png = DebugOverlay2d::render_png(&scene, *flags)?;
+                    let path = resolve_safe_relative(out_dir, &format!("{label}.png"))?;
+                    fs::write(&path, &png).map_err(|e| format!("write debug png: {e}"))?;
+                    debug_overlay_captures.push(path.to_string_lossy().into_owned());
+                }
+                Studio2dAction::RecordProfileFrame {
+                    frame_ms,
+                    draw_calls,
+                    pass_ms,
+                } => {
+                    frame_counter += 1;
+                    self.profiler.record(ProfileFrameSample {
+                        frame_index: frame_counter,
+                        frame_ms: *frame_ms,
+                        draw_calls: *draw_calls,
+                        pass_ms: pass_ms.clone(),
+                    });
+                }
+                Studio2dAction::ExportPck {
+                    title,
+                    platform,
+                    entry_point,
+                    out_pck,
+                    out_manifest,
+                } => {
+                    let pck_path = resolve_safe_relative(out_dir, out_pck)?;
+                    let man_path = resolve_safe_relative(out_dir, out_manifest)?;
+                    let manifest = PckPackager::pack_dir(
+                        &self.work_dir,
+                        title,
+                        *platform,
+                        entry_point,
+                        &pck_path,
+                        &man_path,
+                    )?;
+                    pck_verified_entries = PckPackager::verify_pck(&pck_path, &man_path)?;
+                    pck_exports.push(manifest);
+                }
             }
         }
 
@@ -792,6 +1022,11 @@ impl Studio2dSession {
             .values()
             .map(|c| c.notifies.len())
             .sum();
+
+        let scene_selected_pos = self
+            .scene_editor
+            .selected
+            .and_then(|id| self.scene_editor.tree.get(id).map(|n| n.local.position));
 
         Ok(Studio2dReport {
             tile_count: self.ts_editor.tileset.tiles().len(),
@@ -810,6 +1045,14 @@ impl Studio2dSession {
             sprite_notifies,
             sprite_sockets: self.sprite_editor.doc.sockets.len(),
             onion_skin_captures,
+            scene_nodes: self.scene_editor.tree.live_count(),
+            scene_selected_pos,
+            scene_signal_bindings: self.scene_editor.signal_bindings.len(),
+            scene_anim_clips: self.scene_editor.anim_clips.len(),
+            debug_overlay_captures,
+            profiler_summary: self.profiler.summary(),
+            pck_exports,
+            pck_verified_entries,
         })
     }
 }

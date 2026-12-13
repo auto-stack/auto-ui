@@ -90,3 +90,16 @@
    - 引入 [input_map.json](file:///d:/autostack/age-examples/games/windrest-haven/assets/input_map.json) 统一键盘/鼠标/手柄操作与 120ms 跳跃/交互缓冲。
    - 作物种植/浇水/收获及背包开关接入 `Tween2D` Q 弹动画；切图与入睡过夜接入 `AnimationPlayer2D` 幕布淡入淡出轨与 `SignalBus2D` 事件。
    - 按 `F6` 触发 `HotReloadWatcher` 热重载 `src/*.at` 与 `input_map.json`，无缝保留角色位置、所在场景、金币与背包物品。
+
+---
+
+## 5. Phase 2 完成交付台账（W2D-5 ～ W2D-10 · 全部完成）
+
+| 波次 | 状态 | 核心交付 | `auto-ui` Plan | `age-examples` Plan / 门禁 |
+| :--- | :--- | :--- | :--- | :--- |
+| **W2D-5** | 已完成 | `agp::scene2d`（`SceneTree2D`/`Prefab2D`/`SignalBus2D`/`Tween2D`/`AnimationPlayer2D`）+ `agp::input2d`（`InputMapDoc`/120ms Buffer/XInput）+ `HotReloadWatcher` | `PLAN-221`, `PLAN-224` | `PLAN-076`, `PLAN-077` |
+| **W2D-6** | 已完成 | `LightOccluder2D` 多边形阴影投射、`lit_sprite2d` Normal/Specular 立面光照、`DayNightCurve2D` 与《风栖桃源》洞穴光影遮挡 | `PLAN-226` | `PLAN-078`, `PLAN-079` |
+| **W2D-7** | 已完成 | `CanvasMaterial2D`（WGSL 注入）、`PostFx2dPass`（Bloom/Vignette/水面倒影）、`Parallax2D`、`Line2D`/`Polygon2D`/`NinePatchRect`、`GpuParticles2dSystem` + `Trail2D` | `PLAN-228` | `PLAN-082`, `PLAN-083` (`verify_w2d_7b.py`) |
+| **W2D-8** | 已完成 | `physics2d::platformer`（单向平台/斜坡/移动平台/土狼跳）、32-bit 掩码/关节/CCD/`shapecast_circle`、`audio::spatial2d` + AudioBus 环境混响 + 横版平台 Demo | `PLAN-231` | `PLAN-084`, `PLAN-085` (`verify_w2d_8a.py`, `verify_w2d_8b.py`) |
+| **W2D-9** | 已完成 | `render2d::skeleton2d`（FK / 2-Bone IK / FABRIK / 蒙皮）、`gameplay2d::navmesh2d`（耳切多边形 NavMesh + A* + Funnel + RVO 避障）、`richtext_i18n`（BBCode 打字机 + `I18nTable`） | `PLAN-232` | `PLAN-086`, `PLAN-087` (`verify_w2d_9a.py`, `verify_w2d_9b.py`) |
+| **W2D-10** | 已完成 | `age-2d-studio` 2.0：`SceneEditor2d`（节点树/Gizmo/Undo-Redo/Inspector/信号/关键帧）、`DebugOverlay2d`、`FrameProfiler2d`、`PckPackager` (`AGEPCK01` + SHA-256 清单) | `PLAN-233` | `verify_w2d_10.py` 全量总门禁 |
