@@ -6,10 +6,14 @@ pub mod anim2d;
 pub mod autobump;
 pub mod autotile;
 pub mod camera2d;
+pub mod canvas_material2d;
+pub mod gpu_particles2d;
 pub mod lighting2d;
 pub mod lit_sprite2d;
 pub mod oblique2d;
 pub mod particles2d;
+pub mod postfx2d;
+pub mod primitives2d;
 pub mod projection;
 pub mod sprite_fx;
 pub mod text;
@@ -27,6 +31,10 @@ pub use autobump::{
 };
 pub use autotile::{blob47_index, blob47_mask, cardinal_mask, dirty_neighborhood, solve_cell};
 pub use camera2d::Camera2d;
+pub use canvas_material2d::{
+    CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
+};
+pub use gpu_particles2d::{GpuParticlePreset, GpuParticles2dConfig, GpuParticles2dSystem};
 pub use lighting2d::{
     evaluate_light_at, evaluate_light_with_shadows, ray_segment_occluded, shadow_visibility_at,
     shadow_visibility_segments, CanvasModulate, DayNightCurve2D, DayNightKeyframe, DayNightSample,
@@ -41,6 +49,11 @@ pub use oblique2d::{
     Oblique2dRenderer, ObliqueFrame, ObliqueSprite, SpriteAnimClip, YSortedSprite,
 };
 pub use particles2d::{Particle2d, ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
+pub use postfx2d::{PostFx2dConfig, PostFx2dPass, SubViewport2d, WaterReflectionRegion};
+pub use primitives2d::{
+    ear_clip_triangulate, Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d,
+    Vector2dPipeline,
+};
 pub use projection::{GridLayout, GridProjection};
 pub use sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 pub use text::{GlyphQuad, TextRenderer};
