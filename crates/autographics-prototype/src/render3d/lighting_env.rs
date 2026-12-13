@@ -1338,6 +1338,8 @@ impl LightingEnvGpu {
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
         let neutral_white_tex = create_solid_texture(device, queue, "agp3d neutral white", [255, 255, 255, 255], false);
@@ -1874,8 +1876,10 @@ impl LightingEnvGpu {
         }
         let mut owned_tex = Vec::new();
         let mut bytes = 0u64;
-        let mut upload_slot = |opt: &Option<MaterialImage>, label: &str| -> Option<wgpu::TextureView> {
+        let mut upload_slot = |opt: &Option<MaterialImage>, label: &str, kind: MipKind| -> Option<wgpu::TextureView> {
             opt.as_ref().map(|img| {
+                let effective_kind = if img.srgb { MipKind::SrgbColor } else { kind };
+                let mip_levels = build_rgba8_mip_chain(img.width, img.height, &img.rgba, effective_kind);
                 let fmt = if img.srgb {
                     wgpu::TextureFormat::Rgba8UnormSrgb
                 } else {
@@ -1888,45 +1892,47 @@ impl LightingEnvGpu {
                         height: img.height,
                         depth_or_array_layers: 1,
                     },
-                    mip_level_count: 1,
+                    mip_level_count: mip_levels.len() as u32,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: fmt,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &img.rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(4 * img.width),
-                        rows_per_image: Some(img.height),
-                    },
-                    wgpu::Extent3d {
-                        width: img.width,
-                        height: img.height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                uploads.record(img.rgba.len() as u64);
-                bytes += img.rgba.len() as u64;
+                for (mip_level, (mw, mh, data)) in mip_levels.iter().enumerate() {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &tex,
+                            mip_level: mip_level as u32,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(4 * *mw),
+                            rows_per_image: Some(*mh),
+                        },
+                        wgpu::Extent3d {
+                            width: *mw,
+                            height: *mh,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    uploads.record(data.len() as u64);
+                    bytes += data.len() as u64;
+                }
                 let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
                 owned_tex.push(tex);
                 view
             })
         };
 
-        let alb_v = upload_slot(&maps.albedo, "agp3d pbr albedo");
-        let nrm_v = upload_slot(&maps.normal, "agp3d pbr normal");
-        let rgh_v = upload_slot(&maps.roughness, "agp3d pbr roughness");
-        let met_v = upload_slot(&maps.metallic, "agp3d pbr metallic");
-        let ems_v = upload_slot(&maps.emissive, "agp3d pbr emissive");
+        let alb_v = upload_slot(&maps.albedo, "agp3d pbr albedo", MipKind::SrgbColor);
+        let nrm_v = upload_slot(&maps.normal, "agp3d pbr normal", MipKind::NormalTangent);
+        let rgh_v = upload_slot(&maps.roughness, "agp3d pbr roughness", MipKind::LinearData);
+        let met_v = upload_slot(&maps.metallic, "agp3d pbr metallic", MipKind::LinearData);
+        let ems_v = upload_slot(&maps.emissive, "agp3d pbr emissive", MipKind::SrgbColor);
 
         let bg = make_maps_bg(
             device,
@@ -2679,6 +2685,124 @@ fn push_lit_item(out: &mut Vec<u8>, item: &InstancedLitItem, flags: u32, deform_
     push_f32s(out, &item.color);
     push_f32s(out, &[item.metallic, item.roughness, item.normal_scale, flags as f32]);
     push_f32s(out, &[item.emissive[0], item.emissive[1], item.emissive[2], deform_pose.unwrap_or(0) as f32]);
+}
+
+#[derive(Clone, Copy)]
+enum MipKind {
+    SrgbColor,
+    NormalTangent,
+    LinearData,
+}
+
+fn srgb_u8_to_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Generates a full RGBA8 mipmap chain for PBR material textures (linear-space sRGB box filtering
+/// for color/emissive maps, unit-length tangent-space normalization for normal maps).
+fn build_rgba8_mip_chain(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    kind: MipKind,
+) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut levels = Vec::new();
+    let mut cur_w = width.max(1);
+    let mut cur_h = height.max(1);
+    let mut cur = rgba.to_vec();
+    levels.push((cur_w, cur_h, cur.clone()));
+
+    let srgb_lut: Option<[f32; 256]> = matches!(kind, MipKind::SrgbColor).then(|| {
+        let mut lut = [0.0f32; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            *slot = srgb_u8_to_linear(i as u8);
+        }
+        lut
+    });
+
+    while cur_w > 1 || cur_h > 1 {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let mut next = vec![0u8; (next_w * next_h * 4) as usize];
+        for ny in 0..next_h {
+            let y0 = (ny * 2).min(cur_h - 1);
+            let y1 = (y0 + 1).min(cur_h - 1);
+            for nx in 0..next_w {
+                let x0 = (nx * 2).min(cur_w - 1);
+                let x1 = (x0 + 1).min(cur_w - 1);
+                let idx = [
+                    ((y0 * cur_w + x0) * 4) as usize,
+                    ((y0 * cur_w + x1) * 4) as usize,
+                    ((y1 * cur_w + x0) * 4) as usize,
+                    ((y1 * cur_w + x1) * 4) as usize,
+                ];
+                let dst = ((ny * next_w + nx) * 4) as usize;
+                match kind {
+                    MipKind::SrgbColor => {
+                        let lut = srgb_lut.as_ref().unwrap();
+                        let mut r = 0.0f32;
+                        let mut g = 0.0f32;
+                        let mut b = 0.0f32;
+                        let mut a = 0u32;
+                        for k in idx {
+                            r += lut[usize::from(cur[k])];
+                            g += lut[usize::from(cur[k + 1])];
+                            b += lut[usize::from(cur[k + 2])];
+                            a += u32::from(cur[k + 3]);
+                        }
+                        next[dst] = linear_to_srgb_u8(r * 0.25);
+                        next[dst + 1] = linear_to_srgb_u8(g * 0.25);
+                        next[dst + 2] = linear_to_srgb_u8(b * 0.25);
+                        next[dst + 3] = ((a + 2) / 4) as u8;
+                    }
+                    MipKind::NormalTangent => {
+                        let mut sum = Vec3::ZERO;
+                        let mut a = 0u32;
+                        for k in idx {
+                            let v = Vec3::new(
+                                f32::from(cur[k]) / 127.5 - 1.0,
+                                f32::from(cur[k + 1]) / 127.5 - 1.0,
+                                f32::from(cur[k + 2]) / 127.5 - 1.0,
+                            );
+                            sum += v;
+                            a += u32::from(cur[k + 3]);
+                        }
+                        let n = (sum * 0.25).normalize_or(Vec3::Z);
+                        next[dst] = ((n.x * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 1] = ((n.y * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 2] = ((n.z * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 3] = ((a + 2) / 4) as u8;
+                    }
+                    MipKind::LinearData => {
+                        for c in 0..4 {
+                            let s: u32 = idx.iter().map(|&k| u32::from(cur[k + c])).sum();
+                            next[dst + c] = ((s + 2) / 4) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        cur_w = next_w;
+        cur_h = next_h;
+        cur = next;
+        levels.push((cur_w, cur_h, cur.clone()));
+    }
+    levels
 }
 
 fn tex_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
