@@ -49,6 +49,10 @@ fn default_rival_wheel_base_rot() -> [f32; 4] {
     [0.0, 0.0, 0.0, 1.0]
 }
 
+fn default_respawn_drop() -> f32 {
+    6.0
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum SteeringSensitivity {
     Low,
@@ -171,6 +175,8 @@ pub(super) struct RallyManifest {
     pub rival_wheel_radius: f32,
     #[serde(default = "default_rival_wheel_base_rot")]
     pub rival_wheel_base_rot: [f32; 4],
+    #[serde(default = "default_respawn_drop")]
+    pub respawn_drop: f32,
 }
 
 #[derive(Clone)]
@@ -221,10 +227,12 @@ pub(super) struct RallyHudState {
     pub rival_laps: Vec<u32>,
     pub rival_prev_frac: Vec<f32>,
     pub stage_name: String,
+    pub stage_biome: String,
     pub stage_difficulty: String,
     pub stage_index: usize,
     pub stage_count: usize,
     pub has_garage: bool,
+    pub respawn_drop: f32,
     pub car_id: Option<String>,
     pub car_name: String,
     pub engine_kind: EngineKind,
@@ -327,6 +335,7 @@ impl RallyHudState {
             });
 
         let initial_place = director.as_ref().map_or(1, RaceDirector::player_place);
+        let respawn_drop = manifest.map_or(6.0, |m| m.respawn_drop.clamp(1.5, 40.0));
         Self {
             total_laps,
             spawn_position,
@@ -374,10 +383,12 @@ impl RallyHudState {
             rival_laps: Vec::new(),
             rival_prev_frac: Vec::new(),
             stage_name: String::new(),
+            stage_biome: String::new(),
             stage_difficulty: String::new(),
             stage_index: 0,
             stage_count: 1,
             has_garage: false,
+            respawn_drop,
             car_id,
             car_name,
             engine_kind,
@@ -395,6 +406,10 @@ impl RallyHudState {
         self.stage_count = count.max(1);
         self.stage_name = name.to_owned();
         self.stage_difficulty = difficulty.to_owned();
+    }
+
+    pub(super) fn set_stage_biome(&mut self, biome: &str) {
+        self.stage_biome = biome.to_owned();
     }
 
     pub(super) fn cycle_steer_sensitivity(&mut self) -> SteeringSensitivity {
@@ -963,10 +978,15 @@ impl HudState {
                     audio.update_drift(tel.drift_ratio);
                 }
 
-                let offtrack = tel.position.y < -1.8
-                    || (rally.countdown_done
-                        && tel.grounded_wheels <= 1
-                        && (tel.speed.abs() < 4.0 || tel.position.y < 0.25));
+                let track_y = rally.director.as_ref().map(RaceDirector::player_track_height);
+                let offtrack = is_vehicle_offtrack(
+                    tel.position.y,
+                    track_y,
+                    rally.respawn_drop,
+                    rally.countdown_done,
+                    tel.grounded_wheels,
+                    tel.speed.abs(),
+                );
                 if offtrack {
                     rally.offtrack_timer += dt;
                     if rally.offtrack_timer >= 1.2 {
@@ -1018,15 +1038,22 @@ impl HudState {
         };
         let total_racers = 1 + rally.rivals_2d.len().max(rally.rival_nodes.len());
         let header_label = if !rally.stage_name.is_empty() {
-            if rally.stage_difficulty.is_empty() {
-                format!("{}. {}", rally.stage_index + 1, rally.stage_name.to_uppercase())
-            } else {
-                format!(
-                    "{}. {} [{}]",
-                    rally.stage_index + 1,
-                    rally.stage_name.to_uppercase(),
+            let tag = match (
+                rally.stage_biome.is_empty(),
+                rally.stage_difficulty.is_empty(),
+            ) {
+                (false, false) => Some(format!(
+                    "{} · {}",
+                    rally.stage_biome.to_uppercase(),
                     rally.stage_difficulty.to_uppercase()
-                )
+                )),
+                (false, true) => Some(rally.stage_biome.to_uppercase()),
+                (true, false) => Some(rally.stage_difficulty.to_uppercase()),
+                (true, true) => None,
+            };
+            match tag {
+                Some(t) => format!("{}. {} [{}]", rally.stage_index + 1, rally.stage_name.to_uppercase(), t),
+                None => format!("{}. {}", rally.stage_index + 1, rally.stage_name.to_uppercase()),
             }
         } else {
             "PRISM COAST RALLY".to_owned()
@@ -1079,7 +1106,8 @@ impl HudState {
             .padding([10, 16])
             .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
 
-        let top_left: SurfaceElement<'a, String> = if let Some(director) = &rally.director {
+        let top_left: SurfaceElement<'a, String> = if !rally.finished {
+            if let Some(director) = &rally.director {
             let standings = director.standings();
             let mut board_rows: Vec<SurfaceElement<'a, String>> = Vec::with_capacity(standings.len());
             for row_item in standings.iter().take(6) {
@@ -1107,6 +1135,9 @@ impl HudState {
                 .padding([6, 12])
                 .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.35)));
             column![top_left_card, board].spacing(6).into()
+            } else {
+                top_left_card.into()
+            }
         } else {
             top_left_card.into()
         };
@@ -1283,36 +1314,52 @@ impl HudState {
                     .into(),
             ]);
             if let Some(director) = &rally.director {
-                let mut rows_col: Vec<SurfaceElement<'a, String>> = Vec::new();
-                for row_item in director.standings() {
+                let standings = director.standings();
+                let compact = standings.len() > 6;
+                let row_size = if compact { 12 } else { 13 };
+                let style_size = if compact { 10 } else { 12 };
+                let make_row = |row_item: &super::race::StandingRow| -> SurfaceElement<'a, String> {
                     let row_color = if row_item.is_player { gold } else { Color::WHITE };
                     let t_label = row_item
                         .time
                         .map(format_race_time)
                         .unwrap_or_else(|| "RACING...".to_owned());
-                    rows_col.push(
-                        row![
-                            text(format!("P{}", row_item.place))
-                                .size(13)
-                                .color(row_color)
-                                .width(36),
-                            text(row_item.name.clone())
-                                .size(13)
-                                .color(row_color)
-                                .width(150),
-                            text(row_item.style.to_uppercase())
-                                .size(12)
-                                .color(slate)
-                                .width(110),
-                            text(t_label).size(13).color(cyan),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .into(),
-                    );
-                }
+                    row![
+                        text(format!("P{}", row_item.place))
+                            .size(row_size)
+                            .color(row_color)
+                            .width(if compact { 28 } else { 36 }),
+                        text(row_item.name.clone())
+                            .size(row_size)
+                            .color(row_color)
+                            .width(if compact { 124 } else { 150 }),
+                        text(row_item.style.to_uppercase())
+                            .size(style_size)
+                            .color(slate)
+                            .width(if compact { 88 } else { 110 }),
+                        text(t_label).size(row_size).color(cyan),
+                    ]
+                    .spacing(if compact { 6 } else { 8 })
+                    .align_y(Alignment::Center)
+                    .into()
+                };
+                let standings_body: SurfaceElement<'a, String> = if compact {
+                    let split = standings.len().div_ceil(2);
+                    let left_rows: Vec<_> = standings[..split].iter().map(make_row).collect();
+                    let right_rows: Vec<_> = standings[split..].iter().map(make_row).collect();
+                    row![
+                        column(left_rows).spacing(4),
+                        column(right_rows).spacing(4),
+                    ]
+                    .spacing(20)
+                    .align_y(Alignment::Start)
+                    .into()
+                } else {
+                    let rows_col: Vec<_> = standings.iter().map(make_row).collect();
+                    column(rows_col).spacing(4).into()
+                };
                 body_items.push(
-                    container(column(rows_col).spacing(4))
+                    container(standings_body)
                         .padding([10, 14])
                         .style(|_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.45)))
                         .into(),
@@ -1337,10 +1384,10 @@ impl HudState {
             container(
                 container(
                     column(body_items)
-                        .spacing(10)
+                        .spacing(7)
                         .align_x(Alignment::Center),
                 )
-                .padding([24, 36])
+                .padding([16, 26])
                 .style(move |_| hud_panel_style(gold)),
             )
             .width(Length::Fill)
@@ -1501,8 +1548,9 @@ impl HudState {
 
         let controls_hint = if rally.stage_count > 1 {
             format!(
-                "[W/S] Throttle/Brake  ·  [A/D] Steer  ·  [SPACE] Drift  ·  [E] Nitro  ·  [T] Steer:{}  ·  [1-3] Tracks  ·  [R] Restart",
-                rally.steer_sens.label()
+                "[W/S] Throttle/Brake  ·  [A/D] Steer  ·  [SPACE] Drift  ·  [E] Nitro  ·  [T] Steer:{}  ·  [1-{}] Tracks  ·  [R] Restart",
+                rally.steer_sens.label(),
+                rally.stage_count.min(7),
             )
         } else {
             format!(
@@ -1528,6 +1576,30 @@ impl HudState {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+    }
+}
+
+pub(super) fn is_vehicle_offtrack(
+    pos_y: f32,
+    track_y: Option<f32>,
+    respawn_drop: f32,
+    countdown_done: bool,
+    grounded_wheels: u8,
+    abs_speed: f32,
+) -> bool {
+    match track_y {
+        Some(ty) => {
+            pos_y < ty - respawn_drop
+                || (countdown_done
+                    && grounded_wheels <= 1
+                    && (abs_speed < 4.0 || pos_y < ty - 1.5))
+        }
+        None => {
+            pos_y < -1.8
+                || (countdown_done
+                    && grounded_wheels <= 1
+                    && (abs_speed < 4.0 || pos_y < 0.25))
+        }
     }
 }
 
@@ -1910,5 +1982,18 @@ mod tests {
         assert!(rally.finished);
         rally.update_ranking(rally.waypoints[0], &[rally.waypoints[3]]);
         assert_eq!(rally.place, 1);
+    }
+
+    #[test]
+    fn offtrack_drop_uses_track_height_for_high_altitude_tracks() {
+        // High-altitude Sky Isles road at y=52.0m: triggers respawn cleanly at y < 46.0m.
+        assert!(!is_vehicle_offtrack(52.4, Some(52.0), 6.0, true, 4, 24.0));
+        assert!(is_vehicle_offtrack(45.5, Some(52.0), 6.0, true, 4, 24.0));
+        assert!(is_vehicle_offtrack(50.0, Some(52.0), 6.0, true, 0, 12.0));
+        assert!(!is_vehicle_offtrack(52.0, Some(52.0), 6.0, false, 0, 0.0));
+
+        // Legacy fallback when no RaceTrack is present preserves original -1.8m / 0.25m bounds.
+        assert!(!is_vehicle_offtrack(0.5, None, 6.0, true, 4, 20.0));
+        assert!(is_vehicle_offtrack(-2.0, None, 6.0, true, 4, 20.0));
     }
 }

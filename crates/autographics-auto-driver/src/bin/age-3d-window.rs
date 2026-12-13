@@ -237,6 +237,8 @@ struct RallyStageEntry {
     id: String,
     name: String,
     #[serde(default)]
+    biome: String,
+    #[serde(default)]
     difficulty: String,
     project: String,
     #[serde(default)]
@@ -1389,6 +1391,7 @@ impl WindowHost {
                     rally_hud.steer_sens = self.launch_cfg.steer_sens;
                     rally_hud.has_garage = self.launch_cfg.garage.is_some();
                     rally_hud.set_stage_meta(index, stage_count, &stage.name, &stage.difficulty);
+                    rally_hud.set_stage_biome(&stage.biome);
                     GameHudKind::Rally(Box::new(rally_hud))
                 };
                 self.hud = HudState::new(hud_kind, self.session.backend());
@@ -2836,6 +2839,30 @@ impl ApplicationHandler for WindowHost {
                                         return;
                                     }
                                 }
+                                KeyCode::Digit4 => {
+                                    if self.launch_cfg.stages.len() > 3 {
+                                        self.switch_stage(3);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit5 => {
+                                    if self.launch_cfg.stages.len() > 4 {
+                                        self.switch_stage(4);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit6 => {
+                                    if self.launch_cfg.stages.len() > 5 {
+                                        self.switch_stage(5);
+                                        return;
+                                    }
+                                }
+                                KeyCode::Digit7 => {
+                                    if self.launch_cfg.stages.len() > 6 {
+                                        self.switch_stage(6);
+                                        return;
+                                    }
+                                }
                                 KeyCode::KeyN => {
                                     if self.hud.rally().is_some_and(|r| r.finished)
                                         && self.launch_cfg.active_stage + 1 < self.launch_cfg.stages.len()
@@ -3998,6 +4025,7 @@ fn stage_summaries(stages: &[RallyStageEntry]) -> Vec<StageSummary> {
         .iter()
         .map(|st| StageSummary {
             name: st.name.clone(),
+            biome: st.biome.clone(),
             difficulty: st.difficulty.clone(),
             field_size: st.rally.as_ref().and_then(|r| r.field_size).unwrap_or(4),
             total_laps: st.rally.as_ref().map_or(3, |r| r.total_laps),
@@ -4065,6 +4093,7 @@ fn build_hud_kind(cfg: &LaunchConfig) -> GameHudKind {
                 &stage.name,
                 &stage.difficulty,
             );
+            r.set_stage_biome(&stage.biome);
         }
         GameHudKind::Rally(Box::new(r))
     };
@@ -4221,7 +4250,7 @@ fn parse_stage_index(stages: &[RallyStageEntry], raw: &str) -> Result<usize, Str
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--garage] [--stage 1|2|3|ID] [--car ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-garage] [--smoke-garage-cycle] [--smoke-flow] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics|--particles-skinning|--wave2|--wave3] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--garage] [--stage 1..7|ID] [--car ID] [--steer-sens low|medium|high] [--seed N] [--grid-slot N] [--difficulty easy|normal|hard] [--smoke-frames N --smoke-out PATH] [--smoke-hit] [--smoke-rally-drive] [--smoke-rally-autopilot] [--smoke-garage] [--smoke-garage-cycle] [--smoke-flow] [--smoke-fps-autopilot] [--smoke-action-autopilot]";
 
     let has_explicit_project = args
         .first()
@@ -6018,6 +6047,9 @@ fn run_smoke(
     }
     if let Some(rally) = hud.rally() {
         report["rally_stage"] = rally.stage_name.clone().into();
+        if !rally.stage_biome.is_empty() {
+            report["rally_biome"] = rally.stage_biome.clone().into();
+        }
         report["rally_speed"] = rally.speed_kmh.into();
         report["rally_peak_speed"] = rally.peak_speed_kmh.into();
         report["rally_drift_peak"] = rally.drift_peak.into();
