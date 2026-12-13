@@ -135,22 +135,10 @@ impl CarEntry {
             .map_err(|e| format!("car `{}` audio: {e}", self.id))
     }
 
+    /// PLAN-212: rival pace scaling deferred to PLAN-214 multi-seed track tuning; car identity is visual/audio/HUD only for rivals
     pub fn rival_performance(&self) -> CarPerformance {
-        let base_top = VehicleHandling::arcade_gt().top_speed.max(1.0);
-        let (top_raw, accel_raw) = match self.handling {
-            Some(ov) => (
-                ov.top_speed.unwrap_or(base_top),
-                ov.accel_mult.unwrap_or(1.0),
-            ),
-            None => (base_top, 1.0),
-        };
-        let top_scale = (top_raw / base_top).clamp(0.97, 1.03);
-        let accel_scale = accel_raw.clamp(0.97, 1.03);
-        CarPerformance {
-            top_speed: AI_CAR_PERFORMANCE.top_speed * top_scale,
-            accel: AI_CAR_PERFORMANCE.accel * accel_scale,
-            ..AI_CAR_PERFORMANCE
-        }
+        let _ = (self.handling, VehicleHandling::arcade_gt());
+        AI_CAR_PERFORMANCE
     }
 }
 
@@ -858,5 +846,35 @@ mod tests {
         // Wrap across s=0 after completing ~300m: now progress = 305 > 300 => lap 1!
         tracker.update(5.0);
         assert_eq!(tracker.lap(), 1);
+    }
+
+    #[test]
+    fn rival_performance_is_pace_neutral_under_plan_212() {
+        let entry = CarEntry {
+            id: "jesko".into(),
+            name: "Jesko".into(),
+            maker: "Koenigsegg".into(),
+            class: "S2".into(),
+            model: "assets/cars/koenigsegg_jesko.glb".into(),
+            wheel: "assets/cars/koenigsegg_jesko-wheel.glb".into(),
+            color: [0.9, 0.9, 0.9],
+            stats: Value::Null,
+            ratings: CarRatings {
+                speed: 10.0,
+                accel: 9.8,
+                handling: 9.4,
+                braking: 9.5,
+            },
+            handling: Some(HandlingOverride {
+                top_speed: Some(52.0),
+                accel_mult: Some(1.12),
+                ..Default::default()
+            }),
+            audio: CarAudioSpec {
+                engine: "v8".into(),
+                pitch: 1.05,
+            },
+        };
+        assert_eq!(entry.rival_performance(), AI_CAR_PERFORMANCE);
     }
 }

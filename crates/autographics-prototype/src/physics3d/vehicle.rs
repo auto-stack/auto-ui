@@ -372,7 +372,8 @@ impl PhysicsWorldState {
 /// Maps forward vehicle speed (m/s) to a 5-gear arcade transmission state
 /// `(gear: 1..=5, rpm_norm: 0.0..=1.0, torque_mult)` scaled to `top_speed`.
 pub fn arcade_gear_curve_scaled(speed_mps: f32, top_speed: f32) -> (u8, f32, f32) {
-    let v = (speed_mps * 46.0 / top_speed.max(1.0)).abs();
+    let scale = 46.0 / top_speed.max(1.0); // == 1.0 exactly at the default GT top speed
+    let v = (speed_mps * scale).abs();
     let (gear, rpm, base) = if v < 10.56 {
         (1, 0.12 + 0.88 * (v / 10.56), 1.40)
     } else if v < 20.0 {
@@ -1158,6 +1159,33 @@ mod tests {
             assert_eq!(g0, g1, "gear changed at speed={speed}");
             assert!((r0 - r1).abs() < 1e-5, "rpm mismatch {r0} vs {r1} at speed={speed}");
             assert!((m0 - m1).abs() < 1e-5, "torque mismatch {m0} vs {m1} at speed={speed}");
+        }
+        // Non-representable speeds must remain bit-exact at default 46.0 top speed
+        for step in 0..=120 {
+            let speed = step as f32 * 0.37 + 0.013;
+            let v = speed.abs();
+            let (gear_ref, rpm_ref, base_ref) = if v < 10.56 {
+                (1, 0.12 + 0.88 * (v / 10.56), 1.40)
+            } else if v < 20.0 {
+                (2, 0.26 + 0.74 * ((v - 10.56) / (20.0 - 10.56)), 1.22)
+            } else if v < 29.44 {
+                (3, 0.28 + 0.72 * ((v - 20.0) / (29.44 - 20.0)), 1.08)
+            } else if v < 38.33 {
+                (4, 0.30 + 0.70 * ((v - 29.44) / (38.33 - 29.44)), 0.96)
+            } else {
+                (5, (0.32 + 0.68 * ((v - 38.33) / 14.0)).clamp(0.32, 1.0), 0.86)
+            };
+            let rpm_clamped = rpm_ref.clamp(0.0, 1.0);
+            let shape = if rpm_clamped > 0.94 {
+                0.88
+            } else {
+                0.94 + 0.11 * (1.0 - ((rpm_clamped - 0.55) / 0.45).abs()).max(0.0)
+            };
+            let expected = (gear_ref, rpm_clamped, base_ref * shape);
+            let actual = arcade_gear_curve_scaled(speed, 46.0);
+            assert_eq!(actual.0, expected.0, "bit-exact gear mismatch at {speed}");
+            assert_eq!(actual.1.to_bits(), expected.1.to_bits(), "bit-exact rpm mismatch at {speed}");
+            assert_eq!(actual.2.to_bits(), expected.2.to_bits(), "bit-exact torque mismatch at {speed}");
         }
     }
 }
