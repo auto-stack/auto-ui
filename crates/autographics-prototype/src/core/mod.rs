@@ -7,6 +7,7 @@
 pub mod composition;
 pub mod demo;
 pub mod events;
+pub mod hot_reload;
 pub mod id;
 pub mod rng;
 pub mod runtime;

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use super::clustered_lights::ClusteredLightGrid;
 use super::compute_particles::{ComputeParticlesDraw, ComputeParticlesGpu};
+use super::ibl::{IblBakeSpec, IblEnvironment, IblGpu};
 use super::splat::{SplatGpu, SplatSpec};
 use super::custom_material::{CustomMaterialCompileStatus, CustomMaterialGpu, CustomMaterialPreset, CustomMaterialSpec};
 use super::transmission::{TransmissionGpu, TransmissionSpec};
@@ -716,6 +717,8 @@ pub struct LightingEnvFrame {
     pub splat_batches: Vec<SplatSpec>,
     pub directional_shadow: Option<DirectionalShadowDef>,
     pub stylized_cel_rim: f32,
+    pub pmrem_ibl: bool,
+    pub world_weathering: f32,
 }
 
 impl LightingEnvFrame {
@@ -772,6 +775,8 @@ impl LightingEnvFrame {
             splat_batches: Vec::new(),
             directional_shadow: None,
             stylized_cel_rim: 0.0,
+            pmrem_ibl: false,
+            world_weathering: 0.0,
         })
     }
 
@@ -782,6 +787,20 @@ impl LightingEnvFrame {
 
     pub fn with_stylized_cel_rim(mut self, cel_rim: f32) -> Self {
         self.stylized_cel_rim = if cel_rim.is_finite() { cel_rim.clamp(0.0, 1.0) } else { 0.0 };
+        self
+    }
+
+    pub fn with_pmrem_ibl(mut self, enabled: bool) -> Self {
+        self.pmrem_ibl = enabled;
+        self
+    }
+
+    pub fn with_world_weathering(mut self, strength: f32) -> Self {
+        self.world_weathering = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self
     }
 
@@ -910,6 +929,14 @@ pub(super) struct LightingEnvGpu {
     shadow_tex: Option<wgpu::Texture>,
     shadow_view: Option<wgpu::TextureView>,
     shadow_sampler: wgpu::Sampler,
+    _dummy_ibl_cube_tex: wgpu::Texture,
+    dummy_ibl_cube_view: wgpu::TextureView,
+    _dummy_ibl_lut_tex: wgpu::Texture,
+    dummy_ibl_lut_view: wgpu::TextureView,
+    ibl_sampler: wgpu::Sampler,
+    ibl_gpu: Option<IblGpu>,
+    cached_ibl: Option<([u32; 16], IblEnvironment)>,
+    ibl_bound: bool,
 }
 
 impl LightingEnvGpu {
@@ -1034,6 +1061,42 @@ impl LightingEnvGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let shadow_pass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1111,6 +1174,88 @@ impl LightingEnvGpu {
                 count: None,
             }],
         });
+        let ibl_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("agp3d ibl linear sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let dummy_ibl_cube_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agp3d dummy ibl cube"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let dummy_ibl_zeros = [0u8; 8 * 6];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &dummy_ibl_cube_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &dummy_ibl_zeros,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
+        );
+        let dummy_ibl_cube_view = dummy_ibl_cube_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        let dummy_ibl_lut_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agp3d dummy ibl brdf lut"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &dummy_ibl_lut_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0u8; 8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let dummy_ibl_lut_view = dummy_ibl_lut_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = make_scene_bg(
             device,
             &scene_layout,
@@ -1121,6 +1266,10 @@ impl LightingEnvGpu {
             &cluster_grid_buf,
             &dummy_shadow_view,
             &shadow_sampler,
+            &dummy_ibl_cube_view,
+            &dummy_ibl_cube_view,
+            &dummy_ibl_lut_view,
+            &ibl_sampler,
         );
         let shadow_pass_bg = make_shadow_pass_bg(
             device,
@@ -1189,6 +1338,8 @@ impl LightingEnvGpu {
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
         let neutral_white_tex = create_solid_texture(device, queue, "agp3d neutral white", [255, 255, 255, 255], false);
@@ -1360,13 +1511,65 @@ impl LightingEnvGpu {
             shadow_tex: None,
             shadow_view: None,
             shadow_sampler,
+            _dummy_ibl_cube_tex: dummy_ibl_cube_tex,
+            dummy_ibl_cube_view,
+            _dummy_ibl_lut_tex: dummy_ibl_lut_tex,
+            dummy_ibl_lut_view,
+            ibl_sampler,
+            ibl_gpu: None,
+            cached_ibl: None,
+            ibl_bound: false,
         })
     }
 
-    fn ensure_shadow_resources(&mut self, device: &wgpu::Device) -> Result<(), LightingEnvError> {
+    fn rebuild_scene_bg(&mut self, device: &wgpu::Device) {
+        let (ibl_pref, ibl_irr, ibl_lut, ibl_samp) = match (
+            self.ibl_bound,
+            self.cached_ibl.as_ref(),
+            self.ibl_gpu.as_ref(),
+        ) {
+            (true, Some((_, env)), Some(ibl)) => (
+                &env.prefiltered_cube_view,
+                &env.irradiance_cube_view,
+                ibl.brdf_lut_view(),
+                ibl.sampler(),
+            ),
+            _ => (
+                &self.dummy_ibl_cube_view,
+                &self.dummy_ibl_cube_view,
+                &self.dummy_ibl_lut_view,
+                &self.ibl_sampler,
+            ),
+        };
+        self.bind_group = make_scene_bg(
+            device,
+            &self.scene_layout,
+            &self.uniform_buf,
+            &self.instance_buf,
+            &self.skinning,
+            &self.clustered_lights_buf,
+            &self.cluster_grid_buf,
+            self.shadow_view.as_ref().unwrap_or(&self.dummy_shadow_view),
+            &self.shadow_sampler,
+            ibl_pref,
+            ibl_irr,
+            ibl_lut,
+            ibl_samp,
+        );
+        self.shadow_pass_bg = make_shadow_pass_bg(
+            device,
+            &self.shadow_pass_layout,
+            &self.uniform_buf,
+            &self.instance_buf,
+            &self.skinning,
+        );
+    }
+
+    fn ensure_shadow_resources(&mut self, device: &wgpu::Device) -> Result<bool, LightingEnvError> {
         if self.shadow_pipelines.is_some() && self.shadow_view.is_some() {
-            return Ok(());
+            return Ok(false);
         }
+        let mut bg_dirty = false;
         if self.shadow_view.is_none() {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("agp3d dir shadow map"),
@@ -1385,17 +1588,7 @@ impl LightingEnvGpu {
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             self.shadow_tex = Some(tex);
             self.shadow_view = Some(view);
-            self.bind_group = make_scene_bg(
-                device,
-                &self.scene_layout,
-                &self.uniform_buf,
-                &self.instance_buf,
-                &self.skinning,
-                &self.clustered_lights_buf,
-                &self.cluster_grid_buf,
-                self.shadow_view.as_ref().unwrap_or(&self.dummy_shadow_view),
-                &self.shadow_sampler,
-            );
+            bg_dirty = true;
         }
         if self.shadow_pipelines.is_none() {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1471,7 +1664,7 @@ impl LightingEnvGpu {
             let p0 = built.pop().unwrap();
             self.shadow_pipelines = Some([p0, p1]);
         }
-        Ok(())
+        Ok(bg_dirty)
     }
 
     pub fn custom_material_status(
@@ -1497,12 +1690,14 @@ impl LightingEnvGpu {
     pub(super) fn buffer_bytes(&self) -> u64 {
         let maps_bytes: u64 = self.material_bgs.values().map(|(_, _, b)| *b).sum();
         let pf_bytes = self.postfx.as_ref().map_or(0, PostFxGpu::buffer_bytes);
+        let ibl_bytes = self.cached_ibl.as_ref().map_or(0, |(_, e)| e.byte_size);
         self.uniform_buf.size()
             + self.sky_uniform_buf.size()
             + self.instance_buf.size()
             + self.skinning.buffer_bytes()
             + maps_bytes
             + pf_bytes
+            + ibl_bytes
     }
 
     fn ensure_maps_pipeline(
@@ -1681,8 +1876,10 @@ impl LightingEnvGpu {
         }
         let mut owned_tex = Vec::new();
         let mut bytes = 0u64;
-        let mut upload_slot = |opt: &Option<MaterialImage>, label: &str| -> Option<wgpu::TextureView> {
+        let mut upload_slot = |opt: &Option<MaterialImage>, label: &str, kind: MipKind| -> Option<wgpu::TextureView> {
             opt.as_ref().map(|img| {
+                let effective_kind = if img.srgb { MipKind::SrgbColor } else { kind };
+                let mip_levels = build_rgba8_mip_chain(img.width, img.height, &img.rgba, effective_kind);
                 let fmt = if img.srgb {
                     wgpu::TextureFormat::Rgba8UnormSrgb
                 } else {
@@ -1695,45 +1892,47 @@ impl LightingEnvGpu {
                         height: img.height,
                         depth_or_array_layers: 1,
                     },
-                    mip_level_count: 1,
+                    mip_level_count: mip_levels.len() as u32,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: fmt,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &img.rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(4 * img.width),
-                        rows_per_image: Some(img.height),
-                    },
-                    wgpu::Extent3d {
-                        width: img.width,
-                        height: img.height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                uploads.record(img.rgba.len() as u64);
-                bytes += img.rgba.len() as u64;
+                for (mip_level, (mw, mh, data)) in mip_levels.iter().enumerate() {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &tex,
+                            mip_level: mip_level as u32,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(4 * *mw),
+                            rows_per_image: Some(*mh),
+                        },
+                        wgpu::Extent3d {
+                            width: *mw,
+                            height: *mh,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    uploads.record(data.len() as u64);
+                    bytes += data.len() as u64;
+                }
                 let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
                 owned_tex.push(tex);
                 view
             })
         };
 
-        let alb_v = upload_slot(&maps.albedo, "agp3d pbr albedo");
-        let nrm_v = upload_slot(&maps.normal, "agp3d pbr normal");
-        let rgh_v = upload_slot(&maps.roughness, "agp3d pbr roughness");
-        let met_v = upload_slot(&maps.metallic, "agp3d pbr metallic");
-        let ems_v = upload_slot(&maps.emissive, "agp3d pbr emissive");
+        let alb_v = upload_slot(&maps.albedo, "agp3d pbr albedo", MipKind::SrgbColor);
+        let nrm_v = upload_slot(&maps.normal, "agp3d pbr normal", MipKind::NormalTangent);
+        let rgh_v = upload_slot(&maps.roughness, "agp3d pbr roughness", MipKind::LinearData);
+        let met_v = upload_slot(&maps.metallic, "agp3d pbr metallic", MipKind::LinearData);
+        let ems_v = upload_slot(&maps.emissive, "agp3d pbr emissive", MipKind::SrgbColor);
 
         let bg = make_maps_bg(
             device,
@@ -1856,8 +2055,41 @@ impl LightingEnvGpu {
             self.instance_capacity = next_cap;
         }
         let want_shadow = frame.directional_shadow.is_some() && !frame.directionals.is_empty();
-        if want_shadow {
-            self.ensure_shadow_resources(device)?;
+        let shadow_bg_dirty = if want_shadow {
+            self.ensure_shadow_resources(device)?
+        } else {
+            false
+        };
+        let mut ibl_bg_dirty = false;
+        if let Some(env) = frame.env.as_ref().filter(|_| frame.pmrem_ibl) {
+            if self.ibl_gpu.is_none() {
+                let ibl = IblGpu::new_from_device(device, queue)
+                    .map_err(|e| LightingEnvError::Shader(e.to_string()))?;
+                self.ibl_gpu = Some(ibl);
+            }
+            let mut spec = IblBakeSpec::from_env_and_sky(env, frame.sky.as_ref());
+            if frame.sky.is_none() {
+                if let Some(d0) = frame.directionals.first() {
+                    spec.sun_direction = d0.dir_to_light;
+                    spec.sun_color = d0.color;
+                }
+            }
+            let key = spec.cache_key();
+            if self.cached_ibl.as_ref().is_none_or(|(k, _)| *k != key) {
+                if let Some(ibl) = self.ibl_gpu.as_ref() {
+                    let env_gpu = ibl.bake_from_device(device, queue, &spec)?;
+                    uploads.record(env_gpu.byte_size);
+                    self.cached_ibl = Some((key, env_gpu));
+                    ibl_bg_dirty = true;
+                }
+            }
+            if !self.ibl_bound {
+                self.ibl_bound = true;
+                ibl_bg_dirty = true;
+            }
+        } else if self.ibl_bound {
+            self.ibl_bound = false;
+            ibl_bg_dirty = true;
         }
         let shadow_vp = if let (Some(sh), Some(d0)) = (frame.directional_shadow, frame.directionals.first()) {
             super::light::shadow_vp_look_at(d0.dir_to_light, sh.center, sh.radius, 1.0, 160.0)
@@ -1870,25 +2102,8 @@ impl LightingEnvGpu {
             _ => [0.0, 0.001, 1.0 / SHADOW_MAP_SIZE as f32, frame.stylized_cel_rim],
         };
 
-        if resize_instances || skin_buffers_changed || cluster_buffers_changed {
-            self.bind_group = make_scene_bg(
-                device,
-                &self.scene_layout,
-                &self.uniform_buf,
-                &self.instance_buf,
-                &self.skinning,
-                &self.clustered_lights_buf,
-                &self.cluster_grid_buf,
-                self.shadow_view.as_ref().unwrap_or(&self.dummy_shadow_view),
-                &self.shadow_sampler,
-            );
-            self.shadow_pass_bg = make_shadow_pass_bg(
-                device,
-                &self.shadow_pass_layout,
-                &self.uniform_buf,
-                &self.instance_buf,
-                &self.skinning,
-            );
+        if resize_instances || skin_buffers_changed || cluster_buffers_changed || shadow_bg_dirty || ibl_bg_dirty {
+            self.rebuild_scene_bg(device);
         }
 
         let uniform_bytes = pack_scene_uniform(active_vp, frame, &shadow_vp, shadow_params);
@@ -2050,7 +2265,9 @@ impl LightingEnvGpu {
             let bg_key = self.ensure_material_bg(device, queue, &batch.maps, uploads);
             map_keys.push((bg_key, effective_blend, ds, mesh.has_uv));
 
-            let flags = batch.maps.flags(effective_blend) | if batch.alpha_mask { 256 } else { 0 };
+            let flags = batch.maps.flags(effective_blend)
+                | if batch.alpha_mask { 256 } else { 0 }
+                | if batch.view_space { 512 } else { 0 };
             if !batch.transparent && !effective_blend.is_blended() {
                 let first = next_first;
                 let count = batch.items.len() as u32;
@@ -2277,7 +2494,11 @@ impl LightingEnvGpu {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: depth_view,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
+                            load: if is_view_pass {
+                                wgpu::LoadOp::Load
+                            } else {
+                                wgpu::LoadOp::Clear(1.0)
+                            },
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -2285,6 +2506,9 @@ impl LightingEnvGpu {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
+                if is_view_pass {
+                    pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 0.02);
+                }
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_bind_group(1, &self.empty_bg, &[]);
 
@@ -2463,6 +2687,124 @@ fn push_lit_item(out: &mut Vec<u8>, item: &InstancedLitItem, flags: u32, deform_
     push_f32s(out, &[item.emissive[0], item.emissive[1], item.emissive[2], deform_pose.unwrap_or(0) as f32]);
 }
 
+#[derive(Clone, Copy)]
+enum MipKind {
+    SrgbColor,
+    NormalTangent,
+    LinearData,
+}
+
+fn srgb_u8_to_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Generates a full RGBA8 mipmap chain for PBR material textures (linear-space sRGB box filtering
+/// for color/emissive maps, unit-length tangent-space normalization for normal maps).
+fn build_rgba8_mip_chain(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    kind: MipKind,
+) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut levels = Vec::new();
+    let mut cur_w = width.max(1);
+    let mut cur_h = height.max(1);
+    let mut cur = rgba.to_vec();
+    levels.push((cur_w, cur_h, cur.clone()));
+
+    let srgb_lut: Option<[f32; 256]> = matches!(kind, MipKind::SrgbColor).then(|| {
+        let mut lut = [0.0f32; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            *slot = srgb_u8_to_linear(i as u8);
+        }
+        lut
+    });
+
+    while cur_w > 1 || cur_h > 1 {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let mut next = vec![0u8; (next_w * next_h * 4) as usize];
+        for ny in 0..next_h {
+            let y0 = (ny * 2).min(cur_h - 1);
+            let y1 = (y0 + 1).min(cur_h - 1);
+            for nx in 0..next_w {
+                let x0 = (nx * 2).min(cur_w - 1);
+                let x1 = (x0 + 1).min(cur_w - 1);
+                let idx = [
+                    ((y0 * cur_w + x0) * 4) as usize,
+                    ((y0 * cur_w + x1) * 4) as usize,
+                    ((y1 * cur_w + x0) * 4) as usize,
+                    ((y1 * cur_w + x1) * 4) as usize,
+                ];
+                let dst = ((ny * next_w + nx) * 4) as usize;
+                match kind {
+                    MipKind::SrgbColor => {
+                        let lut = srgb_lut.as_ref().unwrap();
+                        let mut r = 0.0f32;
+                        let mut g = 0.0f32;
+                        let mut b = 0.0f32;
+                        let mut a = 0u32;
+                        for k in idx {
+                            r += lut[usize::from(cur[k])];
+                            g += lut[usize::from(cur[k + 1])];
+                            b += lut[usize::from(cur[k + 2])];
+                            a += u32::from(cur[k + 3]);
+                        }
+                        next[dst] = linear_to_srgb_u8(r * 0.25);
+                        next[dst + 1] = linear_to_srgb_u8(g * 0.25);
+                        next[dst + 2] = linear_to_srgb_u8(b * 0.25);
+                        next[dst + 3] = ((a + 2) / 4) as u8;
+                    }
+                    MipKind::NormalTangent => {
+                        let mut sum = Vec3::ZERO;
+                        let mut a = 0u32;
+                        for k in idx {
+                            let v = Vec3::new(
+                                f32::from(cur[k]) / 127.5 - 1.0,
+                                f32::from(cur[k + 1]) / 127.5 - 1.0,
+                                f32::from(cur[k + 2]) / 127.5 - 1.0,
+                            );
+                            sum += v;
+                            a += u32::from(cur[k + 3]);
+                        }
+                        let n = (sum * 0.25).normalize_or(Vec3::Z);
+                        next[dst] = ((n.x * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 1] = ((n.y * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 2] = ((n.z * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        next[dst + 3] = ((a + 2) / 4) as u8;
+                    }
+                    MipKind::LinearData => {
+                        for c in 0..4 {
+                            let s: u32 = idx.iter().map(|&k| u32::from(cur[k + c])).sum();
+                            next[dst + c] = ((s + 2) / 4) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        cur_w = next_w;
+        cur_h = next_h;
+        cur = next;
+        levels.push((cur_w, cur_h, cur.clone()));
+    }
+    levels
+}
+
 fn tex_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -2609,8 +2951,14 @@ fn pack_scene_uniform(
         push_f32s(&mut out, &[0.0; 8]);
     }
 
+    let pmrem_flag = if frame.pmrem_ibl && frame.env.is_some() { 1.0 } else { 0.0 };
+    let weathering = if frame.world_weathering.is_finite() {
+        frame.world_weathering.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if let Some(e) = &frame.env {
-        push_f32s(&mut out, &[e.kind as u32 as f32, e.intensity, 0.0, 0.0]);
+        push_f32s(&mut out, &[e.kind as u32 as f32, e.intensity, pmrem_flag, weathering]);
         push_f32s(&mut out, &[e.sky_color[0], e.sky_color[1], e.sky_color[2], 0.0]);
         push_f32s(
             &mut out,
@@ -2621,7 +2969,8 @@ fn pack_scene_uniform(
             &[e.ground_color[0], e.ground_color[1], e.ground_color[2], 0.0],
         );
     } else {
-        push_f32s(&mut out, &[0.0; 16]);
+        push_f32s(&mut out, &[0.0, 0.0, 0.0, weathering]);
+        push_f32s(&mut out, &[0.0; 12]);
     }
 
     if let Some(f) = &frame.fog {
@@ -2730,6 +3079,10 @@ fn make_scene_bg(
     cluster_grid_buf: &wgpu::Buffer,
     shadow_view: &wgpu::TextureView,
     shadow_sampler: &wgpu::Sampler,
+    ibl_prefiltered_view: &wgpu::TextureView,
+    ibl_irradiance_view: &wgpu::TextureView,
+    ibl_brdf_lut_view: &wgpu::TextureView,
+    ibl_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("agp3d lighting env bg"),
@@ -2766,6 +3119,22 @@ fn make_scene_bg(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: wgpu::BindingResource::Sampler(shadow_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(ibl_prefiltered_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(ibl_irradiance_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(ibl_brdf_lut_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::Sampler(ibl_sampler),
             },
         ],
     })

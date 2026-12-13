@@ -1,0 +1,92 @@
+# AGE 2D 第二阶段（Phase 2）Godot 4 2D 对标路线图与 Wave 2D-5 架构设计
+
+> **2026-12-13 · target-state r1（冻结决策 `D-2D-05 .. D-2D-08`；承接第一阶段 `W2D-1A..W2D-4` + `windrest-haven` 64×64 Blob47 重制版 `PLAN-067`）**。  
+> 第一阶段已完成 `TileMapV2` / `TileSetV2` / `Blob47 AutoTile` / 等距与正交投影 / `AutoBump` / 2.5D 高度轴 / `rapier2d` / 基础光影粒子 / `Camera2D` / `AStarGrid2D` / 背包制作日程存档 / `age-2d-studio` v1。本设计在此基线上进一步对齐 **Godot 4 2D 商业级完整能力**，将复杂图形与物理子系统拆分为 **6 个独立演进波次（Wave 2D-5 ～ Wave 2D-10）**，避免将高复杂度图形管线与场景交互底座混在同一个批次。
+
+---
+
+## 1. 对标 Godot 4 2D 的 8 大能力缺口
+
+| 维度 | 第一阶段基线 | Godot 4 2D 标杆能力 | 归属波次 |
+| :--- | :--- | :--- | :--- |
+| **1. 场景树与信号解耦** | 扁平 `Props/Entities` 数组；游戏逻辑手写 Rust runner 胶水 | `Node2D` 层次节点树（局部/世界坐标变换传播、`z_index`、`y_sort_enabled`、`Groups`、`queue_free`）+ **Prefab 嵌套实例化** + **`SignalBus2D` 信号槽** | **W2D-5A** |
+| **2. 通用补间与轨道动画** | 仅有 `SpriteAnimGraph` 帧动画 | **`Tween2D`**（9×4 缓动曲线、并行/串行/延时/循环/回调）+ **`AnimationPlayer2D`**（任意属性关键帧轨道 + `MethodTrack` 信号回调） | **W2D-5A** |
+| **3. 动作映射、手柄与热重载** | 硬编码键盘分支，无原生手柄与热重载 | **`InputMap`**（键鼠/滚轮/手柄按键/轴向映射 + Deadzone + **120ms 输入缓冲** + 运行时改键持久化）+ **Windows XInput** + **`HotReloadWatcher`** | **W2D-5B** |
+| **4. 商业级 2D 实时光影** | 简化软光斑 + `CanvasModulate` | `LightOccluder2D` 实时 2D 硬/软阴影、2D Normal/Specular Map 像素立体光照、多光源混合与昼夜曲线 | **W2D-6** |
+| **5. WGSL 2D 自定义材质与特效** | 固定 `SpriteFxPipeline` 枚举效果 | **`CanvasMaterial2D`**（WGSL 片段模板注入）、2D PostFX（Bloom/暗角/水面倒影）、`Parallax2D`、`Line2D`/`Polygon2D`/`NinePatchRect`、`SubViewport`、`GPUParticles2D` + `Trail2D` | **W2D-7** |
+| **6. 跨品类物理与空间音频** | 偏俯视角 2.5D 碰撞；基础 `kira` 播放 | 单向平台、斜坡吸附、移动平台、`32-bit` 碰撞层掩码、2D 关节、CCD、`RayCast2D`/`ShapeCast2D` + `AudioStreamPlayer2D` + Audio Bus + **横版平台动作 Demo** | **W2D-8** |
+| **7. 骨骼动画、NavMesh 与富文本** | `AStarGrid2D` 规则网格 + 静态文字 | `Skeleton2D` + 2D IK、`NavigationRegion2D` 多边形 NavMesh + RVO2 群体避障、`RichTextLabel` 打字机 + i18n | **W2D-9** |
+| **8. `age-2d-studio` 2.0 & 导出** | 分页 Tile/Sprite 面板 | 可视化 2D 场景视口 Gizmo、节点树/Inspector/信号/AnimationPlayer 编辑器、Live Debug Overlay & Profiler、PCK 打包与桌面/Web 导出 | **W2D-10** |
+
+---
+
+## 2. 已冻结 Phase 2 架构决策（`D-2D-05` ～ `D-2D-08`）
+
+| 决策号 | 选定方案 | 核心理由与工程约束 |
+| :--- | :--- | :--- |
+| **`D-2D-05`** | **自定义 2D Shader 走原生 WGSL 片段模板注入（非 OpenGL GLSL）** | 引擎基于 `wgpu 27`（DX12/Vulkan/Metal/WebGPU）；`CanvasMaterial2D` 在 W2D-7 自动注入顶点管线与 `TEXTURE / UV / COLOR / TIME / SCREEN_TEXTURE` 绑定，开发者只需编写核心片段逻辑与 `uniform` 参数 |
+| **`D-2D-06`** | **代际安全 `SceneTree2D` + 确定性 `SignalBus2D`** | 所有节点通过 `NodeId { index, generation }` 寻址，杜绝销毁后悬空引用；树步进按声明序、`Area2D` 重叠检测按确定性排序、`SignalBus2D` 按队列顺序派发，保障无头确定性门禁可重复 |
+| **`D-2D-07`** | **抽象 `GamepadBackend` Trait + Windows 原生 XInput 动态加载（无额外重依赖）** | 推荐方案：零新增外部 crate，Windows 侧通过 `LoadLibraryA("xinput1_4.dll" / "xinput9_1_0.dll") + GetProcAddress("XInputGetState")` 轻量直连主流手柄，非 Windows 回退 `NullGamepadBackend`，测试与 CI 使用 `MockGamepadBackend` 确定性注入 |
+| **`D-2D-08`** | **双品类双载体持续验证** | 继续以《风栖桃源》（`games/windrest-haven/`）作为俯视角农场 RPG 旗舰，并在 `W2D-8` 引入横版平台动作 Demo，确保物理/相机/动画/输入能力不局限于单一俯视角 |
+
+---
+
+## 3. Phase 2 总体波次地图（Wave 2D-5 ～ Wave 2D-10）
+
+| 波次 | 主题 | 核心引擎增量 | 验证载体 |
+| :--- | :--- | :--- | :--- |
+| **W2D-5** | **场景树、信号、Tween/AnimationPlayer 与 InputMap/热重载** | `W2D-5A`: `agp::scene2d`（`SceneTree2D`、`Prefab2D`、`SignalBus2D`、`Tween2D`、`AnimationPlayer2D`）+ `age.game2d/2`<br>`W2D-5B`: `agp::input2d`（`InputMap`、120ms Buffer、Windows XInput、`MockGamepadBackend`）+ `HotReloadWatcher` | `examples/2d/scene_tween_anim` + `games/windrest-haven` 接入 `InputMap` / `Tween2D` / `AnimationPlayer2D` / `F6` 热重载 |
+| **W2D-6** | **商业级 2D 实时光影与阴影** | `LightOccluder2D` 多边形阴影投影、2D 法线/高光贴图、硬/软阴影滤镜、多光源融合 | 专项阴影光影示例 + 《风栖桃源》灯笼/火把真实遮挡阴影 |
+| **W2D-7** | **2D WGSL Shader 材质、后处理与特效图元** | `CanvasMaterial2D`、PostFX（Bloom/暗角/水面倒影）、`Parallax2D`、`Line2D`/`Polygon2D`/`NinePatchRect`、`SubViewport`、`GPUParticles2D` + `Trail2D` | Shader/Parallax/Particle 示例 + 《风栖桃源》水面倒影与四季 GPU 粒子 |
+| **W2D-8** | **跨品类 2D 物理与空间音频** | 单向平台、斜坡吸附、`AnimatableBody2D`、32-bit 碰撞掩码、2D 关节、CCD、`RayCast2D`/`ShapeCast2D` + `AudioStreamPlayer2D` + Audio Bus | 新增 **横版平台动作 Demo** + 《风栖桃源》洞穴空间音效/混响 |
+| **W2D-9** | **骨骼动画、多边形 NavMesh 与富文本 UI** | `Skeleton2D` + 2D IK、`NavigationRegion2D` + RVO2 动态避障、`RichTextLabel` + i18n | 骨骼/NavMesh 示例 + 《风栖桃源》立绘对话与群体避障 |
+| **W2D-10** | **`age-2d-studio` 2.0 与打包导出** | 所见即所得 2D 视口 Gizmo、节点树/Inspector/信号/时间轴可视化编辑、Debug Overlay/Profiler、PCK 打包导出 | 完整工程编辑导出闭环 |
+
+---
+
+## 4. Wave 2D-5 详细技术规格
+
+### 4.1 `W2D-5A`：`agp::scene2d` 与 `age.game2d/2`
+
+1. **`agp::scene2d::tree`**
+   - **`NodeId`**：`{ index: u32, generation: u32 }`，配合 `Slot` 回收表防止悬空访问。
+   - **`Transform2D`**：`position: [f32; 2]`、`rotation: f32`（弧度）、`scale: [f32; 2]`；父子节点每帧在拓扑序中按 `world = Transform2D::combine(parent.world, local)` 级联传播，`world_visible = visible && parent.world_visible`。
+   - **`NodeKind2D`**：
+     - `Node2D`（通用容器节点）
+     - `Sprite2D { atlas, rect, size, pivot, flip_h, flip_v }`
+     - `Timer2D { wait_time, elapsed, one_shot, autostart, running }`（到时发射 `"timeout"`）
+     - `Area2D { half_extents, monitoring, monitorable, overlapping: BTreeSet<NodeId> }`（AABB 重叠进入/退出发射 `"area_entered"` / `"area_exited"`）
+     - `PointLight2D { color, intensity, radius }`
+     - `Camera2D { zoom, active }`
+     - `Marker2D`
+   - **Prefab & Scene Schema**：`SceneDoc2D`（`age.scene2d/1`）与 `Prefab2D`（`age.prefab2d/1`），支持 `NodeOverride` 属性覆写、组标签 `groups` 及声明式 `connections` 信号连线；`queue_free()` 递归标记整棵子树并在每帧 `step()` 末统一摘除及自动清理 `SignalBus2D` 连接。
+
+2. **`agp::scene2d::signals`**
+   - `SignalPayload`：`Empty | Int(i64) | Float(f32) | Bool(bool) | Str(String) | Node(NodeId) | Vec2([f32; 2])`。
+   - `SignalBus2D`：支持 `connect(..., one_shot)`、`disconnect`、`disconnect_node`、`emit`、`drain_dispatched`，同时保留可审查事件历史，确保 `Window2dSession` 无头断言与宿主逻辑解耦。
+
+3. **`agp::scene2d::tween`**
+   - 9 种 `TransitionType`（`Linear / Sine / Quad / Cubic / Quart / Back / Bounce / Elastic / Expo`）× 4 种 `EaseType`（`In / Out / InOut / OutIn`）。
+   - 支持 **`parallel()` 并行组、`chain` 串行推进、`tween_interval(secs)`、`tween_callback(target, signal, payload)`、`set_loops(n)`**；驱动 `Position / PositionX / PositionY / Scale / ScaleX / ScaleY / Rotation / Alpha / Modulate / Elevation / Custom(String)`，结束时自动向 `SignalBus2D` 发射 `"tween_finished"`。
+
+4. **`agp::scene2d::anim_player`**
+   - 支持同一剪辑内多条属性轨道同步插值：`InterpolationMode::{Nearest, Linear, Cubic}`，`TrackValue::{Float, Vec2, Color, SpriteRect, Bool, Method { signal, payload }}`。
+   - 支持 `play(name)`、`play_backwards(name)`、`queue(name)`、`seek(t, update_now)`、`stop()`；每帧严格单次触发越过时间点的 `Method` 回调，播放完毕自动发射 `"animation_finished"`。
+
+5. **`age-2d-window`（`age.game2d/2`）**
+   - 兼容 `age.game2d/1`，支持 `scene2d` 与 `track_anims` 加载、`SceneTree2D` 中的可见 `Sprite2D` 按 `Transform2D + z_index + y_sort_enabled + elevation + modulate` 送入 `SpriteFxPipeline` 渲染；`actions.json` 新增 `instantiate_prefab`、`tween_node`、`play_track_anim`、`emit_signal`。
+
+### 4.2 `W2D-5B`：`agp::input2d`、`HotReloadWatcher` 与《风栖桃源》接入
+
+1. **`agp::input2d`**
+   - **`GamepadBackend`**：抽象轮询接口，Windows 默认使用动态加载的 `XInputGamepadBackend`（`xinput1_4.dll` -> `xinput9_1_0.dll`，按死区归一化摇杆与扳机），非 Windows 为 `NullGamepadBackend`，自动化测试使用 `MockGamepadBackend`。
+   - **`InputMapDoc`（`age.inputmap/1`）**：支持 `Key`、`MouseButton`、`MouseWheel`、`GamepadButton`、`GamepadAxis { axis, direction, deadzone }` 绑定、运行时改键与 JSON 保存/加载。
+   - **`InputState2D`**：提供 `is_action_pressed`、`is_action_just_pressed`、`is_action_just_released`、`get_axis`、`get_vector` 以及可配置的 **Input Buffer（默认 120ms）**（`is_buffered` / `consume_buffered`）。
+
+2. **`agp::core::hot_reload::HotReloadWatcher`**
+   - 纯标准库实现，按允许后缀扫描监听目录并记录 `(size, mtime, sha256)` 指纹；即使在粗粒度时间戳文件系统下也能准确捕获 `.at` / `.json` / `.png` 内容修改并返回 `ReloadDelta`。
+
+3. **旗舰载体《风栖桃源》升级**
+   - 引入 [input_map.json](file:///d:/autostack/age-examples/games/windrest-haven/assets/input_map.json) 统一键盘/鼠标/手柄操作与 120ms 跳跃/交互缓冲。
+   - 作物种植/浇水/收获及背包开关接入 `Tween2D` Q 弹动画；切图与入睡过夜接入 `AnimationPlayer2D` 幕布淡入淡出轨与 `SignalBus2D` 事件。
+   - 按 `F6` 触发 `HotReloadWatcher` 热重载 `src/*.at` 与 `input_map.json`，无缝保留角色位置、所在场景、金币与背包物品。

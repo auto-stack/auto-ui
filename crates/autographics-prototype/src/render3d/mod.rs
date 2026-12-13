@@ -15,6 +15,7 @@ pub mod compute_particles;
 pub mod culling;
 pub mod custom_material;
 pub mod editor_grid;
+pub mod ibl;
 pub mod ik;
 pub mod instancing;
 pub mod keyframe_anim;
@@ -29,6 +30,7 @@ pub mod pbr;
 pub mod pipeline;
 pub mod postfx;
 pub mod procedural;
+pub mod procedural_pbr;
 pub mod raycast;
 pub mod physics_sync;
 pub mod terrain;
@@ -57,6 +59,10 @@ pub use splat::{SplatSpec, SplatStats};
 pub use splat_loader::{SplatPreset, SplatSortMode, MAX_SPLATS};
 pub use transmission::{TransmissionSpec, MAX_TRANSMISSION_SURFACES};
 pub use collision::*;
+pub use ibl::{
+    IblBakeSpec, IblEnvironment, IblGpu, IBL_BRDF_LUT_SIZE, IBL_DEFAULT_FACE_SIZE,
+    IBL_IRRADIANCE_SIZE, IBL_PREFILTER_MIPS,
+};
 pub use instancing::{
     InstancedBatch, InstancedFrame, InstancedItem, InstancingError, MAX_INSTANCED_BATCH,
     MAX_SURFACE_INSTANCES,
@@ -74,3 +80,4 @@ pub use procedural::{
     cylinder_mesh, generate_primitive, ground_mesh, PrimitiveKind, PrimitiveSpec, ProceduralError,
     CYLINDER_POSITIONS, MAX_PRIMITIVE_SEGMENTS,
 };
+pub use procedural_pbr::{ProceduralMaterialPreset, ProceduralPbrBaker, ProceduralPbrSpec};

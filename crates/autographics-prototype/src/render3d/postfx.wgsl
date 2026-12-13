@@ -176,7 +176,7 @@ fn fs_ssao(in: FsOut) -> @location(0) vec4<f32> {
     let center_pix = clamp(vec2<i32>(in.uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
     let center_ndc = textureLoad(scene_depth, center_pix, 0);
     let center_z = linear_depth_pf(center_ndc);
-    if center_ndc >= 0.9999 {
+    if center_ndc >= 0.9999 || center_ndc <= 0.021 {
         return vec4<f32>(1.0, center_z, 0.0, 1.0);
     }
     let radius_px = clamp(pf.ssao_params.y * 12.0 / max(center_z * 0.15, 0.55), 3.0, 22.0);
@@ -189,7 +189,11 @@ fn fs_ssao(in: FsOut) -> @location(0) vec4<f32> {
         let rad = sqrt((f32(k) + 0.5) / 12.0) * radius_px;
         let offset = vec2<i32>(round(vec2<f32>(cos(ang), sin(ang)) * rad));
         let spix = clamp(center_pix + offset, vec2<i32>(0), dims - vec2<i32>(1));
-        let sz = linear_depth_pf(textureLoad(scene_depth, spix, 0));
+        let s_ndc = textureLoad(scene_depth, spix, 0);
+        if s_ndc <= 0.021 {
+            continue;
+        }
+        let sz = linear_depth_pf(s_ndc);
         let dz = center_z - sz;
         if dz > 0.025 && dz < max_dz {
             let range_w = 1.0 - smoothstep(0.0, max_dz, dz);
