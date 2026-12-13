@@ -1,6 +1,6 @@
 # AGE 3D 旗舰赛车 World Tour 体验强化设计（Forza Horizon / NFS 风格）
 
-> **状态**：执行中（2026-12-13）  
+> **状态**：已完成（2026-12-13）  
 > **母路线**：[AGE 3D 旗舰示例可玩化攻坚路线图（Route A）](age-3d-flagship-playability-overhaul.md)  
 > **目标游戏**：`age-examples/showcases/ai-3d-games/arcade_rally_3d`  
 > **桌面宿主与物理底座**：`auto-ui/crates/autographics-auto-driver`（`age-3d-window`）+ `auto-ui/crates/autographics-prototype`（`agp`）
@@ -90,12 +90,12 @@ auto-ui (引擎与宿主层)
 
 | 阶段 | auto-ui Plan | age-examples Plan | 核心交付 |
 |---|---|---|---|
-| 1 | **PLAN-210** | — | `VehicleHandling` + `arcade_gt()`、三档转向灵敏度（`T` 键切换）、`rally.rs` 模块拆出 |
-| 2 | **PLAN-211** | **PLAN-069** | `agp::gameplay3d::racing` AI 赛车手内核、`set_node_pose` Wave2 生效、随机发车格、9 名风格化 AI、6/6/4 车同场、`rally/` 包重构 |
-| 3 | **PLAN-212** | **PLAN-070** | 56×36 高精车体与轮毂生成器（9 款车型）、Resource Overlay、分车调校、V8/V12/W16/EV 分型声浪 |
-| 4 | **PLAN-213** | **PLAN-071** | `garage/` 旋转展厅、`RaceFlow` 前端状态机（选车/选赛道/难度/结算） |
-| 5 | **PLAN-214** | **PLAN-072** | 新增 4 条世界赛道（沙漠 8 车、霓虹都市 10 车、晴空草原 7 车、浮空群岛 5 车）与通用跌落复位 |
-| 6 | **PLAN-215** | **PLAN-073** | 4 视角切换、实时战绩塔、错向警报、尾流、特技连击系统、起跑灯架、撞击火花、本地记录持久化与 World Tour 总门禁 |
+| 1 | **PLAN-210** (已归档) | — | `VehicleHandling` + `arcade_gt()`、三档转向灵敏度（`T` 键切换）、`rally.rs` 模块拆出 |
+| 2 | **PLAN-211** (已归档) | **PLAN-069** (已归档) | `agp::gameplay3d::racing` AI 赛车手内核、`set_node_pose` Wave2 生效、随机发车格、9 名风格化 AI、6/6/4 车同场、`rally/` 包重构 |
+| 3 | **PLAN-212** (已归档) | **PLAN-070** (已归档) | 56×36 高精车体与轮毂生成器（9 款车型）、Resource Overlay、分车调校、V8/V12/W16/EV 分型声浪 |
+| 4 | **PLAN-213** (已归档) | **PLAN-071** (已归档) | `garage/` 旋转展厅、`RaceFlow` 前端状态机（选车/选赛道/难度/结算） |
+| 5 | **PLAN-214** (已归档) | **PLAN-072** (已归档) | 新增 4 条世界赛道（沙漠 8 车、霓虹都市 10 车、晴空草原 7 车、浮空群岛 5 车）与通用跌落复位 |
+| 6 | **PLAN-215** (已归档) | **PLAN-073** (已归档) | 4 视角切换、实时战绩塔、错向警报、尾流、特技连击系统、起跑灯架、撞击火花、本地记录持久化与 World Tour 总门禁 |
 
 ---
 

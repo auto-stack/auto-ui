@@ -205,6 +205,7 @@ pub struct LightingEnvSession {
     camera_roll_rad: f32,
     camera_third_person_dist: Option<f32>,
     camera_third_person_offset: Vec3,
+    camera_pose_override: Option<(Vec3, Vec3)>,
     directional_shadow: Option<DirectionalShadowDef>,
     stylized_cel_rim: f32,
     pmrem_ibl: bool,
@@ -651,6 +652,7 @@ impl PreparedLightingEnv {
             camera_roll_rad: 0.0,
             camera_third_person_dist: None,
             camera_third_person_offset: Vec3::ZERO,
+            camera_pose_override: None,
             directional_shadow: None,
             stylized_cel_rim: 0.0,
             pmrem_ibl: false,
@@ -812,6 +814,14 @@ impl LightingEnvSession {
         self.hide_view_space = hide;
     }
 
+    pub fn set_camera_pose_override(&mut self, pose: Option<(Vec3, Vec3)>) {
+        self.camera_pose_override = pose.filter(|(eye, target)| {
+            eye.is_finite()
+                && target.is_finite()
+                && (*target - *eye).length_squared() > 1e-4
+        });
+    }
+
     pub fn reset_tactical_overrides(&mut self) {
         self.dynamic_poses.clear();
         self.view_space_poses.clear();
@@ -821,6 +831,7 @@ impl LightingEnvSession {
         self.camera_roll_rad = 0.0;
         self.camera_third_person_dist = None;
         self.camera_third_person_offset = Vec3::ZERO;
+        self.camera_pose_override = None;
         self.hide_view_space = false;
     }
 
