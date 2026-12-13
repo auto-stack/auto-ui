@@ -558,6 +558,7 @@ impl LightingEnvSession {
         let roll_rad = self.camera_roll_rad;
         let tp_dist = self.camera_third_person_dist;
         let tp_offset = self.camera_third_person_offset;
+        let camera_pose_override = self.camera_pose_override;
         let hide_view_space = self.hide_view_space;
         let directional_shadow = self.directional_shadow;
         let stylized_cel_rim = self.stylized_cel_rim;
@@ -606,6 +607,15 @@ impl LightingEnvSession {
                         }
                     },
                 );
+                if let Some((eye, target)) = camera_pose_override {
+                    candidate.camera.eye = eye;
+                    candidate.camera.target = target;
+                    candidate.camera.up = Vec3::Y;
+                    candidate.view_proj = candidate.camera.view_proj();
+                    candidate.frame.eye_pos = eye;
+                    candidate.frame.camera_vp = Some(candidate.view_proj);
+                    candidate.place_view_space();
+                }
                 LightingEnvSession::apply_pose_map(dynamic_poses, candidate);
                 LightingEnvSession::apply_view_space_pose_map(view_space_poses, candidate);
                 LightingEnvSession::apply_frame_overrides(

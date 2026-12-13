@@ -10,7 +10,7 @@ use iced::{Alignment, Background, Border, Color, Length, Padding};
 use serde::Deserialize;
 
 use super::race::CarEntry;
-use super::rally::SteeringSensitivity;
+use super::rally::{format_race_time, SteeringSensitivity};
 use super::{hud_panel_style, LightingEnvSession};
 
 pub(super) const TURNTABLE_TOP_Y: f32 = 0.14;
@@ -67,6 +67,8 @@ pub(super) struct StageSummary {
     pub difficulty: String,
     pub field_size: usize,
     pub total_laps: u32,
+    pub best_time: Option<f32>,
+    pub best_place: Option<u32>,
 }
 
 /// Live state for the 3D Spotlight Garage Showroom and Track Selection overlay.
@@ -337,7 +339,7 @@ impl GarageHudState {
                                 text(car.maker.to_uppercase()).size(11).color(slate),
                                 Space::new().width(8),
                                 container(
-                                    text(format!("{} · {}", car.class.to_uppercase(), engine_label))
+                                    text(format!("{} | {}", car.class.to_uppercase(), engine_label))
                                         .size(10)
                                         .color(gold),
                                 )
@@ -408,6 +410,19 @@ impl GarageHudState {
                 } else {
                     st.biome.to_uppercase()
                 };
+                let meta_line = match (st.best_time, st.best_place) {
+                    (Some(bt), Some(bp)) => format!(
+                        "[{badge}] {}C  BEST {} P{bp}",
+                        st.field_size,
+                        format_race_time(bt)
+                    ),
+                    (Some(bt), None) => format!(
+                        "[{badge}] {}C  BEST {}",
+                        st.field_size,
+                        format_race_time(bt)
+                    ),
+                    _ => format!("[{badge}]  {} CARS  {} LAPS", st.field_size, st.total_laps),
+                };
                 stage_rows.push(
                     container(
                         row![
@@ -415,7 +430,7 @@ impl GarageHudState {
                                 .size(13)
                                 .color(title_c),
                             Space::new().width(Length::Fill),
-                            text(format!("[{badge}]  {} CARS  {} LAPS", st.field_size, st.total_laps))
+                            text(meta_line)
                                 .size(11)
                                 .color(slate),
                         ]
@@ -740,6 +755,8 @@ mod tests {
                 difficulty: "Beginner".into(),
                 field_size: 6,
                 total_laps: 3,
+                best_time: None,
+                best_place: None,
             },
             StageSummary {
                 name: "Azure Canyon".into(),
@@ -747,6 +764,8 @@ mod tests {
                 difficulty: "Intermediate".into(),
                 field_size: 6,
                 total_laps: 3,
+                best_time: None,
+                best_place: None,
             },
             StageSummary {
                 name: "Skyway Coaster".into(),
@@ -754,6 +773,8 @@ mod tests {
                 difficulty: "Expert 3D".into(),
                 field_size: 4,
                 total_laps: 3,
+                best_time: None,
+                best_place: None,
             },
         ]
     }

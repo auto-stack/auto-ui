@@ -220,10 +220,30 @@ pub(super) struct AiSummaryEntry {
 pub(super) struct StandingRow {
     pub place: u32,
     pub name: String,
+    pub code: String,
     pub style: String,
     pub is_player: bool,
     pub time: Option<f32>,
+    pub gap_s: f32,
     pub color: [f32; 3],
+}
+
+pub(super) fn driver_code(name: &str) -> String {
+    if name.eq_ignore_ascii_case("YOU") {
+        return "YOU".to_owned();
+    }
+    let token = name.split_whitespace().last().unwrap_or(name);
+    let code: String = token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if code.is_empty() {
+        "DRV".to_owned()
+    } else {
+        code
+    }
 }
 
 #[derive(Clone)]
@@ -534,6 +554,46 @@ impl RaceDirector {
         self.track.frame_at(self.player_s).pos.y
     }
 
+    pub fn player_track_fwd(&self) -> Vec3 {
+        self.track.frame_at(self.player_s).tangent
+    }
+
+    pub fn player_progress(&self) -> f32 {
+        self.player_tracker.progress()
+    }
+
+    /// Returns arc distance ahead if a rival is inside the player's slipstream cone (7.5..25m, |dd| < 2.5m).
+    pub fn player_slipstream_target(&self) -> Option<f32> {
+        let track_len = self.track.length().max(1.0);
+        let mut best: Option<f32> = None;
+        for r in &self.rivals {
+            let ds = (r.driver.s() - self.player_s).rem_euclid(track_len);
+            if (7.5..=25.0).contains(&ds) && (r.driver.d() - self.player_d).abs() < 2.5 {
+                best = Some(best.map_or(ds, |prev| prev.min(ds)));
+            }
+        }
+        best
+    }
+
+    /// Returns nearest rival world XZ distance to the player vehicle (same deck elevation).
+    pub fn nearest_rival_clearance(&self, player_pos: Vec3) -> Option<f32> {
+        self.rivals
+            .iter()
+            .filter_map(|r| {
+                let p = self.track.world_at(r.driver.s(), r.driver.d());
+                ((p.y - player_pos.y).abs() < 3.5).then(|| (p.x - player_pos.x).hypot(p.z - player_pos.z))
+            })
+            .reduce(f32::min)
+    }
+
+    /// Broadcast trackside camera post quantized in 90m sectors for smooth cinematic TV framing.
+    pub fn broadcast_camera_post(&self) -> Vec3 {
+        let track_len = self.track.length().max(1.0);
+        let bucket_s = ((self.player_s / 90.0).floor() * 90.0 + 42.0).rem_euclid(track_len);
+        let frame = self.track.frame_at(bucket_s);
+        frame.pos + frame.right * (frame.half_width + 9.5) + Vec3::Y * 7.5
+    }
+
     pub fn standings(&self) -> &[StandingRow] {
         &self.standings
     }
@@ -705,25 +765,40 @@ impl RaceDirector {
             });
         }
         let ranked = RaceStandings::compute(entries);
+        let leader_entry = ranked.entries().first();
+        let leader_prog = leader_entry.map_or(0.0, |e| e.progress);
+        let leader_time = leader_entry.and_then(|e| e.finished_time);
         let mut rows = Vec::with_capacity(ranked.entries().len());
         for (idx, entry) in ranked.entries().iter().enumerate() {
             let place = (idx + 1) as u32;
+            let gap_s = if idx == 0 {
+                0.0
+            } else if let (Some(lt), Some(et)) = (leader_time, entry.finished_time) {
+                (et - lt).max(0.0)
+            } else {
+                ((leader_prog - entry.progress).max(0.0) / 42.0).min(99.9)
+            };
             if entry.id == "__player" {
                 rows.push(StandingRow {
                     place,
                     name: "YOU".to_owned(),
+                    code: "YOU".to_owned(),
                     style: "player".to_owned(),
                     is_player: true,
                     time: entry.finished_time,
+                    gap_s,
                     color: [1.0, 0.42, 0.42],
                 });
             } else if let Some(r) = self.rivals.iter().find(|r| r.node_name == entry.id) {
+                let name = r.driver.profile().name.clone();
                 rows.push(StandingRow {
                     place,
-                    name: r.driver.profile().name.clone(),
+                    code: driver_code(&name),
+                    name,
                     style: r.driver.profile().style.as_str().to_owned(),
                     is_player: false,
                     time: entry.finished_time,
+                    gap_s,
                     color: r.driver.profile().color,
                 });
             }
@@ -890,5 +965,24 @@ mod tests {
             },
         };
         assert_eq!(entry.rival_performance(), AI_CAR_PERFORMANCE);
+    }
+
+    #[test]
+    fn driver_codes_slipstream_and_broadcast_post_work_cleanly() {
+        assert_eq!(driver_code("YOU"), "YOU");
+        assert_eq!(driver_code("Mina Sato"), "SAT");
+        assert_eq!(driver_code("Claire Moreau"), "MOR");
+
+        let (mf, drivers) = synthetic_manifest();
+        let mut director =
+            RaceDirector::from_manifest(&mf, &drivers, &[], None, 7, None, Difficulty::Normal)
+                .unwrap();
+        let p_pos = Vec3::new(0.0, 0.3, 18.0);
+        director.observe_player_and_contacts(p_pos, 32.0, false, 1.0, &[]);
+        let post = director.broadcast_camera_post();
+        assert!(post.is_finite() && post.y >= 7.0);
+        let rows = director.standings();
+        assert_eq!(rows[0].gap_s, 0.0);
+        assert!(rows.iter().all(|r| !r.code.is_empty()));
     }
 }
