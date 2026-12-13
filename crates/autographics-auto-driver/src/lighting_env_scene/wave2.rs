@@ -559,6 +559,12 @@ impl LightingEnvSession {
         let tp_dist = self.camera_third_person_dist;
         let tp_offset = self.camera_third_person_offset;
         let hide_view_space = self.hide_view_space;
+        let directional_shadow = self.directional_shadow;
+        let stylized_cel_rim = self.stylized_cel_rim;
+        let pmrem_ibl = self.pmrem_ibl;
+        let world_weathering = self.world_weathering;
+        let postfx_override = self.postfx_override;
+        let dynamic_point_lights = &self.dynamic_point_lights;
         let dynamic_poses = &self.dynamic_poses;
         let view_space_poses = &self.view_space_poses;
         let physics = &mut self.physics;
@@ -599,6 +605,15 @@ impl LightingEnvSession {
                 );
                 LightingEnvSession::apply_pose_map(dynamic_poses, candidate);
                 LightingEnvSession::apply_view_space_pose_map(view_space_poses, candidate);
+                LightingEnvSession::apply_frame_overrides(
+                    directional_shadow,
+                    stylized_cel_rim,
+                    pmrem_ibl,
+                    world_weathering,
+                    postfx_override,
+                    dynamic_point_lights,
+                    candidate,
+                );
                 if let Some(effects) = &mut effects {
                     effects.place_emitters(candidate)?;
                     if let Some(("RaycastDown", args)) = input.pointer {

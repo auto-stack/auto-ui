@@ -50,6 +50,10 @@ struct GpuLitInstance {
 @group(0) @binding(5) var<storage, read> cluster_grid: array<u32>;
 @group(0) @binding(6) var shadow_map: texture_depth_2d;
 @group(0) @binding(7) var shadow_sampler: sampler_comparison;
+@group(0) @binding(8) var ibl_prefiltered: texture_cube<f32>;
+@group(0) @binding(9) var ibl_irradiance: texture_cube<f32>;
+@group(0) @binding(10) var ibl_brdf_lut: texture_2d<f32>;
+@group(0) @binding(11) var ibl_sampler: sampler;
 
 @group(1) @binding(0) var mesh_tex: texture_2d<f32>;
 @group(1) @binding(1) var mesh_sampler: sampler;
@@ -311,21 +315,64 @@ fn perturb_normal(
     return safe_unit(tbn * ts);
 }
 
+fn world_weathering_hash(p: vec3<f32>) -> f32 {
+    var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn world_noise_3d(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let n000 = world_weathering_hash(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = world_weathering_hash(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = world_weathering_hash(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = world_weathering_hash(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = world_weathering_hash(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = world_weathering_hash(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = world_weathering_hash(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = world_weathering_hash(i + vec3<f32>(1.0, 1.0, 1.0));
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    let nxy0 = mix(nx00, nx10, u.y);
+    let nxy1 = mix(nx01, nx11, u.y);
+    return mix(nxy0, nxy1, u.z);
+}
+
 fn shade_lit(
     n_in: vec3<f32>,
     world_pos: vec3<f32>,
     frag_xy: vec2<f32>,
-    base: vec3<f32>,
+    base_in: vec3<f32>,
     alpha: f32,
     metallic_in: f32,
     roughness_in: f32,
     emissive: vec3<f32>,
+    is_view_space: bool,
 ) -> vec4<f32> {
     let n = safe_unit(n_in);
     let v = safe_unit(scene.eye_pos.xyz - world_pos);
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let metallic = clamp(metallic_in, 0.0, 1.0);
-    let roughness = clamp(roughness_in, 0.04, 1.0);
+    var base = base_in;
+    var roughness = clamp(roughness_in, 0.04, 1.0);
+    let weathering = clamp(scene.env_params.w, 0.0, 1.0);
+    if !is_view_space && weathering > 0.001 {
+        let macro_n = world_noise_3d(world_pos * 0.42) - 0.5;
+        let micro_n = world_noise_3d(world_pos * 3.40) - 0.5;
+        let grime_y = smoothstep(0.65, 0.0, world_pos.y) * (1.0 - abs(n.y) * 0.65);
+        let albedo_mod = (1.0 + (macro_n * 0.14 + micro_n * 0.08) * weathering)
+            * (1.0 - grime_y * 0.24 * weathering);
+        base = max(base * albedo_mod, vec3<f32>(0.0));
+        roughness = clamp(
+            roughness + (macro_n * 0.08 + micro_n * 0.04 + grime_y * 0.12) * weathering,
+            0.04,
+            1.0,
+        );
+    }
     let a = roughness * roughness;
     let a_squared = a * a;
     let f0 = mix(vec3<f32>(0.04), base, metallic);
@@ -434,17 +481,27 @@ fn shade_lit(
         }
     }
 
-    // 5. Analytical procedural IBL (envLight)
+    // 5. IBL (PMREM cubemap + Split-Sum BRDF LUT when env_params.z > 0.5, else analytical envLight)
     let env_kind = u32(scene.env_params.x + 0.5);
+    let refl = reflect(-v, n);
+    let brdf = textureSampleLevel(ibl_brdf_lut, ibl_sampler, vec2<f32>(nv, roughness), 0.0).rg;
+    let prefiltered = textureSampleLevel(ibl_prefiltered, ibl_sampler, refl, roughness * 4.0).rgb;
+    let irradiance = textureSampleLevel(ibl_irradiance, ibl_sampler, n, 0.0).rgb;
     if env_kind > 0u && scene.env_params.y > 0.0 {
-        let refl = reflect(-v, n);
-        let env_diff = sample_procedural_env(n, env_kind);
-        let env_sharp = sample_procedural_env(refl, env_kind);
-        let env_spec = mix(env_sharp, env_diff, a);
         let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
-        let ibl_diff = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * base * env_diff;
-        let ibl_spec = f_env * env_spec * (1.0 - 0.55 * roughness);
-        linear += (ibl_diff + ibl_spec) * scene.env_params.y;
+        if scene.env_params.z > 0.5 {
+            let kd = (vec3<f32>(1.0) - f_env) * (1.0 - metallic);
+            let ibl_diff = kd * base * irradiance;
+            let ibl_spec = prefiltered * (f_env * brdf.x + vec3<f32>(brdf.y));
+            linear += (ibl_diff + ibl_spec) * scene.env_params.y;
+        } else {
+            let env_diff = sample_procedural_env(n, env_kind);
+            let env_sharp = sample_procedural_env(refl, env_kind);
+            let env_spec = mix(env_sharp, env_diff, a);
+            let ibl_diff = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * base * env_diff;
+            let ibl_spec = f_env * env_spec * (1.0 - 0.55 * roughness);
+            linear += (ibl_diff + ibl_spec) * scene.env_params.y;
+        }
     }
 
     // If no directional/point/spot/hemi/env/clustered lights are active, keep soft default ambient so objects remain visible
@@ -476,7 +533,8 @@ fn shade_lit(
 
 fn shade(in: VertexOut, front: bool, texel: vec3<f32>) -> vec4<f32> {
     let n = safe_unit(in.normal) * select(-1.0, 1.0, front);
-    return shade_lit(n, in.world_pos, in.clip.xy, in.color.rgb * texel, in.color.a, in.pbr.x, in.pbr.y, in.emissive.rgb);
+    let is_view_space = (u32(in.pbr.w + 0.5) & 512u) != 0u;
+    return shade_lit(n, in.world_pos, in.clip.xy, in.color.rgb * texel, in.color.a, in.pbr.x, in.pbr.y, in.emissive.rgb, is_view_space);
 }
 
 @fragment
@@ -525,7 +583,8 @@ fn fs_maps(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let base_em_sq = dot(emissive, emissive);
         emissive = select(emissive * ems, ems, base_em_sq <= 1e-6);
     }
-    let out_col = shade_lit(n, in.world_pos, in.clip.xy, base, alpha, metallic, roughness, emissive);
+    let is_view_space = (flags & 512u) != 0u;
+    let out_col = shade_lit(n, in.world_pos, in.clip.xy, base, alpha, metallic, roughness, emissive, is_view_space);
     if (flags & 256u) != 0u && alpha < 0.5 {
         discard;
     }

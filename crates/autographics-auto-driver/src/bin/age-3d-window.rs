@@ -1353,6 +1353,7 @@ impl WindowHost {
                 };
                 self.hud = HudState::new(hud_kind, self.session.backend());
                 apply_rally_handling(&mut self.session, &self.hud);
+                apply_fps_aaa_visuals(&mut self.session, &self.hud);
                 start_rally_grid(&mut self.session, &mut self.hud, &mut self.runtime);
                 self.hud.interaction_controls = Some(self.session.interaction_controls());
                 let diff_label = if stage.difficulty.is_empty() {
@@ -4581,6 +4582,13 @@ fn apply_rally_handling(session: &mut ActiveSession, hud: &HudState) {
     }
 }
 
+/// Applies AAA rendering settings (shadows, PMREM IBL, weathering, bilateral SSAO + FXAA + grading) when running FPS mode.
+fn apply_fps_aaa_visuals(session: &mut ActiveSession, hud: &HudState) {
+    if let (ActiveSession::Lighting(scene), Some(fps)) = (session, hud.fps()) {
+        fps.apply_aaa_rendering_overrides(scene);
+    }
+}
+
 /// Positions the player and all AI rivals onto their staggered starting grid slots.
 fn start_rally_grid(
     session: &mut ActiveSession,
@@ -4607,6 +4615,7 @@ fn run_smoke(
     let (w, h) = (cfg.width, cfg.height);
     let mut hud = HudState::new(build_hud_kind(cfg), session.backend());
     apply_rally_handling(&mut session, &hud);
+    apply_fps_aaa_visuals(&mut session, &hud);
     start_rally_grid(&mut session, &mut hud, &mut runtime);
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
@@ -5050,6 +5059,8 @@ fn run_smoke(
                         act.apply_camera_overrides(scene);
                     }
                 }
+            } else if hud.is_fps() {
+                apply_fps_aaa_visuals(&mut session, &hud);
             }
         }
         hud.sync_ship_x(session.current_frame());
@@ -5244,6 +5255,7 @@ fn run() -> Result<(), String> {
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let mut hud = HudState::new(build_hud_kind(&cfg), session.backend());
     apply_rally_handling(&mut session, &hud);
+    apply_fps_aaa_visuals(&mut session, &hud);
     start_rally_grid(&mut session, &mut hud, &mut runtime);
     if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
