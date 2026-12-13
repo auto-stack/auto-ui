@@ -224,6 +224,7 @@ pub(super) struct RallyHudState {
     pub stage_difficulty: String,
     pub stage_index: usize,
     pub stage_count: usize,
+    pub has_garage: bool,
     pub car_id: Option<String>,
     pub car_name: String,
     pub engine_kind: EngineKind,
@@ -376,6 +377,7 @@ impl RallyHudState {
             stage_difficulty: String::new(),
             stage_index: 0,
             stage_count: 1,
+            has_garage: false,
             car_id,
             car_name,
             engine_kind,
@@ -1317,7 +1319,13 @@ impl HudState {
                 );
             }
             body_items.push(
-                text(if rally.stage_index + 1 < rally.stage_count {
+                text(if rally.has_garage {
+                    if rally.stage_index + 1 < rally.stage_count {
+                        "Press [ENTER] Garage   |   [N] Next Stage   |   [R] Race Again   |   [ESC] Garage"
+                    } else {
+                        "Press [ENTER] Garage   |   [R] Race Again   |   [ESC] Garage"
+                    }
+                } else if rally.stage_index + 1 < rally.stage_count {
                     "Press [N] Next Stage   |   [R] Race Again   |   [ESC] Quit"
                 } else {
                     "Press [R] to Race Again   |   [ESC] to Quit"

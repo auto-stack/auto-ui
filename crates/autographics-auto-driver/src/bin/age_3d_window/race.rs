@@ -9,7 +9,6 @@ use agp::gameplay3d::racing::{
 use agp::physics3d::VehicleHandling;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::audio::EngineKind;
 use super::overlay::assign_rival_cars;
@@ -68,6 +67,17 @@ pub(super) struct CarAudioSpec {
     pub pitch: f32,
 }
 
+/// Real-world spec sheet displayed in the Garage Showroom HUD.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct CarStats {
+    pub power_hp: u32,
+    pub zero_100_s: f32,
+    pub top_speed_kmh_real: u32,
+    pub weight_kg: u32,
+    pub drivetrain: String,
+}
+
 /// Playable supercar roster entry deserialized from `game.json` top-level `cars[]`.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct CarEntry {
@@ -78,9 +88,8 @@ pub(super) struct CarEntry {
     pub model: String,
     pub wheel: String,
     pub color: [f32; 3],
-    #[allow(dead_code)] // Populated in game.json for Garage spec sheet (PLAN-213).
     #[serde(default)]
-    pub stats: Value,
+    pub stats: CarStats,
     pub ratings: CarRatings,
     #[serde(default)]
     pub handling: Option<HandlingOverride>,
@@ -858,7 +867,7 @@ mod tests {
             model: "assets/cars/koenigsegg_jesko.glb".into(),
             wheel: "assets/cars/koenigsegg_jesko-wheel.glb".into(),
             color: [0.9, 0.9, 0.9],
-            stats: Value::Null,
+            stats: CarStats::default(),
             ratings: CarRatings {
                 speed: 10.0,
                 accel: 9.8,
