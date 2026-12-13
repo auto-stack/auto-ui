@@ -538,6 +538,9 @@ impl LightingEnvSession {
         if !input.physics.is_empty() && self.physics.is_none() {
             return Err("physics.world: no active physics".into());
         }
+        if let Some(physics) = self.physics.as_mut() {
+            physics.apply_host_poses(&self.dynamic_poses)?;
+        }
         let mut effects = self.effects.clone();
         if let Some(command) = input.effects {
             effects

@@ -1,3 +1,4 @@
+use agp::gameplay3d::racing::Difficulty;
 use agp::host::iced_surface::SurfaceElement;
 use agp::physics3d::arcade_gear_curve;
 use glam::{Vec2, Vec3};
@@ -5,6 +6,7 @@ use iced::widget::{column, container, row, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 
 use super::audio::SceneAudio;
+use super::race::{DriverEntry, GridManifest, RaceDirector, TrackManifest};
 use super::{
     hud_panel_style, HudState, LightingEnvSession, PhysicsInput, PlayStatus, SurfaceRuntime,
     VehicleTelemetry,
@@ -24,6 +26,27 @@ fn default_rival_nodes() -> Vec<String> {
         "rival_2".to_owned(),
         "rival_3".to_owned(),
     ]
+}
+
+fn default_rival_ride_height() -> f32 {
+    0.54
+}
+
+fn default_rival_wheel_offsets() -> [[f32; 3]; 4] {
+    [
+        [0.88, -0.13, 1.32],
+        [-0.88, -0.13, 1.32],
+        [0.88, -0.13, -1.32],
+        [-0.88, -0.13, -1.32],
+    ]
+}
+
+fn default_rival_wheel_radius() -> f32 {
+    0.35
+}
+
+fn default_rival_wheel_base_rot() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -132,6 +155,22 @@ pub(super) struct RallyManifest {
     pub checkpoints: Vec<RallyCheckpoint>,
     #[serde(default = "default_rival_nodes")]
     pub rival_nodes: Vec<String>,
+    #[serde(default)]
+    pub field_size: Option<usize>,
+    #[serde(default)]
+    pub ai_rivals: bool,
+    #[serde(default)]
+    pub grid: Option<GridManifest>,
+    #[serde(default)]
+    pub track: Option<TrackManifest>,
+    #[serde(default = "default_rival_ride_height")]
+    pub rival_ride_height: f32,
+    #[serde(default = "default_rival_wheel_offsets")]
+    pub rival_wheel_offsets: [[f32; 3]; 4],
+    #[serde(default = "default_rival_wheel_radius")]
+    pub rival_wheel_radius: f32,
+    #[serde(default = "default_rival_wheel_base_rot")]
+    pub rival_wheel_base_rot: [f32; 4],
 }
 
 #[derive(Clone)]
@@ -142,6 +181,8 @@ pub(super) struct RallyHudState {
     pub waypoints: Vec<Vec3>,
     pub checkpoints: Vec<RallyCheckpoint>,
     pub rival_nodes: Vec<String>,
+    pub rival_colors: Vec<[f32; 3]>,
+    pub director: Option<RaceDirector>,
     pub min_xz: [f32; 2],
     pub span_xz: f32,
     pub waypoints_2d: Vec<[f32; 2]>,
@@ -188,12 +229,26 @@ pub(super) struct RallyHudState {
 }
 
 impl RallyHudState {
+    #[cfg(test)]
     pub(super) fn from_manifest(manifest: Option<&RallyManifest>) -> Self {
+        Self::from_manifest_with_race(manifest, &[], 1, None, Difficulty::Normal)
+    }
+
+    pub(super) fn from_manifest_with_race(
+        manifest: Option<&RallyManifest>,
+        drivers: &[DriverEntry],
+        seed: u64,
+        grid_slot_override: Option<usize>,
+        difficulty: Difficulty,
+    ) -> Self {
         let total_laps = manifest.map_or(3, |m| m.total_laps.max(1));
         let spawn_position = manifest
             .map(|m| Vec3::from_array(m.spawn_position))
             .unwrap_or_else(|| Vec3::new(0.0, 1.03, -12.0));
         let spawn_yaw = manifest.map_or(0.0, |m| m.spawn_yaw);
+        let director = manifest.and_then(|m| {
+            RaceDirector::from_manifest(m, drivers, seed, grid_slot_override, difficulty)
+        });
         let waypoints: Vec<Vec3> = manifest
             .map(|m| m.waypoints.iter().copied().map(Vec3::from_array).collect())
             .filter(|w: &Vec<Vec3>| !w.is_empty())
@@ -229,7 +284,12 @@ impl RallyHudState {
             .map(|p| normalize_minimap_point(*p, min_xz, span_xz))
             .collect();
         let player_2d = normalize_minimap_point(spawn_position, min_xz, span_xz);
+        let rival_colors = director
+            .as_ref()
+            .map(|d| d.rival_colors())
+            .unwrap_or_default();
 
+        let initial_place = director.as_ref().map_or(1, RaceDirector::player_place);
         Self {
             total_laps,
             spawn_position,
@@ -237,6 +297,8 @@ impl RallyHudState {
             waypoints,
             checkpoints,
             rival_nodes,
+            rival_colors,
+            director,
             min_xz,
             span_xz,
             waypoints_2d,
@@ -251,7 +313,7 @@ impl RallyHudState {
             best_lap: None,
             total_time: 0.0,
             finished: false,
-            place: 1,
+            place: initial_place,
             speed_kmh: 0.0,
             signed_speed_mps: 0.0,
             peak_speed_kmh: 0.0,
@@ -295,6 +357,43 @@ impl RallyHudState {
         self.steer_sens
     }
 
+    pub(super) fn prepare_race_start(
+        &mut self,
+        scene: &mut LightingEnvSession,
+    ) -> Option<(Vec3, f32)> {
+        let director = self.director.as_mut()?;
+        director.reset();
+        let (pos, yaw) = director.player_start_pose();
+        self.spawn_position = pos;
+        self.spawn_yaw = yaw;
+        self.last_safe_pos = pos;
+        self.last_safe_yaw = yaw;
+        self.place = director.player_place();
+        self.player_2d = normalize_minimap_point(pos, self.min_xz, self.span_xz);
+        let rival_pos = director.rival_world_positions();
+        self.rivals_2d = rival_pos
+            .iter()
+            .map(|p| normalize_minimap_point(*p, self.min_xz, self.span_xz))
+            .collect();
+        self.rival_colors = director.rival_colors();
+        director.sync_poses_to_scene(scene);
+        Some((pos, yaw))
+    }
+
+    pub(super) fn grid_toast(&self) -> String {
+        if let Some(d) = &self.director {
+            format!("GRID P{}", d.player_slot() + 1)
+        } else {
+            "3..2..1..".to_owned()
+        }
+    }
+
+    pub(super) fn race_results_settled(&self) -> bool {
+        self.director
+            .as_ref()
+            .map_or(self.finished, |d| d.results_settled())
+    }
+
     pub(super) fn reset(&mut self) {
         self.countdown_timer = 3.0;
         self.last_countdown_step = 4;
@@ -330,6 +429,11 @@ impl RallyHudState {
         self.respawns = 0;
         self.player_2d = normalize_minimap_point(self.spawn_position, self.min_xz, self.span_xz);
         self.rivals_2d.clear();
+        if let Some(d) = &mut self.director {
+            d.reset();
+            self.place = d.player_place();
+            self.rival_colors = d.rival_colors();
+        }
     }
 
     pub(super) fn track_fraction(&self, pos: Vec3) -> f32 {
@@ -485,14 +589,19 @@ pub(super) fn format_race_time(seconds: f32) -> String {
     format!("{mins:02}:{secs:05.2}")
 }
 
-pub(super) fn ordinal_place(place: u32) -> &'static str {
-    match place {
-        1 => "1ST",
-        2 => "2ND",
-        3 => "3RD",
-        4 => "4TH",
-        _ => "5TH+",
-    }
+pub(super) fn ordinal_place(place: u32) -> String {
+    let rem100 = place % 100;
+    let suffix = if (11..=13).contains(&rem100) {
+        "TH"
+    } else {
+        match place % 10 {
+            1 => "ST",
+            2 => "ND",
+            3 => "RD",
+            _ => "TH",
+        }
+    };
+    format!("{place}{suffix}")
 }
 
 impl HudState {
@@ -685,6 +794,16 @@ impl HudState {
         input
     }
 
+    /// Advances AI racers when green and synchronizes `set_node_pose` before physics steps.
+    pub(super) fn rally_step_rivals(&mut self, dt: f32, scene: &mut LightingEnvSession) {
+        if let Some(rally) = self.rally_mut() {
+            let green = rally.countdown_done;
+            if let Some(director) = rally.director.as_mut() {
+                director.step_and_push_poses(dt, green, scene);
+            }
+        }
+    }
+
     pub(super) fn rally_sync_scene(
         &mut self,
         dt: f32,
@@ -703,21 +822,62 @@ impl HudState {
         let up_y = scene.vehicle_up_y();
         let cursor = self.rally().map_or(0, |r| r.event_cursor);
         let (next_cursor, events) = scene.physics_events_since(cursor);
-        let rival_positions: Vec<Vec3> = self
-            .rally()
-            .map(|r| {
-                r.rival_nodes
-                    .iter()
-                    .filter_map(|name| scene.node_world_position(name))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let has_director = self.rally().is_some_and(|r| r.director.is_some());
+        let rival_positions: Vec<Vec3> = if has_director {
+            Vec::new()
+        } else {
+            self.rally()
+                .map(|r| {
+                    r.rival_nodes
+                        .iter()
+                        .filter_map(|name| scene.node_world_position(name))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
 
         if let Some(rally) = self.rally_mut() {
             rally.event_cursor = next_cursor;
             if let Some(up_y) = up_y {
                 rally.min_up_y = rally.min_up_y.min(up_y);
             }
+
+            let mut collided_bodies: Vec<&str> = Vec::new();
+            for ev in &events {
+                if ev.kind == "TriggerEnter" && ev.second.name == "car" {
+                    if let Some((msg, kind)) = rally.apply_sensor_event(&ev.first.name) {
+                        toast_msg = Some((msg.to_owned(), 1.4));
+                        match kind {
+                            "boost" => sound_boost = true,
+                            "finish" => sound_finish = true,
+                            _ => sound_checkpoint = true,
+                        }
+                    }
+                } else if ev.kind == "CollisionStart"
+                    && (ev.first.name == "car" || ev.second.name == "car")
+                {
+                    let other = if ev.first.name == "car" {
+                        ev.second.name.as_str()
+                    } else {
+                        ev.first.name.as_str()
+                    };
+                    if other.starts_with("rival_") {
+                        collided_bodies.push(other);
+                    }
+                    if !other.starts_with("deck")
+                        && !other.starts_with("ramp")
+                        && !other.starts_with("bridge")
+                        && !other.starts_with("ground")
+                        && rally.countdown_done
+                    {
+                        sound_collision = true;
+                        if !other.starts_with("rival_") {
+                            rally.wall_hits += 1;
+                        }
+                    }
+                }
+            }
+
             if let Some(tel) = telemetry {
                 rally.signed_speed_mps = tel.speed;
                 let kmh = (tel.speed.abs() * 3.6).min(240.0);
@@ -727,7 +887,30 @@ impl HudState {
                 rally.gear = gear;
                 rally.rpm_norm = rpm_norm;
                 rally.drift_peak = rally.drift_peak.max(tel.drift_ratio);
-                rally.update_ranking(tel.position, &rival_positions);
+
+                let min_xz = rally.min_xz;
+                let span_xz = rally.span_xz;
+                let finished = rally.finished;
+                let total_time = rally.total_time;
+                if let Some(director) = rally.director.as_mut() {
+                    director.observe_player_and_contacts(
+                        tel.position,
+                        tel.speed,
+                        finished,
+                        total_time,
+                        &collided_bodies,
+                    );
+                    rally.player_2d = normalize_minimap_point(tel.position, min_xz, span_xz);
+                    rally.rivals_2d = director
+                        .rival_world_positions()
+                        .into_iter()
+                        .map(|p| normalize_minimap_point(p, min_xz, span_xz))
+                        .collect();
+                    rally.rival_colors = director.rival_colors();
+                    rally.place = director.player_place();
+                } else {
+                    rally.update_ranking(tel.position, &rival_positions);
+                }
 
                 if let Some(audio) = audio {
                     audio.drive_geared(tel.speed, rally.gear, rally.rpm_norm);
@@ -747,36 +930,6 @@ impl HudState {
                     }
                 } else {
                     rally.offtrack_timer = 0.0;
-                }
-            }
-
-            for ev in &events {
-                if ev.kind == "TriggerEnter" && ev.second.name == "car" {
-                    if let Some((msg, kind)) = rally.apply_sensor_event(&ev.first.name) {
-                        toast_msg = Some((msg.to_owned(), 1.4));
-                        match kind {
-                            "boost" => sound_boost = true,
-                            "finish" => sound_finish = true,
-                            _ => sound_checkpoint = true,
-                        }
-                    }
-                } else if ev.kind == "CollisionStart"
-                    && (ev.first.name == "car" || ev.second.name == "car")
-                {
-                    let other = if ev.first.name == "car" {
-                        &ev.second.name
-                    } else {
-                        &ev.first.name
-                    };
-                    if !other.starts_with("deck")
-                        && !other.starts_with("ramp")
-                        && !other.starts_with("bridge")
-                        && !other.starts_with("ground")
-                        && rally.countdown_done
-                    {
-                        sound_collision = true;
-                        rally.wall_hits += 1;
-                    }
                 }
             }
         }
@@ -849,7 +1002,7 @@ impl HudState {
                 rally.steer_sens.label(),
             )
         };
-        let top_left = container(
+        let top_left_card = container(
             column![
                 text(header_label).size(13).color(cyan),
                 row![
@@ -870,6 +1023,38 @@ impl HudState {
         )
         .padding([10, 16])
         .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.55)));
+
+        let top_left: SurfaceElement<'a, String> = if let Some(director) = &rally.director {
+            let standings = director.standings();
+            let mut board_rows: Vec<SurfaceElement<'a, String>> = Vec::with_capacity(standings.len());
+            for row_item in standings.iter().take(6) {
+                let c = Color::from_rgb(row_item.color[0], row_item.color[1], row_item.color[2]);
+                let label_color = if row_item.is_player { gold } else { Color::WHITE };
+                board_rows.push(
+                    row![
+                        container(Space::new().width(6.0).height(6.0)).style(move |_| {
+                            iced::widget::container::Style {
+                                background: Some(Background::Color(c)),
+                                border: Border { radius: 3.0.into(), ..Default::default() },
+                                ..Default::default()
+                            }
+                        }),
+                        text(format!("P{} {}", row_item.place, row_item.name))
+                            .size(11)
+                            .color(label_color),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
+            let board = container(column(board_rows).spacing(2))
+                .padding([6, 12])
+                .style(move |_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.35)));
+            column![top_left_card, board].spacing(6).into()
+        } else {
+            top_left_card.into()
+        };
 
         let best_label = rally
             .best_lap
@@ -913,13 +1098,17 @@ impl HudState {
                 .into(),
             );
         }
-        let rival_colors = [
+        let fallback_colors = [
             Color::from_rgb8(86, 178, 255),
             Color::from_rgb8(255, 206, 72),
             Color::from_rgb8(92, 232, 152),
         ];
         for (idx, [rx, ry]) in rally.rivals_2d.iter().enumerate() {
-            let dot_color = rival_colors[idx % rival_colors.len()];
+            let dot_color = rally
+                .rival_colors
+                .get(idx)
+                .map(|c| Color::from_rgb(c[0], c[1], c[2]))
+                .unwrap_or_else(|| fallback_colors[idx % fallback_colors.len()]);
             let lx = (rx * (map_w - 10.0) + 2.0).max(0.0);
             let ty = (ry * (map_h - 10.0) + 2.0).max(0.0);
             map_layers.push(
@@ -1011,31 +1200,74 @@ impl HudState {
             .align_y(Alignment::Center)
             .into()
         } else if rally.finished {
+            let mut body_items: Vec<SurfaceElement<'a, String>> = vec![
+                text(format!("FINISH — {} PLACE!", ordinal_place(rally.place)))
+                    .size(34)
+                    .color(gold)
+                    .into(),
+                text(format!(
+                    "TOTAL TIME {}    BEST LAP {best_label}",
+                    format_race_time(rally.total_time)
+                ))
+                .size(17)
+                .color(cyan)
+                .into(),
+                text(format!("TOP SPEED {:.0} KM/H", rally.peak_speed_kmh))
+                    .size(14)
+                    .color(slate)
+                    .into(),
+            ];
+            if let Some(director) = &rally.director {
+                let mut rows_col: Vec<SurfaceElement<'a, String>> = Vec::new();
+                for row_item in director.standings() {
+                    let row_color = if row_item.is_player { gold } else { Color::WHITE };
+                    let t_label = row_item
+                        .time
+                        .map(format_race_time)
+                        .unwrap_or_else(|| "RACING...".to_owned());
+                    rows_col.push(
+                        row![
+                            text(format!("P{}", row_item.place))
+                                .size(13)
+                                .color(row_color)
+                                .width(36),
+                            text(row_item.name.clone())
+                                .size(13)
+                                .color(row_color)
+                                .width(150),
+                            text(row_item.style.to_uppercase())
+                                .size(12)
+                                .color(slate)
+                                .width(110),
+                            text(t_label).size(13).color(cyan),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    );
+                }
+                body_items.push(
+                    container(column(rows_col).spacing(4))
+                        .padding([10, 14])
+                        .style(|_| hud_panel_style(Color::from_rgba8(96, 224, 245, 0.45)))
+                        .into(),
+                );
+            }
+            body_items.push(
+                text(if rally.stage_index + 1 < rally.stage_count {
+                    "Press [N] Next Stage   |   [R] Race Again   |   [ESC] Quit"
+                } else {
+                    "Press [R] to Race Again   |   [ESC] to Quit"
+                })
+                .size(15)
+                .color(Color::WHITE)
+                .into(),
+            );
             container(
                 container(
-                    column![
-                        text(format!("FINISH — {} PLACE!", ordinal_place(rally.place)))
-                            .size(34)
-                            .color(gold),
-                        text(format!(
-                            "TOTAL TIME {}    BEST LAP {best_label}",
-                            format_race_time(rally.total_time)
-                        ))
-                        .size(17)
-                        .color(cyan),
-                        text(format!("TOP SPEED {:.0} KM/H", rally.peak_speed_kmh))
-                            .size(14)
-                            .color(slate),
-                        text(if rally.stage_index + 1 < rally.stage_count {
-                            "Press [N] Next Stage   |   [R] Race Again   |   [ESC] Quit"
-                        } else {
-                            "Press [R] to Race Again   |   [ESC] to Quit"
-                        })
-                        .size(15)
-                        .color(Color::WHITE),
-                    ]
-                    .spacing(10)
-                    .align_x(Alignment::Center),
+                    column(body_items)
+                        .spacing(10)
+                        .align_x(Alignment::Center),
                 )
                 .padding([24, 36])
                 .style(move |_| hud_panel_style(gold)),
@@ -1312,11 +1544,16 @@ pub(super) fn rally_autopilot_keys(
         let kappa_arc = total_bend / walk_m.max(8.0);
         let kappa = kappa_local.max(kappa_arc * 1.15);
         if kappa > 0.008 {
-            let v_safe = (26.5 / kappa).sqrt().clamp(20.5, 46.0);
+            let v_safe = (20.0 / kappa).sqrt().clamp(18.0, 46.0);
             let v_allowed = (v_safe * v_safe + 2.0 * 15.5 * (walk_m - 10.0).max(0.0)).sqrt();
             target_speed = target_speed.min(v_allowed);
         }
         prev_dir = next_dir;
+    }
+
+    // Trim corner target speed while boost-pad/nitro acceleration is active so tight turns don't overspeed.
+    if rally.boost_timer > 0.0 && target_speed < 44.0 {
+        target_speed = (target_speed - 4.0).max(18.0);
     }
 
     // Curvature- and lateral-aware lookahead along the 3D waypoint polyline.
@@ -1364,13 +1601,15 @@ pub(super) fn rally_autopilot_keys(
 
     let speed = tel.speed;
 
-    let (throttle, brake) = if (speed > target_speed + 4.0) || (err.abs() > 0.55 && speed > 25.0) {
-        (-1.0, true)
-    } else if (speed > target_speed) || (err.abs() > 0.42 && speed > 28.0) {
-        (0.0, false)
-    } else {
-        (1.0, false)
-    };
+    let brake_overspeed = if rally.boost_timer > 0.0 { 1.0 } else { 4.0 };
+    let (throttle, brake) =
+        if (speed > target_speed + brake_overspeed) || (err.abs() > 0.55 && speed > 25.0) {
+            (-1.0, true)
+        } else if (speed > target_speed) || (err.abs() > 0.42 && speed > 28.0) {
+            (0.0, false)
+        } else {
+            (1.0, false)
+        };
 
     let nitro = throttle > 0.0
         && err.abs() < 0.08
