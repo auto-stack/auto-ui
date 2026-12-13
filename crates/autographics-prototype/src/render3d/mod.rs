@@ -69,7 +69,7 @@ pub use lighting_env::{
     MAX_SPOT_LIGHTS,
 };
 pub use pipeline::{sample_light, LightDef, MeshInstance, MeshPipeline, MeshStore, Render3dStats};
-pub use postfx::{PostFxDef, ToneMapping};
+pub use postfx::{PostFxCinematicDef, PostFxDef, ToneMapping};
 pub use procedural::{
     cylinder_mesh, generate_primitive, ground_mesh, PrimitiveKind, PrimitiveSpec, ProceduralError,
     CYLINDER_POSITIONS, MAX_PRIMITIVE_SEGMENTS,
