@@ -1,12 +1,146 @@
-//! 2D day/night `CanvasModulate` + offscreen linear `PointLight2d` lightmap
-//! and multiply-blend scene compositor.
+//! 2D day/night curves (`DayNightCurve2D`), `CanvasModulate`, real-time
+//! `LightOccluder2D` hard/PCF soft shadows, additive/subtractive lights,
+//! and offscreen lightmap compositor (`W2D-2A` + `W2D-6`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::renderer::{error::RendererError, GpuDevice};
 
 pub const DEFAULT_MAX_LIGHTS_2D: usize = 256;
-const LIGHT_INSTANCE_STRIDE: usize = 64; // 4 x vec4<f32>
+pub const MAX_OCCLUDER_SEGMENTS_2D: usize = 1024;
+const LIGHT_INSTANCE_STRIDE: usize = 96; // 6 x vec4<f32>
+const SEG_STRIDE: usize = 32; // 2 x vec4<f32>
+
+/// Shadow edge filter mode matching Godot `Light2D.shadow_filter`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowFilter2D {
+    #[default]
+    None,
+    Pcf5,
+    Pcf13,
+}
+
+impl ShadowFilter2D {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Pcf5 => 1,
+            Self::Pcf13 => 2,
+        }
+    }
+}
+
+/// Blending mode for 2D lights.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightBlendMode {
+    #[default]
+    Add,
+    Sub,
+}
+
+/// Polygon edge winding cull mode matching Godot `OccluderPolygon2D.cull_mode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OccluderCullMode {
+    #[default]
+    Disabled,
+    Clockwise,
+    CounterClockwise,
+}
+
+impl OccluderCullMode {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::Disabled => 0,
+            Self::Clockwise => 1,
+            Self::CounterClockwise => 2,
+        }
+    }
+}
+
+/// Individual world-space segment extracted from a [`LightOccluder2D`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowSegment2d {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub light_mask: u32,
+    pub cull_mode: OccluderCullMode,
+}
+
+/// 2D polygon / box occluder blocking shadow-casting lights in [`Lighting2dPass`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightOccluder2D {
+    pub id: String,
+    pub polygon: Vec<[f32; 2]>,
+    #[serde(default = "default_true")]
+    pub closed: bool,
+    #[serde(default)]
+    pub cull_mode: OccluderCullMode,
+    #[serde(default = "default_mask_one")]
+    pub light_mask: u32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mask_one() -> u32 {
+    1
+}
+
+impl LightOccluder2D {
+    pub fn rect(id: impl Into<String>, min: [f32; 2], max: [f32; 2]) -> Self {
+        Self {
+            id: id.into(),
+            polygon: vec![
+                [min[0], min[1]],
+                [max[0], min[1]],
+                [max[0], max[1]],
+                [min[0], max[1]],
+            ],
+            closed: true,
+            cull_mode: OccluderCullMode::Disabled,
+            light_mask: 1,
+        }
+    }
+
+    pub fn polygon(id: impl Into<String>, polygon: Vec<[f32; 2]>) -> Self {
+        Self {
+            id: id.into(),
+            polygon,
+            closed: true,
+            cull_mode: OccluderCullMode::Disabled,
+            light_mask: 1,
+        }
+    }
+
+    pub fn to_segments(&self) -> Vec<ShadowSegment2d> {
+        let n = self.polygon.len();
+        if n < 2 {
+            return Vec::new();
+        }
+        let edge_count = if self.closed { n } else { n - 1 };
+        let mut out = Vec::with_capacity(edge_count);
+        for i in 0..edge_count {
+            let a = self.polygon[i];
+            let b = self.polygon[(i + 1) % n];
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            if dx * dx + dy * dy > 1e-8 {
+                out.push(ShadowSegment2d {
+                    a,
+                    b,
+                    light_mask: self.light_mask,
+                    cull_mode: self.cull_mode,
+                });
+            }
+        }
+        out
+    }
+}
 
 /// Global ambient light multiplier for 2D scenes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,37 +163,156 @@ impl CanvasModulate {
     /// Computes smooth time-of-day ambient tint for normalized day fraction `t_01`
     /// (`0.0 = midnight, 0.25 = dawn, 0.5 = noon, 0.78 = dusk, 1.0 = midnight`).
     pub fn from_time_of_day(t_01: f32) -> Self {
-        let t = t_01.rem_euclid(1.0);
-        const KEYS: [(f32, [f32; 3]); 5] = [
-            (0.00, [0.18, 0.22, 0.38]), // midnight cool blue
-            (0.25, [0.82, 0.72, 0.68]), // dawn warm rose
-            (0.50, [1.00, 0.99, 0.96]), // bright noon
-            (0.78, [0.42, 0.44, 0.68]), // dusk twilight
-            (1.00, [0.18, 0.22, 0.38]), // wrap to midnight
-        ];
-        for win in KEYS.windows(2) {
-            let (t0, c0) = win[0];
-            let (t1, c1) = win[1];
-            if t >= t0 && t <= t1 {
-                let u = ((t - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
-                return Self {
-                    enabled: true,
-                    ambient: [
-                        c0[0] + (c1[0] - c0[0]) * u,
-                        c0[1] + (c1[1] - c0[1]) * u,
-                        c0[2] + (c1[2] - c0[2]) * u,
-                    ],
-                };
-            }
-        }
+        let sample = DayNightCurve2D::stardew_default().sample(t_01);
         Self {
             enabled: true,
-            ambient: [1.0, 1.0, 1.0],
+            ambient: sample.ambient,
         }
     }
 }
 
-/// 2D radial point light or directional cone spotlight accumulated into [`Lighting2dPass`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DayNightKeyframe {
+    pub t_01: f32,
+    pub ambient: [f32; 3],
+    pub sun_dir: [f32; 2],
+    pub sun_color: [f32; 3],
+    pub sun_intensity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DayNightSample {
+    pub t_01: f32,
+    pub ambient: [f32; 3],
+    pub sun_dir: [f32; 2],
+    pub sun_color: [f32; 3],
+    pub sun_intensity: f32,
+}
+
+/// Cyclical 24-hour color & directional-sun curve for top-down 2D games.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DayNightCurve2D {
+    pub keyframes: Vec<DayNightKeyframe>,
+}
+
+impl Default for DayNightCurve2D {
+    fn default() -> Self {
+        Self::stardew_default()
+    }
+}
+
+impl DayNightCurve2D {
+    pub fn stardew_default() -> Self {
+        Self {
+            keyframes: vec![
+                DayNightKeyframe {
+                    t_01: 0.00,
+                    ambient: [0.18, 0.22, 0.38],
+                    sun_dir: [-0.25, 0.85],
+                    sun_color: [0.35, 0.45, 0.82],
+                    sun_intensity: 0.12,
+                },
+                DayNightKeyframe {
+                    t_01: 0.25,
+                    ambient: [0.82, 0.72, 0.68],
+                    sun_dir: [0.85, -0.35],
+                    sun_color: [1.00, 0.78, 0.56],
+                    sun_intensity: 0.45,
+                },
+                DayNightKeyframe {
+                    t_01: 0.50,
+                    ambient: [1.00, 0.99, 0.96],
+                    sun_dir: [0.12, -0.92],
+                    sun_color: [1.00, 0.98, 0.92],
+                    sun_intensity: 0.75,
+                },
+                DayNightKeyframe {
+                    t_01: 0.78,
+                    ambient: [0.42, 0.44, 0.68],
+                    sun_dir: [-0.88, -0.32],
+                    sun_color: [1.00, 0.58, 0.34],
+                    sun_intensity: 0.48,
+                },
+                DayNightKeyframe {
+                    t_01: 1.00,
+                    ambient: [0.18, 0.22, 0.38],
+                    sun_dir: [-0.25, 0.85],
+                    sun_color: [0.35, 0.45, 0.82],
+                    sun_intensity: 0.12,
+                },
+            ],
+        }
+    }
+
+    pub fn sample(&self, t_01: f32) -> DayNightSample {
+        if self.keyframes.is_empty() {
+            return DayNightSample {
+                t_01,
+                ambient: [1.0, 1.0, 1.0],
+                sun_dir: [0.0, -1.0],
+                sun_color: [1.0, 1.0, 1.0],
+                sun_intensity: 0.5,
+            };
+        }
+        let mut keys = self.keyframes.clone();
+        keys.sort_by(|a, b| a.t_01.total_cmp(&b.t_01));
+        let t = t_01.rem_euclid(1.0);
+        for win in keys.windows(2) {
+            let a = &win[0];
+            let b = &win[1];
+            if t >= a.t_01 && t <= b.t_01 {
+                let u = ((t - a.t_01) / (b.t_01 - a.t_01).max(1e-5)).clamp(0.0, 1.0);
+                let mut sx = a.sun_dir[0] + (b.sun_dir[0] - a.sun_dir[0]) * u;
+                let mut sy = a.sun_dir[1] + (b.sun_dir[1] - a.sun_dir[1]) * u;
+                let slen = (sx * sx + sy * sy).sqrt().max(1e-5);
+                sx /= slen;
+                sy /= slen;
+                return DayNightSample {
+                    t_01: t,
+                    ambient: lerp3(a.ambient, b.ambient, u),
+                    sun_dir: [sx, sy],
+                    sun_color: lerp3(a.sun_color, b.sun_color, u),
+                    sun_intensity: a.sun_intensity + (b.sun_intensity - a.sun_intensity) * u,
+                };
+            }
+        }
+        let last = keys.last().expect("non-empty keys");
+        DayNightSample {
+            t_01: t,
+            ambient: last.ambient,
+            sun_dir: last.sun_dir,
+            sun_color: last.sun_color,
+            sun_intensity: last.sun_intensity,
+        }
+    }
+}
+
+fn lerp3(a: [f32; 3], b: [f32; 3], u: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * u,
+        a[1] + (b[1] - a[1]) * u,
+        a[2] + (b[2] - a[2]) * u,
+    ]
+}
+
+fn default_intensity() -> f32 {
+    1.0
+}
+
+fn default_falloff() -> f32 {
+    1.6
+}
+
+fn default_light_height() -> f32 {
+    0.45
+}
+
+fn default_shadow_smooth() -> f32 {
+    0.16
+}
+
+/// 2D radial point light or directional cone spotlight with optional real-time
+/// `LightOccluder2D` shadow casting and normal-map height (`PLAN-201` + `PLAN-226`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PointLight2d {
@@ -74,14 +327,20 @@ pub struct PointLight2d {
     pub cone_dir: Option<[f32; 2]>,
     #[serde(default)]
     pub cone_cos_half_angle: f32,
-}
-
-fn default_intensity() -> f32 {
-    1.0
-}
-
-fn default_falloff() -> f32 {
-    1.6
+    #[serde(default = "default_light_height")]
+    pub height: f32,
+    #[serde(default)]
+    pub shadow_enabled: bool,
+    #[serde(default)]
+    pub shadow_filter: ShadowFilter2D,
+    #[serde(default = "default_shadow_smooth")]
+    pub shadow_smooth: f32,
+    #[serde(default)]
+    pub shadow_color: [f32; 4],
+    #[serde(default = "default_mask_one")]
+    pub light_mask: u32,
+    #[serde(default)]
+    pub blend_mode: LightBlendMode,
 }
 
 impl PointLight2d {
@@ -94,7 +353,29 @@ impl PointLight2d {
             falloff: 1.6,
             cone_dir: None,
             cone_cos_half_angle: 0.0,
+            height: 0.45,
+            shadow_enabled: false,
+            shadow_filter: ShadowFilter2D::None,
+            shadow_smooth: 0.16,
+            shadow_color: [0.0, 0.0, 0.0, 0.0],
+            light_mask: 1,
+            blend_mode: LightBlendMode::Add,
         }
+    }
+
+    pub fn radial_shadowed(
+        position: [f32; 2],
+        radius: f32,
+        color: [f32; 3],
+        intensity: f32,
+        filter: ShadowFilter2D,
+        smooth: f32,
+    ) -> Self {
+        let mut l = Self::radial(position, radius, color, intensity);
+        l.shadow_enabled = true;
+        l.shadow_filter = filter;
+        l.shadow_smooth = smooth;
+        l
     }
 
     pub fn contribution_at(&self, point: [f32; 2]) -> [f32; 3] {
@@ -107,7 +388,9 @@ impl PointLight2d {
         if dist >= self.radius {
             return [0.0; 3];
         }
-        let radial = (1.0 - dist / self.radius).clamp(0.0, 1.0).powf(self.falloff.max(0.1));
+        let radial = (1.0 - dist / self.radius)
+            .clamp(0.0, 1.0)
+            .powf(self.falloff.max(0.1));
         let cone_factor = if let Some(dir) = self.cone_dir {
             let dir_len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
             if dist > 1e-5 && dir_len > 1e-5 {
@@ -134,14 +417,183 @@ impl PointLight2d {
     }
 }
 
-/// Evaluates clamped final RGB light multiplier (`ambient + sum(lights)`) at a world point.
+/// CPU exact segment occlusion test matching WGSL `ray_seg_hit`.
+pub fn ray_segment_occluded(
+    light_pos: [f32; 2],
+    point: [f32; 2],
+    seg: &ShadowSegment2d,
+) -> bool {
+    let rx = point[0] - light_pos[0];
+    let ry = point[1] - light_pos[1];
+    let sx = seg.b[0] - seg.a[0];
+    let sy = seg.b[1] - seg.a[1];
+    let denom = rx * sy - ry * sx;
+    if denom.abs() < 1e-6 {
+        return false;
+    }
+    match seg.cull_mode {
+        OccluderCullMode::Disabled => {}
+        OccluderCullMode::Clockwise => {
+            if denom > 0.0 {
+                return false;
+            }
+        }
+        OccluderCullMode::CounterClockwise => {
+            if denom < 0.0 {
+                return false;
+            }
+        }
+    }
+    let qpx = seg.a[0] - light_pos[0];
+    let qpy = seg.a[1] - light_pos[1];
+    let t = (qpx * sy - qpy * sx) / denom;
+    let u = (qpx * ry - qpy * rx) / denom;
+    t > 0.002 && t < 0.996 && (0.0..=1.0).contains(&u)
+}
+
+fn visibility_single_ray(
+    light_pos: [f32; 2],
+    point: [f32; 2],
+    light_mask: u32,
+    segments: &[ShadowSegment2d],
+) -> bool {
+    for seg in segments {
+        if seg.light_mask & light_mask != 0 && ray_segment_occluded(light_pos, point, seg) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Evaluates `[0.0, 1.0]` shadow visibility factor matching WGSL `None / Pcf5 / Pcf13`.
+pub fn shadow_visibility_at(
+    light: &PointLight2d,
+    point: [f32; 2],
+    occluders: &[LightOccluder2D],
+) -> f32 {
+    if !light.shadow_enabled || occluders.is_empty() {
+        return 1.0;
+    }
+    let mut segs = Vec::new();
+    for occ in occluders {
+        if occ.light_mask & light.light_mask != 0 {
+            segs.extend(occ.to_segments());
+        }
+    }
+    shadow_visibility_segments(light, point, &segs)
+}
+
+pub fn shadow_visibility_segments(
+    light: &PointLight2d,
+    point: [f32; 2],
+    segments: &[ShadowSegment2d],
+) -> f32 {
+    if !light.shadow_enabled || segments.is_empty() {
+        return 1.0;
+    }
+    let sm = light.shadow_smooth.max(0.02);
+    match light.shadow_filter {
+        ShadowFilter2D::None => {
+            if visibility_single_ray(light.position, point, light.light_mask, segments) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ShadowFilter2D::Pcf5 => {
+            let offsets = [[0.0, 0.0], [sm, 0.0], [-sm, 0.0], [0.0, sm], [0.0, -sm]];
+            let mut hits = 0.0;
+            for o in offsets {
+                if visibility_single_ray(
+                    [light.position[0] + o[0], light.position[1] + o[1]],
+                    point,
+                    light.light_mask,
+                    segments,
+                ) {
+                    hits += 1.0;
+                }
+            }
+            hits / 5.0
+        }
+        ShadowFilter2D::Pcf13 => {
+            let h = sm * 0.5;
+            let d = sm * std::f32::consts::FRAC_1_SQRT_2;
+            let offsets = [
+                [0.0, 0.0],
+                [h, 0.0],
+                [-h, 0.0],
+                [0.0, h],
+                [0.0, -h],
+                [sm, 0.0],
+                [-sm, 0.0],
+                [0.0, sm],
+                [0.0, -sm],
+                [d, d],
+                [-d, d],
+                [d, -d],
+                [-d, -d],
+            ];
+            let mut hits = 0.0;
+            for o in offsets {
+                if visibility_single_ray(
+                    [light.position[0] + o[0], light.position[1] + o[1]],
+                    point,
+                    light.light_mask,
+                    segments,
+                ) {
+                    hits += 1.0;
+                }
+            }
+            hits / 13.0
+        }
+    }
+}
+
+/// Evaluates clamped final RGB light multiplier (`ambient + sum(lights)`) without occluders.
 pub fn evaluate_light_at(ambient: [f32; 3], lights: &[PointLight2d], point: [f32; 2]) -> [f32; 3] {
+    evaluate_light_with_shadows(ambient, lights, &[], point)
+}
+
+/// Evaluates clamped final RGB light multiplier (`ambient + shadowed Add - Sub`) at `point`.
+pub fn evaluate_light_with_shadows(
+    ambient: [f32; 3],
+    lights: &[PointLight2d],
+    occluders: &[LightOccluder2D],
+    point: [f32; 2],
+) -> [f32; 3] {
+    let mut segs = Vec::new();
+    for occ in occluders {
+        segs.extend(occ.to_segments());
+    }
     let mut acc = ambient;
     for l in lights {
-        let c = l.contribution_at(point);
-        acc[0] += c[0];
-        acc[1] += c[1];
-        acc[2] += c[2];
+        let base = l.contribution_at(point);
+        if base[0] <= 0.0 && base[1] <= 0.0 && base[2] <= 0.0 {
+            continue;
+        }
+        let vis = shadow_visibility_segments(l, point, &segs);
+        let sc = [
+            l.shadow_color[0] * l.shadow_color[3],
+            l.shadow_color[1] * l.shadow_color[3],
+            l.shadow_color[2] * l.shadow_color[3],
+        ];
+        let contrib = [
+            sc[0] + (base[0] - sc[0]) * vis,
+            sc[1] + (base[1] - sc[1]) * vis,
+            sc[2] + (base[2] - sc[2]) * vis,
+        ];
+        match l.blend_mode {
+            LightBlendMode::Add => {
+                acc[0] += contrib[0];
+                acc[1] += contrib[1];
+                acc[2] += contrib[2];
+            }
+            LightBlendMode::Sub => {
+                acc[0] = (acc[0] - contrib[0]).max(0.0);
+                acc[1] = (acc[1] - contrib[1]).max(0.0);
+                acc[2] = (acc[2] - contrib[2]).max(0.0);
+            }
+        }
     }
     [
         acc[0].clamp(0.0, 1.0),
@@ -155,14 +607,27 @@ const LIGHT_SHADER: &str = r#"
 var<uniform> camera: mat4x4<f32>;
 
 struct LightInst {
-    pos_rad: vec4<f32>,   // x, y, radius, falloff
-    color_int: vec4<f32>, // r, g, b, intensity
-    cone: vec4<f32>,      // dir_x, dir_y, cos_half_angle, has_cone
-    pad: vec4<f32>,
+    pos_rad: vec4<f32>,    // x, y, radius, falloff
+    color_int: vec4<f32>,  // r, g, b, intensity
+    cone: vec4<f32>,       // dir_x, dir_y, cos_half_angle, has_cone
+    shadow_cfg: vec4<f32>, // enabled (>0.5), filter (0/1/2), smooth, mask_f32
+    shadow_col: vec4<f32>, // r, g, b, a
+    extra: vec4<f32>,      // height, blend_sub, 0, 0
 };
 
 @group(0) @binding(1)
 var<storage, read> lights: array<LightInst>;
+
+struct ShadowSeg {
+    a_b: vec4<f32>,      // ax, ay, bx, by
+    seg_meta: vec4<u32>, // mask, cull_mode, 0, 0
+};
+
+@group(0) @binding(2)
+var<storage, read> segments: array<ShadowSeg>;
+
+@group(0) @binding(3)
+var<uniform> shadow_params: vec4<u32>; // x = seg_count
 
 struct LightOut {
     @builtin(position) position: vec4<f32>,
@@ -170,6 +635,10 @@ struct LightOut {
     @location(1) falloff_int: vec2<f32>,
     @location(2) color: vec3<f32>,
     @location(3) cone: vec4<f32>,
+    @location(4) world_pos: vec2<f32>,
+    @location(5) light_pos: vec2<f32>,
+    @location(6) shadow_cfg: vec4<f32>,
+    @location(7) shadow_col: vec4<f32>,
 };
 
 @vertex
@@ -179,14 +648,47 @@ fn vs_light(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
         f32((vi << 1u) & 2u),
         f32(vi & 2u),
     ) - vec2<f32>(1.0, 1.0);
-    let world = vec3<f32>(l.pos_rad.xy + corner * l.pos_rad.z, 0.0);
+    let world_xy = l.pos_rad.xy + corner * l.pos_rad.z;
     var out: LightOut;
-    out.position = camera * vec4<f32>(world, 1.0);
+    out.position = camera * vec4<f32>(world_xy, 0.0, 1.0);
     out.local = corner;
     out.falloff_int = vec2<f32>(max(l.pos_rad.w, 0.1), max(l.color_int.w, 0.0));
     out.color = l.color_int.xyz;
     out.cone = l.cone;
+    out.world_pos = world_xy;
+    out.light_pos = l.pos_rad.xy;
+    out.shadow_cfg = l.shadow_cfg;
+    out.shadow_col = l.shadow_col;
     return out;
+}
+
+fn ray_seg_occluded(lpos: vec2<f32>, p: vec2<f32>, seg: ShadowSeg) -> bool {
+    let r = p - lpos;
+    let s = seg.a_b.zw - seg.a_b.xy;
+    let denom = r.x * s.y - r.y * s.x;
+    if abs(denom) < 1e-6 {
+        return false;
+    }
+    if seg.seg_meta.y == 1u && denom > 0.0 {
+        return false;
+    }
+    if seg.seg_meta.y == 2u && denom < 0.0 {
+        return false;
+    }
+    let qp = seg.a_b.xy - lpos;
+    let t = (qp.x * s.y - qp.y * s.x) / denom;
+    let u = (qp.x * r.y - qp.y * r.x) / denom;
+    return t > 0.002 && t < 0.996 && u >= 0.0 && u <= 1.0;
+}
+
+fn ray_visible(lpos: vec2<f32>, p: vec2<f32>, lmask: u32, seg_count: u32) -> f32 {
+    for (var i: u32 = 0u; i < seg_count; i = i + 1u) {
+        let seg = segments[i];
+        if (seg.seg_meta.x & lmask) != 0u && ray_seg_occluded(lpos, p, seg) {
+            return 0.0;
+        }
+    }
+    return 1.0;
 }
 
 @fragment
@@ -205,7 +707,46 @@ fn fs_light(in: LightOut) -> @location(0) vec4<f32> {
             atten = atten * clamp((c - in.cone.z) / max(1.0 - in.cone.z, 1e-3), 0.0, 1.0);
         }
     }
-    return vec4<f32>(in.color * atten, 1.0);
+
+    var vis = 1.0;
+    let seg_count = shadow_params.x;
+    if in.shadow_cfg.x > 0.5 && seg_count > 0u {
+        let lmask = u32(max(in.shadow_cfg.w, 0.0) + 0.5);
+        let filter_id = u32(in.shadow_cfg.y + 0.5);
+        let sm = max(in.shadow_cfg.z, 0.02);
+        if filter_id == 0u {
+            vis = ray_visible(in.light_pos, in.world_pos, lmask, seg_count);
+        } else if filter_id == 1u {
+            var acc = ray_visible(in.light_pos, in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(sm, 0.0), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(-sm, 0.0), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(0.0, sm), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(0.0, -sm), in.world_pos, lmask, seg_count);
+            vis = acc * 0.2;
+        } else {
+            let h = sm * 0.5;
+            let o = sm * 0.70710677;
+            var acc = ray_visible(in.light_pos, in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(h, 0.0), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(-h, 0.0), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(0.0, h), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(0.0, -h), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(sm, 0.0), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(-sm, 0.0), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(0.0, sm), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(0.0, -sm), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(o, o), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(-o, o), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(o, -o), in.world_pos, lmask, seg_count);
+            acc += ray_visible(in.light_pos + vec2<f32>(-o, -o), in.world_pos, lmask, seg_count);
+            vis = acc / 13.0;
+        }
+    }
+
+    let lit = in.color * atten;
+    let scol = in.shadow_col.rgb * in.shadow_col.a * clamp(atten, 0.0, 1.0);
+    let final_rgb = mix(scol, lit, vis);
+    return vec4<f32>(final_rgb, 1.0);
 }
 "#;
 
@@ -246,13 +787,53 @@ fn fs_fade_overlay(in: FsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Offscreen lightmap renderer and multiply compositor for 2D scenes.
+pub(crate) fn pack_light_inst(l: &PointLight2d) -> [f32; 24] {
+    let (cx, cy, ccos, has_cone) = if let Some(d) = l.cone_dir {
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-5);
+        (d[0] / len, d[1] / len, l.cone_cos_half_angle, 1.0)
+    } else {
+        (1.0, 0.0, 0.0, 0.0)
+    };
+    let mask_f = (l.light_mask & 0xFFFF) as f32;
+    [
+        l.position[0],
+        l.position[1],
+        l.radius,
+        l.falloff,
+        l.color[0],
+        l.color[1],
+        l.color[2],
+        l.intensity,
+        cx,
+        cy,
+        ccos,
+        has_cone,
+        if l.shadow_enabled { 1.0 } else { 0.0 },
+        l.shadow_filter.as_u32() as f32,
+        l.shadow_smooth,
+        mask_f,
+        l.shadow_color[0],
+        l.shadow_color[1],
+        l.shadow_color[2],
+        l.shadow_color[3],
+        l.height,
+        if l.blend_mode == LightBlendMode::Sub { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
+    ]
+}
+
+/// GPU 2D lighting pass with `LightOccluder2D` real-time shadow casting,
+/// Add/Sub blending, lightmap multiply composition, and screen fade.
 pub struct Lighting2dPass {
     light_pipeline: wgpu::RenderPipeline,
+    sub_light_pipeline: wgpu::RenderPipeline,
     multiply_pipeline: wgpu::RenderPipeline,
     fade_pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
+    seg_buf: wgpu::Buffer,
+    shadow_params_buf: wgpu::Buffer,
     fade_buf: wgpu::Buffer,
     light_bg: wgpu::BindGroup,
     composite_bgl: wgpu::BindGroupLayout,
@@ -298,6 +879,18 @@ impl Lighting2dPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let seg_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp light2d occluders"),
+            size: (MAX_OCCLUDER_SEGMENTS_2D * SEG_STRIDE) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp light2d shadow params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let fade_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp light2d fade"),
             size: 16,
@@ -328,6 +921,26 @@ impl Lighting2dPass {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -341,6 +954,14 @@ impl Lighting2dPass {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: instance_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: seg_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: shadow_params_buf.as_entire_binding(),
                 },
             ],
         });
@@ -398,42 +1019,15 @@ impl Lighting2dPass {
         });
 
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        crate::renderer::record_pipeline_creation();
-        let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("agp light2d accum"),
-            layout: Some(&light_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &light_shader,
-                entry_point: Some("vs_light"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &light_shader,
-                entry_point: Some("fs_light"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent::OVER,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let light_pipeline =
+            Self::build_light_pipeline(device, &light_pl_layout, &light_shader, wgpu::BlendOperation::Add, "agp light2d accum");
+        let sub_light_pipeline = Self::build_light_pipeline(
+            device,
+            &light_pl_layout,
+            &light_shader,
+            wgpu::BlendOperation::ReverseSubtract,
+            "agp light2d sub",
+        );
 
         crate::renderer::record_pipeline_creation();
         let multiply_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -508,10 +1102,13 @@ impl Lighting2dPass {
 
         Ok(Self {
             light_pipeline,
+            sub_light_pipeline,
             multiply_pipeline,
             fade_pipeline,
             camera_buf,
             instance_buf,
+            seg_buf,
+            shadow_params_buf,
             fade_buf,
             light_bg,
             composite_bgl,
@@ -522,6 +1119,51 @@ impl Lighting2dPass {
             width: w,
             height: h,
             capacity,
+        })
+    }
+
+    fn build_light_pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        op: wgpu::BlendOperation,
+        label: &str,
+    ) -> wgpu::RenderPipeline {
+        crate::renderer::record_pipeline_creation();
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_light"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_light"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: op,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
         })
     }
 
@@ -596,9 +1238,24 @@ impl Lighting2dPass {
         &self,
         gpu: &GpuDevice,
         target_view: &wgpu::TextureView,
+        cam_rect: [f32; 4],
+        modulate: &CanvasModulate,
+        lights: &[PointLight2d],
+        fade: Option<([f32; 3], f32)>,
+    ) -> Result<(), RendererError> {
+        self.apply_with_occluders(gpu, target_view, cam_rect, modulate, lights, &[], fade)
+    }
+
+    /// Accumulates `modulate` + `lights` with real-time [`LightOccluder2D`]
+    /// hard/PCF soft shadow casting and Add/Sub light blending.
+    pub fn apply_with_occluders(
+        &self,
+        gpu: &GpuDevice,
+        target_view: &wgpu::TextureView,
         cam_rect: [f32; 4], // [left, top, width, height]
         modulate: &CanvasModulate,
         lights: &[PointLight2d],
+        occluders: &[LightOccluder2D],
         fade: Option<([f32; 3], f32)>,
     ) -> Result<(), RendererError> {
         let queue = gpu.queue();
@@ -632,39 +1289,53 @@ impl Lighting2dPass {
             }
             queue.write_buffer(&self.camera_buf, 0, &cam_bytes);
 
-            let count = lights.len().min(self.capacity);
-            let mut lbytes = Vec::with_capacity(count * LIGHT_INSTANCE_STRIDE);
-            for l in lights.iter().take(count) {
-                let (cx, cy, ccos, has_cone) = if let Some(d) = l.cone_dir {
-                    let len = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-5);
-                    (d[0] / len, d[1] / len, l.cone_cos_half_angle, 1.0)
-                } else {
-                    (1.0, 0.0, 0.0, 0.0)
-                };
-                for f in [
-                    l.position[0],
-                    l.position[1],
-                    l.radius,
-                    l.falloff,
-                    l.color[0],
-                    l.color[1],
-                    l.color[2],
-                    l.intensity,
-                    cx,
-                    cy,
-                    ccos,
-                    has_cone,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ] {
+            let mut add_lights = Vec::new();
+            let mut sub_lights = Vec::new();
+            for l in lights.iter().take(self.capacity) {
+                match l.blend_mode {
+                    LightBlendMode::Add => add_lights.push(l),
+                    LightBlendMode::Sub => sub_lights.push(l),
+                }
+            }
+            let add_count = add_lights.len();
+            let total_count = add_count + sub_lights.len();
+            let mut lbytes = Vec::with_capacity(total_count * LIGHT_INSTANCE_STRIDE);
+            for l in add_lights.into_iter().chain(sub_lights) {
+                for f in pack_light_inst(l) {
                     lbytes.extend_from_slice(&f.to_ne_bytes());
                 }
             }
             if !lbytes.is_empty() {
                 queue.write_buffer(&self.instance_buf, 0, &lbytes);
             }
+
+            let mut segs = Vec::new();
+            for occ in occluders {
+                for seg in occ.to_segments() {
+                    if segs.len() >= MAX_OCCLUDER_SEGMENTS_2D {
+                        break;
+                    }
+                    segs.push(seg);
+                }
+            }
+            let seg_count = segs.len() as u32;
+            if !segs.is_empty() {
+                let mut sbytes = Vec::with_capacity(segs.len() * SEG_STRIDE);
+                for s in &segs {
+                    for f in [s.a[0], s.a[1], s.b[0], s.b[1]] {
+                        sbytes.extend_from_slice(&f.to_ne_bytes());
+                    }
+                    for u in [s.light_mask, s.cull_mode.as_u32(), 0u32, 0u32] {
+                        sbytes.extend_from_slice(&u.to_ne_bytes());
+                    }
+                }
+                queue.write_buffer(&self.seg_buf, 0, &sbytes);
+            }
+            let mut pbytes = Vec::with_capacity(16);
+            for u in [seg_count, 0u32, 0u32, 0u32] {
+                pbytes.extend_from_slice(&u.to_ne_bytes());
+            }
+            queue.write_buffer(&self.shadow_params_buf, 0, &pbytes);
 
             let amb = if modulate.enabled {
                 modulate.ambient
@@ -695,10 +1366,15 @@ impl Lighting2dPass {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                if count > 0 {
+                if add_count > 0 {
                     lpass.set_pipeline(&self.light_pipeline);
                     lpass.set_bind_group(0, &self.light_bg, &[]);
-                    lpass.draw(0..4, 0..count as u32);
+                    lpass.draw(0..4, 0..add_count as u32);
+                }
+                if total_count > add_count {
+                    lpass.set_pipeline(&self.sub_light_pipeline);
+                    lpass.set_bind_group(0, &self.light_bg, &[]);
+                    lpass.draw(0..4, add_count as u32..total_count as u32);
                 }
             }
             {
@@ -758,5 +1434,166 @@ impl Lighting2dPass {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::{capture::capture_png, target::OffscreenTarget};
+
+    #[test]
+    fn hard_shadow_occludes_behind_wall_and_illuminates_front() {
+        let light = PointLight2d::radial_shadowed(
+            [2.0, 4.0],
+            8.0,
+            [1.0, 0.9, 0.7],
+            1.2,
+            ShadowFilter2D::None,
+            0.0,
+        );
+        let wall = LightOccluder2D::rect("wall", [4.0, 3.0], [5.0, 5.0]);
+        let vis_front = shadow_visibility_at(&light, [3.0, 4.0], std::slice::from_ref(&wall));
+        let vis_behind = shadow_visibility_at(&light, [6.5, 4.0], std::slice::from_ref(&wall));
+        assert!((vis_front - 1.0).abs() < 1e-5);
+        assert!(vis_behind.abs() < 1e-5);
+    }
+
+    #[test]
+    fn pcf5_and_pcf13_produce_smooth_penumbra_gradient_at_edge() {
+        let wall = LightOccluder2D::rect("pillar", [4.0, 3.0], [5.0, 4.0]);
+        let mut l5 = PointLight2d::radial_shadowed(
+            [2.0, 3.5],
+            8.0,
+            [1.0, 1.0, 1.0],
+            1.0,
+            ShadowFilter2D::Pcf5,
+            0.25,
+        );
+        // Point on the geometric upper shadow boundary edge (y=4.50 at x=6.0)
+        let vis5 = shadow_visibility_at(&l5, [6.0, 4.50], std::slice::from_ref(&wall));
+        assert!(vis5 > 0.0 && vis5 < 1.0, "expected PCF5 penumbra, got {vis5}");
+
+        l5.shadow_filter = ShadowFilter2D::Pcf13;
+        let vis13 = shadow_visibility_at(&l5, [6.0, 4.50], &[wall]);
+        assert!(vis13 > 0.0 && vis13 < 1.0, "expected PCF13 penumbra, got {vis13}");
+    }
+
+    #[test]
+    fn light_mask_and_cull_mode_filter_occlusion_cleanly() {
+        let mut wall = LightOccluder2D::rect("wall", [4.0, 3.0], [5.0, 5.0]);
+        wall.light_mask = 0b0010;
+        let light = PointLight2d::radial_shadowed(
+            [2.0, 4.0],
+            8.0,
+            [1.0, 1.0, 1.0],
+            1.0,
+            ShadowFilter2D::None,
+            0.0,
+        );
+        // light has mask 0b0001 -> wall (0b0010) does not shadow it
+        assert!((shadow_visibility_at(&light, [6.5, 4.0], std::slice::from_ref(&wall)) - 1.0).abs() < 1e-5);
+
+        wall.light_mask = 0b0001;
+        wall.cull_mode = OccluderCullMode::CounterClockwise;
+        assert!(shadow_visibility_at(&light, [6.5, 4.0], &[wall]) < 0.5);
+    }
+
+    #[test]
+    fn subtractive_light_and_colored_shadow_work_on_cpu_oracle() {
+        let mut dark = PointLight2d::radial([5.0, 5.0], 4.0, [0.4, 0.4, 0.4], 1.0);
+        dark.blend_mode = LightBlendMode::Sub;
+        let res = evaluate_light_with_shadows([0.8, 0.8, 0.8], &[dark], &[], [5.0, 5.0]);
+        assert!(res[0] < 0.45);
+
+        let mut colored = PointLight2d::radial_shadowed(
+            [2.0, 4.0],
+            8.0,
+            [1.0, 1.0, 1.0],
+            1.0,
+            ShadowFilter2D::None,
+            0.0,
+        );
+        colored.shadow_color = [0.2, 0.1, 0.6, 0.5];
+        let wall = LightOccluder2D::rect("w", [4.0, 3.0], [5.0, 5.0]);
+        let behind = evaluate_light_with_shadows([0.1, 0.1, 0.1], &[colored], &[wall], [6.5, 4.0]);
+        assert!(behind[2] > behind[0] + 0.1);
+    }
+
+    #[test]
+    fn day_night_curve_samples_midnight_dawn_noon_dusk() {
+        let curve = DayNightCurve2D::stardew_default();
+        let midnight = curve.sample(0.0);
+        let dawn = curve.sample(0.25);
+        let noon = curve.sample(0.5);
+        let dusk = curve.sample(0.78);
+        assert!(midnight.ambient[2] > midnight.ambient[0]);
+        assert!(dawn.sun_dir[0] > 0.5);
+        assert!(noon.ambient[0] > 0.95 && noon.sun_intensity > 0.7);
+        assert!(dusk.sun_color[0] > dusk.sun_color[2]);
+    }
+
+    #[test]
+    fn gpu_lighting2d_pass_casts_visible_shadow_behind_occluder() {
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let target = OffscreenTarget::new(&gpu, 128, 128).expect("OffscreenTarget");
+        let pass = Lighting2dPass::new(&gpu, OffscreenTarget::FORMAT, 128, 128).unwrap();
+
+        // Clear target to bright white before applying multiply lightmap
+        let mut enc = gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        gpu.queue().submit([enc.finish()]);
+
+        let modulate = CanvasModulate {
+            enabled: true,
+            ambient: [0.1, 0.1, 0.15],
+        };
+        let light = PointLight2d::radial_shadowed(
+            [2.0, 4.0],
+            7.0,
+            [1.0, 0.95, 0.85],
+            1.2,
+            ShadowFilter2D::Pcf5,
+            0.12,
+        );
+        let wall = LightOccluder2D::rect("wall", [4.0, 3.0], [5.0, 5.0]);
+        pass.apply_with_occluders(
+            &gpu,
+            target.view(),
+            [0.0, 0.0, 8.0, 8.0],
+            &modulate,
+            &[light],
+            &[wall],
+            None,
+        )
+        .unwrap();
+
+        let (png_bytes, _) = capture_png(&gpu, &target).unwrap();
+        let im = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+        // Front pixel ~(2.8, 4.0) => x=45, y=64; Behind wall ~(6.5, 4.0) => x=104, y=64
+        let front = im.get_pixel(45, 64);
+        let shadow = im.get_pixel(104, 64);
+        assert!(
+            front[0] > shadow[0] + 60,
+            "expected illuminated front ({front:?}) much brighter than occluded shadow ({shadow:?})"
+        );
     }
 }

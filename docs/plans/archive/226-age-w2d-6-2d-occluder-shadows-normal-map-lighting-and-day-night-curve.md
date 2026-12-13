@@ -1,7 +1,7 @@
 ---
 id: 226
 title: "AGE W2D-6: Commercial 2D Real-Time Shadows (LightOccluder2D), Normal/Specular LitSprites & DayNightCurve2D"
-status: in_progress
+status: done
 design: ../design/autographics/age-2d-godot-parity-roadmap.md
 ---
 
@@ -23,3 +23,8 @@ design: ../design/autographics/age-2d-godot-parity-roadmap.md
 - `$env:CARGO_INCREMENTAL="0"; $env:RUSTC_WRAPPER=""; cargo test --lib --manifest-path crates/autographics-auto-driver/Cargo.toml window2d`
 - `$env:CARGO_INCREMENTAL="0"; $env:RUSTC_WRAPPER=""; cargo build --manifest-path crates/autographics-auto-driver/Cargo.toml --bin age-2d-window --release`
 - Zero warnings on all new/modified modules.
+
+## Results
+- `agp` (`--lib`): 96 passed, 0 failed (including `lighting2d` 6/6 and `lit_sprite2d` 4/4).
+- `autographics-auto-driver` (`--lib window2d`): 6 passed, 0 failed (including `window2d_renders_occluder_shadows_and_normal_lit_sprites`).
+- `cargo build --bin age-2d-window --release`: clean build, 0 warnings across `lighting2d.rs`, `lit_sprite2d.rs`, `render2d/mod.rs`, and `window2d.rs`.

@@ -25,7 +25,13 @@ use agp::render2d::autobump::{
     autobump_rect, merge_solid_cells, AutoBumpConfig, AutoBumpMode, BumpShape,
 };
 use agp::render2d::camera2d::Camera2d;
-use agp::render2d::lighting2d::{CanvasModulate, Lighting2dPass, PointLight2d};
+use agp::render2d::lighting2d::{
+    CanvasModulate, DayNightCurve2D, LightOccluder2D, Lighting2dPass, PointLight2d, ShadowFilter2D,
+};
+use agp::render2d::lit_sprite2d::{
+    generate_normal_map_from_rgba, generate_specular_map_from_rgba, LitSprite2dCmd,
+    LitSprite2dPipeline,
+};
 use agp::render2d::particles2d::{ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
 use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 use agp::render2d::tilemap_v2::{
@@ -99,6 +105,18 @@ pub struct PropDoc {
     pub rotation: f32,
     #[serde(default = "default_pivot_center")]
     pub pivot: [f32; 2],
+    #[serde(default)]
+    pub normal_atlas: Option<String>,
+    #[serde(default)]
+    pub specular_atlas: Option<String>,
+    #[serde(default)]
+    pub auto_normal_strength: Option<f32>,
+    #[serde(default)]
+    pub specular_strength: Option<f32>,
+    #[serde(default)]
+    pub shininess: Option<f32>,
+    #[serde(default)]
+    pub occluder_box: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -161,6 +179,10 @@ pub struct LightingDoc {
     pub ambient: Option<[f32; 3]>,
     #[serde(default)]
     pub lights: Vec<PointLight2d>,
+    #[serde(default)]
+    pub occluders: Vec<LightOccluder2D>,
+    #[serde(default)]
+    pub day_night_curve: Option<DayNightCurve2D>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -266,6 +288,19 @@ pub enum Game2dAction {
     },
     SetTimeOfDay {
         t: f32,
+    },
+    SetDayNightCurveTime {
+        t: f32,
+    },
+    SetLightPos {
+        index: usize,
+        pos: [f32; 2],
+    },
+    SetShadowFilter {
+        index: usize,
+        filter: ShadowFilter2D,
+        #[serde(default)]
+        smooth: Option<f32>,
     },
     TriggerAnim {
         state: String,
@@ -429,6 +464,8 @@ pub struct Game2dReport {
     pub anim_player_clip: Option<String>,
     pub hot_reload_count: usize,
     pub input_vector: [f32; 2],
+    pub shadow_occluder_count: usize,
+    pub lit_normal_sprites_drawn: usize,
 }
 
 struct DropRuntime {
@@ -464,6 +501,10 @@ pub struct Window2dSession {
     pub lighting_enabled: bool,
     pub modulate: CanvasModulate,
     pub lights: Vec<PointLight2d>,
+    pub occluders: Vec<LightOccluder2D>,
+    pub day_night_curve: Option<DayNightCurve2D>,
+    atlas_images: BTreeMap<String, ImageData>,
+    lit_normal_sprites_drawn: usize,
     emitters: BTreeMap<String, ParticleEmitter2d>,
     pub anim_graph: Option<SpriteAnimGraph>,
     pub paper_doll: Option<PaperDollRig>,
@@ -496,6 +537,7 @@ pub struct Window2dSession {
     renderer: Option<TileMapV2Renderer>,
     fx_pipeline: Option<SpriteFxPipeline>,
     lighting_pass: Option<Lighting2dPass>,
+    lit_pipeline: Option<LitSprite2dPipeline>,
 }
 
 impl Window2dSession {
@@ -695,21 +737,38 @@ impl Window2dSession {
             camera2d.snap_to(doc.player.spawn);
         }
 
-        let (lighting_enabled, modulate, lights) = if let Some(ld) = &doc.lighting {
-            let m = if let Some(t) = ld.time_of_day {
-                let mut cm = CanvasModulate::from_time_of_day(t);
-                cm.enabled = ld.enabled;
-                cm
+        let (lighting_enabled, modulate, lights, mut occluders, day_night_curve) =
+            if let Some(ld) = &doc.lighting {
+                let curve = ld.day_night_curve.clone();
+                let m = if let Some(t) = ld.time_of_day {
+                    let ambient = if let Some(c) = &curve {
+                        c.sample(t).ambient
+                    } else {
+                        CanvasModulate::from_time_of_day(t).ambient
+                    };
+                    CanvasModulate {
+                        enabled: ld.enabled,
+                        ambient,
+                    }
+                } else {
+                    CanvasModulate {
+                        enabled: ld.enabled,
+                        ambient: ld.ambient.unwrap_or([1.0, 1.0, 1.0]),
+                    }
+                };
+                (ld.enabled, m, ld.lights.clone(), ld.occluders.clone(), curve)
             } else {
-                CanvasModulate {
-                    enabled: ld.enabled,
-                    ambient: ld.ambient.unwrap_or([1.0, 1.0, 1.0]),
-                }
+                (false, CanvasModulate::default(), Vec::new(), Vec::new(), None)
             };
-            (ld.enabled, m, ld.lights.clone())
-        } else {
-            (false, CanvasModulate::default(), Vec::new())
-        };
+        for prop in &doc.props {
+            if let Some([min_x, min_y, max_x, max_y]) = prop.occluder_box {
+                occluders.push(LightOccluder2D::rect(
+                    &prop.id,
+                    [min_x.min(max_x), min_y.min(max_y)],
+                    [min_x.max(max_x), min_y.max(max_y)],
+                ));
+            }
+        }
 
         let mut emitters = BTreeMap::new();
         for pd in &doc.particles {
@@ -831,6 +890,10 @@ impl Window2dSession {
             lighting_enabled,
             modulate,
             lights,
+            occluders,
+            day_night_curve,
+            atlas_images,
+            lit_normal_sprites_drawn: 0,
             emitters,
             anim_graph,
             paper_doll: doc.paper_doll,
@@ -863,6 +926,7 @@ impl Window2dSession {
             renderer: None,
             fx_pipeline: None,
             lighting_pass: None,
+            lit_pipeline: None,
         })
     }
 
@@ -946,15 +1010,24 @@ impl Window2dSession {
         Ok(())
     }
 
+    fn has_lit_prop(p: &PropDoc) -> bool {
+        p.normal_atlas.is_some()
+            || p.specular_atlas.is_some()
+            || p.auto_normal_strength.is_some()
+    }
+
     fn has_fx_prop(p: &PropDoc) -> bool {
-        p.effect.is_some() || p.rotation.abs() > 1e-4 || p.blend_mode != SpriteBlendMode::Alpha
+        !Self::has_lit_prop(p)
+            && (p.effect.is_some()
+                || p.rotation.abs() > 1e-4
+                || p.blend_mode != SpriteBlendMode::Alpha)
     }
 
     fn build_entities(&self) -> Vec<TileMapV2Entity> {
         let mut ents = Vec::new();
         let elev_scale = self.map.projection().elev_scale;
         for prop in &self.props {
-            if !Self::has_fx_prop(prop) {
+            if !Self::has_fx_prop(prop) && !Self::has_lit_prop(prop) {
                 ents.push(TileMapV2Entity {
                     atlas: prop.atlas.clone(),
                     rect: prop.rect,
@@ -1235,16 +1308,126 @@ impl Window2dSession {
             } else {
                 None
             };
-            let r = lp.apply(
+            let r = lp.apply_with_occluders(
                 gpu,
                 view,
                 [self.cam.left, self.cam.top, self.cam.width, self.cam.height],
                 &self.modulate,
                 &self.lights,
+                &self.occluders,
                 fade,
             );
             self.lighting_pass = Some(lp);
-            r.map_err(|e| format!("Lighting2dPass::apply: {e}"))?;
+            r.map_err(|e| format!("Lighting2dPass::apply_with_occluders: {e}"))?;
+        }
+
+        // Draw normal/specular-mapped props AFTER Lighting2dPass so they receive
+        // directional lighting + shadows without double-darkening from the lightmap multiply.
+        self.lit_normal_sprites_drawn = 0;
+        let lit_props: Vec<&PropDoc> = self
+            .props
+            .iter()
+            .filter(|p| Self::has_lit_prop(p))
+            .collect();
+        if !lit_props.is_empty() {
+            let mut lit_pipe = if let Some(p) = self.lit_pipeline.take() {
+                p
+            } else {
+                LitSprite2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("LitSprite2dPipeline: {e}"))?
+            };
+            let mut lit_cmds = Vec::with_capacity(lit_props.len());
+            for prop in lit_props {
+                let Some(&dims) = atlas_sizes.get(&prop.atlas) else {
+                    continue;
+                };
+                let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                let mut normal_key = prop.normal_atlas.clone();
+                if let Some(nk) = &normal_key {
+                    if !lit_pipe.has_linear_texture(nk) {
+                        if let Some(img) = self.atlas_images.get(nk) {
+                            lit_pipe
+                                .register_linear_texture(gpu, nk, img)
+                                .map_err(|e| format!("lit normal register {nk}: {e}"))?;
+                        }
+                    }
+                } else if let Some(strength) = prop.auto_normal_strength {
+                    let nk = format!("__auto_norm_{}", prop.atlas);
+                    if !lit_pipe.has_linear_texture(&nk) {
+                        if let Some(img) = self.atlas_images.get(&prop.atlas) {
+                            let norm_img = generate_normal_map_from_rgba(img, strength);
+                            lit_pipe
+                                .register_linear_texture(gpu, &nk, &norm_img)
+                                .map_err(|e| format!("lit auto normal register {nk}: {e}"))?;
+                        }
+                    }
+                    normal_key = Some(nk);
+                }
+
+                let mut spec_key = prop.specular_atlas.clone();
+                if let Some(sk) = &spec_key {
+                    if !lit_pipe.has_linear_texture(sk) {
+                        if let Some(img) = self.atlas_images.get(sk) {
+                            lit_pipe
+                                .register_linear_texture(gpu, sk, img)
+                                .map_err(|e| format!("lit specular register {sk}: {e}"))?;
+                        }
+                    }
+                } else if prop.auto_normal_strength.is_some() || prop.specular_strength.is_some() {
+                    let sk = format!("__auto_spec_{}", prop.atlas);
+                    if !lit_pipe.has_linear_texture(&sk) {
+                        if let Some(img) = self.atlas_images.get(&prop.atlas) {
+                            let spec_img = generate_specular_map_from_rgba(img, 0.35);
+                            lit_pipe
+                                .register_linear_texture(gpu, &sk, &spec_img)
+                                .map_err(|e| format!("lit auto spec register {sk}: {e}"))?;
+                        }
+                    }
+                    spec_key = Some(sk);
+                }
+
+                let mut cmd = LitSprite2dCmd::new(prop.world_pos, prop.size, uv, &prop.atlas);
+                cmd.pivot = prop.pivot;
+                cmd.rotation = prop.rotation;
+                cmd.normal_texture = normal_key;
+                cmd.specular_texture = spec_key;
+                cmd.normal_strength = prop.auto_normal_strength.unwrap_or(1.0);
+                cmd.specular_strength = prop.specular_strength.unwrap_or(0.65);
+                cmd.shininess = prop.shininess.unwrap_or(24.0);
+                lit_cmds.push(cmd);
+            }
+            if !lit_cmds.is_empty() {
+                lit_pipe.set_ortho_camera(
+                    self.cam.left,
+                    self.cam.left + self.cam.width,
+                    self.cam.top + self.cam.height,
+                    self.cam.top,
+                );
+                let ambient = if self.lighting_enabled {
+                    self.modulate.ambient
+                } else {
+                    [1.0, 1.0, 1.0]
+                };
+                let renderer_ref = self
+                    .renderer
+                    .as_ref()
+                    .ok_or_else(|| "window2d: renderer missing before lit_pipe".to_string())?;
+                let lr = lit_pipe.render_with(
+                    gpu,
+                    view,
+                    &lit_cmds,
+                    ambient,
+                    &self.lights,
+                    &self.occluders,
+                    renderer_ref.store(),
+                );
+                self.lit_normal_sprites_drawn = lit_cmds.len();
+                drawn += lit_cmds.len();
+                self.lit_pipeline = Some(lit_pipe);
+                lr.map_err(|e| format!("LitSprite2dPipeline::render_with: {e}"))?;
+            } else {
+                self.lit_pipeline = Some(lit_pipe);
+            }
         }
 
         Ok((delta, drawn))
@@ -1299,6 +1482,32 @@ impl Window2dSession {
                 Game2dAction::SetTimeOfDay { t } => {
                     self.modulate = CanvasModulate::from_time_of_day(*t);
                     self.modulate.enabled = self.lighting_enabled;
+                }
+                Game2dAction::SetDayNightCurveTime { t } => {
+                    let sample = self
+                        .day_night_curve
+                        .as_ref()
+                        .unwrap_or(&DayNightCurve2D::stardew_default())
+                        .sample(*t);
+                    self.modulate.ambient = sample.ambient;
+                    self.modulate.enabled = self.lighting_enabled;
+                }
+                Game2dAction::SetLightPos { index, pos } => {
+                    if let Some(l) = self.lights.get_mut(*index) {
+                        l.position = *pos;
+                    }
+                }
+                Game2dAction::SetShadowFilter {
+                    index,
+                    filter,
+                    smooth,
+                } => {
+                    if let Some(l) = self.lights.get_mut(*index) {
+                        l.shadow_filter = *filter;
+                        if let Some(sm) = smooth {
+                            l.shadow_smooth = *sm;
+                        }
+                    }
                 }
                 Game2dAction::TriggerAnim {
                     state,
@@ -1661,6 +1870,8 @@ impl Window2dSession {
             anim_player_clip: self.track_anim_player.current_clip().map(str::to_string),
             hot_reload_count: self.hot_reload_count,
             input_vector: self.input_state.get_vector("move_left", "move_right", "move_up", "move_down"),
+            shadow_occluder_count: self.occluders.len(),
+            lit_normal_sprites_drawn: self.lit_normal_sprites_drawn,
         })
     }
 }
@@ -2181,6 +2392,165 @@ mod tests {
         assert!(report.peak_player_z > 0.0);
         assert_eq!(report.hot_reload_count, 1);
         assert!((session.input_state.map.buffer_secs - 0.25).abs() < 1e-4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_renders_occluder_shadows_and_normal_lit_sprites() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d6_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let idx = (y * 32 + x) * 4;
+                if y < 16 {
+                    // Top tile: light neutral courtyard floor
+                    rgba[idx..idx + 4].copy_from_slice(&[210, 210, 210, 255]);
+                } else {
+                    // Bottom tile: bright beveled crystal pillar
+                    let c = if x < 16 { 90u8 } else { 230u8 };
+                    rgba[idx..idx + 4].copy_from_slice(&[c, 220, 240, 255]);
+                }
+            }
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        // Explicit linear normal map for bottom tile: left half tilts -X, right half tilts +X
+        let mut nrgba = vec![128u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let idx = (y * 32 + x) * 4;
+                let nx = if x < 16 { 30u8 } else { 226u8 };
+                nrgba[idx..idx + 4].copy_from_slice(&[nx, 128, 220, 255]);
+            }
+        }
+        let npng = agp::assets::encode_png_rgba(32, 32, &nrgba).unwrap();
+        fs::write(dir.join("atlas_n.png"), npng).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [
+                    {"id": "a", "path": "atlas.png", "width": 32, "height": 32},
+                    {"id": "a_n", "path": "atlas_n.png", "width": 32, "height": 32}
+                ],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut cells = Vec::new();
+        for y in 0..6 {
+            for x in 0..8 {
+                cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+            }
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d6_test",
+                "tilemap": "map.json",
+                "viewport": [160, 120],
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 6.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [0.5, 0.5], "size": [0.5, 0.5], "radius": 0.2, "speed": 2.0, "jump_impulse": 6.0},
+                "props": [{
+                    "id": "pillar",
+                    "atlas": "a",
+                    "rect": [0, 16, 16, 16],
+                    "world_pos": [4.0, 3.0],
+                    "size": [1.0, 1.0],
+                    "foot_y": 3.5,
+                    "normal_atlas": "a_n",
+                    "specular_strength": 0.7,
+                    "shininess": 24.0,
+                    "occluder_box": [3.5, 2.5, 4.5, 3.5]
+                }],
+                "lighting": {
+                    "enabled": true,
+                    "ambient": [0.1, 0.1, 0.15],
+                    "lights": [{
+                        "position": [1.8, 3.0],
+                        "radius": 7.0,
+                        "color": [1.0, 0.9, 0.75],
+                        "intensity": 1.5,
+                        "falloff": 1.4,
+                        "height": 0.3,
+                        "shadow_enabled": true,
+                        "shadow_filter": "none",
+                        "shadow_smooth": 0.0
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::Capture {
+                        label: "left_light".into(),
+                    },
+                    Game2dAction::SetLightPos {
+                        index: 0,
+                        pos: [6.2, 3.0],
+                    },
+                    Game2dAction::SetShadowFilter {
+                        index: 0,
+                        filter: ShadowFilter2D::Pcf13,
+                        smooth: Some(0.25),
+                    },
+                    Game2dAction::SetDayNightCurveTime { t: 0.78 },
+                    Game2dAction::Capture {
+                        label: "right_light_dusk".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.shadow_occluder_count, 1);
+        assert_eq!(report.lit_normal_sprites_drawn, 1);
+        assert_eq!(report.captures.len(), 2);
+        assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
+
+        // Verify shadow cast to the right of pillar when light is on left, vs lit floor on left.
+        let png_bytes = fs::read(&report.captures[0].path).unwrap();
+        let im = decode_png_bytes(&png_bytes, &report.captures[0].sha256).unwrap();
+        let px = |x: u32, y: u32| -> u32 {
+            let idx = ((y * im.width + x) * 4) as usize;
+            u32::from(im.rgba[idx])
+        };
+        let lit_floor_lum = px(52, 60);
+        let shadow_floor_lum = px(112, 60);
+        assert!(
+            lit_floor_lum > shadow_floor_lum + 40,
+            "expected lit floor ({lit_floor_lum}) brighter than shadowed behind pillar ({shadow_floor_lum})"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
