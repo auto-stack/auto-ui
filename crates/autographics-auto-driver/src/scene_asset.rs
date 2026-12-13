@@ -28,7 +28,7 @@ use crate::age_session::AgeSession;
 use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
 #[cfg(windows)]
 use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
-use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
+use crate::authoring::assets::{MAX_GEOMETRY, MAX_RAW_TOTAL, MAX_SCENE_ASSETS};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::{SceneAsset, SceneIdentity};
 
@@ -920,7 +920,7 @@ fn project_with(
         let asset = if let Some(existing) = assets.get(&asset_key) {
             Arc::clone(existing)
         } else {
-            if assets.len() >= MAX_ASSETS {
+            if assets.len() >= MAX_SCENE_ASSETS {
                 return Err("resource limit: mounted scene asset count".into());
             }
             let imported = load(&row.path, controls.is_some()).map_err(|error| {

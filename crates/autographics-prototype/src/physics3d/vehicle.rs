@@ -370,9 +370,9 @@ impl PhysicsWorldState {
 }
 
 /// Maps forward vehicle speed (m/s) to a 5-gear arcade transmission state
-/// `(gear: 1..=5, rpm_norm: 0.0..=1.0, torque_mult)`.
-pub fn arcade_gear_curve(speed_mps: f32) -> (u8, f32, f32) {
-    let v = speed_mps.abs();
+/// `(gear: 1..=5, rpm_norm: 0.0..=1.0, torque_mult)` scaled to `top_speed`.
+pub fn arcade_gear_curve_scaled(speed_mps: f32, top_speed: f32) -> (u8, f32, f32) {
+    let v = (speed_mps * 46.0 / top_speed.max(1.0)).abs();
     let (gear, rpm, base) = if v < 10.56 {
         (1, 0.12 + 0.88 * (v / 10.56), 1.40)
     } else if v < 20.0 {
@@ -395,6 +395,12 @@ pub fn arcade_gear_curve(speed_mps: f32) -> (u8, f32, f32) {
         0.94 + 0.11 * (1.0 - ((rpm_clamped - 0.55) / 0.45).abs()).max(0.0)
     };
     (gear, rpm_clamped, base * shape)
+}
+
+/// Maps forward vehicle speed (m/s) at the default `46.0 m/s` GT top speed to
+/// `(gear: 1..=5, rpm_norm: 0.0..=1.0, torque_mult)`.
+pub fn arcade_gear_curve(speed_mps: f32) -> (u8, f32, f32) {
+    arcade_gear_curve_scaled(speed_mps, 46.0)
 }
 
 impl Vehicle {
@@ -430,7 +436,7 @@ impl Vehicle {
                 1.0
             };
         let is_gt_powertrain = self.spec.max_engine_force >= 400.0;
-        let (_, _, gear_torque_mult) = arcade_gear_curve(current_forward_speed);
+        let (_, _, gear_torque_mult) = arcade_gear_curve_scaled(current_forward_speed, top);
         let throttle_scale = if is_gt_powertrain && self.input.throttle > 0.0 {
             gear_torque_mult
         } else {
@@ -1134,5 +1140,24 @@ mod tests {
         let mut bad_boost = VehicleHandling::arcade_gt();
         bad_boost.boost_speed = bad_boost.top_speed - 0.5;
         assert!(world.set_vehicle_handling(&car, bad_boost).is_err());
+    }
+
+    #[test]
+    fn scaled_gear_curve_matches_baseline_at_46_and_scales_proportionally() {
+        for step in 0..=110 {
+            let speed = step as f32 * 0.5;
+            assert_eq!(
+                arcade_gear_curve_scaled(speed, 46.0),
+                arcade_gear_curve(speed),
+                "mismatch at speed={speed}"
+            );
+            let top = 50.0;
+            let scaled_speed = speed * (top / 46.0);
+            let (g0, r0, m0) = arcade_gear_curve(speed);
+            let (g1, r1, m1) = arcade_gear_curve_scaled(scaled_speed, top);
+            assert_eq!(g0, g1, "gear changed at speed={speed}");
+            assert!((r0 - r1).abs() < 1e-5, "rpm mismatch {r0} vs {r1} at speed={speed}");
+            assert!((m0 - m1).abs() < 1e-5, "torque mismatch {m0} vs {m1} at speed={speed}");
+        }
     }
 }

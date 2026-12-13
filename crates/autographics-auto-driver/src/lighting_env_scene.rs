@@ -41,7 +41,7 @@ use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
 #[cfg(windows)]
 use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::age_session::AgeSession;
-use crate::authoring::assets::{MAX_ASSETS, MAX_SCENE_GEOMETRY, MAX_SCENE_RAW};
+use crate::authoring::assets::{MAX_SCENE_ASSETS, MAX_SCENE_GEOMETRY, MAX_SCENE_RAW};
 use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
@@ -2203,7 +2203,7 @@ fn build_projected(
         }
     }
 
-    if assets.iter().map(|row| row.path.as_str()).collect::<BTreeSet<_>>().len() > MAX_ASSETS {
+    if assets.iter().map(|row| row.path.as_str()).collect::<BTreeSet<_>>().len() > MAX_SCENE_ASSETS {
         return Err("interaction-camera.model3d: mounted asset count exceeds budget".into());
     }
     let mut loaded = BTreeMap::<String, (Arc<SceneAsset>, Arc<ModelData>, Arc<Vec<MaterialMaps>>)>::new();

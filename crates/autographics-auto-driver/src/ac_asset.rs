@@ -32,7 +32,7 @@ use agp::render2d::tilemap::MapError;
 use agp::render2d::tilemap_gpu::TileMapFiles;
 use serde::{Deserialize, Serialize};
 
-use crate::authoring::assets::{self, MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
+use crate::authoring::assets::{self, MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL, MAX_SCENE_ASSETS};
 use crate::authoring::gfx_host_arms::{NeutralGfxHost, IMAGE_SYMBOL};
 use crate::authoring::gfx_host_port::Image2D;
 use crate::authoring::scene_assets::SceneAsset;
@@ -847,7 +847,7 @@ impl AssetHost {
                     | AssetProfile::Clips
                     | AssetProfile::Wave2
                     | AssetProfile::Wave3 => {
-                        if count >= MAX_ASSETS {
+                        if count >= MAX_SCENE_ASSETS {
                             return Err(error("resource limit: mounted scene asset count"));
                         }
                         let host = NeutralGfxHost::new(Vec::new(), &self.root);
