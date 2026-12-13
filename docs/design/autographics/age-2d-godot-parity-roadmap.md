@@ -102,4 +102,18 @@
 | **W2D-7** | 已完成 | `CanvasMaterial2D`（WGSL 注入）、`PostFx2dPass`（Bloom/Vignette/水面倒影）、`Parallax2D`、`Line2D`/`Polygon2D`/`NinePatchRect`、`GpuParticles2dSystem` + `Trail2D` | `PLAN-228` | `PLAN-082`, `PLAN-083` (`verify_w2d_7b.py`) |
 | **W2D-8** | 已完成 | `physics2d::platformer`（单向平台/斜坡/移动平台/土狼跳）、32-bit 掩码/关节/CCD/`shapecast_circle`、`audio::spatial2d` + AudioBus 环境混响 + 横版平台 Demo | `PLAN-231` | `PLAN-084`, `PLAN-085` (`verify_w2d_8a.py`, `verify_w2d_8b.py`) |
 | **W2D-9** | 已完成 | `render2d::skeleton2d`（FK / 2-Bone IK / FABRIK / 蒙皮）、`gameplay2d::navmesh2d`（耳切多边形 NavMesh + A* + Funnel + RVO 避障）、`richtext_i18n`（BBCode 打字机 + `I18nTable`） | `PLAN-232` | `PLAN-086`, `PLAN-087` (`verify_w2d_9a.py`, `verify_w2d_9b.py`) |
-| **W2D-10** | 已完成 | `age-2d-studio` 2.0：`SceneEditor2d`（节点树/Gizmo/Undo-Redo/Inspector/信号/关键帧）、`DebugOverlay2d`、`FrameProfiler2d`、`PckPackager` (`AGEPCK01` + SHA-256 清单) | `PLAN-233` | `verify_w2d_10.py` 全量总门禁 |
+| **W2D-10** | 已完成 | `age-2d-studio` 2.0：`SceneEditor2d`（节点树/Gizmo/Undo-Redo/Inspector/信号/关键帧）、`DebugOverlay2d`、`FrameProfiler2d`、`PckPackager` (`AGEPCK01` + SHA-256 清单) | `PLAN-233` | `PLAN-088` (`verify_w2d_10.py` 全量总门禁) |
+
+---
+
+## 6. 下一阶段演进（Phase 3：`W2D-11` ～ `W2D-15` Godot 4 源码级深度对齐与优化）
+
+> **详细源码级审计与架构规范已单独立档至 [age-2d-phase3-godot-deep-parity-design.md](./age-2d-phase3-godot-deep-parity-design.md)**（对标 `D:\github\godot` 源码树完成 9 大缺失板块与 11 个已有子系统细节短板的逐项审计，并建议冻结 `D-2D-09 .. D-2D-13` 五项架构决策）。
+
+| 波次 | 优先度 | 主题 | 核心增量与细节补齐 |
+| :--- | :--- | :--- | :--- |
+| **W2D-11** | P0 | **统一 2D 物理 (`CharacterBody2D` + `Area2D` 场) & 真 `RichText` GPU 字体管线** | 收口 `PlatformerBody2d` 回 `rapier2d`（恒速斜坡、离开平台动量、多轮 `move_and_slide`、`Area2D` 重力/阻尼/音频总线覆盖、`GrooveJoint2D`、固定步插值）；升级 `TextRenderer` 为动态 CJK LRU 图集 + 描边/阴影/折行/`[img]`/`[url]` |
+| **W2D-12** | P0 | **2D 合成图、GPU 2D SDF 与粒子深度增强** | `CanvasLayer`、`CanvasGroup`（整体透明合成）、`BackBufferCopy` (`SCREEN_TEXTURE` 折射)、`DirectionalLight2D`、纹理聚光、`LightBlendMode::Mix`、Compute Jump-Flood 2D SDF（软阴影/粒子碰撞/着色器边缘）、GPU 粒子 Flipbook/拖尾/SubEmitter 与 `MultiMeshInstance2D` |
+| **W2D-13** | P1 | **`AnimationTree` 混合图、`Path2D` 样条与骨骼扩展** | `AnimationNodeStateMachine` / `BlendSpace1D` / `BlendSpace2D` / 骨骼掩码融合；`Path2D` / `Curve2D` / `PathFollow2D`；`Skeleton2D` GPU `Polygon2D` 蒙皮 + 关节角约束 + `CCDIK` / `LookAt` / `Jiggle`；`VisibleOnScreenNotifier2D` / `Enabler2D` / `RemoteTransform2D` |
+| **W2D-14** | P1 | **多区带洞 NavMesh、标准 ORCA 与实时音频 DSP 链** | 带洞多边形裁切与多区域焊接、`NavigationLink2D`、`NavigationObstacle2D`、标准 ORCA 半平面避障；真流式音频 DSP（`Reverb` / `Biquad LPF` / `EQ` / `Limiter`）、连续空间音轨逐帧追踪与总线路由 |
+| **W2D-15** | P1 | **Studio 3.0 实时交互视口、`TileSet` 物理/导航烘焙 & `.pck` 运行时 VFS** | `AssetSource` / `PckVfs` 统一虚拟文件系统（打通 `age-2d-window --pck` 单包直启）；`TileSetV2` 多边形物理/导航/遮挡自动烘焙与 `ScenesCollection` 笔刷；`age-2d-studio` Iced 内嵌实时拖拽视口与曲线编辑器 |
