@@ -19,7 +19,7 @@
 
 ## 迁移时机与编号
 
-唯一目录迁移合同为[ag-examples/020](../../../../age-examples/docs/plans/020-age-examples-repository-rename.md)，内容侧设计见[更名设计](../../../../age-examples/docs/design/age-examples-rename.md)。默认在**019＋021实际交付且扩展M2必需门收口后**选择维护窗口，再按后续执行指令实施；020是019/021的后继，不能反过来成为它们的前置。旧M1已经有历史交付，不能据此现在自动迁移。若后续明确选择其它里程碑窗口，再修订020的时机。
+唯一目录迁移合同为[ag-examples/020](../../../../age-examples/docs/plans/archived/020-age-examples-repository-rename.md)，内容侧设计见[更名设计](../../../../age-examples/docs/design/age-examples-rename.md)。默认在**019＋021实际交付且扩展M2必需门收口后**选择维护窗口，再按后续执行指令实施；020是019/021的后继，不能反过来成为它们的前置。旧M1已经有历史交付，不能据此现在自动迁移。若后续明确选择其它里程碑窗口，再修订020的时机。
 
 迁移保留同一`.git`、refs/交付对象、所有用户工作内容和计划号源。旧`ag-examples/PLAN-NNN`/AG-NNN作为历史身份保留；新责任路径可写`age-examples/PLAN-NNN`，别名指向同一计划，不另建一份合同。本仓001..020不重编号，`.next-id`连续；auto-ui编号独立，互不重置。
 

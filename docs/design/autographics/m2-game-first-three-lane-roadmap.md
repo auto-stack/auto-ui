@@ -9,7 +9,7 @@
 
 2026-11-05，设计v10。AGE作者模型仍是AutoUI式Node/use、局部model/msg/on、view-2d/view-3d及具名资源/事件；桌面M2原两游戏/编辑/必要音画/资源离线/Gallery/统一最终引擎版本分母保持。ACE/AOT/ECS/CPC/跨端不新增前置。
 
-> **命名与物理目录分开**：采用Auto Graphics Engine（AGE），详见[命名决议](age-naming-and-content-repository.md)。[内容仓020](../../../../age-examples/docs/plans/020-age-examples-repository-rename.md)仅规划ag-examples→age-examples，默认019＋021及扩展M2必需门收口后维护窗口实施；保历史号与交付身份，不成为019前置。
+> **命名与物理目录分开**：采用Auto Graphics Engine（AGE），详见[命名决议](age-naming-and-content-repository.md)。[内容仓020](../../../../age-examples/docs/plans/archived/020-age-examples-repository-rename.md)仅规划ag-examples→age-examples，默认019＋021及扩展M2必需门收口后维护窗口实施；保历史号与交付身份，不成为019前置。
 
 > **2026-11-05 实际交付后的收口路线**：048基础UI（cd1e161a）/049有限root混合（b7f01267）已交付/归档，尚缺AG021原要求的普通use区域组件与条件挂卸/代次，且两份final均记同实现会话。详见[当前缺口与下一批](m2-closure-and-m3-first-wave.md)。本轮规划UI054补公共混合接线并独立核验新候选，AG021修订r2固定消费054实际交付，原G-M01..09/验收分母保持；019历史不改，020仅M2必需门闭合后更名维护。UI055/AG022可并行准备M3研究，不成为M2前置；均暂不实施。
 

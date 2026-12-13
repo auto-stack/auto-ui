@@ -73,7 +73,7 @@ AGE不再有独立M3，ACE的A/B不为AGE增加阶段。AGE不等ACE总标签才
 | [UI080](../../plans/080-age-node3d-directional-light-and-shadow.md) | executing r1，3/10 | 中立T-01..03已有实施记录，T-05/06有中立部分；正常Node作者整链仍等979/981所需A来源，未独立复验其GPU记录 |
 | [AG030](../../../../age-examples/docs/plans/030-age-directional-light-content-and-oracles.md) | drafting r1，0/10 | 原创平面/立方体光影内容、六项独立CPU/GPU oracle/同源双端/冷包；不复制UI080 |
 | [AG031](../../../../age-examples/docs/plans/031-age-m2-joint-acceptance-and-signoff.md) | drafting r1，0/10 | 四线/真实OS/增强混合/来源/独立复审及正式签章；不替各owner实施，不成为上游开工门 |
-| [AG020](../../../../age-examples/docs/plans/020-age-examples-repository-rename.md) | drafting r2，0/10 | 准备按原T-01/02；实际切换仍核原M2冻结版本与维护窗口，不因AGE M1签章自动更名；物理根仍ag-examples |
+| [AG020](../../../../age-examples/docs/plans/archived/020-age-examples-repository-rename.md) | drafting r2，0/10 | 准备按原T-01/02；实际切换仍核原M2冻结版本与维护窗口，不因AGE M1签章自动更名；物理根仍ag-examples |
 
 语言979/980/981/984及总路线等仍有本地未跟踪草案；文件存在不是已提交/交付。表中UI080已3/10、AG029已2/10且暂停；其余按原Plan当前来源核。它们已有他会话实施树/材料，不把本轮只规划误写成从未实施；本轮不操作这些树，其他会话WIP保留。
 
