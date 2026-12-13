@@ -105,6 +105,7 @@ struct ProjectedLightingEnv {
     physics_camera_attached: bool,
     physics_camera_heading: Option<(f32, f32)>,
     view_space: Vec<(usize, Mat4)>,
+    triplanar_eligible: Vec<usize>,
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
     decal_batch_start: Option<usize>,
@@ -197,6 +198,8 @@ pub struct LightingEnvSession {
     follow_target_override: Option<Vec3>,
     night_factor: f32,
     camera_fov_override: Option<f32>,
+    camera_view_fov_override: Option<f32>,
+    primitive_triplanar_scale: f32,
     camera_eye_y_offset: f32,
     camera_ots_offset: Vec3,
     camera_distance_override: Option<f32>,
@@ -643,6 +646,8 @@ impl PreparedLightingEnv {
             follow_target_override: None,
             night_factor: 0.0,
             camera_fov_override: None,
+            camera_view_fov_override: None,
+            primitive_triplanar_scale: 0.0,
             camera_eye_y_offset: 0.0,
             camera_ots_offset: Vec3::ZERO,
             camera_distance_override: None,
@@ -812,10 +817,25 @@ impl LightingEnvSession {
         self.hide_view_space = hide;
     }
 
+    pub fn set_camera_view_fov_override(&mut self, fov_deg: Option<f32>) {
+        self.camera_view_fov_override = fov_deg
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(25.0, 110.0));
+    }
+
+    pub fn set_primitive_triplanar_scale(&mut self, scale: f32) {
+        self.primitive_triplanar_scale = if scale.is_finite() {
+            scale.clamp(0.0, 16.0)
+        } else {
+            0.0
+        };
+    }
+
     pub fn reset_tactical_overrides(&mut self) {
         self.dynamic_poses.clear();
         self.view_space_poses.clear();
         self.camera_fov_override = None;
+        self.camera_view_fov_override = None;
         self.camera_eye_y_offset = 0.0;
         self.camera_lateral_offset = 0.0;
         self.camera_roll_rad = 0.0;
@@ -937,6 +957,8 @@ impl LightingEnvSession {
         stylized_cel_rim: f32,
         pmrem_ibl: bool,
         world_weathering: f32,
+        camera_view_fov_override: Option<f32>,
+        primitive_triplanar_scale: f32,
         postfx_override: Option<PostFxDef>,
         dynamic_point_lights: &[PointLightDef],
         candidate: &mut ProjectedLightingEnv,
@@ -945,6 +967,33 @@ impl LightingEnvSession {
         candidate.frame.stylized_cel_rim = stylized_cel_rim;
         candidate.frame.pmrem_ibl = pmrem_ibl;
         candidate.frame.world_weathering = world_weathering;
+        if primitive_triplanar_scale > 0.0 {
+            for &b_idx in &candidate.triplanar_eligible {
+                if let Some(batch) = candidate.frame.batches.get_mut(b_idx) {
+                    for item in &mut batch.items {
+                        item.triplanar_scale = primitive_triplanar_scale;
+                    }
+                }
+            }
+        }
+        if let (Some(vfov), Projection::Perspective { aspect, .. }) =
+            (camera_view_fov_override, candidate.camera.projection)
+        {
+            let view_cam = Camera3d {
+                eye: candidate.camera.eye,
+                target: candidate.camera.target,
+                up: candidate.camera.up,
+                projection: Projection::Perspective {
+                    fov_y_deg: vfov,
+                    aspect,
+                    near: 0.04,
+                    far: 25.0,
+                },
+            };
+            candidate.frame.view_vp = Some(view_cam.view_proj());
+        } else {
+            candidate.frame.view_vp = None;
+        }
         if pmrem_ibl && candidate.frame.env.is_none() {
             if let Ok(env) = EnvLightDef::admit(
                 "sky",
@@ -1988,6 +2037,7 @@ fn project_material_maps(
     metallic_map: Option<&str>,
     emissive_map: Option<&str>,
 ) -> Result<MaterialMaps, String> {
+    let ao_in_roughness_r = roughness_map.is_some_and(|p| p.to_ascii_lowercase().contains("orm"));
     Ok(MaterialMaps {
         albedo: albedo_map
             .map(|p| load_material_image(root, p, true))
@@ -2004,6 +2054,7 @@ fn project_material_maps(
         emissive: emissive_map
             .map(|p| load_material_image(root, p, true))
             .transpose()?,
+        ao_in_roughness_r,
     })
 }
 
@@ -2016,6 +2067,7 @@ fn project_material_maps_cached(
     metallic_map: Option<&str>,
     emissive_map: Option<&str>,
 ) -> Result<MaterialMaps, String> {
+    let ao_in_roughness_r = roughness_map.is_some_and(|p| p.to_ascii_lowercase().contains("orm"));
     Ok(MaterialMaps {
         albedo: albedo_map
             .map(|p| load_material_image_cached(cache, root, p, true))
@@ -2032,6 +2084,7 @@ fn project_material_maps_cached(
         emissive: emissive_map
             .map(|p| load_material_image_cached(cache, root, p, true))
             .transpose()?,
+        ao_in_roughness_r,
     })
 }
 
@@ -2067,6 +2120,7 @@ pub(super) fn extract_model_maps(model: &ModelData) -> Result<Vec<MaterialMaps>,
                 visual.and_then(|v| v.metallic_roughness_image.as_deref()),
                 false,
             )?;
+            let ao_in_roughness_r = visual.is_some_and(|v| v.occlusion_in_mr) && mr.is_some();
             let emissive = admit_opt(visual.and_then(|v| v.emissive_image.as_deref()), true)?;
             Ok(MaterialMaps {
                 albedo,
@@ -2074,6 +2128,7 @@ pub(super) fn extract_model_maps(model: &ModelData) -> Result<Vec<MaterialMaps>,
                 roughness: mr.clone(),
                 metallic: mr,
                 emissive,
+                ao_in_roughness_r,
             })
         })
         .collect()
@@ -2254,6 +2309,7 @@ fn build_projected(
     let mut positions = BTreeMap::new();
     let mut physics_visuals = BTreeMap::new();
     let mut view_space = Vec::new();
+    let mut triplanar_eligible = Vec::new();
     let mut primitive_cache = previous
         .map(|scene| scene.primitive_cache.clone())
         .unwrap_or_default();
@@ -2324,6 +2380,24 @@ fn build_projected(
             .and_then(|it| it.with_normal_scale(prim.normal_scale))
             .map_err(|e| e.to_string())?;
             let blending = BlendMode::parse(&prim.blending).map_err(|e| e.to_string())?;
+            if !prim.view_space && needs_uv {
+                let spec_max = [
+                    prim.spec.width.unwrap_or(0.0),
+                    prim.spec.height.unwrap_or(0.0),
+                    prim.spec.depth.unwrap_or(0.0),
+                    prim.spec.radius.unwrap_or(0.0) * 2.0,
+                ]
+                .into_iter()
+                .fold(1.0_f32, f32::max);
+                let scale_max = prim.scale.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+                let excluded = prim.albedo_map.as_deref().is_some_and(|p| {
+                    let lower = p.to_ascii_lowercase();
+                    lower.contains("crate") || lower.contains("target") || lower.contains("decal")
+                });
+                if spec_max * scale_max >= 2.2 && !excluded {
+                    triplanar_eligible.push(batches.len());
+                }
+            }
             batches.push(
                 InstancedLitBatch::admit(key, vec![item])
                     .map_err(|e| e.to_string())?
@@ -2661,6 +2735,7 @@ fn build_projected(
         physics_camera_attached: false,
         physics_camera_heading: None,
         view_space,
+        triplanar_eligible,
         effect_projection,
         effect_batch_start: None,
         decal_batch_start: None,

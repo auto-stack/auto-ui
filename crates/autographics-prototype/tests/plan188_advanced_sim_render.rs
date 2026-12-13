@@ -160,6 +160,7 @@ fn v_w33_keyframe_morph_transmission_and_ssao_dof_gpu() {
                     roughness: 0.5,
                     normal_scale: 1.0,
                     emissive: [0.15, 0.04, 0.02],
+                    ..Default::default()
                 },
                 InstancedLitItem {
                     model: Mat4::from_scale_rotation_translation(
@@ -172,6 +173,7 @@ fn v_w33_keyframe_morph_transmission_and_ssao_dof_gpu() {
                     roughness: 0.65,
                     normal_scale: 1.0,
                     emissive: [0.0; 3],
+                    ..Default::default()
                 },
             ],
         )

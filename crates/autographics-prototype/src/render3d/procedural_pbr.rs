@@ -499,6 +499,7 @@ impl ProceduralPbrBaker {
                 roughness: Some(roughness),
                 metallic: Some(metallic),
                 emissive: None,
+                ao_in_roughness_r: true,
             },
             ao,
         ))

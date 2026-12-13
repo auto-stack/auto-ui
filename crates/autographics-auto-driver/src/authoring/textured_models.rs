@@ -438,6 +438,7 @@ pub(super) struct Material {
     pub(super) normal_image: Option<usize>,
     pub(super) normal_scale: f32,
     pub(super) mr_image: Option<usize>,
+    pub(super) occlusion_in_mr: bool,
     pub(super) emissive_image: Option<usize>,
     pub(super) emissive_factor: [f32; 3],
     pub(super) alpha_mode: agp::assets::textured::AlphaModeDef,
@@ -715,6 +716,7 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
             normal_image: None,
             normal_scale: 1.0,
             mr_image: None,
+            occlusion_in_mr: false,
             emissive_image: None,
             emissive_factor: [0.0; 3],
             alpha_mode: agp::assets::textured::AlphaModeDef::Opaque,
@@ -783,6 +785,17 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
                     .get(uint(&mrt["index"], "metallicRoughness texture index")?)
                     .ok_or("invalid: metallicRoughness texture index")?;
                 material.mr_image = Some(*image);
+            }
+            if let Some(ot) = m.get("occlusionTexture") {
+                if ot.get("texCoord").is_some_and(|v| v != 0) {
+                    return Err("unsupported: occlusionTexture UV0 only".into());
+                }
+                let (image, _) = textures
+                    .get(uint(&ot["index"], "occlusion texture index")?)
+                    .ok_or("invalid: occlusion texture index")?;
+                if material.mr_image == Some(*image) {
+                    material.occlusion_in_mr = true;
+                }
             }
             if let Some(et) = m.get("emissiveTexture") {
                 if et.get("texCoord").is_some_and(|v| v != 0) {
@@ -1241,6 +1254,7 @@ fn decode(
                     normal_image: material.and_then(|m| m.normal_image.map(|i| images[i].clone())),
                     normal_scale: material.map_or(1.0, |m| m.normal_scale),
                     metallic_roughness_image: material.and_then(|m| m.mr_image.map(|i| images[i].clone())),
+                    occlusion_in_mr: material.is_some_and(|m| m.occlusion_in_mr),
                     emissive_image: material.and_then(|m| m.emissive_image.map(|i| images[i].clone())),
                     emissive_factor: material.map_or([0.0; 3], |m| m.emissive_factor),
                     alpha_mode: material.map_or(Default::default(), |m| m.alpha_mode),

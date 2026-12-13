@@ -22,8 +22,8 @@ use super::skinning::{DeformDraw, SkinningGpu};
 pub const MAX_DIR_LIGHTS: usize = 4;
 pub const MAX_POINT_LIGHTS: usize = 16;
 pub const MAX_SPOT_LIGHTS: usize = 8;
-const INSTANCE_LIT_STRIDE_BYTES: usize = 112; // Mat4 (64) + color (16) + pbr (16) + emissive (16)
-const UNIFORM_BYTES: u64 = 1744;
+const INSTANCE_LIT_STRIDE_BYTES: usize = 128; // Mat4 (64) + color (16) + pbr (16) + emissive (16) + uv_params (16)
+const UNIFORM_BYTES: u64 = 1808;
 const SKY_UNIFORM_BYTES: u64 = 144;
 const SHADOW_MAP_SIZE: u32 = 2048;
 
@@ -505,6 +505,7 @@ pub struct MaterialMaps {
     pub roughness: Option<MaterialImage>,
     pub metallic: Option<MaterialImage>,
     pub emissive: Option<MaterialImage>,
+    pub ao_in_roughness_r: bool,
 }
 
 impl MaterialMaps {
@@ -514,6 +515,11 @@ impl MaterialMaps {
             && self.roughness.is_none()
             && self.metallic.is_none()
             && self.emissive.is_none()
+    }
+
+    pub fn with_ao_in_roughness_r(mut self, enabled: bool) -> Self {
+        self.ao_in_roughness_r = enabled;
+        self
     }
 
     fn flags(&self, blending: BlendMode) -> u32 {
@@ -535,6 +541,9 @@ impl MaterialMaps {
         }
         if blending == BlendMode::Multiply {
             f |= 32;
+        }
+        if self.ao_in_roughness_r && self.roughness.is_some() {
+            f |= 1024;
         }
         f
     }
@@ -565,6 +574,23 @@ pub struct InstancedLitItem {
     pub roughness: f32,
     pub emissive: [f32; 3],
     pub normal_scale: f32,
+    pub uv_scale: [f32; 2],
+    pub triplanar_scale: f32,
+}
+
+impl Default for InstancedLitItem {
+    fn default() -> Self {
+        Self {
+            model: Mat4::IDENTITY,
+            color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            normal_scale: 1.0,
+            uv_scale: [1.0, 1.0],
+            triplanar_scale: 0.0,
+        }
+    }
 }
 
 impl InstancedLitItem {
@@ -598,6 +624,8 @@ impl InstancedLitItem {
             roughness,
             emissive,
             normal_scale: 1.0,
+            uv_scale: [1.0, 1.0],
+            triplanar_scale: 0.0,
         })
     }
 
@@ -606,6 +634,22 @@ impl InstancedLitItem {
             return Err(LightingEnvError::Invalid("normal_scale must be in [0, 4]"));
         }
         self.normal_scale = normal_scale;
+        Ok(self)
+    }
+
+    pub fn with_uv_scale(mut self, uv_scale: [f32; 2]) -> Result<Self, LightingEnvError> {
+        if !uv_scale.into_iter().all(|v| v.is_finite() && v > 0.0 && v <= 64.0) {
+            return Err(LightingEnvError::Invalid("uv_scale must be in (0, 64]"));
+        }
+        self.uv_scale = uv_scale;
+        Ok(self)
+    }
+
+    pub fn with_triplanar_scale(mut self, triplanar_scale: f32) -> Result<Self, LightingEnvError> {
+        if !triplanar_scale.is_finite() || !(0.0..=16.0).contains(&triplanar_scale) {
+            return Err(LightingEnvError::Invalid("triplanar_scale must be in [0, 16]"));
+        }
+        self.triplanar_scale = triplanar_scale;
         Ok(self)
     }
 }
@@ -720,6 +764,7 @@ pub struct LightingEnvFrame {
     pub stylized_cel_rim: f32,
     pub pmrem_ibl: bool,
     pub world_weathering: f32,
+    pub view_vp: Option<Mat4>,
 }
 
 impl LightingEnvFrame {
@@ -778,7 +823,13 @@ impl LightingEnvFrame {
             stylized_cel_rim: 0.0,
             pmrem_ibl: false,
             world_weathering: 0.0,
+            view_vp: None,
         })
+    }
+
+    pub fn with_view_vp(mut self, view_vp: Option<Mat4>) -> Self {
+        self.view_vp = view_vp.filter(|vp| vp.to_cols_array().into_iter().all(f32::is_finite));
+        self
     }
 
     pub fn with_directional_shadow(mut self, shadow: Option<DirectionalShadowDef>) -> Self {
@@ -2120,6 +2171,7 @@ impl LightingEnvGpu {
         let use_w13 = frame.postfx.is_some()
             || want_shadow
             || frame.stylized_cel_rim > 0.0
+            || frame.view_vp.is_some()
             || !frame.compute_particles.is_empty()
             || !frame.custom_batches.is_empty()
             || !frame.transmission_batches.is_empty()
@@ -2686,6 +2738,7 @@ fn push_lit_item(out: &mut Vec<u8>, item: &InstancedLitItem, flags: u32, deform_
     push_f32s(out, &item.color);
     push_f32s(out, &[item.metallic, item.roughness, item.normal_scale, flags as f32]);
     push_f32s(out, &[item.emissive[0], item.emissive[1], item.emissive[2], deform_pose.unwrap_or(0) as f32]);
+    push_f32s(out, &[item.uv_scale[0], item.uv_scale[1], item.triplanar_scale, 0.0]);
 }
 
 #[derive(Clone, Copy)]
@@ -3037,6 +3090,7 @@ fn pack_scene_uniform(
     }
     push_f32s(&mut out, &shadow_vp.to_cols_array());
     push_f32s(&mut out, &shadow_params);
+    push_f32s(&mut out, &frame.view_vp.unwrap_or(*vp).to_cols_array());
     debug_assert_eq!(out.len(), UNIFORM_BYTES as usize);
     out
 }

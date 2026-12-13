@@ -205,6 +205,7 @@ fn v_w32_soft_particles_depth_fade_contrast() {
             roughness: 0.7,
             normal_scale: 1.0,
             emissive: [0.0; 3],
+            ..Default::default()
         }],
     )
     .unwrap();

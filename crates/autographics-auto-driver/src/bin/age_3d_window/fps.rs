@@ -2625,14 +2625,17 @@ impl FpsHudState {
             1.0,
             (self.player_pos.z * 2.0).round() * 0.5,
         );
-        if let Ok(shadow) = DirectionalShadowDef::admit(shadow_center, 26.0, 0.0014, 0.82) {
+        if let Ok(shadow) = DirectionalShadowDef::admit(shadow_center, 22.0, 0.0009, 0.90) {
             scene.set_directional_shadow(Some(shadow));
         }
         scene.set_pmrem_ibl(true);
-        scene.set_world_weathering(0.45);
+        scene.set_world_weathering(0.30);
+        let view_fov = 54.0 - self.ads_blend * 8.0;
+        scene.set_camera_view_fov_override(Some(view_fov));
+        scene.set_primitive_triplanar_scale(0.36);
 
         let blast_boost = (self.explosion_flash_timer / 0.35).clamp(0.0, 1.0);
-        let exposure = 1.02 + 0.22 * blast_boost;
+        let exposure = 1.06 + 0.22 * blast_boost;
         if let Ok(base_pf) = PostFxDef::admit("aces", exposure, true, 1.85, 0.14, 0.40) {
             let mut cinematic = PostFxCinematicDef::fps_tactical();
             cinematic.ads_blur = (self.ads_blend * 0.45)
@@ -2640,7 +2643,7 @@ impl FpsHudState {
             cinematic.damage_flash = (self.damage_flash_timer / 0.35).clamp(0.0, 1.0) * 0.75;
             cinematic.time_seconds = self.time_elapsed;
             if let Ok(pf) = base_pf
-                .with_ssao_dof(true, 0.65, 1.4, false, 10.0, 6.0, 2.5)
+                .with_ssao_dof(true, 0.55, 1.55, false, 10.0, 6.0, 2.5)
                 .and_then(|p| p.with_cinematic(cinematic))
             {
                 scene.set_postfx_override(Some(pf));

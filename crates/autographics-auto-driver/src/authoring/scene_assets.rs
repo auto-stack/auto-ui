@@ -235,6 +235,7 @@ impl SceneAsset {
                     metallic_roughness_image: visual
                         .and_then(|entry| entry.mr_image)
                         .map(|index| Arc::clone(&images[index])),
+                    occlusion_in_mr: visual.is_some_and(|entry| entry.occlusion_in_mr),
                     emissive_image: visual
                         .and_then(|entry| entry.emissive_image)
                         .map(|index| Arc::clone(&images[index])),

@@ -539,6 +539,8 @@ impl LightingEnvSession {
         let stylized_cel_rim = self.stylized_cel_rim;
         let pmrem_ibl = self.pmrem_ibl;
         let world_weathering = self.world_weathering;
+        let camera_view_fov_override = self.camera_view_fov_override;
+        let primitive_triplanar_scale = self.primitive_triplanar_scale;
         let postfx_override = self.postfx_override;
         let dynamic_point_lights = &self.dynamic_point_lights;
 
@@ -589,6 +591,8 @@ impl LightingEnvSession {
                 stylized_cel_rim,
                 pmrem_ibl,
                 world_weathering,
+                camera_view_fov_override,
+                primitive_triplanar_scale,
                 postfx_override,
                 dynamic_point_lights,
                 &mut candidate,

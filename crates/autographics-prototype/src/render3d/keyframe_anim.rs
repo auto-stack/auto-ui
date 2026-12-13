@@ -198,6 +198,7 @@ impl KeyframeRigState {
             roughness: 0.48,
             normal_scale: 1.0,
             emissive: [0.02; 3],
+            ..Default::default()
         });
         for idx in 0..6 {
             let spoke_angle = angle + (idx as f32) * (std::f32::consts::TAU / 6.0);
@@ -219,6 +220,7 @@ impl KeyframeRigState {
                 roughness: 0.32,
                 normal_scale: 1.0,
                 emissive: [0.08, 0.12, 0.18],
+                ..Default::default()
             });
         }
 
@@ -233,6 +235,7 @@ impl KeyframeRigState {
             roughness: 0.24,
             normal_scale: 1.0,
             emissive: [0.16, 0.09, 0.04],
+            ..Default::default()
         }];
 
         Ok(vec![

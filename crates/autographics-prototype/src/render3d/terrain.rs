@@ -165,6 +165,7 @@ impl TerrainMesh {
                 normal_image: None,
                 normal_scale: 1.0,
                 metallic_roughness_image: None,
+                occlusion_in_mr: false,
                 emissive_image: None,
                 emissive_factor: [0.0; 3],
                 alpha_mode: Default::default(),
