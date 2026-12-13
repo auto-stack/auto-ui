@@ -379,6 +379,7 @@ impl NavMeshGrid {
                 roughness: 0.78,
                 normal_scale: 1.0,
                 emissive: [0.0; 3],
+                ..Default::default()
             }],
         )?];
         if !self.obstacles.is_empty() {
@@ -396,6 +397,7 @@ impl NavMeshGrid {
                     roughness: 0.55,
                     normal_scale: 1.0,
                     emissive: [0.0; 3],
+                    ..Default::default()
                 })
                 .collect();
             out.push(InstancedLitBatch::admit(self.obstacle_key.clone(), items)?);
@@ -506,6 +508,7 @@ impl NavAgentState {
             roughness: 0.35,
             normal_scale: 1.0,
             emissive: [self.color[0] * 0.25, self.color[1] * 0.25, self.color[2] * 0.25],
+            ..Default::default()
         }];
         // Waypoint breadcrumbs for path visibility
         for wp in &self.path {
@@ -520,6 +523,7 @@ impl NavAgentState {
                 roughness: 0.5,
                 normal_scale: 1.0,
                 emissive: [0.4, 0.32, 0.05],
+                ..Default::default()
             });
         }
         InstancedLitBatch::admit(self.agent_key.clone(), items)

@@ -190,6 +190,7 @@ fn v_normal_map_and_pbr_maps() {
         metallic: Some(solid_image([0, 0, 0, 255], false)),
         emissive: Some(solid_image([0, 0, 200, 255], true)),
         normal: None,
+        ..Default::default()
     };
     let white_item = InstancedLitItem::admit(Mat4::IDENTITY, [1.0, 1.0, 1.0, 1.0], 1.0, 1.0, [0.5, 0.5, 1.0]).unwrap();
     let f_maps = LightingEnvFrame::admit(

@@ -38,6 +38,7 @@ pub struct MeshVisual {
     pub normal_image: Option<Arc<ImageData>>,
     pub normal_scale: f32,
     pub metallic_roughness_image: Option<Arc<ImageData>>,
+    pub occlusion_in_mr: bool,
     pub emissive_image: Option<Arc<ImageData>>,
     pub emissive_factor: [f32; 3],
     pub alpha_mode: AlphaModeDef,

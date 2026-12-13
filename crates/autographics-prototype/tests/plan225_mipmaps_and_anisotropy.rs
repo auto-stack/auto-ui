@@ -233,6 +233,7 @@ fn normal_map_mip_chain_and_npot_textures_render_cleanly() {
         roughness: Some(MaterialImage::admit(size, size, mr.clone(), false).unwrap()),
         metallic: Some(MaterialImage::admit(size, size, mr, false).unwrap()),
         emissive: None,
+        ..Default::default()
     };
 
     let eye = Vec3::new(0.0, 0.2, 4.0);

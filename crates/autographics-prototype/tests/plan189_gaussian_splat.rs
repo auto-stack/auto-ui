@@ -306,6 +306,7 @@ fn plan189_splats_share_depth_with_opaque_mesh_and_respect_depth_test() {
             roughness: 0.5,
             normal_scale: 1.0,
             emissive: [0.35, 0.02, 0.02],
+            ..Default::default()
         }],
     )
     .unwrap();

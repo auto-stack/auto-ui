@@ -244,6 +244,7 @@ impl IkChainState {
                 roughness: 0.35,
                 normal_scale: 1.0,
                 emissive: [0.05; 3],
+                ..Default::default()
             });
         }
         let mut joint_items: Vec<InstancedLitItem> = self
@@ -257,6 +258,7 @@ impl IkChainState {
                 roughness: 0.28,
                 normal_scale: 1.0,
                 emissive: [0.08; 3],
+                ..Default::default()
             })
             .collect();
         // Highlight IK target marker in bright cyan
@@ -271,6 +273,7 @@ impl IkChainState {
             roughness: 0.2,
             normal_scale: 1.0,
             emissive: [0.15, 0.65, 0.8],
+            ..Default::default()
         });
         Ok(vec![
             InstancedLitBatch::admit(self.bone_key.clone(), bone_items)?,
