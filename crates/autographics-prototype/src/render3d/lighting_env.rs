@@ -6,6 +6,7 @@ use crate::renderer::UploadCounters;
 use glam::{Mat4, Vec3};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::clustered_lights::ClusteredLightGrid;
 use super::compute_particles::{ComputeParticlesDraw, ComputeParticlesGpu};
@@ -450,7 +451,7 @@ impl BlendMode {
 pub struct MaterialImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub srgb: bool,
     pub sha256: String,
 }
@@ -482,7 +483,7 @@ impl MaterialImage {
         Ok(Self {
             width,
             height,
-            rgba,
+            rgba: Arc::new(rgba),
             srgb,
             sha256,
         })
