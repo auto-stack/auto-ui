@@ -33,6 +33,8 @@ struct LightingEnvUniform {
     dirs: array<DirLightGpu, 4>,
     points: array<PointLightGpu, 16>,
     spots: array<SpotLightGpu, 8>,
+    shadow_vp: mat4x4<f32>,
+    shadow_params: vec4<f32>,
 };
 
 struct GpuLitInstance {
@@ -46,6 +48,8 @@ struct GpuLitInstance {
 @group(0) @binding(1) var<storage, read> instances: array<GpuLitInstance>;
 @group(0) @binding(4) var<storage, read> clustered_lights: array<PointLightGpu>;
 @group(0) @binding(5) var<storage, read> cluster_grid: array<u32>;
+@group(0) @binding(6) var shadow_map: texture_depth_2d;
+@group(0) @binding(7) var shadow_sampler: sampler_comparison;
 
 @group(1) @binding(0) var mesh_tex: texture_2d<f32>;
 @group(1) @binding(1) var mesh_sampler: sampler;
@@ -140,6 +144,63 @@ fn vs_textured(
     @location(3) uv: vec2<f32>,
 ) -> VertexOut {
     return lit_vertex(ii, vi, position, normal, vert_color, uv);
+}
+
+fn shadow_clip_pos(ii: u32, vi: u32, position: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    let inst = instances[ii];
+    let flags = u32(inst.pbr.w + 0.5);
+    var local = DeformedVertex(position, normal);
+    if (flags & 128u) != 0u {
+        local = deform_vertex(u32(inst.emissive.w), vi, local);
+    }
+    let world = inst.model * vec4<f32>(local.position, 1.0);
+    return scene.shadow_vp * world;
+}
+
+@vertex
+fn vs_shadow_plain(
+    @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) _vert_color: vec4<f32>,
+) -> @builtin(position) vec4<f32> {
+    return shadow_clip_pos(ii, vi, position, normal);
+}
+
+@vertex
+fn vs_shadow_textured(
+    @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) _vert_color: vec4<f32>,
+    @location(3) _uv: vec2<f32>,
+) -> @builtin(position) vec4<f32> {
+    return shadow_clip_pos(ii, vi, position, normal);
+}
+
+fn sample_directional_shadow(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let ndl_clamped = clamp(dot(n, l), 0.0, 1.0);
+    let slope_factor = 1.0 - ndl_clamped;
+    let normal_offset = 0.05 + 0.18 * slope_factor;
+    let clip = scene.shadow_vp * vec4<f32>(world_pos + n * normal_offset, 1.0);
+    let ndc = clip.xyz / max(abs(clip.w), 0.0001);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let in_bounds = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0;
+    let bias = scene.shadow_params.y * (0.45 + 1.85 * slope_factor);
+    let ref_z = clamp(ndc.z - bias, 0.0, 1.0);
+    let texel = scene.shadow_params.z;
+
+    var pcf = 0.0;
+    for (var sy = -1; sy <= 1; sy += 1) {
+        for (var sx = -1; sx <= 1; sx += 1) {
+            let suv = clamp(uv + vec2<f32>(f32(sx), f32(sy)) * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+            pcf += textureSampleCompare(shadow_map, shadow_sampler, suv, ref_z);
+        }
+    }
+    let vis = mix(1.0, pcf / 9.0, scene.shadow_params.x);
+    return select(1.0, vis, in_bounds && scene.shadow_params.x > 0.0);
 }
 
 fn geometry_term(cosine: f32, a_squared: f32) -> f32 {
@@ -278,13 +339,29 @@ fn shade_lit(
         linear += (1.0 - metallic) * base * hemi_irr;
     }
 
-    // 2. DirectionalLights
+    // 2. DirectionalLights (dirs[0] casts directional shadow + optional Genshin cel/rim shading)
     let dir_count = min(scene.counts.x, 4u);
+    let primary_l = select(vec3<f32>(0.0, 1.0, 0.0), safe_unit(scene.dirs[0].dir.xyz), dir_count > 0u);
+    let sun_shadow = sample_directional_shadow(world_pos, n, primary_l);
+    let cel_rim = scene.shadow_params.w;
+
     for (var i = 0u; i < dir_count; i += 1u) {
         let dl = scene.dirs[i];
         let l = safe_unit(dl.dir.xyz);
-        let rad = dl.color_energy.rgb * dl.color_energy.a;
-        linear += eval_direct_brdf(base, metallic, a_squared, f0, n, v, nv, l, rad);
+        let shadow_factor = select(1.0, sun_shadow, i == 0u);
+        let rad = dl.color_energy.rgb * (dl.color_energy.a * shadow_factor);
+        let pbr_direct = eval_direct_brdf(base, metallic, a_squared, f0, n, v, nv, l, rad);
+        if i == 0u && cel_rim > 0.0 {
+            let ndl = dot(n, l);
+            let cel_band = smoothstep(-0.10, 0.26, ndl) * shadow_factor;
+            let cel_tint = mix(vec3<f32>(0.42, 0.48, 0.62), vec3<f32>(1.04, 1.02, 0.98), cel_band);
+            let cel_diffuse = (1.0 - metallic) * base * dl.color_energy.rgb * dl.color_energy.a * cel_tint * 0.42;
+            let rim_term = pow(1.0 - nv, 3.1) * smoothstep(-0.25, 0.55, ndl) * shadow_factor;
+            let rim_col = mix(base, vec3<f32>(0.92, 0.98, 1.0), 0.62) * dl.color_energy.rgb * dl.color_energy.a;
+            linear += mix(pbr_direct, pbr_direct * 0.68 + cel_diffuse, cel_rim) + rim_col * (rim_term * cel_rim * 0.36);
+        } else {
+            linear += pbr_direct;
+        }
     }
 
     // 3. PointLights
@@ -449,6 +526,9 @@ fn fs_maps(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         emissive = select(emissive * ems, ems, base_em_sq <= 1e-6);
     }
     let out_col = shade_lit(n, in.world_pos, in.clip.xy, base, alpha, metallic, roughness, emissive);
+    if (flags & 256u) != 0u && alpha < 0.5 {
+        discard;
+    }
     if (flags & 32u) != 0u {
         return vec4<f32>(mix(vec3<f32>(1.0), out_col.rgb, out_col.a), out_col.a);
     }

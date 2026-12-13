@@ -21,12 +21,26 @@ impl Default for Sampling {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AlphaModeDef {
+    #[default]
+    Opaque,
+    Mask(f32),
+    Blend,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshVisual {
     /// Effective UV after KHR_texture_transform. Geometry and collision stay unchanged.
     pub uv: Vec<[f32; 2]>,
     pub vertex_colors: Option<Vec<[f32; 4]>>,
     pub image: Option<Arc<ImageData>>,
+    pub normal_image: Option<Arc<ImageData>>,
+    pub normal_scale: f32,
+    pub metallic_roughness_image: Option<Arc<ImageData>>,
+    pub emissive_image: Option<Arc<ImageData>>,
+    pub emissive_factor: [f32; 3],
+    pub alpha_mode: AlphaModeDef,
     pub sampling: Sampling,
     pub double_sided: bool,
     /// Original source associations and invertible world matrix keep 006 recoverable.

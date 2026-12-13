@@ -535,6 +535,8 @@ impl LightingEnvSession {
         let ots_offset = self.camera_ots_offset;
         let distance_override = self.camera_distance_override;
         let terrain_clearance = self.camera_terrain_clearance;
+        let directional_shadow = self.directional_shadow;
+        let stylized_cel_rim = self.stylized_cel_rim;
 
         let mut dispatch_slot = dispatch;
         let mut operation = |writer: &mut EventWriter<'_>| {
@@ -578,6 +580,8 @@ impl LightingEnvSession {
             }
             w3.synchronize(&mut candidate, elapsed, seconds, pixels)?;
             w3.apply_night_mood(&mut candidate, night_factor);
+            candidate.frame.directional_shadow = directional_shadow;
+            candidate.frame.stylized_cel_rim = stylized_cel_rim;
             LightingEnvSession::apply_pose_map(dynamic_poses, &mut candidate);
             let uploads = publish(runtime, surface, &candidate)?;
             Ok((candidate, uploads))

@@ -21,8 +21,35 @@ pub const MAX_DIR_LIGHTS: usize = 4;
 pub const MAX_POINT_LIGHTS: usize = 16;
 pub const MAX_SPOT_LIGHTS: usize = 8;
 const INSTANCE_LIT_STRIDE_BYTES: usize = 112; // Mat4 (64) + color (16) + pbr (16) + emissive (16)
-const UNIFORM_BYTES: u64 = 1664;
+const UNIFORM_BYTES: u64 = 1744;
 const SKY_UNIFORM_BYTES: u64 = 144;
+const SHADOW_MAP_SIZE: u32 = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionalShadowDef {
+    pub center: Vec3,
+    pub radius: f32,
+    pub bias: f32,
+    pub strength: f32,
+}
+
+impl DirectionalShadowDef {
+    pub fn admit(center: Vec3, radius: f32, bias: f32, strength: f32) -> Result<Self, LightingEnvError> {
+        if !center.is_finite() || ![radius, bias, strength].into_iter().all(f32::is_finite) {
+            return Err(LightingEnvError::Invalid("directional shadow fields must be finite"));
+        }
+        if !(0.5..=super::light::SHADOW_RADIUS_MAX).contains(&radius) {
+            return Err(LightingEnvError::Invalid("directional shadow radius must be in [0.5, 32]"));
+        }
+        if !(0.0..=super::light::SHADOW_BIAS_MAX).contains(&bias) {
+            return Err(LightingEnvError::Invalid("directional shadow bias must be in [0, 0.01]"));
+        }
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(LightingEnvError::Invalid("directional shadow strength must be in [0, 1]"));
+        }
+        Ok(Self { center, radius, bias, strength })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LightingEnvError {
@@ -588,6 +615,8 @@ pub struct InstancedLitBatch {
     pub transparent: bool,
     pub blending: BlendMode,
     pub maps: MaterialMaps,
+    pub double_sided: bool,
+    pub alpha_mask: bool,
     view_space: bool,
     billboards: bool,
     deformation: Option<DeformDraw>,
@@ -610,10 +639,22 @@ impl InstancedLitBatch {
             transparent: false,
             blending: BlendMode::Opaque,
             maps: MaterialMaps::default(),
+            double_sided: false,
+            alpha_mask: false,
             view_space: false,
             billboards: false,
             deformation: None,
         })
+    }
+
+    pub fn with_double_sided(mut self, double_sided: bool) -> Self {
+        self.double_sided = double_sided;
+        self
+    }
+
+    pub fn with_alpha_mask(mut self, alpha_mask: bool) -> Self {
+        self.alpha_mask = alpha_mask;
+        self
     }
 
     pub fn with_material(
@@ -673,6 +714,8 @@ pub struct LightingEnvFrame {
     pub custom_time: f32,
     pub transmission_batches: Vec<TransmissionSpec>,
     pub splat_batches: Vec<SplatSpec>,
+    pub directional_shadow: Option<DirectionalShadowDef>,
+    pub stylized_cel_rim: f32,
 }
 
 impl LightingEnvFrame {
@@ -727,7 +770,19 @@ impl LightingEnvFrame {
             custom_time: 0.0,
             transmission_batches: Vec::new(),
             splat_batches: Vec::new(),
+            directional_shadow: None,
+            stylized_cel_rim: 0.0,
         })
+    }
+
+    pub fn with_directional_shadow(mut self, shadow: Option<DirectionalShadowDef>) -> Self {
+        self.directional_shadow = shadow;
+        self
+    }
+
+    pub fn with_stylized_cel_rim(mut self, cel_rim: f32) -> Self {
+        self.stylized_cel_rim = if cel_rim.is_finite() { cel_rim.clamp(0.0, 1.0) } else { 0.0 };
+        self
     }
 
     pub fn set_transmission(&mut self, batches: Vec<TransmissionSpec>) {
@@ -847,6 +902,14 @@ pub(super) struct LightingEnvGpu {
     splat: SplatGpu,
     custom_materials: CustomMaterialGpu,
     transmission: TransmissionGpu,
+    shadow_pass_layout: wgpu::BindGroupLayout,
+    shadow_pass_bg: wgpu::BindGroup,
+    shadow_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    _dummy_shadow_tex: wgpu::Texture,
+    dummy_shadow_view: wgpu::TextureView,
+    shadow_tex: Option<wgpu::Texture>,
+    shadow_view: Option<wgpu::TextureView>,
+    shadow_sampler: wgpu::Sampler,
 }
 
 impl LightingEnvGpu {
@@ -955,8 +1018,86 @@ impl LightingEnvGpu {
                 vertex_storage(3),
                 fragment_storage(4),
                 fragment_storage(5),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
+        let shadow_pass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("agp3d shadow pass bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                vertex_storage(1),
+                vertex_storage(2),
+                vertex_storage(3),
+            ],
+        });
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("agp3d shadow cmp sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let dummy_shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("agp3d dummy shadow depth"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let dummy_shadow_view = dummy_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("agp3d dummy shadow clear"),
+            });
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("agp3d dummy shadow clear pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &dummy_shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            queue.submit([enc.finish()]);
+        }
         let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agp3d sky bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -978,6 +1119,15 @@ impl LightingEnvGpu {
             &skinning,
             &clustered_lights_buf,
             &cluster_grid_buf,
+            &dummy_shadow_view,
+            &shadow_sampler,
+        );
+        let shadow_pass_bg = make_shadow_pass_bg(
+            device,
+            &shadow_pass_layout,
+            &uniform_buf,
+            &instance_buf,
+            &skinning,
         );
         let sky_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agp3d sky bg"),
@@ -1202,7 +1352,126 @@ impl LightingEnvGpu {
             splat,
             custom_materials,
             transmission,
+            shadow_pass_layout,
+            shadow_pass_bg,
+            shadow_pipelines: None,
+            _dummy_shadow_tex: dummy_shadow_tex,
+            dummy_shadow_view,
+            shadow_tex: None,
+            shadow_view: None,
+            shadow_sampler,
         })
+    }
+
+    fn ensure_shadow_resources(&mut self, device: &wgpu::Device) -> Result<(), LightingEnvError> {
+        if self.shadow_pipelines.is_some() && self.shadow_view.is_some() {
+            return Ok(());
+        }
+        if self.shadow_view.is_none() {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("agp3d dir shadow map"),
+                size: wgpu::Extent3d {
+                    width: SHADOW_MAP_SIZE,
+                    height: SHADOW_MAP_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.shadow_tex = Some(tex);
+            self.shadow_view = Some(view);
+            self.bind_group = make_scene_bg(
+                device,
+                &self.scene_layout,
+                &self.uniform_buf,
+                &self.instance_buf,
+                &self.skinning,
+                &self.clustered_lights_buf,
+                &self.cluster_grid_buf,
+                self.shadow_view.as_ref().unwrap_or(&self.dummy_shadow_view),
+                &self.shadow_sampler,
+            );
+        }
+        if self.shadow_pipelines.is_none() {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("agp3d dir shadow pass layout"),
+                bind_group_layouts: &[&self.shadow_pass_layout],
+                push_constant_ranges: &[],
+            });
+            let attrs = [
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 12,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 24,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 40,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Float32x2,
+                },
+            ];
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut built = Vec::with_capacity(2);
+            for has_uv in [false, true] {
+                crate::renderer::record_pipeline_creation();
+                built.push(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("agp3d dir shadow pipeline"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some(if has_uv { "vs_shadow_textured" } else { "vs_shadow_plain" }),
+                        compilation_options: Default::default(),
+                        buffers: &[wgpu::VertexBufferLayout {
+                            array_stride: if has_uv { 48 } else { 40 },
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: if has_uv { &attrs[..4] } else { &attrs[..3] },
+                        }],
+                    },
+                    fragment: None,
+                    primitive: wgpu::PrimitiveState {
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: true,
+                        depth_compare: wgpu::CompareFunction::Less,
+                        stencil: Default::default(),
+                        bias: wgpu::DepthBiasState {
+                            constant: 2,
+                            slope_scale: 2.0,
+                            clamp: 0.0,
+                        },
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                }));
+            }
+            if let Some(msg) = crate::renderer::pipeline::pop_error_scope_blocking(device) {
+                return Err(LightingEnvError::Shader(msg));
+            }
+            let p1 = built.pop().unwrap();
+            let p0 = built.pop().unwrap();
+            self.shadow_pipelines = Some([p0, p1]);
+        }
+        Ok(())
     }
 
     pub fn custom_material_status(
@@ -1586,6 +1855,21 @@ impl LightingEnvGpu {
             });
             self.instance_capacity = next_cap;
         }
+        let want_shadow = frame.directional_shadow.is_some() && !frame.directionals.is_empty();
+        if want_shadow {
+            self.ensure_shadow_resources(device)?;
+        }
+        let shadow_vp = if let (Some(sh), Some(d0)) = (frame.directional_shadow, frame.directionals.first()) {
+            super::light::shadow_vp_look_at(d0.dir_to_light, sh.center, sh.radius, 1.0, 160.0)
+                .unwrap_or(Mat4::IDENTITY)
+        } else {
+            Mat4::IDENTITY
+        };
+        let shadow_params = match (frame.directional_shadow, want_shadow) {
+            (Some(sh), true) => [sh.strength, sh.bias, 1.0 / SHADOW_MAP_SIZE as f32, frame.stylized_cel_rim],
+            _ => [0.0, 0.001, 1.0 / SHADOW_MAP_SIZE as f32, frame.stylized_cel_rim],
+        };
+
         if resize_instances || skin_buffers_changed || cluster_buffers_changed {
             self.bind_group = make_scene_bg(
                 device,
@@ -1595,10 +1879,19 @@ impl LightingEnvGpu {
                 &self.skinning,
                 &self.clustered_lights_buf,
                 &self.cluster_grid_buf,
+                self.shadow_view.as_ref().unwrap_or(&self.dummy_shadow_view),
+                &self.shadow_sampler,
+            );
+            self.shadow_pass_bg = make_shadow_pass_bg(
+                device,
+                &self.shadow_pass_layout,
+                &self.uniform_buf,
+                &self.instance_buf,
+                &self.skinning,
             );
         }
 
-        let uniform_bytes = pack_scene_uniform(active_vp, frame);
+        let uniform_bytes = pack_scene_uniform(active_vp, frame, &shadow_vp, shadow_params);
         queue.write_buffer(&self.uniform_buf, 0, &uniform_bytes);
         uploads.record(uniform_bytes.len() as u64);
 
@@ -1609,12 +1902,16 @@ impl LightingEnvGpu {
         }
 
         let use_w13 = frame.postfx.is_some()
+            || want_shadow
+            || frame.stylized_cel_rim > 0.0
             || !frame.compute_particles.is_empty()
             || !frame.custom_batches.is_empty()
             || !frame.transmission_batches.is_empty()
             || !frame.splat_batches.is_empty()
             || frame.batches.iter().any(|b| {
                 b.transparent
+                    || b.double_sided
+                    || b.alpha_mask
                     || b.view_space
                     || b.blending != BlendMode::Opaque
                     || !b.maps.is_empty()
@@ -1748,11 +2045,12 @@ impl LightingEnvGpu {
             } else {
                 batch.blending
             };
-            self.ensure_maps_pipeline(device, hdr, effective_blend, mesh.double_sided, mesh.has_uv)?;
+            let ds = mesh.double_sided || batch.double_sided;
+            self.ensure_maps_pipeline(device, hdr, effective_blend, ds, mesh.has_uv)?;
             let bg_key = self.ensure_material_bg(device, queue, &batch.maps, uploads);
-            map_keys.push((bg_key, effective_blend, mesh.double_sided, mesh.has_uv));
+            map_keys.push((bg_key, effective_blend, ds, mesh.has_uv));
 
-            let flags = batch.maps.flags(effective_blend);
+            let flags = batch.maps.flags(effective_blend) | if batch.alpha_mask { 256 } else { 0 };
             if !batch.transparent && !effective_blend.is_blended() {
                 let first = next_first;
                 let count = batch.items.len() as u32;
@@ -1916,6 +2214,36 @@ impl LightingEnvGpu {
         }
 
         let mut draw_calls = 0u32;
+        if want_shadow {
+            if let (Some(sh_view), Some(sh_pipes)) = (&self.shadow_view, &self.shadow_pipelines) {
+                let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("agp3d directional shadow pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: sh_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
+                for &(b_idx, first, count) in &opaque_draws {
+                    if frame.batches[b_idx].view_space {
+                        continue;
+                    }
+                    let mesh = resolved_meshes[b_idx];
+                    spass.set_pipeline(&sh_pipes[usize::from(mesh.has_uv)]);
+                    spass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                    spass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
+                    spass.draw_indexed(0..mesh.index_count, 0, first..first + count);
+                    draw_calls += 1;
+                }
+            }
+        }
         let has_view_space = frame.batches.iter().any(|batch| batch.view_space);
         for is_view_pass in [false, true] {
             if is_view_pass && !has_view_space {
@@ -2122,7 +2450,7 @@ impl LightingEnvGpu {
             draw_calls,
             instances: next_first,
             active_particles: (active_particles + compute_particle_count + splat_total_count) as u32,
-            shadow_enabled: false,
+            shadow_enabled: want_shadow,
         })
     }
 }
@@ -2250,7 +2578,12 @@ fn push_u32s(out: &mut Vec<u8>, words: &[u32; 4]) {
     }
 }
 
-fn pack_scene_uniform(vp: &Mat4, frame: &LightingEnvFrame) -> Vec<u8> {
+fn pack_scene_uniform(
+    vp: &Mat4,
+    frame: &LightingEnvFrame,
+    shadow_vp: &Mat4,
+    shadow_params: [f32; 4],
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(UNIFORM_BYTES as usize);
     push_f32s(&mut out, &vp.to_cols_array());
     push_f32s(&mut out, &[frame.eye_pos.x, frame.eye_pos.y, frame.eye_pos.z, 1.0]);
@@ -2352,6 +2685,8 @@ fn pack_scene_uniform(vp: &Mat4, frame: &LightingEnvFrame) -> Vec<u8> {
             push_f32s(&mut out, &[0.0; 16]);
         }
     }
+    push_f32s(&mut out, &shadow_vp.to_cols_array());
+    push_f32s(&mut out, &shadow_params);
     debug_assert_eq!(out.len(), UNIFORM_BYTES as usize);
     out
 }
@@ -2384,6 +2719,7 @@ fn pack_sky_uniform(vp: &Mat4, eye_pos: Vec3, sky: &SkyDef, fog: Option<&FogDef>
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_scene_bg(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -2392,6 +2728,8 @@ fn make_scene_bg(
     skinning: &SkinningGpu,
     clustered_lights_buf: &wgpu::Buffer,
     cluster_grid_buf: &wgpu::Buffer,
+    shadow_view: &wgpu::TextureView,
+    shadow_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("agp3d lighting env bg"),
@@ -2420,6 +2758,45 @@ fn make_scene_bg(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: cluster_grid_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(shadow_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(shadow_sampler),
+            },
+        ],
+    })
+}
+
+fn make_shadow_pass_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
+    instance_buf: &wgpu::Buffer,
+    skinning: &SkinningGpu,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("agp3d shadow pass bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: instance_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: skinning.vertices.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: skinning.poses.as_entire_binding(),
             },
         ],
     })

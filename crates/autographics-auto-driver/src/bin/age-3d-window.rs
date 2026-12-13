@@ -152,6 +152,7 @@ fn resolve_native_module_source(
     profile: SceneProfile,
     prebuilt_dir: &Option<PathBuf>,
     modules: &[(String, String)],
+    asset_root: Option<&Path>,
 ) -> Result<PrebuiltSource, String> {
     if let Some(dir) = prebuilt_dir {
         return Ok(PrebuiltSource::LoadDir(dir.clone()));
@@ -189,6 +190,39 @@ fn resolve_native_module_source(
             fingerprint.extend_from_slice(name.as_bytes());
             fingerprint.push(0);
             fingerprint.extend_from_slice(src.as_bytes());
+        }
+        if let Some(root) = asset_root {
+            let mut asset_entries: Vec<(String, u64, u128)> = Vec::new();
+            for cand in [root.join("assets"), root.parent().map_or_else(|| root.join("assets"), |p| p.join("assets"))] {
+                if let Ok(rd) = fs::read_dir(&cand) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if !p.is_file() {
+                            continue;
+                        }
+                        if let Some(ext) = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) {
+                            if matches!(ext.as_str(), "glb" | "gltf" | "png" | "jpg" | "jpeg" | "bin") {
+                                if let Ok(meta) = entry.metadata() {
+                                    let nanos = meta
+                                        .modified()
+                                        .ok()
+                                        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+                                        .map_or(0, |d| d.as_nanos());
+                                    asset_entries.push((p.to_string_lossy().into_owned(), meta.len(), nanos));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            asset_entries.sort();
+            asset_entries.dedup();
+            for (path, len, nanos) in asset_entries {
+                fingerprint.push(1);
+                fingerprint.extend_from_slice(path.as_bytes());
+                fingerprint.extend_from_slice(&len.to_le_bytes());
+                fingerprint.extend_from_slice(&nanos.to_le_bytes());
+            }
         }
         let hash = sha256_hex(&fingerprint);
         let cache_dir = std::env::temp_dir()
@@ -4255,6 +4289,7 @@ fn mount_session(
                     cfg.profile,
                     prebuilt_dir,
                     &modules,
+                    Some(&tex_root),
                 )?;
                 guard.0 = Some(src);
                 let src = guard.0.as_ref().expect("assigned native module source");
@@ -4314,6 +4349,7 @@ fn mount_session(
                     cfg.profile,
                     prebuilt_dir,
                     &modules,
+                    Some(&tex_root),
                 )?;
                 guard.0 = Some(src);
                 let src = guard.0.as_ref().expect("assigned native module source");
@@ -5008,6 +5044,12 @@ fn run_smoke(
                 if let ActiveSession::Lighting(scene) = &mut session {
                     hud.rally_sync_scene(dt, scene, &mut runtime, &mut smoke_audio);
                 }
+            } else if hud.is_action() {
+                if let ActiveSession::Lighting(scene) = &mut session {
+                    if let Some(act) = hud.action() {
+                        act.apply_camera_overrides(scene);
+                    }
+                }
             }
         }
         hud.sync_ship_x(session.current_frame());
@@ -5184,6 +5226,7 @@ fn run_smoke(
     if matches!(cfg.profile, SceneProfile::Effects | SceneProfile::Wave2 | SceneProfile::Wave3) {
         report["active_particles"] = stats.active_particles.into();
     }
+    report["shadow_enabled"] = stats.shadow_enabled.into();
     println!("{report}");
     Ok(())
 }

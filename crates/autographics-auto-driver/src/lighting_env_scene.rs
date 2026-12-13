@@ -17,6 +17,7 @@ use ace_av::age_package::{
 };
 use ace_core::source::age_component::ScenarioOp;
 use ace_core::source::age_package::AgePackageCompilation;
+use agp::assets::textured::AlphaModeDef;
 use agp::assets::ModelData;
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
@@ -24,9 +25,9 @@ use agp::render3d::camera_controls::{
     CameraControlInput, CameraController3d, CameraMode,
 };
 use agp::render3d::lighting_env::{
-    BlendMode, DirLightDef, EnvLightDef, FogDef, HemisphereLightDef, InstancedLitBatch,
-    InstancedLitItem, LightingEnvFrame, MaterialImage, MaterialMaps, PointLightDef, SkyDef,
-    SpotLightDef,
+    BlendMode, DirLightDef, DirectionalShadowDef, EnvLightDef, FogDef, HemisphereLightDef,
+    InstancedLitBatch, InstancedLitItem, LightingEnvFrame, MaterialImage, MaterialMaps,
+    PointLightDef, SkyDef, SpotLightDef,
 };
 use agp::render3d::postfx::PostFxDef;
 use agp::render3d::pipeline::{MeshPipeline, MeshStore, Render3dStats};
@@ -40,7 +41,7 @@ use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
 #[cfg(windows)]
 use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::age_session::AgeSession;
-use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
+use crate::authoring::assets::{MAX_ASSETS, MAX_SCENE_GEOMETRY, MAX_SCENE_RAW};
 use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
@@ -185,6 +186,8 @@ pub struct LightingEnvSession {
     camera_roll_rad: f32,
     camera_third_person_dist: Option<f32>,
     camera_third_person_offset: Vec3,
+    directional_shadow: Option<DirectionalShadowDef>,
+    stylized_cel_rim: f32,
     hide_view_space: bool,
     vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
@@ -624,6 +627,8 @@ impl PreparedLightingEnv {
             camera_roll_rad: 0.0,
             camera_third_person_dist: None,
             camera_third_person_offset: Vec3::ZERO,
+            directional_shadow: None,
+            stylized_cel_rim: 0.0,
             hide_view_space: false,
             vehicle_handling: None,
         })
@@ -688,6 +693,18 @@ impl LightingEnvSession {
     pub fn set_camera_terrain_clearance(&mut self, clearance: f32) {
         self.camera_terrain_clearance = if clearance.is_finite() {
             clearance.clamp(0.0, 3.0)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_directional_shadow(&mut self, shadow: Option<DirectionalShadowDef>) {
+        self.directional_shadow = shadow;
+    }
+
+    pub fn set_stylized_cel_rim(&mut self, cel_rim: f32) {
+        self.stylized_cel_rim = if cel_rim.is_finite() {
+            cel_rim.clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -1852,27 +1869,31 @@ fn cached_primitive(
 }
 
 fn extract_model_maps(model: &ModelData) -> Result<Vec<MaterialMaps>, String> {
+    let admit_opt = |opt: Option<&agp::assets::ImageData>, srgb: bool| -> Result<Option<MaterialImage>, String> {
+        opt.map(|image| {
+            MaterialImage::admit(image.width, image.height, image.rgba.clone(), srgb)
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+    };
     model
         .meshes
         .iter()
         .map(|mesh| {
-            let albedo = mesh
-                .visual
-                .as_ref()
-                .and_then(|visual| visual.image.as_ref())
-                .map(|image| {
-                    MaterialImage::admit(
-                        image.width,
-                        image.height,
-                        image.rgba.clone(),
-                        true,
-                    )
-                })
-                .transpose()
-                .map_err(|error| error.to_string())?;
+            let visual = mesh.visual.as_ref();
+            let albedo = admit_opt(visual.and_then(|v| v.image.as_deref()), true)?;
+            let normal = admit_opt(visual.and_then(|v| v.normal_image.as_deref()), false)?;
+            let mr = admit_opt(
+                visual.and_then(|v| v.metallic_roughness_image.as_deref()),
+                false,
+            )?;
+            let emissive = admit_opt(visual.and_then(|v| v.emissive_image.as_deref()), true)?;
             Ok(MaterialMaps {
                 albedo,
-                ..MaterialMaps::default()
+                normal,
+                roughness: mr.clone(),
+                metallic: mr,
+                emissive,
             })
         })
         .collect()
@@ -2205,7 +2226,10 @@ fn build_projected(
                     for (total, bytes) in retained.iter_mut().zip(asset.retained_bytes) {
                         *total += bytes;
                     }
-                    if retained[0] > MAX_RAW_TOTAL || retained[1] > MAX_GEOMETRY || retained[2] > MAX_GEOMETRY {
+                    if retained[0] > MAX_SCENE_RAW * 2
+                        || retained[1] > MAX_SCENE_GEOMETRY
+                        || retained[2] > MAX_SCENE_GEOMETRY
+                    {
                         return Err("interaction-camera.model3d: mounted asset closure exceeds budget".into());
                     }
                 }
@@ -2237,6 +2261,13 @@ fn build_projected(
             let transform = row_transform * local;
             let mesh = &model.meshes[index];
             let maps = asset_maps.get(index).cloned().unwrap_or_default();
+            let vis = mesh.visual.as_ref();
+            let double_sided = vis.is_some_and(|v| v.double_sided);
+            let alpha_mode = vis.map_or(AlphaModeDef::Opaque, |v| v.alpha_mode);
+            let emissive_factor = vis.map_or([0.0; 3], |v| v.emissive_factor);
+            let normal_scale = vis.map_or(1.0, |v| v.normal_scale);
+            let alpha_mask = matches!(alpha_mode, AlphaModeDef::Mask(_));
+            let is_blend = matches!(alpha_mode, AlphaModeDef::Blend);
             let needs_uv = !maps.is_empty();
             let mesh_name = if needs_uv {
                 format!("{}#uv", mesh.name)
@@ -2248,16 +2279,23 @@ fn build_projected(
             if row.pickable {
                 picks.push(PickBatch { batch: batches.len(), name: row.name.clone(), instanced: false });
             }
-            let item = InstancedLitItem::admit(
+            let mut item = InstancedLitItem::admit(
                 transform,
                 mesh.material.base_color,
                 mesh.material.metallic,
                 mesh.material.roughness.max(0.04),
-                [0.0; 3],
+                emissive_factor,
             ).map_err(|error| error.to_string())?;
+            if (normal_scale - 1.0).abs() > 1e-6 {
+                item = item.with_normal_scale(normal_scale).map_err(|error| error.to_string())?;
+            }
             let mut batch = InstancedLitBatch::admit(key, vec![item]).map_err(|error| error.to_string())?;
-            if needs_uv {
-                batch = batch.with_material(false, BlendMode::Opaque, maps);
+            if needs_uv || is_blend || double_sided || alpha_mask {
+                let blend = if is_blend { BlendMode::Normal } else { BlendMode::Opaque };
+                batch = batch
+                    .with_material(is_blend, blend, maps)
+                    .with_double_sided(double_sided)
+                    .with_alpha_mask(alpha_mask);
             }
             batches.push(batch);
         }

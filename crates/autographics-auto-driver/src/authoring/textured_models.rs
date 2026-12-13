@@ -203,9 +203,17 @@ pub fn is_textured(bytes: &[u8]) -> Result<bool, String> {
             .is_some_and(|a| !a.is_empty()))
 }
 fn uri(s: &str) -> Result<(), String> {
+    uri_with_ext(s, false)
+}
+fn uri_scene(s: &str) -> Result<(), String> {
+    uri_with_ext(s, true)
+}
+fn uri_with_ext(s: &str, allow_jpeg: bool) -> Result<(), String> {
+    let lower_ok = s.ends_with(".png")
+        || (allow_jpeg && (s.ends_with(".jpg") || s.ends_with(".jpeg")));
     if s.is_empty()
         || s.len() > 256
-        || !s.ends_with(".png")
+        || !lower_ok
         || !s.is_ascii()
         || s.bytes().any(|b| {
             b < 32
@@ -217,7 +225,7 @@ fn uri(s: &str) -> Result<(), String> {
         || s.split('/')
             .any(|p| p.is_empty() || p == "." || p == ".." || p.ends_with([' ', '.']))
     {
-        return Err("unsupported: local relative PNG URI required".into());
+        return Err("unsupported: local relative image URI required".into());
     }
     for p in s.split('/') {
         let stem = p.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -226,7 +234,7 @@ fn uri(s: &str) -> Result<(), String> {
                 && (stem.starts_with("COM") || stem.starts_with("LPT"))
                 && matches!(stem.as_bytes()[3], b'1'..=b'9'))
         {
-            return Err("unsupported: device PNG URI".into());
+            return Err("unsupported: device image URI".into());
         }
     }
     Ok(())
@@ -306,7 +314,60 @@ fn strip_extensions(v: &mut Value) {
         _ => {}
     }
 }
-fn scratch(j: &Value, bytes: &[u8], end: usize) -> Result<Vec<u8>, String> {
+const BENIGN_SCENE_EXTENSIONS: &[&str] = &[
+    "KHR_texture_transform",
+    "KHR_materials_ior",
+    "KHR_materials_specular",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
+];
+
+fn extensions_scene(v: &Value, path: &str) -> Result<(), String> {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                if k == "extras" {
+                    continue;
+                }
+                if k == "extensions" {
+                    let obj = v.as_object().ok_or("invalid: extensions object")?;
+                    if obj.keys().any(|s| !BENIGN_SCENE_EXTENSIONS.contains(&s.as_str())) {
+                        return Err("unsupported: scene extension".into());
+                    }
+                } else if k == "extensionsUsed" {
+                    if !path.is_empty() {
+                        return Err("unsupported: extension declaration location".into());
+                    }
+                    if v.as_array()
+                        .is_none_or(|a| a.iter().any(|s| s.as_str().is_none_or(|name| !BENIGN_SCENE_EXTENSIONS.contains(&name))))
+                    {
+                        return Err("unsupported: used scene extension".into());
+                    }
+                } else if k == "extensionsRequired" {
+                    if !path.is_empty() {
+                        return Err("unsupported: extension declaration location".into());
+                    }
+                    if v.as_array()
+                        .is_none_or(|a| a.iter().any(|s| s != "KHR_texture_transform"))
+                    {
+                        return Err("unsupported: required scene extension".into());
+                    }
+                } else {
+                    extensions_scene(v, &format!("{path}/{k}"))?;
+                }
+            }
+        }
+        Value::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                extensions_scene(v, &format!("{path}/{i}"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn scratch(j: &Value, bytes: &[u8], end: usize, scene_asset: bool) -> Result<Vec<u8>, String> {
     let mut j = j.clone();
     strip_extensions(&mut j);
     let o = j.as_object_mut().ok_or("invalid: GLB JSON object")?;
@@ -320,6 +381,9 @@ fn scratch(j: &Value, bytes: &[u8], end: usize) -> Result<Vec<u8>, String> {
                 for p in ps {
                     if let Some(attrs) = p.get_mut("attributes").and_then(Value::as_object_mut) {
                         attrs.remove("TANGENT");
+                        if scene_asset {
+                            attrs.remove("COLOR_0");
+                        }
                     }
                 }
             }
@@ -332,9 +396,25 @@ fn scratch(j: &Value, bytes: &[u8], end: usize) -> Result<Vec<u8>, String> {
                 .and_then(Value::as_object_mut)
             {
                 pbr.remove("baseColorTexture");
+                if scene_asset {
+                    pbr.remove("metallicRoughnessTexture");
+                    if let Some(bcf) = pbr.get_mut("baseColorFactor").and_then(Value::as_array_mut) {
+                        if bcf.len() == 4 {
+                            bcf[3] = Value::from(1.0);
+                        }
+                    }
+                }
             }
             if let Some(m) = m.as_object_mut() {
                 m.insert("doubleSided".into(), Value::Bool(false));
+                if scene_asset {
+                    m.remove("normalTexture");
+                    m.remove("occlusionTexture");
+                    m.remove("emissiveTexture");
+                    m.remove("emissiveFactor");
+                    m.remove("alphaMode");
+                    m.remove("alphaCutoff");
+                }
             }
         }
     }
@@ -355,6 +435,12 @@ fn scratch(j: &Value, bytes: &[u8], end: usize) -> Result<Vec<u8>, String> {
 #[derive(Clone)]
 pub(super) struct Material {
     pub(super) image: Option<usize>,
+    pub(super) normal_image: Option<usize>,
+    pub(super) normal_scale: f32,
+    pub(super) mr_image: Option<usize>,
+    pub(super) emissive_image: Option<usize>,
+    pub(super) emissive_factor: [f32; 3],
+    pub(super) alpha_mode: agp::assets::textured::AlphaModeDef,
     pub(super) sampling: Sampling,
     pub(super) double: bool,
     offset: [f32; 2],
@@ -415,6 +501,7 @@ fn sampling(v: &Value) -> Result<Sampling, String> {
 pub(super) struct Plan {
     j: Value,
     scratch: Vec<u8>,
+    pub(super) scene_asset: bool,
     pub(super) cpu: usize,
     pub(super) gpu: usize,
     pub(super) materials: Vec<Material>,
@@ -459,12 +546,12 @@ impl Plan {
 
 fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: bool) -> Result<Plan, String> {
     let (mut j, end) = if scene_asset {
-        bounded_json(bytes, assets::MAX_RAW_TOTAL + assets::MAX_JSON + 28)?
+        bounded_json(bytes, assets::MAX_SCENE_RAW + assets::MAX_JSON + 28)?
     } else {
         json(bytes)?
     };
     if scene_asset {
-        assets::reject_features(&j)?;
+        extensions_scene(&j, "")?;
     } else {
         extensions(&j, "")?;
     }
@@ -492,23 +579,25 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
     // Validate original references before scratch removes image declarations.
     // Every material is admitted, including those unused by scene primitives.
     let g = gltf::Gltf::from_slice(bytes).map_err(|e| format!("invalid: glTF {e}"))?;
-    for material in g.materials() {
-        let pbr = material.pbr_metallic_roughness();
-        for (channel, present) in [
-            ("normalTexture", material.normal_texture().is_some()),
-            ("occlusionTexture", material.occlusion_texture().is_some()),
-            ("emissiveTexture", material.emissive_texture().is_some()),
-            (
-                "metallicRoughnessTexture",
-                pbr.metallic_roughness_texture().is_some(),
-            ),
-        ] {
-            if present {
-                return Err(format!("unsupported: material {channel}"));
+    if !scene_asset {
+        for material in g.materials() {
+            let pbr = material.pbr_metallic_roughness();
+            for (channel, present) in [
+                ("normalTexture", material.normal_texture().is_some()),
+                ("occlusionTexture", material.occlusion_texture().is_some()),
+                ("emissiveTexture", material.emissive_texture().is_some()),
+                (
+                    "metallicRoughnessTexture",
+                    pbr.metallic_roughness_texture().is_some(),
+                ),
+            ] {
+                if present {
+                    return Err(format!("unsupported: material {channel}"));
+                }
             }
         }
     }
-    let clean = scratch(&j, bytes, end)?;
+    let clean = scratch(&j, bytes, end, scene_asset)?;
     let (_, cpu, gpu, _) = if deformable {
         assets::preflight_deformable(&clean)?
     } else {
@@ -517,48 +606,56 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
     // Fixed Kenney meshes carry unused tangents. Check their semantic type
     // before typed reading, after the common all-accessor span validation.
     let bin = g.blob.as_deref().ok_or("invalid: BIN")?;
-    for mesh in g.meshes() {
-        for p in mesh.primitives() {
-            if let Some(t) = p.get(&gltf::Semantic::Tangents) {
-                if scene_asset {
-                    return Err("unsupported: scene asset tangent semantic".into());
-                }
-                if t.data_type() != gltf::accessor::DataType::F32
-                    || t.dimensions() != gltf::accessor::Dimensions::Vec4
-                    || t.normalized()
-                    || t.count()
-                        != p.get(&gltf::Semantic::Positions)
-                            .ok_or("invalid: POSITION")?
-                            .count()
-                {
-                    return Err("invalid: tangent accessor type/count".into());
-                }
-                for t in p
-                    .reader(|_| Some(bin))
-                    .read_tangents()
-                    .ok_or("invalid: tangent storage")?
-                {
-                    if t.iter().any(|v| !v.is_finite()) || (t[3] != 1. && t[3] != -1.) {
-                        return Err("invalid: finite tangent/w".into());
+    if !scene_asset {
+        for mesh in g.meshes() {
+            for p in mesh.primitives() {
+                if let Some(t) = p.get(&gltf::Semantic::Tangents) {
+                    if t.data_type() != gltf::accessor::DataType::F32
+                        || t.dimensions() != gltf::accessor::Dimensions::Vec4
+                        || t.normalized()
+                        || t.count()
+                            != p.get(&gltf::Semantic::Positions)
+                                .ok_or("invalid: POSITION")?
+                                .count()
+                    {
+                        return Err("invalid: tangent accessor type/count".into());
+                    }
+                    for t in p
+                        .reader(|_| Some(bin))
+                        .read_tangents()
+                        .ok_or("invalid: tangent storage")?
+                    {
+                        if t.iter().any(|v| !v.is_finite()) || (t[3] != 1. && t[3] != -1.) {
+                            return Err("invalid: finite tangent/w".into());
+                        }
                     }
                 }
             }
         }
     }
     let images = array(&j, "images")?;
-    if (images.is_empty() && !animated && !scene_asset) || images.len() > 8 {
+    let max_images = if scene_asset { 32 } else { 8 };
+    if (images.is_empty() && !animated && !scene_asset) || images.len() > max_images {
         return Err("resource limit: declared images".into());
     }
+    let mime_ok = |v: &Value| {
+        v == "image/png" || (scene_asset && v == "image/jpeg")
+    };
     let mut image_sources = BTreeSet::new();
     for i in images {
         match (i.get("uri"), i.get("bufferView")) {
             (Some(u), None) => {
-                uri(u.as_str().ok_or("invalid: image URI")?)?;
-                if !image_sources.insert(format!("uri:{}", u.as_str().unwrap())) {
+                let raw_uri = u.as_str().ok_or("invalid: image URI")?;
+                if scene_asset {
+                    uri_scene(raw_uri)?;
+                } else {
+                    uri(raw_uri)?;
+                }
+                if !image_sources.insert(format!("uri:{raw_uri}")) {
                     return Err("invalid: duplicate image source edge".into());
                 }
-                if i.get("mimeType").is_some_and(|v| v != "image/png") {
-                    return Err("unsupported: PNG mime".into());
+                if i.get("mimeType").is_some_and(|v| !mime_ok(v)) {
+                    return Err("unsupported: image mime".into());
                 }
             }
             (None, Some(v)) => {
@@ -573,8 +670,8 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
                 if view.stride().is_some() || view.buffer().index() != 0 {
                     return Err("invalid: image bufferView layout".into());
                 }
-                if i["mimeType"] != "image/png" {
-                    return Err("unsupported: embedded PNG mime".into());
+                if !mime_ok(&i["mimeType"]) {
+                    return Err("unsupported: embedded image mime".into());
                 }
             }
             _ => return Err("invalid: exactly one image source".into()),
@@ -615,6 +712,12 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
     {
         let mut material = Material {
             image: None,
+            normal_image: None,
+            normal_scale: 1.0,
+            mr_image: None,
+            emissive_image: None,
+            emissive_factor: [0.0; 3],
+            alpha_mode: agp::assets::textured::AlphaModeDef::Opaque,
             sampling: Sampling::default(),
             double: false,
             offset: [0.; 2],
@@ -623,6 +726,73 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
         };
         if let Some(d) = m.get("doubleSided") {
             material.double = d.as_bool().ok_or("invalid: doubleSided")?;
+        }
+        if scene_asset {
+            if let Some(am) = m.get("alphaMode").and_then(Value::as_str) {
+                material.alpha_mode = match am {
+                    "OPAQUE" => agp::assets::textured::AlphaModeDef::Opaque,
+                    "MASK" => {
+                        let cutoff = m
+                            .get("alphaCutoff")
+                            .and_then(Value::as_f64)
+                            .map_or(0.5, |v| (v as f32).clamp(0.0, 1.0));
+                        agp::assets::textured::AlphaModeDef::Mask(cutoff)
+                    }
+                    "BLEND" => agp::assets::textured::AlphaModeDef::Blend,
+                    other => return Err(format!("unsupported: alphaMode {other}")),
+                };
+            }
+            if let Some(ef) = m.get("emissiveFactor").and_then(Value::as_array) {
+                if ef.len() != 3 {
+                    return Err("invalid: emissiveFactor length".into());
+                }
+                for (slot, val) in material.emissive_factor.iter_mut().zip(ef) {
+                    let f = val.as_f64().ok_or("invalid: emissiveFactor number")? as f32;
+                    if !f.is_finite() || f < 0.0 {
+                        return Err("invalid: non-finite or negative emissiveFactor".into());
+                    }
+                    *slot = f;
+                }
+            }
+            if let Some(nt) = m.get("normalTexture") {
+                if nt.get("texCoord").is_some_and(|v| v != 0) {
+                    return Err("unsupported: normalTexture UV0 only".into());
+                }
+                let (image, s) = textures
+                    .get(uint(&nt["index"], "normal texture index")?)
+                    .ok_or("invalid: normal texture index")?;
+                material.normal_image = Some(*image);
+                if material.image.is_none() {
+                    material.sampling = *s;
+                }
+                if let Some(sc) = nt.get("scale").and_then(Value::as_f64) {
+                    let f = sc as f32;
+                    if f.is_finite() && (0.0..=4.0).contains(&f) {
+                        material.normal_scale = f;
+                    }
+                }
+            }
+            if let Some(mrt) = m
+                .get("pbrMetallicRoughness")
+                .and_then(|p| p.get("metallicRoughnessTexture"))
+            {
+                if mrt.get("texCoord").is_some_and(|v| v != 0) {
+                    return Err("unsupported: metallicRoughnessTexture UV0 only".into());
+                }
+                let (image, _) = textures
+                    .get(uint(&mrt["index"], "metallicRoughness texture index")?)
+                    .ok_or("invalid: metallicRoughness texture index")?;
+                material.mr_image = Some(*image);
+            }
+            if let Some(et) = m.get("emissiveTexture") {
+                if et.get("texCoord").is_some_and(|v| v != 0) {
+                    return Err("unsupported: emissiveTexture UV0 only".into());
+                }
+                let (image, _) = textures
+                    .get(uint(&et["index"], "emissive texture index")?)
+                    .ok_or("invalid: emissive texture index")?;
+                material.emissive_image = Some(*image);
+            }
         }
         if let Some(t) = m
             .get("pbrMetallicRoughness")
@@ -667,7 +837,11 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
     for mesh in g.meshes() {
         for p in mesh.primitives() {
             if let Some(m) = p.material().index().and_then(|i| materials.get(i)) {
-                if m.image.is_some() {
+                let any_tex = m.image.is_some()
+                    || m.normal_image.is_some()
+                    || m.mr_image.is_some()
+                    || m.emissive_image.is_some();
+                if any_tex {
                     let uv = p
                         .reader(|_| Some(bin))
                         .read_tex_coords(0)
@@ -683,6 +857,7 @@ fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool, deformable: 
         animation_bytes,
         j,
         scratch: clean,
+        scene_asset,
         cpu,
         gpu,
         materials,
@@ -703,7 +878,11 @@ pub(super) fn image_inputs(
     for i in array(&plan.j, "images")? {
         let (source, b): (String, Arc<[u8]>) = if let Some(u) = i.get("uri") {
             let u = u.as_str().ok_or("invalid: image URI")?;
-            uri(u)?;
+            if plan.scene_asset {
+                uri_scene(u)?;
+            } else {
+                uri(u)?;
+            }
             (format!("uri:{u}"), external(u)?)
         } else {
             let index = uint(&i["bufferView"], "image view")?;
@@ -728,10 +907,19 @@ pub(super) fn image_inputs(
         if !sources.insert(source.clone()) {
             return Err("invalid: duplicate image source edge".into());
         }
-        if b.len() > assets::MAX_RAW {
-            return Err("resource limit: PNG raw".into());
+        let max_img_raw = if plan.scene_asset {
+            assets::MAX_SCENE_RAW
+        } else {
+            assets::MAX_RAW
+        };
+        if b.len() > max_img_raw {
+            return Err("resource limit: image raw".into());
         }
-        let h = agp::assets::preflight_png(&b)?;
+        let h = if plan.scene_asset {
+            agp::assets::preflight_image(&b)?
+        } else {
+            agp::assets::preflight_png(&b)?
+        };
         let id = sha(&b);
         if source.starts_with("uri:") {
             dependencies.insert(id.clone(), b.clone());
@@ -1050,6 +1238,12 @@ fn decode(
                     uv,
                     vertex_colors: None,
                     image: material.and_then(|m| m.image.map(|i| images[i].clone())),
+                    normal_image: material.and_then(|m| m.normal_image.map(|i| images[i].clone())),
+                    normal_scale: material.map_or(1.0, |m| m.normal_scale),
+                    metallic_roughness_image: material.and_then(|m| m.mr_image.map(|i| images[i].clone())),
+                    emissive_image: material.and_then(|m| m.emissive_image.map(|i| images[i].clone())),
+                    emissive_factor: material.map_or([0.0; 3], |m| m.emissive_factor),
+                    alpha_mode: material.map_or(Default::default(), |m| m.alpha_mode),
                     sampling: material.map_or(Sampling::default(), |m| m.sampling),
                     double_sided: material.is_some_and(|m| m.double),
                     node_index: node.index(),
