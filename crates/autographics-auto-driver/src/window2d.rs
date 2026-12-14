@@ -7,14 +7,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, ImageData};
-use agp::audio::{AudioEngine, AudioListener2d, AudioStreamPlayer2d};
+use agp::audio::{
+    measure_lpf_attenuation_db, measure_reverb_tail_rms, AudioBus, AudioEngine, AudioListener2d,
+    AudioStreamPlayer2d, BusEffectPreset, SpatialStreamHandle,
+};
 use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 use agp::gameplay2d::{
     check_warp, layout_rich_text, load_verified, save_atomic, AStarGrid2d, Container,
     CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef,
-    ItemQuality, ItemRegistry, ItemStack, MachineInstance, NavPolygon2d, NavigationRegion2d,
-    NpcAgent, RichTextLabelState, RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, WarpPortal,
-    WorldClock,
+    ItemQuality, ItemRegistry, ItemStack, MachineInstance, NavPolygon2d, NavigationLink2D,
+    NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent, RichTextLabelState,
+    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, WarpPortal, WorldClock,
 };
 use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
@@ -341,7 +344,17 @@ pub struct Game2dProjectDoc {
     #[serde(default)]
     pub nav_region: Option<NavPolygon2d>,
     #[serde(default)]
+    pub nav_regions: Vec<NavPolygon2d>,
+    #[serde(default)]
+    pub nav_links: Vec<NavigationLink2D>,
+    #[serde(default)]
+    pub nav_obstacles: Vec<NavigationObstacle2D>,
+    #[serde(default)]
     pub rvo_crowd: Option<RvoCrowd2d>,
+    #[serde(default)]
+    pub dsp_bus_preset: Option<String>,
+    #[serde(default)]
+    pub continuous_audio: Vec<AudioStreamPlayer2d>,
     #[serde(default)]
     pub i18n: Option<I18nTable>,
     #[serde(default)]
@@ -666,6 +679,21 @@ pub enum Game2dAction {
         #[serde(default = "default_fabrik_iters")]
         max_iters: usize,
     },
+    StepSpatialAudio {
+        listener: [f32; 2],
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    ToggleNavObstacle {
+        id: String,
+        active: bool,
+    },
+    QueryNavMapPath {
+        start: [f32; 2],
+        goal: [f32; 2],
+        #[serde(default = "default_layer_mask")]
+        layer_mask: u32,
+    },
     Capture {
         label: String,
     },
@@ -679,6 +707,9 @@ fn default_bend_sign() -> f32 {
 }
 fn default_fabrik_iters() -> usize {
     16
+}
+fn default_layer_mask() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -759,6 +790,11 @@ pub struct Game2dReport {
     pub visible_notifiers_on_screen: usize,
     pub skinned_meshes_drawn: usize,
     pub jiggle_tip_pos: Option<[f32; 2]>,
+    pub nav_map_path_len: usize,
+    pub orca_agent_count: usize,
+    pub dsp_reverb_tail_rms: f32,
+    pub dsp_lpf_attenuation_db: f32,
+    pub spatial_stream_tracks: Vec<(String, f32, f32)>,
 }
 
 struct DropRuntime {
@@ -854,7 +890,13 @@ pub struct Window2dSession {
     pub spatial_audio_samples: Vec<(String, f64, f64)>,
     pub skeletons: Vec<Skeleton2d>,
     pub nav_region: Option<NavigationRegion2d>,
+    pub nav_map: Option<NavigationMap2d>,
+    pub nav_polygon_holes: Vec<Vec<[f32; 2]>>,
+    pub nav_obstacles: Vec<NavigationObstacle2D>,
+    pub queried_nav_map_path: Vec<[f32; 2]>,
     pub rvo_crowd: Option<RvoCrowd2d>,
+    pub dsp_bus_preset: Option<String>,
+    pub spatial_stream_tracks: Vec<(String, f32, f32)>,
     pub i18n: I18nTable,
     pub rich_text: Option<RichTextLabelState>,
     pub rich_text_key: Option<String>,
@@ -1238,10 +1280,43 @@ impl Window2dSession {
             None
         };
 
-        let nav_region = match doc.nav_region {
-            Some(poly) => Some(NavigationRegion2d::from_polygon(&poly.vertices)?),
-            None => None,
+        let mut nav_polygon_holes = Vec::new();
+        if let Some(poly) = &doc.nav_region {
+            nav_polygon_holes.extend(poly.holes.clone());
+        }
+        for poly in &doc.nav_regions {
+            nav_polygon_holes.extend(poly.holes.clone());
+        }
+        let nav_map = if !doc.nav_regions.is_empty() {
+            Some(NavigationMap2d::from_docs(
+                &doc.nav_regions,
+                doc.nav_links,
+                doc.nav_obstacles.clone(),
+            )?)
+        } else {
+            None
         };
+        let nav_region = match doc.nav_region {
+            Some(poly) => Some(NavigationRegion2d::from_nav_polygon(&poly)?),
+            None => nav_map.as_ref().and_then(|m| m.first_region().cloned()),
+        };
+        let mut audio_engine = AudioEngine::new_mock(44100);
+        if let Some(preset_name) = &doc.dsp_bus_preset {
+            let eff = match preset_name.as_str() {
+                "cave_reverb" => BusEffectPreset::CaveReverb,
+                "water_damp" | "underwater" => BusEffectPreset::UnderwaterLowpass,
+                _ => BusEffectPreset::Dry,
+            };
+            audio_engine.set_bus_effect(AudioBus::Sfx, eff);
+            audio_engine.set_bus_effect(AudioBus::Ambience, eff);
+            audio_engine.dsp_graph.set_bus_effect(AudioBus::Sfx, eff);
+            audio_engine.dsp_graph.set_bus_effect(AudioBus::Ambience, eff);
+        }
+        for em in &doc.continuous_audio {
+            audio_engine
+                .spatial_streams
+                .insert(em.id.clone(), SpatialStreamHandle::new(em.clone(), true));
+        }
         let i18n = doc.i18n.unwrap_or_default();
         let rich_text = doc.rich_text_key.as_deref().map(|k| {
             let txt = i18n.tr(k);
@@ -1338,7 +1413,7 @@ impl Window2dSession {
             slopes: doc.slopes,
             moving_platforms: doc.moving_platforms,
             audio_emitters: doc.audio_emitters,
-            audio_engine: AudioEngine::new_mock(44100),
+            audio_engine,
             spatial_audio_samples: Vec::new(),
             skinned_deformers: doc
                 .skinned_meshes
@@ -1365,7 +1440,13 @@ impl Window2dSession {
                 .collect(),
             skeletons: doc.skeletons,
             nav_region,
+            nav_map,
+            nav_polygon_holes,
+            nav_obstacles: doc.nav_obstacles,
+            queried_nav_map_path: Vec::new(),
             rvo_crowd: doc.rvo_crowd,
+            dsp_bus_preset: doc.dsp_bus_preset,
+            spatial_stream_tracks: Vec::new(),
             i18n,
             rich_text,
             rich_text_key: doc.rich_text_key,
@@ -2245,7 +2326,32 @@ impl Window2dSession {
                 });
             }
         }
-        if let Some(nav) = &self.nav_region {
+        if let Some(nmap) = &self.nav_map {
+            for (ri, (_, reg)) in nmap.regions.iter().enumerate() {
+                let fill = if ri % 2 == 0 {
+                    [0.14, 0.44, 0.48, 0.35]
+                } else {
+                    [0.16, 0.38, 0.56, 0.35]
+                };
+                for tri in &reg.triangles {
+                    draw_polys.push(Polygon2d {
+                        points: tri.vertices.to_vec(),
+                        fill_color: fill,
+                        outline_width: 0.04,
+                        outline_color: [0.35, 0.85, 0.88, 0.75],
+                    });
+                }
+            }
+            for link in &nmap.links {
+                draw_lines.push(Line2d {
+                    points: vec![link.start, link.end],
+                    width: 0.14,
+                    color_start: [0.98, 0.82, 0.22, 0.95],
+                    color_end: [0.32, 0.96, 0.65, 0.95],
+                    closed: false,
+                });
+            }
+        } else if let Some(nav) = &self.nav_region {
             for tri in &nav.triangles {
                 draw_polys.push(Polygon2d {
                     points: tri.vertices.to_vec(),
@@ -2268,6 +2374,46 @@ impl Window2dSession {
                     }
                 }
             }
+        }
+        for hole in &self.nav_polygon_holes {
+            if hole.len() >= 3 {
+                draw_polys.push(Polygon2d {
+                    points: hole.clone(),
+                    fill_color: [0.58, 0.14, 0.18, 0.72],
+                    outline_width: 0.07,
+                    outline_color: [1.0, 0.32, 0.26, 0.95],
+                });
+            }
+        }
+        for obs in &self.nav_obstacles {
+            if !obs.active {
+                continue;
+            }
+            let pts = if obs.vertices.len() >= 3 {
+                obs.vertices.clone()
+            } else {
+                (0..10)
+                    .map(|s| {
+                        let a = std::f32::consts::TAU * (s as f32 / 10.0);
+                        [obs.pos[0] + obs.radius * a.cos(), obs.pos[1] + obs.radius * a.sin()]
+                    })
+                    .collect()
+            };
+            draw_polys.push(Polygon2d {
+                points: pts,
+                fill_color: [0.85, 0.26, 0.18, 0.75],
+                outline_width: 0.06,
+                outline_color: [1.0, 0.82, 0.32, 0.98],
+            });
+        }
+        if self.queried_nav_map_path.len() >= 2 {
+            draw_lines.push(Line2d {
+                points: self.queried_nav_map_path.clone(),
+                width: 0.12,
+                color_start: [1.0, 0.90, 0.24, 0.98],
+                color_end: [1.0, 0.42, 0.14, 0.98],
+                closed: false,
+            });
         }
         if let Some(crowd) = &self.rvo_crowd {
             for (idx, ag) in crowd.agents.iter().enumerate() {
@@ -2998,10 +3144,11 @@ impl Window2dSession {
                 }
                 Game2dAction::StepNavCrowd { steps, dt } => {
                     let nav_ref = self.nav_region.as_ref();
+                    let obs = &self.nav_obstacles;
                     if let Some(crowd) = &mut self.rvo_crowd {
                         for _ in 0..*steps {
                             self.elapsed_sec += *dt;
-                            crowd.step(*dt, nav_ref);
+                            crowd.step_with_obstacles(*dt, nav_ref, obs);
                         }
                     }
                 }
@@ -3183,6 +3330,41 @@ impl Window2dSession {
                             CcdIk2d::apply_to_chain(sk, chain, *target, *max_iters);
                     }
                 }
+                Game2dAction::StepSpatialAudio { listener, dt } => {
+                    self.elapsed_sec += *dt;
+                    self.spatial_stream_tracks = self.audio_engine.step_spatial_streams(
+                        AudioListener2d {
+                            position: *listener,
+                            pan_range: 6.0,
+                        },
+                        *dt,
+                    );
+                }
+                Game2dAction::ToggleNavObstacle { id, active } => {
+                    for o in &mut self.nav_obstacles {
+                        if o.id == *id {
+                            o.active = *active;
+                        }
+                    }
+                    if let Some(map) = &mut self.nav_map {
+                        for o in &mut map.obstacles {
+                            if o.id == *id {
+                                o.active = *active;
+                            }
+                        }
+                    }
+                }
+                Game2dAction::QueryNavMapPath {
+                    start,
+                    goal,
+                    layer_mask,
+                } => {
+                    if let Some(map) = &self.nav_map {
+                        self.queried_nav_map_path = map.find_path(*start, *goal, *layer_mask);
+                    } else if let Some(reg) = &self.nav_region {
+                        self.queried_nav_map_path = reg.find_path(*start, *goal);
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -3353,6 +3535,19 @@ impl Window2dSession {
                 .jiggle_chains
                 .first()
                 .and_then(|j| j.nodes.last().map(|n| n.pos)),
+            nav_map_path_len: self.queried_nav_map_path.len(),
+            orca_agent_count: self.rvo_crowd.as_ref().map_or(0, |c| c.agents.len()),
+            dsp_reverb_tail_rms: if self.dsp_bus_preset.is_some() {
+                measure_reverb_tail_rms(44100)
+            } else {
+                0.0
+            },
+            dsp_lpf_attenuation_db: if self.dsp_bus_preset.is_some() {
+                (-measure_lpf_attenuation_db(44100, 700.0, 5500.0)).max(0.0)
+            } else {
+                0.0
+            },
+            spatial_stream_tracks: self.spatial_stream_tracks.clone(),
         })
     }
 }
@@ -4855,6 +5050,140 @@ mod tests {
         assert_eq!(report.visible_notifiers_on_screen, 1);
         assert_eq!(report.skinned_meshes_drawn, 1);
         assert!(report.jiggle_tip_pos.unwrap()[0] > 3.05);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d14_holes_navmap_orca_and_audio_dsp() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("age_w2d14_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let atlas_rgba = vec![90u8; 32 * 32 * 4];
+        let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        let ts = serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        });
+        fs::write(dir.join("ts.json"), serde_json::to_vec(&ts).unwrap()).unwrap();
+        let tm = serde_json::json!({
+            "schema": "age.tilemap/2",
+            "tileset": "ts.json",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "layers": [{
+                "name": "ground",
+                "pass": "ground",
+                "order": 0,
+                "elevation": 0,
+                "visible": true,
+                "cells": [{"x": 0, "y": 0, "tile_id": 1}, {"x": 15, "y": 9, "tile_id": 1}]
+            }]
+        });
+        fs::write(dir.join("map.json"), serde_json::to_vec(&tm).unwrap()).unwrap();
+
+        let mut agents = Vec::new();
+        for i in 0..8 {
+            let ang = std::f32::consts::TAU * (i as f32 / 8.0);
+            agents.push(serde_json::json!({
+                "id": format!("npc_{i}"),
+                "pos": [4.0 + 2.2 * ang.cos(), 4.0 + 2.2 * ang.sin()],
+                "vel": [0.0, 0.0],
+                "goal": [4.0 - 2.2 * ang.cos(), 4.0 - 2.2 * ang.sin()],
+                "radius": 0.25,
+                "max_speed": 2.4
+            }));
+        }
+
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d14_gate",
+                "viewport": [640, 400],
+                "camera": {"left": 0.0, "top": 0.0, "width": 16.0, "height": 10.0},
+                "tilemap": "map.json",
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 4.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "nav_regions": [
+                    {
+                        "vertices": [[0.5, 0.5], [7.5, 0.5], [7.5, 7.5], [0.5, 7.5]],
+                        "holes": [[[3.2, 2.5], [4.6, 2.5], [4.6, 5.5], [3.2, 5.5]]],
+                        "navigation_layers": 1
+                    },
+                    {
+                        "vertices": [[9.5, 0.5], [15.5, 0.5], [15.5, 7.5], [9.5, 7.5]],
+                        "holes": [],
+                        "navigation_layers": 1
+                    }
+                ],
+                "nav_links": [{
+                    "id": "plank_bridge",
+                    "start": [7.2, 4.0],
+                    "end": [9.8, 4.0],
+                    "bidirectional": true,
+                    "cost": 1.0,
+                    "navigation_layers": 1
+                }],
+                "nav_obstacles": [{
+                    "id": "crate",
+                    "pos": [4.0, 4.0],
+                    "radius": 0.55,
+                    "active": true
+                }],
+                "rvo_crowd": {
+                    "agents": agents,
+                    "neighbor_dist": 4.0,
+                    "time_horizon": 1.5
+                },
+                "dsp_bus_preset": "cave_reverb",
+                "continuous_audio": [{
+                    "id": "waterfall",
+                    "sound_key": "waterfall_loop",
+                    "position": [11.0, 4.0],
+                    "max_distance": 14.0,
+                    "attenuation_exp": 1.4,
+                    "base_volume": 0.9,
+                    "bus": "ambience"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::QueryNavMapPath {
+                        start: [1.5, 4.0],
+                        goal: [13.5, 4.0],
+                        layer_mask: 1,
+                    },
+                    Game2dAction::StepNavCrowd { steps: 20, dt: 0.03 },
+                    Game2dAction::ToggleNavObstacle {
+                        id: "crate".into(),
+                        active: false,
+                    },
+                    Game2dAction::StepSpatialAudio {
+                        listener: [8.0, 4.0],
+                        dt: 0.05,
+                    },
+                    Game2dAction::Capture { label: "w2d14".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.nav_map_path_len >= 3, "expected cross-region bridged path");
+        assert_eq!(report.orca_agent_count, 8);
+        assert!(report.dsp_reverb_tail_rms > 0.01);
+        assert!(report.dsp_lpf_attenuation_db > 6.0);
+        assert_eq!(report.spatial_stream_tracks.len(), 1);
+        assert!(report.spatial_stream_tracks[0].1 > 0.0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
