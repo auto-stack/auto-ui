@@ -3,7 +3,7 @@
 > **Owner**: `auto-ui` (`crates/autographics-auto-driver`)  
 > **Phase / Design**: Phase 4B (`W2D-17`), governed by [age-2d-phase4-scripting-studio-shipping-design.md](../design/autographics/age-2d-phase4-scripting-studio-shipping-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d17` (`branch: plan-242-w2d17`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `COMPLETED`
 
 ---
 
@@ -20,7 +20,7 @@
 
 ## 2. Acceptance Checklist
 
-- [ ] `studio2d` tests (`-- --test-threads=1`): **>= 13/13 passed**, 0 warnings in `studio2d/*`.
-- [ ] `window2d` tests (`-- --test-threads=1`): **15/15 passed**, 0 warnings.
-- [ ] Plain `cargo build --release --bin age-2d-window --bin age-2d-studio` exits 0 cleanly and synced.
-- [ ] Archived & merged `--no-ff` to `master`, worktree cleaned up.
+- [x] `studio2d` tests (`-- --test-threads=1`): **13/13 passed**, 0 warnings in `studio2d/*`.
+- [x] `window2d` tests (`-- --test-threads=1`): **15/15 passed**, 0 warnings in modified files.
+- [x] Plain `cargo build --release --bin age-2d-window --bin age-2d-studio` exits 0 cleanly and synced to `crates/autographics-auto-driver/target/release/`.
+- [x] Archived & merged `--no-ff` to `master`, worktree cleaned up.

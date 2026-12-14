@@ -1,70 +1,243 @@
-//! `age-2d-studio` CLI & workbench runner for headless TileSet/TileMap authoring
-//! scripts (`--script`) and live desktop preview (`--project`).
+//! `age-2d-studio` CLI & live desktop workbench runner (`W2D-17`).
+//!
+//! - Headless authoring scripts: `age-2d-studio --work-dir <dir> --script <studio_script.json>`
+//! - Live interactive desktop GUI: `age-2d-studio --project <dir> --window`
 
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use agp::renderer::GpuDevice;
-use autographics_auto_driver::studio2d::{Studio2dAction, Studio2dSession};
+use agp::renderer::{GpuDevice, WindowTarget};
+use autographics_auto_driver::studio2d::{Studio2dAction, Studio2dSession, Studio2dWorkbench};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::PhysicalKey;
+use winit::window::{Window, WindowId};
 
 struct CliArgs {
     work_dir: PathBuf,
+    used_project_flag: bool,
     script: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     report: Option<PathBuf>,
+    window: bool,
 }
 
 fn parse_args() -> Result<CliArgs, String> {
     let mut args = env::args().skip(1);
     let mut work_dir = None;
+    let mut used_project_flag = false;
     let mut script = None;
     let mut out_dir = None;
     let mut report = None;
+    let mut window = false;
+
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--work-dir" | "--project" => {
-                work_dir = Some(PathBuf::from(args.next().ok_or("missing --work-dir")?))
+            "--work-dir" => {
+                work_dir = Some(PathBuf::from(args.next().ok_or("missing --work-dir")?));
+            }
+            "--project" => {
+                work_dir = Some(PathBuf::from(args.next().ok_or("missing --project")?));
+                used_project_flag = true;
             }
             "--script" => script = Some(PathBuf::from(args.next().ok_or("missing --script")?)),
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().ok_or("missing --out-dir")?)),
             "--report" => report = Some(PathBuf::from(args.next().ok_or("missing --report")?)),
+            "--window" => window = true,
             other => return Err(format!("unknown flag: {other}")),
         }
     }
+
     Ok(CliArgs {
-        work_dir: work_dir.ok_or("missing --work-dir <dir>")?,
+        work_dir: work_dir.ok_or("missing --work-dir <dir> or --project <dir>")?,
+        used_project_flag,
         script,
         out_dir,
         report,
+        window,
     })
 }
 
-fn run() -> Result<(), String> {
-    let args = parse_args()?;
-    let script_path = args.script.unwrap_or_else(|| args.work_dir.join("studio_script.json"));
-    let out_dir = args.out_dir.unwrap_or_else(|| args.work_dir.join("studio_out"));
-    let raw = fs::read(&script_path)
+fn run_headless(cli: &CliArgs) -> Result<(), String> {
+    let script_path = cli
+        .script
+        .clone()
+        .unwrap_or_else(|| cli.work_dir.join("studio_script.json"));
+    let out_dir = cli.out_dir.clone().unwrap_or_else(|| cli.work_dir.join("out"));
+    let report_path = cli.report.clone().unwrap_or_else(|| out_dir.join("report.json"));
+
+    let script_bytes = fs::read(&script_path)
         .map_err(|e| format!("read script {}: {e}", script_path.display()))?;
     let actions: Vec<Studio2dAction> =
-        serde_json::from_slice(&raw).map_err(|e| format!("parse script: {e}"))?;
+        serde_json::from_slice(&script_bytes).map_err(|e| format!("parse script: {e}"))?;
 
     let gpu = GpuDevice::new().map_err(|e| format!("GpuDevice: {e}"))?;
-    let mut session = Studio2dSession::new(&args.work_dir)?;
-    let report = session.run_script(&gpu, &actions, &out_dir)?;
-    if let Some(rp) = args.report {
-        if let Some(parent) = rp.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir report: {e}"))?;
-        }
-        let json = serde_json::to_vec_pretty(&report).map_err(|e| format!("serialize: {e}"))?;
-        fs::write(&rp, json).map_err(|e| format!("write report: {e}"))?;
+    let mut session = Studio2dSession::new(&cli.work_dir)?;
+    let rep = session.run_script(&gpu, &actions, &out_dir)?;
+
+    let rep_json = serde_json::to_string_pretty(&rep).map_err(|e| format!("report json: {e}"))?;
+    if let Some(parent) = report_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create report dir: {e}"))?;
     }
+    fs::write(&report_path, &rep_json)
+        .map_err(|e| format!("write report {}: {e}", report_path.display()))?;
+    println!("{rep_json}");
     Ok(())
+}
+
+struct Studio2dApp {
+    session: Studio2dSession,
+    workbench: Studio2dWorkbench,
+    gpu: Option<GpuDevice>,
+    window: Option<Arc<Window>>,
+    target: Option<WindowTarget>,
+    ctrl_down: bool,
+}
+
+impl ApplicationHandler for Studio2dApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(format!("AGE 2D Studio 3.0 — {}", self.session.ui.project_title))
+            .with_inner_size(LogicalSize::new(1280.0, 760.0));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let size = window.inner_size();
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let target = WindowTarget::new(&gpu, Arc::clone(&window), size.width.max(1), size.height.max(1))
+            .expect("WindowTarget");
+        self.gpu = Some(gpu);
+        self.target = Some(target);
+        self.window = Some(window);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.workbench.on_cursor_moved(
+                    &mut self.session,
+                    position.x as f32,
+                    position.y as f32,
+                );
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => {
+                        self.workbench
+                            .on_mouse_button(&mut self.session, true, false, pressed);
+                    }
+                    MouseButton::Middle => {
+                        self.workbench
+                            .on_mouse_button(&mut self.session, false, true, pressed);
+                    }
+                    _ => {}
+                }
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_x, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 32.0) as f32,
+                };
+                self.workbench.on_mouse_wheel(&mut self.session, dy);
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                self.ctrl_down = mods.state().control_key();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        let name = format!("{code:?}");
+                        self.workbench
+                            .on_key_pressed(&mut self.session, &name, self.ctrl_down);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
+                    let _ = target.handle_resize(gpu, size.width, size.height);
+                }
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let (Some(gpu), Some(target), Some(win)) =
+                    (&self.gpu, &mut self.target, &self.window)
+                {
+                    let sz = win.inner_size();
+                    let format = target.format();
+                    let _ = target.present_frame(gpu, |view| {
+                        let _ = self.workbench.render_to_view(
+                            gpu,
+                            &mut self.session,
+                            format,
+                            view,
+                            sz.width.max(1),
+                            sz.height.max(1),
+                        );
+                    });
+                    win.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn run_window(cli: &CliArgs) -> Result<(), String> {
+    let mut session = Studio2dSession::new(&cli.work_dir)?;
+    if cli.work_dir.join("project.json").is_file() {
+        session.open_project()?;
+    }
+    let event_loop = EventLoop::new().map_err(|e| format!("EventLoop: {e}"))?;
+    let mut app = Studio2dApp {
+        session,
+        workbench: Studio2dWorkbench::new(),
+        gpu: None,
+        window: None,
+        target: None,
+        ctrl_down: false,
+    };
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("studio event loop: {e}"))
+}
+
+fn run() -> Result<(), String> {
+    let cli = parse_args()?;
+    let open_live_gui = cli.window
+        || (cli.used_project_flag
+            && cli.script.is_none()
+            && !cli.work_dir.join("studio_script.json").is_file());
+    if open_live_gui {
+        run_window(&cli)
+    } else {
+        run_headless(&cli)
+    }
 }
 
 fn main() {
     if let Err(err) = run() {
-        eprintln!("age-2d-studio error: {err}");
-        std::process::exit(1);
+        eprintln!("error: {err}");
+        std::process::exit(2);
     }
 }

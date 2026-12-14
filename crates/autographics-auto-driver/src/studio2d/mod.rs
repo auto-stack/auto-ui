@@ -12,6 +12,7 @@ pub mod sprite_editor;
 pub mod studio_ui;
 pub mod tilemap_editor;
 pub mod tileset_editor;
+pub mod workbench;
 
 pub use ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimOutput, PromptToAnimPipeline};
 pub use debug_profiler::{
@@ -26,9 +27,10 @@ pub use postprocess::{
 pub use scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord};
 pub use session::{Studio2dAction, Studio2dReport, Studio2dSession};
 pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRITE_SHEET_SCHEMA};
-pub use studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
+pub use studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab};
 pub use tilemap_editor::TileMapEditor;
 pub use tileset_editor::TileSetEditor;
+pub use workbench::Studio2dWorkbench;
 
 #[cfg(test)]
 mod tests {
@@ -523,6 +525,155 @@ mod tests {
 
         let pck = PckAssetSource::from_file(&dir.join("out/dist/studio3.pck")).unwrap();
         assert!(pck.exists("edited.scene2d.json"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio3_workbench_gui_renders_chrome_live_viewport_gizmo_drag_and_tile_paint() {
+        use std::collections::BTreeSet;
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio3_wb_gui_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (atlas_rel, _) = write_test_atlas(&dir);
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut author = Studio2dSession::new(&dir).unwrap();
+        let author_actions = vec![
+            Studio2dAction::AddAtlas {
+                id: "main".into(),
+                path: atlas_rel,
+                width: 64,
+                height: 32,
+            },
+            Studio2dAction::SliceGrid {
+                atlas_id: "main".into(),
+                cell_w: 16,
+                cell_h: 16,
+                start_id: 1,
+            },
+            Studio2dAction::EnsureLayer {
+                name: "ground".into(),
+                pass: LayerPass::Ground,
+                order: 0,
+                elevation: 0,
+            },
+            Studio2dAction::PaintTile {
+                layer: 0,
+                x: 4,
+                y: 2,
+                tile_id: 1,
+            },
+            Studio2dAction::PaintTile {
+                layer: 0,
+                x: 5,
+                y: 2,
+                tile_id: 1,
+            },
+            Studio2dAction::PaintTile {
+                layer: 0,
+                x: 4,
+                y: 3,
+                tile_id: 1,
+            },
+            Studio2dAction::PaintTile {
+                layer: 0,
+                x: 5,
+                y: 3,
+                tile_id: 2,
+            },
+            Studio2dAction::PlaceSpawn { pos: [5.0, 3.0] },
+            Studio2dAction::SetCamera {
+                left: 0.0,
+                top: 0.0,
+                width: 10.0,
+                height: 6.0,
+            },
+            Studio2dAction::SaveProject {
+                tileset_file: "tileset.json".into(),
+                tilemap_file: "map.json".into(),
+                project_file: "project.json".into(),
+                title: "Studio3WorkbenchGate".into(),
+            },
+        ];
+        author
+            .run_script(&gpu, &author_actions, &dir.join("out_author"))
+            .unwrap();
+
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let actions = vec![
+            Studio2dAction::OpenProject,
+            Studio2dAction::CaptureWorkbench {
+                label: "wb_init".into(),
+                width: 1024,
+                height: 640,
+            },
+            // Drag selected Player node from center [512, 395] -> [614.4, 444]
+            Studio2dAction::WorkbenchDrag {
+                start_px: [512.0, 395.0],
+                end_px: [614.4, 444.0],
+                middle: false,
+            },
+            Studio2dAction::WorkbenchWheel { delta_y: 1.5 },
+            Studio2dAction::WorkbenchTool {
+                tool: StudioToolMode::PaintTile,
+                tile_id: Some(2),
+                gizmo: None,
+            },
+            Studio2dAction::WorkbenchClick {
+                px: [300.0, 300.0],
+                middle: false,
+            },
+            Studio2dAction::CaptureWorkbench {
+                label: "wb_edited".into(),
+                width: 1024,
+                height: 640,
+            },
+        ];
+        let rep = sess.run_script(&gpu, &actions, &dir.join("out")).unwrap();
+        assert_eq!(rep.workbench_captures.len(), 2);
+
+        let png1 = fs::read(&rep.workbench_captures[0]).unwrap();
+        let png2 = fs::read(&rep.workbench_captures[1]).unwrap();
+        assert_ne!(png1, png2, "edited workbench frame must visually differ");
+
+        let img1 = agp::assets::decode_png_bytes(&png1, &agp::renderer::capture::sha256_hex(&png1))
+            .unwrap();
+        assert_eq!((img1.width, img1.height), (1024, 640));
+
+        let mut chrome_colors = BTreeSet::new();
+        for y in 10..130usize {
+            for x in (10..980usize).step_by(4) {
+                let i = (y * 1024 + x) * 4;
+                chrome_colors.insert([img1.rgba[i], img1.rgba[i + 1], img1.rgba[i + 2]]);
+            }
+        }
+        assert!(
+            chrome_colors.len() >= 6,
+            "top chrome must render readable Iced widgets, got {} colors",
+            chrome_colors.len()
+        );
+
+        let mut canvas_colors = BTreeSet::new();
+        for y in 165..620usize {
+            for x in (10..1010usize).step_by(4) {
+                let i = (y * 1024 + x) * 4;
+                canvas_colors.insert([img1.rgba[i], img1.rgba[i + 1], img1.rgba[i + 2]]);
+            }
+        }
+        assert!(
+            canvas_colors.len() >= 4,
+            "bottom canvas must render live tilemap/grid/gizmo, got {} colors",
+            canvas_colors.len()
+        );
+
+        let player_id = sess.scene_editor.tree.find_by_path("Root/Player").unwrap();
+        let p = sess.scene_editor.tree.get(player_id).unwrap().local.position;
+        assert!(
+            p[0] > 5.5 && p[1] > 3.2,
+            "Player node must have moved via gizmo drag, got {p:?}"
+        );
+        assert!(sess.scene_editor.viewport_zoom > 1.1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

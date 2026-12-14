@@ -11,7 +11,9 @@ use agp::assets::{decode_png_bytes, ImageData};
 use agp::gameplay2d::WarpPortal;
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
-use agp::render2d::tilemap_v2::{DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2Camera, TileMapV2Renderer};
+use agp::render2d::tilemap_v2::{
+    DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2, TileMapV2Camera, TileMapV2Renderer,
+};
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative, AutoTileRule, PropValue, TerrainDef, TileSetAtlas};
 use agp::render2d::{AutoTileMode, GridLayout, GridProjection, LayerPass, TileCellV2, TileSetV2};
 use agp::renderer::{capture::{capture_png, sha256_hex}, target::OffscreenTarget, GpuDevice};
@@ -20,7 +22,7 @@ use iced_wgpu::core::{mouse, Size};
 use serde::{Deserialize, Serialize};
 
 use crate::tilemap_v2::CaptureRecord;
-use crate::window2d::{Game2dAction, PropDoc, Window2dSession};
+use crate::window2d::{Game2dAction, Game2dProjectDoc, PropDoc, Window2dSession};
 
 use super::ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimPipeline};
 use super::debug_profiler::{
@@ -30,9 +32,10 @@ use super::debug_profiler::{
 use super::packager::{ExportManifest, ExportPlatform, PckPackager};
 use super::scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d};
 use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
-use super::studio_ui::{Studio2dUi, StudioUiMsg, StudioUiTab};
+use super::studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab};
 use super::tilemap_editor::TileMapEditor;
 use super::tileset_editor::TileSetEditor;
+use super::workbench::Studio2dWorkbench;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -312,6 +315,43 @@ pub enum Studio2dAction {
     LoadScene2d {
         scene_file: String,
     },
+    OpenProject,
+    CaptureWorkbench {
+        label: String,
+        #[serde(default = "default_wb_w")]
+        width: u32,
+        #[serde(default = "default_wb_h")]
+        height: u32,
+    },
+    WorkbenchClick {
+        px: [f32; 2],
+        #[serde(default)]
+        middle: bool,
+    },
+    WorkbenchDrag {
+        start_px: [f32; 2],
+        end_px: [f32; 2],
+        #[serde(default)]
+        middle: bool,
+    },
+    WorkbenchWheel {
+        delta_y: f32,
+    },
+    WorkbenchTool {
+        tool: StudioToolMode,
+        #[serde(default)]
+        tile_id: Option<u32>,
+        #[serde(default)]
+        gizmo: Option<Gizmo2dMode>,
+    },
+}
+
+fn default_wb_w() -> u32 {
+    1024
+}
+
+fn default_wb_h() -> u32 {
+    640
 }
 
 fn default_ppu() -> f32 {
@@ -404,6 +444,8 @@ pub struct Studio2dReport {
     pub profiler_summary: FrameProfilerSummary,
     pub pck_exports: Vec<ExportManifest>,
     pub pck_verified_entries: usize,
+    #[serde(default)]
+    pub workbench_captures: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -482,7 +524,7 @@ impl Studio2dSession {
         issues
     }
 
-    fn sync_ui(&mut self) {
+    pub fn sync_ui(&mut self) {
         self.ui.layout = self.map_editor.map.projection().layout;
         self.ui.tile_count = self.ts_editor.tileset.tiles().len();
         self.ui.layer_count = self.map_editor.map.layers().len();
@@ -504,11 +546,259 @@ impl Studio2dSession {
         }
         let issues = self.collect_validation_issues();
         self.ui.validation_issues = issues.len();
-        self.ui.status_line = if issues.is_empty() {
-            "Valid".into()
-        } else {
-            issues.join("; ")
-        };
+        if !issues.is_empty() {
+            self.ui.status_line = issues.join("; ");
+        } else if self.ui.status_line == "Ready" {
+            self.ui.status_line = "Valid".into();
+        }
+    }
+
+    /// Loads `project.json` + referenced TileSetV2, TileMapV2, atlases, and Scene2D into the live workbench.
+    pub fn open_project(&mut self) -> Result<(), String> {
+        let proj_path = resolve_safe_relative(&self.work_dir, "project.json")?;
+        let bytes = fs::read(&proj_path)
+            .map_err(|e| format!("studio2d.open {}: {e}", proj_path.display()))?;
+        let doc: Game2dProjectDoc =
+            serde_json::from_slice(&bytes).map_err(|e| format!("studio2d.open format: {e}"))?;
+
+        let map = TileMapV2::load(&self.work_dir, &doc.tilemap)?;
+        let ts = map.tileset().clone();
+        self.atlas_images.clear();
+        for atlas in ts.atlases() {
+            let _ = self.load_atlas_image(&atlas.id, &atlas.path);
+        }
+        let proj = map.projection().clone();
+        let mut me = TileMapEditor::new(proj, ts.clone())?;
+        me.map = map;
+        me.spawn = doc.player.spawn;
+        me.props = doc.props.clone();
+        me.warps = doc.warps.clone();
+        self.ts_editor = TileSetEditor::new(ts);
+        self.map_editor = me;
+        self.camera = [
+            doc.camera.left,
+            doc.camera.top,
+            doc.camera.width,
+            doc.camera.height,
+        ];
+        self.player_atlas = doc.player.atlas.clone();
+        self.player_rect = doc.player.rect;
+        self.player_size = doc.player.size;
+
+        self.solid_rects_debug.clear();
+        for poly in self.map_editor.map.bake_physics_polygons() {
+            if let (Some(min_x), Some(max_x), Some(min_y), Some(max_y)) = (
+                poly.iter().map(|p| p[0]).reduce(f32::min),
+                poly.iter().map(|p| p[0]).reduce(f32::max),
+                poly.iter().map(|p| p[1]).reduce(f32::min),
+                poly.iter().map(|p| p[1]).reduce(f32::max),
+            ) {
+                self.solid_rects_debug.push([min_x, min_y, max_x, max_y]);
+            }
+        }
+
+        let mut loaded_scene = false;
+        if let Some(scene_rel) = &doc.scene2d {
+            if let Ok(sp) = resolve_safe_relative(&self.work_dir, scene_rel) {
+                if sp.is_file() {
+                    self.scene_editor.load_scene_json(&sp)?;
+                    loaded_scene = true;
+                }
+            }
+        }
+        if !loaded_scene {
+            let mut se = SceneEditor2d::new()?;
+            let player_id = se.add_node(
+                "Player",
+                None,
+                doc.player.spawn,
+                NodeKind2D::Sprite2D {
+                    atlas: doc.player.atlas.clone(),
+                    rect: doc.player.rect,
+                    size: doc.player.size,
+                    pivot: [0.5, 0.5],
+                    flip_h: false,
+                    flip_v: false,
+                },
+            )?;
+            for npc in &doc.npcs {
+                let _ = se.add_node(&npc.name, None, npc.pos, NodeKind2D::Node2D);
+            }
+            for prop in &doc.props {
+                let _ = se.add_node(
+                    &prop.id,
+                    None,
+                    prop.world_pos,
+                    NodeKind2D::Sprite2D {
+                        atlas: prop.atlas.clone(),
+                        rect: prop.rect,
+                        size: prop.size,
+                        pivot: prop.pivot,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                );
+            }
+            if let Some(lighting) = &doc.lighting {
+                for (i, l) in lighting.lights.iter().enumerate() {
+                    let _ = se.add_node(
+                        &format!("Light_{i}"),
+                        None,
+                        l.position,
+                        NodeKind2D::Node2D,
+                    );
+                }
+            }
+            se.selected = Some(player_id);
+            self.scene_editor = se;
+        }
+
+        if let Some(first_tile) = self.ts_editor.tileset.tiles().first() {
+            self.ui.selected_tile_id = first_tile.id;
+        }
+        self.ui.project_title = doc.title.clone();
+        self.ui.status_line = format!("Loaded {}", doc.title);
+        self.sync_ui();
+        Ok(())
+    }
+
+    /// Applies a declarative [`StudioUiMsg`] from headless code to UI state + side effects.
+    pub fn apply_ui_msg(&mut self, msg: StudioUiMsg) -> Result<(), String> {
+        use agp::host::iced_surface::SurfaceUi;
+        self.ui.update(msg.clone());
+        self.apply_ui_msg_side_effects(msg)
+    }
+
+    /// Executes side effects for a [`StudioUiMsg`] already applied by [`IcedSurface::frame`].
+    pub fn apply_ui_msg_side_effects(&mut self, msg: StudioUiMsg) -> Result<(), String> {
+        match msg {
+            StudioUiMsg::Undo => {
+                self.scene_editor.undo();
+                self.map_editor.undo();
+                self.ts_editor.undo();
+                self.ui.status_line = "Undo".into();
+            }
+            StudioUiMsg::Redo => {
+                self.scene_editor.redo();
+                self.map_editor.redo();
+                self.ts_editor.redo();
+                self.ui.status_line = "Redo".into();
+            }
+            StudioUiMsg::ZoomStep(dz) => {
+                self.scene_editor.viewport_zoom =
+                    (self.scene_editor.viewport_zoom + dz).clamp(0.25, 4.0);
+            }
+            StudioUiMsg::AddSceneNode => {
+                let idx = self.scene_editor.tree.live_count();
+                let pos = self.ui.cursor_world;
+                let name = format!("Node_{idx}");
+                self.scene_editor
+                    .add_node(&name, None, pos, NodeKind2D::Node2D)?;
+                self.ui.status_line = format!("Added {name}");
+            }
+            StudioUiMsg::ToggleLayout => {
+                let next = match self.map_editor.map.projection().layout {
+                    GridLayout::Square => GridProjection::isometric_diamond(1.0, 0.5),
+                    _ => GridProjection::square(1.0),
+                };
+                self.map_editor.map.set_projection(next)?;
+            }
+            StudioUiMsg::RunAutoBump => {
+                let tid = self.ui.selected_tile_id;
+                if let Some((atlas_id, img)) = self.atlas_images.iter().next() {
+                    let _ = atlas_id;
+                    let cfg = AutoBumpConfig::top_down_default();
+                    let _ = self.ts_editor.run_autobump(tid, img, &cfg);
+                    self.map_editor.sync_tileset(self.ts_editor.tileset.clone());
+                    self.ui.status_line = format!("AutoBump tile #{tid}");
+                }
+            }
+            StudioUiMsg::Save => {
+                let (ts_rel, map_rel, scene_rel) =
+                    if let Ok(proj_path) = resolve_safe_relative(&self.work_dir, "project.json") {
+                        if let Ok(bytes) = fs::read(&proj_path) {
+                            if let Ok(doc) = serde_json::from_slice::<Game2dProjectDoc>(&bytes) {
+                                let ts = self
+                                    .map_editor
+                                    .map
+                                    .tileset()
+                                    .atlases()
+                                    .first()
+                                    .map(|_| "tileset.json".to_string())
+                                    .unwrap_or_else(|| "tileset.json".into());
+                                (
+                                    ts,
+                                    doc.tilemap,
+                                    doc.scene2d.unwrap_or_else(|| "scene2d.json".into()),
+                                )
+                            } else {
+                                ("tileset.json".into(), "map.json".into(), "scene2d.json".into())
+                            }
+                        } else {
+                            ("tileset.json".into(), "map.json".into(), "scene2d.json".into())
+                        }
+                    } else {
+                        ("tileset.json".into(), "map.json".into(), "scene2d.json".into())
+                    };
+                let ts_path = resolve_safe_relative(&self.work_dir, &ts_rel)?;
+                let map_path = resolve_safe_relative(&self.work_dir, &map_rel)?;
+                let scene_path = resolve_safe_relative(&self.work_dir, &scene_rel)?;
+                self.ts_editor.tileset.save(&ts_path)?;
+                self.map_editor.map.save(&map_path, Some(&ts_rel))?;
+                self.scene_editor.save_scene_json(&scene_path)?;
+                self.ui.status_line = format!("Saved {map_rel} & {scene_rel}");
+            }
+            StudioUiMsg::ExportPck => {
+                let out_dir = resolve_safe_relative(&self.work_dir, "out")?;
+                fs::create_dir_all(&out_dir)
+                    .map_err(|e| format!("studio2d.export_pck mkdir: {e}"))?;
+                let pck_path = out_dir.join("game.pck");
+                let man_path = out_dir.join("game.manifest.json");
+                let manifest = PckPackager::pack_dir(
+                    &self.work_dir,
+                    &self.ui.project_title,
+                    ExportPlatform::DesktopWin64,
+                    "project.json",
+                    &pck_path,
+                    &man_path,
+                )?;
+                let verified = PckPackager::verify_pck(&pck_path, &man_path)?;
+                self.ui.last_pck_path = Some(pck_path.to_string_lossy().into_owned());
+                self.ui.status_line = format!(
+                    "Exported {} ({} files)",
+                    manifest.pck_sha256.get(..8).unwrap_or("pck"),
+                    verified
+                );
+            }
+            StudioUiMsg::PlayPreview => {
+                let exe_name = if cfg!(windows) {
+                    "age-2d-window.exe"
+                } else {
+                    "age-2d-window"
+                };
+                let bin = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join(exe_name)))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| PathBuf::from(exe_name));
+                match std::process::Command::new(&bin)
+                    .arg("--project")
+                    .arg(&self.work_dir)
+                    .arg("--window")
+                    .spawn()
+                {
+                    Ok(_) => {
+                        self.ui.status_line = format!("Launched {}", exe_name);
+                    }
+                    Err(e) => {
+                        self.ui.status_line = format!("Play failed ({}): {e}", bin.display());
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.sync_ui();
+        Ok(())
     }
 
     fn export_project_files(
@@ -593,9 +883,11 @@ impl Studio2dSession {
         let mut onion_skin_captures = Vec::new();
         let mut debug_overlay_captures = Vec::new();
         let mut pck_exports = Vec::new();
+        let mut workbench_captures = Vec::new();
         let mut pck_verified_entries = 0usize;
         let mut frame_counter = 0u64;
         let mut renderer: Option<TileMapV2Renderer> = None;
+        let mut workbench: Option<Studio2dWorkbench> = None;
 
         for action in actions {
             match action {
@@ -1125,6 +1417,67 @@ impl Studio2dSession {
                     let p = resolve_safe_relative(&self.work_dir, scene_file)?;
                     self.scene_editor.load_scene_json(&p)?;
                 }
+                Studio2dAction::OpenProject => {
+                    self.open_project()?;
+                    if let Some(wb) = workbench.as_mut() {
+                        wb.invalidate_atlases();
+                    }
+                }
+                Studio2dAction::CaptureWorkbench {
+                    label,
+                    width,
+                    height,
+                } => {
+                    if !is_safe_relative(&format!("{label}.png")) {
+                        return Err(format!("studio2d.workbench: unsafe label {label:?}"));
+                    }
+                    let wb = workbench.get_or_insert_with(Studio2dWorkbench::new);
+                    let png = wb.capture_png(gpu, self, *width, *height)?;
+                    let path = resolve_safe_relative(out_dir, &format!("{label}.png"))?;
+                    fs::write(&path, &png).map_err(|e| format!("write workbench png: {e}"))?;
+                    workbench_captures.push(path.to_string_lossy().into_owned());
+                }
+                Studio2dAction::WorkbenchClick { px, middle } => {
+                    let wb = workbench.get_or_insert_with(Studio2dWorkbench::new);
+                    wb.on_cursor_moved(self, px[0], px[1]);
+                    wb.on_mouse_button(self, !*middle, *middle, true);
+                    wb.on_mouse_button(self, !*middle, *middle, false);
+                }
+                Studio2dAction::WorkbenchDrag {
+                    start_px,
+                    end_px,
+                    middle,
+                } => {
+                    let wb = workbench.get_or_insert_with(Studio2dWorkbench::new);
+                    wb.on_cursor_moved(self, start_px[0], start_px[1]);
+                    wb.on_mouse_button(self, !*middle, *middle, true);
+                    let steps = 4u32;
+                    for s in 1..=steps {
+                        let t = s as f32 / steps as f32;
+                        let x = start_px[0] + (end_px[0] - start_px[0]) * t;
+                        let y = start_px[1] + (end_px[1] - start_px[1]) * t;
+                        wb.on_cursor_moved(self, x, y);
+                    }
+                    wb.on_mouse_button(self, !*middle, *middle, false);
+                }
+                Studio2dAction::WorkbenchWheel { delta_y } => {
+                    let wb = workbench.get_or_insert_with(Studio2dWorkbench::new);
+                    wb.on_mouse_wheel(self, *delta_y);
+                }
+                Studio2dAction::WorkbenchTool {
+                    tool,
+                    tile_id,
+                    gizmo,
+                } => {
+                    self.ui.tool = *tool;
+                    if let Some(tid) = tile_id {
+                        self.ui.selected_tile_id = *tid;
+                    }
+                    if let Some(g) = gizmo {
+                        self.scene_editor.set_gizmo_mode(*g);
+                    }
+                    self.sync_ui();
+                }
             }
         }
 
@@ -1168,6 +1521,7 @@ impl Studio2dSession {
             profiler_summary: self.profiler.summary(),
             pck_exports,
             pck_verified_entries,
+            workbench_captures,
         })
     }
 }
