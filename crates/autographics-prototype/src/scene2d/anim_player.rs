@@ -96,6 +96,14 @@ impl AnimationPlayer2D {
         self.clips.contains_key(name)
     }
 
+    pub fn clip(&self, name: &str) -> Option<&AnimTrackClip> {
+        self.clips.get(name)
+    }
+
+    pub fn clip_mut(&mut self, name: &str) -> Option<&mut AnimTrackClip> {
+        self.clips.get_mut(name)
+    }
+
     pub fn current_clip(&self) -> Option<&str> {
         self.current.as_deref()
     }

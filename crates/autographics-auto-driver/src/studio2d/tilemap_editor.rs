@@ -155,6 +155,7 @@ impl TileMapEditor {
                 flip_x: false,
                 tint: [1.0; 4],
                 terrain: Some((terrain_set, terrain_id)),
+                alternative_id: 0,
             },
         )?;
 
@@ -192,6 +193,7 @@ impl TileMapEditor {
                         flip_x: cell.flip_x,
                         tint: cell.tint,
                         terrain: Some((terrain_set, t_id)),
+                        alternative_id: cell.alternative_id,
                     },
                 )?;
                 updated += 1;

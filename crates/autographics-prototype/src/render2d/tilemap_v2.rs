@@ -7,7 +7,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::assets::{decode_png_bytes, ImageData};
+use crate::assets::{decode_png_bytes, AssetSource, DirAssetSource, ImageData};
+use crate::gameplay2d::NavPolygon2d;
 use crate::renderer::{
     capture::sha256_hex,
     sprite::{frame_uv, SpriteCmd, SpritePipeline, SpriteStore},
@@ -16,7 +17,7 @@ use crate::renderer::{
 
 use super::autotile::{dirty_neighborhood, solve_cell};
 use super::projection::GridProjection;
-use super::tileset::{resolve_safe_relative, PropValue, TileSetV2, MAX_TILESET_JSON_BYTES};
+use super::tileset::{PropValue, TileAlternative, TileSetV2, MAX_TILESET_JSON_BYTES};
 
 pub const V2_CHUNK_EDGE: i32 = 16;
 pub const TILEMAP_V2_SCHEMA: &str = "age.tilemap/2";
@@ -60,6 +61,8 @@ pub struct TileCellV2 {
     pub tint: [f32; 4],
     #[serde(default)]
     pub terrain: Option<(u16, u8)>,
+    #[serde(default)]
+    pub alternative_id: u16,
 }
 
 impl TileCellV2 {
@@ -69,6 +72,7 @@ impl TileCellV2 {
             flip_x: false,
             tint: [1.0, 1.0, 1.0, 1.0],
             terrain: None,
+            alternative_id: 0,
         }
     }
 }
@@ -151,6 +155,8 @@ struct TileMapPlacementDoc {
     tint: [f32; 4],
     #[serde(default)]
     terrain: Option<(u16, u8)>,
+    #[serde(default)]
+    alternative_id: u16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,21 +214,22 @@ impl TileMapV2 {
     }
 
     pub fn load(asset_root: &Path, rel_path: &str) -> Result<Self, String> {
-        let joined = resolve_safe_relative(asset_root, rel_path)?;
-        let meta = fs::metadata(&joined)
-            .map_err(|e| format!("tilemap_v2.io: {}: {e}", joined.display()))?;
-        if meta.len() as usize > MAX_TILESET_JSON_BYTES {
+        let src = DirAssetSource::new(asset_root);
+        Self::load_from_source(&src, rel_path)
+    }
+
+    pub fn load_from_source(source: &dyn AssetSource, rel_path: &str) -> Result<Self, String> {
+        let bytes = source.read_bytes(rel_path)?;
+        if bytes.len() > MAX_TILESET_JSON_BYTES {
             return Err(format!("tilemap_v2.budget: {} exceeds 4MiB", rel_path));
         }
-        let bytes = fs::read(&joined)
-            .map_err(|e| format!("tilemap_v2.io: {}: {e}", joined.display()))?;
         let doc: TileMapDoc =
             serde_json::from_slice(&bytes).map_err(|e| format!("tilemap_v2.format: {e}"))?;
         let ts_rel = doc
             .tileset
             .as_deref()
             .ok_or_else(|| "tilemap_v2.tileset: missing tileset path".to_string())?;
-        let tileset = TileSetV2::load(asset_root, ts_rel)?;
+        let tileset = TileSetV2::load_from_source(source, ts_rel)?;
         Self::from_doc(doc, tileset)
     }
 
@@ -262,6 +269,7 @@ impl TileMapV2 {
                         flip_x: c.flip_x,
                         tint: c.tint,
                         terrain: c.terrain,
+                        alternative_id: c.alternative_id,
                     },
                 )?;
             }
@@ -284,6 +292,7 @@ impl TileMapV2 {
                                 flip_x: cell.flip_x,
                                 tint: cell.tint,
                                 terrain: cell.terrain,
+                                alternative_id: cell.alternative_id,
                             });
                         }
                     }
@@ -368,7 +377,9 @@ impl TileMapV2 {
         if layer >= self.layers.len() {
             return Err(format!("tilemap_v2.layer: invalid layer index {layer}"));
         }
-        if self.tileset.tile(cell.tile_id).is_none() {
+        if self.tileset.tile(cell.tile_id).is_none()
+            && self.tileset.scene_tile(cell.tile_id).is_none()
+        {
             return Err(format!("tilemap_v2.tile: unknown tile_id {}", cell.tile_id));
         }
         let (chunk_coord, [lx, ly]) = v2_chunk_of([cx, cy]);
@@ -437,6 +448,7 @@ impl TileMapV2 {
                 flip_x: false,
                 tint: [1.0; 4],
                 terrain: Some((terrain_set_id, terrain_id)),
+                alternative_id: 0,
             },
         )?;
 
@@ -474,6 +486,7 @@ impl TileMapV2 {
                             flip_x: cur.flip_x,
                             tint: cur.tint,
                             terrain: Some((cell_set, cell_terrain)),
+                            alternative_id: cur.alternative_id,
                         },
                     )?;
                     updated.push([nx, ny]);
@@ -524,6 +537,170 @@ impl TileMapV2 {
                 self.dirty_chunks.insert((layer_idx, coord));
             }
         }
+    }
+
+    fn transform_local_poly(
+        pts: &[[f32; 2]],
+        alt: Option<&TileAlternative>,
+        world_tl: [f32; 2],
+        tile_w: f32,
+        tile_h: f32,
+    ) -> Vec<[f32; 2]> {
+        pts.iter()
+            .map(|&[mut u, mut v]| {
+                if let Some(a) = alt {
+                    if a.transpose {
+                        std::mem::swap(&mut u, &mut v);
+                    }
+                    if a.flip_h {
+                        u = 1.0 - u;
+                    }
+                    if a.flip_v {
+                        v = 1.0 - v;
+                    }
+                }
+                [world_tl[0] + u * tile_w, world_tl[1] + v * tile_h]
+            })
+            .collect()
+    }
+
+    fn for_each_visible_cell<F: FnMut(i32, i32, &TileLayerV2, TileCellV2)>(&self, mut f: F) {
+        for layer in &self.layers {
+            if !layer.visible {
+                continue;
+            }
+            for (&(chunk_x, chunk_y), chunk) in &layer.chunks {
+                for ly in 0..V2_CHUNK_EDGE {
+                    for lx in 0..V2_CHUNK_EDGE {
+                        if let Some(cell) = chunk.get(lx, ly) {
+                            f(
+                                chunk_x * V2_CHUNK_EDGE + lx,
+                                chunk_y * V2_CHUNK_EDGE + ly,
+                                layer,
+                                cell,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bakes authored local `[0..1, 0..1]` collision polygons from placed tiles (and `TileAlternative` overrides) into world coordinates.
+    pub fn bake_physics_polygons(&self) -> Vec<Vec<[f32; 2]>> {
+        let mut out = Vec::new();
+        let proj = &self.projection;
+        self.for_each_visible_cell(|cx, cy, layer, cell| {
+            let Some(def) = self.tileset.tile(cell.tile_id) else {
+                return;
+            };
+            let alt = (cell.alternative_id != 0)
+                .then(|| def.alternative(cell.alternative_id))
+                .flatten();
+            let src_polys = alt
+                .and_then(|a| a.physics_override.as_ref())
+                .unwrap_or(&def.physics_polygons);
+            if src_polys.is_empty() {
+                return;
+            }
+            let center = proj.cell_to_world(cx, cy, f32::from(layer.elevation));
+            let tl = [center[0] - proj.tile_w * 0.5, center[1] - proj.tile_h * 0.5];
+            for poly in src_polys {
+                if poly.len() >= 3 {
+                    out.push(Self::transform_local_poly(
+                        poly,
+                        alt,
+                        tl,
+                        proj.tile_w,
+                        proj.tile_h,
+                    ));
+                }
+            }
+        });
+        out
+    }
+
+    /// Bakes authored tile navigation polygons into [`NavPolygon2d`] world regions.
+    pub fn bake_nav_polygons(&self) -> Vec<NavPolygon2d> {
+        let mut out = Vec::new();
+        let proj = &self.projection;
+        self.for_each_visible_cell(|cx, cy, layer, cell| {
+            let Some(def) = self.tileset.tile(cell.tile_id) else {
+                return;
+            };
+            if def.nav_polygons.is_empty() {
+                return;
+            }
+            let alt = (cell.alternative_id != 0)
+                .then(|| def.alternative(cell.alternative_id))
+                .flatten();
+            let center = proj.cell_to_world(cx, cy, f32::from(layer.elevation));
+            let tl = [center[0] - proj.tile_w * 0.5, center[1] - proj.tile_h * 0.5];
+            for poly in &def.nav_polygons {
+                if poly.len() >= 3 {
+                    out.push(NavPolygon2d {
+                        vertices: Self::transform_local_poly(
+                            poly,
+                            alt,
+                            tl,
+                            proj.tile_w,
+                            proj.tile_h,
+                        ),
+                        holes: Vec::new(),
+                        navigation_layers: 1,
+                    });
+                }
+            }
+        });
+        out
+    }
+
+    /// Bakes authored light occluder polygons from placed tiles into world polygons.
+    pub fn bake_occluder_polygons(&self) -> Vec<Vec<[f32; 2]>> {
+        let mut out = Vec::new();
+        let proj = &self.projection;
+        self.for_each_visible_cell(|cx, cy, layer, cell| {
+            let Some(def) = self.tileset.tile(cell.tile_id) else {
+                return;
+            };
+            if def.occluder_polygons.is_empty() {
+                return;
+            }
+            let alt = (cell.alternative_id != 0)
+                .then(|| def.alternative(cell.alternative_id))
+                .flatten();
+            let center = proj.cell_to_world(cx, cy, f32::from(layer.elevation));
+            let tl = [center[0] - proj.tile_w * 0.5, center[1] - proj.tile_h * 0.5];
+            for poly in &def.occluder_polygons {
+                if poly.len() >= 3 {
+                    out.push(Self::transform_local_poly(
+                        poly,
+                        alt,
+                        tl,
+                        proj.tile_w,
+                        proj.tile_h,
+                    ));
+                }
+            }
+        });
+        out
+    }
+
+    /// Collects `(scene_path, world_pos)` instances placed from `ScenesCollectionSource`.
+    pub fn collect_scene_instances(&self) -> Vec<(String, [f32; 2])> {
+        let mut out = Vec::new();
+        let proj = &self.projection;
+        self.for_each_visible_cell(|cx, cy, layer, cell| {
+            let Some(sc) = self.tileset.scene_tile(cell.tile_id) else {
+                return;
+            };
+            let world = proj.cell_to_world(cx, cy, f32::from(layer.elevation));
+            out.push((
+                sc.scene_path.clone(),
+                [world[0] + sc.offset[0], world[1] + sc.offset[1]],
+            ));
+        });
+        out
     }
 }
 
@@ -620,10 +797,18 @@ impl TileMapV2Renderer {
         asset_root: &Path,
         tileset: &TileSetV2,
     ) -> Result<(), String> {
+        let src = DirAssetSource::new(asset_root);
+        self.register_tileset_atlases_from_source(gpu, &src, tileset)
+    }
+
+    pub fn register_tileset_atlases_from_source(
+        &mut self,
+        gpu: &GpuDevice,
+        source: &dyn AssetSource,
+        tileset: &TileSetV2,
+    ) -> Result<(), String> {
         for atlas in tileset.atlases() {
-            let path = resolve_safe_relative(asset_root, &atlas.path)?;
-            let bytes = fs::read(&path)
-                .map_err(|e| format!("read atlas {}: {e}", path.display()))?;
+            let bytes = source.read_bytes(&atlas.path)?;
             let sha = sha256_hex(&bytes);
             if let Some(expected) = &atlas.sha256 {
                 if &sha != expected {
@@ -691,7 +876,24 @@ impl TileMapV2Renderer {
                 let Some(&[aw, ah]) = self.atlas_sizes.get(atlas_id) else {
                     return Err(format!("tileset atlas {atlas_id:?} not registered on GPU"));
                 };
-                let uv = frame_uv(rect, aw, ah, cell.flip_x)?;
+                let alt = (cell.alternative_id != 0)
+                    .then(|| def.alternative(cell.alternative_id))
+                    .flatten();
+                let flip_h = cell.flip_x ^ alt.is_some_and(|a| a.flip_h);
+                let mut uv = frame_uv(rect, aw, ah, flip_h)?;
+                if alt.is_some_and(|a| a.flip_v) {
+                    uv = [uv[0], uv[3], uv[2], uv[1]];
+                }
+                let color = if let Some(a) = alt {
+                    [
+                        cell.tint[0] * a.modulate[0],
+                        cell.tint[1] * a.modulate[1],
+                        cell.tint[2] * a.modulate[2],
+                        cell.tint[3] * a.modulate[3],
+                    ]
+                } else {
+                    cell.tint
+                };
                 let size = def.size_world.unwrap_or([proj.tile_w, proj.tile_h]);
                 let elev = f32::from(layer.elevation) + f32::from(def.elevation);
                 let world = proj.cell_to_world(cx, cy, elev);
@@ -705,7 +907,7 @@ impl TileMapV2Renderer {
                         center,
                         size,
                         uv,
-                        color: cell.tint,
+                        color,
                         texture: atlas_id.to_string(),
                     },
                     foot_y,
@@ -866,6 +1068,7 @@ impl TileMapV2Renderer {
             if pass > LayerPass::YSort {
                 flush_ysort(&mut cmds, &mut y_sort_items);
             }
+            let mut layer_quads: Vec<SpriteCmd> = Vec::new();
             for (&coord, _) in &map.layers[layer_idx].chunks {
                 if coord.0 < cmin_x || coord.0 > cmax_x || coord.1 < cmin_y || coord.1 > cmax_y {
                     continue;
@@ -877,10 +1080,15 @@ impl TileMapV2Renderer {
                         }
                     } else {
                         for q in &cached.quads {
-                            cmds.push(q.cmd.clone());
+                            layer_quads.push(q.cmd.clone());
                         }
                     }
                 }
+            }
+            if pass != LayerPass::YSort && !layer_quads.is_empty() {
+                // Group quads within the layer by atlas id to minimize GPU bind-group switches across multi-atlas tilesets.
+                layer_quads.sort_by(|a, b| a.texture.cmp(&b.texture));
+                cmds.extend(layer_quads);
             }
         }
         flush_ysort(&mut cmds, &mut y_sort_items);
@@ -889,5 +1097,126 @@ impl TileMapV2Renderer {
         self.pipeline
             .render_with(gpu.device(), gpu.queue(), view, &cmds, &self.store)
             .map_err(|e| format!("tilemap_v2 render_with: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::vfs::{AGE_PCK_MAGIC, PckAssetSource};
+
+    #[test]
+    fn tileset_bakes_physics_nav_occluder_with_alternatives_and_scene_collection() {
+        let ts = TileSetV2::from_json_bytes(
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [
+                    {"id": "a", "path": "a.png", "width": 64, "height": 32},
+                    {"id": "b", "path": "b.png", "width": 64, "height": 32}
+                ],
+                "tiles": [{
+                    "id": 1,
+                    "name": "wall_edge",
+                    "atlas": "a",
+                    "rect": [0, 0, 32, 32],
+                    "physics_polygons": [[[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]],
+                    "nav_polygons": [[[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]]],
+                    "occluder_polygons": [[[0.0, 0.2], [0.4, 0.2], [0.4, 0.8], [0.0, 0.8]]],
+                    "alternatives": [{
+                        "id": 1,
+                        "flip_h": true,
+                        "modulate": [0.8, 0.9, 1.0, 1.0]
+                    }]
+                }],
+                "scene_collection": [{
+                    "id": 100,
+                    "name": "torch_stand",
+                    "scene_path": "prefabs/torch.scene2d.json",
+                    "offset": [0.25, -0.1]
+                }]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+
+        let tm = TileMapV2::from_json_bytes(
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 2.0, "tile_h": 2.0},
+                "layers": [{
+                    "name": "ground",
+                    "pass": "ground",
+                    "cells": [
+                        {"x": 1, "y": 1, "tile_id": 1, "alternative_id": 0},
+                        {"x": 2, "y": 1, "tile_id": 1, "alternative_id": 1},
+                        {"x": 3, "y": 2, "tile_id": 100}
+                    ]
+                }]
+            }))
+            .unwrap()
+            .as_slice(),
+            ts,
+        )
+        .unwrap();
+
+        let phys = tm.bake_physics_polygons();
+        assert_eq!(phys.len(), 2);
+        // Cell (2,1) flipped_h puts local x=[0..0.5] onto right half of tile [2..3] -> [4..6] world x: [5.0..6.0]
+        let flipped_xs: Vec<f32> = phys[1].iter().map(|p| p[0]).collect();
+        assert!(flipped_xs.iter().all(|&x| x >= 5.0 - 1e-4 && x <= 6.0 + 1e-4));
+
+        assert_eq!(tm.bake_nav_polygons().len(), 2);
+        assert_eq!(tm.bake_occluder_polygons().len(), 2);
+        let scenes = tm.collect_scene_instances();
+        assert_eq!(scenes.len(), 1);
+        assert_eq!(scenes[0].0, "prefabs/torch.scene2d.json");
+    }
+
+    #[test]
+    fn tilemap_v2_loads_from_pck_vfs_and_batches_multi_atlas() {
+        let ts_bytes = serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [
+                {"id": "a", "path": "a.png", "width": 32, "height": 32},
+                {"id": "b", "path": "b.png", "width": 32, "height": 32}
+            ],
+            "tiles": [
+                {"id": 1, "name": "t_a", "atlas": "a", "rect": [0, 0, 16, 16]},
+                {"id": 2, "name": "t_b", "atlas": "b", "rect": [0, 0, 16, 16]}
+            ]
+        }))
+        .unwrap();
+        let tm_bytes = serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "ts.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 0, "y": 0, "tile_id": 1}, {"x": 1, "y": 0, "tile_id": 2}]}]
+        }))
+        .unwrap();
+
+        let files: Vec<(&str, &[u8])> = vec![("tm.json", &tm_bytes), ("ts.json", &ts_bytes)];
+        let mut pck = Vec::from(*AGE_PCK_MAGIC);
+        pck.extend_from_slice(&(files.len() as u32).to_le_bytes());
+        let mut idx_sz = pck.len();
+        for (n, _) in &files {
+            idx_sz += 2 + n.len() + 16;
+        }
+        let mut cur = idx_sz as u64;
+        let mut payload = Vec::new();
+        for (n, b) in &files {
+            pck.extend_from_slice(&(n.len() as u16).to_le_bytes());
+            pck.extend_from_slice(n.as_bytes());
+            pck.extend_from_slice(&cur.to_le_bytes());
+            pck.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            payload.extend_from_slice(b);
+            cur += b.len() as u64;
+        }
+        pck.extend_from_slice(&payload);
+
+        let src = PckAssetSource::from_bytes(&pck).unwrap();
+        let map = TileMapV2::load_from_source(&src, "tm.json").unwrap();
+        assert_eq!(map.tileset().atlases().len(), 2);
+        assert_eq!(map.get_tile(0, 1, 0).unwrap().tile_id, 2);
     }
 }

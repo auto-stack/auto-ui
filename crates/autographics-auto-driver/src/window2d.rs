@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agp::assets::{decode_png_bytes, ImageData};
+use agp::assets::{decode_png_bytes, AssetSource, DirAssetSource, ImageData, PckAssetSource};
 use agp::audio::{
     measure_lpf_attenuation_db, measure_reverb_tail_rms, AudioBus, AudioEngine, AudioListener2d,
     AudioStreamPlayer2d, BusEffectPreset, SpatialStreamHandle,
@@ -393,6 +393,8 @@ pub struct Game2dProjectDoc {
     pub jiggle_chains: Vec<JiggleChain2d>,
     #[serde(default)]
     pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
+    #[serde(default)]
+    pub render_baked_tile_overlays: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -795,6 +797,12 @@ pub struct Game2dReport {
     pub dsp_reverb_tail_rms: f32,
     pub dsp_lpf_attenuation_db: f32,
     pub spatial_stream_tracks: Vec<(String, f32, f32)>,
+    pub vfs_source_kind: String,
+    pub vfs_entry_count: usize,
+    pub baked_physics_polys: usize,
+    pub baked_nav_polys: usize,
+    pub baked_occluder_polys: usize,
+    pub scene_tile_instances: usize,
 }
 
 struct DropRuntime {
@@ -932,13 +940,37 @@ pub struct Window2dSession {
     skinned_pipeline: Option<SkinnedMesh2dPipeline>,
     skinned_meshes_drawn: usize,
     visible_notifiers_on_screen: usize,
+    asset_source: Box<dyn AssetSource>,
+    pub baked_physics_polys: Vec<Vec<[f32; 2]>>,
+    pub baked_nav_polys: Vec<NavPolygon2d>,
+    pub baked_occluder_polys: Vec<Vec<[f32; 2]>>,
+    pub scene_tile_instances: Vec<(String, [f32; 2])>,
+    pub render_baked_tile_overlays: bool,
 }
 
 impl Window2dSession {
     pub fn load(project_dir: &Path) -> Result<Self, String> {
-        let project_path = project_dir.join("project.json");
-        let bytes = fs::read(&project_path)
-            .map_err(|e| format!("game2d.project: {}: {e}", project_path.display()))?;
+        Self::load_from_source(Box::new(DirAssetSource::new(project_dir)))
+    }
+
+    pub fn load_pck(pck_path: &Path) -> Result<Self, String> {
+        let pck = PckAssetSource::from_file(pck_path)?;
+        Self::load_from_source(Box::new(pck))
+    }
+
+    pub fn read_asset_bytes(&self, rel_path: &str) -> Result<Vec<u8>, String> {
+        self.asset_source.read_bytes(rel_path)
+    }
+
+    pub fn load_from_source(source: Box<dyn AssetSource>) -> Result<Self, String> {
+        let root_buf = source
+            .root_path()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let project_dir = root_buf.as_path();
+        let bytes = source
+            .read_bytes("project.json")
+            .map_err(|e| format!("game2d.project: {e}"))?;
         let doc: Game2dProjectDoc =
             serde_json::from_slice(&bytes).map_err(|e| format!("game2d.project: {e}"))?;
         if doc.schema != GAME2D_SCHEMA && doc.schema != GAME2D_V2_SCHEMA {
@@ -951,11 +983,17 @@ impl Window2dSession {
             return Err(format!("game2d.path: unsafe tilemap path {:?}", doc.tilemap));
         }
 
-        let map = TileMapV2::load(project_dir, &doc.tilemap)?;
+        let map = TileMapV2::load_from_source(source.as_ref(), &doc.tilemap)?;
+        let baked_physics_polys = map.bake_physics_polygons();
+        let baked_nav_polys = map.bake_nav_polygons();
+        let baked_occluder_polys = map.bake_occluder_polygons();
+        let scene_tile_instances = map.collect_scene_instances();
+
         let mut atlas_images: BTreeMap<String, ImageData> = BTreeMap::new();
         for atlas in map.tileset().atlases() {
-            let p = resolve_safe_relative(project_dir, &atlas.path)?;
-            let raw = fs::read(&p).map_err(|e| format!("game2d.atlas {}: {e}", p.display()))?;
+            let raw = source
+                .read_bytes(&atlas.path)
+                .map_err(|e| format!("game2d.atlas {}: {e}", atlas.path))?;
             let sha = sha256_hex(&raw);
             if let Some(exp) = &atlas.sha256 {
                 if &sha != exp {
@@ -1185,6 +1223,10 @@ impl Window2dSession {
             }
         }
 
+        for (idx, poly) in baked_occluder_polys.iter().enumerate() {
+            occluders.push(LightOccluder2D::polygon(format!("tile_occ_{idx}"), poly.clone()));
+        }
+
         let mut emitters = BTreeMap::new();
         for pd in &doc.particles {
             let preset = pd.preset.unwrap_or(ParticlePreset::Petals);
@@ -1243,20 +1285,48 @@ impl Window2dSession {
             if !is_safe_relative(scene_rel) {
                 return Err(format!("game2d.path: unsafe scene2d path {scene_rel:?}"));
             }
-            let scene_path = resolve_safe_relative(project_dir, scene_rel)?;
-            let scene_doc = SceneDoc2D::load_file(&scene_path)?;
-            let base_dir = scene_path.parent().unwrap_or(project_dir);
+            let scene_bytes = source.read_bytes(scene_rel)?;
+            let scene_doc = SceneDoc2D::from_json_bytes(&scene_bytes)?;
+            let scene_parent = Path::new(scene_rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("");
             scene_tree.load_scene_doc(
                 &scene_doc,
                 |prefab_rel| {
                     if !is_safe_relative(prefab_rel) {
                         return Err(format!("unsafe prefab path {prefab_rel:?}"));
                     }
-                    let pp = resolve_safe_relative(base_dir, prefab_rel)?;
-                    Prefab2D::load_file(&pp)
+                    let joined = if scene_parent.is_empty() || source.exists(prefab_rel) {
+                        prefab_rel.to_string()
+                    } else {
+                        format!("{scene_parent}/{prefab_rel}")
+                    };
+                    let pb = source.read_bytes(&joined)?;
+                    Prefab2D::from_json_bytes(&pb)
                 },
                 &mut signal_bus,
             )?;
+        }
+        for (idx, (sc_path, sc_pos)) in scene_tile_instances.iter().enumerate() {
+            if let Ok(pb) = source.read_bytes(sc_path) {
+                if let Ok(pf) = Prefab2D::from_json_bytes(&pb) {
+                    let _ = scene_tree.instantiate_prefab(
+                        &pf,
+                        Some(&format!("tile_scene_{idx}")),
+                        None,
+                        &[],
+                        &mut signal_bus,
+                    );
+                } else {
+                    let _ = scene_tree.spawn(
+                        format!("tile_scene_{idx}"),
+                        None,
+                        agp::scene2d::Transform2D::from_pos(sc_pos[0], sc_pos[1]),
+                        NodeKind2D::Node2D,
+                    );
+                }
+            }
         }
         let scene_owner = scene_tree.roots().first().copied().unwrap_or(NodeId::INVALID);
         let mut track_anim_player = AnimationPlayer2D::new(scene_owner);
@@ -1268,13 +1338,13 @@ impl Window2dSession {
             if !is_safe_relative(im_rel) {
                 return Err(format!("game2d.path: unsafe input_map path {im_rel:?}"));
             }
-            let im_path = resolve_safe_relative(project_dir, im_rel)?;
-            InputMapDoc::load_file(&im_path)?
+            let im_bytes = source.read_bytes(im_rel)?;
+            InputMapDoc::from_json_bytes(&im_bytes)?
         } else {
             InputMapDoc::default_rpg_and_platform()
         };
         let input_state = InputState2D::new(input_map_doc);
-        let hot_watcher = if doc.hot_reload {
+        let hot_watcher = if doc.hot_reload && source.root_path().is_some() {
             Some(HotReloadWatcher::with_project_root(project_dir))
         } else {
             None
@@ -1491,6 +1561,12 @@ impl Window2dSession {
             skinned_pipeline: None,
             skinned_meshes_drawn: 0,
             visible_notifiers_on_screen: 0,
+            asset_source: source,
+            baked_physics_polys,
+            baked_nav_polys,
+            baked_occluder_polys,
+            scene_tile_instances,
+            render_baked_tile_overlays: doc.render_baked_tile_overlays,
         })
     }
 
@@ -1500,14 +1576,18 @@ impl Window2dSession {
     }
 
     pub fn hot_reload(&mut self) -> Result<ReloadDelta, String> {
+        if self.asset_source.root_path().is_none() {
+            return Ok(ReloadDelta::default());
+        }
         let watcher = self
             .hot_watcher
             .get_or_insert_with(|| HotReloadWatcher::with_project_root(&self.root));
         let delta = watcher.poll()?;
         if let Some(im_rel) = &self.input_map_rel {
-            let im_path = resolve_safe_relative(&self.root, im_rel)?;
-            if let Ok(doc) = InputMapDoc::load_file(&im_path) {
-                self.input_state.reload_map(doc);
+            if let Ok(bytes) = self.asset_source.read_bytes(im_rel) {
+                if let Ok(doc) = InputMapDoc::from_json_bytes(&bytes) {
+                    self.input_state.reload_map(doc);
+                }
             }
         }
         if !delta.is_empty() {
@@ -1711,7 +1791,7 @@ impl Window2dSession {
         let ents = self.build_entities();
         let mut renderer = self.renderer.take().map(Ok).unwrap_or_else(|| {
             let mut r = TileMapV2Renderer::new(gpu, format, DEFAULT_TILEMAP_V2_CAPACITY)?;
-            r.register_tileset_atlases(gpu, &self.root, self.map.tileset())?;
+            r.register_tileset_atlases_from_source(gpu, self.asset_source.as_ref(), self.map.tileset())?;
             Ok::<TileMapV2Renderer, String>(r)
         })?;
         let before = renderer.rebuilt_chunks;
@@ -2406,6 +2486,45 @@ impl Window2dSession {
                 outline_color: [1.0, 0.82, 0.32, 0.98],
             });
         }
+        if self.render_baked_tile_overlays {
+            for poly in &self.baked_physics_polys {
+                draw_polys.push(Polygon2d {
+                    points: poly.clone(),
+                    fill_color: [0.95, 0.42, 0.18, 0.35],
+                    outline_width: 0.05,
+                    outline_color: [1.0, 0.65, 0.22, 0.95],
+                });
+            }
+            for np in &self.baked_nav_polys {
+                draw_polys.push(Polygon2d {
+                    points: np.vertices.clone(),
+                    fill_color: [0.16, 0.72, 0.78, 0.32],
+                    outline_width: 0.05,
+                    outline_color: [0.35, 0.95, 0.92, 0.95],
+                });
+            }
+            for poly in &self.baked_occluder_polys {
+                draw_polys.push(Polygon2d {
+                    points: poly.clone(),
+                    fill_color: [0.58, 0.24, 0.82, 0.38],
+                    outline_width: 0.05,
+                    outline_color: [0.85, 0.52, 1.0, 0.95],
+                });
+            }
+            for (_, pos) in &self.scene_tile_instances {
+                draw_polys.push(Polygon2d {
+                    points: vec![
+                        [pos[0], pos[1] - 0.28],
+                        [pos[0] + 0.28, pos[1]],
+                        [pos[0], pos[1] + 0.28],
+                        [pos[0] - 0.28, pos[1]],
+                    ],
+                    fill_color: [1.0, 0.86, 0.25, 0.85],
+                    outline_width: 0.05,
+                    outline_color: [1.0, 1.0, 1.0, 0.95],
+                });
+            }
+        }
         if self.queried_nav_map_path.len() >= 2 {
             draw_lines.push(Line2d {
                 points: self.queried_nav_map_path.clone(),
@@ -2944,8 +3063,8 @@ impl Window2dSession {
                     if !is_safe_relative(prefab) {
                         return Err(format!("game2d.prefab: unsafe path {prefab:?}"));
                     }
-                    let pp = resolve_safe_relative(&self.root, prefab)?;
-                    let pf = Prefab2D::load_file(&pp)?;
+                    let pb = self.asset_source.read_bytes(prefab)?;
+                    let pf = Prefab2D::from_json_bytes(&pb)?;
                     let pid = match parent {
                         None => None,
                         Some(ppath) => Some(
@@ -3548,6 +3667,12 @@ impl Window2dSession {
                 0.0
             },
             spatial_stream_tracks: self.spatial_stream_tracks.clone(),
+            vfs_source_kind: self.asset_source.source_kind().to_string(),
+            vfs_entry_count: self.asset_source.entry_count(),
+            baked_physics_polys: self.baked_physics_polys.len(),
+            baked_nav_polys: self.baked_nav_polys.len(),
+            baked_occluder_polys: self.baked_occluder_polys.len(),
+            scene_tile_instances: self.scene_tile_instances.len(),
         })
     }
 }
@@ -5185,5 +5310,135 @@ mod tests {
         assert_eq!(report.spatial_stream_tracks.len(), 1);
         assert!(report.spatial_stream_tracks[0].1 > 0.0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d15_pck_vfs_and_tileset_baking() {
+        use crate::studio2d::packager::{ExportPlatform, PckPackager};
+        let base = std::env::temp_dir().join(format!("age_w2d15_{}", std::process::id()));
+        let src_dir = base.join("src_proj");
+        let pck_dir = base.join("pck_only");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&pck_dir).unwrap();
+
+        let rgba_a = vec![75u8; 32 * 32 * 4];
+        let mut rgba_b = vec![200u8; 32 * 32 * 4];
+        for px in rgba_b.chunks_exact_mut(4) {
+            px[0] = 220;
+            px[1] = 170;
+            px[2] = 60;
+            px[3] = 255;
+        }
+        fs::write(src_dir.join("a.png"), agp::assets::encode_png_rgba(32, 32, &rgba_a).unwrap()).unwrap();
+        fs::write(src_dir.join("b.png"), agp::assets::encode_png_rgba(32, 32, &rgba_b).unwrap()).unwrap();
+        fs::write(
+            src_dir.join("torch.prefab.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.prefab2d/1",
+                "nodes": [{
+                    "name": "TorchLight",
+                    "transform": {"position": [0.0, 0.0], "rotation": 0.0, "scale": [1.0, 1.0]},
+                    "kind": "node2d"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("ts.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [
+                    {"id": "a", "path": "a.png", "width": 32, "height": 32},
+                    {"id": "b", "path": "b.png", "width": 32, "height": 32}
+                ],
+                "tiles": [{
+                    "id": 1,
+                    "name": "stone",
+                    "atlas": "a",
+                    "rect": [0, 0, 16, 16],
+                    "physics_polygons": [[[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]],
+                    "nav_polygons": [[[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]]],
+                    "occluder_polygons": [[[0.1, 0.1], [0.4, 0.1], [0.4, 0.9], [0.1, 0.9]]],
+                    "alternatives": [{"id": 1, "flip_h": true, "modulate": [0.9, 0.95, 1.0, 1.0]}]
+                }, {
+                    "id": 2,
+                    "name": "gold_trim",
+                    "atlas": "b",
+                    "rect": [0, 0, 16, 16]
+                }],
+                "scene_collection": [{
+                    "id": 100,
+                    "name": "torch",
+                    "scene_path": "torch.prefab.json",
+                    "offset": [0.0, 0.0]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "ts.json",
+                "layers": [{
+                    "name": "ground",
+                    "pass": "ground",
+                    "cells": [
+                        {"x": 2, "y": 2, "tile_id": 1, "alternative_id": 0},
+                        {"x": 4, "y": 2, "tile_id": 1, "alternative_id": 1},
+                        {"x": 6, "y": 2, "tile_id": 2},
+                        {"x": 5, "y": 4, "tile_id": 100}
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d15_pck_gate",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+                "tilemap": "map.json",
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [3.0, 3.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "render_baked_tile_overlays": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let pck_file = pck_dir.join("game.pck");
+        let man_file = pck_dir.join("manifest.json");
+        PckPackager::pack_dir(&src_dir, "w2d15_pck_gate", ExportPlatform::DesktopWin64, "project.json", &pck_file, &man_file).unwrap();
+        // Delete loose source files so only .pck remains on disk!
+        fs::remove_dir_all(&src_dir).unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load_pck(&pck_file).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[Game2dAction::Capture { label: "w2d15".into() }],
+                &pck_dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.vfs_source_kind, "pck");
+        assert!(report.vfs_entry_count >= 6);
+        assert_eq!(report.baked_physics_polys, 2);
+        assert_eq!(report.baked_nav_polys, 2);
+        assert_eq!(report.baked_occluder_polys, 2);
+        assert_eq!(report.scene_tile_instances, 1);
+
+        let png = fs::read(&report.captures[0].path).unwrap();
+        let dec = decode_png_bytes(&png, &report.captures[0].sha256).unwrap();
+        assert!(dec.rgba.chunks_exact(4).any(|p| p[0] > 40 || p[1] > 40));
+        let _ = fs::remove_dir_all(&base);
     }
 }

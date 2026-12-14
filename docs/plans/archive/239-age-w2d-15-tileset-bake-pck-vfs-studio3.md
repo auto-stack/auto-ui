@@ -3,7 +3,8 @@
 > **Owner**: `auto-ui` (`autographics-prototype`, `autographics-auto-driver`)  
 > **Phase / Design**: Phase 3 Wave 5 (`W2D-15`), governed by `D-2D-13` and Section 5 (`W2D-15`) in [age-2d-phase3-godot-deep-parity-design.md](../design/autographics/age-2d-phase3-godot-deep-parity-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d15` (`branch: plan-239-w2d15`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `COMPLETED`
+> **Verification**: `agp` lib **163/163** passed (0 warnings), `window2d` **14/14** passed (0 warnings in `window2d.rs`), `studio2d` **12/12** passed (0 warnings in `studio2d/*`), `--release` `age-2d-window.exe` & `age-2d-studio.exe` built cleanly and synced.
 
 ---
 
@@ -21,7 +22,7 @@
 
 ## 2. Acceptance Checklist
 
-- [ ] `agp` unit tests (`-- --test-threads=1`): all pass (`>= 163`), 0 warnings.
-- [ ] `window2d` & `studio2d` tests (`-- --test-threads=1`): all pass, 0 warnings in modified/new files.
-- [ ] `age-2d-window --release` & `age-2d-studio --release` built cleanly and synced.
-- [ ] Archived & merged `--no-ff` to `master`, worktree cleaned up.
+- [x] `agp` unit tests (`-- --test-threads=1`): all pass (`163/163`), 0 warnings.
+- [x] `window2d` & `studio2d` tests (`-- --test-threads=1`): all pass (`window2d 14/14`, `studio2d 12/12`), 0 warnings in modified/new files.
+- [x] `age-2d-window --release` & `age-2d-studio --release` built cleanly and synced.
+- [x] Archived & merged `--no-ff` to `master`, worktree cleaned up.

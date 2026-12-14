@@ -16,7 +16,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 struct CliArgs {
-    project: PathBuf,
+    project: Option<PathBuf>,
+    pck: Option<PathBuf>,
     script: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     report: Option<PathBuf>,
@@ -26,6 +27,7 @@ struct CliArgs {
 fn parse_args() -> Result<CliArgs, String> {
     let mut args = env::args().skip(1);
     let mut project = None;
+    let mut pck = None;
     let mut script = None;
     let mut out_dir = None;
     let mut report = None;
@@ -34,6 +36,7 @@ fn parse_args() -> Result<CliArgs, String> {
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--project" => project = Some(PathBuf::from(args.next().ok_or("missing --project")?)),
+            "--pck" => pck = Some(PathBuf::from(args.next().ok_or("missing --pck")?)),
             "--script" => script = Some(PathBuf::from(args.next().ok_or("missing --script")?)),
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().ok_or("missing --out-dir")?)),
             "--report" => report = Some(PathBuf::from(args.next().ok_or("missing --report")?)),
@@ -42,8 +45,16 @@ fn parse_args() -> Result<CliArgs, String> {
         }
     }
 
+    if project.is_none() && pck.is_none() {
+        return Err("missing --project <dir> or --pck <file.pck>".into());
+    }
+    if project.is_some() && pck.is_some() {
+        return Err("cannot pass both --project and --pck".into());
+    }
+
     Ok(CliArgs {
-        project: project.ok_or("missing --project <dir>")?,
+        project,
+        pck,
         script,
         out_dir,
         report,
@@ -52,23 +63,37 @@ fn parse_args() -> Result<CliArgs, String> {
 }
 
 fn run_headless(args: &CliArgs) -> Result<(), String> {
-    let mut session = Window2dSession::load(&args.project)?;
-    let script_path = args.script.clone().or_else(|| {
-        let p = args.project.join("actions.json");
-        p.is_file().then_some(p)
-    });
-    let actions: Vec<Game2dAction> = if let Some(path) = script_path {
-        let bytes = fs::read(&path).map_err(|e| format!("read script {}: {e}", path.display()))?;
+    let mut session = if let Some(pck_path) = &args.pck {
+        Window2dSession::load_pck(pck_path)?
+    } else if let Some(proj_dir) = &args.project {
+        Window2dSession::load(proj_dir)?
+    } else {
+        return Err("missing --project or --pck".into());
+    };
+
+    let actions: Vec<Game2dAction> = if let Some(path) = &args.script {
+        let bytes = fs::read(path).map_err(|e| format!("read script {}: {e}", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse script: {e}"))?
+    } else if let Ok(bytes) = session.read_asset_bytes("actions.json") {
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse pck/project actions.json: {e}"))?
     } else {
         vec![Game2dAction::Capture {
             label: "frame".into(),
         }]
     };
-    let out_dir = args
-        .out_dir
-        .clone()
-        .unwrap_or_else(|| args.project.join("out"));
+    let out_dir = args.out_dir.clone().unwrap_or_else(|| {
+        if let Some(proj) = &args.project {
+            proj.join("out")
+        } else if let Some(pck) = &args.pck {
+            pck.parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("out")
+        } else {
+            PathBuf::from("out")
+        }
+    });
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("create out_dir {}: {e}", out_dir.display()))?;
     let gpu = GpuDevice::new().map_err(|e| format!("GpuDevice: {e}"))?;
     let report = session.run_script(&gpu, &actions, &out_dir)?;
     let report_json =
@@ -77,6 +102,10 @@ fn run_headless(args: &CliArgs) -> Result<(), String> {
         .report
         .clone()
         .unwrap_or_else(|| out_dir.join("report.json"));
+    if let Some(parent) = report_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create report dir {}: {e}", parent.display()))?;
+    }
     fs::write(&report_path, &report_json)
         .map_err(|e| format!("write report {}: {e}", report_path.display()))?;
     println!("{report_json}");
@@ -182,7 +211,13 @@ fn main() {
         }
     };
     if args.window {
-        let session = Window2dSession::load(&args.project).expect("load game2d project");
+        let session = if let Some(pck) = &args.pck {
+            Window2dSession::load_pck(pck).expect("load game2d pck")
+        } else if let Some(proj) = &args.project {
+            Window2dSession::load(proj).expect("load game2d project")
+        } else {
+            unreachable!();
+        };
         let event_loop = EventLoop::new().expect("EventLoop");
         let mut app = Window2dApp {
             session,

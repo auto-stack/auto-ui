@@ -8,6 +8,8 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
+use crate::assets::{AssetSource, DirAssetSource};
+
 pub const TILESET_V2_SCHEMA: &str = "age.tileset/2";
 pub const MAX_TILESET_ATLAS_EDGE: u32 = 2048;
 pub const MAX_TILESET_JSON_BYTES: usize = 4 * 1024 * 1024;
@@ -94,6 +96,38 @@ fn default_anchor() -> [f32; 2] {
     [0.5, 0.5]
 }
 
+fn default_white4() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+
+/// Alternate transform/tint/collision variant sharing a base tile's atlas rect (`W2D-15`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TileAlternative {
+    pub id: u16,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub transpose: bool,
+    #[serde(default = "default_white4")]
+    pub modulate: [f32; 4],
+    #[serde(default)]
+    pub physics_override: Option<Vec<Vec<[f32; 2]>>>,
+}
+
+/// Scene-tile entry inside `ScenesCollectionSource` (`W2D-15`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SceneTileDef {
+    pub id: u32,
+    pub name: String,
+    pub scene_path: String,
+    #[serde(default)]
+    pub offset: [f32; 2],
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TileDef {
@@ -123,6 +157,14 @@ pub struct TileDef {
     pub y_sort_origin: f32,
     #[serde(default)]
     pub props: BTreeMap<String, PropValue>,
+    #[serde(default)]
+    pub physics_polygons: Vec<Vec<[f32; 2]>>,
+    #[serde(default)]
+    pub nav_polygons: Vec<Vec<[f32; 2]>>,
+    #[serde(default)]
+    pub occluder_polygons: Vec<Vec<[f32; 2]>>,
+    #[serde(default)]
+    pub alternatives: Vec<TileAlternative>,
 }
 
 impl TileDef {
@@ -148,7 +190,15 @@ impl TileDef {
             elevation: 0,
             y_sort_origin: 0.0,
             props: BTreeMap::new(),
+            physics_polygons: Vec::new(),
+            nav_polygons: Vec::new(),
+            occluder_polygons: Vec::new(),
+            alternatives: Vec::new(),
         }
+    }
+
+    pub fn alternative(&self, alt_id: u16) -> Option<&TileAlternative> {
+        self.alternatives.iter().find(|a| a.id == alt_id)
     }
 }
 
@@ -162,6 +212,8 @@ struct TileSetDoc {
     tiles: Vec<TileDef>,
     #[serde(default)]
     terrain_sets: Vec<TerrainSetDef>,
+    #[serde(default)]
+    scene_collection: Vec<SceneTileDef>,
 }
 
 /// Validated TileSet v2 catalog shared across runtime, AutoTile solver, and editor.
@@ -175,21 +227,24 @@ pub struct TileSetV2 {
     tile_by_name: BTreeMap<String, u32>,
     terrain_sets: Vec<TerrainSetDef>,
     terrain_by_id: BTreeMap<u16, usize>,
+    scene_collection: Vec<SceneTileDef>,
+    scene_by_id: BTreeMap<u32, usize>,
 }
 
 impl TileSetV2 {
     pub fn load(asset_root: &Path, rel_path: &str) -> Result<Self, String> {
-        let joined = resolve_safe_relative(asset_root, rel_path)?;
-        let meta = fs::metadata(&joined)
-            .map_err(|e| format!("tileset.io: {}: {e}", joined.display()))?;
-        if meta.len() as usize > MAX_TILESET_JSON_BYTES {
+        let src = DirAssetSource::new(asset_root);
+        Self::load_from_source(&src, rel_path)
+    }
+
+    pub fn load_from_source(source: &dyn AssetSource, rel_path: &str) -> Result<Self, String> {
+        let bytes = source.read_bytes(rel_path)?;
+        if bytes.len() > MAX_TILESET_JSON_BYTES {
             return Err(format!(
                 "tileset.budget: {} exceeds {} bytes",
                 rel_path, MAX_TILESET_JSON_BYTES
             ));
         }
-        let bytes = fs::read(&joined)
-            .map_err(|e| format!("tileset.io: {}: {e}", joined.display()))?;
         Self::from_json_bytes(&bytes)
     }
 
@@ -344,6 +399,16 @@ impl TileSetV2 {
             }
         }
 
+        let mut scene_by_id = BTreeMap::new();
+        for (idx, sc) in doc.scene_collection.iter().enumerate() {
+            if !is_safe_relative(&sc.scene_path) {
+                return Err(format!("tileset.scene-path: unsafe path {:?}", sc.scene_path));
+            }
+            if tile_by_id.contains_key(&sc.id) || scene_by_id.insert(sc.id, idx).is_some() {
+                return Err(format!("tileset.scene-duplicate: id {}", sc.id));
+            }
+        }
+
         Ok(Self {
             tile_px: doc.tile_px,
             atlases: doc.atlases,
@@ -353,6 +418,8 @@ impl TileSetV2 {
             tile_by_name,
             terrain_sets: doc.terrain_sets,
             terrain_by_id,
+            scene_collection: doc.scene_collection,
+            scene_by_id,
         })
     }
 
@@ -366,6 +433,8 @@ impl TileSetV2 {
             tile_by_name: BTreeMap::new(),
             terrain_sets: Vec::new(),
             terrain_by_id: BTreeMap::new(),
+            scene_collection: Vec::new(),
+            scene_by_id: BTreeMap::new(),
         }
     }
 
@@ -437,6 +506,7 @@ impl TileSetV2 {
             atlases: self.atlases.clone(),
             tiles: self.tiles.clone(),
             terrain_sets: self.terrain_sets.clone(),
+            scene_collection: self.scene_collection.clone(),
         };
         serde_json::to_string_pretty(&doc).map_err(|e| format!("tileset.serialize: {e}"))
     }
@@ -459,6 +529,16 @@ impl TileSetV2 {
 
     pub fn terrain_sets(&self) -> &[TerrainSetDef] {
         &self.terrain_sets
+    }
+
+    pub fn scene_collection(&self) -> &[SceneTileDef] {
+        &self.scene_collection
+    }
+
+    pub fn scene_tile(&self, id: u32) -> Option<&SceneTileDef> {
+        self.scene_by_id
+            .get(&id)
+            .map(|&idx| &self.scene_collection[idx])
     }
 
     pub fn tile(&self, id: u32) -> Option<&TileDef> {

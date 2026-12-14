@@ -74,6 +74,6 @@ pub use tilemap_v2::{
     TileMapV2Renderer,
 };
 pub use tileset::{
-    AutoTileMode, AutoTileRule, PropValue, TerrainDef, TerrainSetDef, TileDef, TileSetAtlas,
-    TileSetV2,
+    AutoTileMode, AutoTileRule, PropValue, SceneTileDef, TerrainDef, TerrainSetDef,
+    TileAlternative, TileDef, TileSetAtlas, TileSetV2,
 };
