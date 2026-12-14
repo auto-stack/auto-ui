@@ -1,0 +1,728 @@
+//! Serialization schemas for `Window2dSession` (`age.game2d/1` & `age.game2d/2`).
+
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+pub const GAME2D_SCHEMA: &str = "age.game2d/1";
+pub const GAME2D_V2_SCHEMA: &str = "age.game2d/2";
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerDoc {
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub spawn: [f32; 2],
+    pub size: [f32; 2],
+    pub radius: f32,
+    pub speed: f32,
+    pub jump_impulse: f32,
+    #[serde(default)]
+    pub shadow_atlas: Option<String>,
+    #[serde(default)]
+    pub shadow_rect: Option<[u32; 4]>,
+}
+
+fn default_pivot_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+
+fn default_white3() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_white4_arr() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SkinnedMeshVertexDoc {
+    pub rest_pos: [f32; 2],
+    #[serde(default)]
+    pub uv: [f32; 2],
+    #[serde(default = "default_white4_arr")]
+    pub color: [f32; 4],
+    pub bone_indices: [usize; 2],
+    pub weights: [f32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SkinnedMesh2dDoc {
+    pub id: String,
+    pub skeleton_id: String,
+    #[serde(default)]
+    pub atlas: Option<String>,
+    pub vertices: Vec<SkinnedMeshVertexDoc>,
+    pub indices: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropDoc {
+    pub id: String,
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub world_pos: [f32; 2],
+    pub size: [f32; 2],
+    pub foot_y: f32,
+    #[serde(default)]
+    pub autobump: Option<String>,
+    #[serde(default)]
+    pub foot_ratio: Option<f32>,
+    #[serde(default)]
+    pub collider_height: Option<f32>,
+    #[serde(default)]
+    pub effect: Option<SpriteEffect>,
+    #[serde(default)]
+    pub blend_mode: SpriteBlendMode,
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default = "default_pivot_center")]
+    pub pivot: [f32; 2],
+    #[serde(default)]
+    pub normal_atlas: Option<String>,
+    #[serde(default)]
+    pub specular_atlas: Option<String>,
+    #[serde(default)]
+    pub auto_normal_strength: Option<f32>,
+    #[serde(default)]
+    pub specular_strength: Option<f32>,
+    #[serde(default)]
+    pub shininess: Option<f32>,
+    #[serde(default)]
+    pub occluder_box: Option<[f32; 4]>,
+    #[serde(default)]
+    pub custom_material: Option<CanvasMaterialSource>,
+    #[serde(default)]
+    pub material_params: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerDoc {
+    pub id: String,
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    #[serde(default)]
+    pub base_elevation: f32,
+    #[serde(default)]
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DropDoc {
+    pub id: String,
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub world_pos: [f32; 2],
+    pub size: [f32; 2],
+    #[serde(default)]
+    pub initial_vz: f32,
+    #[serde(default = "default_restitution")]
+    pub restitution: f32,
+}
+
+fn default_restitution() -> f32 {
+    0.55
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraFxDoc {
+    #[serde(default)]
+    pub deadzone: [f32; 2],
+    #[serde(default)]
+    pub smooth_speed: Option<f32>,
+    #[serde(default)]
+    pub bounds: Option<[f32; 4]>,
+    #[serde(default)]
+    pub pixels_per_unit: Option<f32>,
+    #[serde(default)]
+    pub integer_zoom: bool,
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub max_shake_offset: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightingDoc {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub time_of_day: Option<f32>,
+    #[serde(default)]
+    pub ambient: Option<[f32; 3]>,
+    #[serde(default)]
+    pub lights: Vec<PointLight2d>,
+    #[serde(default)]
+    pub occluders: Vec<LightOccluder2D>,
+    #[serde(default)]
+    pub day_night_curve: Option<DayNightCurve2D>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleDoc {
+    pub id: String,
+    #[serde(default)]
+    pub preset: Option<ParticlePreset>,
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub origin: [f32; 2],
+    #[serde(default)]
+    pub box_extents: Option<[f32; 2]>,
+    #[serde(default)]
+    pub rate: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub initial_burst: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Game2dProjectDoc {
+    pub schema: String,
+    pub title: String,
+    pub tilemap: String,
+    pub camera: CameraDoc,
+    #[serde(default)]
+    pub viewport: Option<[u32; 2]>,
+    pub player: PlayerDoc,
+    #[serde(default)]
+    pub props: Vec<PropDoc>,
+    #[serde(default)]
+    pub triggers: Vec<TriggerDoc>,
+    #[serde(default)]
+    pub drops: Vec<DropDoc>,
+    #[serde(default)]
+    pub camera_fx: Option<CameraFxDoc>,
+    #[serde(default)]
+    pub lighting: Option<LightingDoc>,
+    #[serde(default)]
+    pub particles: Vec<ParticleDoc>,
+    #[serde(default)]
+    pub anim_clips: BTreeMap<String, AnimClipDef>,
+    #[serde(default)]
+    pub paper_doll: Option<PaperDollRig>,
+    #[serde(default)]
+    pub nav_enabled: bool,
+    #[serde(default)]
+    pub initial_map: Option<String>,
+    #[serde(default)]
+    pub items: Vec<ItemDef>,
+    #[serde(default)]
+    pub recipes: Vec<CraftRecipe>,
+    #[serde(default)]
+    pub initial_inventory: Vec<ItemStack>,
+    #[serde(default)]
+    pub initial_gold: u64,
+    #[serde(default)]
+    pub warps: Vec<WarpPortal>,
+    #[serde(default)]
+    pub npcs: Vec<NpcAgent>,
+    #[serde(default)]
+    pub dialogues: BTreeMap<String, DialogueTree>,
+    #[serde(default)]
+    pub clock_start: Option<WorldClock>,
+    #[serde(default)]
+    pub machines: Vec<MachineInstance>,
+    #[serde(default)]
+    pub scene2d: Option<String>,
+    #[serde(default)]
+    pub track_anims: BTreeMap<String, AnimTrackClip>,
+    #[serde(default)]
+    pub input_map: Option<String>,
+    #[serde(default)]
+    pub hot_reload: bool,
+    #[serde(default)]
+    pub parallax: Vec<ParallaxLayer2d>,
+    #[serde(default)]
+    pub lines: Vec<Line2d>,
+    #[serde(default)]
+    pub polygons: Vec<Polygon2d>,
+    #[serde(default)]
+    pub nine_patches: Vec<NinePatchRect>,
+    #[serde(default)]
+    pub postfx: Option<PostFx2dConfig>,
+    #[serde(default)]
+    pub gpu_particles: Vec<GpuParticles2dConfig>,
+    #[serde(default)]
+    pub platformer: Option<PlatformerConfig>,
+    #[serde(default)]
+    pub solid_boxes: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub one_way_platforms: Vec<OneWayPlatform2d>,
+    #[serde(default)]
+    pub slopes: Vec<SlopeSurface2d>,
+    #[serde(default)]
+    pub moving_platforms: Vec<MovingPlatform2d>,
+    #[serde(default)]
+    pub audio_emitters: Vec<AudioStreamPlayer2d>,
+    #[serde(default)]
+    pub skeletons: Vec<Skeleton2d>,
+    #[serde(default)]
+    pub nav_region: Option<NavPolygon2d>,
+    #[serde(default)]
+    pub nav_regions: Vec<NavPolygon2d>,
+    #[serde(default)]
+    pub nav_links: Vec<NavigationLink2D>,
+    #[serde(default)]
+    pub nav_obstacles: Vec<NavigationObstacle2D>,
+    #[serde(default)]
+    pub rvo_crowd: Option<RvoCrowd2d>,
+    #[serde(default)]
+    pub dsp_bus_preset: Option<String>,
+    #[serde(default)]
+    pub continuous_audio: Vec<AudioStreamPlayer2d>,
+    #[serde(default)]
+    pub i18n: Option<I18nTable>,
+    #[serde(default)]
+    pub rich_text_key: Option<String>,
+    #[serde(default)]
+    pub character_body: Option<CharacterBody2dConfig>,
+    #[serde(default)]
+    pub physics_areas: Vec<PhysicsArea2dSpec>,
+    #[serde(default)]
+    pub physics_bodies: Vec<BodySpec2d>,
+    #[serde(default)]
+    pub physics_joints: Vec<Joint2dSceneSpec>,
+    #[serde(default)]
+    pub canvas_layers: Vec<CanvasLayer2d>,
+    #[serde(default)]
+    pub canvas_group: Option<CanvasGroup2dConfig>,
+    #[serde(default)]
+    pub canvas_group_props: Vec<PropDoc>,
+    #[serde(default)]
+    pub refraction_props: Vec<PropDoc>,
+    #[serde(default)]
+    pub directional_lights: Vec<DirectionalLight2D>,
+    #[serde(default)]
+    pub multimesh_instances: Vec<MultiMesh2dInstance>,
+    #[serde(default)]
+    pub multimesh_wind: [f32; 2],
+    #[serde(default)]
+    pub gpu_sdf_enabled: bool,
+    #[serde(default)]
+    pub anim_tree: Option<AnimationTree2D>,
+    #[serde(default)]
+    pub paths: Vec<Path2D>,
+    #[serde(default)]
+    pub path_followers: Vec<PathFollow2D>,
+    #[serde(default)]
+    pub jiggle_chains: Vec<JiggleChain2d>,
+    #[serde(default)]
+    pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
+    #[serde(default)]
+    pub render_baked_tile_overlays: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Joint2dSceneSpec {
+    pub body_a_index: usize,
+    pub body_b_index: usize,
+    pub spec: Joint2dSpec,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Game2dAction {
+    Move {
+        dx: f32,
+        dy: f32,
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    Jump {
+        #[serde(default)]
+        impulse: Option<f32>,
+    },
+    Step {
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    Raycast {
+        origin: [f32; 2],
+        dir: [f32; 2],
+        max_toi: f32,
+    },
+    SetTimeOfDay {
+        t: f32,
+    },
+    SetDayNightCurveTime {
+        t: f32,
+    },
+    SetLightPos {
+        index: usize,
+        pos: [f32; 2],
+    },
+    SetShadowFilter {
+        index: usize,
+        filter: ShadowFilter2D,
+        #[serde(default)]
+        smooth: Option<f32>,
+    },
+    TriggerAnim {
+        state: String,
+        #[serde(default)]
+        return_state: Option<String>,
+    },
+    AddTrauma {
+        amount: f32,
+    },
+    BurstParticle {
+        id: String,
+        count: usize,
+    },
+    SetPaperDollTint {
+        slot: PaperDollSlot,
+        color: [f32; 4],
+    },
+    SetPlayerHitFlash {
+        amount: f32,
+        #[serde(default = "default_white3")]
+        color: [f32; 3],
+    },
+    AdvanceClock {
+        minutes: u32,
+    },
+    StepNpcs {
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    PickupItem {
+        item_id: String,
+        count: u32,
+        #[serde(default)]
+        quality: ItemQuality,
+    },
+    Craft {
+        recipe_id: String,
+    },
+    ShipItem {
+        item_id: String,
+        count: u32,
+    },
+    SortInventory,
+    StartMachine {
+        id: String,
+        output_id: String,
+        output_count: u32,
+        duration_minutes: u32,
+    },
+    CollectMachine {
+        id: String,
+    },
+    SleepAndSave {
+        save_file: String,
+        #[serde(default)]
+        weather_seed: u64,
+    },
+    VerifySave {
+        save_file: String,
+    },
+    StartDialogue {
+        npc_id: String,
+    },
+    ChooseDialogue {
+        choice: usize,
+    },
+    CheckWarp,
+    InstantiatePrefab {
+        prefab: String,
+        name: String,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        overrides: Vec<NodeOverride>,
+    },
+    TweenNode {
+        target: String,
+        prop: TweenProp,
+        #[serde(default)]
+        from: Option<TweenValue>,
+        to: TweenValue,
+        duration: f32,
+        #[serde(default)]
+        trans: TransitionType,
+        #[serde(default)]
+        ease: EaseType,
+    },
+    PlayTrackAnim {
+        name: String,
+        #[serde(default)]
+        backwards: bool,
+    },
+    EmitSignal {
+        source: String,
+        signal: String,
+        #[serde(default)]
+        payload: SignalPayload,
+    },
+    InjectInput {
+        #[serde(default)]
+        keys_down: Vec<String>,
+        #[serde(default)]
+        keys_up: Vec<String>,
+        #[serde(default)]
+        wheel_dir: i8,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    InjectGamepad {
+        snapshot: GamepadSnapshot,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    TriggerHotReload,
+    SetPostFx {
+        config: PostFx2dConfig,
+    },
+    SetPropMaterialParams {
+        prop_id: String,
+        params: [[f32; 4]; 4],
+    },
+    PushTrailPoint {
+        pos: [f32; 2],
+    },
+    MoveCamera {
+        dx: f32,
+        dy: f32,
+    },
+    StepPlatformer {
+        ix: f32,
+        #[serde(default)]
+        jump: bool,
+        #[serde(default)]
+        drop_through: bool,
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    TriggerSpatialAudio {
+        emitter_id: String,
+    },
+    StepSkeletonIk {
+        skeleton_id: String,
+        upper_idx: usize,
+        lower_idx: usize,
+        target: [f32; 2],
+        #[serde(default = "default_bend_sign")]
+        bend_sign: f32,
+    },
+    StepSkeletonFabrik {
+        skeleton_id: String,
+        chain: Vec<usize>,
+        target: [f32; 2],
+        #[serde(default = "default_fabrik_iters")]
+        max_iters: usize,
+    },
+    StepNavCrowd {
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    AdvanceRichText {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        #[serde(default)]
+        skip: bool,
+    },
+    SetLocale {
+        locale: String,
+        #[serde(default)]
+        text_key: Option<String>,
+    },
+    StepCharacterBody {
+        #[serde(default)]
+        move_x: f32,
+        #[serde(default)]
+        move_y: f32,
+        #[serde(default)]
+        jump: bool,
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    ClickRichText {
+        screen_x: f32,
+        screen_y: f32,
+    },
+    SetCanvasGroupAlpha {
+        alpha: f32,
+    },
+    SetDirectionalLight {
+        index: usize,
+        #[serde(default)]
+        direction: Option<[f32; 2]>,
+        #[serde(default)]
+        intensity: Option<f32>,
+        #[serde(default)]
+        color: Option<[f32; 3]>,
+        #[serde(default)]
+        shadow_enabled: Option<bool>,
+    },
+    StepGpuParticles {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    SetAnimTreeParam {
+        name: String,
+        value: [f32; 2],
+    },
+    TravelAnimState {
+        state: String,
+    },
+    StepAnimTree {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    StepPathFollow {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    StepJiggle {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+        #[serde(default)]
+        wind: [f32; 2],
+    },
+    StepSkeletonCcd {
+        skeleton_id: String,
+        chain: Vec<usize>,
+        target: [f32; 2],
+        #[serde(default = "default_fabrik_iters")]
+        max_iters: usize,
+    },
+    StepSpatialAudio {
+        listener: [f32; 2],
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    ToggleNavObstacle {
+        id: String,
+        active: bool,
+    },
+    QueryNavMapPath {
+        start: [f32; 2],
+        goal: [f32; 2],
+        #[serde(default = "default_layer_mask")]
+        layer_mask: u32,
+    },
+    Capture {
+        label: String,
+    },
+}
+
+fn default_dt() -> f32 {
+    1.0 / 60.0
+}
+fn default_bend_sign() -> f32 {
+    1.0
+}
+fn default_fabrik_iters() -> usize {
+    16
+}
+fn default_layer_mask() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RaycastHitRecord {
+    pub tag: String,
+    pub point: [f32; 2],
+    pub toi: f32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Game2dReport {
+    pub title: String,
+    pub raw_solid_tiles: usize,
+    pub merged_collider_count: usize,
+    pub autobump_footprints: BTreeMap<String, [f32; 2]>,
+    pub player_pos: [f32; 2],
+    pub player_z: f32,
+    pub peak_player_z: f32,
+    pub triggered_sensors: Vec<String>,
+    pub raycast_hits: Vec<Option<RaycastHitRecord>>,
+    pub captures: Vec<CaptureRecord>,
+    pub anim_notifies: Vec<AnimNotifyEvent>,
+    pub active_particles: usize,
+    pub camera_rect: [f32; 4],
+    pub ambient_rgb: [f32; 3],
+    pub paper_doll_layers_drawn: usize,
+    pub clock_text: String,
+    pub gold: u64,
+    pub current_map: String,
+    pub inventory_counts: BTreeMap<String, u32>,
+    pub npc_positions: BTreeMap<String, [f32; 2]>,
+    pub npc_paths_len: BTreeMap<String, usize>,
+    pub dialogue_flags: Vec<String>,
+    pub machines_ready: Vec<String>,
+    pub save_verified: bool,
+    pub scene_nodes: usize,
+    pub signals_dispatched: Vec<DispatchedSignal>,
+    pub active_tweens: usize,
+    pub anim_player_clip: Option<String>,
+    pub hot_reload_count: usize,
+    pub input_vector: [f32; 2],
+    pub shadow_occluder_count: usize,
+    pub lit_normal_sprites_drawn: usize,
+    pub custom_material_sprites_drawn: usize,
+    pub gpu_particle_count: u32,
+    pub vector_primitives_drawn: usize,
+    pub postfx_enabled: bool,
+    pub platformer_on_floor: bool,
+    pub platformer_on_slope: bool,
+    pub platformer_carried_by: Option<String>,
+    pub spatial_audio_samples: Vec<(String, f64, f64)>,
+    pub ik_end_effector_err: f32,
+    pub nav_path_len: usize,
+    pub rvo_min_clearance: f32,
+    pub rich_text_visible: usize,
+    pub rich_text_rendered: String,
+    pub active_locale: String,
+    pub char_on_floor: bool,
+    pub char_on_wall: bool,
+    pub char_on_ceiling: bool,
+    pub char_floor_normal: [f32; 2],
+    pub char_wall_normal: [f32; 2],
+    pub char_active_area_bus: Option<String>,
+    pub char_effective_gravity: [f32; 2],
+    pub area_enter_events: usize,
+    pub rich_text_glyphs_drawn: usize,
+    pub rich_text_line_count: usize,
+    pub clicked_url: Option<String>,
+    pub canvas_layer_count: usize,
+    pub canvas_group_alpha: f32,
+    pub back_buffer_copies: u64,
+    pub directional_light_count: usize,
+    pub sdf_grid_size: u32,
+    pub multimesh_drawn: usize,
+    pub anim_tree_state: Option<String>,
+    pub anim_tree_blend_weights: BTreeMap<String, f32>,
+    pub path_follower_positions: Vec<[f32; 2]>,
+    pub visible_notifiers_on_screen: usize,
+    pub skinned_meshes_drawn: usize,
+    pub jiggle_tip_pos: Option<[f32; 2]>,
+    pub nav_map_path_len: usize,
+    pub orca_agent_count: usize,
+    pub dsp_reverb_tail_rms: f32,
+    pub dsp_lpf_attenuation_db: f32,
+    pub spatial_stream_tracks: Vec<(String, f32, f32)>,
+    pub vfs_source_kind: String,
+    pub vfs_entry_count: usize,
+    pub baked_physics_polys: usize,
+    pub baked_nav_polys: usize,
+    pub baked_occluder_polys: usize,
+    pub scene_tile_instances: usize,
+}
