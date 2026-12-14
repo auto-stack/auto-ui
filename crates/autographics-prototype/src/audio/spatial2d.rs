@@ -114,3 +114,84 @@ pub fn evaluate_spatial_2d(
         reverb_tail: matches!(effect, BusEffectPreset::CaveReverb),
     }
 }
+
+/// Stateful per-frame 2D spatial stream handle tracking moving listeners/emitters (`W2D-14`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpatialStreamHandle {
+    pub emitter: AudioStreamPlayer2d,
+    pub playing: bool,
+    pub looping: bool,
+    pub current_volume: f64,
+    pub current_pan: f64,
+    pub prev_dist: f32,
+    pub doppler_pitch: f64,
+}
+
+impl SpatialStreamHandle {
+    pub fn new(emitter: AudioStreamPlayer2d, looping: bool) -> Self {
+        Self {
+            emitter,
+            playing: true,
+            looping,
+            current_volume: 0.0,
+            current_pan: 0.0,
+            prev_dist: -1.0,
+            doppler_pitch: 1.0,
+        }
+    }
+
+    pub fn update_spatial(
+        &mut self,
+        listener: AudioListener2d,
+        dt: f32,
+        bus_gain: f64,
+        effect: BusEffectPreset,
+    ) -> SpatialMixSample {
+        let sample = evaluate_spatial_2d(&self.emitter, listener, bus_gain, effect);
+        self.current_volume = sample.volume;
+        self.current_pan = sample.pan;
+        let dx = self.emitter.position[0] - listener.position[0];
+        let dy = self.emitter.position[1] - listener.position[1];
+        let dist = dx.hypot(dy);
+        if self.prev_dist >= 0.0 && dt > 1e-4 {
+            let radial_vel = (dist - self.prev_dist) / dt;
+            // Subtle game-friendly Doppler factor centered at 1.0
+            self.doppler_pitch = f64::from((1.0 - radial_vel * 0.015).clamp(0.85, 1.15));
+        }
+        self.prev_dist = dist;
+        sample
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spatial_stream_handle_tracks_moving_listener_continuously() {
+        let emitter = AudioStreamPlayer2d {
+            id: "creek".into(),
+            sound_key: "sfx_water".into(),
+            position: [20.0, 10.0],
+            max_distance: 10.0,
+            attenuation_exp: 1.4,
+            base_volume: 0.9,
+            bus: AudioBus::Ambience,
+        };
+        let mut handle = SpatialStreamHandle::new(emitter, true);
+        let far = handle.update_spatial(
+            AudioListener2d { position: [12.0, 10.0], pan_range: 6.0 },
+            0.05,
+            1.0,
+            BusEffectPreset::Dry,
+        );
+        let near = handle.update_spatial(
+            AudioListener2d { position: [19.0, 10.0], pan_range: 6.0 },
+            0.05,
+            1.0,
+            BusEffectPreset::Dry,
+        );
+        assert!(near.volume > far.volume * 3.0);
+        assert!(handle.doppler_pitch > 1.0, "approaching listener should pitch slightly up");
+    }
+}

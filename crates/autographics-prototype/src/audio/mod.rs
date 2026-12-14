@@ -5,11 +5,16 @@
 //! ducking, mute toggling, and safe `Silent` fallback when no hardware audio
 //! output device is available.
 
+pub mod dsp;
 pub mod spatial2d;
 
+pub use dsp::{
+    measure_lpf_attenuation_db, measure_reverb_tail_rms, rms_energy, AudioBusGraph, BiquadFilter,
+    BiquadKind, FreeverbReverb, PeakLimiter,
+};
 pub use spatial2d::{
     evaluate_spatial_2d, AudioBus, AudioListener2d, AudioStreamPlayer2d, BusEffectPreset,
-    SpatialMixSample,
+    SpatialMixSample, SpatialStreamHandle,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -60,6 +65,8 @@ pub struct AudioEngine {
     ducked: bool,
     bus_volumes: BTreeMap<AudioBus, f64>,
     bus_effects: BTreeMap<AudioBus, BusEffectPreset>,
+    pub dsp_graph: AudioBusGraph,
+    pub spatial_streams: BTreeMap<String, SpatialStreamHandle>,
 }
 
 impl AudioEngine {
@@ -107,6 +114,8 @@ impl AudioEngine {
             ducked: false,
             bus_volumes,
             bus_effects: BTreeMap::new(),
+            dsp_graph: AudioBusGraph::new(44100),
+            spatial_streams: BTreeMap::new(),
         }
     }
 
@@ -240,10 +249,53 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// Smoothly updates BGM base volume while preserving mute and ducking state.
     pub fn set_bgm_volume(&mut self, volume: f64) {
         self.bgm_base_volume = volume.clamp(0.0, 1.5);
         self.apply_bgm_volume(250);
+    }
+
+    pub fn crossfade_bgm(&mut self, key: &str, volume: f64, duration_ms: u64) -> Result<(), String> {
+        if let Some(mut prev) = self.bgm_handle.take() {
+            prev.stop(Tween {
+                duration: Duration::from_millis(duration_ms.max(40)),
+                ..Default::default()
+            });
+        }
+        self.bgm_base_volume = volume.clamp(0.0, 1.5);
+        let data = self
+            .sounds
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("unknown bgm key `{key}`"))?;
+        let data = data.loop_region(..).volume(Volume::Amplitude(0.001));
+        self.bgm_handle = self.backend.play(data)?;
+        self.apply_bgm_volume(duration_ms.max(40));
+        Ok(())
+    }
+
+    pub fn step_spatial_streams(
+        &mut self,
+        listener: AudioListener2d,
+        dt: f32,
+    ) -> Vec<(String, f32, f32)> {
+        let master = self.bus_volumes.get(&AudioBus::Master).copied().unwrap_or(1.0);
+        let mut results = Vec::new();
+        for (id, sh) in &mut self.spatial_streams {
+            let bus = sh.emitter.bus;
+            let gain = if bus == AudioBus::Master {
+                master
+            } else {
+                master * self.bus_volumes.get(&bus).copied().unwrap_or(1.0)
+            };
+            let eff = self
+                .bus_effects
+                .get(&bus)
+                .copied()
+                .unwrap_or(BusEffectPreset::Dry);
+            let sample = sh.update_spatial(listener, dt, gain, eff);
+            results.push((id.clone(), sample.volume as f32, sample.pan as f32));
+        }
+        results
     }
 
     /// Plays a one-shot sound effect with amplitude and playback rate (`1.0` normal).

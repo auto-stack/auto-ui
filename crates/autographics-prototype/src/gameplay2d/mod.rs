@@ -15,7 +15,10 @@ pub use inventory::{
     Container, CraftRecipe, CraftingBook, ItemDef, ItemQuality, ItemRegistry, ItemStack,
     MachineInstance, RecipeIngredient,
 };
-pub use navmesh2d::{NavPolygon2d, NavTri2d, NavigationRegion2d, RvoAgent2d, RvoCrowd2d};
+pub use navmesh2d::{
+    NavPolygon2d, NavTri2d, NavigationLink2D, NavigationMap2d, NavigationObstacle2D,
+    NavigationRegion2d, RvoAgent2d, RvoCrowd2d,
+};
 pub use richtext_i18n::{
     layout_rich_text, parse_bbcode, I18nTable, InlineImgRef, PositionedInlineImg,
     PositionedRichGlyph, RichTextEffect, RichTextLabelState, RichTextLayoutOutput, RichTextSpan,
