@@ -49,6 +49,9 @@ pub struct Studio2dUi {
     pub onion_skin_enabled: bool,
     pub scene_nodes: usize,
     pub gizmo_mode: Gizmo2dMode,
+    pub viewport_zoom: f32,
+    pub viewport_pan: [f32; 2],
+    pub selected_node_name: Option<String>,
     pub profiler_avg_ms: f32,
     pub status_line: String,
     pub last_msg: Option<StudioUiMsg>,
@@ -72,6 +75,9 @@ impl Default for Studio2dUi {
             onion_skin_enabled: true,
             scene_nodes: 0,
             gizmo_mode: Gizmo2dMode::Translate,
+            viewport_zoom: 1.0,
+            viewport_pan: [0.0, 0.0],
+            selected_node_name: None,
             profiler_avg_ms: 0.0,
             status_line: "Ready".into(),
             last_msg: None,
@@ -135,8 +141,14 @@ impl SurfaceUi for Studio2dUi {
                 ]
                 .spacing(6),
                 text(format!(
-                    "SceneNodes: {} | Gizmo: {:?} | AvgFrame: {:.2}ms | Validation: {} issues | {}",
-                    self.scene_nodes, self.gizmo_mode, self.profiler_avg_ms, self.validation_issues, self.status_line
+                    "SceneNodes: {} | Sel: {} | Gizmo: {:?} (zoom {:.2}x) | AvgFrame: {:.2}ms | Validation: {} issues | {}",
+                    self.scene_nodes,
+                    self.selected_node_name.as_deref().unwrap_or("None"),
+                    self.gizmo_mode,
+                    self.viewport_zoom,
+                    self.profiler_avg_ms,
+                    self.validation_issues,
+                    self.status_line
                 ))
                 .size(12),
             ]

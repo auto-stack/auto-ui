@@ -8,9 +8,11 @@ pub mod glb;
 pub mod node_animation;
 pub mod png;
 pub mod textured;
+pub mod vfs;
 
 pub use glb::{load_glb_bytes, load_glb_file, AssetError, MaterialDef, MeshData, ModelData};
 pub use png::{
     decode_image_bytes, decode_png_bytes, encode_png_rgba, preflight as preflight_png,
     preflight_image, ImageData, PngHeader,
 };
+pub use vfs::{normalize_vfs_rel, AssetSource, DirAssetSource, PckAssetSource};

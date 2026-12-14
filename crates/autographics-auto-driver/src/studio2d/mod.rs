@@ -455,4 +455,74 @@ mod tests {
         assert!(rep.pck_verified_entries >= 1);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio3_interactive_pick_drag_and_scene_roundtrip_with_pck() {
+        use agp::assets::{AssetSource, PckAssetSource};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio3_rt_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _ = write_test_atlas(&dir);
+
+        let actions = vec![
+            Studio2dAction::SceneAddNode {
+                name: "Shrine".into(),
+                parent: None,
+                pos: [4.0, 2.0],
+                kind: agp::scene2d::NodeKind2D::Node2D,
+            },
+            Studio2dAction::SceneAddNode {
+                name: "Marker".into(),
+                parent: None,
+                pos: [8.0, 4.0],
+                kind: agp::scene2d::NodeKind2D::Node2D,
+            },
+            Studio2dAction::ViewportPanZoom {
+                pan: [0.0, 0.0],
+                zoom: 1.0,
+                snap_grid: 0.5,
+            },
+            Studio2dAction::ViewportPick {
+                screen_px: [128.0, 64.0],
+                px_per_unit: 32.0,
+                pick_radius: 0.5,
+            },
+            Studio2dAction::SceneSetGizmo {
+                mode: Gizmo2dMode::Translate,
+            },
+            Studio2dAction::DragGizmo {
+                start_world: [4.0, 2.0],
+                end_world: [5.4, 3.1],
+            },
+            Studio2dAction::SaveScene2d {
+                scene_file: "edited.scene2d.json".into(),
+            },
+            Studio2dAction::LoadScene2d {
+                scene_file: "edited.scene2d.json".into(),
+            },
+            Studio2dAction::CaptureDebugOverlay {
+                label: "studio3_roundtrip".into(),
+                flags: DebugOverlayFlags::default(),
+            },
+            Studio2dAction::ExportPck {
+                title: "Studio3Gate".into(),
+                platform: ExportPlatform::DesktopWin64,
+                entry_point: "edited.scene2d.json".into(),
+                out_pck: "dist/studio3.pck".into(),
+                out_manifest: "dist/studio3.manifest.json".into(),
+            },
+        ];
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess.run_script(&gpu, &actions, &dir.join("out")).unwrap();
+        assert_eq!(rep.scene_nodes, 3);
+        let reloaded = sess.scene_editor.tree.find_by_path("Root/Shrine").unwrap();
+        let p = sess.scene_editor.tree.get(reloaded).unwrap().local.position;
+        assert!((p[0] - 5.5).abs() < 1e-4 && (p[1] - 3.0).abs() < 1e-4);
+
+        let pck = PckAssetSource::from_file(&dir.join("out/dist/studio3.pck")).unwrap();
+        assert!(pck.exists("edited.scene2d.json"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -148,14 +148,18 @@ impl InputMapDoc {
         }
     }
 
-    pub fn load_file(path: &Path) -> Result<Self, String> {
-        let raw = fs::read_to_string(path).map_err(|e| format!("read inputmap {}: {e}", path.display()))?;
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, String> {
         let doc: Self =
-            serde_json::from_str(&raw).map_err(|e| format!("parse inputmap {}: {e}", path.display()))?;
+            serde_json::from_slice(bytes).map_err(|e| format!("parse inputmap: {e}"))?;
         if doc.schema != INPUT_MAP_SCHEMA {
             return Err(format!("unexpected inputmap schema: {}", doc.schema));
         }
         Ok(doc)
+    }
+
+    pub fn load_file(path: &Path) -> Result<Self, String> {
+        let bytes = fs::read(path).map_err(|e| format!("read inputmap {}: {e}", path.display()))?;
+        Self::from_json_bytes(&bytes)
     }
 
     pub fn save_file(&self, path: &Path) -> Result<(), String> {

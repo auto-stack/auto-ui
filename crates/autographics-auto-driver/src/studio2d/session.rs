@@ -275,6 +275,55 @@ pub enum Studio2dAction {
         out_pck: String,
         out_manifest: String,
     },
+    ViewportPanZoom {
+        pan: [f32; 2],
+        zoom: f32,
+        #[serde(default)]
+        snap_grid: f32,
+    },
+    ViewportPick {
+        screen_px: [f32; 2],
+        #[serde(default = "default_ppu")]
+        px_per_unit: f32,
+        #[serde(default = "default_pick_radius")]
+        pick_radius: f32,
+    },
+    DragGizmo {
+        start_world: [f32; 2],
+        end_world: [f32; 2],
+    },
+    DragPolygonVertex {
+        #[serde(default)]
+        points: Vec<[f32; 2]>,
+        vertex_idx: usize,
+        new_pos: [f32; 2],
+    },
+    DragKeyframe {
+        clip: String,
+        track_idx: usize,
+        key_idx: usize,
+        new_time: f32,
+        value: TrackValue,
+    },
+    SaveScene2d {
+        #[serde(default = "default_scene_json")]
+        scene_file: String,
+    },
+    LoadScene2d {
+        scene_file: String,
+    },
+}
+
+fn default_ppu() -> f32 {
+    32.0
+}
+
+fn default_pick_radius() -> f32 {
+    1.0
+}
+
+fn default_scene_json() -> String {
+    "scene.scene2d.json".into()
 }
 
 fn default_node_kind() -> NodeKind2D {
@@ -442,6 +491,12 @@ impl Studio2dSession {
         self.ui.sprite_max_jitter_px = self.sprite_editor.doc.max_foot_jitter_px;
         self.ui.scene_nodes = self.scene_editor.tree.live_count();
         self.ui.gizmo_mode = self.scene_editor.gizmo_mode;
+        self.ui.viewport_zoom = self.scene_editor.viewport_zoom;
+        self.ui.viewport_pan = self.scene_editor.viewport_pan;
+        self.ui.selected_node_name = self
+            .scene_editor
+            .selected
+            .and_then(|id| self.scene_editor.tree.get(id).map(|n| n.name.clone()));
         self.ui.profiler_avg_ms = self.profiler.summary().avg_frame_ms;
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
@@ -1009,6 +1064,66 @@ impl Studio2dSession {
                     )?;
                     pck_verified_entries = PckPackager::verify_pck(&pck_path, &man_path)?;
                     pck_exports.push(manifest);
+                }
+                Studio2dAction::ViewportPanZoom {
+                    pan,
+                    zoom,
+                    snap_grid,
+                } => {
+                    self.scene_editor.set_viewport(*pan, *zoom, *snap_grid);
+                }
+                Studio2dAction::ViewportPick {
+                    screen_px,
+                    px_per_unit,
+                    pick_radius,
+                } => {
+                    let wp = self.scene_editor.screen_to_world(*screen_px, *px_per_unit);
+                    self.scene_editor.pick_node_at(wp, *pick_radius);
+                }
+                Studio2dAction::DragGizmo {
+                    start_world,
+                    end_world,
+                } => {
+                    self.scene_editor.begin_gizmo_drag(*start_world)?;
+                    self.scene_editor.update_gizmo_drag(*end_world)?;
+                    self.scene_editor.end_gizmo_drag()?;
+                }
+                Studio2dAction::DragPolygonVertex {
+                    points,
+                    vertex_idx,
+                    new_pos,
+                } => {
+                    let mut tmp = points.clone();
+                    let _ = SceneEditor2d::drag_polygon_vertex(
+                        &mut tmp,
+                        *vertex_idx,
+                        *new_pos,
+                        self.scene_editor.snap_grid,
+                    )?;
+                }
+                Studio2dAction::DragKeyframe {
+                    clip,
+                    track_idx,
+                    key_idx,
+                    new_time,
+                    value,
+                } => {
+                    self.scene_editor.drag_keyframe(
+                        clip,
+                        *track_idx,
+                        *key_idx,
+                        *new_time,
+                        value.clone(),
+                    )?;
+                }
+                Studio2dAction::SaveScene2d { scene_file } => {
+                    let p = resolve_safe_relative(&self.work_dir, scene_file)?;
+                    self.scene_editor.save_scene_json(&p)?;
+                    saved_files.push(p.to_string_lossy().into_owned());
+                }
+                Studio2dAction::LoadScene2d { scene_file } => {
+                    let p = resolve_safe_relative(&self.work_dir, scene_file)?;
+                    self.scene_editor.load_scene_json(&p)?;
                 }
             }
         }
