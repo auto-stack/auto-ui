@@ -1,0 +1,1146 @@
+//! Unified 2D Game Window session (`age.game2d/1`) integrating TileMapV2,
+//! AutoBump collision calibration, greedy solid-tile merging, 2.5D elevation
+//! jump/bounce physics, and `rapier2d` sliding & sensor triggers.
+
+pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(super) use std::fs;
+pub(super) use std::path::{Path, PathBuf};
+
+pub(super) use agp::assets::{decode_png_bytes, AssetSource, DirAssetSource, ImageData, PckAssetSource};
+pub(super) use agp::audio::{
+    measure_lpf_attenuation_db, measure_reverb_tail_rms, AudioBus, AudioEngine, AudioListener2d,
+    AudioStreamPlayer2d, BusEffectPreset, SpatialStreamHandle,
+};
+pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
+pub(super) use agp::gameplay2d::{
+    check_warp, layout_rich_text, load_verified, save_atomic, AStarGrid2d, Container,
+    CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef,
+    ItemQuality, ItemRegistry, ItemStack, MachineInstance, NavPolygon2d, NavigationLink2D,
+    NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent, RichTextLabelState,
+    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, WarpPortal, WorldClock,
+};
+pub(super) use agp::physics2d::{
+    project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
+    CharacterBody2dConfig, ColliderShape2d, ElevationState, Joint2dSpec, MotionMode2d,
+    MovingPlatform2d, OneWayPlatform2d, PhysicsArea2dSpec, PhysicsWorld2d, PlatformerBody2d,
+    PlatformerConfig, SlopeSurface2d,
+};
+pub(super) use agp::input2d::{GamepadSnapshot, InputMapDoc, InputState2D};
+pub(super) use agp::render2d::anim2d::{
+    AnimClipDef, AnimNotifyEvent, FacingDir, PaperDollRig, PaperDollSlot, SpriteAnimGraph,
+};
+pub(super) use agp::render2d::autobump::{
+    autobump_rect, merge_solid_cells, AutoBumpConfig, AutoBumpMode, BumpShape,
+};
+pub(super) use agp::render2d::camera2d::Camera2d;
+pub(super) use agp::render2d::canvas_material2d::{
+    CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
+};
+pub(super) use agp::render2d::compositor2d::{
+    sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig, CanvasGroup2dPass, CanvasLayer2d,
+    MultiMesh2dInstance, MultiMesh2dPipeline,
+};
+pub(super) use agp::render2d::gpu_particles2d::{GpuParticles2dConfig, GpuParticles2dSystem};
+pub(super) use agp::render2d::lighting2d::{
+    CanvasModulate, DayNightCurve2D, DirectionalLight2D, LightOccluder2D, Lighting2dPass,
+    PointLight2d, ShadowFilter2D,
+};
+pub(super) use agp::render2d::lit_sprite2d::{
+    generate_normal_map_from_rgba, generate_specular_map_from_rgba, LitSprite2dCmd,
+    LitSprite2dPipeline,
+};
+pub(super) use agp::render2d::particles2d::{ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
+pub(super) use agp::render2d::postfx2d::{PostFx2dConfig, PostFx2dPass};
+pub(super) use agp::render2d::primitives2d::{
+    Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d, Vector2dPipeline,
+};
+pub(super) use agp::render2d::sdf2d::GpuSdf2dPass;
+pub(super) use agp::render2d::skeleton2d::{
+    CcdIk2d, FabrikIk2d, JiggleChain2d, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d,
+    SkinnedMesh2dPipeline, SkinnedVert2d, TwoBoneIk2d,
+};
+pub(super) use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
+pub(super) use agp::render2d::text::{DynamicTextRenderer, RichTextRenderStyle};
+pub(super) use agp::render2d::tilemap_v2::{
+    v2_chunk_of, TileMapV2, TileMapV2Camera, TileMapV2Entity, TileMapV2Renderer,
+    DEFAULT_TILEMAP_V2_CAPACITY, V2_CHUNK_EDGE,
+};
+pub(super) use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative};
+pub(super) use agp::scene2d::{
+    AnimTrackClip, AnimationPlayer2D, AnimationTree2D, DispatchedSignal, EaseType, NodeId,
+    NodeKind2D, NodeOverride, Path2D, PathFollow2D, Prefab2D, SceneDoc2D, SceneTree2D,
+    SignalBus2D, SignalPayload, TransitionType, TweenManager, TweenProp, TweenValue,
+};
+pub(super) use agp::renderer::{
+    capture::{capture_png, sha256_hex},
+    sprite::frame_uv,
+    target::OffscreenTarget,
+    GpuDevice,
+};
+pub(super) use iced_wgpu::wgpu;
+
+pub(super) use crate::tilemap_v2::{CameraDoc, CaptureRecord};
+
+
+mod render;
+mod schema;
+mod script;
+#[cfg(test)]
+mod tests;
+
+pub use schema::*;
+
+pub(super) struct DropRuntime {
+    pub(super) atlas: String,
+    pub(super) rect: [u32; 4],
+    pub(super) world_pos: [f32; 2],
+    pub(super) size: [f32; 2],
+    pub(super) elev: ElevationState,
+}
+
+pub struct Window2dSession {
+    pub root: PathBuf,
+    pub title: String,
+    pub map: TileMapV2,
+    pub cam: TileMapV2Camera,
+    pub viewport: [u32; 2],
+    pub physics: PhysicsWorld2d,
+    pub player_body: BodyId2d,
+    pub player_elev: ElevationState,
+    pub player_doc: PlayerDoc,
+    pub peak_player_z: f32,
+    pub elapsed_sec: f32,
+    pub raw_solid_tiles: usize,
+    pub merged_collider_count: usize,
+    pub autobump_footprints: BTreeMap<String, [f32; 2]>,
+    pub(super) props: Vec<PropDoc>,
+    pub(super) drops: Vec<DropRuntime>,
+    pub(super) sensor_names: BTreeMap<BodyId2d, String>,
+    pub(super) triggered_sensors: BTreeSet<String>,
+    pub(super) raycast_hits: Vec<Option<RaycastHitRecord>>,
+    pub(super) camera_fx_enabled: bool,
+    pub camera2d: Camera2d,
+    pub lighting_enabled: bool,
+    pub modulate: CanvasModulate,
+    pub lights: Vec<PointLight2d>,
+    pub occluders: Vec<LightOccluder2D>,
+    pub day_night_curve: Option<DayNightCurve2D>,
+    pub(super) atlas_images: BTreeMap<String, ImageData>,
+    pub(super) lit_normal_sprites_drawn: usize,
+    pub(super) emitters: BTreeMap<String, ParticleEmitter2d>,
+    pub anim_graph: Option<SpriteAnimGraph>,
+    pub paper_doll: Option<PaperDollRig>,
+    pub anim_notifies: Vec<AnimNotifyEvent>,
+    pub(super) player_hit_flash: Option<(f32, [f32; 3])>,
+    pub(super) paper_doll_layers_drawn: usize,
+    pub current_map: String,
+    pub nav_grids: BTreeMap<String, AStarGrid2d>,
+    pub item_registry: ItemRegistry,
+    pub crafting_book: CraftingBook,
+    pub backpack: Container,
+    pub shipping_bin: Container,
+    pub clock: WorldClock,
+    pub gold: u64,
+    pub warps: Vec<WarpPortal>,
+    pub npcs: Vec<NpcAgent>,
+    pub dialogues: BTreeMap<String, DialogueTree>,
+    pub active_dialogue: Option<DialogueSession>,
+    pub dialogue_flags: BTreeSet<String>,
+    pub machines: Vec<MachineInstance>,
+    pub save_verified: bool,
+    pub scene_tree: SceneTree2D,
+    pub signal_bus: SignalBus2D,
+    pub tween_mgr: TweenManager,
+    pub track_anim_player: AnimationPlayer2D,
+    pub input_state: InputState2D,
+    pub(super) input_map_rel: Option<String>,
+    pub hot_watcher: Option<HotReloadWatcher>,
+    pub hot_reload_count: usize,
+    pub(super) renderer: Option<TileMapV2Renderer>,
+    pub(super) fx_pipeline: Option<SpriteFxPipeline>,
+    pub(super) lighting_pass: Option<Lighting2dPass>,
+    pub(super) lit_pipeline: Option<LitSprite2dPipeline>,
+    pub(super) parallax_layers: Vec<ParallaxLayer2d>,
+    pub(super) lines: Vec<Line2d>,
+    pub(super) polygons: Vec<Polygon2d>,
+    pub(super) nine_patches: Vec<NinePatchRect>,
+    pub(super) trail: Trail2d,
+    pub(super) postfx_cfg: PostFx2dConfig,
+    pub(super) postfx_pass: Option<PostFx2dPass>,
+    pub(super) custom_mat_cache: HashMap<CanvasMaterialSource, CanvasMaterial2D>,
+    pub(super) vector_pipeline: Option<Vector2dPipeline>,
+    pub(super) gpu_particle_configs: Vec<GpuParticles2dConfig>,
+    pub(super) gpu_particle_systems: Vec<GpuParticles2dSystem>,
+    pub(super) custom_material_sprites_drawn: usize,
+    pub(super) vector_primitives_drawn: usize,
+    pub platformer_body: Option<PlatformerBody2d>,
+    pub solid_boxes: Vec<[f32; 4]>,
+    pub one_way_platforms: Vec<OneWayPlatform2d>,
+    pub slopes: Vec<SlopeSurface2d>,
+    pub moving_platforms: Vec<MovingPlatform2d>,
+    pub audio_emitters: Vec<AudioStreamPlayer2d>,
+    pub audio_engine: AudioEngine,
+    pub spatial_audio_samples: Vec<(String, f64, f64)>,
+    pub skeletons: Vec<Skeleton2d>,
+    pub nav_region: Option<NavigationRegion2d>,
+    pub nav_map: Option<NavigationMap2d>,
+    pub nav_polygon_holes: Vec<Vec<[f32; 2]>>,
+    pub nav_obstacles: Vec<NavigationObstacle2D>,
+    pub queried_nav_map_path: Vec<[f32; 2]>,
+    pub rvo_crowd: Option<RvoCrowd2d>,
+    pub dsp_bus_preset: Option<String>,
+    pub spatial_stream_tracks: Vec<(String, f32, f32)>,
+    pub i18n: I18nTable,
+    pub rich_text: Option<RichTextLabelState>,
+    pub rich_text_key: Option<String>,
+    pub ik_end_effector_err: f32,
+    pub character_body: Option<CharacterBody2d>,
+    pub(super) dynamic_text: Option<DynamicTextRenderer>,
+    pub(super) last_rich_text_layout: Option<RichTextLayoutOutput>,
+    pub(super) clicked_url: Option<String>,
+    pub(super) rich_text_glyphs_drawn: usize,
+    pub(super) area_enter_events: usize,
+    pub(super) physics_body_visuals: Vec<(BodySpec2d, BodyId2d)>,
+    pub canvas_layers: Vec<CanvasLayer2d>,
+    pub canvas_group: CanvasGroup2dConfig,
+    pub canvas_group_props: Vec<PropDoc>,
+    pub refraction_props: Vec<PropDoc>,
+    pub directional_lights: Vec<DirectionalLight2D>,
+    pub multimesh_instances: Vec<MultiMesh2dInstance>,
+    pub multimesh_wind: [f32; 2],
+    pub gpu_sdf_enabled: bool,
+    pub(super) canvas_group_pass: Option<CanvasGroup2dPass>,
+    pub(super) back_buffer_copy: Option<BackBufferCopy2d>,
+    pub(super) multimesh_pipeline: Option<MultiMesh2dPipeline>,
+    pub(super) gpu_sdf_pass: Option<GpuSdf2dPass>,
+    pub(super) multimesh_drawn: usize,
+    pub(super) sdf_grid_size: u32,
+    pub anim_tree: Option<AnimationTree2D>,
+    pub paths: Vec<Path2D>,
+    pub path_followers: Vec<PathFollow2D>,
+    pub path_follower_positions: Vec<[f32; 2]>,
+    pub jiggle_chains: Vec<JiggleChain2d>,
+    pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
+    pub(super) skinned_deformers: Vec<SkeletonMeshDeformer2d>,
+    pub(super) skinned_pipeline: Option<SkinnedMesh2dPipeline>,
+    pub(super) skinned_meshes_drawn: usize,
+    pub(super) visible_notifiers_on_screen: usize,
+    pub(super) asset_source: Box<dyn AssetSource>,
+    pub baked_physics_polys: Vec<Vec<[f32; 2]>>,
+    pub baked_nav_polys: Vec<NavPolygon2d>,
+    pub baked_occluder_polys: Vec<Vec<[f32; 2]>>,
+    pub scene_tile_instances: Vec<(String, [f32; 2])>,
+    pub render_baked_tile_overlays: bool,
+}
+
+impl Window2dSession {
+    pub fn load(project_dir: &Path) -> Result<Self, String> {
+        Self::load_from_source(Box::new(DirAssetSource::new(project_dir)))
+    }
+
+    pub fn load_pck(pck_path: &Path) -> Result<Self, String> {
+        let pck = PckAssetSource::from_file(pck_path)?;
+        Self::load_from_source(Box::new(pck))
+    }
+
+    pub fn read_asset_bytes(&self, rel_path: &str) -> Result<Vec<u8>, String> {
+        self.asset_source.read_bytes(rel_path)
+    }
+
+    pub fn load_from_source(source: Box<dyn AssetSource>) -> Result<Self, String> {
+        let root_buf = source
+            .root_path()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let project_dir = root_buf.as_path();
+        let bytes = source
+            .read_bytes("project.json")
+            .map_err(|e| format!("game2d.project: {e}"))?;
+        let doc: Game2dProjectDoc =
+            serde_json::from_slice(&bytes).map_err(|e| format!("game2d.project: {e}"))?;
+        if doc.schema != GAME2D_SCHEMA && doc.schema != GAME2D_V2_SCHEMA {
+            return Err(format!(
+                "game2d.schema: expected {GAME2D_SCHEMA} or {GAME2D_V2_SCHEMA}, got {}",
+                doc.schema
+            ));
+        }
+        if !is_safe_relative(&doc.tilemap) {
+            return Err(format!("game2d.path: unsafe tilemap path {:?}", doc.tilemap));
+        }
+
+        let map = TileMapV2::load_from_source(source.as_ref(), &doc.tilemap)?;
+        let baked_physics_polys = map.bake_physics_polygons();
+        let baked_nav_polys = map.bake_nav_polygons();
+        let baked_occluder_polys = map.bake_occluder_polygons();
+        let scene_tile_instances = map.collect_scene_instances();
+
+        let mut atlas_images: BTreeMap<String, ImageData> = BTreeMap::new();
+        for atlas in map.tileset().atlases() {
+            let raw = source
+                .read_bytes(&atlas.path)
+                .map_err(|e| format!("game2d.atlas {}: {e}", atlas.path))?;
+            let sha = sha256_hex(&raw);
+            if let Some(exp) = &atlas.sha256 {
+                if &sha != exp {
+                    return Err(format!("game2d.atlas sha256 mismatch for {}", atlas.id));
+                }
+            }
+            let img = decode_png_bytes(&raw, &sha)?;
+            atlas_images.insert(atlas.id.clone(), img);
+        }
+
+        let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
+        let player_body = physics.add_body(BodySpec2d {
+            kind: BodyKind2d::Kinematic,
+            pos: doc.player.spawn,
+            shape: ColliderShape2d::Circle {
+                radius: doc.player.radius,
+            },
+            is_sensor: false,
+            base_elevation: 0.0,
+            height: 1.0,
+            tag: "player".into(),
+        })?;
+        let mut physics_body_visuals = Vec::with_capacity(doc.physics_bodies.len());
+        let mut extra_body_ids = Vec::with_capacity(doc.physics_bodies.len());
+        for spec in &doc.physics_bodies {
+            let bid = physics.add_body(spec.clone())?;
+            extra_body_ids.push(bid);
+            physics_body_visuals.push((spec.clone(), bid));
+        }
+        for j in &doc.physics_joints {
+            if let (Some(&ba), Some(&bb)) = (
+                extra_body_ids.get(j.body_a_index),
+                extra_body_ids.get(j.body_b_index),
+            ) {
+                physics.add_joint(ba, bb, j.spec.clone())?;
+            }
+        }
+        for area in &doc.physics_areas {
+            physics.add_area(area.clone())?;
+        }
+        let character_body = doc
+            .character_body
+            .map(|cfg| CharacterBody2d::new(player_body, doc.player.spawn, cfg));
+
+        // Merge solid tile cells per (layer_elevation, collider_height) group.
+        let mut groups: BTreeMap<(i32, i32), Vec<[i32; 2]>> = BTreeMap::new();
+        let mut raw_solid_tiles = 0usize;
+        let ([min_cx, min_cy], [max_cx, max_cy]) = find_occupied_bounds(&map);
+        for (layer_idx, layer) in map.layers().iter().enumerate() {
+            for cy in min_cy..=max_cy {
+                for cx in min_cx..=max_cx {
+                    if let Some(cell) = map.get_tile(layer_idx, cx, cy) {
+                        if let Some(def) = map.tileset().tile(cell.tile_id) {
+                            if def.solid {
+                                raw_solid_tiles += 1;
+                                let h_milli = (def.collider_height * 1000.0).round() as i32;
+                                let elev = i32::from(layer.elevation) + i32::from(def.elevation);
+                                groups.entry((elev, h_milli)).or_default().push([cx, cy]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut merged_collider_count = 0usize;
+        let proj = map.projection();
+        for ((elev, h_milli), cells) in groups {
+            let rects = merge_solid_cells(&cells);
+            merged_collider_count += rects.len();
+            physics.add_merged_tile_colliders(
+                &rects,
+                proj.tile_w,
+                proj.tile_h,
+                elev as f32,
+                h_milli as f32 / 1000.0,
+                "tile_solid",
+            )?;
+        }
+
+        // AutoBump props.
+        let mut autobump_footprints = BTreeMap::new();
+        for prop in &doc.props {
+            if let Some(mode_str) = prop.autobump.as_deref() {
+                let img = atlas_images
+                    .get(&prop.atlas)
+                    .ok_or_else(|| format!("game2d.prop: unknown atlas {:?}", prop.atlas))?;
+                let cfg = match mode_str {
+                    "footprint" => AutoBumpConfig {
+                        mode: AutoBumpMode::TopDownFootprint {
+                            foot_ratio: prop.foot_ratio.unwrap_or(0.30),
+                        },
+                        alpha_threshold: 16,
+                        padding_px: 0.0,
+                    },
+                    "silhouette" => AutoBumpConfig::silhouette_default(),
+                    other => return Err(format!("game2d.prop: unknown autobump mode {other:?}")),
+                };
+                let res = autobump_rect(img, prop.rect, &cfg)?;
+                if let BumpShape::Aabb { min, max } = &res.shape {
+                    autobump_footprints.insert(
+                        prop.id.clone(),
+                        [max[0] - min[0], max[1] - min[1]],
+                    );
+                }
+                physics.add_autobump_body(
+                    prop.world_pos,
+                    prop.size,
+                    &res.shape,
+                    0.0,
+                    prop.collider_height.unwrap_or(0.0),
+                    &prop.id,
+                )?;
+            }
+        }
+
+        // Sensors.
+        let mut sensor_names = BTreeMap::new();
+        for trig in &doc.triggers {
+            let hw = ((trig.max[0] - trig.min[0]).abs() * 0.5).max(0.05);
+            let hh = ((trig.max[1] - trig.min[1]).abs() * 0.5).max(0.05);
+            let cx = (trig.min[0] + trig.max[0]) * 0.5;
+            let cy = (trig.min[1] + trig.max[1]) * 0.5;
+            let sid = physics.add_body(BodySpec2d {
+                kind: BodyKind2d::Static,
+                pos: [cx, cy],
+                shape: ColliderShape2d::Box {
+                    half_extents: [hw, hh],
+                },
+                is_sensor: true,
+                base_elevation: trig.base_elevation,
+                height: trig.height,
+                tag: trig.id.clone(),
+            })?;
+            sensor_names.insert(sid, trig.id.clone());
+        }
+
+        let drops = doc
+            .drops
+            .iter()
+            .map(|d| {
+                let mut elev = ElevationState::new(0.0).with_restitution(d.restitution);
+                if d.initial_vz > 0.0 {
+                    elev.vz = d.initial_vz;
+                    elev.grounded = false;
+                }
+                DropRuntime {
+                    atlas: d.atlas.clone(),
+                    rect: d.rect,
+                    world_pos: d.world_pos,
+                    size: d.size,
+                    elev,
+                }
+            })
+            .collect();
+
+        let clear = doc.camera.clear_color.unwrap_or([0.08, 0.1, 0.12, 1.0]);
+        let cam = TileMapV2Camera {
+            left: doc.camera.left,
+            top: doc.camera.top,
+            width: doc.camera.width,
+            height: doc.camera.height,
+            clear_color: wgpu::Color {
+                r: clear[0],
+                g: clear[1],
+                b: clear[2],
+                a: clear[3],
+            },
+        };
+        let viewport = doc.viewport.unwrap_or([640, 360]);
+
+        let camera_fx_enabled = doc.camera_fx.is_some();
+        let mut camera2d = Camera2d {
+            position: [
+                doc.camera.left + doc.camera.width * 0.5,
+                doc.camera.top + doc.camera.height * 0.5,
+            ],
+            view_size: [doc.camera.width, doc.camera.height],
+            ..Default::default()
+        };
+        if let Some(cfx) = &doc.camera_fx {
+            camera2d.deadzone = cfx.deadzone;
+            if let Some(sp) = cfx.smooth_speed {
+                camera2d.smooth_speed = sp;
+            }
+            camera2d.bounds = cfx.bounds;
+            camera2d.pixels_per_unit = cfx.pixels_per_unit;
+            camera2d.integer_zoom = cfx.integer_zoom;
+            if let Some(z) = cfx.zoom {
+                camera2d.zoom = z;
+            }
+            if let Some(m) = cfx.max_shake_offset {
+                camera2d.max_shake_offset = m;
+            }
+            camera2d.snap_to(doc.player.spawn);
+        }
+
+        let (lighting_enabled, modulate, lights, mut occluders, day_night_curve) =
+            if let Some(ld) = &doc.lighting {
+                let curve = ld.day_night_curve.clone();
+                let m = if let Some(t) = ld.time_of_day {
+                    let ambient = if let Some(c) = &curve {
+                        c.sample(t).ambient
+                    } else {
+                        CanvasModulate::from_time_of_day(t).ambient
+                    };
+                    CanvasModulate {
+                        enabled: ld.enabled,
+                        ambient,
+                    }
+                } else {
+                    CanvasModulate {
+                        enabled: ld.enabled,
+                        ambient: ld.ambient.unwrap_or([1.0, 1.0, 1.0]),
+                    }
+                };
+                (ld.enabled, m, ld.lights.clone(), ld.occluders.clone(), curve)
+            } else {
+                (false, CanvasModulate::default(), Vec::new(), Vec::new(), None)
+            };
+        for prop in &doc.props {
+            if let Some([min_x, min_y, max_x, max_y]) = prop.occluder_box {
+                occluders.push(LightOccluder2D::rect(
+                    &prop.id,
+                    [min_x.min(max_x), min_y.min(max_y)],
+                    [min_x.max(max_x), min_y.max(max_y)],
+                ));
+            }
+        }
+
+        for (idx, poly) in baked_occluder_polys.iter().enumerate() {
+            occluders.push(LightOccluder2D::polygon(format!("tile_occ_{idx}"), poly.clone()));
+        }
+
+        let mut emitters = BTreeMap::new();
+        for pd in &doc.particles {
+            let preset = pd.preset.unwrap_or(ParticlePreset::Petals);
+            let mut cfg = ParticleEmitterConfig::preset(preset, &pd.atlas, pd.rect, pd.origin);
+            if let Some(ext) = pd.box_extents {
+                cfg.box_extents = ext;
+            }
+            if let Some(rate) = pd.rate {
+                cfg.rate = rate;
+            }
+            if let Some(seed) = pd.seed {
+                cfg.seed = seed;
+            }
+            let mut em = ParticleEmitter2d::new(cfg);
+            if let Some(b) = pd.initial_burst {
+                em.burst(b);
+            }
+            emitters.insert(pd.id.clone(), em);
+        }
+
+        let anim_graph = if doc.anim_clips.is_empty() {
+            None
+        } else {
+            let mut g = SpriteAnimGraph::new("idle");
+            for (k, v) in doc.anim_clips {
+                g.add_clip(k, v);
+            }
+            Some(g)
+        };
+
+        let current_map = doc.initial_map.unwrap_or_else(|| "main".to_string());
+        let mut nav_grids = BTreeMap::new();
+        if doc.nav_enabled || !doc.npcs.is_empty() {
+            let grid_min = [min_cx.min(0), min_cy.min(0)];
+            let grid_max = [max_cx.max(min_cx + 1), max_cy.max(min_cy + 1)];
+            let grid = AStarGrid2d::from_tilemap_v2(&map, grid_min, grid_max, false);
+            nav_grids.insert(current_map.clone(), grid);
+        }
+        let mut item_registry = ItemRegistry::new();
+        for def in doc.items {
+            item_registry.register(def);
+        }
+        let mut crafting_book = CraftingBook::new();
+        for rec in doc.recipes {
+            crafting_book.add_recipe(rec);
+        }
+        let mut backpack = Container::new_backpack();
+        for st in doc.initial_inventory {
+            backpack.add_item(&st.item_id, st.count, st.quality, &item_registry);
+        }
+        let clock = doc.clock_start.unwrap_or_default();
+
+        let mut scene_tree = SceneTree2D::new();
+        let mut signal_bus = SignalBus2D::new();
+        if let Some(scene_rel) = &doc.scene2d {
+            if !is_safe_relative(scene_rel) {
+                return Err(format!("game2d.path: unsafe scene2d path {scene_rel:?}"));
+            }
+            let scene_bytes = source.read_bytes(scene_rel)?;
+            let scene_doc = SceneDoc2D::from_json_bytes(&scene_bytes)?;
+            let scene_parent = Path::new(scene_rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("");
+            scene_tree.load_scene_doc(
+                &scene_doc,
+                |prefab_rel| {
+                    if !is_safe_relative(prefab_rel) {
+                        return Err(format!("unsafe prefab path {prefab_rel:?}"));
+                    }
+                    let joined = if scene_parent.is_empty() || source.exists(prefab_rel) {
+                        prefab_rel.to_string()
+                    } else {
+                        format!("{scene_parent}/{prefab_rel}")
+                    };
+                    let pb = source.read_bytes(&joined)?;
+                    Prefab2D::from_json_bytes(&pb)
+                },
+                &mut signal_bus,
+            )?;
+        }
+        for (idx, (sc_path, sc_pos)) in scene_tile_instances.iter().enumerate() {
+            if let Ok(pb) = source.read_bytes(sc_path) {
+                if let Ok(pf) = Prefab2D::from_json_bytes(&pb) {
+                    let _ = scene_tree.instantiate_prefab(
+                        &pf,
+                        Some(&format!("tile_scene_{idx}")),
+                        None,
+                        &[],
+                        &mut signal_bus,
+                    );
+                } else {
+                    let _ = scene_tree.spawn(
+                        format!("tile_scene_{idx}"),
+                        None,
+                        agp::scene2d::Transform2D::from_pos(sc_pos[0], sc_pos[1]),
+                        NodeKind2D::Node2D,
+                    );
+                }
+            }
+        }
+        let scene_owner = scene_tree.roots().first().copied().unwrap_or(NodeId::INVALID);
+        let mut track_anim_player = AnimationPlayer2D::new(scene_owner);
+        for (k, clip) in doc.track_anims {
+            track_anim_player.add_clip(k, clip);
+        }
+
+        let input_map_doc = if let Some(im_rel) = &doc.input_map {
+            if !is_safe_relative(im_rel) {
+                return Err(format!("game2d.path: unsafe input_map path {im_rel:?}"));
+            }
+            let im_bytes = source.read_bytes(im_rel)?;
+            InputMapDoc::from_json_bytes(&im_bytes)?
+        } else {
+            InputMapDoc::default_rpg_and_platform()
+        };
+        let input_state = InputState2D::new(input_map_doc);
+        let hot_watcher = if doc.hot_reload && source.root_path().is_some() {
+            Some(HotReloadWatcher::with_project_root(project_dir))
+        } else {
+            None
+        };
+
+        let mut nav_polygon_holes = Vec::new();
+        if let Some(poly) = &doc.nav_region {
+            nav_polygon_holes.extend(poly.holes.clone());
+        }
+        for poly in &doc.nav_regions {
+            nav_polygon_holes.extend(poly.holes.clone());
+        }
+        let nav_map = if !doc.nav_regions.is_empty() {
+            Some(NavigationMap2d::from_docs(
+                &doc.nav_regions,
+                doc.nav_links,
+                doc.nav_obstacles.clone(),
+            )?)
+        } else {
+            None
+        };
+        let nav_region = match doc.nav_region {
+            Some(poly) => Some(NavigationRegion2d::from_nav_polygon(&poly)?),
+            None => nav_map.as_ref().and_then(|m| m.first_region().cloned()),
+        };
+        let mut audio_engine = AudioEngine::new_mock(44100);
+        if let Some(preset_name) = &doc.dsp_bus_preset {
+            let eff = match preset_name.as_str() {
+                "cave_reverb" => BusEffectPreset::CaveReverb,
+                "water_damp" | "underwater" => BusEffectPreset::UnderwaterLowpass,
+                _ => BusEffectPreset::Dry,
+            };
+            audio_engine.set_bus_effect(AudioBus::Sfx, eff);
+            audio_engine.set_bus_effect(AudioBus::Ambience, eff);
+            audio_engine.dsp_graph.set_bus_effect(AudioBus::Sfx, eff);
+            audio_engine.dsp_graph.set_bus_effect(AudioBus::Ambience, eff);
+        }
+        for em in &doc.continuous_audio {
+            audio_engine
+                .spatial_streams
+                .insert(em.id.clone(), SpatialStreamHandle::new(em.clone(), true));
+        }
+        let i18n = doc.i18n.unwrap_or_default();
+        let rich_text = doc.rich_text_key.as_deref().map(|k| {
+            let txt = i18n.tr(k);
+            RichTextLabelState::new(txt, [0.95, 0.96, 1.0, 1.0], 24.0)
+        });
+        let player_spawn = doc.player.spawn;
+        Ok(Self {
+            root: project_dir.to_path_buf(),
+            title: doc.title,
+            map,
+            cam,
+            viewport,
+            physics,
+            player_body,
+            player_elev: ElevationState::new(0.0),
+            player_doc: doc.player,
+            peak_player_z: 0.0,
+            elapsed_sec: 0.0,
+            raw_solid_tiles,
+            merged_collider_count,
+            autobump_footprints,
+            props: doc.props,
+            drops,
+            sensor_names,
+            triggered_sensors: BTreeSet::new(),
+            raycast_hits: Vec::new(),
+            camera_fx_enabled,
+            camera2d,
+            lighting_enabled,
+            modulate,
+            lights,
+            occluders,
+            day_night_curve,
+            atlas_images,
+            lit_normal_sprites_drawn: 0,
+            emitters,
+            anim_graph,
+            paper_doll: doc.paper_doll,
+            anim_notifies: Vec::new(),
+            player_hit_flash: None,
+            paper_doll_layers_drawn: 0,
+            current_map,
+            nav_grids,
+            item_registry,
+            crafting_book,
+            backpack,
+            shipping_bin: Container::new_shipping_bin(),
+            clock,
+            gold: doc.initial_gold,
+            warps: doc.warps,
+            npcs: doc.npcs,
+            dialogues: doc.dialogues,
+            active_dialogue: None,
+            dialogue_flags: BTreeSet::new(),
+            machines: doc.machines,
+            save_verified: false,
+            scene_tree,
+            signal_bus,
+            tween_mgr: TweenManager::new(),
+            track_anim_player,
+            input_state,
+            input_map_rel: doc.input_map,
+            hot_watcher,
+            hot_reload_count: 0,
+            renderer: None,
+            fx_pipeline: None,
+            lighting_pass: None,
+            lit_pipeline: None,
+            parallax_layers: doc.parallax,
+            lines: doc.lines,
+            polygons: doc.polygons,
+            nine_patches: doc.nine_patches,
+            trail: Trail2d::new(
+                24,
+                0.85,
+                0.28,
+                0.02,
+                [0.45, 0.92, 1.0, 0.95],
+                [0.45, 0.92, 1.0, 0.0],
+            ),
+            postfx_cfg: doc.postfx.unwrap_or_default(),
+            postfx_pass: None,
+            custom_mat_cache: HashMap::new(),
+            vector_pipeline: None,
+            gpu_particle_configs: doc.gpu_particles,
+            gpu_particle_systems: Vec::new(),
+            custom_material_sprites_drawn: 0,
+            vector_primitives_drawn: 0,
+            platformer_body: doc
+                .platformer
+                .map(|cfg| PlatformerBody2d::new(player_spawn, cfg)),
+            solid_boxes: doc.solid_boxes,
+            one_way_platforms: doc.one_way_platforms,
+            slopes: doc.slopes,
+            moving_platforms: doc.moving_platforms,
+            audio_emitters: doc.audio_emitters,
+            audio_engine,
+            spatial_audio_samples: Vec::new(),
+            skinned_deformers: doc
+                .skinned_meshes
+                .iter()
+                .map(|m| {
+                    let bind = doc
+                        .skeletons
+                        .iter()
+                        .find(|s| s.id == m.skeleton_id)
+                        .map_or_else(Vec::new, |s| s.world_poses());
+                    SkeletonMeshDeformer2d {
+                        vertices: m
+                            .vertices
+                            .iter()
+                            .map(|v| SkinVertex2d {
+                                rest_pos: v.rest_pos,
+                                bone_indices: v.bone_indices,
+                                weights: v.weights,
+                            })
+                            .collect(),
+                        bind_poses: bind,
+                    }
+                })
+                .collect(),
+            skeletons: doc.skeletons,
+            nav_region,
+            nav_map,
+            nav_polygon_holes,
+            nav_obstacles: doc.nav_obstacles,
+            queried_nav_map_path: Vec::new(),
+            rvo_crowd: doc.rvo_crowd,
+            dsp_bus_preset: doc.dsp_bus_preset,
+            spatial_stream_tracks: Vec::new(),
+            i18n,
+            rich_text,
+            rich_text_key: doc.rich_text_key,
+            ik_end_effector_err: 0.0,
+            character_body,
+            dynamic_text: None,
+            last_rich_text_layout: None,
+            clicked_url: None,
+            rich_text_glyphs_drawn: 0,
+            area_enter_events: 0,
+            physics_body_visuals,
+            canvas_layers: {
+                let mut l = doc.canvas_layers;
+                sort_canvas_layers(&mut l);
+                l
+            },
+            canvas_group: doc.canvas_group.unwrap_or_default(),
+            canvas_group_props: doc.canvas_group_props,
+            refraction_props: doc.refraction_props,
+            directional_lights: doc.directional_lights,
+            multimesh_instances: doc.multimesh_instances,
+            multimesh_wind: doc.multimesh_wind,
+            gpu_sdf_enabled: doc.gpu_sdf_enabled,
+            canvas_group_pass: None,
+            back_buffer_copy: None,
+            multimesh_pipeline: None,
+            gpu_sdf_pass: None,
+            multimesh_drawn: 0,
+            sdf_grid_size: 0,
+            anim_tree: doc.anim_tree,
+            paths: {
+                let mut ps = doc.paths;
+                for p in &mut ps {
+                    p.curve.bake(16);
+                }
+                ps
+            },
+            path_followers: doc.path_followers,
+            path_follower_positions: Vec::new(),
+            jiggle_chains: doc.jiggle_chains,
+            skinned_meshes: doc.skinned_meshes,
+            skinned_pipeline: None,
+            skinned_meshes_drawn: 0,
+            visible_notifiers_on_screen: 0,
+            asset_source: source,
+            baked_physics_polys,
+            baked_nav_polys,
+            baked_occluder_polys,
+            scene_tile_instances,
+            render_baked_tile_overlays: doc.render_baked_tile_overlays,
+        })
+    }
+
+    pub fn jump(&mut self, impulse: Option<f32>) -> bool {
+        self.player_elev
+            .jump(impulse.unwrap_or(self.player_doc.jump_impulse))
+    }
+
+    pub fn hot_reload(&mut self) -> Result<ReloadDelta, String> {
+        if self.asset_source.root_path().is_none() {
+            return Ok(ReloadDelta::default());
+        }
+        let watcher = self
+            .hot_watcher
+            .get_or_insert_with(|| HotReloadWatcher::with_project_root(&self.root));
+        let delta = watcher.poll()?;
+        if let Some(im_rel) = &self.input_map_rel {
+            if let Ok(bytes) = self.asset_source.read_bytes(im_rel) {
+                if let Ok(doc) = InputMapDoc::from_json_bytes(&bytes) {
+                    self.input_state.reload_map(doc);
+                }
+            }
+        }
+        if !delta.is_empty() {
+            self.hot_reload_count += 1;
+        }
+        Ok(delta)
+    }
+
+    pub fn step_player(&mut self, input_dx: f32, input_dy: f32, dt: f32) -> Result<(), String> {
+        self.elapsed_sec += dt;
+        self.player_elev.step(dt, 0.0);
+        self.peak_player_z = self.peak_player_z.max(self.player_elev.z);
+
+        let len2 = input_dx * input_dx + input_dy * input_dy;
+        let (ndx, ndy) = if len2 > 1e-6 {
+            let inv = 1.0 / len2.sqrt();
+            (input_dx * inv, input_dy * inv)
+        } else {
+            (0.0, 0.0)
+        };
+        let desired = [
+            ndx * self.player_doc.speed * dt,
+            ndy * self.player_doc.speed * dt,
+        ];
+        let mv = self
+            .physics
+            .move_character_2d(self.player_body, desired, self.player_elev.z, dt)?;
+        for sid in mv.overlapping_sensors {
+            if let Some(name) = self.sensor_names.get(&sid) {
+                self.triggered_sensors.insert(name.clone());
+            }
+        }
+        for drop in &mut self.drops {
+            drop.elev.step(dt, 0.0);
+        }
+        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            if self.camera_fx_enabled {
+                self.camera2d.follow(ppos, dt);
+                self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+            }
+        }
+        if let Some(g) = &mut self.anim_graph {
+            if let Some(dir) = FacingDir::from_delta(ndx, ndy, true) {
+                g.facing = dir;
+            }
+            if g.return_state.is_none() {
+                if len2 > 1e-6 {
+                    g.set_state("walk", None);
+                } else {
+                    g.set_state("idle", None);
+                }
+            }
+            let evs = g.step(dt);
+            self.anim_notifies.extend(evs);
+        }
+        for em in self.emitters.values_mut() {
+            em.step(dt);
+        }
+        self.trail.step(dt);
+        self.scene_tree.step(dt, &mut self.signal_bus);
+        self.tween_mgr
+            .step(dt, &mut self.scene_tree, &mut self.signal_bus);
+        self.track_anim_player
+            .step(dt, &mut self.scene_tree, &mut self.signal_bus);
+        Ok(())
+    }
+
+    fn has_custom_mat_prop(p: &PropDoc) -> bool {
+        p.custom_material.is_some()
+    }
+
+    fn has_lit_prop(p: &PropDoc) -> bool {
+        !Self::has_custom_mat_prop(p)
+            && (p.normal_atlas.is_some()
+                || p.specular_atlas.is_some()
+                || p.auto_normal_strength.is_some())
+    }
+
+    fn has_fx_prop(p: &PropDoc) -> bool {
+        !Self::has_lit_prop(p)
+            && !Self::has_custom_mat_prop(p)
+            && (p.effect.is_some()
+                || p.rotation.abs() > 1e-4
+                || p.blend_mode != SpriteBlendMode::Alpha)
+    }
+
+    fn build_entities(&self) -> Vec<TileMapV2Entity> {
+        let mut ents = Vec::new();
+        let elev_scale = self.map.projection().elev_scale;
+        for prop in &self.props {
+            if !Self::has_fx_prop(prop) && !Self::has_lit_prop(prop) && !Self::has_custom_mat_prop(prop) {
+                ents.push(TileMapV2Entity {
+                    atlas: prop.atlas.clone(),
+                    rect: prop.rect,
+                    world_pos: prop.world_pos,
+                    size: prop.size,
+                    foot_y: prop.foot_y,
+                    flip_x: false,
+                    color: [1.0; 4],
+                });
+            }
+        }
+        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            if let (Some(sa), Some(sr)) = (
+                self.player_doc.shadow_atlas.as_ref(),
+                self.player_doc.shadow_rect,
+            ) {
+                let (s_scale, s_alpha) = project_shadow_scale(self.player_elev.z, 0.0);
+                ents.push(TileMapV2Entity {
+                    atlas: sa.clone(),
+                    rect: sr,
+                    world_pos: [ppos[0], ppos[1] - 0.04],
+                    size: [
+                        self.player_doc.size[0] * 0.75 * s_scale,
+                        self.player_doc.size[1] * 0.35 * s_scale,
+                    ],
+                    foot_y: ppos[1] - 0.05,
+                    flip_x: false,
+                    color: [1.0, 1.0, 1.0, 0.72 * s_alpha],
+                });
+            }
+            if self.paper_doll.is_none() && self.player_hit_flash.is_none() {
+                let (rect, flip_x) = if let Some(s) = self.anim_graph.as_ref().and_then(|g| g.sample()) {
+                    (s.rect, s.flip_x)
+                } else {
+                    (self.player_doc.rect, false)
+                };
+                ents.push(TileMapV2Entity {
+                    atlas: self.player_doc.atlas.clone(),
+                    rect,
+                    world_pos: [
+                        ppos[0],
+                        ppos[1] - self.player_doc.size[1] * 0.45 - self.player_elev.z * elev_scale,
+                    ],
+                    size: self.player_doc.size,
+                    foot_y: ppos[1],
+                    flip_x,
+                    color: [1.0; 4],
+                });
+            }
+        }
+        for drop in &self.drops {
+            ents.push(TileMapV2Entity {
+                atlas: drop.atlas.clone(),
+                rect: drop.rect,
+                world_pos: [
+                    drop.world_pos[0],
+                    drop.world_pos[1] - drop.elev.z * elev_scale,
+                ],
+                size: drop.size,
+                foot_y: drop.world_pos[1],
+                flip_x: false,
+                color: [1.0; 4],
+            });
+        }
+        for npc in &self.npcs {
+            if npc.map_id == self.current_map {
+                ents.push(TileMapV2Entity {
+                    atlas: npc.atlas.clone(),
+                    rect: npc.rect,
+                    world_pos: [npc.pos[0], npc.pos[1] - npc.size[1] * 0.45],
+                    size: npc.size,
+                    foot_y: npc.pos[1],
+                    flip_x: false,
+                    color: [1.0; 4],
+                });
+            }
+        }
+        ents
+    }
+}
+
+pub(super) fn shape_outline_polygon(pos: [f32; 2], shape: &ColliderShape2d) -> Option<Vec<[f32; 2]>> {
+    match shape {
+        ColliderShape2d::Box { half_extents } => {
+            let [hx, hy] = *half_extents;
+            Some(vec![
+                [pos[0] - hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] + hy],
+                [pos[0] - hx, pos[1] + hy],
+            ])
+        }
+        ColliderShape2d::Circle { radius } => {
+            let mut pts = Vec::with_capacity(12);
+            for i in 0..12 {
+                let ang = std::f32::consts::TAU * (i as f32 / 12.0);
+                pts.push([pos[0] + radius * ang.cos(), pos[1] + radius * ang.sin()]);
+            }
+            Some(pts)
+        }
+        ColliderShape2d::CapsuleY {
+            half_height,
+            radius,
+        } => {
+            let hy = half_height + radius;
+            let hx = *radius;
+            Some(vec![
+                [pos[0] - hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] - hy],
+                [pos[0] + hx, pos[1] + hy],
+                [pos[0] - hx, pos[1] + hy],
+            ])
+        }
+        ColliderShape2d::ConvexPolygon { points } | ColliderShape2d::ConcavePolygon { points } => {
+            if points.len() < 3 {
+                None
+            } else {
+                Some(points.iter().map(|p| [pos[0] + p[0], pos[1] + p[1]]).collect())
+            }
+        }
+    }
+}
+
+pub(super) fn build_dummy_wav_bytes(sample_rate: u32, num_samples: usize) -> Vec<u8> {
+    let data_bytes = (num_samples * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..num_samples {
+        let phase = (i as f32) * 440.0 * std::f32::consts::TAU / (sample_rate as f32);
+        let s = (phase.sin() * 4000.0) as i16;
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+pub(super) fn find_occupied_bounds(map: &TileMapV2) -> ([i32; 2], [i32; 2]) {
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    // Sample conservatively using camera/origin scan across sparse chunks up to [-64..128]
+    for cy in -64..128 {
+        for cx in -64..128 {
+            let mut any = false;
+            for l in 0..map.layers().len() {
+                if map.get_tile(l, cx, cy).is_some() {
+                    any = true;
+                    break;
+                }
+            }
+            if any {
+                let _ = v2_chunk_of([cx, cy]);
+                let _ = V2_CHUNK_EDGE;
+                min_x = min_x.min(cx);
+                min_y = min_y.min(cy);
+                max_x = max_x.max(cx);
+                max_y = max_y.max(cy);
+            }
+        }
+    }
+    if min_x == i32::MAX {
+        ([0, 0], [-1, -1])
+    } else {
+        ([min_x, min_y], [max_x, max_y])
+    }
+}

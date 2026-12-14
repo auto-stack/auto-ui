@@ -1,0 +1,1662 @@
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn window2d_loads_merges_colliders_and_jumps_fence() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[80, 160, 80, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]},
+                    {"id": 2, "name": "fence", "atlas": "a", "rect": [16, 0, 16, 16], "solid": true, "collider_height": 0.5}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut cells = Vec::new();
+        for y in 0..5 {
+            cells.push(serde_json::json!({"x": 3, "y": y, "tile_id": 2}));
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ysort", "pass": "y_sort", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/1",
+                "title": "win2d_test",
+                "tilemap": "map.json",
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 2.5], "size": [1.0, 1.0], "radius": 0.3, "speed": 5.0, "jump_impulse": 9.5},
+                "triggers": [{"id": "east_zone", "min": [4.2, 1.5], "max": [5.5, 3.5], "base_elevation": 0.0, "height": 2.0}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut session = Window2dSession::load(&dir).unwrap();
+        assert_eq!(session.raw_solid_tiles, 5);
+        assert_eq!(session.merged_collider_count, 1);
+
+        session.jump(None);
+        for _ in 0..36 {
+            session.step_player(1.0, 0.0, 1.0 / 60.0).unwrap();
+        }
+        assert!(session.triggered_sensors.contains("east_zone"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_lighting_particles_paperdoll_and_anim_notify() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_2a_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 64 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[200, 200, 200, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(64, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "ground", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 2, "y": 2, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/1",
+                "title": "win2d_2a_test",
+                "tilemap": "map.json",
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 6.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.5, 2.5], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0},
+                "lighting": {"enabled": true, "time_of_day": 0.78, "lights": [{"position": [2.5, 2.5], "radius": 2.5, "color": [1.0, 0.85, 0.5], "intensity": 1.0}]},
+                "particles": [{"id": "dust", "preset": "soil_burst", "atlas": "a", "rect": [16, 0, 8, 8], "origin": [2.5, 2.5], "initial_burst": 4}],
+                "anim_clips": {
+                    "idle:south": {"fps": 4.0, "looping": true, "frames": [[0, 0, 16, 16]]},
+                    "tool_use:south": {"fps": 10.0, "looping": false, "frames": [[0, 0, 16, 16], [16, 0, 16, 16]], "notifies": [{"frame": 1, "event": "hoe_strike"}]}
+                },
+                "paper_doll": {
+                    "layers": [
+                        {"slot": "body", "atlas": "a", "z_order": 0},
+                        {"slot": "shirt", "atlas": "a", "z_order": 1, "tint": [0.9, 0.3, 0.2, 1.0]}
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::TriggerAnim {
+                        state: "tool_use".into(),
+                        return_state: Some("idle".into()),
+                    },
+                    Game2dAction::Step {
+                        steps: 15,
+                        dt: 1.0 / 60.0,
+                    },
+                    Game2dAction::Capture {
+                        label: "frame".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(report.paper_doll_layers_drawn, 2);
+        assert!(report.anim_notifies.iter().any(|e| e.event == "hoe_strike"));
+        assert!(report.active_particles > 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_astar_npcs_craft_ship_sleep_and_save_v2() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_2b_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[180, 180, 180, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16], "props": {"nav_cost": 1.0}},
+                    {"id": 2, "name": "wall", "atlas": "a", "rect": [16, 0, 16, 16], "solid": true}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut cells = Vec::new();
+        for y in 0..5 {
+            for x in 0..7 {
+                let tid = if x == 3 && y >= 2 { 2 } else { 1 };
+                cells.push(serde_json::json!({"x": x, "y": y, "tile_id": tid}));
+            }
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/1",
+                "title": "win2d_2b_test",
+                "tilemap": "map.json",
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 7.0, "height": 5.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 1.5], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0},
+                "nav_enabled": true,
+                "initial_gold": 50,
+                "items": [
+                    {"id": "rice", "name": "Rice", "max_stack": 99, "sell_price": 40},
+                    {"id": "onigiri", "name": "Onigiri", "max_stack": 99, "sell_price": 120}
+                ],
+                "recipes": [
+                    {"id": "make_onigiri", "output_id": "onigiri", "output_count": 1, "ingredients": [{"item_id": "rice", "count": 2}]}
+                ],
+                "npcs": [
+                    {"id": "elder", "name": "Elder", "atlas": "a", "rect": [0, 0, 16, 16], "map_id": "main", "pos": [1.5, 3.5], "speed": 4.0, "schedule": [{"start_minute": 360, "map_id": "main", "target_cell": [5, 3]}]}
+                ],
+                "machines": [
+                    {"id": "mill", "map_id": "cottage", "pos": [2.0, 2.0]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepNpcs { steps: 60, dt: 0.05 },
+                    Game2dAction::PickupItem { item_id: "rice".into(), count: 3, quality: ItemQuality::Normal },
+                    Game2dAction::Craft { recipe_id: "make_onigiri".into() },
+                    Game2dAction::ShipItem { item_id: "onigiri".into(), count: 1 },
+                    Game2dAction::StartMachine { id: "mill".into(), output_id: "rice".into(), output_count: 2, duration_minutes: 120 },
+                    Game2dAction::SleepAndSave { save_file: "save_slot1.json".into(), weather_seed: 2 },
+                    Game2dAction::VerifySave { save_file: "save_slot1.json".into() },
+                    Game2dAction::Capture { label: "frame".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(report.gold, 170);
+        assert!(report.save_verified);
+        assert!(report.machines_ready.contains(&"mill".to_string()));
+        assert!(report.npc_positions["elder"][0] > 5.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_scene2d_prefab_signals_tween_and_anim_player() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_5a_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[240, 190, 90, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 2, "y": 2, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("orb.prefab2d.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.prefab2d/1",
+                "nodes": [{
+                    "name": "orb",
+                    "kind": "sprite2d",
+                    "atlas": "a",
+                    "rect": [0, 0, 16, 16],
+                    "size": [1.0, 1.0],
+                    "groups": ["orbs"]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("scene.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.scene2d/1",
+                "nodes": [
+                    {"name": "stage", "kind": "node2d", "transform": {"position": [2.0, 2.0]}},
+                    {"name": "hero_node", "parent": "stage", "kind": "sprite2d", "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_5a_test",
+                "tilemap": "map.json",
+                "scene2d": "scene.json",
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 6.0, "height": 4.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0},
+                "track_anims": {
+                    "pulse": {
+                        "duration": 0.2,
+                        "looping": false,
+                        "tracks": [
+                            {"node_path": "stage/hero_node", "property": "position_x", "interpolation": "linear", "keyframes": [{"time": 0.0, "value": {"type": "float", "value": 0.0}}, {"time": 0.2, "value": {"type": "float", "value": 2.0}}]}
+                        ]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::InstantiatePrefab {
+                        prefab: "orb.prefab2d.json".into(),
+                        name: "orb_a".into(),
+                        parent: Some("stage".into()),
+                        overrides: vec![NodeOverride {
+                            target_path: ".".into(),
+                            position: Some([1.5, 0.5]),
+                            ..Default::default()
+                        }],
+                    },
+                    Game2dAction::TweenNode {
+                        target: "stage/orb_a".into(),
+                        prop: TweenProp::Scale,
+                        from: None,
+                        to: TweenValue::Vec2([1.8, 1.8]),
+                        duration: 0.2,
+                        trans: TransitionType::Back,
+                        ease: EaseType::Out,
+                    },
+                    Game2dAction::PlayTrackAnim {
+                        name: "pulse".into(),
+                        backwards: false,
+                    },
+                    Game2dAction::Step {
+                        steps: 15,
+                        dt: 1.0 / 60.0,
+                    },
+                    Game2dAction::Capture {
+                        label: "frame".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(report.scene_nodes, 3);
+        assert_eq!(report.active_tweens, 0);
+        assert!(report.signals_dispatched.iter().any(|s| s.signal == "tween_finished"));
+        assert!(report.signals_dispatched.iter().any(|s| s.signal == "animation_finished"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_handles_inputmap_gamepad_and_hot_reload() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_5b_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[120, 210, 140, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 1, "y": 1, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        InputMapDoc::default()
+            .save_file(&dir.join("input_map.json"))
+            .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_5b_test",
+                "tilemap": "map.json",
+                "input_map": "input_map.json",
+                "hot_reload": true,
+                "viewport": [128, 96],
+                "camera": {"left": 0.0, "top": 0.0, "width": 6.0, "height": 4.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [1.0, 1.0], "radius": 0.3, "speed": 4.0, "jump_impulse": 8.0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let mut gp = GamepadSnapshot {
+            connected: true,
+            ..Default::default()
+        };
+        gp.buttons.insert(agp::input2d::GamepadBtn::South);
+        gp.axes[agp::input2d::GamepadAxis::LeftX.index()] = 1.0;
+
+        let mut im_doc = InputMapDoc::default();
+        im_doc.buffer_secs = 0.25;
+        im_doc.save_file(&dir.join("input_map.json")).unwrap();
+
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::InjectGamepad {
+                        snapshot: gp,
+                        dt: 0.05,
+                    },
+                    Game2dAction::TriggerHotReload,
+                    Game2dAction::Capture {
+                        label: "frame".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert!(report.player_pos[0] > 1.05);
+        assert!(report.peak_player_z > 0.0);
+        assert_eq!(report.hot_reload_count, 1);
+        assert!((session.input_state.map.buffer_secs - 0.25).abs() < 1e-4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_renders_occluder_shadows_and_normal_lit_sprites() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d6_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let idx = (y * 32 + x) * 4;
+                if y < 16 {
+                    // Top tile: light neutral courtyard floor
+                    rgba[idx..idx + 4].copy_from_slice(&[210, 210, 210, 255]);
+                } else {
+                    // Bottom tile: bright beveled crystal pillar
+                    let c = if x < 16 { 90u8 } else { 230u8 };
+                    rgba[idx..idx + 4].copy_from_slice(&[c, 220, 240, 255]);
+                }
+            }
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+
+        // Explicit linear normal map for bottom tile: left half tilts -X, right half tilts +X
+        let mut nrgba = vec![128u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let idx = (y * 32 + x) * 4;
+                let nx = if x < 16 { 30u8 } else { 226u8 };
+                nrgba[idx..idx + 4].copy_from_slice(&[nx, 128, 220, 255]);
+            }
+        }
+        let npng = agp::assets::encode_png_rgba(32, 32, &nrgba).unwrap();
+        fs::write(dir.join("atlas_n.png"), npng).unwrap();
+
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [
+                    {"id": "a", "path": "atlas.png", "width": 32, "height": 32},
+                    {"id": "a_n", "path": "atlas_n.png", "width": 32, "height": 32}
+                ],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut cells = Vec::new();
+        for y in 0..6 {
+            for x in 0..8 {
+                cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+            }
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d6_test",
+                "tilemap": "map.json",
+                "viewport": [160, 120],
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 6.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [0.5, 0.5], "size": [0.5, 0.5], "radius": 0.2, "speed": 2.0, "jump_impulse": 6.0},
+                "props": [{
+                    "id": "pillar",
+                    "atlas": "a",
+                    "rect": [0, 16, 16, 16],
+                    "world_pos": [4.0, 3.0],
+                    "size": [1.0, 1.0],
+                    "foot_y": 3.5,
+                    "normal_atlas": "a_n",
+                    "specular_strength": 0.7,
+                    "shininess": 24.0,
+                    "occluder_box": [3.5, 2.5, 4.5, 3.5]
+                }],
+                "lighting": {
+                    "enabled": true,
+                    "ambient": [0.1, 0.1, 0.15],
+                    "lights": [{
+                        "position": [1.8, 3.0],
+                        "radius": 7.0,
+                        "color": [1.0, 0.9, 0.75],
+                        "intensity": 1.5,
+                        "falloff": 1.4,
+                        "height": 0.3,
+                        "shadow_enabled": true,
+                        "shadow_filter": "none",
+                        "shadow_smooth": 0.0
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::Capture {
+                        label: "left_light".into(),
+                    },
+                    Game2dAction::SetLightPos {
+                        index: 0,
+                        pos: [6.2, 3.0],
+                    },
+                    Game2dAction::SetShadowFilter {
+                        index: 0,
+                        filter: ShadowFilter2D::Pcf13,
+                        smooth: Some(0.25),
+                    },
+                    Game2dAction::SetDayNightCurveTime { t: 0.78 },
+                    Game2dAction::Capture {
+                        label: "right_light_dusk".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.shadow_occluder_count, 1);
+        assert_eq!(report.lit_normal_sprites_drawn, 1);
+        assert_eq!(report.captures.len(), 2);
+        assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
+
+        // Verify shadow cast to the right of pillar when light is on left, vs lit floor on left.
+        let png_bytes = fs::read(&report.captures[0].path).unwrap();
+        let im = decode_png_bytes(&png_bytes, &report.captures[0].sha256).unwrap();
+        let px = |x: u32, y: u32| -> u32 {
+            let idx = ((y * im.width + x) * 4) as usize;
+            u32::from(im.rgba[idx])
+        };
+        let lit_floor_lum = px(52, 60);
+        let shadow_floor_lum = px(112, 60);
+        assert!(
+            lit_floor_lum > shadow_floor_lum + 40,
+            "expected lit floor ({lit_floor_lum}) brighter than shadowed behind pillar ({shadow_floor_lum})"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_renders_custom_material_postfx_primitives_and_gpu_particles() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d7_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let idx = (y * 32 + x) * 4;
+                if y < 16 && x < 16 {
+                    // Ground floor tile
+                    rgba[idx..idx + 4].copy_from_slice(&[30, 38, 54, 255]);
+                } else {
+                    // Bright rune/panel sprite
+                    let border = x == 16 || x == 31 || y == 16 || y == 31;
+                    rgba[idx..idx + 4].copy_from_slice(if border {
+                        &[210, 175, 90, 255]
+                    } else {
+                        &[70, 210, 240, 255]
+                    });
+                }
+            }
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [
+                    {"x": 0, "y": 0, "tile_id": 1},
+                    {"x": 1, "y": 0, "tile_id": 1}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d7_test",
+                "tilemap": "map.json",
+                "viewport": [160, 120],
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 6.0},
+                "player": {"atlas": "a", "rect": [16, 16, 16, 16], "spawn": [1.0, 2.0], "size": [0.8, 0.8], "radius": 0.2, "speed": 2.0, "jump_impulse": 6.0},
+                "parallax": [{
+                    "atlas": "a",
+                    "rect": [0, 0, 16, 16],
+                    "world_size": [4.0, 2.0],
+                    "scroll_scale": [0.5, 1.0],
+                    "repeat_x": true,
+                    "repeat_y": false,
+                    "origin": [0.0, 0.0]
+                }],
+                "props": [{
+                    "id": "shrine",
+                    "atlas": "a",
+                    "rect": [16, 16, 16, 16],
+                    "world_pos": [4.0, 2.2],
+                    "size": [1.4, 1.4],
+                    "foot_y": 2.8,
+                    "custom_material": {"kind": "preset", "preset": "outline_glow"},
+                    "material_params": [[1.5, 4.0, 0.15, 0.0], [1.0, 0.85, 0.25, 1.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+                }],
+                "lines": [{
+                    "points": [[1.5, 1.5], [6.5, 1.5]],
+                    "width": 0.12,
+                    "color_start": [0.4, 0.9, 1.0, 1.0],
+                    "color_end": [1.0, 0.5, 0.9, 1.0]
+                }],
+                "polygons": [{
+                    "points": [[5.5, 1.2], [6.5, 1.2], [6.5, 2.2], [5.5, 2.2]],
+                    "fill_color": [0.2, 0.85, 0.4, 1.0]
+                }],
+                "nine_patches": [{
+                    "atlas": "a",
+                    "rect": [16, 16, 16, 16],
+                    "margins": [4, 4, 4, 4],
+                    "center": [1.5, 5.2],
+                    "size": [2.2, 0.8],
+                    "border_world": [0.18, 0.18, 0.18, 0.18]
+                }],
+                "gpu_particles": [{
+                    "count": 512,
+                    "origin": [4.0, 2.5],
+                    "box_extents": [3.0, 2.0],
+                    "vel_min": [-0.3, 0.2],
+                    "vel_max": [0.3, 0.8],
+                    "gravity": [0.0, 0.1],
+                    "wind": [0.1, 0.0],
+                    "turbulence": 1.0,
+                    "lifetime_range": [1.0, 2.0],
+                    "size_range": [0.08, 0.16],
+                    "color_start": [1.0, 0.8, 0.9, 0.9],
+                    "color_end": [1.0, 0.9, 1.0, 0.0],
+                    "additive": false,
+                    "seed": 42,
+                    "shape": 1
+                }],
+                "postfx": {
+                    "enabled": true,
+                    "bloom_enabled": true,
+                    "bloom_threshold": 0.55,
+                    "bloom_intensity": 0.85,
+                    "vignette_strength": 0.25,
+                    "vignette_radius": 0.85,
+                    "water_regions": [{
+                        "min": [0.0, 3.4],
+                        "max": [8.0, 6.0]
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::PushTrailPoint { pos: [2.0, 2.0] },
+                    Game2dAction::PushTrailPoint { pos: [3.2, 2.6] },
+                    Game2dAction::Capture { label: "base".into() },
+                    Game2dAction::MoveCamera { dx: 1.0, dy: 0.0 },
+                    Game2dAction::Capture { label: "scrolled".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.custom_material_sprites_drawn, 1);
+        assert_eq!(report.gpu_particle_count, 512);
+        assert_eq!(report.vector_primitives_drawn, 3);
+        assert!(report.postfx_enabled);
+        assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_platformer_slopes_oneway_moving_and_spatial_audio() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d8_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let rgba = [120u8, 200, 240, 255].repeat(16 * 16);
+        let png = agp::assets::encode_png_rgba(16, 16, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 16, "height": 16}],
+                "tiles": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": []}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d8_test",
+                "tilemap": "map.json",
+                "viewport": [160, 120],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 7.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 5.4], "size": [0.7, 0.9], "radius": 0.25, "speed": 4.0, "jump_impulse": 6.0},
+                "platformer": {},
+                "solid_boxes": [[0.0, 5.9, 3.0, 7.0]],
+                "one_way_platforms": [{"id": "deck", "min_x": 6.0, "max_x": 9.0, "top_y": 4.0}],
+                "slopes": [{"id": "ramp", "a": [2.8, 5.9], "b": [6.2, 4.0]}],
+                "moving_platforms": [{"id": "ferry", "half_extents": [0.9, 0.2], "start": [7.5, 4.2], "end": [9.5, 4.2], "speed": 2.0}],
+                "audio_emitters": [
+                    {"id": "left_bell", "sound_key": "bell", "position": [0.5, 5.0]},
+                    {"id": "right_bell", "sound_key": "bell", "position": [9.5, 5.0]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepPlatformer {
+                        ix: 1.0,
+                        jump: false,
+                        drop_through: false,
+                        steps: 35,
+                        dt: 0.02,
+                    },
+                    Game2dAction::TriggerSpatialAudio {
+                        emitter_id: "left_bell".into(),
+                    },
+                    Game2dAction::TriggerSpatialAudio {
+                        emitter_id: "right_bell".into(),
+                    },
+                    Game2dAction::Capture {
+                        label: "slope".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.platformer_on_floor);
+        assert!(report.platformer_on_slope);
+        assert_eq!(report.spatial_audio_samples.len(), 2);
+        assert!(report.spatial_audio_samples[0].2 < -0.3);
+        assert!(report.spatial_audio_samples[1].2 > 0.3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window2d_runs_skeleton_ik_navmesh_rvo_and_richtext_i18n() {
+        let mut dir = std::env::temp_dir();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        dir.push(format!("age_win2d_w2d9_{unique}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let rgba = [90u8, 120, 160, 255].repeat(16 * 16);
+        fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(16, 16, &rgba).unwrap()).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 16, "height": 16}],
+                "tiles": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": []}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d9_test",
+                "tilemap": "map.json",
+                "viewport": [320, 240],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 7.5},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [0.6, 0.6], "radius": 0.25, "speed": 3.0, "jump_impulse": 6.0},
+                "skeletons": [{
+                    "id": "crane",
+                    "root_pos": [2.0, 2.0],
+                    "bones": [
+                        {"name": "b0", "parent": null, "local_pos": [0.0, 0.0], "local_angle_rad": 0.0, "length": 1.5},
+                        {"name": "b1", "parent": 0, "local_pos": [1.5, 0.0], "local_angle_rad": 0.0, "length": 1.2}
+                    ]
+                }],
+                "nav_region": {"vertices": [[0.5, 0.5], [9.0, 0.5], [9.0, 3.0], [3.0, 3.0], [3.0, 6.5], [0.5, 6.5]]},
+                "rvo_crowd": {
+                    "agents": [
+                        {"id": "n1", "pos": [8.0, 1.8], "goal": [1.8, 5.5], "radius": 0.35, "max_speed": 2.6},
+                        {"id": "n2", "pos": [1.8, 5.5], "goal": [8.0, 1.8], "radius": 0.35, "max_speed": 2.6}
+                    ]
+                },
+                "i18n": {
+                    "default_locale": "en",
+                    "active_locale": "en",
+                    "tables": {
+                        "en": {"hello": "[b]Welcome[/b] to [wave]WindRest[/wave]!"},
+                        "zh_CN": {"hello": "[b][color=#FFCC44]欢迎来到风栖桃源[/color][/b]！"}
+                    }
+                },
+                "rich_text_key": "hello"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepSkeletonIk {
+                        skeleton_id: "crane".into(),
+                        upper_idx: 0,
+                        lower_idx: 1,
+                        target: [3.6, 3.1],
+                        bend_sign: 1.0,
+                    },
+                    Game2dAction::StepNavCrowd { steps: 30, dt: 0.03 },
+                    Game2dAction::SetLocale {
+                        locale: "zh_CN".into(),
+                        text_key: Some("hello".into()),
+                    },
+                    Game2dAction::AdvanceRichText { dt: 0.05, skip: true },
+                    Game2dAction::Capture { label: "w2d9".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.ik_end_effector_err < 1e-3);
+        assert!(report.nav_path_len >= 2);
+        assert!(report.rvo_min_clearance >= -0.02);
+        assert_eq!(report.active_locale, "zh_CN");
+        assert!(report.rich_text_rendered.contains("风栖桃源"));
+        assert!(report.rich_text_visible >= 6);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d11_character_area_and_gpu_richtext() {
+        let dir = std::env::temp_dir().join("age_win2d_w2d11_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rgba = [64u8, 88, 128, 255].repeat(16 * 16);
+        fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(16, 16, &rgba).unwrap()).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 16, "height": 16}],
+                "tiles": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": []}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d11_test",
+                "tilemap": "map.json",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 16.0, "height": 9.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.0, 3.0], "size": [0.6, 0.8], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "character_body": {"motion_mode": "grounded", "gravity": 22.0},
+                "physics_bodies": [
+                    {
+                        "kind": "static",
+                        "pos": [8.0, 5.8],
+                        "shape": {"shape_type": "box", "half_extents": [8.0, 0.4]},
+                        "tag": "floor"
+                    },
+                    {
+                        "kind": "static",
+                        "pos": [0.0, 0.0],
+                        "shape": {"shape_type": "concave_polygon", "points": [[4.0, 5.4], [8.0, 4.0], [8.0, 5.4]]},
+                        "tag": "ramp"
+                    }
+                ],
+                "physics_areas": [
+                    {
+                        "name": "spirit_zone",
+                        "pos": [6.5, 4.2],
+                        "shape": {"shape_type": "box", "half_extents": [2.5, 2.0]},
+                        "priority": 1,
+                        "space_override": "replace",
+                        "gravity_override": [0.0, 6.0],
+                        "linear_damp_override": 0.4,
+                        "audio_bus_override": "CaveReverb"
+                    }
+                ],
+                "i18n": {
+                    "default_locale": "zh_CN",
+                    "active_locale": "zh_CN",
+                    "tables": {
+                        "zh_CN": {
+                            "msg": "[b][color=#FFD966]风栖桃源[/color][/b]：前往[url=quest:elder]灵泉洞窟[/url]探索古代遗迹与四季物产。"
+                        }
+                    }
+                },
+                "rich_text_key": "msg"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::StepCharacterBody {
+                        move_x: 3.5,
+                        move_y: 0.0,
+                        jump: false,
+                        dt: 1.0 / 60.0,
+                        steps: 80,
+                    },
+                    Game2dAction::AdvanceRichText { dt: 0.1, skip: true },
+                    Game2dAction::Capture { label: "w2d11".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.char_on_floor, "expected CharacterBody2d on floor/ramp");
+        assert_eq!(report.char_active_area_bus.as_deref(), Some("CaveReverb"));
+        assert!(report.area_enter_events >= 1);
+        assert!(report.rich_text_glyphs_drawn >= 40, "expected real GPU glyphs drawn, got {}", report.rich_text_glyphs_drawn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d12_compositor_sdf_multimesh_and_particles() {
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d12_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut atlas_rgba = vec![240u8; 32 * 32 * 4];
+        for px in atlas_rgba.chunks_exact_mut(4) {
+            px[0] = 64;
+            px[1] = 210;
+            px[2] = 180;
+            px[3] = 255;
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [
+                    {"x": 1, "y": 1, "tile_id": 1},
+                    {"x": 2, "y": 1, "tile_id": 1},
+                    {"x": 3, "y": 1, "tile_id": 1}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let blades: Vec<serde_json::Value> = (0..128)
+            .map(|i| {
+                serde_json::json!({
+                    "pos": [1.5 + (i % 16) as f32 * 0.5, 1.5 + (i / 16) as f32 * 0.45],
+                    "size": [0.16, 0.36],
+                    "rotation": 0.0,
+                    "wind_phase": 0.85 + i as f32 * 0.07,
+                    "color": [0.28, 0.82, 0.36, 1.0],
+                    "uv_rect": [0.0, 0.0, 1.0, 1.0]
+                })
+            })
+            .collect();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d12_test",
+                "tilemap": "map.json",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 12.0, "height": 6.75},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.0, 3.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "canvas_layers": [
+                    {"id": "bg", "layer": -1},
+                    {"id": "world", "layer": 0},
+                    {"id": "hud", "layer": 5}
+                ],
+                "canvas_group": {"enabled": true, "modulate": [1.0, 1.0, 1.0, 0.52]},
+                "canvas_group_props": [
+                    {"id": "canopy_a", "atlas": "a", "rect": [0, 0, 16, 16], "world_pos": [4.0, 3.0], "size": [1.6, 1.4], "foot_y": 3.5},
+                    {"id": "canopy_b", "atlas": "a", "rect": [0, 0, 16, 16], "world_pos": [4.6, 3.0], "size": [1.6, 1.4], "foot_y": 3.5}
+                ],
+                "refraction_props": [
+                    {"id": "creek_glass", "atlas": "a", "rect": [0, 0, 16, 16], "world_pos": [7.5, 4.2], "size": [3.0, 1.6], "foot_y": 5.0, "material_params": [[0.035, 16.0, 3.0, 0.0], [0.55, 0.88, 1.0, 0.25], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]}
+                ],
+                "lighting": {
+                    "enabled": true,
+                    "ambient": [0.35, 0.38, 0.52],
+                    "occluders": [
+                        {"id": "wall", "polygon": [[5.2, 2.2], [6.2, 2.2], [6.2, 3.2], [5.2, 3.2]]}
+                    ]
+                },
+                "directional_lights": [
+                    {"direction": [0.8, 0.6], "color": [1.0, 0.85, 0.65], "intensity": 0.95, "shadow_enabled": true, "max_distance": 12.0}
+                ],
+                "multimesh_instances": blades,
+                "multimesh_wind": [0.22, 2.4],
+                "gpu_sdf_enabled": true,
+                "gpu_particles": [{
+                    "count": 256,
+                    "origin": [5.7, 1.6],
+                    "box_extents": [0.4, 0.2],
+                    "vel_min": [-0.4, 1.2],
+                    "vel_max": [0.4, 2.2],
+                    "gravity": [0.0, 3.5],
+                    "lifetime_range": [1.0, 2.0],
+                    "size_range": [0.08, 0.14],
+                    "color_start": [1.0, 0.85, 0.35, 1.0],
+                    "color_end": [1.0, 0.45, 0.15, 0.0],
+                    "collision_enabled": true,
+                    "bounce": 0.65,
+                    "trail_length": 0.18
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::SetCanvasGroupAlpha { alpha: 0.48 },
+                    Game2dAction::SetDirectionalLight {
+                        index: 0,
+                        direction: Some([0.9, 0.45]),
+                        intensity: Some(1.05),
+                        color: None,
+                        shadow_enabled: Some(true),
+                    },
+                    Game2dAction::StepGpuParticles { dt: 0.016, steps: 6 },
+                    Game2dAction::Capture { label: "w2d12".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.canvas_layer_count, 3);
+        assert!((report.canvas_group_alpha - 0.48).abs() < 0.01);
+        assert!(report.back_buffer_copies >= 1);
+        assert_eq!(report.directional_light_count, 1);
+        assert!(report.sdf_grid_size >= 64);
+        assert_eq!(report.multimesh_drawn, 128);
+        assert!(report.gpu_particle_count >= 256);
+        let cap_bytes = fs::read(&report.captures[0].path).unwrap();
+        let cap_img = decode_png_bytes(&cap_bytes, &report.captures[0].sha256).unwrap();
+        let lit = cap_img
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] > 15 || p[1] > 15 || p[2] > 15)
+            .count();
+        assert!(lit > 1000, "expected rendered W2D-12 scene pixels, got {lit}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d13_anim_tree_path_jiggle_and_visibility() {
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d13_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut atlas_rgba = vec![240u8; 32 * 32 * 4];
+        for px in atlas_rgba.chunks_exact_mut(4) {
+            px[0] = 70;
+            px[1] = 190;
+            px[2] = 230;
+            px[3] = 255;
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 1, "y": 1, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("scene.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.scene2d/1",
+                "nodes": [
+                    {
+                        "name": "vis_guard",
+                        "transform": {"position": [5.0, 3.0], "rotation": 0.0, "scale": [1.0, 1.0]},
+                        "kind": "visible_on_screen_enabler2d",
+                        "half_extents": [0.8, 0.8]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d13_test",
+                "tilemap": "map.json",
+                "scene2d": "scene.json",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 12.0, "height": 6.75},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.0, 3.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "skeletons": [{
+                    "id": "hero_rig",
+                    "root_pos": [3.0, 3.0],
+                    "bones": [
+                        {"name": "torso", "parent": null, "local_pos": [0.0, 0.0], "local_angle_rad": 0.0, "length": 1.4},
+                        {"name": "arm", "parent": 0, "local_pos": [1.4, 0.0], "local_angle_rad": 0.2, "length": 1.1, "min_angle": -1.0, "max_angle": 1.0}
+                    ]
+                }],
+                "skinned_meshes": [{
+                    "id": "cape_mesh",
+                    "skeleton_id": "hero_rig",
+                    "atlas": "a",
+                    "vertices": [
+                        {"rest_pos": [3.0, 2.5], "uv": [0.0, 0.0], "color": [0.95, 0.35, 0.45, 1.0], "bone_indices": [0, 0], "weights": [1.0, 0.0]},
+                        {"rest_pos": [5.5, 2.5], "uv": [1.0, 0.0], "color": [0.95, 0.35, 0.45, 1.0], "bone_indices": [1, 0], "weights": [1.0, 0.0]},
+                        {"rest_pos": [5.5, 3.5], "uv": [1.0, 1.0], "color": [0.85, 0.25, 0.55, 1.0], "bone_indices": [1, 0], "weights": [1.0, 0.0]},
+                        {"rest_pos": [3.0, 3.5], "uv": [0.0, 1.0], "color": [0.85, 0.25, 0.55, 1.0], "bone_indices": [0, 0], "weights": [1.0, 0.0]}
+                    ],
+                    "indices": [0, 1, 2, 0, 2, 3]
+                }],
+                "anim_tree": {
+                    "root_node": "loco",
+                    "clips": {
+                        "walk_e": {"name": "walk_e", "duration_sec": 1.0, "pose": {"bone_rotations": {"0": 0.2, "1": 0.4}}},
+                        "walk_s": {"name": "walk_s", "duration_sec": 1.0, "pose": {"bone_rotations": {"0": 0.5, "1": -0.2}}}
+                    },
+                    "nodes": {
+                        "loco": {
+                            "node_type": "blend_space_2d",
+                            "space": {
+                                "param_name": "move",
+                                "points": [
+                                    {"pos": [1.0, 0.0], "clip": "walk_e"},
+                                    {"pos": [0.0, 1.0], "clip": "walk_s"}
+                                ]
+                            }
+                        }
+                    }
+                },
+                "paths": [{
+                    "id": "orbit",
+                    "curve": {
+                        "closed": true,
+                        "points": [
+                            {"pos": [6.0, 2.0], "in_ctrl": [-0.8, 0.0], "out_ctrl": [0.8, 0.0]},
+                            {"pos": [9.0, 4.0], "in_ctrl": [0.0, -0.8], "out_ctrl": [0.0, 0.8]}
+                        ]
+                    }
+                }],
+                "path_followers": [{"path_id": "orbit", "speed": 4.0, "loop_path": true}],
+                "jiggle_chains": [{
+                    "id": "scarf",
+                    "anchor": [3.0, 3.0],
+                    "nodes": [
+                        {"pos": [3.0, 3.4], "vel": [0.0, 0.0], "rest_length": 0.4},
+                        {"pos": [3.0, 3.8], "vel": [0.0, 0.0], "rest_length": 0.4}
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::SetAnimTreeParam { name: "move".into(), value: [0.6, 0.4] },
+                    Game2dAction::StepAnimTree { dt: 0.05, steps: 4 },
+                    Game2dAction::StepPathFollow { dt: 0.1, steps: 5 },
+                    Game2dAction::StepJiggle { dt: 0.016, steps: 15, wind: [7.0, 0.0] },
+                    Game2dAction::Capture { label: "w2d13".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.anim_tree_blend_weights.len() >= 2);
+        assert_eq!(report.path_follower_positions.len(), 1);
+        assert_eq!(report.visible_notifiers_on_screen, 1);
+        assert_eq!(report.skinned_meshes_drawn, 1);
+        assert!(report.jiggle_tip_pos.unwrap()[0] > 3.05);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d14_holes_navmap_orca_and_audio_dsp() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("age_w2d14_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let atlas_rgba = vec![90u8; 32 * 32 * 4];
+        let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        let ts = serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        });
+        fs::write(dir.join("ts.json"), serde_json::to_vec(&ts).unwrap()).unwrap();
+        let tm = serde_json::json!({
+            "schema": "age.tilemap/2",
+            "tileset": "ts.json",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "layers": [{
+                "name": "ground",
+                "pass": "ground",
+                "order": 0,
+                "elevation": 0,
+                "visible": true,
+                "cells": [{"x": 0, "y": 0, "tile_id": 1}, {"x": 15, "y": 9, "tile_id": 1}]
+            }]
+        });
+        fs::write(dir.join("map.json"), serde_json::to_vec(&tm).unwrap()).unwrap();
+
+        let mut agents = Vec::new();
+        for i in 0..8 {
+            let ang = std::f32::consts::TAU * (i as f32 / 8.0);
+            agents.push(serde_json::json!({
+                "id": format!("npc_{i}"),
+                "pos": [4.0 + 2.2 * ang.cos(), 4.0 + 2.2 * ang.sin()],
+                "vel": [0.0, 0.0],
+                "goal": [4.0 - 2.2 * ang.cos(), 4.0 - 2.2 * ang.sin()],
+                "radius": 0.25,
+                "max_speed": 2.4
+            }));
+        }
+
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d14_gate",
+                "viewport": [640, 400],
+                "camera": {"left": 0.0, "top": 0.0, "width": 16.0, "height": 10.0},
+                "tilemap": "map.json",
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.5, 4.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "nav_regions": [
+                    {
+                        "vertices": [[0.5, 0.5], [7.5, 0.5], [7.5, 7.5], [0.5, 7.5]],
+                        "holes": [[[3.2, 2.5], [4.6, 2.5], [4.6, 5.5], [3.2, 5.5]]],
+                        "navigation_layers": 1
+                    },
+                    {
+                        "vertices": [[9.5, 0.5], [15.5, 0.5], [15.5, 7.5], [9.5, 7.5]],
+                        "holes": [],
+                        "navigation_layers": 1
+                    }
+                ],
+                "nav_links": [{
+                    "id": "plank_bridge",
+                    "start": [7.2, 4.0],
+                    "end": [9.8, 4.0],
+                    "bidirectional": true,
+                    "cost": 1.0,
+                    "navigation_layers": 1
+                }],
+                "nav_obstacles": [{
+                    "id": "crate",
+                    "pos": [4.0, 4.0],
+                    "radius": 0.55,
+                    "active": true
+                }],
+                "rvo_crowd": {
+                    "agents": agents,
+                    "neighbor_dist": 4.0,
+                    "time_horizon": 1.5
+                },
+                "dsp_bus_preset": "cave_reverb",
+                "continuous_audio": [{
+                    "id": "waterfall",
+                    "sound_key": "waterfall_loop",
+                    "position": [11.0, 4.0],
+                    "max_distance": 14.0,
+                    "attenuation_exp": 1.4,
+                    "base_volume": 0.9,
+                    "bus": "ambience"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::QueryNavMapPath {
+                        start: [1.5, 4.0],
+                        goal: [13.5, 4.0],
+                        layer_mask: 1,
+                    },
+                    Game2dAction::StepNavCrowd { steps: 20, dt: 0.03 },
+                    Game2dAction::ToggleNavObstacle {
+                        id: "crate".into(),
+                        active: false,
+                    },
+                    Game2dAction::StepSpatialAudio {
+                        listener: [8.0, 4.0],
+                        dt: 0.05,
+                    },
+                    Game2dAction::Capture { label: "w2d14".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.nav_map_path_len >= 3, "expected cross-region bridged path");
+        assert_eq!(report.orca_agent_count, 8);
+        assert!(report.dsp_reverb_tail_rms > 0.01);
+        assert!(report.dsp_lpf_attenuation_db > 6.0);
+        assert_eq!(report.spatial_stream_tracks.len(), 1);
+        assert!(report.spatial_stream_tracks[0].1 > 0.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d15_pck_vfs_and_tileset_baking() {
+        use crate::studio2d::packager::{ExportPlatform, PckPackager};
+        let base = std::env::temp_dir().join(format!("age_w2d15_{}", std::process::id()));
+        let src_dir = base.join("src_proj");
+        let pck_dir = base.join("pck_only");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&pck_dir).unwrap();
+
+        let rgba_a = vec![75u8; 32 * 32 * 4];
+        let mut rgba_b = vec![200u8; 32 * 32 * 4];
+        for px in rgba_b.chunks_exact_mut(4) {
+            px[0] = 220;
+            px[1] = 170;
+            px[2] = 60;
+            px[3] = 255;
+        }
+        fs::write(src_dir.join("a.png"), agp::assets::encode_png_rgba(32, 32, &rgba_a).unwrap()).unwrap();
+        fs::write(src_dir.join("b.png"), agp::assets::encode_png_rgba(32, 32, &rgba_b).unwrap()).unwrap();
+        fs::write(
+            src_dir.join("torch.prefab.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.prefab2d/1",
+                "nodes": [{
+                    "name": "TorchLight",
+                    "transform": {"position": [0.0, 0.0], "rotation": 0.0, "scale": [1.0, 1.0]},
+                    "kind": "node2d"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("ts.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [
+                    {"id": "a", "path": "a.png", "width": 32, "height": 32},
+                    {"id": "b", "path": "b.png", "width": 32, "height": 32}
+                ],
+                "tiles": [{
+                    "id": 1,
+                    "name": "stone",
+                    "atlas": "a",
+                    "rect": [0, 0, 16, 16],
+                    "physics_polygons": [[[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]],
+                    "nav_polygons": [[[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]]],
+                    "occluder_polygons": [[[0.1, 0.1], [0.4, 0.1], [0.4, 0.9], [0.1, 0.9]]],
+                    "alternatives": [{"id": 1, "flip_h": true, "modulate": [0.9, 0.95, 1.0, 1.0]}]
+                }, {
+                    "id": 2,
+                    "name": "gold_trim",
+                    "atlas": "b",
+                    "rect": [0, 0, 16, 16]
+                }],
+                "scene_collection": [{
+                    "id": 100,
+                    "name": "torch",
+                    "scene_path": "torch.prefab.json",
+                    "offset": [0.0, 0.0]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "ts.json",
+                "layers": [{
+                    "name": "ground",
+                    "pass": "ground",
+                    "cells": [
+                        {"x": 2, "y": 2, "tile_id": 1, "alternative_id": 0},
+                        {"x": 4, "y": 2, "tile_id": 1, "alternative_id": 1},
+                        {"x": 6, "y": 2, "tile_id": 2},
+                        {"x": 5, "y": 4, "tile_id": 100}
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d15_pck_gate",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+                "tilemap": "map.json",
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [3.0, 3.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "render_baked_tile_overlays": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let pck_file = pck_dir.join("game.pck");
+        let man_file = pck_dir.join("manifest.json");
+        PckPackager::pack_dir(&src_dir, "w2d15_pck_gate", ExportPlatform::DesktopWin64, "project.json", &pck_file, &man_file).unwrap();
+        // Delete loose source files so only .pck remains on disk!
+        fs::remove_dir_all(&src_dir).unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load_pck(&pck_file).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[Game2dAction::Capture { label: "w2d15".into() }],
+                &pck_dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.vfs_source_kind, "pck");
+        assert!(report.vfs_entry_count >= 6);
+        assert_eq!(report.baked_physics_polys, 2);
+        assert_eq!(report.baked_nav_polys, 2);
+        assert_eq!(report.baked_occluder_polys, 2);
+        assert_eq!(report.scene_tile_instances, 1);
+
+        let png = fs::read(&report.captures[0].path).unwrap();
+        let dec = decode_png_bytes(&png, &report.captures[0].sha256).unwrap();
+        assert!(dec.rgba.chunks_exact(4).any(|p| p[0] > 40 || p[1] > 40));
+        let _ = fs::remove_dir_all(&base);
+    }

@@ -1,0 +1,1043 @@
+//! Offscreen & window rendering pipeline for [Window2dSession].
+
+use super::*;
+
+impl Window2dSession {
+    pub fn render_to_view(
+        &mut self,
+        gpu: &GpuDevice,
+        format: wgpu::TextureFormat,
+        view: &wgpu::TextureView,
+    ) -> Result<(u64, usize), String> {
+        let need_scene_rt = self.postfx_cfg.enabled || !self.refraction_props.is_empty();
+        let mut postfx_opt = self.postfx_pass.take();
+        if need_scene_rt {
+            let mut p = if let Some(existing) = postfx_opt {
+                existing
+            } else {
+                PostFx2dPass::new(gpu, format, self.viewport[0], self.viewport[1])
+                    .map_err(|e| format!("PostFx2dPass: {e}"))?
+            };
+            p.ensure_size(gpu, self.viewport[0], self.viewport[1])
+                .map_err(|e| format!("PostFx2dPass::ensure_size: {e}"))?;
+            postfx_opt = Some(p);
+        }
+        let world_view: &wgpu::TextureView = if let Some(p) = postfx_opt.as_ref() {
+            if need_scene_rt {
+                p.scene_view()
+            } else {
+                view
+            }
+        } else {
+            view
+        };
+
+        let ents = self.build_entities();
+        let mut renderer = self.renderer.take().map(Ok).unwrap_or_else(|| {
+            let mut r = TileMapV2Renderer::new(gpu, format, DEFAULT_TILEMAP_V2_CAPACITY)?;
+            r.register_tileset_atlases_from_source(gpu, self.asset_source.as_ref(), self.map.tileset())?;
+            Ok::<TileMapV2Renderer, String>(r)
+        })?;
+        let before = renderer.rebuilt_chunks;
+        let res = renderer.sync_and_render(
+            gpu,
+            world_view,
+            &mut self.map,
+            &self.cam,
+            self.elapsed_sec,
+            &ents,
+        );
+        let delta = renderer.rebuilt_chunks - before;
+        let mut drawn = renderer.total_quads_drawn;
+        if let Err(e) = res {
+            self.renderer = Some(renderer);
+            self.postfx_pass = postfx_opt;
+            return Err(e);
+        }
+
+        let atlas_sizes: BTreeMap<String, [u32; 2]> = renderer
+            .atlas_sizes()
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let atlas_sizes_hm: HashMap<String, [u32; 2]> = atlas_sizes
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let cam_rect = [
+            self.cam.left,
+            self.cam.top,
+            self.cam.width,
+            self.cam.height,
+        ];
+
+        let mut fx_cmds: Vec<SpriteFxCmd> = Vec::new();
+        for layer in &self.parallax_layers {
+            fx_cmds.extend(layer.build_cmds(cam_rect, &atlas_sizes_hm)?);
+        }
+        for prop in &self.props {
+            if Self::has_fx_prop(prop) {
+                if let Some(&dims) = atlas_sizes.get(&prop.atlas) {
+                    let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                    fx_cmds.push(SpriteFxCmd {
+                        center: prop.world_pos,
+                        size: prop.size,
+                        pivot: prop.pivot,
+                        rotation: prop.rotation,
+                        uv,
+                        color: [1.0; 4],
+                        texture: prop.atlas.clone(),
+                        blend_mode: prop.blend_mode,
+                        effect: prop.effect.unwrap_or(SpriteEffect::None),
+                    });
+                }
+            }
+        }
+        let effect = match self.player_hit_flash {
+            Some((amt, color)) if amt > 0.0 => SpriteEffect::HitFlash { amount: amt, color },
+            _ => SpriteEffect::None,
+        };
+        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            if let Some(rig) = &self.paper_doll {
+                let sample = self
+                    .anim_graph
+                    .as_ref()
+                    .and_then(|g| g.sample())
+                    .unwrap_or(agp::render2d::anim2d::AnimSample {
+                        state: "idle".into(),
+                        facing: FacingDir::South,
+                        frame_index: 0,
+                        rect: self.player_doc.rect,
+                        flip_x: false,
+                        finished: false,
+                    });
+                let doll_cmds = rig.compose(
+                    &sample,
+                    ppos,
+                    self.player_doc.size,
+                    self.player_elev.z,
+                    self.map.projection().elev_scale,
+                    effect,
+                    &atlas_sizes,
+                )?;
+                self.paper_doll_layers_drawn = doll_cmds.len();
+                fx_cmds.extend(doll_cmds);
+            } else if self.player_hit_flash.is_some() {
+                if let Some(&dims) = atlas_sizes.get(&self.player_doc.atlas) {
+                    let uv = frame_uv(self.player_doc.rect, dims[0], dims[1], false)?;
+                    fx_cmds.push(SpriteFxCmd {
+                        center: [
+                            ppos[0],
+                            ppos[1]
+                                - self.player_doc.size[1] * 0.45
+                                - self.player_elev.z * self.map.projection().elev_scale,
+                        ],
+                        size: self.player_doc.size,
+                        pivot: [0.5, 0.5],
+                        rotation: 0.0,
+                        uv,
+                        color: [1.0; 4],
+                        texture: self.player_doc.atlas.clone(),
+                        blend_mode: SpriteBlendMode::Alpha,
+                        effect,
+                    });
+                }
+            }
+        }
+        for em in self.emitters.values() {
+            if let Some(&dims) = atlas_sizes.get(&em.config.atlas) {
+                fx_cmds.extend(em.emit_cmds(dims)?);
+            }
+        }
+        let mut scene_sprites: Vec<(i32, f32, SpriteFxCmd)> = Vec::new();
+        let elev_scale = self.map.projection().elev_scale;
+        for nid in self.scene_tree.iter_preorder() {
+            let Some(node) = self.scene_tree.get(nid) else {
+                continue;
+            };
+            if !node.world_visible || node.queued_for_free {
+                continue;
+            }
+            if let NodeKind2D::Sprite2D {
+                atlas,
+                rect,
+                size,
+                pivot,
+                flip_h,
+                flip_v,
+            } = &node.kind
+            {
+                if let Some(&dims) = atlas_sizes.get(atlas) {
+                    let mut uv = frame_uv(*rect, dims[0], dims[1], *flip_h)?;
+                    if *flip_v {
+                        uv.swap(1, 3);
+                    }
+                    let y_sort_val = if node.y_sort_enabled {
+                        node.world.position[1]
+                    } else {
+                        0.0
+                    };
+                    scene_sprites.push((
+                        node.z_index,
+                        y_sort_val,
+                        SpriteFxCmd {
+                            center: [
+                                node.world.position[0],
+                                node.world.position[1] - node.elevation * elev_scale,
+                            ],
+                            size: [
+                                size[0] * node.world.scale[0],
+                                size[1] * node.world.scale[1],
+                            ],
+                            pivot: *pivot,
+                            rotation: node.world.rotation,
+                            uv,
+                            color: node.modulate,
+                            texture: atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        },
+                    ));
+                }
+            }
+        }
+        scene_sprites.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        fx_cmds.extend(scene_sprites.into_iter().map(|(_, _, cmd)| cmd));
+
+        if !fx_cmds.is_empty() {
+            let fx = if let Some(p) = self.fx_pipeline.take() {
+                p
+            } else {
+                SpriteFxPipeline::new(gpu, format)
+                    .map_err(|e| format!("SpriteFxPipeline: {e}"))?
+            };
+            fx.set_ortho_camera_with(
+                gpu.queue(),
+                self.cam.left,
+                self.cam.left + self.cam.width,
+                self.cam.top + self.cam.height,
+                self.cam.top,
+                self.elapsed_sec,
+            );
+            let r = fx.render_with(gpu.device(), gpu.queue(), world_view, &fx_cmds, renderer.store());
+            self.fx_pipeline = Some(fx);
+            r.map_err(|e| format!("fx render_with: {e}"))?;
+            drawn += fx_cmds.len();
+        }
+
+        // MultiMesh2d instanced foliage / props in 1 draw call
+        if !self.multimesh_instances.is_empty() {
+            let mm = if let Some(p) = self.multimesh_pipeline.take() {
+                p
+            } else {
+                MultiMesh2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?
+            };
+            let tex_key = renderer.atlas_sizes().keys().next().map(String::as_str);
+            let mm_drawn = mm
+                .render(
+                    gpu,
+                    world_view,
+                    cam_rect,
+                    self.elapsed_sec,
+                    self.multimesh_wind[0],
+                    self.multimesh_wind[1].max(0.1),
+                    &self.multimesh_instances,
+                    Some(renderer.store()),
+                    tex_key,
+                )
+                .map_err(|e| format!("MultiMesh2dPipeline::render: {e}"))?;
+            self.multimesh_drawn = mm_drawn;
+            self.multimesh_pipeline = Some(mm);
+            drawn += mm_drawn;
+        } else {
+            self.multimesh_drawn = 0;
+        }
+
+        // CanvasGroup2d flattened subtree pass (uniform alpha without overlap seams)
+        if !self.canvas_group_props.is_empty() {
+            let mut cg = if let Some(g) = self.canvas_group_pass.take() {
+                g
+            } else {
+                CanvasGroup2dPass::new(gpu, format, self.viewport[0], self.viewport[1])
+                    .map_err(|e| format!("CanvasGroup2dPass: {e}"))?
+            };
+            let group_view = cg
+                .begin_group(gpu, self.viewport[0], self.viewport[1])
+                .map_err(|e| format!("CanvasGroup2dPass::begin_group: {e}"))?;
+            let mut grp_cmds = Vec::with_capacity(self.canvas_group_props.len());
+            for prop in &self.canvas_group_props {
+                if let Some(&dims) = atlas_sizes.get(&prop.atlas) {
+                    let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                    grp_cmds.push(SpriteFxCmd {
+                        center: prop.world_pos,
+                        size: prop.size,
+                        pivot: prop.pivot,
+                        rotation: prop.rotation,
+                        uv,
+                        color: [1.0; 4],
+                        texture: prop.atlas.clone(),
+                        blend_mode: prop.blend_mode,
+                        effect: prop.effect.unwrap_or(SpriteEffect::None),
+                    });
+                }
+            }
+            if !grp_cmds.is_empty() {
+                let fx = if let Some(p) = self.fx_pipeline.take() {
+                    p
+                } else {
+                    SpriteFxPipeline::new(gpu, format)
+                        .map_err(|e| format!("SpriteFxPipeline: {e}"))?
+                };
+                fx.set_ortho_camera_with(
+                    gpu.queue(),
+                    self.cam.left,
+                    self.cam.left + self.cam.width,
+                    self.cam.top + self.cam.height,
+                    self.cam.top,
+                    self.elapsed_sec,
+                );
+                let r = fx.render_with(gpu.device(), gpu.queue(), group_view, &grp_cmds, renderer.store());
+                self.fx_pipeline = Some(fx);
+                r.map_err(|e| format!("canvas_group fx render_with: {e}"))?;
+                drawn += grp_cmds.len();
+            }
+            let modulate = if self.canvas_group.enabled {
+                self.canvas_group.modulate
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            };
+            cg.composite_to(gpu, world_view, modulate);
+            self.canvas_group_pass = Some(cg);
+        }
+
+        self.renderer = Some(renderer);
+
+        if self.lighting_enabled || !self.directional_lights.is_empty() || self.camera2d.fade_alpha > 0.001 {
+            let mut lp = if let Some(p) = self.lighting_pass.take() {
+                p
+            } else {
+                Lighting2dPass::new(gpu, format, self.viewport[0], self.viewport[1])
+                    .map_err(|e| format!("Lighting2dPass: {e}"))?
+            };
+            lp.ensure_size(gpu, self.viewport[0], self.viewport[1]);
+            let fade = if self.camera2d.fade_alpha > 0.001 {
+                Some((self.camera2d.fade_color, self.camera2d.fade_alpha))
+            } else {
+                None
+            };
+            let r = lp.apply_full(
+                gpu,
+                world_view,
+                [self.cam.left, self.cam.top, self.cam.width, self.cam.height],
+                &self.modulate,
+                &self.lights,
+                &self.directional_lights,
+                &self.occluders,
+                fade,
+            );
+            self.lighting_pass = Some(lp);
+            r.map_err(|e| format!("Lighting2dPass::apply_full: {e}"))?;
+        }
+
+        // Draw normal/specular-mapped props AFTER Lighting2dPass so they receive
+        // directional lighting + shadows without double-darkening from the lightmap multiply.
+        self.lit_normal_sprites_drawn = 0;
+        let lit_props: Vec<&PropDoc> = self
+            .props
+            .iter()
+            .filter(|p| Self::has_lit_prop(p))
+            .collect();
+        if !lit_props.is_empty() {
+            let mut lit_pipe = if let Some(p) = self.lit_pipeline.take() {
+                p
+            } else {
+                LitSprite2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("LitSprite2dPipeline: {e}"))?
+            };
+            let mut lit_cmds = Vec::with_capacity(lit_props.len());
+            for prop in lit_props {
+                let Some(&dims) = atlas_sizes.get(&prop.atlas) else {
+                    continue;
+                };
+                let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                let mut normal_key = prop.normal_atlas.clone();
+                if let Some(nk) = &normal_key {
+                    if !lit_pipe.has_linear_texture(nk) {
+                        if let Some(img) = self.atlas_images.get(nk) {
+                            lit_pipe
+                                .register_linear_texture(gpu, nk, img)
+                                .map_err(|e| format!("lit normal register {nk}: {e}"))?;
+                        }
+                    }
+                } else if let Some(strength) = prop.auto_normal_strength {
+                    let nk = format!("__auto_norm_{}", prop.atlas);
+                    if !lit_pipe.has_linear_texture(&nk) {
+                        if let Some(img) = self.atlas_images.get(&prop.atlas) {
+                            let norm_img = generate_normal_map_from_rgba(img, strength);
+                            lit_pipe
+                                .register_linear_texture(gpu, &nk, &norm_img)
+                                .map_err(|e| format!("lit auto normal register {nk}: {e}"))?;
+                        }
+                    }
+                    normal_key = Some(nk);
+                }
+
+                let mut spec_key = prop.specular_atlas.clone();
+                if let Some(sk) = &spec_key {
+                    if !lit_pipe.has_linear_texture(sk) {
+                        if let Some(img) = self.atlas_images.get(sk) {
+                            lit_pipe
+                                .register_linear_texture(gpu, sk, img)
+                                .map_err(|e| format!("lit specular register {sk}: {e}"))?;
+                        }
+                    }
+                } else if prop.auto_normal_strength.is_some() || prop.specular_strength.is_some() {
+                    let sk = format!("__auto_spec_{}", prop.atlas);
+                    if !lit_pipe.has_linear_texture(&sk) {
+                        if let Some(img) = self.atlas_images.get(&prop.atlas) {
+                            let spec_img = generate_specular_map_from_rgba(img, 0.35);
+                            lit_pipe
+                                .register_linear_texture(gpu, &sk, &spec_img)
+                                .map_err(|e| format!("lit auto spec register {sk}: {e}"))?;
+                        }
+                    }
+                    spec_key = Some(sk);
+                }
+
+                let mut cmd = LitSprite2dCmd::new(prop.world_pos, prop.size, uv, &prop.atlas);
+                cmd.pivot = prop.pivot;
+                cmd.rotation = prop.rotation;
+                cmd.normal_texture = normal_key;
+                cmd.specular_texture = spec_key;
+                cmd.normal_strength = prop.auto_normal_strength.unwrap_or(1.0);
+                cmd.specular_strength = prop.specular_strength.unwrap_or(0.65);
+                cmd.shininess = prop.shininess.unwrap_or(24.0);
+                lit_cmds.push(cmd);
+            }
+            if !lit_cmds.is_empty() {
+                lit_pipe.set_ortho_camera(
+                    self.cam.left,
+                    self.cam.left + self.cam.width,
+                    self.cam.top + self.cam.height,
+                    self.cam.top,
+                );
+                let ambient = if self.lighting_enabled {
+                    self.modulate.ambient
+                } else {
+                    [1.0, 1.0, 1.0]
+                };
+                let renderer_ref = self
+                    .renderer
+                    .as_ref()
+                    .ok_or_else(|| "window2d: renderer missing before lit_pipe".to_string())?;
+                let lr = lit_pipe.render_with(
+                    gpu,
+                    world_view,
+                    &lit_cmds,
+                    ambient,
+                    &self.lights,
+                    &self.occluders,
+                    renderer_ref.store(),
+                );
+                self.lit_normal_sprites_drawn = lit_cmds.len();
+                drawn += lit_cmds.len();
+                self.lit_pipeline = Some(lit_pipe);
+                lr.map_err(|e| format!("LitSprite2dPipeline::render_with: {e}"))?;
+            } else {
+                self.lit_pipeline = Some(lit_pipe);
+            }
+        }
+
+        // Custom WGSL material props
+        self.custom_material_sprites_drawn = 0;
+        let mat_props: Vec<PropDoc> = self
+            .props
+            .iter()
+            .filter(|p| Self::has_custom_mat_prop(p))
+            .cloned()
+            .collect();
+        if !mat_props.is_empty() {
+            let store_opt = self.renderer.as_ref().map(|r| r.store());
+            if let Some(store) = store_opt {
+                for prop in &mat_props {
+                    let Some(src) = &prop.custom_material else {
+                        continue;
+                    };
+                    let Some(&dims) = atlas_sizes.get(&prop.atlas) else {
+                        continue;
+                    };
+                    if !self.custom_mat_cache.contains_key(src) {
+                        let mat = CanvasMaterial2D::from_source(gpu, format, src, prop.blend_mode)
+                            .map_err(|e| format!("CanvasMaterial2D: {e}"))?;
+                        self.custom_mat_cache.insert(src.clone(), mat);
+                    }
+                    let mat = self.custom_mat_cache.get(src).unwrap();
+                    let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                    let mut cmd = CanvasMaterialCmd::new(prop.world_pos, prop.size, uv, &prop.atlas);
+                    cmd.pivot = prop.pivot;
+                    cmd.rotation = prop.rotation;
+                    cmd.params = prop.material_params;
+                    mat.render_with(
+                        gpu,
+                        world_view,
+                        cam_rect,
+                        self.elapsed_sec,
+                        &[cmd],
+                        store,
+                        None,
+                    )
+                    .map_err(|e| format!("CanvasMaterial2D::render_with: {e}"))?;
+                    self.custom_material_sprites_drawn += 1;
+                    drawn += 1;
+                }
+            }
+        }
+
+        // BackBufferCopy2d snapshot + ScreenRefraction props
+        if !self.refraction_props.is_empty() {
+            if let Some(p) = postfx_opt.as_ref() {
+                let mut bbc = self.back_buffer_copy.take().unwrap_or_else(|| {
+                    BackBufferCopy2d::new(gpu, format, self.viewport[0], self.viewport[1])
+                });
+                bbc.copy_from_texture(gpu, p.scene_texture(), self.viewport[0], self.viewport[1], None)
+                    .map_err(|e| format!("BackBufferCopy2d: {e}"))?;
+                if let Some(store) = self.renderer.as_ref().map(|r| r.store()) {
+                    for prop in &self.refraction_props {
+                        let Some(&dims) = atlas_sizes.get(&prop.atlas) else {
+                            continue;
+                        };
+                        let src = prop
+                            .custom_material
+                            .clone()
+                            .unwrap_or(CanvasMaterialSource::Preset {
+                                preset: CanvasMaterialPreset::ScreenRefraction,
+                            });
+                        if !self.custom_mat_cache.contains_key(&src) {
+                            let mat = CanvasMaterial2D::from_source(gpu, format, &src, prop.blend_mode)
+                                .map_err(|e| format!("CanvasMaterial2D refraction: {e}"))?;
+                            self.custom_mat_cache.insert(src.clone(), mat);
+                        }
+                        let mat = self.custom_mat_cache.get(&src).unwrap();
+                        let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                        let mut cmd =
+                            CanvasMaterialCmd::new(prop.world_pos, prop.size, uv, &prop.atlas);
+                        cmd.pivot = prop.pivot;
+                        cmd.rotation = prop.rotation;
+                        cmd.params = prop.material_params;
+                        mat.render_with(
+                            gpu,
+                            world_view,
+                            cam_rect,
+                            self.elapsed_sec,
+                            &[cmd],
+                            store,
+                            Some(bbc.view()),
+                        )
+                        .map_err(|e| format!("ScreenRefraction::render_with: {e}"))?;
+                        self.custom_material_sprites_drawn += 1;
+                        drawn += 1;
+                    }
+                }
+                self.back_buffer_copy = Some(bbc);
+            }
+        }
+
+        // Update SceneTree2D visibility notifiers against current camera
+        let _ = self.scene_tree.update_visibility_notifiers(cam_rect, &mut self.signal_bus);
+        self.scene_tree.sync_remote_transforms();
+        self.visible_notifiers_on_screen = self
+            .scene_tree
+            .iter_preorder()
+            .into_iter()
+            .filter(|id| {
+                self.scene_tree.get(*id).is_some_and(|n| match n.kind {
+                    NodeKind2D::VisibleOnScreenNotifier2D { on_screen, .. }
+                    | NodeKind2D::VisibleOnScreenEnabler2D { on_screen, .. } => on_screen,
+                    _ => false,
+                })
+            })
+            .count();
+
+        // SkinnedMesh2d GPU textured triangles driven by Skeleton2d + AnimationTree
+        self.skinned_meshes_drawn = 0;
+        if !self.skinned_meshes.is_empty() {
+            let sp = if let Some(p) = self.skinned_pipeline.take() {
+                p
+            } else {
+                SkinnedMesh2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("SkinnedMesh2dPipeline: {e}"))?
+            };
+            let store_opt = self.renderer.as_ref().map(|r| r.store());
+            for (idx, mesh) in self.skinned_meshes.iter().enumerate() {
+                if let (Some(skel), Some(deformer)) = (
+                    self.skeletons.iter().find(|s| s.id == mesh.skeleton_id),
+                    self.skinned_deformers.get(idx),
+                ) {
+                    let poses = skel.world_poses();
+                    let deformed = deformer.deform(&poses);
+                    let verts: Vec<SkinnedVert2d> = deformed
+                        .into_iter()
+                        .zip(mesh.vertices.iter())
+                        .map(|(p, v)| SkinnedVert2d {
+                            pos: p,
+                            uv: v.uv,
+                            col: v.color,
+                        })
+                        .collect();
+                    sp.render_triangles(
+                        gpu,
+                        world_view,
+                        cam_rect,
+                        &verts,
+                        &mesh.indices,
+                        store_opt,
+                        mesh.atlas.as_deref(),
+                    );
+                    self.skinned_meshes_drawn += 1;
+                    drawn += 1;
+                }
+            }
+            self.skinned_pipeline = Some(sp);
+        }
+
+        // Vector2d primitives (Polygon2d, Line2d, Trail2d + platformer shapes)
+        let trails: Vec<&Trail2d> = if self.trail.is_empty() {
+            Vec::new()
+        } else {
+            vec![&self.trail]
+        };
+        let mut draw_polys = self.polygons.clone();
+        let mut draw_lines = self.lines.clone();
+        if self.platformer_body.is_some()
+            || !self.solid_boxes.is_empty()
+            || !self.one_way_platforms.is_empty()
+            || !self.slopes.is_empty()
+            || !self.moving_platforms.is_empty()
+        {
+            for b in &self.solid_boxes {
+                draw_polys.push(Polygon2d {
+                    points: vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]],
+                    fill_color: [0.22, 0.28, 0.38, 1.0],
+                    outline_width: 0.05,
+                    outline_color: [0.48, 0.62, 0.80, 1.0],
+                });
+            }
+            for ow in &self.one_way_platforms {
+                draw_lines.push(Line2d {
+                    points: vec![[ow.min_x, ow.top_y], [ow.max_x, ow.top_y]],
+                    width: 0.14,
+                    color_start: [0.98, 0.82, 0.28, 1.0],
+                    color_end: [0.98, 0.82, 0.28, 1.0],
+                    closed: false,
+                });
+            }
+            for sl in &self.slopes {
+                draw_polys.push(Polygon2d {
+                    points: vec![sl.a, sl.b, [sl.b[0], sl.a[1].max(sl.b[1]) + 0.35], [sl.a[0], sl.a[1].max(sl.b[1]) + 0.35]],
+                    fill_color: [0.25, 0.56, 0.38, 1.0],
+                    outline_width: 0.06,
+                    outline_color: [0.62, 0.95, 0.68, 1.0],
+                });
+            }
+            for mp in &self.moving_platforms {
+                let a = mp.aabb();
+                draw_polys.push(Polygon2d {
+                    points: vec![[a[0], a[1]], [a[2], a[1]], [a[2], a[3]], [a[0], a[3]]],
+                    fill_color: [0.24, 0.78, 0.92, 1.0],
+                    outline_width: 0.05,
+                    outline_color: [0.85, 0.98, 1.0, 1.0],
+                });
+            }
+        }
+        if let Some(nmap) = &self.nav_map {
+            for (ri, (_, reg)) in nmap.regions.iter().enumerate() {
+                let fill = if ri % 2 == 0 {
+                    [0.14, 0.44, 0.48, 0.35]
+                } else {
+                    [0.16, 0.38, 0.56, 0.35]
+                };
+                for tri in &reg.triangles {
+                    draw_polys.push(Polygon2d {
+                        points: tri.vertices.to_vec(),
+                        fill_color: fill,
+                        outline_width: 0.04,
+                        outline_color: [0.35, 0.85, 0.88, 0.75],
+                    });
+                }
+            }
+            for link in &nmap.links {
+                draw_lines.push(Line2d {
+                    points: vec![link.start, link.end],
+                    width: 0.14,
+                    color_start: [0.98, 0.82, 0.22, 0.95],
+                    color_end: [0.32, 0.96, 0.65, 0.95],
+                    closed: false,
+                });
+            }
+        } else if let Some(nav) = &self.nav_region {
+            for tri in &nav.triangles {
+                draw_polys.push(Polygon2d {
+                    points: tri.vertices.to_vec(),
+                    fill_color: [0.14, 0.44, 0.48, 0.35],
+                    outline_width: 0.04,
+                    outline_color: [0.35, 0.85, 0.88, 0.75],
+                });
+            }
+            if let Some(crowd) = &self.rvo_crowd {
+                if let Some(first_ag) = crowd.agents.first() {
+                    let path = nav.find_path(first_ag.pos, first_ag.goal);
+                    if path.len() >= 2 {
+                        draw_lines.push(Line2d {
+                            points: path,
+                            width: 0.08,
+                            color_start: [1.0, 0.86, 0.25, 0.95],
+                            color_end: [1.0, 0.55, 0.18, 0.95],
+                            closed: false,
+                        });
+                    }
+                }
+            }
+        }
+        for hole in &self.nav_polygon_holes {
+            if hole.len() >= 3 {
+                draw_polys.push(Polygon2d {
+                    points: hole.clone(),
+                    fill_color: [0.58, 0.14, 0.18, 0.72],
+                    outline_width: 0.07,
+                    outline_color: [1.0, 0.32, 0.26, 0.95],
+                });
+            }
+        }
+        for obs in &self.nav_obstacles {
+            if !obs.active {
+                continue;
+            }
+            let pts = if obs.vertices.len() >= 3 {
+                obs.vertices.clone()
+            } else {
+                (0..10)
+                    .map(|s| {
+                        let a = std::f32::consts::TAU * (s as f32 / 10.0);
+                        [obs.pos[0] + obs.radius * a.cos(), obs.pos[1] + obs.radius * a.sin()]
+                    })
+                    .collect()
+            };
+            draw_polys.push(Polygon2d {
+                points: pts,
+                fill_color: [0.85, 0.26, 0.18, 0.75],
+                outline_width: 0.06,
+                outline_color: [1.0, 0.82, 0.32, 0.98],
+            });
+        }
+        if self.render_baked_tile_overlays {
+            for poly in &self.baked_physics_polys {
+                draw_polys.push(Polygon2d {
+                    points: poly.clone(),
+                    fill_color: [0.95, 0.42, 0.18, 0.35],
+                    outline_width: 0.05,
+                    outline_color: [1.0, 0.65, 0.22, 0.95],
+                });
+            }
+            for np in &self.baked_nav_polys {
+                draw_polys.push(Polygon2d {
+                    points: np.vertices.clone(),
+                    fill_color: [0.16, 0.72, 0.78, 0.32],
+                    outline_width: 0.05,
+                    outline_color: [0.35, 0.95, 0.92, 0.95],
+                });
+            }
+            for poly in &self.baked_occluder_polys {
+                draw_polys.push(Polygon2d {
+                    points: poly.clone(),
+                    fill_color: [0.58, 0.24, 0.82, 0.38],
+                    outline_width: 0.05,
+                    outline_color: [0.85, 0.52, 1.0, 0.95],
+                });
+            }
+            for (_, pos) in &self.scene_tile_instances {
+                draw_polys.push(Polygon2d {
+                    points: vec![
+                        [pos[0], pos[1] - 0.28],
+                        [pos[0] + 0.28, pos[1]],
+                        [pos[0], pos[1] + 0.28],
+                        [pos[0] - 0.28, pos[1]],
+                    ],
+                    fill_color: [1.0, 0.86, 0.25, 0.85],
+                    outline_width: 0.05,
+                    outline_color: [1.0, 1.0, 1.0, 0.95],
+                });
+            }
+        }
+        if self.queried_nav_map_path.len() >= 2 {
+            draw_lines.push(Line2d {
+                points: self.queried_nav_map_path.clone(),
+                width: 0.12,
+                color_start: [1.0, 0.90, 0.24, 0.98],
+                color_end: [1.0, 0.42, 0.14, 0.98],
+                closed: false,
+            });
+        }
+        if let Some(crowd) = &self.rvo_crowd {
+            for (idx, ag) in crowd.agents.iter().enumerate() {
+                let mut ring = Vec::with_capacity(8);
+                for s in 0..8 {
+                    let ang = std::f32::consts::TAU * (s as f32 / 8.0);
+                    ring.push([
+                        ag.pos[0] + ag.radius * ang.cos(),
+                        ag.pos[1] + ag.radius * ang.sin(),
+                    ]);
+                }
+                let hue = if idx % 2 == 0 {
+                    [0.32, 0.86, 0.98, 0.95]
+                } else {
+                    [0.98, 0.54, 0.32, 0.95]
+                };
+                draw_polys.push(Polygon2d {
+                    points: ring,
+                    fill_color: hue,
+                    outline_width: 0.04,
+                    outline_color: [1.0, 1.0, 1.0, 0.95],
+                });
+            }
+        }
+        for jc in &self.jiggle_chains {
+            let pts = jc.points_with_anchor();
+            if pts.len() >= 2 {
+                draw_lines.push(Line2d {
+                    points: pts,
+                    width: jc.width,
+                    color_start: jc.color,
+                    color_end: [jc.color[0], jc.color[1] * 0.7, jc.color[2] * 0.7, jc.color[3]],
+                    closed: false,
+                });
+            }
+        }
+        for path in &mut self.paths {
+            let pts = path.curve.baked_points().to_vec();
+            if pts.len() >= 2 {
+                draw_lines.push(Line2d {
+                    points: pts,
+                    width: 0.05,
+                    color_start: [0.42, 0.90, 0.98, 0.78],
+                    color_end: [0.42, 0.90, 0.98, 0.78],
+                    closed: false,
+                });
+            }
+        }
+        for pos in &self.path_follower_positions {
+            let r = 0.22;
+            draw_polys.push(Polygon2d {
+                points: vec![
+                    [pos[0], pos[1] - r],
+                    [pos[0] + r, pos[1]],
+                    [pos[0], pos[1] + r],
+                    [pos[0] - r, pos[1]],
+                ],
+                fill_color: [1.0, 0.88, 0.28, 1.0],
+                outline_width: 0.04,
+                outline_color: [0.18, 0.14, 0.08, 1.0],
+            });
+        }
+        for skel in &self.skeletons {
+            for pose in skel.world_poses() {
+                draw_lines.push(Line2d {
+                    points: vec![pose.origin, pose.tip],
+                    width: 0.14,
+                    color_start: [0.98, 0.82, 0.28, 1.0],
+                    color_end: [0.96, 0.42, 0.22, 1.0],
+                    closed: false,
+                });
+                let r = 0.11;
+                draw_polys.push(Polygon2d {
+                    points: vec![
+                        [pose.origin[0], pose.origin[1] - r],
+                        [pose.origin[0] + r, pose.origin[1]],
+                        [pose.origin[0], pose.origin[1] + r],
+                        [pose.origin[0] - r, pose.origin[1]],
+                    ],
+                    fill_color: [1.0, 0.95, 0.82, 1.0],
+                    outline_width: 0.03,
+                    outline_color: [0.18, 0.16, 0.24, 1.0],
+                });
+            }
+        }
+        if !self.physics_body_visuals.is_empty()
+            || self.physics.area_count() > 0
+            || self.character_body.is_some()
+        {
+            for area in self.physics.area_specs() {
+                if let Some(pts) = shape_outline_polygon(area.pos, &area.shape) {
+                    draw_polys.push(Polygon2d {
+                        points: pts,
+                        fill_color: [0.16, 0.58, 0.86, 0.28],
+                        outline_width: 0.06,
+                        outline_color: [0.42, 0.90, 1.0, 0.88],
+                    });
+                }
+            }
+            for (spec, bid) in &self.physics_body_visuals {
+                let pos = self.physics.body_pos(*bid).unwrap_or(spec.pos);
+                if let Some(pts) = shape_outline_polygon(pos, &spec.shape) {
+                    draw_polys.push(Polygon2d {
+                        points: pts,
+                        fill_color: [0.24, 0.30, 0.42, 1.0],
+                        outline_width: 0.06,
+                        outline_color: [0.58, 0.76, 0.96, 1.0],
+                    });
+                }
+            }
+            if let Some(cb) = &self.character_body {
+                if let Some(pts) = shape_outline_polygon(
+                    cb.pos,
+                    &ColliderShape2d::Circle {
+                        radius: self.player_doc.radius.max(0.24),
+                    },
+                ) {
+                    draw_polys.push(Polygon2d {
+                        points: pts,
+                        fill_color: [0.98, 0.76, 0.26, 1.0],
+                        outline_width: 0.06,
+                        outline_color: [1.0, 0.96, 0.82, 1.0],
+                    });
+                }
+            }
+        }
+        if self.rich_text.is_some() {
+            let vw = self.viewport[0].max(320) as f32;
+            let vh = self.viewport[1].max(240) as f32;
+            let left_px = 40.0f32;
+            let box_h_px = 108.0f32;
+            let box_top_frac = (vh - box_h_px - 16.0) / vh;
+            let box_bot_frac = (vh - 16.0) / vh;
+            let box_l = self.cam.left + self.cam.width * (left_px / vw);
+            let box_r = self.cam.left + self.cam.width * (1.0 - left_px / vw);
+            let box_t = self.cam.top + self.cam.height * box_top_frac;
+            let box_b = self.cam.top + self.cam.height * box_bot_frac;
+            draw_polys.push(Polygon2d {
+                points: vec![[box_l, box_t], [box_r, box_t], [box_r, box_b], [box_l, box_b]],
+                fill_color: [0.05, 0.08, 0.15, 0.90],
+                outline_width: 0.05,
+                outline_color: [0.45, 0.78, 0.96, 0.95],
+            });
+        }
+        if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
+            let vp = if let Some(p) = self.vector_pipeline.take() {
+                p
+            } else {
+                Vector2dPipeline::new(gpu, format).map_err(|e| format!("Vector2dPipeline: {e}"))?
+            };
+            self.vector_primitives_drawn =
+                vp.render(gpu, world_view, cam_rect, &draw_lines, &draw_polys, &trails);
+            self.vector_pipeline = Some(vp);
+        } else {
+            self.vector_primitives_drawn = 0;
+        }
+
+        // GPU SDF Rebuild + Compute Particle systems
+        if self.gpu_sdf_enabled && self.gpu_sdf_pass.is_none() {
+            let sdf = GpuSdf2dPass::new(gpu, 128).map_err(|e| format!("GpuSdf2dPass: {e}"))?;
+            self.sdf_grid_size = sdf.grid_size();
+            self.gpu_sdf_pass = Some(sdf);
+        }
+        if let Some(sdf) = &mut self.gpu_sdf_pass {
+            sdf.rebuild(gpu, cam_rect, &self.occluders);
+        }
+        if !self.gpu_particle_configs.is_empty() && self.gpu_particle_systems.is_empty() {
+            for cfg in &self.gpu_particle_configs {
+                let mut sys = GpuParticles2dSystem::new(gpu, format, cfg.clone())
+                    .map_err(|e| format!("GpuParticles2dSystem: {e}"))?;
+                sys.step_with_sdf(gpu, 0.016, self.gpu_sdf_pass.as_ref());
+                sys.step_with_sdf(gpu, 0.016, self.gpu_sdf_pass.as_ref());
+                self.gpu_particle_systems.push(sys);
+            }
+        }
+        for sys in &mut self.gpu_particle_systems {
+            sys.step_with_sdf(gpu, 0.016, self.gpu_sdf_pass.as_ref());
+            sys.render(gpu, world_view, cam_rect);
+        }
+
+        // Final PostFX composite (WaterReflection + Bloom + Vignette + Grading)
+        if need_scene_rt {
+            if let Some(p) = postfx_opt.as_ref() {
+                let cfg = if self.postfx_cfg.enabled {
+                    self.postfx_cfg.clone()
+                } else {
+                    PostFx2dConfig {
+                        enabled: true,
+                        bloom_enabled: false,
+                        vignette_strength: 0.0,
+                        saturation: 1.0,
+                        contrast: 1.0,
+                        temperature: 0.0,
+                        ..Default::default()
+                    }
+                };
+                p.composite_to(gpu, view, cam_rect, self.elapsed_sec, &cfg)
+                    .map_err(|e| format!("PostFx2dPass::composite_to: {e}"))?;
+            }
+        }
+        self.postfx_pass = postfx_opt;
+
+        // Crisp NinePatchRect UI overlays rendered on top after PostFX
+        if !self.nine_patches.is_empty() {
+            let mut ui_cmds = Vec::new();
+            for np in &self.nine_patches {
+                if let Some(&dims) = atlas_sizes.get(&np.atlas) {
+                    ui_cmds.extend(np.build_cmds(dims)?);
+                }
+            }
+            if !ui_cmds.is_empty() {
+                if let Some(store) = self.renderer.as_ref().map(|r| r.store()) {
+                    let fx = if let Some(p) = self.fx_pipeline.take() {
+                        p
+                    } else {
+                        SpriteFxPipeline::new(gpu, format)
+                            .map_err(|e| format!("SpriteFxPipeline: {e}"))?
+                    };
+                    fx.set_ortho_camera_with(
+                        gpu.queue(),
+                        self.cam.left,
+                        self.cam.left + self.cam.width,
+                        self.cam.top + self.cam.height,
+                        self.cam.top,
+                        self.elapsed_sec,
+                    );
+                    let r = fx.render_with(gpu.device(), gpu.queue(), view, &ui_cmds, store);
+                    self.fx_pipeline = Some(fx);
+                    r.map_err(|e| format!("nine_patch render_with: {e}"))?;
+                    drawn += ui_cmds.len();
+                }
+            }
+        }
+
+        // Real GPU CJK+Latin RichText glyph overlay rendered post-PostFX in pixel coordinates
+        if let Some(rt) = &self.rich_text {
+            let vw = self.viewport[0].max(320) as f32;
+            let vh = self.viewport[1].max(240) as f32;
+            let mut dyn_txt = if let Some(dt) = self.dynamic_text.take() {
+                dt
+            } else {
+                DynamicTextRenderer::load_default_with_cjk(gpu, format, 22.0)
+                    .map_err(|e| format!("DynamicTextRenderer: {e}"))?
+            };
+            let origin = [58.0f32, vh - 106.0f32];
+            let max_w = (vw - 116.0).max(160.0);
+            let spans = rt.visible_spans();
+            let layout = layout_rich_text(&spans, origin, max_w, 28.0, self.elapsed_sec, |ch| {
+                dyn_txt.measure_char(ch)
+            });
+            let quads = dyn_txt.build_rich_quads(gpu, &layout, &RichTextRenderStyle::default());
+            dyn_txt.set_ortho_camera(gpu, 0.0, vw, vh, 0.0);
+            dyn_txt.render(gpu, view, &quads);
+            self.rich_text_glyphs_drawn = quads.len();
+            self.last_rich_text_layout = Some(layout);
+            self.dynamic_text = Some(dyn_txt);
+            drawn += quads.len();
+        } else {
+            self.rich_text_glyphs_drawn = 0;
+        }
+
+        Ok((delta, drawn))
+    }
+}

@@ -60,6 +60,12 @@ libloading = "0.8"
 [profile.dev]
 debug = 0
 
+[profile.release.package.agp]
+opt-level = 1
+
+[profile.release.package.autographics-auto-driver]
+opt-level = 1
+
 
 [dev-dependencies]
 png = "0.18"
