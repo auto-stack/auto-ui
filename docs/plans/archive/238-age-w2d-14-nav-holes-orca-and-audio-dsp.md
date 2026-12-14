@@ -3,7 +3,11 @@
 > **Owner**: `auto-ui` (`autographics-prototype`, `autographics-auto-driver`)  
 > **Phase / Design**: Phase 3 Wave 4 (`W2D-14`), governed by `D-2D-12` and Section 5 (`W2D-14`) in [age-2d-phase3-godot-deep-parity-design.md](../design/autographics/age-2d-phase3-godot-deep-parity-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d14` (`branch: plan-238-w2d14`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `COMPLETED`
+> **Verification Results**:
+> - `agp` unit tests (`cargo test --lib -- --test-threads=1`): **159 passed; 0 failed** (0 warnings).
+> - `window2d` unit tests (`cargo test --lib window2d -- --test-threads=1`): **13 passed; 0 failed** (0 warnings in `window2d.rs`).
+> - `age-2d-window --release` built cleanly and synced.
 
 ---
 
@@ -32,7 +36,7 @@
 
 ## 3. Acceptance Checklist & Verification
 
-- [ ] `agp` unit tests (`cargo test --lib -- --test-threads=1`): all pass (`>= 159`), 0 warnings in modified/new files.
-- [ ] `window2d` unit tests (`cargo test --lib window2d -- --test-threads=1`): all pass (`>= 13`), 0 warnings in `window2d.rs`.
-- [ ] `age-2d-window --release` builds cleanly and syncs.
-- [ ] Plan archived to `docs/plans/archive/`, merged `--no-ff` to `master`, worktree removed.
+- [x] `agp` unit tests (`cargo test --lib -- --test-threads=1`): all pass (`>= 159`), 0 warnings in modified/new files.
+- [x] `window2d` unit tests (`cargo test --lib window2d -- --test-threads=1`): all pass (`>= 13`), 0 warnings in `window2d.rs`.
+- [x] `age-2d-window --release` builds cleanly and syncs.
+- [x] Plan archived to `docs/plans/archive/`, merged `--no-ff` to `master`, worktree removed.
