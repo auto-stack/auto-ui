@@ -3,7 +3,7 @@
 > **Owner**: `auto-ui` (`crates/autographics-prototype/src/gameplay2d`)  
 > **Phase / Design**: Phase 4C (`W2D-18`), governed by [age-2d-phase4-scripting-studio-shipping-design.md](../design/autographics/age-2d-phase4-scripting-studio-shipping-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d18` (`branch: plan-243-w2d18`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `COMPLETED`
 
 ---
 
@@ -20,5 +20,5 @@
 
 ## 2. Acceptance Checklist
 
-- [ ] `cargo test -p agp --lib -- --test-threads=1` passes (`>= 169 passed; 0 failed`), 0 warnings.
-- [ ] Archived & merged `--no-ff` onto `master`, worktree cleaned up.
+- [x] `cargo test -p agp --lib -- --test-threads=1` passes (`169 passed; 0 failed`), 0 warnings.
+- [x] Archived & merged `--no-ff` onto `master`, worktree cleaned up.
