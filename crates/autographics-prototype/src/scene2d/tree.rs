@@ -181,6 +181,40 @@ pub enum NodeKind2D {
     },
     #[serde(rename = "marker2d")]
     Marker2D,
+    #[serde(rename = "visible_on_screen_notifier2d")]
+    VisibleOnScreenNotifier2D {
+        #[serde(default = "default_half_extents")]
+        half_extents: [f32; 2],
+        #[serde(default)]
+        on_screen: bool,
+    },
+    #[serde(rename = "visible_on_screen_enabler2d")]
+    VisibleOnScreenEnabler2D {
+        #[serde(default = "default_half_extents")]
+        half_extents: [f32; 2],
+        #[serde(default)]
+        on_screen: bool,
+        #[serde(default = "default_true")]
+        pause_when_offscreen: bool,
+    },
+    #[serde(rename = "remote_transform2d")]
+    RemoteTransform2D {
+        #[serde(default)]
+        target: Option<NodeId>,
+        #[serde(default = "default_true")]
+        update_pos: bool,
+        #[serde(default = "default_true")]
+        update_rot: bool,
+        #[serde(default = "default_true")]
+        update_scale: bool,
+    },
+    #[serde(rename = "bone2d")]
+    Bone2DNode {
+        #[serde(default)]
+        skeleton_id: String,
+        #[serde(default)]
+        bone_index: usize,
+    },
 }
 
 impl Default for NodeKind2D {
@@ -925,5 +959,125 @@ impl SceneTree2D {
 
         self.propagate_transforms();
         self.flush_freed(bus);
+    }
+
+    /// Evaluates screen visibility for `VisibleOnScreenNotifier2D` / `VisibleOnScreenEnabler2D`
+    /// nodes against `cam_rect = [left, top, width, height]`, emitting `"screen_entered"` and
+    /// `"screen_exited"` signals and returning `(entered_count, exited_count)`.
+    pub fn update_visibility_notifiers(
+        &mut self,
+        cam_rect: [f32; 4],
+        bus: &mut SignalBus2D,
+    ) -> (usize, usize) {
+        self.propagate_transforms();
+        let cam_l = cam_rect[0];
+        let cam_t = cam_rect[1];
+        let cam_r = cam_l + cam_rect[2].max(0.0);
+        let cam_b = cam_t + cam_rect[3].max(0.0);
+        let order = self.iter_preorder();
+        let mut entered = Vec::new();
+        let mut exited = Vec::new();
+        for id in order {
+            let Some(n) = self.get_mut(id) else {
+                continue;
+            };
+            if n.queued_for_free {
+                continue;
+            }
+            let pos = n.world.position;
+            let scale = n.world.scale;
+            match &mut n.kind {
+                NodeKind2D::VisibleOnScreenNotifier2D {
+                    half_extents,
+                    on_screen,
+                }
+                | NodeKind2D::VisibleOnScreenEnabler2D {
+                    half_extents,
+                    on_screen,
+                    ..
+                } => {
+                    let hx = (half_extents[0] * scale[0].abs()).max(1e-4);
+                    let hy = (half_extents[1] * scale[1].abs()).max(1e-4);
+                    let visible_now = pos[0] + hx >= cam_l
+                        && pos[0] - hx <= cam_r
+                        && pos[1] + hy >= cam_t
+                        && pos[1] - hy <= cam_b;
+                    if visible_now && !*on_screen {
+                        *on_screen = true;
+                        entered.push(id);
+                    } else if !visible_now && *on_screen {
+                        *on_screen = false;
+                        exited.push(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let counts = (entered.len(), exited.len());
+        for id in entered {
+            bus.emit(id, "screen_entered", SignalPayload::Node(id));
+        }
+        for id in exited {
+            bus.emit(id, "screen_exited", SignalPayload::Node(id));
+        }
+        counts
+    }
+
+    pub fn is_node_paused_by_enabler(&self, id: NodeId) -> bool {
+        let Some(n) = self.get(id) else {
+            return false;
+        };
+        match n.kind {
+            NodeKind2D::VisibleOnScreenEnabler2D {
+                on_screen,
+                pause_when_offscreen,
+                ..
+            } => pause_when_offscreen && !on_screen,
+            _ => false,
+        }
+    }
+
+    /// Propagates world transforms from every [`NodeKind2D::RemoteTransform2D`] to its target node.
+    pub fn sync_remote_transforms(&mut self) -> usize {
+        self.propagate_transforms();
+        let order = self.iter_preorder();
+        let mut updates = Vec::new();
+        for id in order {
+            let Some(n) = self.get(id) else {
+                continue;
+            };
+            if let NodeKind2D::RemoteTransform2D {
+                target: Some(tid),
+                update_pos,
+                update_rot,
+                update_scale,
+            } = n.kind
+            {
+                updates.push((tid, n.world, update_pos, update_rot, update_scale));
+            }
+        }
+        let mut applied = 0usize;
+        for (tid, w, up_p, up_r, up_s) in updates {
+            if let Some(target) = self.get_mut(tid) {
+                if up_p {
+                    target.local.position = w.position;
+                    target.world.position = w.position;
+                }
+                if up_r {
+                    target.local.rotation = w.rotation;
+                    target.world.rotation = w.rotation;
+                }
+                if up_s {
+                    target.local.scale = w.scale;
+                    target.world.scale = w.scale;
+                }
+                target.dirty = true;
+                applied += 1;
+            }
+        }
+        if applied > 0 {
+            self.propagate_transforms();
+        }
+        applied
     }
 }
