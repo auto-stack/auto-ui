@@ -84,3 +84,22 @@
 如果按 **投入产出比与实际游戏可玩性提升** 排序，推荐最先启动的两个波次：
 1. **W2D-11（统一 `CharacterBody2D` + 真 GPU `RichText` 中文渲染）**：直接消除当前横版物理/刚体双轨割裂和对话框仅为色块演示的两大痛点，让《风栖桃源》和横版 Demo 都立刻获得商业级交互手感与真中英文排版画面。
 2. **W2D-12（`CanvasGroup` / `BackBufferCopy` / GPU SDF / `MultiMesh2D`）**：一次性补齐 2D 渲染合成的现代管线缺口，达到与 Godot 4 Forward+ 2D 渲染器正面看齐的效果表现与大地图性能上限。
+
+---
+
+## 7. Phase 3 交付总览（`W2D-11 .. W2D-15` 全部完成）
+
+Phase 3 全部 **5 个波次** 已按“引擎切片 + 轨道 A 门禁 Demo + 轨道 B《风栖桃源》演进”全部完成、复审归档并合并至 `master`：
+
+| 波次 | 引擎计划 (`auto-ui`) | 示例与旗舰计划 (`age-examples`) | 核心交付与实测门禁 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| **W2D-11** | `PLAN-234` | `PLAN-090` / `PLAN-091` | 统一 `CharacterBody2D` (`rapier2d` `move_and_slide` + `Area2D` 物理/音频空间场 + `GrooveJoint2D`) 与真 GPU CJK/BBCode 富文本图集渲染（`TextRenderer` + `RichTextLabelState` + `tr_n`）；《风栖桃源》双语折行对话框上线 | `COMPLETED` |
+| **W2D-12** | `PLAN-236` | `PLAN-095` / `PLAN-096` | `CanvasLayer` / `CanvasGroup` / `BackBufferCopy` 合成图、`DirectionalLight2D` + 聚光衰减纹理、`Jump-Flood GPU 2D SDF`、`MultiMeshInstance2D`、GPU 粒子纹理切帧/拖尾/子发射器；《风栖桃源》溪流局部折射与屋檐遮挡半透上线 | `COMPLETED` |
+| **W2D-13** | `PLAN-237` | `PLAN-097` / `PLAN-098` | `AnimationTree` (`StateMachine` / `BlendSpace1D` / `BlendSpace2D` / `BoneMask` / `Add2`)、`Curve2D` 弧长 LUT + `PathFollow2D`、`JiggleChain2d` / `CCDIK` / `LookAt` / `SkinnedMesh2D` GPU 蒙皮、`VisibleOnScreenNotifier2D` / `Enabler2D` / `RemoteTransform2D` | `COMPLETED` |
+| **W2D-14** | `PLAN-238` | `PLAN-099` / `PLAN-100` | 带洞多边形 NavMesh（Eberly 桥接裁切）、`NavigationLink2D` / `NavigationMap2d` 跨区寻路、`NavigationObstacle2D` + RVO2/ORCA 线性规划密集避障、`BiquadFilter` / `FreeverbReverb` / `PeakLimiter` / `AudioBusGraph` 实时音频 DSP 与连续 `SpatialStreamHandle` | `COMPLETED` |
+| **W2D-15** | `PLAN-239` | `PLAN-101` | `AssetSource` VFS（`DirAssetSource` + `PckAssetSource` `AGEPCK01`）、`age-2d-window --pck` 零散落文件单包直启、`TileSetV2` 多边形物理/导航/遮挡自动烘焙、`TileAlternative`、`ScenesCollectionSource`、以及 `age-2d-studio` 3.0 交互视口拾取/拖拽/`.scene2d.json` 保存与打包闭环 | `COMPLETED` |
+
+### 最终基线数据（`2026-12-14`）
+- `autographics-prototype` (`agp --lib`): **163 / 163 passed**（0 warnings）
+- `autographics-auto-driver` (`window2d` / `studio2d`): **14 / 14** & **12 / 12 passed**（修改模块 0 warnings），`age-2d-window.exe` & `age-2d-studio.exe` `--release` 同步就位
+- `windrest-haven-runner`（`age-examples` 旗舰游戏）: **73 / 73 passed**（0 warnings `--release` 构建），`verify_w2d_15.py` 全量门禁通过（含 Studio 3.0 导出 + 空目录纯 `.pck` 独立启动渲染验收）
