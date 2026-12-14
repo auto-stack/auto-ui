@@ -690,6 +690,34 @@ impl Window2dSession {
                         self.queried_nav_map_path = reg.find_path(*start, *goal);
                     }
                 }
+                Game2dAction::ScriptStep { dx, dy, steps, dt } => {
+                    for _ in 0..*steps {
+                        self.step_scripted(*dx, *dy, *dt)?;
+                    }
+                }
+                Game2dAction::ScriptInteract { target_tile } => {
+                    let _ = self.trigger_script_interact(*target_tile)?;
+                }
+                Game2dAction::ScriptCall {
+                    func,
+                    args_i32,
+                    args_f32,
+                } => {
+                    use ace_av_core::contract::Value;
+                    let mut vals = Vec::with_capacity(args_i32.len() + args_f32.len());
+                    for &v in args_i32 {
+                        vals.push(Value::I32(v));
+                    }
+                    for &v in args_f32 {
+                        vals.push(Value::F32(v));
+                    }
+                    let res = if let Some(host) = &self.auto_script {
+                        host.call_numeric(func, &vals)?
+                    } else {
+                        return Err("game2d.script_call: no auto_scripts configured".into());
+                    };
+                    self.script_call_results.insert(func.clone(), res);
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -879,6 +907,13 @@ impl Window2dSession {
             baked_nav_polys: self.baked_nav_polys.len(),
             baked_occluder_polys: self.baked_occluder_polys.len(),
             scene_tile_instances: self.scene_tile_instances.len(),
+            script_loaded: self.auto_script.is_some(),
+            script_module_count: self.auto_script.as_ref().map_or(0, |s| s.module_count()),
+            script_entry_count: self.auto_script.as_ref().map_or(0, |s| s.entry_count()),
+            script_ticks: self.script_ticks,
+            script_state: self.script_state.clone(),
+            script_commands_executed: self.script_commands_executed,
+            script_call_results: self.script_call_results.clone(),
         })
     }
 }

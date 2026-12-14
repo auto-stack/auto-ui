@@ -155,6 +155,9 @@ impl ApplicationHandler for Window2dApp {
                                 event_loop.exit();
                                 return;
                             }
+                            if code == KeyCode::KeyE && self.session.has_auto_scripts() {
+                                let _ = self.session.trigger_script_interact(None);
+                            }
                             self.session.input_state.set_key(&key_name, true);
                         }
                         ElementState::Released => {
@@ -185,7 +188,11 @@ impl ApplicationHandler for Window2dApp {
                     .session
                     .input_state
                     .get_vector("move_left", "move_right", "move_up", "move_down");
-                let _ = self.session.step_player(mv[0], mv[1], dt);
+                if self.session.has_auto_scripts() {
+                    let _ = self.session.step_scripted(mv[0], mv[1], dt);
+                } else {
+                    let _ = self.session.step_player(mv[0], mv[1], dt);
+                }
 
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let format = target.format();

@@ -1660,3 +1660,175 @@ use std::time::{SystemTime, UNIX_EPOCH};
         assert!(dec.rgba.chunks_exact(4).any(|p| p[0] > 40 || p[1] > 40));
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn test_w2d16_autolang_script_bridge_in_pck_vfs() {
+        use crate::studio2d::packager::{ExportPlatform, PckPackager};
+        let base = std::env::temp_dir().join(format!("age_w2d16_{}", std::process::id()));
+        let src_dir = base.join("src_proj");
+        let pck_dir = base.join("pck_only");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(src_dir.join("scripts")).unwrap();
+        fs::create_dir_all(&pck_dir).unwrap();
+
+        let mut rgba = vec![42u8; 64 * 32 * 4];
+        for y in 0..32u32 {
+            for x in 32..64u32 {
+                let idx = ((y * 64 + x) * 4) as usize;
+                rgba[idx] = 220;
+                rgba[idx + 1] = 175;
+                rgba[idx + 2] = 55;
+                rgba[idx + 3] = 255;
+            }
+        }
+        fs::write(
+            src_dir.join("atlas.png"),
+            agp::assets::encode_png_rgba(64, 32, &rgba).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("ts.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "main", "path": "atlas.png", "width": 64, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "floor", "atlas": "main", "rect": [0, 0, 32, 32]},
+                    {"id": 2, "name": "chest_closed", "atlas": "main", "rect": [32, 0, 32, 32]},
+                    {"id": 3, "name": "chest_open", "atlas": "main", "rect": [0, 0, 32, 32]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "ts.json",
+                "layers": [{
+                    "name": "ground",
+                    "pass": "ground",
+                    "cells": [
+                        {"x": 2, "y": 2, "tile_id": 1},
+                        {"x": 3, "y": 2, "tile_id": 1},
+                        {"x": 4, "y": 2, "tile_id": 1},
+                        {"x": 5, "y": 2, "tile_id": 2}
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        fs::write(
+            src_dir.join("scripts/rules.at"),
+            r#"pub fn rule_dx(ix f32) f32 {
+    return ix
+}
+
+pub fn rule_chest(tile_id i32, st i32) i32 {
+    if tile_id == 2 {
+        if st >= 1 {
+            return 2
+        }
+    }
+    return 0
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            src_dir.join("scripts/main.at"),
+            r#"use rules: rule_dx, rule_chest
+
+pub fn on_ready() i32 {
+    return 0
+}
+
+pub fn on_update_dx(px f32, py f32, ix f32, iy f32, dt f32, st i32) f32 {
+    return rule_dx(ix)
+}
+
+pub fn on_update_dy(px f32, py f32, ix f32, iy f32, dt f32, st i32) f32 {
+    return iy
+}
+
+pub fn on_sensor_enter(sensor_hash i32, st i32) i32 {
+    return 3
+}
+
+pub fn on_interact(px f32, py f32, tx i32, ty i32, tile_id i32, st i32) i32 {
+    return rule_chest(tile_id, st)
+}
+
+pub fn on_hud_score(st i32, coins i32) i32 {
+    return st * 100 + coins * 10
+}
+
+node W2d16Host {
+    model {
+        ready i32 = 1
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            src_dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d16_scripted_pck",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+                "tilemap": "map.json",
+                "player": {"atlas": "main", "rect": [32, 0, 32, 32], "spawn": [2.2, 2.5], "size": [0.7, 0.9], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "triggers": [{"id": "shrine_rune", "min": [3.0, 2.0], "max": [4.0, 3.0]}],
+                "auto_scripts": {
+                    "modules": [
+                        {"id": "rules", "path": "scripts/rules.at"},
+                        {"id": "main", "path": "scripts/main.at"}
+                    ],
+                    "entry_module": "app::main",
+                    "interact_replace_tile": 3
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let pck_file = pck_dir.join("game.pck");
+        let man_file = pck_dir.join("manifest.json");
+        PckPackager::pack_dir(&src_dir, "w2d16", ExportPlatform::DesktopWin64, "project.json", &pck_file, &man_file).unwrap();
+        fs::remove_dir_all(&src_dir).unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load_pck(&pck_file).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::Capture { label: "f0".into() },
+                    Game2dAction::ScriptStep { dx: 1.0, dy: 0.0, steps: 20, dt: 0.04 },
+                    Game2dAction::ScriptInteract { target_tile: Some([5, 2]) },
+                    Game2dAction::ScriptCall { func: "on_hud_score".into(), args_i32: vec![1, 1], args_f32: vec![] },
+                    Game2dAction::Capture { label: "f1".into() },
+                ],
+                &pck_dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.script_loaded);
+        assert_eq!(report.script_module_count, 2);
+        assert!(report.script_entry_count >= 5);
+        assert_eq!(report.script_ticks, 20);
+        assert!(report.script_commands_executed >= 2);
+        assert_eq!(report.script_state.get("state0").copied(), Some(1.0));
+        assert_eq!(report.script_state.get("score").copied(), Some(10.0));
+        assert_eq!(report.script_call_results.get("on_hud_score").copied(), Some(110.0));
+        assert_eq!(session.map.get_tile(0, 5, 2).unwrap().tile_id, 3);
+        assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
+        let _ = fs::remove_dir_all(&base);
+    }

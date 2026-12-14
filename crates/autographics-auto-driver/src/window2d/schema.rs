@@ -183,6 +183,31 @@ pub struct ParticleDoc {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AutoScriptModuleDoc {
+    pub id: String,
+    pub path: String,
+}
+
+fn default_script_entry_module() -> String {
+    "app::main".into()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoScript2dConfig {
+    pub modules: Vec<AutoScriptModuleDoc>,
+    #[serde(default = "default_script_entry_module")]
+    pub entry_module: String,
+    #[serde(default)]
+    pub extra_entries: Vec<String>,
+    #[serde(default)]
+    pub initial_state: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub interact_replace_tile: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Game2dProjectDoc {
     pub schema: String,
     pub title: String,
@@ -317,6 +342,8 @@ pub struct Game2dProjectDoc {
     pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
     #[serde(default)]
     pub render_baked_tile_overlays: bool,
+    #[serde(default)]
+    pub auto_scripts: Option<AutoScript2dConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -514,6 +541,24 @@ pub enum Game2dAction {
         target: [f32; 2],
         #[serde(default = "default_bend_sign")]
         bend_sign: f32,
+    },
+    ScriptStep {
+        dx: f32,
+        dy: f32,
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    ScriptInteract {
+        #[serde(default)]
+        target_tile: Option<[i32; 2]>,
+    },
+    ScriptCall {
+        func: String,
+        #[serde(default)]
+        args_i32: Vec<i32>,
+        #[serde(default)]
+        args_f32: Vec<f32>,
     },
     StepSkeletonFabrik {
         skeleton_id: String,
@@ -725,4 +770,11 @@ pub struct Game2dReport {
     pub baked_nav_polys: usize,
     pub baked_occluder_polys: usize,
     pub scene_tile_instances: usize,
+    pub script_loaded: bool,
+    pub script_module_count: usize,
+    pub script_entry_count: usize,
+    pub script_ticks: u64,
+    pub script_state: BTreeMap<String, f32>,
+    pub script_commands_executed: usize,
+    pub script_call_results: BTreeMap<String, f32>,
 }

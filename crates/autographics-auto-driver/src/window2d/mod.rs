@@ -62,7 +62,7 @@ pub(super) use agp::render2d::skeleton2d::{
 pub(super) use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 pub(super) use agp::render2d::text::{DynamicTextRenderer, RichTextRenderStyle};
 pub(super) use agp::render2d::tilemap_v2::{
-    v2_chunk_of, TileMapV2, TileMapV2Camera, TileMapV2Entity, TileMapV2Renderer,
+    v2_chunk_of, TileCellV2, TileMapV2, TileMapV2Camera, TileMapV2Entity, TileMapV2Renderer,
     DEFAULT_TILEMAP_V2_CAPACITY, V2_CHUNK_EDGE,
 };
 pub(super) use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative};
@@ -85,10 +85,13 @@ pub(super) use crate::tilemap_v2::{CameraDoc, CaptureRecord};
 mod render;
 mod schema;
 mod script;
+mod script_vm;
 #[cfg(test)]
 mod tests;
 
 pub use schema::*;
+pub use script_vm::AutoScript2dHost;
+use script_vm::stable_hash_i32;
 
 pub(super) struct DropRuntime {
     pub(super) atlas: String,
@@ -231,6 +234,13 @@ pub struct Window2dSession {
     pub baked_occluder_polys: Vec<Vec<[f32; 2]>>,
     pub scene_tile_instances: Vec<(String, [f32; 2])>,
     pub render_baked_tile_overlays: bool,
+    pub(super) auto_script_cfg: Option<AutoScript2dConfig>,
+    pub(super) auto_script: Option<AutoScript2dHost>,
+    pub script_state: BTreeMap<String, f32>,
+    pub script_ticks: u64,
+    pub script_commands_executed: usize,
+    pub script_call_results: BTreeMap<String, f32>,
+    pub(super) script_fired_sensors: BTreeSet<String>,
 }
 
 impl Window2dSession {
@@ -678,7 +688,20 @@ impl Window2dSession {
             RichTextLabelState::new(txt, [0.95, 0.96, 1.0, 1.0], 24.0)
         });
         let player_spawn = doc.player.spawn;
-        Ok(Self {
+        let auto_script = match &doc.auto_scripts {
+            Some(cfg) => Some(AutoScript2dHost::compile_from_source(source.as_ref(), cfg)?),
+            None => None,
+        };
+        let mut script_state = doc
+            .auto_scripts
+            .as_ref()
+            .map(|c| c.initial_state.clone())
+            .unwrap_or_default();
+        if auto_script.is_some() {
+            script_state.entry("state0".into()).or_insert(0.0);
+            script_state.entry("score".into()).or_insert(0.0);
+        }
+        let mut session = Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
             map,
@@ -852,7 +875,21 @@ impl Window2dSession {
             baked_occluder_polys,
             scene_tile_instances,
             render_baked_tile_overlays: doc.render_baked_tile_overlays,
-        })
+            auto_script_cfg: doc.auto_scripts,
+            auto_script,
+            script_state,
+            script_ticks: 0,
+            script_commands_executed: 0,
+            script_call_results: BTreeMap::new(),
+            script_fired_sensors: BTreeSet::new(),
+        };
+        if let Some(host) = &session.auto_script {
+            if host.has_entry("on_ready") {
+                let code = host.call_i32("on_ready", &[])?;
+                session.apply_script_command(code, None)?;
+            }
+        }
+        Ok(session)
     }
 
     pub fn jump(&mut self, impulse: Option<f32>) -> bool {
@@ -876,9 +913,211 @@ impl Window2dSession {
             }
         }
         if !delta.is_empty() {
+            if let Some(cfg) = &self.auto_script_cfg {
+                self.auto_script =
+                    Some(AutoScript2dHost::compile_from_source(self.asset_source.as_ref(), cfg)?);
+            }
             self.hot_reload_count += 1;
         }
         Ok(delta)
+    }
+
+    pub fn has_auto_scripts(&self) -> bool {
+        self.auto_script.is_some()
+    }
+
+    pub(super) fn apply_script_command(
+        &mut self,
+        code: i32,
+        tile_ctx: Option<[i32; 2]>,
+    ) -> Result<(), String> {
+        let root_id = self
+            .scene_tree
+            .roots()
+            .first()
+            .copied()
+            .unwrap_or(NodeId::INVALID);
+        match code {
+            0 => return Ok(()),
+            1 => {
+                *self.script_state.entry("score".into()).or_insert(0.0) += 10.0;
+                *self.script_state.entry("coins".into()).or_insert(0.0) += 1.0;
+                self.signal_bus
+                    .emit(root_id, "script_scored", SignalPayload::Int(10));
+            }
+            2 => {
+                let rep_tile = self
+                    .auto_script_cfg
+                    .as_ref()
+                    .and_then(|c| c.interact_replace_tile)
+                    .unwrap_or(1);
+                if let Some([tx, ty]) = tile_ctx {
+                    let layer_idx = (0..self.map.layers().len())
+                        .rev()
+                        .find(|&li| self.map.get_tile(li, tx, ty).is_some())
+                        .unwrap_or(0);
+                    let _ = self.map.set_tile(layer_idx, tx, ty, TileCellV2::new(rep_tile));
+                }
+                *self.script_state.entry("score".into()).or_insert(0.0) += 10.0;
+                *self.script_state.entry("coins".into()).or_insert(0.0) += 1.0;
+                if let Some(em) = self.emitters.values_mut().next() {
+                    em.burst(12);
+                }
+                if let Some(rt) = &mut self.rich_text {
+                    *rt = RichTextLabelState::new(
+                        "[color=#ffd166][b]Chest Opened![/b][/color] +10 Score".to_string(),
+                        [0.95, 0.96, 1.0, 1.0],
+                        24.0,
+                    );
+                    rt.skip();
+                }
+                self.signal_bus
+                    .emit(root_id, "script_scored", SignalPayload::Int(10));
+            }
+            3 => {
+                *self.script_state.entry("state0".into()).or_insert(0.0) += 1.0;
+                if let Some(rt) = &mut self.rich_text {
+                    *rt = RichTextLabelState::new(
+                        "[color=#ffd166][b]Shrine Unlocked![/b][/color] Press E at chest."
+                            .to_string(),
+                        [0.95, 0.96, 1.0, 1.0],
+                        24.0,
+                    );
+                    rt.skip();
+                }
+                self.signal_bus
+                    .emit(root_id, "script_unlocked", SignalPayload::Int(1));
+            }
+            4 => {
+                let _ = self.jump(None);
+                self.camera2d.add_trauma(0.35);
+            }
+            c if c >= 100 => {
+                self.script_state.insert("state0".into(), (c - 100) as f32);
+            }
+            _ => {}
+        }
+        self.script_commands_executed += 1;
+        Ok(())
+    }
+
+    pub fn step_scripted(&mut self, ix: f32, iy: f32, dt: f32) -> Result<(), String> {
+        use ace_av_core::contract::Value;
+        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let state0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
+
+        let (ndx, ndy) = if let Some(host) = &self.auto_script {
+            let args = [
+                Value::F32(ppos[0]),
+                Value::F32(ppos[1]),
+                Value::F32(ix),
+                Value::F32(iy),
+                Value::F32(dt),
+                Value::I32(state0),
+            ];
+            let dx = if host.has_entry("on_update_dx") {
+                host.call_f32("on_update_dx", &args)?
+            } else {
+                ix
+            };
+            let dy = if host.has_entry("on_update_dy") {
+                host.call_f32("on_update_dy", &args)?
+            } else {
+                iy
+            };
+            (dx, dy)
+        } else {
+            (ix, iy)
+        };
+
+        self.step_player(ndx, ndy, dt)?;
+        self.script_ticks += 1;
+
+        if let Some(host) = &self.auto_script {
+            let t_ms = (self.elapsed_sec * 1000.0).max(0.0) as i32;
+            let has_px = host.has_entry("on_npc_patrol_x");
+            let has_py = host.has_entry("on_npc_patrol_y");
+            if has_px || has_py {
+                for (idx, npc) in self.npcs.iter_mut().enumerate() {
+                    let npc_args = [Value::I32(t_ms), Value::I32(idx as i32)];
+                    if has_px {
+                        npc.pos[0] = host.call_f32("on_npc_patrol_x", &npc_args)?;
+                    }
+                    if has_py {
+                        npc.pos[1] = host.call_f32("on_npc_patrol_y", &npc_args)?;
+                    }
+                }
+            }
+        }
+
+        let new_sensors: Vec<String> = self
+            .triggered_sensors
+            .difference(&self.script_fired_sensors)
+            .cloned()
+            .collect();
+        for sname in new_sensors {
+            self.script_fired_sensors.insert(sname.clone());
+            let code_opt = if let Some(host) = &self.auto_script {
+                if host.has_entry("on_sensor_enter") {
+                    let st0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
+                    Some(host.call_i32(
+                        "on_sensor_enter",
+                        &[Value::I32(stable_hash_i32(&sname)), Value::I32(st0)],
+                    )?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(code) = code_opt {
+                self.apply_script_command(code, None)?;
+            }
+        }
+
+        if let Some(host) = &self.auto_script {
+            if host.has_entry("on_hud_score") {
+                let st0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
+                let coins = self.script_state.get("coins").copied().unwrap_or(0.0) as i32;
+                let hud_val =
+                    host.call_i32("on_hud_score", &[Value::I32(st0), Value::I32(coins)])?;
+                self.script_call_results
+                    .insert("on_hud_score".into(), hud_val as f32);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn trigger_script_interact(&mut self, target_tile: Option<[i32; 2]>) -> Result<i32, String> {
+        use ace_av_core::contract::Value;
+        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let [tx, ty] = target_tile.unwrap_or([ppos[0].floor() as i32, ppos[1].floor() as i32]);
+        let tile_id = (0..self.map.layers().len())
+            .rev()
+            .find_map(|li| self.map.get_tile(li, tx, ty).map(|c| c.tile_id))
+            .unwrap_or(0) as i32;
+        let state0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
+        let code = if let Some(host) = &self.auto_script {
+            if host.has_entry("on_interact") {
+                host.call_i32(
+                    "on_interact",
+                    &[
+                        Value::F32(ppos[0]),
+                        Value::F32(ppos[1]),
+                        Value::I32(tx),
+                        Value::I32(ty),
+                        Value::I32(tile_id),
+                        Value::I32(state0),
+                    ],
+                )?
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        self.apply_script_command(code, Some([tx, ty]))?;
+        Ok(code)
     }
 
     pub fn step_player(&mut self, input_dx: f32, input_dy: f32, dt: f32) -> Result<(), String> {
