@@ -34,3 +34,14 @@
 1. **零双轨回退**：Phase 4A 新增的 `.at` 脚本宿主直接操作 `Window2dSession` 现有的 `SceneTree2D` / `TileMapV2` / `PhysicsWorld2d` / `AudioEngine` / `AssetSource`，不再新造并行渲染或物理状态。
 2. **单一工具契约**：Studio 3.0 桌面模式（Phase 4B）与 headless 脚本模式（`--script`）共享同一套 `Studio2dAction` / `SceneEditor2d` 状态机与验证报告格式，任何交互操作均可由回放脚本回归验证。
 3. **翻译单元控制**：新增模块均保持单文件 `< 1,200` 行，遵循 `mod.rs` + 职责子文件组织，确保 `opt-level = 3` / `1` 均无编译期内存抖动且保持零警告基线。
+
+---
+
+## 4. Phase 4 全部交付收口与验证基线（2026-12-14）
+
+| 阶段 | `auto-ui` Plan & 合并提交 | `age-examples` Plan & 合并提交 | 实测验证基线 |
+| :--- | :--- | :--- | :--- |
+| **Step 0（工程治理）** | [PLAN-240](../../plans/archive/240-age-phase4-step0-window2d-split-release-profile.md) (`3f51ae56`) | `PLAN-102` (`f1d0dd9`) | `window2d.rs` → `window2d/*` 拆分、`world.rs` → `world/*` 拆分；原生 `cargo build --release` 零参数通过。 |
+| **Phase 4A（`W2D-16`）** | [PLAN-241](../../plans/archive/241-age-w2d-16-autolang-scripting-bridge.md) (`850034c8`) | `PLAN-103` (`7b2172c`) | `AutoScript2dHost` + `autolang_scripted_rpg_2d` 纯 `.at` 零 Rust 示例经 `age-2d-window --pck` 独立启动与 `verify_w2d_16.py` 门禁通过；`window2d 15/15`。 |
+| **Phase 4B（`W2D-17`）** | [PLAN-242](../../plans/archive/242-age-w2d-17-studio3-live-desktop-gui.md) (`52b1032a`) | `PLAN-104` (`2474ecf`) | `Studio2dWorkbench`（`IcedSurface` 顶部工作台 + `TileMapV2`/`Vector2dPipeline` 实时交互视口）与 `age-2d-studio --window` 落地；`studio2d 13/13`（零告警）、`verify_w2d_17.py` 双张 `1024x640` 合成 PNG 目检通过。 |
+| **Phase 4C（`W2D-18`）** | [PLAN-243](../../plans/archive/243-age-w2d-18-ingame-ui-fishing-friendship.md) (`65171edc`) | `PLAN-105` (`c17b7e0`) | `agp::gameplay2d::ui_menu`（`UiFocusNav`、`MenuScreenKind`、`SaveSlotSummary`、`FishingMiniGame`、`FriendshipBook`、`QuestLog`）`169/169` 通过；《风栖桃源》`81/81` 通过（零告警），`WindRestHaven.pck`（`4.62 MiB` / `35` 项 VFS 资源）空目录 `--pck` 独立启动与 `verify_w2d_18.py` 5 张 `1280x720` 全高清截图（标题/存档槽/钓鱼/送礼心级/任务领奖）目检通过。 |
