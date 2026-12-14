@@ -4,6 +4,7 @@ use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use agp::render2d::{AutoTileMode, GridLayout};
 use iced::widget::{button, column, container, row, text};
 use iced_wgpu::core::Color;
+use serde::{Deserialize, Serialize};
 
 use super::scene_editor::Gizmo2dMode;
 
@@ -16,15 +17,35 @@ pub enum StudioUiTab {
     Profiler,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioToolMode {
+    SelectGizmo,
+    PaintTile,
+    EraseTile,
+}
+
+impl Default for StudioToolMode {
+    fn default() -> Self {
+        Self::SelectGizmo
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum StudioUiMsg {
     SelectTab(StudioUiTab),
+    SetTool(StudioToolMode),
+    SetGizmo(Gizmo2dMode),
+    TileStep(i32),
+    ZoomStep(f32),
+    AddSceneNode,
     Undo,
     Redo,
     ToggleLayout,
     RunAutoBump,
     ToggleLockBump,
     Save,
+    ExportPck,
     PlayPreview,
     SelectTile(u32),
     GeneratePromptAnim,
@@ -35,6 +56,7 @@ pub enum StudioUiMsg {
 #[derive(Clone, Debug)]
 pub struct Studio2dUi {
     pub tab: StudioUiTab,
+    pub tool: StudioToolMode,
     pub layout: GridLayout,
     pub autotile_mode: AutoTileMode,
     pub selected_tile_id: u32,
@@ -51,7 +73,10 @@ pub struct Studio2dUi {
     pub gizmo_mode: Gizmo2dMode,
     pub viewport_zoom: f32,
     pub viewport_pan: [f32; 2],
+    pub cursor_world: [f32; 2],
     pub selected_node_name: Option<String>,
+    pub project_title: String,
+    pub last_pck_path: Option<String>,
     pub profiler_avg_ms: f32,
     pub status_line: String,
     pub last_msg: Option<StudioUiMsg>,
@@ -60,7 +85,8 @@ pub struct Studio2dUi {
 impl Default for Studio2dUi {
     fn default() -> Self {
         Self {
-            tab: StudioUiTab::TileSet,
+            tab: StudioUiTab::Scene2d,
+            tool: StudioToolMode::SelectGizmo,
             layout: GridLayout::Square,
             autotile_mode: AutoTileMode::Cardinal4,
             selected_tile_id: 1,
@@ -77,7 +103,10 @@ impl Default for Studio2dUi {
             gizmo_mode: Gizmo2dMode::Translate,
             viewport_zoom: 1.0,
             viewport_pan: [0.0, 0.0],
+            cursor_world: [0.0, 0.0],
             selected_node_name: None,
+            project_title: "Untitled".into(),
+            last_pck_path: None,
             profiler_avg_ms: 0.0,
             status_line: "Ready".into(),
             last_msg: None,
@@ -89,79 +118,89 @@ impl SurfaceUi for Studio2dUi {
     type Message = StudioUiMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        let fg = Color::from_rgb(0.92, 0.95, 0.99);
+        let accent = Color::from_rgb(1.0, 0.84, 0.42);
+        let muted = Color::from_rgb(0.68, 0.78, 0.88);
         let layout_str = match self.layout {
             GridLayout::Square => "Square",
             GridLayout::IsometricDiamond => "IsoDiamond",
             GridLayout::IsometricStaggered => "IsoStaggered",
         };
-        let mode_str = match self.autotile_mode {
-            AutoTileMode::Cardinal4 => "Cardinal4",
-            AutoTileMode::Blob47 => "Blob47",
-            AutoTileMode::TerrainPeering => "Peering",
+        let tool_str = match self.tool {
+            StudioToolMode::SelectGizmo => "Select/Gizmo",
+            StudioToolMode::PaintTile => "PaintTile",
+            StudioToolMode::EraseTile => "EraseTile",
         };
 
-        let toolbar = row![
-            button(text("TileSet").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
-            button(text("TileMap").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
-            button(text("SpriteAnim").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
-            button(text("Scene2D").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Scene2d)),
-            button(text("Profiler").size(13)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Profiler)),
-            button(text("Undo").size(13)).on_press(StudioUiMsg::Undo),
-            button(text("Redo").size(13)).on_press(StudioUiMsg::Redo),
-            button(text(format!("Layout: {layout_str}")).size(13)).on_press(StudioUiMsg::ToggleLayout),
-            button(text("AutoBump").size(13)).on_press(StudioUiMsg::RunAutoBump),
-            button(text("GenAnim").size(13)).on_press(StudioUiMsg::GeneratePromptAnim),
-            button(text("Save").size(13)).on_press(StudioUiMsg::Save),
-            button(text("Play ▶").size(13)).on_press(StudioUiMsg::PlayPreview),
+        let row1 = row![
+            button(text("TileSet").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
+            button(text("TileMap").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
+            button(text("SpriteAnim").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
+            button(text("Scene2D").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Scene2d)),
+            button(text("Profiler").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Profiler)),
+            button(text("Undo").size(12)).on_press(StudioUiMsg::Undo),
+            button(text("Redo").size(12)).on_press(StudioUiMsg::Redo),
+            button(text(format!("Layout:{layout_str}")).size(12)).on_press(StudioUiMsg::ToggleLayout),
+            button(text("Save").size(12)).on_press(StudioUiMsg::Save),
+            button(text("Export .pck").size(12)).on_press(StudioUiMsg::ExportPck),
+            button(text("Play ▶").size(12)).on_press(StudioUiMsg::PlayPreview),
         ]
-        .spacing(6);
+        .spacing(5);
+
+        let row2 = row![
+            button(text("Select[V]").size(12)).on_press(StudioUiMsg::SetTool(StudioToolMode::SelectGizmo)),
+            button(text("Paint[B]").size(12)).on_press(StudioUiMsg::SetTool(StudioToolMode::PaintTile)),
+            button(text("Erase[X]").size(12)).on_press(StudioUiMsg::SetTool(StudioToolMode::EraseTile)),
+            button(text("Move[W]").size(12)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Translate)),
+            button(text("Rot[E]").size(12)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Rotate)),
+            button(text("Scale[R]").size(12)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Scale)),
+            button(text("Tile-").size(12)).on_press(StudioUiMsg::TileStep(-1)),
+            text(format!("Tile#{}", self.selected_tile_id)).size(12).color(accent),
+            button(text("Tile+").size(12)).on_press(StudioUiMsg::TileStep(1)),
+            button(text("+Node").size(12)).on_press(StudioUiMsg::AddSceneNode),
+            button(text("Zoom-").size(12)).on_press(StudioUiMsg::ZoomStep(-0.2)),
+            button(text("Zoom+").size(12)).on_press(StudioUiMsg::ZoomStep(0.2)),
+        ]
+        .spacing(5);
 
         let inspector = container(
             column![
-                text(format!("Active Tab: {:?}", self.tab)).size(14),
                 text(format!(
-                    "Tiles: {} | Layers: {} | AutoTile: {} | Sprite: {} frames / {} clips (jitter {:.2}px)",
+                    "AGE Studio 3.0 — {} | Tab: {:?} | Tool: {} | Gizmo: {:?} | Sel: {} | Zoom: {:.2}x",
+                    self.project_title,
+                    self.tab,
+                    tool_str,
+                    self.gizmo_mode,
+                    self.selected_node_name.as_deref().unwrap_or("None"),
+                    self.viewport_zoom,
+                ))
+                .size(13)
+                .color(fg),
+                text(format!(
+                    "Tiles: {} | Layers: {} | Nodes: {} | Cursor: ({:.2}, {:.2}) | Issues: {} | {}",
                     self.tile_count,
                     self.layer_count,
-                    mode_str,
-                    self.sprite_frames,
-                    self.sprite_clips,
-                    self.sprite_max_jitter_px
-                ))
-                .size(13),
-                text(format!(
-                    "Selected Tile #{} | solid={} | locked={} | onion={}",
-                    self.selected_tile_id, self.selected_solid, self.bump_locked, self.onion_skin_enabled
-                ))
-                .size(13),
-                row![
-                    button(text("Select #1").size(12)).on_press(StudioUiMsg::SelectTile(1)),
-                    button(text("Toggle Lock").size(12)).on_press(StudioUiMsg::ToggleLockBump),
-                    button(text("Onion Skin").size(12)).on_press(StudioUiMsg::ToggleOnionSkin),
-                ]
-                .spacing(6),
-                text(format!(
-                    "SceneNodes: {} | Sel: {} | Gizmo: {:?} (zoom {:.2}x) | AvgFrame: {:.2}ms | Validation: {} issues | {}",
                     self.scene_nodes,
-                    self.selected_node_name.as_deref().unwrap_or("None"),
-                    self.gizmo_mode,
-                    self.viewport_zoom,
-                    self.profiler_avg_ms,
+                    self.cursor_world[0],
+                    self.cursor_world[1],
                     self.validation_issues,
                     self.status_line
                 ))
-                .size(12),
+                .size(12)
+                .color(muted),
             ]
-            .spacing(6),
+            .spacing(3),
         )
-        .padding(8);
+        .padding(4);
 
-        container(column![toolbar, inspector].spacing(8).padding(10)).into()
+        container(column![row1, row2, inspector].spacing(5).padding(8)).into()
     }
 
     fn update(&mut self, message: Self::Message) {
         match &message {
             StudioUiMsg::SelectTab(t) => self.tab = t.clone(),
+            StudioUiMsg::SetTool(t) => self.tool = *t,
+            StudioUiMsg::SetGizmo(g) => self.gizmo_mode = *g,
             StudioUiMsg::ToggleLayout => {
                 self.layout = match self.layout {
                     GridLayout::Square => GridLayout::IsometricDiamond,
@@ -170,6 +209,10 @@ impl SurfaceUi for Studio2dUi {
             }
             StudioUiMsg::ToggleLockBump => self.bump_locked = !self.bump_locked,
             StudioUiMsg::SelectTile(id) => self.selected_tile_id = *id,
+            StudioUiMsg::TileStep(d) => {
+                let next = (self.selected_tile_id as i32 + *d).max(1) as u32;
+                self.selected_tile_id = next;
+            }
             StudioUiMsg::ToggleOnionSkin => self.onion_skin_enabled = !self.onion_skin_enabled,
             _ => {}
         }
@@ -177,7 +220,7 @@ impl SurfaceUi for Studio2dUi {
     }
 
     fn background(&self) -> Color {
-        Color::from_rgba(0.11, 0.12, 0.15, 1.0)
+        Color::from_rgba(0.10, 0.12, 0.16, 1.0)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
