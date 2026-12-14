@@ -7,6 +7,7 @@ pub mod hud_ui;
 pub mod inventory;
 pub mod navmesh2d;
 pub mod richtext_i18n;
+pub mod ui_menu;
 pub mod world_sim;
 
 pub use astar::AStarGrid2d;
@@ -23,6 +24,10 @@ pub use richtext_i18n::{
     layout_rich_text, parse_bbcode, I18nTable, InlineImgRef, PositionedInlineImg,
     PositionedRichGlyph, RichTextEffect, RichTextLabelState, RichTextLayoutOutput, RichTextSpan,
     UrlHitRect,
+};
+pub use ui_menu::{
+    list_save_slots, save_slot_path, FishingMiniGame, FishingPhase, FriendshipBook, GiftPreference,
+    GiftResult, MenuScreenKind, NpcRelationship, QuestEntry, QuestLog, SaveSlotSummary, UiFocusNav,
 };
 pub use world_sim::{
     check_warp, load_verified, save_atomic, DialogueChoice, DialogueEffect, DialogueNode,
