@@ -52,7 +52,10 @@ use agp::render2d::primitives2d::{
     Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d, Vector2dPipeline,
 };
 use agp::render2d::sdf2d::GpuSdf2dPass;
-use agp::render2d::skeleton2d::{FabrikIk2d, Skeleton2d, TwoBoneIk2d};
+use agp::render2d::skeleton2d::{
+    CcdIk2d, FabrikIk2d, JiggleChain2d, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d,
+    SkinnedMesh2dPipeline, SkinnedVert2d, TwoBoneIk2d,
+};
 use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 use agp::render2d::text::{DynamicTextRenderer, RichTextRenderStyle};
 use agp::render2d::tilemap_v2::{
@@ -61,9 +64,9 @@ use agp::render2d::tilemap_v2::{
 };
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative};
 use agp::scene2d::{
-    AnimTrackClip, AnimationPlayer2D, DispatchedSignal, EaseType, NodeId, NodeKind2D,
-    NodeOverride, Prefab2D, SceneDoc2D, SceneTree2D, SignalBus2D, SignalPayload, TransitionType,
-    TweenManager, TweenProp, TweenValue,
+    AnimTrackClip, AnimationPlayer2D, AnimationTree2D, DispatchedSignal, EaseType, NodeId,
+    NodeKind2D, NodeOverride, Path2D, PathFollow2D, Prefab2D, SceneDoc2D, SceneTree2D,
+    SignalBus2D, SignalPayload, TransitionType, TweenManager, TweenProp, TweenValue,
 };
 use agp::renderer::{
     capture::{capture_png, sha256_hex},
@@ -101,6 +104,30 @@ fn default_pivot_center() -> [f32; 2] {
 
 fn default_white3() -> [f32; 3] {
     [1.0, 1.0, 1.0]
+}
+fn default_white4_arr() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SkinnedMeshVertexDoc {
+    pub rest_pos: [f32; 2],
+    #[serde(default)]
+    pub uv: [f32; 2],
+    #[serde(default = "default_white4_arr")]
+    pub color: [f32; 4],
+    pub bone_indices: [usize; 2],
+    pub weights: [f32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SkinnedMesh2dDoc {
+    pub id: String,
+    pub skeleton_id: String,
+    #[serde(default)]
+    pub atlas: Option<String>,
+    pub vertices: Vec<SkinnedMeshVertexDoc>,
+    pub indices: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -343,6 +370,16 @@ pub struct Game2dProjectDoc {
     pub multimesh_wind: [f32; 2],
     #[serde(default)]
     pub gpu_sdf_enabled: bool,
+    #[serde(default)]
+    pub anim_tree: Option<AnimationTree2D>,
+    #[serde(default)]
+    pub paths: Vec<Path2D>,
+    #[serde(default)]
+    pub path_followers: Vec<PathFollow2D>,
+    #[serde(default)]
+    pub jiggle_chains: Vec<JiggleChain2d>,
+    #[serde(default)]
+    pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -598,6 +635,37 @@ pub enum Game2dAction {
         dt: f32,
         steps: u32,
     },
+    SetAnimTreeParam {
+        name: String,
+        value: [f32; 2],
+    },
+    TravelAnimState {
+        state: String,
+    },
+    StepAnimTree {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    StepPathFollow {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+    },
+    StepJiggle {
+        #[serde(default = "default_dt")]
+        dt: f32,
+        steps: u32,
+        #[serde(default)]
+        wind: [f32; 2],
+    },
+    StepSkeletonCcd {
+        skeleton_id: String,
+        chain: Vec<usize>,
+        target: [f32; 2],
+        #[serde(default = "default_fabrik_iters")]
+        max_iters: usize,
+    },
     Capture {
         label: String,
     },
@@ -685,6 +753,12 @@ pub struct Game2dReport {
     pub directional_light_count: usize,
     pub sdf_grid_size: u32,
     pub multimesh_drawn: usize,
+    pub anim_tree_state: Option<String>,
+    pub anim_tree_blend_weights: BTreeMap<String, f32>,
+    pub path_follower_positions: Vec<[f32; 2]>,
+    pub visible_notifiers_on_screen: usize,
+    pub skinned_meshes_drawn: usize,
+    pub jiggle_tip_pos: Option<[f32; 2]>,
 }
 
 struct DropRuntime {
@@ -806,6 +880,16 @@ pub struct Window2dSession {
     gpu_sdf_pass: Option<GpuSdf2dPass>,
     multimesh_drawn: usize,
     sdf_grid_size: u32,
+    pub anim_tree: Option<AnimationTree2D>,
+    pub paths: Vec<Path2D>,
+    pub path_followers: Vec<PathFollow2D>,
+    pub path_follower_positions: Vec<[f32; 2]>,
+    pub jiggle_chains: Vec<JiggleChain2d>,
+    pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
+    skinned_deformers: Vec<SkeletonMeshDeformer2d>,
+    skinned_pipeline: Option<SkinnedMesh2dPipeline>,
+    skinned_meshes_drawn: usize,
+    visible_notifiers_on_screen: usize,
 }
 
 impl Window2dSession {
@@ -1256,6 +1340,29 @@ impl Window2dSession {
             audio_emitters: doc.audio_emitters,
             audio_engine: AudioEngine::new_mock(44100),
             spatial_audio_samples: Vec::new(),
+            skinned_deformers: doc
+                .skinned_meshes
+                .iter()
+                .map(|m| {
+                    let bind = doc
+                        .skeletons
+                        .iter()
+                        .find(|s| s.id == m.skeleton_id)
+                        .map_or_else(Vec::new, |s| s.world_poses());
+                    SkeletonMeshDeformer2d {
+                        vertices: m
+                            .vertices
+                            .iter()
+                            .map(|v| SkinVertex2d {
+                                rest_pos: v.rest_pos,
+                                bone_indices: v.bone_indices,
+                                weights: v.weights,
+                            })
+                            .collect(),
+                        bind_poses: bind,
+                    }
+                })
+                .collect(),
             skeletons: doc.skeletons,
             nav_region,
             rvo_crowd: doc.rvo_crowd,
@@ -1288,6 +1395,21 @@ impl Window2dSession {
             gpu_sdf_pass: None,
             multimesh_drawn: 0,
             sdf_grid_size: 0,
+            anim_tree: doc.anim_tree,
+            paths: {
+                let mut ps = doc.paths;
+                for p in &mut ps {
+                    p.curve.bake(16);
+                }
+                ps
+            },
+            path_followers: doc.path_followers,
+            path_follower_positions: Vec::new(),
+            jiggle_chains: doc.jiggle_chains,
+            skinned_meshes: doc.skinned_meshes,
+            skinned_pipeline: None,
+            skinned_meshes_drawn: 0,
+            visible_notifiers_on_screen: 0,
         })
     }
 
@@ -2016,6 +2138,64 @@ impl Window2dSession {
             }
         }
 
+        // Update SceneTree2D visibility notifiers against current camera
+        let _ = self.scene_tree.update_visibility_notifiers(cam_rect, &mut self.signal_bus);
+        self.scene_tree.sync_remote_transforms();
+        self.visible_notifiers_on_screen = self
+            .scene_tree
+            .iter_preorder()
+            .into_iter()
+            .filter(|id| {
+                self.scene_tree.get(*id).is_some_and(|n| match n.kind {
+                    NodeKind2D::VisibleOnScreenNotifier2D { on_screen, .. }
+                    | NodeKind2D::VisibleOnScreenEnabler2D { on_screen, .. } => on_screen,
+                    _ => false,
+                })
+            })
+            .count();
+
+        // SkinnedMesh2d GPU textured triangles driven by Skeleton2d + AnimationTree
+        self.skinned_meshes_drawn = 0;
+        if !self.skinned_meshes.is_empty() {
+            let sp = if let Some(p) = self.skinned_pipeline.take() {
+                p
+            } else {
+                SkinnedMesh2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("SkinnedMesh2dPipeline: {e}"))?
+            };
+            let store_opt = self.renderer.as_ref().map(|r| r.store());
+            for (idx, mesh) in self.skinned_meshes.iter().enumerate() {
+                if let (Some(skel), Some(deformer)) = (
+                    self.skeletons.iter().find(|s| s.id == mesh.skeleton_id),
+                    self.skinned_deformers.get(idx),
+                ) {
+                    let poses = skel.world_poses();
+                    let deformed = deformer.deform(&poses);
+                    let verts: Vec<SkinnedVert2d> = deformed
+                        .into_iter()
+                        .zip(mesh.vertices.iter())
+                        .map(|(p, v)| SkinnedVert2d {
+                            pos: p,
+                            uv: v.uv,
+                            col: v.color,
+                        })
+                        .collect();
+                    sp.render_triangles(
+                        gpu,
+                        world_view,
+                        cam_rect,
+                        &verts,
+                        &mesh.indices,
+                        store_opt,
+                        mesh.atlas.as_deref(),
+                    );
+                    self.skinned_meshes_drawn += 1;
+                    drawn += 1;
+                }
+            }
+            self.skinned_pipeline = Some(sp);
+        }
+
         // Vector2d primitives (Polygon2d, Line2d, Trail2d + platformer shapes)
         let trails: Vec<&Trail2d> = if self.trail.is_empty() {
             Vec::new()
@@ -2111,6 +2291,44 @@ impl Window2dSession {
                     outline_color: [1.0, 1.0, 1.0, 0.95],
                 });
             }
+        }
+        for jc in &self.jiggle_chains {
+            let pts = jc.points_with_anchor();
+            if pts.len() >= 2 {
+                draw_lines.push(Line2d {
+                    points: pts,
+                    width: jc.width,
+                    color_start: jc.color,
+                    color_end: [jc.color[0], jc.color[1] * 0.7, jc.color[2] * 0.7, jc.color[3]],
+                    closed: false,
+                });
+            }
+        }
+        for path in &mut self.paths {
+            let pts = path.curve.baked_points().to_vec();
+            if pts.len() >= 2 {
+                draw_lines.push(Line2d {
+                    points: pts,
+                    width: 0.05,
+                    color_start: [0.42, 0.90, 0.98, 0.78],
+                    color_end: [0.42, 0.90, 0.98, 0.78],
+                    closed: false,
+                });
+            }
+        }
+        for pos in &self.path_follower_positions {
+            let r = 0.22;
+            draw_polys.push(Polygon2d {
+                points: vec![
+                    [pos[0], pos[1] - r],
+                    [pos[0] + r, pos[1]],
+                    [pos[0], pos[1] + r],
+                    [pos[0] - r, pos[1]],
+                ],
+                fill_color: [1.0, 0.88, 0.28, 1.0],
+                outline_width: 0.04,
+                outline_color: [0.18, 0.14, 0.08, 1.0],
+            });
         }
         for skel in &self.skeletons {
             for pose in skel.world_poses() {
@@ -2901,6 +3119,70 @@ impl Window2dSession {
                         }
                     }
                 }
+                Game2dAction::SetAnimTreeParam { name, value } => {
+                    if let Some(tree) = &mut self.anim_tree {
+                        tree.set_param(name, *value);
+                    }
+                }
+                Game2dAction::TravelAnimState { state } => {
+                    if let Some(tree) = &mut self.anim_tree {
+                        tree.travel(state);
+                    }
+                }
+                Game2dAction::StepAnimTree { dt, steps } => {
+                    if let Some(tree) = &mut self.anim_tree {
+                        let mut last_pose = None;
+                        for _ in 0..*steps {
+                            self.elapsed_sec += *dt;
+                            last_pose = Some(tree.step(*dt));
+                        }
+                        if let Some(pose) = last_pose {
+                            if let Some(skel) = self.skeletons.first_mut() {
+                                for (bi, rot) in pose.bone_rotations {
+                                    if let Some(b) = skel.bones.get_mut(bi) {
+                                        b.local_angle_rad = rot;
+                                        b.clamp_local_rot();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Game2dAction::StepPathFollow { dt, steps } => {
+                    let mut next_positions = Vec::with_capacity(self.path_followers.len());
+                    for _ in 0..*steps {
+                        self.elapsed_sec += *dt;
+                        next_positions.clear();
+                        for pf in &mut self.path_followers {
+                            if let Some(path) = self.paths.iter_mut().find(|p| p.id == pf.path_id) {
+                                let (pos, _) = pf.advance(*dt, &mut path.curve);
+                                next_positions.push(pos);
+                            }
+                        }
+                    }
+                    if !next_positions.is_empty() {
+                        self.path_follower_positions = next_positions;
+                    }
+                }
+                Game2dAction::StepJiggle { dt, steps, wind } => {
+                    for _ in 0..*steps {
+                        self.elapsed_sec += *dt;
+                        for jc in &mut self.jiggle_chains {
+                            jc.step(*dt, *wind);
+                        }
+                    }
+                }
+                Game2dAction::StepSkeletonCcd {
+                    skeleton_id,
+                    chain,
+                    target,
+                    max_iters,
+                } => {
+                    if let Some(sk) = self.skeletons.iter_mut().find(|s| s.id == *skeleton_id) {
+                        self.ik_end_effector_err =
+                            CcdIk2d::apply_to_chain(sk, chain, *target, *max_iters);
+                    }
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -3055,6 +3337,22 @@ impl Window2dSession {
             directional_light_count: self.directional_lights.len(),
             sdf_grid_size: self.sdf_grid_size,
             multimesh_drawn: self.multimesh_drawn,
+            anim_tree_state: self
+                .anim_tree
+                .as_ref()
+                .and_then(|t| t.active_state_name()),
+            anim_tree_blend_weights: self
+                .anim_tree
+                .as_ref()
+                .map(|t| t.last_weights.clone())
+                .unwrap_or_default(),
+            path_follower_positions: self.path_follower_positions.clone(),
+            visible_notifiers_on_screen: self.visible_notifiers_on_screen,
+            skinned_meshes_drawn: self.skinned_meshes_drawn,
+            jiggle_tip_pos: self
+                .jiggle_chains
+                .first()
+                .and_then(|j| j.nodes.last().map(|n| n.pos)),
         })
     }
 }
@@ -4409,6 +4707,154 @@ mod tests {
             .filter(|p| p[0] > 15 || p[1] > 15 || p[2] > 15)
             .count();
         assert!(lit > 1000, "expected rendered W2D-12 scene pixels, got {lit}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_w2d13_anim_tree_path_jiggle_and_visibility() {
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d13_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut atlas_rgba = vec![240u8; 32 * 32 * 4];
+        for px in atlas_rgba.chunks_exact_mut(4) {
+            px[0] = 70;
+            px[1] = 190;
+            px[2] = 230;
+            px[3] = 255;
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 1, "y": 1, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("scene.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.scene2d/1",
+                "nodes": [
+                    {
+                        "name": "vis_guard",
+                        "transform": {"position": [5.0, 3.0], "rotation": 0.0, "scale": [1.0, 1.0]},
+                        "kind": "visible_on_screen_enabler2d",
+                        "half_extents": [0.8, 0.8]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "win2d_w2d13_test",
+                "tilemap": "map.json",
+                "scene2d": "scene.json",
+                "viewport": [640, 360],
+                "camera": {"left": 0.0, "top": 0.0, "width": 12.0, "height": 6.75},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [2.0, 3.0], "size": [0.7, 0.9], "radius": 0.3, "speed": 4.0, "jump_impulse": 9.0},
+                "skeletons": [{
+                    "id": "hero_rig",
+                    "root_pos": [3.0, 3.0],
+                    "bones": [
+                        {"name": "torso", "parent": null, "local_pos": [0.0, 0.0], "local_angle_rad": 0.0, "length": 1.4},
+                        {"name": "arm", "parent": 0, "local_pos": [1.4, 0.0], "local_angle_rad": 0.2, "length": 1.1, "min_angle": -1.0, "max_angle": 1.0}
+                    ]
+                }],
+                "skinned_meshes": [{
+                    "id": "cape_mesh",
+                    "skeleton_id": "hero_rig",
+                    "atlas": "a",
+                    "vertices": [
+                        {"rest_pos": [3.0, 2.5], "uv": [0.0, 0.0], "color": [0.95, 0.35, 0.45, 1.0], "bone_indices": [0, 0], "weights": [1.0, 0.0]},
+                        {"rest_pos": [5.5, 2.5], "uv": [1.0, 0.0], "color": [0.95, 0.35, 0.45, 1.0], "bone_indices": [1, 0], "weights": [1.0, 0.0]},
+                        {"rest_pos": [5.5, 3.5], "uv": [1.0, 1.0], "color": [0.85, 0.25, 0.55, 1.0], "bone_indices": [1, 0], "weights": [1.0, 0.0]},
+                        {"rest_pos": [3.0, 3.5], "uv": [0.0, 1.0], "color": [0.85, 0.25, 0.55, 1.0], "bone_indices": [0, 0], "weights": [1.0, 0.0]}
+                    ],
+                    "indices": [0, 1, 2, 0, 2, 3]
+                }],
+                "anim_tree": {
+                    "root_node": "loco",
+                    "clips": {
+                        "walk_e": {"name": "walk_e", "duration_sec": 1.0, "pose": {"bone_rotations": {"0": 0.2, "1": 0.4}}},
+                        "walk_s": {"name": "walk_s", "duration_sec": 1.0, "pose": {"bone_rotations": {"0": 0.5, "1": -0.2}}}
+                    },
+                    "nodes": {
+                        "loco": {
+                            "node_type": "blend_space_2d",
+                            "space": {
+                                "param_name": "move",
+                                "points": [
+                                    {"pos": [1.0, 0.0], "clip": "walk_e"},
+                                    {"pos": [0.0, 1.0], "clip": "walk_s"}
+                                ]
+                            }
+                        }
+                    }
+                },
+                "paths": [{
+                    "id": "orbit",
+                    "curve": {
+                        "closed": true,
+                        "points": [
+                            {"pos": [6.0, 2.0], "in_ctrl": [-0.8, 0.0], "out_ctrl": [0.8, 0.0]},
+                            {"pos": [9.0, 4.0], "in_ctrl": [0.0, -0.8], "out_ctrl": [0.0, 0.8]}
+                        ]
+                    }
+                }],
+                "path_followers": [{"path_id": "orbit", "speed": 4.0, "loop_path": true}],
+                "jiggle_chains": [{
+                    "id": "scarf",
+                    "anchor": [3.0, 3.0],
+                    "nodes": [
+                        {"pos": [3.0, 3.4], "vel": [0.0, 0.0], "rest_length": 0.4},
+                        {"pos": [3.0, 3.8], "vel": [0.0, 0.0], "rest_length": 0.4}
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::SetAnimTreeParam { name: "move".into(), value: [0.6, 0.4] },
+                    Game2dAction::StepAnimTree { dt: 0.05, steps: 4 },
+                    Game2dAction::StepPathFollow { dt: 0.1, steps: 5 },
+                    Game2dAction::StepJiggle { dt: 0.016, steps: 15, wind: [7.0, 0.0] },
+                    Game2dAction::Capture { label: "w2d13".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(report.anim_tree_blend_weights.len() >= 2);
+        assert_eq!(report.path_follower_positions.len(), 1);
+        assert_eq!(report.visible_notifiers_on_screen, 1);
+        assert_eq!(report.skinned_meshes_drawn, 1);
+        assert!(report.jiggle_tip_pos.unwrap()[0] > 3.05);
         let _ = fs::remove_dir_all(&dir);
     }
 }

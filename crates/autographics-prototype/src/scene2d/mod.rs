@@ -2,6 +2,8 @@
 //! composable Tween engine, and multi-track AnimationPlayer (`PLAN-221` / `W2D-5A`).
 
 pub mod anim_player;
+pub mod anim_tree;
+pub mod path2d;
 pub mod signals;
 pub mod tree;
 pub mod tween;
@@ -9,6 +11,11 @@ pub mod tween;
 pub use anim_player::{
     AnimKeyframe, AnimTrack, AnimTrackClip, AnimationPlayer2D, InterpolationMode, TrackValue,
 };
+pub use anim_tree::{
+    AnimBoneMask, AnimPoseSample, AnimStateMachine2D, AnimStateTransition, AnimTreeClipSample,
+    AnimTreeNode, AnimationTree2D, BlendPoint1D, BlendPoint2D, BlendSpace1D, BlendSpace2D,
+};
+pub use path2d::{Curve2D, Curve2DPoint, Path2D, PathFollow2D};
 pub use signals::{DispatchedSignal, SignalBus2D, SignalConnection, SignalPayload};
 pub use tree::{
     NodeId, NodeKind2D, NodeOverride, Prefab2D, PrefabInstanceDoc, SceneConnectionDoc, SceneDoc2D,
@@ -567,5 +574,56 @@ mod tests {
             .unwrap();
         let orb = tree.find_by_path("stage/orb_1").unwrap();
         assert_eq!(tree.get(orb).unwrap().world.position, [3.0, 5.0]);
+    }
+
+    #[test]
+    fn visibility_notifier_enabler_and_remote_transform_sync_cleanly() {
+        let mut tree = SceneTree2D::new();
+        let mut bus = SignalBus2D::new();
+        let host = tree
+            .spawn("host", None, Transform2D::from_pos(20.0, 4.0), NodeKind2D::Node2D)
+            .unwrap();
+        let follower = tree
+            .spawn("follower", None, Transform2D::identity(), NodeKind2D::Marker2D)
+            .unwrap();
+        let _remote = tree
+            .spawn(
+                "remote",
+                Some(host),
+                Transform2D::from_pos(1.0, 0.5),
+                NodeKind2D::RemoteTransform2D {
+                    target: Some(follower),
+                    update_pos: true,
+                    update_rot: true,
+                    update_scale: true,
+                },
+            )
+            .unwrap();
+        let enabler = tree
+            .spawn(
+                "enabler",
+                None,
+                Transform2D::from_pos(18.0, 4.0),
+                NodeKind2D::VisibleOnScreenEnabler2D {
+                    half_extents: [1.0, 1.0],
+                    on_screen: false,
+                    pause_when_offscreen: true,
+                },
+            )
+            .unwrap();
+
+        tree.propagate_transforms();
+        tree.sync_remote_transforms();
+        let follower_pos = tree.get(follower).unwrap().world.position;
+        assert!((follower_pos[0] - 21.0).abs() < 1e-4 && (follower_pos[1] - 4.5).abs() < 1e-4);
+
+        let (entered, _exited) = tree.update_visibility_notifiers([0.0, 0.0, 10.0, 10.0], &mut bus);
+        assert_eq!(entered, 0);
+        assert!(tree.is_node_paused_by_enabler(enabler));
+
+        let (entered2, exited2) = tree.update_visibility_notifiers([15.0, 0.0, 10.0, 10.0], &mut bus);
+        assert_eq!((entered2, exited2), (1, 0));
+        assert!(!tree.is_node_paused_by_enabler(enabler));
+        assert!(bus.history().iter().any(|s| s.signal == "screen_entered"));
     }
 }
