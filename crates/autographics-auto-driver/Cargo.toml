@@ -32,6 +32,7 @@ path = "src/bin/age-2d-studio.rs"
 # 取同组兄弟仓 `../../../auto-lang/crates/...` 的 live 源码。
 ace-av = { path = "../../../auto-lang/crates/av" }
 ace-core = { path = "../../../auto-lang/crates/core" }
+ace-lowering = { path = "../../../auto-lang/crates/lowering" }
 ace-av-core = { path = "../../../auto-lang/crates/av-core" }
 auto-ui-dialect = { path = "../auto-ui-dialect" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
