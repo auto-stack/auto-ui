@@ -1935,3 +1935,171 @@ node W2d16Host {
         assert_eq!((img2.width, img2.height), (800, 480));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_w2d20_node_scripts_bidirectional_commands_ui_and_hot_reload_exports() {
+        let dir = std::env::temp_dir().join(format!("age_w2d20_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+
+        let mut rgba = vec![40u8; 32 * 32 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[1] = 120;
+            px[3] = 255;
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "main", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [
+                    {"id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 16, 16]},
+                    {"id": 2, "name": "trophy", "atlas": "main", "rect": [16, 0, 16, 16]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [
+                    {"x": 1, "y": 1, "tile_id": 1},
+                    {"x": 2, "y": 1, "tile_id": 1}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let script_v1 = r#"fn main() int {
+    return 0
+}
+
+pub fn on_node_ready(ctx str) str {
+    return "ui_set_text|boss_lbl|[color=#FFD166]Boss HP: 100[/color];ui_set_progress|boss_bar|100;set_banner|Encounter Started"
+}
+
+pub fn on_ui_cmd(ctx str) str {
+    if ctx.contains("event=ui_action:attack") {
+        if ctx.contains("boss_hp=100;") {
+            return "set_export|boss_hp|60;ui_set_progress|boss_bar|60;ui_set_text|boss_lbl|[color=#FFCC66]Boss HP: 60[/color];play_sfx|sword_hit;set_banner|Strike 1 (-40)"
+        }
+        if ctx.contains("boss_hp=60;") {
+            return "set_export|boss_hp|20;ui_set_progress|boss_bar|20;ui_set_text|boss_lbl|[color=#FF8866]Boss HP: 20[/color];play_sfx|sword_hit;set_banner|Strike 2 (-40)"
+        }
+        return "set_export|boss_hp|0;ui_set_progress|boss_bar|0;ui_set_text|boss_lbl|[color=#66E0A3]Boss Defeated![/color];play_sfx|sword_hit;emit_signal|BossCtrl|boss_defeated"
+    }
+    return ""
+}
+
+pub fn on_sig_cmd(ctx str) str {
+    if ctx.contains("event=signal:boss_defeated") {
+        return "set_tile|0|1|1|2;add_gold|50;play_sfx|victory_fanfare;set_banner|Boss Slain (+50g)"
+    }
+    return ""
+}
+"#;
+        let script_path = dir.join("scripts").join("controller.at");
+        fs::write(&script_path, script_v1).unwrap();
+
+        let mut exports = BTreeMap::new();
+        exports.insert("boss_hp".to_string(), 100.0f32);
+        exports.insert("attack_power".to_string(), 40.0f32);
+
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d20_scripting2_test",
+                "tilemap": "map.json",
+                "hot_reload": true,
+                "viewport": [1280, 720],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 5.625},
+                "player": {"atlas": "main", "rect": [0, 0, 16, 16], "spawn": [2.0, 2.0], "size": [0.7, 0.9], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "ui_tree": {
+                    "root": {
+                        "id": "modal",
+                        "anchor": "center",
+                        "min_size": [440.0, 220.0],
+                        "kind": { "type": "panel" },
+                        "children": [{
+                            "id": "margin",
+                            "anchor": "full_rect",
+                            "kind": { "type": "margin_container", "left": 16.0, "top": 12.0, "right": 16.0, "bottom": 12.0 },
+                            "children": [{
+                                "id": "vbox",
+                                "anchor": "full_rect",
+                                "kind": { "type": "vbox_container", "spacing": 8.0 },
+                                "children": [
+                                    { "id": "boss_lbl", "kind": { "type": "label", "text": "Init" } },
+                                    { "id": "boss_bar", "min_size": [240.0, 22.0], "kind": { "type": "progress_bar", "value": 100.0, "max_value": 100.0 } },
+                                    { "id": "btn_atk", "focus_mode": "all", "kind": { "type": "button", "label": "Attack", "action_id": "attack" } }
+                                ]
+                            }]
+                        }]
+                    }
+                },
+                "auto_scripts": {
+                    "node_scripts": [{
+                        "node_name": "BossCtrl",
+                        "script": "scripts/controller.at",
+                        "on_ready": "on_node_ready",
+                        "on_ui_action": "on_ui_cmd",
+                        "on_signal": "on_sig_cmd",
+                        "exports": exports
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let r1 = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::Capture { label: "ready".into() },
+                    Game2dAction::UiConfirm,
+                    Game2dAction::Capture { label: "hit1".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(r1.node_script_exports["BossCtrl"]["boss_hp"], 60.0);
+        assert_eq!(r1.node_script_sfx_played, vec!["sword_hit".to_string()]);
+        assert_eq!(r1.node_script_banner, "Strike 1 (-40)");
+        assert_ne!(r1.captures[0].sha256, r1.captures[1].sha256);
+
+        // Hot-reload controller.at with modified banner and confirm @export boss_hp == 60 is preserved.
+        let script_v2 = script_v1.replace("Boss Slain (+50g)", "Reloaded Victory (+50g)");
+        fs::write(&script_path, script_v2).unwrap();
+
+        let r2 = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::TriggerHotReload,
+                    Game2dAction::UiConfirm,
+                    Game2dAction::UiConfirm,
+                    Game2dAction::Capture { label: "victory".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert!(r2.hot_reload_count >= 1, "expected hot_reload_count >= 1");
+        assert_eq!(r2.node_script_exports["BossCtrl"]["boss_hp"], 0.0);
+        assert_eq!(r2.gold, 50);
+        assert_eq!(r2.node_script_banner, "Reloaded Victory (+50g)");
+        assert!(r2.node_script_sfx_played.contains(&"victory_fanfare".to_string()));
+        assert!(r2.signals_dispatched.iter().any(|s| s.signal == "boss_defeated"));
+        assert_eq!(session.map.get_tile(0, 1, 1).map(|c| c.tile_id), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }

@@ -85,11 +85,13 @@ pub(super) use crate::tilemap_v2::{CameraDoc, CaptureRecord};
 mod render;
 mod schema;
 mod script;
+mod script_cmd;
 mod script_vm;
 #[cfg(test)]
 mod tests;
 
 pub use schema::*;
+pub use script_cmd::{format_node_ctx, parse_host_commands, HostScriptCmd};
 pub use script_vm::AutoScript2dHost;
 use script_vm::stable_hash_i32;
 
@@ -243,6 +245,11 @@ pub struct Window2dSession {
     pub(super) script_fired_sensors: BTreeSet<String>,
     pub ui_tree: Option<UiTree2d>,
     pub ui_actions_triggered: Vec<String>,
+    pub node_script_exports: BTreeMap<String, BTreeMap<String, f32>>,
+    pub(super) node_script_ready_fired: bool,
+    pub node_script_commands_executed: usize,
+    pub node_script_sfx_played: Vec<String>,
+    pub node_script_banner: String,
 }
 
 impl Window2dSession {
@@ -717,6 +724,12 @@ impl Window2dSession {
             script_state.entry("state0".into()).or_insert(0.0);
             script_state.entry("score".into()).or_insert(0.0);
         }
+        let mut node_script_exports: BTreeMap<String, BTreeMap<String, f32>> = BTreeMap::new();
+        if let Some(cfg) = &doc.auto_scripts {
+            for binding in &cfg.node_scripts {
+                node_script_exports.insert(binding.node_name.clone(), binding.exports.clone());
+            }
+        }
         let mut session = Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -900,6 +913,11 @@ impl Window2dSession {
             script_fired_sensors: BTreeSet::new(),
             ui_tree,
             ui_actions_triggered: Vec::new(),
+            node_script_exports,
+            node_script_ready_fired: false,
+            node_script_commands_executed: 0,
+            node_script_sfx_played: Vec::new(),
+            node_script_banner: String::new(),
         };
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
@@ -907,6 +925,8 @@ impl Window2dSession {
                 session.apply_script_command(code, None)?;
             }
         }
+        session.node_script_ready_fired = true;
+        session.dispatch_node_scripts("ready", "", 0)?;
         Ok(session)
     }
 
@@ -934,6 +954,16 @@ impl Window2dSession {
             if let Some(cfg) = &self.auto_script_cfg {
                 self.auto_script =
                     Some(AutoScript2dHost::compile_from_source(self.asset_source.as_ref(), cfg)?);
+                // Preserve live @export values across hot-reload; only seed new keys.
+                for binding in &cfg.node_scripts {
+                    let map = self
+                        .node_script_exports
+                        .entry(binding.node_name.clone())
+                        .or_default();
+                    for (k, v) in &binding.exports {
+                        map.entry(k.clone()).or_insert(*v);
+                    }
+                }
             }
             self.hot_reload_count += 1;
         }
@@ -1091,6 +1121,7 @@ impl Window2dSession {
             if let Some(code) = code_opt {
                 self.apply_script_command(code, None)?;
             }
+            self.dispatch_node_scripts("signal", &sname, 0)?;
         }
 
         if let Some(host) = &self.auto_script {

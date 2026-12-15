@@ -192,9 +192,27 @@ fn default_script_entry_module() -> String {
     "app::main".into()
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct NodeScript2dBinding {
+    pub node_name: String,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub on_ready: Option<String>,
+    #[serde(default)]
+    pub on_update: Option<String>,
+    #[serde(default)]
+    pub on_signal: Option<String>,
+    #[serde(default)]
+    pub on_ui_action: Option<String>,
+    #[serde(default)]
+    pub exports: BTreeMap<String, f32>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoScript2dConfig {
+    #[serde(default)]
     pub modules: Vec<AutoScriptModuleDoc>,
     #[serde(default = "default_script_entry_module")]
     pub entry_module: String,
@@ -204,6 +222,8 @@ pub struct AutoScript2dConfig {
     pub initial_state: BTreeMap<String, f32>,
     #[serde(default)]
     pub interact_replace_tile: Option<u32>,
+    #[serde(default)]
+    pub node_scripts: Vec<NodeScript2dBinding>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -808,4 +828,12 @@ pub struct Game2dReport {
     pub ui_actions_triggered: Vec<String>,
     #[serde(default)]
     pub ui_focused_id: Option<String>,
+    #[serde(default)]
+    pub node_script_exports: BTreeMap<String, BTreeMap<String, f32>>,
+    #[serde(default)]
+    pub node_script_commands_executed: usize,
+    #[serde(default)]
+    pub node_script_sfx_played: Vec<String>,
+    #[serde(default)]
+    pub node_script_banner: String,
 }

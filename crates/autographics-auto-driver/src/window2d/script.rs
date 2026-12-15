@@ -14,6 +14,10 @@ impl Window2dSession {
         let mut target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
             .map_err(|e| format!("OffscreenTarget: {e}"))?;
         let mut captures = Vec::new();
+        if !self.node_script_ready_fired {
+            self.node_script_ready_fired = true;
+            self.dispatch_node_scripts("ready", "", 0)?;
+        }
 
         for action in actions {
             match action {
@@ -694,6 +698,7 @@ impl Window2dSession {
                     for _ in 0..*steps {
                         self.step_scripted(*dx, *dy, *dt)?;
                     }
+                    self.dispatch_node_scripts("update", "", 0)?;
                 }
                 Game2dAction::ScriptInteract { target_tile } => {
                     let _ = self.trigger_script_interact(*target_tile)?;
@@ -727,20 +732,28 @@ impl Window2dSession {
                 }
                 Game2dAction::UiConfirm => {
                     let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
-                    if let Some(tree) = self.ui_tree.as_mut() {
+                    let triggered = if let Some(tree) = self.ui_tree.as_mut() {
                         let layout = tree.compute_layout(vp);
-                        if let Some(act) = tree.confirm_focused(&layout) {
-                            self.ui_actions_triggered.push(act);
-                        }
+                        tree.confirm_focused(&layout)
+                    } else {
+                        None
+                    };
+                    if let Some(act) = triggered {
+                        self.ui_actions_triggered.push(act.clone());
+                        self.dispatch_node_scripts("ui_action", &act, 0)?;
                     }
                 }
                 Game2dAction::UiClick { px } => {
                     let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
-                    if let Some(tree) = self.ui_tree.as_mut() {
+                    let triggered = if let Some(tree) = self.ui_tree.as_mut() {
                         let layout = tree.compute_layout(vp);
-                        if let Some(act) = tree.click_at(&layout, *px) {
-                            self.ui_actions_triggered.push(act);
-                        }
+                        tree.click_at(&layout, *px)
+                    } else {
+                        None
+                    };
+                    if let Some(act) = triggered {
+                        self.ui_actions_triggered.push(act.clone());
+                        self.dispatch_node_scripts("ui_action", &act, 0)?;
                     }
                 }
                 Game2dAction::UiSetText { id, text } => {
@@ -961,6 +974,10 @@ impl Window2dSession {
             script_call_results: self.script_call_results.clone(),
             ui_actions_triggered: self.ui_actions_triggered.clone(),
             ui_focused_id: self.ui_tree.as_ref().and_then(|t| t.focused_id.clone()),
+            node_script_exports: self.node_script_exports.clone(),
+            node_script_commands_executed: self.node_script_commands_executed,
+            node_script_sfx_played: self.node_script_sfx_played.clone(),
+            node_script_banner: self.node_script_banner.clone(),
         })
     }
 }
