@@ -1,5 +1,11 @@
 # auto-ui 计划管理
 
+## 联合 M3（Linux 平台与运行入口）
+
+| 计划 | 交付范围 | 状态 |
+|---|---|---|
+| [PLAN-249](archive/249-m3-linux-entry-and-app-packaging-decision.md) | M3 W1 B01 Linux 入口与应用包决策：Counter 四仓走查、整包链接 ELF64 生产路径决策、独立窗与独立 RQHost 边界、运行库/ABI、负例与 B02～B05 单写入者合同（规范：[linux-entry-and-packaging-decision.md](../specs/runtime/linux-entry-and-packaging-decision.md)） | archived r1，6/6，交付 `7d5b541d` |
+
 ## Native Rust
 
 | 计划 | 交付范围 | 状态 |
