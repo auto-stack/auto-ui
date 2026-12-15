@@ -24,6 +24,12 @@ language repository's `docs/specs/auto-ui/project.md`.
   required to claim a native VM app was launched, interacted with, failed,
   closed, and reopened.
 
+- [Linux entry & packaging decision](runtime/linux-entry-and-packaging-decision.md) —
+  M3 Linux x86-64 NixOS COSMIC/Wayland call-chain audit, whole-package ELF64 vs
+  dynamic module decision, standalone/RQHost window boundaries, runtime library
+  and ABI requirements, negative controls, direct-AC boundary, and B02–B05
+  single-writer interface contracts (PLAN-249).
+
 ## Build
 
 - [UI compilation configuration](build/ui-compilation-configuration.md) — the
