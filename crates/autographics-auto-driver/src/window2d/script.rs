@@ -11,7 +11,7 @@ impl Window2dSession {
     ) -> Result<Game2dReport, String> {
         fs::create_dir_all(out_dir)
             .map_err(|e| format!("game2d.out: {}: {e}", out_dir.display()))?;
-        let target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
+        let mut target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
             .map_err(|e| format!("OffscreenTarget: {e}"))?;
         let mut captures = Vec::new();
 
@@ -718,6 +718,51 @@ impl Window2dSession {
                     };
                     self.script_call_results.insert(func.clone(), res);
                 }
+                Game2dAction::UiFocusMove { dir } => {
+                    let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let layout = tree.compute_layout(vp);
+                        tree.move_focus(&layout, *dir);
+                    }
+                }
+                Game2dAction::UiConfirm => {
+                    let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let layout = tree.compute_layout(vp);
+                        if let Some(act) = tree.confirm_focused(&layout) {
+                            self.ui_actions_triggered.push(act);
+                        }
+                    }
+                }
+                Game2dAction::UiClick { px } => {
+                    let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let layout = tree.compute_layout(vp);
+                        if let Some(act) = tree.click_at(&layout, *px) {
+                            self.ui_actions_triggered.push(act);
+                        }
+                    }
+                }
+                Game2dAction::UiSetText { id, text } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_text(id, text.clone());
+                    }
+                }
+                Game2dAction::UiSetProgress { id, value } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_progress(id, *value);
+                    }
+                }
+                Game2dAction::UiSetVisible { id, visible } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_visible(id, *visible);
+                    }
+                }
+                Game2dAction::SetViewport { width, height } => {
+                    self.viewport = [(*width).max(16), (*height).max(16)];
+                    target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
+                        .map_err(|e| format!("OffscreenTarget resize: {e}"))?;
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -914,6 +959,8 @@ impl Window2dSession {
             script_state: self.script_state.clone(),
             script_commands_executed: self.script_commands_executed,
             script_call_results: self.script_call_results.clone(),
+            ui_actions_triggered: self.ui_actions_triggered.clone(),
+            ui_focused_id: self.ui_tree.as_ref().and_then(|t| t.focused_id.clone()),
         })
     }
 }

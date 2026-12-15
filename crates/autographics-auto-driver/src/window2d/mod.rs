@@ -13,11 +13,11 @@ pub(super) use agp::audio::{
 };
 pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
-    check_warp, layout_rich_text, load_verified, save_atomic, AStarGrid2d, Container,
+    check_warp, layout_rich_text, load_verified, parse_bbcode, save_atomic, AStarGrid2d, Container,
     CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef,
     ItemQuality, ItemRegistry, ItemStack, MachineInstance, NavPolygon2d, NavigationLink2D,
     NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent, RichTextLabelState,
-    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, WarpPortal, WorldClock,
+    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, UiTree2d, WarpPortal, WorldClock,
 };
 pub(super) use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
@@ -241,6 +241,8 @@ pub struct Window2dSession {
     pub script_commands_executed: usize,
     pub script_call_results: BTreeMap<String, f32>,
     pub(super) script_fired_sensors: BTreeSet<String>,
+    pub ui_tree: Option<UiTree2d>,
+    pub ui_actions_triggered: Vec<String>,
 }
 
 impl Window2dSession {
@@ -687,6 +689,20 @@ impl Window2dSession {
             let txt = i18n.tr(k);
             RichTextLabelState::new(txt, [0.95, 0.96, 1.0, 1.0], 24.0)
         });
+        let mut ui_tree = if let Some(t) = doc.ui_tree {
+            Some(t)
+        } else if let Some(rel) = doc.ui_tree_file.as_deref() {
+            let bytes = source.read_bytes(rel)?;
+            let parsed: UiTree2d = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("ui_tree_file {rel}: {e}"))?;
+            Some(parsed)
+        } else {
+            None
+        };
+        if let Some(tree) = ui_tree.as_mut() {
+            let layout = tree.compute_layout([viewport[0].max(1) as f32, viewport[1].max(1) as f32]);
+            tree.ensure_focus(&layout);
+        }
         let player_spawn = doc.player.spawn;
         let auto_script = match &doc.auto_scripts {
             Some(cfg) => Some(AutoScript2dHost::compile_from_source(source.as_ref(), cfg)?),
@@ -882,6 +898,8 @@ impl Window2dSession {
             script_commands_executed: 0,
             script_call_results: BTreeMap::new(),
             script_fired_sensors: BTreeSet::new(),
+            ui_tree,
+            ui_actions_triggered: Vec::new(),
         };
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
