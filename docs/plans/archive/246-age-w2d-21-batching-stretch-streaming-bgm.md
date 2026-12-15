@@ -3,7 +3,7 @@
 > **Owner**: `auto-ui` (`crates/autographics-prototype/src/{render2d,audio}` + `crates/autographics-auto-driver/src/window2d`)  
 > **Phase / Design**: Phase 5 P1 (`W2D-21`), governed by [age-2d-phase5-p1-batching-studio4-design.md](../design/autographics/age-2d-phase5-p1-batching-studio4-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d21` (`branch: plan-246-w2d21`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `COMPLETED`
 
 ---
 
@@ -22,7 +22,7 @@
 
 ## 2. Acceptance Checklist
 
-- [ ] `cargo test -p agp --lib -- --test-threads=1` passes (`>= 182 passed; 0 failed`), **0 warnings** in `agp`.
-- [ ] `cargo test -p autographics-auto-driver --lib window2d -- --test-threads=1` passes (`>= 19 passed; 0 failed`), **0 warnings** in `window2d/*`.
-- [ ] Plain `cargo build --release --bin age-2d-window --bin age-2d-studio` exits 0 & binaries synced.
-- [ ] Archived & merged `--no-ff` onto `master`, worktree cleaned up.
+- [x] `cargo test -p agp --lib -- --test-threads=1` passes (`182 passed; 0 failed`), **0 warnings** in `agp`.
+- [x] `cargo test -p autographics-auto-driver --lib window2d -- --test-threads=1` passes (`19 passed; 0 failed`), **0 warnings** in `window2d/*`.
+- [x] Plain `cargo build --release --bin age-2d-window --bin age-2d-studio` exits 0 & binaries synced.
+- [x] Archived & merged `--no-ff` onto `master`, worktree cleaned up.

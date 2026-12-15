@@ -6,12 +6,14 @@
 //! output device is available.
 
 pub mod dsp;
+pub mod layered_bgm;
 pub mod spatial2d;
 
 pub use dsp::{
     measure_lpf_attenuation_db, measure_reverb_tail_rms, rms_energy, AudioBusGraph, BiquadFilter,
     BiquadKind, FreeverbReverb, PeakLimiter,
 };
+pub use layered_bgm::{BgmLayerSpec, LayeredBgmMixer, LayeredBgmState};
 pub use spatial2d::{
     evaluate_spatial_2d, AudioBus, AudioListener2d, AudioStreamPlayer2d, BusEffectPreset,
     SpatialMixSample, SpatialStreamHandle,
@@ -67,6 +69,7 @@ pub struct AudioEngine {
     bus_effects: BTreeMap<AudioBus, BusEffectPreset>,
     pub dsp_graph: AudioBusGraph,
     pub spatial_streams: BTreeMap<String, SpatialStreamHandle>,
+    pub layered_bgm: LayeredBgmMixer,
 }
 
 impl AudioEngine {
@@ -116,7 +119,12 @@ impl AudioEngine {
             bus_effects: BTreeMap::new(),
             dsp_graph: AudioBusGraph::new(44100),
             spatial_streams: BTreeMap::new(),
+            layered_bgm: LayeredBgmMixer::new(),
         }
+    }
+
+    pub fn step_layered_bgm(&mut self, dt: f32) -> BTreeMap<String, f32> {
+        self.layered_bgm.step(dt)
     }
 
     pub fn set_bus_volume(&mut self, bus: AudioBus, gain: f64) {

@@ -776,6 +776,47 @@ impl Window2dSession {
                     target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
                         .map_err(|e| format!("OffscreenTarget resize: {e}"))?;
                 }
+                Game2dAction::SetStretchMode { mode, aspect } => {
+                    self.stretch_mode = *mode;
+                    self.stretch_aspect = *aspect;
+                }
+                Game2dAction::SetBgmLayers { targets, fade_sec } => {
+                    self.audio_engine.layered_bgm.transition_map(targets, *fade_sec);
+                }
+                Game2dAction::StepBgm { dt, steps } => {
+                    for _ in 0..(*steps).max(1) {
+                        let _ = self.audio_engine.step_layered_bgm(*dt);
+                    }
+                }
+                Game2dAction::RunBatchBenchmark {
+                    sprite_count,
+                    atlas_count,
+                } => {
+                    let ac = (*atlas_count).max(1);
+                    let mut batcher = CanvasBatcher2d::with_capacity(*sprite_count);
+                    for i in 0..*sprite_count {
+                        batcher.submit(CanvasItem2d {
+                            layer: 0,
+                            z_index: 0,
+                            y_sort_key: 0.0,
+                            atlas_id: format!("atlas_{}", i % ac),
+                            material_id: 0,
+                            blend_mode: SpriteBlendMode::Alpha,
+                            rect: [
+                                (i % 100) as f32 * 0.2,
+                                (i / 100) as f32 * 0.2,
+                                0.5,
+                                0.5,
+                            ],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            tint: [1.0; 4],
+                            rotation: 0.0,
+                        });
+                    }
+                    let (_, stats) = batcher.flush_sorted(None);
+                    self.last_batch_stats = stats;
+                    self.benchmark_stats_locked = true;
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -978,6 +1019,28 @@ impl Window2dSession {
             node_script_commands_executed: self.node_script_commands_executed,
             node_script_sfx_played: self.node_script_sfx_played.clone(),
             node_script_banner: self.node_script_banner.clone(),
+            stretch_render_rect: compute_stretch_viewport(
+                self.base_viewport,
+                self.viewport,
+                self.stretch_mode,
+                self.stretch_aspect,
+            )
+            .render_rect_px,
+            stretch_letterboxed: compute_stretch_viewport(
+                self.base_viewport,
+                self.viewport,
+                self.stretch_mode,
+                self.stretch_aspect,
+            )
+            .letterboxed,
+            batch_items_submitted: self.last_batch_stats.submitted_items,
+            batch_draw_calls: self.last_batch_stats.draw_calls,
+            batch_savings_ratio: self.last_batch_stats.batch_savings_ratio,
+            active_streamed_chunks: self
+                .chunk_streamer
+                .as_ref()
+                .map_or(0, |cs| cs.active_chunks().len()),
+            bgm_layer_weights: self.audio_engine.layered_bgm.weights(),
         })
     }
 }

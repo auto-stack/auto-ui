@@ -214,4 +214,191 @@ impl Camera2d {
             clear_color,
         }
     }
+
+    /// Returns pixel-snapped world top-left plus remaining fractional pixel offset
+    /// `[rem_x, rem_y]` (`|rem| <= 0.5px`) for jitter-free pixel art cameras.
+    pub fn snapped_subpixel_origin(&self) -> ([f32; 2], [f32; 2]) {
+        let [vw, vh] = self.effective_view_size();
+        let shake = self.shake_offset();
+        let raw_left = self.position[0] + shake[0] - vw * 0.5;
+        let raw_top = self.position[1] + shake[1] - vh * 0.5;
+        let Some(ppu) = self.pixels_per_unit.filter(|p| *p > 0.0) else {
+            return ([raw_left, raw_top], [0.0, 0.0]);
+        };
+        let scale = ppu * self.effective_zoom();
+        let px_left = raw_left * scale;
+        let px_top = raw_top * scale;
+        let snapped_x = px_left.round();
+        let snapped_y = px_top.round();
+        (
+            [snapped_x / scale, snapped_y / scale],
+            [px_left - snapped_x, px_top - snapped_y],
+        )
+    }
+}
+
+/// Multi-resolution scaling strategy modeled on Godot 4 Window stretch modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StretchMode2d {
+    Disabled,
+    Viewport,
+    #[default]
+    CanvasItems,
+}
+
+/// Aspect handling strategy paired with [`StretchMode2d`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StretchAspect2d {
+    Ignore,
+    #[default]
+    Keep,
+    KeepWidth,
+    KeepHeight,
+    Expand,
+}
+
+/// Computed logical canvas extent and target window render viewport rect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StretchViewportResult {
+    pub logical_size: [f32; 2],
+    pub render_rect_px: [f32; 4],
+    pub scale: [f32; 2],
+    pub letterboxed: bool,
+}
+
+/// Computes Godot-equivalent stretch viewport rect and logical size across arbitrary
+/// window resolutions (`base` -> `window`).
+pub fn compute_stretch_viewport(
+    base: [u32; 2],
+    window: [u32; 2],
+    mode: StretchMode2d,
+    aspect: StretchAspect2d,
+) -> StretchViewportResult {
+    let bw = base[0].max(1) as f32;
+    let bh = base[1].max(1) as f32;
+    let ww = window[0].max(1) as f32;
+    let wh = window[1].max(1) as f32;
+
+    if mode == StretchMode2d::Disabled {
+        return StretchViewportResult {
+            logical_size: [ww, wh],
+            render_rect_px: [0.0, 0.0, ww, wh],
+            scale: [1.0, 1.0],
+            letterboxed: false,
+        };
+    }
+
+    match aspect {
+        StretchAspect2d::Ignore => StretchViewportResult {
+            logical_size: [bw, bh],
+            render_rect_px: [0.0, 0.0, ww, wh],
+            scale: [ww / bw, wh / bh],
+            letterboxed: false,
+        },
+        StretchAspect2d::Keep => {
+            let s = (ww / bw).min(wh / bh);
+            let rw = (bw * s).round();
+            let rh = (bh * s).round();
+            let rx = ((ww - rw) * 0.5).floor();
+            let ry = ((wh - rh) * 0.5).floor();
+            StretchViewportResult {
+                logical_size: [bw, bh],
+                render_rect_px: [rx, ry, rw, rh],
+                scale: [s, s],
+                letterboxed: (ww - rw).abs() > 0.5 || (wh - rh).abs() > 0.5,
+            }
+        }
+        StretchAspect2d::KeepWidth => {
+            let s = ww / bw;
+            let rh = (bh * s).round();
+            let ry = ((wh - rh) * 0.5).floor();
+            StretchViewportResult {
+                logical_size: [bw, bh],
+                render_rect_px: [0.0, ry, ww, rh],
+                scale: [s, s],
+                letterboxed: (wh - rh).abs() > 0.5,
+            }
+        }
+        StretchAspect2d::KeepHeight => {
+            let s = wh / bh;
+            let rw = (bw * s).round();
+            let rx = ((ww - rw) * 0.5).floor();
+            StretchViewportResult {
+                logical_size: [bw, bh],
+                render_rect_px: [rx, 0.0, rw, wh],
+                scale: [s, s],
+                letterboxed: (ww - rw).abs() > 0.5,
+            }
+        }
+        StretchAspect2d::Expand => {
+            let s = (ww / bw).min(wh / bh);
+            StretchViewportResult {
+                logical_size: [ww / s, wh / s],
+                render_rect_px: [0.0, 0.0, ww, wh],
+                scale: [s, s],
+                letterboxed: false,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stretch_viewport_keep_pillarbox_letterbox_expand_and_disabled() {
+        let pillar = compute_stretch_viewport(
+            [1280, 720],
+            [1600, 720],
+            StretchMode2d::CanvasItems,
+            StretchAspect2d::Keep,
+        );
+        assert!(pillar.letterboxed);
+        assert_eq!(pillar.render_rect_px, [160.0, 0.0, 1280.0, 720.0]);
+        assert_eq!(pillar.logical_size, [1280.0, 720.0]);
+
+        let letter = compute_stretch_viewport(
+            [1280, 720],
+            [1280, 960],
+            StretchMode2d::Viewport,
+            StretchAspect2d::Keep,
+        );
+        assert!(letter.letterboxed);
+        assert_eq!(letter.render_rect_px, [0.0, 120.0, 1280.0, 720.0]);
+
+        let expand = compute_stretch_viewport(
+            [1280, 720],
+            [800, 480],
+            StretchMode2d::CanvasItems,
+            StretchAspect2d::Expand,
+        );
+        assert!(!expand.letterboxed);
+        assert_eq!(expand.render_rect_px, [0.0, 0.0, 800.0, 480.0]);
+        assert!((expand.logical_size[0] - 1280.0).abs() < 1e-3);
+        assert!((expand.logical_size[1] - 768.0).abs() < 1e-3);
+
+        let disabled = compute_stretch_viewport(
+            [1280, 720],
+            [800, 480],
+            StretchMode2d::Disabled,
+            StretchAspect2d::Keep,
+        );
+        assert!(!disabled.letterboxed);
+        assert_eq!(disabled.logical_size, [800.0, 480.0]);
+    }
+
+    #[test]
+    fn camera_snapped_subpixel_origin_bounds_fraction() {
+        let cam = Camera2d {
+            position: [10.012, 5.639],
+            pixels_per_unit: Some(32.0),
+            ..Default::default()
+        };
+        let (origin, rem) = cam.snapped_subpixel_origin();
+        assert!(origin[0].is_finite() && origin[1].is_finite());
+        assert!(rem[0].abs() <= 0.501 && rem[1].abs() <= 0.501);
+    }
 }
