@@ -344,6 +344,10 @@ pub struct Game2dProjectDoc {
     pub render_baked_tile_overlays: bool,
     #[serde(default)]
     pub auto_scripts: Option<AutoScript2dConfig>,
+    #[serde(default)]
+    pub ui_tree: Option<agp::gameplay2d::UiTree2d>,
+    #[serde(default)]
+    pub ui_tree_file: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -663,6 +667,29 @@ pub enum Game2dAction {
         #[serde(default = "default_layer_mask")]
         layer_mask: u32,
     },
+    UiFocusMove {
+        dir: [i32; 2],
+    },
+    UiConfirm,
+    UiClick {
+        px: [f32; 2],
+    },
+    UiSetText {
+        id: String,
+        text: String,
+    },
+    UiSetProgress {
+        id: String,
+        value: f32,
+    },
+    UiSetVisible {
+        id: String,
+        visible: bool,
+    },
+    SetViewport {
+        width: u32,
+        height: u32,
+    },
     Capture {
         label: String,
     },
@@ -777,4 +804,8 @@ pub struct Game2dReport {
     pub script_state: BTreeMap<String, f32>,
     pub script_commands_executed: usize,
     pub script_call_results: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub ui_actions_triggered: Vec<String>,
+    #[serde(default)]
+    pub ui_focused_id: Option<String>,
 }

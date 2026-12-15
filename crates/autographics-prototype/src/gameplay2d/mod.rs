@@ -7,6 +7,7 @@ pub mod hud_ui;
 pub mod inventory;
 pub mod navmesh2d;
 pub mod richtext_i18n;
+pub mod ui_layout;
 pub mod ui_menu;
 pub mod world_sim;
 
@@ -24,6 +25,10 @@ pub use richtext_i18n::{
     layout_rich_text, parse_bbcode, I18nTable, InlineImgRef, PositionedInlineImg,
     PositionedRichGlyph, RichTextEffect, RichTextLabelState, RichTextLayoutOutput, RichTextSpan,
     UrlHitRect,
+};
+pub use ui_layout::{
+    AnchorPreset, ControlKind2d, ControlNode2d, FocusMode2d, SizeFlags2d, StyleBox2d, TextAlign2d,
+    UiLayoutResult, UiRect2d, UiTextDraw, UiTheme2d, UiTree2d,
 };
 pub use ui_menu::{
     list_save_slots, save_slot_path, FishingMiniGame, FishingPhase, FriendshipBook, GiftPreference,

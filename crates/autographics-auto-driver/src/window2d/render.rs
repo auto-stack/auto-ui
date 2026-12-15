@@ -1038,6 +1038,54 @@ impl Window2dSession {
             self.rich_text_glyphs_drawn = 0;
         }
 
+        // Adaptive game UI tree overlay (`UiTree2d`, W2D-19) rendered post-PostFX in pixel coords
+        if let Some(tree) = &self.ui_tree {
+            let vw = self.viewport[0].max(1) as f32;
+            let vh = self.viewport[1].max(1) as f32;
+            let layout = tree.compute_layout([vw, vh]);
+            let (polys, texts) = tree.build_draw_list(&layout);
+            if !polys.is_empty() {
+                if self.vector_pipeline.is_none() {
+                    self.vector_pipeline = Some(
+                        Vector2dPipeline::new(gpu, format)
+                            .map_err(|e| format!("Vector2dPipeline ui_tree: {e}"))?,
+                    );
+                }
+                if let Some(vp) = &self.vector_pipeline {
+                    vp.render(gpu, view, [0.0, 0.0, vw, vh], &[], &polys, &[]);
+                }
+                drawn += polys.len();
+            }
+            if !texts.is_empty() {
+                let mut dyn_txt = if let Some(dt) = self.dynamic_text.take() {
+                    dt
+                } else {
+                    DynamicTextRenderer::load_default_with_cjk(gpu, format, 22.0)
+                        .map_err(|e| format!("DynamicTextRenderer ui_tree: {e}"))?
+                };
+                let mut all_quads = Vec::new();
+                let style = RichTextRenderStyle::default();
+                for td in &texts {
+                    let spans = parse_bbcode(&td.bbcode, tree.theme.text_color, 180.0);
+                    let tl = layout_rich_text(
+                        &spans,
+                        td.pos,
+                        td.max_w,
+                        td.line_h,
+                        self.elapsed_sec,
+                        |ch| dyn_txt.measure_char(ch),
+                    );
+                    all_quads.extend(dyn_txt.build_rich_quads(gpu, &tl, &style));
+                }
+                if !all_quads.is_empty() {
+                    dyn_txt.set_ortho_camera(gpu, 0.0, vw, vh, 0.0);
+                    dyn_txt.render(gpu, view, &all_quads);
+                    drawn += all_quads.len();
+                }
+                self.dynamic_text = Some(dyn_txt);
+            }
+        }
+
         Ok((delta, drawn))
     }
 }

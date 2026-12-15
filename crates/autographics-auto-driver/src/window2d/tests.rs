@@ -1832,3 +1832,106 @@ node W2d16Host {
         assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn test_w2d19_adaptive_ui_layout_focus_click_and_multi_resolution() {
+        let dir = std::env::temp_dir().join(format!("age_win2d_w2d19_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let rgba = vec![80u8; 32 * 32 * 4];
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "main", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "bg", "atlas": "main", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [
+                    {"x": 1, "y": 1, "tile_id": 1},
+                    {"x": 2, "y": 1, "tile_id": 1}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d19_adaptive_ui",
+                "tilemap": "map.json",
+                "viewport": [1280, 720],
+                "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 5.625},
+                "player": {"atlas": "main", "rect": [0, 0, 16, 16], "spawn": [2.0, 2.0], "size": [0.7, 0.9], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "ui_tree": {
+                    "root": {
+                        "id": "modal",
+                        "anchor": "center",
+                        "min_size": [440.0, 260.0],
+                        "kind": { "type": "panel" },
+                        "children": [{
+                            "id": "margin",
+                            "anchor": "full_rect",
+                            "kind": { "type": "margin_container", "left": 18.0, "top": 14.0, "right": 18.0, "bottom": 14.0 },
+                            "children": [{
+                                "id": "vbox",
+                                "anchor": "full_rect",
+                                "kind": { "type": "vbox_container", "spacing": 10.0 },
+                                "children": [
+                                    { "id": "hdr", "kind": { "type": "label", "text": "[color=#FFD166]Adaptive UI 19[/color]", "align": "center" } },
+                                    { "id": "bar", "min_size": [200.0, 22.0], "kind": { "type": "progress_bar", "value": 40.0, "max_value": 100.0 } },
+                                    { "id": "b_play", "focus_mode": "all", "kind": { "type": "button", "label": "Start Game", "action_id": "play" } },
+                                    { "id": "b_opts", "focus_mode": "all", "kind": { "type": "button", "label": "Options", "action_id": "options" } }
+                                ]
+                            }]
+                        }]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let report = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::Capture { label: "ui_1280".into() },
+                    Game2dAction::SetViewport { width: 800, height: 480 },
+                    Game2dAction::UiFocusMove { dir: [0, 1] },
+                    Game2dAction::UiConfirm,
+                    Game2dAction::UiSetProgress { id: "bar".into(), value: 90.0 },
+                    Game2dAction::UiSetText { id: "hdr".into(), text: "[color=#66E0A3]Resized 800x480[/color]".into() },
+                    Game2dAction::Capture { label: "ui_800".into() },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(report.ui_focused_id.as_deref(), Some("b_opts"));
+        assert_eq!(report.ui_actions_triggered, vec!["options".to_string()]);
+        assert_eq!(report.captures.len(), 2);
+        assert_ne!(report.captures[0].sha256, report.captures[1].sha256);
+
+        let b1 = fs::read(&report.captures[0].path).unwrap();
+        let b2 = fs::read(&report.captures[1].path).unwrap();
+        let img1 = agp::assets::decode_png_bytes(&b1, &report.captures[0].sha256).unwrap();
+        let img2 = agp::assets::decode_png_bytes(&b2, &report.captures[1].sha256).unwrap();
+        assert_eq!((img1.width, img1.height), (1280, 720));
+        assert_eq!((img2.width, img2.height), (800, 480));
+        let _ = fs::remove_dir_all(&dir);
+    }
