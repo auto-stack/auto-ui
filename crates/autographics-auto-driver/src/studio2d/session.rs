@@ -17,7 +17,7 @@ use agp::render2d::tilemap_v2::{
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative, AutoTileRule, PropValue, TerrainDef, TileSetAtlas};
 use agp::render2d::{AutoTileMode, GridLayout, GridProjection, LayerPass, TileCellV2, TileSetV2};
 use agp::renderer::{capture::{capture_png, sha256_hex}, target::OffscreenTarget, GpuDevice};
-use agp::scene2d::{NodeKind2D, TrackValue};
+use agp::scene2d::{Curve2DPoint, NodeKind2D, TrackValue};
 use iced_wgpu::core::{mouse, Size};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,9 @@ use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
 use super::studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab};
 use super::tilemap_editor::TileMapEditor;
 use super::tileset_editor::TileSetEditor;
+use super::viewport_editors::{
+    EditablePath2d, EditablePolygon2d, LiveDebuggerState, PolygonLayerKind, TimelineEditor2d,
+};
 use super::workbench::Studio2dWorkbench;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -344,6 +347,53 @@ pub enum Studio2dAction {
         #[serde(default)]
         gizmo: Option<Gizmo2dMode>,
     },
+    AddPolygon {
+        id: String,
+        kind: PolygonLayerKind,
+        vertices: Vec<[f32; 2]>,
+    },
+    MovePolygonVertex {
+        id: String,
+        index: usize,
+        pos: [f32; 2],
+    },
+    AddPath2d {
+        id: String,
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        closed: bool,
+    },
+    MovePathPoint {
+        id: String,
+        index: usize,
+        pos: [f32; 2],
+    },
+    AddTimelineKeyframe {
+        target: String,
+        prop: String,
+        time: f32,
+        value: f32,
+    },
+    ScrubTimeline {
+        time: f32,
+    },
+    SetInspectorExport {
+        node: String,
+        key: String,
+        value: f32,
+    },
+    SetLiveDebugger {
+        colliders: bool,
+        navmesh: bool,
+        lights: bool,
+        gizmos: bool,
+        #[serde(default)]
+        draw_calls: usize,
+        #[serde(default)]
+        batch_savings: f32,
+        #[serde(default)]
+        active_chunks: usize,
+    },
 }
 
 fn default_wb_w() -> u32 {
@@ -446,6 +496,16 @@ pub struct Studio2dReport {
     pub pck_verified_entries: usize,
     #[serde(default)]
     pub workbench_captures: Vec<String>,
+    #[serde(default)]
+    pub polygon_count: usize,
+    #[serde(default)]
+    pub path_count: usize,
+    #[serde(default)]
+    pub timeline_key_count: usize,
+    #[serde(default)]
+    pub timeline_playhead: f32,
+    #[serde(default)]
+    pub inspector_exports: BTreeMap<String, BTreeMap<String, f32>>,
 }
 
 pub struct Studio2dSession {
@@ -465,6 +525,10 @@ pub struct Studio2dSession {
     pub player_rect: [u32; 4],
     pub player_size: [f32; 2],
     atlas_images: BTreeMap<String, ImageData>,
+    pub polygons: Vec<EditablePolygon2d>,
+    pub paths: Vec<EditablePath2d>,
+    pub timeline: TimelineEditor2d,
+    pub live_debugger: LiveDebuggerState,
 }
 
 impl Studio2dSession {
@@ -496,6 +560,10 @@ impl Studio2dSession {
             player_rect: [0, 0, 16, 16],
             player_size: [1.0, 1.0],
             atlas_images: BTreeMap::new(),
+            polygons: Vec::new(),
+            paths: Vec::new(),
+            timeline: TimelineEditor2d::default(),
+            live_debugger: LiveDebuggerState::default(),
         })
     }
 
@@ -532,6 +600,13 @@ impl Studio2dSession {
         self.ui.sprite_frames = self.sprite_editor.doc.frames.len();
         self.ui.sprite_max_jitter_px = self.sprite_editor.doc.max_foot_jitter_px;
         self.ui.scene_nodes = self.scene_editor.tree.live_count();
+        self.ui.scene_node_names = self
+            .scene_editor
+            .tree
+            .iter_preorder()
+            .into_iter()
+            .filter_map(|id| self.scene_editor.tree.get(id).map(|n| n.name.clone()))
+            .collect();
         self.ui.gizmo_mode = self.scene_editor.gizmo_mode;
         self.ui.viewport_zoom = self.scene_editor.viewport_zoom;
         self.ui.viewport_pan = self.scene_editor.viewport_pan;
@@ -540,6 +615,45 @@ impl Studio2dSession {
             .selected
             .and_then(|id| self.scene_editor.tree.get(id).map(|n| n.name.clone()));
         self.ui.profiler_avg_ms = self.profiler.summary().avg_frame_ms;
+        self.ui.polygon_count = self.polygons.len();
+        self.ui.path_count = self.paths.len();
+        self.ui.timeline_clip = self.timeline.clip_name.clone();
+        self.ui.timeline_playhead = self.timeline.playhead;
+        self.ui.timeline_duration = self.timeline.duration;
+        self.ui.timeline_key_count = self.timeline.keyframe_count();
+        self.ui.timeline_tracks_summary = self
+            .timeline
+            .tracks
+            .iter()
+            .take(4)
+            .map(|tr| format!("{}.{}({})", tr.target, tr.prop, tr.keyframes.len()))
+            .collect();
+        let sel_name = self.ui.selected_node_name.as_deref();
+        let mut exports_flat: Vec<(String, String, f32)> = Vec::new();
+        if let Some(sn) = sel_name {
+            if let Some(m) = self.live_debugger.script_exports.get(sn) {
+                for (k, &v) in m {
+                    exports_flat.push((sn.to_string(), k.clone(), v));
+                }
+            }
+        }
+        if exports_flat.is_empty() {
+            for (node, m) in &self.live_debugger.script_exports {
+                for (k, &v) in m {
+                    exports_flat.push((node.clone(), k.clone(), v));
+                }
+            }
+        }
+        self.ui.inspector_exports = exports_flat;
+        self.ui.debug_flags = DebugOverlayFlags {
+            colliders: self.live_debugger.show_colliders,
+            navmesh: self.live_debugger.show_navmesh,
+            light_bounds: self.live_debugger.show_lights,
+            gizmos: self.live_debugger.show_gizmos,
+        };
+        self.ui.live_draw_calls = self.live_debugger.draw_calls;
+        self.ui.live_batch_savings = self.live_debugger.batch_savings_ratio;
+        self.ui.live_active_chunks = self.live_debugger.active_chunks;
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -793,6 +907,57 @@ impl Studio2dSession {
                     Err(e) => {
                         self.ui.status_line = format!("Play failed ({}): {e}", bin.display());
                     }
+                }
+            }
+            StudioUiMsg::SelectNode(name) => {
+                if let Some(id) = self
+                    .scene_editor
+                    .tree
+                    .iter_preorder()
+                    .into_iter()
+                    .find(|&nid| self.scene_editor.tree.get(nid).is_some_and(|n| n.name == name))
+                {
+                    self.scene_editor.selected = Some(id);
+                    self.ui.status_line = format!("Selected {name}");
+                }
+            }
+            StudioUiMsg::ToggleDebugFlag(flag) => {
+                match flag.as_str() {
+                    "colliders" => {
+                        self.live_debugger.show_colliders = !self.live_debugger.show_colliders;
+                    }
+                    "navmesh" => {
+                        self.live_debugger.show_navmesh = !self.live_debugger.show_navmesh;
+                    }
+                    "lights" => {
+                        self.live_debugger.show_lights = !self.live_debugger.show_lights;
+                    }
+                    "gizmos" => {
+                        self.live_debugger.show_gizmos = !self.live_debugger.show_gizmos;
+                    }
+                    _ => {}
+                }
+            }
+            StudioUiMsg::AddTimelineKey => {
+                let target = self
+                    .ui
+                    .selected_node_name
+                    .clone()
+                    .unwrap_or_else(|| "Root".into());
+                let t = self.timeline.playhead;
+                self.timeline.add_keyframe(&target, "x", t, t * 2.0);
+                self.ui.status_line = format!("Key added {target}.x @ {t:.2}s");
+            }
+            StudioUiMsg::ScrubTimeline(t) => {
+                self.timeline.scrub(t);
+            }
+            StudioUiMsg::StepExport { node, key, delta } => {
+                self.live_debugger.step_export(&node, &key, delta);
+                self.ui.status_line = format!("{node}.{key} adjusted");
+            }
+            StudioUiMsg::AddPolygonVertex => {
+                if let Some(poly) = self.polygons.last_mut() {
+                    poly.add_vertex(self.ui.cursor_world);
                 }
             }
             _ => {}
@@ -1478,6 +1643,62 @@ impl Studio2dSession {
                     }
                     self.sync_ui();
                 }
+                Studio2dAction::AddPolygon { id, kind, vertices } => {
+                    self.polygons
+                        .push(EditablePolygon2d::new(id, *kind, vertices.clone()));
+                }
+                Studio2dAction::MovePolygonVertex { id, index, pos } => {
+                    if let Some(poly) = self.polygons.iter_mut().find(|p| p.id == *id) {
+                        poly.move_vertex(*index, *pos)?;
+                    }
+                }
+                Studio2dAction::AddPath2d { id, points, closed } => {
+                    let pts = points
+                        .iter()
+                        .map(|&p| Curve2DPoint {
+                            pos: p,
+                            in_ctrl: [-0.4, 0.0],
+                            out_ctrl: [0.4, 0.0],
+                        })
+                        .collect();
+                    self.paths.push(EditablePath2d::new(id, pts, *closed));
+                }
+                Studio2dAction::MovePathPoint { id, index, pos } => {
+                    if let Some(path) = self.paths.iter_mut().find(|p| p.id == *id) {
+                        path.move_point(*index, *pos)?;
+                    }
+                }
+                Studio2dAction::AddTimelineKeyframe {
+                    target,
+                    prop,
+                    time,
+                    value,
+                } => {
+                    self.timeline.add_keyframe(target, prop, *time, *value);
+                }
+                Studio2dAction::ScrubTimeline { time } => {
+                    self.timeline.scrub(*time);
+                }
+                Studio2dAction::SetInspectorExport { node, key, value } => {
+                    self.live_debugger.set_export(node, key, *value);
+                }
+                Studio2dAction::SetLiveDebugger {
+                    colliders,
+                    navmesh,
+                    lights,
+                    gizmos,
+                    draw_calls,
+                    batch_savings,
+                    active_chunks,
+                } => {
+                    self.live_debugger.show_colliders = *colliders;
+                    self.live_debugger.show_navmesh = *navmesh;
+                    self.live_debugger.show_lights = *lights;
+                    self.live_debugger.show_gizmos = *gizmos;
+                    self.live_debugger.draw_calls = *draw_calls;
+                    self.live_debugger.batch_savings_ratio = *batch_savings;
+                    self.live_debugger.active_chunks = *active_chunks;
+                }
             }
         }
 
@@ -1522,6 +1743,11 @@ impl Studio2dSession {
             pck_exports,
             pck_verified_entries,
             workbench_captures,
+            polygon_count: self.polygons.len(),
+            path_count: self.paths.len(),
+            timeline_key_count: self.timeline.keyframe_count(),
+            timeline_playhead: self.timeline.playhead,
+            inspector_exports: self.live_debugger.script_exports.clone(),
         })
     }
 }

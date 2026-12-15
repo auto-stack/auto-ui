@@ -1,9 +1,9 @@
-//! Live interactive Studio 3.0 workbench renderer & pointer/keyboard controller (`W2D-17`).
+//! Live Studio 4.0 Four-Pane Docked IDE renderer & viewport editor controller (`W2D-22`).
 //!
-//! Composites [`IcedSurface`] top workbench chrome (`0..chrome_height`) above a live
-//! `wgpu` 2D TileMap + baked-shape + Scene2D Gizmo viewport (`chrome_height..height`),
-//! shared identically between the interactive `age-2d-studio --window` desktop app
-//! and deterministic headless verification scripts.
+//! Composites full-window [`IcedSurface`] (Top toolbar + Left SceneTree/TileSet +
+//! Right Inspector/Debugger + Bottom Timeline/Profiler) around a central live
+//! `wgpu` TileMap + Polygon/Path2D + Scene2D Gizmo viewport, shared between
+//! `age-2d-studio --window` and headless verification gates.
 
 use std::borrow::Cow;
 
@@ -20,12 +20,50 @@ use iced_wgpu::wgpu;
 use super::scene_editor::Gizmo2dMode;
 use super::session::Studio2dSession;
 use super::studio_ui::StudioToolMode;
+use super::viewport_editors::{EditablePolygon2d, PolygonLayerKind};
 
-pub const DEFAULT_STUDIO_CHROME_HEIGHT: u32 = 150;
+/// Pixel thicknesses of the 4 docked IDE chrome panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DockRects {
+    pub top_h: u32,
+    pub bottom_h: u32,
+    pub left_w: u32,
+    pub right_w: u32,
+}
 
-/// Interactive compositor + pointer/keyboard bridge for [`Studio2dSession`].
+impl Default for DockRects {
+    fn default() -> Self {
+        Self {
+            top_h: 78,
+            bottom_h: 126,
+            left_w: 210,
+            right_w: 210,
+        }
+    }
+}
+
+impl DockRects {
+    pub fn clamp_for(self, width: u32, height: u32) -> Self {
+        let max_lr = width.saturating_sub(160) / 2;
+        let max_tb = height.saturating_sub(140) / 2;
+        Self {
+            top_h: self.top_h.min(max_tb),
+            bottom_h: self.bottom_h.min(max_tb),
+            left_w: self.left_w.min(max_lr),
+            right_w: self.right_w.min(max_lr),
+        }
+    }
+
+    pub fn center_rect_px(self, width: u32, height: u32) -> [u32; 4] {
+        let cw = width.saturating_sub(self.left_w + self.right_w).max(64);
+        let ch = height.saturating_sub(self.top_h + self.bottom_h).max(64);
+        [self.left_w, self.top_h, cw, ch]
+    }
+}
+
+/// Interactive Studio 4.0 compositor + pointer/keyboard bridge for [`Studio2dSession`].
 pub struct Studio2dWorkbench {
-    pub chrome_height: u32,
+    pub dock: DockRects,
     width: u32,
     height: u32,
     iced_surface: Option<IcedSurface>,
@@ -51,9 +89,9 @@ impl Default for Studio2dWorkbench {
 impl Studio2dWorkbench {
     pub fn new() -> Self {
         Self {
-            chrome_height: DEFAULT_STUDIO_CHROME_HEIGHT,
-            width: 1024,
-            height: 640,
+            dock: DockRects::default(),
+            width: 1280,
+            height: 720,
             iced_surface: None,
             canvas_target: None,
             tilemap_renderer: None,
@@ -86,24 +124,33 @@ impl Studio2dWorkbench {
         [cx - w * 0.5, cy - h * 0.5, w, h]
     }
 
-    /// Converts window pixel coordinates into world coordinates when inside the canvas pane.
+    fn effective_dock(&self) -> DockRects {
+        self.dock.clamp_for(self.width, self.height)
+    }
+
+    fn is_inside_canvas(&self, px: [f32; 2]) -> bool {
+        let [cx, cy, cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
+        px[0] >= cx as f32
+            && px[0] <= (cx + cw) as f32
+            && px[1] >= cy as f32
+            && px[1] <= (cy + ch) as f32
+    }
+
+    /// Converts window pixel coordinates into world coordinates when inside the center viewport.
     pub fn canvas_px_to_world(&self, session: &Studio2dSession, px: [f32; 2]) -> Option<[f32; 2]> {
-        let ch = self.chrome_height as f32;
-        if px[1] < ch {
+        if !self.is_inside_canvas(px) {
             return None;
         }
-        let cw = (self.width as f32).max(1.0);
-        let canvas_h = (self.height.saturating_sub(self.chrome_height).max(1)) as f32;
-        let u = (px[0] / cw).clamp(0.0, 1.0);
-        let v = ((px[1] - ch) / canvas_h).clamp(0.0, 1.0);
+        let [cx, cy, cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
+        let u = ((px[0] - cx as f32) / (cw as f32).max(1.0)).clamp(0.0, 1.0);
+        let v = ((px[1] - cy as f32) / (ch as f32).max(1.0)).clamp(0.0, 1.0);
         let cam = self.active_camera_rect(session);
         Some([cam[0] + u * cam[2], cam[1] + v * cam[3]])
     }
 
     pub fn on_cursor_moved(&mut self, session: &mut Studio2dSession, x: f32, y: f32) {
         self.cursor_px = [x, y];
-        let ch = self.chrome_height as f32;
-        if y < ch {
+        if !self.is_inside_canvas([x, y]) {
             self.pending_iced_events
                 .push(Event::Mouse(mouse::Event::CursorMoved {
                     position: Point::new(x, y),
@@ -117,10 +164,9 @@ impl Studio2dWorkbench {
         if self.middle_down {
             if let Some(prev) = self.last_pan_px {
                 let cam = self.active_camera_rect(session);
-                let cw = (self.width as f32).max(1.0);
-                let canvas_h = (self.height.saturating_sub(self.chrome_height).max(1)) as f32;
-                let dx_w = (x - prev[0]) / cw * cam[2];
-                let dy_w = (y - prev[1]) / canvas_h * cam[3];
+                let [_, _, cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
+                let dx_w = (x - prev[0]) / (cw as f32).max(1.0) * cam[2];
+                let dy_w = (y - prev[1]) / (ch as f32).max(1.0) * cam[3];
                 session.scene_editor.viewport_pan[0] -= dx_w;
                 session.scene_editor.viewport_pan[1] -= dy_w;
             }
@@ -149,6 +195,20 @@ impl Studio2dWorkbench {
                             wp[1].floor() as i32,
                         );
                     }
+                    StudioToolMode::EditPolygon => {
+                        if let Some(poly) = session.polygons.last_mut() {
+                            if let Some(idx) = poly.selected_vertex {
+                                let _ = poly.move_vertex(idx, wp);
+                            }
+                        }
+                    }
+                    StudioToolMode::EditPath2d => {
+                        if let Some(path) = session.paths.last_mut() {
+                            if let Some(idx) = path.selected_point {
+                                let _ = path.move_point(idx, wp);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -162,7 +222,6 @@ impl Studio2dWorkbench {
         pressed: bool,
     ) {
         let [x, y] = self.cursor_px;
-        let ch = self.chrome_height as f32;
 
         if middle {
             self.middle_down = pressed;
@@ -172,7 +231,7 @@ impl Studio2dWorkbench {
 
         if left {
             self.left_down = pressed;
-            if y < ch {
+            if !self.is_inside_canvas([x, y]) {
                 let btn = mouse::Button::Left;
                 let ev = if pressed {
                     mouse::Event::ButtonPressed(btn)
@@ -216,6 +275,31 @@ impl Studio2dWorkbench {
                         );
                     }
                 }
+                StudioToolMode::EditPolygon => {
+                    if pressed {
+                        if session.polygons.is_empty() {
+                            session.polygons.push(EditablePolygon2d::new(
+                                "poly_0",
+                                PolygonLayerKind::Collision,
+                                Vec::new(),
+                            ));
+                        }
+                        if let Some(poly) = session.polygons.last_mut() {
+                            if poly.pick_vertex(wp, 0.45).is_none() {
+                                poly.add_vertex(wp);
+                            }
+                        }
+                    }
+                }
+                StudioToolMode::EditPath2d => {
+                    if pressed {
+                        if let Some(path) = session.paths.last_mut() {
+                            if path.pick_point(wp, 0.45).is_none() {
+                                path.add_point(wp, [-0.5, 0.0], [0.5, 0.0]);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -250,6 +334,8 @@ impl Studio2dWorkbench {
             "KeyV" => session.ui.tool = StudioToolMode::SelectGizmo,
             "KeyB" => session.ui.tool = StudioToolMode::PaintTile,
             "KeyX" => session.ui.tool = StudioToolMode::EraseTile,
+            "KeyP" => session.ui.tool = StudioToolMode::EditPolygon,
+            "KeyC" => session.ui.tool = StudioToolMode::EditPath2d,
             "KeyW" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Translate),
             "KeyE" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Rotate),
             "KeyR" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Scale),
@@ -262,41 +348,42 @@ impl Studio2dWorkbench {
         gpu: &GpuDevice,
         width: u32,
         height: u32,
-    ) -> Result<(u32, u32), String> {
-        let w = width.max(320);
-        let h = height.max(self.chrome_height + 120);
-        let canvas_h = h.saturating_sub(self.chrome_height).max(64);
+    ) -> Result<DockRects, String> {
+        let w = width.max(480);
+        let h = height.max(360);
         self.width = w;
         self.height = h;
+        let dock = self.effective_dock();
+        let [_, _, canvas_w, canvas_h] = dock.center_rect_px(w, h);
 
-        let chrome_sz = Size::new(w as f32, self.chrome_height as f32);
+        let full_sz = Size::new(w as f32, h as f32);
         match &mut self.iced_surface {
             Some(s) => {
                 let (pw, ph) = s.physical_size();
-                if pw != w || ph != self.chrome_height {
-                    s.resize(gpu, chrome_sz)
+                if pw != w || ph != h {
+                    s.resize(gpu, full_sz)
                         .map_err(|e| format!("IcedSurface::resize: {e}"))?;
                 }
             }
             None => {
                 self.iced_surface = Some(
-                    IcedSurface::new(gpu, chrome_sz, 1.0)
+                    IcedSurface::new(gpu, full_sz, 1.0)
                         .map_err(|e| format!("IcedSurface::new: {e}"))?,
                 );
             }
         }
 
         let need_canvas = match &self.canvas_target {
-            Some(t) => t.width != w || t.height != canvas_h || !t.is_sampled(),
+            Some(t) => t.width != canvas_w || t.height != canvas_h || !t.is_sampled(),
             None => true,
         };
         if need_canvas {
             self.canvas_target = Some(
-                OffscreenTarget::new_sampled(gpu, w, canvas_h)
+                OffscreenTarget::new_sampled(gpu, canvas_w, canvas_h)
                     .map_err(|e| format!("canvas OffscreenTarget: {e}"))?,
             );
         }
-        Ok((w, canvas_h))
+        Ok(dock)
     }
 
     pub fn render_to_view(
@@ -308,11 +395,14 @@ impl Studio2dWorkbench {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        let (w, _canvas_h) = self.ensure_targets(gpu, width, height)?;
+        let dock = self.ensure_targets(gpu, width, height)?;
+        session.ui.dock_left_w = dock.left_w as f32;
+        session.ui.dock_right_w = dock.right_w as f32;
+        session.ui.dock_top_h = dock.top_h as f32;
+        session.ui.dock_bottom_h = dock.bottom_h as f32;
         session.sync_ui();
 
-        let ch = self.chrome_height as f32;
-        let cursor = if self.cursor_px[1] < ch {
+        let cursor = if !self.is_inside_canvas(self.cursor_px) {
             mouse::Cursor::Available(Point::new(self.cursor_px[0], self.cursor_px[1]))
         } else {
             mouse::Cursor::Unavailable
@@ -326,11 +416,10 @@ impl Studio2dWorkbench {
             let _ = session.apply_ui_msg_side_effects(m);
         }
         if !matches!(session.ui.tool, StudioToolMode::SelectGizmo) {
-            // Keep UI reflects latest tool after Iced frame
             session.sync_ui();
         }
 
-        // Render live TileMapV2 + interactive gizmo/grid overlay into `canvas_target`
+        // Render live TileMapV2 + Polygon2D + Path2D + Scene2D Gizmos into center viewport
         let cam_rect = self.active_camera_rect(session);
         let atlas_count = session.ts_editor.tileset.atlases().len();
         if self.tilemap_renderer.is_none() || self.registered_atlas_count != atlas_count {
@@ -348,9 +437,9 @@ impl Studio2dWorkbench {
             width: cam_rect[2],
             height: cam_rect[3],
             clear_color: wgpu::Color {
-                r: 0.09,
-                g: 0.11,
-                b: 0.15,
+                r: 0.08,
+                g: 0.10,
+                b: 0.14,
                 a: 1.0,
             },
         };
@@ -367,7 +456,6 @@ impl Studio2dWorkbench {
             );
         }
 
-        // Build vector overlay: world grid + solid rects + Scene2D node diamonds + Gizmo axes
         let mut lines = Vec::new();
         let mut polys = Vec::new();
         let gx0 = cam_rect[0].floor() as i32;
@@ -375,82 +463,152 @@ impl Studio2dWorkbench {
         let gy0 = cam_rect[1].floor() as i32;
         let gy1 = (cam_rect[1] + cam_rect[3]).ceil() as i32;
         for gx in gx0..=gx1 {
-            let c = [0.35, 0.42, 0.55, 0.25];
+            let c = if gx == 0 {
+                [0.45, 0.72, 0.96, 0.55]
+            } else {
+                [0.35, 0.42, 0.55, 0.24]
+            };
             lines.push(Line2d {
                 points: vec![[gx as f32, gy0 as f32], [gx as f32, gy1 as f32]],
-                width: 0.025,
+                width: if gx == 0 { 0.045 } else { 0.024 },
                 color_start: c,
                 color_end: c,
                 closed: false,
             });
         }
         for gy in gy0..=gy1 {
-            let c = [0.35, 0.42, 0.55, 0.25];
+            let c = if gy == 0 {
+                [0.92, 0.52, 0.42, 0.55]
+            } else {
+                [0.35, 0.42, 0.55, 0.24]
+            };
             lines.push(Line2d {
                 points: vec![[gx0 as f32, gy as f32], [gx1 as f32, gy as f32]],
-                width: 0.025,
+                width: if gy == 0 { 0.045 } else { 0.024 },
                 color_start: c,
                 color_end: c,
                 closed: false,
             });
         }
-        for r in &session.solid_rects_debug {
-            polys.push(Polygon2d {
-                points: vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]],
-                fill_color: [0.95, 0.45, 0.20, 0.18],
-                outline_color: [1.0, 0.58, 0.25, 0.72],
-                outline_width: 0.035,
-            });
+
+        if session.live_debugger.show_colliders {
+            for r in &session.solid_rects_debug {
+                polys.push(Polygon2d {
+                    points: vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]],
+                    fill_color: [0.95, 0.45, 0.20, 0.18],
+                    outline_color: [1.0, 0.58, 0.25, 0.72],
+                    outline_width: 0.035,
+                });
+            }
         }
 
-        let nodes = session.scene_editor.node_world_positions();
-        for (_name, pos, selected) in nodes {
-            let sz = if selected { 0.22 } else { 0.14 };
-            let fill = if selected {
-                [1.0, 0.86, 0.25, 0.92]
-            } else {
-                [0.42, 0.78, 1.0, 0.85]
-            };
-            polys.push(Polygon2d {
-                points: vec![
-                    [pos[0], pos[1] - sz],
-                    [pos[0] + sz, pos[1]],
-                    [pos[0], pos[1] + sz],
-                    [pos[0] - sz, pos[1]],
-                ],
-                fill_color: fill,
-                outline_color: [0.08, 0.10, 0.14, 0.95],
-                outline_width: 0.03,
-            });
-            if selected {
-                // X axis (red) & Y axis (green) interactive Gizmo handles
-                let red = [0.96, 0.28, 0.28, 0.98];
-                let green = [0.28, 0.92, 0.42, 0.98];
-                lines.push(Line2d {
-                    points: vec![pos, [pos[0] + 0.95, pos[1]]],
-                    width: 0.06,
-                    color_start: red,
-                    color_end: red,
-                    closed: false,
+        // Studio 4.0 Editable Collision / NavMesh / Occluder Polygons + Vertex Handles
+        for poly in &session.polygons {
+            if poly.vertices.len() >= 3 {
+                let (fill, outline) = match poly.kind {
+                    PolygonLayerKind::Collision => ([0.96, 0.48, 0.18, 0.26], [1.0, 0.62, 0.25, 0.96]),
+                    PolygonLayerKind::NavMesh => ([0.20, 0.84, 0.92, 0.24], [0.35, 0.92, 1.0, 0.96]),
+                    PolygonLayerKind::Occluder => ([0.88, 0.34, 0.94, 0.24], [0.98, 0.52, 1.0, 0.96]),
+                };
+                polys.push(Polygon2d {
+                    points: poly.vertices.clone(),
+                    fill_color: fill,
+                    outline_color: outline,
+                    outline_width: 0.045,
                 });
-                lines.push(Line2d {
-                    points: vec![pos, [pos[0], pos[1] + 0.95]],
-                    width: 0.06,
-                    color_start: green,
-                    color_end: green,
-                    closed: false,
-                });
-                let tip_r = 0.08;
+            }
+            for (vi, &v) in poly.vertices.iter().enumerate() {
+                let sel = poly.selected_vertex == Some(vi);
+                let h = if sel { 0.12 } else { 0.085 };
                 polys.push(Polygon2d {
                     points: vec![
-                        [pos[0] + 0.95 - tip_r, pos[1] - tip_r],
-                        [pos[0] + 0.95 + tip_r, pos[1]],
-                        [pos[0] + 0.95 - tip_r, pos[1] + tip_r],
+                        [v[0] - h, v[1] - h],
+                        [v[0] + h, v[1] - h],
+                        [v[0] + h, v[1] + h],
+                        [v[0] - h, v[1] + h],
                     ],
-                    fill_color: [0.96, 0.28, 0.28, 0.98],
-                    outline_color: [0.96, 0.28, 0.28, 0.98],
-                    outline_width: 0.0,
+                    fill_color: if sel { [1.0, 0.90, 0.25, 1.0] } else { [0.95, 0.96, 1.0, 0.95] },
+                    outline_color: [0.08, 0.10, 0.14, 1.0],
+                    outline_width: 0.025,
                 });
+            }
+        }
+
+        // Studio 4.0 Editable Bezier Path2D + Control Points & Tangent Handles
+        for path in &session.paths {
+            let curve_pts = path.sample_polyline(12);
+            if curve_pts.len() >= 2 {
+                lines.push(Line2d {
+                    points: curve_pts,
+                    width: 0.055,
+                    color_start: [0.34, 0.94, 0.58, 0.98],
+                    color_end: [0.58, 0.98, 0.72, 0.98],
+                    closed: path.closed,
+                });
+            }
+            for (pi, pt) in path.points.iter().enumerate() {
+                let ho = [pt.pos[0] + pt.out_ctrl[0], pt.pos[1] + pt.out_ctrl[1]];
+                lines.push(Line2d {
+                    points: vec![pt.pos, ho],
+                    width: 0.025,
+                    color_start: [0.98, 0.76, 0.24, 0.85],
+                    color_end: [0.98, 0.76, 0.24, 0.85],
+                    closed: false,
+                });
+                let sel = path.selected_point == Some(pi);
+                let d = if sel { 0.13 } else { 0.095 };
+                polys.push(Polygon2d {
+                    points: vec![
+                        [pt.pos[0], pt.pos[1] - d],
+                        [pt.pos[0] + d, pt.pos[1]],
+                        [pt.pos[0], pt.pos[1] + d],
+                        [pt.pos[0] - d, pt.pos[1]],
+                    ],
+                    fill_color: if sel { [1.0, 0.86, 0.22, 1.0] } else { [0.38, 0.96, 0.62, 0.96] },
+                    outline_color: [0.06, 0.10, 0.08, 1.0],
+                    outline_width: 0.025,
+                });
+            }
+        }
+
+        if session.live_debugger.show_gizmos {
+            let nodes = session.scene_editor.node_world_positions();
+            for (_name, pos, selected) in nodes {
+                let sz = if selected { 0.22 } else { 0.14 };
+                let fill = if selected {
+                    [1.0, 0.86, 0.25, 0.92]
+                } else {
+                    [0.42, 0.78, 1.0, 0.85]
+                };
+                polys.push(Polygon2d {
+                    points: vec![
+                        [pos[0], pos[1] - sz],
+                        [pos[0] + sz, pos[1]],
+                        [pos[0], pos[1] + sz],
+                        [pos[0] - sz, pos[1]],
+                    ],
+                    fill_color: fill,
+                    outline_color: [0.08, 0.10, 0.14, 0.95],
+                    outline_width: 0.03,
+                });
+                if selected {
+                    let red = [0.96, 0.28, 0.28, 0.98];
+                    let green = [0.28, 0.92, 0.42, 0.98];
+                    lines.push(Line2d {
+                        points: vec![pos, [pos[0] + 0.95, pos[1]]],
+                        width: 0.06,
+                        color_start: red,
+                        color_end: red,
+                        closed: false,
+                    });
+                    lines.push(Line2d {
+                        points: vec![pos, [pos[0], pos[1] + 0.95]],
+                        width: 0.06,
+                        color_start: green,
+                        color_end: green,
+                        closed: false,
+                    });
+                }
             }
         }
 
@@ -465,19 +623,26 @@ impl Studio2dWorkbench {
             self.vector_pipeline = Some(vp);
         }
 
-        // Composite split chrome + canvas onto destination view
+        // Composite full-window Iced 4-pane dock + center viewport slot
         if self.blit_pipeline.is_none() || self.blit_format != Some(dest_format) {
             self.blit_pipeline = Some(StudioSplitBlit::new(gpu, dest_format));
             self.blit_format = Some(dest_format);
         }
-        let split_v = (self.chrome_height as f32 / height.max(1) as f32).clamp(0.05, 0.85);
+        let [cx, cy, cw, ch] = dock.center_rect_px(self.width, self.height);
+        let fw = self.width.max(1) as f32;
+        let fh = self.height.max(1) as f32;
+        let rect_uv = [
+            cx as f32 / fw,
+            cy as f32 / fh,
+            (cx + cw) as f32 / fw,
+            (cy + ch) as f32 / fh,
+        ];
         let chrome_view = self.iced_surface.as_ref().expect("iced_surface").content();
         let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
-        let _ = w;
         self.blit_pipeline
             .as_ref()
             .expect("blit")
-            .render(gpu, dest_view, chrome_view, canvas_view, split_v);
+            .render(gpu, dest_view, chrome_view, canvas_view, rect_uv);
         Ok(())
     }
 
@@ -558,10 +723,10 @@ impl StudioSplitBlit {
                     },
                 ],
             });
-        let layout = gpu
+        let pl = gpu
             .device()
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("studio_split_layout"),
+                label: Some("studio_split_pl"),
                 bind_group_layouts: &[&bgl],
                 push_constant_ranges: &[],
             });
@@ -569,12 +734,12 @@ impl StudioSplitBlit {
             .device()
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("studio_split_pipe"),
-                layout: Some(&layout),
+                layout: Some(&pl),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
                     buffers: &[],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
@@ -584,7 +749,7 @@ impl StudioSplitBlit {
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -593,7 +758,7 @@ impl StudioSplitBlit {
                 cache: None,
             });
         let sampler = gpu.device().create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("studio_split_sampler"),
+            label: Some("studio_split_samp"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -611,17 +776,20 @@ impl StudioSplitBlit {
         dest_view: &wgpu::TextureView,
         chrome_view: &wgpu::TextureView,
         canvas_view: &wgpu::TextureView,
-        split_v: f32,
+        rect_uv: [f32; 4],
     ) {
-        let ubo = gpu.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("studio_split_ubo"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut bytes = [0u8; 16];
-        bytes[0..4].copy_from_slice(&split_v.to_le_bytes());
-        gpu.queue().write_buffer(&ubo, 0, &bytes);
+        use wgpu::util::DeviceExt;
+        let mut raw = [0u8; 16];
+        for (i, f) in rect_uv.iter().enumerate() {
+            raw[i * 4..(i + 1) * 4].copy_from_slice(&f.to_le_bytes());
+        }
+        let ubo = gpu
+            .device()
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("studio_split_ubo"),
+                contents: &raw,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
 
         let bg = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("studio_split_bg"),
@@ -677,10 +845,10 @@ impl StudioSplitBlit {
 
 const SPLIT_BLIT_WGSL: &str = r#"
 struct Params {
-    split_v: f32,
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
 };
 
 @group(0) @binding(0) var tex_chrome: texture_2d<f32>;
@@ -705,17 +873,18 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let s = params.split_v;
-    let cy = clamp(in.uv.y / max(s, 0.0001), 0.0, 1.0);
-    let vy = clamp((in.uv.y - s) / max(1.0 - s, 0.0001), 0.0, 1.0);
-    let c_chrome = textureSampleLevel(tex_chrome, samp, vec2<f32>(in.uv.x, cy), 0.0);
-    let c_canvas = textureSampleLevel(tex_canvas, samp, vec2<f32>(in.uv.x, vy), 0.0);
-    if (in.uv.y < s) {
-        return c_chrome;
+    let c_chrome = textureSampleLevel(tex_chrome, samp, in.uv, 0.0);
+    let inside = in.uv.x >= params.u0 && in.uv.x <= params.u1 && in.uv.y >= params.v0 && in.uv.y <= params.v1;
+    if (inside) {
+        let cu = (in.uv.x - params.u0) / max(params.u1 - params.u0, 0.0001);
+        let cv = (in.uv.y - params.v0) / max(params.v1 - params.v0, 0.0001);
+        let border = abs(in.uv.x - params.u0) < 0.0018 || abs(in.uv.x - params.u1) < 0.0018
+            || abs(in.uv.y - params.v0) < 0.0025 || abs(in.uv.y - params.v1) < 0.0025;
+        if (border) {
+            return vec4<f32>(0.28, 0.56, 0.88, 1.0);
+        }
+        return textureSampleLevel(tex_canvas, samp, vec2<f32>(cu, cv), 0.0);
     }
-    if (abs(in.uv.y - s) < 0.003) {
-        return vec4<f32>(0.28, 0.56, 0.88, 1.0);
-    }
-    return c_canvas;
+    return c_chrome;
 }
 "#;

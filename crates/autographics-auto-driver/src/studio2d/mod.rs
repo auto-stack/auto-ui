@@ -12,6 +12,7 @@ pub mod sprite_editor;
 pub mod studio_ui;
 pub mod tilemap_editor;
 pub mod tileset_editor;
+pub mod viewport_editors;
 pub mod workbench;
 
 pub use ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimOutput, PromptToAnimPipeline};
@@ -30,7 +31,11 @@ pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRIT
 pub use studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab};
 pub use tilemap_editor::TileMapEditor;
 pub use tileset_editor::TileSetEditor;
-pub use workbench::Studio2dWorkbench;
+pub use viewport_editors::{
+    EditablePath2d, EditablePolygon2d, LiveDebuggerState, PolygonLayerKind, TimelineEditor2d,
+    TimelineTrack2d,
+};
+pub use workbench::{DockRects, Studio2dWorkbench};
 
 #[cfg(test)]
 mod tests {
@@ -608,10 +613,10 @@ mod tests {
                 width: 1024,
                 height: 640,
             },
-            // Drag selected Player node from center [512, 395] -> [614.4, 444]
+            // Drag selected Player node from 4-pane center [512, 296] -> [614.4, 345]
             Studio2dAction::WorkbenchDrag {
-                start_px: [512.0, 395.0],
-                end_px: [614.4, 444.0],
+                start_px: [512.0, 296.0],
+                end_px: [614.4, 345.0],
                 middle: false,
             },
             Studio2dAction::WorkbenchWheel { delta_y: 1.5 },
@@ -674,6 +679,130 @@ mod tests {
             "Player node must have moved via gizmo drag, got {p:?}"
         );
         assert!(sess.scene_editor.viewport_zoom > 1.1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio4_four_pane_ide_polygon_path_timeline_and_inspector() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio4_wb_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (atlas_rel, _) = write_test_atlas(&dir);
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let actions = vec![
+            Studio2dAction::AddAtlas {
+                id: "main".into(),
+                path: atlas_rel,
+                width: 64,
+                height: 32,
+            },
+            Studio2dAction::SliceGrid {
+                atlas_id: "main".into(),
+                cell_w: 16,
+                cell_h: 16,
+                start_id: 1,
+            },
+            Studio2dAction::EnsureLayer {
+                name: "ground".into(),
+                pass: LayerPass::Ground,
+                order: 0,
+                elevation: 0,
+            },
+            Studio2dAction::PaintTile {
+                layer: 0,
+                x: 4,
+                y: 2,
+                tile_id: 1,
+            },
+            Studio2dAction::PaintTile {
+                layer: 0,
+                x: 5,
+                y: 3,
+                tile_id: 2,
+            },
+            Studio2dAction::SetCamera {
+                left: 0.0,
+                top: 0.0,
+                width: 10.0,
+                height: 6.0,
+            },
+            Studio2dAction::SceneAddNode {
+                name: "BossCtrl".into(),
+                parent: None,
+                pos: [5.0, 3.0],
+                kind: agp::scene2d::NodeKind2D::Node2D,
+            },
+            Studio2dAction::AddPolygon {
+                id: "col_arena".into(),
+                kind: PolygonLayerKind::Collision,
+                vertices: vec![[1.5, 1.5], [4.0, 1.5], [4.0, 4.0], [1.5, 4.0]],
+            },
+            Studio2dAction::AddPolygon {
+                id: "nav_bridge".into(),
+                kind: PolygonLayerKind::NavMesh,
+                vertices: vec![[5.5, 1.2], [8.5, 1.2], [8.5, 3.6], [5.5, 3.6]],
+            },
+            Studio2dAction::AddPath2d {
+                id: "patrol_route".into(),
+                points: vec![[2.0, 4.6], [5.0, 2.2], [8.2, 4.5]],
+                closed: false,
+            },
+            Studio2dAction::MovePolygonVertex {
+                id: "col_arena".into(),
+                index: 1,
+                pos: [4.5, 1.8],
+            },
+            Studio2dAction::MovePathPoint {
+                id: "patrol_route".into(),
+                index: 1,
+                pos: [5.0, 2.8],
+            },
+            Studio2dAction::AddTimelineKeyframe {
+                target: "BossCtrl".into(),
+                prop: "x".into(),
+                time: 0.0,
+                value: 2.0,
+            },
+            Studio2dAction::AddTimelineKeyframe {
+                target: "BossCtrl".into(),
+                prop: "x".into(),
+                time: 1.0,
+                value: 8.0,
+            },
+            Studio2dAction::ScrubTimeline { time: 0.5 },
+            Studio2dAction::SetInspectorExport {
+                node: "BossCtrl".into(),
+                key: "boss_hp".into(),
+                value: 80.0,
+            },
+            Studio2dAction::SetLiveDebugger {
+                colliders: true,
+                navmesh: true,
+                lights: true,
+                gizmos: true,
+                draw_calls: 3,
+                batch_savings: 0.9997,
+                active_chunks: 9,
+            },
+            Studio2dAction::CaptureWorkbench {
+                label: "studio4_ide".into(),
+                width: 1280,
+                height: 720,
+            },
+        ];
+        let rep = sess.run_script(&gpu, &actions, &dir.join("out")).unwrap();
+        assert_eq!(rep.polygon_count, 2);
+        assert_eq!(rep.path_count, 1);
+        assert_eq!(rep.timeline_key_count, 2);
+        assert_eq!(rep.timeline_playhead, 0.5);
+        assert_eq!(rep.inspector_exports["BossCtrl"]["boss_hp"], 80.0);
+        assert_eq!(rep.workbench_captures.len(), 1);
+        let png = fs::read(&rep.workbench_captures[0]).unwrap();
+        let img = agp::assets::decode_png_bytes(&png, &agp::renderer::capture::sha256_hex(&png))
+            .unwrap();
+        assert_eq!((img.width, img.height), (1280, 720));
         let _ = fs::remove_dir_all(&dir);
     }
 }
