@@ -1,11 +1,13 @@
-//! AutoUI/Iced workbench panel for `age-2d-studio` (`SurfaceUi`).
+//! AutoUI/Iced Studio 4.0 Four-Pane Docked IDE chrome for `age-2d-studio` (`SurfaceUi`).
 
 use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use agp::render2d::{AutoTileMode, GridLayout};
 use iced::widget::{button, column, container, row, text};
+use iced::Length;
 use iced_wgpu::core::Color;
 use serde::{Deserialize, Serialize};
 
+use super::debug_profiler::DebugOverlayFlags;
 use super::scene_editor::Gizmo2dMode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +25,8 @@ pub enum StudioToolMode {
     SelectGizmo,
     PaintTile,
     EraseTile,
+    EditPolygon,
+    EditPath2d,
 }
 
 impl Default for StudioToolMode {
@@ -39,6 +43,12 @@ pub enum StudioUiMsg {
     TileStep(i32),
     ZoomStep(f32),
     AddSceneNode,
+    SelectNode(String),
+    ToggleDebugFlag(String),
+    AddTimelineKey,
+    ScrubTimeline(f32),
+    StepExport { node: String, key: String, delta: f32 },
+    AddPolygonVertex,
     Undo,
     Redo,
     ToggleLayout,
@@ -52,7 +62,7 @@ pub enum StudioUiMsg {
     ToggleOnionSkin,
 }
 
-/// Declarative Studio 2D workbench UI rendered via `IcedSurface`.
+/// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
 #[derive(Clone, Debug)]
 pub struct Studio2dUi {
     pub tab: StudioUiTab,
@@ -70,6 +80,7 @@ pub struct Studio2dUi {
     pub sprite_max_jitter_px: f32,
     pub onion_skin_enabled: bool,
     pub scene_nodes: usize,
+    pub scene_node_names: Vec<String>,
     pub gizmo_mode: Gizmo2dMode,
     pub viewport_zoom: f32,
     pub viewport_pan: [f32; 2],
@@ -80,6 +91,22 @@ pub struct Studio2dUi {
     pub profiler_avg_ms: f32,
     pub status_line: String,
     pub last_msg: Option<StudioUiMsg>,
+    pub polygon_count: usize,
+    pub path_count: usize,
+    pub timeline_clip: String,
+    pub timeline_playhead: f32,
+    pub timeline_duration: f32,
+    pub timeline_key_count: usize,
+    pub timeline_tracks_summary: Vec<String>,
+    pub inspector_exports: Vec<(String, String, f32)>,
+    pub debug_flags: DebugOverlayFlags,
+    pub live_draw_calls: usize,
+    pub live_batch_savings: f32,
+    pub live_active_chunks: usize,
+    pub dock_left_w: f32,
+    pub dock_right_w: f32,
+    pub dock_top_h: f32,
+    pub dock_bottom_h: f32,
 }
 
 impl Default for Studio2dUi {
@@ -100,6 +127,7 @@ impl Default for Studio2dUi {
             sprite_max_jitter_px: 0.0,
             onion_skin_enabled: true,
             scene_nodes: 0,
+            scene_node_names: vec!["Root".into()],
             gizmo_mode: Gizmo2dMode::Translate,
             viewport_zoom: 1.0,
             viewport_pan: [0.0, 0.0],
@@ -110,6 +138,22 @@ impl Default for Studio2dUi {
             profiler_avg_ms: 0.0,
             status_line: "Ready".into(),
             last_msg: None,
+            polygon_count: 0,
+            path_count: 0,
+            timeline_clip: "default_clip".into(),
+            timeline_playhead: 0.0,
+            timeline_duration: 2.0,
+            timeline_key_count: 0,
+            timeline_tracks_summary: Vec::new(),
+            inspector_exports: Vec::new(),
+            debug_flags: DebugOverlayFlags::default(),
+            live_draw_calls: 0,
+            live_batch_savings: 0.0,
+            live_active_chunks: 0,
+            dock_left_w: 210.0,
+            dock_right_w: 210.0,
+            dock_top_h: 78.0,
+            dock_bottom_h: 126.0,
         }
     }
 }
@@ -121,79 +165,218 @@ impl SurfaceUi for Studio2dUi {
         let fg = Color::from_rgb(0.92, 0.95, 0.99);
         let accent = Color::from_rgb(1.0, 0.84, 0.42);
         let muted = Color::from_rgb(0.68, 0.78, 0.88);
-        let layout_str = match self.layout {
-            GridLayout::Square => "Square",
-            GridLayout::IsometricDiamond => "IsoDiamond",
-            GridLayout::IsometricStaggered => "IsoStaggered",
-        };
-        let tool_str = match self.tool {
-            StudioToolMode::SelectGizmo => "Select/Gizmo",
-            StudioToolMode::PaintTile => "PaintTile",
-            StudioToolMode::EraseTile => "EraseTile",
-        };
+        let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
-        let row1 = row![
-            button(text("TileSet").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
-            button(text("TileMap").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
-            button(text("SpriteAnim").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
-            button(text("Scene2D").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Scene2d)),
-            button(text("Profiler").size(12)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Profiler)),
-            button(text("Undo").size(12)).on_press(StudioUiMsg::Undo),
-            button(text("Redo").size(12)).on_press(StudioUiMsg::Redo),
-            button(text(format!("Layout:{layout_str}")).size(12)).on_press(StudioUiMsg::ToggleLayout),
-            button(text("Save").size(12)).on_press(StudioUiMsg::Save),
-            button(text("Export .pck").size(12)).on_press(StudioUiMsg::ExportPck),
-            button(text("Play ▶").size(12)).on_press(StudioUiMsg::PlayPreview),
-        ]
-        .spacing(5);
-
-        let row2 = row![
-            button(text("Select[V]").size(12)).on_press(StudioUiMsg::SetTool(StudioToolMode::SelectGizmo)),
-            button(text("Paint[B]").size(12)).on_press(StudioUiMsg::SetTool(StudioToolMode::PaintTile)),
-            button(text("Erase[X]").size(12)).on_press(StudioUiMsg::SetTool(StudioToolMode::EraseTile)),
-            button(text("Move[W]").size(12)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Translate)),
-            button(text("Rot[E]").size(12)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Rotate)),
-            button(text("Scale[R]").size(12)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Scale)),
-            button(text("Tile-").size(12)).on_press(StudioUiMsg::TileStep(-1)),
-            text(format!("Tile#{}", self.selected_tile_id)).size(12).color(accent),
-            button(text("Tile+").size(12)).on_press(StudioUiMsg::TileStep(1)),
-            button(text("+Node").size(12)).on_press(StudioUiMsg::AddSceneNode),
-            button(text("Zoom-").size(12)).on_press(StudioUiMsg::ZoomStep(-0.2)),
-            button(text("Zoom+").size(12)).on_press(StudioUiMsg::ZoomStep(0.2)),
-        ]
-        .spacing(5);
-
-        let inspector = container(
-            column![
-                text(format!(
-                    "AGE Studio 3.0 — {} | Tab: {:?} | Tool: {} | Gizmo: {:?} | Sel: {} | Zoom: {:.2}x",
-                    self.project_title,
-                    self.tab,
-                    tool_str,
-                    self.gizmo_mode,
-                    self.selected_node_name.as_deref().unwrap_or("None"),
-                    self.viewport_zoom,
-                ))
+        let top_row1 = row![
+            text(format!("AGE Studio 4.0 · {}", self.project_title))
                 .size(13)
-                .color(fg),
+                .color(accent),
+            button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
+            button(text("TileMap").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
+            button(text("Sprite").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
+            button(text("Scene2D").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Scene2d)),
+            button(text("Profiler").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Profiler)),
+            button(text("Undo").size(11)).on_press(StudioUiMsg::Undo),
+            button(text("Redo").size(11)).on_press(StudioUiMsg::Redo),
+            button(text("Save").size(11)).on_press(StudioUiMsg::Save),
+            button(text("Export .pck").size(11)).on_press(StudioUiMsg::ExportPck),
+            button(text("Play").size(11)).on_press(StudioUiMsg::PlayPreview),
+        ]
+        .spacing(5);
+
+        let top_row2 = row![
+            button(text("Select[V]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::SelectGizmo)),
+            button(text("Paint[B]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::PaintTile)),
+            button(text("Erase[X]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EraseTile)),
+            button(text("Poly[P]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditPolygon)),
+            button(text("Path[C]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditPath2d)),
+            button(text("Move[W]").size(11)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Translate)),
+            button(text("Rot[E]").size(11)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Rotate)),
+            button(text("Scale[R]").size(11)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Scale)),
+            button(text("+Node").size(11)).on_press(StudioUiMsg::AddSceneNode),
+            button(text("Zoom-").size(11)).on_press(StudioUiMsg::ZoomStep(-0.2)),
+            button(text("Zoom+").size(11)).on_press(StudioUiMsg::ZoomStep(0.2)),
+        ]
+        .spacing(5);
+
+        let top_bar = container(column![top_row1, top_row2].spacing(5).padding([6, 10]))
+            .width(Length::Fill)
+            .height(Length::Fixed(self.dock_top_h));
+
+        // Left Dock: SceneTree + TileSet Palette
+        let mut left_items: Vec<SurfaceElement<'_, Self::Message>> = vec![
+            text("SCENE TREE").size(12).color(accent).into(),
+            text(format!("Nodes: {} | Poly: {} | Path: {}", self.scene_nodes, self.polygon_count, self.path_count))
+                .size(11)
+                .color(muted)
+                .into(),
+        ];
+        for node_name in self.scene_node_names.iter().take(6) {
+            let is_sel = self.selected_node_name.as_deref() == Some(node_name.as_str());
+            let label = if is_sel {
+                format!("> {node_name}")
+            } else {
+                format!("  {node_name}")
+            };
+            left_items.push(
+                button(text(label).size(11).color(if is_sel { accent } else { fg }))
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::SelectNode(node_name.clone()))
+                    .into(),
+            );
+        }
+        left_items.push(text("TILESET / AUTOTILE").size(12).color(accent).into());
+        left_items.push(
+            row![
+                button(text("-").size(11)).on_press(StudioUiMsg::TileStep(-1)),
+                text(format!("Tile#{} ({})", self.selected_tile_id, if self.selected_solid { "Solid" } else { "Pass" }))
+                    .size(11)
+                    .color(fg),
+                button(text("+").size(11)).on_press(StudioUiMsg::TileStep(1)),
+            ]
+            .spacing(4)
+            .into(),
+        );
+        left_items.push(
+            text(format!("Tiles: {} | Layers: {} | {:?}", self.tile_count, self.layer_count, self.autotile_mode))
+                .size(11)
+                .color(muted)
+                .into(),
+        );
+
+        let left_dock = container(column(left_items).spacing(4).padding(8))
+            .width(Length::Fixed(self.dock_left_w))
+            .height(Length::Fill);
+
+        // Center slot: punched out by StudioSplitBlit to reveal live GPU viewport
+        let center_slot = container(text(""))
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        // Right Dock: Inspector + @export Script Variables + Live Debugger
+        let mut right_items: Vec<SurfaceElement<'_, Self::Message>> = vec![
+            text("INSPECTOR").size(12).color(accent).into(),
+            text(format!(
+                "Sel: {}",
+                self.selected_node_name.as_deref().unwrap_or("None")
+            ))
+            .size(11)
+            .color(fg)
+            .into(),
+            text(format!(
+                "Tool: {:?} | Zoom: {:.2}x",
+                self.tool, self.viewport_zoom
+            ))
+            .size(11)
+            .color(muted)
+            .into(),
+            text(format!(
+                "Cursor: ({:.2}, {:.2})",
+                self.cursor_world[0], self.cursor_world[1]
+            ))
+            .size(11)
+            .color(muted)
+            .into(),
+            text("SCRIPT @EXPORTS").size(12).color(accent).into(),
+        ];
+        if self.inspector_exports.is_empty() {
+            right_items.push(text("(No @export vars)").size(11).color(muted).into());
+        } else {
+            for (node, key, val) in self.inspector_exports.iter().take(4) {
+                right_items.push(
+                    row![
+                        text(format!("{key}: {val:.1}")).size(11).color(ok_col),
+                        button(text("-").size(10)).on_press(StudioUiMsg::StepExport {
+                            node: node.clone(),
+                            key: key.clone(),
+                            delta: -10.0,
+                        }),
+                        button(text("+").size(10)).on_press(StudioUiMsg::StepExport {
+                            node: node.clone(),
+                            key: key.clone(),
+                            delta: 10.0,
+                        }),
+                    ]
+                    .spacing(4)
+                    .into(),
+                );
+            }
+        }
+        right_items.push(text("LIVE DEBUGGER").size(12).color(accent).into());
+        right_items.push(
+            row![
+                button(text(if self.debug_flags.colliders { "[x]Col" } else { "[ ]Col" }).size(10))
+                    .on_press(StudioUiMsg::ToggleDebugFlag("colliders".into())),
+                button(text(if self.debug_flags.navmesh { "[x]Nav" } else { "[ ]Nav" }).size(10))
+                    .on_press(StudioUiMsg::ToggleDebugFlag("navmesh".into())),
+                button(text(if self.debug_flags.gizmos { "[x]Giz" } else { "[ ]Giz" }).size(10))
+                    .on_press(StudioUiMsg::ToggleDebugFlag("gizmos".into())),
+            ]
+            .spacing(4)
+            .into(),
+        );
+        right_items.push(
+            text(format!(
+                "Draws: {} ({:.0}% saved) | Chunks: {}",
+                self.live_draw_calls,
+                self.live_batch_savings * 100.0,
+                self.live_active_chunks
+            ))
+            .size(11)
+            .color(muted)
+            .into(),
+        );
+
+        let right_dock = container(column(right_items).spacing(4).padding(8))
+            .width(Length::Fixed(self.dock_right_w))
+            .height(Length::Fill);
+
+        let middle_row = row![left_dock, center_slot, right_dock]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        // Bottom Dock: Animation Timeline + Profiler Status
+        let timeline_hdr = row![
+            text(format!(
+                "TIMELINE [{}]  t={:.2}s / {:.2}s  (Keys: {})",
+                self.timeline_clip, self.timeline_playhead, self.timeline_duration, self.timeline_key_count
+            ))
+            .size(12)
+            .color(accent),
+            button(text("<< 0s").size(10)).on_press(StudioUiMsg::ScrubTimeline(0.0)),
+            button(text("0.5s").size(10)).on_press(StudioUiMsg::ScrubTimeline(0.5)),
+            button(text("1.0s").size(10)).on_press(StudioUiMsg::ScrubTimeline(1.0)),
+            button(text("+Key").size(10)).on_press(StudioUiMsg::AddTimelineKey),
+        ]
+        .spacing(6);
+
+        let tracks_line = if self.timeline_tracks_summary.is_empty() {
+            "Tracks: (none — click +Key or run AddTimelineKeyframe)".to_string()
+        } else {
+            self.timeline_tracks_summary.join("   |   ")
+        };
+
+        let bottom_dock = container(
+            column![
+                timeline_hdr,
+                text(tracks_line).size(11).color(fg),
                 text(format!(
-                    "Tiles: {} | Layers: {} | Nodes: {} | Cursor: ({:.2}, {:.2}) | Issues: {} | {}",
-                    self.tile_count,
-                    self.layer_count,
-                    self.scene_nodes,
-                    self.cursor_world[0],
-                    self.cursor_world[1],
-                    self.validation_issues,
-                    self.status_line
+                    "Profiler avg: {:.2}ms | Issues: {} | Status: {}",
+                    self.profiler_avg_ms, self.validation_issues, self.status_line
                 ))
-                .size(12)
+                .size(11)
                 .color(muted),
             ]
-            .spacing(3),
+            .spacing(4)
+            .padding([6, 10]),
         )
-        .padding(4);
+        .width(Length::Fill)
+        .height(Length::Fixed(self.dock_bottom_h));
 
-        container(column![row1, row2, inspector].spacing(5).padding(8)).into()
+        container(column![top_bar, middle_row, bottom_dock].width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn update(&mut self, message: Self::Message) {
@@ -214,13 +397,16 @@ impl SurfaceUi for Studio2dUi {
                 self.selected_tile_id = next;
             }
             StudioUiMsg::ToggleOnionSkin => self.onion_skin_enabled = !self.onion_skin_enabled,
+            StudioUiMsg::ScrubTimeline(t) => {
+                self.timeline_playhead = t.clamp(0.0, self.timeline_duration.max(0.01));
+            }
             _ => {}
         }
         self.last_msg = Some(message);
     }
 
     fn background(&self) -> Color {
-        Color::from_rgba(0.10, 0.12, 0.16, 1.0)
+        Color::from_rgba(0.09, 0.11, 0.15, 1.0)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
