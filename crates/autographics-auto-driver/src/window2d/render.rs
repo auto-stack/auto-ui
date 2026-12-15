@@ -1038,52 +1038,140 @@ impl Window2dSession {
             self.rich_text_glyphs_drawn = 0;
         }
 
-        // Adaptive game UI tree overlay (`UiTree2d`, W2D-19) rendered post-PostFX in pixel coords
+        // Update live CanvasBatcher2d telemetry across props unless benchmark-locked.
+        if !self.benchmark_stats_locked && !self.props.is_empty() {
+            let mut batcher = CanvasBatcher2d::with_capacity(self.props.len());
+            for prop in &self.props {
+                batcher.submit(CanvasItem2d {
+                    layer: 0,
+                    z_index: 0,
+                    y_sort_key: prop.foot_y,
+                    atlas_id: prop.atlas.clone(),
+                    material_id: u32::from(prop.custom_material.is_some()),
+                    blend_mode: prop.blend_mode,
+                    rect: [
+                        prop.world_pos[0] - prop.size[0] * 0.5,
+                        prop.world_pos[1] - prop.size[1] * 0.5,
+                        prop.size[0],
+                        prop.size[1],
+                    ],
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    tint: [1.0; 4],
+                    rotation: prop.rotation,
+                });
+            }
+            let (_, stats) = batcher.flush_sorted(Some(cam_rect));
+            self.last_batch_stats = stats;
+        }
+
+        let vw = self.viewport[0].max(1) as f32;
+        let vh = self.viewport[1].max(1) as f32;
+        let stretch = compute_stretch_viewport(
+            self.base_viewport,
+            self.viewport,
+            self.stretch_mode,
+            self.stretch_aspect,
+        );
+
+        // Adaptive game UI tree overlay (`UiTree2d`, W2D-19) + stretch letterbox bars (W2D-21)
+        let mut overlay_polys: Vec<Polygon2d> = Vec::new();
+        if stretch.letterboxed {
+            let [rx, ry, rw, rh] = stretch.render_rect_px;
+            let bar_col = [0.03, 0.04, 0.06, 1.0];
+            let push_bar = |out: &mut Vec<Polygon2d>, x0: f32, y0: f32, x1: f32, y1: f32| {
+                if x1 - x0 > 0.5 && y1 - y0 > 0.5 {
+                    out.push(Polygon2d {
+                        points: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                        fill_color: bar_col,
+                        outline_width: 0.0,
+                        outline_color: [0.0; 4],
+                    });
+                }
+            };
+            push_bar(&mut overlay_polys, 0.0, 0.0, rx, vh);
+            push_bar(&mut overlay_polys, rx + rw, 0.0, vw, vh);
+            push_bar(&mut overlay_polys, 0.0, 0.0, vw, ry);
+            push_bar(&mut overlay_polys, 0.0, ry + rh, vw, vh);
+        }
+
+        let mut overlay_texts = Vec::new();
+        let mut ui_text_color = [0.96, 0.95, 0.92, 1.0];
         if let Some(tree) = &self.ui_tree {
-            let vw = self.viewport[0].max(1) as f32;
-            let vh = self.viewport[1].max(1) as f32;
-            let layout = tree.compute_layout([vw, vh]);
-            let (polys, texts) = tree.build_draw_list(&layout);
-            if !polys.is_empty() {
-                if self.vector_pipeline.is_none() {
-                    self.vector_pipeline = Some(
-                        Vector2dPipeline::new(gpu, format)
-                            .map_err(|e| format!("Vector2dPipeline ui_tree: {e}"))?,
-                    );
+            ui_text_color = tree.theme.text_color;
+            let use_logical =
+                self.stretch_mode != StretchMode2d::Disabled
+                    && self.stretch_aspect != StretchAspect2d::Expand;
+            let (ui_vp, ox, oy, sx, sy) = if use_logical {
+                (
+                    stretch.logical_size,
+                    stretch.render_rect_px[0],
+                    stretch.render_rect_px[1],
+                    stretch.scale[0],
+                    stretch.scale[1],
+                )
+            } else {
+                ([vw, vh], 0.0, 0.0, 1.0, 1.0)
+            };
+            let layout = tree.compute_layout(ui_vp);
+            let (mut polys, mut texts) = tree.build_draw_list(&layout);
+            if ox.abs() > 1e-4 || oy.abs() > 1e-4 || (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
+                for p in &mut polys {
+                    for pt in &mut p.points {
+                        pt[0] = ox + pt[0] * sx;
+                        pt[1] = oy + pt[1] * sy;
+                    }
+                    p.outline_width *= sx.min(sy);
                 }
-                if let Some(vp) = &self.vector_pipeline {
-                    vp.render(gpu, view, [0.0, 0.0, vw, vh], &[], &polys, &[]);
+                for t in &mut texts {
+                    t.pos[0] = ox + t.pos[0] * sx;
+                    t.pos[1] = oy + t.pos[1] * sy;
+                    t.max_w *= sx;
+                    t.line_h *= sy;
                 }
-                drawn += polys.len();
             }
-            if !texts.is_empty() {
-                let mut dyn_txt = if let Some(dt) = self.dynamic_text.take() {
-                    dt
-                } else {
-                    DynamicTextRenderer::load_default_with_cjk(gpu, format, 22.0)
-                        .map_err(|e| format!("DynamicTextRenderer ui_tree: {e}"))?
-                };
-                let mut all_quads = Vec::new();
-                let style = RichTextRenderStyle::default();
-                for td in &texts {
-                    let spans = parse_bbcode(&td.bbcode, tree.theme.text_color, 180.0);
-                    let tl = layout_rich_text(
-                        &spans,
-                        td.pos,
-                        td.max_w,
-                        td.line_h,
-                        self.elapsed_sec,
-                        |ch| dyn_txt.measure_char(ch),
-                    );
-                    all_quads.extend(dyn_txt.build_rich_quads(gpu, &tl, &style));
-                }
-                if !all_quads.is_empty() {
-                    dyn_txt.set_ortho_camera(gpu, 0.0, vw, vh, 0.0);
-                    dyn_txt.render(gpu, view, &all_quads);
-                    drawn += all_quads.len();
-                }
-                self.dynamic_text = Some(dyn_txt);
+            overlay_polys.extend(polys);
+            overlay_texts = texts;
+        }
+
+        if !overlay_polys.is_empty() {
+            if self.vector_pipeline.is_none() {
+                self.vector_pipeline = Some(
+                    Vector2dPipeline::new(gpu, format)
+                        .map_err(|e| format!("Vector2dPipeline ui_tree: {e}"))?,
+                );
             }
+            if let Some(vp) = &self.vector_pipeline {
+                vp.render(gpu, view, [0.0, 0.0, vw, vh], &[], &overlay_polys, &[]);
+            }
+            drawn += overlay_polys.len();
+        }
+        if !overlay_texts.is_empty() {
+            let mut dyn_txt = if let Some(dt) = self.dynamic_text.take() {
+                dt
+            } else {
+                DynamicTextRenderer::load_default_with_cjk(gpu, format, 22.0)
+                    .map_err(|e| format!("DynamicTextRenderer ui_tree: {e}"))?
+            };
+            let mut all_quads = Vec::new();
+            let style = RichTextRenderStyle::default();
+            for td in &overlay_texts {
+                let spans = parse_bbcode(&td.bbcode, ui_text_color, 180.0);
+                let tl = layout_rich_text(
+                    &spans,
+                    td.pos,
+                    td.max_w,
+                    td.line_h,
+                    self.elapsed_sec,
+                    |ch| dyn_txt.measure_char(ch),
+                );
+                all_quads.extend(dyn_txt.build_rich_quads(gpu, &tl, &style));
+            }
+            if !all_quads.is_empty() {
+                dyn_txt.set_ortho_camera(gpu, 0.0, vw, vh, 0.0);
+                dyn_txt.render(gpu, view, &all_quads);
+                drawn += all_quads.len();
+            }
+            self.dynamic_text = Some(dyn_txt);
         }
 
         Ok((delta, drawn))

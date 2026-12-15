@@ -2103,3 +2103,146 @@ pub fn on_sig_cmd(ctx str) str {
         assert_eq!(session.map.get_tile(0, 1, 1).map(|c| c.tile_id), Some(2));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_w2d21_batcher_stretch_chunk_stream_and_layered_bgm() {
+        let dir = std::env::temp_dir().join(format!("age_w2d21_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let rgba = vec![90u8; 32 * 32 * 4];
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "main", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "bg", "atlas": "main", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [
+                    {"x": 1, "y": 1, "tile_id": 1},
+                    {"x": 20, "y": 20, "tile_id": 1},
+                    {"x": 110, "y": 110, "tile_id": 1}
+                ]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut bgm_targets = BTreeMap::new();
+        bgm_targets.insert("explore".to_string(), 0.0f32);
+        bgm_targets.insert("combat".to_string(), 1.0f32);
+
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "w2d21_perf_and_bgm",
+                "tilemap": "map.json",
+                "base_viewport": [1280, 720],
+                "viewport": [1280, 720],
+                "stretch_mode": "canvas_items",
+                "stretch_aspect": "keep",
+                "chunk_stream": {
+                    "chunk_edge_tiles": 16,
+                    "load_radius_chunks": 1,
+                    "evict_radius_chunks": 2,
+                    "max_loads_per_frame": 4
+                },
+                "layered_bgm": [
+                    {"name": "explore", "sound_key": "bgm_exp", "initial_weight": 1.0},
+                    {"name": "combat", "sound_key": "bgm_cmb", "initial_weight": 0.0}
+                ],
+                "camera": {"left": 0.0, "top": 0.0, "width": 16.0, "height": 9.0},
+                "player": {"atlas": "main", "rect": [0, 0, 16, 16], "spawn": [24.0, 24.0], "size": [0.7, 0.9], "radius": 0.25, "speed": 40.0, "jump_impulse": 9.0},
+                "ui_tree": {
+                    "root": {
+                        "id": "modal",
+                        "anchor": "center",
+                        "min_size": [420.0, 180.0],
+                        "kind": { "type": "panel" },
+                        "children": [{
+                            "id": "lbl",
+                            "kind": { "type": "label", "text": "[color=#FFD166]W2D-21 Stretch+Batch[/color]" }
+                        }]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Window2dSession::load(&dir).unwrap();
+        let r1 = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::RunBatchBenchmark {
+                        sprite_count: 10_000,
+                        atlas_count: 3,
+                    },
+                    Game2dAction::SetBgmLayers {
+                        targets: bgm_targets,
+                        fade_sec: 1.0,
+                    },
+                    Game2dAction::StepBgm { dt: 0.1, steps: 10 },
+                    Game2dAction::SetViewport {
+                        width: 1600,
+                        height: 720,
+                    },
+                    Game2dAction::Move {
+                        dx: 1.0,
+                        dy: 1.0,
+                        steps: 10,
+                        dt: 0.1,
+                    },
+                    Game2dAction::Capture {
+                        label: "keep_1600".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(r1.batch_items_submitted, 10_000);
+        assert!(r1.batch_draw_calls <= 6);
+        assert!(r1.batch_savings_ratio >= 0.99);
+        assert!(r1.stretch_letterboxed);
+        assert_eq!(r1.stretch_render_rect, [160.0, 0.0, 1280.0, 720.0]);
+        assert!(r1.active_streamed_chunks >= 4);
+        assert!(r1.bgm_layer_weights["combat"] >= 0.99);
+        assert!(r1.bgm_layer_weights["explore"] <= 0.01);
+
+        let r2 = session
+            .run_script(
+                &gpu,
+                &[
+                    Game2dAction::SetStretchMode {
+                        mode: StretchMode2d::CanvasItems,
+                        aspect: StretchAspect2d::Expand,
+                    },
+                    Game2dAction::SetViewport {
+                        width: 800,
+                        height: 480,
+                    },
+                    Game2dAction::Capture {
+                        label: "expand_800".into(),
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert!(!r2.stretch_letterboxed);
+        assert_eq!(r2.stretch_render_rect, [0.0, 0.0, 800.0, 480.0]);
+        let _ = fs::remove_dir_all(&dir);
+    }

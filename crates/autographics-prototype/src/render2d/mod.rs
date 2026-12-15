@@ -6,7 +6,9 @@ pub mod anim2d;
 pub mod autobump;
 pub mod autotile;
 pub mod camera2d;
+pub mod canvas_batch;
 pub mod canvas_material2d;
+pub mod chunk_stream;
 pub mod compositor2d;
 pub mod gpu_particles2d;
 pub mod lighting2d;
@@ -33,10 +35,14 @@ pub use autobump::{
     autobump_rect, merge_solid_cells, AutoBumpConfig, AutoBumpMode, AutoBumpResult, BumpShape,
 };
 pub use autotile::{blob47_index, blob47_mask, cardinal_mask, dirty_neighborhood, solve_cell};
-pub use camera2d::Camera2d;
+pub use camera2d::{
+    compute_stretch_viewport, Camera2d, StretchAspect2d, StretchMode2d, StretchViewportResult,
+};
+pub use canvas_batch::{CanvasBatch2d, CanvasBatchKey, CanvasBatchStats, CanvasBatcher2d, CanvasItem2d};
 pub use canvas_material2d::{
     CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
 };
+pub use chunk_stream::{ChunkCoord, ChunkStreamConfig, ChunkStreamDelta, ChunkStreamer2d};
 pub use compositor2d::{
     sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig, CanvasGroup2dPass, CanvasLayer2d,
     MultiMesh2dInstance, MultiMesh2dPipeline, MAX_MULTIMESH_2D_INSTANCES,

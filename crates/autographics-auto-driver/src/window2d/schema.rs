@@ -368,6 +368,16 @@ pub struct Game2dProjectDoc {
     pub ui_tree: Option<agp::gameplay2d::UiTree2d>,
     #[serde(default)]
     pub ui_tree_file: Option<String>,
+    #[serde(default)]
+    pub stretch_mode: Option<StretchMode2d>,
+    #[serde(default)]
+    pub stretch_aspect: Option<StretchAspect2d>,
+    #[serde(default)]
+    pub base_viewport: Option<[u32; 2]>,
+    #[serde(default)]
+    pub chunk_stream: Option<ChunkStreamConfig>,
+    #[serde(default)]
+    pub layered_bgm: Vec<BgmLayerSpec>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -710,6 +720,22 @@ pub enum Game2dAction {
         width: u32,
         height: u32,
     },
+    SetStretchMode {
+        mode: StretchMode2d,
+        aspect: StretchAspect2d,
+    },
+    SetBgmLayers {
+        targets: BTreeMap<String, f32>,
+        fade_sec: f32,
+    },
+    StepBgm {
+        dt: f32,
+        steps: u32,
+    },
+    RunBatchBenchmark {
+        sprite_count: usize,
+        atlas_count: usize,
+    },
     Capture {
         label: String,
     },
@@ -836,4 +862,18 @@ pub struct Game2dReport {
     pub node_script_sfx_played: Vec<String>,
     #[serde(default)]
     pub node_script_banner: String,
+    #[serde(default)]
+    pub stretch_render_rect: [f32; 4],
+    #[serde(default)]
+    pub stretch_letterboxed: bool,
+    #[serde(default)]
+    pub batch_items_submitted: usize,
+    #[serde(default)]
+    pub batch_draw_calls: usize,
+    #[serde(default)]
+    pub batch_savings_ratio: f32,
+    #[serde(default)]
+    pub active_streamed_chunks: usize,
+    #[serde(default)]
+    pub bgm_layer_weights: BTreeMap<String, f32>,
 }

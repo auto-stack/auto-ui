@@ -9,7 +9,7 @@ pub(super) use std::path::{Path, PathBuf};
 pub(super) use agp::assets::{decode_png_bytes, AssetSource, DirAssetSource, ImageData, PckAssetSource};
 pub(super) use agp::audio::{
     measure_lpf_attenuation_db, measure_reverb_tail_rms, AudioBus, AudioEngine, AudioListener2d,
-    AudioStreamPlayer2d, BusEffectPreset, SpatialStreamHandle,
+    AudioStreamPlayer2d, BgmLayerSpec, BusEffectPreset, SpatialStreamHandle,
 };
 pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
@@ -32,7 +32,11 @@ pub(super) use agp::render2d::anim2d::{
 pub(super) use agp::render2d::autobump::{
     autobump_rect, merge_solid_cells, AutoBumpConfig, AutoBumpMode, BumpShape,
 };
-pub(super) use agp::render2d::camera2d::Camera2d;
+pub(super) use agp::render2d::camera2d::{
+    compute_stretch_viewport, Camera2d, StretchAspect2d, StretchMode2d,
+};
+pub(super) use agp::render2d::canvas_batch::{CanvasBatchStats, CanvasBatcher2d, CanvasItem2d};
+pub(super) use agp::render2d::chunk_stream::{ChunkStreamConfig, ChunkStreamer2d};
 pub(super) use agp::render2d::canvas_material2d::{
     CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
 };
@@ -250,6 +254,12 @@ pub struct Window2dSession {
     pub node_script_commands_executed: usize,
     pub node_script_sfx_played: Vec<String>,
     pub node_script_banner: String,
+    pub stretch_mode: StretchMode2d,
+    pub stretch_aspect: StretchAspect2d,
+    pub base_viewport: [u32; 2],
+    pub chunk_streamer: Option<ChunkStreamer2d>,
+    pub last_batch_stats: CanvasBatchStats,
+    pub(super) benchmark_stats_locked: bool,
 }
 
 impl Window2dSession {
@@ -675,6 +685,11 @@ impl Window2dSession {
             None => nav_map.as_ref().and_then(|m| m.first_region().cloned()),
         };
         let mut audio_engine = AudioEngine::new_mock(44100);
+        for spec in &doc.layered_bgm {
+            audio_engine
+                .layered_bgm
+                .add_layer(&spec.name, &spec.sound_key, spec.initial_weight);
+        }
         if let Some(preset_name) = &doc.dsp_bus_preset {
             let eff = match preset_name.as_str() {
                 "cave_reverb" => BusEffectPreset::CaveReverb,
@@ -729,6 +744,13 @@ impl Window2dSession {
             for binding in &cfg.node_scripts {
                 node_script_exports.insert(binding.node_name.clone(), binding.exports.clone());
             }
+        }
+        let stretch_mode = doc.stretch_mode.unwrap_or(StretchMode2d::Disabled);
+        let stretch_aspect = doc.stretch_aspect.unwrap_or(StretchAspect2d::Keep);
+        let base_viewport = doc.base_viewport.unwrap_or(viewport);
+        let mut chunk_streamer = doc.chunk_stream.map(ChunkStreamer2d::new);
+        if let Some(cs) = chunk_streamer.as_mut() {
+            let _ = cs.update(doc.player.spawn);
         }
         let mut session = Self {
             root: project_dir.to_path_buf(),
@@ -918,6 +940,12 @@ impl Window2dSession {
             node_script_commands_executed: 0,
             node_script_sfx_played: Vec::new(),
             node_script_banner: String::new(),
+            stretch_mode,
+            stretch_aspect,
+            base_viewport,
+            chunk_streamer,
+            last_batch_stats: CanvasBatchStats::default(),
+            benchmark_stats_locked: false,
         };
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
@@ -1197,6 +1225,9 @@ impl Window2dSession {
             drop.elev.step(dt, 0.0);
         }
         if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            if let Some(cs) = self.chunk_streamer.as_mut() {
+                let _ = cs.update(ppos);
+            }
             if self.camera_fx_enabled {
                 self.camera2d.follow(ppos, dt);
                 self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
