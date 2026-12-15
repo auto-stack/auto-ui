@@ -3,8 +3,11 @@
 //! and AutoUI/Iced HUD components.
 
 pub mod astar;
+pub mod cooking_buffs;
+pub mod festival;
 pub mod hud_ui;
 pub mod inventory;
+pub mod livestock;
 pub mod navmesh2d;
 pub mod richtext_i18n;
 pub mod ui_layout;
@@ -12,11 +15,19 @@ pub mod ui_menu;
 pub mod world_sim;
 
 pub use astar::AStarGrid2d;
+pub use cooking_buffs::{
+    ActiveBuff2d, ArtisanStation, ArtisanWorkshop, BuffKind2d, BuffTracker2d, CookedOutcome,
+    CookingBook, CookingRecipe,
+};
+pub use festival::{
+    FairCategory, FairDisplaySlot, FairJudgment, FairRank, FestivalBook, FestivalDef,
+};
 pub use hud_ui::{Game2dHudUi, HudAction};
 pub use inventory::{
     Container, CraftRecipe, CraftingBook, ItemDef, ItemQuality, ItemRegistry, ItemStack,
     MachineInstance, RecipeIngredient,
 };
+pub use livestock::{AnimalDef, AnimalInstance, AnimalSpecies, LivestockBook, PetResult};
 pub use navmesh2d::{
     NavPolygon2d, NavTri2d, NavigationLink2D, NavigationMap2d, NavigationObstacle2D,
     NavigationRegion2d, RvoAgent2d, RvoCrowd2d,

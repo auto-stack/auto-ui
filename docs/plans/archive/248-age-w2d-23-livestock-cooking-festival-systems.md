@@ -3,7 +3,7 @@
 > **Owner**: `auto-ui` (`crates/autographics-prototype/src/gameplay2d`)  
 > **Phase / Design**: Phase 5 P2 (`W2D-23`), governed by [age-2d-phase5-p2-stardew-complete-design.md](../design/autographics/age-2d-phase5-p2-stardew-complete-design.md)  
 > **Worktree**: `D:\autostack\auto-ui-w2d23` (`branch: plan-248-w2d23`)  
-> **Status**: `IN_PROGRESS`
+> **Status**: `COMPLETED`
 
 ---
 
@@ -20,7 +20,7 @@
 
 ## 2. Acceptance Checklist
 
-- [ ] `cargo test -p autographics-prototype --lib -- --test-threads=1` passes (`0 failed`, **0 warnings**).
-- [ ] `cargo test -p autographics-auto-driver --lib window2d -- --test-threads=1` & `--lib studio2d` pass (`0 failed`, 0 warnings in `window2d/*` / `studio2d/*`).
-- [ ] Plain `cargo build --release --bin age-2d-window --bin age-2d-studio` exits 0 & binaries synced.
-- [ ] Archived & merged `--no-ff` onto `master`, worktree cleaned up.
+- [x] `cargo test -p autographics-prototype --lib -- --test-threads=1` passes (`188 passed; 0 failed`, **0 warnings**).
+- [x] `cargo test -p autographics-auto-driver --lib window2d -- --test-threads=1` (`19 passed; 0 failed`) & `--lib studio2d` (`17 passed; 0 failed`) pass (0 warnings in `window2d/*` / `studio2d/*`).
+- [x] Plain `cargo build --release --bin age-2d-window --bin age-2d-studio` exits 0 & binaries synced.
+- [x] Archived & merged `--no-ff` onto `master`, worktree cleaned up.
