@@ -76,6 +76,10 @@ pub enum MenuScreenKind {
     Crafting,
     QuestLog,
     Fishing,
+    Cooking,
+    FestivalFair,
+    WorldMap,
+    PastureBoard,
 }
 
 impl Default for MenuScreenKind {
