@@ -3,6 +3,7 @@
 //! and AutoUI/Iced HUD components.
 
 pub mod astar;
+pub mod combat2d;
 pub mod cooking_buffs;
 pub mod festival;
 pub mod hud_ui;
@@ -15,6 +16,12 @@ pub mod ui_menu;
 pub mod world_sim;
 
 pub use astar::AStarGrid2d;
+pub use combat2d::{
+    aabb_overlap, combat_box_world_aabb, step_enemy_combat_ai, ActionCombatController,
+    ActionMoveDef, Afterimage2d, CombatBox2d, CombatBoxKind, CombatTimeController, DamageRequest,
+    DamageResult, EnemyAiState, EnemyCombatProfile, SlashArc2d, StatBlock2d, StatusEffectInstance,
+    StatusEffectKind, Telegraph2d, TelegraphShape, resolve_damage,
+};
 pub use cooking_buffs::{
     ActiveBuff2d, ArtisanStation, ArtisanWorkshop, BuffKind2d, BuffTracker2d, CookedOutcome,
     CookingBook, CookingRecipe,

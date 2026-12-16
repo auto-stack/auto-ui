@@ -273,6 +273,28 @@ impl Window2dSession {
                 }
             }
         }
+        for aft in &self.afterimages {
+            if let Some(&dims) = atlas_sizes.get(&aft.atlas) {
+                if let Ok(uv) = frame_uv(aft.rect, dims[0], dims[1], false) {
+                    let fade = (1.0 - aft.age / aft.max_age.max(1e-3)).clamp(0.0, 1.0);
+                    unified_ysort.push((
+                        0,
+                        aft.world_pos[1] - 0.05,
+                        SpriteFxCmd {
+                            center: aft.world_pos,
+                            size: aft.size,
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: [aft.color[0], aft.color[1], aft.color[2], aft.color[3] * fade],
+                            texture: aft.atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        },
+                    ));
+                }
+            }
+        }
         for e in &self.enemies {
             if !e.alive || e.doc.zone != self.current_map || e.doc.floor != self.mine_floor {
                 continue;
@@ -1216,6 +1238,66 @@ impl Window2dSession {
                     });
                 }
             }
+            if (e.doc.combat_profile.is_some() || e.ai_state == EnemyAiState::Staggered)
+                && e.stats.poise_max > 0.0
+            {
+                let pfrac = (e.poise / e.stats.poise_max).clamp(0.0, 1.0);
+                let bw = 1.05f32;
+                let bx = e.pos[0] - bw * 0.5;
+                let py = e.pos[1] - e.doc.size[1] - 0.03;
+                draw_polys.push(Polygon2d {
+                    points: vec![[bx, py], [bx + bw * pfrac.max(0.08), py], [bx + bw * pfrac.max(0.08), py + 0.07], [bx, py + 0.07]],
+                    fill_color: if e.ai_state == EnemyAiState::Staggered {
+                        [1.0, 0.86, 0.22, 0.96]
+                    } else {
+                        [0.35, 0.84, 1.0, 0.88]
+                    },
+                    outline_width: 0.0,
+                    outline_color: [0.0; 4],
+                });
+            }
+        }
+        for arc in &self.slash_arcs {
+            let fade = (1.0 - arc.age / arc.max_age.max(1e-3)).clamp(0.0, 1.0);
+            let pts = arc.to_polygon_points(8);
+            if pts.len() >= 3 {
+                draw_polys.push(Polygon2d {
+                    points: pts,
+                    fill_color: [arc.color[0], arc.color[1], arc.color[2], arc.color[3] * fade],
+                    outline_width: 0.03,
+                    outline_color: [1.0, 0.95, 0.82, 0.85 * fade],
+                });
+            }
+        }
+        for tele in &self.telegraphs {
+            let progress = (tele.age / tele.duration.max(1e-3)).clamp(0.05, 1.0);
+            let outer_r = match tele.shape {
+                TelegraphShape::Circle { radius } => radius,
+                TelegraphShape::Rect { size } => size[0].max(size[1]) * 0.5,
+                TelegraphShape::Cone { radius, .. } => radius,
+            };
+            let inner_r = outer_r * progress;
+            let segs = 20usize;
+            let mut outer_pts = Vec::with_capacity(segs);
+            let mut inner_pts = Vec::with_capacity(segs);
+            for i in 0..segs {
+                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                outer_pts.push([tele.origin[0] + a.cos() * outer_r, tele.origin[1] + a.sin() * outer_r]);
+                inner_pts.push([tele.origin[0] + a.cos() * inner_r, tele.origin[1] + a.sin() * inner_r]);
+            }
+            draw_polys.push(Polygon2d {
+                points: inner_pts,
+                fill_color: [1.0, 0.22, 0.18, 0.34],
+                outline_width: 0.0,
+                outline_color: [0.0; 4],
+            });
+            draw_lines.push(Line2d {
+                points: outer_pts,
+                width: 0.06,
+                color_start: [1.0, 0.30, 0.24, 0.92],
+                color_end: [1.0, 0.30, 0.24, 0.92],
+                closed: true,
+            });
         }
         if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
             let vp = if let Some(p) = self.vector_pipeline.take() {

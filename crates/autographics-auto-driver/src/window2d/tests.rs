@@ -3734,3 +3734,174 @@ fn on_ready(ctx str) str {
     assert!(rep.vector_primitives_drawn >= 1, "expected cast_sun_shadow polygon");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_p11_action_combat_combo_parry_hitstop_telegraph_and_status() {
+    let dir = std::env::temp_dir().join(format!("age_w2d_p11_combat_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let mut atlas_rgba = vec![0u8; 32 * 32 * 4];
+    for py in 0..32u32 {
+        for px in 0..32u32 {
+            let idx = ((py * 32 + px) * 4) as usize;
+            let is_boss = px >= 16;
+            atlas_rgba[idx] = if is_boss { 210 } else { 80 };
+            atlas_rgba[idx + 1] = if is_boss { 60 } else { 190 };
+            atlas_rgba[idx + 2] = if is_boss { 75 } else { 220 };
+            atlas_rgba[idx + 3] = 255;
+        }
+    }
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..6 {
+        for x in 0..10 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("scripts/combat.at"),
+        r#"
+fn on_ui_action(ctx str) str {
+    if ctx.contains("event=ui_action:attack;") {
+        return "combat_action|slash_1"
+    }
+    if ctx.contains("event=ui_action:dash;") {
+        return "combat_dash|1.5|0.0|0.25"
+    }
+    if ctx.contains("event=ui_action:parry_test;") {
+        return "combat_telegraph|boss_slam|4.2|3.0|1.8|0.8;combat_guard|0.4|0.2;combat_enemy_strike|oni_boss;combat_status|oni_boss|burn|2|4.0"
+    }
+    return ""
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P11 Action Combat",
+            "tilemap": "map.json",
+            "viewport": [640, 360],
+            "extra_atlases": {"a": "atlas.png"},
+            "player_stats": {"max_hp": 120, "attack": 24, "defense": 5, "crit_rate": 1.0, "crit_mult": 1.8, "armor_pen": 0.25, "poise_max": 50.0, "element_res": 0.0},
+            "combat_moves": {
+                "slash_1": {
+                    "id": "slash_1",
+                    "duration_sec": 0.28,
+                    "active_window": [0.0, 0.20],
+                    "cancel_window": [0.10, 0.28],
+                    "next_combos": {"slash_1": "slash_2"},
+                    "lunge_vel": [0.4, 0.0],
+                    "hitboxes": [{
+                        "id": "hb1",
+                        "kind": "hitbox",
+                        "offset": [0.9, 0.0],
+                        "size": [1.8, 1.6],
+                        "start_frame": 0,
+                        "end_frame": 8,
+                        "damage": 20,
+                        "knockback": 0.2,
+                        "hitstop_sec": 0.06,
+                        "posture_damage": 25.0
+                    }]
+                },
+                "slash_2": {
+                    "id": "slash_2",
+                    "duration_sec": 0.30,
+                    "active_window": [0.0, 0.20],
+                    "cancel_window": [0.15, 0.30],
+                    "lunge_vel": [0.4, 0.0],
+                    "hitboxes": [{
+                        "id": "hb2",
+                        "kind": "hitbox",
+                        "offset": [0.9, 0.0],
+                        "size": [2.0, 1.8],
+                        "start_frame": 0,
+                        "end_frame": 8,
+                        "damage": 30,
+                        "knockback": 0.2,
+                        "hitstop_sec": 0.08,
+                        "posture_damage": 35.0
+                    }]
+                }
+            },
+            "enemies": [{
+                "id": "oni_boss",
+                "name": "Oni",
+                "zone": "main",
+                "pos": [4.2, 3.0],
+                "atlas": "a",
+                "rect": [16, 0, 16, 16],
+                "size": [1.4, 1.4],
+                "max_hp": 300,
+                "speed": 1.0,
+                "aggro_radius": 6.0,
+                "combat_profile": {"windup_sec": 0.6, "recover_sec": 0.5, "stagger_sec": 1.6, "attack_range": 2.0, "attack_damage": 18, "telegraph_radius": 1.8}
+            }],
+            "player": {"spawn": [3.0, 3.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "CombatCtrl",
+                    "script": "scripts/combat.at",
+                    "on_ui_action": "on_ui_action"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::DispatchUiAction { action: "attack".into() },
+                Game2dAction::Step { steps: 3, dt: 0.03 },
+                Game2dAction::DispatchUiAction { action: "attack".into() },
+                Game2dAction::Step { steps: 6, dt: 0.03 },
+                Game2dAction::DispatchUiAction { action: "dash".into() },
+                Game2dAction::DispatchUiAction { action: "parry_test".into() },
+                Game2dAction::Capture { label: "p11_combat".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.max_combo_count >= 2, "expected buffered combo >= 2, got {}", rep.max_combo_count);
+    assert!(rep.crit_hits >= 1, "expected crit hits >= 1");
+    assert!(rep.hitstop_triggers >= 2, "expected hitstop triggers >= 2");
+    assert!(rep.parry_count >= 1, "expected parry_count >= 1");
+    assert!(rep.active_time_scale < 0.9, "expected slow-mo active after parry, got {}", rep.active_time_scale);
+    assert!(rep.staggered_enemies >= 1, "expected staggered enemy after parry");
+    assert!(rep.afterimages_spawned >= 3, "expected dash afterimages >= 3");
+    assert!(rep.slash_arcs_spawned >= 2, "expected slash arcs >= 2");
+    assert!(rep.telegraphs_shown >= 1, "expected telegraphs >= 1");
+    assert!(rep.active_statuses.iter().any(|s| s.contains("Burn")), "expected Burn status, got {:?}", rep.active_statuses);
+    let _ = fs::remove_dir_all(&dir);
+}

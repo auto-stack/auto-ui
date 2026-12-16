@@ -742,6 +742,63 @@ impl Studio2dWorkbench {
             });
         }
 
+        if !session.combat_boxes.is_empty() || !session.sprite_editor.doc.sockets.is_empty() {
+            let origin = session.map_editor.spawn;
+            for boxes in session.combat_boxes.values() {
+                for b in boxes {
+                    let cx = origin[0] + b.offset[0];
+                    let cy = origin[1] + b.offset[1];
+                    let hw = b.size[0].abs() * 0.5;
+                    let hh = b.size[1].abs() * 0.5;
+                    let (fill, out) = match b.kind {
+                        agp::gameplay2d::CombatBoxKind::Hitbox => (
+                            [0.96, 0.24, 0.22, 0.38],
+                            [1.0, 0.36, 0.32, 0.96],
+                        ),
+                        agp::gameplay2d::CombatBoxKind::Hurtbox => (
+                            [0.24, 0.88, 0.42, 0.34],
+                            [0.36, 0.98, 0.52, 0.96],
+                        ),
+                        agp::gameplay2d::CombatBoxKind::Guardbox => (
+                            [0.25, 0.86, 0.98, 0.36],
+                            [0.45, 0.94, 1.0, 0.96],
+                        ),
+                    };
+                    polys.push(Polygon2d {
+                        points: vec![
+                            [cx - hw, cy - hh],
+                            [cx + hw, cy - hh],
+                            [cx + hw, cy + hh],
+                            [cx - hw, cy + hh],
+                        ],
+                        fill_color: fill,
+                        outline_color: out,
+                        outline_width: 0.04,
+                    });
+                }
+            }
+            for offset in session.sprite_editor.doc.sockets.values() {
+                let sx = origin[0] + offset[0];
+                let sy = origin[1] + offset[1];
+                let d = 0.22;
+                let gold = [1.0, 0.86, 0.22, 0.98];
+                lines.push(Line2d {
+                    points: vec![[sx - d, sy], [sx + d, sy]],
+                    width: 0.05,
+                    color_start: gold,
+                    color_end: gold,
+                    closed: false,
+                });
+                lines.push(Line2d {
+                    points: vec![[sx, sy - d], [sx, sy + d]],
+                    width: 0.05,
+                    color_start: gold,
+                    color_end: gold,
+                    closed: false,
+                });
+            }
+        }
+
         if let Some(vp) = &self.vector_pipeline {
             let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
             vp.render(gpu, canvas_view, cam_rect, &lines, &polys, &[]);

@@ -77,6 +77,10 @@ pub enum StudioUiMsg {
     CycleAtmosphereLut,
     AdjustAudioBus { bus: String, delta: f32 },
     SaveFoliageJson,
+    AddHitbox,
+    AddHurtbox,
+    AddSocket,
+    SaveCombatBoxesJson,
 }
 
 /// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -138,6 +142,10 @@ pub struct Studio2dUi {
     pub atmosphere_lut: String,
     pub atmosphere_fog: f32,
     pub audio_mixer_buses: BTreeMap<String, f32>,
+    pub combat_hitbox_count: usize,
+    pub combat_hurtbox_count: usize,
+    pub combat_guardbox_count: usize,
+    pub sprite_socket_names: Vec<String>,
 }
 
 impl Default for Studio2dUi {
@@ -205,6 +213,10 @@ impl Default for Studio2dUi {
                 ("ambience".into(), 0.7),
                 ("voice".into(), 1.0),
             ]),
+            combat_hitbox_count: 0,
+            combat_hurtbox_count: 0,
+            combat_guardbox_count: 0,
+            sprite_socket_names: Vec::new(),
         }
     }
 }
@@ -219,7 +231,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 6.0 · {}", self.project_title))
+            text(format!("AGE Studio 6.5 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -256,6 +268,10 @@ impl SurfaceUi for Studio2dUi {
             button(text("Scatter").size(11)).on_press(StudioUiMsg::ScatterFoliage),
             button(text("SaveFol").size(11)).on_press(StudioUiMsg::SaveFoliageJson),
             button(text("LUT").size(11)).on_press(StudioUiMsg::CycleAtmosphereLut),
+            button(text("+Hit").size(11)).on_press(StudioUiMsg::AddHitbox),
+            button(text("+Hurt").size(11)).on_press(StudioUiMsg::AddHurtbox),
+            button(text("+Sock").size(11)).on_press(StudioUiMsg::AddSocket),
+            button(text("SaveBox").size(11)).on_press(StudioUiMsg::SaveCombatBoxesJson),
             button(text("Zoom-").size(11)).on_press(StudioUiMsg::ZoomStep(-0.2)),
             button(text("Zoom+").size(11)).on_press(StudioUiMsg::ZoomStep(0.2)),
         ]
@@ -453,6 +469,22 @@ impl SurfaceUi for Studio2dUi {
                 .into(),
             );
         }
+        right_items.push(text("COMBAT & SOCKETS 6.5").size(12).color(accent).into());
+        right_items.push(
+            text(format!(
+                "Hit:{} Hurt:{} Guard:{}",
+                self.combat_hitbox_count, self.combat_hurtbox_count, self.combat_guardbox_count
+            ))
+            .size(11)
+            .color(ok_col)
+            .into(),
+        );
+        right_items.push(
+            text(format!("Sockets: {}", self.sprite_socket_names.len()))
+                .size(10)
+                .color(muted)
+                .into(),
+        );
 
         let right_dock = container(column(right_items).spacing(4).padding(8))
             .width(Length::Fixed(self.dock_right_w))

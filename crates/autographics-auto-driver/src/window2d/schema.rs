@@ -336,6 +336,10 @@ pub struct Enemy2dDoc {
     pub loot_gold: u64,
     #[serde(default = "default_one_u32_p7")]
     pub floor: u32,
+    #[serde(default)]
+    pub combat_profile: Option<EnemyCombatProfile>,
+    #[serde(default)]
+    pub stats: Option<StatBlock2d>,
 }
 
 fn default_enemy_hp() -> i32 {
@@ -634,6 +638,10 @@ pub struct Game2dProjectDoc {
     pub surface_audio: BTreeMap<String, String>,
     #[serde(default = "default_sun_shadow_dir")]
     pub sun_shadow_dir: [f32; 2],
+    #[serde(default)]
+    pub combat_moves: BTreeMap<String, ActionMoveDef>,
+    #[serde(default)]
+    pub player_stats: Option<StatBlock2d>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1292,4 +1300,28 @@ pub struct Game2dReport {
     pub randomized_sfx_played: usize,
     #[serde(default)]
     pub surface_sfx_played: usize,
+    #[serde(default)]
+    pub hitstop_triggers: usize,
+    #[serde(default)]
+    pub active_time_scale: f32,
+    #[serde(default)]
+    pub combo_count: usize,
+    #[serde(default)]
+    pub max_combo_count: usize,
+    #[serde(default)]
+    pub parry_count: usize,
+    #[serde(default)]
+    pub perfect_dodges: usize,
+    #[serde(default)]
+    pub crit_hits: usize,
+    #[serde(default)]
+    pub telegraphs_shown: usize,
+    #[serde(default)]
+    pub afterimages_spawned: usize,
+    #[serde(default)]
+    pub slash_arcs_spawned: usize,
+    #[serde(default)]
+    pub active_statuses: Vec<String>,
+    #[serde(default)]
+    pub staggered_enemies: usize,
 }
