@@ -2032,8 +2032,9 @@ impl Window2dSession {
 
     pub fn spawn_floating_text(&mut self, text: impl Into<String>, color: [f32; 4]) {
         let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let y_stagger = 0.42 * (self.floating_texts.len().min(3) as f32);
         self.floating_texts.push(FloatingText2d {
-            pos: [ppos[0], ppos[1] - 1.15],
+            pos: [ppos[0], ppos[1] - 1.15 - y_stagger],
             text: text.into(),
             color,
             age: 0.0,

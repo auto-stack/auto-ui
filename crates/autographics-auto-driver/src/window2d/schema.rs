@@ -235,6 +235,8 @@ pub struct Zone2dDoc {
     pub camera_zoom: Option<f32>,
     #[serde(default)]
     pub warps: Vec<WarpPortal>,
+    #[serde(default)]
+    pub indoor: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

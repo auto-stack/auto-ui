@@ -1081,7 +1081,11 @@ impl Window2dSession {
                 closed: true,
             });
         }
-        if matches!(self.clock.weather, Weather::Rain | Weather::Snow) {
+        let is_indoor = self
+            .zone_docs
+            .get(&self.current_map)
+            .is_some_and(|z| z.indoor);
+        if !is_indoor && matches!(self.clock.weather, Weather::Rain | Weather::Snow) {
             let is_rain = self.clock.weather == Weather::Rain;
             let count = if is_rain { 48 } else { 32 };
             for i in 0..count {
@@ -1501,7 +1505,8 @@ impl Window2dSession {
             let mut all_quads = Vec::new();
             let style = RichTextRenderStyle::default();
             for td in &overlay_texts {
-                let spans = parse_bbcode(&td.bbcode, ui_text_color, 180.0);
+                let expanded = self.expand_ui_template(&td.bbcode);
+                let spans = parse_bbcode(&expanded, ui_text_color, 180.0);
                 let tl = layout_rich_text(
                     &spans,
                     td.pos,
