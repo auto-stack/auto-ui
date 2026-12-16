@@ -13,6 +13,7 @@ use agp::gameplay2d::{
 };
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
+use agp::render2d::compositor2d::{scatter_foliage_grid, MultiMesh2dInstance};
 use agp::render2d::tilemap_v2::{
     DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2, TileMapV2Camera, TileMapV2Renderer,
 };
@@ -447,6 +448,25 @@ pub enum Studio2dAction {
         #[serde(default)]
         offset: [f32; 2],
     },
+    ScatterFoliage {
+        min: [f32; 2],
+        max: [f32; 2],
+        count: usize,
+        #[serde(default)]
+        seed: u64,
+    },
+    SetAtmospherePreview {
+        lut: String,
+        fog_density: f32,
+    },
+    SetAudioBusVolume {
+        bus: String,
+        volume: f32,
+    },
+    SaveFoliageJson {
+        #[serde(default)]
+        rel_path: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -591,6 +611,14 @@ pub struct Studio2dReport {
     pub hidden_layer_count: usize,
     #[serde(default)]
     pub prefab_count: usize,
+    #[serde(default)]
+    pub foliage_instance_count: usize,
+    #[serde(default)]
+    pub atmosphere_lut: String,
+    #[serde(default)]
+    pub atmosphere_fog: f32,
+    #[serde(default)]
+    pub audio_mixer_buses: BTreeMap<String, f32>,
 }
 
 pub struct Studio2dSession {
@@ -622,6 +650,10 @@ pub struct Studio2dSession {
     pub script_diagnostics: Vec<StudioScriptDiag>,
     pub reload_count: usize,
     pub prefab_count: usize,
+    pub foliage_instances: Vec<MultiMesh2dInstance>,
+    pub atmosphere_lut: String,
+    pub atmosphere_fog: f32,
+    pub audio_mixer_buses: BTreeMap<String, f32>,
 }
 
 impl Studio2dSession {
@@ -665,6 +697,16 @@ impl Studio2dSession {
             script_diagnostics: Vec::new(),
             reload_count: 0,
             prefab_count: 0,
+            foliage_instances: Vec::new(),
+            atmosphere_lut: "None".into(),
+            atmosphere_fog: 0.0,
+            audio_mixer_buses: BTreeMap::from([
+                ("master".into(), 1.0),
+                ("bgm".into(), 0.8),
+                ("sfx".into(), 1.0),
+                ("ambience".into(), 0.7),
+                ("voice".into(), 1.0),
+            ]),
         })
     }
 
@@ -779,6 +821,10 @@ impl Studio2dSession {
             .map(|l| (l.name.clone(), l.visible))
             .collect();
         self.ui.prefab_count = self.prefab_count;
+        self.ui.foliage_instance_count = self.foliage_instances.len();
+        self.ui.atmosphere_lut = self.atmosphere_lut.clone();
+        self.ui.atmosphere_fog = self.atmosphere_fog;
+        self.ui.audio_mixer_buses = self.audio_mixer_buses.clone();
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -1148,10 +1194,85 @@ impl Studio2dSession {
                     .unwrap_or(true);
                 let _ = self.set_layer_visible(layer_idx, !cur);
             }
+            StudioUiMsg::ScatterFoliage => {
+                let added = scatter_foliage_grid([1.0, 1.0], [9.0, 5.0], 120, 42, 0.14);
+                self.foliage_instances.extend(added);
+                self.ui.status_line = format!("Scattered {} foliage instances", self.foliage_instances.len());
+            }
+            StudioUiMsg::CycleAtmosphereLut => {
+                let next = match self.atmosphere_lut.as_str() {
+                    "None" => ("WarmGolden", 0.12),
+                    "WarmGolden" => ("MistyJade", 0.20),
+                    "MistyJade" => ("TwilightCinema", 0.25),
+                    "TwilightCinema" => ("VintagePixel", 0.08),
+                    _ => ("None", 0.0),
+                };
+                self.atmosphere_lut = next.0.into();
+                self.atmosphere_fog = next.1;
+                self.ui.status_line = format!("Atmosphere: {} (fog {:.2})", next.0, next.1);
+            }
+            StudioUiMsg::AdjustAudioBus { bus, delta } => {
+                let cur = self.audio_mixer_buses.get(&bus).copied().unwrap_or(1.0);
+                let nv = (cur + delta).clamp(0.0, 1.5);
+                self.audio_mixer_buses.insert(bus, nv);
+                self.ui.status_line = format!("Audio bus updated to {nv:.2}");
+            }
+            StudioUiMsg::SaveFoliageJson => {
+                let p = self.save_foliage_json(None)?;
+                self.ui.status_line = format!("Saved foliage to {p}");
+            }
             _ => {}
         }
         self.sync_ui();
         Ok(())
+    }
+
+    pub fn save_foliage_json(&self, rel_path: Option<&str>) -> Result<String, String> {
+        let rel = rel_path.unwrap_or("foliage.json");
+        let target = resolve_safe_relative(&self.work_dir, rel)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("foliage mkdir: {e}"))?;
+        }
+        let bytes = serde_json::to_vec_pretty(&self.foliage_instances)
+            .map_err(|e| format!("foliage json: {e}"))?;
+        fs::write(&target, bytes).map_err(|e| format!("foliage write: {e}"))?;
+
+        let proj_path = self.work_dir.join("project.json");
+        if proj_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&proj_path) {
+                if let Ok(mut doc_val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(obj) = doc_val.as_object_mut() {
+                        if let Ok(inst_val) = serde_json::to_value(&self.foliage_instances) {
+                            obj.insert("multimesh_instances".into(), inst_val);
+                        }
+                        if self.atmosphere_lut != "None" || self.atmosphere_fog > 0.001 {
+                            let lut_snake = match self.atmosphere_lut.to_ascii_lowercase().as_str() {
+                                "warm_golden" | "warmgolden" | "warm" => "warm_golden",
+                                "misty_jade" | "mistyjade" | "misty" => "misty_jade",
+                                "twilight_cinema" | "twilightcinema" | "twilight" => "twilight_cinema",
+                                "vintage_pixel" | "vintagepixel" | "vintage" => "vintage_pixel",
+                                _ => "none",
+                            };
+                            let pfx = obj
+                                .entry("postfx")
+                                .or_insert_with(|| serde_json::json!({"enabled": true}));
+                            if let Some(po) = pfx.as_object_mut() {
+                                po.insert("enabled".into(), serde_json::Value::Bool(true));
+                                po.insert("lut_preset".into(), serde_json::Value::String(lut_snake.into()));
+                                po.insert(
+                                    "fog_density".into(),
+                                    serde_json::json!(self.atmosphere_fog.clamp(0.0, 1.0)),
+                                );
+                            }
+                        }
+                        if let Ok(updated) = serde_json::to_vec_pretty(&doc_val) {
+                            let _ = fs::write(&proj_path, updated);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(rel.to_string())
     }
 
     pub fn scan_assets(&mut self) {
@@ -2412,6 +2533,27 @@ impl Studio2dSession {
                 } => {
                     self.instantiate_prefab(rel_path, instance_name, *offset)?;
                 }
+                Studio2dAction::ScatterFoliage {
+                    min,
+                    max,
+                    count,
+                    seed,
+                } => {
+                    let added = scatter_foliage_grid(*min, *max, *count, *seed, 0.14);
+                    self.foliage_instances.extend(added);
+                }
+                Studio2dAction::SetAtmospherePreview { lut, fog_density } => {
+                    self.atmosphere_lut = lut.clone();
+                    self.atmosphere_fog = fog_density.clamp(0.0, 1.0);
+                }
+                Studio2dAction::SetAudioBusVolume { bus, volume } => {
+                    let key = bus.trim().to_ascii_lowercase();
+                    self.audio_mixer_buses.insert(key, volume.clamp(0.0, 1.5));
+                }
+                Studio2dAction::SaveFoliageJson { rel_path } => {
+                    let saved = self.save_foliage_json(rel_path.as_deref())?;
+                    saved_files.push(saved);
+                }
             }
         }
 
@@ -2476,6 +2618,10 @@ impl Studio2dSession {
                 .filter(|l| !l.visible)
                 .count(),
             prefab_count: self.prefab_count,
+            foliage_instance_count: self.foliage_instances.len(),
+            atmosphere_lut: self.atmosphere_lut.clone(),
+            atmosphere_fog: self.atmosphere_fog,
+            audio_mixer_buses: self.audio_mixer_buses.clone(),
         })
     }
 }

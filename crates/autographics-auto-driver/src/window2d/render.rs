@@ -74,21 +74,38 @@ impl Window2dSession {
             self.cam.height,
         ];
 
+        let ppos_opt = self.active_player_pos();
+        self.occluded_props_count = if let Some(ppos) = ppos_opt {
+            self.props
+                .iter()
+                .filter(|pr| self.is_prop_occluding_player(pr, ppos))
+                .count()
+        } else {
+            0
+        };
+
         let mut fx_cmds: Vec<SpriteFxCmd> = Vec::new();
         for layer in &self.parallax_layers {
-            fx_cmds.extend(layer.build_cmds(cam_rect, &atlas_sizes_hm)?);
+            if !layer.foreground {
+                fx_cmds.extend(layer.build_cmds_at(cam_rect, self.elapsed_sec, &atlas_sizes_hm)?);
+            }
         }
         for prop in &self.props {
             if Self::has_fx_prop(prop) {
                 if let Some(&dims) = atlas_sizes.get(&prop.atlas) {
                     let uv = frame_uv(prop.rect, dims[0], dims[1], false)?;
+                    let alpha = if ppos_opt.is_some_and(|p| self.is_prop_occluding_player(prop, p)) {
+                        0.38
+                    } else {
+                        1.0
+                    };
                     fx_cmds.push(SpriteFxCmd {
                         center: prop.world_pos,
                         size: prop.size,
                         pivot: prop.pivot,
                         rotation: prop.rotation,
                         uv,
-                        color: [1.0; 4],
+                        color: [1.0, 1.0, 1.0, alpha],
                         texture: prop.atlas.clone(),
                         blend_mode: prop.blend_mode,
                         effect: prop.effect.unwrap_or(SpriteEffect::None),
@@ -386,7 +403,7 @@ impl Window2dSession {
             drawn += fx_cmds.len();
         }
 
-        // MultiMesh2d instanced foliage / props in 1 draw call
+        // MultiMesh2d instanced foliage / props in 1 draw call (with frustum cull + player trampling)
         if !self.multimesh_instances.is_empty() {
             let mm = if let Some(p) = self.multimesh_pipeline.take() {
                 p
@@ -394,9 +411,12 @@ impl Window2dSession {
                 MultiMesh2dPipeline::new(gpu, format)
                     .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?
             };
-            let tex_key = renderer.atlas_sizes().keys().next().map(String::as_str);
+            let tramplers: Vec<[f32; 4]> = self
+                .active_player_pos()
+                .map(|p| vec![[p[0], p[1], 1.15, 0.42]])
+                .unwrap_or_default();
             let mm_drawn = mm
-                .render(
+                .render_interactive(
                     gpu,
                     world_view,
                     cam_rect,
@@ -405,14 +425,17 @@ impl Window2dSession {
                     self.multimesh_wind[1].max(0.1),
                     &self.multimesh_instances,
                     Some(renderer.store()),
-                    tex_key,
+                    self.multimesh_atlas.as_deref(),
+                    &tramplers,
                 )
-                .map_err(|e| format!("MultiMesh2dPipeline::render: {e}"))?;
+                .map_err(|e| format!("MultiMesh2dPipeline::render_interactive: {e}"))?;
             self.multimesh_drawn = mm_drawn;
+            self.foliage_culled_drawn = mm_drawn;
             self.multimesh_pipeline = Some(mm);
             drawn += mm_drawn;
         } else {
             self.multimesh_drawn = 0;
+            self.foliage_culled_drawn = 0;
         }
 
         // CanvasGroup2d flattened subtree pass (uniform alpha without overlap seams)
@@ -491,8 +514,17 @@ impl Window2dSession {
             } else {
                 None
             };
-            let mut combined_lights = self.lights.clone();
-            combined_lights.extend(self.dynamic_lights.values().cloned());
+            let combined_lights: Vec<PointLight2d> = self
+                .lights
+                .iter()
+                .chain(self.dynamic_lights.values())
+                .filter(|l| l.z_min <= 0 && l.z_max >= 0)
+                .cloned()
+                .map(|mut l| {
+                    l.intensity = l.effective_intensity(self.elapsed_sec);
+                    l
+                })
+                .collect();
             let r = lp.apply_full(
                 gpu,
                 world_view,
@@ -778,6 +810,25 @@ impl Window2dSession {
         };
         let mut draw_polys = self.polygons.clone();
         let mut draw_lines = self.lines.clone();
+        for prop in &self.props {
+            if prop.cast_sun_shadow {
+                let hw = prop.size[0] * 0.42;
+                let by = prop.foot_y;
+                let sh_x = self.sun_shadow_dir[0] * prop.size[1];
+                let sh_y = self.sun_shadow_dir[1] * prop.size[1];
+                draw_polys.push(Polygon2d {
+                    points: vec![
+                        [prop.world_pos[0] - hw, by],
+                        [prop.world_pos[0] + hw, by],
+                        [prop.world_pos[0] + hw + sh_x, by + sh_y],
+                        [prop.world_pos[0] - hw + sh_x, by + sh_y],
+                    ],
+                    fill_color: [0.06, 0.08, 0.14, 0.32],
+                    outline_width: 0.0,
+                    outline_color: [0.0; 4],
+                });
+            }
+        }
         if self.platformer_body.is_some()
             || !self.solid_boxes.is_empty()
             || !self.one_way_platforms.is_empty()
@@ -1202,7 +1253,39 @@ impl Window2dSession {
             sys.render(gpu, world_view, cam_rect);
         }
 
-        // Final PostFX composite (WaterReflection + Bloom + Vignette + Grading)
+        // Foreground parallax layers (e.g. drifting mist / clouds / light veil) after world/lighting
+        if self.parallax_layers.iter().any(|l| l.foreground) {
+            let mut fg_cmds: Vec<SpriteFxCmd> = Vec::new();
+            for layer in &self.parallax_layers {
+                if layer.foreground {
+                    fg_cmds.extend(layer.build_cmds_at(cam_rect, self.elapsed_sec, &atlas_sizes_hm)?);
+                }
+            }
+            if !fg_cmds.is_empty() {
+                if let Some(store) = self.renderer.as_ref().map(|r| r.store()) {
+                    let fx = if let Some(p) = self.fx_pipeline.take() {
+                        p
+                    } else {
+                        SpriteFxPipeline::new(gpu, format)
+                            .map_err(|e| format!("SpriteFxPipeline: {e}"))?
+                    };
+                    fx.set_ortho_camera_with(
+                        gpu.queue(),
+                        self.cam.left,
+                        self.cam.left + self.cam.width,
+                        self.cam.top + self.cam.height,
+                        self.cam.top,
+                        self.elapsed_sec,
+                    );
+                    let r = fx.render_with(gpu.device(), gpu.queue(), world_view, &fg_cmds, store);
+                    self.fx_pipeline = Some(fx);
+                    r.map_err(|e| format!("fg parallax render_with: {e}"))?;
+                    drawn += fg_cmds.len();
+                }
+            }
+        }
+
+        // Final PostFX composite (WaterReflection + Ripples + Bloom + Fog + Vignette + Grading)
         if need_scene_rt {
             if let Some(p) = postfx_opt.as_ref() {
                 let cfg = if self.postfx_cfg.enabled {
@@ -1218,8 +1301,8 @@ impl Window2dSession {
                         ..Default::default()
                     }
                 };
-                p.composite_to(gpu, view, cam_rect, self.elapsed_sec, &cfg)
-                    .map_err(|e| format!("PostFx2dPass::composite_to: {e}"))?;
+                p.composite_with_ripples(gpu, view, cam_rect, self.elapsed_sec, &cfg, &self.water_ripples)
+                    .map_err(|e| format!("PostFx2dPass::composite_with_ripples: {e}"))?;
             }
         }
         self.postfx_pass = postfx_opt;

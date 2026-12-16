@@ -342,9 +342,26 @@ pub struct PointLight2d {
     pub light_mask: u32,
     #[serde(default)]
     pub blend_mode: LightBlendMode,
-    /// `0` = smooth radial/cone, `1` = stained-glass radial ribs, `2` = concentric lantern rings.
+    /// `0` = smooth radial/cone, `1` = stained-glass radial ribs, `2` = concentric lantern rings,
+    /// `3` = canopy leaf dapple cookie, `4` = diagonal volumetric god-ray shaft.
     #[serde(default)]
     pub pattern_mode: u32,
+    #[serde(default)]
+    pub flicker_amp: f32,
+    #[serde(default)]
+    pub flicker_speed: f32,
+    #[serde(default = "default_z_min")]
+    pub z_min: i32,
+    #[serde(default = "default_z_max")]
+    pub z_max: i32,
+}
+
+fn default_z_min() -> i32 {
+    -1024
+}
+
+fn default_z_max() -> i32 {
+    1024
 }
 
 impl PointLight2d {
@@ -365,7 +382,19 @@ impl PointLight2d {
             light_mask: 1,
             blend_mode: LightBlendMode::Add,
             pattern_mode: 0,
+            flicker_amp: 0.0,
+            flicker_speed: 0.0,
+            z_min: -1024,
+            z_max: 1024,
         }
+    }
+
+    pub fn effective_intensity(&self, time_sec: f32) -> f32 {
+        if self.flicker_amp.abs() <= 1e-4 || self.flicker_speed.abs() <= 1e-4 {
+            return self.intensity;
+        }
+        let mod_v = 1.0 + (time_sec * self.flicker_speed).sin() * self.flicker_amp.clamp(0.0, 0.85);
+        (self.intensity * mod_v).max(0.0)
     }
 
     pub fn radial_shadowed(
@@ -763,6 +792,16 @@ fn fs_light(in: LightOut) -> @location(0) vec4<f32> {
         atten = atten * (0.55 + 0.45 * cos(ang * 12.0));
     } else if pmode == 2u {
         atten = atten * (0.65 + 0.35 * cos(d * 18.0));
+    } else if pmode == 3u {
+        let wp = in.world_pos;
+        let dapple = 0.55
+            + 0.45 * sin(wp.x * 3.4 + sin(wp.y * 2.1)) * cos(wp.y * 3.1 - cos(wp.x * 1.9));
+        atten = atten * clamp(dapple, 0.15, 1.25);
+    } else if pmode == 4u {
+        let diag = abs((in.local.x * 0.72) - (in.local.y * 0.48));
+        let shaft = clamp(1.0 - diag * 2.6, 0.0, 1.0);
+        let rib = 0.65 + 0.35 * sin((in.local.x + in.local.y) * 10.0);
+        atten = atten * pow(shaft, 1.3) * rib * 1.35;
     }
     if in.cone.w > 0.5 && d > 1e-4 {
         let dir = normalize(in.local);

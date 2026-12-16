@@ -9,7 +9,7 @@ pub(super) use std::path::{Path, PathBuf};
 pub(super) use agp::assets::{decode_png_bytes, AssetSource, DirAssetSource, ImageData, PckAssetSource};
 pub(super) use agp::audio::{
     measure_lpf_attenuation_db, measure_reverb_tail_rms, AudioBus, AudioEngine, AudioListener2d,
-    AudioStreamPlayer2d, BgmLayerSpec, BusEffectPreset, SpatialStreamHandle,
+    AudioStreamPlayer2d, BgmLayerSpec, BusEffectPreset, SfxRandomizerPool, SpatialStreamHandle,
 };
 pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
@@ -44,8 +44,8 @@ pub(super) use agp::render2d::canvas_material2d::{
     CanvasMaterial2D, CanvasMaterialCmd, CanvasMaterialPreset, CanvasMaterialSource,
 };
 pub(super) use agp::render2d::compositor2d::{
-    sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig, CanvasGroup2dPass, CanvasLayer2d,
-    MultiMesh2dInstance, MultiMesh2dPipeline,
+    scatter_foliage_grid, sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig,
+    CanvasGroup2dPass, CanvasLayer2d, MultiMesh2dInstance, MultiMesh2dPipeline,
 };
 pub(super) use agp::render2d::gpu_particles2d::{GpuParticles2dConfig, GpuParticles2dSystem};
 pub(super) use agp::render2d::lighting2d::{
@@ -57,7 +57,7 @@ pub(super) use agp::render2d::lit_sprite2d::{
     LitSprite2dPipeline,
 };
 pub(super) use agp::render2d::particles2d::{ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
-pub(super) use agp::render2d::postfx2d::{PostFx2dConfig, PostFx2dPass};
+pub(super) use agp::render2d::postfx2d::{ColorGradePreset, PostFx2dConfig, PostFx2dPass};
 pub(super) use agp::render2d::primitives2d::{
     Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d, Vector2dPipeline,
 };
@@ -389,6 +389,16 @@ pub struct Window2dSession {
     pub signals_bridged_to_scripts: usize,
     pub spatial_sfx_played: usize,
     pub last_nav_path_str: String,
+    pub water_ripples: Vec<[f32; 4]>,
+    pub water_ripple_cooldown: f32,
+    pub multimesh_atlas: Option<String>,
+    pub sfx_pools: BTreeMap<String, SfxRandomizerPool>,
+    pub surface_audio: BTreeMap<String, String>,
+    pub sun_shadow_dir: [f32; 2],
+    pub foliage_culled_drawn: usize,
+    pub occluded_props_count: usize,
+    pub randomized_sfx_played: usize,
+    pub surface_sfx_played: usize,
 }
 
 impl Window2dSession {
@@ -1299,6 +1309,16 @@ impl Window2dSession {
             signals_bridged_to_scripts: 0,
             spatial_sfx_played: 0,
             last_nav_path_str: String::new(),
+            water_ripples: Vec::new(),
+            water_ripple_cooldown: 0.0,
+            multimesh_atlas: doc.multimesh_atlas,
+            sfx_pools: doc.sfx_pools,
+            surface_audio: doc.surface_audio,
+            sun_shadow_dir: doc.sun_shadow_dir,
+            foliage_culled_drawn: 0,
+            occluded_props_count: 0,
+            randomized_sfx_played: 0,
+            surface_sfx_played: 0,
         };
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
@@ -1774,7 +1794,29 @@ impl Window2dSession {
         for drop in &mut self.drops {
             drop.elev.step(dt, 0.0);
         }
+        for rip in &mut self.water_ripples {
+            rip[2] += dt;
+        }
+        self.water_ripples.retain(|rip| rip[2] <= 2.2);
+        self.water_ripple_cooldown = (self.water_ripple_cooldown - dt).max(0.0);
+        self.audio_engine.step_audio_dynamics(dt);
         if let Some(ppos) = self.active_player_pos() {
+            if anim_moving && self.water_ripple_cooldown <= 0.0 {
+                let in_water = self.postfx_cfg.water_regions.iter().any(|r| {
+                    let x0 = r.min[0].min(r.max[0]);
+                    let x1 = r.min[0].max(r.max[0]);
+                    let y0 = r.min[1].min(r.max[1]);
+                    let y1 = r.min[1].max(r.max[1]);
+                    ppos[0] >= x0 && ppos[0] <= x1 && ppos[1] >= y0 && ppos[1] <= y1
+                });
+                if in_water {
+                    if self.water_ripples.len() >= 16 {
+                        self.water_ripples.remove(0);
+                    }
+                    self.water_ripples.push([ppos[0], ppos[1], 0.0, 0.55]);
+                    self.water_ripple_cooldown = 0.35;
+                }
+            }
             if let Some(cs) = self.chunk_streamer.as_mut() {
                 let _ = cs.update(ppos);
             }
@@ -2037,11 +2079,29 @@ impl Window2dSession {
                 || p.blend_mode != SpriteBlendMode::Alpha)
     }
 
+    pub(super) fn is_prop_occluding_player(&self, prop: &PropDoc, ppos: [f32; 2]) -> bool {
+        if !prop.occlusion_fade {
+            return false;
+        }
+        let hw = prop.size[0] * 0.5;
+        let top_y = prop.foot_y - prop.size[1];
+        ppos[0] >= prop.world_pos[0] - hw
+            && ppos[0] <= prop.world_pos[0] + hw
+            && ppos[1] >= top_y
+            && ppos[1] <= prop.foot_y
+    }
+
     fn build_entities(&self) -> Vec<TileMapV2Entity> {
         let mut ents = Vec::new();
         let elev_scale = self.map.projection().elev_scale;
+        let ppos_opt = self.active_player_pos();
         for prop in &self.props {
             if !Self::has_fx_prop(prop) && !Self::has_lit_prop(prop) && !Self::has_custom_mat_prop(prop) {
+                let alpha = if ppos_opt.is_some_and(|p| self.is_prop_occluding_player(prop, p)) {
+                    0.38
+                } else {
+                    1.0
+                };
                 ents.push(TileMapV2Entity {
                     atlas: prop.atlas.clone(),
                     rect: prop.rect,
@@ -2049,7 +2109,7 @@ impl Window2dSession {
                     size: prop.size,
                     foot_y: prop.foot_y,
                     flip_x: false,
-                    color: [1.0; 4],
+                    color: [1.0, 1.0, 1.0, alpha],
                 });
             }
         }

@@ -1038,4 +1038,91 @@ pub fn on_ready(ctx str) str {
         assert_eq!(rep_fixed.hidden_layer_count, 0);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio6_foliage_scatter_atmosphere_preview_and_audio_mixer() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio6_p10_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (rel, _) = write_test_atlas(&dir);
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "tile_px": 16,
+                "atlases": [{"id": "main", "path": rel, "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 16, 16], "solid": false}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut cells = Vec::new();
+        for y in 0..5 {
+            for x in 0..8 {
+                cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+            }
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "Studio 6.0 Test",
+                "tilemap": "map.json",
+                "player": {"spawn": [2.0, 2.0], "atlas": "main", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::ScatterFoliage {
+                        min: [0.5, 0.5],
+                        max: [7.5, 4.5],
+                        count: 160,
+                        seed: 99,
+                    },
+                    Studio2dAction::SetAtmospherePreview {
+                        lut: "WarmGolden".into(),
+                        fog_density: 0.18,
+                    },
+                    Studio2dAction::SetAudioBusVolume {
+                        bus: "bgm".into(),
+                        volume: 0.45,
+                    },
+                    Studio2dAction::SaveFoliageJson { rel_path: None },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio60_p10".into(),
+                        width: 1280,
+                        height: 720,
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep.foliage_instance_count, 160);
+        assert_eq!(rep.atmosphere_lut, "WarmGolden");
+        assert!((rep.atmosphere_fog - 0.18).abs() < 0.01);
+        assert!((rep.audio_mixer_buses.get("bgm").copied().unwrap_or(1.0) - 0.45).abs() < 0.01);
+        assert!(dir.join("foliage.json").is_file());
+        assert!(!rep.workbench_captures.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

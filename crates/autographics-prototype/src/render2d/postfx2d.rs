@@ -88,6 +88,49 @@ impl SubViewport2d {
     }
 }
 
+/// Selectable atmospheric / cinematic color grading preset (`D-2D-28`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorGradePreset {
+    #[default]
+    None,
+    WarmGolden,
+    MistyJade,
+    TwilightCinema,
+    VintagePixel,
+}
+
+impl ColorGradePreset {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::WarmGolden => 1,
+            Self::MistyJade => 2,
+            Self::TwilightCinema => 3,
+            Self::VintagePixel => 4,
+        }
+    }
+
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" | "default" => Some(Self::None),
+            "warm" | "warm_golden" | "golden" => Some(Self::WarmGolden),
+            "misty" | "misty_jade" | "jade" => Some(Self::MistyJade),
+            "twilight" | "twilight_cinema" | "cinema" => Some(Self::TwilightCinema),
+            "vintage" | "vintage_pixel" | "retro" => Some(Self::VintagePixel),
+            _ => None,
+        }
+    }
+}
+
+/// Interactive expanding ring impulse on top of water regions (`x, y, age_sec, max_radius`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaterRippleImpulse {
+    pub pos: [f32; 2],
+    pub age_sec: f32,
+    pub max_radius: f32,
+}
+
 /// World-space rectangle representing a reflective 2D water surface (pond/creek/river).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +147,12 @@ pub struct WaterReflectionRegion {
     pub wave_speed: f32,
     #[serde(default = "default_reflect_alpha")]
     pub reflect_alpha: f32,
+    #[serde(default)]
+    pub foam_width: f32,
+    #[serde(default)]
+    pub caustic_strength: f32,
+    #[serde(default)]
+    pub deep_tint: Option<[f32; 3]>,
 }
 
 fn default_water_tint() -> [f32; 4] {
@@ -140,6 +189,10 @@ pub struct PostFx2dConfig {
     pub contrast: f32,
     pub temperature: f32,
     pub water_regions: Vec<WaterReflectionRegion>,
+    pub fog_color: [f32; 3],
+    pub fog_density: f32,
+    pub fog_height_falloff: f32,
+    pub lut_preset: ColorGradePreset,
 }
 
 impl Default for PostFx2dConfig {
@@ -155,6 +208,10 @@ impl Default for PostFx2dConfig {
             contrast: 1.0,
             temperature: 0.0,
             water_regions: Vec::new(),
+            fog_color: [0.68, 0.80, 0.90],
+            fog_density: 0.0,
+            fog_height_falloff: 1.4,
+            lut_preset: ColorGradePreset::None,
         }
     }
 }
@@ -168,12 +225,17 @@ struct PostUniforms {
     grade_cfg: vec4<f32>,     // vig_strength, vig_radius, saturation, contrast
     extra_cfg: vec4<f32>,     // temperature, dir_x, dir_y, region_count_f32
     inv_size: vec4<f32>,      // 1/src_w, 1/src_h, 0, 0
+    fog_cfg: vec4<f32>,       // fog_r, fog_g, fog_b, fog_density
+    lut_cfg: vec4<f32>,       // fog_falloff, lut_id, ripple_count, 0
+    ripples: array<vec4<f32>, 8>, // world_x, world_y, age_sec, max_radius
 };
 
 struct WaterRegionGpu {
     bounds: vec4<f32>,        // min_x, min_y, max_x, max_y
     tint: vec4<f32>,          // r, g, b, tint_a
     waves: vec4<f32>,         // amp, freq, speed, reflect_alpha
+    fx_extra: vec4<f32>,      // foam_width, caustic_strength, 0, 0
+    deep_tint: vec4<f32>,     // deep_r, deep_g, deep_b, has_deep (>0.5)
 };
 
 @group(0) @binding(0)
@@ -248,15 +310,48 @@ fn fs_composite(in: FsOut) -> @location(0) vec4<f32> {
             let depth_world = max(world_xy.y - wr.bounds.y, 0.02);
             let mirror_world_y = wr.bounds.y - depth_world * 0.92;
             let mirror_v = (mirror_world_y - post_u.cam_rect.y) / max(post_u.cam_rect.w, 1e-4);
+            let wave = sin(world_xy.y * wr.waves.y + time_s * wr.waves.z) * wr.waves.x;
             if mirror_v >= 0.0 && mirror_v <= 1.0 {
-                let wave = sin(world_xy.y * wr.waves.y + time_s * wr.waves.z) * wr.waves.x;
                 let sample_uv = vec2<f32>(clamp(in.uv.x + wave, 0.0, 1.0), mirror_v);
                 let refl = textureSampleLevel(tex_main, post_sampler, sample_uv, 0.0).rgb;
                 let norm_depth = clamp((world_xy.y - wr.bounds.y) / max(wr.bounds.w - wr.bounds.y, 0.05), 0.0, 1.0);
                 let r_alpha = wr.waves.w * (1.0 - 0.55 * norm_depth);
                 col = mix(col, refl, clamp(r_alpha, 0.0, 0.85));
             }
-            col = mix(col, wr.tint.rgb, clamp(wr.tint.a, 0.0, 0.7));
+            let norm_depth = clamp((world_xy.y - wr.bounds.y) / max(wr.bounds.w - wr.bounds.y, 0.05), 0.0, 1.0);
+            var water_rgb = wr.tint.rgb;
+            if wr.deep_tint.w > 0.5 {
+                water_rgb = mix(wr.tint.rgb, wr.deep_tint.rgb, norm_depth);
+            }
+            col = mix(col, water_rgb, clamp(wr.tint.a, 0.0, 0.72));
+
+            if wr.fx_extra.y > 0.005 {
+                let c1 = sin(world_xy.x * 5.2 + time_s * 1.9 + sin(world_xy.y * 3.1));
+                let c2 = cos(world_xy.y * 5.8 - time_s * 1.5 + cos(world_xy.x * 2.7));
+                let caust = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 3.0) * wr.fx_extra.y;
+                col = col + vec3<f32>(caust * 0.55, caust * 0.85, caust * 1.0);
+            }
+
+            if wr.fx_extra.x > 0.005 {
+                let dx_edge = min(world_xy.x - wr.bounds.x, wr.bounds.z - world_xy.x);
+                let dy_edge = min(world_xy.y - wr.bounds.y, wr.bounds.w - world_xy.y);
+                let edge_d = min(dx_edge, dy_edge) + 0.05 * sin(world_xy.x * 7.0 + time_s * 2.4);
+                let foam = 1.0 - smoothstep(0.0, wr.fx_extra.x, max(edge_d, 0.0));
+                col = mix(col, vec3<f32>(0.92, 0.98, 1.0), clamp(foam * 0.78, 0.0, 0.85));
+            }
+
+            let rip_cnt = u32(max(post_u.lut_cfg.z, 0.0) + 0.5);
+            for (var ri: u32 = 0u; ri < rip_cnt; ri = ri + 1u) {
+                let rp = post_u.ripples[ri];
+                let d_rp = length(world_xy - rp.xy);
+                let ring_r = rp.z * 2.2;
+                let max_r = max(rp.w, 0.5);
+                if rp.z >= 0.0 && ring_r <= max_r {
+                    let ring = exp(-pow((d_rp - ring_r) * 7.5, 2.0));
+                    let fade = clamp(1.0 - ring_r / max_r, 0.0, 1.0);
+                    col = col + vec3<f32>(0.65, 0.90, 1.0) * ring * fade * 0.42;
+                }
+            }
             break;
         }
     }
@@ -264,6 +359,24 @@ fn fs_composite(in: FsOut) -> @location(0) vec4<f32> {
     if post_u.bloom_cfg.x > 0.5 {
         let bloom = textureSampleLevel(tex_aux, post_sampler, in.uv, 0.0).rgb;
         col = col + bloom * max(post_u.bloom_cfg.z, 0.0);
+    }
+
+    // Atmospheric upper-horizon height fog
+    if post_u.fog_cfg.w > 0.002 {
+        let fog_f = clamp(post_u.fog_cfg.w * exp(-in.uv.y * max(post_u.lut_cfg.x, 0.25)), 0.0, 0.72);
+        col = mix(col, post_u.fog_cfg.rgb, fog_f);
+    }
+
+    // LUT preset grading before temperature/saturation/contrast
+    let lut_id = u32(max(post_u.lut_cfg.y, 0.0) + 0.5);
+    if lut_id == 1u {
+        col = vec3<f32>(col.r * 1.08 + 0.02, col.g * 1.02 + 0.01, col.b * 0.88);
+    } else if lut_id == 2u {
+        col = vec3<f32>(col.r * 0.88, col.g * 1.06 + 0.015, col.b * 1.02 + 0.02);
+    } else if lut_id == 3u {
+        col = vec3<f32>(col.r * 0.94 + 0.02, col.g * 0.90, col.b * 1.12 + 0.03);
+    } else if lut_id == 4u {
+        col = mix(col, floor(col * 24.0) / 24.0, 0.35) * vec3<f32>(1.04, 1.00, 0.92);
     }
 
     // Color grading: temperature, saturation, contrast
@@ -323,13 +436,13 @@ impl PostFx2dPass {
 
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp postfx2d uniforms"),
-            size: 80,
+            size: 240,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let water_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp postfx2d water"),
-            size: (MAX_WATER_REGIONS * 48) as u64,
+            size: (MAX_WATER_REGIONS * 80) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -496,6 +609,7 @@ impl PostFx2dPass {
         [self.scene_vp.width, self.scene_vp.height]
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_uniforms(
         &self,
         gpu: &GpuDevice,
@@ -505,8 +619,11 @@ impl PostFx2dPass {
         dir: [f32; 2],
         inv_size: [f32; 2],
         region_count: usize,
+        ripples: &[[f32; 4]],
     ) {
-        let floats = [
+        let rip_cnt = ripples.len().min(8);
+        let mut floats = Vec::with_capacity(60);
+        floats.extend_from_slice(&[
             cam_rect[0],
             cam_rect[1],
             cam_rect[2].max(1e-4),
@@ -527,8 +644,20 @@ impl PostFx2dPass {
             inv_size[1],
             0.0,
             0.0,
-        ];
-        let mut bytes = Vec::with_capacity(80);
+            cfg.fog_color[0],
+            cfg.fog_color[1],
+            cfg.fog_color[2],
+            cfg.fog_density,
+            cfg.fog_height_falloff,
+            cfg.lut_preset.as_u32() as f32,
+            rip_cnt as f32,
+            0.0,
+        ]);
+        for i in 0..8 {
+            let rp = ripples.get(i).copied().unwrap_or([0.0, 0.0, -1.0, 1.0]);
+            floats.extend_from_slice(&rp);
+        }
+        let mut bytes = Vec::with_capacity(240);
         for f in floats {
             bytes.extend_from_slice(&f.to_ne_bytes());
         }
@@ -598,12 +727,25 @@ impl PostFx2dPass {
         time_sec: f32,
         cfg: &PostFx2dConfig,
     ) -> Result<(), RendererError> {
+        self.composite_with_ripples(gpu, final_view, cam_rect, time_sec, cfg, &[])
+    }
+
+    pub fn composite_with_ripples(
+        &self,
+        gpu: &GpuDevice,
+        final_view: &wgpu::TextureView,
+        cam_rect: [f32; 4],
+        time_sec: f32,
+        cfg: &PostFx2dConfig,
+        ripples: &[[f32; 4]],
+    ) -> Result<(), RendererError> {
         let rcount = cfg.water_regions.len().min(MAX_WATER_REGIONS);
-        let mut wbytes = Vec::with_capacity(rcount.max(1) * 48);
+        let mut wbytes = Vec::with_capacity(rcount.max(1) * 80);
         if rcount == 0 {
-            wbytes.extend_from_slice(&[0u8; 48]);
+            wbytes.extend_from_slice(&[0u8; 80]);
         } else {
             for r in cfg.water_regions.iter().take(rcount) {
+                let dtint = r.deep_tint.unwrap_or([0.0, 0.0, 0.0]);
                 for f in [
                     r.min[0].min(r.max[0]),
                     r.min[1].min(r.max[1]),
@@ -617,6 +759,14 @@ impl PostFx2dPass {
                     r.wave_freq,
                     r.wave_speed,
                     r.reflect_alpha,
+                    r.foam_width,
+                    r.caustic_strength,
+                    0.0,
+                    0.0,
+                    dtint[0],
+                    dtint[1],
+                    dtint[2],
+                    if r.deep_tint.is_some() { 1.0 } else { 0.0 },
                 ] {
                     wbytes.extend_from_slice(&f.to_ne_bytes());
                 }
@@ -630,7 +780,7 @@ impl PostFx2dPass {
         ];
 
         if cfg.bloom_enabled {
-            self.write_uniforms(gpu, cam_rect, time_sec, cfg, [1.0, 0.0], inv_bloom, rcount);
+            self.write_uniforms(gpu, cam_rect, time_sec, cfg, [1.0, 0.0], inv_bloom, rcount, ripples);
             self.run_fullscreen(
                 gpu,
                 &self.bright_pipeline,
@@ -638,7 +788,7 @@ impl PostFx2dPass {
                 self.scene_vp.view(),
                 self.bloom_a.view(),
             );
-            self.write_uniforms(gpu, cam_rect, time_sec, cfg, [1.0, 0.0], inv_bloom, rcount);
+            self.write_uniforms(gpu, cam_rect, time_sec, cfg, [1.0, 0.0], inv_bloom, rcount, ripples);
             self.run_fullscreen(
                 gpu,
                 &self.blur_pipeline,
@@ -646,7 +796,7 @@ impl PostFx2dPass {
                 self.bloom_a.view(),
                 self.bloom_b.view(),
             );
-            self.write_uniforms(gpu, cam_rect, time_sec, cfg, [0.0, 1.0], inv_bloom, rcount);
+            self.write_uniforms(gpu, cam_rect, time_sec, cfg, [0.0, 1.0], inv_bloom, rcount, ripples);
             self.run_fullscreen(
                 gpu,
                 &self.blur_pipeline,
@@ -667,6 +817,7 @@ impl PostFx2dPass {
                 1.0 / self.scene_vp.height.max(1) as f32,
             ],
             rcount,
+            ripples,
         );
         self.run_fullscreen(
             gpu,
@@ -808,6 +959,9 @@ mod tests {
                 wave_freq: 10.0,
                 wave_speed: 0.0,
                 reflect_alpha: 0.85,
+                foam_width: 0.0,
+                caustic_strength: 0.0,
+                deep_tint: None,
             }],
             ..Default::default()
         };
@@ -823,5 +977,48 @@ mod tests {
             refl_px[0] > far_water[0] + 45,
             "expected mirrored golden reflection ({refl_px:?}) brighter in R than corner ({far_water:?})"
         );
+    }
+
+    #[test]
+    fn p10_stylized_water_foam_caustics_ripples_fog_and_lut_render_cleanly() {
+        let gpu = GpuDevice::new().expect("gpu");
+        let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
+        let postfx = PostFx2dPass::new(&gpu, OffscreenTarget::FORMAT, 64, 64).unwrap();
+        clear_view(&gpu, postfx.scene_view(), wgpu::Color { r: 0.14, g: 0.34, b: 0.48, a: 1.0 });
+        let cfg = PostFx2dConfig {
+            enabled: true,
+            bloom_enabled: false,
+            fog_color: [0.75, 0.85, 0.95],
+            fog_density: 0.25,
+            fog_height_falloff: 1.5,
+            lut_preset: ColorGradePreset::WarmGolden,
+            water_regions: vec![WaterReflectionRegion {
+                min: [1.0, 2.0],
+                max: [7.0, 6.0],
+                tint: [0.22, 0.65, 0.78, 0.35],
+                wave_amp: 0.01,
+                wave_freq: 14.0,
+                wave_speed: 2.0,
+                reflect_alpha: 0.5,
+                foam_width: 0.35,
+                caustic_strength: 0.28,
+                deep_tint: Some([0.08, 0.22, 0.45]),
+            }],
+            ..Default::default()
+        };
+        postfx
+            .composite_with_ripples(
+                &gpu,
+                target.view(),
+                [0.0, 0.0, 8.0, 8.0],
+                0.8,
+                &cfg,
+                &[[4.0, 4.0, 0.3, 2.5]],
+            )
+            .unwrap();
+        let (png, _) = capture_png(&gpu, &target).unwrap();
+        let im = image::load_from_memory(&png).unwrap().to_rgba8();
+        let unique = im.pixels().collect::<std::collections::HashSet<_>>().len();
+        assert!(unique >= 12, "expected rich stylized water + foam + fog pixels, got {unique}");
     }
 }
