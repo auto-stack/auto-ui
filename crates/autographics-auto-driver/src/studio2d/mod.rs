@@ -909,4 +909,133 @@ mod tests {
         assert!(saved_ui.contains("badge_title"));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio55_script_diagnostics_layer_visibility_prefab_and_reload() {
+        let dir = std::env::temp_dir().join("age_studio55_diag_layer_prefab_reload");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+
+        let mut atlas = vec![0u8; 32 * 32 * 4];
+        for p in atlas.chunks_exact_mut(4) {
+            p.copy_from_slice(&[90, 175, 110, 255]);
+        }
+        fs::write(
+            dir.join("atlas.png"),
+            agp::assets::encode_png_rgba(32, 32, &atlas).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "tile_px": 16,
+                "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16], "solid": false}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 1, "y": 1, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let valid_at = r#"fn main() int {
+    return 0
+}
+pub fn on_ready(ctx str) str {
+    return "kv_set|ready|1"
+}
+"#;
+        fs::write(dir.join("scripts/ctrl.at"), valid_at).unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "Studio 5.5 Verify",
+                "tilemap": "map.json",
+                "player": {"spawn": [1.0, 1.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0},
+                "auto_scripts": {
+                    "node_scripts": [{
+                        "node_name": "Player",
+                        "script": "scripts/ctrl.at",
+                        "on_ready": "on_ready"
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep_clean = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::ValidateScripts,
+                    Studio2dAction::SetLayerVisible {
+                        layer: 0,
+                        visible: false,
+                    },
+                    Studio2dAction::SavePrefab {
+                        node_name: "Player".into(),
+                        rel_path: "prefabs/player.prefab.json".into(),
+                    },
+                    Studio2dAction::InstantiatePrefab {
+                        rel_path: "prefabs/player.prefab.json".into(),
+                        instance_name: "PlayerClone".into(),
+                        offset: [3.0, 2.0],
+                    },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio55_clean".into(),
+                        width: 1280,
+                        height: 720,
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep_clean.script_error_count, 0);
+        assert_eq!(rep_clean.hidden_layer_count, 1);
+        assert_eq!(rep_clean.prefab_count, 2);
+        assert!(dir.join("prefabs/player.prefab.json").is_file());
+        assert!(rep_clean.scene_nodes >= 3);
+
+        // Inject a syntax error and confirm ValidateScripts detects it, then fix + ReloadProject.
+        fs::write(dir.join("scripts/ctrl.at"), "pub fn broken( { ???").unwrap();
+        let rep_err = sess
+            .run_script(&gpu, &[Studio2dAction::ValidateScripts], &dir.join("out"))
+            .unwrap();
+        assert!(rep_err.script_error_count >= 1);
+
+        fs::write(dir.join("scripts/ctrl.at"), valid_at).unwrap();
+        let rep_fixed = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::SetLayerVisible {
+                        layer: 0,
+                        visible: true,
+                    },
+                    Studio2dAction::ReloadProject,
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep_fixed.script_error_count, 0);
+        assert!(rep_fixed.reload_count >= 1);
+        assert_eq!(rep_fixed.hidden_layer_count, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

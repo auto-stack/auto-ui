@@ -3363,3 +3363,162 @@ pub fn on_ui_action(ctx str) str {
     assert!(!rep.minimap_rendered); // last capture had minimap disabled
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_p9_scripting35_timers_areas_projectiles_lights_particles_audio_i18n_and_platformer() {
+    let dir = std::env::temp_dir().join("age_w2d_p9_scripting35_platformer");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let mut atlas = vec![0u8; 32 * 32 * 4];
+    for p in atlas.chunks_exact_mut(4) {
+        p.copy_from_slice(&[220, 195, 110, 255]);
+    }
+    fs::write(
+        dir.join("atlas.png"),
+        agp::assets::encode_png_rgba(32, 32, &atlas).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "tile_px": 16,
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [
+                {"id": 1, "name": "air_bg", "atlas": "a", "rect": [0, 0, 16, 16], "solid": false},
+                {"id": 2, "name": "brick", "atlas": "a", "rect": [16, 0, 16, 16], "solid": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut cells = Vec::new();
+    for x in 0..10 {
+        cells.push(serde_json::json!({"x": x, "y": 5, "tile_id": 2}));
+    }
+    for y in 1..5 {
+        cells.push(serde_json::json!({"x": 7, "y": y, "tile_id": 2}));
+    }
+    fs::write(
+        dir.join("level.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "terrain", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("scripts/p9.at"),
+        r#"fn main() int {
+    return 0
+}
+
+pub fn on_ready(ctx str) str {
+    return "timer_start|boot_t|0.05;area_spawn|gem_zone|3.5|4.0|0.8|1.5;light_spawn|torch|2.0|3.5|3.0|1.0|0.85|0.4|1.2;particles_burst|dust|2.0|4.0|8|soil;node_spawn|bolt|a|0|0|16|16|4.0|3.5|1;node_vel|bolt|12.0|0.0|2.0;audio_bus_vol|music|0.35;play_sfx_at|sfx_jump|2.0|4.0;nav_find_path|1|4|5|4;set_locale|zh_CN"
+}
+
+pub fn on_timer(ctx str) str {
+    if ctx.contains("event=timer:boot_t;") {
+        return "kv_set|timer_ok|1;light_move|torch|3.5|3.5"
+    }
+    return ""
+}
+
+pub fn on_area_enter(ctx str) str {
+    if ctx.contains("event=area_enter:gem_zone;") {
+        return "kv_set|area_ok|1;emit_signal|Ctrl|coin_picked"
+    }
+    return ""
+}
+
+pub fn on_signal(ctx str) str {
+    if ctx.contains("proj_hit:bolt") || ctx.contains("coin_picked") {
+        return "kv_set|sig_ok|1"
+    }
+    return ""
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P9 Runtime 3.5 Platformer",
+            "tilemap": "level.json",
+            "viewport": [640, 360],
+            "extra_atlases": {"a": "atlas.png"},
+            "nav_enabled": true,
+            "i18n": {
+                "default_locale": "en",
+                "active_locale": "en",
+                "tables": {
+                    "en": {"hud.greet": "Hello"},
+                    "zh_CN": {"hud.greet": "你好"}
+                }
+            },
+            "character_body": {"motion_mode": "grounded", "gravity": 22.0, "jump_speed": 10.0},
+            "player": {"spawn": [2.0, 4.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 10.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "Ctrl",
+                    "script": "scripts/p9.at",
+                    "on_ready": "on_ready",
+                    "on_timer": "on_timer",
+                    "on_area_enter": "on_area_enter",
+                    "on_signal": "on_signal"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::Step { steps: 10, dt: 1.0 / 60.0 },
+                Game2dAction::Jump { impulse: None },
+                Game2dAction::Move { dx: 1.0, dy: 0.0, steps: 35, dt: 1.0 / 60.0 },
+                Game2dAction::Capture { label: "p9_runtime".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.platformer_active);
+    assert!(rep.player_pos[0] > 3.2, "expected player to move right, got {:?}", rep.player_pos);
+    assert!(rep.timers_fired >= 1, "expected timer_start to fire");
+    assert_eq!(rep.script_kv.get("timer_ok").map(String::as_str), Some("1"));
+    assert!(rep.area_enter_events >= 1, "expected area_spawn enter");
+    assert_eq!(rep.script_kv.get("area_ok").map(String::as_str), Some("1"));
+    assert!(rep.node_kinematics_hits >= 1, "expected projectile wall hit");
+    assert!(rep.signals_bridged_to_scripts >= 1, "expected bridged SignalBus2D signal");
+    assert_eq!(rep.script_kv.get("sig_ok").map(String::as_str), Some("1"));
+    assert!(rep.dynamic_lights_count >= 1);
+    assert!(rep.spatial_sfx_played >= 1);
+    assert!((rep.audio_bus_volumes.get("bgm").copied().unwrap_or(1.0) - 0.35).abs() < 0.02);
+    assert_eq!(rep.active_locale, "zh_CN");
+    assert_eq!(session.expand_ui_template("{tr.hud.greet}"), "你好");
+    assert!(
+        rep.script_kv
+            .get("nav.len")
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|n| n > 0),
+        "expected nav.len > 0, kv={:?}",
+        rep.script_kv
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

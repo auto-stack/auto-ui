@@ -145,6 +145,9 @@ impl AutoScript2dHost {
                 &ns.on_signal,
                 &ns.on_ui_action,
                 &ns.on_interact,
+                &ns.on_timer,
+                &ns.on_area_enter,
+                &ns.on_area_exit,
             ]
             .into_iter()
             .flatten()

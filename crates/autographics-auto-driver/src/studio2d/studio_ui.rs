@@ -68,6 +68,9 @@ pub enum StudioUiMsg {
     SaveUiTree,
     ScanAssets,
     ExportWebBundle,
+    ValidateScripts,
+    ReloadProject,
+    ToggleLayerVisible(usize),
 }
 
 /// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -119,6 +122,12 @@ pub struct Studio2dUi {
     pub selected_ui_node: Option<String>,
     pub asset_summaries: Vec<String>,
     pub web_bundle_count: usize,
+    pub script_diag_count: usize,
+    pub script_error_count: usize,
+    pub script_diag_summary: Vec<String>,
+    pub reload_count: usize,
+    pub layer_visibility: Vec<(String, bool)>,
+    pub prefab_count: usize,
 }
 
 impl Default for Studio2dUi {
@@ -170,6 +179,12 @@ impl Default for Studio2dUi {
             selected_ui_node: None,
             asset_summaries: Vec::new(),
             web_bundle_count: 0,
+            script_diag_count: 0,
+            script_error_count: 0,
+            script_diag_summary: Vec::new(),
+            reload_count: 0,
+            layer_visibility: Vec::new(),
+            prefab_count: 0,
         }
     }
 }
@@ -184,7 +199,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 5.0 · {}", self.project_title))
+            text(format!("AGE Studio 5.5 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -197,6 +212,8 @@ impl SurfaceUi for Studio2dUi {
             button(text("Undo").size(11)).on_press(StudioUiMsg::Undo),
             button(text("Redo").size(11)).on_press(StudioUiMsg::Redo),
             button(text("Save").size(11)).on_press(StudioUiMsg::Save),
+            button(text("Check .at").size(11)).on_press(StudioUiMsg::ValidateScripts),
+            button(text("Reload").size(11)).on_press(StudioUiMsg::ReloadProject),
             button(text("Export .pck").size(11)).on_press(StudioUiMsg::ExportPck),
             button(text("Web Export").size(11)).on_press(StudioUiMsg::ExportWebBundle),
             button(text("Play").size(11)).on_press(StudioUiMsg::PlayPreview),
@@ -265,6 +282,21 @@ impl SurfaceUi for Studio2dUi {
                 .color(muted)
                 .into(),
         );
+        if !self.layer_visibility.is_empty() {
+            left_items.push(text("LAYERS").size(11).color(accent).into());
+            for (li, (lname, vis)) in self.layer_visibility.iter().enumerate().take(4) {
+                left_items.push(
+                    button(
+                        text(format!("{} {}", if *vis { "[v]" } else { "[ ]" }, lname))
+                            .size(10)
+                            .color(if *vis { ok_col } else { muted }),
+                    )
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::ToggleLayerVisible(li))
+                    .into(),
+                );
+            }
+        }
         if self.tab == StudioUiTab::UiLayout {
             left_items.push(text("UI TREE 2.0").size(12).color(accent).into());
             for uid in self.ui_node_ids.iter().take(6) {
@@ -405,11 +437,17 @@ impl SurfaceUi for Studio2dUi {
                 timeline_hdr,
                 text(tracks_line).size(11).color(fg),
                 text(format!(
-                    "Profiler avg: {:.2}ms | Issues: {} | Status: {}",
-                    self.profiler_avg_ms, self.validation_issues, self.status_line
+                    "Profiler avg: {:.2}ms | Issues: {} | Scripts: {} ({} err) | Reloads: {} | Prefabs: {} | {}",
+                    self.profiler_avg_ms,
+                    self.validation_issues,
+                    self.script_diag_count,
+                    self.script_error_count,
+                    self.reload_count,
+                    self.prefab_count,
+                    self.status_line
                 ))
                 .size(11)
-                .color(muted),
+                .color(if self.script_error_count > 0 { accent } else { muted }),
             ]
             .spacing(4)
             .padding([6, 10]),

@@ -100,7 +100,7 @@ impl Window2dSession {
             Some((amt, color)) if amt > 0.0 => SpriteEffect::HitFlash { amount: amt, color },
             _ => SpriteEffect::None,
         };
-        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+        if let Some(ppos) = self.active_player_pos() {
             if let Some(rig) = &self.paper_doll {
                 let sample = self
                     .anim_graph
@@ -474,7 +474,11 @@ impl Window2dSession {
 
         self.renderer = Some(renderer);
 
-        if self.lighting_enabled || !self.directional_lights.is_empty() || self.camera2d.fade_alpha > 0.001 {
+        if self.lighting_enabled
+            || !self.directional_lights.is_empty()
+            || !self.dynamic_lights.is_empty()
+            || self.camera2d.fade_alpha > 0.001
+        {
             let mut lp = if let Some(p) = self.lighting_pass.take() {
                 p
             } else {
@@ -487,12 +491,14 @@ impl Window2dSession {
             } else {
                 None
             };
+            let mut combined_lights = self.lights.clone();
+            combined_lights.extend(self.dynamic_lights.values().cloned());
             let r = lp.apply_full(
                 gpu,
                 world_view,
                 [self.cam.left, self.cam.top, self.cam.width, self.cam.height],
                 &self.modulate,
-                &self.lights,
+                &combined_lights,
                 &self.directional_lights,
                 &self.occluders,
                 fade,
@@ -592,12 +598,14 @@ impl Window2dSession {
                     .renderer
                     .as_ref()
                     .ok_or_else(|| "window2d: renderer missing before lit_pipe".to_string())?;
+                let mut combined_lights = self.lights.clone();
+                combined_lights.extend(self.dynamic_lights.values().cloned());
                 let lr = lit_pipe.render_with(
                     gpu,
                     world_view,
                     &lit_cmds,
                     ambient,
-                    &self.lights,
+                    &combined_lights,
                     &self.occluders,
                     renderer_ref.store(),
                 );
@@ -1584,7 +1592,7 @@ impl Window2dSession {
                     outline_width: 1.0,
                     outline_color: [0.85, 0.94, 1.0, 0.72],
                 });
-                let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
                 let pp = proj(ppos[0], ppos[1]);
                 dot(&mut overlay_polys, pp, 4.0, [1.0, 0.95, 0.30, 1.0]);
             } else {

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agp::assets::{decode_png_bytes, ImageData};
+use agp::assets::{decode_png_bytes, DirAssetSource, ImageData};
 use agp::gameplay2d::{
     AnchorPreset, ControlKind2d, ControlNode2d, TextAlign2d, UiTheme2d, UiTree2d, WarpPortal,
 };
@@ -19,12 +19,17 @@ use agp::render2d::tilemap_v2::{
 use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative, AutoTileRule, PropValue, TerrainDef, TileSetAtlas};
 use agp::render2d::{AutoTileMode, GridLayout, GridProjection, LayerPass, TileCellV2, TileSetV2};
 use agp::renderer::{capture::{capture_png, sha256_hex}, target::OffscreenTarget, GpuDevice};
-use agp::scene2d::{Curve2DPoint, NodeKind2D, TrackValue};
+use agp::scene2d::{
+    Curve2DPoint, NodeKind2D, NodeOverride, Prefab2D, SceneNodeDoc, TrackValue, PREFAB2D_SCHEMA,
+};
 use iced_wgpu::core::{mouse, Size};
 use serde::{Deserialize, Serialize};
 
 use crate::tilemap_v2::CaptureRecord;
-use crate::window2d::{Game2dAction, Game2dProjectDoc, PropDoc, Window2dSession};
+use crate::window2d::{
+    AutoScript2dConfig, AutoScript2dHost, AutoScriptModuleDoc, Game2dAction, Game2dProjectDoc,
+    PropDoc, Window2dSession,
+};
 
 use super::ai_anim::{CloudProviderConfig, PromptAnimRequest, PromptToAnimPipeline};
 use super::debug_profiler::{
@@ -426,6 +431,29 @@ pub enum Studio2dAction {
     ExportWebBundle {
         out_dir: String,
     },
+    ValidateScripts,
+    ReloadProject,
+    SetLayerVisible {
+        layer: usize,
+        visible: bool,
+    },
+    SavePrefab {
+        node_name: String,
+        rel_path: String,
+    },
+    InstantiatePrefab {
+        rel_path: String,
+        instance_name: String,
+        #[serde(default)]
+        offset: [f32; 2],
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StudioScriptDiag {
+    pub path: String,
+    pub ok: bool,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,6 +581,16 @@ pub struct Studio2dReport {
     pub assets_scanned: usize,
     #[serde(default)]
     pub web_bundle_files: Vec<String>,
+    #[serde(default)]
+    pub script_diagnostics: Vec<StudioScriptDiag>,
+    #[serde(default)]
+    pub script_error_count: usize,
+    #[serde(default)]
+    pub reload_count: usize,
+    #[serde(default)]
+    pub hidden_layer_count: usize,
+    #[serde(default)]
+    pub prefab_count: usize,
 }
 
 pub struct Studio2dSession {
@@ -581,6 +619,9 @@ pub struct Studio2dSession {
     pub selected_ui_node: Option<String>,
     pub assets: Vec<StudioAssetEntry>,
     pub web_bundle_files: Vec<String>,
+    pub script_diagnostics: Vec<StudioScriptDiag>,
+    pub reload_count: usize,
+    pub prefab_count: usize,
 }
 
 impl Studio2dSession {
@@ -621,6 +662,9 @@ impl Studio2dSession {
             selected_ui_node: None,
             assets: Vec::new(),
             web_bundle_files: Vec::new(),
+            script_diagnostics: Vec::new(),
+            reload_count: 0,
+            prefab_count: 0,
         })
     }
 
@@ -719,6 +763,22 @@ impl Studio2dSession {
             .map(|a| format!("[{}] {}", a.kind, a.rel_path))
             .collect();
         self.ui.web_bundle_count = self.web_bundle_files.len();
+        self.ui.script_diag_count = self.script_diagnostics.len();
+        self.ui.script_error_count = self.script_diagnostics.iter().filter(|d| !d.ok).count();
+        self.ui.script_diag_summary = self
+            .script_diagnostics
+            .iter()
+            .map(|d| format!("{}: {}", d.path, if d.ok { "OK" } else { &d.message }))
+            .collect();
+        self.ui.reload_count = self.reload_count;
+        self.ui.layer_visibility = self
+            .map_editor
+            .map
+            .layers()
+            .iter()
+            .map(|l| (l.name.clone(), l.visible))
+            .collect();
+        self.ui.prefab_count = self.prefab_count;
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -1072,6 +1132,22 @@ impl Studio2dSession {
                 let files = self.export_web_bundle("out_web")?;
                 self.ui.status_line = format!("Exported web bundle ({} files)", files.len());
             }
+            StudioUiMsg::ValidateScripts => {
+                self.validate_scripts();
+            }
+            StudioUiMsg::ReloadProject => {
+                self.reload_project()?;
+            }
+            StudioUiMsg::ToggleLayerVisible(layer_idx) => {
+                let cur = self
+                    .map_editor
+                    .map
+                    .layers()
+                    .get(layer_idx)
+                    .map(|l| l.visible)
+                    .unwrap_or(true);
+                let _ = self.set_layer_visible(layer_idx, !cur);
+            }
             _ => {}
         }
         self.sync_ui();
@@ -1124,6 +1200,246 @@ impl Studio2dSession {
             }
         }
         self.assets.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    }
+
+    pub fn validate_scripts(&mut self) {
+        self.scan_assets();
+        self.script_diagnostics.clear();
+        let src = DirAssetSource::new(&self.work_dir);
+        let mut checked_paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+        if let Ok(proj_path) = resolve_safe_relative(&self.work_dir, "project.json") {
+            if let Ok(bytes) = fs::read(&proj_path) {
+                if let Ok(doc) = serde_json::from_slice::<Game2dProjectDoc>(&bytes) {
+                    if let Some(cfg) = doc.auto_scripts {
+                        let fallback = cfg.modules.first().map(|m| m.path.clone());
+                        for m in &cfg.modules {
+                            if !checked_paths.insert(m.path.clone()) {
+                                continue;
+                            }
+                            let sub = AutoScript2dConfig {
+                                modules: vec![AutoScriptModuleDoc {
+                                    id: m.id.clone(),
+                                    path: m.path.clone(),
+                                }],
+                                entry_module: cfg.entry_module.clone(),
+                                extra_entries: Vec::new(),
+                                initial_state: BTreeMap::new(),
+                                interact_replace_tile: None,
+                                node_scripts: Vec::new(),
+                            };
+                            match AutoScript2dHost::compile_from_source(&src, &sub) {
+                                Ok(_) => self.script_diagnostics.push(StudioScriptDiag {
+                                    path: m.path.clone(),
+                                    ok: true,
+                                    message: "OK".into(),
+                                }),
+                                Err(e) => self.script_diagnostics.push(StudioScriptDiag {
+                                    path: m.path.clone(),
+                                    ok: false,
+                                    message: e,
+                                }),
+                            }
+                        }
+                        for ns in &cfg.node_scripts {
+                            let Some(spath) = ns.script.as_ref().or(fallback.as_ref()).cloned()
+                            else {
+                                continue;
+                            };
+                            if !checked_paths.insert(spath.clone()) {
+                                continue;
+                            }
+                            let mut sub_ns = ns.clone();
+                            sub_ns.script = Some(spath.clone());
+                            let sub = AutoScript2dConfig {
+                                modules: Vec::new(),
+                                entry_module: cfg.entry_module.clone(),
+                                extra_entries: Vec::new(),
+                                initial_state: BTreeMap::new(),
+                                interact_replace_tile: None,
+                                node_scripts: vec![sub_ns],
+                            };
+                            match AutoScript2dHost::compile_from_source(&src, &sub) {
+                                Ok(_) => self.script_diagnostics.push(StudioScriptDiag {
+                                    path: spath,
+                                    ok: true,
+                                    message: "OK".into(),
+                                }),
+                                Err(e) => self.script_diagnostics.push(StudioScriptDiag {
+                                    path: spath,
+                                    ok: false,
+                                    message: e,
+                                }),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for asset in &self.assets {
+            if asset.kind != "script" || !checked_paths.insert(asset.rel_path.clone()) {
+                continue;
+            }
+            let sub = AutoScript2dConfig {
+                modules: vec![AutoScriptModuleDoc {
+                    id: "check".into(),
+                    path: asset.rel_path.clone(),
+                }],
+                entry_module: "check::main".into(),
+                extra_entries: Vec::new(),
+                initial_state: BTreeMap::new(),
+                interact_replace_tile: None,
+                node_scripts: Vec::new(),
+            };
+            match AutoScript2dHost::compile_from_source(&src, &sub) {
+                Ok(_) => self.script_diagnostics.push(StudioScriptDiag {
+                    path: asset.rel_path.clone(),
+                    ok: true,
+                    message: "OK".into(),
+                }),
+                Err(e) => self.script_diagnostics.push(StudioScriptDiag {
+                    path: asset.rel_path.clone(),
+                    ok: false,
+                    message: e,
+                }),
+            }
+        }
+
+        let err_count = self.script_diagnostics.iter().filter(|d| !d.ok).count();
+        if err_count == 0 {
+            self.ui.status_line = format!("Scripts OK ({})", self.script_diagnostics.len());
+        } else {
+            let first = self
+                .script_diagnostics
+                .iter()
+                .find(|d| !d.ok)
+                .map(|d| format!("{}: {}", d.path, d.message))
+                .unwrap_or_default();
+            self.ui.status_line = format!("Script errors ({err_count}): {first}");
+        }
+    }
+
+    pub fn reload_project(&mut self) -> Result<(), String> {
+        self.open_project()?;
+        self.validate_scripts();
+        self.reload_count += 1;
+        let err_count = self.script_diagnostics.iter().filter(|d| !d.ok).count();
+        if err_count == 0 {
+            self.ui.status_line = format!("Reloaded #{} (Scripts OK)", self.reload_count);
+        }
+        self.sync_ui();
+        Ok(())
+    }
+
+    pub fn set_layer_visible(&mut self, layer: usize, visible: bool) -> Result<(), String> {
+        self.map_editor.map.set_layer_visible(layer, visible)?;
+        let lname = self
+            .map_editor
+            .map
+            .layers()
+            .get(layer)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| format!("layer_{layer}"));
+        self.ui.status_line = format!(
+            "Layer {lname} {}",
+            if visible { "shown" } else { "hidden" }
+        );
+        Ok(())
+    }
+
+    pub fn save_prefab(&mut self, node_name: &str, rel_path: &str) -> Result<String, String> {
+        let target_id = if node_name.trim().is_empty() {
+            self.scene_editor
+                .selected
+                .unwrap_or(self.scene_editor.root_id)
+        } else {
+            self.scene_editor
+                .tree
+                .iter_preorder()
+                .into_iter()
+                .find(|&nid| {
+                    self.scene_editor
+                        .tree
+                        .get(nid)
+                        .is_some_and(|n| n.name == node_name)
+                })
+                .ok_or_else(|| format!("studio2d.save_prefab: unknown node `{node_name}`"))?
+        };
+        let mut included = std::collections::BTreeSet::new();
+        included.insert(target_id);
+        let mut nodes = Vec::new();
+        for nid in self.scene_editor.tree.iter_preorder() {
+            let Some(n) = self.scene_editor.tree.get(nid) else {
+                continue;
+            };
+            let is_root = nid == target_id;
+            let parent_in = n.parent.is_some_and(|pid| included.contains(&pid));
+            if !is_root && !parent_in {
+                continue;
+            }
+            included.insert(nid);
+            let parent_name = if is_root {
+                None
+            } else {
+                n.parent
+                    .and_then(|pid| self.scene_editor.tree.get(pid).map(|pn| pn.name.clone()))
+            };
+            nodes.push(SceneNodeDoc {
+                name: n.name.clone(),
+                parent: parent_name,
+                transform: n.local,
+                z_index: n.z_index,
+                y_sort_enabled: n.y_sort_enabled,
+                visible: n.visible,
+                modulate: n.modulate,
+                elevation: n.elevation,
+                groups: n.groups.iter().cloned().collect(),
+                kind: n.kind.clone(),
+                custom_props: n.custom_props.clone(),
+            });
+        }
+        let prefab = Prefab2D {
+            schema: PREFAB2D_SCHEMA.into(),
+            nodes,
+            connections: Vec::new(),
+        };
+        let dst = resolve_safe_relative(&self.work_dir, rel_path)?;
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("studio2d.save_prefab mkdir: {e}"))?;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(&prefab).map_err(|e| format!("studio2d.save_prefab ser: {e}"))?;
+        fs::write(&dst, bytes).map_err(|e| format!("studio2d.save_prefab write: {e}"))?;
+        self.prefab_count += 1;
+        self.ui.status_line = format!("Saved prefab {rel_path}");
+        Ok(dst.to_string_lossy().into_owned())
+    }
+
+    pub fn instantiate_prefab(
+        &mut self,
+        rel_path: &str,
+        instance_name: &str,
+        offset: [f32; 2],
+    ) -> Result<(), String> {
+        let src = resolve_safe_relative(&self.work_dir, rel_path)?;
+        let pf = Prefab2D::load_file(&src)?;
+        let ov = NodeOverride {
+            target_path: String::new(),
+            position: Some(offset),
+            ..Default::default()
+        };
+        let nid = self.scene_editor.tree.instantiate_prefab(
+            &pf,
+            Some(instance_name),
+            Some(self.scene_editor.root_id),
+            &[ov],
+            &mut self.scene_editor.signal_bus,
+        )?;
+        self.scene_editor.selected = Some(nid);
+        self.prefab_count += 1;
+        self.ui.status_line = format!("Instantiated prefab {instance_name}");
+        Ok(())
     }
 
     pub fn collect_ui_node_ids(&self) -> Vec<String> {
@@ -2073,6 +2389,29 @@ impl Studio2dSession {
                     let files = self.export_web_bundle(out_dir)?;
                     saved_files.extend(files);
                 }
+                Studio2dAction::ValidateScripts => {
+                    self.validate_scripts();
+                }
+                Studio2dAction::ReloadProject => {
+                    self.reload_project()?;
+                }
+                Studio2dAction::SetLayerVisible { layer, visible } => {
+                    self.set_layer_visible(*layer, *visible)?;
+                }
+                Studio2dAction::SavePrefab {
+                    node_name,
+                    rel_path,
+                } => {
+                    let saved = self.save_prefab(node_name, rel_path)?;
+                    saved_files.push(saved);
+                }
+                Studio2dAction::InstantiatePrefab {
+                    rel_path,
+                    instance_name,
+                    offset,
+                } => {
+                    self.instantiate_prefab(rel_path, instance_name, *offset)?;
+                }
             }
         }
 
@@ -2126,6 +2465,17 @@ impl Studio2dSession {
             selected_ui_node: self.selected_ui_node.clone(),
             assets_scanned: self.assets.len(),
             web_bundle_files: self.web_bundle_files.clone(),
+            script_diagnostics: self.script_diagnostics.clone(),
+            script_error_count: self.script_diagnostics.iter().filter(|d| !d.ok).count(),
+            reload_count: self.reload_count,
+            hidden_layer_count: self
+                .map_editor
+                .map
+                .layers()
+                .iter()
+                .filter(|l| !l.visible)
+                .count(),
+            prefab_count: self.prefab_count,
         })
     }
 }

@@ -208,6 +208,12 @@ pub struct NodeScript2dBinding {
     #[serde(default)]
     pub on_interact: Option<String>,
     #[serde(default)]
+    pub on_timer: Option<String>,
+    #[serde(default)]
+    pub on_area_enter: Option<String>,
+    #[serde(default)]
+    pub on_area_exit: Option<String>,
+    #[serde(default)]
     pub exports: BTreeMap<String, f32>,
 }
 
@@ -1240,4 +1246,18 @@ pub struct Game2dReport {
     pub ui_drag_swaps: usize,
     #[serde(default)]
     pub fixed_ticks: u64,
+    #[serde(default)]
+    pub timers_fired: usize,
+    #[serde(default)]
+    pub dynamic_lights_count: usize,
+    #[serde(default)]
+    pub node_kinematics_hits: usize,
+    #[serde(default)]
+    pub signals_bridged_to_scripts: usize,
+    #[serde(default)]
+    pub audio_bus_volumes: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub spatial_sfx_played: usize,
+    #[serde(default)]
+    pub platformer_active: bool,
 }

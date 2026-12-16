@@ -111,6 +111,20 @@ pub(super) struct DropRuntime {
 }
 
 #[derive(Clone, Debug)]
+pub struct NodeKinematics2d {
+    pub vel: [f32; 2],
+    pub ttl: Option<f32>,
+    pub hit_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScriptArea2d {
+    pub center: [f32; 2],
+    pub half_size: [f32; 2],
+    pub inside: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct FarmPlotRuntime {
     pub zone: String,
     pub tx: i32,
@@ -365,6 +379,16 @@ pub struct Window2dSession {
     pub ui_drag_swaps: usize,
     pub fixed_accum_sec: f32,
     pub fixed_ticks: u64,
+    pub pending_platformer_jump: bool,
+    pub node_kinematics: BTreeMap<String, NodeKinematics2d>,
+    pub script_timers: BTreeMap<String, f32>,
+    pub script_areas: BTreeMap<String, ScriptArea2d>,
+    pub dynamic_lights: BTreeMap<String, PointLight2d>,
+    pub timers_fired: usize,
+    pub node_kinematics_hits: usize,
+    pub signals_bridged_to_scripts: usize,
+    pub spatial_sfx_played: usize,
+    pub last_nav_path_str: String,
 }
 
 impl Window2dSession {
@@ -1265,6 +1289,16 @@ impl Window2dSession {
             ui_drag_swaps: 0,
             fixed_accum_sec: 0.0,
             fixed_ticks: 0,
+            pending_platformer_jump: false,
+            node_kinematics: BTreeMap::new(),
+            script_timers: BTreeMap::new(),
+            script_areas: BTreeMap::new(),
+            dynamic_lights: BTreeMap::new(),
+            timers_fired: 0,
+            node_kinematics_hits: 0,
+            signals_bridged_to_scripts: 0,
+            spatial_sfx_played: 0,
+            last_nav_path_str: String::new(),
         };
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
@@ -1284,7 +1318,45 @@ impl Window2dSession {
         Ok(session)
     }
 
+    pub(super) fn active_player_pos(&self) -> Option<[f32; 2]> {
+        self.character_body
+            .as_ref()
+            .map(|cb| cb.pos)
+            .or_else(|| self.platformer_body.as_ref().map(|pb| pb.pos))
+            .or_else(|| self.physics.body_pos(self.player_body))
+    }
+
+    pub(super) fn has_node_hook(&self, event: &str) -> bool {
+        let Some(cfg) = &self.auto_script_cfg else {
+            return false;
+        };
+        cfg.node_scripts.iter().any(|b| match event {
+            "ready" => b.on_ready.is_some(),
+            "update" => b.on_update.is_some(),
+            "signal" => b.on_signal.is_some(),
+            "ui_action" => b.on_ui_action.is_some(),
+            "interact" => b.on_interact.is_some(),
+            "timer" => b.on_timer.is_some(),
+            "area_enter" => b.on_area_enter.is_some(),
+            "area_exit" => b.on_area_exit.is_some(),
+            _ => false,
+        })
+    }
+
     pub fn jump(&mut self, impulse: Option<f32>) -> bool {
+        if let Some(cb) = &mut self.character_body {
+            if let Some(imp) = impulse {
+                if imp > 0.0 {
+                    cb.config.jump_speed = imp;
+                }
+            }
+            cb.queue_jump();
+            return true;
+        }
+        if self.platformer_body.is_some() {
+            self.pending_platformer_jump = true;
+            return true;
+        }
         self.player_elev
             .jump(impulse.unwrap_or(self.player_doc.jump_impulse))
     }
@@ -1649,22 +1721,60 @@ impl Window2dSession {
             (0.0, 0.0)
         };
         let speed_mult = self.buff_tracker.speed_multiplier();
-        let desired = [
-            ndx * self.player_doc.speed * speed_mult * dt,
-            ndy * self.player_doc.speed * speed_mult * dt,
-        ];
-        let mv = self
-            .physics
-            .move_character_2d(self.player_body, desired, self.player_elev.z, dt)?;
-        for sid in mv.overlapping_sensors {
-            if let Some(name) = self.sensor_names.get(&sid) {
-                self.triggered_sensors.insert(name.clone());
-            }
+        for mp in &mut self.moving_platforms {
+            mp.step(dt);
         }
+        let (anim_dx, anim_dy, anim_moving) = if let Some(mut cb) = self.character_body.take() {
+            self.physics.step(dt);
+            cb.velocity[0] = input_dx * self.player_doc.speed * speed_mult;
+            if cb.config.motion_mode == MotionMode2d::Floating {
+                cb.velocity[1] = input_dy * self.player_doc.speed * speed_mult;
+            }
+            let _ = cb.move_and_slide(&mut self.physics, dt)?;
+            let _ = self.physics.set_body_pos(self.player_body, cb.pos);
+            let events = self.physics.step_area_overlaps();
+            self.area_enter_events += events.into_iter().filter(|e| e.entered).count();
+            let moving = cb.velocity[0].abs() > 1e-3 || cb.velocity[1].abs() > 1e-3;
+            let res = (cb.velocity[0], cb.velocity[1], moving);
+            self.character_body = Some(cb);
+            res
+        } else if let Some(mut pb) = self.platformer_body.take() {
+            let jump_now = self.pending_platformer_jump;
+            self.pending_platformer_jump = false;
+            pb.step(
+                dt,
+                input_dx,
+                jump_now,
+                input_dy > 0.5,
+                &self.solid_boxes,
+                &self.one_way_platforms,
+                &self.slopes,
+                &self.moving_platforms,
+            );
+            let _ = self.physics.set_body_pos(self.player_body, pb.pos);
+            let moving = pb.vel[0].abs() > 1e-3 || pb.vel[1].abs() > 1e-3;
+            let res = (pb.vel[0], pb.vel[1], moving);
+            self.platformer_body = Some(pb);
+            res
+        } else {
+            let desired = [
+                ndx * self.player_doc.speed * speed_mult * dt,
+                ndy * self.player_doc.speed * speed_mult * dt,
+            ];
+            let mv = self
+                .physics
+                .move_character_2d(self.player_body, desired, self.player_elev.z, dt)?;
+            for sid in mv.overlapping_sensors {
+                if let Some(name) = self.sensor_names.get(&sid) {
+                    self.triggered_sensors.insert(name.clone());
+                }
+            }
+            (ndx, ndy, len2 > 1e-6)
+        };
         for drop in &mut self.drops {
             drop.elev.step(dt, 0.0);
         }
-        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+        if let Some(ppos) = self.active_player_pos() {
             if let Some(cs) = self.chunk_streamer.as_mut() {
                 let _ = cs.update(ppos);
             }
@@ -1684,12 +1794,12 @@ impl Window2dSession {
             }
         }
         if let Some(g) = &mut self.anim_graph {
-            if let Some(dir) = FacingDir::from_delta(ndx, ndy, true) {
+            if let Some(dir) = FacingDir::from_delta(anim_dx, anim_dy, true) {
                 g.facing = dir;
                 self.facing_dir = dir;
             }
             if g.return_state.is_none() {
-                if len2 > 1e-6 {
+                if anim_moving {
                     g.set_state("walk", None);
                 } else {
                     g.set_state("idle", None);
@@ -1708,13 +1818,156 @@ impl Window2dSession {
         self.track_anim_player
             .step(dt, &mut self.scene_tree, &mut self.signal_bus);
 
+        if !self.node_kinematics.is_empty() {
+            let names: Vec<String> = self.node_kinematics.keys().cloned().collect();
+            let mut to_remove: Vec<(String, bool)> = Vec::new();
+            let root_id = self
+                .scene_tree
+                .roots()
+                .first()
+                .copied()
+                .unwrap_or(NodeId::INVALID);
+            for name in names {
+                let Some(mut kin) = self.node_kinematics.remove(&name) else {
+                    continue;
+                };
+                let step_x = kin.vel[0] * dt;
+                let step_y = kin.vel[1] * dt;
+                let dist = step_x.hypot(step_y);
+                let mut hit_wall = false;
+                let mut expired = false;
+                if let Some(nid) = script_cmd::find_scene_node_id(&self.scene_tree, &name) {
+                    if let Some(cur_pos) = self.scene_tree.get(nid).map(|n| n.local.position) {
+                        if dist > 1e-5
+                            && self
+                                .physics
+                                .raycast(
+                                    cur_pos,
+                                    [step_x / dist, step_y / dist],
+                                    dist,
+                                    0.0,
+                                    Some(self.player_body),
+                                )
+                                .is_some()
+                        {
+                            hit_wall = true;
+                        }
+                        let next_pos = [cur_pos[0] + step_x, cur_pos[1] + step_y];
+                        if !hit_wall {
+                            for b in &self.solid_boxes {
+                                if next_pos[0] >= b[0] - 0.05
+                                    && next_pos[0] <= b[2] + 0.05
+                                    && next_pos[1] >= b[1] - 0.05
+                                    && next_pos[1] <= b[3] + 0.05
+                                {
+                                    hit_wall = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !hit_wall {
+                            if let Some(n) = self.scene_tree.get_mut(nid) {
+                                n.local.position = next_pos;
+                                self.scene_tree.mark_dirty_recursive(nid);
+                            }
+                            self.scene_tree.propagate_transforms();
+                        }
+                    }
+                    if let Some(ttl) = &mut kin.ttl {
+                        *ttl -= dt;
+                        if *ttl <= 0.0 {
+                            expired = true;
+                        }
+                    }
+                    if hit_wall || expired {
+                        self.scene_tree.queue_free(nid);
+                        let _ = self.scene_tree.flush_freed(&mut self.signal_bus);
+                        to_remove.push((name, hit_wall));
+                    } else {
+                        self.node_kinematics.insert(name, kin);
+                    }
+                }
+            }
+            for (name, hit_wall) in to_remove {
+                if hit_wall {
+                    self.node_kinematics_hits += 1;
+                    self.signal_bus.emit(
+                        root_id,
+                        &format!("proj_hit:{name}"),
+                        SignalPayload::Str(name),
+                    );
+                }
+            }
+        }
+
+        if !self.script_timers.is_empty() {
+            let mut expired_timers = Vec::new();
+            for (tid, rem) in &mut self.script_timers {
+                *rem -= dt;
+                if *rem <= 0.0 {
+                    expired_timers.push(tid.clone());
+                }
+            }
+            for tid in expired_timers {
+                self.script_timers.remove(&tid);
+                self.timers_fired += 1;
+                if self.has_node_hook("timer") {
+                    self.dispatch_node_scripts("timer", &tid, 0)?;
+                } else {
+                    self.dispatch_node_scripts("signal", &format!("timer:{tid}"), 0)?;
+                }
+            }
+        }
+
+        if !self.script_areas.is_empty() {
+            if let Some(ppos) = self.active_player_pos() {
+                let mut entered = Vec::new();
+                let mut exited = Vec::new();
+                for (aid, area) in &mut self.script_areas {
+                    let inside = (ppos[0] - area.center[0]).abs() <= area.half_size[0]
+                        && (ppos[1] - area.center[1]).abs() <= area.half_size[1];
+                    if inside && !area.inside {
+                        area.inside = true;
+                        entered.push(aid.clone());
+                    } else if !inside && area.inside {
+                        area.inside = false;
+                        exited.push(aid.clone());
+                    }
+                }
+                for aid in entered {
+                    self.area_enter_events += 1;
+                    if self.has_node_hook("area_enter") {
+                        self.dispatch_node_scripts("area_enter", &aid, 0)?;
+                    } else {
+                        self.dispatch_node_scripts("signal", &format!("area_enter:{aid}"), 0)?;
+                    }
+                }
+                for aid in exited {
+                    if self.has_node_hook("area_exit") {
+                        self.dispatch_node_scripts("area_exit", &aid, 0)?;
+                    } else {
+                        self.dispatch_node_scripts("signal", &format!("area_exit:{aid}"), 0)?;
+                    }
+                }
+            }
+        }
+
+        if self.has_node_hook("signal") {
+            let dispatched = self.signal_bus.drain_dispatched();
+            for sig in dispatched {
+                self.signals_bridged_to_scripts += 1;
+                let arg = format!("{}|seq={}", sig.signal, sig.seq);
+                self.dispatch_node_scripts("signal", &arg, 0)?;
+            }
+        }
+
         for npc in &mut self.npcs {
             npc.step_schedule(&self.clock, &self.nav_grids, dt);
         }
         if self.fishing.phase != FishingPhase::Idle {
             self.step_fishing(dt, self.fishing_hold_reel);
         }
-        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+        if let Some(ppos) = self.active_player_pos() {
             for enemy in &mut self.enemies {
                 if enemy.hit_flash > 0.0 {
                     enemy.hit_flash = (enemy.hit_flash - dt).max(0.0);
@@ -1800,7 +2053,7 @@ impl Window2dSession {
                 });
             }
         }
-        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+        if let Some(ppos) = self.active_player_pos() {
             if let (Some(sa), Some(sr)) = (
                 self.player_doc.shadow_atlas.as_ref(),
                 self.player_doc.shadow_rect,
@@ -2352,6 +2605,19 @@ impl Window2dSession {
             };
             let key = rest[..end_rel].to_string();
             let val = self.script_kv.get(&key).cloned().unwrap_or_default();
+            let end = start + 4 + end_rel + 1;
+            s.replace_range(start..end, &val);
+            cursor = start + val.len();
+        }
+        let mut cursor = 0usize;
+        while let Some(rel) = s[cursor..].find("{tr.") {
+            let start = cursor + rel;
+            let rest = &s[start + 4..];
+            let Some(end_rel) = rest.find('}') else {
+                break;
+            };
+            let key = rest[..end_rel].to_string();
+            let val = self.i18n.tr(&key);
             let end = start + 4 + end_rel + 1;
             s.replace_range(start..end, &val);
             cursor = start + val.len();

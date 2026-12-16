@@ -106,6 +106,17 @@ pub enum HostScriptCmd {
     UiSetTab { id: String, index: usize },
     UiSetCheckbox { id: String, checked: bool },
     UiSetLineEdit { id: String, text: String },
+    NodeVel { name: String, vx: f32, vy: f32, ttl: Option<f32> },
+    TimerStart { id: String, seconds: f32 },
+    AreaSpawn { id: String, x: f32, y: f32, half_w: f32, half_h: f32 },
+    LightSpawn { id: String, x: f32, y: f32, radius: f32, r: f32, g: f32, b: f32, intensity: f32 },
+    LightMove { id: String, x: f32, y: f32 },
+    LightRemove { id: String },
+    ParticlesBurst { id: String, x: f32, y: f32, count: usize, preset: String },
+    NavFindPath { sx: f32, sy: f32, gx: f32, gy: f32 },
+    AudioBusVol { bus: AudioBus, volume: f64 },
+    PlaySfxAt { id: String, x: f32, y: f32 },
+    SetLocale { locale: String },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -856,6 +867,201 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                     });
                 }
             }
+            ["node_vel", name, vx, vy] => {
+                if let (Ok(vx), Ok(vy)) = (vx.trim().parse::<f32>(), vy.trim().parse::<f32>()) {
+                    if !name.trim().is_empty() && vx.is_finite() && vy.is_finite() {
+                        cmds.push(HostScriptCmd::NodeVel {
+                            name: name.trim().to_string(),
+                            vx,
+                            vy,
+                            ttl: None,
+                        });
+                    }
+                }
+            }
+            ["node_vel", name, vx, vy, ttl] => {
+                if let (Ok(vx), Ok(vy), Ok(ttl)) = (
+                    vx.trim().parse::<f32>(),
+                    vy.trim().parse::<f32>(),
+                    ttl.trim().parse::<f32>(),
+                ) {
+                    if !name.trim().is_empty() && vx.is_finite() && vy.is_finite() && ttl > 0.0 {
+                        cmds.push(HostScriptCmd::NodeVel {
+                            name: name.trim().to_string(),
+                            vx,
+                            vy,
+                            ttl: Some(ttl),
+                        });
+                    }
+                }
+            }
+            ["timer_start", id, sec] => {
+                if let Ok(seconds) = sec.trim().parse::<f32>() {
+                    if !id.trim().is_empty() && seconds.is_finite() && seconds >= 0.0 {
+                        cmds.push(HostScriptCmd::TimerStart {
+                            id: id.trim().to_string(),
+                            seconds,
+                        });
+                    }
+                }
+            }
+            ["area_spawn", id, x, y, hw, hh] => {
+                if let (Ok(x), Ok(y), Ok(half_w), Ok(half_h)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    hw.trim().parse::<f32>(),
+                    hh.trim().parse::<f32>(),
+                ) {
+                    if !id.trim().is_empty() && half_w > 0.0 && half_h > 0.0 {
+                        cmds.push(HostScriptCmd::AreaSpawn {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                            half_w,
+                            half_h,
+                        });
+                    }
+                }
+            }
+            ["light_spawn", id, x, y, rad, r, g, b] => {
+                if let (Ok(x), Ok(y), Ok(radius), Ok(r), Ok(g), Ok(b)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    rad.trim().parse::<f32>(),
+                    r.trim().parse::<f32>(),
+                    g.trim().parse::<f32>(),
+                    b.trim().parse::<f32>(),
+                ) {
+                    if !id.trim().is_empty() && radius > 0.0 {
+                        cmds.push(HostScriptCmd::LightSpawn {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                            radius,
+                            r,
+                            g,
+                            b,
+                            intensity: 1.0,
+                        });
+                    }
+                }
+            }
+            ["light_spawn", id, x, y, rad, r, g, b, intensity] => {
+                if let (Ok(x), Ok(y), Ok(radius), Ok(r), Ok(g), Ok(b), Ok(intensity)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    rad.trim().parse::<f32>(),
+                    r.trim().parse::<f32>(),
+                    g.trim().parse::<f32>(),
+                    b.trim().parse::<f32>(),
+                    intensity.trim().parse::<f32>(),
+                ) {
+                    if !id.trim().is_empty() && radius > 0.0 && intensity >= 0.0 {
+                        cmds.push(HostScriptCmd::LightSpawn {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                            radius,
+                            r,
+                            g,
+                            b,
+                            intensity,
+                        });
+                    }
+                }
+            }
+            ["light_move", id, x, y] => {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    if !id.trim().is_empty() && x.is_finite() && y.is_finite() {
+                        cmds.push(HostScriptCmd::LightMove {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                        });
+                    }
+                }
+            }
+            ["light_remove", id] => {
+                if !id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::LightRemove {
+                        id: id.trim().to_string(),
+                    });
+                }
+            }
+            ["particles_burst", id, x, y, count] => {
+                if let (Ok(x), Ok(y), Ok(count)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    count.trim().parse::<usize>(),
+                ) {
+                    if !id.trim().is_empty() && count > 0 {
+                        cmds.push(HostScriptCmd::ParticlesBurst {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                            count,
+                            preset: "fireflies".to_string(),
+                        });
+                    }
+                }
+            }
+            ["particles_burst", id, x, y, count, preset] => {
+                if let (Ok(x), Ok(y), Ok(count)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    count.trim().parse::<usize>(),
+                ) {
+                    if !id.trim().is_empty() && count > 0 {
+                        cmds.push(HostScriptCmd::ParticlesBurst {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                            count,
+                            preset: preset.trim().to_string(),
+                        });
+                    }
+                }
+            }
+            ["nav_find_path", sx, sy, gx, gy] => {
+                if let (Ok(sx), Ok(sy), Ok(gx), Ok(gy)) = (
+                    sx.trim().parse::<f32>(),
+                    sy.trim().parse::<f32>(),
+                    gx.trim().parse::<f32>(),
+                    gy.trim().parse::<f32>(),
+                ) {
+                    if sx.is_finite() && sy.is_finite() && gx.is_finite() && gy.is_finite() {
+                        cmds.push(HostScriptCmd::NavFindPath { sx, sy, gx, gy });
+                    }
+                }
+            }
+            ["audio_bus_vol", bus, vol] => {
+                if let (Some(bus), Ok(volume)) = (parse_audio_bus(bus), vol.trim().parse::<f64>()) {
+                    if volume.is_finite() {
+                        cmds.push(HostScriptCmd::AudioBusVol {
+                            bus,
+                            volume: volume.clamp(0.0, 2.0),
+                        });
+                    }
+                }
+            }
+            ["play_sfx_at", id, x, y] => {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    if !id.trim().is_empty() && x.is_finite() && y.is_finite() {
+                        cmds.push(HostScriptCmd::PlaySfxAt {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                        });
+                    }
+                }
+            }
+            ["set_locale", locale] => {
+                if !locale.trim().is_empty() {
+                    cmds.push(HostScriptCmd::SetLocale {
+                        locale: locale.trim().to_string(),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -901,6 +1107,28 @@ fn parse_quality(raw: &str) -> Option<ItemQuality> {
         "gold" => Some(ItemQuality::Gold),
         "iridium" => Some(ItemQuality::Iridium),
         _ => None,
+    }
+}
+
+fn parse_audio_bus(raw: &str) -> Option<AudioBus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "master" => Some(AudioBus::Master),
+        "music" | "bgm" => Some(AudioBus::Bgm),
+        "sfx" => Some(AudioBus::Sfx),
+        "ambience" => Some(AudioBus::Ambience),
+        "voice" => Some(AudioBus::Voice),
+        _ => None,
+    }
+}
+
+fn parse_particle_preset(raw: &str) -> ParticlePreset {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rain" => ParticlePreset::Rain,
+        "snow" => ParticlePreset::Snow,
+        "petals" => ParticlePreset::Petals,
+        "soil" | "soil_burst" => ParticlePreset::SoilBurst,
+        "water" | "water_splash" => ParticlePreset::WaterSplash,
+        _ => ParticlePreset::Fireflies,
     }
 }
 
@@ -1007,6 +1235,25 @@ impl Window2dSession {
         for (k, v) in &self.script_kv {
             out.push_str(&format!("kv.{k}={v};"));
         }
+        out.push_str(&format!("locale={};", self.i18n.active_locale));
+        if let Some(cb) = &self.character_body {
+            out.push_str(&format!(
+                "on_floor={};vx={};vy={};",
+                u8::from(cb.on_floor),
+                fmt_scalar(cb.velocity[0]),
+                fmt_scalar(cb.velocity[1]),
+            ));
+        } else if let Some(pb) = &self.platformer_body {
+            out.push_str(&format!(
+                "on_floor={};vx={};vy={};",
+                u8::from(pb.on_floor),
+                fmt_scalar(pb.vel[0]),
+                fmt_scalar(pb.vel[1]),
+            ));
+        }
+        if !self.last_nav_path_str.is_empty() {
+            out.push_str(&format!("nav_path={};", self.last_nav_path_str));
+        }
         if let Some(tree) = &self.ui_tree {
             append_ui_widget_ctx(&tree.root, &mut out);
         }
@@ -1042,6 +1289,9 @@ impl Window2dSession {
                 "signal" => binding.on_signal.as_ref(),
                 "ui_action" => binding.on_ui_action.as_ref(),
                 "interact" => binding.on_interact.as_ref(),
+                "timer" => binding.on_timer.as_ref(),
+                "area_enter" => binding.on_area_enter.as_ref(),
+                "area_exit" => binding.on_area_exit.as_ref(),
                 _ => None,
             };
             let Some(hook_name) = hook_opt else {
@@ -1061,7 +1311,7 @@ impl Window2dSession {
         }
 
         for (node_name, key, hook_arg) in pending {
-            let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+            let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
             let ctx = {
                 let exports = self
                     .node_script_exports
@@ -1420,7 +1670,7 @@ impl Window2dSession {
                             format!("{safe_name}.save.json")
                         };
                         let p = dir.join(fname);
-                        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                        let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
                         let payload = SaveV2Payload {
                             clock: self.clock.clone(),
                             gold: self.gold,
@@ -1665,7 +1915,7 @@ impl Window2dSession {
                     }
                 }
                 HostScriptCmd::FishCast { fish_id } => {
-                    let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                    let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
                     let bob = [ppos[0], ppos[1] + 1.4];
                     self.fishing.cast(bob, self.day as u64 * 13 + 7, fish_id.clone());
                     let _ = self.audio_engine.play_sfx("sfx_fish_cast", 0.85, 1.0);
@@ -1923,6 +2173,170 @@ impl Window2dSession {
                         let _ = tree.set_line_edit(id, text.clone());
                     }
                 }
+                HostScriptCmd::NodeVel { name, vx, vy, ttl } => {
+                    self.node_kinematics.insert(
+                        name.clone(),
+                        NodeKinematics2d {
+                            vel: [*vx, *vy],
+                            ttl: *ttl,
+                            hit_count: 0,
+                        },
+                    );
+                }
+                HostScriptCmd::TimerStart { id, seconds } => {
+                    self.script_timers.insert(id.clone(), (*seconds).max(0.001));
+                }
+                HostScriptCmd::AreaSpawn {
+                    id,
+                    x,
+                    y,
+                    half_w,
+                    half_h,
+                } => {
+                    self.script_areas.insert(
+                        id.clone(),
+                        ScriptArea2d {
+                            center: [*x, *y],
+                            half_size: [half_w.abs().max(0.05), half_h.abs().max(0.05)],
+                            inside: false,
+                        },
+                    );
+                }
+                HostScriptCmd::LightSpawn {
+                    id,
+                    x,
+                    y,
+                    radius,
+                    r,
+                    g,
+                    b,
+                    intensity,
+                } => {
+                    self.lighting_enabled = true;
+                    self.dynamic_lights.insert(
+                        id.clone(),
+                        PointLight2d::radial([*x, *y], radius.max(0.1), [*r, *g, *b], *intensity),
+                    );
+                }
+                HostScriptCmd::LightMove { id, x, y } => {
+                    if let Some(l) = self.dynamic_lights.get_mut(id) {
+                        l.position = [*x, *y];
+                    }
+                }
+                HostScriptCmd::LightRemove { id } => {
+                    self.dynamic_lights.remove(id);
+                }
+                HostScriptCmd::ParticlesBurst {
+                    id,
+                    x,
+                    y,
+                    count,
+                    preset,
+                } => {
+                    if let Some(em) = self.emitters.get_mut(id) {
+                        em.config.origin = [*x, *y];
+                        em.burst(*count);
+                    } else if let Some((atlas_name, dims)) = self
+                        .atlas_images
+                        .get(&self.player_doc.atlas)
+                        .map(|img| (self.player_doc.atlas.clone(), [img.width, img.height]))
+                        .or_else(|| {
+                            self.atlas_images
+                                .iter()
+                                .next()
+                                .map(|(k, img)| (k.clone(), [img.width, img.height]))
+                        })
+                    {
+                        let rw = dims[0].min(16).max(1);
+                        let rh = dims[1].min(16).max(1);
+                        let p = parse_particle_preset(preset);
+                        let mut cfg = ParticleEmitterConfig::preset(
+                            p,
+                            atlas_name,
+                            [0, 0, rw, rh],
+                            [*x, *y],
+                        );
+                        cfg.rate = 0.0;
+                        let mut em = ParticleEmitter2d::new(cfg);
+                        em.burst(*count);
+                        self.emitters.insert(id.clone(), em);
+                    }
+                }
+                HostScriptCmd::NavFindPath { sx, sy, gx, gy } => {
+                    let mut pts: Vec<[f32; 2]> = Vec::new();
+                    if let Some(nmap) = &self.nav_map {
+                        if !nmap.regions.is_empty() {
+                            pts = nmap.find_path([*sx, *sy], [*gx, *gy], 0xFFFF_FFFF);
+                        }
+                    }
+                    if pts.is_empty() {
+                        if let Some(grid) = self.nav_grids.get(&self.current_map) {
+                            if let Some(cells) = grid.find_path(
+                                [sx.round() as i32, sy.round() as i32],
+                                [gx.round() as i32, gy.round() as i32],
+                            ) {
+                                pts = cells.into_iter().map(|c| [c[0] as f32, c[1] as f32]).collect();
+                            }
+                        }
+                    }
+                    self.queried_nav_map_path = pts.clone();
+                    self.last_nav_path_str = pts
+                        .iter()
+                        .take(8)
+                        .map(|p| format!("{:.1},{:.1}", p[0], p[1]))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    self.script_kv
+                        .insert("nav.len".into(), pts.len().to_string());
+                    if let Some(next) = pts.get(1).or_else(|| pts.first()) {
+                        self.script_kv
+                            .insert("nav.next_x".into(), format!("{:.2}", next[0]));
+                        self.script_kv
+                            .insert("nav.next_y".into(), format!("{:.2}", next[1]));
+                    }
+                }
+                HostScriptCmd::AudioBusVol { bus, volume } => {
+                    self.audio_engine.set_bus_volume(*bus, *volume);
+                    self.script_kv.insert(
+                        format!("audio.bus.{bus:?}").to_ascii_lowercase(),
+                        format!("{volume:.2}"),
+                    );
+                }
+                HostScriptCmd::PlaySfxAt { id, x, y } => {
+                    let lpos = self.active_player_pos().unwrap_or([0.0, 0.0]);
+                    let emitter = AudioStreamPlayer2d {
+                        id: format!("sfx_at_{id}"),
+                        sound_key: id.clone(),
+                        position: [*x, *y],
+                        max_distance: 14.0,
+                        attenuation_exp: 1.5,
+                        base_volume: 0.85,
+                        bus: AudioBus::Sfx,
+                    };
+                    let listener = AudioListener2d {
+                        position: lpos,
+                        pan_range: 10.0,
+                    };
+                    if let Ok(sample) = self.audio_engine.play_sfx_spatial(&emitter, listener, 1.0)
+                    {
+                        self.spatial_audio_samples
+                            .push((id.clone(), sample.volume, sample.pan));
+                    } else {
+                        let sample = agp::audio::evaluate_spatial_2d(
+                            &emitter,
+                            listener,
+                            self.audio_engine.effective_bus_gain(AudioBus::Sfx),
+                            self.audio_engine.bus_effect(AudioBus::Sfx),
+                        );
+                        self.spatial_audio_samples
+                            .push((id.clone(), sample.volume, sample.pan));
+                    }
+                    self.node_script_sfx_played.push(id.clone());
+                    self.spatial_sfx_played += 1;
+                }
+                HostScriptCmd::SetLocale { locale } => {
+                    let _ = self.i18n.set_locale(locale.clone());
+                }
             }
             self.node_script_commands_executed += 1;
             self.script_commands_executed += 1;
@@ -2021,7 +2435,7 @@ impl Window2dSession {
     }
 }
 
-fn find_scene_node_id(tree: &SceneTree2D, name: &str) -> Option<agp::scene2d::NodeId> {
+pub(super) fn find_scene_node_id(tree: &SceneTree2D, name: &str) -> Option<agp::scene2d::NodeId> {
     tree.find_by_path(name).or_else(|| {
         tree.iter_preorder()
             .into_iter()

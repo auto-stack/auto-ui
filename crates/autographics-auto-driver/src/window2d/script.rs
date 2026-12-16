@@ -864,7 +864,7 @@ impl Window2dSession {
             }
         }
 
-        let player_pos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let player_pos = self.active_player_pos().unwrap_or([0.0, 0.0]);
         let active_particles: usize = self.emitters.values().map(|e| e.active_count()).sum();
         let camera_rect = [
             self.cam.left,
@@ -1114,6 +1114,19 @@ impl Window2dSession {
             unified_ysort_items: self.unified_ysort_items,
             ui_drag_swaps: self.ui_drag_swaps,
             fixed_ticks: self.fixed_ticks,
+            timers_fired: self.timers_fired,
+            dynamic_lights_count: self.dynamic_lights.len(),
+            node_kinematics_hits: self.node_kinematics_hits,
+            signals_bridged_to_scripts: self.signals_bridged_to_scripts,
+            audio_bus_volumes: BTreeMap::from([
+                ("master".into(), self.audio_engine.bus_volume(AudioBus::Master)),
+                ("bgm".into(), self.audio_engine.bus_volume(AudioBus::Bgm)),
+                ("sfx".into(), self.audio_engine.bus_volume(AudioBus::Sfx)),
+                ("ambience".into(), self.audio_engine.bus_volume(AudioBus::Ambience)),
+                ("voice".into(), self.audio_engine.bus_volume(AudioBus::Voice)),
+            ]),
+            spatial_sfx_played: self.spatial_sfx_played,
+            platformer_active: self.character_body.is_some() || self.platformer_body.is_some(),
         })
     }
 }
