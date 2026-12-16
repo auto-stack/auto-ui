@@ -35,6 +35,9 @@ impl Window2dSession {
         let ents = self.build_entities();
         let mut renderer = self.renderer.take().map(Ok).unwrap_or_else(|| {
             let mut r = TileMapV2Renderer::new(gpu, format, DEFAULT_TILEMAP_V2_CAPACITY)?;
+            for (atlas_id, img) in &self.atlas_images {
+                r.register_atlas_image(gpu, atlas_id, img)?;
+            }
             r.register_tileset_atlases_from_source(gpu, self.asset_source.as_ref(), self.map.tileset())?;
             Ok::<TileMapV2Renderer, String>(r)
         })?;
@@ -147,6 +150,74 @@ impl Window2dSession {
         for em in self.emitters.values() {
             if let Some(&dims) = atlas_sizes.get(&em.config.atlas) {
                 fx_cmds.extend(em.emit_cmds(dims)?);
+            }
+        }
+        if let Some(&dims) = atlas_sizes.get("pasture_festival") {
+            use agp::gameplay2d::livestock::AnimalSpecies;
+            for animal in self.livestock.animals_in_zone(&self.current_map) {
+                let phase = animal.phase_offset();
+                let bob = (self.elapsed_sec * 3.0 + phase).sin().abs() * 0.06;
+                let frame = ((self.elapsed_sec * 3.0 + phase) as usize) % 2;
+                let rect = match animal.species {
+                    AnimalSpecies::Hen => {
+                        if frame == 0 { [0, 0, 64, 64] } else { [64, 0, 64, 64] }
+                    }
+                    AnimalSpecies::Duck => {
+                        if frame == 0 { [128, 0, 64, 64] } else { [192, 0, 64, 64] }
+                    }
+                    AnimalSpecies::Cow => {
+                        if frame == 0 { [256, 0, 64, 64] } else { [320, 0, 64, 64] }
+                    }
+                    AnimalSpecies::Sheep | AnimalSpecies::Custom(_) => {
+                        if frame == 0 { [64, 0, 64, 64] } else { [0, 0, 64, 64] }
+                    }
+                };
+                if let Ok(uv) = frame_uv(rect, dims[0], dims[1], false) {
+                    fx_cmds.push(SpriteFxCmd {
+                        center: [animal.pos[0], animal.pos[1] - 0.35 - bob],
+                        size: [1.05, 1.05],
+                        pivot: [0.5, 0.5],
+                        rotation: 0.0,
+                        uv,
+                        color: [1.0; 4],
+                        texture: "pasture_festival".into(),
+                        blend_mode: SpriteBlendMode::Alpha,
+                        effect: SpriteEffect::None,
+                    });
+                }
+                if animal.ready_produce.is_some() {
+                    if let Ok(uv) = frame_uv([672, 0, 32, 32], dims[0], dims[1], false) {
+                        fx_cmds.push(SpriteFxCmd {
+                            center: [animal.pos[0], animal.pos[1] - 1.05 - bob],
+                            size: [0.52, 0.52],
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: [1.0, 0.96, 0.65, 1.0],
+                            texture: "pasture_festival".into(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        });
+                    }
+                }
+            }
+            for station in self.artisan_workshop.stations_in_zone(&self.current_map) {
+                if station.machine.ready {
+                    let pulse = (self.elapsed_sec * 4.5).sin().abs() * 0.08;
+                    if let Ok(uv) = frame_uv([672, 0, 32, 32], dims[0], dims[1], false) {
+                        fx_cmds.push(SpriteFxCmd {
+                            center: [station.pos[0], station.pos[1] - 1.05 - pulse],
+                            size: [0.55, 0.55],
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: [1.0, 0.92, 0.45, 1.0],
+                            texture: "pasture_festival".into(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        });
+                    }
+                }
             }
         }
         let mut scene_sprites: Vec<(i32, f32, SpriteFxCmd)> = Vec::new();

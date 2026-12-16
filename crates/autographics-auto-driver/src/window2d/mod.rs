@@ -13,11 +13,14 @@ pub(super) use agp::audio::{
 };
 pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
-    check_warp, layout_rich_text, load_verified, parse_bbcode, save_atomic, AStarGrid2d, Container,
-    CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree, I18nTable, ItemDef,
-    ItemQuality, ItemRegistry, ItemStack, MachineInstance, NavPolygon2d, NavigationLink2D,
-    NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent, RichTextLabelState,
-    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, UiTree2d, WarpPortal, WorldClock,
+    check_warp, layout_rich_text, load_verified, parse_bbcode, save_atomic, AStarGrid2d,
+    AnimalDef, ArtisanStation, ArtisanWorkshop, BuffTracker2d, Container, CookingBook,
+    CookingRecipe, CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree,
+    FairCategory, FairDisplaySlot, FestivalBook, FestivalDef, I18nTable, ItemDef,
+    ItemQuality, ItemRegistry, ItemStack, LivestockBook, MachineInstance, NavPolygon2d,
+    NavigationLink2D, NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent,
+    RichTextLabelState, RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, UiTree2d, WarpPortal,
+    WorldClock,
 };
 pub(super) use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
@@ -260,6 +263,28 @@ pub struct Window2dSession {
     pub chunk_streamer: Option<ChunkStreamer2d>,
     pub last_batch_stats: CanvasBatchStats,
     pub(super) benchmark_stats_locked: bool,
+    pub zone_docs: BTreeMap<String, Zone2dDoc>,
+    pub zone_maps: BTreeMap<String, TileMapV2>,
+    pub zone_props: BTreeMap<String, Vec<PropDoc>>,
+    pub visited_zones: BTreeSet<String>,
+    pub(super) zone_default_ambient: [f32; 3],
+    pub livestock: LivestockBook,
+    pub artisan_workshop: ArtisanWorkshop,
+    pub cooking_book: CookingBook,
+    pub buff_tracker: BuffTracker2d,
+    pub festival_book: FestivalBook,
+    pub item_categories: BTreeMap<String, FairCategory>,
+    pub stamina: f32,
+    pub max_stamina: f32,
+    pub season: String,
+    pub day: u32,
+    pub is_dusk: bool,
+    pub livestock_collected: usize,
+    pub artisan_collected: usize,
+    pub cooked_dishes_count: usize,
+    pub last_fair_score: u32,
+    pub last_fair_rank: String,
+    pub save_slots_mem: BTreeMap<String, String>,
 }
 
 impl Window2dSession {
@@ -293,11 +318,17 @@ impl Window2dSession {
                 doc.schema
             ));
         }
-        if !is_safe_relative(&doc.tilemap) {
-            return Err(format!("game2d.path: unsafe tilemap path {:?}", doc.tilemap));
+        let current_map = doc.initial_map.clone().unwrap_or_else(|| "main".to_string());
+        let initial_zone_doc = doc.zones.get(&current_map).cloned();
+        let initial_map_rel = initial_zone_doc
+            .as_ref()
+            .map(|z| z.tilemap.clone())
+            .unwrap_or_else(|| doc.tilemap.clone());
+        if !is_safe_relative(&initial_map_rel) {
+            return Err(format!("game2d.path: unsafe tilemap path {:?}", initial_map_rel));
         }
 
-        let map = TileMapV2::load_from_source(source.as_ref(), &doc.tilemap)?;
+        let map = TileMapV2::load_from_source(source.as_ref(), &initial_map_rel)?;
         let baked_physics_polys = map.bake_physics_polygons();
         let baked_nav_polys = map.bake_nav_polygons();
         let baked_occluder_polys = map.bake_occluder_polygons();
@@ -317,11 +348,58 @@ impl Window2dSession {
             let img = decode_png_bytes(&raw, &sha)?;
             atlas_images.insert(atlas.id.clone(), img);
         }
+        for (atlas_id, rel_path) in &doc.extra_atlases {
+            if !is_safe_relative(rel_path) {
+                return Err(format!("game2d.extra_atlases: unsafe path {rel_path:?}"));
+            }
+            if !atlas_images.contains_key(atlas_id) {
+                let raw = source
+                    .read_bytes(rel_path)
+                    .map_err(|e| format!("game2d.extra_atlas {rel_path}: {e}"))?;
+                let sha = sha256_hex(&raw);
+                let img = decode_png_bytes(&raw, &sha)?;
+                atlas_images.insert(atlas_id.clone(), img);
+            }
+        }
+        let mut zone_maps: BTreeMap<String, TileMapV2> = BTreeMap::new();
+        let mut zone_props: BTreeMap<String, Vec<PropDoc>> = BTreeMap::new();
+        for (z_id, z_doc) in &doc.zones {
+            if !is_safe_relative(&z_doc.tilemap) {
+                return Err(format!("game2d.zone `{z_id}`: unsafe tilemap {:?}", z_doc.tilemap));
+            }
+            if z_id != &current_map {
+                let z_map = TileMapV2::load_from_source(source.as_ref(), &z_doc.tilemap)?;
+                for atlas in z_map.tileset().atlases() {
+                    if !atlas_images.contains_key(&atlas.id) {
+                        let raw = source
+                            .read_bytes(&atlas.path)
+                            .map_err(|e| format!("game2d.zone `{z_id}` atlas {}: {e}", atlas.path))?;
+                        let sha = sha256_hex(&raw);
+                        let img = decode_png_bytes(&raw, &sha)?;
+                        atlas_images.insert(atlas.id.clone(), img);
+                    }
+                }
+                zone_maps.insert(z_id.clone(), z_map);
+                zone_props.insert(z_id.clone(), z_doc.props.clone());
+            }
+        }
+        let active_props = if doc.props.is_empty() {
+            initial_zone_doc
+                .as_ref()
+                .map(|z| z.props.clone())
+                .unwrap_or_default()
+        } else {
+            doc.props
+        };
+        let effective_spawn = initial_zone_doc
+            .as_ref()
+            .and_then(|z| z.spawn)
+            .unwrap_or(doc.player.spawn);
 
         let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
         let player_body = physics.add_body(BodySpec2d {
             kind: BodyKind2d::Kinematic,
-            pos: doc.player.spawn,
+            pos: effective_spawn,
             shape: ColliderShape2d::Circle {
                 radius: doc.player.radius,
             },
@@ -350,78 +428,11 @@ impl Window2dSession {
         }
         let character_body = doc
             .character_body
-            .map(|cfg| CharacterBody2d::new(player_body, doc.player.spawn, cfg));
+            .map(|cfg| CharacterBody2d::new(player_body, effective_spawn, cfg));
 
-        // Merge solid tile cells per (layer_elevation, collider_height) group.
-        let mut groups: BTreeMap<(i32, i32), Vec<[i32; 2]>> = BTreeMap::new();
-        let mut raw_solid_tiles = 0usize;
         let ([min_cx, min_cy], [max_cx, max_cy]) = find_occupied_bounds(&map);
-        for (layer_idx, layer) in map.layers().iter().enumerate() {
-            for cy in min_cy..=max_cy {
-                for cx in min_cx..=max_cx {
-                    if let Some(cell) = map.get_tile(layer_idx, cx, cy) {
-                        if let Some(def) = map.tileset().tile(cell.tile_id) {
-                            if def.solid {
-                                raw_solid_tiles += 1;
-                                let h_milli = (def.collider_height * 1000.0).round() as i32;
-                                let elev = i32::from(layer.elevation) + i32::from(def.elevation);
-                                groups.entry((elev, h_milli)).or_default().push([cx, cy]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut merged_collider_count = 0usize;
-        let proj = map.projection();
-        for ((elev, h_milli), cells) in groups {
-            let rects = merge_solid_cells(&cells);
-            merged_collider_count += rects.len();
-            physics.add_merged_tile_colliders(
-                &rects,
-                proj.tile_w,
-                proj.tile_h,
-                elev as f32,
-                h_milli as f32 / 1000.0,
-                "tile_solid",
-            )?;
-        }
-
-        // AutoBump props.
-        let mut autobump_footprints = BTreeMap::new();
-        for prop in &doc.props {
-            if let Some(mode_str) = prop.autobump.as_deref() {
-                let img = atlas_images
-                    .get(&prop.atlas)
-                    .ok_or_else(|| format!("game2d.prop: unknown atlas {:?}", prop.atlas))?;
-                let cfg = match mode_str {
-                    "footprint" => AutoBumpConfig {
-                        mode: AutoBumpMode::TopDownFootprint {
-                            foot_ratio: prop.foot_ratio.unwrap_or(0.30),
-                        },
-                        alpha_threshold: 16,
-                        padding_px: 0.0,
-                    },
-                    "silhouette" => AutoBumpConfig::silhouette_default(),
-                    other => return Err(format!("game2d.prop: unknown autobump mode {other:?}")),
-                };
-                let res = autobump_rect(img, prop.rect, &cfg)?;
-                if let BumpShape::Aabb { min, max } = &res.shape {
-                    autobump_footprints.insert(
-                        prop.id.clone(),
-                        [max[0] - min[0], max[1] - min[1]],
-                    );
-                }
-                physics.add_autobump_body(
-                    prop.world_pos,
-                    prop.size,
-                    &res.shape,
-                    0.0,
-                    prop.collider_height.unwrap_or(0.0),
-                    &prop.id,
-                )?;
-            }
-        }
+        let (raw_solid_tiles, merged_collider_count, autobump_footprints) =
+            add_map_and_prop_colliders(&mut physics, &map, &active_props, &atlas_images)?;
 
         // Sensors.
         let mut sensor_names = BTreeMap::new();
@@ -463,7 +474,11 @@ impl Window2dSession {
             })
             .collect();
 
-        let clear = doc.camera.clear_color.unwrap_or([0.08, 0.1, 0.12, 1.0]);
+        let clear = initial_zone_doc
+            .as_ref()
+            .and_then(|z| z.clear_color)
+            .or(doc.camera.clear_color)
+            .unwrap_or([0.08, 0.1, 0.12, 1.0]);
         let cam = TileMapV2Camera {
             left: doc.camera.left,
             top: doc.camera.top,
@@ -492,19 +507,26 @@ impl Window2dSession {
             if let Some(sp) = cfx.smooth_speed {
                 camera2d.smooth_speed = sp;
             }
-            camera2d.bounds = cfx.bounds;
+            camera2d.bounds = initial_zone_doc
+                .as_ref()
+                .and_then(|z| z.camera_bounds)
+                .or(cfx.bounds);
             camera2d.pixels_per_unit = cfx.pixels_per_unit;
             camera2d.integer_zoom = cfx.integer_zoom;
-            if let Some(z) = cfx.zoom {
+            if let Some(z) = initial_zone_doc
+                .as_ref()
+                .and_then(|z| z.camera_zoom)
+                .or(cfx.zoom)
+            {
                 camera2d.zoom = z;
             }
             if let Some(m) = cfx.max_shake_offset {
                 camera2d.max_shake_offset = m;
             }
-            camera2d.snap_to(doc.player.spawn);
+            camera2d.snap_to(effective_spawn);
         }
 
-        let (lighting_enabled, modulate, lights, mut occluders, day_night_curve) =
+        let (lighting_enabled, mut modulate, mut lights, mut occluders, day_night_curve) =
             if let Some(ld) = &doc.lighting {
                 let curve = ld.day_night_curve.clone();
                 let m = if let Some(t) = ld.time_of_day {
@@ -527,7 +549,16 @@ impl Window2dSession {
             } else {
                 (false, CanvasModulate::default(), Vec::new(), Vec::new(), None)
             };
-        for prop in &doc.props {
+        if let Some(z) = &initial_zone_doc {
+            if !z.lights.is_empty() {
+                lights = z.lights.clone();
+            }
+            if let Some(amb) = z.ambient {
+                modulate.ambient = amb;
+            }
+        }
+        let zone_default_ambient = modulate.ambient;
+        for prop in &active_props {
             if let Some([min_x, min_y, max_x, max_y]) = prop.occluder_box {
                 occluders.push(LightOccluder2D::rect(
                     &prop.id,
@@ -571,7 +602,6 @@ impl Window2dSession {
             Some(g)
         };
 
-        let current_map = doc.initial_map.unwrap_or_else(|| "main".to_string());
         let mut nav_grids = BTreeMap::new();
         if doc.nav_enabled || !doc.npcs.is_empty() {
             let grid_min = [min_cx.min(0), min_cy.min(0)];
@@ -725,7 +755,50 @@ impl Window2dSession {
             let layout = tree.compute_layout([viewport[0].max(1) as f32, viewport[1].max(1) as f32]);
             tree.ensure_focus(&layout);
         }
-        let player_spawn = doc.player.spawn;
+        let player_spawn = effective_spawn;
+        let mut livestock = LivestockBook::new();
+        for def in doc.animal_defs {
+            livestock.register_def(def);
+        }
+        for init in doc.livestock {
+            livestock.add_animal(init.id, init.def_id, init.name, init.zone, init.pos)?;
+        }
+        let mut artisan_workshop = ArtisanWorkshop::new();
+        for st in doc.artisan_stations {
+            artisan_workshop.add_station(ArtisanStation {
+                id: st.id.clone(),
+                label: st.label,
+                zone: st.zone.clone(),
+                pos: st.pos,
+                input_item: st.input_item,
+                output_item: st.output_item,
+                process_hours: st.process_hours,
+                machine: MachineInstance {
+                    id: st.id,
+                    map_id: st.zone,
+                    pos: st.pos,
+                    output_id: None,
+                    output_count: 1,
+                    remaining_minutes: 0,
+                    active: false,
+                    ready: false,
+                },
+                queued_quality: ItemQuality::Normal,
+            });
+        }
+        let mut cooking_book = CookingBook::new();
+        for rec in doc.cooking_recipes {
+            cooking_book.add_recipe(rec);
+        }
+        let mut festival_book = FestivalBook::new();
+        for fest in doc.festivals {
+            festival_book.register_festival(fest);
+        }
+        let mut visited_zones = BTreeSet::new();
+        visited_zones.insert(current_map.clone());
+        let max_stamina = doc.initial_stamina.unwrap_or(100.0).max(1.0);
+        let season = doc.initial_season.unwrap_or_else(|| "Autumn".to_string());
+        let day = doc.initial_day.unwrap_or(1).max(1);
         let auto_script = match &doc.auto_scripts {
             Some(cfg) => Some(AutoScript2dHost::compile_from_source(source.as_ref(), cfg)?),
             None => None,
@@ -767,7 +840,7 @@ impl Window2dSession {
             raw_solid_tiles,
             merged_collider_count,
             autobump_footprints,
-            props: doc.props,
+            props: active_props,
             drops,
             sensor_names,
             triggered_sensors: BTreeSet::new(),
@@ -946,6 +1019,28 @@ impl Window2dSession {
             chunk_streamer,
             last_batch_stats: CanvasBatchStats::default(),
             benchmark_stats_locked: false,
+            zone_docs: doc.zones,
+            zone_maps,
+            zone_props,
+            visited_zones,
+            zone_default_ambient,
+            livestock,
+            artisan_workshop,
+            cooking_book,
+            buff_tracker: BuffTracker2d::new(),
+            festival_book,
+            item_categories: doc.item_categories,
+            stamina: max_stamina,
+            max_stamina,
+            season,
+            day,
+            is_dusk: false,
+            livestock_collected: 0,
+            artisan_collected: 0,
+            cooked_dishes_count: 0,
+            last_fair_score: 0,
+            last_fair_rank: "None".to_string(),
+            save_slots_mem: BTreeMap::new(),
         };
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
@@ -1199,6 +1294,8 @@ impl Window2dSession {
 
     pub fn step_player(&mut self, input_dx: f32, input_dy: f32, dt: f32) -> Result<(), String> {
         self.elapsed_sec += dt;
+        self.buff_tracker.step(dt);
+        self.livestock.step_wander(dt, self.elapsed_sec);
         self.player_elev.step(dt, 0.0);
         self.peak_player_z = self.peak_player_z.max(self.player_elev.z);
 
@@ -1209,9 +1306,10 @@ impl Window2dSession {
         } else {
             (0.0, 0.0)
         };
+        let speed_mult = self.buff_tracker.speed_multiplier();
         let desired = [
-            ndx * self.player_doc.speed * dt,
-            ndy * self.player_doc.speed * dt,
+            ndx * self.player_doc.speed * speed_mult * dt,
+            ndy * self.player_doc.speed * speed_mult * dt,
         ];
         let mv = self
             .physics
@@ -1362,6 +1460,294 @@ impl Window2dSession {
         }
         ents
     }
+
+    pub fn set_bgm_primary(&mut self, primary: &str, fade_sec: f32) {
+        let keys: Vec<String> = self
+            .audio_engine
+            .layered_bgm
+            .weights()
+            .into_keys()
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let mut targets = BTreeMap::new();
+        for k in keys {
+            targets.insert(k.clone(), if k == primary { 1.0 } else { 0.0 });
+        }
+        self.audio_engine
+            .layered_bgm
+            .transition_map(&targets, fade_sec);
+        if fade_sec <= 0.01 {
+            let _ = self.audio_engine.step_layered_bgm(0.05);
+        }
+    }
+
+    pub fn set_dusk(&mut self, enabled: bool) {
+        self.is_dusk = enabled;
+        if enabled {
+            self.modulate.enabled = true;
+            self.modulate.ambient = [0.58, 0.45, 0.56];
+        } else {
+            self.modulate.ambient = self.zone_default_ambient;
+        }
+    }
+
+    pub fn switch_zone(
+        &mut self,
+        zone_id: &str,
+        spawn_override: Option<[f32; 2]>,
+    ) -> Result<(), String> {
+        if zone_id != self.current_map && !self.zone_maps.contains_key(zone_id) {
+            return Err(format!("game2d.switch_zone: unknown zone {zone_id:?}"));
+        }
+        let target_spawn = spawn_override
+            .or_else(|| self.zone_docs.get(zone_id).and_then(|z| z.spawn))
+            .unwrap_or(self.player_doc.spawn);
+
+        if zone_id != self.current_map {
+            let mut next_map = self
+                .zone_maps
+                .remove(zone_id)
+                .ok_or_else(|| format!("game2d.switch_zone: missing map for {zone_id:?}"))?;
+            std::mem::swap(&mut self.map, &mut next_map);
+            self.zone_maps.insert(self.current_map.clone(), next_map);
+
+            let prev_props = std::mem::take(&mut self.props);
+            self.zone_props.insert(self.current_map.clone(), prev_props);
+            self.props = self
+                .zone_props
+                .remove(zone_id)
+                .or_else(|| self.zone_docs.get(zone_id).map(|z| z.props.clone()))
+                .unwrap_or_default();
+
+            self.current_map = zone_id.to_string();
+            self.visited_zones.insert(zone_id.to_string());
+
+            if let Some(zdoc) = self.zone_docs.get(zone_id).cloned() {
+                self.lights = zdoc.lights;
+                self.occluders.clear();
+                for prop in &self.props {
+                    if let Some([min_x, min_y, max_x, max_y]) = prop.occluder_box {
+                        self.occluders.push(LightOccluder2D::rect(
+                            &prop.id,
+                            [min_x.min(max_x), min_y.min(max_y)],
+                            [min_x.max(max_x), min_y.max(max_y)],
+                        ));
+                    }
+                }
+                self.baked_occluder_polys = self.map.bake_occluder_polygons();
+                for (idx, poly) in self.baked_occluder_polys.iter().enumerate() {
+                    self.occluders
+                        .push(LightOccluder2D::polygon(format!("tile_occ_{idx}"), poly.clone()));
+                }
+                if let Some(amb) = zdoc.ambient {
+                    self.zone_default_ambient = amb;
+                } else {
+                    self.zone_default_ambient = [1.0, 1.0, 1.0];
+                }
+                self.modulate.ambient = if self.is_dusk {
+                    [0.58, 0.45, 0.56]
+                } else {
+                    self.zone_default_ambient
+                };
+                if let Some(cc) = zdoc.clear_color {
+                    self.cam.clear_color = wgpu::Color {
+                        r: cc[0],
+                        g: cc[1],
+                        b: cc[2],
+                        a: cc[3],
+                    };
+                }
+                if let Some(bounds) = zdoc.camera_bounds {
+                    self.camera2d.bounds = Some(bounds);
+                }
+                if let Some(zoom) = zdoc.camera_zoom {
+                    self.camera2d.zoom = zoom;
+                }
+                if let Some(layer) = zdoc.bgm_layer.as_deref() {
+                    self.set_bgm_primary(layer, 0.8);
+                }
+            }
+
+            let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
+            let player_body = physics.add_body(BodySpec2d {
+                kind: BodyKind2d::Kinematic,
+                pos: target_spawn,
+                shape: ColliderShape2d::Circle {
+                    radius: self.player_doc.radius,
+                },
+                is_sensor: false,
+                base_elevation: 0.0,
+                height: 1.0,
+                tag: "player".into(),
+            })?;
+            let (raw_solid, merged, footprints) = add_map_and_prop_colliders(
+                &mut physics,
+                &self.map,
+                &self.props,
+                &self.atlas_images,
+            )?;
+            self.physics = physics;
+            self.player_body = player_body;
+            self.raw_solid_tiles = raw_solid;
+            self.merged_collider_count = merged;
+            self.autobump_footprints = footprints;
+            self.renderer = None;
+        } else {
+            self.physics.set_body_pos(self.player_body, target_spawn)?;
+        }
+
+        if self.camera_fx_enabled {
+            self.camera2d.snap_to(target_spawn);
+            self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+        } else {
+            self.cam.left = target_spawn[0] - self.cam.width * 0.5;
+            self.cam.top = target_spawn[1] - self.cam.height * 0.5;
+        }
+        Ok(())
+    }
+
+    fn logical_ui_viewport_and_point(&self, px: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let vw = self.viewport[0].max(1) as f32;
+        let vh = self.viewport[1].max(1) as f32;
+        let stretch = compute_stretch_viewport(
+            self.base_viewport,
+            self.viewport,
+            self.stretch_mode,
+            self.stretch_aspect,
+        );
+        let use_logical =
+            self.stretch_mode != StretchMode2d::Disabled && self.stretch_aspect != StretchAspect2d::Expand;
+        if use_logical {
+            let lx = (px[0] - stretch.render_rect_px[0]) / stretch.scale[0].max(1e-4);
+            let ly = (px[1] - stretch.render_rect_px[1]) / stretch.scale[1].max(1e-4);
+            (stretch.logical_size, [lx, ly])
+        } else {
+            ([vw, vh], px)
+        }
+    }
+
+    pub fn ui_focus_move(&mut self, dir: [i32; 2]) {
+        let (vp, _) = self.logical_ui_viewport_and_point([0.0, 0.0]);
+        if let Some(tree) = self.ui_tree.as_mut() {
+            let layout = tree.compute_layout(vp);
+            tree.move_focus(&layout, dir);
+        }
+    }
+
+    pub fn ui_confirm(&mut self) -> Result<Option<String>, String> {
+        let (vp, _) = self.logical_ui_viewport_and_point([0.0, 0.0]);
+        let triggered = if let Some(tree) = self.ui_tree.as_mut() {
+            let layout = tree.compute_layout(vp);
+            tree.confirm_focused(&layout)
+        } else {
+            None
+        };
+        if let Some(act) = &triggered {
+            self.dispatch_ui_action(act)?;
+        }
+        Ok(triggered)
+    }
+
+    pub fn ui_click(&mut self, px: [f32; 2]) -> Result<Option<String>, String> {
+        let (vp, pt) = self.logical_ui_viewport_and_point(px);
+        let triggered = if let Some(tree) = self.ui_tree.as_mut() {
+            let layout = tree.compute_layout(vp);
+            tree.click_at(&layout, pt)
+        } else {
+            None
+        };
+        if let Some(act) = &triggered {
+            self.dispatch_ui_action(act)?;
+        }
+        Ok(triggered)
+    }
+
+    pub fn dispatch_ui_action(&mut self, action: &str) -> Result<(), String> {
+        self.ui_actions_triggered.push(action.to_string());
+        self.dispatch_node_scripts("ui_action", action, 0)
+    }
+
+    pub fn trigger_node_interact(&mut self, arg: &str) -> Result<(), String> {
+        self.dispatch_node_scripts("interact", arg, 0)
+    }
+}
+
+fn add_map_and_prop_colliders(
+    physics: &mut PhysicsWorld2d,
+    map: &TileMapV2,
+    props: &[PropDoc],
+    atlas_images: &BTreeMap<String, ImageData>,
+) -> Result<(usize, usize, BTreeMap<String, [f32; 2]>), String> {
+    let mut groups: BTreeMap<(i32, i32), Vec<[i32; 2]>> = BTreeMap::new();
+    let mut raw_solid_tiles = 0usize;
+    let ([min_cx, min_cy], [max_cx, max_cy]) = find_occupied_bounds(map);
+    for (layer_idx, layer) in map.layers().iter().enumerate() {
+        for cy in min_cy..=max_cy {
+            for cx in min_cx..=max_cx {
+                if let Some(cell) = map.get_tile(layer_idx, cx, cy) {
+                    if let Some(def) = map.tileset().tile(cell.tile_id) {
+                        if def.solid {
+                            raw_solid_tiles += 1;
+                            let h_milli = (def.collider_height * 1000.0).round() as i32;
+                            let elev = i32::from(layer.elevation) + i32::from(def.elevation);
+                            groups.entry((elev, h_milli)).or_default().push([cx, cy]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut merged_collider_count = 0usize;
+    let proj = map.projection();
+    for ((elev, h_milli), cells) in groups {
+        let rects = merge_solid_cells(&cells);
+        merged_collider_count += rects.len();
+        physics.add_merged_tile_colliders(
+            &rects,
+            proj.tile_w,
+            proj.tile_h,
+            elev as f32,
+            h_milli as f32 / 1000.0,
+            "tile_solid",
+        )?;
+    }
+    let mut autobump_footprints = BTreeMap::new();
+    for prop in props {
+        if let Some(mode_str) = prop.autobump.as_deref() {
+            let img = atlas_images
+                .get(&prop.atlas)
+                .ok_or_else(|| format!("game2d.prop: unknown atlas {:?}", prop.atlas))?;
+            let cfg = match mode_str {
+                "footprint" => AutoBumpConfig {
+                    mode: AutoBumpMode::TopDownFootprint {
+                        foot_ratio: prop.foot_ratio.unwrap_or(0.30),
+                    },
+                    alpha_threshold: 16,
+                    padding_px: 0.0,
+                },
+                "silhouette" => AutoBumpConfig::silhouette_default(),
+                other => return Err(format!("game2d.prop: unknown autobump mode {other:?}")),
+            };
+            let res = autobump_rect(img, prop.rect, &cfg)?;
+            if let BumpShape::Aabb { min, max } = &res.shape {
+                autobump_footprints.insert(
+                    prop.id.clone(),
+                    [max[0] - min[0], max[1] - min[1]],
+                );
+            }
+            physics.add_autobump_body(
+                prop.world_pos,
+                prop.size,
+                &res.shape,
+                0.0,
+                prop.collider_height.unwrap_or(0.0),
+                &prop.id,
+            )?;
+        }
+    }
+    Ok((raw_solid_tiles, merged_collider_count, autobump_footprints))
 }
 
 pub(super) fn shape_outline_polygon(pos: [f32; 2], shape: &ColliderShape2d) -> Option<Vec<[f32; 2]>> {

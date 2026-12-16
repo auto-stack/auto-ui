@@ -10,7 +10,7 @@ use agp::renderer::{GpuDevice, WindowTarget};
 use autographics_auto_driver::window2d::{Game2dAction, Window2dSession};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -119,6 +119,7 @@ struct Window2dApp {
     target: Option<WindowTarget>,
     gamepad: Box<dyn GamepadBackend>,
     last_tick: std::time::Instant,
+    cursor_pos: [f32; 2],
 }
 
 impl ApplicationHandler for Window2dApp {
@@ -146,17 +147,53 @@ impl ApplicationHandler for Window2dApp {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_pos = [position.x as f32, position.y as f32];
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let _ = self.session.ui_click(self.cursor_pos);
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let key_name = format!("{code:?}");
                     match event.state {
                         ElementState::Pressed => {
                             if code == KeyCode::Escape {
-                                event_loop.exit();
-                                return;
-                            }
-                            if code == KeyCode::KeyE && self.session.has_auto_scripts() {
-                                let _ = self.session.trigger_script_interact(None);
+                                if self.session.ui_tree.is_none() {
+                                    event_loop.exit();
+                                    return;
+                                }
+                                let _ = self.session.dispatch_ui_action("key_esc");
+                            } else if code == KeyCode::KeyE || code == KeyCode::Space {
+                                if self.session.has_auto_scripts() {
+                                    let _ = self.session.trigger_script_interact(None);
+                                    let _ = self.session.trigger_node_interact("e");
+                                }
+                            } else if code == KeyCode::Enter {
+                                let _ = self.session.ui_confirm();
+                            } else if code == KeyCode::Tab {
+                                self.session.ui_focus_move([1, 0]);
+                            } else if let Some(act) = match code {
+                                KeyCode::KeyM => Some("key_m"),
+                                KeyCode::KeyR => Some("key_r"),
+                                KeyCode::KeyC => Some("key_c"),
+                                KeyCode::KeyF => Some("key_f"),
+                                KeyCode::KeyN => Some("key_n"),
+                                KeyCode::KeyT => Some("key_t"),
+                                KeyCode::Digit1 => Some("key_1"),
+                                KeyCode::Digit2 => Some("key_2"),
+                                KeyCode::Digit3 => Some("key_3"),
+                                KeyCode::Digit4 => Some("key_4"),
+                                KeyCode::Digit5 => Some("key_5"),
+                                KeyCode::Digit6 => Some("key_6"),
+                                KeyCode::Digit7 => Some("key_7"),
+                                _ => None,
+                            } {
+                                let _ = self.session.dispatch_ui_action(act);
                             }
                             self.session.input_state.set_key(&key_name, true);
                         }
@@ -167,6 +204,7 @@ impl ApplicationHandler for Window2dApp {
                 }
             }
             WindowEvent::Resized(size) => {
+                self.session.viewport = [size.width.max(16), size.height.max(16)];
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let _ = target.handle_resize(gpu, size.width, size.height);
                 }
@@ -233,6 +271,7 @@ fn main() {
             target: None,
             gamepad: default_gamepad_backend(),
             last_tick: std::time::Instant::now(),
+            cursor_pos: [0.0, 0.0],
         };
         event_loop.run_app(&mut app).expect("run_app");
     } else if let Err(e) = run_headless(&args) {

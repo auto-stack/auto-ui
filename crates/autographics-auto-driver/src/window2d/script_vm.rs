@@ -139,9 +139,15 @@ impl AutoScript2dHost {
                 return Err(format!("auto_scripts: unsafe node script path {script_path:?}"));
             }
             let set = hooks_by_file.entry(script_path.to_string()).or_default();
-            for hook in [&ns.on_ready, &ns.on_update, &ns.on_signal, &ns.on_ui_action]
-                .into_iter()
-                .flatten()
+            for hook in [
+                &ns.on_ready,
+                &ns.on_update,
+                &ns.on_signal,
+                &ns.on_ui_action,
+                &ns.on_interact,
+            ]
+            .into_iter()
+            .flatten()
             {
                 if !hook.is_empty() {
                     set.insert(hook.clone());
