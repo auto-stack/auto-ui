@@ -44,8 +44,9 @@ pub use canvas_material2d::{
 };
 pub use chunk_stream::{ChunkCoord, ChunkStreamConfig, ChunkStreamDelta, ChunkStreamer2d};
 pub use compositor2d::{
-    sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig, CanvasGroup2dPass, CanvasLayer2d,
-    MultiMesh2dInstance, MultiMesh2dPipeline, MAX_MULTIMESH_2D_INSTANCES,
+    scatter_foliage_grid, sort_canvas_layers, BackBufferCopy2d, CanvasGroup2dConfig,
+    CanvasGroup2dPass, CanvasLayer2d, MultiMesh2dInstance, MultiMesh2dPipeline,
+    MAX_MULTIMESH_2D_INSTANCES,
 };
 pub use gpu_particles2d::{GpuParticlePreset, GpuParticles2dConfig, GpuParticles2dSystem};
 pub use lighting2d::{
@@ -63,7 +64,10 @@ pub use oblique2d::{
     Oblique2dRenderer, ObliqueFrame, ObliqueSprite, SpriteAnimClip, YSortedSprite,
 };
 pub use particles2d::{Particle2d, ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
-pub use postfx2d::{PostFx2dConfig, PostFx2dPass, SubViewport2d, WaterReflectionRegion};
+pub use postfx2d::{
+    ColorGradePreset, PostFx2dConfig, PostFx2dPass, SubViewport2d, WaterReflectionRegion,
+    WaterRippleImpulse,
+};
 pub use primitives2d::{
     ear_clip_triangulate, Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d,
     Vector2dPipeline,

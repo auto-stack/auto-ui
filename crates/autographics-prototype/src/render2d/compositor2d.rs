@@ -493,7 +493,8 @@ pub struct MultiMesh2dInstance {
 const MULTIMESH2D_SHADER: &str = r#"
 struct Uniforms {
     camera: mat4x4<f32>,
-    wind_cfg: vec4<f32>, // time_sec, wind_strength, wind_speed, 0
+    wind_cfg: vec4<f32>, // time_sec, wind_strength, wind_speed, trampler_count
+    tramplers: array<vec4<f32>, 8>, // world_x, world_y, radius, strength
 };
 
 struct MeshInst {
@@ -531,11 +532,25 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     );
     // Anchor bottom center at m.pos_size.xy so blades bend cleanly at top
     let top_weight = 1.0 - corner.y;
-    let sway = sin(uniforms.wind_cfg.x * uniforms.wind_cfg.z + m.rot_phase.y)
+    var sway = sin(uniforms.wind_cfg.x * uniforms.wind_cfg.z + m.rot_phase.y)
         * uniforms.wind_cfg.y * top_weight;
+    var trample_y = 0.0;
+    let tcount = u32(max(uniforms.wind_cfg.w, 0.0) + 0.5);
+    for (var ti: u32 = 0u; ti < tcount; ti = ti + 1u) {
+        let tr = uniforms.tramplers[ti];
+        let diff = m.pos_size.xy - tr.xy;
+        let dist = length(diff);
+        let rad = max(tr.z, 0.05);
+        if dist < rad {
+            let push = (1.0 - dist / rad) * tr.w * top_weight;
+            let sign_x = select(diff.x / max(dist, 0.01), 1.0, dist < 0.01);
+            sway = sway + sign_x * push;
+            trample_y = trample_y + push * 0.35;
+        }
+    }
     let local = vec2<f32>(
         (corner.x - 0.5) * m.pos_size.z + sway,
-        (corner.y - 1.0) * m.pos_size.w,
+        (corner.y - 1.0) * m.pos_size.w + trample_y,
     );
     let c = cos(m.rot_phase.x);
     let s = sin(m.rot_phase.x);
@@ -586,7 +601,7 @@ impl MultiMesh2dPipeline {
         });
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp multimesh2d uniforms"),
-            size: 80,
+            size: 208,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -797,16 +812,61 @@ impl MultiMesh2dPipeline {
         store: Option<&SpriteStore>,
         texture_key: Option<&str>,
     ) -> Result<usize, RendererError> {
+        self.render_interactive(
+            gpu,
+            target_view,
+            cam_rect,
+            time_sec,
+            wind_strength,
+            wind_speed,
+            instances,
+            store,
+            texture_key,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_interactive(
+        &self,
+        gpu: &GpuDevice,
+        target_view: &wgpu::TextureView,
+        cam_rect: [f32; 4],
+        time_sec: f32,
+        wind_strength: f32,
+        wind_speed: f32,
+        instances: &[MultiMesh2dInstance],
+        store: Option<&SpriteStore>,
+        texture_key: Option<&str>,
+        tramplers: &[[f32; 4]],
+    ) -> Result<usize, RendererError> {
         if instances.is_empty() {
             return Ok(0);
         }
-        let draw_count = instances.len().min(self.capacity);
         let [left, top, cw, ch] = cam_rect;
         let w = cw.max(1e-4);
         let h = ch.max(1e-4);
         let right = left + w;
         let bottom = top + h;
-        let u_floats: [f32; 20] = [
+        let cull_margin = 2.0;
+        let visible: Vec<&MultiMesh2dInstance> = instances
+            .iter()
+            .filter(|inst| {
+                inst.pos[0] >= left - cull_margin
+                    && inst.pos[0] <= right + cull_margin
+                    && inst.pos[1] >= top - cull_margin
+                    && inst.pos[1] <= bottom + cull_margin
+            })
+            .take(self.capacity)
+            .collect();
+        let draw_count = visible.len();
+        if draw_count == 0 {
+            return Ok(0);
+        }
+
+        let tcount = tramplers.len().min(8);
+        let mut u_floats = Vec::with_capacity(52);
+        u_floats.extend_from_slice(&[
             2.0 / w,
             0.0,
             0.0,
@@ -826,16 +886,19 @@ impl MultiMesh2dPipeline {
             time_sec,
             wind_strength,
             wind_speed,
-            0.0,
-        ];
-        let mut ubytes = [0u8; 80];
+            tcount as f32,
+        ]);
+        for i in 0..8 {
+            u_floats.extend_from_slice(&tramplers.get(i).copied().unwrap_or([0.0; 4]));
+        }
+        let mut ubytes = [0u8; 208];
         for (i, f) in u_floats.iter().enumerate() {
             ubytes[i * 4..i * 4 + 4].copy_from_slice(&f.to_ne_bytes());
         }
         gpu.queue().write_buffer(&self.uniform_buf, 0, &ubytes);
 
         let mut ibytes = Vec::with_capacity(draw_count * MULTIMESH_INSTANCE_STRIDE);
-        for inst in &instances[..draw_count] {
+        for inst in &visible {
             for f in [
                 inst.pos[0],
                 inst.pos[1],
@@ -912,6 +975,57 @@ impl MultiMesh2dPipeline {
         gpu.queue().submit([enc.finish()]);
         Ok(draw_count)
     }
+}
+
+/// Deterministically scatters instanced grass/flower quads across `[min..max]` for runtime & Studio brush.
+pub fn scatter_foliage_grid(
+    min: [f32; 2],
+    max: [f32; 2],
+    count: usize,
+    seed: u64,
+    color_jitter: f32,
+) -> Vec<MultiMesh2dInstance> {
+    let x0 = min[0].min(max[0]);
+    let y0 = min[1].min(max[1]);
+    let w = (max[0] - min[0]).abs().max(0.25);
+    let h = (max[1] - min[1]).abs().max(0.25);
+    let mut state = seed.max(1) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next_u01 = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 40) as f32) / 16777215.0
+    };
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let u = next_u01();
+        let v = next_u01();
+        let jit = (next_u01() * 2.0 - 1.0) * color_jitter.clamp(0.0, 0.35);
+        let scale = 0.8 + next_u01() * 0.45;
+        let is_flower = i % 11 == 0;
+        let color = if is_flower {
+            [
+                (0.95 + jit * 0.3).clamp(0.3, 1.0),
+                (0.82 - jit * 0.3).clamp(0.3, 1.0),
+                (0.38 + jit * 0.4).clamp(0.2, 1.0),
+                1.0,
+            ]
+        } else {
+            [
+                (0.26 + jit * 0.4).clamp(0.08, 0.85),
+                (0.76 + jit * 0.5).clamp(0.25, 1.0),
+                (0.30 + jit * 0.3).clamp(0.08, 0.75),
+                1.0,
+            ]
+        };
+        out.push(MultiMesh2dInstance {
+            pos: [x0 + u * w, y0 + v * h],
+            size: [0.22 * scale, (if is_flower { 0.30 } else { 0.38 }) * scale],
+            rotation: (next_u01() - 0.5) * 0.16,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            color,
+            wind_phase: next_u01() * std::f32::consts::TAU,
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1088,5 +1202,21 @@ mod tests {
         let im = image::load_from_memory(&png).unwrap().to_rgba8();
         let green = im.pixels().filter(|p| p[1] > 100).count();
         assert!(green > 200, "expected >=200 grass pixels from 2048 instances, got {green}");
+
+        let culled = mm
+            .render_interactive(
+                &gpu,
+                target.view(),
+                [50.0, 50.0, 10.0, 10.0],
+                0.7,
+                0.08,
+                3.0,
+                &instances,
+                None,
+                None,
+                &[[2.0, 2.0, 1.2, 0.5]],
+            )
+            .unwrap();
+        assert_eq!(culled, 0, "expected frustum cull to skip out-of-view foliage");
     }
 }

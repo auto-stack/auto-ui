@@ -13,7 +13,7 @@ pub use dsp::{
     measure_lpf_attenuation_db, measure_reverb_tail_rms, rms_energy, AudioBusGraph, BiquadFilter,
     BiquadKind, FreeverbReverb, PeakLimiter,
 };
-pub use layered_bgm::{BgmLayerSpec, LayeredBgmMixer, LayeredBgmState};
+pub use layered_bgm::{BgmLayerSpec, LayeredBgmMixer, LayeredBgmState, SfxRandomizerPool, SurfaceAudioMap};
 pub use spatial2d::{
     evaluate_spatial_2d, AudioBus, AudioListener2d, AudioStreamPlayer2d, BusEffectPreset,
     SpatialMixSample, SpatialStreamHandle,
@@ -65,6 +65,8 @@ pub struct AudioEngine {
     voice_handle: Option<StaticSoundHandle>,
     muted: bool,
     ducked: bool,
+    duck_factor: f64,
+    duck_hold_sec: f32,
     bus_volumes: BTreeMap<AudioBus, f64>,
     bus_effects: BTreeMap<AudioBus, BusEffectPreset>,
     pub dsp_graph: AudioBusGraph,
@@ -115,6 +117,8 @@ impl AudioEngine {
             voice_handle: None,
             muted: false,
             ducked: false,
+            duck_factor: 1.0,
+            duck_hold_sec: 0.0,
             bus_volumes,
             bus_effects: BTreeMap::new(),
             dsp_graph: AudioBusGraph::new(44100),
@@ -221,8 +225,55 @@ impl AudioEngine {
         if self.muted {
             return Volume::Amplitude(0.0);
         }
-        let scale = if self.ducked { VOICE_DUCK_FACTOR } else { 1.0 };
+        let voice_s = if self.ducked { VOICE_DUCK_FACTOR } else { 1.0 };
+        let scale = (voice_s * self.duck_factor).clamp(0.0, 1.0);
         Volume::Amplitude((self.bgm_base_volume * scale).clamp(0.0, 1.5))
+    }
+
+    pub fn set_bgm_ducking(&mut self, factor: f64, hold_sec: f32) {
+        self.duck_factor = factor.clamp(0.05, 1.0);
+        self.duck_hold_sec = hold_sec.max(0.0);
+        self.apply_bgm_volume(90);
+    }
+
+    pub fn bgm_duck_gain(&self) -> f64 {
+        self.duck_factor
+    }
+
+    pub fn step_audio_dynamics(&mut self, dt: f32) {
+        let dt = dt.max(0.0);
+        self.layered_bgm.step(dt);
+        if self.duck_hold_sec > 0.0 {
+            self.duck_hold_sec = (self.duck_hold_sec - dt).max(0.0);
+        } else if (self.duck_factor - 1.0).abs() > 1e-3 {
+            self.duck_factor = (self.duck_factor + dt as f64 * 1.6).min(1.0);
+            self.apply_bgm_volume(60);
+        }
+    }
+
+    pub fn play_sfx_randomized(
+        &mut self,
+        pool: &mut SfxRandomizerPool,
+        base_volume: f64,
+    ) -> Result<Option<String>, String> {
+        let Some((key, pitch, vol_s)) = pool.pick() else {
+            return Ok(None);
+        };
+        let eff_vol = base_volume * vol_s * self.effective_bus_gain(AudioBus::Sfx);
+        let _ = self.play_sfx(&key, eff_vol, pitch);
+        Ok(Some(key))
+    }
+
+    pub fn trigger_stinger(
+        &mut self,
+        key: &str,
+        duck_factor: f64,
+        hold_sec: f32,
+    ) -> Result<(), String> {
+        self.set_bgm_ducking(duck_factor, hold_sec);
+        let eff_vol = self.effective_bus_gain(AudioBus::Sfx).max(0.5);
+        let _ = self.play_sfx(key, eff_vol, 1.0);
+        Ok(())
     }
 
     fn apply_bgm_volume(&mut self, duration_ms: u64) {
@@ -502,5 +553,38 @@ mod tests {
         assert!(s_l.pan < -0.5, "expected negative left pan, got {}", s_l.pan);
         assert!(s_r.pan > 0.8, "expected positive right pan, got {}", s_r.pan);
         assert!(s_l.volume > s_r.volume);
+    }
+
+    #[test]
+    fn p10_sfx_randomizer_ducking_and_beat_quantized_bgm() {
+        let mut eng = AudioEngine::new_mock(44100);
+        eng.load_bytes("bgm", synthetic_wav_bytes(22050, 4410)).unwrap();
+        eng.load_bytes("step_a", synthetic_wav_bytes(22050, 800)).unwrap();
+        eng.load_bytes("step_b", synthetic_wav_bytes(22050, 800)).unwrap();
+        eng.load_bytes("stinger", synthetic_wav_bytes(22050, 800)).unwrap();
+        eng.play_bgm("bgm", 0.5).unwrap();
+        eng.layered_bgm.add_layer("explore", "bgm", 1.0);
+        eng.layered_bgm.add_layer("combat", "bgm", 0.0);
+        eng.layered_bgm.set_bpm(120.0); // 1 beat = 0.5s
+        eng.layered_bgm.queue_beat_transition(&[("explore", 0.0), ("combat", 1.0)], 0.1);
+
+        let mut pool = SfxRandomizerPool::new(
+            vec!["step_a".into(), "step_b".into()],
+            0.1,
+            0.05,
+        );
+        let first = eng.play_sfx_randomized(&mut pool, 0.8).unwrap().unwrap();
+        let second = eng.play_sfx_randomized(&mut pool, 0.8).unwrap().unwrap();
+        assert_ne!(first, second);
+
+        eng.trigger_stinger("stinger", 0.35, 0.2).unwrap();
+        assert!((eng.bgm_duck_gain() - 0.35).abs() < 1e-4);
+
+        // Advance past beat (0.5s) and hold (0.2s) -> duck recovers toward 1.0 and beat transition runs
+        for _ in 0..8 {
+            eng.step_audio_dynamics(0.1);
+        }
+        assert!(eng.bgm_duck_gain() > 0.85, "expected duck gain recovery, got {}", eng.bgm_duck_gain());
+        assert!(eng.layered_bgm.weights()["combat"] > 0.8);
     }
 }

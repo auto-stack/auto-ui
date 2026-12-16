@@ -1127,6 +1127,14 @@ impl Window2dSession {
             ]),
             spatial_sfx_played: self.spatial_sfx_played,
             platformer_active: self.character_body.is_some() || self.platformer_body.is_some(),
+            water_ripples_active: self.water_ripples.len(),
+            foliage_culled_drawn: self.foliage_culled_drawn,
+            occluded_props_count: self.occluded_props_count,
+            active_lut_preset: format!("{:?}", self.postfx_cfg.lut_preset),
+            fog_density: self.postfx_cfg.fog_density,
+            bgm_duck_gain: self.audio_engine.bgm_duck_gain() as f32,
+            randomized_sfx_played: self.randomized_sfx_played,
+            surface_sfx_played: self.surface_sfx_played,
         })
     }
 }

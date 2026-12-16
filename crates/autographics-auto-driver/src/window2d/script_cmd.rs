@@ -117,6 +117,27 @@ pub enum HostScriptCmd {
     AudioBusVol { bus: AudioBus, volume: f64 },
     PlaySfxAt { id: String, x: f32, y: f32 },
     SetLocale { locale: String },
+    WaterRipple { x: f32, y: f32, strength: f32 },
+    FoliageScatter {
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        count: usize,
+        seed: u64,
+    },
+    PostfxGrade {
+        lut: ColorGradePreset,
+        fog_density: Option<f32>,
+    },
+    SfxRand { pool: String },
+    SfxSurface { surface: String },
+    BgmDuck { factor: f64, hold_sec: f32 },
+    BgmStinger {
+        clip: String,
+        duck_factor: f64,
+        hold_sec: f32,
+    },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -1062,10 +1083,146 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                     });
                 }
             }
+            ["water_ripple", x, y] => {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    if x.is_finite() && y.is_finite() {
+                        cmds.push(HostScriptCmd::WaterRipple {
+                            x,
+                            y,
+                            strength: 1.0,
+                        });
+                    }
+                }
+            }
+            ["water_ripple", x, y, strength] => {
+                if let (Ok(x), Ok(y), Ok(s)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    strength.trim().parse::<f32>(),
+                ) {
+                    if x.is_finite() && y.is_finite() && s.is_finite() {
+                        cmds.push(HostScriptCmd::WaterRipple {
+                            x,
+                            y,
+                            strength: s.clamp(0.1, 4.0),
+                        });
+                    }
+                }
+            }
+            ["foliage_scatter", min_x, min_y, max_x, max_y, count, seed] => {
+                if let (Ok(x0), Ok(y0), Ok(x1), Ok(y1), Ok(cnt), Ok(sd)) = (
+                    min_x.trim().parse::<f32>(),
+                    min_y.trim().parse::<f32>(),
+                    max_x.trim().parse::<f32>(),
+                    max_y.trim().parse::<f32>(),
+                    count.trim().parse::<usize>(),
+                    seed.trim().parse::<u64>(),
+                ) {
+                    if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() && cnt > 0 {
+                        cmds.push(HostScriptCmd::FoliageScatter {
+                            min_x: x0,
+                            min_y: y0,
+                            max_x: x1,
+                            max_y: y1,
+                            count: cnt.min(20_000),
+                            seed: sd,
+                        });
+                    }
+                }
+            }
+            ["postfx_grade", lut] => {
+                if let Some(preset) = parse_lut_preset(lut.trim()) {
+                    cmds.push(HostScriptCmd::PostfxGrade {
+                        lut: preset,
+                        fog_density: None,
+                    });
+                }
+            }
+            ["postfx_grade", lut, fog] => {
+                if let (Some(preset), Ok(fd)) = (parse_lut_preset(lut.trim()), fog.trim().parse::<f32>()) {
+                    if fd.is_finite() {
+                        cmds.push(HostScriptCmd::PostfxGrade {
+                            lut: preset,
+                            fog_density: Some(fd.clamp(0.0, 1.0)),
+                        });
+                    }
+                }
+            }
+            ["sfx_rand", pool] => {
+                if !pool.trim().is_empty() {
+                    cmds.push(HostScriptCmd::SfxRand {
+                        pool: pool.trim().to_string(),
+                    });
+                }
+            }
+            ["sfx_surface", surface] => {
+                if !surface.trim().is_empty() {
+                    cmds.push(HostScriptCmd::SfxSurface {
+                        surface: surface.trim().to_string(),
+                    });
+                }
+            }
+            ["bgm_duck", val] => {
+                if let Some(en) = parse_bool_flag(&val.trim().to_ascii_lowercase()) {
+                    cmds.push(HostScriptCmd::BgmDuck {
+                        factor: if en { 0.35 } else { 1.0 },
+                        hold_sec: if en { 1.5 } else { 0.0 },
+                    });
+                } else if let Ok(f) = val.trim().parse::<f64>() {
+                    if f.is_finite() {
+                        cmds.push(HostScriptCmd::BgmDuck {
+                            factor: f.clamp(0.05, 1.0),
+                            hold_sec: 1.5,
+                        });
+                    }
+                }
+            }
+            ["bgm_duck", factor, hold] => {
+                if let (Ok(f), Ok(h)) = (factor.trim().parse::<f64>(), hold.trim().parse::<f32>()) {
+                    if f.is_finite() && h.is_finite() {
+                        cmds.push(HostScriptCmd::BgmDuck {
+                            factor: f.clamp(0.05, 1.0),
+                            hold_sec: h.max(0.0),
+                        });
+                    }
+                }
+            }
+            ["bgm_stinger", clip, hold] => {
+                if let Ok(h) = hold.trim().parse::<f32>() {
+                    if !clip.trim().is_empty() && h.is_finite() {
+                        cmds.push(HostScriptCmd::BgmStinger {
+                            clip: clip.trim().to_string(),
+                            duck_factor: 0.25,
+                            hold_sec: h.max(0.1),
+                        });
+                    }
+                }
+            }
+            ["bgm_stinger", clip, factor, hold] => {
+                if let (Ok(f), Ok(h)) = (factor.trim().parse::<f64>(), hold.trim().parse::<f32>()) {
+                    if !clip.trim().is_empty() && f.is_finite() && h.is_finite() {
+                        cmds.push(HostScriptCmd::BgmStinger {
+                            clip: clip.trim().to_string(),
+                            duck_factor: f.clamp(0.05, 1.0),
+                            hold_sec: h.max(0.1),
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }
     cmds
+}
+
+fn parse_lut_preset(raw: &str) -> Option<ColorGradePreset> {
+    ColorGradePreset::from_name(raw).or_else(|| match raw.to_ascii_lowercase().as_str() {
+        "warmgolden" => Some(ColorGradePreset::WarmGolden),
+        "mistyjade" => Some(ColorGradePreset::MistyJade),
+        "twilightcinema" => Some(ColorGradePreset::TwilightCinema),
+        "vintagepixel" => Some(ColorGradePreset::VintagePixel),
+        _ => None,
+    })
 }
 
 fn parse_hex_color(raw: &str) -> [f32; 4] {
@@ -1432,6 +1589,8 @@ impl Window2dSession {
                         occluder_box: None,
                         custom_material: None,
                         material_params: [[0.0; 4]; 4],
+                        occlusion_fade: false,
+                        cast_sun_shadow: false,
                     });
                 }
                 HostScriptCmd::SetTile {
@@ -2336,6 +2495,68 @@ impl Window2dSession {
                 }
                 HostScriptCmd::SetLocale { locale } => {
                     let _ = self.i18n.set_locale(locale.clone());
+                }
+                HostScriptCmd::WaterRipple { x, y, strength } => {
+                    if self.water_ripples.len() >= 16 {
+                        self.water_ripples.remove(0);
+                    }
+                    self.water_ripples.push([*x, *y, 0.0, *strength]);
+                }
+                HostScriptCmd::FoliageScatter {
+                    min_x,
+                    min_y,
+                    max_x,
+                    max_y,
+                    count,
+                    seed,
+                } => {
+                    let added =
+                        scatter_foliage_grid([*min_x, *min_y], [*max_x, *max_y], *count, *seed, 0.14);
+                    self.multimesh_instances.extend(added);
+                }
+                HostScriptCmd::PostfxGrade { lut, fog_density } => {
+                    self.postfx_cfg.enabled = true;
+                    self.postfx_cfg.lut_preset = *lut;
+                    if let Some(fd) = fog_density {
+                        self.postfx_cfg.fog_density = *fd;
+                    }
+                }
+                HostScriptCmd::SfxRand { pool } => {
+                    if let Some(p) = self.sfx_pools.get_mut(pool) {
+                        if let Ok(Some(key)) = self.audio_engine.play_sfx_randomized(p, 1.0) {
+                            self.node_script_sfx_played.push(key);
+                            self.randomized_sfx_played += 1;
+                        }
+                    }
+                }
+                HostScriptCmd::SfxSurface { surface } => {
+                    let target = self
+                        .surface_audio
+                        .get(surface)
+                        .cloned()
+                        .unwrap_or_else(|| surface.clone());
+                    if let Some(p) = self.sfx_pools.get_mut(&target) {
+                        if let Ok(Some(key)) = self.audio_engine.play_sfx_randomized(p, 0.9) {
+                            self.node_script_sfx_played.push(key);
+                            self.surface_sfx_played += 1;
+                        }
+                    } else {
+                        let _ = self
+                            .audio_engine
+                            .play_sfx(&target, self.audio_engine.effective_bus_gain(AudioBus::Sfx), 1.0);
+                        self.node_script_sfx_played.push(target);
+                        self.surface_sfx_played += 1;
+                    }
+                }
+                HostScriptCmd::BgmDuck { factor, hold_sec } => {
+                    self.audio_engine.set_bgm_ducking(*factor, *hold_sec);
+                }
+                HostScriptCmd::BgmStinger {
+                    clip,
+                    duck_factor,
+                    hold_sec,
+                } => {
+                    let _ = self.audio_engine.trigger_stinger(clip, *duck_factor, *hold_sec);
                 }
             }
             self.node_script_commands_executed += 1;

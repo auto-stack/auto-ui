@@ -94,6 +94,10 @@ pub struct PropDoc {
     pub custom_material: Option<CanvasMaterialSource>,
     #[serde(default)]
     pub material_params: [[f32; 4]; 4],
+    #[serde(default)]
+    pub occlusion_fade: bool,
+    #[serde(default)]
+    pub cast_sun_shadow: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -420,6 +424,10 @@ impl Default for Minimap2dConfig {
     }
 }
 
+fn default_sun_shadow_dir() -> [f32; 2] {
+    [0.45, 0.25]
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Game2dProjectDoc {
@@ -618,6 +626,14 @@ pub struct Game2dProjectDoc {
     pub sandbox_scripts: bool,
     #[serde(default)]
     pub initial_kv: BTreeMap<String, String>,
+    #[serde(default)]
+    pub multimesh_atlas: Option<String>,
+    #[serde(default)]
+    pub sfx_pools: BTreeMap<String, SfxRandomizerPool>,
+    #[serde(default)]
+    pub surface_audio: BTreeMap<String, String>,
+    #[serde(default = "default_sun_shadow_dir")]
+    pub sun_shadow_dir: [f32; 2],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1260,4 +1276,20 @@ pub struct Game2dReport {
     pub spatial_sfx_played: usize,
     #[serde(default)]
     pub platformer_active: bool,
+    #[serde(default)]
+    pub water_ripples_active: usize,
+    #[serde(default)]
+    pub foliage_culled_drawn: usize,
+    #[serde(default)]
+    pub occluded_props_count: usize,
+    #[serde(default)]
+    pub active_lut_preset: String,
+    #[serde(default)]
+    pub fog_density: f32,
+    #[serde(default)]
+    pub bgm_duck_gain: f32,
+    #[serde(default)]
+    pub randomized_sfx_played: usize,
+    #[serde(default)]
+    pub surface_sfx_played: usize,
 }

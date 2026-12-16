@@ -3522,3 +3522,215 @@ pub fn on_signal(ctx str) str {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_p10_atmosphere_water_ripples_interactive_foliage_occlusion_and_audio2() {
+    let dir = std::env::temp_dir().join(format!("age_w2d_p10_suite_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let mut atlas_rgba = vec![0u8; 32 * 32 * 4];
+    for py in 0..32u32 {
+        for px in 0..32u32 {
+            let idx = ((py * 32 + px) * 4) as usize;
+            let is_canopy = px >= 16;
+            atlas_rgba[idx] = if is_canopy { 48 } else { 96 };
+            atlas_rgba[idx + 1] = if is_canopy { 172 } else { 196 };
+            atlas_rgba[idx + 2] = if is_canopy { 72 } else { 112 };
+            atlas_rgba[idx + 3] = 255;
+        }
+    }
+    let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
+    fs::write(dir.join("atlas.png"), png).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [
+                {"id": 1, "name": "meadow", "atlas": "a", "rect": [0, 0, 16, 16]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..7 {
+        for x in 0..10 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("scripts/p10.at"),
+        r#"
+fn on_ready(ctx str) str {
+    return "foliage_scatter|1.0|1.0|8.5|5.5|220|77;water_ripple|5.5|3.5|1.4;postfx_grade|MistyJade|0.22;sfx_rand|leaf_pool;sfx_surface|water;bgm_stinger|fanfare|0.25|1.8;bgm_duck|0.35|2.0"
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P10 Atmosphere Water Foliage Audio2",
+            "tilemap": "map.json",
+            "viewport": [640, 360],
+            "extra_atlases": {"a": "atlas.png"},
+            "sun_shadow_dir": [0.45, 0.25],
+            "sfx_pools": {
+                "leaf_pool": {
+                    "variants": ["rustle_a", "rustle_b", "rustle_c"],
+                    "pitch_jitter": 0.12,
+                    "volume_jitter": 0.10
+                }
+            },
+            "surface_audio": {
+                "water": "splash_step"
+            },
+            "props": [
+                {
+                    "id": "canopy_oak",
+                    "atlas": "a",
+                    "rect": [16, 0, 16, 32],
+                    "world_pos": [3.0, 2.75],
+                    "size": [2.4, 2.4],
+                    "foot_y": 4.0,
+                    "occlusion_fade": true,
+                    "cast_sun_shadow": true
+                }
+            ],
+            "lighting": {
+                "ambient": [0.72, 0.78, 0.88],
+                "lights": [
+                    {
+                        "position": [4.5, 3.0],
+                        "radius": 5.5,
+                        "color": [1.0, 0.94, 0.72],
+                        "intensity": 1.15,
+                        "pattern_mode": 3,
+                        "flicker_amp": 0.2,
+                        "flicker_speed": 4.0,
+                        "z_min": -1,
+                        "z_max": 1
+                    },
+                    {
+                        "position": [2.0, 2.0],
+                        "radius": 4.0,
+                        "color": [1.0, 0.5, 0.3],
+                        "intensity": 1.0,
+                        "z_min": 5,
+                        "z_max": 8
+                    }
+                ]
+            },
+            "parallax": [
+                {
+                    "atlas": "a",
+                    "rect": [0, 0, 16, 16],
+                    "scroll_scale": [0.2, 0.0],
+                    "autoscroll": [0.35, 0.0],
+                    "fog_mix": 0.25,
+                    "world_size": [4.0, 4.0],
+                    "origin": [0.0, 0.0],
+                    "color": [0.85, 0.95, 1.0, 0.35],
+                    "repeat_x": true,
+                    "repeat_y": false,
+                    "foreground": false
+                },
+                {
+                    "atlas": "a",
+                    "rect": [16, 0, 16, 16],
+                    "scroll_scale": [1.1, 1.0],
+                    "autoscroll": [-0.25, 0.05],
+                    "fog_mix": 0.4,
+                    "world_size": [3.5, 3.5],
+                    "origin": [1.0, 1.0],
+                    "color": [0.88, 0.96, 0.94, 0.16],
+                    "repeat_x": true,
+                    "repeat_y": true,
+                    "foreground": true
+                }
+            ],
+            "postfx": {
+                "enabled": true,
+                "bloom_enabled": true,
+                "bloom_threshold": 0.65,
+                "bloom_intensity": 0.45,
+                "vignette_strength": 0.2,
+                "water_regions": [
+                    {
+                        "min": [4.2, 2.2],
+                        "max": [8.5, 5.2],
+                        "tint": [0.35, 0.72, 0.92, 0.42],
+                        "foam_width": 0.14,
+                        "caustic_strength": 0.48,
+                        "deep_tint": [0.08, 0.22, 0.38]
+                    }
+                ]
+            },
+            "player": {"spawn": [3.0, 3.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "P10Ctrl",
+                    "script": "scripts/p10.at",
+                    "on_ready": "on_ready"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep_under_tree = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::Step { steps: 1, dt: 1.0 / 30.0 },
+                Game2dAction::Capture { label: "p10_tree".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+    assert!(
+        rep_under_tree.occluded_props_count >= 1,
+        "expected occluded tree fade when player stands under canopy, got {}",
+        rep_under_tree.occluded_props_count
+    );
+
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::Move { dx: 1.0, dy: 0.25, steps: 24, dt: 1.0 / 30.0 },
+                Game2dAction::Capture { label: "p10_water".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.water_ripples_active >= 1, "expected active water ripples");
+    assert!(rep.foliage_culled_drawn >= 1, "expected drawn scattered foliage blades");
+    assert_eq!(rep.active_lut_preset, "MistyJade");
+    assert!((rep.fog_density - 0.22).abs() < 0.02);
+    assert!(rep.bgm_duck_gain < 0.9, "expected bgm ducking active, got {}", rep.bgm_duck_gain);
+    assert!(rep.randomized_sfx_played >= 1);
+    assert!(rep.surface_sfx_played >= 1);
+    assert!(rep.vector_primitives_drawn >= 1, "expected cast_sun_shadow polygon");
+    let _ = fs::remove_dir_all(&dir);
+}

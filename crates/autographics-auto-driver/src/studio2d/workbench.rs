@@ -702,6 +702,46 @@ impl Studio2dWorkbench {
             }
         }
 
+        if !session.foliage_instances.is_empty() {
+            let step = (session.foliage_instances.len() / 240).max(1);
+            for inst in session.foliage_instances.iter().step_by(step) {
+                let sz = 0.11;
+                let p = inst.pos;
+                polys.push(Polygon2d {
+                    points: vec![
+                        [p[0], p[1] - sz],
+                        [p[0] + sz, p[1]],
+                        [p[0], p[1] + sz],
+                        [p[0] - sz, p[1]],
+                    ],
+                    fill_color: [0.32, 0.88, 0.42, 0.78],
+                    outline_color: [0.12, 0.36, 0.16, 0.90],
+                    outline_width: 0.02,
+                });
+            }
+        }
+        if session.atmosphere_fog > 0.01 || session.atmosphere_lut != "None" {
+            let tint = match session.atmosphere_lut.to_ascii_lowercase().as_str() {
+                "warm_golden" | "warmgolden" | "warm" => {
+                    [1.0, 0.82, 0.42, (0.12 + session.atmosphere_fog * 0.25).min(0.45)]
+                }
+                "misty_jade" | "mistyjade" | "misty" => {
+                    [0.42, 0.90, 0.78, (0.12 + session.atmosphere_fog * 0.25).min(0.45)]
+                }
+                "twilight_cinema" | "twilightcinema" | "twilight" => {
+                    [0.48, 0.44, 0.86, (0.14 + session.atmosphere_fog * 0.25).min(0.45)]
+                }
+                _ => [0.78, 0.86, 0.94, (0.10 + session.atmosphere_fog * 0.25).min(0.45)],
+            };
+            let [l, t, w, _h] = cam_rect;
+            polys.push(Polygon2d {
+                points: vec![[l, t], [l + w, t], [l + w, t + 0.35], [l, t + 0.35]],
+                fill_color: tint,
+                outline_color: [tint[0], tint[1], tint[2], 0.55],
+                outline_width: 0.02,
+            });
+        }
+
         if let Some(vp) = &self.vector_pipeline {
             let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
             vp.render(gpu, canvas_view, cam_rect, &lines, &polys, &[]);

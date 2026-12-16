@@ -41,12 +41,31 @@ pub struct ParallaxLayer2d {
     pub origin: [f32; 2],
     #[serde(default = "default_one4")]
     pub color: [f32; 4],
+    #[serde(default)]
+    pub autoscroll: [f32; 2],
+    #[serde(default)]
+    pub limit_begin: Option<[f32; 2]>,
+    #[serde(default)]
+    pub limit_end: Option<[f32; 2]>,
+    #[serde(default)]
+    pub foreground: bool,
+    #[serde(default)]
+    pub fog_mix: f32,
 }
 
 impl ParallaxLayer2d {
     pub fn build_cmds(
         &self,
         cam_rect: [f32; 4],
+        atlas_sizes: &HashMap<String, [u32; 2]>,
+    ) -> Result<Vec<SpriteFxCmd>, String> {
+        self.build_cmds_at(cam_rect, 0.0, atlas_sizes)
+    }
+
+    pub fn build_cmds_at(
+        &self,
+        cam_rect: [f32; 4],
+        elapsed_sec: f32,
         atlas_sizes: &HashMap<String, [u32; 2]>,
     ) -> Result<Vec<SpriteFxCmd>, String> {
         let dims = atlas_sizes
@@ -56,10 +75,25 @@ impl ParallaxLayer2d {
         let tw = self.world_size[0].max(0.25);
         let th = self.world_size[1].max(0.25);
 
-        let [cam_left, cam_top, cam_w, cam_h] = cam_rect;
-        // Shift background origin relative to camera movement by (1 - scroll_scale)
-        let anchor_x = self.origin[0] + self.scroll_offset[0] + cam_left * (1.0 - self.scroll_scale[0]);
-        let anchor_y = self.origin[1] + self.scroll_offset[1] + cam_top * (1.0 - self.scroll_scale[1]);
+        let [mut cam_left, mut cam_top, cam_w, cam_h] = cam_rect;
+        if let Some(lb) = self.limit_begin {
+            cam_left = cam_left.max(lb[0]);
+            cam_top = cam_top.max(lb[1]);
+        }
+        if let Some(le) = self.limit_end {
+            cam_left = cam_left.min(le[0] - cam_w);
+            cam_top = cam_top.min(le[1] - cam_h);
+        }
+        let scroll_t = elapsed_sec.max(0.0);
+        // Shift background origin relative to camera movement by (1 - scroll_scale) + autoscroll
+        let anchor_x = self.origin[0]
+            + self.scroll_offset[0]
+            + self.autoscroll[0] * scroll_t
+            + cam_left * (1.0 - self.scroll_scale[0]);
+        let anchor_y = self.origin[1]
+            + self.scroll_offset[1]
+            + self.autoscroll[1] * scroll_t
+            + cam_top * (1.0 - self.scroll_scale[1]);
 
         let (ix0, ix1) = if self.repeat_x {
             (
@@ -78,6 +112,15 @@ impl ParallaxLayer2d {
             (0, 0)
         };
 
+        let fm = self.fog_mix.clamp(0.0, 0.85);
+        let fog_tint = [0.74, 0.82, 0.92, self.color[3]];
+        let col = [
+            self.color[0] * (1.0 - fm) + fog_tint[0] * fm,
+            self.color[1] * (1.0 - fm) + fog_tint[1] * fm,
+            self.color[2] * (1.0 - fm) + fog_tint[2] * fm,
+            self.color[3],
+        ];
+
         let mut cmds = Vec::new();
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
@@ -89,7 +132,7 @@ impl ParallaxLayer2d {
                     pivot: [0.5, 0.5],
                     rotation: 0.0,
                     uv,
-                    color: self.color,
+                    color: col,
                     texture: self.atlas.clone(),
                     blend_mode: SpriteBlendMode::Alpha,
                     effect: SpriteEffect::None,
@@ -711,12 +754,29 @@ mod tests {
             repeat_y: false,
             origin: [0.0, 0.0],
             color: [1.0; 4],
+            autoscroll: [0.0, 0.0],
+            limit_begin: None,
+            limit_end: None,
+            foreground: false,
+            fog_mix: 0.0,
         };
         let mut sizes = HashMap::new();
         sizes.insert("bg".into(), [128, 128]);
         let cmds = layer.build_cmds([10.0, 0.0, 12.0, 7.0], &sizes).unwrap();
         assert!(cmds.len() >= 4);
         assert!(cmds.iter().any(|c| c.center[0] >= 10.0 && c.center[0] <= 22.0));
+
+        let auto_layer = ParallaxLayer2d {
+            autoscroll: [2.0, 0.0],
+            fog_mix: 0.5,
+            limit_begin: Some([0.0, 0.0]),
+            limit_end: Some([20.0, 10.0]),
+            foreground: true,
+            ..layer
+        };
+        let moved = auto_layer.build_cmds_at([15.0, 0.0, 12.0, 7.0], 1.5, &sizes).unwrap();
+        assert!(!moved.is_empty());
+        assert!(moved[0].color[2] > moved[0].color[0]);
     }
 
     #[test]

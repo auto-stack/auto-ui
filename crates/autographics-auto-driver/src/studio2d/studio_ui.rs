@@ -1,5 +1,7 @@
 //! AutoUI/Iced Studio 4.0 Four-Pane Docked IDE chrome for `age-2d-studio` (`SurfaceUi`).
 
+use std::collections::BTreeMap;
+
 use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use agp::render2d::{AutoTileMode, GridLayout};
 use iced::widget::{button, column, container, row, text};
@@ -71,6 +73,10 @@ pub enum StudioUiMsg {
     ValidateScripts,
     ReloadProject,
     ToggleLayerVisible(usize),
+    ScatterFoliage,
+    CycleAtmosphereLut,
+    AdjustAudioBus { bus: String, delta: f32 },
+    SaveFoliageJson,
 }
 
 /// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -128,6 +134,10 @@ pub struct Studio2dUi {
     pub reload_count: usize,
     pub layer_visibility: Vec<(String, bool)>,
     pub prefab_count: usize,
+    pub foliage_instance_count: usize,
+    pub atmosphere_lut: String,
+    pub atmosphere_fog: f32,
+    pub audio_mixer_buses: BTreeMap<String, f32>,
 }
 
 impl Default for Studio2dUi {
@@ -185,6 +195,16 @@ impl Default for Studio2dUi {
             reload_count: 0,
             layer_visibility: Vec::new(),
             prefab_count: 0,
+            foliage_instance_count: 0,
+            atmosphere_lut: "None".into(),
+            atmosphere_fog: 0.0,
+            audio_mixer_buses: BTreeMap::from([
+                ("master".into(), 1.0),
+                ("bgm".into(), 0.8),
+                ("sfx".into(), 1.0),
+                ("ambience".into(), 0.7),
+                ("voice".into(), 1.0),
+            ]),
         }
     }
 }
@@ -199,7 +219,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 5.5 · {}", self.project_title))
+            text(format!("AGE Studio 6.0 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -233,6 +253,9 @@ impl SurfaceUi for Studio2dUi {
             button(text("+Node").size(11)).on_press(StudioUiMsg::AddSceneNode),
             button(text("+UINode").size(11)).on_press(StudioUiMsg::AddUiChild),
             button(text("ScanAssets").size(11)).on_press(StudioUiMsg::ScanAssets),
+            button(text("Scatter").size(11)).on_press(StudioUiMsg::ScatterFoliage),
+            button(text("SaveFol").size(11)).on_press(StudioUiMsg::SaveFoliageJson),
+            button(text("LUT").size(11)).on_press(StudioUiMsg::CycleAtmosphereLut),
             button(text("Zoom-").size(11)).on_press(StudioUiMsg::ZoomStep(-0.2)),
             button(text("Zoom+").size(11)).on_press(StudioUiMsg::ZoomStep(0.2)),
         ]
@@ -402,6 +425,34 @@ impl SurfaceUi for Studio2dUi {
             .color(muted)
             .into(),
         );
+        right_items.push(text("ATMOSPHERE & AUDIO 6.0").size(12).color(accent).into());
+        right_items.push(
+            text(format!(
+                "Fol: {} | LUT: {} | Fog: {:.2}",
+                self.foliage_instance_count, self.atmosphere_lut, self.atmosphere_fog
+            ))
+            .size(11)
+            .color(ok_col)
+            .into(),
+        );
+        for bus_name in ["master", "bgm", "sfx"] {
+            let v = self.audio_mixer_buses.get(bus_name).copied().unwrap_or(1.0);
+            right_items.push(
+                row![
+                    text(format!("{bus_name}: {:.2}", v)).size(10).color(fg),
+                    button(text("-").size(10)).on_press(StudioUiMsg::AdjustAudioBus {
+                        bus: bus_name.into(),
+                        delta: -0.1,
+                    }),
+                    button(text("+").size(10)).on_press(StudioUiMsg::AdjustAudioBus {
+                        bus: bus_name.into(),
+                        delta: 0.1,
+                    }),
+                ]
+                .spacing(4)
+                .into(),
+            );
+        }
 
         let right_dock = container(column(right_items).spacing(4).padding(8))
             .width(Length::Fixed(self.dock_right_w))
