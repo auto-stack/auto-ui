@@ -1594,20 +1594,21 @@ impl Window2dSession {
             self.minimap_rendered = false;
         }
         if let Some(err) = &self.last_script_error {
-            let bw = (vw - 440.0).clamp(240.0, 620.0);
+            let bw = (vw - 380.0).clamp(320.0, 720.0);
             let bx = (vw - bw) * 0.5;
+            let by = 68.0;
             overlay_polys.push(Polygon2d {
-                points: vec![[bx, 8.0], [bx + bw, 8.0], [bx + bw, 36.0], [bx, 36.0]],
+                points: vec![[bx, by], [bx + bw, by], [bx + bw, by + 34.0], [bx, by + 34.0]],
                 fill_color: [0.44, 0.06, 0.08, 0.94],
                 outline_width: 1.5,
                 outline_color: [1.0, 0.38, 0.38, 0.98],
             });
-            let short_err: String = err.chars().take(52).collect();
+            let short_err: String = err.chars().take(42).collect();
             overlay_texts.push(agp::gameplay2d::UiTextDraw {
                 node_id: "__sandbox_err".into(),
                 bbcode: format!("[b][color=#FFD2D2]Sandbox:[/color][/b] {short_err}"),
-                pos: [bx + 8.0, 11.0],
-                max_w: bw - 16.0,
+                pos: [bx + 10.0, by + 6.0],
+                max_w: bw - 20.0,
                 line_h: 20.0,
                 align: agp::gameplay2d::TextAlign2d::Left,
                 font_scale: 0.85,

@@ -1781,10 +1781,9 @@ impl Window2dSession {
                         }
                         self.scene_tree.propagate_transforms();
                     } else {
-                        let parent = self.scene_tree.roots().first().copied();
                         if let Ok(id) = self.scene_tree.spawn(
                             name.clone(),
-                            parent,
+                            None,
                             agp::scene2d::Transform2D::from_pos(*x, *y),
                             NodeKind2D::Sprite2D {
                                 atlas: atlas.clone(),
