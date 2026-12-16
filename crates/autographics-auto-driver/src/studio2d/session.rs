@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, ImageData};
-use agp::gameplay2d::WarpPortal;
+use agp::gameplay2d::{
+    AnchorPreset, ControlKind2d, ControlNode2d, TextAlign2d, UiTheme2d, UiTree2d, WarpPortal,
+};
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
 use agp::render2d::tilemap_v2::{
@@ -394,6 +396,43 @@ pub enum Studio2dAction {
         #[serde(default)]
         active_chunks: usize,
     },
+    LoadUiTree {
+        rel_path: String,
+    },
+    SelectUiNode {
+        id: String,
+    },
+    MoveUiNode {
+        id: String,
+        dx: f32,
+        dy: f32,
+    },
+    ResizeUiNode {
+        id: String,
+        w: f32,
+        h: f32,
+    },
+    AddUiChild {
+        parent_id: String,
+        id: String,
+        kind: String,
+        #[serde(default)]
+        label: String,
+    },
+    SaveUiTree {
+        rel_path: String,
+    },
+    ScanAssets,
+    ExportWebBundle {
+        out_dir: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioAssetEntry {
+    pub rel_path: String,
+    pub kind: String,
+    pub bytes: u64,
 }
 
 fn default_wb_w() -> u32 {
@@ -506,6 +545,14 @@ pub struct Studio2dReport {
     pub timeline_playhead: f32,
     #[serde(default)]
     pub inspector_exports: BTreeMap<String, BTreeMap<String, f32>>,
+    #[serde(default)]
+    pub ui_nodes_count: usize,
+    #[serde(default)]
+    pub selected_ui_node: Option<String>,
+    #[serde(default)]
+    pub assets_scanned: usize,
+    #[serde(default)]
+    pub web_bundle_files: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -529,6 +576,11 @@ pub struct Studio2dSession {
     pub paths: Vec<EditablePath2d>,
     pub timeline: TimelineEditor2d,
     pub live_debugger: LiveDebuggerState,
+    pub ui_tree: Option<UiTree2d>,
+    pub ui_tree_path: Option<String>,
+    pub selected_ui_node: Option<String>,
+    pub assets: Vec<StudioAssetEntry>,
+    pub web_bundle_files: Vec<String>,
 }
 
 impl Studio2dSession {
@@ -564,6 +616,11 @@ impl Studio2dSession {
             paths: Vec::new(),
             timeline: TimelineEditor2d::default(),
             live_debugger: LiveDebuggerState::default(),
+            ui_tree: None,
+            ui_tree_path: None,
+            selected_ui_node: None,
+            assets: Vec::new(),
+            web_bundle_files: Vec::new(),
         })
     }
 
@@ -654,6 +711,14 @@ impl Studio2dSession {
         self.ui.live_draw_calls = self.live_debugger.draw_calls;
         self.ui.live_batch_savings = self.live_debugger.batch_savings_ratio;
         self.ui.live_active_chunks = self.live_debugger.active_chunks;
+        self.ui.ui_node_ids = self.collect_ui_node_ids();
+        self.ui.selected_ui_node = self.selected_ui_node.clone();
+        self.ui.asset_summaries = self
+            .assets
+            .iter()
+            .map(|a| format!("[{}] {}", a.kind, a.rel_path))
+            .collect();
+        self.ui.web_bundle_count = self.web_bundle_files.len();
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -710,6 +775,25 @@ impl Studio2dSession {
                 self.solid_rects_debug.push([min_x, min_y, max_x, max_y]);
             }
         }
+        self.nav_polys_debug = self
+            .map_editor
+            .map
+            .bake_nav_polygons()
+            .into_iter()
+            .map(|np| np.vertices)
+            .collect();
+        self.light_circles_debug = doc
+            .lighting
+            .as_ref()
+            .map(|l| l.lights.iter().map(|pt| (pt.position, pt.radius)).collect())
+            .unwrap_or_default();
+        if let Some(t) = &doc.ui_tree {
+            self.ui_tree = Some(t.clone());
+            self.selected_ui_node = Some(t.root.id.clone());
+        } else if let Some(rel) = &doc.ui_tree_file {
+            let _ = self.load_ui_tree(rel);
+        }
+        self.scan_assets();
 
         let mut loaded_scene = false;
         if let Some(scene_rel) = &doc.scene2d {
@@ -960,10 +1044,267 @@ impl Studio2dSession {
                     poly.add_vertex(self.ui.cursor_world);
                 }
             }
+            StudioUiMsg::SelectUiNode(id) => {
+                self.selected_ui_node = Some(id.clone());
+                self.ui.status_line = format!("UI node: {id}");
+            }
+            StudioUiMsg::AddUiChild => {
+                let parent = self
+                    .selected_ui_node
+                    .clone()
+                    .unwrap_or_else(|| "root".into());
+                let idx = self.collect_ui_node_ids().len();
+                let cid = format!("ui_label_{idx}");
+                let _ = self.add_ui_child(&parent, &cid, "label", &format!("Label {idx}"));
+            }
+            StudioUiMsg::SaveUiTree => {
+                let rel = self
+                    .ui_tree_path
+                    .clone()
+                    .unwrap_or_else(|| "ui/hud.json".into());
+                self.save_ui_tree(&rel)?;
+            }
+            StudioUiMsg::ScanAssets => {
+                self.scan_assets();
+                self.ui.status_line = format!("Scanned {} assets", self.assets.len());
+            }
+            StudioUiMsg::ExportWebBundle => {
+                let files = self.export_web_bundle("out_web")?;
+                self.ui.status_line = format!("Exported web bundle ({} files)", files.len());
+            }
             _ => {}
         }
         self.sync_ui();
         Ok(())
+    }
+
+    pub fn scan_assets(&mut self) {
+        self.assets.clear();
+        let mut stack = vec![self.work_dir.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                if name.starts_with('.') || matches!(name, "target" | "out" | "out_web") {
+                    continue;
+                }
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let Ok(rel) = p.strip_prefix(&self.work_dir) else {
+                    continue;
+                };
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let kind = match ext.as_str() {
+                    "png" | "jpg" | "jpeg" => "texture",
+                    "at" => "script",
+                    "wav" | "ogg" => "audio",
+                    "json" => "data",
+                    "pck" => "bundle",
+                    _ => "other",
+                };
+                let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                self.assets.push(StudioAssetEntry {
+                    rel_path: rel_s,
+                    kind: kind.to_string(),
+                    bytes,
+                });
+            }
+        }
+        self.assets.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    }
+
+    pub fn collect_ui_node_ids(&self) -> Vec<String> {
+        fn walk(n: &ControlNode2d, out: &mut Vec<String>) {
+            out.push(n.id.clone());
+            for c in &n.children {
+                walk(c, out);
+            }
+        }
+        let mut ids = Vec::new();
+        if let Some(tree) = &self.ui_tree {
+            walk(&tree.root, &mut ids);
+        }
+        ids
+    }
+
+    fn find_ui_mut<'a>(node: &'a mut ControlNode2d, id: &str) -> Option<&'a mut ControlNode2d> {
+        if node.id == id {
+            return Some(node);
+        }
+        for c in &mut node.children {
+            if let Some(f) = Self::find_ui_mut(c, id) {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    pub fn load_ui_tree(&mut self, rel_path: &str) -> Result<(), String> {
+        let p = resolve_safe_relative(&self.work_dir, rel_path)?;
+        let bytes = fs::read(&p).map_err(|e| format!("studio2d.load_ui {}: {e}", p.display()))?;
+        let tree: UiTree2d =
+            serde_json::from_slice(&bytes).map_err(|e| format!("studio2d.load_ui parse: {e}"))?;
+        self.selected_ui_node = Some(tree.root.id.clone());
+        self.ui_tree = Some(tree);
+        self.ui_tree_path = Some(rel_path.to_string());
+        Ok(())
+    }
+
+    pub fn save_ui_tree(&self, rel_path: &str) -> Result<String, String> {
+        let tree = self
+            .ui_tree
+            .as_ref()
+            .ok_or_else(|| "studio2d.save_ui: no ui_tree loaded".to_string())?;
+        let p = resolve_safe_relative(&self.work_dir, rel_path)?;
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let pretty = serde_json::to_string_pretty(tree)
+            .map_err(|e| format!("studio2d.save_ui serialize: {e}"))?;
+        fs::write(&p, pretty).map_err(|e| format!("studio2d.save_ui write: {e}"))?;
+        Ok(p.to_string_lossy().into_owned())
+    }
+
+    pub fn move_ui_node(&mut self, id: &str, dx: f32, dy: f32) -> Result<(), String> {
+        let tree = self
+            .ui_tree
+            .as_mut()
+            .ok_or_else(|| "studio2d.move_ui: no ui_tree loaded".to_string())?;
+        let node = Self::find_ui_mut(&mut tree.root, id)
+            .ok_or_else(|| format!("studio2d.move_ui: missing node {id:?}"))?;
+        node.offset[0] += dx;
+        node.offset[1] += dy;
+        node.offset[2] += dx;
+        node.offset[3] += dy;
+        Ok(())
+    }
+
+    pub fn resize_ui_node(&mut self, id: &str, w: f32, h: f32) -> Result<(), String> {
+        let tree = self
+            .ui_tree
+            .as_mut()
+            .ok_or_else(|| "studio2d.resize_ui: no ui_tree loaded".to_string())?;
+        let node = Self::find_ui_mut(&mut tree.root, id)
+            .ok_or_else(|| format!("studio2d.resize_ui: missing node {id:?}"))?;
+        node.min_size = [w.max(16.0), h.max(16.0)];
+        node.offset[2] = node.offset[0] + w.max(16.0);
+        node.offset[3] = node.offset[1] + h.max(16.0);
+        Ok(())
+    }
+
+    pub fn add_ui_child(
+        &mut self,
+        parent_id: &str,
+        id: &str,
+        kind_str: &str,
+        label: &str,
+    ) -> Result<(), String> {
+        let tree = self.ui_tree.get_or_insert_with(|| {
+            UiTree2d::new(
+                ControlNode2d::new("root", ControlKind2d::Spacer).with_anchor(AnchorPreset::FullRect),
+                UiTheme2d::cozy_wood(),
+            )
+        });
+        let child_kind = match kind_str.to_ascii_lowercase().as_str() {
+            "button" => ControlKind2d::Button {
+                label: if label.is_empty() { id.to_string() } else { label.to_string() },
+                action_id: id.to_string(),
+                disabled: false,
+            },
+            "panel" => ControlKind2d::Panel { style: None },
+            "slider" => ControlKind2d::Slider {
+                value: 50.0,
+                min: 0.0,
+                max: 100.0,
+                step: 5.0,
+                action_id: id.to_string(),
+            },
+            "checkbox" => ControlKind2d::CheckBox {
+                label: if label.is_empty() { id.to_string() } else { label.to_string() },
+                checked: true,
+                action_id: id.to_string(),
+            },
+            "line_edit" => ControlKind2d::LineEdit {
+                text: label.to_string(),
+                placeholder: "Enter...".into(),
+                max_len: 32,
+                action_id: id.to_string(),
+            },
+            "spacer" => ControlKind2d::Spacer,
+            _ => ControlKind2d::Label {
+                text: if label.is_empty() { id.to_string() } else { label.to_string() },
+                align: TextAlign2d::Left,
+                line_height: Some(24.0),
+            },
+        };
+        let child = ControlNode2d::new(id.to_string(), child_kind);
+        if let Some(parent) = Self::find_ui_mut(&mut tree.root, parent_id) {
+            parent.children.push(child);
+        } else {
+            tree.root.children.push(child);
+        }
+        self.selected_ui_node = Some(id.to_string());
+        Ok(())
+    }
+
+    pub fn export_web_bundle(&mut self, out_dir_rel: &str) -> Result<Vec<String>, String> {
+        let out_dir = resolve_safe_relative(&self.work_dir, out_dir_rel)?;
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("studio2d.web_bundle mkdir: {e}"))?;
+        let pck_path = out_dir.join("game.pck");
+        let man_path = out_dir.join("game.manifest.json");
+        let manifest = PckPackager::pack_dir(
+            &self.work_dir,
+            &self.ui.project_title,
+            ExportPlatform::WebWasm,
+            "project.json",
+            &pck_path,
+            &man_path,
+        )?;
+        let _verified = PckPackager::verify_pck(&pck_path, &man_path)?;
+        self.scan_assets();
+        let web_manifest = serde_json::json!({
+            "schema": "age.web_bundle/1",
+            "title": self.ui.project_title,
+            "entry": "project.json",
+            "pck": "game.pck",
+            "pck_sha256": manifest.pck_sha256,
+            "assets": self.assets,
+        });
+        let web_manifest_path = out_dir.join("manifest.json");
+        fs::write(
+            &web_manifest_path,
+            serde_json::to_string_pretty(&web_manifest).unwrap_or_default(),
+        )
+        .map_err(|e| format!("studio2d.web_bundle manifest: {e}"))?;
+
+        let index_html = format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\"/>\n<title>{} — AGE 2D WebGPU</title>\n<style>html,body{{margin:0;background:#11161d;color:#eee;font-family:sans-serif}}canvas{{width:100vw;height:100vh;display:block}}</style>\n</head>\n<body>\n<canvas id=\"age-canvas\" width=\"1280\" height=\"720\"></canvas>\n<script type=\"module\">\nconst manifest = await (await fetch('./manifest.json')).json();\nconsole.log('AGE WebGPU bundle ready:', manifest.title, manifest.pck_sha256);\n</script>\n</body>\n</html>\n",
+            self.ui.project_title
+        );
+        let html_path = out_dir.join("index.html");
+        fs::write(&html_path, index_html).map_err(|e| format!("studio2d.web_bundle html: {e}"))?;
+        let files = vec![
+            pck_path.to_string_lossy().into_owned(),
+            web_manifest_path.to_string_lossy().into_owned(),
+            html_path.to_string_lossy().into_owned(),
+        ];
+        self.web_bundle_files = files.clone();
+        self.ui.last_pck_path = Some(files[0].clone());
+        Ok(files)
     }
 
     fn export_project_files(
@@ -1243,6 +1584,8 @@ impl Studio2dSession {
                         "tilemap" => StudioUiMsg::SelectTab(StudioUiTab::TileMap),
                         "sprite_anim" | "sprite" => StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim),
                         "scene2d" | "scene" => StudioUiMsg::SelectTab(StudioUiTab::Scene2d),
+                        "ui_layout" | "ui" => StudioUiMsg::SelectTab(StudioUiTab::UiLayout),
+                        "assets" => StudioUiMsg::SelectTab(StudioUiTab::Assets),
                         "profiler" => StudioUiMsg::SelectTab(StudioUiTab::Profiler),
                         _ => StudioUiMsg::SelectTab(StudioUiTab::TileSet),
                     };
@@ -1699,6 +2042,37 @@ impl Studio2dSession {
                     self.live_debugger.batch_savings_ratio = *batch_savings;
                     self.live_debugger.active_chunks = *active_chunks;
                 }
+                Studio2dAction::LoadUiTree { rel_path } => {
+                    self.load_ui_tree(rel_path)?;
+                }
+                Studio2dAction::SelectUiNode { id } => {
+                    self.selected_ui_node = Some(id.clone());
+                }
+                Studio2dAction::MoveUiNode { id, dx, dy } => {
+                    self.move_ui_node(id, *dx, *dy)?;
+                }
+                Studio2dAction::ResizeUiNode { id, w, h } => {
+                    self.resize_ui_node(id, *w, *h)?;
+                }
+                Studio2dAction::AddUiChild {
+                    parent_id,
+                    id,
+                    kind,
+                    label,
+                } => {
+                    self.add_ui_child(parent_id, id, kind, label)?;
+                }
+                Studio2dAction::SaveUiTree { rel_path } => {
+                    let saved = self.save_ui_tree(rel_path)?;
+                    saved_files.push(saved);
+                }
+                Studio2dAction::ScanAssets => {
+                    self.scan_assets();
+                }
+                Studio2dAction::ExportWebBundle { out_dir } => {
+                    let files = self.export_web_bundle(out_dir)?;
+                    saved_files.extend(files);
+                }
             }
         }
 
@@ -1748,6 +2122,10 @@ impl Studio2dSession {
             timeline_key_count: self.timeline.keyframe_count(),
             timeline_playhead: self.timeline.playhead,
             inspector_exports: self.live_debugger.script_exports.clone(),
+            ui_nodes_count: self.collect_ui_node_ids().len(),
+            selected_ui_node: self.selected_ui_node.clone(),
+            assets_scanned: self.assets.len(),
+            web_bundle_files: self.web_bundle_files.clone(),
         })
     }
 }

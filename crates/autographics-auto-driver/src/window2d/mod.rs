@@ -355,6 +355,16 @@ pub struct Window2dSession {
     pub enemies_defeated: usize,
     pub loot_collected_count: usize,
     pub mine_floor: u32,
+    pub script_kv: BTreeMap<String, String>,
+    pub sandbox_scripts: bool,
+    pub last_script_error: Option<String>,
+    pub script_error_count: usize,
+    pub minimap_cfg: Option<Minimap2dConfig>,
+    pub minimap_rendered: bool,
+    pub unified_ysort_items: usize,
+    pub ui_drag_swaps: usize,
+    pub fixed_accum_sec: f32,
+    pub fixed_ticks: u64,
 }
 
 impl Window2dSession {
@@ -1245,12 +1255,28 @@ impl Window2dSession {
             enemies_defeated: 0,
             loot_collected_count: 0,
             mine_floor: 1,
+            script_kv: doc.initial_kv,
+            sandbox_scripts: doc.sandbox_scripts,
+            last_script_error: None,
+            script_error_count: 0,
+            minimap_cfg: doc.minimap,
+            minimap_rendered: false,
+            unified_ysort_items: 0,
+            ui_drag_swaps: 0,
+            fixed_accum_sec: 0.0,
+            fixed_ticks: 0,
         };
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
-                let code = host.call_i32("on_ready", &[])?;
-                session.apply_script_command(code, None)?;
+                match host.call_i32("on_ready", &[]) {
+                    Ok(code) => session.apply_script_command(code, None)?,
+                    Err(e) if session.sandbox_scripts => {
+                        session.last_script_error = Some(e);
+                        session.script_error_count += 1;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         }
         session.node_script_ready_fired = true;
@@ -1377,12 +1403,49 @@ impl Window2dSession {
         Ok(())
     }
 
+    pub fn step_fixed(
+        &mut self,
+        dt: f32,
+        move_dir: [f32; 2],
+        jump: bool,
+    ) -> Result<(), String> {
+        const FIXED_DT: f32 = 1.0 / 60.0;
+        if jump {
+            self.jump(None);
+        }
+        self.fixed_accum_sec += dt.clamp(0.0, 0.1);
+        let mut substeps = 0u32;
+        while self.fixed_accum_sec + 1e-6 >= FIXED_DT && substeps < 4 {
+            self.fixed_accum_sec -= FIXED_DT;
+            if self.has_auto_scripts() {
+                self.step_scripted(move_dir[0], move_dir[1], FIXED_DT)?;
+            } else {
+                self.step_player(move_dir[0], move_dir[1], FIXED_DT)?;
+            }
+            self.fixed_ticks += 1;
+            substeps += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn trap_script_result<T>(&mut self, res: Result<T, String>) -> Result<Option<T>, String> {
+        match res {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if self.sandbox_scripts => {
+                self.last_script_error = Some(e);
+                self.script_error_count += 1;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn step_scripted(&mut self, ix: f32, iy: f32, dt: f32) -> Result<(), String> {
         use ace_av_core::contract::Value;
         let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
         let state0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
 
-        let (ndx, ndy) = if let Some(host) = &self.auto_script {
+        let (ndx, ndy) = if self.auto_script.is_some() {
             let args = [
                 Value::F32(ppos[0]),
                 Value::F32(ppos[1]),
@@ -1391,15 +1454,27 @@ impl Window2dSession {
                 Value::F32(dt),
                 Value::I32(state0),
             ];
-            let dx = if host.has_entry("on_update_dx") {
-                host.call_f32("on_update_dx", &args)?
-            } else {
-                ix
+            let dx_res = self.auto_script.as_ref().map(|h| {
+                if h.has_entry("on_update_dx") {
+                    h.call_f32("on_update_dx", &args)
+                } else {
+                    Ok(ix)
+                }
+            });
+            let dx = match dx_res {
+                Some(r) => self.trap_script_result(r)?.unwrap_or(ix),
+                None => ix,
             };
-            let dy = if host.has_entry("on_update_dy") {
-                host.call_f32("on_update_dy", &args)?
-            } else {
-                iy
+            let dy_res = self.auto_script.as_ref().map(|h| {
+                if h.has_entry("on_update_dy") {
+                    h.call_f32("on_update_dy", &args)
+                } else {
+                    Ok(iy)
+                }
+            });
+            let dy = match dy_res {
+                Some(r) => self.trap_script_result(r)?.unwrap_or(iy),
+                None => iy,
             };
             (dx, dy)
         } else {
@@ -1409,18 +1484,42 @@ impl Window2dSession {
         self.step_player(ndx, ndy, dt)?;
         self.script_ticks += 1;
 
-        if let Some(host) = &self.auto_script {
-            let t_ms = (self.elapsed_sec * 1000.0).max(0.0) as i32;
-            let has_px = host.has_entry("on_npc_patrol_x");
-            let has_py = host.has_entry("on_npc_patrol_y");
-            if has_px || has_py {
-                for (idx, npc) in self.npcs.iter_mut().enumerate() {
-                    let npc_args = [Value::I32(t_ms), Value::I32(idx as i32)];
-                    if has_px {
-                        npc.pos[0] = host.call_f32("on_npc_patrol_x", &npc_args)?;
+        let patrol_updates: Option<Vec<(usize, Option<f32>, Option<f32>)>> =
+            if let Some(host) = &self.auto_script {
+                let t_ms = (self.elapsed_sec * 1000.0).max(0.0) as i32;
+                let has_px = host.has_entry("on_npc_patrol_x");
+                let has_py = host.has_entry("on_npc_patrol_y");
+                if has_px || has_py {
+                    let mut out = Vec::with_capacity(self.npcs.len());
+                    for idx in 0..self.npcs.len() {
+                        let npc_args = [Value::I32(t_ms), Value::I32(idx as i32)];
+                        let px = if has_px {
+                            Some(host.call_f32("on_npc_patrol_x", &npc_args))
+                        } else {
+                            None
+                        };
+                        let py = if has_py {
+                            Some(host.call_f32("on_npc_patrol_y", &npc_args))
+                        } else {
+                            None
+                        };
+                        out.push((idx, px.transpose().ok().flatten(), py.transpose().ok().flatten()));
                     }
-                    if has_py {
-                        npc.pos[1] = host.call_f32("on_npc_patrol_y", &npc_args)?;
+                    Some(out)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+        if let Some(updates) = patrol_updates {
+            for (idx, px, py) in updates {
+                if let Some(npc) = self.npcs.get_mut(idx) {
+                    if let Some(x) = px {
+                        npc.pos[0] = x;
+                    }
+                    if let Some(y) = py {
+                        npc.pos[1] = y;
                     }
                 }
             }
@@ -1433,31 +1532,40 @@ impl Window2dSession {
             .collect();
         for sname in new_sensors {
             self.script_fired_sensors.insert(sname.clone());
-            let code_opt = if let Some(host) = &self.auto_script {
+            let code_res = if let Some(host) = &self.auto_script {
                 if host.has_entry("on_sensor_enter") {
                     let st0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
                     Some(host.call_i32(
                         "on_sensor_enter",
                         &[Value::I32(stable_hash_i32(&sname)), Value::I32(st0)],
-                    )?)
+                    ))
                 } else {
                     None
                 }
             } else {
                 None
             };
-            if let Some(code) = code_opt {
-                self.apply_script_command(code, None)?;
+            if let Some(res) = code_res {
+                if let Some(code) = self.trap_script_result(res)? {
+                    self.apply_script_command(code, None)?;
+                }
             }
             self.dispatch_node_scripts("signal", &sname, 0)?;
         }
 
-        if let Some(host) = &self.auto_script {
+        let hud_res = if let Some(host) = &self.auto_script {
             if host.has_entry("on_hud_score") {
                 let st0 = self.script_state.get("state0").copied().unwrap_or(0.0) as i32;
                 let coins = self.script_state.get("coins").copied().unwrap_or(0.0) as i32;
-                let hud_val =
-                    host.call_i32("on_hud_score", &[Value::I32(st0), Value::I32(coins)])?;
+                Some(host.call_i32("on_hud_score", &[Value::I32(st0), Value::I32(coins)]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(res) = hud_res {
+            if let Some(hud_val) = self.trap_script_result(res)? {
                 self.script_call_results
                     .insert("on_hud_score".into(), hud_val as f32);
             }
@@ -1964,6 +2072,104 @@ impl Window2dSession {
         Ok(triggered)
     }
 
+    pub fn ui_scroll(&mut self, px: [f32; 2], delta_y: f32) -> bool {
+        let (vp, pt) = self.logical_ui_viewport_and_point(px);
+        let Some(tree) = self.ui_tree.as_mut() else {
+            return false;
+        };
+        let layout = tree.compute_layout(vp);
+        tree.scroll_wheel(&layout, pt, delta_y)
+    }
+
+    pub fn ui_hover(&mut self, px: [f32; 2]) {
+        let (vp, pt) = self.logical_ui_viewport_and_point(px);
+        if let Some(tree) = self.ui_tree.as_mut() {
+            let layout = tree.compute_layout(vp);
+            tree.update_hover(&layout, pt);
+        }
+    }
+
+    pub fn has_focused_line_edit(&self) -> bool {
+        self.ui_tree
+            .as_ref()
+            .is_some_and(UiTree2d::has_focused_line_edit)
+    }
+
+    pub fn ui_type_char(&mut self, ch: char) -> Result<bool, String> {
+        let out = self
+            .ui_tree
+            .as_mut()
+            .and_then(|tree| tree.input_char(ch));
+        if let Some((act, _)) = out {
+            if !act.is_empty() {
+                self.dispatch_ui_action(&act)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn ui_backspace(&mut self) -> Result<bool, String> {
+        let out = self
+            .ui_tree
+            .as_mut()
+            .and_then(|tree| tree.input_backspace());
+        if let Some((act, _)) = out {
+            if !act.is_empty() {
+                self.dispatch_ui_action(&act)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn ui_pointer_down(&mut self, px: [f32; 2]) -> bool {
+        let (vp, pt) = self.logical_ui_viewport_and_point(px);
+        let Some(tree) = self.ui_tree.as_mut() else {
+            return false;
+        };
+        let layout = tree.compute_layout(vp);
+        tree.pointer_down(&layout, pt).is_some()
+    }
+
+    pub fn ui_pointer_move(&mut self, px: [f32; 2]) {
+        let (vp, pt) = self.logical_ui_viewport_and_point(px);
+        if let Some(tree) = self.ui_tree.as_mut() {
+            let layout = tree.compute_layout(vp);
+            tree.pointer_move(&layout, pt);
+        }
+    }
+
+    pub fn ui_pointer_up(&mut self, px: [f32; 2]) -> Result<bool, String> {
+        let (vp, pt) = self.logical_ui_viewport_and_point(px);
+        let swap = if let Some(tree) = self.ui_tree.as_mut() {
+            let layout = tree.compute_layout(vp);
+            tree.pointer_up(&layout, pt)
+        } else {
+            None
+        };
+        if let Some((src_id, dst_id)) = swap {
+            if let (Some(a), Some(b)) = (parse_slot_index(&src_id), parse_slot_index(&dst_id)) {
+                if a < self.backpack.slots.len() && b < self.backpack.slots.len() {
+                    self.backpack.slots.swap(a, b);
+                    self.sync_inventory_slots();
+                }
+            }
+            self.ui_drag_swaps += 1;
+            self.dispatch_ui_action(&format!("ui_drag_swap:{src_id}:{dst_id}"))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn ui_drag_drop(&mut self, from_px: [f32; 2], to_px: [f32; 2]) -> Result<bool, String> {
+        if !self.ui_pointer_down(from_px) {
+            return Ok(false);
+        }
+        self.ui_pointer_move(to_px);
+        self.ui_pointer_up(to_px)
+    }
+
     pub fn dispatch_ui_action(&mut self, action: &str) -> Result<(), String> {
         self.ui_actions_triggered.push(action.to_string());
         self.dispatch_node_scripts("ui_action", action, 0)
@@ -2137,10 +2343,40 @@ impl Window2dSession {
             let pat = format!("{{inv:{item_id}}}");
             s = s.replace(&pat, &qty.to_string());
         }
+        let mut cursor = 0usize;
+        while let Some(rel) = s[cursor..].find("{kv.") {
+            let start = cursor + rel;
+            let rest = &s[start + 4..];
+            let Some(end_rel) = rest.find('}') else {
+                break;
+            };
+            let key = rest[..end_rel].to_string();
+            let val = self.script_kv.get(&key).cloned().unwrap_or_default();
+            let end = start + 4 + end_rel + 1;
+            s.replace_range(start..end, &val);
+            cursor = start + val.len();
+        }
         s
     }
 
     pub fn sync_inventory_slots(&mut self) {
+        let mut tips: Vec<Option<String>> = Vec::with_capacity(27);
+        for i in 0..27 {
+            let tip = self
+                .backpack
+                .slots
+                .get(i)
+                .and_then(|s| s.as_ref())
+                .map(|st| {
+                    let label = self
+                        .item_registry
+                        .get(&st.item_id)
+                        .map(|d| d.name.as_str())
+                        .unwrap_or(st.item_id.as_str());
+                    format!("{label} x{}", st.count)
+                });
+            tips.push(tip);
+        }
         let Some(tree) = self.ui_tree.as_mut() else {
             return;
         };
@@ -2162,17 +2398,22 @@ impl Window2dSession {
             } else {
                 (String::new(), [0; 4], 0, None)
             };
+            let tip = tips.get(i).cloned().flatten();
             if i < 9 {
+                let hid = format!("hotbar_{i}");
                 let _ = tree.set_item_slot(
-                    &format!("hotbar_{i}"),
+                    &hid,
                     atlas.clone(),
                     rect,
                     count,
                     qcol,
                     i == self.hotbar_slot,
                 );
+                let _ = tree.set_tooltip(&hid, tip.clone());
             }
-            let _ = tree.set_item_slot(&format!("bag_{i}"), atlas, rect, count, qcol, false);
+            let bid = format!("bag_{i}");
+            let _ = tree.set_item_slot(&bid, atlas, rect, count, qcol, false);
+            let _ = tree.set_tooltip(&bid, tip);
         }
     }
 
@@ -2617,4 +2858,14 @@ pub(super) fn find_occupied_bounds(map: &TileMapV2) -> ([i32; 2], [i32; 2]) {
     } else {
         ([min_x, min_y], [max_x, max_y])
     }
+}
+
+pub(super) fn parse_slot_index(id: &str) -> Option<usize> {
+    if let Some(rest) = id.strip_prefix("bag_") {
+        return rest.parse::<usize>().ok();
+    }
+    if let Some(rest) = id.strip_prefix("hotbar_") {
+        return rest.parse::<usize>().ok();
+    }
+    None
 }

@@ -2979,3 +2979,387 @@ fn test_p7c_fishing_minigame_and_cave_combat() {
     assert_eq!(session.mine_floor, 2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_p8a_generic_kv_scene_nodes_raycast_and_sandbox() {
+    let dir = std::env::temp_dir().join("age_w2d_p8a_kv_nodes_sandbox");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let mut atlas = vec![0u8; 32 * 32 * 4];
+    for p in atlas.chunks_exact_mut(4) {
+        p.copy_from_slice(&[88, 176, 120, 255]);
+    }
+    fs::write(
+        dir.join("atlas.png"),
+        agp::assets::encode_png_rgba(32, 32, &atlas).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "tile_px": 16,
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [
+                {"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16], "solid": false},
+                {"id": 2, "name": "wall", "atlas": "a", "rect": [16, 0, 16, 16], "solid": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut cells = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            let tid = if x == 5 && y == 2 { 2 } else { 1 };
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": tid}));
+        }
+    }
+    fs::write(
+        dir.join("arena.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("scripts/arena.at"),
+        r#"fn main() int {
+    return 0
+}
+
+pub fn on_ready(ctx str) str {
+    return "kv_set|score|10;kv_add|hp|-25;node_spawn|orb|a|0|0|16|16|1.5|2.5|2;node_move|orb|0.5|0;node_set_rot|orb|0.5;node_set_modulate|orb|#FF8844;node_tween|orb|3.5|2.5|0.2;physics_raycast|laser|2.0|2.5|1.0|0.0|6.0;cam_shake|0.4;kv_save|slot1"
+}
+
+pub fn on_ui_action(ctx str) str {
+    if ctx.contains("event=ui_action:reset_kv;") {
+        return "kv_set|score|0;node_free|orb"
+    }
+    if ctx.contains("event=ui_action:reload_kv;") {
+        return "kv_load|slot1"
+    }
+    if ctx.contains("event=ui_action:trigger_crash;") {
+        let z = 0
+        let boom = 1 / z
+        if boom > 0 {
+            return "kv_set|never|1"
+        }
+    }
+    return ""
+}
+"#,
+    )
+    .unwrap();
+
+    let p8a_ui = {
+        use agp::gameplay2d::{ControlKind2d, ControlNode2d, TextAlign2d, UiTheme2d, UiTree2d};
+        UiTree2d::new(
+            ControlNode2d::new(
+                "hud_label",
+                ControlKind2d::Label {
+                    text: "HP:{kv.hp} S:{kv.score} Ray:{kv.ray.laser.hit}".into(),
+                    align: TextAlign2d::Left,
+                    line_height: Some(22.0),
+                },
+            ),
+            UiTheme2d::dark_slate(),
+        )
+    };
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P8-A Scripting 3.0",
+            "tilemap": "arena.json",
+            "viewport": [640, 360],
+            "save_dir": "saves",
+            "sandbox_scripts": true,
+            "initial_kv": {"hp": "100", "score": "0"},
+            "extra_atlases": {"a": "atlas.png"},
+            "player": {"spawn": [2.0, 2.5], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 4.5},
+            "ui_tree": p8a_ui,
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "ArenaCtrl",
+                    "script": "scripts/arena.at",
+                    "on_ready": "on_ready",
+                    "on_ui_action": "on_ui_action"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    assert_eq!(session.script_kv.get("score").map(String::as_str), Some("10"));
+    assert_eq!(session.script_kv.get("hp").map(String::as_str), Some("75"));
+    assert_eq!(
+        session.script_kv.get("ray.laser.hit").map(String::as_str),
+        Some("1")
+    );
+    assert!(session.scene_tree.iter_preorder().iter().any(|&id| {
+        session
+            .scene_tree
+            .get(id)
+            .is_some_and(|n| n.name == "orb")
+    }));
+    assert!(session
+        .expand_ui_template("HP:{kv.hp} S:{kv.score}")
+        .contains("HP:75 S:10"));
+
+    // Reset + NodeFree, then KvLoad restore, then trigger sandboxed panic
+    session.step_fixed(1.0 / 30.0, [0.0, 0.0], false).unwrap();
+    assert!(session.fixed_ticks >= 2);
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::DispatchUiAction { action: "reset_kv".into() },
+                Game2dAction::DispatchUiAction { action: "reload_kv".into() },
+                Game2dAction::DispatchUiAction { action: "trigger_crash".into() },
+                Game2dAction::Step { dt: 0.016, steps: 2 },
+                Game2dAction::Capture { label: "p8a".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert_eq!(rep.script_kv.get("score").map(String::as_str), Some("10"));
+    assert!(rep.disk_save_path.is_some());
+    assert!(rep.last_script_error.is_some());
+    assert!(rep.script_error_count >= 1);
+    assert!(rep.unified_ysort_items == 0); // orb was freed by reset_kv
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_p8b_ui2_controls_drag_drop_minimap_and_unified_ysort() {
+    let dir = std::env::temp_dir().join("age_w2d_p8b_ui2_minimap_ysort");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let mut atlas = vec![0u8; 32 * 32 * 4];
+    for p in atlas.chunks_exact_mut(4) {
+        p.copy_from_slice(&[210, 180, 90, 255]);
+    }
+    fs::write(
+        dir.join("atlas.png"),
+        agp::assets::encode_png_rgba(32, 32, &atlas).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "tile_px": 16,
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16], "solid": false}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut cells = Vec::new();
+    for y in 0..6 {
+        for x in 0..8 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("farm.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("scripts/ui2.at"),
+        r#"fn main() int {
+    return 0
+}
+pub fn on_ready(ctx str) str {
+    return "node_spawn|statue_a|a|0|0|16|16|2.0|1.5|0;node_spawn|statue_b|a|0|0|16|16|3.0|3.5|0"
+}
+pub fn on_ui_action(ctx str) str {
+    return ""
+}
+"#,
+    )
+    .unwrap();
+
+    let ui_tree = {
+        use agp::gameplay2d::{AnchorPreset, ControlKind2d, ControlNode2d, TextAlign2d, UiTheme2d, UiTree2d};
+        let scroll = ControlNode2d::new(
+            "almanac_scroll",
+            ControlKind2d::ScrollContainer {
+                scroll_y: 0.0,
+                step_px: 20.0,
+            },
+        )
+        .with_min_size(240.0, 70.0)
+        .with_children((0..5).map(|i| {
+            ControlNode2d::new(
+                format!("alm_{i}"),
+                ControlKind2d::Label {
+                    text: format!("Crop {i}"),
+                    align: TextAlign2d::Left,
+                    line_height: Some(26.0),
+                },
+            )
+            .with_font_scale(0.85)
+        }).collect());
+
+        let tab_main = ControlNode2d::new("tab_main", ControlKind2d::VBoxContainer { spacing: 6.0 })
+            .with_anchor(AnchorPreset::FullRect)
+            .with_children(vec![
+                ControlNode2d::new(
+                    "vol_slider",
+                    ControlKind2d::Slider {
+                        value: 50.0,
+                        min: 0.0,
+                        max: 100.0,
+                        step: 10.0,
+                        action_id: "bgm_vol".into(),
+                    },
+                ),
+                ControlNode2d::new(
+                    "name_edit",
+                    ControlKind2d::LineEdit {
+                        text: "Farm".into(),
+                        placeholder: "Name".into(),
+                        max_len: 16,
+                        action_id: "farm_name".into(),
+                    },
+                ),
+                ControlNode2d::new("bag_row", ControlKind2d::HBoxContainer { spacing: 8.0 })
+                    .with_children(vec![
+                        ControlNode2d::new(
+                            "bag_0",
+                            ControlKind2d::ItemSlot {
+                                atlas: String::new(),
+                                rect: [0; 4],
+                                count: 0,
+                                quality_color: None,
+                                selected: false,
+                                action_id: "bag_0".into(),
+                                hotkey_hint: None,
+                            },
+                        ),
+                        ControlNode2d::new(
+                            "bag_1",
+                            ControlKind2d::ItemSlot {
+                                atlas: String::new(),
+                                rect: [0; 4],
+                                count: 0,
+                                quality_color: None,
+                                selected: false,
+                                action_id: "bag_1".into(),
+                                hotkey_hint: None,
+                            },
+                        ),
+                    ]),
+            ]);
+
+        let root = ControlNode2d::new(
+            "settings_panel",
+            ControlKind2d::Panel { style: None },
+        )
+        .with_anchor(AnchorPreset::TopLeft)
+        .with_offset([16.0, 16.0, 320.0, 260.0])
+        .with_children(vec![ControlNode2d::new(
+            "tabs",
+            ControlKind2d::TabContainer {
+                active_tab: 0,
+                tab_titles: vec!["Settings".into(), "Almanac".into()],
+                action_id: "tabs".into(),
+            },
+        )
+        .with_anchor(AnchorPreset::FullRect)
+        .with_children(vec![tab_main, scroll])]);
+        UiTree2d::new(root, UiTheme2d::cozy_wood())
+    };
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P8-B UI2 Minimap YSort",
+            "tilemap": "farm.json",
+            "viewport": [640, 360],
+            "extra_atlases": {"a": "atlas.png"},
+            "minimap": {"enabled": true},
+            "items": [{"id": "turnip", "name": "Turnip", "max_stack": 99, "sell_price": 60, "edible": true, "tool_kind": null}],
+            "item_icons": {"turnip": {"atlas": "a", "rect": [0, 0, 16, 16]}},
+            "initial_inventory": [{"item_id": "turnip", "count": 3, "quality": "normal"}],
+            "enemies": [{
+                "id": "slime_1", "name": "Slime", "zone": "main", "pos": [4.0, 2.5],
+                "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0],
+                "max_hp": 30, "speed": 0.2, "aggro_radius": 2.0, "loot_gold": 5, "floor": 1
+            }],
+            "player": {"spawn": [2.0, 2.5], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 4.5},
+            "ui_tree": ui_tree,
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "Ui2Ctrl",
+                    "script": "scripts/ui2.at",
+                    "on_ready": "on_ready",
+                    "on_ui_action": "on_ui_action"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let layout = session.ui_tree.as_ref().unwrap().compute_layout([640.0, 360.0]);
+    let b0 = layout.rects["bag_0"].center();
+    let b1 = layout.rects["bag_1"].center();
+    let le = layout.rects["name_edit"].center();
+
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::UiHover { px: b0 },
+                Game2dAction::UiDragDrop { from_px: b0, to_px: b1 },
+                Game2dAction::UiClick { px: le },
+                Game2dAction::UiTypeText { text: "X".into() },
+                Game2dAction::Capture { label: "p8b_on".into() },
+                Game2dAction::SetMinimapEnabled { enabled: false },
+                Game2dAction::Capture { label: "p8b_off".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert_eq!(rep.ui_drag_swaps, 1);
+    assert!(session.backpack.slots[0].is_none());
+    assert_eq!(
+        session.backpack.slots[1].as_ref().map(|s| (s.item_id.as_str(), s.count)),
+        Some(("turnip", 3))
+    );
+    assert!(rep.unified_ysort_items >= 3);
+    assert!(!rep.minimap_rendered); // last capture had minimap disabled
+    let _ = fs::remove_dir_all(&dir);
+}

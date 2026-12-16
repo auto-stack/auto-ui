@@ -805,4 +805,108 @@ mod tests {
         assert_eq!((img.width, img.height), (1280, 720));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio5_ui_editor_asset_browser_debug_overlays_and_web_export() {
+        use agp::gameplay2d::{AnchorPreset, ControlKind2d, ControlNode2d, UiTheme2d, UiTree2d};
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio5_p8c_{stamp}"));
+        fs::create_dir_all(dir.join("ui")).unwrap();
+        let (atlas_rel, _) = write_test_atlas(&dir);
+
+        let mut ed = TileSetEditor::new(TileSetV2::empty());
+        ed.add_atlas(TileSetAtlas {
+            id: "a".into(),
+            path: atlas_rel,
+            sha256: None,
+            width: 64,
+            height: 32,
+        })
+        .unwrap();
+        let _ = ed.slice_grid("a", 16, 16, 1).unwrap();
+        ed.tileset.save(&dir.join("tileset.json")).unwrap();
+        let mut tm = agp::render2d::TileMapV2::new(
+            agp::render2d::GridProjection::square(1.0),
+            ed.tileset,
+        )
+        .unwrap();
+        tm.add_layer("ground", LayerPass::Ground, 0, 0);
+        tm.set_tile(0, 0, 0, agp::render2d::TileCellV2::new(1)).unwrap();
+        tm.set_tile(0, 1, 0, agp::render2d::TileCellV2::new(1)).unwrap();
+        tm.save(&dir.join("map.json"), Some("tileset.json")).unwrap();
+
+        let ui_tree = UiTree2d::new(
+            ControlNode2d::new("hud_root", ControlKind2d::Panel { style: None })
+                .with_anchor(AnchorPreset::TopLeft)
+                .with_offset([20.0, 20.0, 280.0, 120.0]),
+            UiTheme2d::cozy_wood(),
+        );
+        fs::write(
+            dir.join("ui/hud.json"),
+            serde_json::to_string_pretty(&ui_tree).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "Studio5 Verification",
+                "tilemap": "map.json",
+                "ui_tree_file": "ui/hud.json",
+                "player": {"spawn": [1.0, 1.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0},
+                "lighting": {"enabled": true, "lights": [{"position": [2.0, 2.0], "color": [1.0, 0.9, 0.7], "radius": 3.0, "intensity": 1.0}]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let actions = vec![
+            Studio2dAction::OpenProject,
+            Studio2dAction::ScanAssets,
+            Studio2dAction::SwitchTab { tab: "ui_layout".into() },
+            Studio2dAction::LoadUiTree { rel_path: "ui/hud.json".into() },
+            Studio2dAction::AddUiChild {
+                parent_id: "hud_root".into(),
+                id: "badge_title".into(),
+                kind: "label".into(),
+                label: "WindRest v2".into(),
+            },
+            Studio2dAction::MoveUiNode { id: "hud_root".into(), dx: 12.0, dy: 8.0 },
+            Studio2dAction::ResizeUiNode { id: "hud_root".into(), w: 300.0, h: 140.0 },
+            Studio2dAction::SaveUiTree { rel_path: "ui/hud.json".into() },
+            Studio2dAction::SetLiveDebugger {
+                colliders: true,
+                navmesh: true,
+                lights: true,
+                gizmos: true,
+                draw_calls: 2,
+                batch_savings: 0.95,
+                active_chunks: 1,
+            },
+            Studio2dAction::CaptureWorkbench {
+                label: "studio5_ui".into(),
+                width: 1280,
+                height: 720,
+            },
+            Studio2dAction::ExportWebBundle { out_dir: "out_web".into() },
+        ];
+        let rep = sess.run_script(&gpu, &actions, &dir.join("out")).unwrap();
+        assert!(rep.ui_nodes_count >= 2);
+        assert_eq!(rep.selected_ui_node.as_deref(), Some("badge_title"));
+        assert!(rep.assets_scanned >= 4);
+        assert_eq!(rep.web_bundle_files.len(), 3);
+        for f in &rep.web_bundle_files {
+            assert!(std::path::Path::new(f).is_file(), "missing web bundle file {f}");
+        }
+        assert!(dir.join("out_web/index.html").is_file());
+        assert!(dir.join("out_web/manifest.json").is_file());
+        assert!(dir.join("out_web/game.pck").is_file());
+        let saved_ui = fs::read_to_string(dir.join("ui/hud.json")).unwrap();
+        assert!(saved_ui.contains("badge_title"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
