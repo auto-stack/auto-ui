@@ -154,3 +154,17 @@ broker）的输入与服务桥、帧调度合同。来源：PLAN-063（r4）的�
 - OS066：全 Demo/产品最终矩阵（含真实 Todo 业务/持久化、真实 mpv 播放、
   全链重建消费）——Todo 走 queue/Auto、Video 走 remote，按产品覆盖规范
   §4 交接命令/形态。
+
+## 7. Linux 独立 RQHost 与 Unix IPC 实测（PLAN-252 / B04）
+
+承接 [PLAN-252](../../plans/archive/252-m3-unix-rqhost.md) 在 `x86_64-unknown-linux-gnu`（Aunix 26.05 + COSMIC / Wayland，交叉宿主构建 `core,ace-candidate,ui-extra` 的 `auto-rqhost` ELF64，SHA-256 `b009be9357d583c1a01f2f398f25d310281f51210b9043b446181e072390d42`）的冻结行为与实机验证；原有 Windows 命名管道、桌面会话 broker 与帧保真范围保持不变。
+
+- **运行目录与权限（`linux_ipc.rs`）**：使用 `$XDG_RUNTIME_DIR/autoos-rq`（`0700`，拒绝缺失/空值/符号链接与 `/tmp` 回退）；端点 `autodesk-rqhost.sock`、`autodesk-rqhost-app-<k>.sock`、锁 `autodesk-rqhost-lock.lock` 与共享段 `autodesk-shm-<pid>-*.seg` 均以 `0600` 创建，连接与 `accept` 均校验 `SO_PEERCRED` 同 UID。
+- **单实例仲裁与重复宿主（V-01）**：`auto rqhost` 经非阻塞排他 `flock` 声明唯一实例；第二实例启动命中 `AlreadyRunning` 后输出 `[rqhost] 已有实例在服（autodesk-rqhost-lock 被占）——第二实例退出` 并以退出码 `0` 正常结束，原宿主继续正常服务。
+- **两类客户端接入与并发隔离（V-03/V-04）**：
+  - 受检 AV（`auto-ace run -r av --av-window rq`）与预编译整包 A2R（`autonix-counter --render-mode rq`、`ui-desktop --launch-installed counter --render-mode rq`）均通过 `ClientTarget::Rqhost` 接入同一活跃 `rqhost` 进程（实机 COSMIC 顶层窗口 `{4278190080, 4278190081}`）。
+  - 双客户并发窗口各自推进计数（前窗 B02 点击推进至 `Counter: 2`，关窗后 B02 子进程退出而 B03 窗口存活并继续响应点击 `Counter: 1` 与 `ArrowUp` `Counter: 2`）。
+- **退出、EOF 与 Unix 资源回收设计（V-05）**：
+  - 末窗关闭时 `rqhost` 输出 `[rqhost] 末窗关闭——daemon 退出` 并停止服务；客户端读端触发 EOF（`[rqhost-client] host lost -> exit（exit-on-EOF 策略档）`）干净退出。
+  - **段/锁/套接字回收模型**：正常关闭时 `.seg` 通过 `shm::Mapping::drop` 立即 `unlink`；意外终止或 `SIGTERM` 遗留的死 PID `.seg` 由下一次 `rqhost` 启动时经 `linux_ipc::sweep_stale_segments` 自动清扫（已实机验证 `4058` 残段自动清理）。0 字节 `.sock` 由下一轮 `transport::bind_at` 探测 `ECONNREFUSED` 后回收重建；`autodesk-rqhost-lock.lock` 按 Unix `flock` 语义保留在目录中以避免删除锁文件导致的 inode 竞态。
+- **既有 Windows 回归与专项测试**：`desktop_protocol::rqhost`（10/10）、`desktop_protocol::client_entry`（2/2）、`desktop_protocol::shm`（4/4）、`linux_rq_clients`（3/3）。未覆盖项：物理上屏 P95/M-03 GPU 计时、高刷新率与中文 IME/剪贴板（由后续 B06/C02 验收）。
