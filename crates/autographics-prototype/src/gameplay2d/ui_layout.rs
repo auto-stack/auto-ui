@@ -11,6 +11,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_white4() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+
 /// Anchor presets defining normalized parent ratios `[left, top, right, bottom]` (`0..=1`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,6 +296,28 @@ pub enum ControlKind2d {
         #[serde(default)]
         fill_color: Option<[f32; 4]>,
     },
+    TextureRect {
+        atlas: String,
+        rect: [u32; 4],
+        #[serde(default = "default_white4")]
+        tint: [f32; 4],
+    },
+    ItemSlot {
+        #[serde(default)]
+        atlas: String,
+        #[serde(default)]
+        rect: [u32; 4],
+        #[serde(default)]
+        count: u32,
+        #[serde(default)]
+        quality_color: Option<[f32; 4]>,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        action_id: String,
+        #[serde(default)]
+        hotkey_hint: Option<String>,
+    },
     Spacer,
 }
 
@@ -320,8 +346,9 @@ pub struct ControlNode2d {
 
 impl ControlNode2d {
     pub fn new(id: impl Into<String>, kind: ControlKind2d) -> Self {
-        let default_focus = match kind {
+        let default_focus = match &kind {
             ControlKind2d::Button { disabled: false, .. } => FocusMode2d::All,
+            ControlKind2d::ItemSlot { action_id, .. } if !action_id.is_empty() => FocusMode2d::All,
             _ => FocusMode2d::None,
         };
         Self {
@@ -476,6 +503,8 @@ impl ControlNode2d {
             ControlKind2d::Label { line_height, .. } => [80.0, line_height.unwrap_or(26.0)],
             ControlKind2d::Button { .. } => [120.0, 42.0],
             ControlKind2d::ProgressBar { .. } => [120.0, 20.0],
+            ControlKind2d::TextureRect { .. } => [36.0, 36.0],
+            ControlKind2d::ItemSlot { .. } => [44.0, 44.0],
             ControlKind2d::Spacer => [8.0, 8.0],
         };
         [
@@ -511,6 +540,15 @@ pub struct UiTextDraw {
     pub max_w: f32,
     pub line_h: f32,
     pub align: TextAlign2d,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiSpriteDraw {
+    pub node_id: String,
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub dst_px: [f32; 4],
+    pub color: [f32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -705,8 +743,65 @@ impl UiTree2d {
         }
     }
 
+    pub fn set_texture(&mut self, id: &str, atlas: impl Into<String>, rect: [u32; 4]) -> bool {
+        let Some(node) = find_node_mut(&mut self.root, id) else {
+            return false;
+        };
+        if let ControlKind2d::TextureRect {
+            atlas: a, rect: r, ..
+        } = &mut node.kind
+        {
+            *a = atlas.into();
+            *r = rect;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_item_slot(
+        &mut self,
+        id: &str,
+        atlas: impl Into<String>,
+        rect: [u32; 4],
+        count: u32,
+        quality_color: Option<[f32; 4]>,
+        selected: bool,
+    ) -> bool {
+        let Some(node) = find_node_mut(&mut self.root, id) else {
+            return false;
+        };
+        if let ControlKind2d::ItemSlot {
+            atlas: a,
+            rect: r,
+            count: c,
+            quality_color: q,
+            selected: sel,
+            ..
+        } = &mut node.kind
+        {
+            *a = atlas.into();
+            *r = rect;
+            *c = count;
+            *q = quality_color;
+            *sel = selected;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn build_draw_list(&self, layout: &UiLayoutResult) -> (Vec<Polygon2d>, Vec<UiTextDraw>) {
+        let (polys, _sprites, texts) = self.build_draw_list_with_sprites(layout);
+        (polys, texts)
+    }
+
+    pub fn build_draw_list_with_sprites(
+        &self,
+        layout: &UiLayoutResult,
+    ) -> (Vec<Polygon2d>, Vec<UiSpriteDraw>, Vec<UiTextDraw>) {
         let mut polys = Vec::new();
+        let mut sprites = Vec::new();
         let mut texts = Vec::new();
         for id in &layout.draw_order {
             let Some(node) = find_node(&self.root, id) else {
@@ -782,6 +877,91 @@ impl UiTree2d {
                         ));
                     }
                 }
+                ControlKind2d::TextureRect { atlas, rect: sr, tint } => {
+                    if !atlas.is_empty() && sr[2] > 0 && sr[3] > 0 {
+                        let pad = 2.0;
+                        let side = (rect.w - pad * 2.0).min(rect.h - pad * 2.0).max(4.0);
+                        let dx = rect.x + (rect.w - side) * 0.5;
+                        let dy = rect.y + (rect.h - side) * 0.5;
+                        sprites.push(UiSpriteDraw {
+                            node_id: node.id.clone(),
+                            atlas: atlas.clone(),
+                            rect: *sr,
+                            dst_px: [dx, dy, side, side],
+                            color: *tint,
+                        });
+                    }
+                }
+                ControlKind2d::ItemSlot {
+                    atlas,
+                    rect: sr,
+                    count,
+                    quality_color,
+                    selected,
+                    hotkey_hint,
+                    ..
+                } => {
+                    let focused = self.focused_id.as_deref() == Some(node.id.as_str());
+                    let mut st = if *selected || focused {
+                        self.theme.button_focused.clone()
+                    } else {
+                        self.theme.button_normal.clone()
+                    };
+                    if *selected {
+                        st.border_color = [0.98, 0.84, 0.24, 1.0];
+                        st.border_width = 3.0;
+                    }
+                    polys.push(style_rect_poly(rect, &st));
+                    if !atlas.is_empty() && sr[2] > 0 && sr[3] > 0 {
+                        let pad = 6.0;
+                        let icon_s = (rect.w - pad * 2.0).min(rect.h - pad * 2.0).max(8.0);
+                        sprites.push(UiSpriteDraw {
+                            node_id: node.id.clone(),
+                            atlas: atlas.clone(),
+                            rect: *sr,
+                            dst_px: [
+                                rect.x + (rect.w - icon_s) * 0.5,
+                                rect.y + (rect.h - icon_s) * 0.5,
+                                icon_s,
+                                icon_s,
+                            ],
+                            color: [1.0; 4],
+                        });
+                    }
+                    if let Some(qc) = quality_color {
+                        polys.push(rect_poly(
+                            UiRect2d {
+                                x: rect.x + 4.0,
+                                y: rect.y + rect.h - 10.0,
+                                w: 7.0,
+                                h: 7.0,
+                            },
+                            *qc,
+                            [0.1, 0.08, 0.06, 0.9],
+                            1.0,
+                        ));
+                    }
+                    if let Some(hk) = hotkey_hint {
+                        texts.push(UiTextDraw {
+                            node_id: node.id.clone(),
+                            bbcode: format!("[color=#FFE8A3]{hk}[/color]"),
+                            pos: [rect.x + 4.0, rect.y + 1.0],
+                            max_w: (rect.w - 6.0).max(16.0),
+                            line_h: 16.0,
+                            align: TextAlign2d::Left,
+                        });
+                    }
+                    if *count > 1 {
+                        texts.push(UiTextDraw {
+                            node_id: node.id.clone(),
+                            bbcode: format!("[color=#FFFFFF]{count}[/color]"),
+                            pos: [rect.x + rect.w - 22.0, rect.y + rect.h - 20.0],
+                            max_w: 24.0,
+                            line_h: 18.0,
+                            align: TextAlign2d::Left,
+                        });
+                    }
+                }
                 ControlKind2d::MarginContainer { .. }
                 | ControlKind2d::VBoxContainer { .. }
                 | ControlKind2d::HBoxContainer { .. }
@@ -789,7 +969,7 @@ impl UiTree2d {
                 | ControlKind2d::Spacer => {}
             }
         }
-        (polys, texts)
+        (polys, sprites, texts)
     }
 }
 
@@ -874,16 +1054,24 @@ fn layout_recursive(node: &ControlNode2d, rect: UiRect2d, out: &mut UiLayoutResu
     out.rects.insert(node.id.clone(), rect);
     out.draw_order.push(node.id.clone());
 
-    if let ControlKind2d::Button {
-        action_id,
-        disabled: false,
-        ..
-    } = &node.kind
-    {
-        if node.focus_mode != FocusMode2d::None {
-            out.focusables
-                .push((node.id.clone(), action_id.clone(), rect));
+    match &node.kind {
+        ControlKind2d::Button {
+            action_id,
+            disabled: false,
+            ..
+        } => {
+            if node.focus_mode != FocusMode2d::None {
+                out.focusables
+                    .push((node.id.clone(), action_id.clone(), rect));
+            }
         }
+        ControlKind2d::ItemSlot { action_id, .. } if !action_id.is_empty() => {
+            if node.focus_mode != FocusMode2d::None {
+                out.focusables
+                    .push((node.id.clone(), action_id.clone(), rect));
+            }
+        }
+        _ => {}
     }
 
     match &node.kind {
@@ -1019,6 +1207,8 @@ fn layout_recursive(node: &ControlNode2d, rect: UiRect2d, out: &mut UiLayoutResu
         ControlKind2d::Label { .. }
         | ControlKind2d::Button { .. }
         | ControlKind2d::ProgressBar { .. }
+        | ControlKind2d::TextureRect { .. }
+        | ControlKind2d::ItemSlot { .. }
         | ControlKind2d::Spacer => {}
     }
 }
@@ -1253,5 +1443,57 @@ mod tests {
         // Title Label + 3 Buttons = 4 text draws
         assert_eq!(texts.len(), 4);
         assert!(texts.iter().any(|t| t.bbcode.contains("Start Game") && t.bbcode.contains(">")));
+    }
+
+    #[test]
+    fn ui_layout_texture_rect_and_item_slot_emit_sprites_and_clicks() {
+        let root = ControlNode2d::new(
+            "row",
+            ControlKind2d::HBoxContainer { spacing: 8.0 },
+        )
+        .with_anchor(AnchorPreset::TopLeft)
+        .with_min_size(240.0, 64.0)
+        .with_children(vec![
+            ControlNode2d::new(
+                "portrait",
+                ControlKind2d::TextureRect {
+                    atlas: "actors".into(),
+                    rect: [0, 128, 104, 120],
+                    tint: [1.0; 4],
+                },
+            )
+            .with_min_size(56.0, 56.0),
+            ControlNode2d::new(
+                "slot_0",
+                ControlKind2d::ItemSlot {
+                    atlas: "ui".into(),
+                    rect: [192, 936, 64, 64],
+                    count: 5,
+                    quality_color: Some([1.0, 0.85, 0.2, 1.0]),
+                    selected: true,
+                    action_id: "hotbar_0".into(),
+                    hotkey_hint: Some("1".into()),
+                },
+            )
+            .with_min_size(56.0, 56.0),
+        ]);
+        let mut tree = UiTree2d::new(root, UiTheme2d::cozy_wood());
+        assert!(tree.set_texture("portrait", "actors", [112, 0, 104, 120]));
+        assert!(tree.set_item_slot(
+            "slot_0",
+            "ui",
+            [448, 936, 64, 64],
+            9,
+            Some([0.9, 0.75, 0.2, 1.0]),
+            true,
+        ));
+        let layout = tree.compute_layout([400.0, 200.0]);
+        let click_pt = layout.rects["slot_0"].center();
+        assert_eq!(tree.click_at(&layout, click_pt).as_deref(), Some("hotbar_0"));
+        let (polys, sprites, texts) = tree.build_draw_list_with_sprites(&layout);
+        assert_eq!(sprites.len(), 2);
+        assert!(polys.len() >= 2);
+        assert!(texts.iter().any(|t| t.bbcode.contains("9")));
+        assert!(texts.iter().any(|t| t.bbcode.contains("1")));
     }
 }

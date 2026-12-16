@@ -48,6 +48,30 @@ pub enum HostScriptCmd {
     AddStamina { delta: f32 },
     SaveSlot { slot: String },
     LoadSlot { slot: String },
+    FarmHoe,
+    FarmPlant { crop_id: String },
+    FarmWater,
+    FarmHarvest,
+    ShipItem { item: String, count: u32 },
+    SelectHotbar { slot: usize },
+    SyncInventoryUi,
+    UiSetTexture { id: String, atlas: String, rect: [u32; 4] },
+    SpawnFloatText { text: String, color: [f32; 4] },
+    PlayActionAnim { clip: String, dur: f32 },
+    SetWeather { weather: Weather },
+    FadeWarp { zone: String, x: Option<f32>, y: Option<f32> },
+    NpcTalk { npc_id: String },
+    DialogueChoose { choice_idx: usize },
+    NpcGift { npc_id: String, item_id: String },
+    ShopBuy { item_id: String, count: u32 },
+    ShopSell { item_id: String, count: u32 },
+    QuestAdvance { quest_id: String, delta: u32 },
+    QuestClaim { quest_id: String },
+    FishCast { fish_id: String },
+    FishReel { hold: bool },
+    FishCancel,
+    MeleeSwing { damage: i32, range: f32 },
+    MineDescend,
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -403,10 +427,194 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                     });
                 }
             }
+            ["farm_hoe"] => cmds.push(HostScriptCmd::FarmHoe),
+            ["farm_plant", crop] => {
+                if !crop.trim().is_empty() {
+                    cmds.push(HostScriptCmd::FarmPlant {
+                        crop_id: crop.trim().to_string(),
+                    });
+                }
+            }
+            ["farm_water"] => cmds.push(HostScriptCmd::FarmWater),
+            ["farm_harvest"] => cmds.push(HostScriptCmd::FarmHarvest),
+            ["ship_item", item, count] => {
+                if let Ok(c) = count.trim().parse::<u32>() {
+                    if !item.trim().is_empty() && c > 0 {
+                        cmds.push(HostScriptCmd::ShipItem {
+                            item: item.trim().to_string(),
+                            count: c,
+                        });
+                    }
+                }
+            }
+            ["select_hotbar", slot] => {
+                if let Ok(s) = slot.trim().parse::<usize>() {
+                    cmds.push(HostScriptCmd::SelectHotbar { slot: s.min(8) });
+                }
+            }
+            ["sync_inv_ui"] => cmds.push(HostScriptCmd::SyncInventoryUi),
+            ["ui_set_tex", id, atlas, x, y, w, h] => {
+                if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                    x.trim().parse::<u32>(),
+                    y.trim().parse::<u32>(),
+                    w.trim().parse::<u32>(),
+                    h.trim().parse::<u32>(),
+                ) {
+                    if !id.trim().is_empty() && !atlas.trim().is_empty() {
+                        cmds.push(HostScriptCmd::UiSetTexture {
+                            id: id.trim().to_string(),
+                            atlas: atlas.trim().to_string(),
+                            rect: [x, y, w, h],
+                        });
+                    }
+                }
+            }
+            ["float_text", text, hex] => {
+                if !text.trim().is_empty() {
+                    cmds.push(HostScriptCmd::SpawnFloatText {
+                        text: text.trim().to_string(),
+                        color: parse_hex_color(hex.trim()),
+                    });
+                }
+            }
+            ["play_anim", clip, dur] => {
+                if let Ok(d) = dur.trim().parse::<f32>() {
+                    if !clip.trim().is_empty() && d.is_finite() {
+                        cmds.push(HostScriptCmd::PlayActionAnim {
+                            clip: clip.trim().to_string(),
+                            dur: d.max(0.05),
+                        });
+                    }
+                }
+            }
+            ["set_weather", w] => {
+                let parsed = match w.trim().to_ascii_lowercase().as_str() {
+                    "sunny" => Some(Weather::Sunny),
+                    "rain" | "rainy" => Some(Weather::Rain),
+                    "breeze" | "windy" => Some(Weather::Breeze),
+                    "snow" | "snowy" => Some(Weather::Snow),
+                    _ => None,
+                };
+                if let Some(weather) = parsed {
+                    cmds.push(HostScriptCmd::SetWeather { weather });
+                }
+            }
+            ["fade_warp", zone] => {
+                if !zone.trim().is_empty() {
+                    cmds.push(HostScriptCmd::FadeWarp {
+                        zone: zone.trim().to_string(),
+                        x: None,
+                        y: None,
+                    });
+                }
+            }
+            ["fade_warp", zone, x, y] => {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    if !zone.trim().is_empty() && x.is_finite() && y.is_finite() {
+                        cmds.push(HostScriptCmd::FadeWarp {
+                            zone: zone.trim().to_string(),
+                            x: Some(x),
+                            y: Some(y),
+                        });
+                    }
+                }
+            }
+            ["npc_talk", npc_id] => {
+                if !npc_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::NpcTalk {
+                        npc_id: npc_id.trim().to_string(),
+                    });
+                }
+            }
+            ["dialogue_choose", idx] => {
+                if let Ok(choice_idx) = idx.trim().parse::<usize>() {
+                    cmds.push(HostScriptCmd::DialogueChoose { choice_idx });
+                }
+            }
+            ["npc_gift", npc_id, item_id] => {
+                if !npc_id.trim().is_empty() && !item_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::NpcGift {
+                        npc_id: npc_id.trim().to_string(),
+                        item_id: item_id.trim().to_string(),
+                    });
+                }
+            }
+            ["shop_buy", item_id, count] => {
+                if let Ok(c) = count.trim().parse::<u32>() {
+                    if !item_id.trim().is_empty() && c > 0 {
+                        cmds.push(HostScriptCmd::ShopBuy {
+                            item_id: item_id.trim().to_string(),
+                            count: c,
+                        });
+                    }
+                }
+            }
+            ["shop_sell", item_id, count] => {
+                if let Ok(c) = count.trim().parse::<u32>() {
+                    if !item_id.trim().is_empty() && c > 0 {
+                        cmds.push(HostScriptCmd::ShopSell {
+                            item_id: item_id.trim().to_string(),
+                            count: c,
+                        });
+                    }
+                }
+            }
+            ["quest_advance", quest_id, delta] => {
+                if let Ok(d) = delta.trim().parse::<u32>() {
+                    if !quest_id.trim().is_empty() && d > 0 {
+                        cmds.push(HostScriptCmd::QuestAdvance {
+                            quest_id: quest_id.trim().to_string(),
+                            delta: d,
+                        });
+                    }
+                }
+            }
+            ["quest_claim", quest_id] => {
+                if !quest_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::QuestClaim {
+                        quest_id: quest_id.trim().to_string(),
+                    });
+                }
+            }
+            ["fish_cast", fish_id] => {
+                if !fish_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::FishCast {
+                        fish_id: fish_id.trim().to_string(),
+                    });
+                }
+            }
+            ["fish_reel", flag] => {
+                if let Some(hold) = parse_bool_flag(flag.trim()) {
+                    cmds.push(HostScriptCmd::FishReel { hold });
+                }
+            }
+            ["fish_cancel"] => cmds.push(HostScriptCmd::FishCancel),
+            ["melee_swing", dmg, range] => {
+                if let (Ok(damage), Ok(range)) = (dmg.trim().parse::<i32>(), range.trim().parse::<f32>()) {
+                    if range.is_finite() && range > 0.0 {
+                        cmds.push(HostScriptCmd::MeleeSwing { damage, range });
+                    }
+                }
+            }
+            ["mine_descend"] => cmds.push(HostScriptCmd::MineDescend),
             _ => {}
         }
     }
     cmds
+}
+
+fn parse_hex_color(raw: &str) -> [f32; 4] {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() >= 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&hex[0..2], 16),
+            u8::from_str_radix(&hex[2..4], 16),
+            u8::from_str_radix(&hex[4..6], 16),
+        ) {
+            return [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
+        }
+    }
+    [1.0, 0.88, 0.35, 1.0]
 }
 
 fn parse_bool_flag(raw: &str) -> Option<bool> {
@@ -482,8 +690,22 @@ impl Window2dSession {
             .count();
         let inv_totals = self.backpack.item_totals();
         let inv_sum: u32 = inv_totals.values().copied().sum();
+        let [fx, fy] = self.facing_tile();
+        let w_str = match self.clock.weather {
+            Weather::Sunny => "sunny",
+            Weather::Rain => "rain",
+            Weather::Breeze => "breeze",
+            Weather::Snow => "snow",
+        };
+        let near_npc = self.nearest_npc_in_zone(3.0).unwrap_or_else(|| "none".into());
+        let dlg_open = self.active_dialogue.as_ref().is_some_and(|d| d.active);
+        let enemies_alive = self
+            .enemies
+            .iter()
+            .filter(|e| e.alive && e.doc.zone == self.current_map && e.doc.floor == self.mine_floor)
+            .count();
         out.push_str(&format!(
-            "zone={};season={};day={};stamina={};dusk={};spd={:.2};animals={};animal_ready={};artisan_ready={};cooked={};fair={};fair_rank={};inv_total={};",
+            "zone={};season={};day={};stamina={};dusk={};spd={:.2};animals={};animal_ready={};artisan_ready={};cooked={};fair={};fair_rank={};inv_total={};face_tx={};face_ty={};weather={};clock={};hotbar={};ship_val={};nearest_npc={};dialogue_open={};quests_done={};fishing={:?};mine_floor={};enemies_alive={};",
             self.current_map,
             self.season,
             self.day,
@@ -497,6 +719,18 @@ impl Window2dSession {
             self.last_fair_score,
             self.last_fair_rank,
             inv_sum,
+            fx,
+            fy,
+            w_str,
+            self.clock.formatted_time(),
+            self.hotbar_slot,
+            self.shipping_bin_value(),
+            near_npc,
+            u8::from(dlg_open),
+            self.quest_log.completed_count(),
+            self.fishing.phase,
+            self.mine_floor,
+            enemies_alive,
         ));
         for (id, qty) in inv_totals {
             out.push_str(&format!("inv_{id}={qty};"));
@@ -692,10 +926,12 @@ impl Window2dSession {
                 }
                 HostScriptCmd::PlaySfx { id } => {
                     self.node_script_sfx_played.push(id.clone());
+                    let _ = self.audio_engine.play_sfx(id, 0.85, 1.0);
                 }
                 HostScriptCmd::UiSetText { id, text } => {
+                    let expanded = self.expand_ui_template(text);
                     if let Some(tree) = self.ui_tree.as_mut() {
-                        let _ = tree.set_text(id, text.clone());
+                        let _ = tree.set_text(id, expanded);
                     }
                 }
                 HostScriptCmd::UiSetProgress { id, value } => {
@@ -709,7 +945,7 @@ impl Window2dSession {
                     }
                 }
                 HostScriptCmd::SetBanner { text } => {
-                    self.node_script_banner = text.clone();
+                    self.node_script_banner = self.expand_ui_template(text);
                 }
                 HostScriptCmd::AddGold { delta } => {
                     if *delta >= 0 {
@@ -729,14 +965,17 @@ impl Window2dSession {
                     let _ = self
                         .backpack
                         .add_item(item, *count, *quality, &self.item_registry);
+                    self.sync_inventory_slots();
                 }
                 HostScriptCmd::InvRemove { item, count } => {
                     let _ = self.backpack.remove_item(item, *count);
+                    self.sync_inventory_slots();
                 }
                 HostScriptCmd::InvCraft { recipe } => {
                     let _ = self
                         .crafting_book
                         .craft(recipe, &mut self.backpack, &self.item_registry);
+                    self.sync_inventory_slots();
                 }
                 HostScriptCmd::AnimalFeedPet { target } => {
                     if target == "all" {
@@ -854,11 +1093,8 @@ impl Window2dSession {
                     }
                 }
                 HostScriptCmd::SleepDay => {
-                    self.day = self.day.saturating_add(1);
-                    self.stamina = self.max_stamina;
-                    self.set_dusk(false);
-                    let _ = self.livestock.advance_day(&self.item_registry);
-                    self.artisan_workshop.advance_hours(8.0);
+                    let _ = self.advance_overnight_world();
+                    self.sync_inventory_slots();
                 }
                 HostScriptCmd::SetBgm { layer, fade_sec } => {
                     self.set_bgm_primary(layer, *fade_sec);
@@ -890,25 +1126,282 @@ impl Window2dSession {
                     if let Ok(json) = serde_json::to_string(&snap) {
                         self.save_slots_mem.insert(slot.clone(), json);
                     }
+                    if let Some(dir) = &self.save_dir {
+                        let safe_name: String = slot
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect();
+                        let fname = if safe_name.is_empty() {
+                            "slot_1.save.json".to_string()
+                        } else {
+                            format!("{safe_name}.save.json")
+                        };
+                        let p = dir.join(fname);
+                        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                        let payload = SaveV2Payload {
+                            clock: self.clock.clone(),
+                            gold: self.gold,
+                            current_map: self.current_map.clone(),
+                            player_pos: ppos,
+                            backpack: self.backpack.clone(),
+                            shipping_bin: self.shipping_bin.clone(),
+                            machines: self.machines.clone(),
+                            dialogue_flags: self.dialogue_flags.clone(),
+                            npc_friendship: self.friendship_book.points_map(),
+                            npc_positions: self.npcs.iter().map(|n| (n.id.clone(), n.pos)).collect(),
+                        };
+                        if save_atomic(&p, &payload).is_ok() {
+                            self.disk_save_path = Some(p.to_string_lossy().into_owned());
+                        }
+                    }
                 }
                 HostScriptCmd::LoadSlot { slot } => {
+                    let mut loaded_from_disk = false;
+                    if let Some(dir) = &self.save_dir {
+                        let safe_name: String = slot
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect();
+                        let fname = if safe_name.is_empty() {
+                            "slot_1.save.json".to_string()
+                        } else {
+                            format!("{safe_name}.save.json")
+                        };
+                        let p = dir.join(fname);
+                        if let Ok(payload) = load_verified(&p) {
+                            let _ = self.switch_zone(&payload.current_map, Some(payload.player_pos));
+                            self.clock = payload.clock;
+                            self.day = self.clock.day;
+                            self.season = self.clock.season.label().to_string();
+                            self.gold = payload.gold;
+                            self.backpack = payload.backpack;
+                            self.shipping_bin = payload.shipping_bin;
+                            self.machines = payload.machines;
+                            self.dialogue_flags = payload.dialogue_flags;
+                            self.friendship_book.apply_points_map(&payload.npc_friendship);
+                            self.disk_save_path = Some(p.to_string_lossy().into_owned());
+                            self.save_verified = true;
+                            loaded_from_disk = true;
+                        }
+                    }
                     if let Some(raw) = self.save_slots_mem.get(slot).cloned() {
                         if let Ok(snap) = serde_json::from_str::<QuickSaveSnapshot>(&raw) {
-                            let _ = self.switch_zone(&snap.zone, None);
-                            self.day = snap.day;
-                            self.season = snap.season;
-                            self.gold = snap.gold;
+                            if !loaded_from_disk {
+                                let _ = self.switch_zone(&snap.zone, None);
+                                self.day = snap.day;
+                                self.season = snap.season;
+                                self.gold = snap.gold;
+                                self.backpack = snap.backpack;
+                                self.save_verified = true;
+                            }
                             self.stamina = snap.stamina;
                             self.set_dusk(snap.is_dusk);
-                            self.backpack = snap.backpack;
                             self.livestock_collected = snap.livestock_collected;
                             self.artisan_collected = snap.artisan_collected;
                             self.cooked_dishes_count = snap.cooked_dishes_count;
                             self.last_fair_score = snap.last_fair_score;
                             self.last_fair_rank = snap.last_fair_rank;
-                            self.save_verified = true;
                         }
                     }
+                    self.sync_inventory_slots();
+                }
+                HostScriptCmd::FarmHoe => {
+                    let [fx, fy] = self.facing_tile();
+                    self.farm_hoe_at(fx, fy);
+                    self.spawn_floating_text("Tilled", [0.88, 0.72, 0.45, 1.0]);
+                }
+                HostScriptCmd::FarmPlant { crop_id } => {
+                    let [fx, fy] = self.facing_tile();
+                    if self.farm_plant_at(fx, fy, crop_id) {
+                        self.spawn_floating_text(format!("Planted {crop_id}"), [0.58, 0.92, 0.56, 1.0]);
+                    }
+                }
+                HostScriptCmd::FarmWater => {
+                    let [fx, fy] = self.facing_tile();
+                    self.farm_water_at(fx, fy);
+                    self.spawn_floating_text("Watered", [0.45, 0.85, 1.0, 1.0]);
+                }
+                HostScriptCmd::FarmHarvest => {
+                    let [fx, fy] = self.facing_tile();
+                    let _ = self.farm_harvest_near(fx, fy);
+                }
+                HostScriptCmd::ShipItem { item, count } => {
+                    let have = self.backpack.count_of(item).min(*count);
+                    if have > 0 && self.backpack.remove_item(item, have) > 0 {
+                        let _ = self.shipping_bin.add_item(
+                            item,
+                            have,
+                            ItemQuality::Gold,
+                            &self.item_registry,
+                        );
+                        self.sync_inventory_slots();
+                        self.spawn_floating_text(format!("Shipped {have}x {item}"), [1.0, 0.85, 0.35, 1.0]);
+                    }
+                }
+                HostScriptCmd::SelectHotbar { slot } => {
+                    self.select_hotbar(*slot);
+                }
+                HostScriptCmd::SyncInventoryUi => {
+                    self.sync_inventory_slots();
+                }
+                HostScriptCmd::UiSetTexture { id, atlas, rect } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_texture(id, atlas.clone(), *rect);
+                    }
+                }
+                HostScriptCmd::SpawnFloatText { text, color } => {
+                    let expanded = self.expand_ui_template(text);
+                    self.spawn_floating_text(expanded, *color);
+                }
+                HostScriptCmd::PlayActionAnim { clip, dur } => {
+                    let _ = dur;
+                    if let Some(g) = &mut self.anim_graph {
+                        g.set_state(clip, Some("idle".into()));
+                    }
+                }
+                HostScriptCmd::SetWeather { weather } => {
+                    self.set_weather(*weather);
+                }
+                HostScriptCmd::FadeWarp { zone, x, y } => {
+                    let sp = x.zip(*y).map(|(px, py)| [px, py]);
+                    self.trigger_fade_warp(zone, sp);
+                }
+                HostScriptCmd::NpcTalk { npc_id } => {
+                    if let Some(tree) = self.dialogues.get(npc_id).cloned() {
+                        self.active_dialogue = Some(DialogueSession::start(npc_id.clone(), tree));
+                        self.dialogue_lines_shown += 1;
+                        self.sync_dialogue_ui();
+                        let _ = self.audio_engine.play_sfx("sfx_talk_open", 0.8, 1.0);
+                    }
+                }
+                HostScriptCmd::DialogueChoose { choice_idx } => {
+                    let mut effects = Vec::new();
+                    let mut npc_id_opt = None;
+                    if let Some(ds) = self.active_dialogue.as_mut() {
+                        npc_id_opt = Some(ds.npc_id.clone());
+                        if let Ok(effs) = ds.choose(*choice_idx, &mut self.dialogue_flags) {
+                            effects = effs;
+                        }
+                        if ds.active {
+                            self.dialogue_lines_shown += 1;
+                        }
+                    }
+                    for eff in effects {
+                        match eff {
+                            DialogueEffect::SetFlag { flag } => {
+                                self.dialogue_flags.insert(flag);
+                            }
+                            DialogueEffect::FriendshipDelta { delta } => {
+                                if let Some(nid) = &npc_id_opt {
+                                    if let Some(rel) = self.friendship_book.npcs.get_mut(nid) {
+                                        rel.points = (rel.points + delta).clamp(0, 1000);
+                                    }
+                                }
+                            }
+                            DialogueEffect::GiveItem { item_id, count } => {
+                                let _ = self.backpack.add_item(
+                                    &item_id,
+                                    count,
+                                    ItemQuality::Normal,
+                                    &self.item_registry,
+                                );
+                                self.sync_inventory_slots();
+                            }
+                        }
+                    }
+                    self.sync_dialogue_ui();
+                }
+                HostScriptCmd::NpcGift { npc_id, item_id } => {
+                    if self.backpack.count_of(item_id) > 0 && self.backpack.remove_item(item_id, 1) > 0 {
+                        self.sync_inventory_slots();
+                    }
+                    if let Ok(res) = self.friendship_book.give_gift(npc_id, item_id) {
+                        self.spawn_floating_text(
+                            format!("{} +{} Hearts:{}", res.npc_id, res.delta_points, res.hearts),
+                            [1.0, 0.56, 0.72, 1.0],
+                        );
+                        let _ = self.audio_engine.play_sfx("sfx_gift", 0.9, 1.0);
+                    }
+                }
+                HostScriptCmd::ShopBuy { item_id, count } => {
+                    if let Some(entry) = self.shop_catalog.get(item_id).cloned() {
+                        let cost = entry.buy_price.saturating_mul(*count as u64);
+                        if self.gold >= cost {
+                            self.gold -= cost;
+                            let _ = self.backpack.add_item(
+                                item_id,
+                                *count,
+                                ItemQuality::Normal,
+                                &self.item_registry,
+                            );
+                            self.shop_transactions += 1;
+                            self.sync_inventory_slots();
+                            self.spawn_floating_text(
+                                format!("-{cost}g +{count} {item_id}"),
+                                [1.0, 0.85, 0.35, 1.0],
+                            );
+                        }
+                    }
+                }
+                HostScriptCmd::ShopSell { item_id, count } => {
+                    let have = self.backpack.count_of(item_id).min(*count);
+                    if have > 0 && self.backpack.remove_item(item_id, have) > 0 {
+                        let unit = self
+                            .shop_catalog
+                            .get(item_id)
+                            .map(|s| s.sell_price)
+                            .filter(|&p| p > 0)
+                            .unwrap_or_else(|| {
+                                self.item_registry
+                                    .get(item_id)
+                                    .map(|d| d.sell_price as u64)
+                                    .unwrap_or(25)
+                            });
+                        let gain = unit.saturating_mul(have as u64);
+                        self.gold = self.gold.saturating_add(gain);
+                        self.shop_transactions += 1;
+                        self.sync_inventory_slots();
+                        self.spawn_floating_text(
+                            format!("+{gain}g Sold {have}x {item_id}"),
+                            [0.45, 0.96, 0.56, 1.0],
+                        );
+                    }
+                }
+                HostScriptCmd::QuestAdvance { quest_id, delta } => {
+                    let _ = self.quest_log.advance(quest_id, *delta);
+                }
+                HostScriptCmd::QuestClaim { quest_id } => {
+                    if let Some(reward) = self.quest_log.claim(quest_id) {
+                        self.gold = self.gold.saturating_add(reward);
+                        self.quests_claimed += 1;
+                        self.spawn_floating_text(
+                            format!("Quest +{reward}g!"),
+                            [1.0, 0.88, 0.32, 1.0],
+                        );
+                        let _ = self.audio_engine.play_sfx("sfx_gift", 0.9, 1.0);
+                    }
+                }
+                HostScriptCmd::FishCast { fish_id } => {
+                    let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                    let bob = [ppos[0], ppos[1] + 1.4];
+                    self.fishing.cast(bob, self.day as u64 * 13 + 7, fish_id.clone());
+                    let _ = self.audio_engine.play_sfx("sfx_fish_cast", 0.85, 1.0);
+                }
+                HostScriptCmd::FishReel { hold } => {
+                    self.fishing_hold_reel = *hold;
+                    if self.fishing.phase == FishingPhase::BiteAlert && *hold {
+                        let _ = self.fishing.hook_bite();
+                    }
+                }
+                HostScriptCmd::FishCancel => {
+                    self.fishing.cancel();
+                    self.fishing_hold_reel = false;
+                }
+                HostScriptCmd::MeleeSwing { damage, range } => {
+                    let _ = self.melee_swing(*damage, *range);
+                }
+                HostScriptCmd::MineDescend => {
+                    self.mine_descend();
                 }
             }
             self.node_script_commands_executed += 1;
@@ -918,6 +1411,31 @@ impl Window2dSession {
             self.dispatch_node_scripts("signal", &sig, depth + 1)?;
         }
         Ok(())
+    }
+
+    fn sync_dialogue_ui(&mut self) {
+        let Some(ds) = self.active_dialogue.clone() else {
+            return;
+        };
+        let node_opt = ds.node().cloned();
+        let choices = ds.available_choices(&self.dialogue_flags);
+        let c0 = choices.first().map(|c| c.text.clone()).unwrap_or_else(|| "Continue".into());
+        let c1 = choices.get(1).map(|c| c.text.clone()).unwrap_or_else(|| "Close".into());
+        let portrait = self.npc_portraits.get(&ds.npc_id).cloned();
+        if let Some(tree) = self.ui_tree.as_mut() {
+            if let Some(dn) = node_opt {
+                let _ = tree.set_visible("panel_dialogue", true);
+                let _ = tree.set_text("dlg_speaker", format!("[b][color=#FFD166]{}[/color][/b]", dn.speaker));
+                let _ = tree.set_text("dlg_text", dn.text);
+                let _ = tree.set_text("b_dlg_0", c0);
+                let _ = tree.set_text("b_dlg_1", c1);
+                if let Some((atlas, rect)) = portrait {
+                    let _ = tree.set_texture("dlg_portrait", atlas, rect);
+                }
+            } else {
+                let _ = tree.set_visible("panel_dialogue", false);
+            }
+        }
     }
 
     fn fill_best_festival_display(&mut self) {

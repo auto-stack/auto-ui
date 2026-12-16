@@ -233,6 +233,107 @@ pub struct Zone2dDoc {
     pub camera_bounds: Option<[f32; 4]>,
     #[serde(default)]
     pub camera_zoom: Option<f32>,
+    #[serde(default)]
+    pub warps: Vec<WarpPortal>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemIconDoc {
+    pub atlas: String,
+    pub rect: [u32; 4],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CropDefDoc {
+    pub id: String,
+    pub seed_item: String,
+    pub harvest_item: String,
+    #[serde(default = "default_one_u32_p7")]
+    pub days_per_stage: u32,
+    pub atlas: String,
+    pub stages: Vec<[u32; 4]>,
+    #[serde(default)]
+    pub sell_gold: u64,
+}
+
+fn default_one_u32_p7() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarmPlotInitDoc {
+    pub zone: String,
+    pub tx: i32,
+    pub ty: i32,
+    #[serde(default)]
+    pub crop_id: Option<String>,
+    #[serde(default)]
+    pub stage: usize,
+    #[serde(default)]
+    pub watered: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShopItemDoc {
+    pub item_id: String,
+    pub buy_price: u64,
+    #[serde(default)]
+    pub sell_price: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NpcFriendshipInitDoc {
+    pub npc_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub loved: Vec<String>,
+    #[serde(default)]
+    pub liked: Vec<String>,
+    #[serde(default)]
+    pub disliked: Vec<String>,
+    #[serde(default)]
+    pub portrait_atlas: Option<String>,
+    #[serde(default)]
+    pub portrait_rect: Option<[u32; 4]>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enemy2dDoc {
+    pub id: String,
+    pub name: String,
+    pub zone: String,
+    pub pos: [f32; 2],
+    pub atlas: String,
+    pub rect: [u32; 4],
+    pub size: [f32; 2],
+    #[serde(default = "default_enemy_hp")]
+    pub max_hp: i32,
+    #[serde(default = "default_enemy_speed")]
+    pub speed: f32,
+    #[serde(default = "default_enemy_aggro")]
+    pub aggro_radius: f32,
+    #[serde(default)]
+    pub loot_item: String,
+    #[serde(default)]
+    pub loot_gold: u64,
+    #[serde(default = "default_one_u32_p7")]
+    pub floor: u32,
+}
+
+fn default_enemy_hp() -> i32 {
+    50
+}
+fn default_enemy_speed() -> f32 {
+    1.4
+}
+fn default_enemy_aggro() -> f32 {
+    5.5
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -448,6 +549,24 @@ pub struct Game2dProjectDoc {
     pub initial_season: Option<String>,
     #[serde(default)]
     pub initial_day: Option<u32>,
+    #[serde(default)]
+    pub sound_assets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub item_icons: BTreeMap<String, ItemIconDoc>,
+    #[serde(default)]
+    pub crop_defs: Vec<CropDefDoc>,
+    #[serde(default)]
+    pub initial_plots: Vec<FarmPlotInitDoc>,
+    #[serde(default)]
+    pub save_dir: Option<String>,
+    #[serde(default)]
+    pub shop_catalog: Vec<ShopItemDoc>,
+    #[serde(default)]
+    pub npc_friendships: Vec<NpcFriendshipInitDoc>,
+    #[serde(default)]
+    pub quests: Vec<QuestEntry>,
+    #[serde(default)]
+    pub enemies: Vec<Enemy2dDoc>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -818,6 +937,27 @@ pub enum Game2dAction {
         #[serde(default)]
         spawn: Option<[f32; 2]>,
     },
+    SelectHotbar {
+        slot: usize,
+    },
+    StepWeather {
+        weather: Weather,
+    },
+    TriggerFadeWarp {
+        zone: String,
+        #[serde(default)]
+        spawn: Option<[f32; 2]>,
+    },
+    StepFishing {
+        hold_reel: bool,
+        steps: u32,
+        #[serde(default = "default_dt")]
+        dt: f32,
+    },
+    MeleeSwing {
+        damage: i32,
+        range: f32,
+    },
     Capture {
         label: String,
     },
@@ -988,4 +1128,40 @@ pub struct Game2dReport {
     pub last_fair_rank: String,
     #[serde(default)]
     pub festival_star_tokens: u32,
+    #[serde(default)]
+    pub weather: String,
+    #[serde(default)]
+    pub hotbar_slot: usize,
+    #[serde(default)]
+    pub farm_plots_count: usize,
+    #[serde(default)]
+    pub farm_harvested_count: usize,
+    #[serde(default)]
+    pub shipping_bin_value: u64,
+    #[serde(default)]
+    pub floating_texts_spawned: usize,
+    #[serde(default)]
+    pub sounds_loaded: usize,
+    #[serde(default)]
+    pub disk_save_path: Option<String>,
+    #[serde(default)]
+    pub npc_hearts: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub quests_completed: usize,
+    #[serde(default)]
+    pub quests_claimed: usize,
+    #[serde(default)]
+    pub shop_transactions: usize,
+    #[serde(default)]
+    pub dialogue_lines_shown: usize,
+    #[serde(default)]
+    pub fish_caught_count: usize,
+    #[serde(default)]
+    pub fishing_phase: String,
+    #[serde(default)]
+    pub enemies_defeated: usize,
+    #[serde(default)]
+    pub loot_collected_count: usize,
+    #[serde(default)]
+    pub mine_floor: u32,
 }
