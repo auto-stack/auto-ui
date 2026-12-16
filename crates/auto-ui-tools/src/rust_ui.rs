@@ -3927,7 +3927,7 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
 /// `Ok(None)` = App 未声明官方包（零嵌入）；`Ok((static, construct))` =
 /// 生成的 `__EMBEDDED_THEME_PKG` static 源 + rq/desktop 臂组件构造表达；
 /// `Err` = 准入/身份/清单读取失败（调用方 compile_error!，零静默降级）。
-fn embed_theme_package_data(
+pub(crate) fn embed_theme_package_data(
     project_dir: &Path,
     main_widget: &str,
 ) -> Result<(String, String), String> {
@@ -8277,14 +8277,30 @@ fn front_needs_regeneration(
 /// hash and does not re-link a fresh uplifted slot (V-02: a fresh B build
 /// once published A's image from the shared `counter.exe`). Fail closed when
 /// cargo reports no bin artifact for this member.
+pub(crate) enum PublishableImageFormat {
+    HostNative,
+    ElfX86_64,
+}
+
 fn verify_publishable_image(path: &Path) -> AutoResult<()> {
+    verify_publishable_image_for(path, PublishableImageFormat::HostNative)
+}
+
+pub(crate) fn verify_publishable_image_for(
+    path: &Path,
+    format: PublishableImageFormat,
+) -> AutoResult<()> {
     use std::io::Read as _;
 
     let inspect = || -> std::io::Result<(bool, Vec<u8>)> {
         let mut file = std::fs::File::open(path)?;
-        let mut header = vec![0; if cfg!(windows) { 2 } else { 20 }];
+        let want_pe = match format {
+            PublishableImageFormat::HostNative => cfg!(windows),
+            PublishableImageFormat::ElfX86_64 => false,
+        };
+        let mut header = vec![0; if want_pe { 2 } else { 20 }];
         file.read_exact(&mut header)?;
-        let valid = if cfg!(windows) {
+        let valid = if want_pe {
             header == b"MZ"
         } else {
             let header_size = match header[4] {
@@ -8297,9 +8313,21 @@ fn verify_publishable_image(path: &Path) -> AutoResult<()> {
                 2 => u16::from_be_bytes([header[16], header[17]]),
                 _ => return Ok((false, header)),
             };
+            let machine = match header[5] {
+                1 => u16::from_le_bytes([header[18], header[19]]),
+                2 => u16::from_be_bytes([header[18], header[19]]),
+                _ => 0,
+            };
+            let arch_ok = match format {
+                PublishableImageFormat::HostNative => true,
+                PublishableImageFormat::ElfX86_64 => {
+                    header[4] == 2 && header[5] == 1 && machine == 0x003e
+                }
+            };
             header.starts_with(&[0x7f, b'E', b'L', b'F'])
                 && header[6] == 1
                 && matches!(kind, 2 | 3)
+                && arch_ok
                 && file.metadata()?.len() >= header_size
         };
         Ok((valid, header))

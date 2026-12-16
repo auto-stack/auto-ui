@@ -1,0 +1,32 @@
+use helper.helper: format_prefix, step_increment
+
+widget ServiceCounterApp {
+    msg { Fetch, Inc }
+
+    model {
+        var count int = 0
+        var banner str = "idle"
+    }
+
+    view {
+        col {
+            text `${.banner} #${.count}`
+            row {
+                button "Refresh" { onclick: .Fetch }
+                button "+" { onclick: .Inc }
+            }
+            style: "items-center gap-4 p-6"
+        }
+    }
+
+    on {
+        .Fetch -> {
+            .count = .count + step_increment()
+            .banner = format_prefix() + "[" + Http.get("/status") + "]"
+        }
+        .Inc -> {
+            .count = .count + step_increment()
+            .banner = format_prefix() + "[local]"
+        }
+    }
+}

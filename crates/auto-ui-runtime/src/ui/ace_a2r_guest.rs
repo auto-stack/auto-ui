@@ -30,10 +30,74 @@ use super::ace_state_bridge::{AceStateValue, DispatchOutcome};
 
 /// `AUTO_UI_ENGINE=a2r` selects this arm.
 pub const ENGINE_A2R: &str = "a2r";
-/// Directory holding the source pair `<stem>.a2rmod.dll` / `.a2rmod.json`.
+/// Directory holding the source pair `<stem>.a2rmod.{dll,so}` / `.a2rmod.json`.
 pub const MODULE_DIR_ENV: &str = "AUTO_UI_A2RMOD_DIR";
+/// Optional private writable directory for per-instance loaded copies.
+pub const RUNTIME_COPY_DIR_ENV: &str = "AUTO_UI_A2R_RUNTIME_DIR";
 /// ABI tag of the generated module.
 pub const A2R_MODULE_ABI: &str = "a2r.mod/1";
+/// Platform-native cdylib artifact suffix for A2R guest modules.
+pub const A2R_MODULE_EXT: &str = if cfg!(windows) {
+    "a2rmod.dll"
+} else {
+    "a2rmod.so"
+};
+
+/// File name of the compiled A2R guest shared library for `stem`.
+pub fn module_filename(stem: &str) -> String {
+    format!("{stem}.{A2R_MODULE_EXT}")
+}
+
+fn host_target_tag() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("a2r.module: create runtime dir {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|e| format!("a2r.module: stat runtime dir {}: {e}", dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "a2r.module: runtime dir {} must be a real directory",
+                dir.display()
+            ));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("a2r.module: chmod runtime dir {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Resolve the writable private directory used for per-instance loaded copies.
+/// On Unix, copies never land in `module_dir` (which may be read-only).
+pub fn resolve_runtime_copy_dir(module_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os(RUNTIME_COPY_DIR_ENV).filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(dir);
+        ensure_private_dir(&path)?;
+        return Ok(path);
+    }
+    #[cfg(unix)]
+    {
+        let base = if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())
+        {
+            PathBuf::from(xdg).join("autoos-a2r-guest")
+        } else {
+            std::env::temp_dir().join(format!("autoos-a2r-guest-{}", std::process::id()))
+        };
+        ensure_private_dir(&base)?;
+        Ok(base)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(module_dir)
+            .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
+        Ok(module_dir.to_path_buf())
+    }
+}
 
 const CAPABILITIES: [&str; 2] = ["ac.runtime.text.v1", "json.value/1"];
 
@@ -198,7 +262,8 @@ impl A2rGuestEngine {
         source_sha256: &str,
     ) -> Result<Self, String> {
         let stem = sanitize_module_stem(path)?;
-        let dll = module_dir.join(format!("{stem}.a2rmod.dll"));
+        let expected_file = module_filename(&stem);
+        let dll = module_dir.join(&expected_file);
         let receipt_path = module_dir.join(format!("{stem}.a2rmod.json"));
         let text = std::fs::read_to_string(&receipt_path)
             .map_err(|e| format!("a2r.module: read {}: {e}", receipt_path.display()))?;
@@ -209,6 +274,20 @@ impl A2rGuestEngine {
             return Err(format!(
                 "a2r.module.mismatch: receipt abi `{abi}` is not `{A2R_MODULE_ABI}`"
             ));
+        }
+        let receipt_file = receipt["module"]["file"].as_str().unwrap_or("");
+        if receipt_file != expected_file {
+            return Err(format!(
+                "a2r.module.mismatch: receipt module.file `{receipt_file}` does not match `{expected_file}`"
+            ));
+        }
+        if let Some(target) = receipt["module"]["target"].as_str() {
+            let expected_target = host_target_tag();
+            if target != expected_target {
+                return Err(format!(
+                    "a2r.module.mismatch: receipt target `{target}` does not match `{expected_target}`"
+                ));
+            }
         }
         let bytes =
             std::fs::read(&dll).map_err(|e| format!("a2r.module: read {}: {e}", dll.display()))?;
@@ -285,11 +364,10 @@ impl A2rGuestEngine {
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
             });
         }
-        std::fs::create_dir_all(module_dir)
-            .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
+        let copy_dir = resolve_runtime_copy_dir(module_dir)?;
         let mut loaded = Vec::with_capacity(instances);
         for instance in 0..instances {
-            loaded.push(load_copy(module_dir, &stem, instance, &dll, &receipt)?);
+            loaded.push(load_copy(&copy_dir, &stem, instance, &dll, &receipt)?);
         }
         let http_provider = Box::new(std::sync::Mutex::new(
             super::ace_state_bridge::UiHttpProvider::new(),
@@ -792,17 +870,27 @@ fn read_text(copy: &Copy, symbol: &str) -> Result<String, String> {
 }
 
 fn load_copy(
-    module_dir: &Path,
+    copy_dir: &Path,
     stem: &str,
     instance: usize,
     dll: &Path,
     receipt: &Value,
 ) -> Result<Copy, String> {
-    let copy = module_dir.join(format!(
-        "{stem}.i{instance}.{}-{}.a2rmod.dll",
+    struct FileCleanup(Option<PathBuf>);
+    impl Drop for FileCleanup {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    let copy = copy_dir.join(format!(
+        "{stem}.i{instance}.{}-{}.{A2R_MODULE_EXT}",
         std::process::id(),
         COPY_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
+    let mut cleanup = FileCleanup(Some(copy.clone()));
     std::fs::write(&copy, std::fs::read(dll).map_err(|e| e.to_string())?)
         .map_err(|e| format!("a2r.module: write {}: {e}", copy.display()))?;
     // Safety: the bytes are the receipt's module (verified before the copy).
@@ -811,19 +899,29 @@ fn load_copy(
     let mut symbols = BTreeMap::new();
     for row in receipt["entries"].as_array().into_iter().flatten() {
         let name = row["symbol"].as_str().unwrap_or_default();
-        resolve(&lib, name, &mut symbols)?;
+        if let Err(e) = resolve(&lib, name, &mut symbols) {
+            drop(lib);
+            return Err(e);
+        }
         if let Some(thunk) = row["thunk"].as_str() {
-            resolve(&lib, thunk, &mut symbols)?;
+            if let Err(e) = resolve(&lib, thunk, &mut symbols) {
+                drop(lib);
+                return Err(e);
+            }
         }
     }
     for row in receipt["cells"].as_array().into_iter().flatten() {
         let name = row["symbol"].as_str().unwrap_or_default();
-        resolve(&lib, name, &mut symbols)?;
+        if let Err(e) = resolve(&lib, name, &mut symbols) {
+            drop(lib);
+            return Err(e);
+        }
     }
     type WidgetBind = extern "C" fn(ace_a2x_rust::widget_abi::Call);
     if let Ok(bind) = unsafe { lib.get::<WidgetBind>(b"a2r.widget.bind.v1") } {
         bind(widget::call);
     }
+    cleanup.0 = None;
     Ok(Copy {
         lib: Some(lib),
         path: copy,
@@ -850,6 +948,312 @@ pub struct EmittedA2rModule {
     pub lib_rs: String,
     pub entries_json: Value,
     pub cells_json: Value,
+}
+
+/// Emitted A2R Rust package source + metadata (used by checked package emitters without `rustc`).
+pub struct EmittedPackageA2rModule {
+    pub stem: String,
+    pub crate_name: String,
+    pub source_sha256: String,
+    pub input_hash: String,
+    pub lib_rs: String,
+    pub entries_json: Value,
+    pub cells_json: Value,
+    pub unit_map: Vec<(String, String)>,
+}
+
+/// Declarative view node projected from ACE component metadata for checked
+/// standalone Rust A2R apps (no business logic generated here).
+#[derive(Clone, Debug)]
+pub enum CheckedViewNode {
+    Col {
+        style: Option<String>,
+        children: Vec<CheckedViewNode>,
+    },
+    Row {
+        style: Option<String>,
+        children: Vec<CheckedViewNode>,
+    },
+    Center {
+        style: Option<String>,
+        children: Vec<CheckedViewNode>,
+    },
+    Text {
+        leaf_index: usize,
+        style: Option<String>,
+    },
+    Button {
+        label: String,
+        msg: String,
+        style: Option<String>,
+    },
+}
+
+/// Checked declarative view/shortcut/design plan extracted from an ACE
+/// component source for static A2R Linux app emission.
+#[derive(Clone, Debug)]
+pub struct CheckedViewPlan {
+    pub widget_name: String,
+    pub root_items: Vec<CheckedViewNode>,
+    pub shortcuts: Vec<(String, String)>,
+    pub theme_field: Option<String>,
+    pub dark_mode_field: Option<String>,
+}
+
+fn is_view_event_lambda(item: &ace_core::source::age_component::ComponentViewItem) -> bool {
+    matches!(
+        item,
+        ace_core::source::age_component::ComponentViewItem::Entry(entry)
+            if entry.is_event
+                && matches!(
+                    entry.value,
+                    ace_core::source::age_component::ComponentEntryValue::Lambda { foreign: false, .. }
+                )
+    )
+}
+
+fn count_view_event_lambdas(
+    items: &[ace_core::source::age_component::ComponentViewItem],
+) -> usize {
+    use ace_core::source::age_component::ComponentViewItem as V;
+    items
+        .iter()
+        .map(|sub| match sub {
+            V::Entry(_) => usize::from(is_view_event_lambda(sub)),
+            V::Element(e) => count_view_event_lambdas(&e.items),
+            V::For(f) => count_view_event_lambdas(&f.items),
+            V::Cond(c) => {
+                count_view_event_lambdas(&c.then_items) + count_view_event_lambdas(&c.else_items)
+            }
+            V::Text(_) => 0,
+        })
+        .sum()
+}
+
+fn entry_style_str(
+    items: &[ace_core::source::age_component::ComponentViewItem],
+) -> Option<String> {
+    use ace_core::source::age_component::{ComponentEntryValue, ComponentViewItem};
+    use ace_core::source::ast::ExprKind;
+    items.iter().find_map(|sub| match sub {
+        ComponentViewItem::Entry(entry) if entry.key == "style" => match &entry.value {
+            ComponentEntryValue::Expr(expr) => match &expr.kind {
+                ExprKind::StrLit(s) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn extract_button_spec(
+    el: &ace_core::source::age_component::ComponentViewElement,
+    lambda_base: usize,
+) -> Option<(String, String, Option<String>)> {
+    use ace_core::source::age_component::{ComponentEntryValue, ComponentViewItem};
+    use ace_core::source::ast::ExprKind;
+    let label = el
+        .label
+        .as_ref()
+        .and_then(|e| match &e.kind {
+            ExprKind::StrLit(s) => Some(s.clone()),
+            _ => None,
+        })
+        .or_else(|| {
+            el.items.iter().find_map(|sub| match sub {
+                ComponentViewItem::Text(leaf) => match &leaf.expr.kind {
+                    ExprKind::StrLit(s) => Some(s.clone()),
+                    _ => None,
+                },
+                ComponentViewItem::Entry(entry) if entry.key == "text" => match &entry.value {
+                    ComponentEntryValue::Expr(expr) => match &expr.kind {
+                        ExprKind::StrLit(s) => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+        .unwrap_or_default();
+    let style = entry_style_str(&el.items);
+    let mut msg = None;
+    for sub in &el.items {
+        if let ComponentViewItem::Entry(entry) = sub {
+            if entry.is_event && entry.key.eq_ignore_ascii_case("onclick") {
+                if let Some((name, _args)) = entry.message_call() {
+                    msg = Some(name.name.clone());
+                    break;
+                }
+                if let ComponentEntryValue::Expr(expr) = &entry.value {
+                    if let ExprKind::Field { base, name } = &expr.kind {
+                        if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") {
+                            msg = Some(name.name.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if msg.is_none() {
+        if let Some(pos) = el
+            .items
+            .iter()
+            .filter(|sub| is_view_event_lambda(sub))
+            .position(|sub| {
+                matches!(
+                    sub,
+                    ComponentViewItem::Entry(entry) if entry.key.eq_ignore_ascii_case("onclick")
+                )
+            })
+        {
+            msg = Some(ace_core::source::age_component::view_lambda_message(
+                lambda_base + pos,
+            ));
+        }
+    }
+    msg.map(|m| (label, m, style))
+}
+
+fn collect_checked_view_nodes(
+    items: &[ace_core::source::age_component::ComponentViewItem],
+    next_leaf: &mut usize,
+    lambdas: &mut usize,
+) -> Vec<CheckedViewNode> {
+    use ace_core::source::age_component::ComponentViewItem;
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            ComponentViewItem::Text(_) => {
+                let leaf_index = *next_leaf;
+                *next_leaf += 1;
+                out.push(CheckedViewNode::Text {
+                    leaf_index,
+                    style: None,
+                });
+            }
+            ComponentViewItem::Entry(_) => {}
+            ComponentViewItem::Cond(c) => {
+                out.extend(collect_checked_view_nodes(
+                    &c.then_items,
+                    next_leaf,
+                    lambdas,
+                ));
+                out.extend(collect_checked_view_nodes(
+                    &c.else_items,
+                    next_leaf,
+                    lambdas,
+                ));
+            }
+            ComponentViewItem::For(f) => {
+                out.extend(collect_checked_view_nodes(&f.items, next_leaf, lambdas));
+            }
+            ComponentViewItem::Element(el) => {
+                let lambda_base = *lambdas;
+                let direct = el
+                    .items
+                    .iter()
+                    .filter(|sub| is_view_event_lambda(sub))
+                    .count();
+                *lambdas += direct;
+                if matches!(el.tag.as_str(), "text" | "input" | "button" | "checkbox") {
+                    *lambdas += count_view_event_lambdas(&el.items).saturating_sub(direct);
+                }
+                let style = entry_style_str(&el.items);
+                match el.tag.as_str() {
+                    "text" => {
+                        if el.label.is_some() {
+                            let leaf_index = *next_leaf;
+                            *next_leaf += 1;
+                            out.push(CheckedViewNode::Text { leaf_index, style });
+                        }
+                    }
+                    "button" => {
+                        if let Some((label, msg, btn_style)) = extract_button_spec(el, lambda_base)
+                        {
+                            out.push(CheckedViewNode::Button {
+                                label,
+                                msg,
+                                style: btn_style,
+                            });
+                        }
+                    }
+                    "row" => {
+                        let children = collect_checked_view_nodes(&el.items, next_leaf, lambdas);
+                        out.push(CheckedViewNode::Row { style, children });
+                    }
+                    "center" => {
+                        let children = collect_checked_view_nodes(&el.items, next_leaf, lambdas);
+                        out.push(CheckedViewNode::Center { style, children });
+                    }
+                    _ => {
+                        let children = collect_checked_view_nodes(&el.items, next_leaf, lambdas);
+                        out.push(CheckedViewNode::Col { style, children });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn self_field_name(expr: &ace_core::source::ast::Expr) -> Option<String> {
+    use ace_core::source::ast::ExprKind;
+    match &expr.kind {
+        ExprKind::Field { base, name } if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") => {
+            Some(name.name.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Extract declarative layout, text leaf mapping, button->message wiring, and
+/// `bind` shortcuts from prepared AutoUI component source using the ACE
+/// front-end candidate projector. Fails closed if projection fails.
+pub fn extract_checked_view_plan(prepared_src: &str) -> Result<CheckedViewPlan, String> {
+    let candidates = ace_core::source::age_component::project_component_candidates(prepared_src)
+        .map_err(|ds| {
+            ds.iter()
+                .map(|d| format!("{}: {}", d.code, d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+    let node = candidates
+        .first()
+        .ok_or_else(|| "a2r.view: no component node candidate found in source".to_string())?;
+    let mut next_leaf = 0usize;
+    let mut lambdas = 0usize;
+    let root_items = collect_checked_view_nodes(&node.view.tree, &mut next_leaf, &mut lambdas);
+    let mut shortcuts = super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages)
+        .into_iter()
+        .collect::<Vec<_>>();
+    shortcuts.sort();
+
+    let mut theme_field = None;
+    let mut dark_mode_field = None;
+    for entry in &node.design {
+        if entry.key == "theme" {
+            if let Some(expr) = &entry.value {
+                theme_field = self_field_name(expr);
+            }
+        } else if entry.key == "mode" {
+            if let Some(cond) = &entry.cond {
+                dark_mode_field = self_field_name(cond);
+            } else if let Some(expr) = &entry.value {
+                dark_mode_field = self_field_name(expr);
+            }
+        }
+    }
+
+    Ok(CheckedViewPlan {
+        widget_name: node.name.name.clone(),
+        root_items,
+        shortcuts,
+        theme_field,
+        dark_mode_field,
+    })
 }
 
 /// Derive a filesystem-safe `<stem>` for `<stem>.a2rmod.*` artifacts by taking
@@ -967,15 +1371,17 @@ pub fn emit_module_source(src: &str, path: &str) -> Result<EmittedA2rModule, Str
     })
 }
 
-/// Atomically build `<stem>.a2rmod.{rs,dll,json}` in `module_dir` (`auto build --render iced`).
-/// Compiles in a sibling staging directory and promotes only after `rustc` succeeds,
-/// so compile/link errors preserve any previously built artifacts byte-for-byte.
-pub fn build_module_atomic(
-    src: &str,
-    path: &str,
+fn compile_and_promote_module(
+    stem: &str,
+    crate_name: &str,
+    source_sha: &str,
+    input_hash: &str,
+    lib_rs: &str,
+    entries_json: &Value,
+    cells_json: &Value,
+    units: Option<&[(String, String)]>,
     module_dir: &Path,
 ) -> Result<(PathBuf, String), String> {
-    let emitted = emit_module_source(src, path)?;
     std::fs::create_dir_all(module_dir)
         .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
     let stage = module_dir.join(format!(
@@ -996,18 +1402,18 @@ pub fn build_module_atomic(
     }
     let _cleanup = StageCleanup(stage.clone());
 
-    let stem = &emitted.stem;
+    let mod_file = module_filename(stem);
     let stage_rs = stage.join(format!("{stem}.a2rmod.rs"));
-    std::fs::write(&stage_rs, &emitted.lib_rs)
+    std::fs::write(&stage_rs, lib_rs)
         .map_err(|e| format!("a2r.module: write {}: {e}", stage_rs.display()))?;
-    let stage_dll = stage.join(format!("{stem}.a2rmod.dll"));
+    let stage_dll = stage.join(&mod_file);
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = std::process::Command::new(rustc)
         .args([
             "--edition",
             "2021",
             "--crate-name",
-            &emitted.crate_name,
+            crate_name,
             "--crate-type",
             "cdylib",
             "-o",
@@ -1025,24 +1431,31 @@ pub fn build_module_atomic(
     }
     let bytes = std::fs::read(&stage_dll).map_err(|e| e.to_string())?;
     let module_sha = sha256(&bytes);
-    let receipt = json!({
+    let mut receipt = json!({
         "abi": A2R_MODULE_ABI,
         "module": {
-            "file": format!("{stem}.a2rmod.dll"),
+            "file": mod_file,
             "sha256": module_sha,
+            "target": host_target_tag(),
             "producer": "ace-a2x-rust",
         },
-        "source_sha256": emitted.source_sha256,
-        "input_hash": emitted.source_sha256,
-        "entries": emitted.entries_json,
-        "cells": emitted.cells_json,
+        "source_sha256": source_sha,
+        "input_hash": input_hash,
+        "entries": entries_json,
+        "cells": cells_json,
     });
+    if let Some(units) = units {
+        receipt["units"] = json!(units
+            .iter()
+            .map(|(key, sha)| json!({ "key": key, "sha256": sha }))
+            .collect::<Vec<_>>());
+    }
     let stage_json = stage.join(format!("{stem}.a2rmod.json"));
     std::fs::write(&stage_json, serde_json::to_string_pretty(&receipt).unwrap())
         .map_err(|e| format!("a2r.module: write {}: {e}", stage_json.display()))?;
 
     let final_rs = module_dir.join(format!("{stem}.a2rmod.rs"));
-    let final_dll = module_dir.join(format!("{stem}.a2rmod.dll"));
+    let final_dll = module_dir.join(&mod_file);
     let final_json = module_dir.join(format!("{stem}.a2rmod.json"));
     // Snapshot prior artifacts so a mid-promote error (e.g. locked DLL) rolls
     // back any already-copied files byte-for-byte.
@@ -1070,6 +1483,28 @@ pub fn build_module_atomic(
         }
     }
     Ok((final_dll, module_sha))
+}
+
+/// Atomically build `<stem>.a2rmod.{rs,dll|so,json}` in `module_dir` (`auto build --render iced`).
+/// Compiles in a sibling staging directory and promotes only after `rustc` succeeds,
+/// so compile/link errors preserve any previously built artifacts byte-for-byte.
+pub fn build_module_atomic(
+    src: &str,
+    path: &str,
+    module_dir: &Path,
+) -> Result<(PathBuf, String), String> {
+    let emitted = emit_module_source(src, path)?;
+    compile_and_promote_module(
+        &emitted.stem,
+        &emitted.crate_name,
+        &emitted.source_sha256,
+        &emitted.source_sha256,
+        &emitted.lib_rs,
+        &emitted.entries_json,
+        &emitted.cells_json,
+        None,
+        module_dir,
+    )
 }
 
 /// Build the module from a component source into `module_dir`:
@@ -1120,106 +1555,12 @@ fn verify_package_units(
     Ok(())
 }
 
-/// The shared build spine: file set -> cdylib -> receipt.
-fn build_program_module(
-    program: &ace_core::source::age_component::ComponentEventProgram,
-    source_sha: &str,
-    input_hash: &str,
-    stem: &str,
-    module_dir: &Path,
-    units: Option<&[(String, String)]>,
-) -> Result<PathBuf, String> {
-    let module = ace_a2x_rust::assemble_event_program_module(program, source_sha, input_hash)
-        .map_err(|e| format!("a2r.module: {e:?}"))?;
-    std::fs::create_dir_all(module_dir)
-        .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
-    let lib_rs = module_dir.join(format!("{stem}.a2rmod.rs"));
-    std::fs::write(&lib_rs, &module.lib_rs)
-        .map_err(|e| format!("a2r.module: write {}: {e}", lib_rs.display()))?;
-    let dll = module_dir.join(format!("{stem}.a2rmod.dll"));
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let crate_name: String = format!("a2r_mod_{stem}")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let output = std::process::Command::new(rustc)
-        .args([
-            "--edition",
-            "2021",
-            "--crate-name",
-            &crate_name,
-            "--crate-type",
-            "cdylib",
-            "-o",
-        ])
-        .arg(&dll)
-        .arg(&lib_rs)
-        .current_dir(module_dir)
-        .output()
-        .map_err(|e| format!("a2r.module: spawn rustc: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "a2r.module: rustc failed:
-{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let bytes = std::fs::read(&dll).map_err(|e| e.to_string())?;
-    let mut receipt = json!({
-        "abi": A2R_MODULE_ABI,
-        "module": {
-            "file": format!("{stem}.a2rmod.dll"),
-            "sha256": sha256(&bytes),
-            "producer": "ace-a2x-rust",
-        },
-        "source_sha256": source_sha,
-        "input_hash": input_hash,
-        "entries": module.entries.iter().map(|e| json!({
-            "ordinal": e.ordinal,
-            "symbol": e.symbol,
-            "def_id": e.def_id,
-            "kind": e.kind.as_str(),
-            "msg": e.msg,
-            "payload": e.payload,
-            "params": e.params,
-            "result": e.result,
-            "thunk": e.thunk,
-        })).collect::<Vec<_>>(),
-        "cells": module.cells.iter().map(|c| json!({
-            "name": c.name,
-            "type": c.spelling,
-            "width": c.width,
-            "symbol": c.symbol,
-        })).collect::<Vec<_>>(),
-    });
-    if let Some(units) = units {
-        receipt["units"] = json!(units
-            .iter()
-            .map(|(key, sha)| json!({ "key": key, "sha256": sha }))
-            .collect::<Vec<_>>());
-    }
-    let receipt_path = module_dir.join(format!("{stem}.a2rmod.json"));
-    std::fs::write(
-        &receipt_path,
-        serde_json::to_string_pretty(&receipt).unwrap(),
-    )
-    .map_err(|e| format!("a2r.module: write {}: {e}", receipt_path.display()))?;
-    Ok(dll)
-}
-
-/// Build the A2R module for a package entry (the original 002 shape: the
-/// entry app plus its `use`d widget/theme units).
-pub fn build_package_module(
+/// Emit the checked A2R Rust module source for a package entry without
+/// invoking `rustc`. Fails before any disk writes.
+pub fn emit_package_module_source(
     units: &[ace_core::source::packages::PackageModuleInput],
     entry: &str,
-    module_dir: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<EmittedPackageA2rModule, String> {
     let mut checked = ace_core::source::age_package::compile_age_package_event_program(
         units,
         entry,
@@ -1237,9 +1578,6 @@ pub fn build_package_module(
             .collect::<Vec<_>>()
             .join("; ")
     })?;
-    // The package front door's globals plan covers the package graph; the
-    // event program's synthesized cell globals are added here (the same
-    // binder facts the single-source front door pins).
     let mut plan = checked
         .checked
         .module_globals()
@@ -1288,19 +1626,86 @@ pub fn build_package_module(
         absent_handlers: checked.absent_handlers,
         hir_profile: checked.hir_profile,
     };
-    // The package key keeps `::` apart from the single-source stem: two
-    // entries named `app` (one standalone, one package) never share a pair,
-    // and the graph digest keeps two packages with the same entry name apart.
-    let stem: String = package_stem(units, entry)?;
-    let stem = stem.as_str();
-    build_program_module(
-        &program,
-        &source_sha,
-        &checked.input_hash,
+    let stem = package_stem(units, entry)?;
+    let module =
+        ace_a2x_rust::assemble_event_program_module(&program, &source_sha, &checked.input_hash)
+            .map_err(|e| format!("a2r.module: {e:?}"))?;
+    let entries_json = json!(module
+        .entries
+        .iter()
+        .map(|e| json!({
+            "ordinal": e.ordinal,
+            "symbol": e.symbol,
+            "def_id": e.def_id,
+            "kind": e.kind.as_str(),
+            "msg": e.msg,
+            "payload": e.payload,
+            "params": e.params,
+            "result": e.result,
+            "thunk": e.thunk,
+        }))
+        .collect::<Vec<_>>());
+    let cells_json = json!(module
+        .cells
+        .iter()
+        .map(|c| json!({
+            "name": c.name,
+            "type": c.spelling,
+            "width": c.width,
+            "symbol": c.symbol,
+        }))
+        .collect::<Vec<_>>());
+    Ok(EmittedPackageA2rModule {
+        crate_name: sanitize_crate_name(&stem),
         stem,
+        source_sha256: source_sha,
+        input_hash: checked.input_hash,
+        lib_rs: module.lib_rs,
+        entries_json,
+        cells_json,
+        unit_map,
+    })
+}
+
+/// Convenience wrapper for external callers that construct package unit specs
+/// without depending on `ace_core` directly (`(package, version, id, source)`).
+pub fn emit_package_module_source_from_specs(
+    units: &[(String, String, String, String)],
+    entry: &str,
+) -> Result<EmittedPackageA2rModule, String> {
+    let converted: Vec<ace_core::source::packages::PackageModuleInput> = units
+        .iter()
+        .map(|(package, version, id, source)| ace_core::source::packages::PackageModuleInput {
+            package: package.clone(),
+            version: version.clone(),
+            id: id.clone(),
+            source: source.clone(),
+            provider: None,
+        })
+        .collect();
+    emit_package_module_source(&converted, entry)
+}
+
+/// Build the A2R module for a package entry (the original 002 shape: the
+/// entry app plus its `use`d widget/theme units).
+pub fn build_package_module(
+    units: &[ace_core::source::packages::PackageModuleInput],
+    entry: &str,
+    module_dir: &Path,
+) -> Result<PathBuf, String> {
+    let emitted = emit_package_module_source(units, entry)?;
+    compile_and_promote_module(
+        &emitted.stem,
+        &emitted.crate_name,
+        &emitted.source_sha256,
+        &emitted.input_hash,
+        &emitted.lib_rs,
+        &emitted.entries_json,
+        &emitted.cells_json,
+        Some(&emitted.unit_map),
         module_dir,
-        Some(&unit_map),
     )
+    .map(|(dll, _)| dll)
 }
 
 const PACKAGE_CAPABILITIES: [&str; 6] = [
@@ -1348,10 +1753,11 @@ node C {
         let _ = std::fs::remove_dir_all(&dir);
         let (dll, sha) = build_module_atomic(src, "app::app", &dir)
             .expect("build_module_atomic with app::app path should succeed");
+        let expected_dll = module_filename("app_app");
         assert!(
             dll.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n == "app_app.a2rmod.dll"),
+                .is_some_and(|n| n == expected_dll),
             "unexpected dll path: {}",
             dll.display()
         );

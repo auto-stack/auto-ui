@@ -74,6 +74,16 @@ tempfile = "3.14"
 name = "auto-ui-tool"
 path = "src/bin/auto_ui_tool.rs"
 
+[[bin]]
+name = "emit-aunix-a2r-app"
+path = "src/bin/emit_aunix_a2r_app.rs"
+required-features = ["ace-vue"]
+
+[[test]]
+name = "plan251_a2r_linux_package"
+path = "tests/plan251_a2r_linux_package.rs"
+required-features = ["ace-vue"]
+
 [[test]]
 name = "plan980_ace_vue_tool_wiring"
 path = "tests/plan980_ace_vue_tool_wiring.rs"

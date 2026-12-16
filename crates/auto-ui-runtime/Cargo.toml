@@ -482,3 +482,7 @@ required-features = ["ace-bridge"]
 [[test]]
 name = "linux_rq_clients"
 required-features = ["ace-bridge"]
+
+[[test]]
+name = "plan251_linux_a2r_guest"
+required-features = ["ace-bridge"]

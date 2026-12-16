@@ -162,7 +162,7 @@ pub mod ace_ac_guest;
 #[cfg(all(windows, feature = "ace-bridge"))]
 /// PLAN-1172: the host side of the AC guest's service table.
 pub mod ace_ac_host;
-#[cfg(all(windows, feature = "ace-bridge"))]
+#[cfg(all(any(windows, target_os = "linux"), feature = "ace-bridge"))]
 /// PLAN-1074 T-02 (W3): the A2R guest arm — generated Rust behind the same
 /// engine surface the AC arm answers.
 pub mod ace_a2r_guest;
