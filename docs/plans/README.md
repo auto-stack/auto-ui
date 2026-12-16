@@ -2,8 +2,13 @@
 
 ## 联合 M3（Linux 平台与运行入口）
 
+[W2 Linux 运行与交付设计](../design/autoui/m3-linux-runtime-and-delivery.md) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m3-wave2.md) · [B05 包消费和公开路由](../../../auto-os/docs/plans/099-m3-linux-launch-and-package-consumption.md)
+
 | 计划 | 交付范围 | 状态 |
 |---|---|---|
+| [PLAN-250](250-m3-linux-av-window.md) | W2 B02 · Linux AV 独立窗、预制 ui980、AV 向 RQ 客户端交付会话 | drafting r1，0/7 |
+| [PLAN-251](251-m3-a2r-linux-app-package.md) | W2 B03 · 受检 A2R 的整包 ELF、只读首启、清单与来源、动态模块开发对照 | drafting r1，0/8 |
+| [PLAN-252](252-m3-unix-rqhost.md) | W2 B04 · Unix 传输、独立 RQHost、两个执行入口的输入与生命周期 | drafting r1，0/7 |
 | [PLAN-249](archive/249-m3-linux-entry-and-app-packaging-decision.md) | M3 W1 B01 Linux 入口与应用包决策：Counter 四仓走查、整包链接 ELF64 生产路径决策、独立窗与独立 RQHost 边界、运行库/ABI、负例与 B02～B05 单写入者合同（规范：[linux-entry-and-packaging-decision.md](../specs/runtime/linux-entry-and-packaging-decision.md)） | archived r1，6/6，交付 `7d5b541d` |
 
 ## Native Rust
