@@ -1693,7 +1693,7 @@ impl UiTree2d {
             }
         }
         if let Some((tip, [hx, hy])) = &self.hover_tooltip {
-            let tw = (tip.chars().count() as f32 * 10.5 + 20.0).clamp(120.0, 320.0);
+            let tw = (tip.chars().count() as f32 * 11.5 + 32.0).clamp(132.0, 340.0);
             let th = 30.0;
             let tx = (hx + 12.0).clamp(6.0, (layout.viewport[0] - tw - 6.0).max(6.0));
             let ty = (hy - th - 8.0).clamp(6.0, (layout.viewport[1] - th - 6.0).max(6.0));

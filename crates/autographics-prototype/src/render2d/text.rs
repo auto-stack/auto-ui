@@ -940,10 +940,10 @@ impl DynamicTextRenderer {
                 dst_raw[3] * sc,
             ];
             if let Some([cx, cy, cw, ch]) = clip_rect {
-                if dst[0] + dst[2] <= cx
-                    || dst[0] >= cx + cw
-                    || dst[1] + dst[3] <= cy
-                    || dst[1] >= cy + ch
+                if dst[0] < cx - 1.0
+                    || dst[0] + dst[2] > cx + cw + 1.0
+                    || dst[1] < cy - 1.0
+                    || dst[1] + dst[3] > cy + ch + 1.0
                 {
                     return;
                 }

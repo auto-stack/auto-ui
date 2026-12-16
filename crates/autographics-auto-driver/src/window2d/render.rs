@@ -1696,11 +1696,12 @@ impl Window2dSession {
             for td in &overlay_texts {
                 let expanded = self.expand_ui_template(&td.bbcode);
                 let spans = parse_bbcode(&expanded, ui_text_color, 180.0);
+                let sc = td.font_scale.clamp(0.4, 3.0);
                 let tl = layout_rich_text(
                     &spans,
                     td.pos,
-                    td.max_w,
-                    td.line_h,
+                    td.max_w / sc,
+                    td.line_h / sc,
                     self.elapsed_sec,
                     |ch| dyn_txt.measure_char(ch),
                 );
@@ -1709,7 +1710,7 @@ impl Window2dSession {
                     &tl,
                     &style,
                     td.pos,
-                    td.font_scale,
+                    sc,
                     td.clip_rect,
                 ));
             }
