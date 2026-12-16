@@ -40,6 +40,13 @@ FIXTURE_DIRS = (
     "packages/pagination",
 )
 
+CHECKED_AV_FIXTURE_DIRS = (
+    "examples/ui/ace-node-counter",
+    "examples/ui/002-counter",
+    "packages/themes",
+    "examples/ui/stylekit",
+)
+
 IGNORE_NAMES = {
     "gen",
     "node_modules",
@@ -226,6 +233,7 @@ def main():
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--work", default=Path(r"D:\autostack\plan-artifacts\plan-153\cross-work"), type=Path)
     parser.add_argument("--sysroot", default=Path(r"D:\autostack\plan-artifacts\plan-153\sysroot-openssl"), type=Path)
+    parser.add_argument("--checked-av", action="store_true", help="Cross-build checked AV auto-ui-tool (ace-vue) and prebuilt Linux ui980 provider")
     args = parser.parse_args()
 
     ui_root = Path(__file__).resolve().parents[1]
@@ -243,9 +251,18 @@ def main():
     sysroot_meta = ensure_openssl_sysroot(args.sysroot, args.host)
     env = cross_env(args.zig, args.work, args.sysroot)
 
-    ui_tool_exe = cargo_build_bin(
-        ui_root, ["-p", "auto-ui-tools", "--no-default-features", "--bin", "auto-ui-tool"], "auto-ui-tool", env, ui_root / "target"
-    )
+    if args.checked_av:
+        ui_tool_args = ["-p", "auto-ui-tools", "--bin", "auto-ui-tool"]
+        tools_features = "default (ace-vue / ace-bridge enabled on Linux)"
+        plan_label = "PLAN-250"
+        fixture_dirs = CHECKED_AV_FIXTURE_DIRS
+    else:
+        ui_tool_args = ["-p", "auto-ui-tools", "--no-default-features", "--bin", "auto-ui-tool"]
+        tools_features = "--no-default-features (ace-vue/ace-bridge omitted on Linux: ace_abi::rust_provider and auto_lang_ace_host are cfg(windows))"
+        plan_label = "PLAN-153"
+        fixture_dirs = FIXTURE_DIRS
+
+    ui_tool_exe = cargo_build_bin(ui_root, ui_tool_args, "auto-ui-tool", env, ui_root / "target")
     auto_exe = cargo_build_bin(
         man_root, ["-p", "auto", "--no-default-features", "--features", "core"], "auto", env, man_root / "target", locked=False
     )
@@ -259,9 +276,70 @@ def main():
     shutil.copyfile(ui_tool_exe, bundle / "bin" / "auto-ui-tool")
     shutil.copyfile(auto_exe, bundle / "bin" / "auto")
     shutil.copyfile(ui_root / "scripts" / "aunix_wayland_suite.py", bundle / "aunix_wayland_suite.py")
-    copy_filtered(ui_root / "tests" / "product", bundle / "tests" / "product")
-    for rel in FIXTURE_DIRS:
-        copy_filtered(ui_root / rel, bundle / rel)
+    if (ui_root / "tests" / "product").exists():
+        copy_filtered(ui_root / "tests" / "product", bundle / "tests" / "product")
+    for rel in fixture_dirs:
+        if (ui_root / rel).exists():
+            copy_filtered(ui_root / rel, bundle / rel)
+
+    rustc_ver = subprocess.check_output(["rustc", "--version"], text=True).strip()
+    zig_ver = subprocess.check_output([str(args.zig), "version"], text=True).strip()
+
+    ui980_meta = None
+    if args.checked_av:
+        host_env = dict(os.environ)
+        for k in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"):
+            host_env.pop(k, None)
+        prep_bin = subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "--release",
+                "-p",
+                "auto-ui-runtime",
+                "--features",
+                "ace-bridge",
+                "--example",
+                "prepare_ui980_target",
+                "--target-dir",
+                str(ui_root / "target"),
+            ],
+            cwd=str(ui_root),
+            env=host_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if prep_bin.returncode != 0:
+            raise RuntimeError(f"Failed to build host prepare_ui980_target:\n{prep_bin.stderr}\n{prep_bin.stdout[-2000:]}")
+        prep_exe = ui_root / "target" / "release" / "examples" / ("prepare_ui980_target.exe" if os.name == "nt" else "prepare_ui980_target")
+        ui980_root = bundle / "ui980"
+        prep_run = subprocess.run(
+            [
+                str(prep_exe),
+                "--target",
+                TARGET,
+                "--out-root",
+                str(ui980_root),
+                "--rustc-identity",
+                rustc_ver,
+                "--linker",
+                str(args.work.resolve() / "zig-ld.cmd"),
+                "--strip-debuginfo",
+            ],
+            cwd=str(ui_root),
+            env=host_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if prep_run.returncode != 0:
+            raise RuntimeError(f"prepare_ui980_target failed:\n{prep_run.stderr}\n{prep_run.stdout}")
+        ui980_meta = json.loads(prep_run.stdout)
+        check_elf_x86_64(Path(ui980_meta["cdylib"]))
 
     files = {}
     for p in sorted(bundle.rglob("*")):
@@ -271,14 +349,12 @@ def main():
                 "size": p.stat().st_size,
             }
 
-    rustc_ver = subprocess.check_output(["rustc", "--version"], text=True).strip()
-    zig_ver = subprocess.check_output([str(args.zig), "version"], text=True).strip()
-
     manifest = {
-        "plan": "PLAN-153",
+        "plan": plan_label,
+        "checked_av": bool(args.checked_av),
         "target": TARGET,
         "zig_target": ZIG_TARGET,
-        "auto_ui_tools_features": "--no-default-features (ace-vue/ace-bridge omitted on Linux: ace_abi::rust_provider and auto_lang_ace_host are cfg(windows))",
+        "auto_ui_tools_features": tools_features,
         "auto_man_features": "--no-default-features --features core",
         "rustc": rustc_ver,
         "zig": zig_ver,
@@ -287,6 +363,7 @@ def main():
         "auto_ui_cargo_lock_sha256": sha256_file(ui_root / "Cargo.lock"),
         "auto_man_cargo_lock_sha256": sha256_file(man_root / "Cargo.lock"),
         "sysroot_openssl": sysroot_meta,
+        "prepared_ui980": ui980_meta,
         "link_time_deps": [
             {
                 "crate": "openssl-sys",

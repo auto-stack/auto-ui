@@ -306,23 +306,69 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
     }
     auto_lang_ace_host::install().map_err(|e| format!("ace host install: {e}"))?;
     let root = stable_ui980_root();
-    // Both registration paths verify the exact source against the host ABI.
+    let prepared_rustc = match std::env::var("ACE_NODE_DESKTOP_PREPARED_RUSTC") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    #[cfg(target_os = "linux")]
+    let allow_live_build = std::env::var("ACE_NODE_DESKTOP_ALLOW_LIVE_BUILD")
+        .ok()
+        .as_deref()
+        == Some("1");
+    #[cfg(not(target_os = "linux"))]
+    let allow_live_build = std::env::var("ACE_NODE_DESKTOP_NO_BUILD")
+        .ok()
+        .as_deref()
+        != Some("1");
+
+    let path = ensure_ui980_provider_at(
+        &root,
+        prepared_rustc.as_deref(),
+        allow_live_build,
+    )?;
+    *cached = Some(path.clone());
+    Ok(path)
+}
+
+/// Validates and registers the ui980 provider against `root` without silently falling back to a
+/// live compiler when a prepared identity is required or empty (PLAN-250 V-01).
+pub fn ensure_ui980_provider_at(
+    root: &std::path::Path,
+    prepared_rustc: Option<&str>,
+    allow_live_build: bool,
+) -> Result<PathBuf, String> {
+    auto_lang_ace_host::install().map_err(|e| format!("ace host install: {e}"))?;
     let source = UI980_PROVIDER_SOURCE.replacen(
         "target=x86_64-pc-windows-msvc",
         &format!("target={}", ace_abi::rust_provider::host_rust_target()),
         1,
     );
-    let path = match std::env::var("ACE_NODE_DESKTOP_PREPARED_RUSTC") {
-        Ok(rustc) => auto_lang_ace_host::register_prepared_source_provider(
-            UI980_PROVIDER_NAME,
-            &root,
-            &source,
-            &rustc,
-        )?,
-        Err(std::env::VarError::NotPresent) => {
+    match prepared_rustc {
+        Some(rustc) => {
+            if rustc.trim().is_empty() {
+                return Err(format!(
+                    "prepared ui980 provider identity ACE_NODE_DESKTOP_PREPARED_RUSTC is empty (root={})",
+                    root.display()
+                ));
+            }
+            auto_lang_ace_host::register_prepared_source_provider(
+                UI980_PROVIDER_NAME,
+                root,
+                &source,
+                rustc,
+            )
+        }
+        None => {
+            if !allow_live_build {
+                return Err(format!(
+                    "prepared ui980 provider required at `{}` (set ACE_NODE_DESKTOP_ROOT and ACE_NODE_DESKTOP_PREPARED_RUSTC; live rustc compilation is disabled)",
+                    root.display()
+                ));
+            }
             // Multiple desktop children can enter with the same cold provider root.
             // Hold the file lock through cache validation, compilation and registration.
-            std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
             let lock_path = root.join("ui980-build.lock");
             let lock = std::fs::OpenOptions::new()
                 .read(true)
@@ -335,14 +381,37 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
                 .map_err(|error| format!("ui980 provider lock {}: {error}", lock_path.display()))?;
             auto_lang_ace_host::register_source_provider(
                 UI980_PROVIDER_NAME,
-                &root,
+                root,
                 &source,
-            )?
+            )
         }
-        Err(error) => return Err(error.to_string()),
-    };
-    *cached = Some(path.clone());
-    Ok(path)
+    }
+}
+
+/// Validates a prepared ui980 provider directory against the host contract without mutating the
+/// global provider table (used by preflight checks and V-01 negative controls).
+pub fn check_prepared_ui980_provider_at(
+    root: &std::path::Path,
+    prepared_rustc: Option<&str>,
+) -> Result<ace_abi::rust_provider::RustProviderBuild, String> {
+    let rustc = prepared_rustc.ok_or_else(|| {
+        format!(
+            "prepared ui980 provider required at `{}` (missing ACE_NODE_DESKTOP_PREPARED_RUSTC)",
+            root.display()
+        )
+    })?;
+    if rustc.trim().is_empty() {
+        return Err(format!(
+            "prepared ui980 provider identity is empty at `{}`",
+            root.display()
+        ));
+    }
+    let source = UI980_PROVIDER_SOURCE.replacen(
+        "target=x86_64-pc-windows-msvc",
+        &format!("target={}", ace_abi::rust_provider::host_rust_target()),
+        1,
+    );
+    ace_abi::rust_provider::load_prepared_source(root, &source, rustc)
 }
 
 // ---------------------------------------------------------------------------
@@ -8135,6 +8204,13 @@ pub fn with_bridge<R>(f: impl FnOnce(&mut NodeDesktopBridge) -> R) -> Option<R> 
     guard.as_mut().map(f)
 }
 
+/// Removes and returns the currently installed desktop bridge for clean shutdown or test teardown.
+pub fn take_bridge() -> Option<NodeDesktopBridge> {
+    let cell = BRIDGE.get()?;
+    let mut guard = cell.write().ok()?;
+    guard.take()
+}
+
 #[derive(Clone, Debug)]
 pub enum NodeDesktopMsg {
     Click {
@@ -8520,7 +8596,11 @@ impl Component for AceNodeDesktopWindow {
     }
 
     fn tick_interval_ms(&self) -> Option<u32> {
-        Some(tick_interval_override_ms().unwrap_or(20))
+        #[cfg(target_os = "linux")]
+        let default_ms = 16;
+        #[cfg(not(target_os = "linux"))]
+        let default_ms = 20;
+        Some(tick_interval_override_ms().unwrap_or(default_ms))
     }
 
     fn tick_msg(&self) -> Option<Self::Msg> {
@@ -9350,7 +9430,7 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
 
 /// A desktop launch must never fall back to a local window on transport failure.
 fn run_desktop_rq(endpoint: std::ffi::OsString) -> Result<(), String> {
-    use super::desktop_protocol::client_entry::{run_native_client, ClientOpts, ClientTarget};
+    use super::desktop_protocol::client_entry::{ClientOpts, ClientTarget};
     use super::desktop_protocol::message::FrameMode;
 
     let required = |key| std::env::var(key).ok().filter(|s| !s.is_empty())
@@ -9369,7 +9449,58 @@ fn run_desktop_rq(endpoint: std::ffi::OsString) -> Result<(), String> {
         auto_downgraded: false,
         remote: true,
     };
-    run_native_client(AceNodeDesktopWindow, opts, ClientTarget::Desktop { endpoint, app_name: route })
+    run_node_desktop_rq_with_target(
+        opts,
+        ClientTarget::Desktop {
+            endpoint,
+            app_name: route,
+        },
+    )
+}
+
+/// Standalone RQ client seam for checked AV sessions (`auto run -r av --av-window rq`).
+/// Never creates or falls back to a local Iced window if the RQ host is unreachable.
+fn run_standalone_rq_av() -> Result<(), String> {
+    use super::desktop_protocol::client_entry::{ClientOpts, ClientTarget};
+    use super::desktop_protocol::message::FrameMode;
+
+    let app_name = std::env::var("AUTO_OS_RQ_APP")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            with_bridge(|b| {
+                let n = b.node_name.trim();
+                (!n.is_empty()).then(|| n.to_string())
+            })
+            .flatten()
+        })
+        .unwrap_or_else(|| "auto-av".to_string());
+    let size = crate::ui::iced::renderer::startup_window_size();
+    let opts = ClientOpts {
+        title: std::env::var("AUTO_VM_TITLE").unwrap_or_else(|_| app_name.clone()),
+        app_name: app_name.clone(),
+        width: size.width,
+        height: size.height,
+        frame_mode: FrameMode::Commands,
+        auto_downgraded: false,
+        remote: true,
+    };
+    let target = ClientTarget::Rqhost {
+        wellknown: super::desktop_protocol::rqhost::wellknown_pipe(),
+        app_name,
+    };
+    run_node_desktop_rq_with_target(opts, target)
+}
+
+/// Runs the currently installed checked AV desktop session against an explicit RQ target
+/// (`ClientTarget::Rqhost` or `ClientTarget::Desktop` or test pipe) using DisplayList v2
+/// (`remote: true`), without opening any local window.
+pub fn run_node_desktop_rq_with_target(
+    opts: super::desktop_protocol::client_entry::ClientOpts,
+    target: super::desktop_protocol::client_entry::ClientTarget,
+) -> Result<(), String> {
+    super::desktop_protocol::client_entry::run_native_client(AceNodeDesktopWindow, opts, target)
 }
 
 /// 装载完成后的公共收尾：打开会话、运行、关闭。
@@ -9468,6 +9599,22 @@ fn run_node_desktop_window(
     set_dark_mode(dark);
     let result = if let Some(endpoint) = std::env::var_os("AUTO_OS_RQ_ENDPOINT") {
         run_desktop_rq(endpoint)
+    } else if let Some(mode) = std::env::var_os("AUTO_UI_AV_WINDOW") {
+        let mode_str = mode.to_string_lossy();
+        match mode_str.trim().to_ascii_lowercase().as_str() {
+            "" | "independent" => run_app_with_theme::<AceNodeDesktopWindow>(shadcn_theme(dark))
+                .map_err(|e| format!("node desktop window: {e:?}")),
+            "rq" => {
+                if cfg!(target_os = "linux") || std::env::var_os("AUTO_UI_ALLOW_RQ_AV_TEST").is_some() {
+                    run_standalone_rq_av()
+                } else {
+                    Err("AUTO_UI_AV_WINDOW=rq is supported only on Linux AV sessions".into())
+                }
+            }
+            other => Err(format!(
+                "invalid AUTO_UI_AV_WINDOW `{other}` (expected `independent` or `rq`)"
+            )),
+        }
     } else {
         run_app_with_theme::<AceNodeDesktopWindow>(shadcn_theme(dark))
             .map_err(|e| format!("node desktop window: {e:?}"))

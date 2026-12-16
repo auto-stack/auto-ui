@@ -470,3 +470,11 @@ required-features = ["age-renderqueue"]
 [[example]]
 name = "merged_rust_backend_probe"
 required-features = ["ace-bridge"]
+
+[[example]]
+name = "prepare_ui980_target"
+required-features = ["ace-bridge"]
+
+[[test]]
+name = "plan250_linux_av_window"
+required-features = ["ace-bridge"]
