@@ -367,6 +367,7 @@ pub fn run_report_with(
         ));
     };
     gate_on_validation(request)?;
+    let (_, args) = parse_av_window_option(&profile, args, cfg!(target_os = "linux"))?;
     let root = project_root(request)?;
     // PLAN-815 R5（F-815-T05-R4-04）：包管理器单源=当前请求（见
     // set_tool_pm_for_request；guard 恢复 legacy 形态）。
@@ -426,6 +427,77 @@ pub fn run_report_with(
     })
 }
 
+/// Selected AV desktop window carrier on Linux (`auto run -r av [--av-window independent|rq]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvWindowMode {
+    Independent,
+    Rq,
+}
+
+/// Validates and consumes `--av-window <independent|rq>` (or `--av-window=<val>`) before any side
+/// effect. Only supported on Linux checked AV (`profile == "av" && is_linux`); strips the flag so
+/// it never leaks into app arguments.
+pub fn parse_av_window_option(
+    profile: &str,
+    args: Vec<String>,
+    is_linux: bool,
+) -> Result<(AvWindowMode, Vec<String>), ToolError> {
+    let mut selected: Option<AvWindowMode> = None;
+    let mut forwarded = Vec::with_capacity(args.len());
+    let mut it = args.into_iter().peekable();
+    while let Some(arg) = it.next() {
+        let raw_val = if arg == "--av-window" {
+            let next = it.next().ok_or_else(|| {
+                ToolError::invalid_field(
+                    "args",
+                    "`--av-window` requires a value (`independent` or `rq`)",
+                )
+            })?;
+            Some(next)
+        } else if let Some(v) = arg.strip_prefix("--av-window=") {
+            Some(v.to_string())
+        } else {
+            None
+        };
+
+        let Some(val) = raw_val else {
+            forwarded.push(arg);
+            continue;
+        };
+
+        if !is_linux {
+            return Err(ToolError::invalid_field(
+                "args",
+                "`--av-window` is supported only on Linux AV sessions",
+            ));
+        }
+        if profile != crate::host::AV_RUN_PROFILE {
+            return Err(ToolError::invalid_field(
+                "args",
+                format!("`--av-window` is only supported with `-r av` (got `{profile}`)"),
+            ));
+        }
+        if selected.is_some() {
+            return Err(ToolError::invalid_field(
+                "args",
+                "duplicate `--av-window` option",
+            ));
+        }
+        let parsed = match val.as_str() {
+            "independent" => AvWindowMode::Independent,
+            "rq" => AvWindowMode::Rq,
+            other => {
+                return Err(ToolError::invalid_field(
+                    "args",
+                    format!("unknown `--av-window` value `{other}` (expected `independent` or `rq`)"),
+                ));
+            }
+        };
+        selected = Some(parsed);
+    }
+    Ok((selected.unwrap_or(AvWindowMode::Independent), forwarded))
+}
+
 /// Scope the checked engine and topology to this tool operation.
 #[cfg(feature = "ace-vue")]
 struct CheckedDesktopEnv {
@@ -434,11 +506,16 @@ struct CheckedDesktopEnv {
     vm_merge: Option<std::ffi::OsString>,
     vm_with_http: Option<std::ffi::OsString>,
     backend_impl: Option<std::ffi::OsString>,
+    av_window: Option<std::ffi::OsString>,
 }
 
 #[cfg(feature = "ace-vue")]
 impl CheckedDesktopEnv {
-    fn install(profile: &str, engine: &str) -> Result<(&'static str, Self), ToolError> {
+    fn install(
+        profile: &str,
+        engine: &str,
+        av_window: AvWindowMode,
+    ) -> Result<(&'static str, Self), ToolError> {
         let inherited = std::env::var("AUTO_UI_BACK_TOPOLOGY")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
@@ -461,12 +538,17 @@ impl CheckedDesktopEnv {
             vm_merge: std::env::var_os("AUTO_VM_MERGE"),
             vm_with_http: std::env::var_os("AUTO_VM_WITH_HTTP"),
             backend_impl: std::env::var_os("AUTO_BACKEND_IMPL"),
+            av_window: std::env::var_os("AUTO_UI_AV_WINDOW"),
         };
         std::env::set_var("AUTO_UI_ENGINE", engine);
         std::env::set_var("AUTO_UI_BACK_TOPOLOGY", topology);
         std::env::set_var("AUTO_VM_MERGE", "1");
         std::env::remove_var("AUTO_VM_WITH_HTTP");
         std::env::set_var("AUTO_BACKEND_IMPL", "vm");
+        match av_window {
+            AvWindowMode::Rq => std::env::set_var("AUTO_UI_AV_WINDOW", "rq"),
+            AvWindowMode::Independent => std::env::remove_var("AUTO_UI_AV_WINDOW"),
+        }
         Ok((topology, guard))
     }
 }
@@ -485,6 +567,7 @@ impl Drop for CheckedDesktopEnv {
         restore("AUTO_VM_MERGE", &self.vm_merge);
         restore("AUTO_VM_WITH_HTTP", &self.vm_with_http);
         restore("AUTO_BACKEND_IMPL", &self.backend_impl);
+        restore("AUTO_UI_AV_WINDOW", &self.av_window);
     }
 }
 
@@ -504,6 +587,7 @@ fn run_checked_desktop(
     }
     #[cfg(feature = "ace-vue")]
     {
+        let (av_window, args) = parse_av_window_option(profile, args, cfg!(target_os = "linux"))?;
         gate_on_validation(request)?;
         let root = project_root(request)?;
         let _pm_guard = crate::pkg::set_tool_pm_for_request(request);
@@ -512,7 +596,7 @@ fn run_checked_desktop(
         } else {
             ("ace", "AV")
         };
-        let (topology, _env) = CheckedDesktopEnv::install(profile, engine)?;
+        let (topology, _env) = CheckedDesktopEnv::install(profile, engine, av_window)?;
         println!(
             "  {} checked {lane} desktop: AUTO_UI_ENGINE={engine}, topology={topology}",
             "→".bright_cyan()
@@ -667,4 +751,59 @@ fn count_files(root: &Path) -> u64 {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_av_window_option, AvWindowMode};
+
+    #[test]
+    fn av_window_option_parses_on_linux_av_and_strips_args() {
+        let (mode, rest) = parse_av_window_option(
+            "av",
+            vec!["--av-window".into(), "rq".into(), "--keep".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(mode, AvWindowMode::Rq);
+        assert_eq!(rest, vec!["--keep".to_string()]);
+
+        let (mode, rest) = parse_av_window_option(
+            "av",
+            vec!["--av-window=independent".into(), "x".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(mode, AvWindowMode::Independent);
+        assert_eq!(rest, vec!["x".to_string()]);
+
+        let (mode, rest) = parse_av_window_option("av", vec!["--keep".into()], false).unwrap();
+        assert_eq!(mode, AvWindowMode::Independent);
+        assert_eq!(rest, vec!["--keep".to_string()]);
+    }
+
+    #[test]
+    fn av_window_option_rejects_invalid_platforms_profiles_duplicates_and_values() {
+        // Windows / non-Linux rejected even on av
+        assert!(parse_av_window_option("av", vec!["--av-window=rq".into()], false).is_err());
+        // Non-AV profiles rejected on Linux
+        for prof in ["rs", "vm", "rust", "vue"] {
+            assert!(
+                parse_av_window_option(prof, vec!["--av-window=rq".into()], true).is_err(),
+                "profile {prof} must reject --av-window"
+            );
+        }
+        // Missing value
+        assert!(parse_av_window_option("av", vec!["--av-window".into()], true).is_err());
+        // Unknown value
+        assert!(parse_av_window_option("av", vec!["--av-window=desktop".into()], true).is_err());
+        assert!(parse_av_window_option("av", vec!["--av-window=".into()], true).is_err());
+        // Duplicate flags (even identical)
+        assert!(parse_av_window_option(
+            "av",
+            vec!["--av-window".into(), "rq".into(), "--av-window=rq".into()],
+            true,
+        )
+        .is_err());
+    }
 }
