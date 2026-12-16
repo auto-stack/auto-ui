@@ -220,6 +220,7 @@ impl Window2dSession {
                 }
             }
         }
+        let mut unified_ysort: Vec<(i32, f32, SpriteFxCmd)> = Vec::new();
         for plot in &self.farm_plots {
             if plot.zone != self.current_map {
                 continue;
@@ -237,17 +238,21 @@ impl Window2dSession {
             let rect = def.stages[st_idx];
             if let Some(&dims) = atlas_sizes.get(&def.atlas) {
                 if let Ok(uv) = frame_uv(rect, dims[0], dims[1], false) {
-                    fx_cmds.push(SpriteFxCmd {
-                        center: [plot.tx as f32 + 0.5, plot.ty as f32 + 0.35],
-                        size: [1.22, 1.32],
-                        pivot: [0.5, 0.5],
-                        rotation: 0.0,
-                        uv,
-                        color: [1.0; 4],
-                        texture: def.atlas.clone(),
-                        blend_mode: SpriteBlendMode::Alpha,
-                        effect: SpriteEffect::None,
-                    });
+                    unified_ysort.push((
+                        0,
+                        plot.ty as f32 + 0.5,
+                        SpriteFxCmd {
+                            center: [plot.tx as f32 + 0.5, plot.ty as f32 + 0.35],
+                            size: [1.22, 1.32],
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: [1.0; 4],
+                            texture: def.atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        },
+                    ));
                 }
             }
         }
@@ -265,17 +270,21 @@ impl Window2dSession {
                     } else {
                         SpriteEffect::None
                     };
-                    fx_cmds.push(SpriteFxCmd {
-                        center: [e.pos[0], e.pos[1] - e.doc.size[1] * 0.4],
-                        size: e.doc.size,
-                        pivot: [0.5, 0.5],
-                        rotation: 0.0,
-                        uv,
-                        color: [1.0; 4],
-                        texture: e.doc.atlas.clone(),
-                        blend_mode: SpriteBlendMode::Alpha,
-                        effect,
-                    });
+                    unified_ysort.push((
+                        0,
+                        e.pos[1],
+                        SpriteFxCmd {
+                            center: [e.pos[0], e.pos[1] - e.doc.size[1] * 0.4],
+                            size: e.doc.size,
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: [1.0; 4],
+                            texture: e.doc.atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect,
+                        },
+                    ));
                 }
             }
         }
@@ -283,21 +292,24 @@ impl Window2dSession {
             if let Some(&dims) = atlas_sizes.get(&drop_item.atlas) {
                 if let Ok(uv) = frame_uv(drop_item.rect, dims[0], dims[1], false) {
                     let bob = (self.elapsed_sec * 3.5).sin() * 0.06;
-                    fx_cmds.push(SpriteFxCmd {
-                        center: [drop_item.pos[0], drop_item.pos[1] - 0.18 + bob],
-                        size: [0.75, 0.75],
-                        pivot: [0.5, 0.5],
-                        rotation: 0.0,
-                        uv,
-                        color: [1.0; 4],
-                        texture: drop_item.atlas.clone(),
-                        blend_mode: SpriteBlendMode::Alpha,
-                        effect: SpriteEffect::None,
-                    });
+                    unified_ysort.push((
+                        0,
+                        drop_item.pos[1],
+                        SpriteFxCmd {
+                            center: [drop_item.pos[0], drop_item.pos[1] - 0.18 + bob],
+                            size: [0.75, 0.75],
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: [1.0; 4],
+                            texture: drop_item.atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        },
+                    ));
                 }
             }
         }
-        let mut scene_sprites: Vec<(i32, f32, SpriteFxCmd)> = Vec::new();
         let elev_scale = self.map.projection().elev_scale;
         for nid in self.scene_tree.iter_preorder() {
             let Some(node) = self.scene_tree.get(nid) else {
@@ -325,7 +337,7 @@ impl Window2dSession {
                     } else {
                         0.0
                     };
-                    scene_sprites.push((
+                    unified_ysort.push((
                         node.z_index,
                         y_sort_val,
                         SpriteFxCmd {
@@ -349,8 +361,9 @@ impl Window2dSession {
                 }
             }
         }
-        scene_sprites.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-        fx_cmds.extend(scene_sprites.into_iter().map(|(_, _, cmd)| cmd));
+        unified_ysort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        self.unified_ysort_items = unified_ysort.len();
+        fx_cmds.extend(unified_ysort.into_iter().map(|(_, _, cmd)| cmd));
 
         if !fx_cmds.is_empty() {
             let fx = if let Some(p) = self.fx_pipeline.take() {
@@ -1352,12 +1365,18 @@ impl Window2dSession {
                     sp.dst_px[1] = oy + sp.dst_px[1] * sy;
                     sp.dst_px[2] *= sx;
                     sp.dst_px[3] *= sy;
+                    if let Some(c) = &mut sp.clip_rect {
+                        *c = [ox + c[0] * sx, oy + c[1] * sy, c[2] * sx, c[3] * sy];
+                    }
                 }
                 for t in &mut texts {
                     t.pos[0] = ox + t.pos[0] * sx;
                     t.pos[1] = oy + t.pos[1] * sy;
                     t.max_w *= sx;
                     t.line_h *= sy;
+                    if let Some(c) = &mut t.clip_rect {
+                        *c = [ox + c[0] * sx, oy + c[1] * sy, c[2] * sx, c[3] * sy];
+                    }
                 }
             }
             overlay_polys.extend(polys);
@@ -1445,6 +1464,157 @@ impl Window2dSession {
             });
         }
 
+        if let Some(cfg) = &self.minimap_cfg {
+            if cfg.enabled {
+                self.minimap_rendered = true;
+                let mw = cfg.anchor_px[2].clamp(96.0, vw * 0.35);
+                let mh = cfg.anchor_px[3].clamp(72.0, vh * 0.35);
+                let mx = if cfg.anchor_px[0] + mw <= vw - 4.0 {
+                    cfg.anchor_px[0].max(4.0)
+                } else {
+                    (vw - mw - 14.0).max(4.0)
+                };
+                let my = cfg.anchor_px[1].clamp(4.0, (vh - mh - 4.0).max(4.0));
+                overlay_polys.push(Polygon2d {
+                    points: vec![[mx, my], [mx + mw, my], [mx + mw, my + mh], [mx, my + mh]],
+                    fill_color: [0.06, 0.08, 0.12, 0.88],
+                    outline_width: 2.0,
+                    outline_color: [0.88, 0.74, 0.34, 0.96],
+                });
+                let (bmin, bmax) = find_occupied_bounds(&self.map);
+                let (wx0, wy0, wx1, wy1) = if bmax[0] >= bmin[0] && bmax[1] >= bmin[1] {
+                    (
+                        bmin[0] as f32,
+                        bmin[1] as f32,
+                        (bmax[0] + 1) as f32,
+                        (bmax[1] + 1) as f32,
+                    )
+                } else {
+                    (0.0, 0.0, 24.0, 18.0)
+                };
+                let span_w = (wx1 - wx0).max(1.0);
+                let span_h = (wy1 - wy0).max(1.0);
+                let inner_pad = 6.0;
+                let iw = (mw - inner_pad * 2.0).max(20.0);
+                let ih = (mh - inner_pad * 2.0).max(20.0);
+                let proj = |wx: f32, wy: f32| -> [f32; 2] {
+                    let u = ((wx - wx0) / span_w).clamp(0.0, 1.0);
+                    let v = ((wy - wy0) / span_h).clamp(0.0, 1.0);
+                    [mx + inner_pad + u * iw, my + inner_pad + v * ih]
+                };
+                let dot = |polys: &mut Vec<Polygon2d>, p: [f32; 2], r: f32, fill: [f32; 4]| {
+                    polys.push(Polygon2d {
+                        points: vec![
+                            [p[0] - r, p[1] - r],
+                            [p[0] + r, p[1] - r],
+                            [p[0] + r, p[1] + r],
+                            [p[0] - r, p[1] + r],
+                        ],
+                        fill_color: fill,
+                        outline_width: 0.0,
+                        outline_color: [0.0; 4],
+                    });
+                };
+                let step = (((wx1 - wx0).max(wy1 - wy0) / 36.0).ceil() as i32).max(1);
+                for ty in (bmin[1]..=bmax[1]).step_by(step as usize) {
+                    for tx in (bmin[0]..=bmax[0]).step_by(step as usize) {
+                        let solid = (0..self.map.layers().len()).any(|li| {
+                            self.map
+                                .get_tile(li, tx, ty)
+                                .and_then(|c| self.map.tileset().tile(c.tile_id))
+                                .is_some_and(|d| d.solid)
+                        });
+                        if solid {
+                            dot(
+                                &mut overlay_polys,
+                                proj(tx as f32 + 0.5, ty as f32 + 0.5),
+                                2.0,
+                                [0.56, 0.52, 0.48, 0.72],
+                            );
+                        }
+                    }
+                }
+                if cfg.show_plots {
+                    for plot in &self.farm_plots {
+                        if plot.zone == self.current_map {
+                            dot(
+                                &mut overlay_polys,
+                                proj(plot.tx as f32 + 0.5, plot.ty as f32 + 0.5),
+                                2.0,
+                                if plot.crop_id.is_some() {
+                                    [0.36, 0.84, 0.36, 0.92]
+                                } else {
+                                    [0.62, 0.44, 0.24, 0.85]
+                                },
+                            );
+                        }
+                    }
+                }
+                if cfg.show_npcs {
+                    for npc in &self.npcs {
+                        dot(&mut overlay_polys, proj(npc.pos[0], npc.pos[1]), 2.8, [0.36, 0.88, 0.98, 0.96]);
+                    }
+                }
+                if cfg.show_enemies {
+                    for e in &self.enemies {
+                        if e.alive && e.doc.zone == self.current_map && e.doc.floor == self.mine_floor {
+                            dot(&mut overlay_polys, proj(e.pos[0], e.pos[1]), 2.8, [0.96, 0.28, 0.30, 0.96]);
+                        }
+                    }
+                }
+                if cfg.show_nodes {
+                    for nid in self.scene_tree.iter_preorder() {
+                        if let Some(n) = self.scene_tree.get(nid) {
+                            if n.world_visible && !n.queued_for_free && matches!(n.kind, NodeKind2D::Sprite2D { .. }) {
+                                dot(
+                                    &mut overlay_polys,
+                                    proj(n.world.position[0], n.world.position[1]),
+                                    2.5,
+                                    [0.98, 0.74, 0.24, 0.92],
+                                );
+                            }
+                        }
+                    }
+                }
+                let c0 = proj(self.cam.left, self.cam.top);
+                let c1 = proj(self.cam.left + self.cam.width, self.cam.top + self.cam.height);
+                overlay_polys.push(Polygon2d {
+                    points: vec![[c0[0], c0[1]], [c1[0], c0[1]], [c1[0], c1[1]], [c0[0], c1[1]]],
+                    fill_color: [0.35, 0.65, 0.95, 0.10],
+                    outline_width: 1.0,
+                    outline_color: [0.85, 0.94, 1.0, 0.72],
+                });
+                let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+                let pp = proj(ppos[0], ppos[1]);
+                dot(&mut overlay_polys, pp, 4.0, [1.0, 0.95, 0.30, 1.0]);
+            } else {
+                self.minimap_rendered = false;
+            }
+        } else {
+            self.minimap_rendered = false;
+        }
+        if let Some(err) = &self.last_script_error {
+            let bw = (vw - 440.0).clamp(240.0, 620.0);
+            let bx = (vw - bw) * 0.5;
+            overlay_polys.push(Polygon2d {
+                points: vec![[bx, 8.0], [bx + bw, 8.0], [bx + bw, 36.0], [bx, 36.0]],
+                fill_color: [0.44, 0.06, 0.08, 0.94],
+                outline_width: 1.5,
+                outline_color: [1.0, 0.38, 0.38, 0.98],
+            });
+            let short_err: String = err.chars().take(52).collect();
+            overlay_texts.push(agp::gameplay2d::UiTextDraw {
+                node_id: "__sandbox_err".into(),
+                bbcode: format!("[b][color=#FFD2D2]Sandbox:[/color][/b] {short_err}"),
+                pos: [bx + 8.0, 11.0],
+                max_w: bw - 16.0,
+                line_h: 20.0,
+                align: agp::gameplay2d::TextAlign2d::Left,
+                font_scale: 0.85,
+                clip_rect: None,
+            });
+        }
+
         if !overlay_polys.is_empty() {
             if self.vector_pipeline.is_none() {
                 self.vector_pipeline = Some(
@@ -1460,14 +1630,32 @@ impl Window2dSession {
         if !overlay_sprites.is_empty() {
             let mut ui_fx = Vec::new();
             for sp in &overlay_sprites {
+                let mut dst = sp.dst_px;
+                let mut rect = sp.rect;
+                if let Some([cx, cy, cw, ch]) = sp.clip_rect {
+                    let x0 = dst[0].max(cx);
+                    let y0 = dst[1].max(cy);
+                    let x1 = (dst[0] + dst[2]).min(cx + cw);
+                    let y1 = (dst[1] + dst[3]).min(cy + ch);
+                    if x1 <= x0 + 0.5 || y1 <= y0 + 0.5 {
+                        continue;
+                    }
+                    let u0 = ((x0 - dst[0]) / dst[2].max(1.0)).clamp(0.0, 1.0);
+                    let v0 = ((y0 - dst[1]) / dst[3].max(1.0)).clamp(0.0, 1.0);
+                    let u1 = ((x1 - dst[0]) / dst[2].max(1.0)).clamp(0.0, 1.0);
+                    let v1 = ((y1 - dst[1]) / dst[3].max(1.0)).clamp(0.0, 1.0);
+                    let rx = rect[0] + (rect[2] as f32 * u0).round() as u32;
+                    let ry = rect[1] + (rect[3] as f32 * v0).round() as u32;
+                    let rw = (rect[2] as f32 * (u1 - u0)).round().max(1.0) as u32;
+                    let rh = (rect[3] as f32 * (v1 - v0)).round().max(1.0) as u32;
+                    rect = [rx, ry, rw, rh];
+                    dst = [x0, y0, x1 - x0, y1 - y0];
+                }
                 if let Some(&dims) = atlas_sizes.get(&sp.atlas) {
-                    if let Ok(uv) = frame_uv(sp.rect, dims[0], dims[1], false) {
+                    if let Ok(uv) = frame_uv(rect, dims[0], dims[1], false) {
                         ui_fx.push(SpriteFxCmd {
-                            center: [
-                                sp.dst_px[0] + sp.dst_px[2] * 0.5,
-                                sp.dst_px[1] + sp.dst_px[3] * 0.5,
-                            ],
-                            size: [sp.dst_px[2], sp.dst_px[3]],
+                            center: [dst[0] + dst[2] * 0.5, dst[1] + dst[3] * 0.5],
+                            size: [dst[2], dst[3]],
                             pivot: [0.5, 0.5],
                             rotation: 0.0,
                             uv,
@@ -1515,7 +1703,14 @@ impl Window2dSession {
                     self.elapsed_sec,
                     |ch| dyn_txt.measure_char(ch),
                 );
-                all_quads.extend(dyn_txt.build_rich_quads(gpu, &tl, &style));
+                all_quads.extend(dyn_txt.build_rich_quads_scaled(
+                    gpu,
+                    &tl,
+                    &style,
+                    td.pos,
+                    td.font_scale,
+                    td.clip_rect,
+                ));
             }
             let [rx, ry, rw, rh] = if self.stretch_mode != StretchMode2d::Disabled
                 && self.stretch_aspect != StretchAspect2d::Expand

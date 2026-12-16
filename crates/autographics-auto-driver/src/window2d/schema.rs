@@ -377,6 +377,43 @@ pub struct AutoScript2dConfig {
     pub node_scripts: Vec<NodeScript2dBinding>,
 }
 
+fn default_minimap_rect() -> [f32; 4] {
+    [1068.0, 14.0, 196.0, 136.0]
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Minimap2dConfig {
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    #[serde(default = "default_minimap_rect")]
+    pub anchor_px: [f32; 4],
+    #[serde(default = "default_true_bool")]
+    pub show_enemies: bool,
+    #[serde(default = "default_true_bool")]
+    pub show_npcs: bool,
+    #[serde(default = "default_true_bool")]
+    pub show_plots: bool,
+    #[serde(default = "default_true_bool")]
+    pub show_nodes: bool,
+}
+
+impl Default for Minimap2dConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            anchor_px: default_minimap_rect(),
+            show_enemies: true,
+            show_npcs: true,
+            show_plots: true,
+            show_nodes: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Game2dProjectDoc {
@@ -569,6 +606,12 @@ pub struct Game2dProjectDoc {
     pub quests: Vec<QuestEntry>,
     #[serde(default)]
     pub enemies: Vec<Enemy2dDoc>,
+    #[serde(default)]
+    pub minimap: Option<Minimap2dConfig>,
+    #[serde(default)]
+    pub sandbox_scripts: bool,
+    #[serde(default)]
+    pub initial_kv: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -960,6 +1003,23 @@ pub enum Game2dAction {
         damage: i32,
         range: f32,
     },
+    UiScroll {
+        px: [f32; 2],
+        delta_y: f32,
+    },
+    UiTypeText {
+        text: String,
+    },
+    UiDragDrop {
+        from_px: [f32; 2],
+        to_px: [f32; 2],
+    },
+    UiHover {
+        px: [f32; 2],
+    },
+    SetMinimapEnabled {
+        enabled: bool,
+    },
     Capture {
         label: String,
     },
@@ -1166,4 +1226,18 @@ pub struct Game2dReport {
     pub loot_collected_count: usize,
     #[serde(default)]
     pub mine_floor: u32,
+    #[serde(default)]
+    pub script_kv: BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_script_error: Option<String>,
+    #[serde(default)]
+    pub script_error_count: usize,
+    #[serde(default)]
+    pub minimap_rendered: bool,
+    #[serde(default)]
+    pub unified_ysort_items: usize,
+    #[serde(default)]
+    pub ui_drag_swaps: usize,
+    #[serde(default)]
+    pub fixed_ticks: u64,
 }

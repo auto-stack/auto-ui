@@ -19,7 +19,7 @@ use iced_wgpu::wgpu;
 
 use super::scene_editor::Gizmo2dMode;
 use super::session::Studio2dSession;
-use super::studio_ui::StudioToolMode;
+use super::studio_ui::{StudioToolMode, StudioUiTab};
 use super::viewport_editors::{EditablePolygon2d, PolygonLayerKind};
 
 /// Pixel thicknesses of the 4 docked IDE chrome panes.
@@ -209,6 +209,18 @@ impl Studio2dWorkbench {
                             }
                         }
                     }
+                    StudioToolMode::EditUi => {
+                        if let (Some(sel), Some(prev)) =
+                            (session.selected_ui_node.clone(), self.last_pan_px)
+                        {
+                            let [_, _, cw, ch] =
+                                self.effective_dock().center_rect_px(self.width, self.height);
+                            let dx_ui = (x - prev[0]) / (cw as f32).max(1.0) * 1280.0;
+                            let dy_ui = (y - prev[1]) / (ch as f32).max(1.0) * 720.0;
+                            let _ = session.move_ui_node(&sel, dx_ui, dy_ui);
+                            self.last_pan_px = Some([x, y]);
+                        }
+                    }
                 }
             }
         }
@@ -298,6 +310,26 @@ impl Studio2dWorkbench {
                                 path.add_point(wp, [-0.5, 0.0], [0.5, 0.0]);
                             }
                         }
+                    }
+                }
+                StudioToolMode::EditUi => {
+                    if pressed {
+                        let [cx, cy, cw, ch] =
+                            self.effective_dock().center_rect_px(self.width, self.height);
+                        let u = ((x - cx as f32) / (cw as f32).max(1.0)).clamp(0.0, 1.0);
+                        let v = ((y - cy as f32) / (ch as f32).max(1.0)).clamp(0.0, 1.0);
+                        let ui_pt = [u * 1280.0, v * 720.0];
+                        if let Some(tree) = &session.ui_tree {
+                            let layout = tree.compute_layout([1280.0, 720.0]);
+                            if let Some(hit) = layout.draw_order.iter().rev().find(|id| {
+                                layout.rects.get(*id).is_some_and(|r| r.contains(ui_pt))
+                            }) {
+                                session.selected_ui_node = Some(hit.clone());
+                            }
+                        }
+                        self.last_pan_px = Some([x, y]);
+                    } else {
+                        self.last_pan_px = None;
                     }
                 }
             }
@@ -499,6 +531,64 @@ impl Studio2dWorkbench {
                     outline_color: [1.0, 0.58, 0.25, 0.72],
                     outline_width: 0.035,
                 });
+            }
+        }
+        if session.live_debugger.show_navmesh {
+            for poly in &session.nav_polys_debug {
+                if poly.len() >= 3 {
+                    polys.push(Polygon2d {
+                        points: poly.clone(),
+                        fill_color: [0.22, 0.86, 0.96, 0.18],
+                        outline_color: [0.35, 0.94, 1.0, 0.78],
+                        outline_width: 0.035,
+                    });
+                }
+            }
+        }
+        if session.live_debugger.show_lights {
+            for &(pos, rad) in &session.light_circles_debug {
+                let mut pts = Vec::with_capacity(8);
+                for i in 0..8 {
+                    let a = (i as f32 / 8.0) * std::f32::consts::TAU;
+                    pts.push([pos[0] + rad * a.cos(), pos[1] + rad * a.sin()]);
+                }
+                polys.push(Polygon2d {
+                    points: pts,
+                    fill_color: [1.0, 0.86, 0.30, 0.14],
+                    outline_color: [1.0, 0.88, 0.36, 0.76],
+                    outline_width: 0.03,
+                });
+            }
+        }
+        if matches!(session.ui.tab, StudioUiTab::UiLayout)
+            || session.ui.tool == StudioToolMode::EditUi
+        {
+            if let Some(tree) = &session.ui_tree {
+                let layout = tree.compute_layout([1280.0, 720.0]);
+                for id in &layout.draw_order {
+                    let Some(r) = layout.rects.get(id) else {
+                        continue;
+                    };
+                    let sel = session.selected_ui_node.as_deref() == Some(id.as_str());
+                    let x0 = cam_rect[0] + (r.x / 1280.0) * cam_rect[2];
+                    let y0 = cam_rect[1] + (r.y / 720.0) * cam_rect[3];
+                    let x1 = cam_rect[0] + ((r.x + r.w) / 1280.0) * cam_rect[2];
+                    let y1 = cam_rect[1] + ((r.y + r.h) / 720.0) * cam_rect[3];
+                    polys.push(Polygon2d {
+                        points: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                        fill_color: if sel {
+                            [1.0, 0.86, 0.24, 0.22]
+                        } else {
+                            [0.24, 0.62, 0.96, 0.10]
+                        },
+                        outline_color: if sel {
+                            [1.0, 0.88, 0.28, 0.98]
+                        } else {
+                            [0.42, 0.78, 1.0, 0.72]
+                        },
+                        outline_width: if sel { 0.06 } else { 0.025 },
+                    });
+                }
             }
         }
 

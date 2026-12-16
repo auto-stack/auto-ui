@@ -823,6 +823,24 @@ impl Window2dSession {
                 Game2dAction::MeleeSwing { damage, range } => {
                     let _ = self.melee_swing(*damage, *range);
                 }
+                Game2dAction::UiScroll { px, delta_y } => {
+                    let _ = self.ui_scroll(*px, *delta_y);
+                }
+                Game2dAction::UiTypeText { text } => {
+                    for ch in text.chars() {
+                        let _ = self.ui_type_char(ch)?;
+                    }
+                }
+                Game2dAction::UiDragDrop { from_px, to_px } => {
+                    let _ = self.ui_drag_drop(*from_px, *to_px)?;
+                }
+                Game2dAction::UiHover { px } => {
+                    self.ui_hover(*px);
+                }
+                Game2dAction::SetMinimapEnabled { enabled } => {
+                    let cfg = self.minimap_cfg.get_or_insert_with(Minimap2dConfig::default);
+                    cfg.enabled = *enabled;
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -1089,6 +1107,13 @@ impl Window2dSession {
             enemies_defeated: self.enemies_defeated,
             loot_collected_count: self.loot_collected_count,
             mine_floor: self.mine_floor,
+            script_kv: self.script_kv.clone(),
+            last_script_error: self.last_script_error.clone(),
+            script_error_count: self.script_error_count,
+            minimap_rendered: self.minimap_rendered,
+            unified_ysort_items: self.unified_ysort_items,
+            ui_drag_swaps: self.ui_drag_swaps,
+            fixed_ticks: self.fixed_ticks,
         })
     }
 }

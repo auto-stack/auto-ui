@@ -72,6 +72,40 @@ pub enum HostScriptCmd {
     FishCancel,
     MeleeSwing { damage: i32, range: f32 },
     MineDescend,
+    KvSet { key: String, value: String },
+    KvAdd { key: String, delta: f64 },
+    KvSave { slot: String },
+    KvLoad { slot: String },
+    NodeSpawn {
+        name: String,
+        atlas: String,
+        rect: [u32; 4],
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        z_index: i32,
+    },
+    NodeMove { name: String, dx: f32, dy: f32 },
+    NodeSetPos { name: String, x: f32, y: f32 },
+    NodeSetRot { name: String, rad: f32 },
+    NodeSetModulate { name: String, color: [f32; 4] },
+    NodeTween { name: String, target_x: f32, target_y: f32, dur: f32 },
+    NodeFree { name: String },
+    PhysicsRaycast {
+        tag: String,
+        ox: f32,
+        oy: f32,
+        dx: f32,
+        dy: f32,
+        max_dist: f32,
+    },
+    CamShake { trauma: f32 },
+    SetMinimap { enabled: bool },
+    UiSetSlider { id: String, value: f32 },
+    UiSetTab { id: String, index: usize },
+    UiSetCheckbox { id: String, checked: bool },
+    UiSetLineEdit { id: String, text: String },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -597,6 +631,231 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                 }
             }
             ["mine_descend"] => cmds.push(HostScriptCmd::MineDescend),
+            ["kv_set", key, value] => {
+                if !key.trim().is_empty() {
+                    cmds.push(HostScriptCmd::KvSet {
+                        key: key.trim().to_string(),
+                        value: value.trim().to_string(),
+                    });
+                }
+            }
+            ["kv_add", key, delta] => {
+                if let Ok(d) = delta.trim().parse::<f64>() {
+                    if !key.trim().is_empty() && d.is_finite() {
+                        cmds.push(HostScriptCmd::KvAdd {
+                            key: key.trim().to_string(),
+                            delta: d,
+                        });
+                    }
+                }
+            }
+            ["kv_save", slot] => {
+                if !slot.trim().is_empty() {
+                    cmds.push(HostScriptCmd::KvSave {
+                        slot: slot.trim().to_string(),
+                    });
+                }
+            }
+            ["kv_load", slot] => {
+                if !slot.trim().is_empty() {
+                    cmds.push(HostScriptCmd::KvLoad {
+                        slot: slot.trim().to_string(),
+                    });
+                }
+            }
+            ["node_spawn", name, atlas, rx, ry, rw, rh, x, y, z] => {
+                if let (Ok(rx), Ok(ry), Ok(rw), Ok(rh), Ok(x), Ok(y), Ok(z_index)) = (
+                    rx.trim().parse::<u32>(),
+                    ry.trim().parse::<u32>(),
+                    rw.trim().parse::<u32>(),
+                    rh.trim().parse::<u32>(),
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    z.trim().parse::<i32>(),
+                ) {
+                    if !name.trim().is_empty() {
+                        cmds.push(HostScriptCmd::NodeSpawn {
+                            name: name.trim().to_string(),
+                            atlas: atlas.trim().to_string(),
+                            rect: [rx, ry, rw, rh],
+                            x,
+                            y,
+                            w: 1.0,
+                            h: 1.0,
+                            z_index,
+                        });
+                    }
+                }
+            }
+            ["node_spawn", name, atlas, rx, ry, rw, rh, x, y, w, h, z] => {
+                if let (
+                    Ok(rx),
+                    Ok(ry),
+                    Ok(rw),
+                    Ok(rh),
+                    Ok(x),
+                    Ok(y),
+                    Ok(w),
+                    Ok(h),
+                    Ok(z_index),
+                ) = (
+                    rx.trim().parse::<u32>(),
+                    ry.trim().parse::<u32>(),
+                    rw.trim().parse::<u32>(),
+                    rh.trim().parse::<u32>(),
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    w.trim().parse::<f32>(),
+                    h.trim().parse::<f32>(),
+                    z.trim().parse::<i32>(),
+                ) {
+                    if !name.trim().is_empty() && w > 0.0 && h > 0.0 {
+                        cmds.push(HostScriptCmd::NodeSpawn {
+                            name: name.trim().to_string(),
+                            atlas: atlas.trim().to_string(),
+                            rect: [rx, ry, rw, rh],
+                            x,
+                            y,
+                            w,
+                            h,
+                            z_index,
+                        });
+                    }
+                }
+            }
+            ["node_move", name, dx, dy] => {
+                if let (Ok(dx), Ok(dy)) = (dx.trim().parse::<f32>(), dy.trim().parse::<f32>()) {
+                    if !name.trim().is_empty() && dx.is_finite() && dy.is_finite() {
+                        cmds.push(HostScriptCmd::NodeMove {
+                            name: name.trim().to_string(),
+                            dx,
+                            dy,
+                        });
+                    }
+                }
+            }
+            ["node_set_pos", name, x, y] => {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    if !name.trim().is_empty() && x.is_finite() && y.is_finite() {
+                        cmds.push(HostScriptCmd::NodeSetPos {
+                            name: name.trim().to_string(),
+                            x,
+                            y,
+                        });
+                    }
+                }
+            }
+            ["node_set_rot", name, rad] => {
+                if let Ok(rad) = rad.trim().parse::<f32>() {
+                    if !name.trim().is_empty() && rad.is_finite() {
+                        cmds.push(HostScriptCmd::NodeSetRot {
+                            name: name.trim().to_string(),
+                            rad,
+                        });
+                    }
+                }
+            }
+            ["node_set_modulate", name, hex] => {
+                if !name.trim().is_empty() {
+                    cmds.push(HostScriptCmd::NodeSetModulate {
+                        name: name.trim().to_string(),
+                        color: parse_hex_color(hex.trim()),
+                    });
+                }
+            }
+            ["node_tween", name, tx, ty, dur] => {
+                if let (Ok(target_x), Ok(target_y), Ok(dur)) = (
+                    tx.trim().parse::<f32>(),
+                    ty.trim().parse::<f32>(),
+                    dur.trim().parse::<f32>(),
+                ) {
+                    if !name.trim().is_empty() && dur >= 0.0 {
+                        cmds.push(HostScriptCmd::NodeTween {
+                            name: name.trim().to_string(),
+                            target_x,
+                            target_y,
+                            dur,
+                        });
+                    }
+                }
+            }
+            ["node_free", name] => {
+                if !name.trim().is_empty() {
+                    cmds.push(HostScriptCmd::NodeFree {
+                        name: name.trim().to_string(),
+                    });
+                }
+            }
+            ["physics_raycast", tag, ox, oy, dx, dy, max_dist] => {
+                if let (Ok(ox), Ok(oy), Ok(dx), Ok(dy), Ok(max_dist)) = (
+                    ox.trim().parse::<f32>(),
+                    oy.trim().parse::<f32>(),
+                    dx.trim().parse::<f32>(),
+                    dy.trim().parse::<f32>(),
+                    max_dist.trim().parse::<f32>(),
+                ) {
+                    if !tag.trim().is_empty() && max_dist > 0.0 {
+                        cmds.push(HostScriptCmd::PhysicsRaycast {
+                            tag: tag.trim().to_string(),
+                            ox,
+                            oy,
+                            dx,
+                            dy,
+                            max_dist,
+                        });
+                    }
+                }
+            }
+            ["cam_shake", trauma] => {
+                if let Ok(trauma) = trauma.trim().parse::<f32>() {
+                    if trauma.is_finite() && trauma > 0.0 {
+                        cmds.push(HostScriptCmd::CamShake { trauma });
+                    }
+                }
+            }
+            ["set_minimap", flag] => {
+                if let Some(enabled) = parse_bool_flag(flag.trim()) {
+                    cmds.push(HostScriptCmd::SetMinimap { enabled });
+                }
+            }
+            ["ui_set_slider", id, val] => {
+                if let Ok(value) = val.trim().parse::<f32>() {
+                    if !id.trim().is_empty() && value.is_finite() {
+                        cmds.push(HostScriptCmd::UiSetSlider {
+                            id: id.trim().to_string(),
+                            value,
+                        });
+                    }
+                }
+            }
+            ["ui_set_tab", id, idx] => {
+                if let Ok(index) = idx.trim().parse::<usize>() {
+                    if !id.trim().is_empty() {
+                        cmds.push(HostScriptCmd::UiSetTab {
+                            id: id.trim().to_string(),
+                            index,
+                        });
+                    }
+                }
+            }
+            ["ui_set_checkbox", id, flag] => {
+                if let Some(checked) = parse_bool_flag(flag.trim()) {
+                    if !id.trim().is_empty() {
+                        cmds.push(HostScriptCmd::UiSetCheckbox {
+                            id: id.trim().to_string(),
+                            checked,
+                        });
+                    }
+                }
+            }
+            ["ui_set_line_edit", id, text] => {
+                if !id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::UiSetLineEdit {
+                        id: id.trim().to_string(),
+                        text: text.to_string(),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -611,7 +870,17 @@ fn parse_hex_color(raw: &str) -> [f32; 4] {
             u8::from_str_radix(&hex[2..4], 16),
             u8::from_str_radix(&hex[4..6], 16),
         ) {
-            return [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
+            let a = if hex.len() >= 8 {
+                u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)
+            } else {
+                255
+            };
+            return [
+                r as f32 / 255.0,
+                g as f32 / 255.0,
+                b as f32 / 255.0,
+                a as f32 / 255.0,
+            ];
         }
     }
     [1.0, 0.88, 0.35, 1.0]
@@ -735,6 +1004,12 @@ impl Window2dSession {
         for (id, qty) in inv_totals {
             out.push_str(&format!("inv_{id}={qty};"));
         }
+        for (k, v) in &self.script_kv {
+            out.push_str(&format!("kv.{k}={v};"));
+        }
+        if let Some(tree) = &self.ui_tree {
+            append_ui_widget_ctx(&tree.root, &mut out);
+        }
         out
     }
 
@@ -795,11 +1070,19 @@ impl Window2dSession {
                     .unwrap_or_default();
                 self.format_full_node_ctx(&node_name, event, &hook_arg, ppos[0], ppos[1], &exports)
             };
-            let raw_out = {
+            let raw_res = {
                 let Some(host) = &self.auto_script else {
                     break;
                 };
-                host.call_text(&key, &ctx)?
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.call_text(&key, &ctx)
+                })) {
+                    Ok(r) => r,
+                    Err(_) => Err(format!("AutoVM panic in {key}")),
+                }
+            };
+            let Some(raw_out) = self.trap_script_result(raw_res)? else {
+                continue;
             };
             let cmds = parse_host_commands(&raw_out);
             self.apply_host_script_commands(&node_name, &cmds, depth)?;
@@ -1403,6 +1686,244 @@ impl Window2dSession {
                 HostScriptCmd::MineDescend => {
                     self.mine_descend();
                 }
+                HostScriptCmd::KvSet { key, value } => {
+                    self.script_kv.insert(key.clone(), value.clone());
+                }
+                HostScriptCmd::KvAdd { key, delta } => {
+                    let cur = self
+                        .script_kv
+                        .get(key)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let next = cur + *delta;
+                    let fmt = if (next - next.round()).abs() < 1e-4 {
+                        format!("{}", next.round() as i64)
+                    } else {
+                        format!("{next:.2}")
+                    };
+                    self.script_kv.insert(key.clone(), fmt);
+                }
+                HostScriptCmd::KvSave { slot } => {
+                    #[derive(serde::Serialize)]
+                    struct KvSavePayload<'a> {
+                        gold: u64,
+                        kv: &'a BTreeMap<String, String>,
+                    }
+                    if let Ok(json) = serde_json::to_string_pretty(&KvSavePayload {
+                        gold: self.gold,
+                        kv: &self.script_kv,
+                    }) {
+                        let slot_key = format!("kv_{slot}");
+                        self.save_slots_mem.insert(slot_key.clone(), json.clone());
+                        if let Some(dir) = &self.save_dir {
+                            let _ = std::fs::create_dir_all(dir);
+                            let tmp = dir.join(format!("{slot_key}.json.tmp"));
+                            let dst = dir.join(format!("{slot_key}.json"));
+                            if std::fs::write(&tmp, &json).is_ok()
+                                && std::fs::rename(&tmp, &dst).is_ok()
+                            {
+                                self.disk_save_path = Some(dst.display().to_string());
+                            }
+                        }
+                        self.save_verified = true;
+                    }
+                }
+                HostScriptCmd::KvLoad { slot } => {
+                    #[derive(serde::Deserialize)]
+                    struct KvLoadPayload {
+                        #[serde(default)]
+                        gold: Option<u64>,
+                        #[serde(default)]
+                        kv: BTreeMap<String, String>,
+                    }
+                    let slot_key = format!("kv_{slot}");
+                    let json_opt = self.save_slots_mem.get(&slot_key).cloned().or_else(|| {
+                        self.save_dir
+                            .as_ref()
+                            .and_then(|d| std::fs::read_to_string(d.join(format!("{slot_key}.json"))).ok())
+                    });
+                    if let Some(json) = json_opt {
+                        if let Ok(loaded) = serde_json::from_str::<KvLoadPayload>(&json) {
+                            self.script_kv = loaded.kv;
+                            if let Some(g) = loaded.gold {
+                                self.gold = g;
+                            }
+                            self.save_verified = true;
+                        }
+                    }
+                }
+                HostScriptCmd::NodeSpawn {
+                    name,
+                    atlas,
+                    rect,
+                    x,
+                    y,
+                    w,
+                    h,
+                    z_index,
+                } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        if let Some(n) = self.scene_tree.get_mut(id) {
+                            n.local.position = [*x, *y];
+                            n.z_index = *z_index;
+                            if let NodeKind2D::Sprite2D {
+                                atlas: a,
+                                rect: r,
+                                size: s,
+                                ..
+                            } = &mut n.kind
+                            {
+                                *a = atlas.clone();
+                                *r = *rect;
+                                *s = [*w, *h];
+                            }
+                            self.scene_tree.mark_dirty_recursive(id);
+                        }
+                        self.scene_tree.propagate_transforms();
+                    } else {
+                        let parent = self.scene_tree.roots().first().copied();
+                        if let Ok(id) = self.scene_tree.spawn(
+                            name.clone(),
+                            parent,
+                            agp::scene2d::Transform2D::from_pos(*x, *y),
+                            NodeKind2D::Sprite2D {
+                                atlas: atlas.clone(),
+                                rect: *rect,
+                                size: [*w, *h],
+                                pivot: [0.5, 0.5],
+                                flip_h: false,
+                                flip_v: false,
+                            },
+                        ) {
+                            if let Some(n) = self.scene_tree.get_mut(id) {
+                                n.z_index = *z_index;
+                                n.y_sort_enabled = true;
+                            }
+                            self.scene_tree.propagate_transforms();
+                        }
+                    }
+                }
+                HostScriptCmd::NodeMove { name, dx, dy } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        if let Some(n) = self.scene_tree.get_mut(id) {
+                            n.local.position[0] += *dx;
+                            n.local.position[1] += *dy;
+                            self.scene_tree.mark_dirty_recursive(id);
+                        }
+                        self.scene_tree.propagate_transforms();
+                    }
+                }
+                HostScriptCmd::NodeSetPos { name, x, y } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        if let Some(n) = self.scene_tree.get_mut(id) {
+                            n.local.position = [*x, *y];
+                            self.scene_tree.mark_dirty_recursive(id);
+                        }
+                        self.scene_tree.propagate_transforms();
+                    }
+                }
+                HostScriptCmd::NodeSetRot { name, rad } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        if let Some(n) = self.scene_tree.get_mut(id) {
+                            n.local.rotation = *rad;
+                            self.scene_tree.mark_dirty_recursive(id);
+                        }
+                        self.scene_tree.propagate_transforms();
+                    }
+                }
+                HostScriptCmd::NodeSetModulate { name, color } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        if let Some(n) = self.scene_tree.get_mut(id) {
+                            n.modulate = *color;
+                        }
+                    }
+                }
+                HostScriptCmd::NodeTween {
+                    name,
+                    target_x,
+                    target_y,
+                    dur,
+                } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        let tw = self.tween_mgr.create_tween(id);
+                        tw.tween_property(
+                            id,
+                            agp::scene2d::TweenProp::Position,
+                            None,
+                            agp::scene2d::TweenValue::Vec2([*target_x, *target_y]),
+                            *dur,
+                            agp::scene2d::TransitionType::Cubic,
+                            agp::scene2d::EaseType::Out,
+                        );
+                    }
+                }
+                HostScriptCmd::NodeFree { name } => {
+                    if let Some(id) = find_scene_node_id(&self.scene_tree, name) {
+                        self.scene_tree.queue_free(id);
+                        let _ = self.scene_tree.flush_freed(&mut self.signal_bus);
+                    }
+                }
+                HostScriptCmd::PhysicsRaycast {
+                    tag,
+                    ox,
+                    oy,
+                    dx,
+                    dy,
+                    max_dist,
+                } => {
+                    let hit = self.physics.raycast(
+                        [*ox, *oy],
+                        [*dx, *dy],
+                        *max_dist,
+                        self.player_elev.z,
+                        Some(self.player_body),
+                    );
+                    if let Some(h) = hit {
+                        self.script_kv.insert(format!("ray.{tag}.hit"), "1".into());
+                        self.script_kv
+                            .insert(format!("ray.{tag}.x"), format!("{:.2}", h.point[0]));
+                        self.script_kv
+                            .insert(format!("ray.{tag}.y"), format!("{:.2}", h.point[1]));
+                        self.script_kv
+                            .insert(format!("ray.{tag}.toi"), format!("{:.2}", h.toi));
+                        self.raycast_hits.push(Some(RaycastHitRecord {
+                            tag: tag.clone(),
+                            point: h.point,
+                            toi: h.toi,
+                        }));
+                    } else {
+                        self.script_kv.insert(format!("ray.{tag}.hit"), "0".into());
+                        self.raycast_hits.push(None);
+                    }
+                }
+                HostScriptCmd::CamShake { trauma } => {
+                    self.camera_fx_enabled = true;
+                    self.camera2d.add_trauma(*trauma);
+                }
+                HostScriptCmd::SetMinimap { enabled } => {
+                    let cfg = self.minimap_cfg.get_or_insert_with(Minimap2dConfig::default);
+                    cfg.enabled = *enabled;
+                }
+                HostScriptCmd::UiSetSlider { id, value } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_slider(id, *value);
+                    }
+                }
+                HostScriptCmd::UiSetTab { id, index } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_tab(id, *index);
+                    }
+                }
+                HostScriptCmd::UiSetCheckbox { id, checked } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_checkbox(id, *checked);
+                    }
+                }
+                HostScriptCmd::UiSetLineEdit { id, text } => {
+                    if let Some(tree) = self.ui_tree.as_mut() {
+                        let _ = tree.set_line_edit(id, text.clone());
+                    }
+                }
             }
             self.node_script_commands_executed += 1;
             self.script_commands_executed += 1;
@@ -1498,6 +2019,35 @@ impl Window2dSession {
         for (slot_idx, slot) in chosen.into_iter().enumerate() {
             let _ = self.festival_book.submit_display_slot(slot_idx, slot);
         }
+    }
+}
+
+fn find_scene_node_id(tree: &SceneTree2D, name: &str) -> Option<agp::scene2d::NodeId> {
+    tree.find_by_path(name).or_else(|| {
+        tree.iter_preorder()
+            .into_iter()
+            .find(|&id| tree.get(id).is_some_and(|n| n.name == name))
+    })
+}
+
+fn append_ui_widget_ctx(node: &agp::gameplay2d::ControlNode2d, out: &mut String) {
+    match &node.kind {
+        agp::gameplay2d::ControlKind2d::Slider { value, .. } => {
+            out.push_str(&format!("slider.{}={:.2};", node.id, value));
+        }
+        agp::gameplay2d::ControlKind2d::CheckBox { checked, .. } => {
+            out.push_str(&format!("checkbox.{}={};", node.id, u8::from(*checked)));
+        }
+        agp::gameplay2d::ControlKind2d::LineEdit { text, .. } => {
+            out.push_str(&format!("line_edit.{}={};", node.id, text));
+        }
+        agp::gameplay2d::ControlKind2d::TabContainer { active_tab, .. } => {
+            out.push_str(&format!("tab.{}={};", node.id, active_tab));
+        }
+        _ => {}
+    }
+    for c in &node.children {
+        append_ui_widget_ctx(c, out);
     }
 }
 

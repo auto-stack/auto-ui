@@ -149,6 +149,7 @@ impl ApplicationHandler for Window2dApp {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = [position.x as f32, position.y as f32];
+                self.session.ui_pointer_move(self.cursor_pos);
             }
             WindowEvent::MouseInput {
                 state,
@@ -156,7 +157,19 @@ impl ApplicationHandler for Window2dApp {
                 ..
             } => {
                 if state == ElementState::Pressed {
-                    let _ = self.session.ui_click(self.cursor_pos);
+                    if !self.session.ui_pointer_down(self.cursor_pos) {
+                        let _ = self.session.ui_click(self.cursor_pos);
+                    }
+                } else if !self.session.ui_pointer_up(self.cursor_pos).unwrap_or(false) {
+                    if self
+                        .session
+                        .ui_tree
+                        .as_ref()
+                        .and_then(|t| t.focused_id.as_deref())
+                        .is_some_and(|id| id.starts_with("bag_") || id.starts_with("hotbar_"))
+                    {
+                        let _ = self.session.ui_click(self.cursor_pos);
+                    }
                 }
                 if self.session.fishing.phase != agp::gameplay2d::FishingPhase::Idle {
                     self.session.fishing_hold_reel = state == ElementState::Pressed;
@@ -172,7 +185,7 @@ impl ApplicationHandler for Window2dApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
-                if dy.abs() > 0.01 {
+                if dy.abs() > 0.01 && !self.session.ui_scroll(self.cursor_pos, dy) {
                     let next = if dy > 0.0 {
                         (self.session.hotbar_slot + 8) % 9
                     } else {
@@ -186,6 +199,21 @@ impl ApplicationHandler for Window2dApp {
                     let key_name = format!("{code:?}");
                     match event.state {
                         ElementState::Pressed => {
+                            if self.session.has_focused_line_edit()
+                                && !matches!(
+                                    code,
+                                    KeyCode::Escape | KeyCode::Enter | KeyCode::Tab
+                                )
+                            {
+                                if code == KeyCode::Backspace {
+                                    let _ = self.session.ui_backspace();
+                                } else if let Some(txt) = &event.text {
+                                    for ch in txt.chars() {
+                                        let _ = self.session.ui_type_char(ch);
+                                    }
+                                }
+                                return;
+                            }
                             if code == KeyCode::Escape {
                                 if self.session.ui_tree.is_none() {
                                     event_loop.exit();
@@ -213,6 +241,7 @@ impl ApplicationHandler for Window2dApp {
                                 self.session.ui_focus_move([1, 0]);
                             } else if let Some(act) = match code {
                                 KeyCode::KeyM => Some("key_m"),
+                                KeyCode::KeyO => Some("key_settings"),
                                 KeyCode::KeyR => Some("key_r"),
                                 KeyCode::KeyC => Some("key_c"),
                                 KeyCode::KeyF => Some("key_f"),
@@ -271,11 +300,7 @@ impl ApplicationHandler for Window2dApp {
                     .session
                     .input_state
                     .get_vector("move_left", "move_right", "move_up", "move_down");
-                if self.session.has_auto_scripts() {
-                    let _ = self.session.step_scripted(mv[0], mv[1], dt);
-                } else {
-                    let _ = self.session.step_player(mv[0], mv[1], dt);
-                }
+                let _ = self.session.step_fixed(dt, mv, false);
 
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let format = target.format();

@@ -907,12 +907,54 @@ impl DynamicTextRenderer {
         layout: &RichTextLayoutOutput,
         style: &RichTextRenderStyle,
     ) -> Vec<GlyphQuad> {
+        let origin = layout
+            .glyphs
+            .first()
+            .map(|g| [g.x, g.y])
+            .unwrap_or([0.0, 0.0]);
+        self.build_rich_quads_scaled(gpu, layout, style, origin, 1.0, None)
+    }
+
+    /// Scaled + clip-rect variant of [`Self::build_rich_quads`] for responsive UI 2.0 widgets.
+    pub fn build_rich_quads_scaled(
+        &mut self,
+        gpu: &GpuDevice,
+        layout: &RichTextLayoutOutput,
+        style: &RichTextRenderStyle,
+        origin: [f32; 2],
+        font_scale: f32,
+        clip_rect: Option<[f32; 4]>,
+    ) -> Vec<GlyphQuad> {
         for g in &layout.glyphs {
             self.ensure_char(g.ch);
         }
         self.flush_atlas(gpu);
 
+        let sc = font_scale.clamp(0.4, 3.0);
         let mut quads = Vec::with_capacity(layout.glyphs.len() * 6);
+        let push_quad = |quads: &mut Vec<GlyphQuad>, dst_raw: [f32; 4], uv_rect: [f32; 4], color: [f32; 4]| {
+            let dst = [
+                origin[0] + (dst_raw[0] - origin[0]) * sc,
+                origin[1] + (dst_raw[1] - origin[1]) * sc,
+                dst_raw[2] * sc,
+                dst_raw[3] * sc,
+            ];
+            if let Some([cx, cy, cw, ch]) = clip_rect {
+                if dst[0] + dst[2] <= cx
+                    || dst[0] >= cx + cw
+                    || dst[1] + dst[3] <= cy
+                    || dst[1] >= cy + ch
+                {
+                    return;
+                }
+            }
+            quads.push(GlyphQuad {
+                dst,
+                uv_rect,
+                color,
+            });
+        };
+
         for g in &layout.glyphs {
             let info = self.ensure_char(g.ch);
             if g.ch.is_whitespace() && g.url.is_none() {
@@ -925,16 +967,17 @@ impl DynamicTextRenderer {
             if !g.ch.is_whitespace() {
                 let [sx, sy] = style.shadow_offset;
                 if sx != 0.0 || sy != 0.0 {
-                    quads.push(GlyphQuad {
-                        dst: [left + sx, top + sy, info.width, info.height],
-                        uv_rect: info.uv_rect,
-                        color: [
+                    push_quad(
+                        &mut quads,
+                        [left + sx, top + sy, info.width, info.height],
+                        info.uv_rect,
+                        [
                             style.shadow_color[0],
                             style.shadow_color[1],
                             style.shadow_color[2],
                             style.shadow_color[3] * g.color[3],
                         ],
-                    });
+                    );
                 }
                 if style.outline_px > 0.0 {
                     let o = style.outline_px;
@@ -945,38 +988,42 @@ impl DynamicTextRenderer {
                         style.outline_color[3] * g.color[3],
                     ];
                     for [ox, oy] in [[-o, 0.0], [o, 0.0], [0.0, -o], [0.0, o]] {
-                        quads.push(GlyphQuad {
-                            dst: [left + ox, top + oy, info.width, info.height],
-                            uv_rect: info.uv_rect,
-                            color: oc,
-                        });
+                        push_quad(
+                            &mut quads,
+                            [left + ox, top + oy, info.width, info.height],
+                            info.uv_rect,
+                            oc,
+                        );
                     }
                 }
                 let italic_dx = if g.italic { 1.0 } else { 0.0 };
-                quads.push(GlyphQuad {
-                    dst: [left + italic_dx, top, info.width, info.height],
-                    uv_rect: info.uv_rect,
-                    color: g.color,
-                });
+                push_quad(
+                    &mut quads,
+                    [left + italic_dx, top, info.width, info.height],
+                    info.uv_rect,
+                    g.color,
+                );
                 if g.bold {
-                    quads.push(GlyphQuad {
-                        dst: [left + italic_dx + 0.85, top, info.width, info.height],
-                        uv_rect: info.uv_rect,
-                        color: g.color,
-                    });
+                    push_quad(
+                        &mut quads,
+                        [left + italic_dx + 0.85, top, info.width, info.height],
+                        info.uv_rect,
+                        g.color,
+                    );
                 }
             }
             if g.url.is_some() {
-                quads.push(GlyphQuad {
-                    dst: [g.x, g.y + self.ascent + 2.5, g.advance, 2.0],
-                    uv_rect: self.solid_uv,
-                    color: [
+                push_quad(
+                    &mut quads,
+                    [g.x, g.y + self.ascent + 2.5, g.advance, 2.0],
+                    self.solid_uv,
+                    [
                         style.underline_color[0],
                         style.underline_color[1],
                         style.underline_color[2],
                         style.underline_color[3] * g.color[3],
                     ],
-                });
+                );
             }
         }
         quads.truncate(MAX_DYNAMIC_GLYPHS);
