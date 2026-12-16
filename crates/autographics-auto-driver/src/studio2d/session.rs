@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, DirAssetSource, ImageData};
 use agp::gameplay2d::{
-    AnchorPreset, ControlKind2d, ControlNode2d, TextAlign2d, UiTheme2d, UiTree2d, WarpPortal,
+    AnchorPreset, CombatBox2d, CombatBoxKind, ControlKind2d, ControlNode2d, TextAlign2d,
+    UiTheme2d, UiTree2d, WarpPortal,
 };
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
@@ -467,6 +468,14 @@ pub enum Studio2dAction {
         #[serde(default)]
         rel_path: Option<String>,
     },
+    AddCombatBox {
+        move_id: String,
+        combat_box: CombatBox2d,
+    },
+    SaveCombatBoxesJson {
+        #[serde(default)]
+        rel_path: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -619,6 +628,14 @@ pub struct Studio2dReport {
     pub atmosphere_fog: f32,
     #[serde(default)]
     pub audio_mixer_buses: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub combat_hitbox_count: usize,
+    #[serde(default)]
+    pub combat_hurtbox_count: usize,
+    #[serde(default)]
+    pub combat_guardbox_count: usize,
+    #[serde(default)]
+    pub sprite_socket_names: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -654,6 +671,7 @@ pub struct Studio2dSession {
     pub atmosphere_lut: String,
     pub atmosphere_fog: f32,
     pub audio_mixer_buses: BTreeMap<String, f32>,
+    pub combat_boxes: BTreeMap<String, Vec<CombatBox2d>>,
 }
 
 impl Studio2dSession {
@@ -707,6 +725,7 @@ impl Studio2dSession {
                 ("ambience".into(), 0.7),
                 ("voice".into(), 1.0),
             ]),
+            combat_boxes: BTreeMap::new(),
         })
     }
 
@@ -825,6 +844,11 @@ impl Studio2dSession {
         self.ui.atmosphere_lut = self.atmosphere_lut.clone();
         self.ui.atmosphere_fog = self.atmosphere_fog;
         self.ui.audio_mixer_buses = self.audio_mixer_buses.clone();
+        let (hb, hu, gb) = self.combat_box_counts();
+        self.ui.combat_hitbox_count = hb;
+        self.ui.combat_hurtbox_count = hu;
+        self.ui.combat_guardbox_count = gb;
+        self.ui.sprite_socket_names = self.sprite_editor.doc.sockets.keys().cloned().collect();
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -1221,6 +1245,51 @@ impl Studio2dSession {
                 let p = self.save_foliage_json(None)?;
                 self.ui.status_line = format!("Saved foliage to {p}");
             }
+            StudioUiMsg::AddHitbox => {
+                let entry = self.combat_boxes.entry("slash_1".into()).or_default();
+                let idx = entry.len() + 1;
+                entry.push(CombatBox2d {
+                    id: format!("hitbox_{idx}"),
+                    kind: CombatBoxKind::Hitbox,
+                    offset: [0.9, 0.0],
+                    size: [1.4, 1.2],
+                    start_frame: 1,
+                    end_frame: 4,
+                    damage: 24,
+                    knockback: 0.45,
+                    hitstop_sec: 0.06,
+                    posture_damage: 18.0,
+                });
+                self.ui.status_line = format!("Added Hitbox hitbox_{idx}");
+            }
+            StudioUiMsg::AddHurtbox => {
+                let entry = self.combat_boxes.entry("body".into()).or_default();
+                let idx = entry.len() + 1;
+                entry.push(CombatBox2d {
+                    id: format!("hurtbox_{idx}"),
+                    kind: CombatBoxKind::Hurtbox,
+                    offset: [0.0, -0.35],
+                    size: [0.85, 1.1],
+                    start_frame: 0,
+                    end_frame: 8,
+                    damage: 0,
+                    knockback: 0.0,
+                    hitstop_sec: 0.0,
+                    posture_damage: 0.0,
+                });
+                self.ui.status_line = format!("Added Hurtbox hurtbox_{idx}");
+            }
+            StudioUiMsg::AddSocket => {
+                self.sprite_editor
+                    .doc
+                    .sockets
+                    .insert("weapon_tip".into(), [0.75, -0.35]);
+                self.ui.status_line = "Added weapon_tip socket".into();
+            }
+            StudioUiMsg::SaveCombatBoxesJson => {
+                let p = self.save_combat_boxes_json(None)?;
+                self.ui.status_line = format!("Saved combat boxes to {p}");
+            }
             _ => {}
         }
         self.sync_ui();
@@ -1263,6 +1332,62 @@ impl Studio2dSession {
                                     "fog_density".into(),
                                     serde_json::json!(self.atmosphere_fog.clamp(0.0, 1.0)),
                                 );
+                            }
+                        }
+                        if let Ok(updated) = serde_json::to_vec_pretty(&doc_val) {
+                            let _ = fs::write(&proj_path, updated);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(rel.to_string())
+    }
+
+    pub fn combat_box_counts(&self) -> (usize, usize, usize) {
+        let mut hb = 0usize;
+        let mut hu = 0usize;
+        let mut gb = 0usize;
+        for boxes in self.combat_boxes.values() {
+            for b in boxes {
+                match b.kind {
+                    CombatBoxKind::Hitbox => hb += 1,
+                    CombatBoxKind::Hurtbox => hu += 1,
+                    CombatBoxKind::Guardbox => gb += 1,
+                }
+            }
+        }
+        (hb, hu, gb)
+    }
+
+    pub fn save_combat_boxes_json(&self, rel_path: Option<&str>) -> Result<String, String> {
+        let rel = rel_path.unwrap_or("combat_boxes.json");
+        let target = resolve_safe_relative(&self.work_dir, rel)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("combat_boxes mkdir: {e}"))?;
+        }
+        let bytes = serde_json::to_vec_pretty(&self.combat_boxes)
+            .map_err(|e| format!("combat_boxes json: {e}"))?;
+        fs::write(&target, bytes).map_err(|e| format!("combat_boxes write: {e}"))?;
+
+        let proj_path = self.work_dir.join("project.json");
+        if proj_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&proj_path) {
+                if let Ok(mut doc_val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(obj) = doc_val.as_object_mut() {
+                        let moves = obj
+                            .entry("combat_moves")
+                            .or_insert_with(|| serde_json::json!({}));
+                        if let Some(mo) = moves.as_object_mut() {
+                            for (mid, boxes) in &self.combat_boxes {
+                                let mv = mo
+                                    .entry(mid.clone())
+                                    .or_insert_with(|| serde_json::json!({"id": mid}));
+                                if let Some(mvo) = mv.as_object_mut() {
+                                    if let Ok(bval) = serde_json::to_value(boxes) {
+                                        mvo.insert("hitboxes".into(), bval);
+                                    }
+                                }
                             }
                         }
                         if let Ok(updated) = serde_json::to_vec_pretty(&doc_val) {
@@ -2554,6 +2679,19 @@ impl Studio2dSession {
                     let saved = self.save_foliage_json(rel_path.as_deref())?;
                     saved_files.push(saved);
                 }
+                Studio2dAction::AddCombatBox {
+                    move_id,
+                    combat_box,
+                } => {
+                    self.combat_boxes
+                        .entry(move_id.clone())
+                        .or_default()
+                        .push(combat_box.clone());
+                }
+                Studio2dAction::SaveCombatBoxesJson { rel_path } => {
+                    let saved = self.save_combat_boxes_json(rel_path.as_deref())?;
+                    saved_files.push(saved);
+                }
             }
         }
 
@@ -2622,6 +2760,10 @@ impl Studio2dSession {
             atmosphere_lut: self.atmosphere_lut.clone(),
             atmosphere_fog: self.atmosphere_fog,
             audio_mixer_buses: self.audio_mixer_buses.clone(),
+            combat_hitbox_count: self.combat_box_counts().0,
+            combat_hurtbox_count: self.combat_box_counts().1,
+            combat_guardbox_count: self.combat_box_counts().2,
+            sprite_socket_names: self.sprite_editor.doc.sockets.keys().cloned().collect(),
         })
     }
 }

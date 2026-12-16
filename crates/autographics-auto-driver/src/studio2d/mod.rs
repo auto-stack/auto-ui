@@ -1125,4 +1125,128 @@ pub fn on_ready(ctx str) str {
         assert!(!rep.workbench_captures.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio65_combat_hitbox_hurtbox_socket_editor() {
+        use agp::gameplay2d::{CombatBox2d, CombatBoxKind};
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio65_p11_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (rel, _) = write_test_atlas(&dir);
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "tile_px": 16,
+                "atlases": [{"id": "main", "path": rel, "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 16, 16], "solid": false}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut cells = Vec::new();
+        for y in 0..5 {
+            for x in 0..8 {
+                cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+            }
+        }
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "Studio 6.5 Combat",
+                "tilemap": "map.json",
+                "player": {"spawn": [2.5, 2.5], "atlas": "main", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::AddCombatBox {
+                        move_id: "slash_1".into(),
+                        combat_box: CombatBox2d {
+                            id: "hb_slash".into(),
+                            kind: CombatBoxKind::Hitbox,
+                            offset: [0.95, 0.0],
+                            size: [1.5, 1.3],
+                            start_frame: 1,
+                            end_frame: 4,
+                            damage: 25,
+                            knockback: 0.5,
+                            hitstop_sec: 0.06,
+                            posture_damage: 20.0,
+                        },
+                    },
+                    Studio2dAction::AddCombatBox {
+                        move_id: "body".into(),
+                        combat_box: CombatBox2d {
+                            id: "hu_body".into(),
+                            kind: CombatBoxKind::Hurtbox,
+                            offset: [0.0, -0.3],
+                            size: [0.8, 1.1],
+                            start_frame: 0,
+                            end_frame: 8,
+                            damage: 0,
+                            knockback: 0.0,
+                            hitstop_sec: 0.0,
+                            posture_damage: 0.0,
+                        },
+                    },
+                    Studio2dAction::AddCombatBox {
+                        move_id: "guard".into(),
+                        combat_box: CombatBox2d {
+                            id: "gb_shield".into(),
+                            kind: CombatBoxKind::Guardbox,
+                            offset: [0.45, -0.2],
+                            size: [0.6, 1.2],
+                            start_frame: 0,
+                            end_frame: 8,
+                            damage: 0,
+                            knockback: 0.0,
+                            hitstop_sec: 0.0,
+                            posture_damage: 0.0,
+                        },
+                    },
+                    Studio2dAction::SetSpriteSocket {
+                        name: "weapon_tip".into(),
+                        offset: [0.85, -0.3],
+                    },
+                    Studio2dAction::SaveCombatBoxesJson { rel_path: None },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio65_combat".into(),
+                        width: 1280,
+                        height: 720,
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep.combat_hitbox_count, 1);
+        assert_eq!(rep.combat_hurtbox_count, 1);
+        assert_eq!(rep.combat_guardbox_count, 1);
+        assert!(rep.sprite_socket_names.contains(&"weapon_tip".to_string()));
+        assert!(dir.join("combat_boxes.json").is_file());
+        assert!(!rep.workbench_captures.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

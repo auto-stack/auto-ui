@@ -1135,6 +1135,30 @@ impl Window2dSession {
             bgm_duck_gain: self.audio_engine.bgm_duck_gain() as f32,
             randomized_sfx_played: self.randomized_sfx_played,
             surface_sfx_played: self.surface_sfx_played,
+            hitstop_triggers: self.combat_time.hitstop_triggers,
+            active_time_scale: self.combat_time.time_scale,
+            combo_count: self.combat_ctrl.combo_count,
+            max_combo_count: self.combat_ctrl.max_combo_count,
+            parry_count: self.combat_ctrl.parry_count,
+            perfect_dodges: self.combat_ctrl.perfect_dodges,
+            crit_hits: self.crit_hits,
+            telegraphs_shown: self.telegraphs_shown,
+            afterimages_spawned: self.afterimages_spawned,
+            slash_arcs_spawned: self.slash_arcs_spawned,
+            active_statuses: self
+                .player_statuses
+                .iter()
+                .map(|s| format!("player:{:?}", s.kind))
+                .chain(self.enemies.iter().filter(|e| e.alive).flat_map(|e| {
+                    let id = e.doc.id.clone();
+                    e.statuses.iter().map(move |s| format!("{id}:{:?}", s.kind))
+                }))
+                .collect(),
+            staggered_enemies: self
+                .enemies
+                .iter()
+                .filter(|e| e.alive && e.ai_state == EnemyAiState::Staggered)
+                .count(),
         })
     }
 }

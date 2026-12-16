@@ -138,6 +138,33 @@ pub enum HostScriptCmd {
         duck_factor: f64,
         hold_sec: f32,
     },
+    CombatAction { move_id: String },
+    CombatGuard { guard_sec: f32, parry_sec: f32 },
+    CombatDash { dx: f32, dy: f32, iframe_sec: f32 },
+    CombatHitstop { sec: f32 },
+    CombatTimeScale { scale: f32, dur_sec: f32 },
+    CombatStatus {
+        target: String,
+        kind: StatusEffectKind,
+        stacks: u32,
+        dur_sec: f32,
+    },
+    CombatTelegraph {
+        id: String,
+        x: f32,
+        y: f32,
+        radius: f32,
+        dur_sec: f32,
+    },
+    CombatSlash {
+        x: f32,
+        y: f32,
+        radius: f32,
+        start_deg: f32,
+        end_deg: f32,
+        color: [f32; 4],
+    },
+    CombatEnemyStrike { enemy_id: String },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -1207,6 +1234,129 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                             hold_sec: h.max(0.1),
                         });
                     }
+                }
+            }
+            ["combat_action", move_id] => {
+                if !move_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::CombatAction {
+                        move_id: move_id.trim().to_string(),
+                    });
+                }
+            }
+            ["combat_guard", guard_sec] => {
+                if let Ok(gs) = guard_sec.trim().parse::<f32>() {
+                    if gs.is_finite() {
+                        let g = gs.clamp(0.05, 3.0);
+                        cmds.push(HostScriptCmd::CombatGuard {
+                            guard_sec: g,
+                            parry_sec: (g * 0.35).min(0.22),
+                        });
+                    }
+                }
+            }
+            ["combat_guard", guard_sec, parry_sec] => {
+                if let (Ok(gs), Ok(ps)) = (guard_sec.trim().parse::<f32>(), parry_sec.trim().parse::<f32>()) {
+                    if gs.is_finite() && ps.is_finite() {
+                        cmds.push(HostScriptCmd::CombatGuard {
+                            guard_sec: gs.clamp(0.05, 3.0),
+                            parry_sec: ps.clamp(0.02, 1.0),
+                        });
+                    }
+                }
+            }
+            ["combat_dash", dx, dy, iframe_sec] => {
+                if let (Ok(dx), Ok(dy), Ok(ifr)) = (
+                    dx.trim().parse::<f32>(),
+                    dy.trim().parse::<f32>(),
+                    iframe_sec.trim().parse::<f32>(),
+                ) {
+                    if dx.is_finite() && dy.is_finite() && ifr.is_finite() {
+                        cmds.push(HostScriptCmd::CombatDash {
+                            dx: dx.clamp(-6.0, 6.0),
+                            dy: dy.clamp(-6.0, 6.0),
+                            iframe_sec: ifr.clamp(0.05, 1.5),
+                        });
+                    }
+                }
+            }
+            ["combat_hitstop", sec] => {
+                if let Ok(s) = sec.trim().parse::<f32>() {
+                    if s.is_finite() {
+                        cmds.push(HostScriptCmd::CombatHitstop {
+                            sec: s.clamp(0.01, 0.5),
+                        });
+                    }
+                }
+            }
+            ["combat_timescale", scale, dur_sec] => {
+                if let (Ok(sc), Ok(d)) = (scale.trim().parse::<f32>(), dur_sec.trim().parse::<f32>()) {
+                    if sc.is_finite() && d.is_finite() {
+                        cmds.push(HostScriptCmd::CombatTimeScale {
+                            scale: sc.clamp(0.08, 1.0),
+                            dur_sec: d.clamp(0.05, 4.0),
+                        });
+                    }
+                }
+            }
+            ["combat_status", target, kind_s, stacks, dur_sec] => {
+                if let (Some(kind), Ok(st), Ok(d)) = (
+                    StatusEffectKind::from_name(kind_s),
+                    stacks.trim().parse::<u32>(),
+                    dur_sec.trim().parse::<f32>(),
+                ) {
+                    if !target.trim().is_empty() && d.is_finite() {
+                        cmds.push(HostScriptCmd::CombatStatus {
+                            target: target.trim().to_string(),
+                            kind,
+                            stacks: st.clamp(1, 20),
+                            dur_sec: d.clamp(0.1, 30.0),
+                        });
+                    }
+                }
+            }
+            ["combat_telegraph", id, x, y, radius, dur_sec] => {
+                if let (Ok(x), Ok(y), Ok(r), Ok(d)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    radius.trim().parse::<f32>(),
+                    dur_sec.trim().parse::<f32>(),
+                ) {
+                    if !id.trim().is_empty() && x.is_finite() && y.is_finite() && r.is_finite() && d.is_finite() {
+                        cmds.push(HostScriptCmd::CombatTelegraph {
+                            id: id.trim().to_string(),
+                            x,
+                            y,
+                            radius: r.clamp(0.25, 10.0),
+                            dur_sec: d.clamp(0.1, 5.0),
+                        });
+                    }
+                }
+            }
+            ["combat_slash", x, y, radius, start_deg, end_deg, col_hex] => {
+                if let (Ok(x), Ok(y), Ok(r), Ok(sdeg), Ok(edeg)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    radius.trim().parse::<f32>(),
+                    start_deg.trim().parse::<f32>(),
+                    end_deg.trim().parse::<f32>(),
+                ) {
+                    if x.is_finite() && y.is_finite() && r.is_finite() && sdeg.is_finite() && edeg.is_finite() {
+                        cmds.push(HostScriptCmd::CombatSlash {
+                            x,
+                            y,
+                            radius: r.clamp(0.25, 6.0),
+                            start_deg: sdeg,
+                            end_deg: edeg,
+                            color: parse_hex_color(col_hex),
+                        });
+                    }
+                }
+            }
+            ["combat_enemy_strike", enemy_id] => {
+                if !enemy_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::CombatEnemyStrike {
+                        enemy_id: enemy_id.trim().to_string(),
+                    });
                 }
             }
             _ => {}
@@ -2557,6 +2707,78 @@ impl Window2dSession {
                     hold_sec,
                 } => {
                     let _ = self.audio_engine.trigger_stinger(clip, *duck_factor, *hold_sec);
+                }
+                HostScriptCmd::CombatAction { move_id } => {
+                    self.trigger_combat_action(move_id);
+                }
+                HostScriptCmd::CombatGuard {
+                    guard_sec,
+                    parry_sec,
+                } => {
+                    self.combat_ctrl.start_guard(*guard_sec, *parry_sec);
+                }
+                HostScriptCmd::CombatDash {
+                    dx,
+                    dy,
+                    iframe_sec,
+                } => {
+                    self.perform_combat_dash(*dx, *dy, *iframe_sec);
+                }
+                HostScriptCmd::CombatHitstop { sec } => {
+                    self.combat_time.trigger_hitstop(*sec);
+                }
+                HostScriptCmd::CombatTimeScale { scale, dur_sec } => {
+                    self.combat_time.trigger_slowmo(*scale, *dur_sec);
+                }
+                HostScriptCmd::CombatStatus {
+                    target,
+                    kind,
+                    stacks,
+                    dur_sec,
+                } => {
+                    self.apply_combat_status(target, *kind, *stacks, *dur_sec);
+                }
+                HostScriptCmd::CombatTelegraph {
+                    id,
+                    x,
+                    y,
+                    radius,
+                    dur_sec,
+                } => {
+                    self.telegraphs.push(Telegraph2d {
+                        id: id.clone(),
+                        enemy_id: id.clone(),
+                        origin: [*x, *y],
+                        shape: TelegraphShape::Circle { radius: *radius },
+                        age: 0.0,
+                        duration: *dur_sec,
+                        damage: 14,
+                        executed: false,
+                    });
+                    self.telegraphs_shown += 1;
+                }
+                HostScriptCmd::CombatSlash {
+                    x,
+                    y,
+                    radius,
+                    start_deg,
+                    end_deg,
+                    color,
+                } => {
+                    self.slash_arcs.push(SlashArc2d {
+                        origin: [*x, *y],
+                        inner_radius: radius * 0.45,
+                        outer_radius: *radius,
+                        start_rad: start_deg.to_radians(),
+                        end_rad: end_deg.to_radians(),
+                        color: *color,
+                        age: 0.0,
+                        max_age: 0.26,
+                    });
+                    self.slash_arcs_spawned += 1;
+                }
+                HostScriptCmd::CombatEnemyStrike { enemy_id } => {
+                    self.resolve_enemy_strike(enemy_id);
                 }
             }
             self.node_script_commands_executed += 1;
