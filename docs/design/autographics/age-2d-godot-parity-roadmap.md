@@ -117,3 +117,29 @@
 | **W2D-13** | P1 | **`AnimationTree` 混合图、`Path2D` 样条与骨骼扩展** | `AnimationNodeStateMachine` / `BlendSpace1D` / `BlendSpace2D` / 骨骼掩码融合；`Path2D` / `Curve2D` / `PathFollow2D`；`Skeleton2D` GPU `Polygon2D` 蒙皮 + 关节角约束 + `CCDIK` / `LookAt` / `Jiggle`；`VisibleOnScreenNotifier2D` / `Enabler2D` / `RemoteTransform2D` |
 | **W2D-14** | P1 | **多区带洞 NavMesh、标准 ORCA 与实时音频 DSP 链** | 带洞多边形裁切与多区域焊接、`NavigationLink2D`、`NavigationObstacle2D`、标准 ORCA 半平面避障；真流式音频 DSP（`Reverb` / `Biquad LPF` / `EQ` / `Limiter`）、连续空间音轨逐帧追踪与总线路由 |
 | **W2D-15** | P1 | **Studio 3.0 实时交互视口、`TileSet` 物理/导航烘焙 & `.pck` 运行时 VFS** | `AssetSource` / `PckVfs` 统一虚拟文件系统（打通 `age-2d-window --pck` 单包直启）；`TileSetV2` 多边形物理/导航/遮挡自动烘焙与 `ScenesCollection` 笔刷；`age-2d-studio` Iced 内嵌实时拖拽视口与曲线编辑器 |
+
+---
+
+## 7. Phase 3 – Phase 9 完成交付台账（全部完成）
+
+| 阶段 / 波次 | 状态 | 核心交付 | `auto-ui` Plan | `age-examples` Plan / 门禁 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Phase 3 (`W2D-11..15`)** | 已完成 | `CharacterBody2D`/`Area2D`/真 `RichText` GPU 字体、`CanvasGroup`/`BackBufferCopy`/GPU 2D SDF/`MultiMesh`、`AnimationTree`/`Path2D`/`Skeleton2D` IK & 蒙皮、带洞 NavMesh/ORCA/DSP 音频链、`.pck` VFS & Studio 3.0 | `PLAN-236..240` | `PLAN-091..098` (`verify_w2d_11a..15.py`) |
+| **Phase 4–5 (`W2D-16..22`)** | 已完成 | AutoLang 脚本 2.0 双向宿主机协议、`UiTree2d` 自适应布局与焦点导航、`CanvasBatcher2d`/`ChunkStreamer2d`/`LayeredBgmMixer`、`Studio 4.0` 四窗格工作台 | `PLAN-241..247` | `PLAN-099..107` (`verify_w2d_16..22.py`) |
+| **Phase 6–7 (`W2D-23..25`)** | 已完成 | 畜牧/工坊/烹饪/集市/钓鱼/矿洞系统；《风栖桃源》全量零 Rust 纯 `.at` 迁移与 `age-2d-window --pck` 通用运行时验证 | `PLAN-248, 253, 254` | `PLAN-108..114` (`verify_w2d_23/25`, `verify_p7a..c.py`) |
+| **Phase 8** | 已完成 | Scripting 3.0（通用 KV/Scene 节点/射线/沙盒容错）、UI 2.0（Slider/CheckBox/LineEdit/Tab/Scroll/拖拽/Tooltip/Minimap/全局 Y-Sort）、`AGE Studio 5.0` Web+PCK 导出 | `PLAN-255` | `PLAN-115..117` (`verify_p8a..c.py`) |
+| **Phase 9** | 已完成 | Scripting 3.5（`node_vel`/`timer_start`/`area_spawn`/动态光/粒子/寻路/音频总线/`SignalBus2D->on_signal` 守卫）、横版 `CharacterBody2d` 对接、实时 EN/ZH `{tr.*}`、`AGE Studio 5.5`（脚本诊断/图层显隐/Prefab/热重载）与《云端尖塔》纯 `.at` 横版 Demo | `PLAN-256` | `PLAN-118..120` (`verify_p9a..c.py`) |
+
+---
+
+## 8. 下一阶段商业级 2D 与 RPG 生产力演进（Phase 10 ～ Phase 13）
+
+对标 Godot 4 `scene/2d/`、HD-2D 渲染标准及完整商业 RPG 研发闭环，规划以下四个阶段：
+
+| 阶段 | 状态 | 主题 | 核心架构增量与编辑器工具链 |
+| :--- | :--- | :--- | :--- |
+| **Phase 10** | **进行中** | **次世代 2D 氛围质感、水体 2.0、交互植被与动态音频 (`Studio 6.0`)** | 详见 [age-2d-phase10-atmosphere-water-foliage-audio-studio6-design.md](./age-2d-phase10-atmosphere-water-foliage-audio-studio6-design.md)：灯光树影斑驳/体积光束/闪烁/Z 范围过滤；水体岸边泡沫/焦散/深度渐染/实时互动涟漪；大气高度雾与 LUT 校色预设；`MultiMesh2d` 角色踩草压弯 + 视锥裁剪 + 逐株 Y-Sort + Studio 植被散布笔刷；`Parallax2D` `autoscroll`/`limit`/`foreground`/`fog_mix`；2.5D 遮挡半透明与斜投影；`SfxRandomizerPool`/材质脚步声/BGM 侧链闪避与节拍过渡；《风栖桃源》与《迷雾湖畔》纯 `.at` 验证（`PLAN-257`, `PLAN-121..123`） |
+| **Phase 11** | 待启动 | **高阶动作战斗、打击感与骨骼/判定框工作台** | 动画帧级 `Hitbox`/`Hurtbox`/`Guardbox`/i-frame/Cancel Window；顿帧（Hitstop）与全局 `TimeScale` 子弹时间；武器刀光 Ribbon、冲刺残影（Afterimage）、弹反（Parry）与连招输入缓冲（Combo Graph）；通用属性/词条/暴击护甲伤害管线；敌人行为树（BT/FSM）与预警提示（Telegraph）；Studio 判定框与骨骼/Socket 可视化编辑 |
+| **Phase 12** | 待启动 | **RPG 内容生产中台 & AI 辅助编辑工作台** | 可视化剧本对话图（条件/事件/镜头/立绘表情/配音/静态检查/AI 人设扩写与多语言润色）；DAG 多阶段任务流（子目标/分支/小地图追踪）；声明式技能时间轴资产；装备槽位/随机词条/套装/保底掉落表（联动 `PaperDollRig` 换装）；PBR-2D 分层法线/高度/粗糙/自发光素材辅助管线 |
+| **Phase 13** | 待启动 | **数值平衡与商业级全流程仿真工作台** | 成长/经济曲线编辑器；CSV/Excel/JSON 双向同步与 Schema 强校验；无头蒙特卡洛批量仿真器（千局自动战斗 TTK/胜率与 30 天经济通胀曲线告警）；全纯 `.at` 商业范例回归验收 |
+
