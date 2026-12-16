@@ -19,9 +19,9 @@
 
 | 工作 | 本仓负责 | 交给谁 |
 |---|---|---|
-| [B02 / UI-250](../../plans/250-m3-linux-av-window.md) | 工具接收 B05 转发的窗口选择，建立 AV 会话和 ui980，独立窗处理输入。RQ 分支交出会话、首帧与事件回送能力，不先打开本地窗 | B04 接 RQ 客户端，B05 核参数，B06 补中文与系统服务 |
-| [B03 / UI-251](../../plans/251-m3-a2r-linux-app-package.md) | 构建期生成受检业务、视图和所需服务，交叉链接整包并输出清单。动态 guest 独立对照 | B05 读取清单，B04 接同一包的 RQ 请求，D04 纳入镜像 |
-| [B04 / UI-252](../../plans/252-m3-unix-rqhost.md) | 两种客户端接到同一 Unix 传输与 RQHost，处理输入、断连、多实例和清退 | B07 复核公开入口，C02/C03 逐格验产品 |
+| [B02 / UI-250（已归档）](../../plans/archive/250-m3-linux-av-window.md) | 工具接收 B05 转发的窗口选择，建立 AV 会话和 ui980，独立窗处理输入。RQ 分支交出会话、首帧与事件回送能力，不先打开本地窗 | B04 接 RQ 客户端，B05 核参数，B06 补中文与系统服务 |
+| [B03 / UI-251（已归档）](../../plans/archive/251-m3-a2r-linux-app-package.md) | 构建期生成受检业务、视图和所需服务，交叉链接整包并输出清单。动态 guest 独立对照 | B05 读取清单，B04 接同一包的 RQ 请求，D04 纳入镜像 |
+| [B04 / UI-252（已归档）](../../plans/archive/252-m3-unix-rqhost.md) | Unix 传输、共享映射、客户端、独立 RQHost、生命周期（见 [rq-execution-input-and-host-services.md](../../specs/runtime/rq-execution-input-and-host-services.md) §7） | B07 复核公开入口，C02/C03 逐格验产品 |
 | B05 / AutoOS、AutoMan | 在对应仓实现 CLI 解析、转发、包选择、验证和桌面启动。工具参数通过受检运行请求传递，不从旧环境推断 | 接 B03 实包和 D01 安装机后正式验证 |
 
 B02 独占 `run_vm.rs`、工具特性、`ace_node_desktop.rs` 中窗口与 AV 接线。B03 独占 `rust_ui.rs` 与 `ace_a2r_guest.rs`。B04 独占 `desktop_protocol` 的连接、传输和宿主。B04 在 `client_entry.rs` 提供可被 B02 调用的客户端适配，约定会话代次、窗口身份、首帧、输入回送、停止和错误。B02 在调用端接入，B03 对接已生成的原生客户端。若 B03 对照需要同改 `ace_node_desktop.rs`，由 B02 先交回该文件，再由 B03 单独改 guest 部分，按采用版本复验。各自新增独立测试与规范文件，公共注册文件按同样方式串行。缺少依赖的阶段可以用局部测试验证约定，联调前必须换成真实实现。
