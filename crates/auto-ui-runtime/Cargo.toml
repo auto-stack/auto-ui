@@ -478,3 +478,7 @@ required-features = ["ace-bridge"]
 [[test]]
 name = "plan250_linux_av_window"
 required-features = ["ace-bridge"]
+
+[[test]]
+name = "linux_rq_clients"
+required-features = ["ace-bridge"]

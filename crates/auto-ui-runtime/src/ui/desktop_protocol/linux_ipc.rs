@@ -40,35 +40,51 @@ pub fn sanitize(name: &str) -> String {
 }
 
 #[cfg(unix)]
+fn validate_private_dir(path: &std::path::Path, uid: u32, label: &str) -> Result<std::fs::Metadata, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("stat {label} {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{label} {} is a symlink", path.display()));
+    }
+    if !meta.is_dir() {
+        return Err(format!("{label} {} is not a directory", path.display()));
+    }
+    if meta.uid() != uid {
+        return Err(format!(
+            "{label} {} owned by uid {} (current euid {uid})",
+            path.display(),
+            meta.uid()
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{label} {} is group/other accessible: {:o}",
+            path.display(),
+            meta.permissions().mode() & 0o777
+        ));
+    }
+    Ok(meta)
+}
+
+#[cfg(unix)]
 pub fn runtime_root() -> Result<PathBuf, String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| "XDG_RUNTIME_DIR is not set (no /tmp fallback by contract)".to_string())?;
     if dir.is_empty() {
         return Err("XDG_RUNTIME_DIR is empty".into());
     }
-    let root = PathBuf::from(dir).join("autoos-rq");
+    let uid = unsafe { libc::geteuid() };
+    let xdg_dir = PathBuf::from(&dir);
+    validate_private_dir(&xdg_dir, uid, "XDG_RUNTIME_DIR")?;
+    let root = xdg_dir.join("autoos-rq");
 
     match std::fs::symlink_metadata(&root) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!("runtime root {} is a symlink", root.display()));
-            }
-            if !meta.is_dir() {
-                return Err(format!("runtime root {} is not a directory", root.display()));
-            }
-            let uid = unsafe { libc::geteuid() };
-            if meta.uid() != uid {
-                return Err(format!(
-                    "runtime root {} owned by uid {} (current euid {uid})",
-                    root.display(),
-                    meta.uid()
-                ));
-            }
-            if meta.mode() & 0o077 != 0 {
-                return Err(format!("runtime root {} is group/other accessible: {:o}", root.display(), meta.mode() & 0o777));
-            }
+        Ok(_) => {
+            validate_private_dir(&root, uid, "runtime root")?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut b = std::fs::DirBuilder::new();
@@ -178,13 +194,37 @@ fn pid_alive(pid: i32) -> bool {
 /// 配置为 0600 的打开选项（create 用）。
 #[cfg(unix)]
 pub fn open_private(path: &PathBuf, create: bool) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    if !create {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing symlink segment {}", path.display()),
+            ));
+        }
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid || (meta.permissions().mode() & 0o077 != 0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "segment {} has unsafe uid/mode (uid={}, mode={:o})",
+                    path.display(),
+                    meta.uid(),
+                    meta.permissions().mode() & 0o777
+                ),
+            ));
+        }
+    }
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true);
     if create {
         o.create(true).truncate(true).mode(0o600);
     }
     let f = o.open(path)?;
+    if create {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(f)
 }
 
@@ -228,5 +268,44 @@ mod tests {
         assert!(a.starts_with("autodesk-shm-1-a_b_"));
         assert_ne!(a, b, "distinct names must not fold to one path");
         assert!(a.len() <= 90);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_root_rejects_missing_empty_symlink_and_wide_mode() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        static XDG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = XDG_LOCK.lock().unwrap();
+        let prev = std::env::var_os("XDG_RUNTIME_DIR");
+
+        std::env::remove_var("XDG_RUNTIME_DIR");
+        assert!(runtime_root().unwrap_err().contains("XDG_RUNTIME_DIR"));
+
+        std::env::set_var("XDG_RUNTIME_DIR", "");
+        assert!(runtime_root().unwrap_err().contains("empty"));
+
+        let base = tempfile::tempdir().unwrap();
+        let wide = base.path().join("wide");
+        std::fs::create_dir(&wide).unwrap();
+        std::fs::set_permissions(&wide, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &wide);
+        assert!(runtime_root().unwrap_err().contains("group/other accessible"));
+
+        let link = base.path().join("link");
+        symlink(&wide, &link).unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &link);
+        assert!(runtime_root().unwrap_err().contains("symlink"));
+
+        let ok_dir = base.path().join("ok");
+        std::fs::create_dir(&ok_dir).unwrap();
+        std::fs::set_permissions(&ok_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &ok_dir);
+        let rq_root = runtime_root().expect("0700 XDG_RUNTIME_DIR succeeds");
+        assert!(rq_root.ends_with("autoos-rq"));
+
+        match prev {
+            Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
     }
 }
