@@ -2246,3 +2246,252 @@ pub fn on_sig_cmd(ctx str) str {
         assert_eq!(r2.stretch_render_rect, [0.0, 0.0, 800.0, 480.0]);
         let _ = fs::remove_dir_all(&dir);
     }
+
+#[test]
+fn test_w2d25_multi_zone_cozy_rpg_pure_auto_scripts() {
+    let dir = std::env::temp_dir().join(format!("age_w2d25_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let mut rgba = vec![50u8; 64 * 32 * 4];
+    for y in 0..32u32 {
+        for x in 32..64u32 {
+            let i = ((y * 64 + x) * 4) as usize;
+            rgba[i] = 200;
+            rgba[i + 1] = 160;
+            rgba[i + 2] = 60;
+            rgba[i + 3] = 255;
+        }
+    }
+    let png = agp::assets::encode_png_rgba(64, 32, &rgba).unwrap();
+    fs::write(dir.join("atlas.png"), &png).unwrap();
+
+    let mut pf_rgba = vec![235u8; 704 * 64 * 4];
+    for px in pf_rgba.chunks_exact_mut(4) {
+        px[0] = 235;
+        px[1] = 210;
+        px[2] = 140;
+        px[3] = 255;
+    }
+    fs::write(
+        dir.join("pasture_festival.png"),
+        agp::assets::encode_png_rgba(704, 64, &pf_rgba).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "main", "path": "atlas.png", "width": 64, "height": 32}],
+            "tiles": [
+                {"id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 32, 32]},
+                {"id": 2, "name": "gold_floor", "atlas": "main", "rect": [32, 0, 32, 32]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("farm.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": [
+                {"x": 1, "y": 1, "tile_id": 1},
+                {"x": 2, "y": 1, "tile_id": 1},
+                {"x": 3, "y": 1, "tile_id": 1}
+            ]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("pasture.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": [
+                {"x": 1, "y": 1, "tile_id": 2},
+                {"x": 2, "y": 1, "tile_id": 1}
+            ]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("scripts/cozy.at"),
+        r#"pub fn on_ready(ctx str) str {
+    return "ui_set_text|hud_lbl|Farm Ready;set_bgm|farm|0.0"
+}
+
+pub fn on_interact(ctx str) str {
+    return "set_tile|0|2|1|2;add_gold|40;set_banner|Harvested"
+}
+
+pub fn on_ui_action(ctx str) str {
+    if ctx.contains("event=ui_action:go_pasture") {
+        return "warp_zone|bamboo_pasture|2.0|1.5;animal_feed_pet|all;sleep_day;animal_collect|all;artisan_load|all;artisan_advance|5.0;artisan_collect|all;set_banner|RanchDone"
+    }
+    if ctx.contains("event=ui_action:cook_and_fair") {
+        return "cook_dish|bamboo_tea_cake;set_dusk|1;set_bgm|festival|0.0;fair_fill_best;fair_judge|moon_festival;save_slot|s1;load_slot|s1;warp_zone|farm|2.0|1.5;set_banner|FairWon"
+    }
+    return ""
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "w2d25_pure_auto_cozy",
+            "tilemap": "farm.json",
+            "initial_map": "farm",
+            "viewport": [640, 360],
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 4.5},
+            "player": {"atlas": "main", "rect": [0, 0, 32, 32], "spawn": [2.0, 1.5], "size": [0.7, 0.9], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "extra_atlases": {"pasture_festival": "pasture_festival.png"},
+            "zones": {
+                "farm": {"tilemap": "farm.json", "spawn": [2.0, 1.5], "bgm_layer": "farm"},
+                "bamboo_pasture": {
+                    "tilemap": "pasture.json",
+                    "spawn": [2.0, 1.5],
+                    "bgm_layer": "pasture",
+                    "props": [{
+                        "id": "press_prop",
+                        "atlas": "pasture_festival",
+                        "rect": [384, 0, 64, 64],
+                        "world_pos": [3.5, 1.5],
+                        "size": [1.0, 1.0],
+                        "foot_y": 2.0
+                    }]
+                }
+            },
+            "layered_bgm": [
+                {"name": "farm", "sound_key": "bgm_f", "initial_weight": 1.0},
+                {"name": "pasture", "sound_key": "bgm_p", "initial_weight": 0.0},
+                {"name": "festival", "sound_key": "bgm_m", "initial_weight": 0.0}
+            ],
+            "items": [
+                {"id": "fresh_milk", "name": "Milk", "max_stack": 99, "sell_price": 120, "edible": true, "tool_kind": null},
+                {"id": "artisan_cheese", "name": "Cheese", "max_stack": 99, "sell_price": 240, "edible": true, "tool_kind": null},
+                {"id": "tea_leaf", "name": "Tea Leaf", "max_stack": 99, "sell_price": 50, "edible": false, "tool_kind": null},
+                {"id": "bamboo_tea_cake", "name": "Tea Cake", "max_stack": 99, "sell_price": 220, "edible": true, "tool_kind": null},
+                {"id": "golden_pumpkin", "name": "Pumpkin", "max_stack": 99, "sell_price": 200, "edible": false, "tool_kind": null},
+                {"id": "river_carp", "name": "Carp", "max_stack": 99, "sell_price": 190, "edible": false, "tool_kind": null},
+                {"id": "spirit_crystal", "name": "Crystal", "max_stack": 99, "sell_price": 250, "edible": false, "tool_kind": null}
+            ],
+            "item_categories": {
+                "fresh_milk": "animal_product",
+                "artisan_cheese": "artisan",
+                "bamboo_tea_cake": "cooking",
+                "golden_pumpkin": "crop",
+                "river_carp": "fish",
+                "spirit_crystal": "mineral"
+            },
+            "initial_inventory": [
+                {"item_id": "tea_leaf", "count": 2, "quality": "gold"},
+                {"item_id": "golden_pumpkin", "count": 2, "quality": "gold"},
+                {"item_id": "river_carp", "count": 2, "quality": "gold"},
+                {"item_id": "spirit_crystal", "count": 2, "quality": "iridium"}
+            ],
+            "animal_defs": [{
+                "id": "dairy_cow",
+                "name": "Dairy Cow",
+                "species": "cow",
+                "produce_item": "fresh_milk",
+                "deluxe_produce_item": "fresh_milk",
+                "produce_interval_days": 1,
+                "buy_price": 500
+            }],
+            "livestock": [{
+                "id": "cow_1",
+                "def_id": "dairy_cow",
+                "name": "Bella",
+                "zone": "bamboo_pasture",
+                "pos": [2.5, 1.5]
+            }],
+            "artisan_stations": [{
+                "id": "cheese_press",
+                "label": "Cheese Press",
+                "zone": "bamboo_pasture",
+                "pos": [3.5, 1.5],
+                "input_item": "fresh_milk",
+                "output_item": "artisan_cheese",
+                "process_hours": 4.0
+            }],
+            "cooking_recipes": [{
+                "id": "bamboo_tea_cake",
+                "name": "Bamboo Tea Cake",
+                "ingredients": [{"item_id": "tea_leaf", "count": 1}],
+                "output_item": "bamboo_tea_cake",
+                "stamina_restore": 25,
+                "hp_restore": 10,
+                "buff": ["speed_boost", 0.30, 120.0]
+            }],
+            "festivals": [{
+                "id": "moon_festival",
+                "name": "Moon Festival",
+                "season": "autumn",
+                "day": 16,
+                "zone": "moon_festival",
+                "description": "Autumn Fair",
+                "grand_prize_gold": 1000
+            }],
+            "ui_tree": {
+                "root": {
+                    "id": "hud_lbl",
+                    "kind": { "type": "label", "text": "Init" }
+                }
+            },
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "CozyCtrl",
+                    "script": "scripts/cozy.at",
+                    "on_ready": "on_ready",
+                    "on_interact": "on_interact",
+                    "on_ui_action": "on_ui_action"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::TriggerNodeInteract { arg: None },
+                Game2dAction::DispatchUiAction { action: "go_pasture".into() },
+                Game2dAction::Capture { label: "pasture".into() },
+                Game2dAction::DispatchUiAction { action: "cook_and_fair".into() },
+                Game2dAction::Capture { label: "farm_after".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert_eq!(rep.zone_count, 2);
+    assert_eq!(rep.visited_zones, vec!["bamboo_pasture".to_string(), "farm".to_string()]);
+    assert_eq!(rep.current_map, "farm");
+    assert_eq!(session.map.get_tile(0, 2, 1).map(|c| c.tile_id), Some(2));
+    assert_eq!(rep.livestock_collected, 1);
+    assert_eq!(rep.artisan_collected, 1);
+    assert_eq!(rep.cooked_dishes_count, 1);
+    assert!(rep.active_buff_speed_mult >= 1.25);
+    assert!(rep.last_fair_score >= 90, "score={}", rep.last_fair_score);
+    assert_eq!(rep.last_fair_rank, "First");
+    assert_eq!(rep.gold, 1040);
+    assert!(rep.save_verified);
+    assert!(rep.bgm_layer_weights["festival"] >= 0.99);
+    assert_ne!(rep.captures[0].sha256, rep.captures[1].sha256);
+    let _ = fs::remove_dir_all(&dir);
+}

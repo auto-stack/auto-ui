@@ -724,37 +724,13 @@ impl Window2dSession {
                     self.script_call_results.insert(func.clone(), res);
                 }
                 Game2dAction::UiFocusMove { dir } => {
-                    let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
-                    if let Some(tree) = self.ui_tree.as_mut() {
-                        let layout = tree.compute_layout(vp);
-                        tree.move_focus(&layout, *dir);
-                    }
+                    self.ui_focus_move(*dir);
                 }
                 Game2dAction::UiConfirm => {
-                    let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
-                    let triggered = if let Some(tree) = self.ui_tree.as_mut() {
-                        let layout = tree.compute_layout(vp);
-                        tree.confirm_focused(&layout)
-                    } else {
-                        None
-                    };
-                    if let Some(act) = triggered {
-                        self.ui_actions_triggered.push(act.clone());
-                        self.dispatch_node_scripts("ui_action", &act, 0)?;
-                    }
+                    let _ = self.ui_confirm()?;
                 }
                 Game2dAction::UiClick { px } => {
-                    let vp = [self.viewport[0].max(1) as f32, self.viewport[1].max(1) as f32];
-                    let triggered = if let Some(tree) = self.ui_tree.as_mut() {
-                        let layout = tree.compute_layout(vp);
-                        tree.click_at(&layout, *px)
-                    } else {
-                        None
-                    };
-                    if let Some(act) = triggered {
-                        self.ui_actions_triggered.push(act.clone());
-                        self.dispatch_node_scripts("ui_action", &act, 0)?;
-                    }
+                    let _ = self.ui_click(*px)?;
                 }
                 Game2dAction::UiSetText { id, text } => {
                     if let Some(tree) = self.ui_tree.as_mut() {
@@ -816,6 +792,15 @@ impl Window2dSession {
                     let (_, stats) = batcher.flush_sorted(None);
                     self.last_batch_stats = stats;
                     self.benchmark_stats_locked = true;
+                }
+                Game2dAction::DispatchUiAction { action } => {
+                    self.dispatch_ui_action(action)?;
+                }
+                Game2dAction::TriggerNodeInteract { arg } => {
+                    self.trigger_node_interact(arg.as_deref().unwrap_or("e"))?;
+                }
+                Game2dAction::WarpZone { zone, spawn } => {
+                    self.switch_zone(zone, *spawn)?;
                 }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
@@ -1041,6 +1026,25 @@ impl Window2dSession {
                 .as_ref()
                 .map_or(0, |cs| cs.active_chunks().len()),
             bgm_layer_weights: self.audio_engine.layered_bgm.weights(),
+            zone_count: if self.zone_maps.is_empty() {
+                1
+            } else {
+                self.zone_maps.len() + 1
+            },
+            visited_zones: self.visited_zones.iter().cloned().collect(),
+            season: self.season.clone(),
+            day: self.day,
+            stamina: self.stamina,
+            is_dusk: self.is_dusk,
+            livestock_count: self.livestock.animals.len(),
+            livestock_collected: self.livestock_collected,
+            artisan_station_count: self.artisan_workshop.stations.len(),
+            artisan_collected: self.artisan_collected,
+            cooked_dishes_count: self.cooked_dishes_count,
+            active_buff_speed_mult: self.buff_tracker.speed_multiplier(),
+            last_fair_score: self.last_fair_score,
+            last_fair_rank: self.last_fair_rank.clone(),
+            festival_star_tokens: self.festival_book.star_tokens,
         })
     }
 }

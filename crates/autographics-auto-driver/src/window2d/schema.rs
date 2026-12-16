@@ -206,7 +206,55 @@ pub struct NodeScript2dBinding {
     #[serde(default)]
     pub on_ui_action: Option<String>,
     #[serde(default)]
+    pub on_interact: Option<String>,
+    #[serde(default)]
     pub exports: BTreeMap<String, f32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone2dDoc {
+    pub tilemap: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub spawn: Option<[f32; 2]>,
+    #[serde(default)]
+    pub props: Vec<PropDoc>,
+    #[serde(default)]
+    pub lights: Vec<PointLight2d>,
+    #[serde(default)]
+    pub ambient: Option<[f32; 3]>,
+    #[serde(default)]
+    pub clear_color: Option<[f64; 4]>,
+    #[serde(default)]
+    pub bgm_layer: Option<String>,
+    #[serde(default)]
+    pub camera_bounds: Option<[f32; 4]>,
+    #[serde(default)]
+    pub camera_zoom: Option<f32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LivestockInitDoc {
+    pub id: String,
+    pub def_id: String,
+    pub name: String,
+    pub zone: String,
+    pub pos: [f32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtisanStationDoc {
+    pub id: String,
+    pub label: String,
+    pub zone: String,
+    pub pos: [f32; 2],
+    pub input_item: String,
+    pub output_item: String,
+    pub process_hours: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -378,6 +426,28 @@ pub struct Game2dProjectDoc {
     pub chunk_stream: Option<ChunkStreamConfig>,
     #[serde(default)]
     pub layered_bgm: Vec<BgmLayerSpec>,
+    #[serde(default)]
+    pub extra_atlases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub zones: BTreeMap<String, Zone2dDoc>,
+    #[serde(default)]
+    pub animal_defs: Vec<AnimalDef>,
+    #[serde(default)]
+    pub livestock: Vec<LivestockInitDoc>,
+    #[serde(default)]
+    pub artisan_stations: Vec<ArtisanStationDoc>,
+    #[serde(default)]
+    pub cooking_recipes: Vec<CookingRecipe>,
+    #[serde(default)]
+    pub festivals: Vec<FestivalDef>,
+    #[serde(default)]
+    pub item_categories: BTreeMap<String, FairCategory>,
+    #[serde(default)]
+    pub initial_stamina: Option<f32>,
+    #[serde(default)]
+    pub initial_season: Option<String>,
+    #[serde(default)]
+    pub initial_day: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -736,6 +806,18 @@ pub enum Game2dAction {
         sprite_count: usize,
         atlas_count: usize,
     },
+    DispatchUiAction {
+        action: String,
+    },
+    TriggerNodeInteract {
+        #[serde(default)]
+        arg: Option<String>,
+    },
+    WarpZone {
+        zone: String,
+        #[serde(default)]
+        spawn: Option<[f32; 2]>,
+    },
     Capture {
         label: String,
     },
@@ -876,4 +958,34 @@ pub struct Game2dReport {
     pub active_streamed_chunks: usize,
     #[serde(default)]
     pub bgm_layer_weights: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub zone_count: usize,
+    #[serde(default)]
+    pub visited_zones: Vec<String>,
+    #[serde(default)]
+    pub season: String,
+    #[serde(default)]
+    pub day: u32,
+    #[serde(default)]
+    pub stamina: f32,
+    #[serde(default)]
+    pub is_dusk: bool,
+    #[serde(default)]
+    pub livestock_count: usize,
+    #[serde(default)]
+    pub livestock_collected: usize,
+    #[serde(default)]
+    pub artisan_station_count: usize,
+    #[serde(default)]
+    pub artisan_collected: usize,
+    #[serde(default)]
+    pub cooked_dishes_count: usize,
+    #[serde(default)]
+    pub active_buff_speed_mult: f32,
+    #[serde(default)]
+    pub last_fair_score: u32,
+    #[serde(default)]
+    pub last_fair_rank: String,
+    #[serde(default)]
+    pub festival_star_tokens: u32,
 }
