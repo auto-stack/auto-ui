@@ -10,7 +10,7 @@ use agp::renderer::{GpuDevice, WindowTarget};
 use autographics_auto_driver::window2d::{Game2dAction, Window2dSession};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -151,11 +151,35 @@ impl ApplicationHandler for Window2dApp {
                 self.cursor_pos = [position.x as f32, position.y as f32];
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
             } => {
-                let _ = self.session.ui_click(self.cursor_pos);
+                if state == ElementState::Pressed {
+                    let _ = self.session.ui_click(self.cursor_pos);
+                }
+                if self.session.fishing.phase != agp::gameplay2d::FishingPhase::Idle {
+                    self.session.fishing_hold_reel = state == ElementState::Pressed;
+                    if state == ElementState::Pressed
+                        && self.session.fishing.phase == agp::gameplay2d::FishingPhase::BiteAlert
+                    {
+                        self.session.fishing.hook_bite();
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if dy.abs() > 0.01 {
+                    let next = if dy > 0.0 {
+                        (self.session.hotbar_slot + 8) % 9
+                    } else {
+                        (self.session.hotbar_slot + 1) % 9
+                    };
+                    self.session.select_hotbar(next);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -168,6 +192,16 @@ impl ApplicationHandler for Window2dApp {
                                     return;
                                 }
                                 let _ = self.session.dispatch_ui_action("key_esc");
+                            } else if code == KeyCode::Space
+                                && self.session.fishing.phase
+                                    != agp::gameplay2d::FishingPhase::Idle
+                            {
+                                self.session.fishing_hold_reel = true;
+                                if self.session.fishing.phase
+                                    == agp::gameplay2d::FishingPhase::BiteAlert
+                                {
+                                    self.session.fishing.hook_bite();
+                                }
                             } else if code == KeyCode::KeyE || code == KeyCode::Space {
                                 if self.session.has_auto_scripts() {
                                     let _ = self.session.trigger_script_interact(None);
@@ -184,6 +218,12 @@ impl ApplicationHandler for Window2dApp {
                                 KeyCode::KeyF => Some("key_f"),
                                 KeyCode::KeyN => Some("key_n"),
                                 KeyCode::KeyT => Some("key_t"),
+                                KeyCode::KeyG => Some("key_fish"),
+                                KeyCode::KeyX => Some("key_attack"),
+                                KeyCode::KeyL => Some("key_descend"),
+                                KeyCode::KeyQ => Some("key_quests"),
+                                KeyCode::KeyP => Some("key_shop"),
+                                KeyCode::KeyB | KeyCode::KeyI => Some("key_bag"),
                                 KeyCode::Digit1 => Some("key_1"),
                                 KeyCode::Digit2 => Some("key_2"),
                                 KeyCode::Digit3 => Some("key_3"),
@@ -191,6 +231,8 @@ impl ApplicationHandler for Window2dApp {
                                 KeyCode::Digit5 => Some("key_5"),
                                 KeyCode::Digit6 => Some("key_6"),
                                 KeyCode::Digit7 => Some("key_7"),
+                                KeyCode::Digit8 => Some("key_8"),
+                                KeyCode::Digit9 => Some("key_9"),
                                 _ => None,
                             } {
                                 let _ = self.session.dispatch_ui_action(act);
@@ -198,6 +240,9 @@ impl ApplicationHandler for Window2dApp {
                             self.session.input_state.set_key(&key_name, true);
                         }
                         ElementState::Released => {
+                            if code == KeyCode::Space {
+                                self.session.fishing_hold_reel = false;
+                            }
                             self.session.input_state.set_key(&key_name, false);
                         }
                     }
@@ -256,13 +301,14 @@ fn main() {
         }
     };
     if args.window {
-        let session = if let Some(pck) = &args.pck {
+        let mut session = if let Some(pck) = &args.pck {
             Window2dSession::load_pck(pck).expect("load game2d pck")
         } else if let Some(proj) = &args.project {
             Window2dSession::load(proj).expect("load game2d project")
         } else {
             unreachable!();
         };
+        session.enable_hardware_audio();
         let event_loop = EventLoop::new().expect("EventLoop");
         let mut app = Window2dApp {
             session,

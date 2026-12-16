@@ -16,11 +16,11 @@ pub(super) use agp::gameplay2d::{
     check_warp, layout_rich_text, load_verified, parse_bbcode, save_atomic, AStarGrid2d,
     AnimalDef, ArtisanStation, ArtisanWorkshop, BuffTracker2d, Container, CookingBook,
     CookingRecipe, CraftRecipe, CraftingBook, DialogueEffect, DialogueSession, DialogueTree,
-    FairCategory, FairDisplaySlot, FestivalBook, FestivalDef, I18nTable, ItemDef,
-    ItemQuality, ItemRegistry, ItemStack, LivestockBook, MachineInstance, NavPolygon2d,
-    NavigationLink2D, NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent,
-    RichTextLabelState, RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, UiTree2d, WarpPortal,
-    WorldClock,
+    FairCategory, FairDisplaySlot, FestivalBook, FestivalDef, FishingMiniGame, FishingPhase,
+    FriendshipBook, I18nTable, ItemDef, ItemQuality, ItemRegistry, ItemStack, LivestockBook,
+    MachineInstance, NavPolygon2d, NavigationLink2D, NavigationMap2d, NavigationObstacle2D,
+    NavigationRegion2d, NpcAgent, QuestEntry, QuestLog, RichTextLabelState, RichTextLayoutOutput,
+    RvoCrowd2d, SaveV2Payload, Season, UiSpriteDraw, UiTree2d, WarpPortal, Weather, WorldClock,
 };
 pub(super) use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
@@ -108,6 +108,45 @@ pub(super) struct DropRuntime {
     pub(super) world_pos: [f32; 2],
     pub(super) size: [f32; 2],
     pub(super) elev: ElevationState,
+}
+
+#[derive(Clone, Debug)]
+pub struct FarmPlotRuntime {
+    pub zone: String,
+    pub tx: i32,
+    pub ty: i32,
+    pub tilled: bool,
+    pub watered: bool,
+    pub crop_id: Option<String>,
+    pub stage: usize,
+    pub days_in_stage: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct FloatingText2d {
+    pub pos: [f32; 2],
+    pub text: String,
+    pub color: [f32; 4],
+    pub age: f32,
+    pub max_age: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Enemy2dRuntime {
+    pub doc: Enemy2dDoc,
+    pub pos: [f32; 2],
+    pub hp: i32,
+    pub hit_flash: f32,
+    pub alive: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LootDrop2d {
+    pub pos: [f32; 2],
+    pub item_id: String,
+    pub gold: u64,
+    pub atlas: String,
+    pub rect: [u32; 4],
 }
 
 pub struct Window2dSession {
@@ -285,6 +324,37 @@ pub struct Window2dSession {
     pub last_fair_score: u32,
     pub last_fair_rank: String,
     pub save_slots_mem: BTreeMap<String, String>,
+    pub sound_assets: BTreeMap<String, String>,
+    pub sounds_loaded: usize,
+    pub item_icons: BTreeMap<String, ItemIconDoc>,
+    pub crop_defs: BTreeMap<String, CropDefDoc>,
+    pub farm_plots: Vec<FarmPlotRuntime>,
+    pub farm_harvested_count: usize,
+    pub hotbar_slot: usize,
+    pub floating_texts: Vec<FloatingText2d>,
+    pub floating_texts_spawned: usize,
+    pub facing_dir: FacingDir,
+    pub clock_accum_sec: f32,
+    pub fade_alpha: f32,
+    pub fade_dir: f32,
+    pub pending_fade_warp: Option<(String, Option<[f32; 2]>)>,
+    pub save_dir: Option<PathBuf>,
+    pub disk_save_path: Option<String>,
+    pub friendship_book: FriendshipBook,
+    pub quest_log: QuestLog,
+    pub shop_catalog: BTreeMap<String, ShopItemDoc>,
+    pub npc_portraits: BTreeMap<String, (String, [u32; 4])>,
+    pub quests_claimed: usize,
+    pub shop_transactions: usize,
+    pub dialogue_lines_shown: usize,
+    pub fishing: FishingMiniGame,
+    pub fishing_hold_reel: bool,
+    pub fish_caught_count: usize,
+    pub enemies: Vec<Enemy2dRuntime>,
+    pub loot_drops: Vec<LootDrop2d>,
+    pub enemies_defeated: usize,
+    pub loot_collected_count: usize,
+    pub mine_floor: u32,
 }
 
 impl Window2dSession {
@@ -608,6 +678,16 @@ impl Window2dSession {
             let grid_max = [max_cx.max(min_cx + 1), max_cy.max(min_cy + 1)];
             let grid = AStarGrid2d::from_tilemap_v2(&map, grid_min, grid_max, false);
             nav_grids.insert(current_map.clone(), grid);
+            for (z_id, z_map) in &zone_maps {
+                let ([zmin_x, zmin_y], [zmax_x, zmax_y]) = find_occupied_bounds(z_map);
+                let zgrid = AStarGrid2d::from_tilemap_v2(
+                    z_map,
+                    [zmin_x.min(0), zmin_y.min(0)],
+                    [zmax_x.max(zmin_x + 1), zmax_y.max(zmin_y + 1)],
+                    false,
+                );
+                nav_grids.insert(z_id.clone(), zgrid);
+            }
         }
         let mut item_registry = ItemRegistry::new();
         for def in doc.items {
@@ -715,6 +795,16 @@ impl Window2dSession {
             None => nav_map.as_ref().and_then(|m| m.first_region().cloned()),
         };
         let mut audio_engine = AudioEngine::new_mock(44100);
+        let mut sounds_loaded = 0usize;
+        for (skey, srel) in &doc.sound_assets {
+            if is_safe_relative(srel) {
+                if let Ok(raw) = source.read_bytes(srel) {
+                    if audio_engine.load_bytes(skey, raw).is_ok() {
+                        sounds_loaded += 1;
+                    }
+                }
+            }
+        }
         for spec in &doc.layered_bgm {
             audio_engine
                 .layered_bgm
@@ -796,9 +886,92 @@ impl Window2dSession {
         }
         let mut visited_zones = BTreeSet::new();
         visited_zones.insert(current_map.clone());
+        let season_enum = doc
+            .initial_season
+            .as_deref()
+            .and_then(|s| match s.to_ascii_lowercase().as_str() {
+                "spring" => Some(Season::Spring),
+                "summer" => Some(Season::Summer),
+                "autumn" | "fall" => Some(Season::Autumn),
+                "winter" => Some(Season::Winter),
+                _ => None,
+            })
+            .unwrap_or(clock.season);
+        let mut clock = clock;
+        clock.season = season_enum;
+        if let Some(d) = doc.initial_day {
+            clock.day = d.max(1);
+        }
         let max_stamina = doc.initial_stamina.unwrap_or(100.0).max(1.0);
-        let season = doc.initial_season.unwrap_or_else(|| "Autumn".to_string());
-        let day = doc.initial_day.unwrap_or(1).max(1);
+        let season = clock.season.label().to_string();
+        let day = clock.day;
+        let crop_defs_map: BTreeMap<String, CropDefDoc> = doc
+            .crop_defs
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        let farm_plots: Vec<FarmPlotRuntime> = doc
+            .initial_plots
+            .into_iter()
+            .map(|p| FarmPlotRuntime {
+                zone: p.zone,
+                tx: p.tx,
+                ty: p.ty,
+                tilled: true,
+                watered: p.watered,
+                crop_id: p.crop_id,
+                stage: p.stage,
+                days_in_stage: 0,
+            })
+            .collect();
+        let save_dir = doc.save_dir.as_deref().and_then(|rel| {
+            if is_safe_relative(rel) {
+                if source.root_path().is_some() {
+                    Some(project_dir.join(rel))
+                } else {
+                    Some(PathBuf::from(rel))
+                }
+            } else {
+                None
+            }
+        });
+        let mut friendship_book = FriendshipBook::default();
+        let mut npc_portraits = BTreeMap::new();
+        for nf in doc.npc_friendships {
+            let loved_refs: Vec<&str> = nf.loved.iter().map(String::as_str).collect();
+            let liked_refs: Vec<&str> = nf.liked.iter().map(String::as_str).collect();
+            let dis_refs: Vec<&str> = nf.disliked.iter().map(String::as_str).collect();
+            friendship_book.register_npc(
+                nf.npc_id.clone(),
+                nf.display_name,
+                &loved_refs,
+                &liked_refs,
+                &dis_refs,
+            );
+            if let (Some(pa), Some(pr)) = (nf.portrait_atlas, nf.portrait_rect) {
+                npc_portraits.insert(nf.npc_id, (pa, pr));
+            }
+        }
+        let mut quest_log = QuestLog::default();
+        for q in doc.quests {
+            quest_log.add(q);
+        }
+        let shop_catalog: BTreeMap<String, ShopItemDoc> = doc
+            .shop_catalog
+            .into_iter()
+            .map(|s| (s.item_id.clone(), s))
+            .collect();
+        let enemies: Vec<Enemy2dRuntime> = doc
+            .enemies
+            .into_iter()
+            .map(|ed| Enemy2dRuntime {
+                pos: ed.pos,
+                hp: ed.max_hp.max(1),
+                hit_flash: 0.0,
+                alive: true,
+                doc: ed,
+            })
+            .collect();
         let auto_script = match &doc.auto_scripts {
             Some(cfg) => Some(AutoScript2dHost::compile_from_source(source.as_ref(), cfg)?),
             None => None,
@@ -1041,7 +1214,39 @@ impl Window2dSession {
             last_fair_score: 0,
             last_fair_rank: "None".to_string(),
             save_slots_mem: BTreeMap::new(),
+            sound_assets: doc.sound_assets,
+            sounds_loaded,
+            item_icons: doc.item_icons,
+            crop_defs: crop_defs_map,
+            farm_plots,
+            farm_harvested_count: 0,
+            hotbar_slot: 0,
+            floating_texts: Vec::new(),
+            floating_texts_spawned: 0,
+            facing_dir: FacingDir::South,
+            clock_accum_sec: 0.0,
+            fade_alpha: 0.0,
+            fade_dir: 0.0,
+            pending_fade_warp: None,
+            save_dir,
+            disk_save_path: None,
+            friendship_book,
+            quest_log,
+            shop_catalog,
+            npc_portraits,
+            quests_claimed: 0,
+            shop_transactions: 0,
+            dialogue_lines_shown: 0,
+            fishing: FishingMiniGame::new(),
+            fishing_hold_reel: false,
+            fish_caught_count: 0,
+            enemies,
+            loot_drops: Vec::new(),
+            enemies_defeated: 0,
+            loot_collected_count: 0,
+            mine_floor: 1,
         };
+        session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
                 let code = host.call_i32("on_ready", &[])?;
@@ -1299,6 +1504,35 @@ impl Window2dSession {
         self.player_elev.step(dt, 0.0);
         self.peak_player_z = self.peak_player_z.max(self.player_elev.z);
 
+        self.clock_accum_sec += dt;
+        if self.clock_accum_sec >= 0.8 {
+            let mins = (self.clock_accum_sec / 0.8).floor() as u32;
+            self.clock_accum_sec -= mins as f32 * 0.8;
+            self.clock.advance_minutes(mins);
+            self.day = self.clock.day;
+            self.season = self.clock.season.label().to_string();
+        }
+        for ft in &mut self.floating_texts {
+            ft.age += dt;
+            ft.pos[1] -= 0.75 * dt;
+        }
+        self.floating_texts.retain(|ft| ft.age < ft.max_age);
+        if self.fade_dir > 0.0 {
+            self.fade_alpha = (self.fade_alpha + dt * 3.8).min(1.0);
+            if self.fade_alpha >= 0.99 {
+                if let Some((z, sp)) = self.pending_fade_warp.take() {
+                    let _ = self.switch_zone(&z, sp);
+                }
+                self.fade_dir = -1.0;
+            }
+        } else if self.fade_dir < 0.0 {
+            self.fade_alpha = (self.fade_alpha - dt * 3.8).max(0.0);
+            if self.fade_alpha <= 0.01 {
+                self.fade_alpha = 0.0;
+                self.fade_dir = 0.0;
+            }
+        }
+
         let len2 = input_dx * input_dx + input_dy * input_dy;
         let (ndx, ndy) = if len2 > 1e-6 {
             let inv = 1.0 / len2.sqrt();
@@ -1330,10 +1564,21 @@ impl Window2dSession {
                 self.camera2d.follow(ppos, dt);
                 self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
             }
+            if self.fade_dir == 0.0 && self.pending_fade_warp.is_none() {
+                let warp_hit = self
+                    .zone_docs
+                    .get(&self.current_map)
+                    .and_then(|z| check_warp(&z.warps, &self.current_map, ppos).cloned())
+                    .or_else(|| check_warp(&self.warps, &self.current_map, ppos).cloned());
+                if let Some(w) = warp_hit {
+                    self.trigger_fade_warp(&w.to_map, Some(w.target_pos));
+                }
+            }
         }
         if let Some(g) = &mut self.anim_graph {
             if let Some(dir) = FacingDir::from_delta(ndx, ndy, true) {
                 g.facing = dir;
+                self.facing_dir = dir;
             }
             if g.return_state.is_none() {
                 if len2 > 1e-6 {
@@ -1354,6 +1599,61 @@ impl Window2dSession {
             .step(dt, &mut self.scene_tree, &mut self.signal_bus);
         self.track_anim_player
             .step(dt, &mut self.scene_tree, &mut self.signal_bus);
+
+        for npc in &mut self.npcs {
+            npc.step_schedule(&self.clock, &self.nav_grids, dt);
+        }
+        if self.fishing.phase != FishingPhase::Idle {
+            self.step_fishing(dt, self.fishing_hold_reel);
+        }
+        if let Some(ppos) = self.physics.body_pos(self.player_body) {
+            for enemy in &mut self.enemies {
+                if enemy.hit_flash > 0.0 {
+                    enemy.hit_flash = (enemy.hit_flash - dt).max(0.0);
+                }
+                if !enemy.alive || enemy.doc.zone != self.current_map || enemy.doc.floor != self.mine_floor {
+                    continue;
+                }
+                let dx = ppos[0] - enemy.pos[0];
+                let dy = ppos[1] - enemy.pos[1];
+                let d = dx.hypot(dy);
+                if d > 0.75 && d <= enemy.doc.aggro_radius {
+                    let step_d = (enemy.doc.speed * dt).min(d - 0.6);
+                    enemy.pos[0] += dx / d * step_d;
+                    enemy.pos[1] += dy / d * step_d;
+                }
+            }
+            let mut collected_idx = Vec::new();
+            for (idx, ld) in self.loot_drops.iter_mut().enumerate() {
+                let dx = ppos[0] - ld.pos[0];
+                let dy = ppos[1] - ld.pos[1];
+                let d = dx.hypot(dy);
+                if d <= 0.85 {
+                    collected_idx.push(idx);
+                } else if d <= 3.2 {
+                    let pull = (5.5 * dt).min(d);
+                    ld.pos[0] += dx / d * pull;
+                    ld.pos[1] += dy / d * pull;
+                }
+            }
+            for idx in collected_idx.into_iter().rev() {
+                let ld = self.loot_drops.remove(idx);
+                if !ld.item_id.is_empty() {
+                    let _ = self.backpack.add_item(
+                        &ld.item_id,
+                        1,
+                        ItemQuality::Gold,
+                        &self.item_registry,
+                    );
+                }
+                if ld.gold > 0 {
+                    self.gold = self.gold.saturating_add(ld.gold);
+                }
+                self.loot_collected_count += 1;
+                self.spawn_floating_text(format!("+1 {}", ld.item_id), [0.55, 0.92, 1.0, 1.0]);
+                self.sync_inventory_slots();
+            }
+        }
         Ok(())
     }
 
@@ -1671,6 +1971,474 @@ impl Window2dSession {
 
     pub fn trigger_node_interact(&mut self, arg: &str) -> Result<(), String> {
         self.dispatch_node_scripts("interact", arg, 0)
+    }
+
+    pub fn enable_hardware_audio(&mut self) {
+        let mut engine = AudioEngine::new_default();
+        for (skey, srel) in &self.sound_assets {
+            if is_safe_relative(srel) {
+                if let Ok(raw) = self.asset_source.read_bytes(srel) {
+                    let _ = engine.load_bytes(skey, raw);
+                }
+            }
+        }
+        let weights = self.audio_engine.layered_bgm.weights();
+        for (k, w) in weights {
+            let snd = self
+                .sound_assets
+                .keys()
+                .find(|sk| sk.contains("bgm"))
+                .cloned()
+                .unwrap_or_else(|| "bgm_village".into());
+            engine.layered_bgm.add_layer(&k, &snd, w);
+        }
+        if let Some(bgm_key) = self
+            .sound_assets
+            .keys()
+            .find(|k| k.contains("bgm"))
+            .cloned()
+        {
+            let _ = engine.play_bgm(&bgm_key, 0.34);
+        }
+        self.audio_engine = engine;
+    }
+
+    pub fn facing_tile(&self) -> [i32; 2] {
+        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let (ox, oy) = match self.facing_dir {
+            FacingDir::North | FacingDir::NorthWest | FacingDir::NorthEast => (0.0, -0.85),
+            FacingDir::South | FacingDir::SouthWest | FacingDir::SouthEast => (0.0, 0.85),
+            FacingDir::West => (-0.85, 0.0),
+            FacingDir::East => (0.85, 0.0),
+        };
+        [(ppos[0] + ox).floor() as i32, (ppos[1] + oy).floor() as i32]
+    }
+
+    pub fn trigger_fade_warp(&mut self, zone: &str, spawn: Option<[f32; 2]>) {
+        if zone == self.current_map && spawn.is_none() {
+            return;
+        }
+        self.pending_fade_warp = Some((zone.to_string(), spawn));
+        self.fade_dir = 1.0;
+        if self.fade_alpha <= 0.01 {
+            self.fade_alpha = 0.05;
+        }
+    }
+
+    pub fn select_hotbar(&mut self, slot: usize) {
+        self.hotbar_slot = slot.min(8);
+        self.sync_inventory_slots();
+    }
+
+    pub fn spawn_floating_text(&mut self, text: impl Into<String>, color: [f32; 4]) {
+        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        self.floating_texts.push(FloatingText2d {
+            pos: [ppos[0], ppos[1] - 1.15],
+            text: text.into(),
+            color,
+            age: 0.0,
+            max_age: 1.35,
+        });
+        self.floating_texts_spawned += 1;
+    }
+
+    pub fn set_weather(&mut self, weather: Weather) {
+        self.clock.weather = weather;
+        if weather == Weather::Rain && self.current_map == "farm" {
+            self.water_all_farm_plots();
+        }
+    }
+
+    pub fn water_all_farm_plots(&mut self) {
+        let wet_tile = self.map.tileset().tile_by_name("soil_wet_0").map(|d| d.id);
+        for plot in &mut self.farm_plots {
+            plot.watered = true;
+            if plot.zone == self.current_map {
+                if let Some(tid) = wet_tile {
+                    let layer = usize::from(self.map.layers().len() > 1);
+                    let _ = self.map.set_tile(layer, plot.tx, plot.ty, TileCellV2::new(tid));
+                }
+            }
+        }
+    }
+
+    pub fn shipping_bin_value(&self) -> u64 {
+        let mut total = 0u64;
+        for st in self.shipping_bin.slots.iter().flatten() {
+            let price = self
+                .item_registry
+                .get(&st.item_id)
+                .map(|d| d.sell_price as u64)
+                .unwrap_or(20);
+            total += price * st.count as u64;
+        }
+        total
+    }
+
+    pub fn expand_ui_template(&self, raw: &str) -> String {
+        if !raw.contains('{') {
+            return raw.to_string();
+        }
+        let weather_str = match self.clock.weather {
+            Weather::Sunny => "Sunny",
+            Weather::Rain => "Rain",
+            Weather::Breeze => "Breeze",
+            Weather::Snow => "Snow",
+        };
+        let zone_display = self
+            .zone_docs
+            .get(&self.current_map)
+            .and_then(|z| z.display_name.as_deref())
+            .unwrap_or(&self.current_map);
+        let buff_spd = format!("{:.0}%", (self.buff_tracker.speed_multiplier() - 1.0) * 100.0);
+        let mut s = raw
+            .replace("{gold}", &self.gold.to_string())
+            .replace("{day}", &self.day.to_string())
+            .replace("{season}", &self.season)
+            .replace("{weather}", weather_str)
+            .replace("{clock}", &self.clock.formatted_time())
+            .replace("{stamina}", &format!("{}", self.stamina.round() as i32))
+            .replace("{zone}", &self.current_map)
+            .replace("{zone_name}", zone_display)
+            .replace("{hotbar}", &(self.hotbar_slot + 1).to_string())
+            .replace("{ship_value}", &self.shipping_bin_value().to_string())
+            .replace("{buff_spd}", &buff_spd)
+            .replace("{fair_score}", &self.last_fair_score.to_string())
+            .replace("{fair_rank}", &self.last_fair_rank)
+            .replace("{mine_floor}", &self.mine_floor.to_string())
+            .replace("{fish_caught}", &self.fish_caught_count.to_string())
+            .replace("{enemies_defeated}", &self.enemies_defeated.to_string())
+            .replace("{quests_done}", &self.quest_log.completed_count().to_string());
+        if let Some(ds) = &self.active_dialogue {
+            if let Some(dn) = ds.node() {
+                s = s
+                    .replace("{dialogue_speaker}", &dn.speaker)
+                    .replace("{dialogue_text}", &dn.text);
+            }
+        }
+        while let Some(start) = s.find("{npc_hearts:") {
+            let rest = &s[start + 12..];
+            let Some(end_rel) = rest.find('}') else {
+                break;
+            };
+            let nid = &rest[..end_rel];
+            let h = self.friendship_book.hearts_of(nid);
+            let pat = format!("{{npc_hearts:{nid}}}");
+            s = s.replace(&pat, &h.to_string());
+        }
+        while let Some(start) = s.find("{inv:") {
+            let rest = &s[start + 5..];
+            let Some(end_rel) = rest.find('}') else {
+                break;
+            };
+            let item_id = &rest[..end_rel];
+            let qty = self.backpack.count_of(item_id);
+            let pat = format!("{{inv:{item_id}}}");
+            s = s.replace(&pat, &qty.to_string());
+        }
+        s
+    }
+
+    pub fn sync_inventory_slots(&mut self) {
+        let Some(tree) = self.ui_tree.as_mut() else {
+            return;
+        };
+        for i in 0..27 {
+            let stack_opt = self.backpack.slots.get(i).and_then(|s| s.as_ref());
+            let (atlas, rect, count, qcol) = if let Some(st) = stack_opt {
+                let icon = self.item_icons.get(&st.item_id);
+                let qc = match st.quality {
+                    ItemQuality::Iridium => Some([0.78, 0.42, 0.98, 1.0]),
+                    ItemQuality::Gold => Some([0.98, 0.82, 0.22, 1.0]),
+                    ItemQuality::Silver => Some([0.78, 0.84, 0.92, 1.0]),
+                    ItemQuality::Normal => None,
+                };
+                if let Some(ic) = icon {
+                    (ic.atlas.clone(), ic.rect, st.count, qc)
+                } else {
+                    (String::new(), [0; 4], st.count, qc)
+                }
+            } else {
+                (String::new(), [0; 4], 0, None)
+            };
+            if i < 9 {
+                let _ = tree.set_item_slot(
+                    &format!("hotbar_{i}"),
+                    atlas.clone(),
+                    rect,
+                    count,
+                    qcol,
+                    i == self.hotbar_slot,
+                );
+            }
+            let _ = tree.set_item_slot(&format!("bag_{i}"), atlas, rect, count, qcol, false);
+        }
+    }
+
+    pub fn farm_hoe_at(&mut self, tx: i32, ty: i32) {
+        if let Some(tid) = self.map.tileset().tile_by_name("soil_dry_0").map(|d| d.id) {
+            let layer = usize::from(self.map.layers().len() > 1);
+            let _ = self.map.set_tile(layer, tx, ty, TileCellV2::new(tid));
+        }
+        if !self
+            .farm_plots
+            .iter()
+            .any(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
+        {
+            self.farm_plots.push(FarmPlotRuntime {
+                zone: self.current_map.clone(),
+                tx,
+                ty,
+                tilled: true,
+                watered: self.clock.weather == Weather::Rain,
+                crop_id: None,
+                stage: 0,
+                days_in_stage: 0,
+            });
+        }
+    }
+
+    pub fn farm_plant_at(&mut self, tx: i32, ty: i32, crop_id: &str) -> bool {
+        let Some(def) = self.crop_defs.get(crop_id).cloned() else {
+            return false;
+        };
+        if !def.seed_item.is_empty() && self.backpack.count_of(&def.seed_item) > 0 {
+            let _ = self.backpack.remove_item(&def.seed_item, 1);
+        }
+        if let Some(plot) = self
+            .farm_plots
+            .iter_mut()
+            .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
+        {
+            if plot.crop_id.is_some() {
+                return false;
+            }
+            plot.crop_id = Some(crop_id.to_string());
+            plot.stage = 1;
+            plot.days_in_stage = 0;
+        } else {
+            self.farm_hoe_at(tx, ty);
+            if let Some(plot) = self
+                .farm_plots
+                .iter_mut()
+                .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
+            {
+                plot.crop_id = Some(crop_id.to_string());
+                plot.stage = 1;
+                plot.days_in_stage = 0;
+            }
+        }
+        self.sync_inventory_slots();
+        true
+    }
+
+    pub fn farm_water_at(&mut self, tx: i32, ty: i32) {
+        if let Some(tid) = self.map.tileset().tile_by_name("soil_wet_0").map(|d| d.id) {
+            let layer = usize::from(self.map.layers().len() > 1);
+            let _ = self.map.set_tile(layer, tx, ty, TileCellV2::new(tid));
+        }
+        if let Some(plot) = self
+            .farm_plots
+            .iter_mut()
+            .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
+        {
+            plot.watered = true;
+        }
+    }
+
+    pub fn farm_harvest_near(&mut self, tx: i32, ty: i32) -> Option<String> {
+        let mut best_idx: Option<(usize, i32)> = None;
+        for (idx, p) in self.farm_plots.iter().enumerate() {
+            if p.zone != self.current_map {
+                continue;
+            }
+            let Some(cid) = &p.crop_id else {
+                continue;
+            };
+            let max_stage = self
+                .crop_defs
+                .get(cid)
+                .map(|d| d.stages.len().max(1))
+                .unwrap_or(3);
+            if p.stage < max_stage {
+                continue;
+            }
+            let dist = (p.tx - tx).abs() + (p.ty - ty).abs();
+            if dist <= 3 && best_idx.is_none_or(|(_, bd)| dist < bd) {
+                best_idx = Some((idx, dist));
+            }
+        }
+        let (idx, _) = best_idx?;
+        let cid = self.farm_plots[idx].crop_id.take()?;
+        self.farm_plots[idx].stage = 0;
+        self.farm_plots[idx].days_in_stage = 0;
+        let harvest_item = self
+            .crop_defs
+            .get(&cid)
+            .map(|d| d.harvest_item.clone())
+            .unwrap_or(cid);
+        let _ = self
+            .backpack
+            .add_item(&harvest_item, 1, ItemQuality::Gold, &self.item_registry);
+        self.farm_harvested_count += 1;
+        self.sync_inventory_slots();
+        self.spawn_floating_text(format!("+1 {harvest_item}"), [0.45, 0.96, 0.56, 1.0]);
+        Some(harvest_item)
+    }
+
+    pub fn advance_overnight_world(&mut self) -> u64 {
+        let mut ship_payout = 0u64;
+        for slot in &mut self.shipping_bin.slots {
+            if let Some(st) = slot.take() {
+                let price = self
+                    .item_registry
+                    .get(&st.item_id)
+                    .map(|d| d.sell_price as u64)
+                    .unwrap_or(30);
+                ship_payout += price * st.count as u64;
+            }
+        }
+        if ship_payout > 0 {
+            self.gold = self.gold.saturating_add(ship_payout);
+            self.spawn_floating_text(format!("+{ship_payout}g Shipped"), [1.0, 0.85, 0.35, 1.0]);
+        }
+
+        let seed = self.day as u64 * 31 + self.gold + 7;
+        let _ = self.clock.sleep_to_next_day(seed);
+        self.day = self.clock.day;
+        self.season = self.clock.season.label().to_string();
+        self.stamina = self.max_stamina;
+        self.set_dusk(false);
+
+        let rain_water = self.clock.weather == Weather::Rain;
+        let wet_tid = self.map.tileset().tile_by_name("soil_wet_0").map(|d| d.id);
+        let dry_tid = self.map.tileset().tile_by_name("soil_dry_0").map(|d| d.id);
+        let layer = usize::from(self.map.layers().len() > 1);
+        for plot in &mut self.farm_plots {
+            if let Some(cid) = &plot.crop_id {
+                if plot.watered || rain_water {
+                    let (max_stage, dps) = self
+                        .crop_defs
+                        .get(cid)
+                        .map(|d| (d.stages.len().max(1), d.days_per_stage.max(1)))
+                        .unwrap_or((3, 1));
+                    plot.days_in_stage += 1;
+                    if plot.days_in_stage >= dps && plot.stage < max_stage {
+                        plot.days_in_stage = 0;
+                        plot.stage += 1;
+                    }
+                }
+            }
+            plot.watered = rain_water;
+            if plot.zone == self.current_map {
+                let tid = if plot.watered { wet_tid } else { dry_tid };
+                if let Some(t) = tid {
+                    let _ = self.map.set_tile(layer, plot.tx, plot.ty, TileCellV2::new(t));
+                }
+            }
+        }
+        let _ = self.livestock.advance_day(&self.item_registry);
+        self.artisan_workshop.advance_hours(8.0);
+        self.friendship_book.reset_daily_gifts();
+        ship_payout
+    }
+
+    pub fn nearest_npc_in_zone(&self, max_dist: f32) -> Option<String> {
+        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let mut best: Option<(f32, &str)> = None;
+        for npc in &self.npcs {
+            if npc.map_id != self.current_map {
+                continue;
+            }
+            let d = (npc.pos[0] - ppos[0]).hypot(npc.pos[1] - ppos[1]);
+            if d <= max_dist && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, npc.id.as_str()));
+            }
+        }
+        best.map(|(_, id)| id.to_string())
+    }
+
+    pub fn step_fishing(&mut self, dt: f32, hold_reel: bool) {
+        let prev = self.fishing.phase;
+        let next = self.fishing.step(dt, hold_reel);
+        if prev != FishingPhase::Caught && next == FishingPhase::Caught {
+            let fish = self.fishing.fish_id.clone();
+            let _ = self
+                .backpack
+                .add_item(&fish, 1, ItemQuality::Gold, &self.item_registry);
+            self.fish_caught_count += 1;
+            self.sync_inventory_slots();
+            self.spawn_floating_text(format!("Caught {fish}!"), [0.42, 0.92, 1.0, 1.0]);
+            let _ = self.audio_engine.play_sfx("sfx_fish_catch", 0.9, 1.0);
+            self.fishing.cancel();
+        } else if next == FishingPhase::Escaped {
+            self.spawn_floating_text("Fish Escaped", [1.0, 0.55, 0.45, 1.0]);
+            self.fishing.cancel();
+        }
+    }
+
+    pub fn melee_swing(&mut self, damage: i32, range: f32) -> usize {
+        let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
+        let mut hits = 0usize;
+        let mut new_drops = Vec::new();
+        for enemy in &mut self.enemies {
+            if !enemy.alive || enemy.doc.zone != self.current_map || enemy.doc.floor != self.mine_floor {
+                continue;
+            }
+            let dx = enemy.pos[0] - ppos[0];
+            let dy = enemy.pos[1] - ppos[1];
+            let d = dx.hypot(dy);
+            if d <= range {
+                hits += 1;
+                enemy.hp -= damage;
+                enemy.hit_flash = 0.28;
+                if d > 1e-4 {
+                    enemy.pos[0] += (dx / d) * 0.45;
+                    enemy.pos[1] += (dy / d) * 0.45;
+                }
+                self.floating_texts.push(FloatingText2d {
+                    pos: [enemy.pos[0], enemy.pos[1] - 0.7],
+                    text: format!("-{damage}"),
+                    color: [1.0, 0.42, 0.36, 1.0],
+                    age: 0.0,
+                    max_age: 1.0,
+                });
+                self.floating_texts_spawned += 1;
+                if enemy.hp <= 0 {
+                    enemy.alive = false;
+                    self.enemies_defeated += 1;
+                    let icon = self.item_icons.get(&enemy.doc.loot_item);
+                    let (atlas, rect) = icon
+                        .map(|ic| (ic.atlas.clone(), ic.rect))
+                        .unwrap_or_else(|| (enemy.doc.atlas.clone(), enemy.doc.rect));
+                    new_drops.push(LootDrop2d {
+                        pos: enemy.pos,
+                        item_id: enemy.doc.loot_item.clone(),
+                        gold: enemy.doc.loot_gold,
+                        atlas,
+                        rect,
+                    });
+                }
+            }
+        }
+        self.loot_drops.extend(new_drops);
+        if hits > 0 {
+            let _ = self.audio_engine.play_sfx("sfx_harvest", 0.8, 1.15);
+        }
+        hits
+    }
+
+    pub fn mine_descend(&mut self) {
+        self.mine_floor = self.mine_floor.saturating_add(1);
+        for enemy in &mut self.enemies {
+            if enemy.doc.zone == self.current_map && enemy.doc.floor == self.mine_floor {
+                enemy.hp = enemy.doc.max_hp.max(1);
+                enemy.pos = enemy.doc.pos;
+                enemy.alive = true;
+                enemy.hit_flash = 0.0;
+            }
+        }
+        self.spawn_floating_text(format!("Floor B{}", self.mine_floor), [0.58, 0.88, 1.0, 1.0]);
     }
 }
 

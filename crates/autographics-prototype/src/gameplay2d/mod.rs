@@ -39,7 +39,7 @@ pub use richtext_i18n::{
 };
 pub use ui_layout::{
     AnchorPreset, ControlKind2d, ControlNode2d, FocusMode2d, SizeFlags2d, StyleBox2d, TextAlign2d,
-    UiLayoutResult, UiRect2d, UiTextDraw, UiTheme2d, UiTree2d,
+    UiLayoutResult, UiRect2d, UiSpriteDraw, UiTextDraw, UiTheme2d, UiTree2d,
 };
 pub use ui_menu::{
     list_save_slots, save_slot_path, FishingMiniGame, FishingPhase, FriendshipBook, GiftPreference,

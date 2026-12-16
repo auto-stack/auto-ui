@@ -2495,3 +2495,487 @@ pub fn on_ui_action(ctx str) str {
     assert_ne!(rep.captures[0].sha256, rep.captures[1].sha256);
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn write_test_wav(path: &Path) {
+    let sample_rate: u32 = 22050;
+    let num_samples: u32 = 2205;
+    let data_bytes = num_samples * 2;
+    let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+    buf.extend_from_slice(b"RIFF");
+    buf.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    buf.extend_from_slice(b"WAVE");
+    buf.extend_from_slice(b"fmt ");
+    buf.extend_from_slice(&16u32.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&sample_rate.to_le_bytes());
+    buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    buf.extend_from_slice(&16u16.to_le_bytes());
+    buf.extend_from_slice(b"data");
+    buf.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..num_samples {
+        let s = ((i as f32 * 0.08).sin() * 8000.0) as i16;
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    fs::write(path, buf).unwrap();
+}
+
+#[test]
+fn test_p7a_ui_icons_grid_farming_rain_disk_save_and_fade_warp() {
+    let dir = std::env::temp_dir().join(format!("age_win2d_p7a_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::create_dir_all(dir.join("audio")).unwrap();
+
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            let idx = ((y * 32 + x) * 4) as usize;
+            rgba[idx..idx + 4].copy_from_slice(if x < 16 {
+                &[76, 175, 80, 255]
+            } else {
+                &[250, 200, 65, 255]
+            });
+        }
+    }
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    write_test_wav(&dir.join("audio/farm.wav"));
+
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [
+                {"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]},
+                {"id": 2, "name": "soil_wet_0", "atlas": "a", "rect": [16, 0, 16, 16]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    for name in ["farm.json", "town.json"] {
+        fs::write(
+            dir.join(name),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    fs::write(
+        dir.join("scripts/farm.at"),
+        r#"pub fn on_ready(ctx str) str {
+    return "farm_hoe;farm_plant|parsnip;farm_water;set_weather|rain;sleep_day;farm_harvest;ship_item|parsnip|1;sleep_day;select_hotbar|2;sync_inv_ui;float_text|+35G|#ffd447;play_sfx|sfx_farm;save_slot|slot_p7a;load_slot|slot_p7a;fade_warp|town"
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P7-A Farm Test",
+            "tilemap": "farm.json",
+            "initial_map": "farm",
+            "viewport": [640, 360],
+            "initial_gold": 100,
+            "save_dir": "saves",
+            "sound_assets": { "sfx_farm": "audio/farm.wav" },
+            "extra_atlases": { "a": "atlas.png" },
+            "zones": {
+                "farm": {"tilemap": "farm.json", "spawn": [2.5, 2.5]},
+                "town": {"tilemap": "town.json", "spawn": [3.5, 3.5]}
+            },
+            "item_icons": {
+                "parsnip_seed": {"atlas": "a", "rect": [0, 0, 16, 16]},
+                "parsnip": {"atlas": "a", "rect": [16, 0, 16, 16]}
+            },
+            "crop_defs": [{
+                "id": "parsnip",
+                "seed_item": "parsnip_seed",
+                "harvest_item": "parsnip",
+                "days_per_stage": 1,
+                "atlas": "a",
+                "stages": [[0, 0, 16, 16], [16, 0, 16, 16]],
+                "sell_gold": 35
+            }],
+            "items": [
+                {"id": "parsnip_seed", "name": "Parsnip Seed", "max_stack": 99, "sell_price": 10, "edible": false, "tool_kind": null},
+                {"id": "parsnip", "name": "Parsnip", "max_stack": 99, "sell_price": 35, "edible": true, "tool_kind": null}
+            ],
+            "initial_inventory": [{"item_id": "parsnip_seed", "count": 5, "quality": "normal"}],
+            "player": {"spawn": [2.5, 2.5], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 4.5},
+            "ui_tree": {
+                "root": {
+                    "id": "root",
+                    "kind": { "type": "vbox_container", "spacing": 4.0 },
+                    "children": [
+                        {"id": "hud_top", "kind": { "type": "label", "text": "{gold}G {weather} D{day}" }},
+                        {"id": "hot_slot_0", "kind": { "type": "item_slot", "action_id": "hot_0" }},
+                        {"id": "inv_slot_0", "kind": { "type": "item_slot", "action_id": "inv_0" }},
+                        {"id": "portrait_tex", "kind": { "type": "texture_rect", "atlas": "a", "rect": [0, 0, 16, 16] }}
+                    ]
+                }
+            },
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "FarmCtrl",
+                    "script": "scripts/farm.at",
+                    "on_ready": "on_ready"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::Step { dt: 0.05, steps: 20 },
+                Game2dAction::Capture { label: "p7a".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert_eq!(rep.farm_harvested_count, 1);
+    assert_eq!(rep.gold, 135);
+    assert_eq!(rep.weather, "Rain");
+    assert_eq!(rep.hotbar_slot, 2);
+    assert!(rep.floating_texts_spawned >= 1);
+    assert_eq!(rep.sounds_loaded, 1);
+    assert!(rep.save_verified);
+    let disk_path = rep.disk_save_path.as_ref().expect("disk_save_path");
+    assert!(Path::new(disk_path).exists(), "save file missing on disk: {disk_path}");
+    assert_eq!(rep.current_map, "town", "fade_warp should finish into town");
+    let hud_label = session
+        .ui_tree
+        .as_ref()
+        .and_then(|t| t.find("hud_top"))
+        .and_then(|n| match &n.kind {
+            agp::gameplay2d::ControlKind2d::Label { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let expanded = session.expand_ui_template(&hud_label);
+    assert!(expanded.contains("135G"), "expected expanded template in {expanded}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_p7b_npc_dialogue_gifting_shop_and_quests() {
+    let dir = std::env::temp_dir().join(format!("age_win2d_p7b_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let rgba = vec![140u8; 32 * 32 * 4];
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("town.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("scripts/town.at"),
+        r#"pub fn on_ready(ctx str) str {
+    return "npc_talk|li_po;dialogue_choose|0;npc_gift|li_po|golden_melon;shop_buy|parsnip_seed|2;shop_sell|parsnip|1;quest_advance|q_elder|1;quest_claim|q_elder"
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P7-B Town Test",
+            "tilemap": "town.json",
+            "initial_map": "town",
+            "viewport": [640, 360],
+            "initial_gold": 200,
+            "extra_atlases": { "a": "atlas.png" },
+            "zones": {"town": {"tilemap": "town.json", "spawn": [2.5, 2.5]}},
+            "items": [
+                {"id": "golden_melon", "name": "Golden Melon", "max_stack": 99, "sell_price": 80, "edible": true, "tool_kind": null},
+                {"id": "parsnip_seed", "name": "Parsnip Seed", "max_stack": 99, "sell_price": 10, "edible": false, "tool_kind": null},
+                {"id": "parsnip", "name": "Parsnip", "max_stack": 99, "sell_price": 35, "edible": true, "tool_kind": null}
+            ],
+            "initial_inventory": [
+                {"item_id": "golden_melon", "count": 4, "quality": "normal"},
+                {"item_id": "parsnip", "count": 2, "quality": "normal"}
+            ],
+            "npcs": [{
+                "id": "li_po",
+                "name": "Elder Li",
+                "atlas": "a",
+                "rect": [0, 0, 16, 16],
+                "map_id": "town",
+                "pos": [3.0, 2.5],
+                "schedule": [{"start_minute": 360, "map_id": "town", "target_cell": [5, 5]}]
+            }],
+            "npc_friendships": [{
+                "npc_id": "li_po",
+                "display_name": "Elder Li",
+                "loved": ["golden_melon"],
+                "portrait_atlas": "a",
+                "portrait_rect": [16, 0, 16, 16]
+            }],
+            "dialogues": {
+                "li_po": {
+                    "root": "greet",
+                    "nodes": {
+                        "greet": {
+                            "id": "greet",
+                            "speaker": "Elder Li",
+                            "text": "Welcome to WindRest Town.",
+                            "choices": [{
+                                "text": "Happy to help!",
+                                "next_node": "thanks",
+                                "effects": [
+                                    {"op": "set_flag", "flag": "met_elder"},
+                                    {"op": "friendship_delta", "delta": 20}
+                                ]
+                            }]
+                        },
+                        "thanks": {
+                            "id": "thanks",
+                            "speaker": "Elder Li",
+                            "text": "Take care of the valley.",
+                            "choices": []
+                        }
+                    }
+                }
+            },
+            "shop_catalog": [
+                {"item_id": "parsnip_seed", "buy_price": 20, "sell_price": 10},
+                {"item_id": "parsnip", "buy_price": 60, "sell_price": 35}
+            ],
+            "quests": [{
+                "id": "q_elder",
+                "title": "Elder Harvest",
+                "description": "Help Elder Li.",
+                "goal_count": 1,
+                "progress": 0,
+                "reward_gold": 150,
+                "claimed": false
+            }],
+            "player": {"spawn": [2.5, 2.5], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 4.5},
+            "ui_tree": {
+                "root": {
+                    "id": "dlg_box",
+                    "kind": { "type": "vbox_container", "spacing": 4.0 },
+                    "children": [
+                        {"id": "dlg_portrait", "kind": { "type": "texture_rect", "atlas": "a", "rect": [0, 0, 16, 16] }},
+                        {"id": "dlg_speaker", "kind": { "type": "label", "text": "" }},
+                        {"id": "dlg_text", "kind": { "type": "label", "text": "" }},
+                        {"id": "dlg_choice_0", "kind": { "type": "button", "label": "0", "action_id": "choice_0" }}
+                    ]
+                }
+            },
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "TownCtrl",
+                    "script": "scripts/town.at",
+                    "on_ready": "on_ready"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::Step { dt: 0.05, steps: 20 },
+                Game2dAction::Capture { label: "p7b".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.dialogue_lines_shown >= 2);
+    assert!(rep.dialogue_flags.contains(&"met_elder".to_string()));
+    assert!(rep.npc_hearts.get("li_po").copied().unwrap_or(0) >= 1);
+    assert_eq!(rep.shop_transactions, 2);
+    assert_eq!(rep.quests_completed, 1);
+    assert_eq!(rep.quests_claimed, 1);
+    // 200 - 2*20 + 35 + 150 = 345
+    assert_eq!(rep.gold, 345);
+    assert!(rep.npc_positions["li_po"][0] > 3.1, "NPC should walk toward [5,5]");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_p7c_fishing_minigame_and_cave_combat() {
+    let dir = std::env::temp_dir().join(format!("age_win2d_p7c_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+
+    let rgba = vec![90u8; 32 * 32 * 4];
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "stone", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("cave.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("scripts/adv.at"),
+        r#"pub fn on_ready(ctx str) str {
+    return "fish_cast|river_crucian"
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "P7-C Fishing & Cave Test",
+            "tilemap": "cave.json",
+            "initial_map": "cave",
+            "viewport": [640, 360],
+            "extra_atlases": { "a": "atlas.png" },
+            "zones": {"cave": {"tilemap": "cave.json", "spawn": [2.5, 2.5]}},
+            "items": [
+                {"id": "river_crucian", "name": "River Crucian", "max_stack": 99, "sell_price": 45, "edible": true, "tool_kind": null},
+                {"id": "earth_crystal", "name": "Earth Crystal", "max_stack": 99, "sell_price": 50, "edible": false, "tool_kind": null}
+            ],
+            "enemies": [{
+                "id": "cave_slime_1",
+                "name": "Cave Slime",
+                "zone": "cave",
+                "pos": [3.2, 2.5],
+                "atlas": "a",
+                "rect": [0, 0, 16, 16],
+                "size": [1.0, 1.0],
+                "max_hp": 30,
+                "speed": 0.4,
+                "aggro_radius": 2.0,
+                "loot_item": "earth_crystal",
+                "loot_gold": 15,
+                "floor": 1
+            }],
+            "player": {"spawn": [2.5, 2.5], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 4.5},
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "AdvCtrl",
+                    "script": "scripts/adv.at",
+                    "on_ready": "on_ready"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    // Run 1 step so on_ready fires fish_cast from Auto script
+    session
+        .run_script(&gpu, &[Game2dAction::Step { dt: 0.016, steps: 1 }], &dir.join("out"))
+        .unwrap();
+    assert_eq!(session.fishing.phase, agp::gameplay2d::FishingPhase::Casting);
+    // Advance until bite, hook, and track fish until caught
+    for _ in 0..360 {
+        if session.fishing.phase == agp::gameplay2d::FishingPhase::BiteAlert {
+            session.fishing.hook_bite();
+        }
+        let hold = session.fishing.bar_pos < session.fishing.fish_pos;
+        session.step_fishing(0.05, hold);
+        if session.fish_caught_count >= 1 {
+            break;
+        }
+    }
+    assert_eq!(session.fish_caught_count, 1, "expected fish caught");
+
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::MeleeSwing { damage: 35, range: 2.0 },
+                Game2dAction::Step { dt: 0.05, steps: 25 },
+                Game2dAction::Capture { label: "p7c".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert_eq!(rep.enemies_defeated, 1);
+    assert!(rep.loot_collected_count >= 1);
+    assert_eq!(rep.gold, 15);
+    session.mine_descend();
+    assert_eq!(session.mine_floor, 2);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -220,6 +220,83 @@ impl Window2dSession {
                 }
             }
         }
+        for plot in &self.farm_plots {
+            if plot.zone != self.current_map {
+                continue;
+            }
+            let Some(cid) = &plot.crop_id else {
+                continue;
+            };
+            let Some(def) = self.crop_defs.get(cid) else {
+                continue;
+            };
+            if def.stages.is_empty() {
+                continue;
+            }
+            let st_idx = plot.stage.saturating_sub(1).min(def.stages.len() - 1);
+            let rect = def.stages[st_idx];
+            if let Some(&dims) = atlas_sizes.get(&def.atlas) {
+                if let Ok(uv) = frame_uv(rect, dims[0], dims[1], false) {
+                    fx_cmds.push(SpriteFxCmd {
+                        center: [plot.tx as f32 + 0.5, plot.ty as f32 + 0.35],
+                        size: [1.22, 1.32],
+                        pivot: [0.5, 0.5],
+                        rotation: 0.0,
+                        uv,
+                        color: [1.0; 4],
+                        texture: def.atlas.clone(),
+                        blend_mode: SpriteBlendMode::Alpha,
+                        effect: SpriteEffect::None,
+                    });
+                }
+            }
+        }
+        for e in &self.enemies {
+            if !e.alive || e.doc.zone != self.current_map || e.doc.floor != self.mine_floor {
+                continue;
+            }
+            if let Some(&dims) = atlas_sizes.get(&e.doc.atlas) {
+                if let Ok(uv) = frame_uv(e.doc.rect, dims[0], dims[1], false) {
+                    let effect = if e.hit_flash > 0.0 {
+                        SpriteEffect::HitFlash {
+                            amount: (e.hit_flash / 0.18).clamp(0.0, 1.0),
+                            color: [1.0, 0.35, 0.35],
+                        }
+                    } else {
+                        SpriteEffect::None
+                    };
+                    fx_cmds.push(SpriteFxCmd {
+                        center: [e.pos[0], e.pos[1] - e.doc.size[1] * 0.4],
+                        size: e.doc.size,
+                        pivot: [0.5, 0.5],
+                        rotation: 0.0,
+                        uv,
+                        color: [1.0; 4],
+                        texture: e.doc.atlas.clone(),
+                        blend_mode: SpriteBlendMode::Alpha,
+                        effect,
+                    });
+                }
+            }
+        }
+        for drop_item in &self.loot_drops {
+            if let Some(&dims) = atlas_sizes.get(&drop_item.atlas) {
+                if let Ok(uv) = frame_uv(drop_item.rect, dims[0], dims[1], false) {
+                    let bob = (self.elapsed_sec * 3.5).sin() * 0.06;
+                    fx_cmds.push(SpriteFxCmd {
+                        center: [drop_item.pos[0], drop_item.pos[1] - 0.18 + bob],
+                        size: [0.75, 0.75],
+                        pivot: [0.5, 0.5],
+                        rotation: 0.0,
+                        uv,
+                        color: [1.0; 4],
+                        texture: drop_item.atlas.clone(),
+                        blend_mode: SpriteBlendMode::Alpha,
+                        effect: SpriteEffect::None,
+                    });
+                }
+            }
+        }
         let mut scene_sprites: Vec<(i32, f32, SpriteFxCmd)> = Vec::new();
         let elev_scale = self.map.projection().elev_scale;
         for nid in self.scene_tree.iter_preorder() {
@@ -992,6 +1069,78 @@ impl Window2dSession {
                 outline_color: [0.45, 0.78, 0.96, 0.95],
             });
         }
+        if self.current_map == "farm" && !self.crop_defs.is_empty() {
+            let [ftx, fty] = self.facing_tile();
+            let x0 = ftx as f32;
+            let y0 = fty as f32;
+            draw_lines.push(Line2d {
+                points: vec![[x0, y0], [x0 + 1.0, y0], [x0 + 1.0, y0 + 1.0], [x0, y0 + 1.0]],
+                width: 0.06,
+                color_start: [0.98, 0.85, 0.25, 0.88],
+                color_end: [0.98, 0.85, 0.25, 0.88],
+                closed: true,
+            });
+        }
+        if matches!(self.clock.weather, Weather::Rain | Weather::Snow) {
+            let is_rain = self.clock.weather == Weather::Rain;
+            let count = if is_rain { 48 } else { 32 };
+            for i in 0..count {
+                let fx = ((i as f32 * 0.618 + self.elapsed_sec * if is_rain { 0.32 } else { 0.08 }) % 1.0)
+                    * self.cam.width
+                    + self.cam.left;
+                let fy = ((i as f32 * 0.377 + self.elapsed_sec * if is_rain { 1.45 } else { 0.35 }) % 1.0)
+                    * self.cam.height
+                    + self.cam.top;
+                let dx = if is_rain { -0.18 } else { 0.06 };
+                let dy = if is_rain { 0.52 } else { 0.14 };
+                draw_lines.push(Line2d {
+                    points: vec![[fx, fy], [fx + dx, fy + dy]],
+                    width: if is_rain { 0.035 } else { 0.07 },
+                    color_start: if is_rain {
+                        [0.62, 0.82, 1.0, 0.62]
+                    } else {
+                        [0.95, 0.98, 1.0, 0.82]
+                    },
+                    color_end: if is_rain {
+                        [0.50, 0.72, 0.96, 0.30]
+                    } else {
+                        [0.90, 0.95, 1.0, 0.55]
+                    },
+                    closed: false,
+                });
+            }
+        }
+        for e in &self.enemies {
+            if !e.alive || e.doc.zone != self.current_map || e.doc.floor != self.mine_floor {
+                continue;
+            }
+            if e.hp < e.doc.max_hp && e.doc.max_hp > 0 {
+                let frac = (e.hp.max(0) as f32 / e.doc.max_hp as f32).clamp(0.0, 1.0);
+                let bw = 1.05f32;
+                let bh = 0.13f32;
+                let bx = e.pos[0] - bw * 0.5;
+                let by = e.pos[1] - e.doc.size[1] - 0.18;
+                draw_polys.push(Polygon2d {
+                    points: vec![[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]],
+                    fill_color: [0.08, 0.08, 0.12, 0.88],
+                    outline_width: 0.02,
+                    outline_color: [0.85, 0.85, 0.90, 0.80],
+                });
+                if frac > 0.01 {
+                    let fw = bw * frac;
+                    draw_polys.push(Polygon2d {
+                        points: vec![[bx, by], [bx + fw, by], [bx + fw, by + bh], [bx, by + bh]],
+                        fill_color: if frac > 0.45 {
+                            [0.24, 0.85, 0.36, 0.95]
+                        } else {
+                            [0.92, 0.28, 0.25, 0.95]
+                        },
+                        outline_width: 0.0,
+                        outline_color: [0.0; 4],
+                    });
+                }
+            }
+        }
         if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
             let vp = if let Some(p) = self.vector_pipeline.take() {
                 p
@@ -1165,6 +1314,7 @@ impl Window2dSession {
             push_bar(&mut overlay_polys, 0.0, ry + rh, vw, vh);
         }
 
+        let mut overlay_sprites: Vec<UiSpriteDraw> = Vec::new();
         let mut overlay_texts = Vec::new();
         let mut ui_text_color = [0.96, 0.95, 0.92, 1.0];
         if let Some(tree) = &self.ui_tree {
@@ -1184,7 +1334,7 @@ impl Window2dSession {
                 ([vw, vh], 0.0, 0.0, 1.0, 1.0)
             };
             let layout = tree.compute_layout(ui_vp);
-            let (mut polys, mut texts) = tree.build_draw_list(&layout);
+            let (mut polys, mut sprites, mut texts) = tree.build_draw_list_with_sprites(&layout);
             if ox.abs() > 1e-4 || oy.abs() > 1e-4 || (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
                 for p in &mut polys {
                     for pt in &mut p.points {
@@ -1192,6 +1342,12 @@ impl Window2dSession {
                         pt[1] = oy + pt[1] * sy;
                     }
                     p.outline_width *= sx.min(sy);
+                }
+                for sp in &mut sprites {
+                    sp.dst_px[0] = ox + sp.dst_px[0] * sx;
+                    sp.dst_px[1] = oy + sp.dst_px[1] * sy;
+                    sp.dst_px[2] *= sx;
+                    sp.dst_px[3] *= sy;
                 }
                 for t in &mut texts {
                     t.pos[0] = ox + t.pos[0] * sx;
@@ -1201,7 +1357,88 @@ impl Window2dSession {
                 }
             }
             overlay_polys.extend(polys);
+            overlay_sprites = sprites;
             overlay_texts = texts;
+        }
+        if self.fishing.phase != FishingPhase::Idle {
+            let bx = vw - 92.0;
+            let by = vh * 0.22;
+            let bw = 28.0;
+            let bh = vh * 0.46;
+            overlay_polys.push(Polygon2d {
+                points: vec![
+                    [bx - 8.0, by - 8.0],
+                    [bx + bw + 20.0, by - 8.0],
+                    [bx + bw + 20.0, by + bh + 8.0],
+                    [bx - 8.0, by + bh + 8.0],
+                ],
+                fill_color: [0.06, 0.10, 0.18, 0.92],
+                outline_width: 2.0,
+                outline_color: [0.45, 0.78, 0.96, 0.95],
+            });
+            overlay_polys.push(Polygon2d {
+                points: vec![[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]],
+                fill_color: [0.10, 0.18, 0.30, 0.95],
+                outline_width: 1.0,
+                outline_color: [0.30, 0.55, 0.80, 0.85],
+            });
+            let half_h = (self.fishing.bar_height * 0.5).clamp(0.06, 0.35);
+            let bar_top = (1.0 - (self.fishing.bar_pos + half_h)).clamp(0.0, 1.0);
+            let bar_bot = (1.0 - (self.fishing.bar_pos - half_h)).clamp(0.0, 1.0);
+            overlay_polys.push(Polygon2d {
+                points: vec![
+                    [bx + 2.0, by + bar_top * bh],
+                    [bx + bw - 2.0, by + bar_top * bh],
+                    [bx + bw - 2.0, by + bar_bot * bh],
+                    [bx + 2.0, by + bar_bot * bh],
+                ],
+                fill_color: [0.28, 0.88, 0.42, 0.92],
+                outline_width: 1.0,
+                outline_color: [0.75, 1.0, 0.80, 0.95],
+            });
+            let fy = by + (1.0 - self.fishing.fish_pos.clamp(0.0, 1.0)) * bh;
+            let fx = bx + bw * 0.5;
+            overlay_polys.push(Polygon2d {
+                points: vec![
+                    [fx, fy - 7.0],
+                    [fx + 8.0, fy],
+                    [fx, fy + 7.0],
+                    [fx - 8.0, fy],
+                ],
+                fill_color: [0.98, 0.84, 0.24, 0.98],
+                outline_width: 1.5,
+                outline_color: [1.0, 1.0, 1.0, 0.95],
+            });
+            let px = bx + bw + 6.0;
+            let pw = 8.0;
+            let ph = bh * self.fishing.progress.clamp(0.0, 1.0);
+            overlay_polys.push(Polygon2d {
+                points: vec![[px, by], [px + pw, by], [px + pw, by + bh], [px, by + bh]],
+                fill_color: [0.05, 0.08, 0.14, 0.90],
+                outline_width: 0.0,
+                outline_color: [0.0; 4],
+            });
+            if ph > 1.0 {
+                overlay_polys.push(Polygon2d {
+                    points: vec![
+                        [px, by + bh - ph],
+                        [px + pw, by + bh - ph],
+                        [px + pw, by + bh],
+                        [px, by + bh],
+                    ],
+                    fill_color: [0.95, 0.72, 0.18, 0.96],
+                    outline_width: 0.0,
+                    outline_color: [0.0; 4],
+                });
+            }
+        }
+        if self.fade_alpha > 0.01 {
+            overlay_polys.push(Polygon2d {
+                points: vec![[0.0, 0.0], [vw, 0.0], [vw, vh], [0.0, vh]],
+                fill_color: [0.02, 0.02, 0.04, self.fade_alpha.clamp(0.0, 1.0)],
+                outline_width: 0.0,
+                outline_color: [0.0; 4],
+            });
         }
 
         if !overlay_polys.is_empty() {
@@ -1216,7 +1453,45 @@ impl Window2dSession {
             }
             drawn += overlay_polys.len();
         }
-        if !overlay_texts.is_empty() {
+        if !overlay_sprites.is_empty() {
+            let mut ui_fx = Vec::new();
+            for sp in &overlay_sprites {
+                if let Some(&dims) = atlas_sizes.get(&sp.atlas) {
+                    if let Ok(uv) = frame_uv(sp.rect, dims[0], dims[1], false) {
+                        ui_fx.push(SpriteFxCmd {
+                            center: [
+                                sp.dst_px[0] + sp.dst_px[2] * 0.5,
+                                sp.dst_px[1] + sp.dst_px[3] * 0.5,
+                            ],
+                            size: [sp.dst_px[2], sp.dst_px[3]],
+                            pivot: [0.5, 0.5],
+                            rotation: 0.0,
+                            uv,
+                            color: sp.color,
+                            texture: sp.atlas.clone(),
+                            blend_mode: SpriteBlendMode::Alpha,
+                            effect: SpriteEffect::None,
+                        });
+                    }
+                }
+            }
+            if !ui_fx.is_empty() {
+                if let Some(store) = self.renderer.as_ref().map(|r| r.store()) {
+                    let fx = if let Some(p) = self.fx_pipeline.take() {
+                        p
+                    } else {
+                        SpriteFxPipeline::new(gpu, format)
+                            .map_err(|e| format!("SpriteFxPipeline ui_sprites: {e}"))?
+                    };
+                    fx.set_ortho_camera_with(gpu.queue(), 0.0, vw, vh, 0.0, self.elapsed_sec);
+                    let r = fx.render_with(gpu.device(), gpu.queue(), view, &ui_fx, store);
+                    self.fx_pipeline = Some(fx);
+                    r.map_err(|e| format!("ui_sprites render_with: {e}"))?;
+                    drawn += ui_fx.len();
+                }
+            }
+        }
+        if !overlay_texts.is_empty() || !self.floating_texts.is_empty() {
             let mut dyn_txt = if let Some(dt) = self.dynamic_text.take() {
                 dt
             } else {
@@ -1232,6 +1507,27 @@ impl Window2dSession {
                     td.pos,
                     td.max_w,
                     td.line_h,
+                    self.elapsed_sec,
+                    |ch| dyn_txt.measure_char(ch),
+                );
+                all_quads.extend(dyn_txt.build_rich_quads(gpu, &tl, &style));
+            }
+            let [rx, ry, rw, rh] = if self.stretch_mode != StretchMode2d::Disabled
+                && self.stretch_aspect != StretchAspect2d::Expand
+            {
+                stretch.render_rect_px
+            } else {
+                [0.0, 0.0, vw, vh]
+            };
+            for ft in &self.floating_texts {
+                let sx = rx + ((ft.pos[0] - self.cam.left) / self.cam.width.max(0.01)) * rw;
+                let sy = ry + ((ft.pos[1] - self.cam.top) / self.cam.height.max(0.01)) * rh;
+                let spans = parse_bbcode(&ft.text, ft.color, 180.0);
+                let tl = layout_rich_text(
+                    &spans,
+                    [sx - 40.0, sy],
+                    180.0,
+                    24.0,
                     self.elapsed_sec,
                     |ch| dyn_txt.measure_char(ch),
                 );

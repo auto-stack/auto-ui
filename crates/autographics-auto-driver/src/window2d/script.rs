@@ -802,6 +802,27 @@ impl Window2dSession {
                 Game2dAction::WarpZone { zone, spawn } => {
                     self.switch_zone(zone, *spawn)?;
                 }
+                Game2dAction::SelectHotbar { slot } => {
+                    self.select_hotbar(*slot);
+                }
+                Game2dAction::StepWeather { weather } => {
+                    self.set_weather(*weather);
+                }
+                Game2dAction::TriggerFadeWarp { zone, spawn } => {
+                    self.trigger_fade_warp(zone, *spawn);
+                }
+                Game2dAction::StepFishing {
+                    hold_reel,
+                    steps,
+                    dt,
+                } => {
+                    for _ in 0..(*steps).max(1) {
+                        self.step_fishing(*dt, *hold_reel);
+                    }
+                }
+                Game2dAction::MeleeSwing { damage, range } => {
+                    let _ = self.melee_swing(*damage, *range);
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -1045,6 +1066,29 @@ impl Window2dSession {
             last_fair_score: self.last_fair_score,
             last_fair_rank: self.last_fair_rank.clone(),
             festival_star_tokens: self.festival_book.star_tokens,
+            weather: format!("{:?}", self.clock.weather),
+            hotbar_slot: self.hotbar_slot,
+            farm_plots_count: self.farm_plots.len(),
+            farm_harvested_count: self.farm_harvested_count,
+            shipping_bin_value: self.shipping_bin_value(),
+            floating_texts_spawned: self.floating_texts_spawned,
+            sounds_loaded: self.sounds_loaded,
+            disk_save_path: self.disk_save_path.clone(),
+            npc_hearts: self
+                .friendship_book
+                .npcs
+                .iter()
+                .map(|(k, v)| (k.clone(), FriendshipBook::hearts(v.points)))
+                .collect(),
+            quests_completed: self.quest_log.completed_count(),
+            quests_claimed: self.quests_claimed,
+            shop_transactions: self.shop_transactions,
+            dialogue_lines_shown: self.dialogue_lines_shown,
+            fish_caught_count: self.fish_caught_count,
+            fishing_phase: format!("{:?}", self.fishing.phase),
+            enemies_defeated: self.enemies_defeated,
+            loot_collected_count: self.loot_collected_count,
+            mine_floor: self.mine_floor,
         })
     }
 }
