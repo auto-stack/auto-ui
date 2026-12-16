@@ -350,6 +350,15 @@ impl TileMapV2 {
         &self.layers
     }
 
+    pub fn set_layer_visible(&mut self, layer: usize, visible: bool) -> Result<(), String> {
+        let l = self
+            .layers
+            .get_mut(layer)
+            .ok_or_else(|| format!("tilemap_v2.layer: invalid layer index {layer}"))?;
+        l.visible = visible;
+        Ok(())
+    }
+
     pub fn layer_index(&self, name: &str) -> Option<usize> {
         self.layers.iter().position(|l| l.name == name)
     }
