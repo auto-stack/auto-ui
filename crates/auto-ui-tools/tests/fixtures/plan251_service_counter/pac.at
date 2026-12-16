@@ -1,0 +1,6 @@
+name: "service-counter"
+version: "1.0.0"
+scene: "ui"
+render: "vue"
+title: "Service Counter"
+window: "480x320"

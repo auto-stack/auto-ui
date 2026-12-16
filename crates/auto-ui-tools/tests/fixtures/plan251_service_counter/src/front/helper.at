@@ -1,0 +1,7 @@
+pub fn format_prefix() str {
+    return "Service"
+}
+
+pub fn step_increment() int {
+    return 1
+}
