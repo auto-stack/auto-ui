@@ -18,13 +18,17 @@ pub(super) use agp::gameplay2d::{
     ActionCombatController, ActionMoveDef, Afterimage2d, AnimalDef, ArtisanStation,
     ArtisanWorkshop, BuffTracker2d, CombatBox2d, CombatTimeController, Container,
     CookingBook, CookingRecipe, CraftRecipe, CraftingBook, DamageRequest, DialogueEffect,
-    DialogueSession, DialogueTree, EnemyAiState, EnemyCombatProfile, FairCategory,
-    FairDisplaySlot, FestivalBook, FestivalDef, FishingMiniGame, FishingPhase, FriendshipBook,
-    I18nTable, ItemDef, ItemQuality, ItemRegistry, ItemStack, LivestockBook, MachineInstance,
-    NavPolygon2d, NavigationLink2D, NavigationMap2d, NavigationObstacle2D, NavigationRegion2d,
-    NpcAgent, QuestEntry, QuestLog, RichTextLabelState, RichTextLayoutOutput, RvoCrowd2d,
-    SaveV2Payload, Season, SlashArc2d, StatBlock2d, StatusEffectInstance, StatusEffectKind,
-    Telegraph2d, TelegraphShape, UiSpriteDraw, UiTree2d, WarpPortal, Weather, WorldClock,
+    DialogueGraph2d, DialogueGraphEffect, DialogueGraphRunner, DialogueSession, DialogueTree,
+    EnemyAiState, EnemyCombatProfile, EquipSlot, EquipmentItemDef, EquipmentLoadout2d,
+    FairCategory, FairDisplaySlot, FestivalBook, FestivalDef, FishingMiniGame, FishingPhase,
+    FriendshipBook, I18nTable, ItemAffix, ItemDef, ItemQuality, ItemRegistry, ItemStack,
+    LivestockBook, LootRoller2d, LootTable2d, MachineInstance, NavPolygon2d, NavigationLink2D,
+    NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent,
+    QuestDagDef, QuestDagTracker, QuestEntry, QuestLog, RichTextLabelState,
+    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, Season, SetBonusDef, SkillEventKind,
+    SkillRuntimeState, SkillTimelineDef, SlashArc2d, StatBlock2d, StatusEffectInstance,
+    StatusEffectKind, Telegraph2d, TelegraphShape, UiSpriteDraw, UiTree2d, WarpPortal, Weather,
+    WorldClock,
 };
 pub(super) use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
@@ -170,6 +174,27 @@ pub struct LootDrop2d {
     pub gold: u64,
     pub atlas: String,
     pub rect: [u32; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct SkillProjectile2d {
+    pub pos: [f32; 2],
+    pub vel: [f32; 2],
+    pub radius: f32,
+    pub damage: i32,
+    pub color: [f32; 4],
+    pub age: f32,
+    pub ttl_sec: f32,
+    pub hit: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SkillAoePulse2d {
+    pub origin: [f32; 2],
+    pub radius: f32,
+    pub color: [f32; 4],
+    pub age: f32,
+    pub max_age: f32,
 }
 
 pub struct Window2dSession {
@@ -419,6 +444,23 @@ pub struct Window2dSession {
     pub telegraphs_shown: usize,
     pub afterimages_spawned: usize,
     pub slash_arcs_spawned: usize,
+    pub dialogue_graphs: BTreeMap<String, DialogueGraph2d>,
+    pub dialogue_runner: DialogueGraphRunner,
+    pub quest_dag_defs: BTreeMap<String, QuestDagDef>,
+    pub quest_dag_tracker: QuestDagTracker,
+    pub skill_defs: BTreeMap<String, SkillTimelineDef>,
+    pub skill_runtime: SkillRuntimeState,
+    pub skill_projectiles: Vec<SkillProjectile2d>,
+    pub skill_aoe_pulses: Vec<SkillAoePulse2d>,
+    pub equipment_catalog: BTreeMap<String, EquipmentItemDef>,
+    pub equipment_sets: Vec<SetBonusDef>,
+    pub equipment_loadout: EquipmentLoadout2d,
+    pub loot_tables: BTreeMap<String, LootTable2d>,
+    pub affix_pool: Vec<ItemAffix>,
+    pub loot_roller: LootRoller2d,
+    pub loot_dropped_items: Vec<String>,
+    pub skill_projectiles_hit: usize,
+    pub quest_dag_waypoints_rendered: usize,
 }
 
 impl Window2dSession {
@@ -1363,6 +1405,39 @@ impl Window2dSession {
             telegraphs_shown: 0,
             afterimages_spawned: 0,
             slash_arcs_spawned: 0,
+            dialogue_graphs: doc.dialogue_graphs,
+            dialogue_runner: DialogueGraphRunner::default(),
+            quest_dag_defs: doc
+                .quest_dags
+                .into_iter()
+                .map(|q| (q.id.clone(), q))
+                .collect(),
+            quest_dag_tracker: QuestDagTracker::default(),
+            skill_defs: doc
+                .skills
+                .into_iter()
+                .map(|s| (s.id.clone(), s))
+                .collect(),
+            skill_runtime: SkillRuntimeState::default(),
+            skill_projectiles: Vec::new(),
+            skill_aoe_pulses: Vec::new(),
+            equipment_catalog: doc
+                .equipment_catalog
+                .into_iter()
+                .map(|it| (it.id.clone(), it))
+                .collect(),
+            equipment_sets: doc.equipment_sets,
+            equipment_loadout: EquipmentLoadout2d::default(),
+            loot_tables: doc
+                .loot_tables
+                .into_iter()
+                .map(|lt| (lt.id.clone(), lt))
+                .collect(),
+            affix_pool: doc.affix_pool,
+            loot_roller: LootRoller2d::default(),
+            loot_dropped_items: Vec::new(),
+            skill_projectiles_hit: 0,
+            quest_dag_waypoints_rendered: 0,
         };
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
@@ -1768,7 +1843,10 @@ impl Window2dSession {
         }
         if world_dt > 0.0 {
             self.evaluate_combat_hitboxes();
+            self.step_skill_combat(world_dt);
             self.step_combat_statuses(world_dt);
+        } else {
+            self.step_skill_visuals_only(dt);
         }
 
         self.clock_accum_sec += dt;
@@ -3184,8 +3262,9 @@ impl Window2dSession {
                     continue;
                 }
                 let is_stag = self.enemies[ei].ai_state == EnemyAiState::Staggered;
+                let atk_stats = self.effective_player_stats();
                 let res = resolve_damage(&DamageRequest {
-                    attacker: &self.player_stats,
+                    attacker: &atk_stats,
                     defender: &self.enemies[ei].stats,
                     base_damage: bx.damage,
                     posture_damage: bx.posture_damage,
@@ -3384,6 +3463,244 @@ impl Window2dSession {
             self.camera2d.add_trauma(0.22);
             self.spawn_floating_text("HIT!", [1.0, 0.32, 0.32, 1.0]);
         }
+    }
+
+    pub fn effective_player_stats(&self) -> StatBlock2d {
+        self.equipment_loadout
+            .effective_stats(&self.player_stats, &self.equipment_sets)
+    }
+
+    pub(super) fn apply_skill_damage_to_enemy(
+        &mut self,
+        ei: usize,
+        base_damage: i32,
+        posture_damage: f32,
+        is_elemental: bool,
+    ) {
+        if !self.enemies[ei].alive {
+            return;
+        }
+        let atk_stats = self.effective_player_stats();
+        let is_stag = self.enemies[ei].ai_state == EnemyAiState::Staggered;
+        let res = resolve_damage(&DamageRequest {
+            attacker: &atk_stats,
+            defender: &self.enemies[ei].stats,
+            base_damage,
+            posture_damage,
+            is_elemental,
+            is_staggered: is_stag,
+            roll_seed: (self.elapsed_sec * 1000.0) as u64 + ei as u64 + 71,
+        });
+        if res.is_crit {
+            self.crit_hits += 1;
+        }
+        let mut new_drop = None;
+        {
+            let e_mut = &mut self.enemies[ei];
+            e_mut.hp -= res.final_damage;
+            e_mut.hit_flash = 0.28;
+            e_mut.poise -= res.posture_damage;
+            if e_mut.poise <= 0.0 && e_mut.hp > 0 {
+                e_mut.ai_state = EnemyAiState::Staggered;
+                e_mut.ai_timer = e_mut
+                    .doc
+                    .combat_profile
+                    .as_ref()
+                    .map_or(1.4, |p| p.stagger_sec);
+                e_mut.poise = e_mut.stats.poise_max;
+            }
+            if e_mut.hp <= 0 {
+                e_mut.alive = false;
+                self.enemies_defeated += 1;
+                let icon = self.item_icons.get(&e_mut.doc.loot_item);
+                let (atlas, rect) = icon
+                    .map(|ic| (ic.atlas.clone(), ic.rect))
+                    .unwrap_or_else(|| (e_mut.doc.atlas.clone(), e_mut.doc.rect));
+                new_drop = Some(LootDrop2d {
+                    pos: e_mut.pos,
+                    item_id: e_mut.doc.loot_item.clone(),
+                    gold: e_mut.doc.loot_gold,
+                    atlas,
+                    rect,
+                });
+            }
+        }
+        if let Some(d) = new_drop {
+            self.loot_drops.push(d);
+        }
+        self.spawn_floating_text(
+            if res.is_crit {
+                format!("SKILL CRIT -{}!", res.final_damage)
+            } else {
+                format!("SKILL -{}", res.final_damage)
+            },
+            if res.is_crit {
+                [1.0, 0.86, 0.24, 1.0]
+            } else {
+                [0.45, 0.92, 1.0, 1.0]
+            },
+        );
+    }
+
+    pub(super) fn step_skill_visuals_only(&mut self, dt: f32) {
+        for p in &mut self.skill_aoe_pulses {
+            p.age += dt;
+        }
+        self.skill_aoe_pulses.retain(|p| p.age < p.max_age);
+    }
+
+    pub(super) fn step_skill_combat(&mut self, dt: f32) {
+        self.step_skill_visuals_only(dt);
+        let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
+        let facing = if self.combat_ctrl.facing_x < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let fired = self.skill_runtime.step(dt, &self.skill_defs);
+        for (_skill_id, ev) in fired {
+            match ev.kind {
+                SkillEventKind::SpawnSlashArc {
+                    radius,
+                    start_deg,
+                    end_deg,
+                    color,
+                    damage,
+                } => {
+                    self.slash_arcs.push(SlashArc2d {
+                        origin: ppos,
+                        inner_radius: radius * 0.45,
+                        outer_radius: radius,
+                        start_rad: start_deg.to_radians(),
+                        end_rad: end_deg.to_radians(),
+                        color,
+                        age: 0.0,
+                        max_age: 0.28,
+                    });
+                    self.slash_arcs_spawned += 1;
+                    for ei in 0..self.enemies.len() {
+                        if !self.enemies[ei].alive
+                            || self.enemies[ei].doc.zone != self.current_map
+                            || self.enemies[ei].doc.floor != self.mine_floor
+                        {
+                            continue;
+                        }
+                        let d = (self.enemies[ei].pos[0] - ppos[0])
+                            .hypot(self.enemies[ei].pos[1] - ppos[1]);
+                        if d <= radius + 0.6 {
+                            self.apply_skill_damage_to_enemy(ei, damage, 14.0, true);
+                        }
+                    }
+                }
+                SkillEventKind::SpawnProjectile {
+                    speed,
+                    radius,
+                    damage,
+                    color,
+                    ttl_sec,
+                } => {
+                    self.skill_projectiles.push(SkillProjectile2d {
+                        pos: [ppos[0] + facing * 0.4, ppos[1] - 0.15],
+                        vel: [facing * speed, 0.0],
+                        radius,
+                        damage,
+                        color,
+                        age: 0.0,
+                        ttl_sec,
+                        hit: false,
+                    });
+                }
+                SkillEventKind::AoeBurst {
+                    radius,
+                    damage,
+                    posture_damage,
+                    color,
+                } => {
+                    self.skill_aoe_pulses.push(SkillAoePulse2d {
+                        origin: ppos,
+                        radius,
+                        color,
+                        age: 0.0,
+                        max_age: 0.36,
+                    });
+                    for ei in 0..self.enemies.len() {
+                        if !self.enemies[ei].alive
+                            || self.enemies[ei].doc.zone != self.current_map
+                            || self.enemies[ei].doc.floor != self.mine_floor
+                        {
+                            continue;
+                        }
+                        let d = (self.enemies[ei].pos[0] - ppos[0])
+                            .hypot(self.enemies[ei].pos[1] - ppos[1]);
+                        if d <= radius + 0.5 {
+                            self.apply_skill_damage_to_enemy(ei, damage, posture_damage, true);
+                        }
+                    }
+                }
+                SkillEventKind::ApplyStatus {
+                    status,
+                    stacks,
+                    dur_sec,
+                } => {
+                    self.apply_combat_status("nearest", status, stacks, dur_sec);
+                }
+                SkillEventKind::Hitstop { sec } => {
+                    self.combat_time.trigger_hitstop(sec);
+                }
+                SkillEventKind::CameraShake { trauma } => {
+                    self.camera2d.add_trauma(trauma);
+                }
+                SkillEventKind::PlaySfx { clip } => {
+                    let _ = self.audio_engine.play_sfx(&clip, 0.9, 1.0);
+                    self.node_script_sfx_played.push(clip);
+                }
+                SkillEventKind::SpawnTelegraph { radius, dur_sec } => {
+                    self.telegraphs.push(Telegraph2d {
+                        id: "skill_telegraph".into(),
+                        enemy_id: String::new(),
+                        origin: ppos,
+                        shape: TelegraphShape::Circle { radius },
+                        age: 0.0,
+                        duration: dur_sec,
+                        damage: 0,
+                        executed: false,
+                    });
+                    self.telegraphs_shown += 1;
+                }
+            }
+        }
+
+        for i in 0..self.skill_projectiles.len() {
+            if self.skill_projectiles[i].hit {
+                continue;
+            }
+            self.skill_projectiles[i].pos[0] += self.skill_projectiles[i].vel[0] * dt;
+            self.skill_projectiles[i].pos[1] += self.skill_projectiles[i].vel[1] * dt;
+            self.skill_projectiles[i].age += dt;
+            let pr_pos = self.skill_projectiles[i].pos;
+            let pr_rad = self.skill_projectiles[i].radius;
+            let pr_dmg = self.skill_projectiles[i].damage;
+            for ei in 0..self.enemies.len() {
+                if !self.enemies[ei].alive
+                    || self.enemies[ei].doc.zone != self.current_map
+                    || self.enemies[ei].doc.floor != self.mine_floor
+                {
+                    continue;
+                }
+                let e_rad = self.enemies[ei].doc.size[0].max(self.enemies[ei].doc.size[1]) * 0.45;
+                let d = (self.enemies[ei].pos[0] - pr_pos[0])
+                    .hypot(self.enemies[ei].pos[1] - pr_pos[1]);
+                if d <= pr_rad + e_rad {
+                    self.skill_projectiles[i].hit = true;
+                    self.skill_projectiles_hit += 1;
+                    self.apply_skill_damage_to_enemy(ei, pr_dmg, 16.0, true);
+                    self.combat_time.trigger_hitstop(0.05);
+                    break;
+                }
+            }
+        }
+        self.skill_projectiles
+            .retain(|p| !p.hit && p.age < p.ttl_sec);
     }
 }
 

@@ -7,14 +7,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use agp::assets::{decode_png_bytes, DirAssetSource, ImageData};
+use agp::assets::{decode_png_bytes, encode_png_rgba, DirAssetSource, ImageData};
 use agp::gameplay2d::{
-    AnchorPreset, CombatBox2d, CombatBoxKind, ControlKind2d, ControlNode2d, TextAlign2d,
-    UiTheme2d, UiTree2d, WarpPortal,
+    AiDialogueAssistant, AnchorPreset, CombatBox2d, CombatBoxKind, ControlKind2d, ControlNode2d,
+    DialogueGraph2d, DialogueGraphNode, PortraitEmotion, QuestDagDef, QuestStageDef,
+    SkillTimelineDef, TextAlign2d, UiTheme2d, UiTree2d, WarpPortal,
 };
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
 use agp::render2d::compositor2d::{scatter_foliage_grid, MultiMesh2dInstance};
+use agp::render2d::lit_sprite2d::generate_pbr2d_pack;
 use agp::render2d::tilemap_v2::{
     DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2, TileMapV2Camera, TileMapV2Renderer,
 };
@@ -476,6 +478,55 @@ pub enum Studio2dAction {
         #[serde(default)]
         rel_path: Option<String>,
     },
+    AddDialogueNode {
+        graph_id: String,
+        node: DialogueGraphNode,
+        #[serde(default)]
+        entry_node: Option<String>,
+    },
+    ValidateDialogueGraph {
+        graph_id: String,
+    },
+    AiAssistDialogue {
+        graph_id: String,
+        node_id: String,
+        persona: String,
+    },
+    SaveDialogueGraphJson {
+        #[serde(default)]
+        rel_path: Option<String>,
+    },
+    AddQuestDag {
+        quest: QuestDagDef,
+    },
+    SaveQuestDagJson {
+        #[serde(default)]
+        rel_path: Option<String>,
+    },
+    AddSkillTimeline {
+        skill: SkillTimelineDef,
+    },
+    SaveSkillsJson {
+        #[serde(default)]
+        rel_path: Option<String>,
+    },
+    GeneratePbr2dPack {
+        atlas_id: String,
+        #[serde(default = "default_one_f32")]
+        bump_strength: f32,
+        #[serde(default = "default_pbr_emissive_th")]
+        emissive_threshold: f32,
+        #[serde(default)]
+        out_prefix: Option<String>,
+    },
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_pbr_emissive_th() -> f32 {
+    0.72
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -636,6 +687,18 @@ pub struct Studio2dReport {
     pub combat_guardbox_count: usize,
     #[serde(default)]
     pub sprite_socket_names: Vec<String>,
+    #[serde(default)]
+    pub dialogue_graph_nodes: usize,
+    #[serde(default)]
+    pub dialogue_validation_issues: Vec<String>,
+    #[serde(default)]
+    pub ai_dialogue_suggestions: usize,
+    #[serde(default)]
+    pub quest_dag_count: usize,
+    #[serde(default)]
+    pub skill_timeline_count: usize,
+    #[serde(default)]
+    pub pbr2d_generated_files: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -672,6 +735,12 @@ pub struct Studio2dSession {
     pub atmosphere_fog: f32,
     pub audio_mixer_buses: BTreeMap<String, f32>,
     pub combat_boxes: BTreeMap<String, Vec<CombatBox2d>>,
+    pub dialogue_graphs: BTreeMap<String, DialogueGraph2d>,
+    pub dialogue_validation_issues: Vec<String>,
+    pub ai_dialogue_suggestions: usize,
+    pub quest_dags: BTreeMap<String, QuestDagDef>,
+    pub skill_timelines: BTreeMap<String, SkillTimelineDef>,
+    pub pbr2d_generated_files: Vec<String>,
 }
 
 impl Studio2dSession {
@@ -726,6 +795,12 @@ impl Studio2dSession {
                 ("voice".into(), 1.0),
             ]),
             combat_boxes: BTreeMap::new(),
+            dialogue_graphs: BTreeMap::new(),
+            dialogue_validation_issues: Vec::new(),
+            ai_dialogue_suggestions: 0,
+            quest_dags: BTreeMap::new(),
+            skill_timelines: BTreeMap::new(),
+            pbr2d_generated_files: Vec::new(),
         })
     }
 
@@ -849,6 +924,12 @@ impl Studio2dSession {
         self.ui.combat_hurtbox_count = hu;
         self.ui.combat_guardbox_count = gb;
         self.ui.sprite_socket_names = self.sprite_editor.doc.sockets.keys().cloned().collect();
+        self.ui.dialogue_graph_nodes = self.dialogue_graphs.values().map(|g| g.nodes.len()).sum();
+        self.ui.dialogue_validation_issues = self.dialogue_validation_issues.len();
+        self.ui.ai_dialogue_suggestions = self.ai_dialogue_suggestions;
+        self.ui.quest_dag_count = self.quest_dags.len();
+        self.ui.skill_timeline_count = self.skill_timelines.len();
+        self.ui.pbr2d_generated_count = self.pbr2d_generated_files.len();
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -876,6 +957,21 @@ impl Studio2dSession {
         for atlas in ts.atlases() {
             let _ = self.load_atlas_image(&atlas.id, &atlas.path);
         }
+        for (aid, arel) in &doc.extra_atlases {
+            let _ = self.load_atlas_image(aid, arel);
+        }
+        self.dialogue_graphs = doc.dialogue_graphs.clone();
+        self.quest_dags = doc
+            .quest_dags
+            .iter()
+            .map(|q| (q.id.clone(), q.clone()))
+            .collect();
+        self.skill_timelines = doc
+            .skills
+            .iter()
+            .map(|s| (s.id.clone(), s.clone()))
+            .collect();
+        self.recompute_dialogue_issues();
         let proj = map.projection().clone();
         let mut me = TileMapEditor::new(proj, ts.clone())?;
         me.map = map;
@@ -1290,6 +1386,103 @@ impl Studio2dSession {
                 let p = self.save_combat_boxes_json(None)?;
                 self.ui.status_line = format!("Saved combat boxes to {p}");
             }
+            StudioUiMsg::AddDialogueNode => {
+                let g = self
+                    .dialogue_graphs
+                    .entry("main_dialogue".into())
+                    .or_insert_with(|| DialogueGraph2d {
+                        id: "main_dialogue".into(),
+                        entry_node: "node_1".into(),
+                        nodes: BTreeMap::new(),
+                    });
+                let idx = g.nodes.len() + 1;
+                let nid = format!("node_{idx}");
+                g.nodes.insert(
+                    nid.clone(),
+                    DialogueGraphNode {
+                        id: nid.clone(),
+                        speaker: "Elder".into(),
+                        portrait_atlas: None,
+                        portrait_rect: None,
+                        emotion: PortraitEmotion::Neutral,
+                        text: format!("Dialogue line {idx}"),
+                        voice_clip: None,
+                        camera_focus: None,
+                        camera_zoom: None,
+                        choices: Vec::new(),
+                        next_node: None,
+                        pos_hint: [2.0 + (idx as f32) * 1.4, 2.5],
+                    },
+                );
+                self.recompute_dialogue_issues();
+                self.ui.status_line = format!("Added dialogue node {nid}");
+            }
+            StudioUiMsg::AiAssistDialogue => {
+                if let Some(gid) = self.dialogue_graphs.keys().next().cloned() {
+                    if let Some(nid) = self
+                        .dialogue_graphs
+                        .get(&gid)
+                        .and_then(|g| g.nodes.keys().next().cloned())
+                    {
+                        self.apply_ai_assist_dialogue(&gid, &nid, "warm_elder");
+                        self.ui.status_line = format!("AI assisted {gid}:{nid}");
+                    }
+                }
+            }
+            StudioUiMsg::AddQuestDag => {
+                let idx = self.quest_dags.len() + 1;
+                let qid = format!("quest_dag_{idx}");
+                let mut stages = BTreeMap::new();
+                stages.insert(
+                    "s1".into(),
+                    QuestStageDef {
+                        id: "s1".into(),
+                        title: format!("Stage {idx}"),
+                        description: "Studio authored quest stage".into(),
+                        objectives: Vec::new(),
+                        next_stage: None,
+                        branches: Vec::new(),
+                        is_terminal: true,
+                        reward_gold: 100,
+                        reward_items: Vec::new(),
+                        waypoint_zone: None,
+                        waypoint_pos: Some([self.map_editor.spawn[0] + 1.5, self.map_editor.spawn[1]]),
+                    },
+                );
+                self.quest_dags.insert(
+                    qid.clone(),
+                    QuestDagDef {
+                        id: qid.clone(),
+                        title: format!("Quest {idx}"),
+                        entry_stage: "s1".into(),
+                        stages,
+                    },
+                );
+                self.ui.status_line = format!("Added Quest DAG {qid}");
+            }
+            StudioUiMsg::AddSkillTimeline => {
+                let idx = self.skill_timelines.len() + 1;
+                let sid = format!("skill_{idx}");
+                self.skill_timelines.insert(
+                    sid.clone(),
+                    SkillTimelineDef {
+                        id: sid.clone(),
+                        name: format!("Skill {idx}"),
+                        cooldown_sec: 1.5,
+                        mana_cost: 20.0,
+                        stamina_cost: 0.0,
+                        duration_sec: 0.45,
+                        events: Vec::new(),
+                    },
+                );
+                self.ui.status_line = format!("Added Skill Timeline {sid}");
+            }
+            StudioUiMsg::GeneratePbr2dPack => {
+                if let Some(aid) = self.atlas_images.keys().next().cloned() {
+                    let files = self.generate_and_save_pbr2d_pack(&aid, 1.4, 0.72, None)?;
+                    self.ui.status_line = format!("Generated {} PBR2D maps", files.len());
+                }
+            }
             _ => {}
         }
         self.sync_ui();
@@ -1398,6 +1591,114 @@ impl Studio2dSession {
             }
         }
         Ok(rel.to_string())
+    }
+
+    pub(super) fn recompute_dialogue_issues(&mut self) {
+        self.dialogue_validation_issues.clear();
+        for g in self.dialogue_graphs.values() {
+            self.dialogue_validation_issues.extend(g.validate());
+        }
+    }
+
+    pub(super) fn apply_ai_assist_dialogue(&mut self, graph_id: &str, node_id: &str, persona: &str) {
+        if let Some(g) = self.dialogue_graphs.get_mut(graph_id) {
+            if let Some(n) = g.nodes.get_mut(node_id) {
+                n.text = AiDialogueAssistant::expand_persona(&n.speaker, persona, n.emotion, &n.text);
+                self.ai_dialogue_suggestions += 1;
+            }
+        }
+        self.recompute_dialogue_issues();
+    }
+
+    fn write_rpg_asset_and_project<T: Serialize>(
+        &self,
+        rel_path: &str,
+        asset_value: &T,
+        project_key: &str,
+        project_value: &T,
+    ) -> Result<String, String> {
+        let target = resolve_safe_relative(&self.work_dir, rel_path)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{project_key} mkdir: {e}"))?;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(asset_value).map_err(|e| format!("{project_key} json: {e}"))?;
+        fs::write(&target, bytes).map_err(|e| format!("{project_key} write: {e}"))?;
+
+        let proj_path = self.work_dir.join("project.json");
+        if proj_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&proj_path) {
+                if let Ok(mut doc_val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(obj) = doc_val.as_object_mut() {
+                        if let Ok(pval) = serde_json::to_value(project_value) {
+                            obj.insert(project_key.into(), pval);
+                        }
+                        if let Ok(updated) = serde_json::to_vec_pretty(&doc_val) {
+                            let _ = fs::write(&proj_path, updated);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(rel_path.to_string())
+    }
+
+    pub fn save_dialogue_graphs_json(&self, rel_path: Option<&str>) -> Result<String, String> {
+        let rel = rel_path.unwrap_or("dialogue_graphs.json");
+        self.write_rpg_asset_and_project(
+            rel,
+            &self.dialogue_graphs,
+            "dialogue_graphs",
+            &self.dialogue_graphs,
+        )
+    }
+
+    pub fn save_quest_dags_json(&self, rel_path: Option<&str>) -> Result<String, String> {
+        let rel = rel_path.unwrap_or("quest_dags.json");
+        let list: Vec<QuestDagDef> = self.quest_dags.values().cloned().collect();
+        self.write_rpg_asset_and_project(rel, &list, "quest_dags", &list)
+    }
+
+    pub fn save_skills_json(&self, rel_path: Option<&str>) -> Result<String, String> {
+        let rel = rel_path.unwrap_or("skills.json");
+        let list: Vec<SkillTimelineDef> = self.skill_timelines.values().cloned().collect();
+        self.write_rpg_asset_and_project(rel, &list, "skills", &list)
+    }
+
+    pub fn generate_and_save_pbr2d_pack(
+        &mut self,
+        atlas_id: &str,
+        bump_strength: f32,
+        emissive_threshold: f32,
+        out_prefix: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let img = self
+            .atlas_images
+            .get(atlas_id)
+            .ok_or_else(|| format!("generate_pbr2d_pack unknown atlas '{atlas_id}'"))?
+            .clone();
+        let pack = generate_pbr2d_pack(&img, bump_strength, emissive_threshold);
+        let prefix = out_prefix.unwrap_or(atlas_id);
+        let entries = [
+            (format!("{prefix}_normal.png"), &pack.normal),
+            (format!("{prefix}_height.png"), &pack.height),
+            (format!("{prefix}_roughness.png"), &pack.roughness),
+            (format!("{prefix}_emissive.png"), &pack.emissive),
+        ];
+        let mut created = Vec::with_capacity(4);
+        for (rel, tex) in entries {
+            let target = resolve_safe_relative(&self.work_dir, &rel)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("pbr2d mkdir: {e}"))?;
+            }
+            let png = encode_png_rgba(tex.width, tex.height, &tex.rgba)?;
+            fs::write(&target, png).map_err(|e| format!("pbr2d write {}: {e}", target.display()))?;
+            if !self.pbr2d_generated_files.contains(&rel) {
+                self.pbr2d_generated_files.push(rel.clone());
+            }
+            created.push(rel);
+        }
+        Ok(created)
     }
 
     pub fn scan_assets(&mut self) {
@@ -2692,6 +2993,72 @@ impl Studio2dSession {
                     let saved = self.save_combat_boxes_json(rel_path.as_deref())?;
                     saved_files.push(saved);
                 }
+                Studio2dAction::AddDialogueNode {
+                    graph_id,
+                    node,
+                    entry_node,
+                } => {
+                    let ent = entry_node.clone().unwrap_or_else(|| node.id.clone());
+                    let g = self
+                        .dialogue_graphs
+                        .entry(graph_id.clone())
+                        .or_insert_with(|| DialogueGraph2d {
+                            id: graph_id.clone(),
+                            entry_node: ent,
+                            nodes: BTreeMap::new(),
+                        });
+                    if let Some(explicit_entry) = entry_node {
+                        g.entry_node = explicit_entry.clone();
+                    }
+                    g.nodes.insert(node.id.clone(), node.clone());
+                    self.recompute_dialogue_issues();
+                }
+                Studio2dAction::ValidateDialogueGraph { graph_id } => {
+                    if let Some(g) = self.dialogue_graphs.get(graph_id) {
+                        self.dialogue_validation_issues = g.validate();
+                    } else {
+                        self.dialogue_validation_issues = vec![format!("missing dialogue graph '{graph_id}'")];
+                    }
+                }
+                Studio2dAction::AiAssistDialogue {
+                    graph_id,
+                    node_id,
+                    persona,
+                } => {
+                    self.apply_ai_assist_dialogue(graph_id, node_id, persona);
+                }
+                Studio2dAction::SaveDialogueGraphJson { rel_path } => {
+                    let saved = self.save_dialogue_graphs_json(rel_path.as_deref())?;
+                    saved_files.push(saved);
+                }
+                Studio2dAction::AddQuestDag { quest } => {
+                    self.quest_dags.insert(quest.id.clone(), quest.clone());
+                }
+                Studio2dAction::SaveQuestDagJson { rel_path } => {
+                    let saved = self.save_quest_dags_json(rel_path.as_deref())?;
+                    saved_files.push(saved);
+                }
+                Studio2dAction::AddSkillTimeline { skill } => {
+                    self.skill_timelines.insert(skill.id.clone(), skill.clone());
+                }
+                Studio2dAction::SaveSkillsJson { rel_path } => {
+                    let saved = self.save_skills_json(rel_path.as_deref())?;
+                    saved_files.push(saved);
+                }
+                Studio2dAction::GeneratePbr2dPack {
+                    atlas_id,
+                    bump_strength,
+                    emissive_threshold,
+                    out_prefix,
+                } => {
+                    let files = self.generate_and_save_pbr2d_pack(
+                        atlas_id,
+                        *bump_strength,
+                        *emissive_threshold,
+                        out_prefix.as_deref(),
+                    )?;
+                    saved_files.extend(files);
+                }
             }
         }
 
@@ -2764,6 +3131,12 @@ impl Studio2dSession {
             combat_hurtbox_count: self.combat_box_counts().1,
             combat_guardbox_count: self.combat_box_counts().2,
             sprite_socket_names: self.sprite_editor.doc.sockets.keys().cloned().collect(),
+            dialogue_graph_nodes: self.dialogue_graphs.values().map(|g| g.nodes.len()).sum(),
+            dialogue_validation_issues: self.dialogue_validation_issues.clone(),
+            ai_dialogue_suggestions: self.ai_dialogue_suggestions,
+            quest_dag_count: self.quest_dags.len(),
+            skill_timeline_count: self.skill_timelines.len(),
+            pbr2d_generated_files: self.pbr2d_generated_files.clone(),
         })
     }
 }

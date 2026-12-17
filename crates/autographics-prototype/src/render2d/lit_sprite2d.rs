@@ -162,6 +162,104 @@ pub fn generate_specular_map_from_rgba(img: &ImageData, threshold: f32) -> Image
     }
 }
 
+/// Phase 12 PBR-2D Layered Material Pack generated deterministically from RGBA diffuse (`D-2D-42`).
+#[derive(Clone, Debug)]
+pub struct Pbr2dMaterialPack {
+    pub normal: ImageData,
+    pub height: ImageData,
+    pub roughness: ImageData,
+    pub emissive: ImageData,
+}
+
+/// Generates 4 PBR-2D auxiliary textures (`normal`, `height`, `roughness`, `emissive`)
+/// from an RGBA sprite/tileset diffuse atlas.
+pub fn generate_pbr2d_pack(
+    diffuse: &ImageData,
+    bump_strength: f32,
+    emissive_luma_threshold: f32,
+) -> Pbr2dMaterialPack {
+    let normal = generate_normal_map_from_rgba(diffuse, bump_strength);
+    let w = diffuse.width as usize;
+    let h = diffuse.height as usize;
+    let mut height_rgba = vec![0u8; w * h * 4];
+    let mut rough_rgba = vec![0u8; w * h * 4];
+    let mut emissive_rgba = vec![0u8; w * h * 4];
+    let th = emissive_luma_threshold.clamp(0.05, 0.99);
+
+    let luma_at = |x: isize, y: isize| -> (f32, f32) {
+        if w == 0 || h == 0 {
+            return (0.0, 0.0);
+        }
+        let cx = x.clamp(0, (w as isize) - 1) as usize;
+        let cy = y.clamp(0, (h as isize) - 1) as usize;
+        let i = (cy * w + cx) * 4;
+        let a = f32::from(diffuse.rgba[i + 3]) / 255.0;
+        let lum = (0.299 * f32::from(diffuse.rgba[i])
+            + 0.587 * f32::from(diffuse.rgba[i + 1])
+            + 0.114 * f32::from(diffuse.rgba[i + 2]))
+            / 255.0;
+        (lum, a)
+    };
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let a_u8 = diffuse.rgba[idx + 3];
+            let (lum, a) = luma_at(x as isize, y as isize);
+            let h_val = if a < 0.05 {
+                0
+            } else {
+                ((0.25 + 0.75 * lum) * a * 255.0).clamp(0.0, 255.0).round() as u8
+            };
+            height_rgba[idx..idx + 4].copy_from_slice(&[h_val, h_val, h_val, a_u8]);
+
+            // Roughness rises cleanly on darker matte surfaces and drops on sharp edges/highlights
+            let (lx0, _) = luma_at(x as isize - 1, y as isize);
+            let (lx1, _) = luma_at(x as isize + 1, y as isize);
+            let grad = (lx1 - lx0).abs();
+            let rough = if a < 0.05 {
+                255
+            } else {
+                ((0.88 - lum * 0.42 - grad * 0.35).clamp(0.08, 0.96) * 255.0).round() as u8
+            };
+            rough_rgba[idx..idx + 4].copy_from_slice(&[rough, rough, rough, a_u8]);
+
+            // Emissive mask preserves chroma of pixels above luma threshold
+            if a > 0.1 && lum >= th {
+                let k = ((lum - th) / (1.0 - th)).clamp(0.0, 1.0);
+                emissive_rgba[idx] = (f32::from(diffuse.rgba[idx]) * k).round() as u8;
+                emissive_rgba[idx + 1] = (f32::from(diffuse.rgba[idx + 1]) * k).round() as u8;
+                emissive_rgba[idx + 2] = (f32::from(diffuse.rgba[idx + 2]) * k).round() as u8;
+                emissive_rgba[idx + 3] = a_u8;
+            } else {
+                emissive_rgba[idx..idx + 4].copy_from_slice(&[0, 0, 0, a_u8]);
+            }
+        }
+    }
+
+    Pbr2dMaterialPack {
+        normal,
+        height: ImageData {
+            width: diffuse.width,
+            height: diffuse.height,
+            rgba: height_rgba,
+            source_sha256: format!("{}_height", diffuse.source_sha256),
+        },
+        roughness: ImageData {
+            width: diffuse.width,
+            height: diffuse.height,
+            rgba: rough_rgba,
+            source_sha256: format!("{}_roughness", diffuse.source_sha256),
+        },
+        emissive: ImageData {
+            width: diffuse.width,
+            height: diffuse.height,
+            rgba: emissive_rgba,
+            source_sha256: format!("{}_emissive", diffuse.source_sha256),
+        },
+    }
+}
+
 /// CPU exact oracle evaluating Lambert diffuse + Blinn-Phong specular + 2D shadow occlusion.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_lit_surface(
@@ -1160,5 +1258,37 @@ mod tests {
             p_left > p_right + 60,
             "left light must make left-facing bevel ({p_left}) much brighter than right-facing ({p_right})"
         );
+    }
+
+    #[test]
+    fn pbr2d_pack_generates_four_consistent_maps() {
+        let mut rgba = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = (y * 8 + x) * 4;
+                if x >= 5 && y >= 5 {
+                    rgba[i..i + 4].copy_from_slice(&[250, 235, 160, 255]);
+                } else {
+                    rgba[i..i + 4].copy_from_slice(&[60 + (x as u8) * 15, 70, 95, 255]);
+                }
+            }
+        }
+        let img = ImageData {
+            width: 8,
+            height: 8,
+            rgba,
+            source_sha256: "pbr_src".into(),
+        };
+        let pack = generate_pbr2d_pack(&img, 1.5, 0.72);
+        assert_eq!((pack.normal.width, pack.normal.height), (8, 8));
+        assert_eq!((pack.height.width, pack.height.height), (8, 8));
+        assert_eq!((pack.roughness.width, pack.roughness.height), (8, 8));
+        assert_eq!((pack.emissive.width, pack.emissive.height), (8, 8));
+        // Emissive center pixel (6,6) must glow while matte pixel (1,1) stays 0
+        let glow_i = (6 * 8 + 6) * 4;
+        let dark_i = (1 * 8 + 1) * 4;
+        assert!(pack.emissive.rgba[glow_i] > 100);
+        assert_eq!(pack.emissive.rgba[dark_i], 0);
+        assert!(pack.roughness.rgba[dark_i] > pack.roughness.rgba[glow_i]);
     }
 }

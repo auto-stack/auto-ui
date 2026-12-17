@@ -3905,3 +3905,162 @@ fn on_ui_action(ctx str) str {
     assert!(rep.active_statuses.iter().any(|s| s.contains("Burn")), "expected Burn status, got {:?}", rep.active_statuses);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn window2d_p12_dialogue_quest_skill_equip_and_pity_loot() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_win2d_p12_{stamp}"));
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[90, 140, 210, 255]);
+    }
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..6 {
+        for x in 0..10 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("scripts").join("rpg.at"),
+        r#"fn main() int { return 0 }
+pub fn on_ui_action(ctx str) str {
+    if ctx.contains("event=ui_action:start_dlg;") {
+        return "dlg_graph_start|elder_quest"
+    }
+    if ctx.contains("event=ui_action:accept_dlg;") {
+        return "dlg_graph_choose|0"
+    }
+    if ctx.contains("event=ui_action:equip_set;") {
+        return "equip_item|star_blade;equip_item|star_helm"
+    }
+    if ctx.contains("event=ui_action:cast_skill;") {
+        return "skill_cast|star_bolt"
+    }
+    if ctx.contains("event=ui_action:roll_pity;") {
+        return "loot_roll|boss_chest|7;loot_roll|boss_chest|8;loot_roll|boss_chest|9"
+    }
+    if ctx.contains("event=ui_action:finish_quest;") {
+        return "quest_dag_advance|q_relic|defeat|1;quest_dag_claim|q_relic"
+    }
+    return ""
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "p12_test",
+            "tilemap": "map.json",
+            "minimap": {"enabled": true, "anchor_px": [1080.0, 12.0, 160.0, 110.0], "show_npcs": false, "show_enemies": true, "show_plots": false, "show_nodes": false},
+            "dialogue_graphs": {
+                "elder_quest": {
+                    "id": "elder_quest",
+                    "entry_node": "n0",
+                    "nodes": {
+                        "n0": {
+                            "id": "n0", "speaker": "Elder Lin", "emotion": "thinking",
+                            "text": "The relic sleeps.", "voice_clip": "sfx_voice_lin",
+                            "choices": [{"label": "Accept", "next_node": "n1", "effects": [{"kind": "start_quest", "quest_id": "q_relic"}]}]
+                        },
+                        "n1": {"id": "n1", "speaker": "Elder Lin", "emotion": "happy", "text": "Go forth!"}
+                    }
+                }
+            },
+            "quest_dags": [{
+                "id": "q_relic", "title": "Relic Hunt", "entry_stage": "s1",
+                "stages": {
+                    "s1": {
+                        "id": "s1", "title": "Seek Core",
+                        "objectives": [{"id": "defeat", "label": "Strike Core", "target_count": 1, "waypoint_pos": [5.5, 3.0]}],
+                        "next_stage": "s2"
+                    },
+                    "s2": {"id": "s2", "title": "Done", "is_terminal": true, "reward_gold": 150}
+                }
+            }],
+            "skills": [{
+                "id": "star_bolt", "name": "Star Bolt", "cooldown_sec": 0.5, "mana_cost": 20.0, "duration_sec": 0.3,
+                "events": [{"at_sec": 0.02, "kind": {"kind": "spawn_projectile", "speed": 10.0, "radius": 0.4, "damage": 35, "color": [0.4, 0.9, 1.0, 1.0], "ttl_sec": 1.0}}]
+            }],
+            "equipment_catalog": [
+                {"id": "star_blade", "name": "Star Blade", "slot": "weapon", "rarity": "rare", "set_id": "starforge", "base_stats": {"attack": 12}},
+                {"id": "star_helm", "name": "Star Helm", "slot": "head", "rarity": "rare", "set_id": "starforge", "base_stats": {"defense": 6}}
+            ],
+            "equipment_sets": [{"set_id": "starforge", "name": "Starforge", "required_pieces": 2, "bonus_stats": {"attack": 10, "defense": 4}, "bonus_tag": "Starforge 2pc"}],
+            "loot_tables": [{
+                "id": "boss_chest", "pity_threshold": 3, "pity_min_rarity": "rare",
+                "entries": [
+                    {"item_id": "scrap", "weight": 100000, "rarity": "common", "affix_rolls": 0},
+                    {"item_id": "star_relic", "weight": 1, "rarity": "epic", "affix_rolls": 1}
+                ]
+            }],
+            "affix_pool": [{"id": "of_ember", "label": "of Ember", "attack_bonus": 5}],
+            "enemies": [{
+                "id": "dummy", "name": "Dummy", "zone": "main", "pos": [5.0, 3.0],
+                "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.4, 1.4], "max_hp": 400
+            }],
+            "player": {"spawn": [3.0, 3.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "auto_scripts": {"node_scripts": [{"node_name": "Rpg", "script": "scripts/rpg.at", "on_ui_action": "on_ui_action"}]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::DispatchUiAction { action: "start_dlg".into() },
+                Game2dAction::Capture { label: "p12_dlg".into() },
+                Game2dAction::DispatchUiAction { action: "accept_dlg".into() },
+                Game2dAction::DispatchUiAction { action: "equip_set".into() },
+                Game2dAction::DispatchUiAction { action: "cast_skill".into() },
+                Game2dAction::Step { steps: 14, dt: 0.02 },
+                Game2dAction::Capture { label: "p12_mid".into() },
+                Game2dAction::DispatchUiAction { action: "roll_pity".into() },
+                Game2dAction::DispatchUiAction { action: "finish_quest".into() },
+                Game2dAction::Capture { label: "p12_end".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.dialogue_graph_nodes_visited >= 2);
+    assert_eq!(rep.dialogue_graph_last_voice.as_deref(), Some("sfx_voice_lin"));
+    assert!(rep.quest_dag_completed_count >= 1);
+    assert!(rep.quest_dag_waypoints_rendered >= 1);
+    assert_eq!(rep.skills_cast_count, 1);
+    assert!(rep.skill_projectiles_hit >= 1);
+    assert_eq!(rep.active_set_bonuses, vec!["Starforge 2pc".to_string()]);
+    assert!(rep.effective_attack >= 32);
+    assert!(rep.loot_pity_triggers >= 1);
+    assert_eq!(rep.loot_dropped_items.last().map(String::as_str), Some("star_relic"));
+    let _ = fs::remove_dir_all(&dir);
+}

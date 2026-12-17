@@ -1299,6 +1299,55 @@ impl Window2dSession {
                 closed: true,
             });
         }
+        for pr in &self.skill_projectiles {
+            let segs = 10usize;
+            let mut pts = Vec::with_capacity(segs);
+            for i in 0..segs {
+                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                pts.push([pr.pos[0] + a.cos() * pr.radius, pr.pos[1] + a.sin() * pr.radius]);
+            }
+            draw_polys.push(Polygon2d {
+                points: pts,
+                fill_color: pr.color,
+                outline_width: 0.04,
+                outline_color: [1.0, 1.0, 1.0, 0.92],
+            });
+        }
+        for pulse in &self.skill_aoe_pulses {
+            let frac = (pulse.age / pulse.max_age.max(1e-3)).clamp(0.1, 1.0);
+            let r = pulse.radius * frac;
+            let segs = 20usize;
+            let mut pts = Vec::with_capacity(segs);
+            for i in 0..segs {
+                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                pts.push([pulse.origin[0] + a.cos() * r, pulse.origin[1] + a.sin() * r]);
+            }
+            let fade = (1.0 - frac).max(0.15);
+            draw_polys.push(Polygon2d {
+                points: pts.clone(),
+                fill_color: [pulse.color[0], pulse.color[1], pulse.color[2], 0.26 * fade],
+                outline_width: 0.06,
+                outline_color: [pulse.color[0], pulse.color[1], pulse.color[2], 0.95 * fade],
+            });
+        }
+        for (_wid, wpos) in self
+            .quest_dag_tracker
+            .active_waypoints(&self.quest_dag_defs, &self.current_map)
+        {
+            let s = 0.26;
+            draw_polys.push(Polygon2d {
+                points: vec![
+                    [wpos[0], wpos[1] - s],
+                    [wpos[0] + s, wpos[1]],
+                    [wpos[0], wpos[1] + s],
+                    [wpos[0] - s, wpos[1]],
+                ],
+                fill_color: [1.0, 0.86, 0.22, 0.88],
+                outline_width: 0.04,
+                outline_color: [1.0, 1.0, 0.85, 0.98],
+            });
+            self.quest_dag_waypoints_rendered += 1;
+        }
         if !draw_lines.is_empty() || !draw_polys.is_empty() || !trails.is_empty() {
             let vp = if let Some(p) = self.vector_pipeline.take() {
                 p
@@ -1757,6 +1806,24 @@ impl Window2dSession {
                     outline_width: 1.0,
                     outline_color: [0.85, 0.94, 1.0, 0.72],
                 });
+                for (_wid, wpos) in self
+                    .quest_dag_tracker
+                    .active_waypoints(&self.quest_dag_defs, &self.current_map)
+                {
+                    let wp = proj(wpos[0], wpos[1]);
+                    overlay_polys.push(Polygon2d {
+                        points: vec![
+                            [wp[0], wp[1] - 4.5],
+                            [wp[0] + 4.5, wp[1]],
+                            [wp[0], wp[1] + 4.5],
+                            [wp[0] - 4.5, wp[1]],
+                        ],
+                        fill_color: [1.0, 0.88, 0.22, 1.0],
+                        outline_width: 1.0,
+                        outline_color: [0.15, 0.10, 0.02, 0.95],
+                    });
+                    self.quest_dag_waypoints_rendered += 1;
+                }
                 let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
                 let pp = proj(ppos[0], ppos[1]);
                 dot(&mut overlay_polys, pp, 4.0, [1.0, 0.95, 0.30, 1.0]);
@@ -1765,6 +1832,67 @@ impl Window2dSession {
             }
         } else {
             self.minimap_rendered = false;
+        }
+        if !self.dialogue_runner.finished && self.dialogue_runner.current_node_id.is_some() {
+            let bw = (vw - 220.0).clamp(420.0, 920.0);
+            let bx = (vw - bw) * 0.5;
+            let by = vh - 196.0;
+            let bh = 110.0;
+            let badge = self.dialogue_runner.active_emotion.badge_color();
+            overlay_polys.push(Polygon2d {
+                points: vec![[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]],
+                fill_color: [0.06, 0.08, 0.14, 0.93],
+                outline_width: 2.0,
+                outline_color: badge,
+            });
+            overlay_polys.push(Polygon2d {
+                points: vec![
+                    [bx + 12.0, by + 12.0],
+                    [bx + 76.0, by + 12.0],
+                    [bx + 76.0, by + bh - 12.0],
+                    [bx + 12.0, by + bh - 12.0],
+                ],
+                fill_color: [badge[0] * 0.35, badge[1] * 0.35, badge[2] * 0.35, 0.95],
+                outline_width: 1.5,
+                outline_color: badge,
+            });
+            let choice_hint = self
+                .dialogue_runner
+                .active_choices
+                .iter()
+                .take(2)
+                .enumerate()
+                .map(|(i, (_, c))| format!("[{}] {}", i + 1, c.label))
+                .collect::<Vec<_>>()
+                .join("   ");
+            overlay_texts.push(agp::gameplay2d::UiTextDraw {
+                node_id: "__dlg_graph_hdr".into(),
+                bbcode: format!(
+                    "[b][color=#FFD166]{}[/color][/b]  [{}]",
+                    self.dialogue_runner.active_speaker,
+                    self.dialogue_runner.active_emotion.label()
+                ),
+                pos: [bx + 90.0, by + 12.0],
+                max_w: bw - 106.0,
+                line_h: 22.0,
+                align: agp::gameplay2d::TextAlign2d::Left,
+                font_scale: 0.95,
+                clip_rect: None,
+            });
+            overlay_texts.push(agp::gameplay2d::UiTextDraw {
+                node_id: "__dlg_graph_body".into(),
+                bbcode: if choice_hint.is_empty() {
+                    self.dialogue_runner.active_text.clone()
+                } else {
+                    format!("{}\n[color=#8CE8FF]{}[/color]", self.dialogue_runner.active_text, choice_hint)
+                },
+                pos: [bx + 90.0, by + 40.0],
+                max_w: bw - 106.0,
+                line_h: 22.0,
+                align: agp::gameplay2d::TextAlign2d::Left,
+                font_scale: 0.88,
+                clip_rect: None,
+            });
         }
         if let Some(err) = &self.last_script_error {
             let bw = (vw - 380.0).clamp(320.0, 720.0);
