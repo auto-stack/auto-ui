@@ -1592,6 +1592,8 @@ struct QuickSaveSnapshot {
     cooked_dishes_count: usize,
     last_fair_score: u32,
     last_fair_rank: String,
+    #[serde(default)]
+    script3_state: Option<Script3RuntimeState>,
 }
 
 impl Window2dSession {
@@ -1694,6 +1696,353 @@ impl Window2dSession {
         out
     }
 
+    fn build_script3_shared(
+        &mut self,
+        self_node: &str,
+    ) -> std::rc::Rc<std::cell::RefCell<script3_host::Script3BridgeShared>> {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let self_id = self.script3_state.ensure_node_id(self_node);
+        let mut nodes: Vec<script3_host::Script3NodeRecord> = Vec::new();
+        let mut seen_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+        let scene_ids: Vec<NodeId> = self.scene_tree.iter_preorder();
+        for id in scene_ids {
+            if let Some(n) = self.scene_tree.get(id) {
+                let sid = self.script3_state.ensure_node_id(&n.name);
+                let vel = self
+                    .node_kinematics
+                    .get(&n.name)
+                    .map(|k| k.vel)
+                    .unwrap_or([0.0, 0.0]);
+                seen_names.insert(n.name.clone());
+                nodes.push(script3_host::Script3NodeRecord {
+                    id: sid,
+                    name: n.name.clone(),
+                    tag: "scene_node".into(),
+                    x: n.local.position[0],
+                    y: n.local.position[1],
+                    vx: vel[0],
+                    vy: vel[1],
+                    rot: n.local.rotation,
+                    hp: 100,
+                    anim: String::new(),
+                    visible: n.visible,
+                    dirty_pos: false,
+                    dirty_vel: false,
+                    dirty_rot: false,
+                    dirty_hp: false,
+                    dirty_anim: false,
+                    dirty_visible: false,
+                });
+            }
+        }
+
+        if let Some(ppos) = self.active_player_pos() {
+            if !seen_names.contains("Player") {
+                let pid = self.script3_state.ensure_node_id("Player");
+                seen_names.insert("Player".into());
+                nodes.push(script3_host::Script3NodeRecord {
+                    id: pid,
+                    name: "Player".into(),
+                    tag: "player".into(),
+                    x: ppos[0],
+                    y: ppos[1],
+                    vx: 0.0,
+                    vy: 0.0,
+                    rot: 0.0,
+                    hp: self.player_stats.max_hp,
+                    anim: self
+                        .anim_graph
+                        .as_ref()
+                        .map(|g| g.state.clone())
+                        .unwrap_or_default(),
+                    visible: true,
+                    dirty_pos: false,
+                    dirty_vel: false,
+                    dirty_rot: false,
+                    dirty_hp: false,
+                    dirty_anim: false,
+                    dirty_visible: false,
+                });
+            }
+        }
+
+        for e in &self.enemies {
+            if !seen_names.contains(&e.doc.id) {
+                let eid = self.script3_state.ensure_node_id(&e.doc.id);
+                seen_names.insert(e.doc.id.clone());
+                nodes.push(script3_host::Script3NodeRecord {
+                    id: eid,
+                    name: e.doc.id.clone(),
+                    tag: "enemy".into(),
+                    x: e.pos[0],
+                    y: e.pos[1],
+                    vx: 0.0,
+                    vy: 0.0,
+                    rot: 0.0,
+                    hp: e.hp,
+                    anim: String::new(),
+                    visible: e.alive,
+                    dirty_pos: false,
+                    dirty_vel: false,
+                    dirty_rot: false,
+                    dirty_hp: false,
+                    dirty_anim: false,
+                    dirty_visible: false,
+                });
+            }
+        }
+
+        for npc in &self.npcs {
+            if !seen_names.contains(&npc.id) {
+                let nid = self.script3_state.ensure_node_id(&npc.id);
+                seen_names.insert(npc.id.clone());
+                nodes.push(script3_host::Script3NodeRecord {
+                    id: nid,
+                    name: npc.id.clone(),
+                    tag: "npc".into(),
+                    x: npc.pos[0],
+                    y: npc.pos[1],
+                    vx: 0.0,
+                    vy: 0.0,
+                    rot: 0.0,
+                    hp: 100,
+                    anim: String::new(),
+                    visible: true,
+                    dirty_pos: false,
+                    dirty_vel: false,
+                    dirty_rot: false,
+                    dirty_hp: false,
+                    dirty_anim: false,
+                    dirty_visible: false,
+                });
+            }
+        }
+
+        if !seen_names.contains(self_node) {
+            nodes.push(script3_host::Script3NodeRecord {
+                id: self_id,
+                name: self_node.to_string(),
+                tag: "script_node".into(),
+                x: 0.0,
+                y: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                rot: 0.0,
+                hp: 100,
+                anim: String::new(),
+                visible: true,
+                dirty_pos: false,
+                dirty_vel: false,
+                dirty_rot: false,
+                dirty_hp: false,
+                dirty_anim: false,
+                dirty_visible: false,
+            });
+        }
+
+        let mut colliders = Vec::new();
+        for p in &self.props {
+            if p.autobump.is_some() || p.collider_height.unwrap_or(0.0) > 0.0 {
+                let hx = p.size[0].max(0.5) * 0.5;
+                let hy = p.size[1].max(0.5) * 0.5;
+                colliders.push(script3_host::Script3ColliderAabb {
+                    tag: p.id.clone(),
+                    min_x: p.world_pos[0] - hx,
+                    min_y: p.world_pos[1] - hy,
+                    max_x: p.world_pos[0] + hx,
+                    max_y: p.world_pos[1] + hy,
+                });
+            }
+        }
+        let ([min_cx, min_cy], [max_cx, max_cy]) = find_occupied_bounds(&self.map);
+        for (layer_idx, _) in self.map.layers().iter().enumerate() {
+            for ty in min_cy..=max_cy {
+                for tx in min_cx..=max_cx {
+                    if let Some(cell) = self.map.get_tile(layer_idx, tx, ty) {
+                        if let Some(def) = self.map.tileset().tile(cell.tile_id) {
+                            if def.solid {
+                                colliders.push(script3_host::Script3ColliderAabb {
+                                    tag: format!("tile_{tx}_{ty}"),
+                                    min_x: tx as f32,
+                                    min_y: ty as f32,
+                                    max_x: tx as f32 + 1.0,
+                                    max_y: ty as f32 + 1.0,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rc::new(RefCell::new(script3_host::Script3BridgeShared {
+            self_id,
+            nodes,
+            colliders,
+            state: self.script3_state.clone(),
+            emitted_signals: Vec::new(),
+            fx_events: Vec::new(),
+            calls_executed: 0,
+        }))
+    }
+
+    fn apply_script3_shared(
+        &mut self,
+        shared: std::rc::Rc<std::cell::RefCell<script3_host::Script3BridgeShared>>,
+        depth: u8,
+    ) -> Result<(), String> {
+        let data = shared.borrow().clone();
+        self.script3_state = data.state;
+        self.script3_calls_executed += data.calls_executed;
+
+        let mut any_tree_dirty = false;
+        let id_to_name: BTreeMap<i32, String> = data
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.name.clone()))
+            .collect();
+
+        for n in &data.nodes {
+            if n.dirty_pos || n.dirty_rot || n.dirty_visible {
+                if let Some(sid) = find_scene_node_id(&self.scene_tree, &n.name) {
+                    if let Some(sc) = self.scene_tree.get_mut(sid) {
+                        if n.dirty_pos {
+                            sc.local.position = [n.x, n.y];
+                        }
+                        if n.dirty_rot {
+                            sc.local.rotation = n.rot;
+                        }
+                        if n.dirty_visible {
+                            sc.visible = n.visible;
+                        }
+                        self.scene_tree.mark_dirty_recursive(sid);
+                        any_tree_dirty = true;
+                    }
+                } else if n.name == "Player" && n.dirty_pos {
+                    let _ = self.physics.set_body_pos(self.player_body, [n.x, n.y]);
+                } else if let Some(e) = self.enemies.iter_mut().find(|e| e.doc.id == n.name) {
+                    if n.dirty_pos {
+                        e.pos = [n.x, n.y];
+                    }
+                } else if let Some(npc) = self.npcs.iter_mut().find(|np| np.id == n.name) {
+                    if n.dirty_pos {
+                        npc.pos = [n.x, n.y];
+                    }
+                }
+            }
+            if n.dirty_vel {
+                let entry = self
+                    .node_kinematics
+                    .entry(n.name.clone())
+                    .or_insert(NodeKinematics2d {
+                        vel: [0.0, 0.0],
+                        ttl: None,
+                        hit_count: 0,
+                    });
+                entry.vel = [n.vx, n.vy];
+            }
+            if n.dirty_hp {
+                if n.name == "Player" {
+                    self.player_stats.max_hp = n.hp.max(1);
+                } else if let Some(e) = self.enemies.iter_mut().find(|e| e.doc.id == n.name) {
+                    e.hp = n.hp.max(0);
+                    if e.hp == 0 {
+                        e.alive = false;
+                    }
+                }
+            }
+            if n.dirty_anim && !n.anim.is_empty() {
+                if let Some(g) = &mut self.anim_graph {
+                    g.set_state(&n.anim, None);
+                }
+            }
+        }
+        if any_tree_dirty {
+            self.scene_tree.propagate_transforms();
+        }
+
+        for fx in data.fx_events {
+            match fx {
+                script3_host::Script3FxEvent::SpawnBurst { x, y, preset, count } => {
+                    let target_em = if self.emitters.contains_key(&preset) {
+                        self.emitters.get_mut(&preset)
+                    } else {
+                        self.emitters.values_mut().next()
+                    };
+                    if let Some(em) = target_em {
+                        em.config.origin = [x, y];
+                        em.burst(count.max(1) as usize);
+                    } else if let Some((atlas_name, dims)) = self
+                        .atlas_images
+                        .get(&self.player_doc.atlas)
+                        .map(|img| (self.player_doc.atlas.clone(), [img.width, img.height]))
+                        .or_else(|| {
+                            self.atlas_images
+                                .iter()
+                                .next()
+                                .map(|(k, img)| (k.clone(), [img.width, img.height]))
+                        })
+                    {
+                        let rw = dims[0].min(16).max(1);
+                        let rh = dims[1].min(16).max(1);
+                        let p = parse_particle_preset(&preset);
+                        let mut cfg = ParticleEmitterConfig::preset(p, atlas_name, [0, 0, rw, rh], [x, y]);
+                        cfg.rate = 0.0;
+                        let mut em = ParticleEmitter2d::new(cfg);
+                        em.burst(count.max(1) as usize);
+                        let key = if preset.is_empty() {
+                            "script3_fx".to_string()
+                        } else {
+                            preset
+                        };
+                        self.emitters.insert(key, em);
+                    }
+                }
+                script3_host::Script3FxEvent::CameraShake { amp, .. } => {
+                    self.camera_fx_enabled = true;
+                    self.camera2d.add_trauma(amp.max(0.0));
+                }
+                script3_host::Script3FxEvent::PlaySfx { cue, .. } => {
+                    if !cue.is_empty() {
+                        self.node_script_sfx_played.push(cue);
+                    }
+                }
+                script3_host::Script3FxEvent::FlashTint { id, hex_rgb, sec } => {
+                    let rgba = script3_host::parse_hex_rgba(&hex_rgb);
+                    if let Some(name) = id_to_name.get(&id) {
+                        if let Some(sid) = find_scene_node_id(&self.scene_tree, name) {
+                            if let Some(sc) = self.scene_tree.get_mut(sid) {
+                                sc.modulate = rgba;
+                            }
+                        } else if name == "Player" {
+                            self.player_hit_flash = Some((sec.max(0.05), [rgba[0], rgba[1], rgba[2]]));
+                        } else if let Some(e) = self.enemies.iter_mut().find(|e| e.doc.id == *name) {
+                            e.hit_flash = sec.max(0.05);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (id, sig) in data.emitted_signals {
+            self.signals_bridged_to_scripts += 1;
+            let src_id = id_to_name
+                .get(&id)
+                .and_then(|nm| find_scene_node_id(&self.scene_tree, nm))
+                .or_else(|| self.scene_tree.roots().first().copied())
+                .unwrap_or(NodeId::INVALID);
+            self.signal_bus
+                .emit(src_id, sig.clone(), SignalPayload::Int(id as i64));
+            if depth + 1 < 4 {
+                self.dispatch_node_scripts("signal", &sig, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Runs every matching `NodeScript2dBinding` hook for `event` (`ready | update | ui_action | signal | interact`).
     pub(super) fn dispatch_node_scripts(
         &mut self,
@@ -1715,7 +2064,7 @@ impl Window2dSession {
         };
 
         let fallback_script = cfg.modules.first().map(|m| m.path.clone());
-        let mut pending: Vec<(String, String, String)> = Vec::new();
+        let mut pending: Vec<(String, String, String, bool)> = Vec::new();
         for binding in &cfg.node_scripts {
             let hook_opt = match event {
                 "ready" => binding.on_ready.as_ref(),
@@ -1736,7 +2085,7 @@ impl Window2dSession {
             };
             let key = format!("{script_path}::{hook_name}");
             if host.has_text_entry(&key) {
-                pending.push((binding.node_name.clone(), key, arg.to_string()));
+                pending.push((binding.node_name.clone(), key, arg.to_string(), binding.typed_ffi));
             }
         }
 
@@ -1744,7 +2093,7 @@ impl Window2dSession {
             return Ok(());
         }
 
-        for (node_name, key, hook_arg) in pending {
+        for (node_name, key, hook_arg, typed_ffi) in pending {
             let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
             let ctx = {
                 let exports = self
@@ -1754,22 +2103,48 @@ impl Window2dSession {
                     .unwrap_or_default();
                 self.format_full_node_ctx(&node_name, event, &hook_arg, ppos[0], ppos[1], &exports)
             };
-            let raw_res = {
-                let Some(host) = &self.auto_script else {
-                    break;
+            if typed_ffi {
+                let shared = self.build_script3_shared(&node_name);
+                let guard = script3_host::Script3HostGuard::install(shared.clone());
+                let raw_res = {
+                    let Some(host) = &self.auto_script else {
+                        drop(guard);
+                        break;
+                    };
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        host.call_typed_ffi(&key, &ctx)
+                    })) {
+                        Ok(r) => r,
+                        Err(_) => Err(format!("AutoVM panic in {key}")),
+                    }
                 };
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    host.call_text(&key, &ctx)
-                })) {
-                    Ok(r) => r,
-                    Err(_) => Err(format!("AutoVM panic in {key}")),
+                drop(guard);
+                let Some(raw_out) = self.trap_script_result(raw_res)? else {
+                    continue;
+                };
+                self.apply_script3_shared(shared, depth)?;
+                if !raw_out.trim().is_empty() {
+                    let cmds = parse_host_commands(&raw_out);
+                    self.apply_host_script_commands(&node_name, &cmds, depth)?;
                 }
-            };
-            let Some(raw_out) = self.trap_script_result(raw_res)? else {
-                continue;
-            };
-            let cmds = parse_host_commands(&raw_out);
-            self.apply_host_script_commands(&node_name, &cmds, depth)?;
+            } else {
+                let raw_res = {
+                    let Some(host) = &self.auto_script else {
+                        break;
+                    };
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        host.call_text(&key, &ctx)
+                    })) {
+                        Ok(r) => r,
+                        Err(_) => Err(format!("AutoVM panic in {key}")),
+                    }
+                };
+                let Some(raw_out) = self.trap_script_result(raw_res)? else {
+                    continue;
+                };
+                let cmds = parse_host_commands(&raw_out);
+                self.apply_host_script_commands(&node_name, &cmds, depth)?;
+            }
         }
         Ok(())
     }
@@ -2091,6 +2466,7 @@ impl Window2dSession {
                         cooked_dishes_count: self.cooked_dishes_count,
                         last_fair_score: self.last_fair_score,
                         last_fair_rank: self.last_fair_rank.clone(),
+                        script3_state: Some(self.script3_state.clone()),
                     };
                     if let Ok(json) = serde_json::to_string(&snap) {
                         self.save_slots_mem.insert(slot.clone(), json);
@@ -2122,11 +2498,20 @@ impl Window2dSession {
                         if save_atomic(&p, &payload).is_ok() {
                             self.disk_save_path = Some(p.to_string_lossy().into_owned());
                         }
+                        let s3_name = if safe_name.is_empty() {
+                            "slot_1.script3.json".to_string()
+                        } else {
+                            format!("{safe_name}.script3.json")
+                        };
+                        if let Ok(s3_json) = serde_json::to_string_pretty(&self.script3_state) {
+                            let _ = std::fs::write(dir.join(s3_name), s3_json);
+                        }
                     }
                 }
                 HostScriptCmd::LoadSlot { slot } => {
                     let mut loaded_from_disk = false;
-                    if let Some(dir) = &self.save_dir {
+                    let save_dir_opt = self.save_dir.clone();
+                    if let Some(dir) = &save_dir_opt {
                         let safe_name: String = slot
                             .chars()
                             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -2152,6 +2537,16 @@ impl Window2dSession {
                             self.save_verified = true;
                             loaded_from_disk = true;
                         }
+                        let s3_name = if safe_name.is_empty() {
+                            "slot_1.script3.json".to_string()
+                        } else {
+                            format!("{safe_name}.script3.json")
+                        };
+                        if let Ok(s3_raw) = std::fs::read_to_string(dir.join(s3_name)) {
+                            if let Ok(s3_state) = serde_json::from_str::<Script3RuntimeState>(&s3_raw) {
+                                self.script3_state = s3_state;
+                            }
+                        }
                     }
                     if let Some(raw) = self.save_slots_mem.get(slot).cloned() {
                         if let Ok(snap) = serde_json::from_str::<QuickSaveSnapshot>(&raw) {
@@ -2162,6 +2557,9 @@ impl Window2dSession {
                                 self.gold = snap.gold;
                                 self.backpack = snap.backpack;
                                 self.save_verified = true;
+                                if let Some(s3) = snap.script3_state {
+                                    self.script3_state = s3;
+                                }
                             }
                             self.stamina = snap.stamina;
                             self.set_dusk(snap.is_dusk);
@@ -2394,10 +2792,12 @@ impl Window2dSession {
                     struct KvSavePayload<'a> {
                         gold: u64,
                         kv: &'a BTreeMap<String, String>,
+                        script3_state: &'a Script3RuntimeState,
                     }
                     if let Ok(json) = serde_json::to_string_pretty(&KvSavePayload {
                         gold: self.gold,
                         kv: &self.script_kv,
+                        script3_state: &self.script3_state,
                     }) {
                         let slot_key = format!("kv_{slot}");
                         self.save_slots_mem.insert(slot_key.clone(), json.clone());
@@ -2421,6 +2821,8 @@ impl Window2dSession {
                         gold: Option<u64>,
                         #[serde(default)]
                         kv: BTreeMap<String, String>,
+                        #[serde(default)]
+                        script3_state: Option<Script3RuntimeState>,
                     }
                     let slot_key = format!("kv_{slot}");
                     let json_opt = self.save_slots_mem.get(&slot_key).cloned().or_else(|| {
@@ -2433,6 +2835,9 @@ impl Window2dSession {
                             self.script_kv = loaded.kv;
                             if let Some(g) = loaded.gold {
                                 self.gold = g;
+                            }
+                            if let Some(s3) = loaded.script3_state {
+                                self.script3_state = s3;
                             }
                             self.save_verified = true;
                         }

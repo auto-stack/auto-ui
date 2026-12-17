@@ -4187,3 +4187,159 @@ pub fn on_ui_action(ctx str) str {
     assert!(rep.economy_sim_alerts.iter().any(|a| a.contains("INFLATION_ALERT")));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_p15_typed_script3_ffi_coros_fx_and_save_load() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_win2d_p15_{stamp}"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[90, 170, 90, 255]);
+    }
+    let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+    fs::write(dir.join("atlas.png"), png).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{ "id": "a", "path": "atlas.png", "width": 32, "height": 32 }],
+            "tiles": [
+                { "id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16], "solid": false },
+                { "id": 2, "name": "wall", "atlas": "a", "rect": [16, 0, 16, 16], "solid": true }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": { "layout": "square", "tile_w": 1.0, "tile_h": 1.0, "elev_scale": 0.45 },
+            "tileset": "tileset.json",
+            "layers": [{ "name": "ground", "pass": "ground", "elevation": 0, "cells": [{"x": 0, "y": 0, "tile_id": 1}, {"x": 6, "y": 3, "tile_id": 2}] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::write(
+        dir.join("scripts/spirit.at"),
+        r###"
+fn on_ready(ctx str) str {
+    let me = node2d.self_id()
+    let ok1 = state.set_i32(me, "ticks", 10)
+    let ok2 = state.set_str(me, "mode", "patrol")
+    let st = coro.set_stage(me, "patrol", 0)
+    let w = coro.wait_frames(me, "patrol", 2)
+    if ok1 > 0 && ok2 && st >= 0 && w {
+        return "node_spawn|LanternSpirit|a|0|0|16|16|3.0|3.0|0.8|0.8|2"
+    }
+    return ""
+}
+
+fn on_update(ctx str) str {
+    let me = node2d.self_id()
+    let ticks = state.get_i32(me, "ticks", 0) + 1
+    let w1 = state.set_i32(me, "ticks", ticks)
+    let mv = node2d.move_by(me, 0.25, 0.0)
+    let pl = node2d.find("Player")
+    let d = vec2.dist(node2d.get_x(me), node2d.get_y(me), node2d.get_x(pl), node2d.get_y(pl))
+    let df = state.set_f32(me, "dist_player", d)
+    if coro.is_ready(me, "patrol") && w1 > 0 && mv && df >= 0.0 {
+        let st = coro.stage(me, "patrol") + 1
+        let ns = coro.set_stage(me, "patrol", st)
+        let wf = coro.wait_frames(me, "patrol", 3)
+        let sfx = fx2d.play_sfx("chime", 0.8)
+        let burst = fx2d.spawn_burst(node2d.get_x(me), node2d.get_y(me), "sparkles", 4)
+        let fl = fx2d.flash_tint(me, "#FFE066", 0.2)
+        if ns >= 0 && wf && sfx && burst && fl {
+            return ""
+        }
+    }
+    return ""
+}
+
+fn on_ui_action(ctx str) str {
+    let me = node2d.self_id()
+    let mode = state.get_str(me, "mode", "none")
+    if mode == "patrol" {
+        let ok = state.set_str(me, "mode", "saved")
+        if ok {
+            return "kv_save|slot_p15"
+        }
+    }
+    let ok2 = state.set_str(me, "mode", "dirty")
+    if ok2 {
+        return "kv_load|slot_p15"
+    }
+    return "kv_load|slot_p15"
+}
+"###,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/1",
+            "title": "P15 Script 3.0 Unit Test",
+            "tilemap": "map.json",
+            "player": {"spawn": [1.0, 1.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "auto_scripts": {
+                "node_scripts": [{
+                    "node_name": "LanternSpirit",
+                    "script": "scripts/spirit.at",
+                    "typed_ffi": true,
+                    "on_ready": "on_ready",
+                    "on_update": "on_update",
+                    "on_ui_action": "on_ui_action"
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    session.save_dir = Some(dir.join("saves"));
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::ScriptStep { dx: 0.0, dy: 0.0, steps: 1, dt: 0.016 },
+                Game2dAction::ScriptStep { dx: 0.0, dy: 0.0, steps: 1, dt: 0.016 },
+                Game2dAction::ScriptStep { dx: 0.0, dy: 0.0, steps: 1, dt: 0.016 },
+                Game2dAction::DispatchUiAction { action: "save_p15".into() },
+                Game2dAction::ScriptStep { dx: 0.0, dy: 0.0, steps: 1, dt: 0.016 },
+                Game2dAction::DispatchUiAction { action: "load_p15".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.script3_calls_executed >= 20, "expected >=20 script3 calls, got {}", rep.script3_calls_executed);
+    assert!(rep.script3_state_keys >= 3, "expected persisted state keys");
+    assert!(rep.script3_active_coros >= 1, "expected persisted coro entry");
+    assert!(rep.node_script_sfx_played.contains(&"chime".to_string()));
+    assert!(dir.join("saves/kv_slot_p15.json").is_file());
+    // Restored ticks == 13 (from save checkpoint before step 4 which bumped to 14)
+    let id = *session.script3_state.node_ids.get("LanternSpirit").unwrap();
+    assert_eq!(
+        session.script3_state.node_kv.get(&id).and_then(|m| m.get("ticks")),
+        Some(&Script3Val::I32(13))
+    );
+    assert_eq!(
+        session.script3_state.node_kv.get(&id).and_then(|m| m.get("mode")),
+        Some(&Script3Val::Str("saved".into()))
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+

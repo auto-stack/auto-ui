@@ -236,6 +236,9 @@ impl Studio2dWorkbench {
             }
         }
 
+        if session.ui.view_mode == StudioViewMode::ScriptIde {
+            return;
+        }
         if session.ui.view_mode == StudioViewMode::NodeGraph {
             if let Some(gp) = self.canvas_px_to_graph_world(session, [x, y]) {
                 session.ui.cursor_world = gp;
@@ -369,6 +372,27 @@ impl Studio2dWorkbench {
                 return;
             }
 
+            if session.ui.view_mode == StudioViewMode::ScriptIde {
+                if pressed {
+                    let [cx, cy, _cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
+                    if x >= cx as f32 && x <= cx as f32 + 68.0 && ch > 0 {
+                        let wy = ((y - cy as f32) / ch as f32) * 9.0;
+                        let line_num = ((wy - 0.8) / 0.36).floor() as i32 + 1;
+                        if line_num >= 1 {
+                            let ln = line_num as usize;
+                            if let Some(pos) = session.ui.script_breakpoints.iter().position(|b| *b == ln) {
+                                session.ui.script_breakpoints.remove(pos);
+                            } else {
+                                session.ui.script_breakpoints.push(ln);
+                                session.ui.script_breakpoints.sort_unstable();
+                            }
+                            session.script_dap.breakpoints =
+                                session.ui.script_breakpoints.iter().copied().collect();
+                        }
+                    }
+                }
+                return;
+            }
             if session.ui.view_mode == StudioViewMode::NodeGraph {
                 let Some(gp) = self.canvas_px_to_graph_world(session, [x, y]) else {
                     return;
@@ -507,6 +531,9 @@ impl Studio2dWorkbench {
             return;
         }
         let factor = (1.0 + delta_y * 0.12).clamp(0.5, 2.0);
+        if session.ui.view_mode == StudioViewMode::ScriptIde {
+            return;
+        }
         if session.ui.view_mode == StudioViewMode::NodeGraph {
             session.node_graph.zoom = (session.node_graph.zoom * factor).clamp(0.35, 3.0);
         } else {
@@ -710,7 +737,113 @@ impl Studio2dWorkbench {
         let mut lines = Vec::new();
         let mut polys = Vec::new();
 
-        if session.ui.view_mode == StudioViewMode::NodeGraph {
+        if session.ui.view_mode == StudioViewMode::ScriptIde {
+            cam_rect = [0.0, 0.0, 12.0, 9.0];
+            let _canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
+            polys.push(Polygon2d {
+                points: vec![[0.0, 0.0], [12.0, 0.0], [12.0, 9.0], [0.0, 9.0]],
+                fill_color: [0.055, 0.070, 0.105, 1.0],
+                outline_color: [0.12, 0.16, 0.24, 1.0],
+                outline_width: 0.02,
+            });
+            polys.push(Polygon2d {
+                points: vec![[0.0, 0.0], [1.15, 0.0], [1.15, 9.0], [0.0, 9.0]],
+                fill_color: [0.075, 0.095, 0.140, 1.0],
+                outline_color: [0.18, 0.24, 0.34, 0.65],
+                outline_width: 0.015,
+            });
+            polys.push(Polygon2d {
+                points: vec![[0.0, 0.0], [12.0, 0.0], [12.0, 0.58], [0.0, 0.58]],
+                fill_color: [0.095, 0.125, 0.190, 1.0],
+                outline_color: [0.24, 0.34, 0.48, 0.8],
+                outline_width: 0.02,
+            });
+
+            let diag_lines: std::collections::BTreeSet<usize> = session
+                .lsp_diags_cached
+                .iter()
+                .map(|d| d.line as usize + 1)
+                .collect();
+            let bps = &session.ui.script_breakpoints;
+            let stop_ln = session.ui.dap_stop_line;
+
+            for (idx, line_txt) in session.ui.script_source_text.lines().enumerate().take(21) {
+                let ln = idx + 1;
+                let y0 = 0.72 + (idx as f32) * 0.37;
+                let y1 = y0 + 0.28;
+                let yc = 0.5 * (y0 + y1);
+
+                if stop_ln == ln {
+                    polys.push(Polygon2d {
+                        points: vec![[1.16, y0 - 0.02], [11.9, y0 - 0.02], [11.9, y1 + 0.02], [1.16, y1 + 0.02]],
+                        fill_color: [0.42, 0.34, 0.10, 0.65],
+                        outline_color: [0.96, 0.78, 0.22, 0.92],
+                        outline_width: 0.025,
+                    });
+                    polys.push(Polygon2d {
+                        points: vec![[0.68, yc - 0.08], [0.96, yc], [0.68, yc + 0.08]],
+                        fill_color: [0.98, 0.82, 0.24, 1.0],
+                        outline_color: [0.98, 0.82, 0.24, 1.0],
+                        outline_width: 0.0,
+                    });
+                }
+                if bps.contains(&ln) {
+                    let r = 0.10;
+                    polys.push(Polygon2d {
+                        points: vec![[0.36, yc - r], [0.36 + r, yc], [0.36, yc + r], [0.36 - r, yc]],
+                        fill_color: [0.92, 0.24, 0.28, 1.0],
+                        outline_color: [1.0, 0.60, 0.60, 1.0],
+                        outline_width: 0.02,
+                    });
+                }
+                if diag_lines.contains(&ln) {
+                    lines.push(Line2d {
+                        points: vec![[1.30, y1 + 0.02], [9.80, y1 + 0.02]],
+                        width: 0.035,
+                        color_start: [0.98, 0.28, 0.28, 0.95],
+                        color_end: [0.98, 0.28, 0.28, 0.95],
+                        closed: false,
+                    });
+                }
+
+                let indent = line_txt.bytes().take_while(|b| *b == b' ').count() as f32;
+                let mut cur_x = 1.32 + (indent * 0.11).min(2.4);
+                for tok in line_txt.split_whitespace().take(10) {
+                    let w = (tok.len() as f32 * 0.115).clamp(0.24, 2.2);
+                    let color = if matches!(tok, "fn" | "let" | "if" | "else" | "return" | "while" | "for") {
+                        [0.68, 0.48, 0.95, 0.92]
+                    } else if tok.contains("node2d.")
+                        || tok.contains("state.")
+                        || tok.contains("vec2.")
+                        || tok.contains("phys2d.")
+                        || tok.contains("coro.")
+                        || tok.contains("fx2d.")
+                    {
+                        [0.24, 0.84, 0.88, 0.95]
+                    } else if tok.starts_with('"') || tok.contains('"') {
+                        [0.48, 0.84, 0.44, 0.90]
+                    } else if tok.starts_with("//") {
+                        [0.42, 0.48, 0.56, 0.70]
+                    } else {
+                        [0.72, 0.78, 0.88, 0.80]
+                    };
+                    if cur_x + w < 11.75 {
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [cur_x, y0 + 0.06],
+                                [cur_x + w, y0 + 0.06],
+                                [cur_x + w, y1 - 0.06],
+                                [cur_x, y1 - 0.06],
+                            ],
+                            fill_color: color,
+                            outline_color: color,
+                            outline_width: 0.0,
+                        });
+                    }
+                    cur_x += w + 0.12;
+                }
+            }
+        } else if session.ui.view_mode == StudioViewMode::NodeGraph {
             let gcam = self.active_graph_camera_rect(session);
             cam_rect = gcam;
             let [_, _, canvas_w, canvas_h] = dock.center_rect_px(width, height);
@@ -918,7 +1051,7 @@ impl Studio2dWorkbench {
                 });
             }
 
-        if session.ui.view_mode != StudioViewMode::NodeGraph && session.live_debugger.show_colliders {
+        if session.ui.view_mode == StudioViewMode::Scene2d && session.live_debugger.show_colliders {
             for r in &session.solid_rects_debug {
                 polys.push(Polygon2d {
                     points: vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]],
@@ -928,7 +1061,7 @@ impl Studio2dWorkbench {
                 });
             }
         }
-        if session.ui.view_mode != StudioViewMode::NodeGraph && session.live_debugger.show_navmesh {
+        if session.ui.view_mode == StudioViewMode::Scene2d && session.live_debugger.show_navmesh {
             for poly in &session.nav_polys_debug {
                 if poly.len() >= 3 {
                     polys.push(Polygon2d {
@@ -940,7 +1073,7 @@ impl Studio2dWorkbench {
                 }
             }
         }
-        if session.ui.view_mode != StudioViewMode::NodeGraph && session.live_debugger.show_lights {
+        if session.ui.view_mode == StudioViewMode::Scene2d && session.live_debugger.show_lights {
             for &(pos, rad) in &session.light_circles_debug {
                 let mut pts = Vec::with_capacity(8);
                 for i in 0..8 {
@@ -955,7 +1088,7 @@ impl Studio2dWorkbench {
                 });
             }
         }
-        if session.ui.view_mode != StudioViewMode::NodeGraph
+        if session.ui.view_mode == StudioViewMode::Scene2d
             && (matches!(session.ui.tab, StudioUiTab::UiLayout)
                 || session.ui.tool == StudioToolMode::EditUi)
         {

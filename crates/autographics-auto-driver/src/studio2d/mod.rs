@@ -8,6 +8,8 @@ pub mod node_graph;
 pub mod packager;
 pub mod postprocess;
 pub mod scene_editor;
+pub mod script_dap;
+pub mod script_lsp;
 pub mod session;
 pub mod sprite_editor;
 pub mod studio_ui;
@@ -31,6 +33,8 @@ pub use postprocess::{
     remove_background_chroma, slice_and_align_foot_centroid, ChromaKeyConfig,
 };
 pub use scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord};
+pub use script_dap::{DapFrameInfo, DapPausedSnapshot, ScriptDapServer};
+pub use script_lsp::{LspDiagnostic, ScriptLspServer};
 pub use session::{Studio2dAction, Studio2dReport, Studio2dSession};
 pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRITE_SHEET_SCHEMA};
 pub use studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab, StudioViewMode};
@@ -1710,6 +1714,136 @@ pub fn on_ready(ctx str) str {
         let b0 = fs::read(&rep.workbench_captures[0]).unwrap();
         let b1 = fs::read(&rep.workbench_captures[1]).unwrap();
         assert_ne!(b0, b1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_p15_script3_lsp_dap_and_studio85_ide() {
+        use serde_json::json;
+
+        // 1. Real LSP JSON-RPC 2.0 flow
+        let mut lsp = ScriptLspServer::default();
+        let init_resp = lsp.handle_message(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
+        }));
+        assert_eq!(init_resp.len(), 1);
+        assert!(init_resp[0]["result"]["capabilities"]["hoverProvider"].as_bool() == Some(true));
+
+        let good_src = r#"fn on_update(ctx str) str {
+    let me = node2d.self_id()
+    let c = state.get_i32(me, "cnt", 0) + 1
+    let s = state.set_i32(me, "cnt", c)
+    if s > 0 {
+        return ""
+    }
+    return ""
+}"#;
+        let open_msgs = lsp.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": "spirit.at", "text": good_src } }
+        }));
+        assert_eq!(open_msgs[0]["params"]["diagnostics"].as_array().unwrap().len(), 0);
+
+        let comp = lsp.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/completion",
+            "params": { "textDocument": { "uri": "spirit.at" }, "position": { "line": 1, "character": 18 } }
+        }));
+        let labels: Vec<&str> = comp[0]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|it| it["label"].as_str())
+            .collect();
+        assert!(labels.contains(&"node2d.self_id"));
+
+        let hover = lsp.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": "spirit.at" }, "position": { "line": 2, "character": 16 } }
+        }));
+        let htxt = hover[0]["result"]["contents"]["value"].as_str().unwrap_or("");
+        assert!(htxt.contains("state.get_i32"), "unexpected hover: {htxt}");
+
+        let bad_msgs = lsp.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": "spirit.at" },
+                "contentChanges": [{ "text": "fn bad() int { let x = unknown_sym(1) }" }]
+            }
+        }));
+        assert!(!bad_msgs[0]["params"]["diagnostics"].as_array().unwrap().is_empty());
+
+        // 2. Real DAP AutoVM PausedRun JSON-RPC flow
+        let dap_src = r#"fn compute() int {
+    let me = node2d.self_id()
+    let prev = state.set_i32(me, "hp_boost", 42)
+    let total = prev + 8
+    return total
+}"#;
+        let mut dap = ScriptDapServer::default();
+        let d_init = dap.handle_message(&json!({ "seq": 1, "type": "request", "command": "initialize", "arguments": {} }));
+        assert_eq!(d_init[0]["success"], true);
+        let d_launch = dap.handle_message(&json!({
+            "seq": 2, "type": "request", "command": "launch",
+            "arguments": { "program": "compute.at", "source": dap_src, "entry_fn": "compute", "stopOnEntry": false }
+        }));
+        assert_eq!(d_launch[0]["success"], true, "dap launch failed: {d_launch:?}");
+        let d_bps = dap.handle_message(&json!({
+            "seq": 3, "type": "request", "command": "setBreakpoints",
+            "arguments": { "breakpoints": [{ "line": 4 }] }
+        }));
+        assert_eq!(d_bps[0]["body"]["breakpoints"][0]["verified"], true);
+        let d_cfg = dap.handle_message(&json!({ "seq": 4, "type": "request", "command": "configurationDone", "arguments": {} }));
+        assert_eq!(d_cfg[1]["event"], "stopped");
+        assert_eq!(d_cfg[1]["body"]["line"], 4);
+
+        let d_stack = dap.handle_message(&json!({ "seq": 5, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }));
+        assert_eq!(d_stack[0]["body"]["stackFrames"][0]["line"], 4);
+        let d_vars1 = dap.handle_message(&json!({ "seq": 6, "type": "request", "command": "variables", "arguments": { "variablesReference": 1 } }));
+        assert!(!d_vars1[0]["body"]["variables"].as_array().unwrap().is_empty());
+        let d_vars2 = dap.handle_message(&json!({ "seq": 7, "type": "request", "command": "variables", "arguments": { "variablesReference": 2 } }));
+        let s3_names: Vec<&str> = d_vars2[0]["body"]["variables"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str()).collect();
+        assert!(s3_names.iter().any(|n| n.contains("hp_boost")), "expected hp_boost in Script3 State vars: {s3_names:?}");
+
+        let d_cont = dap.handle_message(&json!({ "seq": 8, "type": "request", "command": "continue", "arguments": { "threadId": 1 } }));
+        assert!(d_cont.iter().any(|m| m["event"] == "terminated"));
+
+        // 3. Studio 8.5 ScriptIde capture test
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio_p15_{stamp}"));
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        fs::write(dir.join("scripts/compute.at"), dap_src).unwrap();
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Studio2dSession::new(&dir).unwrap();
+        let rep = session
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenScriptIde { script_path: "scripts/compute.at".into() },
+                    Studio2dAction::ScriptDapStart {
+                        script_path: "scripts/compute.at".into(),
+                        entry_fn: Some("compute".into()),
+                        breakpoints: vec![4],
+                        stop_on_entry: false,
+                    },
+                    Studio2dAction::CaptureWorkbench { label: "studio85_ide".into(), width: 1280, height: 760 },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert!(rep.script_ide_active);
+        assert_eq!(rep.lsp_diag_count, 0);
+        assert_eq!(rep.dap_stop_line, 4);
+        assert!(rep.dap_call_stack_len >= 1);
+        assert_eq!(rep.workbench_captures.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

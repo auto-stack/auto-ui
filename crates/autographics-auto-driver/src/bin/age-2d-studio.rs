@@ -24,6 +24,8 @@ struct CliArgs {
     out_dir: Option<PathBuf>,
     report: Option<PathBuf>,
     window: bool,
+    lsp: bool,
+    dap: bool,
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -34,6 +36,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut out_dir = None;
     let mut report = None;
     let mut window = false;
+    let mut lsp = false;
+    let mut dap = false;
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -48,17 +52,25 @@ fn parse_args() -> Result<CliArgs, String> {
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().ok_or("missing --out-dir")?)),
             "--report" => report = Some(PathBuf::from(args.next().ok_or("missing --report")?)),
             "--window" => window = true,
+            "--lsp" => lsp = true,
+            "--dap" => dap = true,
             other => return Err(format!("unknown flag: {other}")),
         }
     }
 
     Ok(CliArgs {
-        work_dir: work_dir.ok_or("missing --work-dir <dir> or --project <dir>")?,
+        work_dir: if lsp || dap {
+            work_dir.unwrap_or_else(|| PathBuf::from("."))
+        } else {
+            work_dir.ok_or("missing --work-dir <dir> or --project <dir>")?
+        },
         used_project_flag,
         script,
         out_dir,
         report,
         window,
+        lsp,
+        dap,
     })
 }
 
@@ -238,6 +250,12 @@ fn run_window(cli: &CliArgs) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let cli = parse_args()?;
+    if cli.lsp {
+        return autographics_auto_driver::studio2d::script_lsp::run_stdio();
+    }
+    if cli.dap {
+        return autographics_auto_driver::studio2d::script_dap::run_stdio();
+    }
     let open_live_gui = cli.window
         || (cli.used_project_flag
             && cli.script.is_none()
