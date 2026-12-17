@@ -61,9 +61,26 @@ Windows 只做交叉构建和适用的 Windows 回归。专用 Aunix x86-64、CO
 | 场景 | 构建与运行 | 验收 |
 |---|---|---|
 | Spark 开发 | ARM64 Ubuntu 系原生构建。开发配置支持 X11 与 Wayland | 核实际使用协议、事件处理者、GPU 或软件回退。先跑 Rust 小窗，再接受检 AV 和真实 A2R |
-| Aunix 发行 | x86-64 GNU，维持纯 Wayland。先用 Windows 制备，Spark 交叉方案另验 | 保留 [153 合同 §11](../../specs/runtime/rq-fidelity-contract.md) 的特性闭包、会话拒绝和实机控制。不能用 X11 结果关闭 Wayland 项 |
+| Aunix 发行 | x86-64 GNU，维持纯 Wayland。保留 Windows 制备，按 [X1～X4](#m35-cross) 验 Spark 候选 | 保留 [153 合同 §11](../../specs/runtime/rq-fidelity-contract.md) 的特性闭包、会话拒绝和实机控制。不能用 X11 结果关闭 Wayland 项 |
 | Windows | 原桌面与打包流程 | 不新增默认的 Linux 运行、构建机假设或系统依赖 |
 
 用户报告 X11 已启用。先核补丁和 Cargo 实际解析结果，优先复用。开发特性应显式可选，避免依赖特性合并影响发行包。独立构建、缓存和清单按配置区分。现有规范中的 Linux 纯 Wayland 约束在开发配置完成验收后具体限定为 Aunix 发行配置，生产路径仍须原门禁。
 
 UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和独立 RQHost 分别验证 Counter、Notes。S5 按应用清单扩大 Linux 开发面。输入法、剪贴板、焦点、文件对话框和图形设备的差异按运行环境回流。Aunix 保留首包、关键接口变更、每批集成及最终安装验收。
+
+<a id="m35-cross"></a>
+
+## 6. M3.5 · 提前验证 Spark 到 Aunix 的交叉制备
+
+2026-12-18 · [联合排期](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross)与[执行指南](../../../../auto-lang/docs/guides/m35-spark-execution.md#cross)约定共享参数和输入身份。与 UI-263 的 X11 开发配置并行。Spark 负责在 ARM64 原生执行工具并生产 x86-64 GNU 发行候选，Aunix 继续验纯 Wayland、装载和真实业务。当前 Windows 入口保持可用。
+
+| 负责人 | 可独立起步 | 交给下一案的条件 |
+|---|---|---|
+| [Lang-1386 · X1](../../../../auto-lang/docs/plans/1386-m35-spark-cross-toolchain.md) | Rust、C、C++ 与混合样本 | 本机目标工具可调用，能拒绝错误架构。交 X2～X4 同一套接口 |
+| [UI-264 · X2](../../plans/264-m35-aunix-sdk-sysroot.md) | 核 Aunix 代际、开发头和运行库 | SDK 可离线重建、验摘要与目标链接。先交校验模块，再向 X4 移交原工具准备脚本 |
+| [UI-265 · X3](../../plans/265-m35-spark-counter-cross-package.md) | 冻结 Counter 原版、变体与 Windows 基准 | 受检发射器在 ARM64 实跑。用 X1、X2 生成两包，在 Aunix 验独立窗、独立 RQ、错误包和失败保旧 |
+| [UI-266 · X4](../../plans/266-m35-spark-batch-cross-delivery.md) | 核工具与真实 Notes 依赖 | 普通及受检工具、AutoMan core、预制 ui980、Counter 和 Notes 可组合交接。任一必做项缺失保留旧批次 |
+
+**脚本分工**　X2 先管 `prepare_autoui_linux.py` 的 SDK 部分，X4 接手其余工具构建，X3 管 `build_aunix_a2r_package.py`。新路径复用一套目标包装和 SDK 校验。首轮增加显式选项，保留原 Windows 参数与 OS-099 消费格式。宿主工具的 Cargo 特性和运行环境单独核查。用目标参数构建 ELF 后，按实际文件校验 ABI、依赖、清单和内容。不能仅按可执行文件名或旧 target 缓存命中。
+
+**候选与采用**　X3、X4 使用隔离目录和独立发布凭据，失败时旧版本仍可打开。B07、C03 继续负责 Notes 的产品支持。工作可先到工具和服务样本，整批仍须真应用。S2c 验 ARM64 本机开发包，S4e 验 Nix 包装、身份重绑、系统安装、切换和恢复。各自签收，不因 Spark 能出包就更改发行默认值。
