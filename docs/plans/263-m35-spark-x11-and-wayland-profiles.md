@@ -4,8 +4,8 @@ status: executing
 feature_name: M3.5 S2a · Spark X11 与 Aunix Wayland 构建配置
 author: [Codex]
 created_at: 2026-12-17
-updated_at: 2026-12-18
-plan_revision: 1
+updated_at: 2026-12-19
+plan_revision: 3
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
@@ -18,7 +18,7 @@ total_steps: 7
 
 ## 0. 变更摘要
 
-确认用户已实现的 X11 改动，交付 Spark 开发配置及真实输入小窗。Aunix 仍使用无 X11 回退的纯 Wayland 发行配置。
+**r3 接 Spark 的 T-03。** `3c249287` 已启用 X11 和进程内 ui980。Spark 在 `plan-263-dev` 的 `910a2bbd` 完成开发特性 `linux-x11` 的隔离和转发。先核对该分支与 §9 的实测身份，复用 T-01、T-02 结果。继续核真实桌面点击、双实例和 Aunix 纯 Wayland 验收。下文保留改前基线、复验步骤和补充反控，勿重复迁移，也不要据分支记录推定实现已合入 master。
 
 ## 1. 目标
 
@@ -34,29 +34,46 @@ Cargo、iced 0.14、winit、wgpu/tiny-skia、Spark X11 和 Aunix COSMIC/Wayland�
 
 ## 4. 需求分析与背景调查
 
-依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui)、[S2a 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui)和[153 窗口合同 §11](../specs/runtime/rq-fidelity-contract.md)、[Linux 入口](../specs/runtime/linux-entry-and-packaging-decision.md)。规划基面 auto-ui `3ca8f89b` 和 auto-lang `b18d7d97e5`，采用时重新核对。
+依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui)、[S2a 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui)和[153 窗口合同 §11](../specs/runtime/rq-fidelity-contract.md)、[Linux 入口](../specs/runtime/linux-entry-and-packaging-decision.md)。r1 以 UI `3ca8f89b` 和语言仓 `b18d7d97e5` 为基面。r2 核对 Spark 提交 `3c249287`、同步后 UI `90458ed0` 和本地 `550ef628`。关键 runtime 清单及桌面桥一致。语言仓 `cc5db864c9` 已增加进程内 F0 支持。按[执行指南](../../../auto-lang/docs/guides/m35-spark-execution.md)核实际采用提交与依赖版本。
 
-用户称已开启 X11。本地 `3ca8f89b` 的两个直接依赖显式选择 wayland，开发机检查无法说明 Spark 实际提交或 Cargo 特性合并结果。`ui-iced` 是兼容组合名。`crates/auto-ui-tools/Cargo.toml` 的 ace-vue 会引入 ace-bridge。单一 Rust 示例也可能通过 dev-dependencies 拉入语言仓。
+**撤销 r1 的补丁搜索任务。** X11 的来源和两个显式请求都已定位。仍需核实实际编译特性、使用的协议和 Aunix 纯 Wayland 兼容性。提交不含本案所需的完整两机交互和发行验收记录。
 
 **接手条件**　T-01 不等待 AV。实测接 Lang-1379，若依赖受阻交 1381/1382。UI-261 仍负责输入与文件服务，先协调 Cargo 和锁文件写入。保留其方案和未提交内容。 按[共享文件分工](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#writers)交接。用户已批准规划，实施分派后仅改 auto-ui 本案范围。外仓依赖按实际采用提交只读核对，需改动时交责任仓。
 
 ## 5. 详细设计
 
-### 5.1 找到已经工作的组合
+### 5.1 直接复用的实现和待补差距
 
-在实际 Spark 检出记录完整提交和相关文件差异。核 runtime、tools、shell-pack 和拟交应用的独立 manifest，以及正式脚本的 feature 开关。保留已能运行的补丁来源、必要差异和依赖版本，先实跑旧有成功路径再判定是否需补代码。补丁未在主线时，由授权来源交接，不覆盖其他人的工作树。
+| 已有位置 | 静态核对结果 | 本案动作 |
+|---|---|---|
+| [runtime 清单](../../crates/auto-ui-runtime/Cargo.toml) | `iced`、`iced_tiny_skia` 都已显式选 `wayland` 和 `x11`，两者的 `default-features = false` 仍在。X11 写在共同依赖里 | 不再补 X11 开关到依赖固定列表。把两个 X11 请求一起移到显式开发特性，保留 Wayland 和其他原特性 |
+| [tools 清单](../../crates/auto-ui-tools/Cargo.toml) | tools 直接依赖 runtime 并选 `autodown`。默认 `ace-vue` 转发 `ace-bridge` 和 `doc-surface`。关掉 tools 默认特性仍会选中 runtime | 普通、受检两条路径都验。`--no-default-features` 不能消除下游无条件特性 |
+| [shell-pack](../../crates/shell-pack/Cargo.toml) 与 [整包生成器](../../crates/auto-ui-tools/src/a2r_linux_pkg.rs) | 前者直接选 runtime 的 `ui-iced`，生成工程通过路径使用 runtime 默认特性 | 默认入口均须保持纯 Wayland。核生成模板，向 X3 交验证方式。不要改生成的 shell-pack 源码或把 265 的实包验收纳入本案 |
+| [ui_counter](../../crates/auto-ui-runtime/examples/ui_counter.rs) | 已有 `HostBackend::Iced.run::<Counter>()`、`Counter::on`、两个按钮和数字显示，目标要求 `ui-iced` | 直接复用，补实际后端、输入、双实例、退出与恢复记录。不重写示例 |
+| [桌面桥](../../crates/auto-ui-runtime/src/ui/ace_node_desktop.rs) | `ensure_ui980_provider` 有缓存和进程内注册路径，返回 `inproc://ui980_native`。`ensure_ui980_provider_at` 仍保留按目录校验预制件的入口 | 此处只查调用关系。现有 Rust 小窗无需重写 F0 或 ui980。给 X4 交真实调用检查点，不能凭路径字符串或预制件存在认定使用了预制件 |
+| [Aunix 套件](../../scripts/aunix_wayland_suite.py) | 已有逐文件摘要、ELF、Wayland 会话、smoke、negative、product，已有逻辑设置工具执行位 | 在专用副本复用，补 §5.4 的真实错件拒绝。不要重建一套发行脚本 |
 
-用 Cargo 实际特性树分别核 iced、iced_winit、iced_renderer、iced_tiny_skia、winit。查 X11 来自显式特性、默认特性或另一依赖统一启用。不要用 Cargo.lock 出现 x11 名字判断某个产物已启用。若现有配置已经符合要求，复用名称。若未分离，拟增 Linux 开发特性并由真实顶层入口显式传递，保留默认发行路径的纯 Wayland。不同目标独立调用，不对整仓开启 all-features。
+### 5.2 只分离配置，保持已能运行的开发路径
 
-### 5.2 真实窗口与输入
+1. 以同一套 UI、语言仓、auto-down 等依赖版本取改前快照。先核根 `Cargo.toml` 的 workspace resolver、补丁与各自锁文件。原始配置已有 X11，先跑 §6 的基线图和原示例。实际依赖未就绪时记录首个原因，不把缺桌面、缺库或缺工具误报为后端未实现。已有等价后续提交时用其特性名，免做重复迁移。
+2. 核对 Spark 分支在 runtime 的 `[features]` 已加 `linux-x11 = ["iced/x11", "iced_tiny_skia/x11"]`，从两处依赖固定特性中只移出 `x11`。保留显式 `wayland`、原渲染特性、`default = ["ui-iced"]` 和兼容别名。开发入口显式选该特性，默认发行不选。不要把 X11 塞进 `ui-iced`、`ace-bridge` 或 `ace-vue`，也不要根据构建机 CPU 决定输出后端。
+3. 需要在 Spark 上使用的顶层工具应显式转发，核对 Spark 分支 tools 的 `linux-x11 = ["auto-ui-runtime/linux-x11"]`。核对 shell-pack 是否有独立的开发调用者，按实际消费方式启用，保留其原发行行为。若可选 `age-renderqueue` 或其他路径引入 winit 默认特性，按本案真实选择逐条追踪，避免全局改动无关 AGE 产品。锁文件只有在专树中可复现且确需更新时才提交最小差异，不借用主检出其他 Agent 的改动。
+4. 按 §6 每个入口分别运行 Cargo，保留显示特性的树和实际构建记录。开发用原生 AArch64 工具和新特性，发行使用 `x86_64-unknown-linux-gnu` 和对应正式参数。开发运行与发行验证用独立输出。增加一条可重复的配置检查，正控保留 Wayland，故意给 x86 目标启用开发特性时必须拒绝作为发行输入。仅看锁文件、环境变量或 NEEDED 均不足以证明纯 Wayland。
+5. 关注 runtime 的 dev-dependencies，包括 `ace-av` 和 `ace-native`。开发示例可能受它们影响。发行图只计真实目标的普通和构建依赖。用 `cargo tree` 的逆向查询或实际编译命令定位谁启用 `winit/x11`、`iced_tiny_skia/x11`、`x11-dl`、`xkbcommon-x11`。若检测规则对混入 X11 的对照也显示正常，先修检测再签收。禁止通过删减正常功能或全仓开启 `--all-features` 规避差异。
+
+### 5.3 真实窗口与输入
 
 1. 在获准的原生 X11 桌面会话核会话类型、实际窗口后端、进程 ELF 及适配器。仅设置 DISPLAY、仅能编译、屏幕截图、XWayland 或虚拟帧缓冲都不能单独证明原生 X11。使用应用现有诊断或最小测试观测识别连接，避免读取其他窗口内容。
 2. 运行 Rust 示例 ui_counter。初始 Count: 0，点击 Increment (+) 两次见 1、2，再点 Decrement (-) 见 1，关窗重开应回 0。保持实例 A 为 1，另开 B 再加两次，B 为 2 且 A 不变。记录点击、处理器、可见状态和进程退出。不能将该示例当成受检 Auto 的 002-counter。
 3. 在隔离子进程中取消可用显示端点，核无显示路径给出可诊断失败且可退出，不要修改登录会话。恢复后重新开窗。记录实际渲染设备，软件路径单列。双后端开发构建如有真实 Wayland 会话，另测选择结果，不以切换环境变量替代真实桌面。
 
-### 5.3 发行回归
+### 5.4 复用原发行入口，补足误通过控制
 
-沿 `scripts/prepare_autoui_linux.py`、`scripts/aunix_wayland_suite.py` 的 admit_bundle、wayland_env、run_smoke 和 run_negatives 核原包。重点检查纯发行构建配置未引入 winit/x11、iced_tiny_skia/x11 及原合同禁止的依赖。独立核选定桌面入口在无 DISPLAY 的实际 Wayland 下可运行，拒绝错包或缺有效会话。已有证据只有在构建身份和图形依赖完全未变时才能复用。发生变化时在专用目标预约实测。
+1. [原准备脚本](../../scripts/prepare_autoui_linux.py) 的普通包使用 `auto-ui-tool --no-default-features` 对应构建，受检包用 `--checked-av`。两者样本清单不同。普通工具包走原 153 套件，受检配置先独立核特性图。实际 provider、AV/RQ 与服务验收交 [UI-266](266-m35-spark-batch-cross-delivery.md) 及 S2b。先协调 UI-264/266 的脚本写入权，优先在本案专测中完成配置检查。
+2. `admit_bundle` 校验清单与逐件摘要并为工具设置执行位。`run_elf_checks` 另查架构、动态依赖和符号，`wayland_env` 清除 DISPLAY 与 WINIT_UNIX_BACKEND 并核套接字。上述阶段各自取证。发行特性将发生变化，凡输入、锁、构建参数或依赖图不同均需用改后真实包复验。可沿现有 Windows 制备，不等待 X3/X4。Aunix 普通用户在可用 COSMIC/Wayland 会话运行，保留原输入、产品和退出要求。
+3. **现有负控有两处不能直接采信。** `run_negatives` 的摘要分支用同一个 `except RuntimeError` 捕获验包器拒绝和测试自己抛出的“错误接受”，会把后者也记为拒绝。用 `try/except/else` 或专测明确区分实际摘要不匹配与未抛错，其他错误不能充数。让测试替身故意接受错误摘要，断言整项失败。保留原正常包作为正控。
+4. 旧错架构分支只用 `file` 看合成 ELF32，覆盖不到 AArch64 ELF64，也没有经过真实包核验。保留旧探针，另在独立测试根制作两种错件。其一仅换正文，原摘要应拒绝。其二用真实 ARM64 开发件换入隔离副本，在测试控制内重算一致的测试清单和测试预期，使架构检查真正可达。走同一验包和目标检查入口，复用已用于运行库检查的 `is_elf64_x86_64` 或等价的目标校验，在执行任何应用或对错件调用 `ldd` 前先静态核机器类型，确保零业务启动。不能拿首个摘要错误当第二个结果。原包与正式发布预期保持不变。
+5. 单独核对同架构误用开发特性的对照。它即使能在 Wayland 打开窗口也不能作为纯 Wayland 发行件。检查形成发行候选前使用的实际配置、ELF 和原发布依据。恢复原配置后重验正控，排除测试环境造成的误拒绝。
 
 **下游交接**　给 S2b 与 S2c 交原生构建参数、完整 feature 来源、可重放小窗及实际会话要求。更新本仓计划索引。保留 UI-261、Counter、Notes 与 OS 包验收的独立义务。 合入后同步[联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)的状态、提交和归档入口，跨仓引用交语言路线负责人同步。
 
@@ -71,44 +88,78 @@ Cargo、iced 0.14、winit、wgpu/tiny-skia、Spark X11 和 Aunix COSMIC/Wayland�
 
 ## 6. 测试设计
 
-**全部待执行。** work 逐项给出正反控和原始结果，review 独立核对，merge 验冻结输入与实际影响并集。所有计量都注明平台、准备、发现、运行和清理范围。
+**r2 各项实际验收待执行。** 现有 X11 配置和代码已定位。执行者应先列复用的实现、实际采用提交和待核项。保持 V/AC 编号，逐例保留发现数、执行数、跳过原因、首败、重放、耗时与清理。
 
-| ID | 输入与路径 | 预期及能识别的错误 | 验收 |
+| ID | 输入与入口 | 通过条件与反控 | 验收 |
 |---|---|---|---|
-| V-01 | Spark 现有补丁、实际树和默认发行配置 | 补丁可定位，两个构建按特性路径区分，选择不泄漏 | AC-01 |
-| V-02 | 真实 X11 下的 ui_counter | 0→1→2→1，双实例独立，重开为 0，核进程与设备 | AC-02 |
-| V-03 | 显示不可用的独立子进程及恢复 | 失败具名、可退出。恢复桌面后能运行。不影响既有桌面 | AC-02 |
-| V-04 | 纯 Wayland 发行图及真实 Aunix | 核原 153 正负控和无 X11 回退，错配置能识别 | AC-03 |
-| V-05 | 错架构或把开发二进制放入发行清单副本 | 在业务启动前识别错误。未改变的原包装配仍通过 | AC-03 |
+| V-01 | 改前基线、改后开发与发行图，含 runtime、tools 两种配置和 shell-pack | 来源可追，显式开发可选 X11 与 Wayland，发行只选 Wayland，真实业务入口的依赖图一致 | AC-01 |
+| V-02 | Spark 原生 X11 的 `ui_counter` | 0→1→2→1，双实例独立，关闭重开 0，实际后端、事件、渲染器可核 | AC-02 |
+| V-03 | 同一程序只在子进程移除可用显示端点 | 有界失败可定位到显示不可用，恢复原会话后能开窗，资源回收 | AC-02 |
+| V-04 | 改后 x86-64 发行配置和 Aunix 153 套件 | 原阶段、真实窗口与产品测试完整，Wayland 正控和缺会话拒绝均有效，禁止的 X11 路径无泄漏 | AC-03 |
+| V-05 | 错摘要、错误接受替身、真实 ARM64 开发件、同架构错误特性 | 校验分别在预期阶段拒绝，见 §5.4。错误接受时测试必须报失败。原包重放通过 | AC-03 |
 
 ### 操作顺序
 
-在获准的 Spark 原生 Bash 会话、本案专树根目录，先按[指南 §1](../../../auto-lang/docs/guides/m35-spark-execution.md)设置已登记的 `M35_SCOPE`、`PLAN_NO=263` 与新一轮 `RUN_ID`，执行初始化段定义 `P` 和 `run_m35`。先在原生会话核清现有补丁。以下为原配置的基线命令。若实际开发配置需另传参数，在第二轮另加已确认的特性并记录完整命令。
+在获准的 Spark 原生 Bash 会话、本案专树根目录按[指南 §1](../../../auto-lang/docs/guides/m35-spark-execution.md)设置 `M35_SCOPE`、`PLAN_NO=263` 与新 `RUN_ID`，初始化 `P` 和 `run_m35`。首轮先读当前配置并运行未修改的基线。采用提交不含历史对象时按文件差异核实来源。
 
 ```bash
-run_m35 version git rev-parse HEAD
-run_m35 source git diff --stat -- crates/auto-ui-runtime/Cargo.toml crates/auto-ui-tools/Cargo.toml Cargo.lock
+run_m35 revision git rev-parse HEAD
+run_m35 source git diff 3c249287 -- crates/auto-ui-runtime/Cargo.toml crates/auto-ui-tools/Cargo.toml crates/shell-pack/Cargo.toml crates/auto-ui-runtime/src/ui/ace_node_desktop.rs Cargo.lock
 run_m35 meta cargo metadata --locked --format-version 1 --no-deps
-run_m35 runtime cargo tree --locked -p auto-ui-runtime -e features
-run_m35 tools cargo tree --locked -p auto-ui-tools -e features
-run_m35 demo cargo build --locked -p auto-ui-runtime --example ui_counter --features ui-iced
-run_m35 elf readelf -hW target/debug/examples/ui_counter
-printf 'session=%s\n' "${XDG_SESSION_TYPE:-unknown}"
-run_m35 window target/debug/examples/ui_counter
+run_m35 base_runtime cargo tree --locked -p auto-ui-runtime -e features
+run_m35 base_tools cargo tree --locked -p auto-ui-tools --target x86_64-unknown-linux-gnu --no-default-features -e normal,build,features
+run_m35 base_demo cargo build --locked -p auto-ui-runtime --example ui_counter --features ui-iced --target-dir "$P/base"
+run_m35 base_elf readelf -hW "$P/base/debug/examples/ui_counter"
 ```
 
-最后一条仅在有可交互的目标会话和独占窗口时执行。若用了独立 target 或新增特性，以实际 Cargo 输出为准。另对比 `cargo tree --locked -p auto-ui-tools -e features --no-default-features` 与真实发布命令。核安装包及运行环境按 153 原入口，不能直接拿 Spark 的 ARM64 示例在 Aunix 运行。检查 `auto-ui-tool` 与 shell-pack 的真实发行闭包。Windows 只核适用构建和原 UI 入口。
+先按 §5.3 用 `$P/base/debug/examples/ui_counter` 核已有可用会话。下面是 T-02 分离后的命令，使用 Spark 分支已验证的 `linux-x11`。每轮使用独立目录。对发行目标执行 `cargo tree` 只核选择，正式构建与运行另验。
 
-按 UI 本仓受影响用例复验，图形交互独占窗口。 Windows 只验自身与获准交叉制备，不在 Windows 或 WSL 执行 Linux 用例。
+```bash
+dev=linux-x11
+prod=(--locked --target x86_64-unknown-linux-gnu -e normal,build,features)
+run_m35 dev_runtime cargo tree --locked -p auto-ui-runtime -e features --features "ui-iced,$dev"
+run_m35 dev_tools cargo tree --locked -p auto-ui-tools -e normal,build,features --features "$dev"
+run_m35 release_runtime cargo tree "${prod[@]}" -p auto-ui-runtime
+run_m35 release_tools cargo tree "${prod[@]}" -p auto-ui-tools --no-default-features
+run_m35 release_checked cargo tree "${prod[@]}" -p auto-ui-tools
+run_m35 release_shell cargo tree "${prod[@]}" -p shell-pack
+run_m35 mixed_control cargo tree "${prod[@]}" -p auto-ui-tools --features "$dev"
+run_m35 demo cargo build --locked -p auto-ui-runtime --example ui_counter --features "ui-iced,$dev" --target-dir "$P/dev"
+demo="$P/dev/debug/examples/ui_counter"
+run_m35 elf readelf -hW "$demo"
+printf 'session=%s\n' "${XDG_SESSION_TYPE:-unknown}"
+```
+
+`mixed_control` 是故意选错特性的对照，期望依赖树能生成，但发行检查应失败。对每张树保留完整特性来源，至少核 iced、iced_winit、iced_renderer、iced_tiny_skia、winit 和原禁止项。配置检查不得因零匹配、命令失败或只看包名而误报通过。需要查来源时用同样参数追加 `-i winit`，多版本时明确包版本。
+
+在独占 X11 图形会话内用上一步同一二进制运行下段。先观察真实点击与双实例，关闭本案两窗后再做失败恢复。第二实例通过另一终端启动同一路径，保留各自日志和 PID。若有自定义 Cargo target，按实际产物修正路径。
+
+```bash
+run_m35 window "$demo"
+rc=0
+run_m35 no_display env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u WINIT_UNIX_BACKEND timeout 20s "$demo" || rc=$?
+case "$rc" in 0|124|125|126|127) exit 1 ;; esac
+run_m35 reopen "$demo"
+```
+
+手动核 `no_display.err` 的实际失败阶段，超时、外部终止、缺动态库、缺命令或无关崩溃一律不能算预期拒绝。确认旧窗口和本次进程都已退出。只在 Aunix 的新验收轮次运行下段。`BUNDLE` 为核过来源的普通工具包测试副本，`BUNDLE_SHA256` 取自独立制备记录，`P` 使用来宾登记路径。先核验包内脚本本身，不能用错件自带的脚本作可信验证器。
+
+```bash
+run_m35 wayland python3 -B "$BUNDLE/aunix_wayland_suite.py" \
+  --bundle "$BUNDLE" --manifest-sha256 "$BUNDLE_SHA256" --out "$P/wayland" --stage all
+test -s "$P/wayland/report.json"
+```
+
+逐项复核 `report.json` 的 admit、elf、smoke、negative、product 及真实进程结果。§5.4 的专门错件测试在独立副本和输出目录执行。Windows 只核自身与获准的交叉制备，不运行 Linux 或 WSL 测试。
 
 ## 7. 验收标准
 
 | ID | owner_stage | 通过条件 |
 |---|---|---|
-| AC-01 | work | V-01 现有补丁与两套配置的解析和传递清楚。 |
+| AC-01 | work | V-01 两处无条件 X11 请求已隔离，实际开发图与四张发行图可重建，相关顶层特性来源清楚。 |
 | AC-02 | work | V-02、03 原生协议、事件、恢复及清理均有证据。 |
-| AC-03 | work | V-04、05 发行不回退 X11，开发配置不可替代发行包。 |
-| AC-04 | review | 独立核显式与传递特性、会话及进程，排除仅编译或截图的误判。 |
+| AC-03 | work | V-04、V-05 纯 Wayland 发行实跑。错摘要、错架构、同架构错特性各自可检出。验证器误接受时测试能判失败。 |
+| AC-04 | review | 独立核显式及传递特性、窗口会话和进程。重放错误接受控制，确认未以 Rust 示例或进程内注册替代预制件验收。 |
 | AC-05 | merge | 冻结受影响入口通过，设计与规范区分明确，给 S2 交可复建命令。 |
 
 ## 8. 执行步骤
@@ -117,15 +168,18 @@ run_m35 window target/debug/examples/ui_counter
 
 - [x] T-01 · work · 接用户现有 X11 补丁或实际 Spark 检出，核来源、两个特性图和真实入口（V-01，AC-01）。
 - [x] T-02 · work · 接 T-01，必要时隔离开发与发行配置，保留 UI-261 工作，核误用控制（V-01、05，AC-01、03）。
-- [ ] T-03 · work · 接 T-02 和可用桌面，在 Spark 核真实进程、输入与双实例（V-02，AC-02）。
-- [ ] T-04 · work · 接 T-03，做无显示失败及恢复，核关闭与资源（V-03，AC-02）。
-- [ ] T-05 · work · 接 T-02、04，核 Aunix 原发行门、错件控制与 Windows 回归，交后续受检应用（V-04、05，AC-03）。
+- [ ] T-03 · work · 接 T-02 和独占桌面。在 Spark 用原 Rust 示例核协议、实际输入、双实例、退出与重开（V-02，AC-02）。
+- [ ] T-04 · work · 接 T-03。仅在本案子进程撤掉显示端点，核明确失败、资源回收和恢复（V-03，AC-02）。
+- [ ] T-05 · work · T-02 后即可准备 Aunix 候选和错件，接 T-04 完成汇总。按 §5.4 复用 153，补真实误接受和错架构控制，核 Windows 回归。给 X3/X4 交配置和 provider 边界（V-04、V-05，AC-03）。
+
 - [ ] T-06 · review · 接 T-01～05。独立复核 AC-01～04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
 
 ## 9. 复审记录
 
 2026-12-17 · stage: new · PLAN-263 r1 · outcome: pass · next: work（T-01 先核已存在的 X11 改动）。仅完成规划核查，未连接 Spark，未执行产品测试。按[指南 §4](../../../auto-lang/docs/guides/m35-spark-execution.md)记录后续任务和未验项。
+
+2026-12-18 · stage: new · PLAN-263 r2 · outcome: pass · next: work（T-01 直接复核已入库的 X11 配置与特性图）。本轮静态核对两个 X11 请求、ui980 注册、原示例和 153 验收器。保留原 V/AC，调整 T-01～T-05，未执行窗口和产品测试，进度仍为 0/7。
 
 2026-12-18 · stage: executing · PLAN-263 · branch: `plan-263-dev` @ `910a2bbd` · worktree: `/home/zpm/github/.wt/ui-263/auto-ui` · artifacts: `/home/zpm/github/plan-artifacts/plan-263/ui-263-r02`。
 - **已完成（T-01 / T-02 & 静态 / 无显示 / 开窗 / V-05 负控）**：
@@ -138,6 +192,8 @@ run_m35 window target/debug/examples/ui_counter
   1. `V-02` 真窗口点击计数转变（`0→1→2→1`）：当前 Spark 桌面 `org.gnome.ScreenSaver.GetActive` 返回 `(true,)`（锁屏状态拦截 `XTest`/焦点注入），依 §5.2 不得修改登录会话且不用 `Xvfb` 代替原生 X11，待人工解锁桌面后完成交互点击验收。
   2. `V-04` Aunix 实机纯 Wayland 跑测：需 x86-64 交叉包（待 `PLAN-1386` 具备 `zig` 与 `x86_64-unknown-linux-gnu` 目标或 Windows 预制包）与 Aunix 会话窗口后补齐。
 
+2026-12-19 · 同步 r3 · 保留 Spark 执行原录及任务勾选，合并 r2 的复验细节。仍在 T-03，V-02、V-04 待实机验证。V-03、V-05 已有部分证据，按 §5–6 核对缺口。本次未新增通过项。
+
 ## 10. 待澄清事项
 
-若 Spark 已有未合补丁，先核其 owner、采用版本和依赖，不擅自改写。未取得图形会话时可先完成依赖分析和构建，保留窗口待验。更改 Aunix 的默认协议须由发行负责人另行决定。
+如有 `3c249287` 后续修订，先与 UI-261 核对采用版本及共享文件写入顺序。若预制 provider 与实际入口不一致，将调用证据交 UI-266 和 UI-250 的责任模块，不能在此案重做桥接。未取得图形会话时可先完成依赖分析和构建，保留窗口待验。更改 Aunix 的默认协议须由发行负责人另行决定。
