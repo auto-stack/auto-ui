@@ -6,7 +6,7 @@
 
 ### Spark 交叉构建 x86-64 Aunix 候选
 
-[设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross) · [X0～X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross) · [构建指南](../../../auto-lang/docs/guides/m35-spark-execution.md#cross) · [三机交付](../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)。和 UI-263 同期启动。语言仓 [X0 · 1389](../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) 负责 Aunix 拉取和 Windows 备用中转。
+[设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross) · [13 案按机器分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#dispatch) · [X0～X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross) · [构建指南](../../../auto-lang/docs/guides/m35-spark-execution.md#cross) · [三机交付](../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)。和 UI-263 同期启动。语言仓 [X0 · 1389](../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) 负责 Aunix 拉取和 Windows 备用中转。
 
 | 计划 | 实施范围 | 开始与交接 |
 |---|---|---|
