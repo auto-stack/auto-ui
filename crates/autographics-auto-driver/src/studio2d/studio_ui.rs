@@ -8,7 +8,27 @@ use iced::widget::{
     button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input,
 };
 use iced::{Alignment, Length};
-use iced_wgpu::core::Color;
+use iced_wgpu::core::{Background, Border, Color, Theme};
+
+fn dark_input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let border_col = match status {
+        text_input::Status::Focused { .. } => Color::from_rgb(0.42, 0.88, 1.0),
+        text_input::Status::Hovered => Color::from_rgb(0.55, 0.68, 0.86),
+        _ => Color::from_rgb(0.32, 0.42, 0.56),
+    };
+    text_input::Style {
+        background: Background::Color(Color::from_rgb(0.13, 0.17, 0.24)),
+        border: Border {
+            radius: 3.0.into(),
+            width: 1.0,
+            color: border_col,
+        },
+        icon: Color::from_rgb(0.86, 0.92, 0.98),
+        placeholder: Color::from_rgb(0.56, 0.65, 0.78),
+        value: Color::from_rgb(0.96, 0.98, 1.0),
+        selection: Color::from_rgb(0.24, 0.52, 0.88),
+    }
+}
 use serde::{Deserialize, Serialize};
 
 use super::debug_profiler::DebugOverlayFlags;
@@ -610,6 +630,7 @@ impl SurfaceUi for Studio2dUi {
             text_input("Filter props...", &self.inspector_filter)
                 .size(11)
                 .padding(4)
+                .style(dark_input_style)
                 .on_input(StudioUiMsg::SetInspectorFilter)
                 .into(),
         ];
@@ -650,6 +671,7 @@ impl SurfaceUi for Studio2dUi {
                 text_input("Node title...", &self.graph_selected_title)
                     .size(11)
                     .padding(4)
+                    .style(dark_input_style)
                     .on_input(StudioUiMsg::SetGraphNodeTitle)
                     .into(),
             );
@@ -661,6 +683,7 @@ impl SurfaceUi for Studio2dUi {
                         text_input("value", v)
                             .size(10)
                             .padding(3)
+                            .style(dark_input_style)
                             .on_input(move |nv| StudioUiMsg::SetGraphParamValue {
                                 key: key_owned.clone(),
                                 value: nv,
@@ -716,12 +739,14 @@ impl SurfaceUi for Studio2dUi {
                         text_input("X", &self.selected_node_pos_x_text)
                             .size(10)
                             .padding(3)
+                            .style(dark_input_style)
                             .on_input(StudioUiMsg::SetNodePosXText)
                             .on_submit(StudioUiMsg::CommitNodeTransform),
                         text("Y").size(10).color(muted),
                         text_input("Y", &self.selected_node_pos_y_text)
                             .size(10)
                             .padding(3)
+                            .style(dark_input_style)
                             .on_input(StudioUiMsg::SetNodePosYText)
                             .on_submit(StudioUiMsg::CommitNodeTransform),
                         button(text("Set").size(10)).on_press(StudioUiMsg::CommitNodeTransform),
@@ -749,6 +774,7 @@ impl SurfaceUi for Studio2dUi {
                         text_input("#RRGGBBAA", &self.selected_node_color_hex)
                             .size(10)
                             .padding(3)
+                            .style(dark_input_style)
                             .on_input(StudioUiMsg::SetNodeColorHex),
                     ]
                     .spacing(4)
@@ -942,6 +968,7 @@ impl SurfaceUi for Studio2dUi {
                 .size(10)
                 .padding(2)
                 .width(Length::Fixed(44.0))
+                .style(dark_input_style)
                 .on_input(StudioUiMsg::SetTimelineKeyTimeText)
                 .on_submit(StudioUiMsg::CommitTimelineKeyEdit),
             text("v:").size(10).color(muted),
@@ -949,6 +976,7 @@ impl SurfaceUi for Studio2dUi {
                 .size(10)
                 .padding(2)
                 .width(Length::Fixed(48.0))
+                .style(dark_input_style)
                 .on_input(StudioUiMsg::SetTimelineKeyValText)
                 .on_submit(StudioUiMsg::CommitTimelineKeyEdit),
             button(text("Set").size(10)).on_press(StudioUiMsg::CommitTimelineKeyEdit),
