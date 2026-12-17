@@ -176,6 +176,16 @@ pub enum StudioUiMsg {
     ScriptDapStep,
     ScriptDapContinue,
     ScriptDapReset,
+    // Studio 9.0 Productivity
+    DocTabNew,
+    DocTabSwitch(String),
+    DocTabClose(String),
+    HistoryJumpTo(usize),
+    ToggleGizmoSnap,
+    ToggleAutoTilePreview,
+    AlignSelected(String),
+    BuildThumbnails,
+    HotReloadChanged,
 }
 
 /// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -291,6 +301,18 @@ pub struct Studio2dUi {
     pub dap_frames: Vec<String>,
     pub dap_locals: Vec<(String, String)>,
     pub dap_script3_vars: Vec<(String, String)>,
+    // Studio 9.0 Productivity UI state
+    pub doc_tabs: Vec<(String, String, bool, bool)>,
+    pub multi_selected_names: Vec<String>,
+    pub snap_enabled: bool,
+    pub autotile_preview_enabled: bool,
+    pub autotile_preview_count: usize,
+    pub history_rows: Vec<(usize, String, bool)>,
+    pub history_cursor: usize,
+    pub asset_thumb_rows: Vec<(String, String, u32, u32, bool)>,
+    pub thumbnail_cache_hits: usize,
+    pub thumbnail_cache_misses: usize,
+    pub hot_reload_changed_count: usize,
 }
 
 impl Default for Studio2dUi {
@@ -416,6 +438,17 @@ impl Default for Studio2dUi {
             dap_frames: Vec::new(),
             dap_locals: Vec::new(),
             dap_script3_vars: Vec::new(),
+            doc_tabs: vec![("main".into(), "Main Scene".into(), false, true)],
+            multi_selected_names: Vec::new(),
+            snap_enabled: false,
+            autotile_preview_enabled: false,
+            autotile_preview_count: 0,
+            history_rows: vec![(0, "00 Init State".into(), true)],
+            history_cursor: 0,
+            asset_thumb_rows: Vec::new(),
+            thumbnail_cache_hits: 0,
+            thumbnail_cache_misses: 0,
+            hot_reload_changed_count: 0,
         }
     }
 }
@@ -456,7 +489,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 8.5 · {}", self.project_title))
+            text(format!("AGE Studio 9.0 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -474,7 +507,7 @@ impl SurfaceUi for Studio2dUi {
             button(text("Redo").size(10)).on_press(StudioUiMsg::Redo),
             button(text("Save").size(10)).on_press(StudioUiMsg::Save),
             button(text("Check .at").size(10)).on_press(StudioUiMsg::ValidateScripts),
-            button(text("Reload").size(10)).on_press(StudioUiMsg::ReloadProject),
+            button(text("Hot[F5]").size(10)).on_press(StudioUiMsg::HotReloadChanged),
             button(text("Export .pck").size(10)).on_press(StudioUiMsg::ExportPck),
             button(text("Web Export").size(10)).on_press(StudioUiMsg::ExportWebBundle),
             button(text("Play").size(10)).on_press(StudioUiMsg::PlayPreview),
@@ -492,11 +525,13 @@ impl SurfaceUi for Studio2dUi {
             button(text("Move[W]").size(10)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Translate)),
             button(text("Rot[E]").size(10)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Rotate)),
             button(text("Scale[R]").size(10)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Scale)),
+            button(text(if self.snap_enabled { "Snap*" } else { "Snap" }).size(10))
+                .on_press(StudioUiMsg::ToggleGizmoSnap),
+            button(text(if self.autotile_preview_enabled { "AutoT*" } else { "AutoT" }).size(10))
+                .on_press(StudioUiMsg::ToggleAutoTilePreview),
             button(text("+Node").size(10)).on_press(StudioUiMsg::AddSceneNode),
             button(text("+UINode").size(10)).on_press(StudioUiMsg::AddUiChild),
             button(text("Scatter").size(10)).on_press(StudioUiMsg::ScatterFoliage),
-            button(text("+Hit").size(10)).on_press(StudioUiMsg::AddHitbox),
-            button(text("+Sock").size(10)).on_press(StudioUiMsg::AddSocket),
             button(text("Zoom-").size(10)).on_press(StudioUiMsg::ZoomStep(-0.2)),
             button(text("Zoom+").size(10)).on_press(StudioUiMsg::ZoomStep(0.2)),
         ]
@@ -574,25 +609,64 @@ impl SurfaceUi for Studio2dUi {
                 );
             }
         } else {
+            left_items.push(
+                row![
+                    text(format!("SCENES 9.0 ({})", self.doc_tabs.len()))
+                        .size(11)
+                        .color(accent),
+                    button(text("+Tab").size(9)).on_press(StudioUiMsg::DocTabNew),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+            for (tid, ttitle, dirty, is_active) in self.doc_tabs.iter().take(4) {
+                let dmark = if *dirty { "*" } else { "" };
+                let prefix = if *is_active { "> " } else { "  " };
+                left_items.push(
+                    button(
+                        text(format!("{prefix}{ttitle}{dmark}"))
+                            .size(9)
+                            .color(if *is_active { accent } else { fg }),
+                    )
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::DocTabSwitch(tid.clone()))
+                    .into(),
+                );
+            }
             left_items.push(text("SCENE TREE").size(12).color(accent).into());
             left_items.push(
-                text(format!("Nodes: {} | Poly: {} | Path: {}", self.scene_nodes, self.polygon_count, self.path_count))
-                    .size(10)
-                    .color(muted)
-                    .into(),
+                text(format!(
+                    "Nodes: {} | Sel: {} | Poly: {}",
+                    self.scene_nodes,
+                    self.multi_selected_names.len().max(usize::from(self.selected_node_name.is_some())),
+                    self.polygon_count
+                ))
+                .size(10)
+                .color(muted)
+                .into(),
             );
             for node_name in self.scene_node_names.iter().take(10) {
-                let is_sel = self.selected_node_name.as_deref() == Some(node_name.as_str());
-                let label = if is_sel {
+                let is_primary = self.selected_node_name.as_deref() == Some(node_name.as_str());
+                let is_multi = self.multi_selected_names.iter().any(|m| m == node_name);
+                let label = if is_primary {
                     format!("> {node_name}")
+                } else if is_multi {
+                    format!("+ {node_name}")
                 } else {
                     format!("  {node_name}")
                 };
                 left_items.push(
-                    button(text(label).size(10).color(if is_sel { accent } else { fg }))
-                        .width(Length::Fill)
-                        .on_press(StudioUiMsg::SelectNode(node_name.clone()))
-                        .into(),
+                    button(text(label).size(10).color(if is_primary {
+                        accent
+                    } else if is_multi {
+                        ok_col
+                    } else {
+                        fg
+                    }))
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::SelectNode(node_name.clone()))
+                    .into(),
                 );
             }
         }
@@ -674,13 +748,39 @@ impl SurfaceUi for Studio2dUi {
             }
         } else if self.tab == StudioUiTab::Assets {
             left_items.push(
-                text(format!("ASSETS ({})", self.asset_summaries.len()))
-                    .size(11)
-                    .color(accent)
-                    .into(),
+                row![
+                    text(format!("ASSETS 9.0 ({})", self.asset_summaries.len()))
+                        .size(11)
+                        .color(accent),
+                    button(text("Thumbs").size(9)).on_press(StudioUiMsg::BuildThumbnails),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
             );
-            for a in self.asset_summaries.iter().take(6) {
-                left_items.push(text(a.clone()).size(10).color(fg).into());
+            left_items.push(
+                text(format!(
+                    "Cache Hit:{} Miss:{}",
+                    self.thumbnail_cache_hits, self.thumbnail_cache_misses
+                ))
+                .size(9)
+                .color(ok_col)
+                .into(),
+            );
+            for (rel, kind, w, h, hit) in self.asset_thumb_rows.iter().take(6) {
+                let badge = if *hit { "HIT" } else { "NEW" };
+                let short_name = rel.rsplit('/').next().unwrap_or(rel);
+                left_items.push(
+                    text(format!("[{badge}] {short_name} ({kind} {w}x{h})"))
+                        .size(9)
+                        .color(fg)
+                        .into(),
+                );
+            }
+            if self.asset_thumb_rows.is_empty() {
+                for a in self.asset_summaries.iter().take(6) {
+                    left_items.push(text(a.clone()).size(10).color(fg).into());
+                }
             }
         }
 
@@ -1049,6 +1149,50 @@ impl SurfaceUi for Studio2dUi {
                     .into(),
                 );
             }
+
+            if self.multi_selected_names.len() >= 2 && matches_filter("align distribute multi") {
+                right_items.push(
+                    text(format!("MULTI GIZMO ({} sel)", self.multi_selected_names.len()))
+                        .size(10)
+                        .color(ok_col)
+                        .into(),
+                );
+                right_items.push(
+                    row![
+                        button(text("AlignY").size(9)).on_press(StudioUiMsg::AlignSelected("center_y".into())),
+                        button(text("DistX").size(9)).on_press(StudioUiMsg::AlignSelected("distribute_x".into())),
+                        button(text("DistY").size(9)).on_press(StudioUiMsg::AlignSelected("distribute_y".into())),
+                    ]
+                    .spacing(3)
+                    .into(),
+                );
+            }
+
+            if matches_filter("history undo redo stack") {
+                right_items.push(
+                    text(format!(
+                        "HISTORY 9.0 (Cursor:{}/{})",
+                        self.history_cursor,
+                        self.history_rows.len().saturating_sub(1)
+                    ))
+                    .size(11)
+                    .color(accent)
+                    .into(),
+                );
+                for (cur, lbl, is_cur) in self.history_rows.iter().rev().take(5).rev() {
+                    let prefix = if *is_cur { ">> " } else { "   " };
+                    right_items.push(
+                        button(
+                            text(format!("{prefix}{lbl}"))
+                                .size(9)
+                                .color(if *is_cur { accent } else { fg }),
+                        )
+                        .width(Length::Fill)
+                        .on_press(StudioUiMsg::HistoryJumpTo(*cur))
+                        .into(),
+                    );
+                }
+            }
         }
 
         let right_dock = container(
@@ -1297,6 +1441,10 @@ impl SurfaceUi for Studio2dUi {
                     self.script_breakpoints.push(*ln);
                     self.script_breakpoints.sort_unstable();
                 }
+            }
+            StudioUiMsg::ToggleGizmoSnap => self.snap_enabled = !self.snap_enabled,
+            StudioUiMsg::ToggleAutoTilePreview => {
+                self.autotile_preview_enabled = !self.autotile_preview_enabled;
             }
             _ => {}
         }

@@ -652,6 +652,9 @@ impl Studio2dWorkbench {
             "KeyW" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Translate),
             "KeyE" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Rotate),
             "KeyR" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Scale),
+            "F5" => {
+                let _ = session.hot_reload_changed();
+            }
             _ => {}
         }
     }
@@ -1191,14 +1194,20 @@ impl Studio2dWorkbench {
         }
 
         if session.live_debugger.show_gizmos {
-            let nodes = session.scene_editor.node_world_positions();
-            for (_name, pos, selected) in nodes {
-                let sz = if selected { 0.22 } else { 0.14 };
-                let fill = if selected {
-                    [1.0, 0.86, 0.25, 0.92]
+            let nodes = session.scene_editor.node_world_positions_multi();
+            let mut sel_positions: Vec<[f32; 2]> = Vec::new();
+            for (_name, pos, is_primary, is_multi) in nodes {
+                let sz = if is_primary { 0.24 } else if is_multi { 0.20 } else { 0.14 };
+                let fill = if is_primary {
+                    [1.0, 0.88, 0.24, 0.96]
+                } else if is_multi {
+                    [0.36, 0.96, 0.72, 0.92]
                 } else {
-                    [0.42, 0.78, 1.0, 0.85]
+                    [0.42, 0.78, 1.0, 0.82]
                 };
+                if is_multi {
+                    sel_positions.push(pos);
+                }
                 polys.push(Polygon2d {
                     points: vec![
                         [pos[0], pos[1] - sz],
@@ -1210,22 +1219,254 @@ impl Studio2dWorkbench {
                     outline_color: [0.08, 0.10, 0.14, 0.95],
                     outline_width: 0.03,
                 });
-                if selected {
-                    let red = [0.96, 0.28, 0.28, 0.98];
-                    let green = [0.28, 0.92, 0.42, 0.98];
-                    lines.push(Line2d {
-                        points: vec![pos, [pos[0] + 0.95, pos[1]]],
-                        width: 0.06,
-                        color_start: red,
-                        color_end: red,
-                        closed: false,
-                    });
-                    lines.push(Line2d {
-                        points: vec![pos, [pos[0], pos[1] + 0.95]],
-                        width: 0.06,
-                        color_start: green,
-                        color_end: green,
-                        closed: false,
+            }
+
+            if let Some((lo, hi)) = session.scene_editor.marquee_rect {
+                polys.push(Polygon2d {
+                    points: vec![[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]],
+                    fill_color: [0.25, 0.86, 1.0, 0.14],
+                    outline_color: [0.38, 0.94, 1.0, 0.95],
+                    outline_width: 0.04,
+                });
+            }
+
+            if sel_positions.len() >= 2 {
+                let mut min_x = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for p in &sel_positions {
+                    min_x = min_x.min(p[0]);
+                    max_x = max_x.max(p[0]);
+                    min_y = min_y.min(p[1]);
+                    max_y = max_y.max(p[1]);
+                }
+                let pad = 0.42;
+                polys.push(Polygon2d {
+                    points: vec![
+                        [min_x - pad, min_y - pad],
+                        [max_x + pad, min_y - pad],
+                        [max_x + pad, max_y + pad],
+                        [min_x - pad, max_y + pad],
+                    ],
+                    fill_color: [1.0, 0.86, 0.25, 0.07],
+                    outline_color: [1.0, 0.86, 0.25, 0.82],
+                    outline_width: 0.035,
+                });
+            }
+
+            if let Some(pivot) = session.scene_editor.selection_centroid() {
+                let red = [0.96, 0.30, 0.30, 0.98];
+                let green = [0.30, 0.94, 0.46, 0.98];
+                let gold = [1.0, 0.86, 0.24, 0.98];
+                match session.scene_editor.gizmo_mode {
+                    Gizmo2dMode::Translate => {
+                        lines.push(Line2d {
+                            points: vec![pivot, [pivot[0] + 1.05, pivot[1]]],
+                            width: 0.06,
+                            color_start: red,
+                            color_end: red,
+                            closed: false,
+                        });
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [pivot[0] + 1.22, pivot[1]],
+                                [pivot[0] + 0.98, pivot[1] - 0.13],
+                                [pivot[0] + 0.98, pivot[1] + 0.13],
+                            ],
+                            fill_color: red,
+                            outline_color: red,
+                            outline_width: 0.01,
+                        });
+                        lines.push(Line2d {
+                            points: vec![pivot, [pivot[0], pivot[1] + 1.05]],
+                            width: 0.06,
+                            color_start: green,
+                            color_end: green,
+                            closed: false,
+                        });
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [pivot[0], pivot[1] + 1.22],
+                                [pivot[0] - 0.13, pivot[1] + 0.98],
+                                [pivot[0] + 0.13, pivot[1] + 0.98],
+                            ],
+                            fill_color: green,
+                            outline_color: green,
+                            outline_width: 0.01,
+                        });
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [pivot[0] - 0.14, pivot[1] - 0.14],
+                                [pivot[0] + 0.14, pivot[1] - 0.14],
+                                [pivot[0] + 0.14, pivot[1] + 0.14],
+                                [pivot[0] - 0.14, pivot[1] + 0.14],
+                            ],
+                            fill_color: gold,
+                            outline_color: [0.08, 0.10, 0.14, 1.0],
+                            outline_width: 0.02,
+                        });
+                    }
+                    Gizmo2dMode::Rotate => {
+                        let r = 0.88;
+                        let segs = 24usize;
+                        let mut ring = Vec::with_capacity(segs + 1);
+                        for i in 0..=segs {
+                            let a = std::f32::consts::TAU * (i as f32 / segs as f32);
+                            ring.push([pivot[0] + a.cos() * r, pivot[1] + a.sin() * r]);
+                        }
+                        lines.push(Line2d {
+                            points: ring,
+                            width: 0.055,
+                            color_start: gold,
+                            color_end: gold,
+                            closed: false,
+                        });
+                        let ang = session
+                            .scene_editor
+                            .selected
+                            .and_then(|id| session.scene_editor.tree.get(id))
+                            .map(|n| n.local.rotation)
+                            .unwrap_or(0.0);
+                        lines.push(Line2d {
+                            points: vec![pivot, [pivot[0] + ang.cos() * r, pivot[1] + ang.sin() * r]],
+                            width: 0.06,
+                            color_start: [0.35, 0.92, 1.0, 0.98],
+                            color_end: [0.35, 0.92, 1.0, 0.98],
+                            closed: false,
+                        });
+                    }
+                    Gizmo2dMode::Scale => {
+                        lines.push(Line2d {
+                            points: vec![pivot, [pivot[0] + 0.95, pivot[1]]],
+                            width: 0.055,
+                            color_start: red,
+                            color_end: red,
+                            closed: false,
+                        });
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [pivot[0] + 0.85, pivot[1] - 0.12],
+                                [pivot[0] + 1.09, pivot[1] - 0.12],
+                                [pivot[0] + 1.09, pivot[1] + 0.12],
+                                [pivot[0] + 0.85, pivot[1] + 0.12],
+                            ],
+                            fill_color: red,
+                            outline_color: [0.08, 0.10, 0.14, 1.0],
+                            outline_width: 0.02,
+                        });
+                        lines.push(Line2d {
+                            points: vec![pivot, [pivot[0], pivot[1] + 0.95]],
+                            width: 0.055,
+                            color_start: green,
+                            color_end: green,
+                            closed: false,
+                        });
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [pivot[0] - 0.12, pivot[1] + 0.85],
+                                [pivot[0] + 0.12, pivot[1] + 0.85],
+                                [pivot[0] + 0.12, pivot[1] + 1.09],
+                                [pivot[0] - 0.12, pivot[1] + 1.09],
+                            ],
+                            fill_color: green,
+                            outline_color: [0.08, 0.10, 0.14, 1.0],
+                            outline_width: 0.02,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Studio 9.0: AutoTile 3x3 Live Brush Ghost Overlay
+        if !session.autotile_preview_cells.is_empty() {
+            for cell in &session.autotile_preview_cells {
+                let x0 = cell.x as f32;
+                let y0 = cell.y as f32;
+                let x1 = x0 + 1.0;
+                let y1 = y0 + 1.0;
+                let (fill, outline) = if cell.is_center {
+                    ([1.0, 0.84, 0.22, 0.30], [1.0, 0.90, 0.35, 0.98])
+                } else {
+                    ([0.24, 0.90, 1.0, 0.22], [0.40, 0.95, 1.0, 0.95])
+                };
+                polys.push(Polygon2d {
+                    points: vec![[x0 + 0.04, y0 + 0.04], [x1 - 0.04, y0 + 0.04], [x1 - 0.04, y1 - 0.04], [x0 + 0.04, y1 - 0.04]],
+                    fill_color: fill,
+                    outline_color: outline,
+                    outline_width: if cell.is_center { 0.06 } else { 0.045 },
+                });
+                let cx = x0 + 0.5;
+                let cy = y0 + 0.5;
+                let pip = 0.14;
+                polys.push(Polygon2d {
+                    points: vec![[cx, cy - pip], [cx + pip, cy], [cx, cy + pip], [cx - pip, cy]],
+                    fill_color: outline,
+                    outline_color: [0.06, 0.08, 0.12, 0.95],
+                    outline_width: 0.02,
+                });
+            }
+        }
+
+        // Studio 9.0: Asset Thumbnail 4x4 Mosaic Gallery in Assets tab
+        if session.ui.tab == StudioUiTab::Assets && !session.thumb_cache.entries.is_empty() {
+            let [cl, ct, cw, ch] = cam_rect;
+            polys.push(Polygon2d {
+                points: vec![
+                    [cl + cw * 0.04, ct + ch * 0.05],
+                    [cl + cw * 0.96, ct + ch * 0.05],
+                    [cl + cw * 0.96, ct + ch * 0.95],
+                    [cl + cw * 0.04, ct + ch * 0.95],
+                ],
+                fill_color: [0.06, 0.08, 0.12, 0.88],
+                outline_color: [0.28, 0.42, 0.62, 0.92],
+                outline_width: 0.04,
+            });
+            let cols = 4usize;
+            let card_w = (cw * 0.84) / cols as f32;
+            let card_h = ch * 0.36;
+            for (idx, info) in session.thumb_cache.entries.values().take(8).enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                let bx = cl + cw * 0.08 + col as f32 * (card_w + cw * 0.02);
+                let by = ct + ch * 0.10 + row as f32 * (card_h + ch * 0.06);
+                let border_col = if info.cache_hit {
+                    [0.36, 0.92, 0.56, 0.96]
+                } else {
+                    [0.42, 0.78, 1.0, 0.96]
+                };
+                polys.push(Polygon2d {
+                    points: vec![[bx, by], [bx + card_w * 0.9, by], [bx + card_w * 0.9, by + card_h], [bx, by + card_h]],
+                    fill_color: [0.11, 0.15, 0.21, 0.98],
+                    outline_color: border_col,
+                    outline_width: 0.035,
+                });
+                let mw = card_w * 0.76;
+                let mh = card_h * 0.76;
+                let mx0 = bx + card_w * 0.07;
+                let my0 = by + card_h * 0.12;
+                let cw_cell = mw / 4.0;
+                let ch_cell = mh / 4.0;
+                for (ci, rgba) in info.mosaic_4x4.iter().take(16).enumerate() {
+                    let gx = (ci % 4) as f32;
+                    let gy = (ci / 4) as f32;
+                    let px0 = mx0 + gx * cw_cell;
+                    let py0 = my0 + gy * ch_cell;
+                    polys.push(Polygon2d {
+                        points: vec![
+                            [px0, py0],
+                            [px0 + cw_cell * 0.92, py0],
+                            [px0 + cw_cell * 0.92, py0 + ch_cell * 0.92],
+                            [px0, py0 + ch_cell * 0.92],
+                        ],
+                        fill_color: [
+                            rgba[0] as f32 / 255.0,
+                            rgba[1] as f32 / 255.0,
+                            rgba[2] as f32 / 255.0,
+                            (rgba[3] as f32 / 255.0).max(0.35),
+                        ],
+                        outline_color: [0.08, 0.10, 0.14, 0.55],
+                        outline_width: 0.01,
                     });
                 }
             }

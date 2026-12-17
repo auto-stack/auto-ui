@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, encode_png_rgba, DirAssetSource, ImageData};
+use agp::core::hot_reload::HotReloadWatcher;
 use agp::gameplay2d::{
     run_combat_monte_carlo, run_economy_sim, AiDialogueAssistant, AnchorPreset, BalanceCurve2d,
     BalanceTable2d, BalanceTableSchema, CombatBox2d, CombatBoxKind, CombatSimConfig,
@@ -26,7 +27,8 @@ use agp::render2d::tileset::{is_safe_relative, resolve_safe_relative, AutoTileRu
 use agp::render2d::{AutoTileMode, GridLayout, GridProjection, LayerPass, TileCellV2, TileSetV2};
 use agp::renderer::{capture::{capture_png, sha256_hex}, target::OffscreenTarget, GpuDevice};
 use agp::scene2d::{
-    Curve2DPoint, NodeKind2D, NodeOverride, Prefab2D, SceneNodeDoc, TrackValue, PREFAB2D_SCHEMA,
+    Curve2DPoint, NodeKind2D, NodeOverride, Prefab2D, SceneDoc2D, SceneNodeDoc, TrackValue,
+    PREFAB2D_SCHEMA,
 };
 use iced_wgpu::core::{mouse, Size};
 use serde::{Deserialize, Serialize};
@@ -43,10 +45,14 @@ use super::debug_profiler::{
     ProfileFrameSample,
 };
 use super::packager::{ExportManifest, ExportPlatform, PckPackager};
+use super::productivity::{
+    AssetThumbnailCache, DocumentTabManager, HistoryDomain, HotReloadSummary, StudioAssetEntry,
+    UndoHistoryLog,
+};
 use super::node_graph::{
     GraphNode2d, GraphPort, NodeGraph2d, NodeGraphDomain, PortDataType, PortDirection,
 };
-use super::scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d};
+use super::scene_editor::{AlignMode2d, Gizmo2dMode, InspectorPropPatch, SceneEditor2d};
 use super::script_dap::{DapPausedSnapshot, ScriptDapServer};
 use super::script_lsp::{LspDiagnostic, ScriptLspServer};
 use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
@@ -54,7 +60,7 @@ use super::studio_ui::{
     parse_hex_rgba, rgba_to_hex, Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab,
     StudioViewMode, TimelineTrackUiRow,
 };
-use super::tilemap_editor::TileMapEditor;
+use super::tilemap_editor::{AutoTilePreviewCell, TileMapEditor};
 use super::tileset_editor::TileSetEditor;
 use super::viewport_editors::{
     EditablePath2d, EditablePolygon2d, KeyframeEasing, LiveDebuggerState, PolygonLayerKind,
@@ -654,6 +660,82 @@ pub enum Studio2dAction {
     },
     ScriptDapStep,
     ScriptDapContinue,
+    // Studio 9.0 Productivity actions
+    SceneSelectMulti {
+        paths: Vec<String>,
+    },
+    SceneMarqueeSelect {
+        min: [f32; 2],
+        max: [f32; 2],
+        #[serde(default)]
+        additive: bool,
+    },
+    SetGizmoSnap {
+        #[serde(default)]
+        grid: f32,
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default)]
+        scale_step: f32,
+    },
+    SceneMultiTransform {
+        #[serde(default)]
+        delta_pos: [f32; 2],
+        #[serde(default)]
+        delta_rot_deg: f32,
+        #[serde(default = "default_one_vec2")]
+        scale_mul: [f32; 2],
+    },
+    SceneAlignSelected {
+        mode: AlignMode2d,
+    },
+    DocTabNew {
+        id: String,
+        title: String,
+    },
+    DocTabOpen {
+        id: String,
+        title: String,
+        rel_path: String,
+    },
+    DocTabSwitch {
+        id: String,
+    },
+    DocTabClose {
+        id: String,
+    },
+    HistoryJumpTo {
+        target_cursor: usize,
+    },
+    BuildAssetThumbnails {
+        #[serde(default)]
+        open_assets_tab: bool,
+    },
+    PreviewAutoTileBrush {
+        #[serde(default)]
+        layer: usize,
+        x: i32,
+        y: i32,
+        terrain_set: u16,
+        terrain_id: u8,
+    },
+    PaintAutoTileBrush {
+        #[serde(default)]
+        layer: usize,
+        x: i32,
+        y: i32,
+        terrain_set: u16,
+        terrain_id: u8,
+    },
+    SaveScriptFile {
+        script_path: String,
+        content: String,
+    },
+    HotReloadCheck,
+}
+
+fn default_one_vec2() -> [f32; 2] {
+    [1.0, 1.0]
 }
 
 fn default_one_f32() -> f32 {
@@ -669,13 +751,6 @@ pub struct StudioScriptDiag {
     pub path: String,
     pub ok: bool,
     pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioAssetEntry {
-    pub rel_path: String,
-    pub kind: String,
-    pub bytes: u64,
 }
 
 fn default_wb_w() -> u32 {
@@ -878,6 +953,29 @@ pub struct Studio2dReport {
     pub dap_call_stack_len: usize,
     #[serde(default)]
     pub dap_locals_count: usize,
+    // Studio 9.0 Productivity report metrics
+    #[serde(default)]
+    pub multi_selected_count: usize,
+    #[serde(default)]
+    pub doc_tab_count: usize,
+    #[serde(default)]
+    pub active_doc_tab: String,
+    #[serde(default)]
+    pub history_cursor: usize,
+    #[serde(default)]
+    pub history_total: usize,
+    #[serde(default)]
+    pub thumbnail_count: usize,
+    #[serde(default)]
+    pub thumbnail_cache_hits: usize,
+    #[serde(default)]
+    pub thumbnail_cache_misses: usize,
+    #[serde(default)]
+    pub autotile_preview_count: usize,
+    #[serde(default)]
+    pub hot_reload_count: usize,
+    #[serde(default)]
+    pub hot_reloaded_scripts: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -940,6 +1038,14 @@ pub struct Studio2dSession {
     pub active_script_source: String,
     pub lsp_diags_cached: Vec<LspDiagnostic>,
     pub dap_snapshot: Option<DapPausedSnapshot>,
+    // Studio 9.0 Productivity state
+    pub tab_manager: DocumentTabManager,
+    pub history_log: UndoHistoryLog,
+    pub thumb_cache: AssetThumbnailCache,
+    hot_reload_watcher: Option<HotReloadWatcher>,
+    pub autotile_preview_cells: Vec<AutoTilePreviewCell>,
+    pub hot_reload_count: usize,
+    pub last_hot_reload: HotReloadSummary,
 }
 
 impl Studio2dSession {
@@ -954,6 +1060,7 @@ impl Studio2dSession {
             [32, 32],
         ));
         let scene_editor = SceneEditor2d::new()?;
+        let tab_manager = DocumentTabManager::init_with_editor("main", "Main Scene", None, &scene_editor);
         Ok(Self {
             work_dir: work_dir.to_path_buf(),
             ts_editor,
@@ -1020,6 +1127,13 @@ impl Studio2dSession {
             active_script_source: String::new(),
             lsp_diags_cached: Vec::new(),
             dap_snapshot: None,
+            tab_manager,
+            history_log: UndoHistoryLog::default(),
+            thumb_cache: AssetThumbnailCache::default(),
+            hot_reload_watcher: None,
+            autotile_preview_cells: Vec::new(),
+            hot_reload_count: 0,
+            last_hot_reload: HotReloadSummary::default(),
         })
     }
 
@@ -1355,6 +1469,23 @@ impl Studio2dSession {
             self.ui.bump_locked = t.bump_locked;
         }
         let issues = self.collect_validation_issues();
+        self.ui.doc_tabs = self.tab_manager.summary_rows();
+        self.ui.multi_selected_names = self.scene_editor.selected_names();
+        self.ui.snap_enabled = self.scene_editor.snap_grid > 1e-4
+            || self.scene_editor.gizmo_snap_rot_deg > 1e-4
+            || self.scene_editor.gizmo_snap_scale > 1e-4;
+        self.ui.autotile_preview_count = self.autotile_preview_cells.len();
+        self.ui.history_cursor = self.history_log.cursor();
+        self.ui.history_rows = self.history_log.display_rows();
+        self.ui.thumbnail_cache_hits = self.thumb_cache.cache_hits;
+        self.ui.thumbnail_cache_misses = self.thumb_cache.cache_misses;
+        self.ui.asset_thumb_rows = self
+            .thumb_cache
+            .entries
+            .values()
+            .map(|t| (t.rel_path.clone(), t.kind.clone(), t.width, t.height, t.cache_hit))
+            .collect();
+        self.ui.hot_reload_changed_count = self.last_hot_reload.total_changed;
         self.ui.validation_issues = issues.len();
         if !issues.is_empty() {
             self.ui.status_line = issues.join("; ");
@@ -1497,12 +1628,22 @@ impl Studio2dSession {
                 }
             }
             se.selected = Some(player_id);
+            se.multi_selected = vec![player_id];
             self.scene_editor = se;
         }
 
         if let Some(first_tile) = self.ts_editor.tileset.tiles().first() {
             self.ui.selected_tile_id = first_tile.id;
         }
+        self.tab_manager = DocumentTabManager::init_with_editor(
+            "main",
+            "Main Scene",
+            doc.scene2d.clone(),
+            &self.scene_editor,
+        );
+        self.history_log.clear();
+        self.autotile_preview_cells.clear();
+        self.hot_reload_watcher = Some(HotReloadWatcher::with_project_root(&self.work_dir));
         self.ui.project_title = doc.title.clone();
         self.ui.status_line = format!("Loaded {}", doc.title);
         self.sync_ui();
@@ -1520,16 +1661,104 @@ impl Studio2dSession {
     pub fn apply_ui_msg_side_effects(&mut self, msg: StudioUiMsg) -> Result<(), String> {
         match msg {
             StudioUiMsg::Undo => {
-                self.scene_editor.undo();
-                self.map_editor.undo();
-                self.ts_editor.undo();
+                if self.history_log.cursor() > 0 {
+                    let target = self.history_log.cursor() - 1;
+                    let _ = self.history_jump_to(target);
+                } else {
+                    self.scene_editor.undo();
+                    self.map_editor.undo();
+                    self.ts_editor.undo();
+                }
                 self.ui.status_line = "Undo".into();
             }
             StudioUiMsg::Redo => {
-                self.scene_editor.redo();
-                self.map_editor.redo();
-                self.ts_editor.redo();
+                if self.history_log.cursor() < self.history_log.total_len() {
+                    let target = self.history_log.cursor() + 1;
+                    let _ = self.history_jump_to(target);
+                } else {
+                    self.scene_editor.redo();
+                    self.map_editor.redo();
+                    self.ts_editor.redo();
+                }
                 self.ui.status_line = "Redo".into();
+            }
+            StudioUiMsg::DocTabNew => {
+                let idx = self.tab_manager.tabs.len() + 1;
+                let tid = format!("scene_{idx}");
+                let ttitle = format!("Scene {idx}");
+                self.tab_manager
+                    .open_or_switch(&tid, &ttitle, None, None, &mut self.scene_editor)?;
+                self.ui.status_line = format!("Opened tab {ttitle}");
+            }
+            StudioUiMsg::DocTabSwitch(id) => {
+                self.tab_manager.switch_to(&id, &mut self.scene_editor)?;
+                self.ui.status_line = format!("Switched tab {id}");
+            }
+            StudioUiMsg::DocTabClose(id) => {
+                let closed = self.tab_manager.close_tab(&id, &mut self.scene_editor)?;
+                self.ui.status_line = if closed {
+                    format!("Closed tab {id}")
+                } else {
+                    "Cannot close last tab".into()
+                };
+            }
+            StudioUiMsg::HistoryJumpTo(target_cursor) => {
+                let reached = self.history_jump_to(target_cursor)?;
+                self.ui.status_line = format!("History -> cursor {reached}");
+            }
+            StudioUiMsg::ToggleGizmoSnap => {
+                if self.ui.snap_enabled {
+                    self.scene_editor.set_snap_settings(0.5, 15.0, 0.25);
+                    self.ui.status_line = "Gizmo Snap ON (0.5u / 15°)".into();
+                } else {
+                    self.scene_editor.set_snap_settings(0.0, 0.0, 0.0);
+                    self.ui.status_line = "Gizmo Snap OFF".into();
+                }
+            }
+            StudioUiMsg::ToggleAutoTilePreview => {
+                if self.ui.autotile_preview_enabled {
+                    if let Some(tset) = self.ts_editor.tileset.terrain_sets().first() {
+                        let sid = tset.id;
+                        if let Some(tdef) = tset.terrains.first() {
+                            let tid = tdef.id;
+                            let cx = self.ui.cursor_world[0].floor() as i32;
+                            let cy = self.ui.cursor_world[1].floor() as i32;
+                            if let Ok(cells) =
+                                self.map_editor.preview_terrain_brush(0, cx, cy, sid, tid)
+                            {
+                                self.autotile_preview_cells = cells;
+                            }
+                        }
+                    }
+                } else {
+                    self.autotile_preview_cells.clear();
+                }
+            }
+            StudioUiMsg::AlignSelected(mode_str) => {
+                if let Some(mode) = Self::parse_align_mode(&mode_str) {
+                    let count = self.scene_editor.align_selected(mode)?;
+                    let lbl = self
+                        .scene_editor
+                        .last_undo_label()
+                        .unwrap_or("Align")
+                        .to_string();
+                    self.history_log.record(HistoryDomain::Scene, lbl);
+                    self.tab_manager.mark_active_dirty();
+                    self.ui.status_line = format!("Aligned {count} nodes ({mode_str})");
+                }
+            }
+            StudioUiMsg::BuildThumbnails => {
+                self.refresh_thumbnails();
+                self.ui.status_line = format!(
+                    "Thumbs: {} (hit {} / miss {})",
+                    self.thumb_cache.entries.len(),
+                    self.thumb_cache.cache_hits,
+                    self.thumb_cache.cache_misses
+                );
+            }
+            StudioUiMsg::HotReloadChanged => {
+                let sum = self.hot_reload_changed()?;
+                self.ui.status_line = format!("HotReload: {} changed", sum.total_changed);
             }
             StudioUiMsg::ZoomStep(dz) => {
                 self.scene_editor.viewport_zoom =
@@ -2656,6 +2885,158 @@ impl Studio2dSession {
         Ok(())
     }
 
+    fn parse_align_mode(s: &str) -> Option<AlignMode2d> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(AlignMode2d::Left),
+            "right" => Some(AlignMode2d::Right),
+            "top" => Some(AlignMode2d::Top),
+            "bottom" => Some(AlignMode2d::Bottom),
+            "center_x" => Some(AlignMode2d::CenterX),
+            "center_y" => Some(AlignMode2d::CenterY),
+            "distribute_x" => Some(AlignMode2d::DistributeX),
+            "distribute_y" => Some(AlignMode2d::DistributeY),
+            _ => None,
+        }
+    }
+
+    pub fn history_jump_to(&mut self, target_cursor: usize) -> Result<usize, String> {
+        let clamped = target_cursor.min(self.history_log.total_len());
+        while self.history_log.cursor() > clamped {
+            let Some(rec) = self.history_log.pop_undo() else {
+                break;
+            };
+            match rec.domain {
+                HistoryDomain::Scene | HistoryDomain::Inspector => {
+                    let _ = self.scene_editor.undo();
+                }
+                HistoryDomain::TileMap => {
+                    let _ = self.map_editor.undo();
+                }
+            }
+        }
+        while self.history_log.cursor() < clamped {
+            let Some(rec) = self.history_log.pop_redo() else {
+                break;
+            };
+            match rec.domain {
+                HistoryDomain::Scene | HistoryDomain::Inspector => {
+                    let _ = self.scene_editor.redo();
+                }
+                HistoryDomain::TileMap => {
+                    let _ = self.map_editor.redo();
+                }
+            }
+        }
+        self.sync_ui();
+        Ok(self.history_log.cursor())
+    }
+
+    pub fn refresh_thumbnails(&mut self) {
+        self.scan_assets();
+        self.thumb_cache.refresh_from_dir(&self.work_dir, &self.assets);
+        self.sync_ui();
+    }
+
+    fn rel_to_work_dir(&self, path: &Path) -> String {
+        path.strip_prefix(&self.work_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    pub fn hot_reload_changed(&mut self) -> Result<HotReloadSummary, String> {
+        if self.hot_reload_watcher.is_none() {
+            self.hot_reload_watcher = Some(HotReloadWatcher::with_project_root(&self.work_dir));
+        }
+        let delta = self
+            .hot_reload_watcher
+            .as_mut()
+            .expect("initialized")
+            .poll()?;
+
+        let changed_scripts: Vec<String> = delta
+            .changed_scripts
+            .iter()
+            .map(|p| self.rel_to_work_dir(p))
+            .collect();
+        let changed_textures: Vec<String> = delta
+            .changed_textures
+            .iter()
+            .map(|p| self.rel_to_work_dir(p))
+            .collect();
+        let changed_json: Vec<String> = delta
+            .changed_json
+            .iter()
+            .map(|p| self.rel_to_work_dir(p))
+            .collect();
+        let total_changed =
+            changed_scripts.len() + changed_textures.len() + changed_json.len();
+
+        let summary = HotReloadSummary {
+            changed_scripts: changed_scripts.clone(),
+            changed_textures: changed_textures.clone(),
+            changed_json: changed_json.clone(),
+            total_changed,
+        };
+
+        if total_changed > 0 {
+            self.hot_reload_count += 1;
+            self.reload_count += 1;
+            let mut invalidate = changed_scripts.clone();
+            invalidate.extend(changed_textures.clone());
+            invalidate.extend(changed_json.clone());
+            self.thumb_cache.invalidate_paths(&invalidate);
+
+            if !changed_scripts.is_empty() {
+                if let Some(active) = self.active_script_path.clone() {
+                    let norm_active = active.replace('\\', "/");
+                    if changed_scripts.iter().any(|s| s == &norm_active) {
+                        if let Ok(sp) = resolve_safe_relative(&self.work_dir, &norm_active) {
+                            if let Ok(src) = fs::read_to_string(&sp) {
+                                self.active_script_source = src;
+                                self.lsp_diags_cached = self
+                                    .script_lsp
+                                    .check_source(&norm_active, &self.active_script_source);
+                            }
+                        }
+                    }
+                }
+                self.validate_scripts();
+            }
+
+            if !changed_textures.is_empty() {
+                let atlases: Vec<(String, String)> = self
+                    .ts_editor
+                    .tileset
+                    .atlases()
+                    .iter()
+                    .map(|a| (a.id.clone(), a.path.clone()))
+                    .collect();
+                for (id, rel) in atlases {
+                    let norm = rel.replace('\\', "/");
+                    if changed_textures.iter().any(|t| t == &norm) {
+                        let _ = self.load_atlas_image(&id, &rel);
+                    }
+                }
+            }
+
+            self.scan_assets();
+            self.thumb_cache.refresh_from_dir(&self.work_dir, &self.assets);
+        }
+
+        self.last_hot_reload = summary.clone();
+        self.ui.status_line = format!(
+            "HotReload #{}: {} changed ({} .at, {} .png, {} .json)",
+            self.hot_reload_count,
+            total_changed,
+            changed_scripts.len(),
+            changed_textures.len(),
+            changed_json.len()
+        );
+        self.sync_ui();
+        Ok(summary)
+    }
+
     pub fn set_layer_visible(&mut self, layer: usize, visible: bool) -> Result<(), String> {
         self.map_editor.map.set_layer_visible(layer, visible)?;
         let lname = self
@@ -3190,6 +3571,10 @@ impl Studio2dSession {
                         *terrain_set,
                         *terrain_id,
                     )?;
+                    self.history_log.record(
+                        HistoryDomain::TileMap,
+                        format!("AutoTile ({x},{y})"),
+                    );
                 }
                 Studio2dAction::TilemapUndo => {
                     self.map_editor.undo();
@@ -3407,12 +3792,30 @@ impl Studio2dSession {
                 } => {
                     self.scene_editor
                         .apply_gizmo_transform(*delta_pos, *delta_rot, *scale_mul)?;
+                    self.history_log.record(
+                        HistoryDomain::Scene,
+                        self.scene_editor
+                            .last_undo_label()
+                            .unwrap_or("Transform")
+                            .to_string(),
+                    );
+                    self.tab_manager.mark_active_dirty();
                 }
                 Studio2dAction::SceneUndo => {
-                    self.scene_editor.undo();
+                    if self.history_log.cursor() > 0 {
+                        let target = self.history_log.cursor() - 1;
+                        let _ = self.history_jump_to(target)?;
+                    } else {
+                        self.scene_editor.undo();
+                    }
                 }
                 Studio2dAction::SceneRedo => {
-                    self.scene_editor.redo();
+                    if self.history_log.cursor() < self.history_log.total_len() {
+                        let target = self.history_log.cursor() + 1;
+                        let _ = self.history_jump_to(target)?;
+                    } else {
+                        self.scene_editor.redo();
+                    }
                 }
                 Studio2dAction::SceneInspectorSet { patch } => {
                     self.scene_editor.apply_inspector(patch.clone())?;
@@ -4331,6 +4734,145 @@ impl Studio2dSession {
                 Studio2dAction::ScriptDapContinue => {
                     self.dap_snapshot = Some(self.script_dap.continue_run());
                 }
+                Studio2dAction::SceneSelectMulti { paths } => {
+                    self.scene_editor.select_multi(paths)?;
+                }
+                Studio2dAction::SceneMarqueeSelect { min, max, additive } => {
+                    self.scene_editor.select_in_rect(*min, *max, *additive);
+                }
+                Studio2dAction::SetGizmoSnap {
+                    grid,
+                    rot_deg,
+                    scale_step,
+                } => {
+                    self.scene_editor
+                        .set_snap_settings(*grid, *rot_deg, *scale_step);
+                }
+                Studio2dAction::SceneMultiTransform {
+                    delta_pos,
+                    delta_rot_deg,
+                    scale_mul,
+                } => {
+                    self.scene_editor.apply_multi_gizmo_transform(
+                        *delta_pos,
+                        *delta_rot_deg,
+                        *scale_mul,
+                        None,
+                    )?;
+                    self.history_log.record(
+                        HistoryDomain::Scene,
+                        self.scene_editor
+                            .last_undo_label()
+                            .unwrap_or("MultiTransform")
+                            .to_string(),
+                    );
+                    self.tab_manager.mark_active_dirty();
+                }
+                Studio2dAction::SceneAlignSelected { mode } => {
+                    self.scene_editor.align_selected(*mode)?;
+                    self.history_log.record(
+                        HistoryDomain::Scene,
+                        self.scene_editor
+                            .last_undo_label()
+                            .unwrap_or("Align")
+                            .to_string(),
+                    );
+                    self.tab_manager.mark_active_dirty();
+                }
+                Studio2dAction::DocTabNew { id, title } => {
+                    self.tab_manager
+                        .open_or_switch(id, title, None, None, &mut self.scene_editor)?;
+                }
+                Studio2dAction::DocTabOpen {
+                    id,
+                    title,
+                    rel_path,
+                } => {
+                    let abs = resolve_safe_relative(&self.work_dir, rel_path)?;
+                    let doc = SceneDoc2D::load_file(&abs)?;
+                    self.tab_manager.open_or_switch(
+                        id,
+                        title,
+                        Some(rel_path.clone()),
+                        Some(doc),
+                        &mut self.scene_editor,
+                    )?;
+                }
+                Studio2dAction::DocTabSwitch { id } => {
+                    self.tab_manager.switch_to(id, &mut self.scene_editor)?;
+                }
+                Studio2dAction::DocTabClose { id } => {
+                    self.tab_manager.close_tab(id, &mut self.scene_editor)?;
+                }
+                Studio2dAction::HistoryJumpTo { target_cursor } => {
+                    self.history_jump_to(*target_cursor)?;
+                }
+                Studio2dAction::BuildAssetThumbnails { open_assets_tab } => {
+                    self.refresh_thumbnails();
+                    if *open_assets_tab {
+                        use agp::host::iced_surface::SurfaceUi;
+                        self.ui.update(StudioUiMsg::SelectTab(StudioUiTab::Assets));
+                    }
+                }
+                Studio2dAction::PreviewAutoTileBrush {
+                    layer,
+                    x,
+                    y,
+                    terrain_set,
+                    terrain_id,
+                } => {
+                    self.autotile_preview_cells = self.map_editor.preview_terrain_brush(
+                        *layer,
+                        *x,
+                        *y,
+                        *terrain_set,
+                        *terrain_id,
+                    )?;
+                    self.ui.autotile_preview_enabled = true;
+                }
+                Studio2dAction::PaintAutoTileBrush {
+                    layer,
+                    x,
+                    y,
+                    terrain_set,
+                    terrain_id,
+                } => {
+                    self.map_editor.paint_terrain_brush(
+                        *layer,
+                        *x,
+                        *y,
+                        *terrain_set,
+                        *terrain_id,
+                    )?;
+                    self.autotile_preview_cells.clear();
+                    self.history_log.record(
+                        HistoryDomain::TileMap,
+                        format!("AutoTile ({x},{y})"),
+                    );
+                }
+                Studio2dAction::SaveScriptFile {
+                    script_path,
+                    content,
+                } => {
+                    if self.hot_reload_watcher.is_none() {
+                        self.hot_reload_watcher =
+                            Some(HotReloadWatcher::with_project_root(&self.work_dir));
+                    }
+                    let abs = resolve_safe_relative(&self.work_dir, script_path)?;
+                    if let Some(parent) = abs.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("save script mkdir: {e}"))?;
+                    }
+                    fs::write(&abs, content.as_bytes())
+                        .map_err(|e| format!("save script write {}: {e}", abs.display()))?;
+                    saved_files.push(abs.to_string_lossy().into_owned());
+                    if self.active_script_path.as_deref() == Some(script_path.as_str()) {
+                        self.active_script_source = content.clone();
+                    }
+                }
+                Studio2dAction::HotReloadCheck => {
+                    self.hot_reload_changed()?;
+                }
             }
         }
 
@@ -4444,6 +4986,21 @@ impl Studio2dSession {
             dap_stop_line: self.dap_snapshot.as_ref().map_or(0, |s| s.line),
             dap_call_stack_len: self.dap_snapshot.as_ref().map_or(0, |s| s.frames.len()),
             dap_locals_count: self.dap_snapshot.as_ref().map_or(0, |s| s.locals.len()),
+            multi_selected_count: self.scene_editor.selected_ids().len(),
+            doc_tab_count: self.tab_manager.tabs.len(),
+            active_doc_tab: self
+                .tab_manager
+                .active_tab()
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "main".into()),
+            history_cursor: self.history_log.cursor(),
+            history_total: self.history_log.total_len(),
+            thumbnail_count: self.thumb_cache.entries.len(),
+            thumbnail_cache_hits: self.thumb_cache.cache_hits,
+            thumbnail_cache_misses: self.thumb_cache.cache_misses,
+            autotile_preview_count: self.autotile_preview_cells.len(),
+            hot_reload_count: self.hot_reload_count,
+            hot_reloaded_scripts: self.last_hot_reload.changed_scripts.clone(),
         })
     }
 }

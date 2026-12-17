@@ -5,8 +5,19 @@
 use agp::gameplay2d::WarpPortal;
 use agp::render2d::autotile::{dirty_neighborhood, solve_cell};
 use agp::render2d::{GridProjection, LayerPass, TileCellV2, TileMapV2, TileSetV2};
+use serde::{Deserialize, Serialize};
 
 use crate::window2d::PropDoc;
+
+/// Non-mutating 3x3 preview sample produced before stamping an AutoTile brush.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoTilePreviewCell {
+    pub x: i32,
+    pub y: i32,
+    pub old_tile_id: Option<u32>,
+    pub new_tile_id: u32,
+    pub is_center: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct TileMapSnapshot {
@@ -200,6 +211,72 @@ impl TileMapEditor {
             }
         }
         Ok(updated)
+    }
+
+    /// Simulates painting `(terrain_set, terrain_id)` at `(cx, cy)` without mutating the map or Undo stack.
+    pub fn preview_terrain_brush(
+        &self,
+        layer: usize,
+        cx: i32,
+        cy: i32,
+        terrain_set: u16,
+        terrain_id: u8,
+    ) -> Result<Vec<AutoTilePreviewCell>, String> {
+        if layer >= self.map.layers().len() {
+            return Err(format!("tilemap_editor: invalid layer {layer}"));
+        }
+        let ts = self.map.tileset();
+        let default_tile = ts
+            .terrain_set(terrain_set)
+            .and_then(|tset| tset.terrains.iter().find(|t| t.id == terrain_id))
+            .map(|t| t.default_tile)
+            .ok_or_else(|| {
+                format!("tilemap_editor: unknown terrain ({terrain_set}, {terrain_id})")
+            })?;
+
+        let mut out = Vec::new();
+        for [nx, ny] in dirty_neighborhood(cx, cy) {
+            let is_center = nx == cx && ny == cy;
+            let existing = self.map.get_tile(layer, nx, ny);
+            let old_tile_id = existing.map(|c| c.tile_id);
+            let neighbor_terrain = if is_center {
+                Some(terrain_id)
+            } else {
+                existing
+                    .and_then(|c| c.terrain)
+                    .and_then(|(s, t)| (s == terrain_set).then_some(t))
+            };
+            if neighbor_terrain.is_none() {
+                continue;
+            }
+            let new_tile_id = solve_cell(
+                ts,
+                terrain_set,
+                |qx, qy| {
+                    if qx == cx && qy == cy {
+                        Some(terrain_id)
+                    } else {
+                        self.map
+                            .get_tile(layer, qx, qy)
+                            .and_then(|c| c.terrain)
+                            .and_then(|(s, t)| (s == terrain_set).then_some(t))
+                    }
+                },
+                nx,
+                ny,
+            )
+            .unwrap_or(default_tile);
+            if is_center || old_tile_id != Some(new_tile_id) {
+                out.push(AutoTilePreviewCell {
+                    x: nx,
+                    y: ny,
+                    old_tile_id,
+                    new_tile_id,
+                    is_center,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub fn place_spawn(&mut self, pos: [f32; 2]) {

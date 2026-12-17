@@ -7,6 +7,7 @@ pub mod debug_profiler;
 pub mod node_graph;
 pub mod packager;
 pub mod postprocess;
+pub mod productivity;
 pub mod scene_editor;
 pub mod script_dap;
 pub mod script_lsp;
@@ -32,13 +33,19 @@ pub use postprocess::{
     calibrate_sheet_autobump, extract_palette_from_image, quantize_palette,
     remove_background_chroma, slice_and_align_foot_centroid, ChromaKeyConfig,
 };
-pub use scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord};
+pub use productivity::{
+    AssetThumbInfo, AssetThumbnailCache, DocumentTabManager, HistoryDomain, HistoryEntryRecord,
+    HotReloadSummary, SceneDocumentTab, StudioAssetEntry, UndoHistoryLog,
+};
+pub use scene_editor::{
+    AlignMode2d, Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord,
+};
 pub use script_dap::{DapFrameInfo, DapPausedSnapshot, ScriptDapServer};
 pub use script_lsp::{LspDiagnostic, ScriptLspServer};
 pub use session::{Studio2dAction, Studio2dReport, Studio2dSession};
 pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRITE_SHEET_SCHEMA};
 pub use studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab, StudioViewMode};
-pub use tilemap_editor::TileMapEditor;
+pub use tilemap_editor::{AutoTilePreviewCell, TileMapEditor};
 pub use tileset_editor::TileSetEditor;
 pub use viewport_editors::{
     EditablePath2d, EditablePolygon2d, KeyframeEasing, LiveDebuggerState, PolygonLayerKind,
@@ -1843,6 +1850,124 @@ pub fn on_ready(ctx str) str {
         assert_eq!(rep.lsp_diag_count, 0);
         assert_eq!(rep.dap_stop_line, 4);
         assert!(rep.dap_call_stack_len >= 1);
+        assert_eq!(rep.workbench_captures.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_p16_studio9_multigizmo_tabs_history_autotile_thumbs_hotreload() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio_p16_{stamp}"));
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        let (_rel, _) = write_test_atlas(&dir);
+        fs::write(
+            dir.join("scripts/hero.at"),
+            "fn main() int {\n    return 0\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{ "id": "main", "path": "studio_atlas.png", "width": 64, "height": 32 }],
+                "tiles": [
+                    { "id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 16, 16] },
+                    { "id": 2, "name": "road_center", "atlas": "main", "rect": [16, 0, 16, 16] },
+                    { "id": 3, "name": "road_ew", "atlas": "main", "rect": [32, 0, 16, 16] }
+                ],
+                "terrain_sets": [{
+                    "id": 1,
+                    "name": "roads",
+                    "mode": "cardinal4",
+                    "terrains": [{ "id": 1, "name": "dirt_road", "default_tile": 2 }],
+                    "rules": [
+                        { "tile_id": 2, "terrain": 1, "mask": 15 },
+                        { "tile_id": 3, "terrain": 1, "mask": 10 },
+                        { "tile_id": 2, "terrain": 1, "mask": 0 }
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": { "layout": "square", "tile_w": 1.0, "tile_h": 1.0 },
+                "tileset": "tileset.json",
+                "layers": [{
+                    "name": "ground",
+                    "pass": "ground",
+                    "elevation": 0,
+                    "visible": true,
+                    "cells": [
+                        { "x": 2, "y": 2, "tile_id": 2, "terrain": [1, 1] }
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "Studio 9.0 Unit Gate",
+                "tilemap": "map.json",
+                "camera": { "left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0 },
+                "viewport": [1280, 720],
+                "player": { "atlas": "main", "rect": [0, 0, 16, 16], "spawn": [2.0, 2.0], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0 }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Studio2dSession::new(&dir).unwrap();
+        let rep = session
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::SceneAddNode { name: "N1".into(), parent: None, pos: [1.2, 2.1], kind: agp::scene2d::NodeKind2D::Node2D },
+                    Studio2dAction::SceneAddNode { name: "N2".into(), parent: None, pos: [3.2, 2.1], kind: agp::scene2d::NodeKind2D::Node2D },
+                    Studio2dAction::SceneAddNode { name: "N3".into(), parent: None, pos: [5.2, 4.1], kind: agp::scene2d::NodeKind2D::Node2D },
+                    Studio2dAction::SceneMarqueeSelect { min: [0.5, 1.5], max: [6.0, 4.5], additive: false },
+                    Studio2dAction::SetGizmoSnap { grid: 0.5, rot_deg: 15.0, scale_step: 0.25 },
+                    Studio2dAction::SceneMultiTransform { delta_pos: [0.4, 0.2], delta_rot_deg: 14.0, scale_mul: [1.2, 1.2] },
+                    Studio2dAction::SceneAlignSelected { mode: AlignMode2d::DistributeX },
+                    Studio2dAction::DocTabNew { id: "sub".into(), title: "SubScene".into() },
+                    Studio2dAction::SceneAddNode { name: "SubOnly".into(), parent: None, pos: [4.0, 3.0], kind: agp::scene2d::NodeKind2D::Node2D },
+                    Studio2dAction::DocTabSwitch { id: "main".into() },
+                    Studio2dAction::HistoryJumpTo { target_cursor: 1 },
+                    Studio2dAction::PreviewAutoTileBrush { layer: 0, x: 3, y: 2, terrain_set: 1, terrain_id: 1 },
+                    Studio2dAction::BuildAssetThumbnails { open_assets_tab: false },
+                    Studio2dAction::BuildAssetThumbnails { open_assets_tab: true },
+                    Studio2dAction::CaptureWorkbench { label: "studio9_assets".into(), width: 1280, height: 760 },
+                    Studio2dAction::PaintAutoTileBrush { layer: 0, x: 3, y: 2, terrain_set: 1, terrain_id: 1 },
+                    Studio2dAction::SaveScriptFile {
+                        script_path: "scripts/hero.at".into(),
+                        content: "fn main() int {\n    let x = 7\n    return x\n}\n".into(),
+                    },
+                    Studio2dAction::HotReloadCheck,
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert!(rep.multi_selected_count >= 3, "expected >=3 selected nodes: {rep:?}");
+        assert_eq!(rep.doc_tab_count, 2);
+        assert_eq!(rep.active_doc_tab, "main");
+        assert!(rep.history_total == 2 && rep.history_cursor == 2, "unexpected history: {rep:?}"); // jumped to 1, then +1 PaintAutoTileBrush
+        assert!(rep.thumbnail_count >= 3);
+        assert!(rep.thumbnail_cache_misses >= 3);
+        assert!(rep.thumbnail_cache_hits >= 3);
+        assert!(rep.hot_reload_count >= 1);
+        assert!(rep.hot_reloaded_scripts.iter().any(|p| p.ends_with("scripts/hero.at")));
         assert_eq!(rep.workbench_captures.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }

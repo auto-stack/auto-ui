@@ -21,11 +21,31 @@ pub enum Gizmo2dMode {
     Scale,
 }
 
+/// Viewport alignment / distribution modes for multi-selected 2D nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignMode2d {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    CenterX,
+    CenterY,
+    DistributeX,
+    DistributeY,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct TransformDelta2d {
     node: NodeId,
     old_tx: Transform2D,
     new_tx: Transform2D,
+}
+
+#[derive(Clone, Debug)]
+struct BatchTransformEntry {
+    label: String,
+    deltas: Vec<TransformDelta2d>,
 }
 
 /// Property update dispatched from the Inspector pane to the selected node.
@@ -63,14 +83,18 @@ pub struct SceneEditor2d {
     pub anim_player: AnimationPlayer2D,
     pub signal_bus: SignalBus2D,
     pub selected: Option<NodeId>,
+    pub multi_selected: Vec<NodeId>,
     pub gizmo_mode: Gizmo2dMode,
     pub viewport_pan: [f32; 2],
     pub viewport_zoom: f32,
     pub snap_grid: f32,
+    pub gizmo_snap_rot_deg: f32,
+    pub gizmo_snap_scale: f32,
+    pub marquee_rect: Option<([f32; 2], [f32; 2])>,
     pub signal_bindings: Vec<SignalBindingRecord>,
     pub anim_clips: Vec<String>,
-    undo_stack: Vec<TransformDelta2d>,
-    redo_stack: Vec<TransformDelta2d>,
+    undo_stack: Vec<BatchTransformEntry>,
+    redo_stack: Vec<BatchTransformEntry>,
     active_drag: Option<ActiveDrag2d>,
 }
 
@@ -85,10 +109,14 @@ impl SceneEditor2d {
             anim_player,
             signal_bus: SignalBus2D::new(),
             selected: Some(root_id),
+            multi_selected: vec![root_id],
             gizmo_mode: Gizmo2dMode::Translate,
             viewport_pan: [0.0, 0.0],
             viewport_zoom: 1.0,
             snap_grid: 0.0,
+            gizmo_snap_rot_deg: 0.0,
+            gizmo_snap_scale: 0.0,
+            marquee_rect: None,
             signal_bindings: Vec::new(),
             anim_clips: Vec::new(),
             undo_stack: Vec::new(),
@@ -116,6 +144,7 @@ impl SceneEditor2d {
             .tree
             .spawn(name, parent, Transform2D::from_pos(pos[0], pos[1]), kind)?;
         self.selected = Some(id);
+        self.multi_selected = vec![id];
         Ok(id)
     }
 
@@ -125,7 +154,134 @@ impl SceneEditor2d {
             .find_by_path(path)
             .ok_or_else(|| format!("scene_editor: node {path:?} not found"))?;
         self.selected = Some(id);
+        self.multi_selected = vec![id];
         Ok(id)
+    }
+
+    pub fn set_snap_settings(&mut self, grid: f32, rot_deg: f32, scale_step: f32) {
+        self.snap_grid = grid.max(0.0);
+        self.gizmo_snap_rot_deg = rot_deg.max(0.0);
+        self.gizmo_snap_scale = scale_step.max(0.0);
+    }
+
+    pub fn selected_ids(&self) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = self
+            .multi_selected
+            .iter()
+            .copied()
+            .filter(|id| *id != self.root_id && self.tree.get(*id).is_some())
+            .collect();
+        if out.is_empty() {
+            if let Some(id) = self.selected.filter(|id| self.tree.get(*id).is_some()) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    pub fn selected_names(&self) -> Vec<String> {
+        self.selected_ids()
+            .into_iter()
+            .filter_map(|id| self.tree.get(id).map(|n| n.name.clone()))
+            .collect()
+    }
+
+    pub fn selected_paths(&self) -> Vec<String> {
+        self.selected_ids()
+            .into_iter()
+            .filter_map(|id| self.path_of_node(id))
+            .collect()
+    }
+
+    pub fn select_multi(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        let mut ids = Vec::new();
+        let mut names = Vec::new();
+        for p in paths {
+            let id = self
+                .tree
+                .find_by_path(p)
+                .ok_or_else(|| format!("scene_editor: node {p:?} not found"))?;
+            if !ids.contains(&id) {
+                ids.push(id);
+                if let Some(n) = self.tree.get(id) {
+                    names.push(n.name.clone());
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Err("scene_editor.select_multi: empty selection".into());
+        }
+        self.selected = Some(ids[0]);
+        self.multi_selected = ids;
+        self.marquee_rect = None;
+        Ok(names)
+    }
+
+    pub fn toggle_select_by_path(&mut self, path: &str) -> Result<bool, String> {
+        let id = self
+            .tree
+            .find_by_path(path)
+            .ok_or_else(|| format!("scene_editor: node {path:?} not found"))?;
+        if let Some(pos) = self.multi_selected.iter().position(|cur| *cur == id) {
+            if self.multi_selected.len() > 1 {
+                self.multi_selected.remove(pos);
+                self.selected = self.multi_selected.first().copied();
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        if self.multi_selected.as_slice() == [self.root_id] {
+            self.multi_selected.clear();
+        }
+        self.multi_selected.push(id);
+        self.selected = Some(id);
+        Ok(true)
+    }
+
+    pub fn select_in_rect(&mut self, min: [f32; 2], max: [f32; 2], additive: bool) -> Vec<String> {
+        self.tree.propagate_transforms();
+        let lo = [min[0].min(max[0]), min[1].min(max[1])];
+        let hi = [min[0].max(max[0]), min[1].max(max[1])];
+        self.marquee_rect = Some((lo, hi));
+        if !additive {
+            self.multi_selected.clear();
+        }
+        for id in self.tree.iter_preorder() {
+            if id == self.root_id {
+                continue;
+            }
+            let Some(n) = self.tree.get(id) else {
+                continue;
+            };
+            let p = n.world.position;
+            if p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1] {
+                if !self.multi_selected.contains(&id) {
+                    self.multi_selected.push(id);
+                }
+            }
+        }
+        self.selected = self.multi_selected.first().copied().or(Some(self.root_id));
+        self.selected_names()
+    }
+
+    pub fn selection_centroid(&mut self) -> Option<[f32; 2]> {
+        self.tree.propagate_transforms();
+        let ids = self.selected_ids();
+        let non_root: Vec<NodeId> = ids.into_iter().filter(|id| *id != self.root_id).collect();
+        if non_root.is_empty() {
+            return None;
+        }
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        let mut cnt = 0usize;
+        for id in non_root {
+            if let Some(n) = self.tree.get(id) {
+                sx += n.world.position[0];
+                sy += n.world.position[1];
+                cnt += 1;
+            }
+        }
+        (cnt > 0).then(|| [sx / cnt as f32, sy / cnt as f32])
     }
 
     pub fn set_gizmo_mode(&mut self, mode: Gizmo2dMode) {
@@ -156,39 +312,208 @@ impl SceneEditor2d {
         if let Some(n) = self.tree.get_mut(id) {
             n.local = new_tx;
         }
-        self.undo_stack.push(TransformDelta2d {
-            node: id,
-            old_tx,
-            new_tx,
+        self.undo_stack.push(BatchTransformEntry {
+            label: "Transform Node".into(),
+            deltas: vec![TransformDelta2d {
+                node: id,
+                old_tx,
+                new_tx,
+            }],
         });
         self.redo_stack.clear();
         Ok(new_tx)
     }
 
+    pub fn apply_multi_gizmo_transform(
+        &mut self,
+        delta_pos: [f32; 2],
+        delta_rot_deg: f32,
+        scale_mul: [f32; 2],
+        label: Option<&str>,
+    ) -> Result<usize, String> {
+        let ids: Vec<NodeId> = self
+            .selected_ids()
+            .into_iter()
+            .filter(|id| *id != self.root_id)
+            .collect();
+        if ids.is_empty() {
+            return Err("scene_editor.multi_transform: no non-root nodes selected".into());
+        }
+        let snapped_deg = if self.gizmo_snap_rot_deg > 1e-4 {
+            (delta_rot_deg / self.gizmo_snap_rot_deg).round() * self.gizmo_snap_rot_deg
+        } else {
+            delta_rot_deg
+        };
+        let rot_rad = snapped_deg.to_radians();
+        let (sin_r, cos_r) = rot_rad.sin_cos();
+
+        let pivot = if ids.len() >= 2 {
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            for &id in &ids {
+                if let Some(n) = self.tree.get(id) {
+                    sx += n.local.position[0];
+                    sy += n.local.position[1];
+                }
+            }
+            Some([sx / ids.len() as f32, sy / ids.len() as f32])
+        } else {
+            None
+        };
+
+        let mut deltas = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(old_tx) = self.tree.get(id).map(|n| n.local) else {
+                continue;
+            };
+            let mut new_tx = old_tx;
+            if let Some(c) = pivot {
+                let rx = old_tx.position[0] - c[0];
+                let ry = old_tx.position[1] - c[1];
+                let scaled_x = rx * scale_mul[0];
+                let scaled_y = ry * scale_mul[1];
+                let rot_x = scaled_x * cos_r - scaled_y * sin_r;
+                let rot_y = scaled_x * sin_r + scaled_y * cos_r;
+                new_tx.position = [c[0] + rot_x + delta_pos[0], c[1] + rot_y + delta_pos[1]];
+            } else {
+                new_tx.position[0] += delta_pos[0];
+                new_tx.position[1] += delta_pos[1];
+            }
+            if self.snap_grid > 1e-4 {
+                new_tx.position[0] = (new_tx.position[0] / self.snap_grid).round() * self.snap_grid;
+                new_tx.position[1] = (new_tx.position[1] / self.snap_grid).round() * self.snap_grid;
+            }
+            new_tx.rotation += rot_rad;
+            new_tx.scale[0] *= scale_mul[0];
+            new_tx.scale[1] *= scale_mul[1];
+            if self.gizmo_snap_scale > 1e-4 {
+                new_tx.scale[0] =
+                    ((new_tx.scale[0] / self.gizmo_snap_scale).round() * self.gizmo_snap_scale).max(0.1);
+                new_tx.scale[1] =
+                    ((new_tx.scale[1] / self.gizmo_snap_scale).round() * self.gizmo_snap_scale).max(0.1);
+            }
+            if let Some(n) = self.tree.get_mut(id) {
+                n.local = new_tx;
+            }
+            deltas.push(TransformDelta2d {
+                node: id,
+                old_tx,
+                new_tx,
+            });
+        }
+
+        let count = deltas.len();
+        self.undo_stack.push(BatchTransformEntry {
+            label: label
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Transform {count} nodes")),
+            deltas,
+        });
+        self.redo_stack.clear();
+        Ok(count)
+    }
+
+    pub fn align_selected(&mut self, mode: AlignMode2d) -> Result<usize, String> {
+        let mut ids: Vec<NodeId> = self
+            .selected_ids()
+            .into_iter()
+            .filter(|id| *id != self.root_id)
+            .collect();
+        if ids.len() < 2 {
+            return Err("scene_editor.align: select >= 2 nodes".into());
+        }
+        let mut positions: Vec<(NodeId, Transform2D)> = ids
+            .iter()
+            .filter_map(|&id| self.tree.get(id).map(|n| (id, n.local)))
+            .collect();
+        let min_x = positions.iter().map(|(_, t)| t.position[0]).fold(f32::INFINITY, f32::min);
+        let max_x = positions.iter().map(|(_, t)| t.position[0]).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = positions.iter().map(|(_, t)| t.position[1]).fold(f32::INFINITY, f32::min);
+        let max_y = positions.iter().map(|(_, t)| t.position[1]).fold(f32::NEG_INFINITY, f32::max);
+        let mid_x = (min_x + max_x) * 0.5;
+        let mid_y = (min_y + max_y) * 0.5;
+
+        match mode {
+            AlignMode2d::DistributeX => {
+                positions.sort_by(|a, b| a.1.position[0].total_cmp(&b.1.position[0]));
+            }
+            AlignMode2d::DistributeY => {
+                positions.sort_by(|a, b| a.1.position[1].total_cmp(&b.1.position[1]));
+            }
+            _ => {}
+        }
+
+        let n = positions.len();
+        let mut deltas = Vec::with_capacity(n);
+        ids.clear();
+        for (idx, (id, old_tx)) in positions.into_iter().enumerate() {
+            ids.push(id);
+            let mut new_tx = old_tx;
+            let t = if n > 1 { idx as f32 / (n - 1) as f32 } else { 0.0 };
+            match mode {
+                AlignMode2d::Left => new_tx.position[0] = min_x,
+                AlignMode2d::Right => new_tx.position[0] = max_x,
+                AlignMode2d::Top => new_tx.position[1] = min_y,
+                AlignMode2d::Bottom => new_tx.position[1] = max_y,
+                AlignMode2d::CenterX => new_tx.position[0] = mid_x,
+                AlignMode2d::CenterY => new_tx.position[1] = mid_y,
+                AlignMode2d::DistributeX => new_tx.position[0] = min_x + (max_x - min_x) * t,
+                AlignMode2d::DistributeY => new_tx.position[1] = min_y + (max_y - min_y) * t,
+            }
+            if let Some(node) = self.tree.get_mut(id) {
+                node.local = new_tx;
+            }
+            deltas.push(TransformDelta2d {
+                node: id,
+                old_tx,
+                new_tx,
+            });
+        }
+        let count = deltas.len();
+        self.undo_stack.push(BatchTransformEntry {
+            label: format!("Align {mode:?} ({count})"),
+            deltas,
+        });
+        self.redo_stack.clear();
+        Ok(count)
+    }
+
+    pub fn last_undo_label(&self) -> Option<&str> {
+        self.undo_stack.last().map(|e| e.label.as_str())
+    }
+
     pub fn undo(&mut self) -> bool {
-        let Some(cmd) = self.undo_stack.pop() else {
+        let Some(entry) = self.undo_stack.pop() else {
             return false;
         };
-        if let Some(n) = self.tree.get_mut(cmd.node) {
-            n.local = cmd.old_tx;
-            self.redo_stack.push(cmd);
-            true
-        } else {
-            false
+        let mut applied = false;
+        for d in entry.deltas.iter().rev() {
+            if let Some(n) = self.tree.get_mut(d.node) {
+                n.local = d.old_tx;
+                applied = true;
+            }
         }
+        if applied {
+            self.redo_stack.push(entry);
+        }
+        applied
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(cmd) = self.redo_stack.pop() else {
+        let Some(entry) = self.redo_stack.pop() else {
             return false;
         };
-        if let Some(n) = self.tree.get_mut(cmd.node) {
-            n.local = cmd.new_tx;
-            self.undo_stack.push(cmd);
-            true
-        } else {
-            false
+        let mut applied = false;
+        for d in &entry.deltas {
+            if let Some(n) = self.tree.get_mut(d.node) {
+                n.local = d.new_tx;
+                applied = true;
+            }
         }
+        if applied {
+            self.undo_stack.push(entry);
+        }
+        applied
     }
 
     pub fn apply_inspector(&mut self, patch: InspectorPropPatch) -> Result<(), String> {
@@ -275,6 +600,23 @@ impl SceneEditor2d {
         out
     }
 
+    pub fn node_world_positions_multi(&mut self) -> Vec<(String, [f32; 2], bool, bool)> {
+        self.tree.propagate_transforms();
+        let sel = self.selected;
+        let mut out = Vec::new();
+        for id in self.tree.iter_preorder() {
+            if id == self.root_id {
+                continue;
+            }
+            if let Some(n) = self.tree.get(id) {
+                let is_primary = Some(n.id) == sel;
+                let is_multi = self.multi_selected.contains(&n.id) || is_primary;
+                out.push((n.name.clone(), n.world.position, is_primary, is_multi));
+            }
+        }
+        out
+    }
+
     pub fn set_viewport(&mut self, pan: [f32; 2], zoom: f32, snap_grid: f32) {
         self.viewport_pan = pan;
         self.viewport_zoom = zoom.clamp(0.1, 16.0);
@@ -318,8 +660,10 @@ impl SceneEditor2d {
                 }
             }
         }
-        if best_id.is_some() {
-            self.selected = best_id;
+        if let Some(id) = best_id {
+            self.selected = Some(id);
+            self.multi_selected = vec![id];
+            self.marquee_rect = None;
         }
         best_name
     }
@@ -381,10 +725,13 @@ impl SceneEditor2d {
             .get(drag.node)
             .ok_or_else(|| "scene_editor.drag: node gone".to_string())?
             .local;
-        self.undo_stack.push(TransformDelta2d {
-            node: drag.node,
-            old_tx: drag.initial_tx,
-            new_tx,
+        self.undo_stack.push(BatchTransformEntry {
+            label: "Gizmo Drag".into(),
+            deltas: vec![TransformDelta2d {
+                node: drag.node,
+                old_tx: drag.initial_tx,
+                new_tx,
+            }],
         });
         self.redo_stack.clear();
         Ok(new_tx)
@@ -438,7 +785,7 @@ impl SceneEditor2d {
         Ok(())
     }
 
-    fn path_of_node(&self, id: NodeId) -> Option<String> {
+    pub fn path_of_node(&self, id: NodeId) -> Option<String> {
         let mut chain = Vec::new();
         let mut cur = Some(id);
         while let Some(nid) = cur {
@@ -501,9 +848,13 @@ impl SceneEditor2d {
 
     pub fn load_scene_json(&mut self, path: &Path) -> Result<usize, String> {
         let doc = SceneDoc2D::load_file(path)?;
+        self.load_scene_doc(&doc)
+    }
+
+    pub fn load_scene_doc(&mut self, doc: &SceneDoc2D) -> Result<usize, String> {
         let mut tree = SceneTree2D::new();
         let mut bus = SignalBus2D::new();
-        tree.load_scene_doc(&doc, |_| Err("prefab loading not used in scene_editor".into()), &mut bus)?;
+        tree.load_scene_doc(doc, |_| Err("prefab loading not used in scene_editor".into()), &mut bus)?;
         let root_id = tree
             .roots()
             .first()
@@ -513,6 +864,8 @@ impl SceneEditor2d {
         self.root_id = root_id;
         self.signal_bus = bus;
         self.selected = Some(root_id);
+        self.multi_selected = vec![root_id];
+        self.marquee_rect = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.active_drag = None;
