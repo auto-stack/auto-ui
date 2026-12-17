@@ -799,6 +799,73 @@ impl Studio2dWorkbench {
             }
         }
 
+        // Phase 12 Studio 7.0: Dialogue Graph node cards/connectors + Quest Waypoints overlay
+        for g in session.dialogue_graphs.values() {
+            for node in g.nodes.values() {
+                let p = if node.pos_hint[0].abs() < 1e-4 && node.pos_hint[1].abs() < 1e-4 {
+                    [session.map_editor.spawn[0] + 1.5, session.map_editor.spawn[1] - 1.2]
+                } else {
+                    node.pos_hint
+                };
+                if let Some(next_id) = &node.next_node {
+                    if let Some(target) = g.nodes.get(next_id) {
+                        lines.push(Line2d {
+                            points: vec![p, target.pos_hint],
+                            width: 0.055,
+                            color_start: [0.45, 0.88, 1.0, 0.92],
+                            color_end: [0.85, 0.95, 1.0, 0.92],
+                            closed: false,
+                        });
+                    }
+                }
+                for ch in &node.choices {
+                    if let Some(next_id) = &ch.next_node {
+                        if let Some(target) = g.nodes.get(next_id) {
+                            lines.push(Line2d {
+                                points: vec![p, target.pos_hint],
+                                width: 0.055,
+                                color_start: [1.0, 0.84, 0.28, 0.92],
+                                color_end: [0.45, 0.92, 0.62, 0.92],
+                                closed: false,
+                            });
+                        }
+                    }
+                }
+                let hw = 0.58;
+                let hh = 0.34;
+                let col = node.emotion.badge_color();
+                polys.push(Polygon2d {
+                    points: vec![
+                        [p[0] - hw, p[1] - hh],
+                        [p[0] + hw, p[1] - hh],
+                        [p[0] + hw, p[1] + hh],
+                        [p[0] - hw, p[1] + hh],
+                    ],
+                    fill_color: [0.10, 0.14, 0.22, 0.88],
+                    outline_color: col,
+                    outline_width: 0.05,
+                });
+            }
+        }
+        for q in session.quest_dags.values() {
+            for st in q.stages.values() {
+                if let Some(wp) = st.waypoint_pos {
+                    let s = 0.28;
+                    polys.push(Polygon2d {
+                        points: vec![
+                            [wp[0], wp[1] - s],
+                            [wp[0] + s, wp[1]],
+                            [wp[0], wp[1] + s],
+                            [wp[0] - s, wp[1]],
+                        ],
+                        fill_color: [1.0, 0.86, 0.22, 0.92],
+                        outline_color: [1.0, 1.0, 0.85, 0.98],
+                        outline_width: 0.04,
+                    });
+                }
+            }
+        }
+
         if let Some(vp) = &self.vector_pipeline {
             let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
             vp.render(gpu, canvas_view, cam_rect, &lines, &polys, &[]);

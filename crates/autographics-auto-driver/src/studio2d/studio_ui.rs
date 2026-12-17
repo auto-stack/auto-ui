@@ -81,6 +81,11 @@ pub enum StudioUiMsg {
     AddHurtbox,
     AddSocket,
     SaveCombatBoxesJson,
+    AddDialogueNode,
+    AiAssistDialogue,
+    AddQuestDag,
+    AddSkillTimeline,
+    GeneratePbr2dPack,
 }
 
 /// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -146,6 +151,12 @@ pub struct Studio2dUi {
     pub combat_hurtbox_count: usize,
     pub combat_guardbox_count: usize,
     pub sprite_socket_names: Vec<String>,
+    pub dialogue_graph_nodes: usize,
+    pub dialogue_validation_issues: usize,
+    pub ai_dialogue_suggestions: usize,
+    pub quest_dag_count: usize,
+    pub skill_timeline_count: usize,
+    pub pbr2d_generated_count: usize,
 }
 
 impl Default for Studio2dUi {
@@ -217,6 +228,12 @@ impl Default for Studio2dUi {
             combat_hurtbox_count: 0,
             combat_guardbox_count: 0,
             sprite_socket_names: Vec::new(),
+            dialogue_graph_nodes: 0,
+            dialogue_validation_issues: 0,
+            ai_dialogue_suggestions: 0,
+            quest_dag_count: 0,
+            skill_timeline_count: 0,
+            pbr2d_generated_count: 0,
         }
     }
 }
@@ -231,7 +248,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 6.5 · {}", self.project_title))
+            text(format!("AGE Studio 7.0 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -484,6 +501,42 @@ impl SurfaceUi for Studio2dUi {
                 .size(10)
                 .color(muted)
                 .into(),
+        );
+        right_items.push(text("RPG CONTENT 7.0").size(12).color(accent).into());
+        right_items.push(
+            text(format!(
+                "Dlg:{} Iss:{} AI:{}",
+                self.dialogue_graph_nodes, self.dialogue_validation_issues, self.ai_dialogue_suggestions
+            ))
+            .size(10)
+            .color(ok_col)
+            .into(),
+        );
+        right_items.push(
+            text(format!(
+                "Qst:{} Skl:{} PBR:{}",
+                self.quest_dag_count, self.skill_timeline_count, self.pbr2d_generated_count
+            ))
+            .size(10)
+            .color(muted)
+            .into(),
+        );
+        right_items.push(
+            row![
+                button(text("+Dlg").size(10)).on_press(StudioUiMsg::AddDialogueNode),
+                button(text("AI+").size(10)).on_press(StudioUiMsg::AiAssistDialogue),
+                button(text("+Qst").size(10)).on_press(StudioUiMsg::AddQuestDag),
+            ]
+            .spacing(3)
+            .into(),
+        );
+        right_items.push(
+            row![
+                button(text("+Skl").size(10)).on_press(StudioUiMsg::AddSkillTimeline),
+                button(text("PBR2D").size(10)).on_press(StudioUiMsg::GeneratePbr2dPack),
+            ]
+            .spacing(3)
+            .into(),
         );
 
         let right_dock = container(column(right_items).spacing(4).padding(8))

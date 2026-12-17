@@ -642,6 +642,20 @@ pub struct Game2dProjectDoc {
     pub combat_moves: BTreeMap<String, ActionMoveDef>,
     #[serde(default)]
     pub player_stats: Option<StatBlock2d>,
+    #[serde(default)]
+    pub dialogue_graphs: BTreeMap<String, DialogueGraph2d>,
+    #[serde(default)]
+    pub quest_dags: Vec<QuestDagDef>,
+    #[serde(default)]
+    pub skills: Vec<SkillTimelineDef>,
+    #[serde(default)]
+    pub equipment_catalog: Vec<EquipmentItemDef>,
+    #[serde(default)]
+    pub equipment_sets: Vec<SetBonusDef>,
+    #[serde(default)]
+    pub loot_tables: Vec<LootTable2d>,
+    #[serde(default)]
+    pub affix_pool: Vec<ItemAffix>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1324,4 +1338,34 @@ pub struct Game2dReport {
     pub active_statuses: Vec<String>,
     #[serde(default)]
     pub staggered_enemies: usize,
+    #[serde(default)]
+    pub dialogue_graph_nodes_visited: usize,
+    #[serde(default)]
+    pub dialogue_graph_active_emotion: Option<String>,
+    #[serde(default)]
+    pub dialogue_graph_last_voice: Option<String>,
+    #[serde(default)]
+    pub quest_dag_active_stage: BTreeMap<String, String>,
+    #[serde(default)]
+    pub quest_dag_completed_count: usize,
+    #[serde(default)]
+    pub quest_dag_waypoints_rendered: usize,
+    #[serde(default)]
+    pub skills_cast_count: usize,
+    #[serde(default)]
+    pub skill_projectiles_hit: usize,
+    #[serde(default)]
+    pub equipped_items: Vec<String>,
+    #[serde(default)]
+    pub active_set_bonuses: Vec<String>,
+    #[serde(default)]
+    pub effective_attack: i32,
+    #[serde(default)]
+    pub effective_defense: i32,
+    #[serde(default)]
+    pub loot_rolls_count: usize,
+    #[serde(default)]
+    pub loot_pity_triggers: usize,
+    #[serde(default)]
+    pub loot_dropped_items: Vec<String>,
 }

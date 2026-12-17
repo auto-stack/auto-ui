@@ -165,6 +165,24 @@ pub enum HostScriptCmd {
         color: [f32; 4],
     },
     CombatEnemyStrike { enemy_id: String },
+    DlgGraphStart { graph_id: String },
+    DlgGraphChoose { choice_idx: usize },
+    QuestDagStart { quest_id: String },
+    QuestDagAdvance {
+        quest_id: String,
+        objective_id: String,
+        delta: u32,
+    },
+    QuestDagBranch {
+        quest_id: String,
+        flag_key: String,
+        flag_val: String,
+    },
+    QuestDagClaim { quest_id: String },
+    SkillCast { skill_id: String },
+    EquipItem { item_id: String },
+    UnequipSlot { slot: EquipSlot },
+    LootRoll { table_id: String, seed: u64 },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -1357,6 +1375,81 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                     cmds.push(HostScriptCmd::CombatEnemyStrike {
                         enemy_id: enemy_id.trim().to_string(),
                     });
+                }
+            }
+            ["dlg_graph_start", graph_id] => {
+                if !graph_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::DlgGraphStart {
+                        graph_id: graph_id.trim().to_string(),
+                    });
+                }
+            }
+            ["dlg_graph_choose", idx] => {
+                if let Ok(choice_idx) = idx.trim().parse::<usize>() {
+                    cmds.push(HostScriptCmd::DlgGraphChoose { choice_idx });
+                }
+            }
+            ["quest_dag_start", quest_id] => {
+                if !quest_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::QuestDagStart {
+                        quest_id: quest_id.trim().to_string(),
+                    });
+                }
+            }
+            ["quest_dag_advance", quest_id, objective_id, delta] => {
+                if let Ok(d) = delta.trim().parse::<u32>() {
+                    if !quest_id.trim().is_empty() && !objective_id.trim().is_empty() {
+                        cmds.push(HostScriptCmd::QuestDagAdvance {
+                            quest_id: quest_id.trim().to_string(),
+                            objective_id: objective_id.trim().to_string(),
+                            delta: d,
+                        });
+                    }
+                }
+            }
+            ["quest_dag_branch", quest_id, flag_key, flag_val] => {
+                if !quest_id.trim().is_empty() && !flag_key.trim().is_empty() {
+                    cmds.push(HostScriptCmd::QuestDagBranch {
+                        quest_id: quest_id.trim().to_string(),
+                        flag_key: flag_key.trim().to_string(),
+                        flag_val: flag_val.trim().to_string(),
+                    });
+                }
+            }
+            ["quest_dag_claim", quest_id] => {
+                if !quest_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::QuestDagClaim {
+                        quest_id: quest_id.trim().to_string(),
+                    });
+                }
+            }
+            ["skill_cast", skill_id] => {
+                if !skill_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::SkillCast {
+                        skill_id: skill_id.trim().to_string(),
+                    });
+                }
+            }
+            ["equip_item", item_id] => {
+                if !item_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::EquipItem {
+                        item_id: item_id.trim().to_string(),
+                    });
+                }
+            }
+            ["unequip_slot", slot] => {
+                if let Some(eq_slot) = EquipSlot::parse_str(slot) {
+                    cmds.push(HostScriptCmd::UnequipSlot { slot: eq_slot });
+                }
+            }
+            ["loot_roll", table_id, seed] => {
+                if let Ok(s) = seed.trim().parse::<u64>() {
+                    if !table_id.trim().is_empty() {
+                        cmds.push(HostScriptCmd::LootRoll {
+                            table_id: table_id.trim().to_string(),
+                            seed: s,
+                        });
+                    }
                 }
             }
             _ => {}
@@ -2780,6 +2873,194 @@ impl Window2dSession {
                 HostScriptCmd::CombatEnemyStrike { enemy_id } => {
                     self.resolve_enemy_strike(enemy_id);
                 }
+                HostScriptCmd::DlgGraphStart { graph_id } => {
+                    if let Some(graph) = self.dialogue_graphs.get(graph_id).cloned() {
+                        let items = self.inventory_counts_map();
+                        let qstages = self.quest_dag_tracker.active_stage_map();
+                        if self.dialogue_runner.start(
+                            &graph,
+                            &self.script_kv,
+                            self.gold,
+                            &items,
+                            &qstages,
+                        ) {
+                            if let Some(v) = self.dialogue_runner.last_voice.clone() {
+                                let _ = self.audio_engine.play_sfx(&v, 0.9, 1.0);
+                            }
+                            if let Some(nid) = &self.dialogue_runner.current_node_id {
+                                if let Some(gn) = graph.nodes.get(nid) {
+                                    if let Some(cf) = gn.camera_focus {
+                                        self.cam.left = cf[0] - self.cam.width * 0.5;
+                                        self.cam.top = cf[1] - self.cam.height * 0.5;
+                                    }
+                                }
+                            }
+                            self.dialogue_lines_shown += 1;
+                        }
+                    }
+                }
+                HostScriptCmd::DlgGraphChoose { choice_idx } => {
+                    if let Some(gid) = self.dialogue_runner.graph_id.clone() {
+                        if let Some(graph) = self.dialogue_graphs.get(&gid).cloned() {
+                            let items = self.inventory_counts_map();
+                            let qstages = self.quest_dag_tracker.active_stage_map();
+                            let effects = self.dialogue_runner.choose(
+                                &graph,
+                                *choice_idx,
+                                &self.script_kv,
+                                self.gold,
+                                &items,
+                                &qstages,
+                            );
+                            self.apply_dialogue_graph_effects(&effects);
+                            if let Some(nid) = &self.dialogue_runner.current_node_id {
+                                if let Some(gn) = graph.nodes.get(nid) {
+                                    if let Some(v) = &gn.voice_clip {
+                                        let _ = self.audio_engine.play_sfx(v, 0.9, 1.0);
+                                    }
+                                    if let Some(cf) = gn.camera_focus {
+                                        self.cam.left = cf[0] - self.cam.width * 0.5;
+                                        self.cam.top = cf[1] - self.cam.height * 0.5;
+                                    }
+                                }
+                            }
+                            self.dialogue_lines_shown += 1;
+                        }
+                    }
+                }
+                HostScriptCmd::QuestDagStart { quest_id } => {
+                    if let Some(def) = self.quest_dag_defs.get(quest_id) {
+                        if self.quest_dag_tracker.start_quest(def) {
+                            let title = def.title.clone();
+                            self.spawn_floating_text(
+                                format!("Quest: {title}"),
+                                [1.0, 0.86, 0.30, 1.0],
+                            );
+                        }
+                    }
+                }
+                HostScriptCmd::QuestDagAdvance {
+                    quest_id,
+                    objective_id,
+                    delta,
+                } => {
+                    if let Some(def) = self.quest_dag_defs.get(quest_id).cloned() {
+                        if self.quest_dag_tracker.advance_objective(
+                            &def,
+                            objective_id,
+                            *delta,
+                            &self.script_kv,
+                        ) {
+                            if let Some(st) = self.quest_dag_tracker.states.get(quest_id) {
+                                if st.completed {
+                                    self.spawn_floating_text(
+                                        format!("Completed: {}", def.title),
+                                        [0.45, 0.95, 0.58, 1.0],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                HostScriptCmd::QuestDagBranch {
+                    quest_id,
+                    flag_key,
+                    flag_val,
+                } => {
+                    self.script_kv.insert(flag_key.clone(), flag_val.clone());
+                    if let Some(def) = self.quest_dag_defs.get(quest_id).cloned() {
+                        let _ = self
+                            .quest_dag_tracker
+                            .apply_branch_flag(&def, flag_key, flag_val);
+                    }
+                }
+                HostScriptCmd::QuestDagClaim { quest_id } => {
+                    if let Some(def) = self.quest_dag_defs.get(quest_id).cloned() {
+                        if let Some((rgold, ritems)) = self.quest_dag_tracker.claim_quest(&def) {
+                            self.gold += rgold;
+                            for (iid, cnt) in ritems {
+                                let _ = self.backpack.add_item(
+                                    &iid,
+                                    cnt,
+                                    ItemQuality::Normal,
+                                    &self.item_registry,
+                                );
+                            }
+                            self.sync_inventory_slots();
+                            self.quests_claimed += 1;
+                            self.spawn_floating_text(
+                                format!("Claimed +{rgold}g"),
+                                [1.0, 0.86, 0.25, 1.0],
+                            );
+                        }
+                    }
+                }
+                HostScriptCmd::SkillCast { skill_id } => {
+                    if let Some(def) = self.skill_defs.get(skill_id).cloned() {
+                        if self.skill_runtime.cast(&def).is_ok() {
+                            self.spawn_floating_text(def.name.clone(), [0.45, 0.90, 1.0, 1.0]);
+                        }
+                    }
+                }
+                HostScriptCmd::EquipItem { item_id } => {
+                    if let Some(item) = self.equipment_catalog.get(item_id).cloned() {
+                        let prev_sets = self
+                            .equipment_loadout
+                            .active_set_bonuses(&self.equipment_sets);
+                        self.equipment_loadout.equip(item.clone());
+                        if let Some(rig) = &mut self.paper_doll {
+                            self.equipment_loadout.apply_to_paper_doll(rig);
+                        }
+                        let new_sets = self
+                            .equipment_loadout
+                            .active_set_bonuses(&self.equipment_sets);
+                        if new_sets.len() > prev_sets.len() {
+                            if let Some(tag) = new_sets.last() {
+                                self.spawn_floating_text(tag.clone(), [1.0, 0.86, 0.26, 1.0]);
+                            }
+                        } else {
+                            self.spawn_floating_text(
+                                format!("Equipped {}", item.name),
+                                [0.55, 0.92, 1.0, 1.0],
+                            );
+                        }
+                    }
+                }
+                HostScriptCmd::UnequipSlot { slot } => {
+                    let _ = self.equipment_loadout.unequip(*slot);
+                }
+                HostScriptCmd::LootRoll { table_id, seed } => {
+                    if let Some(table) = self.loot_tables.get(table_id).cloned() {
+                        if let Some(drop_res) =
+                            self.loot_roller.roll(&table, &self.affix_pool, *seed)
+                        {
+                            self.loot_dropped_items.push(drop_res.item_id.clone());
+                            let _ = self.backpack.add_item(
+                                &drop_res.item_id,
+                                1,
+                                ItemQuality::Normal,
+                                &self.item_registry,
+                            );
+                            self.sync_inventory_slots();
+                            if !drop_res.affixes.is_empty() {
+                                if let Some(eq) = self.equipment_catalog.get_mut(&drop_res.item_id) {
+                                    eq.affixes = drop_res.affixes.clone();
+                                }
+                            }
+                            if drop_res.is_pity {
+                                self.spawn_floating_text(
+                                    format!("PITY DROP: {}!", drop_res.item_id),
+                                    [1.0, 0.86, 0.20, 1.0],
+                                );
+                            } else {
+                                self.spawn_floating_text(
+                                    format!("Loot: {}", drop_res.item_id),
+                                    [0.72, 0.92, 0.98, 1.0],
+                                );
+                            }
+                        }
+                    }
+                }
             }
             self.node_script_commands_executed += 1;
             self.script_commands_executed += 1;
@@ -2788,6 +3069,63 @@ impl Window2dSession {
             self.dispatch_node_scripts("signal", &sig, depth + 1)?;
         }
         Ok(())
+    }
+
+    fn inventory_counts_map(&self) -> BTreeMap<String, u32> {
+        let mut counts = BTreeMap::new();
+        for stack in self.backpack.slots.iter().flatten() {
+            *counts.entry(stack.item_id.clone()).or_insert(0) += stack.count;
+        }
+        counts
+    }
+
+    fn apply_dialogue_graph_effects(&mut self, effects: &[DialogueGraphEffect]) {
+        for eff in effects {
+            match eff {
+                DialogueGraphEffect::SetFlag { key, value } => {
+                    self.script_kv.insert(key.clone(), value.clone());
+                }
+                DialogueGraphEffect::AddGold { delta } => {
+                    if *delta >= 0 {
+                        self.gold += *delta as u64;
+                    } else {
+                        self.gold = self.gold.saturating_sub(delta.unsigned_abs());
+                    }
+                }
+                DialogueGraphEffect::GiveItem { item, count } => {
+                    let _ = self.backpack.add_item(
+                        item,
+                        *count,
+                        ItemQuality::Normal,
+                        &self.item_registry,
+                    );
+                    self.sync_inventory_slots();
+                }
+                DialogueGraphEffect::StartQuest { quest_id } => {
+                    if let Some(def) = self.quest_dag_defs.get(quest_id) {
+                        let _ = self.quest_dag_tracker.start_quest(def);
+                    }
+                }
+                DialogueGraphEffect::AdvanceQuest {
+                    quest_id,
+                    objective_id,
+                    delta,
+                } => {
+                    if let Some(def) = self.quest_dag_defs.get(quest_id).cloned() {
+                        let _ = self.quest_dag_tracker.advance_objective(
+                            &def,
+                            objective_id,
+                            *delta,
+                            &self.script_kv,
+                        );
+                    }
+                }
+                DialogueGraphEffect::PlayVoice { clip } => {
+                    let _ = self.audio_engine.play_sfx(clip, 0.9, 1.0);
+                    self.dialogue_runner.last_voice = Some(clip.clone());
+                }
+            }
+        }
     }
 
     fn sync_dialogue_ui(&mut self) {

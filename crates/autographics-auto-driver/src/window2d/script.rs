@@ -1159,6 +1159,27 @@ impl Window2dSession {
                 .iter()
                 .filter(|e| e.alive && e.ai_state == EnemyAiState::Staggered)
                 .count(),
+            dialogue_graph_nodes_visited: self.dialogue_runner.visited_nodes,
+            dialogue_graph_active_emotion: self
+                .dialogue_runner
+                .current_node_id
+                .as_ref()
+                .map(|_| self.dialogue_runner.active_emotion.label().to_string()),
+            dialogue_graph_last_voice: self.dialogue_runner.last_voice.clone(),
+            quest_dag_active_stage: self.quest_dag_tracker.active_stage_map(),
+            quest_dag_completed_count: self.quest_dag_tracker.completed_count(),
+            quest_dag_waypoints_rendered: self.quest_dag_waypoints_rendered,
+            skills_cast_count: self.skill_runtime.casts_count,
+            skill_projectiles_hit: self.skill_projectiles_hit,
+            equipped_items: self.equipment_loadout.equipped_ids(),
+            active_set_bonuses: self
+                .equipment_loadout
+                .active_set_bonuses(&self.equipment_sets),
+            effective_attack: self.effective_player_stats().attack,
+            effective_defense: self.effective_player_stats().defense,
+            loot_rolls_count: self.loot_roller.total_rolls,
+            loot_pity_triggers: self.loot_roller.pity_triggers,
+            loot_dropped_items: self.loot_dropped_items.clone(),
         })
     }
 }

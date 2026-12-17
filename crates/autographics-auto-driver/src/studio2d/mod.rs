@@ -1249,4 +1249,161 @@ pub fn on_ready(ctx str) str {
         assert!(!rep.workbench_captures.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio2d_7_rpg_content_dialogue_quest_skill_and_pbr2d() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio2d_7_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (_, _) = write_test_atlas(&dir);
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "main", "path": "studio_atlas.png", "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 2, "y": 2, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "studio7_rpg",
+                "tilemap": "map.json",
+                "player": {"spawn": [2.5, 2.5], "atlas": "main", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::AddDialogueNode {
+                        graph_id: "intro".into(),
+                        entry_node: Some("n0".into()),
+                        node: agp::gameplay2d::DialogueGraphNode {
+                            id: "n0".into(),
+                            speaker: "Elder".into(),
+                            portrait_atlas: None,
+                            portrait_rect: None,
+                            emotion: agp::gameplay2d::PortraitEmotion::Thinking,
+                            text: "Seek the ember".into(),
+                            voice_clip: None,
+                            camera_focus: None,
+                            camera_zoom: None,
+                            choices: Vec::new(),
+                            next_node: Some("n1".into()),
+                            pos_hint: [1.5, 2.0],
+                        },
+                    },
+                    Studio2dAction::AddDialogueNode {
+                        graph_id: "intro".into(),
+                        entry_node: None,
+                        node: agp::gameplay2d::DialogueGraphNode {
+                            id: "n1".into(),
+                            speaker: "Elder".into(),
+                            portrait_atlas: None,
+                            portrait_rect: None,
+                            emotion: agp::gameplay2d::PortraitEmotion::Happy,
+                            text: "Farewell".into(),
+                            voice_clip: None,
+                            camera_focus: None,
+                            camera_zoom: None,
+                            choices: Vec::new(),
+                            next_node: None,
+                            pos_hint: [3.8, 2.0],
+                        },
+                    },
+                    Studio2dAction::ValidateDialogueGraph { graph_id: "intro".into() },
+                    Studio2dAction::AiAssistDialogue {
+                        graph_id: "intro".into(),
+                        node_id: "n1".into(),
+                        persona: "warm_elder".into(),
+                    },
+                    Studio2dAction::SaveDialogueGraphJson { rel_path: None },
+                    Studio2dAction::AddQuestDag {
+                        quest: agp::gameplay2d::QuestDagDef {
+                            id: "q_main".into(),
+                            title: "Ember".into(),
+                            entry_stage: "s1".into(),
+                            stages: std::collections::BTreeMap::from([(
+                                "s1".into(),
+                                agp::gameplay2d::QuestStageDef {
+                                    id: "s1".into(),
+                                    title: "Start".into(),
+                                    description: String::new(),
+                                    objectives: Vec::new(),
+                                    next_stage: None,
+                                    branches: Vec::new(),
+                                    is_terminal: true,
+                                    reward_gold: 100,
+                                    reward_items: Vec::new(),
+                                    waypoint_zone: None,
+                                    waypoint_pos: Some([4.5, 2.5]),
+                                },
+                            )]),
+                        },
+                    },
+                    Studio2dAction::SaveQuestDagJson { rel_path: None },
+                    Studio2dAction::AddSkillTimeline {
+                        skill: agp::gameplay2d::SkillTimelineDef {
+                            id: "ember_arc".into(),
+                            name: "Ember Arc".into(),
+                            cooldown_sec: 1.0,
+                            mana_cost: 20.0,
+                            stamina_cost: 0.0,
+                            duration_sec: 0.4,
+                            events: Vec::new(),
+                        },
+                    },
+                    Studio2dAction::SaveSkillsJson { rel_path: None },
+                    Studio2dAction::GeneratePbr2dPack {
+                        atlas_id: "main".into(),
+                        bump_strength: 1.4,
+                        emissive_threshold: 0.7,
+                        out_prefix: Some("pbr/main".into()),
+                    },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio7_rpg".into(),
+                        width: 1280,
+                        height: 720,
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep.dialogue_graph_nodes, 2);
+        assert!(rep.dialogue_validation_issues.is_empty());
+        assert_eq!(rep.ai_dialogue_suggestions, 1);
+        assert_eq!(rep.quest_dag_count, 1);
+        assert_eq!(rep.skill_timeline_count, 1);
+        assert_eq!(rep.pbr2d_generated_files.len(), 4);
+        for f in &rep.pbr2d_generated_files {
+            assert!(dir.join(f).is_file(), "missing pbr output {f}");
+        }
+        assert!(dir.join("dialogue_graphs.json").is_file());
+        assert!(dir.join("quest_dags.json").is_file());
+        assert!(dir.join("skills.json").is_file());
+        assert!(!rep.workbench_captures.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

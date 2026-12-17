@@ -57,8 +57,8 @@ pub use lighting2d::{
 };
 pub use sdf2d::{evaluate_sdf_cpu, GpuSdf2dPass};
 pub use lit_sprite2d::{
-    evaluate_lit_surface, generate_normal_map_from_rgba, generate_specular_map_from_rgba,
-    LitSprite2dCmd, LitSprite2dPipeline,
+    evaluate_lit_surface, generate_normal_map_from_rgba, generate_pbr2d_pack,
+    generate_specular_map_from_rgba, LitSprite2dCmd, LitSprite2dPipeline, Pbr2dMaterialPack,
 };
 pub use oblique2d::{
     Oblique2dRenderer, ObliqueFrame, ObliqueSprite, SpriteAnimClip, YSortedSprite,
