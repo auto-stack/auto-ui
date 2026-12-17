@@ -47,6 +47,8 @@ use super::node_graph::{
     GraphNode2d, GraphPort, NodeGraph2d, NodeGraphDomain, PortDataType, PortDirection,
 };
 use super::scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d};
+use super::script_dap::{DapPausedSnapshot, ScriptDapServer};
+use super::script_lsp::{LspDiagnostic, ScriptLspServer};
 use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
 use super::studio_ui::{
     parse_hex_rgba, rgba_to_hex, Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab,
@@ -635,6 +637,23 @@ pub enum Studio2dAction {
         #[serde(default)]
         out_rel_path: Option<String>,
     },
+    OpenScriptIde {
+        script_path: String,
+    },
+    ScriptLspCheck {
+        script_path: String,
+    },
+    ScriptDapStart {
+        script_path: String,
+        #[serde(default)]
+        entry_fn: Option<String>,
+        #[serde(default)]
+        breakpoints: Vec<usize>,
+        #[serde(default)]
+        stop_on_entry: bool,
+    },
+    ScriptDapStep,
+    ScriptDapContinue,
 }
 
 fn default_one_f32() -> f32 {
@@ -849,6 +868,16 @@ pub struct Studio2dReport {
     pub timeline_applied_samples: usize,
     #[serde(default)]
     pub workbench_dock_sizes: [u32; 4],
+    #[serde(default)]
+    pub script_ide_active: bool,
+    #[serde(default)]
+    pub lsp_diag_count: usize,
+    #[serde(default)]
+    pub dap_stop_line: usize,
+    #[serde(default)]
+    pub dap_call_stack_len: usize,
+    #[serde(default)]
+    pub dap_locals_count: usize,
 }
 
 pub struct Studio2dSession {
@@ -904,6 +933,13 @@ pub struct Studio2dSession {
     pub timeline_applied_samples: usize,
     pub dock_override: Option<[u32; 3]>,
     last_synced_node_name: Option<String>,
+    pub script_lsp: ScriptLspServer,
+    pub script_dap: ScriptDapServer,
+    pub script_files: Vec<String>,
+    pub active_script_path: Option<String>,
+    pub active_script_source: String,
+    pub lsp_diags_cached: Vec<LspDiagnostic>,
+    pub dap_snapshot: Option<DapPausedSnapshot>,
 }
 
 impl Studio2dSession {
@@ -977,7 +1013,59 @@ impl Studio2dSession {
             timeline_applied_samples: 0,
             dock_override: None,
             last_synced_node_name: None,
+            script_lsp: ScriptLspServer::default(),
+            script_dap: ScriptDapServer::default(),
+            script_files: Vec::new(),
+            active_script_path: None,
+            active_script_source: String::new(),
+            lsp_diags_cached: Vec::new(),
+            dap_snapshot: None,
         })
+    }
+
+    pub fn scan_script_files(&mut self) {
+        let mut found = Vec::new();
+        for sub in ["", "scripts"] {
+            let dir = if sub.is_empty() {
+                self.work_dir.clone()
+            } else {
+                self.work_dir.join(sub)
+            };
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("at") {
+                        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                            let rel = if sub.is_empty() {
+                                name.to_string()
+                            } else {
+                                format!("{sub}/{name}")
+                            };
+                            found.push(rel);
+                        }
+                    }
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        self.script_files = found;
+    }
+
+    pub fn open_script_ide(&mut self, rel_path: &str) -> Result<(), String> {
+        self.scan_script_files();
+        let p = resolve_safe_relative(&self.work_dir, rel_path)?;
+        let src = fs::read_to_string(&p)
+            .map_err(|e| format!("studio2d.open_script_ide {}: {e}", p.display()))?;
+        if !self.script_files.iter().any(|s| s == rel_path) {
+            self.script_files.push(rel_path.to_string());
+        }
+        self.active_script_path = Some(rel_path.to_string());
+        self.active_script_source = src.clone();
+        self.lsp_diags_cached = self.script_lsp.check_source(rel_path, &src);
+        self.ui.view_mode = StudioViewMode::ScriptIde;
+        self.ui.tab = StudioUiTab::ScriptIde;
+        Ok(())
     }
 
     pub fn sync_selected_node_fields_to_ui(&mut self) {
@@ -1160,6 +1248,32 @@ impl Studio2dSession {
             self.ui.graph_selected_params.clear();
         }
         self.ui.graph_wgsl_preview = self.last_compiled_wgsl.clone().unwrap_or_default();
+        self.ui.script_files = self.script_files.clone();
+        self.ui.active_script_path = self.active_script_path.clone();
+        self.ui.script_source_text = self.active_script_source.clone();
+        self.ui.script_breakpoints = self.script_dap.breakpoints_sorted();
+        self.ui.lsp_diagnostics = self
+            .lsp_diags_cached
+            .iter()
+            .map(|d| format!("L{}:{} [{}] {}", d.line + 1, d.character + 1, d.code, d.message))
+            .collect();
+        if let Some(snap) = &self.dap_snapshot {
+            self.ui.dap_stop_line = snap.line;
+            self.ui.dap_terminated = snap.terminated;
+            self.ui.dap_frames = snap
+                .frames
+                .iter()
+                .map(|f| format!("#{} {} @ L{}", f.id, f.name, f.line))
+                .collect();
+            self.ui.dap_locals = snap.locals.clone();
+            self.ui.dap_script3_vars = snap.script3_vars.clone();
+        } else {
+            self.ui.dap_stop_line = 0;
+            self.ui.dap_terminated = false;
+            self.ui.dap_frames.clear();
+            self.ui.dap_locals.clear();
+            self.ui.dap_script3_vars.clear();
+        }
         let sel_name = self.ui.selected_node_name.as_deref();
         let mut exports_flat: Vec<(String, String, f32)> = Vec::new();
         if let Some(sn) = sel_name {
@@ -1816,11 +1930,26 @@ impl Studio2dSession {
                 self.ui.view_mode = m;
                 if m == StudioViewMode::NodeGraph && self.node_graph.nodes.is_empty() {
                     self.open_node_graph(self.node_graph.domain, None);
+                } else if m == StudioViewMode::ScriptIde {
+                    self.scan_script_files();
+                    if self.active_script_path.is_none() {
+                        if let Some(first) = self.script_files.first().cloned() {
+                            let _ = self.open_script_ide(&first);
+                        }
+                    }
                 }
             }
             StudioUiMsg::SelectTab(StudioUiTab::NodeGraph) => {
                 if self.node_graph.nodes.is_empty() {
                     self.open_node_graph(self.node_graph.domain, None);
+                }
+            }
+            StudioUiMsg::SelectTab(StudioUiTab::ScriptIde) => {
+                self.scan_script_files();
+                if self.active_script_path.is_none() {
+                    if let Some(first) = self.script_files.first().cloned() {
+                        let _ = self.open_script_ide(&first);
+                    }
                 }
             }
             StudioUiMsg::ToggleNodeVisible(v) => {
@@ -2075,6 +2204,61 @@ impl Studio2dSession {
                 let path = resolve_safe_relative(&self.work_dir, "out/timeline.anim.json")?;
                 self.timeline.save_anim_json(&path)?;
                 self.ui.status_line = "Saved out/timeline.anim.json".into();
+            }
+            StudioUiMsg::SelectScriptFile(sp) => {
+                let _ = self.open_script_ide(&sp);
+                self.ui.status_line = format!("Opened {sp}");
+            }
+            StudioUiMsg::SetScriptSourceText(src) => {
+                self.active_script_source = src;
+            }
+            StudioUiMsg::ToggleScriptBreakpoint(ln) => {
+                if !self.script_dap.breakpoints.remove(&ln) {
+                    self.script_dap.breakpoints.insert(ln);
+                }
+            }
+            StudioUiMsg::ScriptLspCheck => {
+                let uri = self
+                    .active_script_path
+                    .clone()
+                    .unwrap_or_else(|| "script.at".into());
+                self.lsp_diags_cached = self
+                    .script_lsp
+                    .check_source(&uri, &self.active_script_source);
+                self.ui.status_line = format!("LSP checked {} diag(s)", self.lsp_diags_cached.len());
+            }
+            StudioUiMsg::ScriptDapLaunch => {
+                let sp = self
+                    .active_script_path
+                    .clone()
+                    .unwrap_or_else(|| "script.at".into());
+                if !self.active_script_source.is_empty() {
+                    let _ = self.script_dap.launch_source(
+                        &sp,
+                        &self.active_script_source,
+                        "on_update",
+                        self.script_dap.breakpoints.is_empty(),
+                    );
+                    let snap = if self.script_dap.breakpoints.is_empty() {
+                        self.script_dap.snapshot()
+                    } else {
+                        self.script_dap.continue_run()
+                    };
+                    self.dap_snapshot = Some(snap);
+                }
+            }
+            StudioUiMsg::ScriptDapStep => {
+                let snap = self.script_dap.step_next_line();
+                self.dap_snapshot = Some(snap);
+            }
+            StudioUiMsg::ScriptDapContinue => {
+                let snap = self.script_dap.continue_run();
+                self.dap_snapshot = Some(snap);
+            }
+            StudioUiMsg::ScriptDapReset => {
+                self.dap_snapshot = None;
+                self.script_dap.terminated = false;
+                self.ui.status_line = "DAP reset".into();
             }
             _ => {}
         }
@@ -3759,7 +3943,15 @@ impl Studio2dSession {
                         if self.node_graph.nodes.is_empty() {
                             self.open_node_graph(self.node_graph.domain, None);
                         }
-                    } else if self.ui.tab == StudioUiTab::NodeGraph {
+                    } else if *mode == StudioViewMode::ScriptIde {
+                        self.ui.tab = StudioUiTab::ScriptIde;
+                        self.scan_script_files();
+                        if self.active_script_path.is_none() {
+                            if let Some(first) = self.script_files.first().cloned() {
+                                let _ = self.open_script_ide(&first);
+                            }
+                        }
+                    } else if matches!(self.ui.tab, StudioUiTab::NodeGraph | StudioUiTab::ScriptIde) {
                         self.ui.tab = StudioUiTab::Scene2d;
                     }
                 }
@@ -4099,6 +4291,46 @@ impl Studio2dSession {
                         }
                     }
                 }
+                Studio2dAction::OpenScriptIde { script_path } => {
+                    self.open_script_ide(script_path)?;
+                }
+                Studio2dAction::ScriptLspCheck { script_path } => {
+                    if self.active_script_path.as_deref() != Some(script_path.as_str()) {
+                        self.open_script_ide(script_path)?;
+                    } else {
+                        self.lsp_diags_cached = self
+                            .script_lsp
+                            .check_source(script_path, &self.active_script_source);
+                    }
+                }
+                Studio2dAction::ScriptDapStart {
+                    script_path,
+                    entry_fn,
+                    breakpoints,
+                    stop_on_entry,
+                } => {
+                    self.open_script_ide(script_path)?;
+                    self.script_dap.breakpoints = breakpoints.iter().copied().collect();
+                    let entry = entry_fn.as_deref().unwrap_or("on_update");
+                    self.script_dap.launch_source(
+                        script_path,
+                        &self.active_script_source,
+                        entry,
+                        *stop_on_entry,
+                    )?;
+                    let snap = if *stop_on_entry || breakpoints.is_empty() {
+                        self.script_dap.snapshot()
+                    } else {
+                        self.script_dap.continue_run()
+                    };
+                    self.dap_snapshot = Some(snap);
+                }
+                Studio2dAction::ScriptDapStep => {
+                    self.dap_snapshot = Some(self.script_dap.step_next_line());
+                }
+                Studio2dAction::ScriptDapContinue => {
+                    self.dap_snapshot = Some(self.script_dap.continue_run());
+                }
             }
         }
 
@@ -4207,6 +4439,11 @@ impl Studio2dSession {
                 self.ui.dock_left_w.round() as u32,
                 self.ui.dock_right_w.round() as u32,
             ],
+            script_ide_active: self.ui.view_mode == StudioViewMode::ScriptIde,
+            lsp_diag_count: self.lsp_diags_cached.len(),
+            dap_stop_line: self.dap_snapshot.as_ref().map_or(0, |s| s.line),
+            dap_call_stack_len: self.dap_snapshot.as_ref().map_or(0, |s| s.frames.len()),
+            dap_locals_count: self.dap_snapshot.as_ref().map_or(0, |s| s.locals.len()),
         })
     }
 }

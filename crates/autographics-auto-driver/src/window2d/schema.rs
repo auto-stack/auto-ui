@@ -219,6 +219,8 @@ pub struct NodeScript2dBinding {
     pub on_area_exit: Option<String>,
     #[serde(default)]
     pub exports: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub typed_ffi: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1390,4 +1392,10 @@ pub struct Game2dReport {
     pub economy_sim_final_gold: f32,
     #[serde(default)]
     pub economy_sim_alerts: Vec<String>,
+    #[serde(default)]
+    pub script3_state_keys: usize,
+    #[serde(default)]
+    pub script3_active_coros: usize,
+    #[serde(default)]
+    pub script3_calls_executed: usize,
 }

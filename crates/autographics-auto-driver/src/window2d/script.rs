@@ -1196,6 +1196,9 @@ impl Window2dSession {
                 .as_ref()
                 .map(|r| r.alerts.clone())
                 .unwrap_or_default(),
+            script3_state_keys: self.script3_state.total_keys(),
+            script3_active_coros: self.script3_state.active_coros(),
+            script3_calls_executed: self.script3_calls_executed,
         })
     }
 }

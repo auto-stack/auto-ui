@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use ace_av_core::abc::{decode_abc, encode_abc};
 use ace_av_core::abc_verify::{self, LoadedModule};
 use ace_av_core::contract::{ExecOutcome, Value, TEXT_STR_ENTRY_CAPABILITY};
-use ace_av_core::av::execute_entry_text;
+use ace_av_core::av::{execute_entry_text, execute_with_age_gfx};
 use ace_av_core::{execute_entry, mir_verify, CancelFlag, ExecLimits};
 use ace_core::source::adapter::compile_language_source;
+use ace_core::source::age_resources::CAP_AGE2D_SCRIPT3;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::compile_age_package;
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
@@ -123,6 +124,7 @@ impl AutoScript2dHost {
 
         // Compile W2D-20 node-attached bidirectional `(ctx str) str` entries.
         let mut hooks_by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut typed_ffi_paths: BTreeSet<String> = BTreeSet::new();
         let fallback_script = cfg.modules.first().map(|m| m.path.as_str());
         for ns in &cfg.node_scripts {
             let script_path = ns
@@ -135,6 +137,9 @@ impl AutoScript2dHost {
                         ns.node_name
                     )
                 })?;
+            if ns.typed_ffi {
+                typed_ffi_paths.insert(script_path.to_string());
+            }
             if !is_safe_relative(script_path) {
                 return Err(format!("auto_scripts: unsafe node script path {script_path:?}"));
             }
@@ -173,7 +178,11 @@ impl AutoScript2dHost {
             let raw = source
                 .read_to_string(&script_path)
                 .map_err(|e| format!("auto_scripts.read {script_path:?}: {e}"))?;
-            let mut compiled = compile_language_source(&raw, "packages", &text_caps).map_err(|ds| {
+            let mut per_file_caps = text_caps.to_vec();
+            if typed_ffi_paths.contains(&script_path) {
+                per_file_caps.push(CAP_AGE2D_SCRIPT3.to_string());
+            }
+            let mut compiled = compile_language_source(&raw, "packages", &per_file_caps).map_err(|ds| {
                 ds.iter()
                     .map(|d| format!("{}: {}", d.code, d.message))
                     .collect::<Vec<_>>()
@@ -181,6 +190,9 @@ impl AutoScript2dHost {
             })?;
             compiled.checked.require_capability("ac.runtime.text.v1");
             compiled.checked.require_capability(TEXT_STR_ENTRY_CAPABILITY);
+            if typed_ffi_paths.contains(&script_path) {
+                compiled.checked.require_capability(CAP_AGE2D_SCRIPT3);
+            }
 
             for hook in hook_names {
                 let def_id = format!("d_{hook}");
@@ -253,6 +265,41 @@ impl AutoScript2dHost {
             ExecOutcome::Success { value, .. } => {
                 Err(format!("auto_scripts `{key}` expected Str output, got {value:?}"))
             }
+            other => Err(format!("auto_scripts `{key}` failed: {other:?}")),
+        }
+    }
+
+    pub fn call_typed_ffi(&self, key: &str, input: &str) -> Result<String, String> {
+        let module = self
+            .text_entries
+            .get(key)
+            .ok_or_else(|| format!("auto_scripts: text entry `{key}` not found"))?;
+        let param_count = module
+            .module()
+            .funcs
+            .get(module.module().entry as usize)
+            .and_then(|f| match module.module().types.get(f.sig as usize) {
+                Some(ace_av_core::mir::MirType::Fn(sig)) => Some(sig.params.len()),
+                _ => None,
+            })
+            .unwrap_or(1);
+        let (outcome, _trace) = if param_count == 0 {
+            execute_with_age_gfx(module, &self.limits, &self.cancel)
+        } else {
+            execute_entry_text(module, &self.limits, &self.cancel, &[input.as_bytes()])
+        };
+        match &outcome {
+            ExecOutcome::Success {
+                value: Value::Str(handle),
+                ..
+            } => std::str::from_utf8(handle.bytes())
+                .map(str::to_string)
+                .map_err(|e| format!("auto_scripts `{key}` non-utf8 output: {e}")),
+            ExecOutcome::Success {
+                value: val @ Value::StrView(_),
+                ..
+            } => Ok(super::script3_host::extract_av_str(Some(val))),
+            ExecOutcome::Success { .. } => Ok(String::new()),
             other => Err(format!("auto_scripts `{key}` failed: {other:?}")),
         }
     }

@@ -100,8 +100,10 @@ pub(super) use crate::tilemap_v2::{CameraDoc, CaptureRecord};
 mod render;
 mod schema;
 mod script;
+pub(crate) mod script3_host;
 mod script_cmd;
 mod script_vm;
+pub use script3_host::{CoroWaitState, Script3RuntimeState, Script3Val};
 #[cfg(test)]
 mod tests;
 
@@ -467,6 +469,8 @@ pub struct Window2dSession {
     pub balance_curves_evaluated: usize,
     pub last_combat_sim: Option<CombatSimReport>,
     pub last_economy_sim: Option<EconomySimReport>,
+    pub script3_state: Script3RuntimeState,
+    pub script3_calls_executed: usize,
 }
 
 impl Window2dSession {
@@ -1450,6 +1454,8 @@ impl Window2dSession {
             balance_curves_evaluated: 0,
             last_combat_sim: None,
             last_economy_sim: None,
+            script3_state: Script3RuntimeState::default(),
+            script3_calls_executed: 0,
         };
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
@@ -1833,6 +1839,7 @@ impl Window2dSession {
         let world_dt = if hitstop_frozen { 0.0 } else { eff_dt };
         self.elapsed_sec += dt;
         self.buff_tracker.step(world_dt);
+        self.script3_state.advance_coros(world_dt);
         self.livestock.step_wander(world_dt, self.elapsed_sec);
         self.player_elev.step(world_dt, 0.0);
         self.peak_player_z = self.peak_player_z.max(self.player_elev.z);

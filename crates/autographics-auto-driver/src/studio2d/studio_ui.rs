@@ -43,6 +43,7 @@ pub enum StudioUiTab {
     SpriteAnim,
     Scene2d,
     NodeGraph,
+    ScriptIde,
     Profiler,
     UiLayout,
     Assets,
@@ -54,6 +55,7 @@ pub enum StudioViewMode {
     #[default]
     Scene2d,
     NodeGraph,
+    ScriptIde,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +167,15 @@ pub enum StudioUiMsg {
     SetGraphNodeTitle(String),
     SetGraphParamValue { key: String, value: String },
     GraphDeleteSelected,
+    // Studio 8.5 Script IDE + LSP + DAP
+    SelectScriptFile(String),
+    SetScriptSourceText(String),
+    ToggleScriptBreakpoint(usize),
+    ScriptLspCheck,
+    ScriptDapLaunch,
+    ScriptDapStep,
+    ScriptDapContinue,
+    ScriptDapReset,
 }
 
 /// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -269,6 +280,17 @@ pub struct Studio2dUi {
     pub graph_selected_title: String,
     pub graph_selected_params: Vec<(String, String)>,
     pub graph_wgsl_preview: String,
+    // Studio 8.5 Script IDE + LSP + DAP UI state
+    pub script_files: Vec<String>,
+    pub active_script_path: Option<String>,
+    pub script_source_text: String,
+    pub script_breakpoints: Vec<usize>,
+    pub lsp_diagnostics: Vec<String>,
+    pub dap_stop_line: usize,
+    pub dap_terminated: bool,
+    pub dap_frames: Vec<String>,
+    pub dap_locals: Vec<(String, String)>,
+    pub dap_script3_vars: Vec<(String, String)>,
 }
 
 impl Default for Studio2dUi {
@@ -384,6 +406,16 @@ impl Default for Studio2dUi {
             graph_selected_title: String::new(),
             graph_selected_params: Vec::new(),
             graph_wgsl_preview: String::new(),
+            script_files: Vec::new(),
+            active_script_path: None,
+            script_source_text: String::new(),
+            script_breakpoints: Vec::new(),
+            lsp_diagnostics: Vec::new(),
+            dap_stop_line: 0,
+            dap_terminated: false,
+            dap_frames: Vec::new(),
+            dap_locals: Vec::new(),
+            dap_script3_vars: Vec::new(),
         }
     }
 }
@@ -424,7 +456,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 8.0 · {}", self.project_title))
+            text(format!("AGE Studio 8.5 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -434,6 +466,8 @@ impl SurfaceUi for Studio2dUi {
                 .on_press(StudioUiMsg::SetViewMode(StudioViewMode::Scene2d)),
             button(text(if self.view_mode == StudioViewMode::NodeGraph { "[NodeGraph]" } else { "NodeGraph" }).size(10))
                 .on_press(StudioUiMsg::SetViewMode(StudioViewMode::NodeGraph)),
+            button(text(if self.view_mode == StudioViewMode::ScriptIde { "[ScriptIDE]" } else { "ScriptIDE" }).size(10))
+                .on_press(StudioUiMsg::SetViewMode(StudioViewMode::ScriptIde)),
             button(text("UI").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::UiLayout)),
             button(text("Assets").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Assets)),
             button(text("Undo").size(10)).on_press(StudioUiMsg::Undo),
@@ -475,7 +509,51 @@ impl SurfaceUi for Studio2dUi {
 
         // Left Dock (Scrollable): SceneTree / NodeGraph Tree + TileSet + Layers + Balance 7.5
         let mut left_items: Vec<SurfaceElement<'_, Self::Message>> = Vec::new();
-        if self.view_mode == StudioViewMode::NodeGraph {
+        if self.view_mode == StudioViewMode::ScriptIde {
+            left_items.push(text("SCRIPTS 8.5").size(12).color(accent).into());
+            for sp in self.script_files.iter().take(12) {
+                let is_sel = self.active_script_path.as_deref() == Some(sp.as_str());
+                left_items.push(
+                    button(
+                        text(if is_sel { format!("> {sp}") } else { format!("  {sp}") })
+                            .size(10)
+                            .color(if is_sel { accent } else { fg }),
+                    )
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::SelectScriptFile(sp.clone()))
+                    .into(),
+                );
+            }
+            left_items.push(text("BREAKPOINT LINES").size(11).color(accent).into());
+            for (idx, line_txt) in self.script_source_text.lines().enumerate().take(18) {
+                let ln = idx + 1;
+                let has_bp = self.script_breakpoints.contains(&ln);
+                let is_cur = self.dap_stop_line == ln;
+                let mark = match (has_bp, is_cur) {
+                    (true, true) => "*>",
+                    (true, false) => "* ",
+                    (false, true) => ">>",
+                    (false, false) => "  ",
+                };
+                let snippet: String = line_txt.trim().chars().take(18).collect();
+                left_items.push(
+                    button(
+                        text(format!("{mark}{ln:02} {snippet}"))
+                            .size(9)
+                            .color(if is_cur {
+                                accent
+                            } else if has_bp {
+                                Color::from_rgb(0.95, 0.42, 0.42)
+                            } else {
+                                fg
+                            }),
+                    )
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::ToggleScriptBreakpoint(ln))
+                    .into(),
+                );
+            }
+        } else if self.view_mode == StudioViewMode::NodeGraph {
             left_items.push(text("GRAPH NODES").size(12).color(accent).into());
             left_items.push(
                 text(format!(
@@ -635,7 +713,55 @@ impl SurfaceUi for Studio2dUi {
                 .into(),
         ];
 
-        if self.view_mode == StudioViewMode::NodeGraph {
+        if self.view_mode == StudioViewMode::ScriptIde {
+            right_items.push(text("LSP + DAP INSPECTOR").size(11).color(accent).into());
+            right_items.push(
+                text(format!(
+                    "File: {}",
+                    self.active_script_path.as_deref().unwrap_or("None")
+                ))
+                .size(10)
+                .color(fg)
+                .into(),
+            );
+            right_items.push(
+                row![
+                    button(text("LSP Check").size(10)).on_press(StudioUiMsg::ScriptLspCheck),
+                    button(text("Launch").size(10)).on_press(StudioUiMsg::ScriptDapLaunch),
+                    button(text("Step").size(10)).on_press(StudioUiMsg::ScriptDapStep),
+                    button(text("Cont").size(10)).on_press(StudioUiMsg::ScriptDapContinue),
+                    button(text("Reset").size(10)).on_press(StudioUiMsg::ScriptDapReset),
+                ]
+                .spacing(3)
+                .into(),
+            );
+            right_items.push(
+                text(format!(
+                    "Stop Line: {} | BPs: {:?} | Diags: {}",
+                    self.dap_stop_line,
+                    self.script_breakpoints,
+                    self.lsp_diagnostics.len()
+                ))
+                .size(10)
+                .color(if self.lsp_diagnostics.is_empty() { ok_col } else { accent })
+                .into(),
+            );
+            right_items.push(text("CALL STACK").size(11).color(accent).into());
+            for fr in self.dap_frames.iter().take(6) {
+                right_items.push(text(fr.clone()).size(10).color(fg).into());
+            }
+            right_items.push(text("LOCALS").size(11).color(accent).into());
+            for (k, v) in self.dap_locals.iter().take(8) {
+                if !matches_filter(k) {
+                    continue;
+                }
+                right_items.push(text(format!("{k} = {v}")).size(10).color(ok_col).into());
+            }
+            right_items.push(text("SCRIPT3 STATE / CORO").size(11).color(accent).into());
+            for (k, v) in self.dap_script3_vars.iter().take(8) {
+                right_items.push(text(format!("{k}: {v}")).size(10).color(fg).into());
+            }
+        } else if self.view_mode == StudioViewMode::NodeGraph {
             right_items.push(text("NODE GRAPH DOMAIN").size(11).color(accent).into());
             right_items.push(
                 pick_list(
@@ -988,7 +1114,31 @@ impl SurfaceUi for Studio2dUi {
         .align_y(Alignment::Center);
 
         let mut track_rows: Vec<SurfaceElement<'_, Self::Message>> = Vec::new();
-        if self.timeline_tracks_ui.is_empty() {
+        if self.view_mode == StudioViewMode::ScriptIde {
+            if self.lsp_diagnostics.is_empty() {
+                track_rows.push(
+                    text("LSP: 0 errors (age2d.script3 checked)")
+                        .size(10)
+                        .color(ok_col)
+                        .into(),
+                );
+            } else {
+                for d in self.lsp_diagnostics.iter().take(4) {
+                    track_rows.push(text(format!("LSP ERR: {d}")).size(10).color(accent).into());
+                }
+            }
+            for (idx, line_txt) in self.script_source_text.lines().enumerate().take(6) {
+                let ln = idx + 1;
+                let bp = if self.script_breakpoints.contains(&ln) { "[BP]" } else { "    " };
+                let cur = if self.dap_stop_line == ln { ">>" } else { "  " };
+                track_rows.push(
+                    text(format!("{bp}{cur} {ln:02} | {line_txt}"))
+                        .size(10)
+                        .color(if self.dap_stop_line == ln { accent } else { fg })
+                        .into(),
+                );
+            }
+        } else if self.timeline_tracks_ui.is_empty() {
             track_rows.push(
                 text("DopeSheet: (no tracks — click +Key or run AddTimelineKeyframe)")
                     .size(10)
@@ -1070,15 +1220,20 @@ impl SurfaceUi for Studio2dUi {
                 self.tab = t.clone();
                 self.view_mode = match t {
                     StudioUiTab::NodeGraph => StudioViewMode::NodeGraph,
+                    StudioUiTab::ScriptIde => StudioViewMode::ScriptIde,
                     _ => StudioViewMode::Scene2d,
                 };
             }
             StudioUiMsg::SetViewMode(m) => {
                 self.view_mode = *m;
-                if *m == StudioViewMode::NodeGraph {
-                    self.tab = StudioUiTab::NodeGraph;
-                } else if self.tab == StudioUiTab::NodeGraph {
-                    self.tab = StudioUiTab::Scene2d;
+                match *m {
+                    StudioViewMode::NodeGraph => self.tab = StudioUiTab::NodeGraph,
+                    StudioViewMode::ScriptIde => self.tab = StudioUiTab::ScriptIde,
+                    StudioViewMode::Scene2d => {
+                        if matches!(self.tab, StudioUiTab::NodeGraph | StudioUiTab::ScriptIde) {
+                            self.tab = StudioUiTab::Scene2d;
+                        }
+                    }
                 }
             }
             StudioUiMsg::SetTool(t) => self.tool = *t,
@@ -1133,6 +1288,16 @@ impl SurfaceUi for Studio2dUi {
             StudioUiMsg::SelectGraphDomain(d) => self.graph_domain = *d,
             StudioUiMsg::SelectGraphNode(id) => self.graph_selected_node = Some(id.clone()),
             StudioUiMsg::SetGraphNodeTitle(t) => self.graph_selected_title = t.clone(),
+            StudioUiMsg::SelectScriptFile(p) => self.active_script_path = Some(p.clone()),
+            StudioUiMsg::SetScriptSourceText(s) => self.script_source_text = s.clone(),
+            StudioUiMsg::ToggleScriptBreakpoint(ln) => {
+                if let Some(pos) = self.script_breakpoints.iter().position(|x| x == ln) {
+                    self.script_breakpoints.remove(pos);
+                } else {
+                    self.script_breakpoints.push(*ln);
+                    self.script_breakpoints.sort_unstable();
+                }
+            }
             _ => {}
         }
         self.last_msg = Some(message);
