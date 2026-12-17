@@ -1,9 +1,14 @@
 //! Studio 4.0 Viewport Polygon / Path2D Editors, Keyframe Timeline & Live Debugger (`W2D-22`).
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::Path;
 
 use agp::scene2d::{Curve2D, Curve2DPoint};
 use serde::{Deserialize, Serialize};
+
+use super::scene_editor::SceneEditor2d;
 
 /// Semantic layer edited by the viewport polygon tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,15 +156,138 @@ impl EditablePath2d {
     }
 }
 
+/// Interpolation easing applied from keyframe `i` to keyframe `i + 1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyframeEasing {
+    #[default]
+    Linear,
+    Step,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Bezier,
+}
+
+impl KeyframeEasing {
+    pub const ALL: [KeyframeEasing; 6] = [
+        KeyframeEasing::Linear,
+        KeyframeEasing::Step,
+        KeyframeEasing::EaseIn,
+        KeyframeEasing::EaseOut,
+        KeyframeEasing::EaseInOut,
+        KeyframeEasing::Bezier,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Step => "Step",
+            Self::EaseIn => "EaseIn",
+            Self::EaseOut => "EaseOut",
+            Self::EaseInOut => "EaseInOut",
+            Self::Bezier => "Bezier",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "linear" => Some(Self::Linear),
+            "step" => Some(Self::Step),
+            "ease_in" | "easein" => Some(Self::EaseIn),
+            "ease_out" | "easeout" => Some(Self::EaseOut),
+            "ease_in_out" | "easeinout" => Some(Self::EaseInOut),
+            "bezier" => Some(Self::Bezier),
+            _ => None,
+        }
+    }
+
+    pub fn shape_alpha(self, t: f32) -> f32 {
+        let u = t.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => u,
+            Self::Step => {
+                if u >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::EaseIn => u * u,
+            Self::EaseOut => 1.0 - (1.0 - u) * (1.0 - u),
+            Self::EaseInOut => u * u * (3.0 - 2.0 * u),
+            Self::Bezier => {
+                // Smooth cubic Bezier (0.25, 0.1) -> (0.25, 1.0) approximation
+                let s = u * u * (3.0 - 2.0 * u);
+                0.5 * s + 0.5 * (1.0 - (1.0 - u).powi(3))
+            }
+        }
+    }
+}
+
+impl fmt::Display for KeyframeEasing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+fn default_track_color() -> [f32; 4] {
+    [0.38, 0.90, 1.0, 1.0]
+}
+
+fn default_snap_step() -> f32 {
+    0.05
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Scalar property track authored inside [`TimelineEditor2d`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimelineTrack2d {
     pub target: String,
     pub prop: String,
     pub keyframes: Vec<(f32, f32)>,
+    #[serde(default)]
+    pub easings: Vec<KeyframeEasing>,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default = "default_track_color")]
+    pub color: [f32; 4],
 }
 
-/// Bottom-dock AnimationPlayer timeline state and keyframe interpolator.
+impl TimelineTrack2d {
+    pub fn easing_at(&self, idx: usize) -> KeyframeEasing {
+        self.easings.get(idx).copied().unwrap_or(KeyframeEasing::Linear)
+    }
+
+    fn ensure_easings(&mut self) {
+        if self.easings.len() < self.keyframes.len() {
+            self.easings
+                .resize(self.keyframes.len(), KeyframeEasing::Linear);
+        } else if self.easings.len() > self.keyframes.len() {
+            self.easings.truncate(self.keyframes.len());
+        }
+    }
+
+    fn sort_keyframes_preserving_easing(&mut self) {
+        self.ensure_easings();
+        let mut paired: Vec<(f32, f32, KeyframeEasing)> = self
+            .keyframes
+            .iter()
+            .zip(self.easings.iter())
+            .map(|((t, v), e)| (*t, *v, *e))
+            .collect();
+        paired.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.keyframes = paired.iter().map(|(t, v, _)| (*t, *v)).collect();
+        self.easings = paired.iter().map(|(_, _, e)| *e).collect();
+    }
+}
+
+/// Bottom-dock AnimationPlayer 2.0 multi-track timeline state and keyframe interpolator.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimelineEditor2d {
     pub clip_name: String,
@@ -167,6 +295,18 @@ pub struct TimelineEditor2d {
     pub playhead: f32,
     pub playing: bool,
     pub tracks: Vec<TimelineTrack2d>,
+    #[serde(default)]
+    pub selected_key: Option<(usize, usize)>,
+    #[serde(default = "default_snap_step")]
+    pub snap_step: f32,
+    #[serde(default = "default_true")]
+    pub looping: bool,
+    #[serde(default = "default_true")]
+    pub show_curve_overlay: bool,
+    #[serde(skip)]
+    undo_stack: Vec<Vec<TimelineTrack2d>>,
+    #[serde(skip)]
+    redo_stack: Vec<Vec<TimelineTrack2d>>,
 }
 
 impl Default for TimelineEditor2d {
@@ -177,31 +317,175 @@ impl Default for TimelineEditor2d {
             playhead: 0.0,
             playing: false,
             tracks: Vec::new(),
+            selected_key: None,
+            snap_step: 0.05,
+            looping: true,
+            show_curve_overlay: true,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 }
 
 impl TimelineEditor2d {
+    fn push_undo(&mut self) {
+        self.undo_stack.push(self.tracks.clone());
+        self.redo_stack.clear();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push(self.tracks.clone());
+        self.tracks = prev;
+        self.selected_key = None;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(self.tracks.clone());
+        self.tracks = next;
+        self.selected_key = None;
+        true
+    }
+
     pub fn add_keyframe(&mut self, target: &str, prop: &str, time: f32, value: f32) {
+        self.add_keyframe_eased(target, prop, time, value, KeyframeEasing::Linear);
+    }
+
+    pub fn add_keyframe_eased(
+        &mut self,
+        target: &str,
+        prop: &str,
+        time: f32,
+        value: f32,
+        easing: KeyframeEasing,
+    ) {
+        self.push_undo();
         let t = time.clamp(0.0, self.duration.max(0.01));
-        if let Some(track) = self
+        if let Some((t_idx, track)) = self
             .tracks
             .iter_mut()
-            .find(|tr| tr.target == target && tr.prop == prop)
+            .enumerate()
+            .find(|(_, tr)| tr.target == target && tr.prop == prop)
         {
-            if let Some(existing) = track.keyframes.iter_mut().find(|(kt, _)| (*kt - t).abs() < 1e-4)
+            track.ensure_easings();
+            if let Some((k_idx, existing)) = track
+                .keyframes
+                .iter_mut()
+                .enumerate()
+                .find(|(_, (kt, _))| (*kt - t).abs() < 1e-4)
             {
                 existing.1 = value;
+                track.easings[k_idx] = easing;
+                self.selected_key = Some((t_idx, k_idx));
             } else {
                 track.keyframes.push((t, value));
-                track.keyframes.sort_by(|a, b| a.0.total_cmp(&b.0));
+                track.easings.push(easing);
+                track.sort_keyframes_preserving_easing();
+                let k_idx = track
+                    .keyframes
+                    .iter()
+                    .position(|(kt, _)| (*kt - t).abs() < 1e-4)
+                    .unwrap_or(0);
+                self.selected_key = Some((t_idx, k_idx));
             }
         } else {
+            let palette = [
+                [0.38, 0.92, 1.0, 1.0],
+                [1.0, 0.84, 0.32, 1.0],
+                [0.44, 0.94, 0.58, 1.0],
+                [0.98, 0.52, 0.78, 1.0],
+            ];
+            let col = palette[self.tracks.len() % palette.len()];
+            let t_idx = self.tracks.len();
             self.tracks.push(TimelineTrack2d {
                 target: target.to_string(),
                 prop: prop.to_string(),
                 keyframes: vec![(t, value)],
+                easings: vec![easing],
+                muted: false,
+                locked: false,
+                color: col,
             });
+            self.selected_key = Some((t_idx, 0));
+        }
+    }
+
+    pub fn move_keyframe(
+        &mut self,
+        track_idx: usize,
+        key_idx: usize,
+        new_time: f32,
+        new_value: f32,
+    ) -> Result<(f32, f32), String> {
+        let max_t = self.duration.max(0.01);
+        let track = self
+            .tracks
+            .get_mut(track_idx)
+            .ok_or_else(|| format!("timeline: track_idx {track_idx} out of range"))?;
+        if track.locked {
+            return Err(format!("timeline: track '{}.{}' is locked", track.target, track.prop));
+        }
+        if key_idx >= track.keyframes.len() {
+            return Err(format!("timeline: key_idx {key_idx} out of range"));
+        }
+        self.push_undo();
+        let track = &mut self.tracks[track_idx];
+        track.ensure_easings();
+        let easing = track.easing_at(key_idx);
+        let t = new_time.clamp(0.0, max_t);
+        track.keyframes[key_idx] = (t, new_value);
+        track.sort_keyframes_preserving_easing();
+        let next_idx = track
+            .keyframes
+            .iter()
+            .position(|(kt, kv)| (*kt - t).abs() < 1e-4 && (*kv - new_value).abs() < 1e-4)
+            .unwrap_or(0);
+        track.easings[next_idx] = easing;
+        self.selected_key = Some((track_idx, next_idx));
+        Ok((t, new_value))
+    }
+
+    pub fn set_keyframe_easing(
+        &mut self,
+        track_idx: usize,
+        key_idx: usize,
+        easing: KeyframeEasing,
+    ) -> Result<(), String> {
+        let track = self
+            .tracks
+            .get_mut(track_idx)
+            .ok_or_else(|| format!("timeline: track_idx {track_idx} out of range"))?;
+        if key_idx >= track.keyframes.len() {
+            return Err(format!("timeline: key_idx {key_idx} out of range"));
+        }
+        self.push_undo();
+        let track = &mut self.tracks[track_idx];
+        track.ensure_easings();
+        track.easings[key_idx] = easing;
+        Ok(())
+    }
+
+    pub fn toggle_track_mute(&mut self, track_idx: usize) -> bool {
+        if let Some(tr) = self.tracks.get_mut(track_idx) {
+            tr.muted = !tr.muted;
+            tr.muted
+        } else {
+            false
+        }
+    }
+
+    pub fn toggle_track_lock(&mut self, track_idx: usize) -> bool {
+        if let Some(tr) = self.tracks.get_mut(track_idx) {
+            tr.locked = !tr.locked;
+            tr.locked
+        } else {
+            false
         }
     }
 
@@ -213,9 +497,31 @@ impl TimelineEditor2d {
         else {
             return false;
         };
+        track.ensure_easings();
         let before = track.keyframes.len();
-        track.keyframes.retain(|(kt, _)| (*kt - time).abs() >= 1e-3);
-        track.keyframes.len() != before
+        let mut kept_k = Vec::with_capacity(before);
+        let mut kept_e = Vec::with_capacity(before);
+        for (i, (kt, kv)) in track.keyframes.iter().enumerate() {
+            if (*kt - time).abs() >= 1e-3 {
+                kept_k.push((*kt, *kv));
+                kept_e.push(track.easing_at(i));
+            }
+        }
+        if kept_k.len() != before {
+            self.push_undo();
+            if let Some(track) = self
+                .tracks
+                .iter_mut()
+                .find(|tr| tr.target == target && tr.prop == prop)
+            {
+                track.keyframes = kept_k;
+                track.easings = kept_e;
+            }
+            self.selected_key = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn scrub(&mut self, time: f32) -> f32 {
@@ -228,26 +534,117 @@ impl TimelineEditor2d {
     }
 
     pub fn sample(&self, target: &str, prop: &str, time: f32) -> Option<f32> {
+        self.sample_eased(target, prop, time)
+    }
+
+    pub fn sample_eased(&self, target: &str, prop: &str, time: f32) -> Option<f32> {
         let track = self
             .tracks
             .iter()
             .find(|tr| tr.target == target && tr.prop == prop)?;
-        if track.keyframes.is_empty() {
+        if track.muted || track.keyframes.is_empty() {
             return None;
         }
         if time <= track.keyframes[0].0 {
             return Some(track.keyframes[0].1);
         }
-        for w in track.keyframes.windows(2) {
-            let (t0, v0) = w[0];
-            let (t1, v1) = w[1];
+        for i in 0..track.keyframes.len().saturating_sub(1) {
+            let (t0, v0) = track.keyframes[i];
+            let (t1, v1) = track.keyframes[i + 1];
             if time <= t1 {
                 let span = (t1 - t0).max(1e-6);
-                let alpha = ((time - t0) / span).clamp(0.0, 1.0);
+                let u = ((time - t0) / span).clamp(0.0, 1.0);
+                let alpha = track.easing_at(i).shape_alpha(u);
                 return Some(v0 + (v1 - v0) * alpha);
             }
         }
         track.keyframes.last().map(|(_, v)| *v)
+    }
+
+    /// Applies sampled tracks at `self.playhead` to matching nodes in `SceneEditor2d`.
+    pub fn apply_to_scene_editor(&self, scene: &mut SceneEditor2d) -> usize {
+        let mut applied = 0usize;
+        for tr in &self.tracks {
+            if tr.muted {
+                continue;
+            }
+            let Some(val) = self.sample_eased(&tr.target, &tr.prop, self.playhead) else {
+                continue;
+            };
+            let target_id = if tr.target == "Selected" || tr.target == "selected" {
+                scene.selected
+            } else {
+                scene.tree.find_by_path(&tr.target).or_else(|| {
+                    scene
+                        .tree
+                        .iter_preorder()
+                        .into_iter()
+                        .find(|&id| scene.tree.get(id).is_some_and(|n| n.name == tr.target))
+                })
+            };
+            let Some(nid) = target_id else {
+                continue;
+            };
+            let Some(node) = scene.tree.get_mut(nid) else {
+                continue;
+            };
+            match tr.prop.as_str() {
+                "x" | "pos_x" | "position.x" => {
+                    node.local.position[0] = val;
+                    applied += 1;
+                }
+                "y" | "pos_y" | "position.y" => {
+                    node.local.position[1] = val;
+                    applied += 1;
+                }
+                "rot" | "rotation" => {
+                    node.local.rotation = val;
+                    applied += 1;
+                }
+                "scale.x" | "scale_x" => {
+                    node.local.scale[0] = val;
+                    applied += 1;
+                }
+                "scale.y" | "scale_y" => {
+                    node.local.scale[1] = val;
+                    applied += 1;
+                }
+                "modulate.r" | "r" => {
+                    node.modulate[0] = val.clamp(0.0, 1.0);
+                    applied += 1;
+                }
+                "modulate.g" | "g" => {
+                    node.modulate[1] = val.clamp(0.0, 1.0);
+                    applied += 1;
+                }
+                "modulate.b" | "b" => {
+                    node.modulate[2] = val.clamp(0.0, 1.0);
+                    applied += 1;
+                }
+                "modulate.a" | "alpha" | "a" => {
+                    node.modulate[3] = val.clamp(0.0, 1.0);
+                    applied += 1;
+                }
+                _ => {}
+            }
+        }
+        applied
+    }
+
+    pub fn save_anim_json(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("timeline.save_anim_json mkdir: {e}"))?;
+        }
+        let body = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("timeline.save_anim_json serialize: {e}"))?;
+        fs::write(path, body).map_err(|e| format!("timeline.save_anim_json write: {e}"))
+    }
+
+    pub fn load_anim_json(path: &Path) -> Result<Self, String> {
+        let raw =
+            fs::read_to_string(path).map_err(|e| format!("timeline.load_anim_json read: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("timeline.load_anim_json parse: {e}"))
     }
 }
 

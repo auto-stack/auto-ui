@@ -1,16 +1,20 @@
-//! AutoUI/Iced Studio 4.0 Four-Pane Docked IDE chrome for `age-2d-studio` (`SurfaceUi`).
+//! AutoUI/Iced Studio 8.0 Four-Pane Docked IDE chrome for `age-2d-studio` (`SurfaceUi`).
 
 use std::collections::BTreeMap;
 
 use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use agp::render2d::{AutoTileMode, GridLayout};
-use iced::widget::{button, column, container, row, text};
-use iced::Length;
+use iced::widget::{
+    button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input,
+};
+use iced::{Alignment, Length};
 use iced_wgpu::core::Color;
 use serde::{Deserialize, Serialize};
 
 use super::debug_profiler::DebugOverlayFlags;
+use super::node_graph::NodeGraphDomain;
 use super::scene_editor::Gizmo2dMode;
+use super::viewport_editors::KeyframeEasing;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudioUiTab {
@@ -18,9 +22,18 @@ pub enum StudioUiTab {
     TileMap,
     SpriteAnim,
     Scene2d,
+    NodeGraph,
     Profiler,
     UiLayout,
     Assets,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioViewMode {
+    #[default]
+    Scene2d,
+    NodeGraph,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,18 +54,41 @@ impl Default for StudioToolMode {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TimelineTrackUiRow {
+    pub track_idx: usize,
+    pub label: String,
+    pub muted: bool,
+    pub locked: bool,
+    pub keyframes: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum StudioUiMsg {
     SelectTab(StudioUiTab),
+    SetViewMode(StudioViewMode),
     SetTool(StudioToolMode),
     SetGizmo(Gizmo2dMode),
     TileStep(i32),
     ZoomStep(f32),
+    SetViewportZoom(f32),
     AddSceneNode,
     SelectNode(String),
     ToggleDebugFlag(String),
     AddTimelineKey,
     ScrubTimeline(f32),
+    ToggleTimelinePlay,
+    ToggleTimelineLoop(bool),
+    ToggleTimelineCurveOverlay,
+    SelectTimelineKey(usize, usize),
+    SetTimelineEasing(KeyframeEasing),
+    SetTimelineKeyTimeText(String),
+    SetTimelineKeyValText(String),
+    CommitTimelineKeyEdit,
+    DeleteSelectedKey,
+    ToggleTrackMute(usize),
+    SaveTimelineAnim,
     StepExport { node: String, key: String, delta: f32 },
+    SetExportSlider { node: String, key: String, value: f32 },
     AddPolygonVertex,
     Undo,
     Redo,
@@ -75,7 +111,10 @@ pub enum StudioUiMsg {
     ToggleLayerVisible(usize),
     ScatterFoliage,
     CycleAtmosphereLut,
+    SelectLut(String),
+    SetFogDensity(f32),
     AdjustAudioBus { bus: String, delta: f32 },
+    SetAudioBusSlider { bus: String, value: f32 },
     SaveFoliageJson,
     AddHitbox,
     AddHurtbox,
@@ -89,12 +128,30 @@ pub enum StudioUiMsg {
     RunSim1k,
     RunEcon30d,
     SyncCsvJson,
+    // Studio 8.0 Interactive Inspector
+    SetInspectorFilter(String),
+    ToggleNodeVisible(bool),
+    SetNodePosXText(String),
+    SetNodePosYText(String),
+    CommitNodeTransform,
+    SetNodeColorChannel { channel: usize, value: f32 },
+    SetNodeColorHex(String),
+    // Studio 8.0 Universal Node Graph
+    SelectGraphDomain(NodeGraphDomain),
+    GraphAddNode,
+    GraphAutoLayout,
+    GraphCompileOrSync,
+    SelectGraphNode(String),
+    SetGraphNodeTitle(String),
+    SetGraphParamValue { key: String, value: String },
+    GraphDeleteSelected,
 }
 
-/// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
+/// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
 #[derive(Clone, Debug)]
 pub struct Studio2dUi {
     pub tab: StudioUiTab,
+    pub view_mode: StudioViewMode,
     pub tool: StudioToolMode,
     pub layout: GridLayout,
     pub autotile_mode: AutoTileMode,
@@ -126,8 +183,23 @@ pub struct Studio2dUi {
     pub timeline_playhead: f32,
     pub timeline_duration: f32,
     pub timeline_key_count: usize,
+    pub timeline_playing: bool,
+    pub timeline_looping: bool,
+    pub timeline_curve_overlay: bool,
+    pub timeline_selected_key: Option<(usize, usize)>,
+    pub timeline_selected_easing: KeyframeEasing,
+    pub timeline_key_t_text: String,
+    pub timeline_key_v_text: String,
     pub timeline_tracks_summary: Vec<String>,
+    pub timeline_tracks_ui: Vec<TimelineTrackUiRow>,
     pub inspector_exports: Vec<(String, String, f32)>,
+    pub inspector_filter: String,
+    pub selected_node_visible: bool,
+    pub selected_node_pos_x_text: String,
+    pub selected_node_pos_y_text: String,
+    pub selected_node_color: [f32; 4],
+    pub selected_node_color_hex: String,
+    pub lut_options: Vec<String>,
     pub debug_flags: DebugOverlayFlags,
     pub live_draw_calls: usize,
     pub live_batch_savings: f32,
@@ -167,12 +239,23 @@ pub struct Studio2dUi {
     pub combat_sim_avg_ttk: f32,
     pub economy_sim_final_gold: f32,
     pub economy_sim_alerts: usize,
+    // Studio 8.0 Node Graph UI state
+    pub graph_domain: NodeGraphDomain,
+    pub graph_node_count: usize,
+    pub graph_edge_count: usize,
+    pub graph_issue_count: usize,
+    pub graph_node_ids: Vec<String>,
+    pub graph_selected_node: Option<String>,
+    pub graph_selected_title: String,
+    pub graph_selected_params: Vec<(String, String)>,
+    pub graph_wgsl_preview: String,
 }
 
 impl Default for Studio2dUi {
     fn default() -> Self {
         Self {
             tab: StudioUiTab::Scene2d,
+            view_mode: StudioViewMode::Scene2d,
             tool: StudioToolMode::SelectGizmo,
             layout: GridLayout::Square,
             autotile_mode: AutoTileMode::Cardinal4,
@@ -204,16 +287,37 @@ impl Default for Studio2dUi {
             timeline_playhead: 0.0,
             timeline_duration: 2.0,
             timeline_key_count: 0,
+            timeline_playing: false,
+            timeline_looping: true,
+            timeline_curve_overlay: true,
+            timeline_selected_key: None,
+            timeline_selected_easing: KeyframeEasing::Linear,
+            timeline_key_t_text: "0.00".into(),
+            timeline_key_v_text: "0.00".into(),
             timeline_tracks_summary: Vec::new(),
+            timeline_tracks_ui: Vec::new(),
             inspector_exports: Vec::new(),
+            inspector_filter: String::new(),
+            selected_node_visible: true,
+            selected_node_pos_x_text: "0.00".into(),
+            selected_node_pos_y_text: "0.00".into(),
+            selected_node_color: [1.0, 1.0, 1.0, 1.0],
+            selected_node_color_hex: "#FFFFFFFF".into(),
+            lut_options: vec![
+                "None".into(),
+                "WarmSun".into(),
+                "CoolNight".into(),
+                "AutumnAmber".into(),
+                "EmeraldMist".into(),
+            ],
             debug_flags: DebugOverlayFlags::default(),
             live_draw_calls: 0,
             live_batch_savings: 0.0,
             live_active_chunks: 0,
-            dock_left_w: 210.0,
-            dock_right_w: 210.0,
-            dock_top_h: 78.0,
-            dock_bottom_h: 126.0,
+            dock_left_w: 220.0,
+            dock_right_w: 252.0,
+            dock_top_h: 80.0,
+            dock_bottom_h: 152.0,
             ui_node_ids: Vec::new(),
             selected_ui_node: None,
             asset_summaries: Vec::new(),
@@ -251,7 +355,42 @@ impl Default for Studio2dUi {
             combat_sim_avg_ttk: 0.0,
             economy_sim_final_gold: 0.0,
             economy_sim_alerts: 0,
+            graph_domain: NodeGraphDomain::Dialogue,
+            graph_node_count: 0,
+            graph_edge_count: 0,
+            graph_issue_count: 0,
+            graph_node_ids: Vec::new(),
+            graph_selected_node: None,
+            graph_selected_title: String::new(),
+            graph_selected_params: Vec::new(),
+            graph_wgsl_preview: String::new(),
         }
+    }
+}
+
+pub fn rgba_to_hex(c: [f32; 4]) -> String {
+    let r = (c[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (c[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (c[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = (c[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+}
+
+pub fn parse_hex_rgba(s: &str) -> Option<[f32; 4]> {
+    let hex = s.trim().trim_start_matches('#');
+    if hex.len() == 6 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f32 / 255.0;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()? as f32 / 255.0;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()? as f32 / 255.0;
+        Some([r, g, b, 1.0])
+    } else if hex.len() == 8 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f32 / 255.0;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()? as f32 / 255.0;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()? as f32 / 255.0;
+        let a = u8::from_str_radix(&hex[6..8], 16).ok()? as f32 / 255.0;
+        Some([r, g, b, a])
+    } else {
+        None
     }
 }
 
@@ -265,93 +404,117 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 7.5 · {}", self.project_title))
+            text(format!("AGE Studio 8.0 · {}", self.project_title))
                 .size(13)
                 .color(accent),
-            button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
-            button(text("TileMap").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
-            button(text("Sprite").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
-            button(text("Scene2D").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Scene2d)),
-            button(text("UI Layout").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::UiLayout)),
-            button(text("Assets").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Assets)),
-            button(text("Profiler").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Profiler)),
-            button(text("Undo").size(11)).on_press(StudioUiMsg::Undo),
-            button(text("Redo").size(11)).on_press(StudioUiMsg::Redo),
-            button(text("Save").size(11)).on_press(StudioUiMsg::Save),
-            button(text("Check .at").size(11)).on_press(StudioUiMsg::ValidateScripts),
-            button(text("Reload").size(11)).on_press(StudioUiMsg::ReloadProject),
-            button(text("Export .pck").size(11)).on_press(StudioUiMsg::ExportPck),
-            button(text("Web Export").size(11)).on_press(StudioUiMsg::ExportWebBundle),
-            button(text("Play").size(11)).on_press(StudioUiMsg::PlayPreview),
+            button(text("TileSet").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
+            button(text("TileMap").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileMap)),
+            button(text("Sprite").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::SpriteAnim)),
+            button(text(if self.view_mode == StudioViewMode::Scene2d { "[Scene2D]" } else { "Scene2D" }).size(10))
+                .on_press(StudioUiMsg::SetViewMode(StudioViewMode::Scene2d)),
+            button(text(if self.view_mode == StudioViewMode::NodeGraph { "[NodeGraph]" } else { "NodeGraph" }).size(10))
+                .on_press(StudioUiMsg::SetViewMode(StudioViewMode::NodeGraph)),
+            button(text("UI").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::UiLayout)),
+            button(text("Assets").size(10)).on_press(StudioUiMsg::SelectTab(StudioUiTab::Assets)),
+            button(text("Undo").size(10)).on_press(StudioUiMsg::Undo),
+            button(text("Redo").size(10)).on_press(StudioUiMsg::Redo),
+            button(text("Save").size(10)).on_press(StudioUiMsg::Save),
+            button(text("Check .at").size(10)).on_press(StudioUiMsg::ValidateScripts),
+            button(text("Reload").size(10)).on_press(StudioUiMsg::ReloadProject),
+            button(text("Export .pck").size(10)).on_press(StudioUiMsg::ExportPck),
+            button(text("Web Export").size(10)).on_press(StudioUiMsg::ExportWebBundle),
+            button(text("Play").size(10)).on_press(StudioUiMsg::PlayPreview),
         ]
-        .spacing(4);
+        .spacing(4)
+        .align_y(Alignment::Center);
 
         let top_row2 = row![
-            button(text("Select[V]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::SelectGizmo)),
-            button(text("Paint[B]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::PaintTile)),
-            button(text("Erase[X]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EraseTile)),
-            button(text("Poly[P]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditPolygon)),
-            button(text("Path[C]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditPath2d)),
-            button(text("EditUI[U]").size(11)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditUi)),
-            button(text("Move[W]").size(11)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Translate)),
-            button(text("Rot[E]").size(11)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Rotate)),
-            button(text("Scale[R]").size(11)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Scale)),
-            button(text("+Node").size(11)).on_press(StudioUiMsg::AddSceneNode),
-            button(text("+UINode").size(11)).on_press(StudioUiMsg::AddUiChild),
-            button(text("ScanAssets").size(11)).on_press(StudioUiMsg::ScanAssets),
-            button(text("Scatter").size(11)).on_press(StudioUiMsg::ScatterFoliage),
-            button(text("SaveFol").size(11)).on_press(StudioUiMsg::SaveFoliageJson),
-            button(text("LUT").size(11)).on_press(StudioUiMsg::CycleAtmosphereLut),
-            button(text("+Hit").size(11)).on_press(StudioUiMsg::AddHitbox),
-            button(text("+Hurt").size(11)).on_press(StudioUiMsg::AddHurtbox),
-            button(text("+Sock").size(11)).on_press(StudioUiMsg::AddSocket),
-            button(text("SaveBox").size(11)).on_press(StudioUiMsg::SaveCombatBoxesJson),
-            button(text("Zoom-").size(11)).on_press(StudioUiMsg::ZoomStep(-0.2)),
-            button(text("Zoom+").size(11)).on_press(StudioUiMsg::ZoomStep(0.2)),
+            button(text("Select[V]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::SelectGizmo)),
+            button(text("Paint[B]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::PaintTile)),
+            button(text("Erase[X]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::EraseTile)),
+            button(text("Poly[P]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditPolygon)),
+            button(text("Path[C]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditPath2d)),
+            button(text("EditUI[U]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::EditUi)),
+            button(text("Move[W]").size(10)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Translate)),
+            button(text("Rot[E]").size(10)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Rotate)),
+            button(text("Scale[R]").size(10)).on_press(StudioUiMsg::SetGizmo(Gizmo2dMode::Scale)),
+            button(text("+Node").size(10)).on_press(StudioUiMsg::AddSceneNode),
+            button(text("+UINode").size(10)).on_press(StudioUiMsg::AddUiChild),
+            button(text("Scatter").size(10)).on_press(StudioUiMsg::ScatterFoliage),
+            button(text("+Hit").size(10)).on_press(StudioUiMsg::AddHitbox),
+            button(text("+Sock").size(10)).on_press(StudioUiMsg::AddSocket),
+            button(text("Zoom-").size(10)).on_press(StudioUiMsg::ZoomStep(-0.2)),
+            button(text("Zoom+").size(10)).on_press(StudioUiMsg::ZoomStep(0.2)),
         ]
-        .spacing(4);
+        .spacing(4)
+        .align_y(Alignment::Center);
 
         let top_bar = container(column![top_row1, top_row2].spacing(5).padding([6, 10]))
             .width(Length::Fill)
             .height(Length::Fixed(self.dock_top_h));
 
-        // Left Dock: SceneTree + TileSet Palette
-        let mut left_items: Vec<SurfaceElement<'_, Self::Message>> = vec![
-            text("SCENE TREE").size(12).color(accent).into(),
-            text(format!("Nodes: {} | Poly: {} | Path: {}", self.scene_nodes, self.polygon_count, self.path_count))
-                .size(11)
-                .color(muted)
-                .into(),
-        ];
-        for node_name in self.scene_node_names.iter().take(6) {
-            let is_sel = self.selected_node_name.as_deref() == Some(node_name.as_str());
-            let label = if is_sel {
-                format!("> {node_name}")
-            } else {
-                format!("  {node_name}")
-            };
+        // Left Dock (Scrollable): SceneTree / NodeGraph Tree + TileSet + Layers + Balance 7.5
+        let mut left_items: Vec<SurfaceElement<'_, Self::Message>> = Vec::new();
+        if self.view_mode == StudioViewMode::NodeGraph {
+            left_items.push(text("GRAPH NODES").size(12).color(accent).into());
             left_items.push(
-                button(text(label).size(11).color(if is_sel { accent } else { fg }))
-                    .width(Length::Fill)
-                    .on_press(StudioUiMsg::SelectNode(node_name.clone()))
+                text(format!(
+                    "{} | N:{} E:{} Err:{}",
+                    self.graph_domain, self.graph_node_count, self.graph_edge_count, self.graph_issue_count
+                ))
+                .size(10)
+                .color(if self.graph_issue_count == 0 { ok_col } else { accent })
+                .into(),
+            );
+            for gid in self.graph_node_ids.iter().take(12) {
+                let is_sel = self.graph_selected_node.as_deref() == Some(gid.as_str());
+                left_items.push(
+                    button(text(if is_sel { format!("> {gid}") } else { format!("  {gid}") }).size(10).color(if is_sel { accent } else { fg }))
+                        .width(Length::Fill)
+                        .on_press(StudioUiMsg::SelectGraphNode(gid.clone()))
+                        .into(),
+                );
+            }
+        } else {
+            left_items.push(text("SCENE TREE").size(12).color(accent).into());
+            left_items.push(
+                text(format!("Nodes: {} | Poly: {} | Path: {}", self.scene_nodes, self.polygon_count, self.path_count))
+                    .size(10)
+                    .color(muted)
                     .into(),
             );
+            for node_name in self.scene_node_names.iter().take(10) {
+                let is_sel = self.selected_node_name.as_deref() == Some(node_name.as_str());
+                let label = if is_sel {
+                    format!("> {node_name}")
+                } else {
+                    format!("  {node_name}")
+                };
+                left_items.push(
+                    button(text(label).size(10).color(if is_sel { accent } else { fg }))
+                        .width(Length::Fill)
+                        .on_press(StudioUiMsg::SelectNode(node_name.clone()))
+                        .into(),
+                );
+            }
         }
-        left_items.push(text("TILESET / AUTOTILE").size(12).color(accent).into());
+
+        left_items.push(text("TILESET / AUTOTILE").size(11).color(accent).into());
         left_items.push(
             row![
-                button(text("-").size(11)).on_press(StudioUiMsg::TileStep(-1)),
+                button(text("-").size(10)).on_press(StudioUiMsg::TileStep(-1)),
                 text(format!("Tile#{} ({})", self.selected_tile_id, if self.selected_solid { "Solid" } else { "Pass" }))
-                    .size(11)
+                    .size(10)
                     .color(fg),
-                button(text("+").size(11)).on_press(StudioUiMsg::TileStep(1)),
+                button(text("+").size(10)).on_press(StudioUiMsg::TileStep(1)),
             ]
             .spacing(4)
+            .align_y(Alignment::Center)
             .into(),
         );
         left_items.push(
             text(format!("Tiles: {} | Layers: {} | {:?}", self.tile_count, self.layer_count, self.autotile_mode))
-                .size(11)
+                .size(10)
                 .color(muted)
                 .into(),
         );
@@ -370,7 +533,7 @@ impl SurfaceUi for Studio2dUi {
                 );
             }
         }
-        left_items.push(text("BALANCE & SIM 7.5").size(12).color(accent).into());
+        left_items.push(text("BALANCE & SIM 7.5").size(11).color(accent).into());
         left_items.push(
             text(format!(
                 "Crv:{} Rows:{} Err:{}",
@@ -382,21 +545,13 @@ impl SurfaceUi for Studio2dUi {
         );
         left_items.push(
             text(format!(
-                "Win:{:.0}% TTK:{:.1}s",
+                "Win:{:.0}% TTK:{:.1}s | Econ:{:.0}g",
                 self.combat_sim_win_rate * 100.0,
-                self.combat_sim_avg_ttk
+                self.combat_sim_avg_ttk,
+                self.economy_sim_final_gold,
             ))
             .size(10)
             .color(fg)
-            .into(),
-        );
-        left_items.push(
-            text(format!(
-                "Econ:{:.0}g Alrt:{}",
-                self.economy_sim_final_gold, self.economy_sim_alerts
-            ))
-            .size(10)
-            .color(if self.economy_sim_alerts == 0 { muted } else { accent })
             .into(),
         );
         left_items.push(
@@ -409,7 +564,7 @@ impl SurfaceUi for Studio2dUi {
             .into(),
         );
         if self.tab == StudioUiTab::UiLayout {
-            left_items.push(text("UI TREE 2.0").size(12).color(accent).into());
+            left_items.push(text("UI TREE 2.0").size(11).color(accent).into());
             for uid in self.ui_node_ids.iter().take(6) {
                 let sel = self.selected_ui_node.as_deref() == Some(uid.as_str());
                 left_items.push(
@@ -422,7 +577,7 @@ impl SurfaceUi for Studio2dUi {
         } else if self.tab == StudioUiTab::Assets {
             left_items.push(
                 text(format!("ASSETS ({})", self.asset_summaries.len()))
-                    .size(12)
+                    .size(11)
                     .color(accent)
                     .into(),
             );
@@ -431,204 +586,433 @@ impl SurfaceUi for Studio2dUi {
             }
         }
 
-        let left_dock = container(column(left_items).spacing(4).padding(8))
-            .width(Length::Fixed(self.dock_left_w))
-            .height(Length::Fill);
+        let left_dock = container(
+            scrollable(column(left_items).spacing(4).padding(8).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fixed(self.dock_left_w))
+        .height(Length::Fill);
 
         // Center slot: punched out by StudioSplitBlit to reveal live GPU viewport
         let center_slot = container(text(""))
             .width(Length::Fill)
             .height(Length::Fill);
 
-        // Right Dock: Inspector + @export Script Variables + Live Debugger
+        // Right Dock (Scrollable): Studio 8.0 Interactive Inspector / Node Graph Inspector
+        let filter_lc = self.inspector_filter.trim().to_ascii_lowercase();
+        let matches_filter = |needle: &str| -> bool {
+            filter_lc.is_empty() || needle.to_ascii_lowercase().contains(&filter_lc)
+        };
+
         let mut right_items: Vec<SurfaceElement<'_, Self::Message>> = vec![
-            text("INSPECTOR").size(12).color(accent).into(),
-            text(format!(
-                "Sel: {}",
-                self.selected_node_name.as_deref().unwrap_or("None")
-            ))
-            .size(11)
-            .color(fg)
-            .into(),
-            text(format!(
-                "Tool: {:?} | Zoom: {:.2}x",
-                self.tool, self.viewport_zoom
-            ))
-            .size(11)
-            .color(muted)
-            .into(),
-            text(format!(
-                "Cursor: ({:.2}, {:.2})",
-                self.cursor_world[0], self.cursor_world[1]
-            ))
-            .size(11)
-            .color(muted)
-            .into(),
-            text("SCRIPT @EXPORTS").size(12).color(accent).into(),
+            text("INSPECTOR 8.0").size(12).color(accent).into(),
+            text_input("Filter props...", &self.inspector_filter)
+                .size(11)
+                .padding(4)
+                .on_input(StudioUiMsg::SetInspectorFilter)
+                .into(),
         ];
-        if self.inspector_exports.is_empty() {
-            right_items.push(text("(No @export vars)").size(11).color(muted).into());
-        } else {
-            for (node, key, val) in self.inspector_exports.iter().take(4) {
+
+        if self.view_mode == StudioViewMode::NodeGraph {
+            right_items.push(text("NODE GRAPH DOMAIN").size(11).color(accent).into());
+            right_items.push(
+                pick_list(
+                    &NodeGraphDomain::ALL[..],
+                    Some(self.graph_domain),
+                    StudioUiMsg::SelectGraphDomain,
+                )
+                .text_size(11)
+                .width(Length::Fill)
+                .into(),
+            );
+            right_items.push(
+                row![
+                    button(text("+Node").size(10)).on_press(StudioUiMsg::GraphAddNode),
+                    button(text("Layout").size(10)).on_press(StudioUiMsg::GraphAutoLayout),
+                    button(text("Sync/Compile").size(10)).on_press(StudioUiMsg::GraphCompileOrSync),
+                    button(text("Del").size(10)).on_press(StudioUiMsg::GraphDeleteSelected),
+                ]
+                .spacing(3)
+                .into(),
+            );
+            right_items.push(
+                text(format!(
+                    "Sel: {} (Issues: {})",
+                    self.graph_selected_node.as_deref().unwrap_or("None"),
+                    self.graph_issue_count
+                ))
+                .size(10)
+                .color(if self.graph_issue_count == 0 { ok_col } else { accent })
+                .into(),
+            );
+            right_items.push(
+                text_input("Node title...", &self.graph_selected_title)
+                    .size(11)
+                    .padding(4)
+                    .on_input(StudioUiMsg::SetGraphNodeTitle)
+                    .into(),
+            );
+            for (k, v) in self.graph_selected_params.iter().take(4) {
+                let key_owned = k.clone();
                 right_items.push(
                     row![
-                        text(format!("{key}: {val:.1}")).size(11).color(ok_col),
-                        button(text("-").size(10)).on_press(StudioUiMsg::StepExport {
-                            node: node.clone(),
-                            key: key.clone(),
-                            delta: -10.0,
-                        }),
-                        button(text("+").size(10)).on_press(StudioUiMsg::StepExport {
-                            node: node.clone(),
-                            key: key.clone(),
-                            delta: 10.0,
-                        }),
+                        text(format!("{k}:")).size(10).color(muted),
+                        text_input("value", v)
+                            .size(10)
+                            .padding(3)
+                            .on_input(move |nv| StudioUiMsg::SetGraphParamValue {
+                                key: key_owned.clone(),
+                                value: nv,
+                            }),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
+            if self.graph_domain == NodeGraphDomain::VisualShader && !self.graph_wgsl_preview.is_empty() {
+                right_items.push(text("WGSL CODEGEN").size(11).color(accent).into());
+                for line in self.graph_wgsl_preview.lines().take(5) {
+                    right_items.push(text(line.to_string()).size(9).color(ok_col).into());
+                }
+            }
+        } else {
+            right_items.push(
+                text(format!(
+                    "Sel: {} | Tool: {:?}",
+                    self.selected_node_name.as_deref().unwrap_or("None"),
+                    self.tool
+                ))
+                .size(10)
+                .color(fg)
+                .into(),
+            );
+
+            if matches_filter("transform visible position x y zoom") {
+                right_items.push(
+                    row![
+                        checkbox(self.selected_node_visible)
+                            .size(14)
+                            .on_toggle(StudioUiMsg::ToggleNodeVisible),
+                        text("Visible").size(11).color(fg),
+                        text(format!("  Zoom {:.2}x", self.viewport_zoom))
+                            .size(10)
+                            .color(muted),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                right_items.push(
+                    slider(0.25_f32..=4.0_f32, self.viewport_zoom, StudioUiMsg::SetViewportZoom)
+                        .step(0.05_f32)
+                        .width(Length::Fill)
+                        .into(),
+                );
+                right_items.push(
+                    row![
+                        text("X").size(10).color(muted),
+                        text_input("X", &self.selected_node_pos_x_text)
+                            .size(10)
+                            .padding(3)
+                            .on_input(StudioUiMsg::SetNodePosXText)
+                            .on_submit(StudioUiMsg::CommitNodeTransform),
+                        text("Y").size(10).color(muted),
+                        text_input("Y", &self.selected_node_pos_y_text)
+                            .size(10)
+                            .padding(3)
+                            .on_input(StudioUiMsg::SetNodePosYText)
+                            .on_submit(StudioUiMsg::CommitNodeTransform),
+                        button(text("Set").size(10)).on_press(StudioUiMsg::CommitNodeTransform),
+                    ]
+                    .spacing(3)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+            }
+
+            if matches_filter("color modulate picker rgba hex") {
+                let swatch_col = Color::from_rgba(
+                    self.selected_node_color[0],
+                    self.selected_node_color[1],
+                    self.selected_node_color[2],
+                    self.selected_node_color[3],
+                );
+                right_items.push(text("COLOR PICKER").size(11).color(accent).into());
+                right_items.push(
+                    row![
+                        container(text(""))
+                            .width(Length::Fixed(24.0))
+                            .height(Length::Fixed(20.0))
+                            .style(move |_| iced::widget::container::background(swatch_col)),
+                        text_input("#RRGGBBAA", &self.selected_node_color_hex)
+                            .size(10)
+                            .padding(3)
+                            .on_input(StudioUiMsg::SetNodeColorHex),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                for (ch_idx, ch_lbl) in ["R", "G", "B", "A"].iter().enumerate() {
+                    let val = self.selected_node_color[ch_idx];
+                    right_items.push(
+                        row![
+                            text(format!("{ch_lbl}:{val:.2}")).size(9).color(fg),
+                            slider(0.0_f32..=1.0_f32, val, move |nv| StudioUiMsg::SetNodeColorChannel {
+                                channel: ch_idx,
+                                value: nv,
+                            })
+                            .step(0.02_f32)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    );
+                }
+            }
+
+            if matches_filter("export script vars") {
+                right_items.push(text("SCRIPT @EXPORTS").size(11).color(accent).into());
+                if self.inspector_exports.is_empty() {
+                    right_items.push(text("(No @export vars)").size(10).color(muted).into());
+                } else {
+                    for (node, key, val) in self.inspector_exports.iter().take(4) {
+                        let n_cl = node.clone();
+                        let k_cl = key.clone();
+                        right_items.push(
+                            row![
+                                text(format!("{key}:{val:.1}")).size(10).color(ok_col),
+                                slider(-100.0_f32..=400.0_f32, *val, move |nv| StudioUiMsg::SetExportSlider {
+                                    node: n_cl.clone(),
+                                    key: k_cl.clone(),
+                                    value: nv,
+                                })
+                                .step(1.0_f32)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center)
+                            .into(),
+                        );
+                    }
+                }
+            }
+
+            if matches_filter("atmosphere lut fog audio bus mixer") {
+                right_items.push(text("ATMOSPHERE & AUDIO").size(11).color(accent).into());
+                right_items.push(
+                    pick_list(
+                        &self.lut_options[..],
+                        Some(&self.atmosphere_lut),
+                        StudioUiMsg::SelectLut,
+                    )
+                    .text_size(10)
+                    .width(Length::Fill)
+                    .into(),
+                );
+                right_items.push(
+                    row![
+                        text(format!("Fog:{:.2}", self.atmosphere_fog)).size(10).color(ok_col),
+                        slider(0.0_f32..=1.0_f32, self.atmosphere_fog, StudioUiMsg::SetFogDensity)
+                            .step(0.02_f32)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                for bus_name in ["master", "bgm", "sfx"] {
+                    let v = self.audio_mixer_buses.get(bus_name).copied().unwrap_or(1.0);
+                    let b_own = bus_name.to_string();
+                    right_items.push(
+                        row![
+                            text(format!("{bus_name}:{v:.2}")).size(9).color(fg),
+                            slider(0.0_f32..=1.5_f32, v, move |nv| StudioUiMsg::SetAudioBusSlider {
+                                bus: b_own.clone(),
+                                value: nv,
+                            })
+                            .step(0.05_f32)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    );
+                }
+            }
+
+            if matches_filter("debugger colliders nav gizmos draws") {
+                right_items.push(text("LIVE DEBUGGER").size(11).color(accent).into());
+                right_items.push(
+                    row![
+                        button(text(if self.debug_flags.colliders { "[x]Col" } else { "[ ]Col" }).size(10))
+                            .on_press(StudioUiMsg::ToggleDebugFlag("colliders".into())),
+                        button(text(if self.debug_flags.navmesh { "[x]Nav" } else { "[ ]Nav" }).size(10))
+                            .on_press(StudioUiMsg::ToggleDebugFlag("navmesh".into())),
+                        button(text(if self.debug_flags.gizmos { "[x]Giz" } else { "[ ]Giz" }).size(10))
+                            .on_press(StudioUiMsg::ToggleDebugFlag("gizmos".into())),
                     ]
                     .spacing(4)
                     .into(),
                 );
+                right_items.push(
+                    text(format!(
+                        "Draws:{} ({:.0}%) | Chk:{}",
+                        self.live_draw_calls,
+                        self.live_batch_savings * 100.0,
+                        self.live_active_chunks
+                    ))
+                    .size(10)
+                    .color(muted)
+                    .into(),
+                );
+            }
+
+            if matches_filter("combat rpg dialogue quest skill pbr") {
+                right_items.push(
+                    text(format!(
+                        "Hit:{} Hurt:{} | Dlg:{} Qst:{} Skl:{} PBR:{}",
+                        self.combat_hitbox_count,
+                        self.combat_hurtbox_count,
+                        self.dialogue_graph_nodes,
+                        self.quest_dag_count,
+                        self.skill_timeline_count,
+                        self.pbr2d_generated_count
+                    ))
+                    .size(9)
+                    .color(muted)
+                    .into(),
+                );
+                right_items.push(
+                    row![
+                        button(text("+Dlg").size(9)).on_press(StudioUiMsg::AddDialogueNode),
+                        button(text("AI+").size(9)).on_press(StudioUiMsg::AiAssistDialogue),
+                        button(text("+Qst").size(9)).on_press(StudioUiMsg::AddQuestDag),
+                        button(text("PBR2D").size(9)).on_press(StudioUiMsg::GeneratePbr2dPack),
+                    ]
+                    .spacing(3)
+                    .into(),
+                );
             }
         }
-        right_items.push(text("LIVE DEBUGGER").size(12).color(accent).into());
-        right_items.push(
-            row![
-                button(text(if self.debug_flags.colliders { "[x]Col" } else { "[ ]Col" }).size(10))
-                    .on_press(StudioUiMsg::ToggleDebugFlag("colliders".into())),
-                button(text(if self.debug_flags.navmesh { "[x]Nav" } else { "[ ]Nav" }).size(10))
-                    .on_press(StudioUiMsg::ToggleDebugFlag("navmesh".into())),
-                button(text(if self.debug_flags.gizmos { "[x]Giz" } else { "[ ]Giz" }).size(10))
-                    .on_press(StudioUiMsg::ToggleDebugFlag("gizmos".into())),
-            ]
-            .spacing(4)
-            .into(),
-        );
-        right_items.push(
-            text(format!(
-                "Draws: {} ({:.0}% saved) | Chunks: {}",
-                self.live_draw_calls,
-                self.live_batch_savings * 100.0,
-                self.live_active_chunks
-            ))
-            .size(11)
-            .color(muted)
-            .into(),
-        );
-        right_items.push(text("ATMOSPHERE & AUDIO 6.0").size(12).color(accent).into());
-        right_items.push(
-            text(format!(
-                "Fol: {} | LUT: {} | Fog: {:.2}",
-                self.foliage_instance_count, self.atmosphere_lut, self.atmosphere_fog
-            ))
-            .size(11)
-            .color(ok_col)
-            .into(),
-        );
-        for bus_name in ["master", "bgm", "sfx"] {
-            let v = self.audio_mixer_buses.get(bus_name).copied().unwrap_or(1.0);
-            right_items.push(
-                row![
-                    text(format!("{bus_name}: {:.2}", v)).size(10).color(fg),
-                    button(text("-").size(10)).on_press(StudioUiMsg::AdjustAudioBus {
-                        bus: bus_name.into(),
-                        delta: -0.1,
-                    }),
-                    button(text("+").size(10)).on_press(StudioUiMsg::AdjustAudioBus {
-                        bus: bus_name.into(),
-                        delta: 0.1,
-                    }),
-                ]
-                .spacing(4)
-                .into(),
-            );
-        }
-        right_items.push(text("COMBAT & SOCKETS 6.5").size(12).color(accent).into());
-        right_items.push(
-            text(format!(
-                "Hit:{} Hurt:{} Guard:{}",
-                self.combat_hitbox_count, self.combat_hurtbox_count, self.combat_guardbox_count
-            ))
-            .size(11)
-            .color(ok_col)
-            .into(),
-        );
-        right_items.push(
-            text(format!("Sockets: {}", self.sprite_socket_names.len()))
-                .size(10)
-                .color(muted)
-                .into(),
-        );
-        right_items.push(text("RPG CONTENT 7.0").size(12).color(accent).into());
-        right_items.push(
-            text(format!(
-                "Dlg:{} Iss:{} AI:{}",
-                self.dialogue_graph_nodes, self.dialogue_validation_issues, self.ai_dialogue_suggestions
-            ))
-            .size(10)
-            .color(ok_col)
-            .into(),
-        );
-        right_items.push(
-            text(format!(
-                "Qst:{} Skl:{} PBR:{}",
-                self.quest_dag_count, self.skill_timeline_count, self.pbr2d_generated_count
-            ))
-            .size(10)
-            .color(muted)
-            .into(),
-        );
-        right_items.push(
-            row![
-                button(text("+Dlg").size(10)).on_press(StudioUiMsg::AddDialogueNode),
-                button(text("AI+").size(10)).on_press(StudioUiMsg::AiAssistDialogue),
-                button(text("+Qst").size(10)).on_press(StudioUiMsg::AddQuestDag),
-            ]
-            .spacing(3)
-            .into(),
-        );
-        right_items.push(
-            row![
-                button(text("+Skl").size(10)).on_press(StudioUiMsg::AddSkillTimeline),
-                button(text("PBR2D").size(10)).on_press(StudioUiMsg::GeneratePbr2dPack),
-            ]
-            .spacing(3)
-            .into(),
-        );
 
-        let right_dock = container(column(right_items).spacing(4).padding(8))
-            .width(Length::Fixed(self.dock_right_w))
-            .height(Length::Fill);
+        let right_dock = container(
+            scrollable(column(right_items).spacing(4).padding(8).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fixed(self.dock_right_w))
+        .height(Length::Fill);
 
         let middle_row = row![left_dock, center_slot, right_dock]
             .width(Length::Fill)
             .height(Length::Fill);
 
-        // Bottom Dock: Animation Timeline + Profiler Status
+        // Bottom Dock: Multi-Track Keyframe Timeline 2.0 (DopeSheet + Easing + Slider)
+        let max_dur = self.timeline_duration.max(0.05);
         let timeline_hdr = row![
             text(format!(
-                "TIMELINE [{}]  t={:.2}s / {:.2}s  (Keys: {})",
+                "TIMELINE 2.0 [{}] t={:.2}/{:.2}s (K:{})",
                 self.timeline_clip, self.timeline_playhead, self.timeline_duration, self.timeline_key_count
             ))
-            .size(12)
+            .size(11)
             .color(accent),
-            button(text("<< 0s").size(10)).on_press(StudioUiMsg::ScrubTimeline(0.0)),
-            button(text("0.5s").size(10)).on_press(StudioUiMsg::ScrubTimeline(0.5)),
-            button(text("1.0s").size(10)).on_press(StudioUiMsg::ScrubTimeline(1.0)),
+            button(text(if self.timeline_playing { "Pause" } else { "Play" }).size(10))
+                .on_press(StudioUiMsg::ToggleTimelinePlay),
+            checkbox(self.timeline_looping)
+                .size(13)
+                .on_toggle(StudioUiMsg::ToggleTimelineLoop),
+            text("Loop").size(10).color(fg),
+            button(text(if self.timeline_curve_overlay { "Curve*" } else { "Curve" }).size(10))
+                .on_press(StudioUiMsg::ToggleTimelineCurveOverlay),
+            slider(0.0_f32..=max_dur, self.timeline_playhead.clamp(0.0, max_dur), StudioUiMsg::ScrubTimeline)
+                .step(0.02_f32)
+                .width(Length::Fixed(120.0)),
+            pick_list(
+                &KeyframeEasing::ALL[..],
+                Some(self.timeline_selected_easing),
+                StudioUiMsg::SetTimelineEasing,
+            )
+            .text_size(10),
+            text("t:").size(10).color(muted),
+            text_input("t", &self.timeline_key_t_text)
+                .size(10)
+                .padding(2)
+                .width(Length::Fixed(44.0))
+                .on_input(StudioUiMsg::SetTimelineKeyTimeText)
+                .on_submit(StudioUiMsg::CommitTimelineKeyEdit),
+            text("v:").size(10).color(muted),
+            text_input("v", &self.timeline_key_v_text)
+                .size(10)
+                .padding(2)
+                .width(Length::Fixed(48.0))
+                .on_input(StudioUiMsg::SetTimelineKeyValText)
+                .on_submit(StudioUiMsg::CommitTimelineKeyEdit),
+            button(text("Set").size(10)).on_press(StudioUiMsg::CommitTimelineKeyEdit),
             button(text("+Key").size(10)).on_press(StudioUiMsg::AddTimelineKey),
+            button(text("Del").size(10)).on_press(StudioUiMsg::DeleteSelectedKey),
+            button(text("Save.anim").size(10)).on_press(StudioUiMsg::SaveTimelineAnim),
         ]
-        .spacing(6);
+        .spacing(4)
+        .align_y(Alignment::Center);
 
-        let tracks_line = if self.timeline_tracks_summary.is_empty() {
-            "Tracks: (none — click +Key or run AddTimelineKeyframe)".to_string()
+        let mut track_rows: Vec<SurfaceElement<'_, Self::Message>> = Vec::new();
+        if self.timeline_tracks_ui.is_empty() {
+            track_rows.push(
+                text("DopeSheet: (no tracks — click +Key or run AddTimelineKeyframe)")
+                    .size(10)
+                    .color(muted)
+                    .into(),
+            );
         } else {
-            self.timeline_tracks_summary.join("   |   ")
-        };
+            for tr in &self.timeline_tracks_ui {
+                let mut cells: Vec<SurfaceElement<'_, Self::Message>> = vec![
+                    button(text(if tr.muted { "M" } else { "v" }).size(9))
+                        .on_press(StudioUiMsg::ToggleTrackMute(tr.track_idx))
+                        .into(),
+                    text(tr.label.clone())
+                        .size(10)
+                        .color(if tr.muted { muted } else { fg })
+                        .width(Length::Fixed(130.0))
+                        .into(),
+                ];
+                for (ki, (kt, kv)) in tr.keyframes.iter().enumerate().take(8) {
+                    let is_sel = self.timeline_selected_key == Some((tr.track_idx, ki));
+                    let chip = format!(
+                        "{}{:.2}s:{:.1}{}",
+                        if is_sel { "[" } else { "" },
+                        kt,
+                        kv,
+                        if is_sel { "]" } else { "" }
+                    );
+                    cells.push(
+                        button(text(chip).size(9).color(if is_sel { accent } else { fg }))
+                            .on_press(StudioUiMsg::SelectTimelineKey(tr.track_idx, ki))
+                            .into(),
+                    );
+                }
+                track_rows.push(
+                    row(cells)
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .into(),
+                );
+            }
+        }
+
+        let dopesheet = scrollable(column(track_rows).spacing(3).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         let bottom_dock = container(
             column![
                 timeline_hdr,
-                text(tracks_line).size(11).color(fg),
+                dopesheet,
                 text(format!(
-                    "Profiler avg: {:.2}ms | Issues: {} | Scripts: {} ({} err) | Reloads: {} | Prefabs: {} | {}",
+                    "Profiler:{:.2}ms | Issues:{} | Scripts:{} ({} err) | Reloads:{} | Prefabs:{} | {}",
                     self.profiler_avg_ms,
                     self.validation_issues,
                     self.script_diag_count,
@@ -637,7 +1021,7 @@ impl SurfaceUi for Studio2dUi {
                     self.prefab_count,
                     self.status_line
                 ))
-                .size(11)
+                .size(10)
                 .color(if self.script_error_count > 0 { accent } else { muted }),
             ]
             .spacing(4)
@@ -654,7 +1038,21 @@ impl SurfaceUi for Studio2dUi {
 
     fn update(&mut self, message: Self::Message) {
         match &message {
-            StudioUiMsg::SelectTab(t) => self.tab = t.clone(),
+            StudioUiMsg::SelectTab(t) => {
+                self.tab = t.clone();
+                self.view_mode = match t {
+                    StudioUiTab::NodeGraph => StudioViewMode::NodeGraph,
+                    _ => StudioViewMode::Scene2d,
+                };
+            }
+            StudioUiMsg::SetViewMode(m) => {
+                self.view_mode = *m;
+                if *m == StudioViewMode::NodeGraph {
+                    self.tab = StudioUiTab::NodeGraph;
+                } else if self.tab == StudioUiTab::NodeGraph {
+                    self.tab = StudioUiTab::Scene2d;
+                }
+            }
             StudioUiMsg::SetTool(t) => self.tool = *t,
             StudioUiMsg::SetGizmo(g) => self.gizmo_mode = *g,
             StudioUiMsg::ToggleLayout => {
@@ -673,9 +1071,40 @@ impl SurfaceUi for Studio2dUi {
             StudioUiMsg::ScrubTimeline(t) => {
                 self.timeline_playhead = t.clamp(0.0, self.timeline_duration.max(0.01));
             }
-            StudioUiMsg::SelectUiNode(id) => {
-                self.selected_ui_node = Some(id.clone());
+            StudioUiMsg::ToggleTimelinePlay => self.timeline_playing = !self.timeline_playing,
+            StudioUiMsg::ToggleTimelineLoop(v) => self.timeline_looping = *v,
+            StudioUiMsg::ToggleTimelineCurveOverlay => {
+                self.timeline_curve_overlay = !self.timeline_curve_overlay;
             }
+            StudioUiMsg::SetTimelineKeyTimeText(s) => self.timeline_key_t_text = s.clone(),
+            StudioUiMsg::SetTimelineKeyValText(s) => self.timeline_key_v_text = s.clone(),
+            StudioUiMsg::SetTimelineEasing(e) => self.timeline_selected_easing = *e,
+            StudioUiMsg::SelectUiNode(id) => self.selected_ui_node = Some(id.clone()),
+            StudioUiMsg::SetInspectorFilter(s) => self.inspector_filter = s.clone(),
+            StudioUiMsg::SetNodePosXText(s) => self.selected_node_pos_x_text = s.clone(),
+            StudioUiMsg::SetNodePosYText(s) => self.selected_node_pos_y_text = s.clone(),
+            StudioUiMsg::ToggleNodeVisible(v) => self.selected_node_visible = *v,
+            StudioUiMsg::SetNodeColorChannel { channel, value } => {
+                if *channel < 4 {
+                    self.selected_node_color[*channel] = value.clamp(0.0, 1.0);
+                    self.selected_node_color_hex = rgba_to_hex(self.selected_node_color);
+                }
+            }
+            StudioUiMsg::SetNodeColorHex(s) => {
+                self.selected_node_color_hex = s.clone();
+                if let Some(rgba) = parse_hex_rgba(s) {
+                    self.selected_node_color = rgba;
+                }
+            }
+            StudioUiMsg::SelectLut(l) => self.atmosphere_lut = l.clone(),
+            StudioUiMsg::SetFogDensity(f) => self.atmosphere_fog = f.clamp(0.0, 1.0),
+            StudioUiMsg::SetAudioBusSlider { bus, value } => {
+                self.audio_mixer_buses.insert(bus.clone(), value.clamp(0.0, 1.5));
+            }
+            StudioUiMsg::SetViewportZoom(z) => self.viewport_zoom = z.clamp(0.25, 4.0),
+            StudioUiMsg::SelectGraphDomain(d) => self.graph_domain = *d,
+            StudioUiMsg::SelectGraphNode(id) => self.graph_selected_node = Some(id.clone()),
+            StudioUiMsg::SetGraphNodeTitle(t) => self.graph_selected_title = t.clone(),
             _ => {}
         }
         self.last_msg = Some(message);

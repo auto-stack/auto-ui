@@ -4,6 +4,7 @@
 
 pub mod ai_anim;
 pub mod debug_profiler;
+pub mod node_graph;
 pub mod packager;
 pub mod postprocess;
 pub mod scene_editor;
@@ -20,6 +21,10 @@ pub use debug_profiler::{
     DebugOverlay2d, DebugOverlayFlags, DebugOverlayScene, FrameProfiler2d, FrameProfilerSummary,
     ProfileFrameSample,
 };
+pub use node_graph::{
+    domain_node_color, GraphEdge2d, GraphNode2d, GraphPort, NodeGraph2d, NodeGraphDomain,
+    PortDataType, PortDirection,
+};
 pub use packager::{ExportManifest, ExportPlatform, PckEntry, PckPackager, PCK_MAGIC};
 pub use postprocess::{
     calibrate_sheet_autobump, extract_palette_from_image, quantize_palette,
@@ -28,12 +33,12 @@ pub use postprocess::{
 pub use scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord};
 pub use session::{Studio2dAction, Studio2dReport, Studio2dSession};
 pub use sprite_editor::{SpriteAnimEditor, SpriteFrameMeta, SpriteSheetDoc, SPRITE_SHEET_SCHEMA};
-pub use studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab};
+pub use studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab, StudioViewMode};
 pub use tilemap_editor::TileMapEditor;
 pub use tileset_editor::TileSetEditor;
 pub use viewport_editors::{
-    EditablePath2d, EditablePolygon2d, LiveDebuggerState, PolygonLayerKind, TimelineEditor2d,
-    TimelineTrack2d,
+    EditablePath2d, EditablePolygon2d, KeyframeEasing, LiveDebuggerState, PolygonLayerKind,
+    TimelineEditor2d, TimelineTrack2d,
 };
 pub use workbench::{DockRects, Studio2dWorkbench};
 
@@ -1596,6 +1601,115 @@ pub fn on_ready(ctx str) str {
         assert!(dir.join("data/items_roundtrip.csv").is_file());
         assert!(dir.join("reports/combat_1k.json").is_file());
         assert!(dir.join("reports/econ_30.json").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio8_timeline2_easing_move_and_scene_apply() {
+        let mut scene = SceneEditor2d::new().unwrap();
+        let hero = scene
+            .add_node("Hero", None, [0.0, 0.0], agp::scene2d::NodeKind2D::Node2D)
+            .unwrap();
+        let mut tl = TimelineEditor2d::default();
+        tl.add_keyframe_eased("Hero", "position.x", 0.0, 1.0, KeyframeEasing::EaseInOut);
+        tl.add_keyframe_eased("Hero", "position.x", 1.0, 5.0, KeyframeEasing::Linear);
+        tl.add_keyframe_eased("Hero", "modulate.a", 0.0, 0.2, KeyframeEasing::Step);
+        tl.add_keyframe_eased("Hero", "modulate.a", 1.0, 1.0, KeyframeEasing::Linear);
+        tl.scrub(0.5);
+        assert_eq!(tl.apply_to_scene_editor(&mut scene), 2);
+        let n = scene.tree.get(hero).unwrap();
+        assert!((n.local.position[0] - 3.0).abs() < 1e-4);
+        assert!((n.modulate[3] - 0.2).abs() < 1e-4);
+        tl.move_keyframe(0, 1, 1.5, 9.0).unwrap();
+        assert!((tl.sample_eased("Hero", "position.x", 1.5).unwrap() - 9.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn studio8_interactive_inspector_timeline_and_node_graph_workbench() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio8_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let gpu = GpuDevice::new().unwrap();
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::SetDockSizes {
+                        left_w: Some(230),
+                        right_w: Some(260),
+                        bottom_h: Some(156),
+                    },
+                    Studio2dAction::SceneAddNode {
+                        name: "Lantern".into(),
+                        parent: None,
+                        pos: [2.0, 3.0],
+                        kind: agp::scene2d::NodeKind2D::PointLight2D {
+                            color: [1.0, 0.85, 0.4],
+                            intensity: 1.2,
+                            radius: 4.0,
+                        },
+                    },
+                    Studio2dAction::InspectorEditNode {
+                        visible: Some(true),
+                        position: Some([3.25, 2.5]),
+                        scale: None,
+                        z_index: Some(2),
+                        modulate: None,
+                        color_hex: Some("#FFAA33FF".into()),
+                    },
+                    Studio2dAction::TimelineAddKeyframeEased {
+                        target: "Lantern".into(),
+                        prop: "position.x".into(),
+                        time: 0.0,
+                        value: 1.0,
+                        easing: KeyframeEasing::EaseInOut,
+                    },
+                    Studio2dAction::TimelineAddKeyframeEased {
+                        target: "Lantern".into(),
+                        prop: "position.x".into(),
+                        time: 1.0,
+                        value: 6.0,
+                        easing: KeyframeEasing::Bezier,
+                    },
+                    Studio2dAction::ScrubTimeline { time: 0.5 },
+                    Studio2dAction::TimelineApplyPlayhead,
+                    Studio2dAction::SaveTimelineAnim {
+                        rel_path: "anims/lantern.anim.json".into(),
+                    },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio8_scene".into(),
+                        width: 1280,
+                        height: 760,
+                    },
+                    Studio2dAction::OpenNodeGraph {
+                        domain: NodeGraphDomain::VisualShader,
+                        source_id: None,
+                    },
+                    Studio2dAction::GraphAutoLayout,
+                    Studio2dAction::GraphSyncOrExport {
+                        out_rel_path: Some("shaders/glow.wgsl".into()),
+                    },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio8_graph".into(),
+                        width: 1280,
+                        height: 760,
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep.graph_domain, NodeGraphDomain::VisualShader);
+        assert!(rep.graph_node_count >= 6);
+        assert!(rep.compiled_wgsl_bytes > 80);
+        assert_eq!(rep.timeline_applied_samples, 1);
+        assert_eq!(rep.workbench_dock_sizes, [80, 156, 230, 260]);
+        assert_eq!(rep.workbench_captures.len(), 2);
+        assert!(dir.join("anims/lantern.anim.json").is_file());
+        assert!(dir.join("shaders/glow.wgsl").is_file());
+        let b0 = fs::read(&rep.workbench_captures[0]).unwrap();
+        let b1 = fs::read(&rep.workbench_captures[1]).unwrap();
+        assert_ne!(b0, b1);
         let _ = fs::remove_dir_all(&dir);
     }
 }
