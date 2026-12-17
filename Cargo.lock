@@ -1566,6 +1566,7 @@ dependencies = [
  "ace-av",
  "ace-av-core",
  "ace-core",
+ "ace-lowering",
  "ace-native",
  "agp",
  "auto-diagnostics",

@@ -305,28 +305,19 @@ pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
         return Ok(path.clone());
     }
     auto_lang_ace_host::install().map_err(|e| format!("ace host install: {e}"))?;
-    let root = stable_ui980_root();
-    let prepared_rustc = match std::env::var("ACE_NODE_DESKTOP_PREPARED_RUSTC") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.to_string()),
-    };
-    #[cfg(target_os = "linux")]
-    let allow_live_build = std::env::var("ACE_NODE_DESKTOP_ALLOW_LIVE_BUILD")
-        .ok()
-        .as_deref()
-        == Some("1");
-    #[cfg(not(target_os = "linux"))]
-    let allow_live_build = std::env::var("ACE_NODE_DESKTOP_NO_BUILD")
-        .ok()
-        .as_deref()
-        != Some("1");
-
-    let path = ensure_ui980_provider_at(
-        &root,
-        prepared_rustc.as_deref(),
-        allow_live_build,
-    )?;
+    let source = UI980_PROVIDER_SOURCE.replacen(
+        "target=x86_64-pc-windows-msvc",
+        &format!("target={}", ace_abi::rust_provider::host_rust_target()),
+        1,
+    );
+    if !auto_lang_ace_host::provider_is_admitted(UI980_PROVIDER_NAME) {
+        auto_lang_ace_host::register_inproc_source_provider(
+            UI980_PROVIDER_NAME,
+            &source,
+            ui980_inproc_resolver(),
+        )?;
+    }
+    let path = PathBuf::from("inproc://ui980_native");
     *cached = Some(path.clone());
     Ok(path)
 }
@@ -1699,54 +1690,68 @@ fn close_host_session(session: i32) -> i32 {
     ui980_status::OK
 }
 
-/// 宿主侧 hooks 原型（与 provider 源内 `Ui980Hooks` 逐字段同型）。
-#[repr(C)]
-struct Ui980HostHooks {
-    open: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
-    apply_text: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
-    apply_int: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
-    apply_bool: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
-    apply_str: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
-    poll_event: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
-    close: unsafe extern "C" fn(*const u8, i32, i32, i32) -> i32,
+static UI980_INPROC_PANIC_FLAG: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+extern "C" fn ui980_inproc_panic_flag() -> *mut u32 {
+    &UI980_INPROC_PANIC_FLAG as *const _ as *mut u32
 }
 
-/// 持有 provider DLL 的模块句柄（进程存活期保持 statics；仅承载 Win32
-/// 模块句柄，无别名可变状态）。
-struct HeldLibrary(#[allow(dead_code)] ace_abi::rust_provider::RawLibrary);
-unsafe impl Send for HeldLibrary {}
-unsafe impl Sync for HeldLibrary {}
+fn ui980_inproc_view(data: *const u8, byte_len: u64) -> &'static str {
+    let bytes = unsafe { std::slice::from_raw_parts(data, byte_len as usize) };
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => panic!("auto-ffi f0: caller must guarantee UTF-8 (foreign.utf8)"),
+    }
+}
 
-static UI980_LIB: OnceLock<HeldLibrary> = OnceLock::new();
+macro_rules! define_ui980_inproc_shim {
+    ($fn_name:ident, $hook:ident) => {
+        unsafe extern "C" fn $fn_name(data: *const u8, byte_len: u64, p0: i32, p1: i32) -> i32 {
+            match std::panic::catch_unwind(|| {
+                let s = ui980_inproc_view(data, byte_len);
+                $hook(s.as_ptr(), s.len() as i32, p0, p1)
+            }) {
+                Ok(v) => v,
+                Err(_) => {
+                    UI980_INPROC_PANIC_FLAG.store(1, Ordering::SeqCst);
+                    0
+                }
+            }
+        }
+    };
+}
+
+define_ui980_inproc_shim!(ui980_inproc_open, hook_open);
+define_ui980_inproc_shim!(ui980_inproc_apply_text, hook_apply_text);
+define_ui980_inproc_shim!(ui980_inproc_apply_int, hook_apply_int);
+define_ui980_inproc_shim!(ui980_inproc_apply_bool, hook_apply_bool);
+define_ui980_inproc_shim!(ui980_inproc_apply_str, hook_apply_str);
+define_ui980_inproc_shim!(ui980_inproc_poll_event, hook_poll_event);
+define_ui980_inproc_shim!(ui980_inproc_close, hook_close);
+
+fn ui980_inproc_resolver() -> ace_abi::rust_provider::InprocSymbolResolver {
+    std::sync::Arc::new(|name| match name {
+        "f0_panic_flag" => Some(ui980_inproc_panic_flag as *const core::ffi::c_void),
+        "ui980_open_v1" => Some(ui980_inproc_open as *const core::ffi::c_void),
+        "ui980_apply_text_v1" => Some(ui980_inproc_apply_text as *const core::ffi::c_void),
+        "ui980_apply_int_v1" => Some(ui980_inproc_apply_int as *const core::ffi::c_void),
+        "ui980_apply_bool_v1" => Some(ui980_inproc_apply_bool as *const core::ffi::c_void),
+        "ui980_apply_str_v1" => Some(ui980_inproc_apply_str as *const core::ffi::c_void),
+        "ui980_poll_event_v1" => Some(ui980_inproc_poll_event as *const core::ffi::c_void),
+        "ui980_close_v1" => Some(ui980_inproc_close as *const core::ffi::c_void),
+        _ => None,
+    })
+}
+
 static HOOKS_INSTALLED: AtomicU64 = AtomicU64::new(0);
 
-/// 构建/注册 provider 并安装宿主 hooks（幂等；首调后零 rustc）。
+/// 注册进程内 ui980 provider 并激活宿主 hooks（幂等；零 rustc、零外部 `.so`/`.dll`）。
 pub fn install_ui980_lane() -> Result<(), String> {
     if HOOKS_INSTALLED.load(Ordering::SeqCst) == 1 {
         return Ok(());
     }
-    let cdylib = ensure_ui980_provider()?;
-    let lib = ace_abi::rust_provider::RawLibrary::load(&cdylib)
-        .map_err(|e| format!("ui980 dll load: {e}"))?;
-    let install_sym = lib
-        .symbol("ui980_install")
-        .ok_or_else(|| "ui980_install export missing".to_string())?;
-    let install: unsafe extern "C" fn(*const Ui980HostHooks) -> i32 =
-        unsafe { std::mem::transmute(install_sym) };
-    let table = Ui980HostHooks {
-        open: hook_open,
-        apply_text: hook_apply_text,
-        apply_int: hook_apply_int,
-        apply_bool: hook_apply_bool,
-        apply_str: hook_apply_str,
-        poll_event: hook_poll_event,
-        close: hook_close,
-    };
-    let rc = unsafe { install(&table) };
-    if rc != ui980_status::OK {
-        return Err(format!("ui980_install refused: {rc}"));
-    }
-    let _ = UI980_LIB.set(HeldLibrary(lib));
+    ensure_ui980_provider()?;
     HOOKS_INSTALLED.store(1, Ordering::SeqCst);
     Ok(())
 }

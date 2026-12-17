@@ -182,6 +182,7 @@ iced = { version = "0.14.0", default-features = false, features = [
     "thread-pool",
     "linux-theme-detection",
     "wayland",
+    "x11",
     "tokio",
     "image",
     "svg",
@@ -198,7 +199,7 @@ glam = { version = "0.34", optional = true }
 winit = { version = "0.30.13", optional = true }
 libloading = { version = "0.8", optional = true }
 iced_runtime = { version = "0.14" }
-iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland"] }
+iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland", "x11"] }
 arboard = { version = "3" }
 rfd = { version = "0.15" }
 raw-window-handle = { version = "0.6" }
