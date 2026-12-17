@@ -1894,6 +1894,149 @@ impl Window2dSession {
                 clip_rect: None,
             });
         }
+        if self.last_combat_sim.is_some() || self.last_economy_sim.is_some() {
+            let cw = 336.0f32;
+            let ch = 156.0f32;
+            let cx = vw - cw - 16.0;
+            let cy = if self.minimap_cfg.as_ref().is_some_and(|m| m.enabled) {
+                206.0
+            } else {
+                68.0
+            };
+            let has_alert = self
+                .last_combat_sim
+                .as_ref()
+                .is_some_and(|r| !r.alerts.is_empty())
+                || self
+                    .last_economy_sim
+                    .as_ref()
+                    .is_some_and(|r| !r.alerts.is_empty());
+            let border = if has_alert {
+                [1.0, 0.36, 0.34, 0.96]
+            } else {
+                [0.42, 0.92, 0.62, 0.96]
+            };
+            overlay_polys.push(Polygon2d {
+                points: vec![[cx, cy], [cx + cw, cy], [cx + cw, cy + ch], [cx, cy + ch]],
+                fill_color: [0.06, 0.08, 0.14, 0.92],
+                outline_width: 2.0,
+                outline_color: border,
+            });
+            let mut combat_line = None;
+            if let Some(cs) = &self.last_combat_sim {
+                let bx0 = cx + 12.0;
+                let by0 = cy + 32.0;
+                let bw = cw - 24.0;
+                overlay_polys.push(Polygon2d {
+                    points: vec![[bx0, by0], [bx0 + bw, by0], [bx0 + bw, by0 + 14.0], [bx0, by0 + 14.0]],
+                    fill_color: [0.16, 0.20, 0.30, 0.95],
+                    outline_width: 1.0,
+                    outline_color: [0.45, 0.58, 0.78, 0.80],
+                });
+                let fill_w = (bw * cs.win_rate.clamp(0.0, 1.0)).max(2.0);
+                let fill_col = if cs.alerts.is_empty() {
+                    [0.36, 0.88, 0.52, 0.95]
+                } else {
+                    [0.96, 0.34, 0.32, 0.95]
+                };
+                overlay_polys.push(Polygon2d {
+                    points: vec![[bx0, by0], [bx0 + fill_w, by0], [bx0 + fill_w, by0 + 14.0], [bx0, by0 + 14.0]],
+                    fill_color: fill_col,
+                    outline_width: 0.0,
+                    outline_color: [0.0; 4],
+                });
+                combat_line = Some(format!(
+                    "MC {}x Win:{:.0}% TTK:{:.1}s DPS:{:.0}",
+                    cs.trials,
+                    cs.win_rate * 100.0,
+                    cs.avg_ttk_sec,
+                    cs.avg_dps
+                ));
+            }
+            let mut econ_line = None;
+            if let Some(es) = &self.last_economy_sim {
+                let px0 = cx + 12.0;
+                let py0 = cy + 72.0;
+                let pw = cw - 24.0;
+                let ph = 52.0;
+                overlay_polys.push(Polygon2d {
+                    points: vec![[px0, py0], [px0 + pw, py0], [px0 + pw, py0 + ph], [px0, py0 + ph]],
+                    fill_color: [0.09, 0.12, 0.20, 0.95],
+                    outline_width: 1.0,
+                    outline_color: [0.38, 0.52, 0.72, 0.75],
+                });
+                let max_g = es.peak_gold.max(100.0);
+                let n = es.daily_series.len().max(1);
+                let bar_w = (pw - 8.0) / (n as f32);
+                let bar_col = if es.alerts.is_empty() {
+                    [0.42, 0.88, 1.0, 0.92]
+                } else {
+                    [1.0, 0.42, 0.32, 0.94]
+                };
+                for (i, samp) in es.daily_series.iter().enumerate() {
+                    let h = ((samp.gold / max_g) * (ph - 8.0)).clamp(2.0, ph - 8.0);
+                    let x0 = px0 + 4.0 + i as f32 * bar_w;
+                    let x1 = (x0 + (bar_w - 1.5).max(1.5)).min(px0 + pw - 4.0);
+                    let y0 = py0 + ph - 4.0 - h;
+                    let y1 = py0 + ph - 4.0;
+                    overlay_polys.push(Polygon2d {
+                        points: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                        fill_color: bar_col,
+                        outline_width: 0.0,
+                        outline_color: [0.0; 4],
+                    });
+                }
+                econ_line = Some(format!(
+                    "Econ {}d Final:{:.0}g Peak:{:.0}g {}",
+                    es.days,
+                    es.final_gold,
+                    es.peak_gold,
+                    if es.alerts.is_empty() { "BALANCED" } else { "ALERT!" }
+                ));
+            }
+            overlay_texts.push(agp::gameplay2d::UiTextDraw {
+                node_id: "__p13_bal_hdr".into(),
+                bbcode: format!(
+                    "[b][color={}]{}[/color][/b]",
+                    if has_alert { "#FF6B6B" } else { "#66E0A3" },
+                    if has_alert {
+                        "BALANCE SIM · ALERT"
+                    } else {
+                        "BALANCE SIM · BALANCED"
+                    }
+                ),
+                pos: [cx + 12.0, cy + 8.0],
+                max_w: cw - 24.0,
+                line_h: 20.0,
+                align: agp::gameplay2d::TextAlign2d::Left,
+                font_scale: 0.85,
+                clip_rect: None,
+            });
+            if let Some(cl) = combat_line {
+                overlay_texts.push(agp::gameplay2d::UiTextDraw {
+                    node_id: "__p13_bal_mc".into(),
+                    bbcode: cl,
+                    pos: [cx + 12.0, cy + 49.0],
+                    max_w: cw - 24.0,
+                    line_h: 18.0,
+                    align: agp::gameplay2d::TextAlign2d::Left,
+                    font_scale: 0.72,
+                    clip_rect: None,
+                });
+            }
+            if let Some(el) = econ_line {
+                overlay_texts.push(agp::gameplay2d::UiTextDraw {
+                    node_id: "__p13_bal_ec".into(),
+                    bbcode: el,
+                    pos: [cx + 12.0, cy + 128.0],
+                    max_w: cw - 24.0,
+                    line_h: 18.0,
+                    align: agp::gameplay2d::TextAlign2d::Left,
+                    font_scale: 0.72,
+                    clip_rect: None,
+                });
+            }
+        }
         if let Some(err) = &self.last_script_error {
             let bw = (vw - 380.0).clamp(320.0, 720.0);
             let bx = (vw - bw) * 0.5;

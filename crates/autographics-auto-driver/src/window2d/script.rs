@@ -1180,6 +1180,22 @@ impl Window2dSession {
             loot_rolls_count: self.loot_roller.total_rolls,
             loot_pity_triggers: self.loot_roller.pity_triggers,
             loot_dropped_items: self.loot_dropped_items.clone(),
+            balance_curves_evaluated: self.balance_curves_evaluated,
+            combat_sim_trials_run: self.last_combat_sim.as_ref().map_or(0, |r| r.trials),
+            combat_sim_last_win_rate: self.last_combat_sim.as_ref().map_or(0.0, |r| r.win_rate),
+            combat_sim_last_avg_ttk: self.last_combat_sim.as_ref().map_or(0.0, |r| r.avg_ttk_sec),
+            combat_sim_alerts: self
+                .last_combat_sim
+                .as_ref()
+                .map(|r| r.alerts.clone())
+                .unwrap_or_default(),
+            economy_sim_days_run: self.last_economy_sim.as_ref().map_or(0, |r| r.days),
+            economy_sim_final_gold: self.last_economy_sim.as_ref().map_or(0.0, |r| r.final_gold),
+            economy_sim_alerts: self
+                .last_economy_sim
+                .as_ref()
+                .map(|r| r.alerts.clone())
+                .unwrap_or_default(),
         })
     }
 }

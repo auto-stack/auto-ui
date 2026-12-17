@@ -14,21 +14,21 @@ pub(super) use agp::audio::{
 pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
     aabb_overlap, check_warp, combat_box_world_aabb, layout_rich_text, load_verified,
-    parse_bbcode, resolve_damage, save_atomic, step_enemy_combat_ai, AStarGrid2d,
-    ActionCombatController, ActionMoveDef, Afterimage2d, AnimalDef, ArtisanStation,
-    ArtisanWorkshop, BuffTracker2d, CombatBox2d, CombatTimeController, Container,
-    CookingBook, CookingRecipe, CraftRecipe, CraftingBook, DamageRequest, DialogueEffect,
-    DialogueGraph2d, DialogueGraphEffect, DialogueGraphRunner, DialogueSession, DialogueTree,
+    parse_bbcode, resolve_damage, run_combat_monte_carlo, run_economy_sim, save_atomic,
+    step_enemy_combat_ai, AStarGrid2d, ActionCombatController, ActionMoveDef, Afterimage2d,
+    AnimalDef, ArtisanStation, ArtisanWorkshop, BalanceCurve2d, BuffTracker2d, CombatBox2d,
+    CombatSimConfig, CombatSimReport, CombatTimeController, Container, CookingBook, CookingRecipe,
+    CraftRecipe, CraftingBook, DamageRequest, DialogueEffect, DialogueGraph2d, DialogueGraphEffect,
+    DialogueGraphRunner, DialogueSession, DialogueTree, EconomySimConfig, EconomySimReport,
     EnemyAiState, EnemyCombatProfile, EquipSlot, EquipmentItemDef, EquipmentLoadout2d,
     FairCategory, FairDisplaySlot, FestivalBook, FestivalDef, FishingMiniGame, FishingPhase,
     FriendshipBook, I18nTable, ItemAffix, ItemDef, ItemQuality, ItemRegistry, ItemStack,
     LivestockBook, LootRoller2d, LootTable2d, MachineInstance, NavPolygon2d, NavigationLink2D,
-    NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent,
-    QuestDagDef, QuestDagTracker, QuestEntry, QuestLog, RichTextLabelState,
-    RichTextLayoutOutput, RvoCrowd2d, SaveV2Payload, Season, SetBonusDef, SkillEventKind,
-    SkillRuntimeState, SkillTimelineDef, SlashArc2d, StatBlock2d, StatusEffectInstance,
-    StatusEffectKind, Telegraph2d, TelegraphShape, UiSpriteDraw, UiTree2d, WarpPortal, Weather,
-    WorldClock,
+    NavigationMap2d, NavigationObstacle2D, NavigationRegion2d, NpcAgent, QuestDagDef,
+    QuestDagTracker, QuestEntry, QuestLog, RichTextLabelState, RichTextLayoutOutput, RvoCrowd2d,
+    SaveV2Payload, Season, SetBonusDef, SkillEventKind, SkillRuntimeState, SkillTimelineDef,
+    SlashArc2d, StatBlock2d, StatusEffectInstance, StatusEffectKind, Telegraph2d, TelegraphShape,
+    UiSpriteDraw, UiTree2d, WarpPortal, Weather, WorldClock,
 };
 pub(super) use agp::physics2d::{
     project_shadow_scale, BodyId2d, BodyKind2d, BodySpec2d, CharacterBody2d,
@@ -461,6 +461,12 @@ pub struct Window2dSession {
     pub loot_dropped_items: Vec<String>,
     pub skill_projectiles_hit: usize,
     pub quest_dag_waypoints_rendered: usize,
+    pub balance_curves: BTreeMap<String, BalanceCurve2d>,
+    pub combat_sim_presets: BTreeMap<String, CombatSimConfig>,
+    pub economy_sim_presets: BTreeMap<String, EconomySimConfig>,
+    pub balance_curves_evaluated: usize,
+    pub last_combat_sim: Option<CombatSimReport>,
+    pub last_economy_sim: Option<EconomySimReport>,
 }
 
 impl Window2dSession {
@@ -1438,6 +1444,12 @@ impl Window2dSession {
             loot_dropped_items: Vec::new(),
             skill_projectiles_hit: 0,
             quest_dag_waypoints_rendered: 0,
+            balance_curves: doc.balance_curves,
+            combat_sim_presets: doc.combat_sim_presets,
+            economy_sim_presets: doc.economy_sim_presets,
+            balance_curves_evaluated: 0,
+            last_combat_sim: None,
+            last_economy_sim: None,
         };
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {

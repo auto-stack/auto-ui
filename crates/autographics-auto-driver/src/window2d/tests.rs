@@ -4064,3 +4064,126 @@ pub fn on_ui_action(ctx str) str {
     assert_eq!(rep.loot_dropped_items.last().map(String::as_str), Some("star_relic"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn window2d_p13_curves_monte_carlo_combat_and_economy_sim() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_win2d_p13_{stamp}"));
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[80, 140, 180, 255]);
+    }
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cells = Vec::new();
+    for y in 0..6 {
+        for x in 0..10 {
+            cells.push(serde_json::json!({"x": x, "y": y, "tile_id": 1}));
+        }
+    }
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": cells}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("scripts").join("bal.at"),
+        r#"fn main() int { return 0 }
+pub fn on_ui_action(ctx str) str {
+    if ctx.contains("event=ui_action:eval_curve;") {
+        return "curve_eval|yield_curve|15.0|yield_d15"
+    }
+    if ctx.contains("event=ui_action:sim_fair;") {
+        return "sim_combat|fair_duel|1000;sim_economy|healthy_30d|30"
+    }
+    if ctx.contains("event=ui_action:sim_broken;") {
+        return "sim_economy|hyper_30d|30"
+    }
+    return ""
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "p13_bal_test",
+            "tilemap": "map.json",
+            "balance_curves": {
+                "yield_curve": {
+                    "id": "yield_curve", "name": "Yield Growth", "x_min": 1.0, "x_max": 30.0,
+                    "formula": {"kind": "linear", "base": 1.0, "slope": 0.02}
+                }
+            },
+            "combat_sim_presets": {
+                "fair_duel": {
+                    "id": "fair_duel",
+                    "player": {"name": "Hero", "stats": {"max_hp": 160, "attack": 18, "defense": 5, "crit_rate": 0.25, "crit_mult": 1.7, "armor_pen": 0.15, "poise_max": 50.0, "element_res": 0.0}, "base_damage": 14, "attack_interval_sec": 0.85},
+                    "enemy": {"name": "Guard", "stats": {"max_hp": 210, "attack": 17, "defense": 5, "crit_rate": 0.22, "crit_mult": 1.75, "armor_pen": 0.15, "poise_max": 60.0, "element_res": 0.0}, "base_damage": 16, "attack_interval_sec": 0.90},
+                    "trials": 1000, "seed": 42, "target_win_rate_range": [0.40, 0.95], "target_ttk_range": [3.0, 20.0]
+                }
+            },
+            "economy_sim_presets": {
+                "healthy_30d": {
+                    "id": "healthy_30d", "days": 30, "starting_gold": 500.0,
+                    "flows": [
+                        {"id": "crops", "label": "Crops", "is_inflow": true, "daily_base": 160.0, "daily_linear_growth": 4.0, "curve_id": "yield_curve"},
+                        {"id": "upkeep", "label": "Upkeep", "is_inflow": false, "daily_base": 165.0, "daily_linear_growth": 4.5}
+                    ],
+                    "inflation_peak_multiplier": 10.0, "deflation_floor_gold": 10.0, "min_sink_ratio": 0.45
+                },
+                "hyper_30d": {
+                    "id": "hyper_30d", "days": 30, "starting_gold": 500.0,
+                    "flows": [{"id": "faucet", "label": "Faucet", "is_inflow": true, "daily_base": 900.0, "daily_linear_growth": 40.0}],
+                    "inflation_peak_multiplier": 6.0, "deflation_floor_gold": 0.0, "min_sink_ratio": 0.30
+                }
+            },
+            "player": {"spawn": [3.0, 3.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "auto_scripts": {"node_scripts": [{"node_name": "Bal", "script": "scripts/bal.at", "on_ui_action": "on_ui_action"}]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::DispatchUiAction { action: "eval_curve".into() },
+                Game2dAction::DispatchUiAction { action: "sim_fair".into() },
+                Game2dAction::Capture { label: "p13_healthy".into() },
+                Game2dAction::DispatchUiAction { action: "sim_broken".into() },
+                Game2dAction::Capture { label: "p13_alert".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert_eq!(rep.balance_curves_evaluated, 1);
+    assert_eq!(rep.script_kv.get("yield_d15").map(String::as_str), Some("1.30"));
+    assert_eq!(rep.combat_sim_trials_run, 1000);
+    assert!(rep.combat_sim_last_win_rate >= 0.40 && rep.combat_sim_last_win_rate <= 0.95);
+    assert_eq!(rep.economy_sim_days_run, 30);
+    assert!(rep.economy_sim_alerts.iter().any(|a| a.contains("INFLATION_ALERT")));
+    let _ = fs::remove_dir_all(&dir);
+}

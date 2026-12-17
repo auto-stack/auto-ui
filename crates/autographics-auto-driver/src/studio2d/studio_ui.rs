@@ -86,6 +86,9 @@ pub enum StudioUiMsg {
     AddQuestDag,
     AddSkillTimeline,
     GeneratePbr2dPack,
+    RunSim1k,
+    RunEcon30d,
+    SyncCsvJson,
 }
 
 /// Declarative Studio 4.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -157,6 +160,13 @@ pub struct Studio2dUi {
     pub quest_dag_count: usize,
     pub skill_timeline_count: usize,
     pub pbr2d_generated_count: usize,
+    pub balance_curve_count: usize,
+    pub balance_table_rows: usize,
+    pub balance_schema_errors: usize,
+    pub combat_sim_win_rate: f32,
+    pub combat_sim_avg_ttk: f32,
+    pub economy_sim_final_gold: f32,
+    pub economy_sim_alerts: usize,
 }
 
 impl Default for Studio2dUi {
@@ -234,6 +244,13 @@ impl Default for Studio2dUi {
             quest_dag_count: 0,
             skill_timeline_count: 0,
             pbr2d_generated_count: 0,
+            balance_curve_count: 0,
+            balance_table_rows: 0,
+            balance_schema_errors: 0,
+            combat_sim_win_rate: 0.0,
+            combat_sim_avg_ttk: 0.0,
+            economy_sim_final_gold: 0.0,
+            economy_sim_alerts: 0,
         }
     }
 }
@@ -248,7 +265,7 @@ impl SurfaceUi for Studio2dUi {
         let ok_col = Color::from_rgb(0.45, 0.90, 0.65);
 
         let top_row1 = row![
-            text(format!("AGE Studio 7.0 · {}", self.project_title))
+            text(format!("AGE Studio 7.5 · {}", self.project_title))
                 .size(13)
                 .color(accent),
             button(text("TileSet").size(11)).on_press(StudioUiMsg::SelectTab(StudioUiTab::TileSet)),
@@ -353,6 +370,44 @@ impl SurfaceUi for Studio2dUi {
                 );
             }
         }
+        left_items.push(text("BALANCE & SIM 7.5").size(12).color(accent).into());
+        left_items.push(
+            text(format!(
+                "Crv:{} Rows:{} Err:{}",
+                self.balance_curve_count, self.balance_table_rows, self.balance_schema_errors
+            ))
+            .size(10)
+            .color(if self.balance_schema_errors == 0 { ok_col } else { accent })
+            .into(),
+        );
+        left_items.push(
+            text(format!(
+                "Win:{:.0}% TTK:{:.1}s",
+                self.combat_sim_win_rate * 100.0,
+                self.combat_sim_avg_ttk
+            ))
+            .size(10)
+            .color(fg)
+            .into(),
+        );
+        left_items.push(
+            text(format!(
+                "Econ:{:.0}g Alrt:{}",
+                self.economy_sim_final_gold, self.economy_sim_alerts
+            ))
+            .size(10)
+            .color(if self.economy_sim_alerts == 0 { muted } else { accent })
+            .into(),
+        );
+        left_items.push(
+            row![
+                button(text("Sim1k").size(10)).on_press(StudioUiMsg::RunSim1k),
+                button(text("Econ30d").size(10)).on_press(StudioUiMsg::RunEcon30d),
+                button(text("CSV<>JSON").size(10)).on_press(StudioUiMsg::SyncCsvJson),
+            ]
+            .spacing(3)
+            .into(),
+        );
         if self.tab == StudioUiTab::UiLayout {
             left_items.push(text("UI TREE 2.0").size(12).color(accent).into());
             for uid in self.ui_node_ids.iter().take(6) {

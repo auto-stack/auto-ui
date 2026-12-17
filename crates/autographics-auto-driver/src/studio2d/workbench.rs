@@ -866,6 +866,78 @@ impl Studio2dWorkbench {
             }
         }
 
+        // Phase 13 Studio 7.5: Growth Curve & 30-Day Economy Polyline Chart in bottom-right viewport
+        if !session.balance_curves.is_empty() || session.last_economy_sim.is_some() {
+            let cw = cam_rect[2] * 0.30;
+            let ch = cam_rect[3] * 0.28;
+            let x0 = cam_rect[0] + cam_rect[2] - cw - 0.35;
+            let y0 = cam_rect[1] + cam_rect[3] - ch - 0.35;
+            polys.push(Polygon2d {
+                points: vec![[x0, y0], [x0 + cw, y0], [x0 + cw, y0 + ch], [x0, y0 + ch]],
+                fill_color: [0.06, 0.09, 0.16, 0.86],
+                outline_color: [0.42, 0.88, 1.0, 0.92],
+                outline_width: 0.04,
+            });
+            if let Some(curve) = session.balance_curves.values().next() {
+                let pts = curve.sample_series(16);
+                let ymin = pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                let ymax = pts.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+                let yspan = (ymax - ymin).max(1e-3);
+                let xmin = pts.first().map(|p| p[0]).unwrap_or(0.0);
+                let xmax = pts.last().map(|p| p[0]).unwrap_or(1.0);
+                let xspan = (xmax - xmin).max(1e-3);
+                let mapped: Vec<[f32; 2]> = pts
+                    .into_iter()
+                    .map(|[x, y]| {
+                        let u = (x - xmin) / xspan;
+                        let v = (y - ymin) / yspan;
+                        [
+                            x0 + 0.18 + u * (cw - 0.36),
+                            y0 + ch - 0.18 - v * (ch - 0.36),
+                        ]
+                    })
+                    .collect();
+                lines.push(Line2d {
+                    points: mapped,
+                    width: 0.055,
+                    color_start: [0.38, 0.92, 1.0, 0.98],
+                    color_end: [0.38, 0.92, 1.0, 0.98],
+                    closed: false,
+                });
+            }
+            if let Some(es) = &session.last_economy_sim {
+                let max_g = es.peak_gold.max(100.0);
+                let n = es.daily_series.len().max(2) - 1;
+                let col = if es.alerts.is_empty() {
+                    [1.0, 0.84, 0.26, 0.98]
+                } else {
+                    [1.0, 0.34, 0.32, 0.98]
+                };
+                let mapped: Vec<[f32; 2]> = es
+                    .daily_series
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let u = i as f32 / n as f32;
+                        let v = (s.gold / max_g).clamp(0.0, 1.0);
+                        [
+                            x0 + 0.18 + u * (cw - 0.36),
+                            y0 + ch - 0.18 - v * (ch - 0.36),
+                        ]
+                    })
+                    .collect();
+                if mapped.len() >= 2 {
+                    lines.push(Line2d {
+                        points: mapped,
+                        width: 0.055,
+                        color_start: col,
+                        color_end: col,
+                        closed: false,
+                    });
+                }
+            }
+        }
+
         if let Some(vp) = &self.vector_pipeline {
             let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
             vp.render(gpu, canvas_view, cam_rect, &lines, &polys, &[]);
