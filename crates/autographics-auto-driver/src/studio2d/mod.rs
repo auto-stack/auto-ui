@@ -1406,4 +1406,196 @@ pub fn on_ready(ctx str) str {
         assert!(!rep.workbench_captures.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn studio2d_75_balance_curves_csv_json_sync_and_monte_carlo_sim() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio2d_75_{stamp}"));
+        fs::create_dir_all(dir.join("data")).unwrap();
+        let (_, _) = write_test_atlas(&dir);
+        fs::write(
+            dir.join("data").join("items.csv"),
+            "id,tier,sell_price\nsword_1,2,125.5\nshield_1,1,45.0\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "main", "path": "studio_atlas.png", "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "main", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 2, "y": 2, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "studio75_bal",
+                "tilemap": "map.json",
+                "player": {"spawn": [2.5, 2.5], "atlas": "main", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let schema = agp::gameplay2d::BalanceTableSchema {
+            primary_key: Some("id".into()),
+            columns: vec![
+                agp::gameplay2d::BalanceColumnSchema {
+                    name: "id".into(),
+                    field_type: agp::gameplay2d::BalanceFieldType::Str,
+                    required: true,
+                    min: None,
+                    max: None,
+                    allowed_values: Vec::new(),
+                },
+                agp::gameplay2d::BalanceColumnSchema {
+                    name: "tier".into(),
+                    field_type: agp::gameplay2d::BalanceFieldType::Int,
+                    required: true,
+                    min: Some(1.0),
+                    max: Some(5.0),
+                    allowed_values: Vec::new(),
+                },
+                agp::gameplay2d::BalanceColumnSchema {
+                    name: "sell_price".into(),
+                    field_type: agp::gameplay2d::BalanceFieldType::Float,
+                    required: true,
+                    min: Some(1.0),
+                    max: Some(9999.0),
+                    allowed_values: Vec::new(),
+                },
+            ],
+        };
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut sess = Studio2dSession::new(&dir).unwrap();
+        let rep = sess
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::SetBalanceCurve {
+                        curve: agp::gameplay2d::BalanceCurve2d {
+                            id: "xp_growth".into(),
+                            name: "XP".into(),
+                            x_min: 1.0,
+                            x_max: 20.0,
+                            formula: agp::gameplay2d::CurveFormula::Power {
+                                base: 50.0,
+                                coeff: 10.0,
+                                exponent: 1.4,
+                            },
+                            monotonic_non_decreasing: true,
+                        },
+                    },
+                    Studio2dAction::SyncBalanceCsvJson {
+                        table_id: "items".into(),
+                        csv_rel_path: "data/items.csv".into(),
+                        json_rel_path: "data/items.json".into(),
+                        schema: schema.clone(),
+                        direction: "csv_to_json".into(),
+                    },
+                    Studio2dAction::SyncBalanceCsvJson {
+                        table_id: "items".into(),
+                        csv_rel_path: "data/items_roundtrip.csv".into(),
+                        json_rel_path: "data/items.json".into(),
+                        schema,
+                        direction: "json_to_csv".into(),
+                    },
+                    Studio2dAction::RunCombatMonteCarlo {
+                        config: agp::gameplay2d::CombatSimConfig {
+                            id: "mc_duel".into(),
+                            player: agp::gameplay2d::CombatSimActor {
+                                name: "Hero".into(),
+                                stats: agp::gameplay2d::StatBlock2d {
+                                    max_hp: 160,
+                                    attack: 18,
+                                    defense: 5,
+                                    crit_rate: 0.25,
+                                    crit_mult: 1.7,
+                                    armor_pen: 0.15,
+                                    poise_max: 50.0,
+                                    element_res: 0.0,
+                                },
+                                base_damage: 14,
+                                attack_interval_sec: 0.85,
+                                posture_damage: 18.0,
+                            },
+                            enemy: agp::gameplay2d::CombatSimActor {
+                                name: "Guard".into(),
+                                stats: agp::gameplay2d::StatBlock2d {
+                                    max_hp: 210,
+                                    attack: 17,
+                                    defense: 5,
+                                    crit_rate: 0.22,
+                                    crit_mult: 1.75,
+                                    armor_pen: 0.15,
+                                    poise_max: 60.0,
+                                    element_res: 0.0,
+                                },
+                                base_damage: 16,
+                                attack_interval_sec: 0.90,
+                                posture_damage: 16.0,
+                            },
+                            trials: 1000,
+                            seed: 42,
+                            max_duration_sec: 60.0,
+                            target_win_rate_range: [0.40, 0.95],
+                            target_ttk_range: [3.0, 20.0],
+                        },
+                        save_report_rel: Some("reports/combat_1k.json".into()),
+                    },
+                    Studio2dAction::RunEconomySim {
+                        config: agp::gameplay2d::EconomySimConfig {
+                            id: "econ_30".into(),
+                            days: 30,
+                            starting_gold: 500.0,
+                            flows: vec![agp::gameplay2d::EconomySourceSink {
+                                id: "crops".into(),
+                                label: "Crops".into(),
+                                is_inflow: true,
+                                daily_base: 140.0,
+                                daily_linear_growth: 2.0,
+                                curve_id: None,
+                            }],
+                            inflation_peak_multiplier: 12.0,
+                            deflation_floor_gold: 0.0,
+                            min_sink_ratio: 0.0,
+                        },
+                        save_report_rel: Some("reports/econ_30.json".into()),
+                    },
+                    Studio2dAction::CaptureWorkbench {
+                        label: "studio75_bal".into(),
+                        width: 1280,
+                        height: 720,
+                    },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+        assert_eq!(rep.balance_curve_count, 1);
+        assert_eq!(rep.balance_table_rows, 2);
+        assert!(rep.balance_schema_errors.is_empty());
+        assert_eq!(rep.combat_sim_trials, 1000);
+        assert_eq!(rep.economy_sim_days, 30);
+        assert!(dir.join("data/items.json").is_file());
+        assert!(dir.join("data/items_roundtrip.csv").is_file());
+        assert!(dir.join("reports/combat_1k.json").is_file());
+        assert!(dir.join("reports/econ_30.json").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -656,6 +656,12 @@ pub struct Game2dProjectDoc {
     pub loot_tables: Vec<LootTable2d>,
     #[serde(default)]
     pub affix_pool: Vec<ItemAffix>,
+    #[serde(default)]
+    pub balance_curves: BTreeMap<String, BalanceCurve2d>,
+    #[serde(default)]
+    pub combat_sim_presets: BTreeMap<String, CombatSimConfig>,
+    #[serde(default)]
+    pub economy_sim_presets: BTreeMap<String, EconomySimConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1368,4 +1374,20 @@ pub struct Game2dReport {
     pub loot_pity_triggers: usize,
     #[serde(default)]
     pub loot_dropped_items: Vec<String>,
+    #[serde(default)]
+    pub balance_curves_evaluated: usize,
+    #[serde(default)]
+    pub combat_sim_trials_run: u32,
+    #[serde(default)]
+    pub combat_sim_last_win_rate: f32,
+    #[serde(default)]
+    pub combat_sim_last_avg_ttk: f32,
+    #[serde(default)]
+    pub combat_sim_alerts: Vec<String>,
+    #[serde(default)]
+    pub economy_sim_days_run: u32,
+    #[serde(default)]
+    pub economy_sim_final_gold: f32,
+    #[serde(default)]
+    pub economy_sim_alerts: Vec<String>,
 }

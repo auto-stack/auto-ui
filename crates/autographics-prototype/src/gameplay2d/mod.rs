@@ -3,6 +3,7 @@
 //! and AutoUI/Iced HUD components.
 
 pub mod astar;
+pub mod balance_sim;
 pub mod combat2d;
 pub mod cooking_buffs;
 pub mod festival;
@@ -17,6 +18,11 @@ pub mod ui_menu;
 pub mod world_sim;
 
 pub use astar::AStarGrid2d;
+pub use balance_sim::{
+    run_combat_monte_carlo, run_economy_sim, BalanceColumnSchema, BalanceCurve2d, BalanceFieldType,
+    BalanceTable2d, BalanceTableSchema, CombatSimActor, CombatSimConfig, CombatSimReport,
+    CurveFormula, EconomyDaySample, EconomySimConfig, EconomySimReport, EconomySourceSink,
+};
 pub use combat2d::{
     aabb_overlap, combat_box_world_aabb, step_enemy_combat_ai, ActionCombatController,
     ActionMoveDef, Afterimage2d, CombatBox2d, CombatBoxKind, CombatTimeController, DamageRequest,

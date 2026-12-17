@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use agp::assets::{decode_png_bytes, encode_png_rgba, DirAssetSource, ImageData};
 use agp::gameplay2d::{
-    AiDialogueAssistant, AnchorPreset, CombatBox2d, CombatBoxKind, ControlKind2d, ControlNode2d,
-    DialogueGraph2d, DialogueGraphNode, PortraitEmotion, QuestDagDef, QuestStageDef,
+    run_combat_monte_carlo, run_economy_sim, AiDialogueAssistant, AnchorPreset, BalanceCurve2d,
+    BalanceTable2d, BalanceTableSchema, CombatBox2d, CombatBoxKind, CombatSimConfig,
+    CombatSimReport, ControlKind2d, ControlNode2d, DialogueGraph2d, DialogueGraphNode,
+    EconomySimConfig, EconomySimReport, PortraitEmotion, QuestDagDef, QuestStageDef,
     SkillTimelineDef, TextAlign2d, UiTheme2d, UiTree2d, WarpPortal,
 };
 use agp::host::iced_surface::IcedSurface;
@@ -519,6 +521,26 @@ pub enum Studio2dAction {
         #[serde(default)]
         out_prefix: Option<String>,
     },
+    SetBalanceCurve {
+        curve: BalanceCurve2d,
+    },
+    SyncBalanceCsvJson {
+        table_id: String,
+        csv_rel_path: String,
+        json_rel_path: String,
+        schema: BalanceTableSchema,
+        direction: String,
+    },
+    RunCombatMonteCarlo {
+        config: CombatSimConfig,
+        #[serde(default)]
+        save_report_rel: Option<String>,
+    },
+    RunEconomySim {
+        config: EconomySimConfig,
+        #[serde(default)]
+        save_report_rel: Option<String>,
+    },
 }
 
 fn default_one_f32() -> f32 {
@@ -699,6 +721,26 @@ pub struct Studio2dReport {
     pub skill_timeline_count: usize,
     #[serde(default)]
     pub pbr2d_generated_files: Vec<String>,
+    #[serde(default)]
+    pub balance_curve_count: usize,
+    #[serde(default)]
+    pub balance_table_rows: usize,
+    #[serde(default)]
+    pub balance_schema_errors: Vec<String>,
+    #[serde(default)]
+    pub combat_sim_trials: u32,
+    #[serde(default)]
+    pub combat_sim_win_rate: f32,
+    #[serde(default)]
+    pub combat_sim_avg_ttk: f32,
+    #[serde(default)]
+    pub combat_sim_alerts: Vec<String>,
+    #[serde(default)]
+    pub economy_sim_days: u32,
+    #[serde(default)]
+    pub economy_sim_final_gold: f32,
+    #[serde(default)]
+    pub economy_sim_alerts: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -741,6 +783,13 @@ pub struct Studio2dSession {
     pub quest_dags: BTreeMap<String, QuestDagDef>,
     pub skill_timelines: BTreeMap<String, SkillTimelineDef>,
     pub pbr2d_generated_files: Vec<String>,
+    pub balance_curves: BTreeMap<String, BalanceCurve2d>,
+    pub combat_sim_presets: BTreeMap<String, CombatSimConfig>,
+    pub economy_sim_presets: BTreeMap<String, EconomySimConfig>,
+    pub balance_table_rows: usize,
+    pub balance_schema_errors: Vec<String>,
+    pub last_combat_sim: Option<CombatSimReport>,
+    pub last_economy_sim: Option<EconomySimReport>,
 }
 
 impl Studio2dSession {
@@ -801,6 +850,13 @@ impl Studio2dSession {
             quest_dags: BTreeMap::new(),
             skill_timelines: BTreeMap::new(),
             pbr2d_generated_files: Vec::new(),
+            balance_curves: BTreeMap::new(),
+            combat_sim_presets: BTreeMap::new(),
+            economy_sim_presets: BTreeMap::new(),
+            balance_table_rows: 0,
+            balance_schema_errors: Vec::new(),
+            last_combat_sim: None,
+            last_economy_sim: None,
         })
     }
 
@@ -930,6 +986,17 @@ impl Studio2dSession {
         self.ui.quest_dag_count = self.quest_dags.len();
         self.ui.skill_timeline_count = self.skill_timelines.len();
         self.ui.pbr2d_generated_count = self.pbr2d_generated_files.len();
+        self.ui.balance_curve_count = self.balance_curves.len();
+        self.ui.balance_table_rows = self.balance_table_rows;
+        self.ui.balance_schema_errors = self.balance_schema_errors.len();
+        if let Some(cs) = &self.last_combat_sim {
+            self.ui.combat_sim_win_rate = cs.win_rate;
+            self.ui.combat_sim_avg_ttk = cs.avg_ttk_sec;
+        }
+        if let Some(es) = &self.last_economy_sim {
+            self.ui.economy_sim_final_gold = es.final_gold;
+            self.ui.economy_sim_alerts = es.alerts.len();
+        }
         if let Some(t) = self.ts_editor.tileset.tile(self.ui.selected_tile_id) {
             self.ui.selected_solid = t.solid;
             self.ui.bump_locked = t.bump_locked;
@@ -971,6 +1038,9 @@ impl Studio2dSession {
             .iter()
             .map(|s| (s.id.clone(), s.clone()))
             .collect();
+        self.balance_curves = doc.balance_curves.clone();
+        self.combat_sim_presets = doc.combat_sim_presets.clone();
+        self.economy_sim_presets = doc.economy_sim_presets.clone();
         self.recompute_dialogue_issues();
         let proj = map.projection().clone();
         let mut me = TileMapEditor::new(proj, ts.clone())?;
@@ -1482,6 +1552,23 @@ impl Studio2dSession {
                     let files = self.generate_and_save_pbr2d_pack(&aid, 1.4, 0.72, None)?;
                     self.ui.status_line = format!("Generated {} PBR2D maps", files.len());
                 }
+            }
+            StudioUiMsg::RunSim1k => {
+                if let Some(cfg) = self.combat_sim_presets.values().next().cloned() {
+                    let rep = run_combat_monte_carlo(&cfg);
+                    self.ui.status_line = format!("Sim {}x win={:.0}%", rep.trials, rep.win_rate * 100.0);
+                    self.last_combat_sim = Some(rep);
+                }
+            }
+            StudioUiMsg::RunEcon30d => {
+                if let Some(cfg) = self.economy_sim_presets.values().next().cloned() {
+                    let rep = run_economy_sim(&cfg, &self.balance_curves);
+                    self.ui.status_line = format!("Econ {}d final={:.0}g", rep.days, rep.final_gold);
+                    self.last_economy_sim = Some(rep);
+                }
+            }
+            StudioUiMsg::SyncCsvJson => {
+                self.ui.status_line = "Use SyncBalanceCsvJson action for typed CSV<>JSON".into();
             }
             _ => {}
         }
@@ -3059,6 +3146,101 @@ impl Studio2dSession {
                     )?;
                     saved_files.extend(files);
                 }
+                Studio2dAction::SetBalanceCurve { curve } => {
+                    self.balance_schema_errors = curve.validate();
+                    self.balance_curves.insert(curve.id.clone(), curve.clone());
+                }
+                Studio2dAction::SyncBalanceCsvJson {
+                    table_id,
+                    csv_rel_path,
+                    json_rel_path,
+                    schema,
+                    direction,
+                } => {
+                    let csv_path = resolve_safe_relative(&self.work_dir, csv_rel_path)?;
+                    let json_path = resolve_safe_relative(&self.work_dir, json_rel_path)?;
+                    match direction.trim().to_ascii_lowercase().as_str() {
+                        "csv_to_json" => {
+                            let raw = fs::read_to_string(&csv_path)
+                                .map_err(|e| format!("read csv {}: {e}", csv_path.display()))?;
+                            let tbl = BalanceTable2d::from_csv(table_id, &raw)?;
+                            self.balance_schema_errors = tbl.validate(schema);
+                            self.balance_table_rows = tbl.rows.len();
+                            if self.balance_schema_errors.is_empty() {
+                                if let Some(parent) = json_path.parent() {
+                                    fs::create_dir_all(parent).map_err(|e| format!("json mkdir: {e}"))?;
+                                }
+                                let recs = tbl.to_json_records(schema);
+                                let bytes = serde_json::to_vec_pretty(&recs)
+                                    .map_err(|e| format!("balance json: {e}"))?;
+                                fs::write(&json_path, bytes)
+                                    .map_err(|e| format!("write json {}: {e}", json_path.display()))?;
+                                saved_files.push(json_rel_path.clone());
+                            }
+                        }
+                        "json_to_csv" => {
+                            let raw = fs::read_to_string(&json_path)
+                                .map_err(|e| format!("read json {}: {e}", json_path.display()))?;
+                            let recs: Vec<serde_json::Value> = serde_json::from_str(&raw)
+                                .map_err(|e| format!("parse balance json: {e}"))?;
+                            let headers: Vec<String> = if !schema.columns.is_empty() {
+                                schema.columns.iter().map(|c| c.name.clone()).collect()
+                            } else if let Some(obj) = recs.first().and_then(|v| v.as_object()) {
+                                obj.keys().cloned().collect()
+                            } else {
+                                return Err("json_to_csv needs non-empty schema or records".into());
+                            };
+                            let tbl = BalanceTable2d::from_json_records(table_id, &recs, headers)?;
+                            self.balance_schema_errors = tbl.validate(schema);
+                            self.balance_table_rows = tbl.rows.len();
+                            if self.balance_schema_errors.is_empty() {
+                                if let Some(parent) = csv_path.parent() {
+                                    fs::create_dir_all(parent).map_err(|e| format!("csv mkdir: {e}"))?;
+                                }
+                                fs::write(&csv_path, tbl.to_csv())
+                                    .map_err(|e| format!("write csv {}: {e}", csv_path.display()))?;
+                                saved_files.push(csv_rel_path.clone());
+                            }
+                        }
+                        other => return Err(format!("unknown sync direction '{other}'")),
+                    }
+                }
+                Studio2dAction::RunCombatMonteCarlo {
+                    config,
+                    save_report_rel,
+                } => {
+                    let rep = run_combat_monte_carlo(config);
+                    if let Some(rel) = save_report_rel {
+                        let target = resolve_safe_relative(&self.work_dir, rel)?;
+                        if let Some(parent) = target.parent() {
+                            fs::create_dir_all(parent).map_err(|e| format!("sim mkdir: {e}"))?;
+                        }
+                        let bytes = serde_json::to_vec_pretty(&rep)
+                            .map_err(|e| format!("sim json: {e}"))?;
+                        fs::write(&target, bytes).map_err(|e| format!("sim write: {e}"))?;
+                        saved_files.push(rel.clone());
+                    }
+                    self.combat_sim_presets.insert(config.id.clone(), config.clone());
+                    self.last_combat_sim = Some(rep);
+                }
+                Studio2dAction::RunEconomySim {
+                    config,
+                    save_report_rel,
+                } => {
+                    let rep = run_economy_sim(config, &self.balance_curves);
+                    if let Some(rel) = save_report_rel {
+                        let target = resolve_safe_relative(&self.work_dir, rel)?;
+                        if let Some(parent) = target.parent() {
+                            fs::create_dir_all(parent).map_err(|e| format!("econ mkdir: {e}"))?;
+                        }
+                        let bytes = serde_json::to_vec_pretty(&rep)
+                            .map_err(|e| format!("econ json: {e}"))?;
+                        fs::write(&target, bytes).map_err(|e| format!("econ write: {e}"))?;
+                        saved_files.push(rel.clone());
+                    }
+                    self.economy_sim_presets.insert(config.id.clone(), config.clone());
+                    self.last_economy_sim = Some(rep);
+                }
             }
         }
 
@@ -3137,6 +3319,24 @@ impl Studio2dSession {
             quest_dag_count: self.quest_dags.len(),
             skill_timeline_count: self.skill_timelines.len(),
             pbr2d_generated_files: self.pbr2d_generated_files.clone(),
+            balance_curve_count: self.balance_curves.len(),
+            balance_table_rows: self.balance_table_rows,
+            balance_schema_errors: self.balance_schema_errors.clone(),
+            combat_sim_trials: self.last_combat_sim.as_ref().map_or(0, |r| r.trials),
+            combat_sim_win_rate: self.last_combat_sim.as_ref().map_or(0.0, |r| r.win_rate),
+            combat_sim_avg_ttk: self.last_combat_sim.as_ref().map_or(0.0, |r| r.avg_ttk_sec),
+            combat_sim_alerts: self
+                .last_combat_sim
+                .as_ref()
+                .map(|r| r.alerts.clone())
+                .unwrap_or_default(),
+            economy_sim_days: self.last_economy_sim.as_ref().map_or(0, |r| r.days),
+            economy_sim_final_gold: self.last_economy_sim.as_ref().map_or(0.0, |r| r.final_gold),
+            economy_sim_alerts: self
+                .last_economy_sim
+                .as_ref()
+                .map(|r| r.alerts.clone())
+                .unwrap_or_default(),
         })
     }
 }

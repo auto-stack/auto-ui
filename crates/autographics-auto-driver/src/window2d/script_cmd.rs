@@ -183,6 +183,9 @@ pub enum HostScriptCmd {
     EquipItem { item_id: String },
     UnequipSlot { slot: EquipSlot },
     LootRoll { table_id: String, seed: u64 },
+    CurveEval { curve_id: String, x: f32, kv_key: String },
+    SimCombat { preset_id: String, trials: u32 },
+    SimEconomy { preset_id: String, days: u32 },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -1448,6 +1451,37 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                         cmds.push(HostScriptCmd::LootRoll {
                             table_id: table_id.trim().to_string(),
                             seed: s,
+                        });
+                    }
+                }
+            }
+            ["curve_eval", curve_id, x, kv_key] => {
+                if let Ok(xv) = x.trim().parse::<f32>() {
+                    if !curve_id.trim().is_empty() && !kv_key.trim().is_empty() && xv.is_finite() {
+                        cmds.push(HostScriptCmd::CurveEval {
+                            curve_id: curve_id.trim().to_string(),
+                            x: xv,
+                            kv_key: kv_key.trim().to_string(),
+                        });
+                    }
+                }
+            }
+            ["sim_combat", preset_id, trials] => {
+                if let Ok(tr) = trials.trim().parse::<u32>() {
+                    if !preset_id.trim().is_empty() {
+                        cmds.push(HostScriptCmd::SimCombat {
+                            preset_id: preset_id.trim().to_string(),
+                            trials: tr,
+                        });
+                    }
+                }
+            }
+            ["sim_economy", preset_id, days] => {
+                if let Ok(d) = days.trim().parse::<u32>() {
+                    if !preset_id.trim().is_empty() {
+                        cmds.push(HostScriptCmd::SimEconomy {
+                            preset_id: preset_id.trim().to_string(),
+                            days: d,
                         });
                     }
                 }
@@ -3059,6 +3093,53 @@ impl Window2dSession {
                                 );
                             }
                         }
+                    }
+                }
+                HostScriptCmd::CurveEval { curve_id, x, kv_key } => {
+                    if let Some(curve) = self.balance_curves.get(curve_id) {
+                        let y = curve.evaluate(*x);
+                        self.script_kv.insert(kv_key.clone(), format!("{y:.2}"));
+                        self.balance_curves_evaluated += 1;
+                    }
+                }
+                HostScriptCmd::SimCombat { preset_id, trials } => {
+                    if let Some(mut cfg) = self.combat_sim_presets.get(preset_id).cloned() {
+                        if *trials > 0 {
+                            cfg.trials = *trials;
+                        }
+                        let rep = run_combat_monte_carlo(&cfg);
+                        let badge = if rep.alerts.is_empty() {
+                            format!("MC {}x: {:.0}% WIN", rep.trials, rep.win_rate * 100.0)
+                        } else {
+                            format!("MC ALERT: {:.0}% WIN", rep.win_rate * 100.0)
+                        };
+                        let col = if rep.alerts.is_empty() {
+                            [0.45, 0.95, 0.62, 1.0]
+                        } else {
+                            [1.0, 0.36, 0.34, 1.0]
+                        };
+                        self.last_combat_sim = Some(rep);
+                        self.spawn_floating_text(badge, col);
+                    }
+                }
+                HostScriptCmd::SimEconomy { preset_id, days } => {
+                    if let Some(mut cfg) = self.economy_sim_presets.get(preset_id).cloned() {
+                        if *days > 0 {
+                            cfg.days = *days;
+                        }
+                        let rep = run_economy_sim(&cfg, &self.balance_curves);
+                        let badge = if rep.alerts.is_empty() {
+                            format!("Econ {}d: {:.0}g OK", rep.days, rep.final_gold)
+                        } else {
+                            format!("ECON ALERT: {:.0}g", rep.final_gold)
+                        };
+                        let col = if rep.alerts.is_empty() {
+                            [0.45, 0.92, 1.0, 1.0]
+                        } else {
+                            [1.0, 0.36, 0.34, 1.0]
+                        };
+                        self.last_economy_sim = Some(rep);
+                        self.spawn_floating_text(badge, col);
                     }
                 }
             }
