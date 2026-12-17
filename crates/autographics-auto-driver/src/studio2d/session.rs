@@ -43,13 +43,20 @@ use super::debug_profiler::{
     ProfileFrameSample,
 };
 use super::packager::{ExportManifest, ExportPlatform, PckPackager};
+use super::node_graph::{
+    GraphNode2d, GraphPort, NodeGraph2d, NodeGraphDomain, PortDataType, PortDirection,
+};
 use super::scene_editor::{Gizmo2dMode, InspectorPropPatch, SceneEditor2d};
 use super::sprite_editor::{SpriteAnimEditor, SpriteSheetDoc};
-use super::studio_ui::{Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab};
+use super::studio_ui::{
+    parse_hex_rgba, rgba_to_hex, Studio2dUi, StudioToolMode, StudioUiMsg, StudioUiTab,
+    StudioViewMode, TimelineTrackUiRow,
+};
 use super::tilemap_editor::TileMapEditor;
 use super::tileset_editor::TileSetEditor;
 use super::viewport_editors::{
-    EditablePath2d, EditablePolygon2d, LiveDebuggerState, PolygonLayerKind, TimelineEditor2d,
+    EditablePath2d, EditablePolygon2d, KeyframeEasing, LiveDebuggerState, PolygonLayerKind,
+    TimelineEditor2d,
 };
 use super::workbench::Studio2dWorkbench;
 
@@ -541,6 +548,93 @@ pub enum Studio2dAction {
         #[serde(default)]
         save_report_rel: Option<String>,
     },
+    // Phase 14 Studio 8.0 Interactive Inspector, NodeGraph & Timeline 2.0
+    SetViewMode {
+        mode: StudioViewMode,
+    },
+    SetDockSizes {
+        #[serde(default)]
+        left_w: Option<u32>,
+        #[serde(default)]
+        right_w: Option<u32>,
+        #[serde(default)]
+        bottom_h: Option<u32>,
+    },
+    SetInspectorFilter {
+        filter: String,
+    },
+    InspectorEditNode {
+        #[serde(default)]
+        visible: Option<bool>,
+        #[serde(default)]
+        position: Option<[f32; 2]>,
+        #[serde(default)]
+        scale: Option<[f32; 2]>,
+        #[serde(default)]
+        z_index: Option<i32>,
+        #[serde(default)]
+        modulate: Option<[f32; 4]>,
+        #[serde(default)]
+        color_hex: Option<String>,
+    },
+    TimelineAddKeyframeEased {
+        target: String,
+        prop: String,
+        time: f32,
+        value: f32,
+        #[serde(default)]
+        easing: KeyframeEasing,
+    },
+    TimelineMoveKeyframe {
+        track_idx: usize,
+        key_idx: usize,
+        time: f32,
+        value: f32,
+    },
+    TimelineSetEasing {
+        track_idx: usize,
+        key_idx: usize,
+        easing: KeyframeEasing,
+    },
+    TimelineApplyPlayhead,
+    SaveTimelineAnim {
+        rel_path: String,
+    },
+    OpenNodeGraph {
+        domain: NodeGraphDomain,
+        #[serde(default)]
+        source_id: Option<String>,
+    },
+    GraphAddNode {
+        id: String,
+        kind: String,
+        title: String,
+        pos: [f32; 2],
+        #[serde(default)]
+        params: BTreeMap<String, String>,
+    },
+    GraphMoveNode {
+        id: String,
+        pos: [f32; 2],
+    },
+    GraphConnect {
+        from_node: String,
+        from_port: String,
+        to_node: String,
+        to_port: String,
+        #[serde(default)]
+        label: String,
+    },
+    GraphSetParam {
+        node_id: String,
+        key: String,
+        value: String,
+    },
+    GraphAutoLayout,
+    GraphSyncOrExport {
+        #[serde(default)]
+        out_rel_path: Option<String>,
+    },
 }
 
 fn default_one_f32() -> f32 {
@@ -741,6 +835,20 @@ pub struct Studio2dReport {
     pub economy_sim_final_gold: f32,
     #[serde(default)]
     pub economy_sim_alerts: Vec<String>,
+    #[serde(default)]
+    pub graph_domain: NodeGraphDomain,
+    #[serde(default)]
+    pub graph_node_count: usize,
+    #[serde(default)]
+    pub graph_edge_count: usize,
+    #[serde(default)]
+    pub graph_validation_issues: Vec<String>,
+    #[serde(default)]
+    pub compiled_wgsl_bytes: usize,
+    #[serde(default)]
+    pub timeline_applied_samples: usize,
+    #[serde(default)]
+    pub workbench_dock_sizes: [u32; 4],
 }
 
 pub struct Studio2dSession {
@@ -790,6 +898,12 @@ pub struct Studio2dSession {
     pub balance_schema_errors: Vec<String>,
     pub last_combat_sim: Option<CombatSimReport>,
     pub last_economy_sim: Option<EconomySimReport>,
+    pub node_graph: NodeGraph2d,
+    pub last_compiled_wgsl: Option<String>,
+    pub anim_state_machine_json: Option<String>,
+    pub timeline_applied_samples: usize,
+    pub dock_override: Option<[u32; 3]>,
+    last_synced_node_name: Option<String>,
 }
 
 impl Studio2dSession {
@@ -857,7 +971,83 @@ impl Studio2dSession {
             balance_schema_errors: Vec::new(),
             last_combat_sim: None,
             last_economy_sim: None,
+            node_graph: NodeGraph2d::default(),
+            last_compiled_wgsl: None,
+            anim_state_machine_json: None,
+            timeline_applied_samples: 0,
+            dock_override: None,
+            last_synced_node_name: None,
         })
+    }
+
+    pub fn sync_selected_node_fields_to_ui(&mut self) {
+        if let Some(id) = self.scene_editor.selected {
+            if let Some(n) = self.scene_editor.tree.get(id) {
+                self.ui.selected_node_visible = n.visible;
+                self.ui.selected_node_pos_x_text = format!("{:.2}", n.local.position[0]);
+                self.ui.selected_node_pos_y_text = format!("{:.2}", n.local.position[1]);
+                self.ui.selected_node_color = n.modulate;
+                self.ui.selected_node_color_hex = rgba_to_hex(n.modulate);
+                self.last_synced_node_name = Some(n.name.clone());
+            }
+        }
+    }
+
+    pub fn open_node_graph(&mut self, domain: NodeGraphDomain, source_id: Option<&str>) {
+        self.node_graph = match domain {
+            NodeGraphDomain::Dialogue => {
+                if let Some(src) = source_id
+                    .and_then(|id| self.dialogue_graphs.get(id))
+                    .or_else(|| self.dialogue_graphs.values().next())
+                {
+                    NodeGraph2d::from_dialogue_graph(src)
+                } else {
+                    let mut g = NodeGraph2d::new("dialogue_graph", NodeGraphDomain::Dialogue);
+                    g.add_node(GraphNode2d {
+                        id: "entry".into(),
+                        kind: "dialogue_line".into(),
+                        title: "Mayor: Entry".into(),
+                        pos: [1.2, 1.8],
+                        size: [2.5, 1.4],
+                        color: [0.0; 4],
+                        inputs: vec![GraphPort {
+                            id: "in".into(),
+                            label: "In".into(),
+                            direction: PortDirection::Input,
+                            data_type: PortDataType::Flow,
+                        }],
+                        outputs: vec![GraphPort {
+                            id: "next".into(),
+                            label: "Next".into(),
+                            direction: PortDirection::Output,
+                            data_type: PortDataType::Flow,
+                        }],
+                        params: BTreeMap::from([
+                            ("speaker".into(), "Mayor".into()),
+                            ("text".into(), "Welcome to AGE Studio 8.0!".into()),
+                        ]),
+                    });
+                    g
+                }
+            }
+            NodeGraphDomain::QuestDag => {
+                if let Some(src) = source_id
+                    .and_then(|id| self.quest_dags.get(id))
+                    .or_else(|| self.quest_dags.values().next())
+                {
+                    NodeGraph2d::from_quest_dag(src)
+                } else {
+                    NodeGraph2d::new("quest_dag", NodeGraphDomain::QuestDag)
+                }
+            }
+            NodeGraphDomain::AnimStateMachine => NodeGraph2d::default_anim_state_machine(),
+            NodeGraphDomain::VisualShader => NodeGraph2d::default_visual_shader(),
+        };
+        if domain == NodeGraphDomain::VisualShader {
+            self.last_compiled_wgsl = self.node_graph.compile_visual_shader_wgsl().ok();
+        }
+        self.ui.view_mode = StudioViewMode::NodeGraph;
+        self.ui.tab = StudioUiTab::NodeGraph;
     }
 
     fn load_atlas_image(&mut self, id: &str, rel_path: &str) -> Result<(), String> {
@@ -907,6 +1097,9 @@ impl Studio2dSession {
             .scene_editor
             .selected
             .and_then(|id| self.scene_editor.tree.get(id).map(|n| n.name.clone()));
+        if self.ui.selected_node_name != self.last_synced_node_name {
+            self.sync_selected_node_fields_to_ui();
+        }
         self.ui.profiler_avg_ms = self.profiler.summary().avg_frame_ms;
         self.ui.polygon_count = self.polygons.len();
         self.ui.path_count = self.paths.len();
@@ -914,6 +1107,19 @@ impl Studio2dSession {
         self.ui.timeline_playhead = self.timeline.playhead;
         self.ui.timeline_duration = self.timeline.duration;
         self.ui.timeline_key_count = self.timeline.keyframe_count();
+        self.ui.timeline_playing = self.timeline.playing;
+        self.ui.timeline_looping = self.timeline.looping;
+        self.ui.timeline_curve_overlay = self.timeline.show_curve_overlay;
+        self.ui.timeline_selected_key = self.timeline.selected_key;
+        if let Some((ti, ki)) = self.timeline.selected_key {
+            if let Some(tr) = self.timeline.tracks.get(ti) {
+                if let Some(&(kt, kv)) = tr.keyframes.get(ki) {
+                    self.ui.timeline_selected_easing = tr.easing_at(ki);
+                    self.ui.timeline_key_t_text = format!("{kt:.2}");
+                    self.ui.timeline_key_v_text = format!("{kv:.2}");
+                }
+            }
+        }
         self.ui.timeline_tracks_summary = self
             .timeline
             .tracks
@@ -921,6 +1127,39 @@ impl Studio2dSession {
             .take(4)
             .map(|tr| format!("{}.{}({})", tr.target, tr.prop, tr.keyframes.len()))
             .collect();
+        self.ui.timeline_tracks_ui = self
+            .timeline
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(idx, tr)| TimelineTrackUiRow {
+                track_idx: idx,
+                label: format!("{}.{}", tr.target, tr.prop),
+                muted: tr.muted,
+                locked: tr.locked,
+                keyframes: tr.keyframes.clone(),
+            })
+            .collect();
+        self.ui.graph_domain = self.node_graph.domain;
+        self.ui.graph_node_count = self.node_graph.nodes.len();
+        self.ui.graph_edge_count = self.node_graph.edges.len();
+        self.ui.graph_issue_count = self.node_graph.validate().len();
+        self.ui.graph_node_ids = self.node_graph.nodes.keys().cloned().collect();
+        self.ui.graph_selected_node = self.node_graph.selected_node.clone();
+        if let Some(sid) = &self.node_graph.selected_node {
+            if let Some(n) = self.node_graph.nodes.get(sid) {
+                self.ui.graph_selected_title = n.title.clone();
+                self.ui.graph_selected_params = n
+                    .params
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+            }
+        } else {
+            self.ui.graph_selected_title.clear();
+            self.ui.graph_selected_params.clear();
+        }
+        self.ui.graph_wgsl_preview = self.last_compiled_wgsl.clone().unwrap_or_default();
         let sel_name = self.ui.selected_node_name.as_deref();
         let mut exports_flat: Vec<(String, String, f32)> = Vec::new();
         if let Some(sn) = sel_name {
@@ -1330,6 +1569,9 @@ impl Studio2dSession {
             }
             StudioUiMsg::ScrubTimeline(t) => {
                 self.timeline.scrub(t);
+                self.timeline_applied_samples =
+                    self.timeline.apply_to_scene_editor(&mut self.scene_editor);
+                self.sync_selected_node_fields_to_ui();
             }
             StudioUiMsg::StepExport { node, key, delta } => {
                 self.live_debugger.step_export(&node, &key, delta);
@@ -1569,6 +1811,270 @@ impl Studio2dSession {
             }
             StudioUiMsg::SyncCsvJson => {
                 self.ui.status_line = "Use SyncBalanceCsvJson action for typed CSV<>JSON".into();
+            }
+            StudioUiMsg::SetViewMode(m) => {
+                self.ui.view_mode = m;
+                if m == StudioViewMode::NodeGraph && self.node_graph.nodes.is_empty() {
+                    self.open_node_graph(self.node_graph.domain, None);
+                }
+            }
+            StudioUiMsg::SelectTab(StudioUiTab::NodeGraph) => {
+                if self.node_graph.nodes.is_empty() {
+                    self.open_node_graph(self.node_graph.domain, None);
+                }
+            }
+            StudioUiMsg::ToggleNodeVisible(v) => {
+                let _ = self
+                    .scene_editor
+                    .apply_inspector(InspectorPropPatch::Visible { value: v });
+            }
+            StudioUiMsg::CommitNodeTransform => {
+                if let (Ok(x), Ok(y)) = (
+                    self.ui.selected_node_pos_x_text.trim().parse::<f32>(),
+                    self.ui.selected_node_pos_y_text.trim().parse::<f32>(),
+                ) {
+                    let _ = self
+                        .scene_editor
+                        .apply_inspector(InspectorPropPatch::Position { value: [x, y] });
+                    self.ui.status_line = format!("Set node pos ({x:.2}, {y:.2})");
+                }
+            }
+            StudioUiMsg::SetNodeColorChannel { channel, value } => {
+                if channel < 4 {
+                    self.ui.selected_node_color[channel] = value.clamp(0.0, 1.0);
+                    self.ui.selected_node_color_hex = rgba_to_hex(self.ui.selected_node_color);
+                    let _ = self.scene_editor.apply_inspector(InspectorPropPatch::Modulate {
+                        value: self.ui.selected_node_color,
+                    });
+                }
+            }
+            StudioUiMsg::SetNodeColorHex(hex) => {
+                if let Some(rgba) = parse_hex_rgba(&hex) {
+                    self.ui.selected_node_color = rgba;
+                    let _ = self
+                        .scene_editor
+                        .apply_inspector(InspectorPropPatch::Modulate { value: rgba });
+                }
+            }
+            StudioUiMsg::SetViewportZoom(z) => {
+                self.scene_editor.viewport_zoom = z.clamp(0.25, 4.0);
+            }
+            StudioUiMsg::SetExportSlider { node, key, value } => {
+                self.live_debugger.set_export(&node, &key, value);
+            }
+            StudioUiMsg::SelectLut(lut) => {
+                self.atmosphere_lut = lut;
+            }
+            StudioUiMsg::SetFogDensity(f) => {
+                self.atmosphere_fog = f.clamp(0.0, 1.0);
+            }
+            StudioUiMsg::SetAudioBusSlider { bus, value } => {
+                self.audio_mixer_buses.insert(bus, value.clamp(0.0, 1.5));
+            }
+            StudioUiMsg::SelectGraphDomain(d) => {
+                self.open_node_graph(d, None);
+            }
+            StudioUiMsg::GraphAddNode => {
+                let idx = self.node_graph.nodes.len() + 1;
+                let nid = format!("node_{idx}");
+                let (kind, title, inputs, outputs, params) = match self.node_graph.domain {
+                    NodeGraphDomain::Dialogue => (
+                        "dialogue_line",
+                        format!("NPC Line {idx}"),
+                        vec![GraphPort {
+                            id: "in".into(),
+                            label: "In".into(),
+                            direction: PortDirection::Input,
+                            data_type: PortDataType::Flow,
+                        }],
+                        vec![GraphPort {
+                            id: "next".into(),
+                            label: "Next".into(),
+                            direction: PortDirection::Output,
+                            data_type: PortDataType::Flow,
+                        }],
+                        BTreeMap::from([
+                            ("speaker".into(), "Villager".into()),
+                            ("text".into(), format!("Branch line {idx}")),
+                        ]),
+                    ),
+                    NodeGraphDomain::QuestDag => (
+                        "quest_stage",
+                        format!("Stage {idx}"),
+                        vec![GraphPort {
+                            id: "in".into(),
+                            label: "Prereq".into(),
+                            direction: PortDirection::Input,
+                            data_type: PortDataType::Flow,
+                        }],
+                        vec![GraphPort {
+                            id: "next".into(),
+                            label: "Next".into(),
+                            direction: PortDirection::Output,
+                            data_type: PortDataType::Flow,
+                        }],
+                        BTreeMap::from([("reward_gold".into(), "50".into())]),
+                    ),
+                    NodeGraphDomain::AnimStateMachine => (
+                        "anim_state",
+                        format!("State_{idx}"),
+                        vec![GraphPort {
+                            id: "enter".into(),
+                            label: "Enter".into(),
+                            direction: PortDirection::Input,
+                            data_type: PortDataType::Flow,
+                        }],
+                        vec![GraphPort {
+                            id: "exit".into(),
+                            label: "Exit".into(),
+                            direction: PortDirection::Output,
+                            data_type: PortDataType::Flow,
+                        }],
+                        BTreeMap::from([("clip".into(), format!("clip_{idx}"))]),
+                    ),
+                    NodeGraphDomain::VisualShader => (
+                        "FloatConst",
+                        format!("Float_{idx}"),
+                        Vec::new(),
+                        vec![GraphPort {
+                            id: "out".into(),
+                            label: "out".into(),
+                            direction: PortDirection::Output,
+                            data_type: PortDataType::Float,
+                        }],
+                        BTreeMap::from([("value".into(), "1.0".into())]),
+                    ),
+                };
+                self.node_graph.add_node(GraphNode2d {
+                    id: nid.clone(),
+                    kind: kind.into(),
+                    title,
+                    pos: [1.5 + (idx % 4) as f32 * 2.8, 1.2 + (idx / 4) as f32 * 1.9],
+                    size: [2.4, 1.35],
+                    color: [0.0; 4],
+                    inputs,
+                    outputs,
+                    params,
+                });
+                self.ui.status_line = format!("Added graph node {nid}");
+            }
+            StudioUiMsg::GraphAutoLayout => {
+                self.node_graph.auto_layout();
+                self.ui.status_line = "Node graph auto-laid out".into();
+            }
+            StudioUiMsg::GraphCompileOrSync => {
+                match self.node_graph.domain {
+                    NodeGraphDomain::Dialogue => {
+                        let g = self
+                            .dialogue_graphs
+                            .entry(self.node_graph.id.clone())
+                            .or_default();
+                        g.id = self.node_graph.id.clone();
+                        self.node_graph.apply_to_dialogue_graph(g);
+                        self.recompute_dialogue_issues();
+                        self.ui.status_line = "Synced DialogueGraph".into();
+                    }
+                    NodeGraphDomain::QuestDag => {
+                        let q = self
+                            .quest_dags
+                            .entry(self.node_graph.id.clone())
+                            .or_default();
+                        q.id = self.node_graph.id.clone();
+                        self.node_graph.apply_to_quest_dag(q);
+                        self.ui.status_line = "Synced QuestDag".into();
+                    }
+                    NodeGraphDomain::AnimStateMachine => {
+                        if let Ok(js) = self.node_graph.to_anim_state_machine_json() {
+                            self.anim_state_machine_json = Some(js);
+                            self.ui.status_line = "Exported AnimStateMachine JSON".into();
+                        }
+                    }
+                    NodeGraphDomain::VisualShader => match self.node_graph.compile_visual_shader_wgsl() {
+                        Ok(wgsl) => {
+                            self.last_compiled_wgsl = Some(wgsl);
+                            self.ui.status_line = "Compiled VisualShader WGSL".into();
+                        }
+                        Err(errs) => {
+                            self.ui.status_line = errs.join("; ");
+                        }
+                    },
+                }
+            }
+            StudioUiMsg::SelectGraphNode(id) => {
+                self.node_graph.selected_node = Some(id);
+            }
+            StudioUiMsg::SetGraphNodeTitle(t) => {
+                if let Some(id) = self.node_graph.selected_node.clone() {
+                    let _ = self.node_graph.set_param(&id, "title", &t);
+                }
+            }
+            StudioUiMsg::SetGraphParamValue { key, value } => {
+                if let Some(id) = self.node_graph.selected_node.clone() {
+                    let _ = self.node_graph.set_param(&id, &key, &value);
+                }
+            }
+            StudioUiMsg::GraphDeleteSelected => {
+                if let Some(id) = self.node_graph.selected_node.clone() {
+                    self.node_graph.remove_node(&id);
+                }
+            }
+            StudioUiMsg::ToggleTimelinePlay => {
+                self.timeline.playing = !self.timeline.playing;
+            }
+            StudioUiMsg::ToggleTimelineLoop(v) => {
+                self.timeline.looping = v;
+            }
+            StudioUiMsg::ToggleTimelineCurveOverlay => {
+                self.timeline.show_curve_overlay = !self.timeline.show_curve_overlay;
+            }
+            StudioUiMsg::SelectTimelineKey(ti, ki) => {
+                self.timeline.selected_key = Some((ti, ki));
+                let info = self.timeline.tracks.get(ti).and_then(|tr| {
+                    tr.keyframes
+                        .get(ki)
+                        .map(|&(kt, kv)| (kt, kv, tr.easing_at(ki)))
+                });
+                if let Some((kt, kv, easing)) = info {
+                    self.timeline.scrub(kt);
+                    self.timeline_applied_samples =
+                        self.timeline.apply_to_scene_editor(&mut self.scene_editor);
+                    self.ui.timeline_selected_easing = easing;
+                    self.ui.timeline_key_t_text = format!("{kt:.2}");
+                    self.ui.timeline_key_v_text = format!("{kv:.2}");
+                }
+            }
+            StudioUiMsg::SetTimelineEasing(easing) => {
+                if let Some((ti, ki)) = self.timeline.selected_key {
+                    let _ = self.timeline.set_keyframe_easing(ti, ki, easing);
+                }
+            }
+            StudioUiMsg::CommitTimelineKeyEdit => {
+                if let (Some((ti, ki)), Ok(nt), Ok(nv)) = (
+                    self.timeline.selected_key,
+                    self.ui.timeline_key_t_text.trim().parse::<f32>(),
+                    self.ui.timeline_key_v_text.trim().parse::<f32>(),
+                ) {
+                    let _ = self.timeline.move_keyframe(ti, ki, nt, nv);
+                }
+            }
+            StudioUiMsg::DeleteSelectedKey => {
+                if let Some((ti, ki)) = self.timeline.selected_key {
+                    if let Some(tr) = self.timeline.tracks.get(ti) {
+                        if let Some(&(kt, _)) = tr.keyframes.get(ki) {
+                            let target = tr.target.clone();
+                            let prop = tr.prop.clone();
+                            self.timeline.remove_keyframe(&target, &prop, kt);
+                        }
+                    }
+                }
+            }
+            StudioUiMsg::ToggleTrackMute(ti) => {
+                self.timeline.toggle_track_mute(ti);
+            }
+            StudioUiMsg::SaveTimelineAnim => {
+                let path = resolve_safe_relative(&self.work_dir, "out/timeline.anim.json")?;
+                self.timeline.save_anim_json(&path)?;
+                self.ui.status_line = "Saved out/timeline.anim.json".into();
             }
             _ => {}
         }
@@ -2890,6 +3396,11 @@ impl Studio2dSession {
                         return Err(format!("studio2d.workbench: unsafe label {label:?}"));
                     }
                     let wb = workbench.get_or_insert_with(Studio2dWorkbench::new);
+                    if let Some([lw, rw, bh]) = self.dock_override {
+                        wb.dock.left_w = lw;
+                        wb.dock.right_w = rw;
+                        wb.dock.bottom_h = bh;
+                    }
                     let png = wb.capture_png(gpu, self, *width, *height)?;
                     let path = resolve_safe_relative(out_dir, &format!("{label}.png"))?;
                     fs::write(&path, &png).map_err(|e| format!("write workbench png: {e}"))?;
@@ -3241,6 +3752,353 @@ impl Studio2dSession {
                     self.economy_sim_presets.insert(config.id.clone(), config.clone());
                     self.last_economy_sim = Some(rep);
                 }
+                Studio2dAction::SetViewMode { mode } => {
+                    self.ui.view_mode = *mode;
+                    if *mode == StudioViewMode::NodeGraph {
+                        self.ui.tab = StudioUiTab::NodeGraph;
+                        if self.node_graph.nodes.is_empty() {
+                            self.open_node_graph(self.node_graph.domain, None);
+                        }
+                    } else if self.ui.tab == StudioUiTab::NodeGraph {
+                        self.ui.tab = StudioUiTab::Scene2d;
+                    }
+                }
+                Studio2dAction::SetDockSizes {
+                    left_w,
+                    right_w,
+                    bottom_h,
+                } => {
+                    let mut cur = self.dock_override.unwrap_or([220, 252, 152]);
+                    if let Some(v) = left_w {
+                        cur[0] = (*v).clamp(140, 420);
+                    }
+                    if let Some(v) = right_w {
+                        cur[1] = (*v).clamp(160, 420);
+                    }
+                    if let Some(v) = bottom_h {
+                        cur[2] = (*v).clamp(96, 300);
+                    }
+                    self.dock_override = Some(cur);
+                    if let Some(wb) = workbench.as_mut() {
+                        wb.dock.left_w = cur[0];
+                        wb.dock.right_w = cur[1];
+                        wb.dock.bottom_h = cur[2];
+                    }
+                }
+                Studio2dAction::SetInspectorFilter { filter } => {
+                    self.ui.inspector_filter = filter.clone();
+                }
+                Studio2dAction::InspectorEditNode {
+                    visible,
+                    position,
+                    scale,
+                    z_index,
+                    modulate,
+                    color_hex,
+                } => {
+                    if let Some(v) = visible {
+                        self.scene_editor
+                            .apply_inspector(InspectorPropPatch::Visible { value: *v })?;
+                    }
+                    if let Some(p) = position {
+                        self.scene_editor
+                            .apply_inspector(InspectorPropPatch::Position { value: *p })?;
+                    }
+                    if let Some(s) = scale {
+                        self.scene_editor
+                            .apply_inspector(InspectorPropPatch::Scale { value: *s })?;
+                    }
+                    if let Some(z) = z_index {
+                        self.scene_editor
+                            .apply_inspector(InspectorPropPatch::ZIndex { value: *z })?;
+                    }
+                    if let Some(m) = modulate {
+                        self.scene_editor
+                            .apply_inspector(InspectorPropPatch::Modulate { value: *m })?;
+                    } else if let Some(hex) = color_hex {
+                        let rgba = parse_hex_rgba(hex)
+                            .ok_or_else(|| format!("studio2d.inspector: invalid hex '{hex}'"))?;
+                        self.scene_editor
+                            .apply_inspector(InspectorPropPatch::Modulate { value: rgba })?;
+                    }
+                    self.sync_selected_node_fields_to_ui();
+                }
+                Studio2dAction::TimelineAddKeyframeEased {
+                    target,
+                    prop,
+                    time,
+                    value,
+                    easing,
+                } => {
+                    self.timeline
+                        .add_keyframe_eased(target, prop, *time, *value, *easing);
+                }
+                Studio2dAction::TimelineMoveKeyframe {
+                    track_idx,
+                    key_idx,
+                    time,
+                    value,
+                } => {
+                    self.timeline
+                        .move_keyframe(*track_idx, *key_idx, *time, *value)?;
+                }
+                Studio2dAction::TimelineSetEasing {
+                    track_idx,
+                    key_idx,
+                    easing,
+                } => {
+                    self.timeline
+                        .set_keyframe_easing(*track_idx, *key_idx, *easing)?;
+                }
+                Studio2dAction::TimelineApplyPlayhead => {
+                    self.timeline_applied_samples =
+                        self.timeline.apply_to_scene_editor(&mut self.scene_editor);
+                    self.sync_selected_node_fields_to_ui();
+                }
+                Studio2dAction::SaveTimelineAnim { rel_path } => {
+                    let target = resolve_safe_relative(&self.work_dir, rel_path)?;
+                    self.timeline.save_anim_json(&target)?;
+                    saved_files.push(rel_path.clone());
+                }
+                Studio2dAction::OpenNodeGraph { domain, source_id } => {
+                    self.open_node_graph(*domain, source_id.as_deref());
+                }
+                Studio2dAction::GraphAddNode {
+                    id,
+                    kind,
+                    title,
+                    pos,
+                    params,
+                } => {
+                    let (inputs, outputs) = match self.node_graph.domain {
+                        NodeGraphDomain::VisualShader => match kind.as_str() {
+                            "UV" => (
+                                vec![],
+                                vec![GraphPort {
+                                    id: "out".into(),
+                                    label: "out".into(),
+                                    direction: PortDirection::Output,
+                                    data_type: PortDataType::Vec2,
+                                }],
+                            ),
+                            "Time" | "FloatConst" => (
+                                vec![],
+                                vec![GraphPort {
+                                    id: "out".into(),
+                                    label: "out".into(),
+                                    direction: PortDirection::Output,
+                                    data_type: PortDataType::Float,
+                                }],
+                            ),
+                            "ColorConst" => (
+                                vec![],
+                                vec![GraphPort {
+                                    id: "rgba".into(),
+                                    label: "rgba".into(),
+                                    direction: PortDirection::Output,
+                                    data_type: PortDataType::Color,
+                                }],
+                            ),
+                            "SinWave" => (
+                                vec![GraphPort {
+                                    id: "x".into(),
+                                    label: "x".into(),
+                                    direction: PortDirection::Input,
+                                    data_type: PortDataType::Float,
+                                }],
+                                vec![GraphPort {
+                                    id: "out".into(),
+                                    label: "out".into(),
+                                    direction: PortDirection::Output,
+                                    data_type: PortDataType::Float,
+                                }],
+                            ),
+                            "Multiply" | "Add" => (
+                                vec![
+                                    GraphPort {
+                                        id: "a".into(),
+                                        label: "a".into(),
+                                        direction: PortDirection::Input,
+                                        data_type: PortDataType::Color,
+                                    },
+                                    GraphPort {
+                                        id: "b".into(),
+                                        label: "b".into(),
+                                        direction: PortDirection::Input,
+                                        data_type: PortDataType::Float,
+                                    },
+                                ],
+                                vec![GraphPort {
+                                    id: "out".into(),
+                                    label: "out".into(),
+                                    direction: PortDirection::Output,
+                                    data_type: PortDataType::Color,
+                                }],
+                            ),
+                            "OutputFragment" => (
+                                vec![GraphPort {
+                                    id: "color".into(),
+                                    label: "color".into(),
+                                    direction: PortDirection::Input,
+                                    data_type: PortDataType::Color,
+                                }],
+                                vec![],
+                            ),
+                            _ => (
+                                vec![GraphPort {
+                                    id: "in".into(),
+                                    label: "in".into(),
+                                    direction: PortDirection::Input,
+                                    data_type: PortDataType::Flow,
+                                }],
+                                vec![GraphPort {
+                                    id: "out".into(),
+                                    label: "out".into(),
+                                    direction: PortDirection::Output,
+                                    data_type: PortDataType::Flow,
+                                }],
+                            ),
+                        },
+                        NodeGraphDomain::AnimStateMachine => (
+                            vec![GraphPort {
+                                id: "enter".into(),
+                                label: "Enter".into(),
+                                direction: PortDirection::Input,
+                                data_type: PortDataType::Flow,
+                            }],
+                            vec![GraphPort {
+                                id: "exit".into(),
+                                label: "Exit".into(),
+                                direction: PortDirection::Output,
+                                data_type: PortDataType::Flow,
+                            }],
+                        ),
+                        _ => (
+                            vec![GraphPort {
+                                id: "in".into(),
+                                label: "In".into(),
+                                direction: PortDirection::Input,
+                                data_type: PortDataType::Flow,
+                            }],
+                            vec![GraphPort {
+                                id: "next".into(),
+                                label: "Next".into(),
+                                direction: PortDirection::Output,
+                                data_type: PortDataType::Flow,
+                            }],
+                        ),
+                    };
+                    self.node_graph.add_node(GraphNode2d {
+                        id: id.clone(),
+                        kind: kind.clone(),
+                        title: title.clone(),
+                        pos: *pos,
+                        size: [2.4, 1.35],
+                        color: [0.0; 4],
+                        inputs,
+                        outputs,
+                        params: params.clone(),
+                    });
+                }
+                Studio2dAction::GraphMoveNode { id, pos } => {
+                    self.node_graph.move_node(id, *pos)?;
+                }
+                Studio2dAction::GraphConnect {
+                    from_node,
+                    from_port,
+                    to_node,
+                    to_port,
+                    label,
+                } => {
+                    self.node_graph
+                        .connect(from_node, from_port, to_node, to_port, label)?;
+                }
+                Studio2dAction::GraphSetParam {
+                    node_id,
+                    key,
+                    value,
+                } => {
+                    self.node_graph.set_param(node_id, key, value)?;
+                }
+                Studio2dAction::GraphAutoLayout => {
+                    self.node_graph.auto_layout();
+                }
+                Studio2dAction::GraphSyncOrExport { out_rel_path } => {
+                    match self.node_graph.domain {
+                        NodeGraphDomain::Dialogue => {
+                            let bytes_opt = {
+                                let g = self
+                                    .dialogue_graphs
+                                    .entry(self.node_graph.id.clone())
+                                    .or_default();
+                                g.id = self.node_graph.id.clone();
+                                self.node_graph.apply_to_dialogue_graph(g);
+                                if out_rel_path.is_some() {
+                                    Some(
+                                        serde_json::to_vec_pretty(g)
+                                            .map_err(|e| format!("dlg json: {e}"))?,
+                                    )
+                                } else {
+                                    None
+                                }
+                            };
+                            self.recompute_dialogue_issues();
+                            if let (Some(rel), Some(bytes)) = (out_rel_path, bytes_opt) {
+                                let p = resolve_safe_relative(&self.work_dir, rel)?;
+                                if let Some(parent) = p.parent() {
+                                    fs::create_dir_all(parent).map_err(|e| format!("dlg mkdir: {e}"))?;
+                                }
+                                fs::write(&p, bytes).map_err(|e| format!("dlg write: {e}"))?;
+                                saved_files.push(rel.clone());
+                            }
+                        }
+                        NodeGraphDomain::QuestDag => {
+                            let q = self
+                                .quest_dags
+                                .entry(self.node_graph.id.clone())
+                                .or_default();
+                            q.id = self.node_graph.id.clone();
+                            self.node_graph.apply_to_quest_dag(q);
+                            if let Some(rel) = out_rel_path {
+                                let p = resolve_safe_relative(&self.work_dir, rel)?;
+                                if let Some(parent) = p.parent() {
+                                    fs::create_dir_all(parent).map_err(|e| format!("qst mkdir: {e}"))?;
+                                }
+                                let bytes = serde_json::to_vec_pretty(q)
+                                    .map_err(|e| format!("qst json: {e}"))?;
+                                fs::write(&p, bytes).map_err(|e| format!("qst write: {e}"))?;
+                                saved_files.push(rel.clone());
+                            }
+                        }
+                        NodeGraphDomain::AnimStateMachine => {
+                            let js = self.node_graph.to_anim_state_machine_json()?;
+                            self.anim_state_machine_json = Some(js.clone());
+                            if let Some(rel) = out_rel_path {
+                                let p = resolve_safe_relative(&self.work_dir, rel)?;
+                                if let Some(parent) = p.parent() {
+                                    fs::create_dir_all(parent).map_err(|e| format!("sm mkdir: {e}"))?;
+                                }
+                                fs::write(&p, js).map_err(|e| format!("sm write: {e}"))?;
+                                saved_files.push(rel.clone());
+                            }
+                        }
+                        NodeGraphDomain::VisualShader => {
+                            let wgsl = self
+                                .node_graph
+                                .compile_visual_shader_wgsl()
+                                .map_err(|e| e.join("; "))?;
+                            self.last_compiled_wgsl = Some(wgsl.clone());
+                            if let Some(rel) = out_rel_path {
+                                let p = resolve_safe_relative(&self.work_dir, rel)?;
+                                if let Some(parent) = p.parent() {
+                                    fs::create_dir_all(parent).map_err(|e| format!("wgsl mkdir: {e}"))?;
+                                }
+                                fs::write(&p, wgsl).map_err(|e| format!("wgsl write: {e}"))?;
+                                saved_files.push(rel.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -3337,6 +4195,18 @@ impl Studio2dSession {
                 .as_ref()
                 .map(|r| r.alerts.clone())
                 .unwrap_or_default(),
+            graph_domain: self.node_graph.domain,
+            graph_node_count: self.node_graph.nodes.len(),
+            graph_edge_count: self.node_graph.edges.len(),
+            graph_validation_issues: self.node_graph.validate(),
+            compiled_wgsl_bytes: self.last_compiled_wgsl.as_ref().map_or(0, |s| s.len()),
+            timeline_applied_samples: self.timeline_applied_samples,
+            workbench_dock_sizes: [
+                self.ui.dock_top_h.round() as u32,
+                self.ui.dock_bottom_h.round() as u32,
+                self.ui.dock_left_w.round() as u32,
+                self.ui.dock_right_w.round() as u32,
+            ],
         })
     }
 }

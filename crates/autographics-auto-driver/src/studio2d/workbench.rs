@@ -14,13 +14,23 @@ use agp::render2d::TileCellV2;
 use agp::renderer::capture::capture_png;
 use agp::renderer::target::OffscreenTarget;
 use agp::renderer::GpuDevice;
+use iced_wgpu::core::keyboard::{self, key::Named, Key, Location, Modifiers};
 use iced_wgpu::core::{mouse, Event, Point, Size};
 use iced_wgpu::wgpu;
 
+use super::node_graph::PortDirection;
 use super::scene_editor::Gizmo2dMode;
 use super::session::Studio2dSession;
-use super::studio_ui::{StudioToolMode, StudioUiTab};
+use super::studio_ui::{StudioToolMode, StudioUiTab, StudioViewMode};
 use super::viewport_editors::{EditablePolygon2d, PolygonLayerKind};
+
+/// Interactive dock border handle for live splitter dragging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitterAxis {
+    Left,
+    Right,
+    Bottom,
+}
 
 /// Pixel thicknesses of the 4 docked IDE chrome panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,10 +44,10 @@ pub struct DockRects {
 impl Default for DockRects {
     fn default() -> Self {
         Self {
-            top_h: 78,
-            bottom_h: 126,
-            left_w: 210,
-            right_w: 210,
+            top_h: 80,
+            bottom_h: 152,
+            left_w: 220,
+            right_w: 252,
         }
     }
 }
@@ -78,6 +88,9 @@ pub struct Studio2dWorkbench {
     middle_down: bool,
     last_pan_px: Option<[f32; 2]>,
     pending_iced_events: Vec<Event>,
+    active_splitter: Option<SplitterAxis>,
+    iced_pointer_captured: bool,
+    dragging_graph_node: Option<(String, [f32; 2])>,
 }
 
 impl Default for Studio2dWorkbench {
@@ -104,7 +117,54 @@ impl Studio2dWorkbench {
             middle_down: false,
             last_pan_px: None,
             pending_iced_events: Vec::new(),
+            active_splitter: None,
+            iced_pointer_captured: false,
+            dragging_graph_node: None,
         }
+    }
+
+    pub fn iced_has_text_focus(&self) -> bool {
+        self.iced_surface
+            .as_ref()
+            .is_some_and(|s| s.last_change.caret.is_some())
+    }
+
+    pub fn active_graph_camera_rect(&self, session: &Studio2dSession) -> [f32; 4] {
+        let zoom = session.node_graph.zoom.max(0.25);
+        let w = 14.5 / zoom;
+        let h = 8.5 / zoom;
+        [session.node_graph.pan[0], session.node_graph.pan[1], w, h]
+    }
+
+    fn canvas_px_to_graph_world(&self, session: &Studio2dSession, px: [f32; 2]) -> Option<[f32; 2]> {
+        if !self.is_inside_canvas(px) {
+            return None;
+        }
+        let [cx, cy, cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
+        let u = ((px[0] - cx as f32) / (cw as f32).max(1.0)).clamp(0.0, 1.0);
+        let v = ((px[1] - cy as f32) / (ch as f32).max(1.0)).clamp(0.0, 1.0);
+        let cam = self.active_graph_camera_rect(session);
+        Some([cam[0] + u * cam[2], cam[1] + v * cam[3]])
+    }
+
+    fn hit_splitter(&self, px: [f32; 2]) -> Option<SplitterAxis> {
+        let d = self.effective_dock();
+        let top = d.top_h as f32;
+        let bot = self.height.saturating_sub(d.bottom_h) as f32;
+        let left = d.left_w as f32;
+        let right = self.width.saturating_sub(d.right_w) as f32;
+        if px[1] >= top && px[1] <= bot {
+            if (px[0] - left).abs() <= 5.0 {
+                return Some(SplitterAxis::Left);
+            }
+            if (px[0] - right).abs() <= 5.0 {
+                return Some(SplitterAxis::Right);
+            }
+        }
+        if px[0] >= left && px[0] <= right && (px[1] - bot).abs() <= 5.0 {
+            return Some(SplitterAxis::Bottom);
+        }
+        None
     }
 
     pub fn invalidate_atlases(&mut self) {
@@ -150,11 +210,55 @@ impl Studio2dWorkbench {
 
     pub fn on_cursor_moved(&mut self, session: &mut Studio2dSession, x: f32, y: f32) {
         self.cursor_px = [x, y];
-        if !self.is_inside_canvas([x, y]) {
+        if let Some(axis) = self.active_splitter {
+            match axis {
+                SplitterAxis::Left => {
+                    self.dock.left_w = (x.round().max(140.0) as u32).min(self.width / 2);
+                }
+                SplitterAxis::Right => {
+                    self.dock.right_w =
+                        ((self.width as f32 - x).round().max(160.0) as u32).min(self.width / 2);
+                }
+                SplitterAxis::Bottom => {
+                    self.dock.bottom_h =
+                        ((self.height as f32 - y).round().max(96.0) as u32).min(self.height / 2);
+                }
+            }
+            return;
+        }
+        if !self.is_inside_canvas([x, y]) || self.iced_pointer_captured {
             self.pending_iced_events
                 .push(Event::Mouse(mouse::Event::CursorMoved {
                     position: Point::new(x, y),
                 }));
+            if self.iced_pointer_captured {
+                return;
+            }
+        }
+
+        if session.ui.view_mode == StudioViewMode::NodeGraph {
+            if let Some(gp) = self.canvas_px_to_graph_world(session, [x, y]) {
+                session.ui.cursor_world = gp;
+                if self.middle_down {
+                    if let Some(prev) = self.last_pan_px {
+                        let cam = self.active_graph_camera_rect(session);
+                        let [_, _, cw, ch] =
+                            self.effective_dock().center_rect_px(self.width, self.height);
+                        session.node_graph.pan[0] -= (x - prev[0]) / (cw as f32).max(1.0) * cam[2];
+                        session.node_graph.pan[1] -= (y - prev[1]) / (ch as f32).max(1.0) * cam[3];
+                    }
+                    self.last_pan_px = Some([x, y]);
+                    return;
+                }
+                if self.left_down {
+                    if let Some((ref nid, offset)) = self.dragging_graph_node {
+                        let _ = session
+                            .node_graph
+                            .move_node(nid, [gp[0] - offset[0], gp[1] - offset[1]]);
+                    }
+                }
+            }
+            return;
         }
 
         if let Some(wp) = self.canvas_px_to_world(session, [x, y]) {
@@ -243,7 +347,18 @@ impl Studio2dWorkbench {
 
         if left {
             self.left_down = pressed;
-            if !self.is_inside_canvas([x, y]) {
+            if !pressed && self.active_splitter.is_some() {
+                self.active_splitter = None;
+                return;
+            }
+            if pressed {
+                if let Some(axis) = self.hit_splitter([x, y]) {
+                    self.active_splitter = Some(axis);
+                    return;
+                }
+            }
+            if !self.is_inside_canvas([x, y]) || (self.iced_pointer_captured && !pressed) {
+                self.iced_pointer_captured = pressed;
                 let btn = mouse::Button::Left;
                 let ev = if pressed {
                     mouse::Event::ButtonPressed(btn)
@@ -251,6 +366,50 @@ impl Studio2dWorkbench {
                     mouse::Event::ButtonReleased(btn)
                 };
                 self.pending_iced_events.push(Event::Mouse(ev));
+                return;
+            }
+
+            if session.ui.view_mode == StudioViewMode::NodeGraph {
+                let Some(gp) = self.canvas_px_to_graph_world(session, [x, y]) else {
+                    return;
+                };
+                session.ui.cursor_world = gp;
+                if pressed {
+                    if let Some((nid, pid, dir)) = session.node_graph.pick_port_at(gp, 0.28) {
+                        if dir == PortDirection::Output {
+                            session.node_graph.wiring_from = Some((nid, pid));
+                            return;
+                        }
+                    }
+                    if let Some(nid) = session.node_graph.pick_node_at(gp) {
+                        session.node_graph.selected_node = Some(nid.clone());
+                        if let Some(n) = session.node_graph.nodes.get(&nid) {
+                            self.dragging_graph_node =
+                                Some((nid, [gp[0] - n.pos[0], gp[1] - n.pos[1]]));
+                        }
+                    } else {
+                        session.node_graph.selected_node = None;
+                    }
+                } else {
+                    if let Some((from_n, from_p)) = session.node_graph.wiring_from.take() {
+                        if let Some((to_n, to_p, dir)) = session.node_graph.pick_port_at(gp, 0.34) {
+                            if dir == PortDirection::Input {
+                                match session
+                                    .node_graph
+                                    .connect(&from_n, &from_p, &to_n, &to_p, "")
+                                {
+                                    Ok(eid) => {
+                                        session.ui.status_line = format!("Connected {eid}");
+                                    }
+                                    Err(err) => {
+                                        session.ui.status_line = err;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.dragging_graph_node = None;
+                }
                 return;
             }
 
@@ -337,9 +496,96 @@ impl Studio2dWorkbench {
     }
 
     pub fn on_mouse_wheel(&mut self, session: &mut Studio2dSession, delta_y: f32) {
+        if !self.is_inside_canvas(self.cursor_px) {
+            self.pending_iced_events
+                .push(Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines {
+                        x: 0.0,
+                        y: delta_y * 2.0,
+                    },
+                }));
+            return;
+        }
         let factor = (1.0 + delta_y * 0.12).clamp(0.5, 2.0);
-        session.scene_editor.viewport_zoom =
-            (session.scene_editor.viewport_zoom * factor).clamp(0.25, 4.0);
+        if session.ui.view_mode == StudioViewMode::NodeGraph {
+            session.node_graph.zoom = (session.node_graph.zoom * factor).clamp(0.35, 3.0);
+        } else {
+            session.scene_editor.viewport_zoom =
+                (session.scene_editor.viewport_zoom * factor).clamp(0.25, 4.0);
+        }
+    }
+
+    pub fn on_winit_keyboard(
+        &mut self,
+        session: &mut Studio2dSession,
+        code_name: &str,
+        text_str: Option<&str>,
+        pressed: bool,
+        repeat: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) {
+        let mut modifiers = Modifiers::NONE;
+        if ctrl {
+            modifiers |= Modifiers::CTRL;
+        }
+        if shift {
+            modifiers |= Modifiers::SHIFT;
+        }
+        if alt {
+            modifiers |= Modifiers::ALT;
+        }
+        let key = match code_name {
+            "Backspace" => Key::Named(Named::Backspace),
+            "Delete" => Key::Named(Named::Delete),
+            "Enter" | "NumpadEnter" => Key::Named(Named::Enter),
+            "Tab" => Key::Named(Named::Tab),
+            "Escape" => Key::Named(Named::Escape),
+            "ArrowLeft" => Key::Named(Named::ArrowLeft),
+            "ArrowRight" => Key::Named(Named::ArrowRight),
+            "ArrowUp" => Key::Named(Named::ArrowUp),
+            "ArrowDown" => Key::Named(Named::ArrowDown),
+            "Home" => Key::Named(Named::Home),
+            "End" => Key::Named(Named::End),
+            "Space" => Key::Named(Named::Space),
+            _ => match text_str {
+                Some(t) if !t.is_empty() && !t.chars().all(|c| c.is_control()) => {
+                    Key::Character(t.into())
+                }
+                _ => Key::Unidentified,
+            },
+        };
+        let physical_key = keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        );
+        if pressed {
+            let clean_text = text_str
+                .filter(|t| !t.is_empty() && !t.chars().all(|c| c.is_control()))
+                .map(|t| t.into());
+            self.pending_iced_events
+                .push(Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key,
+                    location: Location::Standard,
+                    modifiers,
+                    text: clean_text,
+                    repeat,
+                }));
+        } else {
+            self.pending_iced_events
+                .push(Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key,
+                    location: Location::Standard,
+                    modifiers,
+                }));
+        }
+        if pressed {
+            self.on_key_pressed(session, code_name, ctrl);
+        }
     }
 
     pub fn on_key_pressed(&mut self, session: &mut Studio2dSession, key: &str, ctrl: bool) {
@@ -348,19 +594,26 @@ impl Studio2dWorkbench {
                 "KeyZ" => {
                     session.scene_editor.undo();
                     session.map_editor.undo();
+                    session.node_graph.undo();
+                    session.timeline.undo();
                     return;
                 }
                 "KeyY" => {
                     session.scene_editor.redo();
                     session.map_editor.redo();
+                    session.node_graph.redo();
+                    session.timeline.redo();
                     return;
                 }
                 "KeyS" => {
-                    let _ = session.apply_ui_msg(super::studio_ui::StudioUiMsg::Save);
+                    let _ = session.apply_ui_msg_side_effects(super::studio_ui::StudioUiMsg::Save);
                     return;
                 }
                 _ => {}
             }
+        }
+        if self.iced_has_text_focus() {
+            return;
         }
         match key {
             "KeyV" => session.ui.tool = StudioToolMode::SelectGizmo,
@@ -368,6 +621,7 @@ impl Studio2dWorkbench {
             "KeyX" => session.ui.tool = StudioToolMode::EraseTile,
             "KeyP" => session.ui.tool = StudioToolMode::EditPolygon,
             "KeyC" => session.ui.tool = StudioToolMode::EditPath2d,
+            "KeyU" => session.ui.tool = StudioToolMode::EditUi,
             "KeyW" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Translate),
             "KeyE" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Rotate),
             "KeyR" => session.scene_editor.set_gizmo_mode(Gizmo2dMode::Scale),
@@ -451,79 +705,220 @@ impl Studio2dWorkbench {
             session.sync_ui();
         }
 
-        // Render live TileMapV2 + Polygon2D + Path2D + Scene2D Gizmos into center viewport
-        let cam_rect = self.active_camera_rect(session);
-        let atlas_count = session.ts_editor.tileset.atlases().len();
-        if self.tilemap_renderer.is_none() || self.registered_atlas_count != atlas_count {
-            let mut tr =
-                TileMapV2Renderer::new(gpu, OffscreenTarget::FORMAT, DEFAULT_TILEMAP_V2_CAPACITY)?;
-            if atlas_count > 0 {
-                let _ = tr.register_tileset_atlases(gpu, &session.work_dir, &session.ts_editor.tileset);
-            }
-            self.tilemap_renderer = Some(tr);
-            self.registered_atlas_count = atlas_count;
-        }
-        let cam = TileMapV2Camera {
-            left: cam_rect[0],
-            top: cam_rect[1],
-            width: cam_rect[2],
-            height: cam_rect[3],
-            clear_color: wgpu::Color {
-                r: 0.08,
-                g: 0.10,
-                b: 0.14,
-                a: 1.0,
-            },
-        };
-        {
-            let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
-            let tr = self.tilemap_renderer.as_mut().expect("tilemap_renderer");
-            let _ = tr.sync_and_render(
-                gpu,
-                canvas_view,
-                &mut session.map_editor.map,
-                &cam,
-                0.0,
-                &[],
-            );
-        }
-
+        // Render live TileMapV2 OR Universal NodeGraph Canvas into center viewport
+        let mut cam_rect = self.active_camera_rect(session);
         let mut lines = Vec::new();
         let mut polys = Vec::new();
-        let gx0 = cam_rect[0].floor() as i32;
-        let gx1 = (cam_rect[0] + cam_rect[2]).ceil() as i32;
-        let gy0 = cam_rect[1].floor() as i32;
-        let gy1 = (cam_rect[1] + cam_rect[3]).ceil() as i32;
-        for gx in gx0..=gx1 {
-            let c = if gx == 0 {
-                [0.45, 0.72, 0.96, 0.55]
-            } else {
-                [0.35, 0.42, 0.55, 0.24]
-            };
-            lines.push(Line2d {
-                points: vec![[gx as f32, gy0 as f32], [gx as f32, gy1 as f32]],
-                width: if gx == 0 { 0.045 } else { 0.024 },
-                color_start: c,
-                color_end: c,
-                closed: false,
-            });
-        }
-        for gy in gy0..=gy1 {
-            let c = if gy == 0 {
-                [0.92, 0.52, 0.42, 0.55]
-            } else {
-                [0.35, 0.42, 0.55, 0.24]
-            };
-            lines.push(Line2d {
-                points: vec![[gx0 as f32, gy as f32], [gx1 as f32, gy as f32]],
-                width: if gy == 0 { 0.045 } else { 0.024 },
-                color_start: c,
-                color_end: c,
-                closed: false,
-            });
-        }
 
-        if session.live_debugger.show_colliders {
+        if session.ui.view_mode == StudioViewMode::NodeGraph {
+            let gcam = self.active_graph_camera_rect(session);
+            cam_rect = gcam;
+            let [_, _, canvas_w, canvas_h] = dock.center_rect_px(width, height);
+            let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
+            let _ = canvas_w;
+            let _ = canvas_h;
+            // Clear center canvas with deep slate IDE canvas background
+            polys.push(Polygon2d {
+                points: vec![
+                    [gcam[0] - 1.0, gcam[1] - 1.0],
+                    [gcam[0] + gcam[2] + 1.0, gcam[1] - 1.0],
+                    [gcam[0] + gcam[2] + 1.0, gcam[1] + gcam[3] + 1.0],
+                    [gcam[0] - 1.0, gcam[1] + gcam[3] + 1.0],
+                ],
+                fill_color: [0.06, 0.08, 0.12, 1.0],
+                outline_color: [0.06, 0.08, 0.12, 1.0],
+                outline_width: 0.0,
+            });
+            let _ = canvas_view;
+            let gx0 = gcam[0].floor() as i32;
+            let gx1 = (gcam[0] + gcam[2]).ceil() as i32;
+            let gy0 = gcam[1].floor() as i32;
+            let gy1 = (gcam[1] + gcam[3]).ceil() as i32;
+            for gx in gx0..=gx1 {
+                lines.push(Line2d {
+                    points: vec![[gx as f32, gy0 as f32], [gx as f32, gy1 as f32]],
+                    width: 0.022,
+                    color_start: [0.22, 0.27, 0.36, 0.36],
+                    color_end: [0.22, 0.27, 0.36, 0.36],
+                    closed: false,
+                });
+            }
+            for gy in gy0..=gy1 {
+                lines.push(Line2d {
+                    points: vec![[gx0 as f32, gy as f32], [gx1 as f32, gy as f32]],
+                    width: 0.022,
+                    color_start: [0.22, 0.27, 0.36, 0.36],
+                    color_end: [0.22, 0.27, 0.36, 0.36],
+                    closed: false,
+                });
+            }
+
+            // Edges (cubic Bezier)
+            for edge in &session.node_graph.edges {
+                let (Some(src), Some(dst)) = (
+                    session.node_graph.nodes.get(&edge.from_node),
+                    session.node_graph.nodes.get(&edge.to_node),
+                ) else {
+                    continue;
+                };
+                let p0 = src
+                    .port_world_pos(&edge.from_port, PortDirection::Output)
+                    .unwrap_or([src.pos[0] + src.world_size()[0], src.pos[1] + 0.7]);
+                let p3 = dst
+                    .port_world_pos(&edge.to_port, PortDirection::Input)
+                    .unwrap_or([dst.pos[0], dst.pos[1] + 0.7]);
+                let dx = ((p3[0] - p0[0]).abs() * 0.45).max(0.8);
+                let p1 = [p0[0] + dx, p0[1]];
+                let p2 = [p3[0] - dx, p3[1]];
+                let mut bez = Vec::with_capacity(13);
+                for s in 0..=12 {
+                    let t = s as f32 / 12.0;
+                    let mt = 1.0 - t;
+                    let bx = mt * mt * mt * p0[0]
+                        + 3.0 * mt * mt * t * p1[0]
+                        + 3.0 * mt * t * t * p2[0]
+                        + t * t * t * p3[0];
+                    let by = mt * mt * mt * p0[1]
+                        + 3.0 * mt * mt * t * p1[1]
+                        + 3.0 * mt * t * t * p2[1]
+                        + t * t * t * p3[1];
+                    bez.push([bx, by]);
+                }
+                lines.push(Line2d {
+                    points: bez,
+                    width: 0.055,
+                    color_start: [0.42, 0.88, 1.0, 0.94],
+                    color_end: [1.0, 0.84, 0.36, 0.94],
+                    closed: false,
+                });
+            }
+
+            if let Some((ref fn_id, ref fp_id)) = session.node_graph.wiring_from {
+                if let Some(src) = session.node_graph.nodes.get(fn_id) {
+                    if let Some(p0) = src.port_world_pos(fp_id, PortDirection::Output) {
+                        lines.push(Line2d {
+                            points: vec![p0, session.ui.cursor_world],
+                            width: 0.05,
+                            color_start: [1.0, 0.86, 0.25, 0.95],
+                            color_end: [1.0, 0.86, 0.25, 0.95],
+                            closed: false,
+                        });
+                    }
+                }
+            }
+
+            // Node cards + header strips + typed port sockets
+            for (nid, n) in &session.node_graph.nodes {
+                let [w, h] = n.world_size();
+                let is_sel = session.node_graph.selected_node.as_deref() == Some(nid.as_str());
+                polys.push(Polygon2d {
+                    points: vec![
+                        [n.pos[0], n.pos[1]],
+                        [n.pos[0] + w, n.pos[1]],
+                        [n.pos[0] + w, n.pos[1] + h],
+                        [n.pos[0], n.pos[1] + h],
+                    ],
+                    fill_color: [0.12, 0.16, 0.24, 0.96],
+                    outline_color: if is_sel {
+                        [1.0, 0.88, 0.28, 1.0]
+                    } else {
+                        [0.44, 0.56, 0.74, 0.88]
+                    },
+                    outline_width: if is_sel { 0.065 } else { 0.032 },
+                });
+                polys.push(Polygon2d {
+                    points: vec![
+                        [n.pos[0] + 0.03, n.pos[1] + 0.03],
+                        [n.pos[0] + w - 0.03, n.pos[1] + 0.03],
+                        [n.pos[0] + w - 0.03, n.pos[1] + 0.30],
+                        [n.pos[0] + 0.03, n.pos[1] + 0.30],
+                    ],
+                    fill_color: n.color,
+                    outline_color: n.color,
+                    outline_width: 0.0,
+                });
+                for p in n.inputs.iter().chain(n.outputs.iter()) {
+                    if let Some([px, py]) = n.port_world_pos(&p.id, p.direction) {
+                        let d = 0.11;
+                        let pc = p.data_type.badge_color();
+                        polys.push(Polygon2d {
+                            points: vec![[px, py - d], [px + d, py], [px, py + d], [px - d, py]],
+                            fill_color: pc,
+                            outline_color: [0.05, 0.07, 0.11, 1.0],
+                            outline_width: 0.025,
+                        });
+                    }
+                }
+            }
+        } else {
+            let atlas_count = session.ts_editor.tileset.atlases().len();
+            if self.tilemap_renderer.is_none() || self.registered_atlas_count != atlas_count {
+                let mut tr =
+                    TileMapV2Renderer::new(gpu, OffscreenTarget::FORMAT, DEFAULT_TILEMAP_V2_CAPACITY)?;
+                if atlas_count > 0 {
+                    let _ = tr.register_tileset_atlases(gpu, &session.work_dir, &session.ts_editor.tileset);
+                }
+                self.tilemap_renderer = Some(tr);
+                self.registered_atlas_count = atlas_count;
+            }
+            let cam = TileMapV2Camera {
+                left: cam_rect[0],
+                top: cam_rect[1],
+                width: cam_rect[2],
+                height: cam_rect[3],
+                clear_color: wgpu::Color {
+                    r: 0.08,
+                    g: 0.10,
+                    b: 0.14,
+                    a: 1.0,
+                },
+            };
+            {
+                let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();
+                let tr = self.tilemap_renderer.as_mut().expect("tilemap_renderer");
+                let _ = tr.sync_and_render(
+                    gpu,
+                    canvas_view,
+                    &mut session.map_editor.map,
+                    &cam,
+                    0.0,
+                    &[],
+                );
+            }
+            let gx0 = cam_rect[0].floor() as i32;
+            let gx1 = (cam_rect[0] + cam_rect[2]).ceil() as i32;
+            let gy0 = cam_rect[1].floor() as i32;
+            let gy1 = (cam_rect[1] + cam_rect[3]).ceil() as i32;
+            for gx in gx0..=gx1 {
+                let c = if gx == 0 {
+                    [0.45, 0.72, 0.96, 0.55]
+                } else {
+                    [0.35, 0.42, 0.55, 0.24]
+                };
+                lines.push(Line2d {
+                    points: vec![[gx as f32, gy0 as f32], [gx as f32, gy1 as f32]],
+                    width: if gx == 0 { 0.045 } else { 0.024 },
+                    color_start: c,
+                    color_end: c,
+                    closed: false,
+                });
+            }
+            for gy in gy0..=gy1 {
+                let c = if gy == 0 {
+                    [0.92, 0.52, 0.42, 0.55]
+                } else {
+                    [0.35, 0.42, 0.55, 0.24]
+                };
+                lines.push(Line2d {
+                    points: vec![[gx0 as f32, gy as f32], [gx1 as f32, gy as f32]],
+                    width: if gy == 0 { 0.045 } else { 0.024 },
+                    color_start: c,
+                    color_end: c,
+                    closed: false,
+                });
+            }
+
+        if session.ui.view_mode != StudioViewMode::NodeGraph && session.live_debugger.show_colliders {
             for r in &session.solid_rects_debug {
                 polys.push(Polygon2d {
                     points: vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]],
@@ -533,7 +928,7 @@ impl Studio2dWorkbench {
                 });
             }
         }
-        if session.live_debugger.show_navmesh {
+        if session.ui.view_mode != StudioViewMode::NodeGraph && session.live_debugger.show_navmesh {
             for poly in &session.nav_polys_debug {
                 if poly.len() >= 3 {
                     polys.push(Polygon2d {
@@ -545,7 +940,7 @@ impl Studio2dWorkbench {
                 }
             }
         }
-        if session.live_debugger.show_lights {
+        if session.ui.view_mode != StudioViewMode::NodeGraph && session.live_debugger.show_lights {
             for &(pos, rad) in &session.light_circles_debug {
                 let mut pts = Vec::with_capacity(8);
                 for i in 0..8 {
@@ -560,8 +955,9 @@ impl Studio2dWorkbench {
                 });
             }
         }
-        if matches!(session.ui.tab, StudioUiTab::UiLayout)
-            || session.ui.tool == StudioToolMode::EditUi
+        if session.ui.view_mode != StudioViewMode::NodeGraph
+            && (matches!(session.ui.tab, StudioUiTab::UiLayout)
+                || session.ui.tool == StudioToolMode::EditUi)
         {
             if let Some(tree) = &session.ui_tree {
                 let layout = tree.compute_layout([1280.0, 720.0]);
@@ -937,6 +1333,85 @@ impl Studio2dWorkbench {
                 }
             }
         }
+
+        // Phase 14 Studio 8.0: Timeline 2.0 Eased Curve & Playhead Overlay in bottom-left viewport
+        if session.timeline.show_curve_overlay && !session.timeline.tracks.is_empty() {
+            let cw = cam_rect[2] * 0.30;
+            let ch = cam_rect[3] * 0.28;
+            let x0 = cam_rect[0] + 0.35;
+            let y0 = cam_rect[1] + cam_rect[3] - ch - 0.35;
+            polys.push(Polygon2d {
+                points: vec![[x0, y0], [x0 + cw, y0], [x0 + cw, y0 + ch], [x0, y0 + ch]],
+                fill_color: [0.06, 0.08, 0.14, 0.86],
+                outline_color: [1.0, 0.84, 0.36, 0.90],
+                outline_width: 0.04,
+            });
+            let dur = session.timeline.duration.max(0.05);
+            let mut vmin = f32::INFINITY;
+            let mut vmax = f32::NEG_INFINITY;
+            for tr in &session.timeline.tracks {
+                for &(_, v) in &tr.keyframes {
+                    vmin = vmin.min(v);
+                    vmax = vmax.max(v);
+                }
+            }
+            if !vmin.is_finite() || !vmax.is_finite() {
+                vmin = 0.0;
+                vmax = 1.0;
+            }
+            let vspan = (vmax - vmin).max(0.5);
+            for (ti, tr) in session.timeline.tracks.iter().enumerate() {
+                if tr.muted || tr.keyframes.is_empty() {
+                    continue;
+                }
+                let mut pts = Vec::with_capacity(21);
+                for s in 0..=20 {
+                    let u = s as f32 / 20.0;
+                    let t = u * dur;
+                    if let Some(val) = session.timeline.sample_eased(&tr.target, &tr.prop, t) {
+                        let vn = ((val - vmin) / vspan).clamp(0.0, 1.0);
+                        pts.push([
+                            x0 + 0.16 + u * (cw - 0.32),
+                            y0 + ch - 0.16 - vn * (ch - 0.32),
+                        ]);
+                    }
+                }
+                if pts.len() >= 2 {
+                    lines.push(Line2d {
+                        points: pts,
+                        width: 0.048,
+                        color_start: tr.color,
+                        color_end: tr.color,
+                        closed: false,
+                    });
+                }
+                for (ki, &(kt, kv)) in tr.keyframes.iter().enumerate() {
+                    let u = (kt / dur).clamp(0.0, 1.0);
+                    let vn = ((kv - vmin) / vspan).clamp(0.0, 1.0);
+                    let kx = x0 + 0.16 + u * (cw - 0.32);
+                    let ky = y0 + ch - 0.16 - vn * (ch - 0.32);
+                    let sel = session.timeline.selected_key == Some((ti, ki));
+                    let d = if sel { 0.10 } else { 0.065 };
+                    polys.push(Polygon2d {
+                        points: vec![[kx, ky - d], [kx + d, ky], [kx, ky + d], [kx - d, ky]],
+                        fill_color: if sel { [1.0, 0.90, 0.25, 1.0] } else { tr.color },
+                        outline_color: [0.04, 0.06, 0.10, 1.0],
+                        outline_width: 0.02,
+                    });
+                }
+            }
+            let pu = (session.timeline.playhead / dur).clamp(0.0, 1.0);
+            let px = x0 + 0.16 + pu * (cw - 0.32);
+            lines.push(Line2d {
+                points: vec![[px, y0 + 0.10], [px, y0 + ch - 0.10]],
+                width: 0.045,
+                color_start: [1.0, 0.28, 0.28, 0.98],
+                color_end: [1.0, 0.28, 0.28, 0.98],
+                closed: false,
+            });
+        }
+
+        } // end if session.ui.view_mode != StudioViewMode::NodeGraph
 
         if let Some(vp) = &self.vector_pipeline {
             let canvas_view = self.canvas_target.as_ref().expect("canvas_target").view();

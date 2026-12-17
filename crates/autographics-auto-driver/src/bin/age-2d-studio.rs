@@ -96,6 +96,8 @@ struct Studio2dApp {
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
     ctrl_down: bool,
+    shift_down: bool,
+    alt_down: bool,
 }
 
 impl ApplicationHandler for Studio2dApp {
@@ -104,7 +106,7 @@ impl ApplicationHandler for Studio2dApp {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title(format!("AGE 2D Studio 3.0 — {}", self.session.ui.project_title))
+            .with_title(format!("AGE 2D Studio 8.0 — {}", self.session.ui.project_title))
             .with_inner_size(LogicalSize::new(1280.0, 760.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let size = window.inner_size();
@@ -158,17 +160,27 @@ impl ApplicationHandler for Studio2dApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.ctrl_down = mods.state().control_key();
+                self.shift_down = mods.state().shift_key();
+                self.alt_down = mods.state().alt_key();
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed {
-                    if let PhysicalKey::Code(code) = event.physical_key {
-                        let name = format!("{code:?}");
-                        self.workbench
-                            .on_key_pressed(&mut self.session, &name, self.ctrl_down);
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
-                    }
+                let pressed = event.state == ElementState::Pressed;
+                let code_name = match event.physical_key {
+                    PhysicalKey::Code(code) => format!("{code:?}"),
+                    _ => "Unidentified".to_string(),
+                };
+                self.workbench.on_winit_keyboard(
+                    &mut self.session,
+                    &code_name,
+                    event.text.as_deref(),
+                    pressed,
+                    event.repeat,
+                    self.ctrl_down,
+                    self.shift_down,
+                    self.alt_down,
+                );
+                if let Some(w) = &self.window {
+                    w.request_redraw();
                 }
             }
             WindowEvent::Resized(size) => {
@@ -216,6 +228,8 @@ fn run_window(cli: &CliArgs) -> Result<(), String> {
         window: None,
         target: None,
         ctrl_down: false,
+        shift_down: false,
+        alt_down: false,
     };
     event_loop
         .run_app(&mut app)
