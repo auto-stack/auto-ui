@@ -143,4 +143,20 @@
 | **Phase 12** | 已完成 | **RPG 内容生产中台 & AI 辅助编辑工作台 (`Studio 7.0`)** | 详见 [age-2d-phase12-rpg-content-ai-studio7-design.md](./age-2d-phase12-rpg-content-ai-studio7-design.md)：可视化剧本对话图（条件/事件/镜头/立绘表情/配音/静态检查/AI 人设扩写与中英双语润色）；DAG 多阶段任务流（子目标/旗标分支/环检测/小地图与世界航点追踪）；声明式技能时间轴资产；装备槽位/随机词条/套装/保底掉落表（联动 `PaperDollRig` 换装）；PBR-2D 分层法线/高度/粗糙/自发光素材辅助生成与 Studio 7.0 工作台（`PLAN-259`, `PLAN-127..129`） |
 | **Phase 13** | 已完成 | **数值平衡与商业级全流程仿真工作台 (`Studio 7.5`)** | 详见 [age-2d-phase13-balance-sim-studio75-design.md](./age-2d-phase13-balance-sim-studio75-design.md)：成长/经济曲线编辑器；无依赖 RFC-4180 CSV/TSV <-> JSON 双向同步与强类型 Schema 校验；确定性 SplitMix64 千局无头蒙特卡洛战斗仿真（胜率/P50/P95 TTK/DPS/暴击比/异常告警）；30 天日级经济流入消耗通胀/通缩告警仿真；`window2d` 平衡图表叠加与 Studio 7.5 工作台及全流程商业闭环回归验收（`PLAN-260`, `PLAN-130..132`） |
 | **Phase 14** | 已完成 | **交互式编辑底座、通用节点图与时间轴 2.0 (`Studio 8.0`)** | 详见 [age-2d-phase14-studio8-interactive-workbench-design.md](./age-2d-phase14-studio8-interactive-workbench-design.md)：补齐 `text_input`/`slider`/`pick_list`/`checkbox`/`scrollable`/RGBA-Hex `ColorPicker`/Dock Splitter 与键盘指针事件全转发；通用四域 2D 节点连线画布（`Dialogue` / `QuestDag` / `AnimStateMachine` / `VisualShader` WGSL 代码生成）；多轨缓动时间轴 2.0（DopeSheet + 曲线叠加 + 节点实时驱动 + `.anim.json`）；P14-A/B/C 三波次示例与 P7–P14 全量 21 项回归验收（`PLAN-262`, `PLAN-133..135`） |
+| **Phase 15** | **进行中** | **AutoLang 强类型 Native/FFI 句柄脚本 3.0 + LSP/DAP (`Studio 8.5`)** | 详见 [age-2d-phase15-typed-script3-ffi-lsp-dap-design.md](./age-2d-phase15-typed-script3-ffi-lsp-dap-design.md)：`auto-lang` 新增 `CAP_AGE2D_SCRIPT3` 与 `node2d.*`/`vec2.*`/`state.*`/`phys2d.*`/`coro.*`/`fx2d.*` 强类型 FFI（零破坏兼容 UI058 既有 17 算子与 32 信用额度）；`window2d` 同步 `AgeGfxHost` 桥接与 Per-Instance 持久化状态/协程跨帧与存档槽序列化；标准 JSON-RPC `age-2d-studio --lsp` 与 AutoVM `PausedRun` 真实 `--dap`；`Studio 8.5` Script IDE 工作台与 P15-A/B/C 零 Rust 验证（`auto-lang/PLAN-1387`, `auto-ui/PLAN-267`, `age-examples/PLAN-136..138`） |
+| **Phase 16** | 规划中 | **编辑易用性与生产力飞跃 (`Studio 9.0`)** | 面向日常 2D 开发的编辑器体验对标：场景多选与变换 Gizmo（移动/旋转/缩放手柄与吸附）、多标签/多文档场景切换、撤销/重做历史堆栈可视化与资产缩略图缓存、内置 TileSet AutoTile 笔刷联动预览、一键热重载（Hot-Reload）资源与脚本 |
+| **Phase 17** | 规划中 | **骨骼蒙皮与商业级动作管线增强** | 2D 骨骼权重网格变形（Mesh2D / Polygon2D Bone Weighting）、通用 2-Bone / FABRIK IK 约束、受击判定框/受击盒时间轴关键帧编辑器（Hitbox/Hurtbox Frame Data）、Root Motion 驱动与残影/拖尾统一轨道 |
+| **Phase 18** | 规划中 | **工程导出、性能分析器与真机管线 (`Profiler + Multi-Target`)** | 实时帧耗时/DrawCall/Batch/VRAM Profiler 面板与火焰图、`.pck` 资源分包与按需流式加载、WebGPU/Desktop 一键打包与自动化冒烟验证管线 |
+
+---
+
+## Godot 4 2D 四维度对标差距审计摘要（2026-12）
+
+| 评估维度 | 当前 parity 估算 | 已有强项 | 关键短板与后续对应波次 |
+| :--- | :---: | :--- | :--- |
+| **1. 编辑器工具链 (Tooling)** | **~65%–70%** | Studio 8.0 四域节点图、时间轴 2.0、TileMap/Particle/Shader 编辑器、Monte Carlo 数值平衡台 | 缺乏标准脚本 LSP/DAP IDE 工作台（**Phase 15**）、Gizmo 多选变换/多文档撤销历史面板/资产缩略图（**Phase 16**）、内置实时帧 Profiler（**Phase 18**） |
+| **2. 脚本能力 (Auto vs GDScript)** | **~40%–45%** | AutoVM 字节码编译执行、`HostScriptCmd` 字符串命令桥、`AGE_GFX_SERVICE_OPS` 基础图形口 | 节点脚本长期停留在无状态 `fn on_tick(ctx str) str` 胶水层，缺强类型节点/向量/物理/状态/协程 FFI 与断点单步调试（**Phase 15 优先补齐**） |
+| **3. 画面表现能力 (Visuals)** | **~85%–90%** | 2D 动态光影与阴影投射、水面反射折射、MultiMesh 大规模植被风场、视差远近景、PostFX Bloom/Vignette、VisualShader WGSL 生成 | Mesh2D 骨骼变形与复杂光影调试视图（**Phase 17 / 18**） |
+| **4. 动作与物理能力 (Action & Physics)** | **~85%** | Y-Sort、AutoBump 碰撞、Platformer/TopDown 物理、Kinematic 角色、HitStop/连招取消、基础动画状态机 | 骨骼权重蒙皮与 IK 约束、动画轨道内嵌 Hitbox/Hurtbox 帧数据编辑（**Phase 17**） |
+
 
