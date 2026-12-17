@@ -51,3 +51,19 @@ B02 独占 `run_vm.rs`、工具特性、`ace_node_desktop.rs` 中窗口与 AV �
 AV 与整包各自持有业务状态。RQ 客户端建立代次后提交指令和所需资源，宿主在窗口与实例匹配后回送真实输入。调整尺寸后应用按新几何重新布局。新代次不接受旧输入。最后一个持有者退出后，已不用的资源、映射与会话端点释放。一个应用关闭不应使其他窗口退出。宿主丢失时客户端按 EOF 关闭，重启时建立新会话。
 
 Windows 只做交叉构建和适用的 Windows 回归。专用 Aunix x86-64、COSMIC/Wayland 实跑，关掉本次进程的 X11 回退，记录运行库来源、装载结果、目标进程与真实输入。单元事件与脚本只证明受控执行，不替代真实键鼠。四格联合验收在 B07，各计划负责自己的生产和消费入口。A2R 首包可以先交 B05，之后按采用版本核验，未跑的对照另列。AC 桌面路径归 B10 调查，系统安装回滚归 D 线。
+
+<a id="m35-ui"></a>
+
+## 5. M3.5 · Spark 开发与 Aunix 发行配置
+
+2026-12-17 · 追加设计，原 W2 交付记录保留。[Design 83 §5](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui)与 [S2 路线](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#later)采用两个 Linux 配置。第一份执行合同见 [UI-263](../../plans/263-m35-spark-x11-and-wayland-profiles.md)。
+
+| 场景 | 构建与运行 | 验收 |
+|---|---|---|
+| Spark 开发 | ARM64 Ubuntu 系原生构建。开发配置支持 X11 与 Wayland | 核实际使用协议、事件处理者、GPU 或软件回退。先跑 Rust 小窗，再接受检 AV 和真实 A2R |
+| Aunix 发行 | x86-64 GNU，维持纯 Wayland。先用 Windows 制备，Spark 交叉方案另验 | 保留 [153 合同 §11](../../specs/runtime/rq-fidelity-contract.md) 的特性闭包、会话拒绝和实机控制。不能用 X11 结果关闭 Wayland 项 |
+| Windows | 原桌面与打包流程 | 不新增默认的 Linux 运行、构建机假设或系统依赖 |
+
+用户报告 X11 已启用。先核补丁和 Cargo 实际解析结果，优先复用。开发特性应显式可选，避免依赖特性合并影响发行包。独立构建、缓存和清单按配置区分。现有规范中的 Linux 纯 Wayland 约束在开发配置完成验收后具体限定为 Aunix 发行配置，生产路径仍须原门禁。
+
+UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和独立 RQHost 分别验证 Counter、Notes。S5 按应用清单扩大 Linux 开发面。输入法、剪贴板、焦点、文件对话框和图形设备的差异按运行环境回流。Aunix 保留首包、关键接口变更、每批集成及最终安装验收。
