@@ -782,9 +782,9 @@ impl Window2dSession {
             })
             .count();
 
-        // SkinnedMesh2d GPU textured triangles driven by Skeleton2d + AnimationTree
+        // SkinnedMesh2d GPU textured triangles driven by Skeleton2d + AnimationTree + IkConstraintStack2d
         self.skinned_meshes_drawn = 0;
-        if !self.skinned_meshes.is_empty() {
+        if !self.skinned_assets.is_empty() {
             let sp = if let Some(p) = self.skinned_pipeline.take() {
                 p
             } else {
@@ -792,30 +792,18 @@ impl Window2dSession {
                     .map_err(|e| format!("SkinnedMesh2dPipeline: {e}"))?
             };
             let store_opt = self.renderer.as_ref().map(|r| r.store());
-            for (idx, mesh) in self.skinned_meshes.iter().enumerate() {
-                if let (Some(skel), Some(deformer)) = (
-                    self.skeletons.iter().find(|s| s.id == mesh.skeleton_id),
-                    self.skinned_deformers.get(idx),
-                ) {
+            for asset in &self.skinned_assets {
+                if let Some(skel) = self.skeletons.iter().find(|s| s.id == asset.skeleton_id) {
                     let poses = skel.world_poses();
-                    let deformed = deformer.deform(&poses);
-                    let verts: Vec<SkinnedVert2d> = deformed
-                        .into_iter()
-                        .zip(mesh.vertices.iter())
-                        .map(|(p, v)| SkinnedVert2d {
-                            pos: p,
-                            uv: v.uv,
-                            col: v.color,
-                        })
-                        .collect();
+                    let verts = asset.deform(&poses);
                     sp.render_triangles(
                         gpu,
                         world_view,
                         cam_rect,
                         &verts,
-                        &mesh.indices,
+                        &asset.indices,
                         store_opt,
-                        mesh.atlas.as_deref(),
+                        asset.atlas.as_deref(),
                     );
                     self.skinned_meshes_drawn += 1;
                     drawn += 1;
@@ -832,6 +820,17 @@ impl Window2dSession {
         };
         let mut draw_polys = self.polygons.clone();
         let mut draw_lines = self.lines.clone();
+        for (pts, width, col) in &self.weapon_trails {
+            if pts.len() >= 2 {
+                draw_lines.push(Line2d {
+                    points: pts.clone(),
+                    width: *width,
+                    color_start: [col[0].min(1.0), col[1].min(1.0), col[2].min(1.0), 0.15],
+                    color_end: *col,
+                    closed: false,
+                });
+            }
+        }
         for prop in &self.props {
             if prop.cast_sun_shadow {
                 let hw = prop.size[0] * 0.42;

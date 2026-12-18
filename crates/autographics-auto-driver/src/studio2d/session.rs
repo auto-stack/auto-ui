@@ -10,16 +10,18 @@ use std::path::{Path, PathBuf};
 use agp::assets::{decode_png_bytes, encode_png_rgba, DirAssetSource, ImageData};
 use agp::core::hot_reload::HotReloadWatcher;
 use agp::gameplay2d::{
-    run_combat_monte_carlo, run_economy_sim, AiDialogueAssistant, AnchorPreset, BalanceCurve2d,
-    BalanceTable2d, BalanceTableSchema, CombatBox2d, CombatBoxKind, CombatSimConfig,
-    CombatSimReport, ControlKind2d, ControlNode2d, DialogueGraph2d, DialogueGraphNode,
-    EconomySimConfig, EconomySimReport, PortraitEmotion, QuestDagDef, QuestStageDef,
-    SkillTimelineDef, TextAlign2d, UiTheme2d, UiTree2d, WarpPortal,
+    run_combat_monte_carlo, run_economy_sim, ActionVfxCue2d, AiDialogueAssistant, AnchorPreset,
+    BalanceCurve2d, BalanceTable2d, BalanceTableSchema, BonePoseKey2d, BoxKeyframe2d, CombatBox2d,
+    CombatBoxKind, CombatSimConfig, CombatSimReport, ControlKind2d, ControlNode2d, DialogueGraph2d,
+    DialogueGraphNode, EconomySimConfig, EconomySimReport, PortraitEmotion, QuestDagDef,
+    QuestStageDef, RootMotionKey2d, SkillTimelineDef, TextAlign2d, UiTheme2d, UiTree2d,
+    WarpPortal,
 };
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::autobump::{AutoBumpConfig, AutoBumpMode};
 use agp::render2d::compositor2d::{scatter_foliage_grid, MultiMesh2dInstance};
 use agp::render2d::lit_sprite2d::generate_pbr2d_pack;
+use agp::render2d::skeleton2d::IkConstraint2d;
 use agp::render2d::tilemap_v2::{
     DEFAULT_TILEMAP_V2_CAPACITY, TileMapV2, TileMapV2Camera, TileMapV2Renderer,
 };
@@ -49,6 +51,7 @@ use super::productivity::{
     AssetThumbnailCache, DocumentTabManager, HistoryDomain, HotReloadSummary, StudioAssetEntry,
     UndoHistoryLog,
 };
+use super::rig_action_editor::RigActionEditor2d;
 use super::node_graph::{
     GraphNode2d, GraphPort, NodeGraph2d, NodeGraphDomain, PortDataType, PortDirection,
 };
@@ -732,6 +735,71 @@ pub enum Studio2dAction {
         content: String,
     },
     HotReloadCheck,
+    // Studio 9.5 Rigging & Frame-Data Action Timeline
+    OpenRigActionEditor,
+    RigBuildAutoMesh {
+        mesh_id: String,
+        skeleton_id: String,
+        origin: [f32; 2],
+        size: [f32; 2],
+        cols: usize,
+        rows: usize,
+        #[serde(default = "default_two_f32")]
+        falloff: f32,
+    },
+    RigPaintWeight {
+        #[serde(default)]
+        mesh_id: Option<String>,
+        vert_idx: usize,
+        bone_idx: usize,
+        target_weight: f32,
+    },
+    RigAddIkConstraint {
+        skeleton_id: String,
+        constraint: IkConstraint2d,
+    },
+    RigSolveIk {
+        #[serde(default)]
+        skeleton_id: Option<String>,
+        #[serde(default)]
+        constraint_id: Option<String>,
+        #[serde(default)]
+        target: Option<[f32; 2]>,
+        #[serde(default)]
+        weight: Option<f32>,
+    },
+    ActionAddBoxKey {
+        clip_id: String,
+        track_id: String,
+        #[serde(default)]
+        kind: CombatBoxKind,
+        key: BoxKeyframe2d,
+    },
+    ActionAddBoneKey {
+        clip_id: String,
+        bone_idx: usize,
+        key: BonePoseKey2d,
+    },
+    ActionAddRootMotionKey {
+        clip_id: String,
+        key: RootMotionKey2d,
+    },
+    ActionAddVfxCue {
+        clip_id: String,
+        cue: ActionVfxCue2d,
+    },
+    ActionScrubFrame {
+        #[serde(default)]
+        clip_id: Option<String>,
+        frame: usize,
+    },
+    ActionSaveClip {
+        rel_path: String,
+    },
+}
+
+fn default_two_f32() -> f32 {
+    2.0
 }
 
 fn default_one_vec2() -> [f32; 2] {
@@ -976,6 +1044,25 @@ pub struct Studio2dReport {
     pub hot_reload_count: usize,
     #[serde(default)]
     pub hot_reloaded_scripts: Vec<String>,
+    // Studio 9.5 Rigging & Frame-Data Action Timeline metrics
+    #[serde(default)]
+    pub rig_bone_count: usize,
+    #[serde(default)]
+    pub rig_mesh_vert_count: usize,
+    #[serde(default)]
+    pub rig_ik_constraint_count: usize,
+    #[serde(default)]
+    pub rig_ik_residual_err: f32,
+    #[serde(default)]
+    pub action_scrub_frame: usize,
+    #[serde(default)]
+    pub action_active_boxes: usize,
+    #[serde(default)]
+    pub action_root_motion_pos: [f32; 2],
+    #[serde(default)]
+    pub action_active_vfx: Vec<String>,
+    #[serde(default)]
+    pub action_saved_files: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -1046,6 +1133,8 @@ pub struct Studio2dSession {
     pub autotile_preview_cells: Vec<AutoTilePreviewCell>,
     pub hot_reload_count: usize,
     pub last_hot_reload: HotReloadSummary,
+    // Studio 9.5 Rigging & Frame-Data Action state
+    pub rig_editor: RigActionEditor2d,
 }
 
 impl Studio2dSession {
@@ -1134,6 +1223,7 @@ impl Studio2dSession {
             autotile_preview_cells: Vec::new(),
             hot_reload_count: 0,
             last_hot_reload: HotReloadSummary::default(),
+            rig_editor: RigActionEditor2d::default(),
         })
     }
 
@@ -1486,6 +1576,38 @@ impl Studio2dSession {
             .map(|t| (t.rel_path.clone(), t.kind.clone(), t.width, t.height, t.cache_hit))
             .collect();
         self.ui.hot_reload_changed_count = self.last_hot_reload.total_changed;
+        let rig_sample = self.rig_editor.current_sample();
+        self.ui.rig_bones = self
+            .rig_editor
+            .active_skeleton()
+            .map(|s| {
+                s.bones
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, b.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.ui.rig_focus_bone = self.rig_editor.focus_bone_idx;
+        self.ui.rig_mesh_verts = self
+            .rig_editor
+            .active_mesh()
+            .map_or(0, |m| m.vertices.len());
+        self.ui.rig_ik_count = self.rig_editor.total_ik_constraints();
+        self.ui.rig_ik_err = self.rig_editor.last_ik_err;
+        self.ui.action_clip_id = self
+            .rig_editor
+            .active_clip()
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "none".into());
+        self.ui.action_scrub_frame = self.rig_editor.scrub_frame;
+        self.ui.action_total_frames = self
+            .rig_editor
+            .active_clip()
+            .map_or(12, |c| c.total_frames);
+        self.ui.action_active_boxes = rig_sample.boxes.len();
+        self.ui.action_root_motion_pos = rig_sample.root_motion_pos;
+        self.ui.action_vfx_ids = rig_sample.active_vfx_ids;
         self.ui.validation_issues = issues.len();
         if !issues.is_empty() {
             self.ui.status_line = issues.join("; ");
@@ -1526,6 +1648,7 @@ impl Studio2dSession {
         self.combat_sim_presets = doc.combat_sim_presets.clone();
         self.economy_sim_presets = doc.economy_sim_presets.clone();
         self.recompute_dialogue_issues();
+        self.rig_editor.load_from_project_doc(&doc);
         let proj = map.projection().clone();
         let mut me = TileMapEditor::new(proj, ts.clone())?;
         me.map = map;
@@ -2159,6 +2282,8 @@ impl Studio2dSession {
                 self.ui.view_mode = m;
                 if m == StudioViewMode::NodeGraph && self.node_graph.nodes.is_empty() {
                     self.open_node_graph(self.node_graph.domain, None);
+                } else if m == StudioViewMode::RigAction {
+                    self.rig_editor.ensure_default_rig(self.map_editor.spawn);
                 } else if m == StudioViewMode::ScriptIde {
                     self.scan_script_files();
                     if self.active_script_path.is_none() {
@@ -2488,6 +2613,43 @@ impl Studio2dSession {
                 self.dap_snapshot = None;
                 self.script_dap.terminated = false;
                 self.ui.status_line = "DAP reset".into();
+            }
+            StudioUiMsg::RigSelectBone(bi) => {
+                self.rig_editor.focus_bone_idx = bi;
+                self.ui.status_line = format!("Focus bone #{bi}");
+            }
+            StudioUiMsg::RigBuildAutoMesh => {
+                self.rig_editor.ensure_default_rig(self.map_editor.spawn);
+                if let Some(sid) = self.rig_editor.active_skeleton_id.clone() {
+                    let sp = self
+                        .rig_editor
+                        .active_skeleton()
+                        .map_or(self.map_editor.spawn, |s| s.root_pos);
+                    let _ = self.rig_editor.build_auto_mesh(
+                        "auto_skin4",
+                        &sid,
+                        [sp[0], sp[1] - 0.5],
+                        [2.0, 1.0],
+                        4,
+                        2,
+                        2.0,
+                    );
+                }
+            }
+            StudioUiMsg::RigAddDemoIk => {
+                self.rig_editor.ensure_default_rig(self.map_editor.spawn);
+                self.rig_editor.quick_add_demo_ik();
+            }
+            StudioUiMsg::ActionScrubFrame(fr) => {
+                self.rig_editor.scrub_frame(None, fr);
+            }
+            StudioUiMsg::ActionSaveClip => {
+                if let Ok(()) = self
+                    .rig_editor
+                    .save_clip_json(&self.work_dir, "actions/studio_clip.action.json")
+                {
+                    self.ui.status_line = "Saved actions/studio_clip.action.json".into();
+                }
             }
             _ => {}
         }
@@ -4873,6 +5035,91 @@ impl Studio2dSession {
                 Studio2dAction::HotReloadCheck => {
                     self.hot_reload_changed()?;
                 }
+                Studio2dAction::OpenRigActionEditor => {
+                    self.rig_editor.ensure_default_rig(self.map_editor.spawn);
+                    self.ui.view_mode = StudioViewMode::RigAction;
+                }
+                Studio2dAction::RigBuildAutoMesh {
+                    mesh_id,
+                    skeleton_id,
+                    origin,
+                    size,
+                    cols,
+                    rows,
+                    falloff,
+                } => {
+                    self.rig_editor.build_auto_mesh(
+                        mesh_id,
+                        skeleton_id,
+                        *origin,
+                        *size,
+                        *cols,
+                        *rows,
+                        *falloff,
+                    )?;
+                }
+                Studio2dAction::RigPaintWeight {
+                    mesh_id,
+                    vert_idx,
+                    bone_idx,
+                    target_weight,
+                } => {
+                    self.rig_editor.paint_weight(
+                        mesh_id.as_deref(),
+                        *vert_idx,
+                        *bone_idx,
+                        *target_weight,
+                    )?;
+                }
+                Studio2dAction::RigAddIkConstraint {
+                    skeleton_id,
+                    constraint,
+                } => {
+                    self.rig_editor
+                        .add_ik_constraint(skeleton_id, constraint.clone());
+                }
+                Studio2dAction::RigSolveIk {
+                    skeleton_id,
+                    constraint_id,
+                    target,
+                    weight,
+                } => {
+                    self.rig_editor.solve_ik(
+                        skeleton_id.as_deref(),
+                        constraint_id.as_deref(),
+                        *target,
+                        *weight,
+                    );
+                }
+                Studio2dAction::ActionAddBoxKey {
+                    clip_id,
+                    track_id,
+                    kind,
+                    key,
+                } => {
+                    self.rig_editor
+                        .add_box_key(clip_id, track_id, *kind, key.clone());
+                }
+                Studio2dAction::ActionAddBoneKey {
+                    clip_id,
+                    bone_idx,
+                    key,
+                } => {
+                    self.rig_editor.add_bone_key(clip_id, *bone_idx, *key);
+                }
+                Studio2dAction::ActionAddRootMotionKey { clip_id, key } => {
+                    self.rig_editor.add_root_motion_key(clip_id, *key);
+                }
+                Studio2dAction::ActionAddVfxCue { clip_id, cue } => {
+                    self.rig_editor.add_vfx_cue(clip_id, cue.clone());
+                }
+                Studio2dAction::ActionScrubFrame { clip_id, frame } => {
+                    self.rig_editor.scrub_frame(clip_id.as_deref(), *frame);
+                }
+                Studio2dAction::ActionSaveClip { rel_path } => {
+                    self.rig_editor.save_clip_json(&self.work_dir, rel_path)?;
+                    saved_files.push(rel_path.clone());
+                }
             }
         }
 
@@ -5001,6 +5248,15 @@ impl Studio2dSession {
             autotile_preview_count: self.autotile_preview_cells.len(),
             hot_reload_count: self.hot_reload_count,
             hot_reloaded_scripts: self.last_hot_reload.changed_scripts.clone(),
+            rig_bone_count: self.rig_editor.active_skeleton().map_or(0, |s| s.bones.len()),
+            rig_mesh_vert_count: self.rig_editor.active_mesh().map_or(0, |m| m.vertices.len()),
+            rig_ik_constraint_count: self.rig_editor.total_ik_constraints(),
+            rig_ik_residual_err: self.rig_editor.last_ik_err,
+            action_scrub_frame: self.rig_editor.scrub_frame,
+            action_active_boxes: self.rig_editor.current_sample().boxes.len(),
+            action_root_motion_pos: self.rig_editor.current_sample().root_motion_pos,
+            action_active_vfx: self.rig_editor.current_sample().active_vfx_ids,
+            action_saved_files: self.rig_editor.saved_files.clone(),
         })
     }
 }

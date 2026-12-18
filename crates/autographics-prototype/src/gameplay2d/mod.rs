@@ -2,6 +2,7 @@
 //! crafting/machines, world clock/seasons/warp/NPC schedule/dialogue/Save v2,
 //! and AutoUI/Iced HUD components.
 
+pub mod action_timeline;
 pub mod astar;
 pub mod balance_sim;
 pub mod combat2d;
@@ -17,6 +18,12 @@ pub mod ui_layout;
 pub mod ui_menu;
 pub mod world_sim;
 
+pub use action_timeline::{
+    ActionFrameSample2d, ActionStepResult2d, ActionTimelineClip2d, ActionTimelinePlayer2d,
+    ActionVfxCue2d, ActionVfxKind, AfterimageSpawnCmd2d, BonePoseKey2d, BonePoseTrack2d,
+    BoxKeyframe2d, CombatBoxTrack2d, FrameWindow2d, RootMotionKey2d, RootMotionTrack2d,
+    SlashRibbonSpawnCmd2d, WeaponTrailSampleCmd2d,
+};
 pub use astar::AStarGrid2d;
 pub use balance_sim::{
     run_combat_monte_carlo, run_economy_sim, BalanceColumnSchema, BalanceCurve2d, BalanceFieldType,

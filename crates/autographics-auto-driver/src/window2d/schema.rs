@@ -33,6 +33,12 @@ fn default_white3() -> [f32; 3] {
 fn default_white4_arr() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
+fn default_uv_full() -> [f32; 4] {
+    [0.0, 0.0, 1.0, 1.0]
+}
+fn default_skin_falloff() -> f32 {
+    2.0
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct SkinnedMeshVertexDoc {
@@ -41,8 +47,29 @@ pub struct SkinnedMeshVertexDoc {
     pub uv: [f32; 2],
     #[serde(default = "default_white4_arr")]
     pub color: [f32; 4],
-    pub bone_indices: [usize; 2],
-    pub weights: [f32; 2],
+    pub bone_indices: Vec<usize>,
+    pub weights: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SkinnedAutoGridDoc {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub cols: usize,
+    pub rows: usize,
+    #[serde(default = "default_uv_full")]
+    pub uv_rect: [f32; 4],
+    #[serde(default = "default_skin_falloff")]
+    pub falloff: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SkinnedAutoPolygonDoc {
+    pub outline: Vec<[f32; 2]>,
+    #[serde(default = "default_uv_full")]
+    pub uv_bounds: [f32; 4],
+    #[serde(default = "default_skin_falloff")]
+    pub falloff: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -51,8 +78,14 @@ pub struct SkinnedMesh2dDoc {
     pub skeleton_id: String,
     #[serde(default)]
     pub atlas: Option<String>,
+    #[serde(default)]
     pub vertices: Vec<SkinnedMeshVertexDoc>,
+    #[serde(default)]
     pub indices: Vec<u32>,
+    #[serde(default)]
+    pub auto_grid: Option<SkinnedAutoGridDoc>,
+    #[serde(default)]
+    pub auto_polygon: Option<SkinnedAutoPolygonDoc>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -569,6 +602,10 @@ pub struct Game2dProjectDoc {
     #[serde(default)]
     pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
     #[serde(default)]
+    pub ik_stacks: Vec<IkConstraintStack2d>,
+    #[serde(default)]
+    pub action_clips: Vec<ActionTimelineClip2d>,
+    #[serde(default)]
     pub render_baked_tile_overlays: bool,
     #[serde(default)]
     pub auto_scripts: Option<AutoScript2dConfig>,
@@ -1072,6 +1109,18 @@ pub enum Game2dAction {
     SetMinimapEnabled {
         enabled: bool,
     },
+    SetIkTarget {
+        skeleton_id: String,
+        constraint_id: String,
+        target: [f32; 2],
+        #[serde(default)]
+        weight: Option<f32>,
+    },
+    PlayActionClip {
+        clip_id: String,
+        #[serde(default = "default_bend_sign")]
+        facing_x: f32,
+    },
     Capture {
         label: String,
     },
@@ -1398,4 +1447,19 @@ pub struct Game2dReport {
     pub script3_active_coros: usize,
     #[serde(default)]
     pub script3_calls_executed: usize,
+    // Phase 17: 4-Bone Skinning, IK Stacks & Frame-Data Action Timeline metrics
+    #[serde(default)]
+    pub ik_stacks_solved: usize,
+    #[serde(default)]
+    pub ik_max_err: f32,
+    #[serde(default)]
+    pub skinned_4bone_verts: usize,
+    #[serde(default)]
+    pub action_clips_played: usize,
+    #[serde(default)]
+    pub root_motion_distance: f32,
+    #[serde(default)]
+    pub action_vfx_cues_fired: usize,
+    #[serde(default)]
+    pub action_hitbox_hits: usize,
 }

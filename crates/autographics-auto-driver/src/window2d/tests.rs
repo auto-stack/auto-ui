@@ -4343,3 +4343,159 @@ fn on_ui_action(ctx str) str {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_p17_skinned4_ik_stack_action_timeline_and_root_motion() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_win2d_p17_{stamp}"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[90, 180, 220, 255]);
+    }
+    let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+    fs::write(dir.join("atlas.png"), png).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{ "id": "a", "path": "atlas.png", "width": 32, "height": 32 }],
+            "tiles": [
+                { "id": 1, "name": "floor", "atlas": "a", "rect": [0, 0, 16, 16], "solid": false }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": { "layout": "square", "tile_w": 1.0, "tile_h": 1.0, "elev_scale": 0.45 },
+            "tileset": "tileset.json",
+            "layers": [{ "name": "ground", "pass": "ground", "elevation": 0, "cells": [{"x": 0, "y": 0, "tile_id": 1}] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/1",
+            "title": "P17 Skinned IK Action Unit Test",
+            "tilemap": "map.json",
+            "player": {"spawn": [2.0, 2.0], "atlas": "a", "rect": [0, 0, 16, 16], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "enemies": [{
+                "id": "dummy_1",
+                "name": "Training Dummy",
+                "zone": "main",
+                "floor": 1,
+                "atlas": "a",
+                "rect": [0, 0, 16, 16],
+                "pos": [4.5, 2.0],
+                "size": [1.0, 1.0],
+                "max_hp": 120,
+                "loot_item": "herb",
+                "loot_gold": 10
+            }],
+            "skeletons": [{
+                "id": "hero_rig",
+                "root_pos": [2.0, 2.0],
+                "bones": [
+                    {"name": "upper", "parent": null, "local_pos": [0.0, 0.0], "local_angle_rad": 0.0, "length": 1.2, "rest_pos": [0.0, 0.0], "rest_angle_rad": 0.0},
+                    {"name": "blade", "parent": 0, "local_pos": [1.2, 0.0], "local_angle_rad": 0.0, "length": 1.0, "rest_pos": [1.2, 0.0], "rest_angle_rad": 0.0, "min_angle": -1.2, "max_angle": 1.2}
+                ]
+            }],
+            "skinned_meshes": [{
+                "id": "cape_skin",
+                "skeleton_id": "hero_rig",
+                "atlas": "a",
+                "auto_grid": {"origin": [2.0, 1.6], "size": [2.2, 0.8], "cols": 4, "rows": 2, "falloff": 2.0}
+            }],
+            "ik_stacks": [{
+                "skeleton_id": "hero_rig",
+                "enabled": true,
+                "strength": 1.0,
+                "constraints": [{
+                    "id": "arm_reach",
+                    "solver": "two_bone",
+                    "upper_idx": 0,
+                    "lower_idx": 1,
+                    "bend_sign": 1.0,
+                    "target": [3.8, 2.5],
+                    "enabled": true,
+                    "weight": 1.0,
+                    "respect_limits": true
+                }]
+            }],
+            "action_clips": [{
+                "id": "dash_slash",
+                "skeleton_id": "hero_rig",
+                "fps": 20.0,
+                "total_frames": 10,
+                "looping": false,
+                "box_tracks": [{
+                    "id": "blade_hb",
+                    "kind": "hitbox",
+                    "keyframes": [
+                        {"frame": 0, "active": false, "offset": [0.5, 0.0], "size": [0.8, 0.8], "damage": 0, "knockback": 0.0, "hitstop_sec": 0.0, "posture_damage": 0.0},
+                        {"frame": 4, "active": true, "offset": [0.9, 0.0], "size": [1.6, 1.2], "damage": 35, "knockback": 0.4, "hitstop_sec": 0.04, "posture_damage": 20.0},
+                        {"frame": 9, "active": false, "offset": [0.5, 0.0], "size": [0.8, 0.8], "damage": 0, "knockback": 0.0, "hitstop_sec": 0.0, "posture_damage": 0.0}
+                    ]
+                }],
+                "root_motion": {
+                    "keyframes": [
+                        {"frame": 0, "pos": [0.0, 0.0]},
+                        {"frame": 10, "pos": [2.0, 0.0]}
+                    ]
+                },
+                "vfx_cues": [
+                    {"id": "aft1", "start_frame": 1, "end_frame": 7, "type": "afterimage", "interval_sec": 0.05},
+                    {"id": "sl1", "start_frame": 4, "end_frame": 6, "type": "slash_ribbon", "inner_radius": 0.5, "outer_radius": 1.5, "start_rad": -0.8, "end_rad": 0.8, "bone_idx": 1},
+                    {"id": "tr1", "start_frame": 1, "end_frame": 9, "type": "weapon_trail", "bone_idx": 1, "width": 0.16, "max_points": 8}
+                ]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let rep = session
+        .run_script(
+            &gpu,
+            &[
+                Game2dAction::SetIkTarget {
+                    skeleton_id: "hero_rig".into(),
+                    constraint_id: "arm_reach".into(),
+                    target: [3.6, 2.7],
+                    weight: Some(1.0),
+                },
+                Game2dAction::PlayActionClip {
+                    clip_id: "dash_slash".into(),
+                    facing_x: 1.0,
+                },
+                Game2dAction::Move { dx: 0.0, dy: 0.0, steps: 14, dt: 0.05 },
+                Game2dAction::Capture { label: "p17_unit".into() },
+            ],
+            &dir.join("out"),
+        )
+        .unwrap();
+
+    assert!(rep.skinned_4bone_verts >= 15, "verts={}", rep.skinned_4bone_verts);
+    assert!(rep.ik_stacks_solved >= 1);
+    assert!(rep.ik_max_err < 0.25, "ik_max_err={}", rep.ik_max_err);
+    assert_eq!(rep.action_clips_played, 1);
+    assert!(rep.root_motion_distance >= 1.5, "rm_dist={}", rep.root_motion_distance);
+    assert!(rep.action_vfx_cues_fired >= 2, "vfx={}", rep.action_vfx_cues_fired);
+    assert!(rep.action_hitbox_hits >= 1, "hits={}", rep.action_hitbox_hits);
+    assert!(rep.afterimages_spawned >= 1);
+    assert!(rep.slash_arcs_spawned >= 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+

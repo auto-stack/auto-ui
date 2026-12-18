@@ -841,6 +841,17 @@ impl Window2dSession {
                     let cfg = self.minimap_cfg.get_or_insert_with(Minimap2dConfig::default);
                     cfg.enabled = *enabled;
                 }
+                Game2dAction::SetIkTarget {
+                    skeleton_id,
+                    constraint_id,
+                    target,
+                    weight,
+                } => {
+                    self.set_ik_target_and_solve(skeleton_id, constraint_id, *target, *weight);
+                }
+                Game2dAction::PlayActionClip { clip_id, facing_x } => {
+                    self.start_action_clip(clip_id, *facing_x);
+                }
                 Game2dAction::Capture { label } => {
                     if !is_safe_relative(&format!("{label}.png")) {
                         return Err(format!("game2d.capture: unsafe label {label:?}"));
@@ -1199,6 +1210,13 @@ impl Window2dSession {
             script3_state_keys: self.script3_state.total_keys(),
             script3_active_coros: self.script3_state.active_coros(),
             script3_calls_executed: self.script3_calls_executed,
+            ik_stacks_solved: self.ik_stacks_solved,
+            ik_max_err: self.ik_max_err,
+            skinned_4bone_verts: self.skinned_assets.iter().map(|a| a.vertices.len()).sum(),
+            action_clips_played: self.action_clips_played,
+            root_motion_distance: self.root_motion_distance,
+            action_vfx_cues_fired: self.action_vfx_cues_fired,
+            action_hitbox_hits: self.action_hitbox_hits,
         })
     }
 }

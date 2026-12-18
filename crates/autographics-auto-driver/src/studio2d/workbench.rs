@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 
+use agp::gameplay2d::{ActionVfxKind, CombatBoxKind, SlashArc2d};
 use agp::host::iced_surface::IcedSurface;
 use agp::render2d::primitives2d::{Line2d, Polygon2d, Vector2dPipeline};
 use agp::render2d::tilemap_v2::{TileMapV2Camera, TileMapV2Renderer, DEFAULT_TILEMAP_V2_CAPACITY};
@@ -1783,6 +1784,220 @@ impl Studio2dWorkbench {
                 color_end: [1.0, 0.28, 0.28, 0.98],
                 closed: false,
             });
+        }
+
+        // Phase 17 Studio 9.5: 4-Bone Weight Heatmap + Skeleton + IK Crosshair + Frame-Data Action Overlay
+        if session.ui.view_mode == StudioViewMode::RigAction {
+            let anchor = session
+                .rig_editor
+                .active_skeleton()
+                .map_or(session.map_editor.spawn, |s| s.root_pos);
+            if let (Some(skel), Some(mesh)) = (
+                session.rig_editor.active_skeleton(),
+                session.rig_editor.active_mesh(),
+            ) {
+                let poses = skel.world_poses();
+                let deformed = mesh.deform(&poses);
+                for tri in mesh.indices.chunks_exact(3) {
+                    let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    if let (Some(pa), Some(pb), Some(pc)) =
+                        (deformed.get(a), deformed.get(b), deformed.get(c))
+                    {
+                        lines.push(Line2d {
+                            points: vec![pa.pos, pb.pos, pc.pos, pa.pos],
+                            width: 0.03,
+                            color_start: [0.35, 0.78, 0.96, 0.65],
+                            color_end: [0.35, 0.78, 0.96, 0.65],
+                            closed: true,
+                        });
+                    }
+                }
+                if session.rig_editor.show_weight_heatmap {
+                    for (vi, dv) in deformed.iter().enumerate() {
+                        let col = mesh.weight_heatmap_color(vi, session.rig_editor.focus_bone_idx);
+                        let r = 0.09;
+                        polys.push(Polygon2d {
+                            points: vec![
+                                [dv.pos[0], dv.pos[1] - r],
+                                [dv.pos[0] + r, dv.pos[1]],
+                                [dv.pos[0], dv.pos[1] + r],
+                                [dv.pos[0] - r, dv.pos[1]],
+                            ],
+                            fill_color: col,
+                            outline_color: [0.06, 0.08, 0.12, 0.95],
+                            outline_width: 0.02,
+                        });
+                    }
+                }
+            }
+            if let Some(skel) = session.rig_editor.active_skeleton() {
+                let poses = skel.world_poses();
+                for (bi, pose) in poses.iter().enumerate() {
+                    let is_focus = bi == session.rig_editor.focus_bone_idx;
+                    let bcol = if is_focus {
+                        [1.0, 0.88, 0.24, 0.98]
+                    } else {
+                        [0.86, 0.94, 1.0, 0.92]
+                    };
+                    lines.push(Line2d {
+                        points: vec![pose.origin, pose.tip],
+                        width: if is_focus { 0.08 } else { 0.055 },
+                        color_start: bcol,
+                        color_end: bcol,
+                        closed: false,
+                    });
+                    let s = 0.075;
+                    polys.push(Polygon2d {
+                        points: vec![
+                            [pose.origin[0] - s, pose.origin[1] - s],
+                            [pose.origin[0] + s, pose.origin[1] - s],
+                            [pose.origin[0] + s, pose.origin[1] + s],
+                            [pose.origin[0] - s, pose.origin[1] + s],
+                        ],
+                        fill_color: bcol,
+                        outline_color: [0.08, 0.10, 0.16, 1.0],
+                        outline_width: 0.02,
+                    });
+                }
+                for st in &session.rig_editor.ik_stacks {
+                    if st.skeleton_id != skel.id {
+                        continue;
+                    }
+                    for c in &st.constraints {
+                        if !c.enabled {
+                            continue;
+                        }
+                        if let Some(tip_idx) = c.tip_bone_idx() {
+                            if let Some(tip) = poses.get(tip_idx).map(|p| p.tip) {
+                                lines.push(Line2d {
+                                    points: vec![tip, c.target],
+                                    width: 0.03,
+                                    color_start: [0.98, 0.36, 0.88, 0.72],
+                                    color_end: [0.98, 0.36, 0.88, 0.72],
+                                    closed: false,
+                                });
+                            }
+                        }
+                        let d = 0.22;
+                        let mag = [1.0, 0.28, 0.92, 0.98];
+                        lines.push(Line2d {
+                            points: vec![[c.target[0] - d, c.target[1]], [c.target[0] + d, c.target[1]]],
+                            width: 0.05,
+                            color_start: mag,
+                            color_end: mag,
+                            closed: false,
+                        });
+                        lines.push(Line2d {
+                            points: vec![[c.target[0], c.target[1] - d], [c.target[0], c.target[1] + d]],
+                            width: 0.05,
+                            color_start: mag,
+                            color_end: mag,
+                            closed: false,
+                        });
+                    }
+                }
+            }
+
+            let sample = session.rig_editor.current_sample();
+            for b in &sample.boxes {
+                let cx = anchor[0] + b.offset[0];
+                let cy = anchor[1] + b.offset[1];
+                let hw = b.size[0].abs() * 0.5;
+                let hh = b.size[1].abs() * 0.5;
+                let (fill, out) = match b.kind {
+                    CombatBoxKind::Hitbox => ([0.98, 0.22, 0.22, 0.36], [1.0, 0.36, 0.32, 0.98]),
+                    CombatBoxKind::Hurtbox => ([0.24, 0.88, 0.42, 0.34], [0.36, 0.98, 0.52, 0.98]),
+                    CombatBoxKind::Guardbox => ([0.24, 0.86, 0.98, 0.34], [0.46, 0.94, 1.0, 0.98]),
+                };
+                polys.push(Polygon2d {
+                    points: vec![
+                        [cx - hw, cy - hh],
+                        [cx + hw, cy - hh],
+                        [cx + hw, cy + hh],
+                        [cx - hw, cy + hh],
+                    ],
+                    fill_color: fill,
+                    outline_color: out,
+                    outline_width: 0.045,
+                });
+            }
+            if let Some(clip) = session.rig_editor.active_clip() {
+                if session.rig_editor.show_root_motion_path && !clip.root_motion.keyframes.is_empty()
+                {
+                    let rm_pts: Vec<[f32; 2]> = clip
+                        .root_motion
+                        .keyframes
+                        .iter()
+                        .map(|k| [anchor[0] + k.pos[0], anchor[1] + k.pos[1]])
+                        .collect();
+                    if rm_pts.len() >= 2 {
+                        lines.push(Line2d {
+                            points: rm_pts.clone(),
+                            width: 0.055,
+                            color_start: [1.0, 0.84, 0.25, 0.95],
+                            color_end: [1.0, 0.54, 0.20, 0.95],
+                            closed: false,
+                        });
+                    }
+                    let cur_rm = [
+                        anchor[0] + sample.root_motion_pos[0],
+                        anchor[1] + sample.root_motion_pos[1],
+                    ];
+                    let r = 0.14;
+                    polys.push(Polygon2d {
+                        points: vec![
+                            [cur_rm[0], cur_rm[1] - r],
+                            [cur_rm[0] + r, cur_rm[1]],
+                            [cur_rm[0], cur_rm[1] + r],
+                            [cur_rm[0] - r, cur_rm[1]],
+                        ],
+                        fill_color: [1.0, 0.88, 0.28, 0.96],
+                        outline_color: [0.1, 0.1, 0.12, 1.0],
+                        outline_width: 0.025,
+                    });
+                }
+                if session.rig_editor.show_vfx_preview {
+                    for cue in &clip.vfx_cues {
+                        if !cue.is_active_at(sample.frame) {
+                            continue;
+                        }
+                        if let ActionVfxKind::SlashRibbon {
+                            inner_radius,
+                            outer_radius,
+                            start_rad,
+                            end_rad,
+                            color,
+                            bone_idx,
+                        } = &cue.kind
+                        {
+                            let arc_origin = bone_idx
+                                .and_then(|bi| {
+                                    session
+                                        .rig_editor
+                                        .active_skeleton()
+                                        .and_then(|s| s.end_effector(bi))
+                                })
+                                .unwrap_or(anchor);
+                            let arc = SlashArc2d {
+                                origin: arc_origin,
+                                inner_radius: *inner_radius,
+                                outer_radius: *outer_radius,
+                                start_rad: *start_rad,
+                                end_rad: *end_rad,
+                                color: *color,
+                                age: 0.0,
+                                max_age: 1.0,
+                            };
+                            polys.push(Polygon2d {
+                                points: arc.to_polygon_points(12),
+                                fill_color: [color[0], color[1], color[2], color[3] * 0.42],
+                                outline_color: *color,
+                                outline_width: 0.035,
+                            });
+                        }
+                    }
+                }
+            }
         }
 
         } // end if session.ui.view_mode != StudioViewMode::NodeGraph

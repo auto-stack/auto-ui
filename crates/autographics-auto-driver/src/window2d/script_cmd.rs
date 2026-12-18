@@ -186,6 +186,17 @@ pub enum HostScriptCmd {
     CurveEval { curve_id: String, x: f32, kv_key: String },
     SimCombat { preset_id: String, trials: u32 },
     SimEconomy { preset_id: String, days: u32 },
+    IkSetTarget {
+        skeleton_id: String,
+        constraint_id: String,
+        x: f32,
+        y: f32,
+        weight: Option<f32>,
+    },
+    ActionClipPlay {
+        clip_id: String,
+        facing_x: f32,
+    },
 }
 
 fn fmt_scalar(v: f32) -> String {
@@ -1482,6 +1493,54 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                         cmds.push(HostScriptCmd::SimEconomy {
                             preset_id: preset_id.trim().to_string(),
                             days: d,
+                        });
+                    }
+                }
+            }
+            ["ik_set_target", skel, cid, x, y] => {
+                if let (Ok(px), Ok(py)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    if px.is_finite() && py.is_finite() {
+                        cmds.push(HostScriptCmd::IkSetTarget {
+                            skeleton_id: skel.trim().to_string(),
+                            constraint_id: cid.trim().to_string(),
+                            x: px,
+                            y: py,
+                            weight: None,
+                        });
+                    }
+                }
+            }
+            ["ik_set_target", skel, cid, x, y, w] => {
+                if let (Ok(px), Ok(py), Ok(wt)) = (
+                    x.trim().parse::<f32>(),
+                    y.trim().parse::<f32>(),
+                    w.trim().parse::<f32>(),
+                ) {
+                    if px.is_finite() && py.is_finite() && wt.is_finite() {
+                        cmds.push(HostScriptCmd::IkSetTarget {
+                            skeleton_id: skel.trim().to_string(),
+                            constraint_id: cid.trim().to_string(),
+                            x: px,
+                            y: py,
+                            weight: Some(wt),
+                        });
+                    }
+                }
+            }
+            ["action_clip_play", clip_id] => {
+                if !clip_id.trim().is_empty() {
+                    cmds.push(HostScriptCmd::ActionClipPlay {
+                        clip_id: clip_id.trim().to_string(),
+                        facing_x: 1.0,
+                    });
+                }
+            }
+            ["action_clip_play", clip_id, facing_x] => {
+                if let Ok(fx) = facing_x.trim().parse::<f32>() {
+                    if !clip_id.trim().is_empty() && fx.is_finite() {
+                        cmds.push(HostScriptCmd::ActionClipPlay {
+                            clip_id: clip_id.trim().to_string(),
+                            facing_x: fx,
                         });
                     }
                 }
@@ -3546,6 +3605,18 @@ impl Window2dSession {
                         self.last_economy_sim = Some(rep);
                         self.spawn_floating_text(badge, col);
                     }
+                }
+                HostScriptCmd::IkSetTarget {
+                    skeleton_id,
+                    constraint_id,
+                    x,
+                    y,
+                    weight,
+                } => {
+                    self.set_ik_target_and_solve(skeleton_id, constraint_id, [*x, *y], *weight);
+                }
+                HostScriptCmd::ActionClipPlay { clip_id, facing_x } => {
+                    self.start_action_clip(clip_id, *facing_x);
                 }
             }
             self.node_script_commands_executed += 1;

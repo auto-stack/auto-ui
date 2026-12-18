@@ -8,6 +8,7 @@ pub mod node_graph;
 pub mod packager;
 pub mod postprocess;
 pub mod productivity;
+pub mod rig_action_editor;
 pub mod scene_editor;
 pub mod script_dap;
 pub mod script_lsp;
@@ -37,6 +38,7 @@ pub use productivity::{
     AssetThumbInfo, AssetThumbnailCache, DocumentTabManager, HistoryDomain, HistoryEntryRecord,
     HotReloadSummary, SceneDocumentTab, StudioAssetEntry, UndoHistoryLog,
 };
+pub use rig_action_editor::RigActionEditor2d;
 pub use scene_editor::{
     AlignMode2d, Gizmo2dMode, InspectorPropPatch, SceneEditor2d, SignalBindingRecord,
 };
@@ -1968,6 +1970,162 @@ pub fn on_ready(ctx str) str {
         assert!(rep.thumbnail_cache_hits >= 3);
         assert!(rep.hot_reload_count >= 1);
         assert!(rep.hot_reloaded_scripts.iter().any(|p| p.ends_with("scripts/hero.at")));
+        assert_eq!(rep.workbench_captures.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_p17_studio95_rig_action_workbench() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio95_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for p in rgba.chunks_exact_mut(4) {
+            p.copy_from_slice(&[72, 168, 210, 255]);
+        }
+        let png = agp::assets::encode_png_rgba(32, 32, &rgba).unwrap();
+        fs::write(dir.join("atlas.png"), png).unwrap();
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{ "id": "main", "path": "atlas.png", "width": 32, "height": 32 }],
+                "tiles": [{ "id": 1, "name": "floor", "atlas": "main", "rect": [0, 0, 16, 16], "solid": false }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": { "layout": "square", "tile_w": 1.0, "tile_h": 1.0 },
+                "tileset": "tileset.json",
+                "layers": [{ "name": "ground", "pass": "ground", "elevation": 0, "visible": true, "cells": [{ "x": 1, "y": 1, "tile_id": 1 }] }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "Studio 9.5 Rig Unit",
+                "tilemap": "map.json",
+                "camera": { "left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0 },
+                "viewport": [1280, 720],
+                "player": { "atlas": "main", "rect": [0, 0, 16, 16], "spawn": [2.0, 2.0], "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0 },
+                "skeletons": [{
+                    "id": "hero_rig",
+                    "root_pos": [2.0, 2.5],
+                    "bones": [
+                        { "name": "upper", "parent": null, "local_pos": [0.0, 0.0], "local_angle_rad": 0.0, "length": 1.2, "rest_pos": [0.0, 0.0], "rest_angle_rad": 0.0 },
+                        { "name": "lower", "parent": 0, "local_pos": [1.2, 0.0], "local_angle_rad": 0.0, "length": 1.0, "rest_pos": [1.2, 0.0], "rest_angle_rad": 0.0 }
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().expect("GpuDevice");
+        let mut session = Studio2dSession::new(&dir).unwrap();
+        let rep = session
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::OpenProject,
+                    Studio2dAction::OpenRigActionEditor,
+                    Studio2dAction::RigBuildAutoMesh {
+                        mesh_id: "cape_4b".into(),
+                        skeleton_id: "hero_rig".into(),
+                        origin: [2.0, 2.0],
+                        size: [2.2, 1.0],
+                        cols: 4,
+                        rows: 2,
+                        falloff: 2.0,
+                    },
+                    Studio2dAction::RigPaintWeight {
+                        mesh_id: Some("cape_4b".into()),
+                        vert_idx: 0,
+                        bone_idx: 1,
+                        target_weight: 0.7,
+                    },
+                    Studio2dAction::RigAddIkConstraint {
+                        skeleton_id: "hero_rig".into(),
+                        constraint: agp::render2d::skeleton2d::IkConstraint2d {
+                            id: "reach".into(),
+                            kind: agp::render2d::skeleton2d::IkConstraintKind::TwoBone {
+                                upper_idx: 0,
+                                lower_idx: 1,
+                                bend_sign: 1.0,
+                            },
+                            target: [3.6, 3.2],
+                            enabled: true,
+                            weight: 1.0,
+                            respect_limits: true,
+                        },
+                    },
+                    Studio2dAction::RigSolveIk {
+                        skeleton_id: Some("hero_rig".into()),
+                        constraint_id: Some("reach".into()),
+                        target: Some([3.6, 3.2]),
+                        weight: Some(1.0),
+                    },
+                    Studio2dAction::ActionAddBoxKey {
+                        clip_id: "dash".into(),
+                        track_id: "hb".into(),
+                        kind: agp::gameplay2d::CombatBoxKind::Hitbox,
+                        key: agp::gameplay2d::BoxKeyframe2d {
+                            frame: 4,
+                            active: true,
+                            offset: [1.0, 0.0],
+                            size: [1.4, 1.0],
+                            damage: 25,
+                            knockback: 0.5,
+                            hitstop_sec: 0.05,
+                            posture_damage: 15.0,
+                        },
+                    },
+                    Studio2dAction::ActionAddRootMotionKey {
+                        clip_id: "dash".into(),
+                        key: agp::gameplay2d::RootMotionKey2d { frame: 4, pos: [1.5, 0.0] },
+                    },
+                    Studio2dAction::ActionAddVfxCue {
+                        clip_id: "dash".into(),
+                        cue: agp::gameplay2d::ActionVfxCue2d {
+                            id: "arc".into(),
+                            start_frame: 3,
+                            end_frame: 6,
+                            kind: agp::gameplay2d::ActionVfxKind::SlashRibbon {
+                                inner_radius: 0.5,
+                                outer_radius: 1.4,
+                                start_rad: -0.8,
+                                end_rad: 0.8,
+                                color: [1.0, 0.7, 0.2, 0.9],
+                                bone_idx: Some(1),
+                            },
+                        },
+                    },
+                    Studio2dAction::ActionScrubFrame { clip_id: Some("dash".into()), frame: 4 },
+                    Studio2dAction::ActionSaveClip { rel_path: "actions/dash.action.json".into() },
+                    Studio2dAction::CaptureWorkbench { label: "studio95_rig".into(), width: 1280, height: 760 },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(rep.rig_bone_count, 2);
+        assert_eq!(rep.rig_mesh_vert_count, 15);
+        assert_eq!(rep.rig_ik_constraint_count, 1);
+        assert!(rep.rig_ik_residual_err < 0.05, "err={}", rep.rig_ik_residual_err);
+        assert_eq!(rep.action_scrub_frame, 4);
+        assert_eq!(rep.action_active_boxes, 1);
+        assert!((rep.action_root_motion_pos[0] - 1.5).abs() < 1e-3);
+        assert!(rep.action_active_vfx.contains(&"arc".into()));
+        assert!(rep.action_saved_files.contains(&"actions/dash.action.json".into()));
+        assert!(dir.join("actions/dash.action.json").is_file());
         assert_eq!(rep.workbench_captures.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -56,6 +56,7 @@ pub enum StudioViewMode {
     Scene2d,
     NodeGraph,
     ScriptIde,
+    RigAction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +187,12 @@ pub enum StudioUiMsg {
     AlignSelected(String),
     BuildThumbnails,
     HotReloadChanged,
+    // Studio 9.5 Rig & Frame-Data Action
+    RigSelectBone(usize),
+    RigBuildAutoMesh,
+    RigAddDemoIk,
+    ActionScrubFrame(usize),
+    ActionSaveClip,
 }
 
 /// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -313,6 +320,18 @@ pub struct Studio2dUi {
     pub thumbnail_cache_hits: usize,
     pub thumbnail_cache_misses: usize,
     pub hot_reload_changed_count: usize,
+    // Studio 9.5 Rig & Frame-Data Action UI state
+    pub rig_bones: Vec<(usize, String)>,
+    pub rig_focus_bone: usize,
+    pub rig_mesh_verts: usize,
+    pub rig_ik_count: usize,
+    pub rig_ik_err: f32,
+    pub action_clip_id: String,
+    pub action_scrub_frame: usize,
+    pub action_total_frames: usize,
+    pub action_active_boxes: usize,
+    pub action_root_motion_pos: [f32; 2],
+    pub action_vfx_ids: Vec<String>,
 }
 
 impl Default for Studio2dUi {
@@ -449,6 +468,17 @@ impl Default for Studio2dUi {
             thumbnail_cache_hits: 0,
             thumbnail_cache_misses: 0,
             hot_reload_changed_count: 0,
+            rig_bones: Vec::new(),
+            rig_focus_bone: 0,
+            rig_mesh_verts: 0,
+            rig_ik_count: 0,
+            rig_ik_err: 0.0,
+            action_clip_id: "slash_combo".into(),
+            action_scrub_frame: 0,
+            action_total_frames: 12,
+            action_active_boxes: 0,
+            action_root_motion_pos: [0.0, 0.0],
+            action_vfx_ids: Vec::new(),
         }
     }
 }
@@ -531,6 +561,8 @@ impl SurfaceUi for Studio2dUi {
                 .on_press(StudioUiMsg::ToggleAutoTilePreview),
             button(text("+Node").size(10)).on_press(StudioUiMsg::AddSceneNode),
             button(text("+UINode").size(10)).on_press(StudioUiMsg::AddUiChild),
+            button(text(if self.view_mode == StudioViewMode::RigAction { "[Rig9.5]" } else { "Rig9.5" }).size(10))
+                .on_press(StudioUiMsg::SetViewMode(StudioViewMode::RigAction)),
             button(text("Scatter").size(10)).on_press(StudioUiMsg::ScatterFoliage),
             button(text("Zoom-").size(10)).on_press(StudioUiMsg::ZoomStep(-0.2)),
             button(text("Zoom+").size(10)).on_press(StudioUiMsg::ZoomStep(0.2)),
@@ -608,6 +640,52 @@ impl SurfaceUi for Studio2dUi {
                         .into(),
                 );
             }
+        } else if self.view_mode == StudioViewMode::RigAction {
+            left_items.push(text("RIG & ACTION 9.5").size(12).color(accent).into());
+            left_items.push(
+                row![
+                    button(text("AutoMesh4B").size(9)).on_press(StudioUiMsg::RigBuildAutoMesh),
+                    button(text("+IK").size(9)).on_press(StudioUiMsg::RigAddDemoIk),
+                ]
+                .spacing(4)
+                .into(),
+            );
+            left_items.push(text("SKELETON BONES").size(11).color(accent).into());
+            for (bi, bname) in self.rig_bones.iter().take(8) {
+                let sel = *bi == self.rig_focus_bone;
+                left_items.push(
+                    button(
+                        text(format!("{} #{bi} {bname}", if sel { ">" } else { " " }))
+                            .size(10)
+                            .color(if sel { accent } else { fg }),
+                    )
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::RigSelectBone(*bi))
+                    .into(),
+                );
+            }
+            left_items.push(
+                text(format!(
+                    "FRAME DATA [{}] F{}/{}",
+                    self.action_clip_id, self.action_scrub_frame, self.action_total_frames
+                ))
+                .size(10)
+                .color(accent)
+                .into(),
+            );
+            let step = (self.action_total_frames / 6).max(1);
+            let mut fbtns = Vec::new();
+            let mut fr = 0usize;
+            while fr <= self.action_total_frames && fbtns.len() < 6 {
+                let active = fr == self.action_scrub_frame;
+                fbtns.push(
+                    button(text(format!("F{fr}")).size(9).color(if active { accent } else { fg }))
+                        .on_press(StudioUiMsg::ActionScrubFrame(fr))
+                        .into(),
+                );
+                fr += step;
+            }
+            left_items.push(row(fbtns).spacing(3).into());
         } else {
             left_items.push(
                 row![
@@ -926,6 +1004,49 @@ impl SurfaceUi for Studio2dUi {
                     right_items.push(text(line.to_string()).size(9).color(ok_col).into());
                 }
             }
+        } else if self.view_mode == StudioViewMode::RigAction {
+            right_items.push(text("SKIN WEIGHTS & IK 9.5").size(12).color(accent).into());
+            right_items.push(
+                text(format!(
+                    "Mesh4B Verts: {} | Focus Bone: #{}",
+                    self.rig_mesh_verts, self.rig_focus_bone
+                ))
+                .size(10)
+                .color(fg)
+                .into(),
+            );
+            right_items.push(
+                text(format!(
+                    "IK Stack: {} | Err: {:.3}",
+                    self.rig_ik_count, self.rig_ik_err
+                ))
+                .size(10)
+                .color(ok_col)
+                .into(),
+            );
+            right_items.push(
+                text(format!(
+                    "Frame {} | Boxes: {} | RM: ({:.2},{:.2})",
+                    self.action_scrub_frame,
+                    self.action_active_boxes,
+                    self.action_root_motion_pos[0],
+                    self.action_root_motion_pos[1],
+                ))
+                .size(10)
+                .color(fg)
+                .into(),
+            );
+            right_items.push(text("VFX CUES").size(11).color(accent).into());
+            if self.action_vfx_ids.is_empty() {
+                right_items.push(text("(No active VFX at frame)").size(9).color(muted).into());
+            } else {
+                for vid in self.action_vfx_ids.iter().take(6) {
+                    right_items.push(text(format!("* {vid}")).size(9).color(ok_col).into());
+                }
+            }
+            right_items.push(
+                button(text("Save .action.json").size(10)).on_press(StudioUiMsg::ActionSaveClip).into(),
+            );
         } else {
             right_items.push(
                 text(format!(
@@ -1373,7 +1494,7 @@ impl SurfaceUi for Studio2dUi {
                 match *m {
                     StudioViewMode::NodeGraph => self.tab = StudioUiTab::NodeGraph,
                     StudioViewMode::ScriptIde => self.tab = StudioUiTab::ScriptIde,
-                    StudioViewMode::Scene2d => {
+                    StudioViewMode::Scene2d | StudioViewMode::RigAction => {
                         if matches!(self.tab, StudioUiTab::NodeGraph | StudioUiTab::ScriptIde) {
                             self.tab = StudioUiTab::Scene2d;
                         }

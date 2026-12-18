@@ -15,10 +15,11 @@ pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
     aabb_overlap, check_warp, combat_box_world_aabb, layout_rich_text, load_verified,
     parse_bbcode, resolve_damage, run_combat_monte_carlo, run_economy_sim, save_atomic,
-    step_enemy_combat_ai, AStarGrid2d, ActionCombatController, ActionMoveDef, Afterimage2d,
-    AnimalDef, ArtisanStation, ArtisanWorkshop, BalanceCurve2d, BuffTracker2d, CombatBox2d,
-    CombatSimConfig, CombatSimReport, CombatTimeController, Container, CookingBook, CookingRecipe,
-    CraftRecipe, CraftingBook, DamageRequest, DialogueEffect, DialogueGraph2d, DialogueGraphEffect,
+    step_enemy_combat_ai, AStarGrid2d, ActionCombatController, ActionMoveDef,
+    ActionTimelineClip2d, ActionTimelinePlayer2d, Afterimage2d, AnimalDef, ArtisanStation,
+    ArtisanWorkshop, BalanceCurve2d, BuffTracker2d, CombatBox2d, CombatBoxKind, CombatSimConfig,
+    CombatSimReport, CombatTimeController, Container, CookingBook, CookingRecipe, CraftRecipe,
+    CraftingBook, DamageRequest, DialogueEffect, DialogueGraph2d, DialogueGraphEffect,
     DialogueGraphRunner, DialogueSession, DialogueTree, EconomySimConfig, EconomySimReport,
     EnemyAiState, EnemyCombatProfile, EquipSlot, EquipmentItemDef, EquipmentLoadout2d,
     FairCategory, FairDisplaySlot, FestivalBook, FestivalDef, FishingMiniGame, FishingPhase,
@@ -71,8 +72,8 @@ pub(super) use agp::render2d::primitives2d::{
 };
 pub(super) use agp::render2d::sdf2d::GpuSdf2dPass;
 pub(super) use agp::render2d::skeleton2d::{
-    CcdIk2d, FabrikIk2d, JiggleChain2d, Skeleton2d, SkeletonMeshDeformer2d, SkinVertex2d,
-    SkinnedMesh2dPipeline, SkinnedVert2d, TwoBoneIk2d,
+    CcdIk2d, FabrikIk2d, IkConstraintStack2d, JiggleChain2d, Skeleton2d, SkinVertex4d,
+    SkinnedMesh2dPipeline, SkinnedMeshAsset2d, TwoBoneIk2d,
 };
 pub(super) use agp::render2d::sprite_fx::{SpriteBlendMode, SpriteEffect, SpriteFxCmd, SpriteFxPipeline};
 pub(super) use agp::render2d::text::{DynamicTextRenderer, RichTextRenderStyle};
@@ -322,9 +323,19 @@ pub struct Window2dSession {
     pub path_follower_positions: Vec<[f32; 2]>,
     pub jiggle_chains: Vec<JiggleChain2d>,
     pub skinned_meshes: Vec<SkinnedMesh2dDoc>,
-    pub(super) skinned_deformers: Vec<SkeletonMeshDeformer2d>,
+    pub(super) skinned_assets: Vec<SkinnedMeshAsset2d>,
     pub(super) skinned_pipeline: Option<SkinnedMesh2dPipeline>,
     pub(super) skinned_meshes_drawn: usize,
+    pub ik_stacks: Vec<IkConstraintStack2d>,
+    pub action_clips: Vec<ActionTimelineClip2d>,
+    pub action_player: ActionTimelinePlayer2d,
+    pub weapon_trails: Vec<(Vec<[f32; 2]>, f32, [f32; 4])>,
+    pub ik_stacks_solved: usize,
+    pub ik_max_err: f32,
+    pub action_clips_played: usize,
+    pub root_motion_distance: f32,
+    pub action_vfx_cues_fired: usize,
+    pub action_hitbox_hits: usize,
     pub(super) visible_notifiers_on_screen: usize,
     pub(super) asset_source: Box<dyn AssetSource>,
     pub baked_physics_polys: Vec<Vec<[f32; 2]>>,
@@ -1219,30 +1230,70 @@ impl Window2dSession {
             audio_emitters: doc.audio_emitters,
             audio_engine,
             spatial_audio_samples: Vec::new(),
-            skinned_deformers: doc
+            skinned_assets: doc
                 .skinned_meshes
                 .iter()
                 .map(|m| {
-                    let bind = doc
-                        .skeletons
-                        .iter()
-                        .find(|s| s.id == m.skeleton_id)
-                        .map_or_else(Vec::new, |s| s.world_poses());
-                    SkeletonMeshDeformer2d {
-                        vertices: m
-                            .vertices
-                            .iter()
-                            .map(|v| SkinVertex2d {
-                                rest_pos: v.rest_pos,
-                                bone_indices: v.bone_indices,
-                                weights: v.weights,
-                            })
-                            .collect(),
-                        bind_poses: bind,
+                    let skel_opt = doc.skeletons.iter().find(|s| s.id == m.skeleton_id);
+                    if let (Some(grid), Some(skel)) = (&m.auto_grid, skel_opt) {
+                        SkinnedMeshAsset2d::from_subdivided_quad(
+                            &m.id,
+                            &m.skeleton_id,
+                            m.atlas.clone(),
+                            grid.origin,
+                            grid.size,
+                            grid.cols,
+                            grid.rows,
+                            grid.uv_rect,
+                            skel,
+                            grid.falloff,
+                        )
+                    } else if let (Some(poly), Some(skel)) = (&m.auto_polygon, skel_opt) {
+                        SkinnedMeshAsset2d::from_polygon_auto(
+                            &m.id,
+                            &m.skeleton_id,
+                            m.atlas.clone(),
+                            &poly.outline,
+                            poly.uv_bounds,
+                            skel,
+                            poly.falloff,
+                        )
+                    } else {
+                        let bind = skel_opt.map_or_else(Vec::new, |s| s.world_poses());
+                        SkinnedMeshAsset2d {
+                            id: m.id.clone(),
+                            skeleton_id: m.skeleton_id.clone(),
+                            atlas: m.atlas.clone(),
+                            vertices: m
+                                .vertices
+                                .iter()
+                                .map(|v| {
+                                    SkinVertex4d::from_slices(
+                                        v.rest_pos,
+                                        v.uv,
+                                        v.color,
+                                        &v.bone_indices,
+                                        &v.weights,
+                                    )
+                                })
+                                .collect(),
+                            indices: m.indices.clone(),
+                            bind_poses: bind,
+                        }
                     }
                 })
                 .collect(),
             skeletons: doc.skeletons,
+            ik_stacks: doc.ik_stacks,
+            action_clips: doc.action_clips,
+            action_player: ActionTimelinePlayer2d::default(),
+            weapon_trails: Vec::new(),
+            ik_stacks_solved: 0,
+            ik_max_err: 0.0,
+            action_clips_played: 0,
+            root_motion_distance: 0.0,
+            action_vfx_cues_fired: 0,
+            action_hitbox_hits: 0,
             nav_region,
             nav_map,
             nav_polygon_holes,
@@ -1862,6 +1913,7 @@ impl Window2dSession {
         }
         if world_dt > 0.0 {
             self.evaluate_combat_hitboxes();
+            self.step_action_timeline(world_dt);
             self.step_skill_combat(world_dt);
             self.step_combat_statuses(world_dt);
         } else {
@@ -3247,106 +3299,116 @@ impl Window2dSession {
     }
 
     pub(super) fn evaluate_combat_hitboxes(&mut self) {
-        let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
-        let flip_x = self.combat_ctrl.facing_x < 0.0;
         let boxes: Vec<CombatBox2d> = self
             .combat_ctrl
             .active_hitboxes()
             .into_iter()
             .cloned()
             .collect();
-        if boxes.is_empty() {
-            return;
+        let flip_x = self.combat_ctrl.facing_x < 0.0;
+        let hit_ids: Vec<(usize, CombatBox2d)> = {
+            let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
+            let mut hits = Vec::new();
+            for bx in &boxes {
+                let hb = combat_box_world_aabb(ppos, bx, flip_x);
+                for ei in 0..self.enemies.len() {
+                    if !self.enemies[ei].alive
+                        || self.enemies[ei].doc.zone != self.current_map
+                        || self.enemies[ei].doc.floor != self.mine_floor
+                    {
+                        continue;
+                    }
+                    let e = &self.enemies[ei];
+                    let e_hw = e.doc.size[0] * 0.5;
+                    let e_hh = e.doc.size[1] * 0.5;
+                    let hurt = [e.pos[0] - e_hw, e.pos[1] - e_hh, e.pos[0] + e_hw, e.pos[1] + e_hh];
+                    if aabb_overlap(hb, hurt) && self.combat_ctrl.mark_hit_target(&e.doc.id) {
+                        hits.push((ei, bx.clone()));
+                    }
+                }
+            }
+            hits
+        };
+        self.apply_hitbox_strikes(&hit_ids);
+    }
+
+    fn apply_hitbox_strikes(&mut self, hits: &[(usize, CombatBox2d)]) -> usize {
+        if hits.is_empty() {
+            return 0;
         }
+        let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
         let mut new_drops = Vec::new();
         let mut hitstop_max = 0.0f32;
-        for bx in &boxes {
-            let hb = combat_box_world_aabb(ppos, bx, flip_x);
-            for ei in 0..self.enemies.len() {
-                if !self.enemies[ei].alive
-                    || self.enemies[ei].doc.zone != self.current_map
-                    || self.enemies[ei].doc.floor != self.mine_floor
-                {
-                    continue;
-                }
-                let e = &self.enemies[ei];
-                let e_hw = e.doc.size[0] * 0.5;
-                let e_hh = e.doc.size[1] * 0.5;
-                let hurt = [e.pos[0] - e_hw, e.pos[1] - e_hh, e.pos[0] + e_hw, e.pos[1] + e_hh];
-                if !aabb_overlap(hb, hurt) {
-                    continue;
-                }
-                let eid = e.doc.id.clone();
-                if !self.combat_ctrl.mark_hit_target(&eid) {
-                    continue;
-                }
-                let is_stag = self.enemies[ei].ai_state == EnemyAiState::Staggered;
-                let atk_stats = self.effective_player_stats();
-                let res = resolve_damage(&DamageRequest {
-                    attacker: &atk_stats,
-                    defender: &self.enemies[ei].stats,
-                    base_damage: bx.damage,
-                    posture_damage: bx.posture_damage,
-                    is_elemental: false,
-                    is_staggered: is_stag,
-                    roll_seed: (self.elapsed_sec * 1000.0) as u64 + ei as u64 + self.combat_ctrl.combo_count as u64,
-                });
-                if res.is_crit {
-                    self.crit_hits += 1;
-                }
-                let e_mut = &mut self.enemies[ei];
-                e_mut.hp -= res.final_damage;
-                e_mut.hit_flash = 0.28;
-                e_mut.poise -= res.posture_damage;
-                let dx = e_mut.pos[0] - ppos[0];
-                let dy = e_mut.pos[1] - ppos[1];
-                let d = dx.hypot(dy).max(1e-4);
-                e_mut.pos[0] += (dx / d) * bx.knockback.max(0.25);
-                e_mut.pos[1] += (dy / d) * bx.knockback.max(0.25);
-                if e_mut.poise <= 0.0 && e_mut.hp > 0 {
-                    e_mut.ai_state = EnemyAiState::Staggered;
-                    e_mut.ai_timer = e_mut
-                        .doc
-                        .combat_profile
-                        .as_ref()
-                        .map_or(1.4, |p| p.stagger_sec);
-                    e_mut.poise = e_mut.stats.poise_max;
-                }
-                hitstop_max = hitstop_max.max(bx.hitstop_sec.max(0.04));
-                let pos_ft = [e_mut.pos[0], e_mut.pos[1] - 0.75];
-                let defeated = e_mut.hp <= 0;
-                if defeated {
-                    e_mut.alive = false;
-                    self.enemies_defeated += 1;
-                    let icon = self.item_icons.get(&e_mut.doc.loot_item);
-                    let (atlas, rect) = icon
-                        .map(|ic| (ic.atlas.clone(), ic.rect))
-                        .unwrap_or_else(|| (e_mut.doc.atlas.clone(), e_mut.doc.rect));
-                    new_drops.push(LootDrop2d {
-                        pos: e_mut.pos,
-                        item_id: e_mut.doc.loot_item.clone(),
-                        gold: e_mut.doc.loot_gold,
-                        atlas,
-                        rect,
-                    });
-                }
-                self.floating_texts.push(FloatingText2d {
-                    pos: pos_ft,
-                    text: if res.is_crit {
-                        format!("CRIT -{}!", res.final_damage)
-                    } else {
-                        format!("-{}", res.final_damage)
-                    },
-                    color: if res.is_crit {
-                        [1.0, 0.86, 0.24, 1.0]
-                    } else {
-                        [1.0, 0.42, 0.36, 1.0]
-                    },
-                    age: 0.0,
-                    max_age: 1.0,
-                });
-                self.floating_texts_spawned += 1;
+        for (ei, bx) in hits {
+            let ei = *ei;
+            if ei >= self.enemies.len() || !self.enemies[ei].alive {
+                continue;
             }
+            let is_stag = self.enemies[ei].ai_state == EnemyAiState::Staggered;
+            let atk_stats = self.effective_player_stats();
+            let res = resolve_damage(&DamageRequest {
+                attacker: &atk_stats,
+                defender: &self.enemies[ei].stats,
+                base_damage: bx.damage,
+                posture_damage: bx.posture_damage,
+                is_elemental: false,
+                is_staggered: is_stag,
+                roll_seed: (self.elapsed_sec * 1000.0) as u64 + ei as u64 + self.combat_ctrl.combo_count as u64,
+            });
+            if res.is_crit {
+                self.crit_hits += 1;
+            }
+            let e_mut = &mut self.enemies[ei];
+            e_mut.hp -= res.final_damage;
+            e_mut.hit_flash = 0.28;
+            e_mut.poise -= res.posture_damage;
+            let dx = e_mut.pos[0] - ppos[0];
+            let dy = e_mut.pos[1] - ppos[1];
+            let d = dx.hypot(dy).max(1e-4);
+            e_mut.pos[0] += (dx / d) * bx.knockback.max(0.25);
+            e_mut.pos[1] += (dy / d) * bx.knockback.max(0.25);
+            if e_mut.poise <= 0.0 && e_mut.hp > 0 {
+                e_mut.ai_state = EnemyAiState::Staggered;
+                e_mut.ai_timer = e_mut
+                    .doc
+                    .combat_profile
+                    .as_ref()
+                    .map_or(1.4, |p| p.stagger_sec);
+                e_mut.poise = e_mut.stats.poise_max;
+            }
+            hitstop_max = hitstop_max.max(bx.hitstop_sec.max(0.04));
+            let pos_ft = [e_mut.pos[0], e_mut.pos[1] - 0.75];
+            if e_mut.hp <= 0 {
+                e_mut.alive = false;
+                self.enemies_defeated += 1;
+                let icon = self.item_icons.get(&e_mut.doc.loot_item);
+                let (atlas, rect) = icon
+                    .map(|ic| (ic.atlas.clone(), ic.rect))
+                    .unwrap_or_else(|| (e_mut.doc.atlas.clone(), e_mut.doc.rect));
+                new_drops.push(LootDrop2d {
+                    pos: e_mut.pos,
+                    item_id: e_mut.doc.loot_item.clone(),
+                    gold: e_mut.doc.loot_gold,
+                    atlas,
+                    rect,
+                });
+            }
+            self.floating_texts.push(FloatingText2d {
+                pos: pos_ft,
+                text: if res.is_crit {
+                    format!("CRIT -{}!", res.final_damage)
+                } else {
+                    format!("-{}", res.final_damage)
+                },
+                color: if res.is_crit {
+                    [1.0, 0.86, 0.24, 1.0]
+                } else {
+                    [1.0, 0.42, 0.36, 1.0]
+                },
+                age: 0.0,
+                max_age: 1.0,
+            });
+            self.floating_texts_spawned += 1;
         }
         self.loot_drops.extend(new_drops);
         if hitstop_max > 0.0 {
@@ -3354,6 +3416,182 @@ impl Window2dSession {
             self.camera2d.add_trauma(0.22);
             let _ = self.audio_engine.play_sfx("sfx_harvest", 0.85, 1.12);
         }
+        hits.len()
+    }
+
+    pub(super) fn set_ik_target_and_solve(
+        &mut self,
+        skeleton_id: &str,
+        constraint_id: &str,
+        target: [f32; 2],
+        weight: Option<f32>,
+    ) {
+        for st in &mut self.ik_stacks {
+            if st.skeleton_id == skeleton_id {
+                st.set_target(constraint_id, target, weight);
+            }
+        }
+        self.apply_ik_stacks();
+    }
+
+    pub(super) fn apply_ik_stacks(&mut self) {
+        if self.ik_stacks.is_empty() || self.skeletons.is_empty() {
+            return;
+        }
+        let mut solved = 0usize;
+        let mut max_err = 0.0f32;
+        for stack in &self.ik_stacks {
+            if let Some(skel) = self.skeletons.iter_mut().find(|s| s.id == stack.skeleton_id) {
+                let err = stack.evaluate(skel);
+                solved += 1;
+                max_err = max_err.max(err);
+            }
+        }
+        if solved > 0 {
+            self.ik_stacks_solved += solved;
+            self.ik_max_err = max_err;
+            self.ik_end_effector_err = max_err;
+        }
+    }
+
+    pub(super) fn start_action_clip(&mut self, clip_id: &str, facing_x: f32) -> bool {
+        if !self.action_clips.iter().any(|c| c.id == clip_id) {
+            return false;
+        }
+        self.action_player.play(clip_id, facing_x);
+        self.action_clips_played += 1;
+        self.weapon_trails.clear();
+        true
+    }
+
+    fn apply_root_motion_delta(&mut self, delta: [f32; 2]) {
+        if delta[0].abs() <= 1e-6 && delta[1].abs() <= 1e-6 {
+            return;
+        }
+        let before = self.active_player_pos().unwrap_or([0.0, 0.0]);
+        if let Some(mut cb) = self.character_body.take() {
+            let dt = 1.0 / 60.0;
+            cb.velocity = [delta[0] / dt, delta[1] / dt];
+            let _ = cb.move_and_slide(&mut self.physics, dt);
+            let _ = self.physics.set_body_pos(self.player_body, cb.pos);
+            self.character_body = Some(cb);
+        } else {
+            let _ = self
+                .physics
+                .move_character_2d(self.player_body, delta, self.player_elev.z, 1.0 / 60.0);
+        }
+        if let Some(after) = self.active_player_pos() {
+            self.root_motion_distance += (after[0] - before[0]).hypot(after[1] - before[1]);
+        }
+    }
+
+    pub(super) fn step_action_timeline(&mut self, dt: f32) {
+        if !self.action_player.is_playing() {
+            return;
+        }
+        let res = self
+            .action_player
+            .step(dt, &self.action_clips, &mut self.skeletons);
+        self.apply_ik_stacks();
+        self.apply_root_motion_delta(res.root_delta);
+        if res.is_iframe {
+            self.combat_ctrl.start_dash_iframe(dt.max(0.02));
+        }
+        self.action_vfx_cues_fired += res.cues_fired;
+
+        let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
+        for aft in &res.afterimages {
+            self.afterimages.push(Afterimage2d {
+                atlas: self.player_doc.atlas.clone(),
+                rect: self.player_doc.rect,
+                world_pos: [ppos[0], ppos[1] - self.player_doc.size[1] * 0.45],
+                size: self.player_doc.size,
+                color: aft.tint,
+                age: 0.0,
+                max_age: aft.max_age,
+            });
+            self.afterimages_spawned += 1;
+        }
+        for sr in &res.slash_spawns {
+            let origin = sr
+                .bone_idx
+                .and_then(|bi| {
+                    let clip_skel = self
+                        .action_clips
+                        .iter()
+                        .find(|c| Some(&c.id) == self.action_player.active_clip.as_ref())
+                        .and_then(|c| c.skeleton_id.as_deref());
+                    clip_skel
+                        .and_then(|sid| self.skeletons.iter().find(|s| s.id == sid))
+                        .or_else(|| self.skeletons.first())
+                        .and_then(|sk| sk.end_effector(bi))
+                })
+                .unwrap_or([ppos[0], ppos[1] - 0.25]);
+            self.slash_arcs.push(SlashArc2d {
+                origin,
+                inner_radius: sr.inner_radius,
+                outer_radius: sr.outer_radius,
+                start_rad: sr.start_rad,
+                end_rad: sr.end_rad,
+                color: sr.color,
+                age: 0.0,
+                max_age: 0.28,
+            });
+            self.slash_arcs_spawned += 1;
+        }
+        for tr in &res.trail_samples {
+            let clip_skel = self
+                .action_clips
+                .iter()
+                .find(|c| Some(&c.id) == self.action_player.active_clip.as_ref())
+                .and_then(|c| c.skeleton_id.as_deref());
+            if let Some(tip) = clip_skel
+                .and_then(|sid| self.skeletons.iter().find(|s| s.id == sid))
+                .or_else(|| self.skeletons.first())
+                .and_then(|sk| sk.end_effector(tr.bone_idx))
+            {
+                if self.weapon_trails.is_empty() {
+                    self.weapon_trails.push((vec![tip], tr.width, tr.color));
+                    self.action_vfx_cues_fired += 1;
+                } else if let Some((pts, width, col)) = self.weapon_trails.first_mut() {
+                    *width = tr.width;
+                    *col = tr.color;
+                    pts.push(tip);
+                    while pts.len() > tr.max_points.max(2) {
+                        pts.remove(0);
+                    }
+                }
+            }
+        }
+
+        let flip_x = self.action_player.facing_x < 0.0;
+        let hit_ids: Vec<(usize, CombatBox2d)> = {
+            let mut hits = Vec::new();
+            for bx in &res.active_boxes {
+                if bx.kind != CombatBoxKind::Hitbox {
+                    continue;
+                }
+                let hb = combat_box_world_aabb(ppos, bx, flip_x);
+                for ei in 0..self.enemies.len() {
+                    if !self.enemies[ei].alive
+                        || self.enemies[ei].doc.zone != self.current_map
+                        || self.enemies[ei].doc.floor != self.mine_floor
+                    {
+                        continue;
+                    }
+                    let e = &self.enemies[ei];
+                    let e_hw = e.doc.size[0] * 0.5;
+                    let e_hh = e.doc.size[1] * 0.5;
+                    let hurt = [e.pos[0] - e_hw, e.pos[1] - e_hh, e.pos[0] + e_hw, e.pos[1] + e_hh];
+                    if aabb_overlap(hb, hurt) && self.action_player.mark_hit_target(&e.doc.id) {
+                        hits.push((ei, bx.clone()));
+                    }
+                }
+            }
+            hits
+        };
+        let landed = self.apply_hitbox_strikes(&hit_ids);
+        self.action_hitbox_hits += landed;
     }
 
     pub(super) fn perform_combat_dash(&mut self, dx: f32, dy: f32, iframe_sec: f32) {
