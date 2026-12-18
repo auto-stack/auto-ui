@@ -193,6 +193,7 @@ pub enum StudioUiMsg {
     RigAddDemoIk,
     ActionScrubFrame(usize),
     ActionSaveClip,
+    ExportExe,
 }
 
 /// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -566,6 +567,7 @@ impl SurfaceUi for Studio2dUi {
             button(text("Scatter").size(10)).on_press(StudioUiMsg::ScatterFoliage),
             button(text("Zoom-").size(10)).on_press(StudioUiMsg::ZoomStep(-0.2)),
             button(text("Zoom+").size(10)).on_press(StudioUiMsg::ZoomStep(0.2)),
+            button(text("Export .exe").size(10)).on_press(StudioUiMsg::ExportExe),
         ]
         .spacing(4)
         .align_y(Alignment::Center);

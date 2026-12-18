@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agp::assets::PckAssetSource;
 use agp::input2d::{default_gamepad_backend, GamepadBackend};
 use agp::renderer::{GpuDevice, WindowTarget};
 use autographics_auto_driver::window2d::{Game2dAction, Window2dSession};
@@ -45,9 +46,6 @@ fn parse_args() -> Result<CliArgs, String> {
         }
     }
 
-    if project.is_none() && pck.is_none() {
-        return Err("missing --project <dir> or --pck <file.pck>".into());
-    }
     if project.is_some() && pck.is_some() {
         return Err("cannot pass both --project and --pck".into());
     }
@@ -62,15 +60,7 @@ fn parse_args() -> Result<CliArgs, String> {
     })
 }
 
-fn run_headless(args: &CliArgs) -> Result<(), String> {
-    let mut session = if let Some(pck_path) = &args.pck {
-        Window2dSession::load_pck(pck_path)?
-    } else if let Some(proj_dir) = &args.project {
-        Window2dSession::load(proj_dir)?
-    } else {
-        return Err("missing --project or --pck".into());
-    };
-
+fn run_headless_with_session(mut session: Window2dSession, args: &CliArgs) -> Result<(), String> {
     let actions: Vec<Game2dAction> = if let Some(path) = &args.script {
         let bytes = fs::read(path).map_err(|e| format!("read script {}: {e}", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse script: {e}"))?
@@ -86,6 +76,10 @@ fn run_headless(args: &CliArgs) -> Result<(), String> {
             proj.join("out")
         } else if let Some(pck) = &args.pck {
             pck.parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("out")
+        } else if let Ok(exe) = env::current_exe() {
+            exe.parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join("out")
         } else {
@@ -317,6 +311,27 @@ impl ApplicationHandler for Window2dApp {
     }
 }
 
+fn resolve_session_and_mode(args: &CliArgs) -> Result<(Window2dSession, bool), String> {
+    if let Some(pck) = &args.pck {
+        return Ok((Window2dSession::load_pck(pck)?, args.window));
+    }
+    if let Some(proj) = &args.project {
+        return Ok((Window2dSession::load(proj)?, args.window));
+    }
+    let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    if let Some(embedded) = PckAssetSource::from_embedded_exe(&exe)? {
+        let open_window = args.window || (args.script.is_none() && args.out_dir.is_none() && args.report.is_none());
+        return Ok((Window2dSession::load_embedded_pck(embedded)?, open_window));
+    }
+    if let Some(dir) = exe.parent() {
+        if dir.join("project.json").is_file() {
+            let open_window = args.window || (args.script.is_none() && args.out_dir.is_none() && args.report.is_none());
+            return Ok((Window2dSession::load(dir)?, open_window));
+        }
+    }
+    Err("missing --project <dir> or --pck <file.pck> (and no embedded AGEEXE01 payload found)".into())
+}
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
@@ -325,14 +340,14 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if args.window {
-        let mut session = if let Some(pck) = &args.pck {
-            Window2dSession::load_pck(pck).expect("load game2d pck")
-        } else if let Some(proj) = &args.project {
-            Window2dSession::load(proj).expect("load game2d project")
-        } else {
-            unreachable!();
-        };
+    let (mut session, open_window) = match resolve_session_and_mode(&args) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+    };
+    if open_window {
         session.enable_hardware_audio();
         let event_loop = EventLoop::new().expect("EventLoop");
         let mut app = Window2dApp {
@@ -345,7 +360,7 @@ fn main() {
             cursor_pos: [0.0, 0.0],
         };
         event_loop.run_app(&mut app).expect("run_app");
-    } else if let Err(e) = run_headless(&args) {
+    } else if let Err(e) = run_headless_with_session(session, &args) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }

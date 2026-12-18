@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agp::renderer::{GpuDevice, WindowTarget};
-use autographics_auto_driver::studio2d::{Studio2dAction, Studio2dSession, Studio2dWorkbench};
+use autographics_auto_driver::studio2d::{
+    PckPackager, Studio2dAction, Studio2dSession, Studio2dWorkbench,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -23,6 +25,8 @@ struct CliArgs {
     script: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     report: Option<PathBuf>,
+    export_exe: Option<PathBuf>,
+    template_exe: Option<PathBuf>,
     window: bool,
     lsp: bool,
     dap: bool,
@@ -35,6 +39,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut script = None;
     let mut out_dir = None;
     let mut report = None;
+    let mut export_exe = None;
+    let mut template_exe = None;
     let mut window = false;
     let mut lsp = false;
     let mut dap = false;
@@ -51,6 +57,12 @@ fn parse_args() -> Result<CliArgs, String> {
             "--script" => script = Some(PathBuf::from(args.next().ok_or("missing --script")?)),
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().ok_or("missing --out-dir")?)),
             "--report" => report = Some(PathBuf::from(args.next().ok_or("missing --report")?)),
+            "--export-exe" => {
+                export_exe = Some(PathBuf::from(args.next().ok_or("missing --export-exe")?));
+            }
+            "--template-exe" => {
+                template_exe = Some(PathBuf::from(args.next().ok_or("missing --template-exe")?));
+            }
             "--window" => window = true,
             "--lsp" => lsp = true,
             "--dap" => dap = true,
@@ -68,6 +80,8 @@ fn parse_args() -> Result<CliArgs, String> {
         script,
         out_dir,
         report,
+        export_exe,
+        template_exe,
         window,
         lsp,
         dap,
@@ -248,6 +262,29 @@ fn run_window(cli: &CliArgs) -> Result<(), String> {
         .map_err(|e| format!("studio event loop: {e}"))
 }
 
+fn run_export_exe(cli: &CliArgs, out_exe: &PathBuf) -> Result<(), String> {
+    let title = fs::read_to_string(cli.work_dir.join("project.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(ToString::to_string))
+        .unwrap_or_else(|| {
+            cli.work_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("AGEGame")
+                .to_string()
+        });
+    let template = match &cli.template_exe {
+        Some(p) => p.clone(),
+        None => PckPackager::find_runtime_template_exe()?,
+    };
+    let manifest = PckPackager::export_standalone_exe(&cli.work_dir, &title, &template, out_exe)?;
+    let out_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("serialize manifest: {e}"))?;
+    println!("{out_json}");
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let cli = parse_args()?;
     if cli.lsp {
@@ -255,6 +292,9 @@ fn run() -> Result<(), String> {
     }
     if cli.dap {
         return autographics_auto_driver::studio2d::script_dap::run_stdio();
+    }
+    if let Some(out_exe) = &cli.export_exe {
+        return run_export_exe(&cli, out_exe);
     }
     let open_live_gui = cli.window
         || (cli.used_project_flag

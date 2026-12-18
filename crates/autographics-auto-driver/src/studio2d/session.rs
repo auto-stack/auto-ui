@@ -796,6 +796,13 @@ pub enum Studio2dAction {
     ActionSaveClip {
         rel_path: String,
     },
+    ExportStandaloneExe {
+        out_exe: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        template_exe: Option<String>,
+    },
 }
 
 fn default_two_f32() -> f32 {
@@ -1063,6 +1070,8 @@ pub struct Studio2dReport {
     pub action_active_vfx: Vec<String>,
     #[serde(default)]
     pub action_saved_files: Vec<String>,
+    #[serde(default)]
+    pub exe_exports: Vec<String>,
 }
 
 pub struct Studio2dSession {
@@ -2651,6 +2660,32 @@ impl Studio2dSession {
                     self.ui.status_line = "Saved actions/studio_clip.action.json".into();
                 }
             }
+            StudioUiMsg::ExportExe => {
+                let tpl = PckPackager::find_runtime_template_exe()?;
+                let safe_stem: String = self
+                    .ui
+                    .project_title
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                let exe_name = if safe_stem.is_empty() {
+                    "Game.exe".to_string()
+                } else {
+                    format!("{safe_stem}.exe")
+                };
+                let out_exe = self.work_dir.join(&exe_name);
+                let man = PckPackager::export_standalone_exe(
+                    &self.work_dir,
+                    &self.ui.project_title,
+                    &tpl,
+                    &out_exe,
+                )?;
+                self.ui.status_line = format!(
+                    "Exported {} ({} files)",
+                    exe_name,
+                    man.entries.len()
+                );
+            }
             _ => {}
         }
         self.sync_ui();
@@ -3572,6 +3607,7 @@ impl Studio2dSession {
         let mut onion_skin_captures = Vec::new();
         let mut debug_overlay_captures = Vec::new();
         let mut pck_exports = Vec::new();
+        let mut exe_exports = Vec::new();
         let mut workbench_captures = Vec::new();
         let mut pck_verified_entries = 0usize;
         let mut frame_counter = 0u64;
@@ -5120,6 +5156,27 @@ impl Studio2dSession {
                     self.rig_editor.save_clip_json(&self.work_dir, rel_path)?;
                     saved_files.push(rel_path.clone());
                 }
+                Studio2dAction::ExportStandaloneExe {
+                    out_exe,
+                    title,
+                    template_exe,
+                } => {
+                    let out_path = resolve_safe_relative(out_dir, out_exe)?;
+                    let tpl = match template_exe {
+                        Some(p) => std::path::PathBuf::from(p),
+                        None => PckPackager::find_runtime_template_exe()?,
+                    };
+                    let proj_title = title
+                        .clone()
+                        .unwrap_or_else(|| self.ui.project_title.clone());
+                    let _ = PckPackager::export_standalone_exe(
+                        &self.work_dir,
+                        &proj_title,
+                        &tpl,
+                        &out_path,
+                    )?;
+                    exe_exports.push(out_path.to_string_lossy().into_owned());
+                }
             }
         }
 
@@ -5257,6 +5314,7 @@ impl Studio2dSession {
             action_root_motion_pos: self.rig_editor.current_sample().root_motion_pos,
             action_active_vfx: self.rig_editor.current_sample().active_vfx_ids,
             action_saved_files: self.rig_editor.saved_files.clone(),
+            exe_exports,
         })
     }
 }

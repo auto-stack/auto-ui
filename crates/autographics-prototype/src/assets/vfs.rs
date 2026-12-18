@@ -4,9 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 pub const AGE_PCK_MAGIC: &[u8; 8] = b"AGEPCK01";
+pub const AGE_EXE_TRAILER_MAGIC: &[u8; 8] = b"AGEEXE01";
+pub const AGE_EXE_TRAILER_SIZE: usize = 24;
 pub const MAX_PCK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Normalizes and validates a relative VFS asset path, rejecting traversal or absolute paths.
@@ -182,6 +185,71 @@ impl PckAssetSource {
     pub fn pck_path(&self) -> &Path {
         &self.path_label
     }
+
+    /// Reads an embedded `AGEPCK01` payload appended to the tail of a standalone `.exe`
+    /// (`[exe_stub | AGEPCK01 | offset: u64 LE | size: u64 LE | b"AGEEXE01"]`).
+    pub fn from_embedded_exe(exe_path: &Path) -> Result<Option<Self>, String> {
+        let mut file = fs::File::open(exe_path)
+            .map_err(|e| format!("vfs.exe.open {}: {e}", exe_path.display()))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| format!("vfs.exe.stat {}: {e}", exe_path.display()))?
+            .len();
+        if file_len < AGE_EXE_TRAILER_SIZE as u64 {
+            return Ok(None);
+        }
+        file.seek(SeekFrom::End(-(AGE_EXE_TRAILER_SIZE as i64)))
+            .map_err(|e| format!("vfs.exe.seek_tail {}: {e}", exe_path.display()))?;
+        let mut tail = [0u8; AGE_EXE_TRAILER_SIZE];
+        file.read_exact(&mut tail)
+            .map_err(|e| format!("vfs.exe.read_tail {}: {e}", exe_path.display()))?;
+        if &tail[16..24] != AGE_EXE_TRAILER_MAGIC {
+            return Ok(None);
+        }
+        let offset = u64::from_le_bytes(tail[0..8].try_into().unwrap());
+        let size = u64::from_le_bytes(tail[8..16].try_into().unwrap());
+        if size == 0 || size > MAX_PCK_BYTES as u64 {
+            return Err(format!(
+                "vfs.exe: embedded pck size {} out of range in {}",
+                size,
+                exe_path.display()
+            ));
+        }
+        let expected_end = offset
+            .checked_add(size)
+            .and_then(|v| v.checked_add(AGE_EXE_TRAILER_SIZE as u64))
+            .ok_or_else(|| format!("vfs.exe: offset overflow in {}", exe_path.display()))?;
+        if expected_end != file_len {
+            return Err(format!(
+                "vfs.exe: corrupt trailer offsets ({offset}+{size}+24 != {file_len}) in {}",
+                exe_path.display()
+            ));
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("vfs.exe.seek_pck {}: {e}", exe_path.display()))?;
+        let mut buf = vec![0u8; size as usize];
+        file.read_exact(&mut buf)
+            .map_err(|e| format!("vfs.exe.read_pck {}: {e}", exe_path.display()))?;
+        Ok(Some(Self::from_bytes_with_label(exe_path.to_path_buf(), &buf)?))
+    }
+}
+
+/// Returns the byte length of the clean executable stub before any appended `AGEEXE01` payload.
+pub fn strip_embedded_pck_len(raw: &[u8]) -> usize {
+    if raw.len() < AGE_EXE_TRAILER_SIZE {
+        return raw.len();
+    }
+    let tail = &raw[raw.len() - AGE_EXE_TRAILER_SIZE..];
+    if &tail[16..24] != AGE_EXE_TRAILER_MAGIC {
+        return raw.len();
+    }
+    let offset = u64::from_le_bytes(tail[0..8].try_into().unwrap()) as usize;
+    let size = u64::from_le_bytes(tail[8..16].try_into().unwrap()) as usize;
+    if offset.saturating_add(size).saturating_add(AGE_EXE_TRAILER_SIZE) == raw.len() {
+        offset
+    } else {
+        raw.len()
+    }
 }
 
 impl AssetSource for PckAssetSource {
@@ -269,5 +337,31 @@ mod tests {
         let mut truncated = build_agepck01(&[("a.txt", b"hello_world")]);
         truncated.pop();
         assert!(PckAssetSource::from_bytes(&truncated).is_err());
+    }
+
+    #[test]
+    fn vfs_reads_embedded_exe_pck_and_strips_trailer() {
+        let exe_path = std::env::temp_dir().join(format!("age_vfs_embed_{}.exe", std::process::id()));
+        let stub = b"MZ_DUMMY_EXE_STUB_BYTES_0123456789";
+        fs::write(&exe_path, stub).unwrap();
+        assert!(PckAssetSource::from_embedded_exe(&exe_path).unwrap().is_none());
+        assert_eq!(strip_embedded_pck_len(stub), stub.len());
+
+        let pck = build_agepck01(&[("project.json", br#"{"title":"Embedded"}"#)]);
+        let mut combined = Vec::from(&stub[..]);
+        let offset = combined.len() as u64;
+        let size = pck.len() as u64;
+        combined.extend_from_slice(&pck);
+        combined.extend_from_slice(&offset.to_le_bytes());
+        combined.extend_from_slice(&size.to_le_bytes());
+        combined.extend_from_slice(AGE_EXE_TRAILER_MAGIC);
+        fs::write(&exe_path, &combined).unwrap();
+
+        assert_eq!(strip_embedded_pck_len(&combined), stub.len());
+        let loaded = PckAssetSource::from_embedded_exe(&exe_path)
+            .unwrap()
+            .expect("embedded pck detected");
+        assert_eq!(loaded.read_bytes("project.json").unwrap(), br#"{"title":"Embedded"}"#);
+        let _ = fs::remove_file(&exe_path);
     }
 }

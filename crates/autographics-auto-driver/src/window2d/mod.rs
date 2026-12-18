@@ -494,6 +494,10 @@ impl Window2dSession {
         Self::load_from_source(Box::new(pck))
     }
 
+    pub fn load_embedded_pck(source: PckAssetSource) -> Result<Self, String> {
+        Self::load_from_source(Box::new(source))
+    }
+
     pub fn read_asset_bytes(&self, rel_path: &str) -> Result<Vec<u8>, String> {
         self.asset_source.read_bytes(rel_path)
     }

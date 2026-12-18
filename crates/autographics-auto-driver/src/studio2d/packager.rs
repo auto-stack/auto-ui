@@ -2,8 +2,11 @@
 //! for Desktop / Web distribution (`W2D-10`).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use agp::assets::{
+    strip_embedded_pck_len, AssetSource, PckAssetSource, AGE_EXE_TRAILER_MAGIC,
+};
 use agp::renderer::capture::sha256_hex;
 use serde::{Deserialize, Serialize};
 
@@ -54,11 +57,43 @@ impl PckPackager {
         out_pck: &Path,
         out_manifest: &Path,
     ) -> Result<ExportManifest, String> {
+        let (full_pck, manifest) = Self::build_pck_bytes(
+            src_dir,
+            title,
+            platform,
+            entry_point,
+            false,
+        )?;
+
+        if let Some(p) = out_pck.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("packager mkdir: {e}"))?;
+        }
+        fs::write(out_pck, &full_pck)
+            .map_err(|e| format!("packager write {}: {e}", out_pck.display()))?;
+
+        if let Some(p) = out_manifest.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("packager mkdir manifest: {e}"))?;
+        }
+        let m_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("packager serialize manifest: {e}"))?;
+        fs::write(out_manifest, m_bytes)
+            .map_err(|e| format!("packager write manifest {}: {e}", out_manifest.display()))?;
+
+        Ok(manifest)
+    }
+
+    pub fn build_pck_bytes(
+        src_dir: &Path,
+        title: &str,
+        platform: ExportPlatform,
+        entry_point: &str,
+        exclude_runtime_artifacts: bool,
+    ) -> Result<(Vec<u8>, ExportManifest), String> {
         if !src_dir.is_dir() {
             return Err(format!("packager: {} is not a directory", src_dir.display()));
         }
         let mut rel_files = Vec::new();
-        collect_files_sorted(src_dir, src_dir, &mut rel_files)?;
+        collect_files_sorted(src_dir, src_dir, exclude_runtime_artifacts, &mut rel_files)?;
         rel_files.sort();
 
         // Build binary table + payload sequentially in deterministic lexicographical order
@@ -104,12 +139,6 @@ impl PckPackager {
         full_pck.extend_from_slice(&header);
         full_pck.extend_from_slice(&payload);
 
-        if let Some(p) = out_pck.parent() {
-            fs::create_dir_all(p).map_err(|e| format!("packager mkdir: {e}"))?;
-        }
-        fs::write(out_pck, &full_pck)
-            .map_err(|e| format!("packager write {}: {e}", out_pck.display()))?;
-
         let manifest = ExportManifest {
             schema: EXPORT_MANIFEST_SCHEMA.into(),
             magic: String::from_utf8_lossy(PCK_MAGIC).into_owned(),
@@ -120,14 +149,95 @@ impl PckPackager {
             pck_sha256: sha256_hex(&full_pck),
             entries,
         };
-        if let Some(p) = out_manifest.parent() {
-            fs::create_dir_all(p).map_err(|e| format!("packager mkdir manifest: {e}"))?;
-        }
-        let m_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|e| format!("packager serialize manifest: {e}"))?;
-        fs::write(out_manifest, m_bytes)
-            .map_err(|e| format!("packager write manifest {}: {e}", out_manifest.display()))?;
+        Ok((full_pck, manifest))
+    }
 
+    /// Locates the `age-2d-window(.exe)` runtime template binary relative to `current_exe()`.
+    pub fn find_runtime_template_exe() -> Result<PathBuf, String> {
+        let exe_name = if cfg!(windows) {
+            "age-2d-window.exe"
+        } else {
+            "age-2d-window"
+        };
+        let cur = std::env::current_exe()
+            .map_err(|e| format!("export_exe: current_exe failed: {e}"))?;
+        let mut cands = Vec::new();
+        if let Some(dir) = cur.parent() {
+            cands.push(dir.join(exe_name));
+            cands.push(dir.join("release").join(exe_name));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            cands.push(cwd.join("crates/autographics-auto-driver/target/release").join(exe_name));
+            cands.push(cwd.join("target/release").join(exe_name));
+        }
+        for c in &cands {
+            if c.is_file() {
+                return Ok(c.clone());
+            }
+        }
+        Err(format!(
+            "export_exe: unable to find runtime template {exe_name} (searched {})",
+            cands
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+
+    /// Bundles a 2D project directly into a self-booting standalone desktop `.exe`
+    /// by appending `[AGEPCK01 | offset u64 LE | size u64 LE | b"AGEEXE01"]` to `template_exe`.
+    pub fn export_standalone_exe(
+        src_dir: &Path,
+        title: &str,
+        template_exe: &Path,
+        out_exe: &Path,
+    ) -> Result<ExportManifest, String> {
+        if !template_exe.is_file() {
+            return Err(format!(
+                "export_exe: missing runtime template {}",
+                template_exe.display()
+            ));
+        }
+        let tpl_raw = fs::read(template_exe)
+            .map_err(|e| format!("export_exe read template {}: {e}", template_exe.display()))?;
+        let stub_len = strip_embedded_pck_len(&tpl_raw);
+        let (pck_bytes, manifest) = Self::build_pck_bytes(
+            src_dir,
+            title,
+            if cfg!(windows) {
+                ExportPlatform::DesktopWin64
+            } else {
+                ExportPlatform::LinuxX64
+            },
+            "project.json",
+            true,
+        )?;
+
+        let pck_offset = stub_len as u64;
+        let pck_size = pck_bytes.len() as u64;
+        let mut combined = Vec::with_capacity(stub_len + pck_bytes.len() + 24);
+        combined.extend_from_slice(&tpl_raw[..stub_len]);
+        combined.extend_from_slice(&pck_bytes);
+        combined.extend_from_slice(&pck_offset.to_le_bytes());
+        combined.extend_from_slice(&pck_size.to_le_bytes());
+        combined.extend_from_slice(AGE_EXE_TRAILER_MAGIC);
+
+        if let Some(p) = out_exe.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("export_exe mkdir: {e}"))?;
+        }
+        fs::write(out_exe, &combined)
+            .map_err(|e| format!("export_exe write {}: {e}", out_exe.display()))?;
+
+        let embedded = PckAssetSource::from_embedded_exe(out_exe)?
+            .ok_or_else(|| format!("export_exe: trailer missing after writing {}", out_exe.display()))?;
+        if embedded.entry_count() != manifest.entries.len() {
+            return Err(format!(
+                "export_exe: verified entry count {} != manifest {}",
+                embedded.entry_count(),
+                manifest.entries.len()
+            ));
+        }
         Ok(manifest)
     }
 
@@ -160,7 +270,12 @@ impl PckPackager {
     }
 }
 
-fn collect_files_sorted(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+fn collect_files_sorted(
+    root: &Path,
+    dir: &Path,
+    exclude_runtime_artifacts: bool,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
     let mut rd: Vec<_> = fs::read_dir(dir)
         .map_err(|e| format!("read_dir {}: {e}", dir.display()))?
         .filter_map(Result::ok)
@@ -169,12 +284,31 @@ fn collect_files_sorted(root: &Path, dir: &Path, out: &mut Vec<String>) -> Resul
     for entry in rd {
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".git" || name == "target" || name == "studio_out" {
+        if name == ".git"
+            || name == "target"
+            || name == "studio_out"
+            || (exclude_runtime_artifacts
+                && matches!(
+                    name.as_str(),
+                    "runner" | "out" | "out_web" | "saves" | "__pycache__"
+                ))
+        {
             continue;
         }
         if p.is_dir() {
-            collect_files_sorted(root, &p, out)?;
+            collect_files_sorted(root, &p, exclude_runtime_artifacts, out)?;
         } else if p.is_file() {
+            if exclude_runtime_artifacts
+                && (name.ends_with(".exe")
+                    || name.ends_with(".pck")
+                    || name.ends_with(".cmd")
+                    || name.ends_with(".bat")
+                    || name.ends_with(".rs")
+                    || name == "Cargo.toml"
+                    || name == "Cargo.lock")
+            {
+                continue;
+            }
             let rel = p
                 .strip_prefix(root)
                 .map_err(|e| format!("strip_prefix: {e}"))?
@@ -222,6 +356,37 @@ mod tests {
         bytes[last] ^= 0xFF;
         fs::write(&pck, &bytes).unwrap();
         assert!(PckPackager::verify_pck(&pck, &man).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_standalone_exe_roundtrip_and_zero_rust() {
+        let mut dir = std::env::temp_dir();
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        dir.push(format!("age_exe_export_test_{uniq}"));
+        let src = dir.join("proj");
+        fs::create_dir_all(src.join("scripts")).unwrap();
+        fs::create_dir_all(src.join("runner")).unwrap();
+        fs::write(src.join("project.json"), br#"{"title":"MyGame"}"#).unwrap();
+        fs::write(src.join("scripts/main.at"), b"fn main() int { return 0 }").unwrap();
+        fs::write(src.join("runner/ignored.rs"), b"fn rust_must_skip() {}").unwrap();
+        fs::write(src.join("OldGame.exe"), b"MZOLD").unwrap();
+
+        let tpl = dir.join("tpl_window.exe");
+        fs::write(&tpl, b"MZ_FAKE_WINDOW_STUB_BODY_FOR_TEST").unwrap();
+        let out_exe = dir.join("dist/MyGame.exe");
+        let man = PckPackager::export_standalone_exe(&src, "MyGame", &tpl, &out_exe).unwrap();
+        assert_eq!(man.entries.len(), 2);
+        assert!(man.entries.iter().any(|e| e.path == "project.json"));
+        assert!(man.entries.iter().any(|e| e.path == "scripts/main.at"));
+        assert!(!man.entries.iter().any(|e| e.path.ends_with(".rs") || e.path.ends_with(".exe")));
+
+        // Re-exporting from an already-packed exe strips old trailer cleanly
+        let out_exe2 = dir.join("dist/MyGame2.exe");
+        let man2 = PckPackager::export_standalone_exe(&src, "MyGame", &out_exe, &out_exe2).unwrap();
+        assert_eq!(man2.entries.len(), 2);
+        assert_eq!(fs::metadata(&out_exe).unwrap().len(), fs::metadata(&out_exe2).unwrap().len());
 
         let _ = fs::remove_dir_all(&dir);
     }

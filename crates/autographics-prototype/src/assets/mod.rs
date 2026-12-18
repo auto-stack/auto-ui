@@ -15,4 +15,7 @@ pub use png::{
     decode_image_bytes, decode_png_bytes, encode_png_rgba, preflight as preflight_png,
     preflight_image, ImageData, PngHeader,
 };
-pub use vfs::{normalize_vfs_rel, AssetSource, DirAssetSource, PckAssetSource};
+pub use vfs::{
+    normalize_vfs_rel, strip_embedded_pck_len, AssetSource, DirAssetSource, PckAssetSource,
+    AGE_EXE_TRAILER_MAGIC, AGE_EXE_TRAILER_SIZE,
+};
