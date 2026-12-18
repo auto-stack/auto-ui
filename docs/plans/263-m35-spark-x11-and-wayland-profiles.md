@@ -1,16 +1,16 @@
 ---
 plan_id: PLAN-263
-status: drafting
+status: executing
 feature_name: M3.5 S2a · Spark X11 与 Aunix Wayland 构建配置
 author: [Codex]
 created_at: 2026-12-17
-updated_at: 2026-12-17
+updated_at: 2026-12-18
 plan_revision: 1
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 0
+current_step: 3
 total_steps: 7
 ---
 
@@ -115,8 +115,8 @@ run_m35 window target/debug/examples/ui_counter
 
 一案一树，预定 `plan-263-dev`。分组参考 `D:/autostack/.wt/ui-263/auto-ui` 或宿主已关联的本案专树，Spark 采用经核实的对应原生检出。已有实施树不重复创建。主检出维护本文件。登记 `D:/autostack/plan-artifacts/plan-263/` 与远端实际路径，区分仓名，沿用下列任务 ID。
 
-- [ ] T-01 · work · 接用户现有 X11 补丁或实际 Spark 检出，核来源、两个特性图和真实入口（V-01，AC-01）。
-- [ ] T-02 · work · 接 T-01，必要时隔离开发与发行配置，保留 UI-261 工作，核误用控制（V-01、05，AC-01、03）。
+- [x] T-01 · work · 接用户现有 X11 补丁或实际 Spark 检出，核来源、两个特性图和真实入口（V-01，AC-01）。
+- [x] T-02 · work · 接 T-01，必要时隔离开发与发行配置，保留 UI-261 工作，核误用控制（V-01、05，AC-01、03）。
 - [ ] T-03 · work · 接 T-02 和可用桌面，在 Spark 核真实进程、输入与双实例（V-02，AC-02）。
 - [ ] T-04 · work · 接 T-03，做无显示失败及恢复，核关闭与资源（V-03，AC-02）。
 - [ ] T-05 · work · 接 T-02、04，核 Aunix 原发行门、错件控制与 Windows 回归，交后续受检应用（V-04、05，AC-03）。
@@ -126,6 +126,17 @@ run_m35 window target/debug/examples/ui_counter
 ## 9. 复审记录
 
 2026-12-17 · stage: new · PLAN-263 r1 · outcome: pass · next: work（T-01 先核已存在的 X11 改动）。仅完成规划核查，未连接 Spark，未执行产品测试。按[指南 §4](../../../auto-lang/docs/guides/m35-spark-execution.md)记录后续任务和未验项。
+
+2026-12-18 · stage: executing · PLAN-263 · branch: `plan-263-dev` @ `910a2bbd` · worktree: `/home/zpm/github/.wt/ui-263/auto-ui` · artifacts: `/home/zpm/github/plan-artifacts/plan-263/ui-263-r02`。
+- **已完成（T-01 / T-02 & 静态 / 无显示 / 开窗 / V-05 负控）**：
+  - 特性核查（`ui-263-r01`）确认 `90458ed0` 上 `crates/auto-ui-runtime/Cargo.toml` 无条件启用了 `iced` 与 `iced_tiny_skia` 的 `"x11"` 特性；在 `plan-263-dev`（`910a2bbd`）中将其收敛至显式开发特性 `linux-x11 = ["iced/x11", "iced_tiny_skia/x11"]`（并在 `crates/auto-ui-tools/Cargo.toml` 透传 `linux-x11`），保留默认及 `--no-default-features` 为纯 Wayland。
+  - `cargo metadata --locked --no-deps` 与 `cargo tree --locked` 实证：默认 `auto-ui-runtime` 与 `auto-ui-tools --no-default-features` **零** `iced/x11`、`winit/x11`、`iced_tiny_skia/x11`、`clipboard_x11`；`--features ui-iced,linux-x11` 显式启用 X11+Wayland。
+  - 产物与符号验证：纯 Wayland 版 `auto-ui-tool --no-default-features` 与 `ui_counter` 为 ELF64 `AArch64`、零禁用 X11 动态依赖/符号，并在仅有 `DISPLAY=:1`（无 `WAYLAND_DISPLAY`）时以 `rc=101` 明确拒绝回退 X11；X11 开发版 `ui_counter --features ui-iced,linux-x11` 编出 ELF64 `AArch64`；两套特性组合 `cargo check --locked` 与 `cargo test --locked -p auto-ui-runtime --lib p022_stack_click_tests`（**5/5 PASS**，1.18s）均通过。
+  - `V-05` 负控：复用 `scripts/aunix_wayland_suite.py`，核实把 ARM64 Wayland 工具投入发行包副本被 `run_elf_checks` 以 `Wrong ELF architecture` 拒收，替换为 `x11` 开发二进制被 `admit_bundle` 以 `SHA-256 mismatch` 拒收。
+  - `V-03` 无显示负控：独立子进程 `env -u DISPLAY -u WAYLAND_DISPLAY ui_counter` 以 `rc=101` 明确失败（`neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`），未改登录会话；`DISPLAY=:1` 实测可重新开窗（`X.Org 21.1.11` / `Xft.dpi: 192`，加载 `libX11.so.6`、`libxcb`、`libEGL_nvidia`、`libvulkan` NVIDIA GB10；`xwd` 转 `counter-0.png` 直观确认 `Increment (+)` / `Count: 0` / `Decrement (-)` 渲染，双实例独立映射）。
+- **未闭合阻断项（按 §10 保持 `executing`）**：
+  1. `V-02` 真窗口点击计数转变（`0→1→2→1`）：当前 Spark 桌面 `org.gnome.ScreenSaver.GetActive` 返回 `(true,)`（锁屏状态拦截 `XTest`/焦点注入），依 §5.2 不得修改登录会话且不用 `Xvfb` 代替原生 X11，待人工解锁桌面后完成交互点击验收。
+  2. `V-04` Aunix 实机纯 Wayland 跑测：需 x86-64 交叉包（待 `PLAN-1386` 具备 `zig` 与 `x86_64-unknown-linux-gnu` 目标或 Windows 预制包）与 Aunix 会话窗口后补齐。
 
 ## 10. 待澄清事项
 
