@@ -82,7 +82,55 @@ def check_elf_x86_64(path: Path):
         )
 
 
-def ensure_openssl_sysroot(sysroot: Path, host: str) -> dict:
+def _load_aunix_sdk():
+    import importlib.util
+
+    sdk_path = Path(__file__).resolve().parent / "aunix_sdk.py"
+    existing = sys.modules.get("aunix_sdk")
+    if existing is not None and getattr(existing, "__file__", None):
+        if Path(existing.__file__).resolve() == sdk_path:
+            return existing
+    spec = importlib.util.spec_from_file_location("aunix_sdk", str(sdk_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load aunix_sdk module from {sdk_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["aunix_sdk"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def ensure_openssl_sysroot(
+    sysroot: Path,
+    host: str,
+    *,
+    sdk_sha256: str | None = None,
+    offline: bool | None = None,
+    expected_generation: str | None = None,
+) -> dict:
+    """Resolve/verify OpenSSL sysroot.
+
+    Offline mode (default when `sdk_sha256` is supplied or host OS is not Windows)
+    verifies `sysroot-manifest.json` against `--sdk-sha256` via `aunix_sdk.verify_sysroot`
+    and never invokes `ssh`, `scp`, or legacy `plan-153` caches.
+    Legacy Windows controlled SSH mode preserves 2-arg behavior when `offline=False`.
+    """
+    use_offline = (sdk_sha256 is not None or os.name != "nt") if offline is None else offline
+    if use_offline:
+        if not sdk_sha256:
+            raise RuntimeError(
+                f"Offline OpenSSL sysroot verification at {sysroot} requires --sdk-sha256 <HEX>. "
+                f"Import approved Aunix SDK first via: "
+                f"`python3 -B scripts/aunix_sdk.py import --source <SDK_SOURCE> --out {sysroot}` "
+                f"and pass the resulting manifest SHA-256 via --sdk-sha256."
+            )
+        sdk_mod = _load_aunix_sdk()
+        verified = sdk_mod.verify_sysroot(
+            sysroot,
+            sdk_sha256,
+            expected_generation=expected_generation,
+        )
+        return verified["manifest"]
+
     meta_file = sysroot / "sysroot-manifest.json"
     inc_dir = sysroot / "include"
     lib_dir = sysroot / "lib"
@@ -233,6 +281,8 @@ def main():
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--work", default=Path(r"D:\autostack\plan-artifacts\plan-153\cross-work"), type=Path)
     parser.add_argument("--sysroot", default=Path(r"D:\autostack\plan-artifacts\plan-153\sysroot-openssl"), type=Path)
+    parser.add_argument("--sdk-sha256", default=None, help="Independent expected SHA-256 of verified offline sysroot-manifest.json")
+    parser.add_argument("--offline-sdk", action="store_true", help="Force offline sysroot verification without SSH/legacy cache")
     parser.add_argument("--checked-av", action="store_true", help="Cross-build checked AV auto-ui-tool (ace-vue) and prebuilt Linux ui980 provider")
     args = parser.parse_args()
 
@@ -248,7 +298,12 @@ def main():
         raise RuntimeError(f"Missing sibling auto-man repo at {man_root}")
 
     t0 = time.monotonic()
-    sysroot_meta = ensure_openssl_sysroot(args.sysroot, args.host)
+    sysroot_meta = ensure_openssl_sysroot(
+        args.sysroot,
+        args.host,
+        sdk_sha256=args.sdk_sha256,
+        offline=(True if args.offline_sdk else None),
+    )
     env = cross_env(args.zig, args.work, args.sysroot)
 
     if args.checked_av:
