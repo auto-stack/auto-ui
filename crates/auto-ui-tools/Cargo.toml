@@ -18,6 +18,7 @@ ape-ts = ["auto-ui-runtime/highlight-treesitter"]
 # `--features ace-vue` 构建。
 # Checked Windows packages use the native document surface for EPUB content.
 ace-vue = ["auto-ui-runtime/ace-bridge", "auto-ui-runtime/doc-surface"]
+linux-x11 = ["auto-ui-runtime/linux-x11"]
 
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
