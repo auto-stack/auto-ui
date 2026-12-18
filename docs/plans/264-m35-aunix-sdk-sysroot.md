@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-264
-status: drafting
+status: executing
 feature_name: M3.5 X2 · Aunix SDK、目标库与 sysroot 版本化
 author: [Codex]
 created_at: 2026-12-18
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 0
+current_step: 3
 total_steps: 7
 ---
 
@@ -131,6 +131,20 @@ run_m35 probe python3 -B scripts/aunix_sdk.py probe --sysroot "$P/sdk" --sdk-sha
 ## 9. 复审记录
 
 2026-12-18 · stage: new · PLAN-264 r1 · outcome: pass · next: work（先做来源核查，X1 未交付时继续离线反控）。已核对计划结构、任务和验收对应关系、跨仓引用与 Bash 示例语法。未连接 Spark，未执行产品测试。按[指南 §4](../../../auto-lang/docs/guides/m35-spark-execution.md)记录后续任务和未验项。
+
+2026-12-18 · stage: work (T-01～T-03 offline importer/verifier/compat) · host: DGX Spark (`aarch64-unknown-linux-gnu`) · branch: `plan-264-dev` @ `c888d49a0a4eb4a556d259db2be0875a68e63638` · worktree: `/home/zpm/github/.wt/ui-264/auto-ui` · scope: `/home/zpm/github/plan-artifacts/plan-264/264-r01/` · status: blocked on real Aunix SDK source & X1 live link (T-01..T-05 remain open, AC-01..AC-03 unchecked):
+- Delivered in `plan-264-dev`:
+  1. `scripts/aunix_sdk.py` (`import`, `verify`, `probe`, `target_env` / `sdk_env`): validates `source.json` generation & `derivation_id` matching between `dev_output` and `lib_output`, rejects symlinks / traversal / case-folding collisions / missing headers (`ssl.h`, `opensslv.h`, `configuration.h`) / wrong ELF arch / unexpected `DT_SONAME`, performs atomic staging preserving any pre-existing working `out_dir`, writes sorted `sysroot-manifest.json` without self-hash, verifies against independent `--sdk-sha256` before any execution, and rejects host `/usr/include` or `aarch64` header contamination in `probe_sdk_link`.
+  2. `scripts/prepare_autoui_linux.py`: added offline verification compat layer in `ensure_openssl_sysroot(...)` plus `--sdk-sha256` / `--offline-sdk` CLI flags; offline mode never invokes `ssh`/`scp` and rejects legacy `plan-153` metadata without `schema_version == 1`, while preserving Windows 2-arg legacy callers.
+  3. `scripts/test_aunix_sdk.py`: offline unit & V-01..V-04 negative-control suite using synthetic ELF64 `ET_DYN` shared libraries parseable by GNU `readelf`.
+- Verified (after final edit on `c888d49a`):
+  - `python3 -B -m unittest discover -s scripts -p 'test_aunix_sdk.py' -v`: **14/14 PASS** (`0.053s`, 0 skipped, 0 failed; covers V-01 generation/derivation mismatch, `readelf -hW -dW` x86-64 + `SONAME libssl.so.3` check, V-02 relocated verify after source removal & mocked zero-SSH `ensure_openssl_sysroot`, V-03 tampered `evp.h` / unversioned `libssl.so` / joint manifest rewrite / `EM_AARCH64` ELF / wrong `SONAME`, V-04 missing `configuration.h` & traversal/symlink/case-collision preserving old valid `out_dir` & legacy `plan-153` rejection, host `/usr/include` guard, and `target_env` `os.environ` isolation).
+  - `python3 -B scripts/prepare_autoui_linux.py --help`: exit `0` (`--sdk-sha256`, `--offline-sdk`, `--sysroot` present).
+  - Synthetic CLI roundtrip (`aunix_sdk.py import` -> `sha256sum` -> `aunix_sdk.py verify` -> `readelf -hW -dW`): exit `0` (`manifest_sha256=af2f2103512d9485e5fab04ffd30176731e8f5af91f85ce6e3f83e59445996c5`, `system_generation=aunix-gen-2411-42`).
+- **Exact external blockers preventing T-01..T-05 completion** (zero fabricated OpenSSL binaries):
+  1. Real Aunix OpenSSL `source.json` + dev/lib bundle (Aunix SSH `192.168.29.131:22` timed out).
+  2. Real Spark ARM64 `zig` + Rust `x86_64-unknown-linux-gnu` target (`PLAN-1386`) needed for live V-05 link probe and V-06 Aunix load.
+- **Next unblock actions**: Supply approved Aunix OpenSSL bundle (`--source`), run `aunix_sdk.py import` + `verify` against real Aunix files, and run `aunix_sdk.py probe` (V-05) once `PLAN-1386` has ARM64 `zig` + `x86_64-unknown-linux-gnu`.
 
 ## 10. 待澄清事项
 
