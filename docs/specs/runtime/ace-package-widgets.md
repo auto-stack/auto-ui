@@ -531,3 +531,19 @@ An app can declare `desktop_api: "av"` to use its checked AV backend for ACE des
 - **WebCrypto Ed25519 与同源准入（`vue.rs` `editorBridge.ts`）**：`verifyApeEd25519` 通过 `crypto.subtle.verify('Ed25519', ...)` 在浏览器端完成原象验签；`prepareApeAbcProvider` 强制同源校验（`resolveSameOriginApeUrl`）、禁重定向、`APE_MAX_ABC_BYTES = 256 KiB` 上限与 SHA-256 校验。
 - **Web Worker 硬超时隔离**：`runAbcInWorker` 在无 DOM、无网络写权限的隔离 `Worker` 中实例化 `auto_ape_wasm.wasm` 并调用 `ape_alloc`/`ape_run_abc_syntax`/`ape_free`，超时（默认 `APE_WORKER_TIMEOUT_MS = 50 ms`）或异常触发 `worker.terminate()` 强杀并释放 `Blob` URL，主线程零阻塞；`source` 载荷仍返回 `ape.compatibility` 拒绝。
 
+
+## Checked terminal controls (UI-280)
+
+A terminal needs a nonempty pane key. The checked desktop projects the provider's
+grid, cursor, palette and shortcuts through the Terminal view. Each input notice
+consumes one VT fragment for that key. A refresh can preserve a queued event
+only when its session, instance, pane key and enabled authored action still
+match. Ambiguous or retired bindings cannot receive it. The static Rust UI
+uses an empty string notification for a single string handler. The consumer
+must drain the pane queues and avoid writing the notification as input.
+
+The RQ host preserves Ctrl and Ctrl+Shift letter chords as key events. Plain
+text and IME commits keep their text paths. Ctrl+C reaches the terminal and
+Ctrl+Shift+C copies the selection. On Linux the clipboard owner remains live
+after the write. Terminal drawing omits trailing blank glyphs while preserving
+cell geometry, selection and backgrounds.

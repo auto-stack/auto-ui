@@ -87,3 +87,14 @@ Spark ARM64 开发包继续使用独立的目标与发行状态。
   - `auto-os` `ui-desktop`（零改动 `auto-os`）X1+X2 交叉构建为纯 Wayland ELF64 x86-64（`17c26867...`，0 X11 `NEEDED`，`max_glibc=2.39`）。
   - Aunix `session 240` 纯 COSMIC Wayland 实测：`tamper_negative`（`rc=1`，`elf_sha256 mismatch` 零启动）、`absent_rqhost_notes`（`rc=1`，`5050ms` 失败关闭）、`counter`（`independent` + `rq` 首帧 `HostLost` EOF `4ms` `app_rc=0`）、`notes`（`independent` 初始化 `NOTES_DATA_DIR/inbox.db` + `rq` 首帧含 18x18 位图缓存 `HostLost` EOF `7ms` `app_rc=0`）、`readonly_sha_unchanged=true`、`zero_lingering=true`。
 - **已知债务记录**：`examples/ui/015-notes` 较 `auto-os/apps/auto-notes` 陈旧分叉；防陈旧守卫启用后暴露其 `rust-ui` 代码生成存在 45 处编译错误（如 `candidates_visible` 返回型不匹配、`tag_contains`/`tag_trim` 缺失、`self.label`/`self.placeholder` 借用移动）。真实 AutoOS 应用 `auto-os/apps/auto-notes` 已完全打通，示例仓 `015-notes` 待后续同步或代码生成修复。
+
+## 7. Linux rust-ui 原生侧车（UI-280）
+
+`emit-aunix-a2r-app emit --emitter rust-ui` 读取 pac.at 的 rust_sidecar。
+模块源须为工程下的普通文件，拒绝绝对路径、上级回退、缺失文件和路径中的符号链接。
+模块源码纳入 source_manifest 与 source_sha256。生成器先写主程序和 Cargo.toml，
+再注入侧车模块与依赖。构建记录的 a2r_lib_rs_sha256 对应注入后的 src/main.rs。
+
+相对 Cargo 路径依赖相对于生成 crate 解析。生成目录应满足应用声明的依赖布局。
+Spark ARM64 开发包仍为未签名目标。外部 release 身份验证不涵盖附加动态库，
+由产品另行绑定同版库的来源、内容和加载路径。C05 的消费条件见 AutoTerm 入口规范。
