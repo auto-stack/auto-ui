@@ -26,7 +26,137 @@ impl ItemQuality {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemCategory {
+    Tool,
+    Seed,
+    Crop,
+    Fruit,
+    Forage,
+    Food,
+    AnimalProduct,
+    Fish,
+    Mineral,
+    Material,
+    Equipment,
+    Quest,
+    #[default]
+    Misc,
+}
+
+impl ItemCategory {
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Tool => "工具",
+            Self::Seed => "种子",
+            Self::Crop => "作物",
+            Self::Fruit => "水果",
+            Self::Forage => "采集",
+            Self::Food => "料理",
+            Self::AnimalProduct => "畜产",
+            Self::Fish => "鱼类",
+            Self::Mineral => "矿物",
+            Self::Material => "材料",
+            Self::Equipment => "装备",
+            Self::Quest => "任务",
+            Self::Misc => "杂项",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Seed => "seed",
+            Self::Crop => "crop",
+            Self::Fruit => "fruit",
+            Self::Forage => "forage",
+            Self::Food => "food",
+            Self::AnimalProduct => "animal_product",
+            Self::Fish => "fish",
+            Self::Mineral => "mineral",
+            Self::Material => "material",
+            Self::Equipment => "equipment",
+            Self::Quest => "quest",
+            Self::Misc => "misc",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "tool" => Self::Tool,
+            "seed" => Self::Seed,
+            "crop" => Self::Crop,
+            "fruit" => Self::Fruit,
+            "forage" => Self::Forage,
+            "food" => Self::Food,
+            "animal_product" | "animal" => Self::AnimalProduct,
+            "fish" => Self::Fish,
+            "mineral" => Self::Mineral,
+            "material" => Self::Material,
+            "equipment" | "equip" => Self::Equipment,
+            "quest" => Self::Quest,
+            _ => Self::Misc,
+        }
+    }
+
+    pub const ALL: &'static [ItemCategory] = &[
+        Self::Tool,
+        Self::Seed,
+        Self::Crop,
+        Self::Fruit,
+        Self::Forage,
+        Self::Food,
+        Self::AnimalProduct,
+        Self::Fish,
+        Self::Mineral,
+        Self::Material,
+        Self::Equipment,
+        Self::Quest,
+        Self::Misc,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConsumableEffect2d {
+    #[serde(default)]
+    pub stamina_restore: i32,
+    #[serde(default)]
+    pub hp_restore: i32,
+    #[serde(default = "default_true")]
+    pub quality_scales: bool,
+    #[serde(default)]
+    pub buff_kind: Option<String>,
+    #[serde(default)]
+    pub buff_magnitude: f32,
+    #[serde(default)]
+    pub buff_duration_sec: f32,
+    #[serde(default)]
+    pub use_sfx: Option<String>,
+    #[serde(default)]
+    pub use_particles: Option<String>,
+}
+
+impl Default for ConsumableEffect2d {
+    fn default() -> Self {
+        Self {
+            stamina_restore: 20,
+            hp_restore: 10,
+            quality_scales: true,
+            buff_kind: None,
+            buff_magnitude: 0.0,
+            buff_duration_sec: 0.0,
+            use_sfx: None,
+            use_particles: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemDef {
     pub id: String,
@@ -39,6 +169,40 @@ pub struct ItemDef {
     pub edible: bool,
     #[serde(default)]
     pub tool_kind: Option<String>,
+    #[serde(default)]
+    pub category: ItemCategory,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub buy_price: u32,
+    #[serde(default)]
+    pub consumable: Option<ConsumableEffect2d>,
+}
+
+impl ItemDef {
+    pub fn is_consumable(&self) -> bool {
+        self.edible || self.consumable.is_some()
+    }
+
+    /// Returns `(stamina_restore, hp_restore)` scaled by item quality when enabled.
+    pub fn effective_restore(&self, quality: ItemQuality) -> (i32, i32) {
+        if let Some(c) = &self.consumable {
+            let mul = if c.quality_scales {
+                quality.price_multiplier()
+            } else {
+                1.0
+            };
+            (
+                (c.stamina_restore as f32 * mul).round() as i32,
+                (c.hp_restore as f32 * mul).round() as i32,
+            )
+        } else if self.edible {
+            let mul = quality.price_multiplier();
+            ((15.0 * mul).round() as i32, (8.0 * mul).round() as i32)
+        } else {
+            (0, 0)
+        }
+    }
 }
 
 fn default_max_stack() -> u32 {
@@ -74,6 +238,22 @@ impl ItemRegistry {
 
     pub fn max_stack(&self, id: &str) -> u32 {
         self.defs.get(id).map(|d| d.max_stack.max(1)).unwrap_or(99)
+    }
+
+    pub fn all_defs(&self) -> Vec<&ItemDef> {
+        self.defs.values().collect()
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<ItemDef> {
+        self.defs.remove(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.defs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
     }
 }
 
@@ -427,5 +607,36 @@ impl MachineInstance {
         self.output_id = None;
         self.ready = false;
         Ok(Some(st))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_def_backwards_compat_and_quality_scaled_restore() {
+        let legacy_json = r#"{"id":"old_berry","name":"Old Berry","max_stack":99,"sell_price":20,"edible":true,"tool_kind":null}"#;
+        let legacy: ItemDef = serde_json::from_str(legacy_json).expect("legacy item deserializes");
+        assert!(legacy.is_consumable());
+        assert_eq!(legacy.category, ItemCategory::Misc);
+        assert_eq!(legacy.effective_restore(ItemQuality::Normal), (15, 8));
+        assert_eq!(legacy.effective_restore(ItemQuality::Gold), (23, 12));
+
+        let peach_json = r#"{
+            "id":"peach_berry",
+            "name":"Peach Berry",
+            "max_stack":99,
+            "sell_price":110,
+            "edible":true,
+            "category":"fruit",
+            "description":"Sweet orchard peach",
+            "consumable":{"stamina_restore":28,"hp_restore":18,"quality_scales":true}
+        }"#;
+        let peach: ItemDef = serde_json::from_str(peach_json).expect("peach deserializes");
+        assert_eq!(peach.category, ItemCategory::Fruit);
+        assert_eq!(peach.effective_restore(ItemQuality::Normal), (28, 18));
+        assert_eq!(peach.effective_restore(ItemQuality::Gold), (42, 27));
+        assert_eq!(peach.effective_restore(ItemQuality::Iridium), (56, 36));
     }
 }

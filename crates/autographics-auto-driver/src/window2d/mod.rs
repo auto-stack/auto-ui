@@ -17,7 +17,7 @@ pub(super) use agp::gameplay2d::{
     parse_bbcode, resolve_damage, run_combat_monte_carlo, run_economy_sim, save_atomic,
     step_enemy_combat_ai, AStarGrid2d, ActionCombatController, ActionMoveDef,
     ActionTimelineClip2d, ActionTimelinePlayer2d, Afterimage2d, AnimalDef, ArtisanStation,
-    ArtisanWorkshop, BalanceCurve2d, BuffTracker2d, CombatBox2d, CombatBoxKind, CombatSimConfig,
+    ArtisanWorkshop, BalanceCurve2d, ActiveBuff2d, BuffKind2d, BuffTracker2d, CombatBox2d, CombatBoxKind, CombatSimConfig,
     CombatSimReport, CombatTimeController, Container, CookingBook, CookingRecipe, CraftRecipe,
     CraftingBook, DamageRequest, DialogueEffect, DialogueGraph2d, DialogueGraphEffect,
     DialogueGraphRunner, DialogueSession, DialogueTree, EconomySimConfig, EconomySimReport,
@@ -376,6 +376,11 @@ pub struct Window2dSession {
     pub item_categories: BTreeMap<String, FairCategory>,
     pub stamina: f32,
     pub max_stamina: f32,
+    pub player_hp: i32,
+    pub selected_bag_slot: usize,
+    pub items_consumed: usize,
+    pub pass_outs: usize,
+    pub last_consumed_summary: String,
     pub season: String,
     pub day: u32,
     pub is_dusk: bool,
@@ -1034,6 +1039,12 @@ impl Window2dSession {
             clock.day = d.max(1);
         }
         let max_stamina = doc.initial_stamina.unwrap_or(100.0).max(1.0);
+        let player_stats = doc.player_stats.unwrap_or_default();
+        let initial_max_hp = player_stats.max_hp.max(1);
+        let player_hp = doc
+            .initial_hp
+            .unwrap_or(initial_max_hp)
+            .clamp(1, initial_max_hp);
         let season = clock.season.label().to_string();
         let day = clock.day;
         let crop_defs_map: BTreeMap<String, CropDefDoc> = doc
@@ -1389,6 +1400,11 @@ impl Window2dSession {
             item_categories: doc.item_categories,
             stamina: max_stamina,
             max_stamina,
+            player_hp,
+            selected_bag_slot: 0,
+            items_consumed: 0,
+            pass_outs: 0,
+            last_consumed_summary: String::new(),
             season,
             day,
             is_dusk: false,
@@ -1461,7 +1477,7 @@ impl Window2dSession {
             surface_sfx_played: 0,
             combat_ctrl: ActionCombatController::new(doc.combat_moves),
             combat_time: CombatTimeController::default(),
-            player_stats: doc.player_stats.unwrap_or_default(),
+            player_stats,
             player_statuses: Vec::new(),
             slash_arcs: Vec::new(),
             afterimages: Vec::new(),
@@ -2865,6 +2881,19 @@ impl Window2dSession {
             .replace("{weather}", weather_str)
             .replace("{clock}", &self.clock.formatted_time())
             .replace("{stamina}", &format!("{}", self.stamina.round() as i32))
+            .replace("{max_stamina}", &format!("{}", self.max_stamina.round() as i32))
+            .replace("{hp}", &self.player_hp.to_string())
+            .replace("{max_hp}", &self.player_max_hp().to_string())
+            .replace("{items_consumed}", &self.items_consumed.to_string())
+            .replace(
+                "{selected_item}",
+                self.backpack
+                    .slots
+                    .get(self.selected_bag_slot)
+                    .and_then(|s| s.as_ref())
+                    .and_then(|st| self.item_registry.get(&st.item_id).map(|d| d.name.as_str()))
+                    .unwrap_or(""),
+            )
             .replace("{zone}", &self.current_map)
             .replace("{zone_name}", zone_display)
             .replace("{hotbar}", &(self.hotbar_slot + 1).to_string())
@@ -2932,6 +2961,146 @@ impl Window2dSession {
         s
     }
 
+    pub fn player_max_hp(&self) -> i32 {
+        self.effective_player_stats().max_hp.max(1)
+    }
+
+    pub fn sync_vitals_ui(&mut self) {
+        let sta = self.stamina;
+        let max_sta = self.max_stamina.max(1.0);
+        let hp = self.player_hp.max(0) as f32;
+        let max_hp = self.player_max_hp() as f32;
+        if let Some(tree) = self.ui_tree.as_mut() {
+            let _ = tree.set_progress_with_max("stamina_bar", sta, max_sta);
+            let _ = tree.set_progress_with_max("hp_bar", hp, max_hp);
+            let _ = tree.set_text("stamina_lbl", format!("体 {}", sta.round() as i32));
+            let _ = tree.set_text("hp_lbl", format!("命 {}", hp.round() as i32));
+        }
+    }
+
+    pub fn trigger_pass_out(&mut self, reason: &str) {
+        self.pass_outs += 1;
+        let fee = self.gold.min(50);
+        self.gold = self.gold.saturating_sub(fee);
+        if self.zone_docs.contains_key("cottage") && self.current_map != "cottage" {
+            let _ = self.switch_zone("cottage", None);
+        }
+        self.stamina = (self.max_stamina * 0.5).max(20.0).min(self.max_stamina);
+        let max_hp = self.player_max_hp();
+        self.player_hp = (max_hp / 2).max(20).min(max_hp);
+        let msg = if fee > 0 {
+            format!("昏迷送回小屋 ({reason}) -{fee}g")
+        } else {
+            format!("昏迷送回小屋 ({reason})")
+        };
+        self.node_script_banner = msg.clone();
+        self.spawn_floating_text(msg, [1.0, 0.42, 0.28, 1.0]);
+        self.sync_vitals_ui();
+    }
+
+    pub fn modify_stamina(&mut self, delta: f32) {
+        self.stamina = (self.stamina + delta).clamp(0.0, self.max_stamina);
+        if delta < 0.0 && self.stamina <= 0.0 {
+            self.trigger_pass_out("体力耗尽");
+            return;
+        }
+        self.sync_vitals_ui();
+    }
+
+    pub fn modify_player_hp(&mut self, delta: i32) {
+        let max_hp = self.player_max_hp();
+        self.player_hp = (self.player_hp + delta).clamp(0, max_hp);
+        if delta < 0 && self.player_hp <= 0 {
+            self.trigger_pass_out("生命归零");
+            return;
+        }
+        self.sync_vitals_ui();
+    }
+
+    pub fn consume_item_at_slot(&mut self, slot_idx: usize) -> Result<String, String> {
+        let Some(stack) = self
+            .backpack
+            .slots
+            .get(slot_idx)
+            .and_then(|s| s.clone())
+        else {
+            return Err(format!("slot {slot_idx} is empty"));
+        };
+        let Some(def) = self.item_registry.get(&stack.item_id).cloned() else {
+            return Err(format!("unknown item {}", stack.item_id));
+        };
+        if !def.is_consumable() {
+            return Err(format!("{} is not edible", def.name));
+        }
+        let (sta_gain, hp_gain) = def.effective_restore(stack.quality);
+        if let Some(slot_mut) = self.backpack.slots.get_mut(slot_idx) {
+            if let Some(st) = slot_mut.as_mut() {
+                if st.count <= 1 {
+                    *slot_mut = None;
+                } else {
+                    st.count -= 1;
+                }
+            }
+        }
+        self.modify_stamina(sta_gain as f32);
+        self.modify_player_hp(hp_gain);
+        let mut buff_note = String::new();
+        if let Some(eff) = &def.consumable {
+            if let Some(bk) = eff.buff_kind.as_deref() {
+                let kind = match bk.trim().to_ascii_lowercase().as_str() {
+                    "speed_boost" => Some(BuffKind2d::SpeedBoost),
+                    "mining_luck" => Some(BuffKind2d::MiningLuck),
+                    "fishing_focus" => Some(BuffKind2d::FishingFocus),
+                    "farming_yield" => Some(BuffKind2d::FarmingYield),
+                    _ => None,
+                };
+                if let Some(k) = kind {
+                    let dur = eff.buff_duration_sec.max(15.0);
+                    let mag = eff.buff_magnitude.max(0.1);
+                    self.buff_tracker.apply_buff(ActiveBuff2d {
+                        kind: k,
+                        magnitude: mag,
+                        remaining_sec: dur,
+                        label: def.name.clone(),
+                    });
+                    buff_note = format!(" · {} {:.0}s", bk, dur);
+                }
+            }
+            if let Some(sfx) = eff.use_sfx.as_deref() {
+                if !sfx.is_empty() {
+                    let _ = self.audio_engine.play_sfx(sfx, 0.85, 1.0);
+                }
+            } else {
+                let _ = self.audio_engine.play_sfx("sfx_gift", 0.75, 1.0);
+            }
+        } else {
+            let _ = self.audio_engine.play_sfx("sfx_gift", 0.75, 1.0);
+        }
+        let summary = format!("食用 {} (+{} 体力 / +{} 生命{buff_note})", def.name, sta_gain, hp_gain);
+        self.items_consumed += 1;
+        self.last_consumed_summary = summary.clone();
+        self.node_script_banner = summary.clone();
+        self.spawn_floating_text(
+            format!("+{sta_gain} 体 / +{hp_gain} 命"),
+            [0.36, 0.90, 0.56, 1.0],
+        );
+        self.sync_inventory_slots();
+        self.sync_vitals_ui();
+        Ok(summary)
+    }
+
+    pub fn consume_item_by_id(&mut self, item_id: &str) -> Result<String, String> {
+        let Some(idx) = self
+            .backpack
+            .slots
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|st| st.item_id == item_id))
+        else {
+            return Err(format!("item {item_id} not in backpack"));
+        };
+        self.consume_item_at_slot(idx)
+    }
+
     pub fn sync_inventory_slots(&mut self) {
         let mut tips: Vec<Option<String>> = Vec::with_capacity(27);
         for i in 0..27 {
@@ -2941,15 +3110,77 @@ impl Window2dSession {
                 .get(i)
                 .and_then(|s| s.as_ref())
                 .map(|st| {
-                    let label = self
-                        .item_registry
-                        .get(&st.item_id)
-                        .map(|d| d.name.as_str())
-                        .unwrap_or(st.item_id.as_str());
-                    format!("{label} x{}", st.count)
+                    if let Some(def) = self.item_registry.get(&st.item_id) {
+                        if def.is_consumable() {
+                            let (sta, hp) = def.effective_restore(st.quality);
+                            format!(
+                                "{} x{} · {}g | +{}体 +{}命",
+                                def.name, st.count, def.sell_price, sta, hp
+                            )
+                        } else {
+                            format!("{} x{} · {}g", def.name, st.count, def.sell_price)
+                        }
+                    } else {
+                        format!("{} x{}", st.item_id, st.count)
+                    }
                 });
             tips.push(tip);
         }
+        let sel_idx = self.selected_bag_slot.min(26);
+        let detail = self
+            .backpack
+            .slots
+            .get(sel_idx)
+            .and_then(|s| s.as_ref())
+            .map(|st| {
+                let icon = self
+                    .item_icons
+                    .get(&st.item_id)
+                    .map(|ic| (ic.atlas.clone(), ic.rect))
+                    .unwrap_or_else(|| (String::new(), [0; 4]));
+                let qlabel = match st.quality {
+                    ItemQuality::Iridium => " [铱星]",
+                    ItemQuality::Gold => " [金星]",
+                    ItemQuality::Silver => " [银星]",
+                    ItemQuality::Normal => "",
+                };
+                let (name, meta, stats, desc, edible) =
+                    if let Some(def) = self.item_registry.get(&st.item_id) {
+                        let cat_lbl = def.category.display_label();
+                        let sell_each = (def.sell_price as f32 * st.quality.price_multiplier()).round() as u32;
+                        let meta = format!("[color=#5A412B]分类: {cat_lbl} · 数量: {} · 售价: {sell_each}g[/color]", st.count);
+                        let stats = if def.is_consumable() {
+                            let (sta, hp) = def.effective_restore(st.quality);
+                            let buff_txt = def
+                                .consumable
+                                .as_ref()
+                                .and_then(|c| c.buff_kind.as_deref().map(|bk| (bk, c.buff_duration_sec)))
+                                .map(|(bk, dur)| format!(" · 增益: {bk} ({dur:.0}s)"))
+                                .unwrap_or_default();
+                            format!("[color=#2D7A4A]+{sta} 体力[/color] · [color=#B23626]+{hp} 生命[/color]{buff_txt}")
+                        } else if let Some(tk) = def.tool_kind.as_deref() {
+                            format!("[color=#5B3A1E]农具类型: {tk}[/color]")
+                        } else {
+                            format!("[color=#6A5740]可出货换取铜钱[/color]")
+                        };
+                        let desc = if def.description.is_empty() {
+                            "[color=#3B2A1B]风栖桃源日常风物。[/color]".to_string()
+                        } else {
+                            format!("[color=#3B2A1B]{}[/color]", def.description)
+                        };
+                        (format!("[b][color=#2A1E15]{}{qlabel}[/color][/b]", def.name), meta, stats, desc, def.is_consumable())
+                    } else {
+                        (
+                            format!("[b][color=#2A1E15]{}{qlabel}[/color][/b]", st.item_id),
+                            format!("[color=#5A412B]数量: {}[/color]", st.count),
+                            String::new(),
+                            "[color=#3B2A1B]未登记风物。[/color]".to_string(),
+                            false,
+                        )
+                    };
+                (icon.0, icon.1, name, meta, stats, desc, edible)
+            });
+
         let Some(tree) = self.ui_tree.as_mut() else {
             return;
         };
@@ -2985,8 +3216,27 @@ impl Window2dSession {
                 let _ = tree.set_tooltip(&hid, tip.clone());
             }
             let bid = format!("bag_{i}");
-            let _ = tree.set_item_slot(&bid, atlas, rect, count, qcol, false);
+            let _ = tree.set_item_slot(&bid, atlas, rect, count, qcol, i == sel_idx);
             let _ = tree.set_tooltip(&bid, tip);
+        }
+        if let Some((atlas, rect, name, meta, stats, desc, edible)) = detail {
+            let _ = tree.set_texture("item_detail_icon", atlas, rect);
+            let _ = tree.set_text("item_detail_name", name);
+            let _ = tree.set_text("item_detail_meta", meta);
+            let _ = tree.set_text("item_detail_stats", stats);
+            let _ = tree.set_text("item_detail_desc", desc);
+            let _ = tree.set_button_state(
+                "btn_item_use",
+                Some(if edible { "食用 / 使用" } else { "不可食用" }),
+                Some(!edible),
+            );
+        } else {
+            let _ = tree.set_texture("item_detail_icon", "", [0; 4]);
+            let _ = tree.set_text("item_detail_name", "[b][color=#2A1E15]空行囊格[/color][/b]");
+            let _ = tree.set_text("item_detail_meta", "[color=#5A412B]点击左侧任意格子查看详情[/color]");
+            let _ = tree.set_text("item_detail_stats", "");
+            let _ = tree.set_text("item_detail_desc", "");
+            let _ = tree.set_button_state("btn_item_use", Some("食用 / 使用"), Some(true));
         }
     }
 
@@ -3123,6 +3373,8 @@ impl Window2dSession {
         self.day = self.clock.day;
         self.season = self.clock.season.label().to_string();
         self.stamina = self.max_stamina;
+        self.player_hp = self.player_max_hp();
+        self.sync_vitals_ui();
         self.set_dusk(false);
 
         let rain_water = self.clock.weather == Weather::Rain;
@@ -3720,9 +3972,17 @@ impl Window2dSession {
         } else if self.combat_ctrl.is_guarding() {
             self.spawn_floating_text("GUARDED", [0.80, 0.88, 0.95, 1.0]);
         } else {
+            let def_stats = self.effective_player_stats();
+            let raw_atk = self
+                .enemies
+                .iter()
+                .find(|e| e.doc.id == enemy_id)
+                .map_or(14, |e| e.stats.attack.max(8));
+            let dmg = (raw_atk - def_stats.defense / 2).max(4);
             self.player_hit_flash = Some((0.25, [1.0, 0.25, 0.25]));
             self.camera2d.add_trauma(0.22);
-            self.spawn_floating_text("HIT!", [1.0, 0.32, 0.32, 1.0]);
+            self.spawn_floating_text(format!("-{dmg} HP"), [1.0, 0.32, 0.32, 1.0]);
+            self.modify_player_hp(-dmg);
         }
     }
 

@@ -13,7 +13,7 @@ use agp::gameplay2d::{
     run_combat_monte_carlo, run_economy_sim, ActionVfxCue2d, AiDialogueAssistant, AnchorPreset,
     BalanceCurve2d, BalanceTable2d, BalanceTableSchema, BonePoseKey2d, BoxKeyframe2d, CombatBox2d,
     CombatBoxKind, CombatSimConfig, CombatSimReport, ControlKind2d, ControlNode2d, DialogueGraph2d,
-    DialogueGraphNode, EconomySimConfig, EconomySimReport, PortraitEmotion, QuestDagDef,
+    DialogueGraphNode, EconomySimConfig, EconomySimReport, ItemDef, PortraitEmotion, QuestDagDef,
     QuestStageDef, RootMotionKey2d, SkillTimelineDef, TextAlign2d, UiTheme2d, UiTree2d,
     WarpPortal,
 };
@@ -803,6 +803,15 @@ pub enum Studio2dAction {
         #[serde(default)]
         template_exe: Option<String>,
     },
+    UpsertItemDef {
+        item: ItemDef,
+    },
+    SelectItemDef {
+        id: String,
+    },
+    SetUiThemePreset {
+        preset: String,
+    },
 }
 
 fn default_two_f32() -> f32 {
@@ -1072,6 +1081,8 @@ pub struct Studio2dReport {
     pub action_saved_files: Vec<String>,
     #[serde(default)]
     pub exe_exports: Vec<String>,
+    #[serde(default)]
+    pub item_defs_count: usize,
 }
 
 pub struct Studio2dSession {
@@ -1656,6 +1667,12 @@ impl Studio2dSession {
         self.balance_curves = doc.balance_curves.clone();
         self.combat_sim_presets = doc.combat_sim_presets.clone();
         self.economy_sim_presets = doc.economy_sim_presets.clone();
+        self.ui.item_defs = doc.items.clone();
+        if self.ui.selected_item_id.is_none() {
+            if let Some(first_id) = self.ui.item_defs.first().map(|d| d.id.clone()) {
+                self.ui.load_item_into_editor(&first_id);
+            }
+        }
         self.recompute_dialogue_issues();
         self.rig_editor.load_from_project_doc(&doc);
         let proj = map.projection().clone();
@@ -2685,6 +2702,70 @@ impl Studio2dSession {
                     exe_name,
                     man.entries.len()
                 );
+            }
+            StudioUiMsg::SelectItemDef(id) => {
+                self.ui.load_item_into_editor(&id);
+            }
+            StudioUiMsg::SetItemFilter(f) => {
+                self.ui.item_filter_category = f;
+            }
+            StudioUiMsg::NewItemDef => {
+                let idx = self.ui.item_defs.len() + 1;
+                let id = format!("item_{idx}");
+                let def = ItemDef {
+                    id: id.clone(),
+                    name: format!("New Item {idx}"),
+                    max_stack: 99,
+                    sell_price: 25,
+                    edible: true,
+                    tool_kind: None,
+                    category: agp::gameplay2d::ItemCategory::Fruit,
+                    description: "Freshly created consumable.".into(),
+                    buy_price: 0,
+                    consumable: Some(agp::gameplay2d::ConsumableEffect2d::default()),
+                };
+                self.ui.item_defs.push(def);
+                self.ui.load_item_into_editor(&id);
+                self.ui.status_line = format!("Created item {id}");
+            }
+            StudioUiMsg::DeleteSelectedItem => {
+                if let Some(id) = self.ui.selected_item_id.take() {
+                    self.ui.item_defs.retain(|d| d.id != id);
+                    if let Some(first) = self.ui.item_defs.first().map(|d| d.id.clone()) {
+                        self.ui.load_item_into_editor(&first);
+                    }
+                    self.ui.status_line = format!("Deleted item {id}");
+                }
+            }
+            StudioUiMsg::SetItemName(s) => self.ui.item_name_text = s,
+            StudioUiMsg::SetItemDesc(s) => self.ui.item_desc_text = s,
+            StudioUiMsg::SetItemSellPrice(s) => self.ui.item_sell_price_text = s,
+            StudioUiMsg::SetItemMaxStack(s) => self.ui.item_max_stack_text = s,
+            StudioUiMsg::ToggleItemEdible(v) => self.ui.item_edible = v,
+            StudioUiMsg::SetItemStaminaRestore(v) => self.ui.item_stamina_restore = v,
+            StudioUiMsg::SetItemHpRestore(v) => self.ui.item_hp_restore = v,
+            StudioUiMsg::ToggleItemQualityScales(v) => self.ui.item_quality_scales = v,
+            StudioUiMsg::SetItemBuffKind(s) => self.ui.item_buff_kind = s,
+            StudioUiMsg::SetItemBuffMag(v) => self.ui.item_buff_mag = v,
+            StudioUiMsg::SetItemBuffDur(v) => self.ui.item_buff_dur = v,
+            StudioUiMsg::SelectItemPreviewTheme(t) => self.ui.item_theme_preset = t,
+            StudioUiMsg::SetItemCategory(c) => {
+                if let Some(id) = self.ui.selected_item_id.as_deref() {
+                    if let Some(def) = self.ui.item_defs.iter_mut().find(|d| d.id == id) {
+                        def.category = agp::gameplay2d::ItemCategory::from_key(&c);
+                    }
+                }
+            }
+            StudioUiMsg::SaveItemDefs => {
+                if let Some(edited) = self.ui.build_edited_item_def() {
+                    if let Some(slot) = self.ui.item_defs.iter_mut().find(|d| d.id == edited.id) {
+                        *slot = edited;
+                    } else {
+                        self.ui.item_defs.push(edited);
+                    }
+                }
+                self.persist_items_to_project_json()?;
+                self.ui.status_line = format!("Saved {} items to project.json", self.ui.item_defs.len());
             }
             _ => {}
         }
@@ -5177,6 +5258,21 @@ impl Studio2dSession {
                     )?;
                     exe_exports.push(out_path.to_string_lossy().into_owned());
                 }
+                Studio2dAction::UpsertItemDef { item } => {
+                    if let Some(slot) = self.ui.item_defs.iter_mut().find(|d| d.id == item.id) {
+                        *slot = item.clone();
+                    } else {
+                        self.ui.item_defs.push(item.clone());
+                    }
+                    self.ui.load_item_into_editor(&item.id);
+                    self.persist_items_to_project_json()?;
+                }
+                Studio2dAction::SelectItemDef { id } => {
+                    self.ui.load_item_into_editor(id);
+                }
+                Studio2dAction::SetUiThemePreset { preset } => {
+                    self.ui.item_theme_preset = preset.clone();
+                }
             }
         }
 
@@ -5315,6 +5411,28 @@ impl Studio2dSession {
             action_active_vfx: self.rig_editor.current_sample().active_vfx_ids,
             action_saved_files: self.rig_editor.saved_files.clone(),
             exe_exports,
+            item_defs_count: self.ui.item_defs.len(),
         })
+    }
+
+    pub fn persist_items_to_project_json(&self) -> Result<(), String> {
+        let proj_path = resolve_safe_relative(&self.work_dir, "project.json")?;
+        if !proj_path.is_file() {
+            return Ok(());
+        }
+        let bytes = fs::read(&proj_path)
+            .map_err(|e| format!("studio2d.persist_items read: {e}"))?;
+        let mut val: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("studio2d.persist_items parse: {e}"))?;
+        let items_val = serde_json::to_value(&self.ui.item_defs)
+            .map_err(|e| format!("studio2d.persist_items ser: {e}"))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("items".into(), items_val);
+        }
+        let out = serde_json::to_vec_pretty(&val)
+            .map_err(|e| format!("studio2d.persist_items encode: {e}"))?;
+        fs::write(&proj_path, out)
+            .map_err(|e| format!("studio2d.persist_items write: {e}"))?;
+        Ok(())
     }
 }

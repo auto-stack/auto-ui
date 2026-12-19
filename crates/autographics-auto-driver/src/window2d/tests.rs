@@ -4498,4 +4498,128 @@ fn test_p17_skinned4_ik_stack_action_timeline_and_root_motion() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn p273_consumable_vitals_passout_and_detail_card_sync() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_p273_vitals_{stamp}"));
+    fs::create_dir_all(&dir).unwrap();
+    let rgba = vec![200u8; 32 * 32 * 4];
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 1, "y": 1, "tile_id": 1}]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("hud.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "root": {
+                "id": "root",
+                "anchor": "full_rect",
+                "kind": {"type": "panel"},
+                "children": [
+                    {"id": "stamina_bar", "kind": {"type": "progress_bar", "value": 100.0, "max_value": 100.0, "vertical": true}},
+                    {"id": "hp_bar", "kind": {"type": "progress_bar", "value": 120.0, "max_value": 120.0, "vertical": true}},
+                    {"id": "bag_0", "kind": {"type": "item_slot", "action_id": "bag_sel_0"}},
+                    {"id": "item_detail_icon", "kind": {"type": "texture_rect", "atlas": "", "rect": [0,0,0,0]}},
+                    {"id": "item_detail_name", "kind": {"type": "label", "text": ""}},
+                    {"id": "item_detail_meta", "kind": {"type": "label", "text": ""}},
+                    {"id": "item_detail_stats", "kind": {"type": "label", "text": ""}},
+                    {"id": "item_detail_desc", "kind": {"type": "label", "text": ""}},
+                    {"id": "btn_item_use", "kind": {"type": "button", "label": "Use", "action_id": "act_use_selected"}}
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "p273_vitals",
+            "tilemap": "map.json",
+            "ui_tree_file": "hud.json",
+            "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0},
+            "player": {"atlas": "a", "rect": [0,0,16,16], "spawn": [1.5, 1.5], "size": [1.0,1.0], "radius": 0.3, "speed": 5.0, "jump_impulse": 9.0},
+            "player_stats": {"max_hp": 120, "attack": 20, "defense": 4},
+            "initial_stamina": 100.0,
+            "initial_hp": 120,
+            "initial_gold": 100,
+            "items": [{
+                "id": "peach_berry",
+                "name": "桃莓",
+                "max_stack": 99,
+                "sell_price": 110,
+                "edible": true,
+                "category": "fruit",
+                "description": "清甜多汁的桃莓，可回复体力与生命。",
+                "consumable": {"stamina_restore": 28, "hp_restore": 18, "quality_scales": true, "buff_kind": "speed_boost", "buff_magnitude": 0.2, "buff_duration_sec": 30.0}
+            }],
+            "item_icons": {"peach_berry": {"atlas": "a", "rect": [0, 0, 16, 16]}},
+            "initial_inventory": [{"item_id": "peach_berry", "count": 2, "quality": "gold"}],
+            "enemies": [{"id": "slime_1", "name": "Slime", "zone": "main", "pos": [2.0, 1.5], "atlas": "a", "rect": [0,0,16,16], "size": [1.0, 1.0], "max_hp": 50, "stats": {"max_hp": 50, "attack": 20}}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut session = Window2dSession::load(&dir).unwrap();
+    session.selected_bag_slot = 0;
+    session.sync_inventory_slots();
+    if let Some(tree) = &session.ui_tree {
+        if let agp::gameplay2d::ControlKind2d::Label { text, .. } = &tree.find("item_detail_stats").unwrap().kind {
+            assert!(text.contains("+42 体力") && text.contains("+27 生命"), "stats={text}");
+        } else {
+            panic!("missing item_detail_stats label");
+        }
+        if let agp::gameplay2d::ControlKind2d::Button { disabled, .. } = &tree.find("btn_item_use").unwrap().kind {
+            assert!(!disabled);
+        }
+    }
+
+    // Drain stamina & take unguarded enemy strike
+    session.modify_stamina(-60.0);
+    assert!((session.stamina - 40.0).abs() < 1e-3);
+    session.resolve_enemy_strike("slime_1");
+    assert!(session.player_hp < 120, "hp={}", session.player_hp);
+    let hp_before = session.player_hp;
+
+    // Eat gold peach berry -> +42 stamina, +27 HP + speed buff
+    let summary = session.consume_item_at_slot(0).unwrap();
+    assert!(summary.contains("桃莓"));
+    assert_eq!(session.items_consumed, 1);
+    assert!((session.stamina - 82.0).abs() < 1e-3, "sta={}", session.stamina);
+    assert_eq!(session.player_hp, (hp_before + 27).min(120));
+    assert!(session.buff_tracker.speed_multiplier() > 1.15);
+
+    // Trigger pass-out when stamina drains to 0
+    session.modify_stamina(-100.0);
+    assert_eq!(session.pass_outs, 1);
+    assert!((session.stamina - 50.0).abs() < 1e-3);
+    assert_eq!(session.gold, 50);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+
 

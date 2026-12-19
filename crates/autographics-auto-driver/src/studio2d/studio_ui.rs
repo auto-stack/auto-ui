@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use agp::gameplay2d::{ConsumableEffect2d, ItemCategory, ItemDef};
 use agp::host::iced_surface::{SurfaceElement, SurfaceUi};
 use agp::render2d::{AutoTileMode, GridLayout};
 use iced::widget::{
@@ -47,6 +48,7 @@ pub enum StudioUiTab {
     Profiler,
     UiLayout,
     Assets,
+    Items,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -57,6 +59,7 @@ pub enum StudioViewMode {
     NodeGraph,
     ScriptIde,
     RigAction,
+    ItemDb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +197,25 @@ pub enum StudioUiMsg {
     ActionScrubFrame(usize),
     ActionSaveClip,
     ExportExe,
+    // Item & Consumable Database Editor
+    SelectItemDef(String),
+    SetItemFilter(String),
+    NewItemDef,
+    DeleteSelectedItem,
+    SetItemName(String),
+    SetItemDesc(String),
+    SetItemCategory(String),
+    SetItemSellPrice(String),
+    SetItemMaxStack(String),
+    ToggleItemEdible(bool),
+    SetItemStaminaRestore(f32),
+    SetItemHpRestore(f32),
+    ToggleItemQualityScales(bool),
+    SetItemBuffKind(String),
+    SetItemBuffMag(f32),
+    SetItemBuffDur(f32),
+    SelectItemPreviewTheme(String),
+    SaveItemDefs,
 }
 
 /// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
@@ -333,6 +355,25 @@ pub struct Studio2dUi {
     pub action_active_boxes: usize,
     pub action_root_motion_pos: [f32; 2],
     pub action_vfx_ids: Vec<String>,
+    // Item & Consumable Database Editor state
+    pub item_defs: Vec<ItemDef>,
+    pub selected_item_id: Option<String>,
+    pub item_filter_category: String,
+    pub item_theme_preset: String,
+    pub item_category_options: Vec<String>,
+    pub item_buff_options: Vec<String>,
+    pub item_theme_options: Vec<String>,
+    pub item_name_text: String,
+    pub item_desc_text: String,
+    pub item_sell_price_text: String,
+    pub item_max_stack_text: String,
+    pub item_edible: bool,
+    pub item_stamina_restore: f32,
+    pub item_hp_restore: f32,
+    pub item_quality_scales: bool,
+    pub item_buff_kind: String,
+    pub item_buff_mag: f32,
+    pub item_buff_dur: f32,
 }
 
 impl Default for Studio2dUi {
@@ -480,7 +521,117 @@ impl Default for Studio2dUi {
             action_active_boxes: 0,
             action_root_motion_pos: [0.0, 0.0],
             action_vfx_ids: Vec::new(),
+            item_defs: Vec::new(),
+            selected_item_id: None,
+            item_filter_category: "all".into(),
+            item_theme_preset: "bamboo_scroll".into(),
+            item_category_options: ItemCategory::ALL
+                .iter()
+                .map(|c| c.key().to_string())
+                .collect(),
+            item_buff_options: vec![
+                "none".into(),
+                "speed_boost".into(),
+                "mining_luck".into(),
+                "fishing_focus".into(),
+                "farming_yield".into(),
+            ],
+            item_theme_options: vec![
+                "bamboo_scroll".into(),
+                "cozy_wood".into(),
+                "dark_slate".into(),
+            ],
+            item_name_text: String::new(),
+            item_desc_text: String::new(),
+            item_sell_price_text: "0".into(),
+            item_max_stack_text: "99".into(),
+            item_edible: false,
+            item_stamina_restore: 0.0,
+            item_hp_restore: 0.0,
+            item_quality_scales: true,
+            item_buff_kind: "none".into(),
+            item_buff_mag: 0.0,
+            item_buff_dur: 60.0,
         }
+    }
+}
+
+impl Studio2dUi {
+    pub fn load_item_into_editor(&mut self, item_id: &str) {
+        if let Some(def) = self.item_defs.iter().find(|d| d.id == item_id).cloned() {
+            self.selected_item_id = Some(def.id.clone());
+            self.item_name_text = def.name.clone();
+            self.item_desc_text = def.description.clone();
+            self.item_sell_price_text = def.sell_price.to_string();
+            self.item_max_stack_text = def.max_stack.to_string();
+            self.item_edible = def.is_consumable();
+            if let Some(c) = &def.consumable {
+                self.item_stamina_restore = c.stamina_restore as f32;
+                self.item_hp_restore = c.hp_restore as f32;
+                self.item_quality_scales = c.quality_scales;
+                self.item_buff_kind = c.buff_kind.clone().unwrap_or_else(|| "none".into());
+                self.item_buff_mag = c.buff_magnitude;
+                self.item_buff_dur = c.buff_duration_sec.max(0.0);
+            } else if def.edible {
+                self.item_stamina_restore = 15.0;
+                self.item_hp_restore = 8.0;
+                self.item_quality_scales = true;
+                self.item_buff_kind = "none".into();
+                self.item_buff_mag = 0.0;
+                self.item_buff_dur = 60.0;
+            } else {
+                self.item_stamina_restore = 0.0;
+                self.item_hp_restore = 0.0;
+                self.item_quality_scales = true;
+                self.item_buff_kind = "none".into();
+                self.item_buff_mag = 0.0;
+                self.item_buff_dur = 60.0;
+            }
+        }
+    }
+
+    pub fn build_edited_item_def(&self) -> Option<ItemDef> {
+        let id = self.selected_item_id.clone()?;
+        let existing = self.item_defs.iter().find(|d| d.id == id);
+        let category = existing
+            .map(|d| d.category)
+            .unwrap_or(ItemCategory::Misc);
+        let tool_kind = existing.and_then(|d| d.tool_kind.clone());
+        let buy_price = existing.map(|d| d.buy_price).unwrap_or(0);
+        let consumable = if self.item_edible {
+            Some(ConsumableEffect2d {
+                stamina_restore: self.item_stamina_restore.round() as i32,
+                hp_restore: self.item_hp_restore.round() as i32,
+                quality_scales: self.item_quality_scales,
+                buff_kind: if self.item_buff_kind == "none" || self.item_buff_kind.is_empty() {
+                    None
+                } else {
+                    Some(self.item_buff_kind.clone())
+                },
+                buff_magnitude: self.item_buff_mag,
+                buff_duration_sec: self.item_buff_dur,
+                use_sfx: existing
+                    .and_then(|d| d.consumable.as_ref())
+                    .and_then(|c| c.use_sfx.clone()),
+                use_particles: existing
+                    .and_then(|d| d.consumable.as_ref())
+                    .and_then(|c| c.use_particles.clone()),
+            })
+        } else {
+            None
+        };
+        Some(ItemDef {
+            id,
+            name: self.item_name_text.trim().to_string(),
+            max_stack: self.item_max_stack_text.trim().parse::<u32>().unwrap_or(99).max(1),
+            sell_price: self.item_sell_price_text.trim().parse::<u32>().unwrap_or(0),
+            edible: self.item_edible,
+            tool_kind,
+            category,
+            description: self.item_desc_text.clone(),
+            buy_price,
+            consumable,
+        })
     }
 }
 
@@ -562,8 +713,10 @@ impl SurfaceUi for Studio2dUi {
                 .on_press(StudioUiMsg::ToggleAutoTilePreview),
             button(text("+Node").size(10)).on_press(StudioUiMsg::AddSceneNode),
             button(text("+UINode").size(10)).on_press(StudioUiMsg::AddUiChild),
-            button(text(if self.view_mode == StudioViewMode::RigAction { "[Rig9.5]" } else { "Rig9.5" }).size(10))
+            button(text(if self.view_mode == StudioViewMode::RigAction { "[Rig]" } else { "Rig" }).size(10))
                 .on_press(StudioUiMsg::SetViewMode(StudioViewMode::RigAction)),
+            button(text(if self.view_mode == StudioViewMode::ItemDb { "[Items]" } else { "Items" }).size(10))
+                .on_press(StudioUiMsg::SetViewMode(StudioViewMode::ItemDb)),
             button(text("Scatter").size(10)).on_press(StudioUiMsg::ScatterFoliage),
             button(text("Zoom-").size(10)).on_press(StudioUiMsg::ZoomStep(-0.2)),
             button(text("Zoom+").size(10)).on_press(StudioUiMsg::ZoomStep(0.2)),
@@ -578,7 +731,53 @@ impl SurfaceUi for Studio2dUi {
 
         // Left Dock (Scrollable): SceneTree / NodeGraph Tree + TileSet + Layers + Balance 7.5
         let mut left_items: Vec<SurfaceElement<'_, Self::Message>> = Vec::new();
-        if self.view_mode == StudioViewMode::ScriptIde {
+        if self.view_mode == StudioViewMode::ItemDb {
+            left_items.push(text("ITEMS DATABASE").size(12).color(accent).into());
+            left_items.push(
+                row![
+                    button(text("All").size(9)).on_press(StudioUiMsg::SetItemFilter("all".into())),
+                    button(text("Fruit").size(9)).on_press(StudioUiMsg::SetItemFilter("fruit".into())),
+                    button(text("Food").size(9)).on_press(StudioUiMsg::SetItemFilter("food".into())),
+                    button(text("Crop").size(9)).on_press(StudioUiMsg::SetItemFilter("crop".into())),
+                ]
+                .spacing(2)
+                .into(),
+            );
+            left_items.push(
+                row![
+                    button(text("Tool").size(9)).on_press(StudioUiMsg::SetItemFilter("tool".into())),
+                    button(text("Mat").size(9)).on_press(StudioUiMsg::SetItemFilter("material".into())),
+                    button(text("+New").size(9)).on_press(StudioUiMsg::NewItemDef),
+                ]
+                .spacing(2)
+                .into(),
+            );
+            for def in &self.item_defs {
+                if self.item_filter_category != "all"
+                    && def.category.key() != self.item_filter_category
+                {
+                    continue;
+                }
+                let is_sel = self.selected_item_id.as_deref() == Some(def.id.as_str());
+                let badge = if def.is_consumable() { " [E]" } else { "" };
+                left_items.push(
+                    button(
+                        text(format!(
+                            "{}{} ({}){}",
+                            if is_sel { "> " } else { "  " },
+                            def.name,
+                            def.category.display_label(),
+                            badge
+                        ))
+                        .size(10)
+                        .color(if is_sel { accent } else { fg }),
+                    )
+                    .width(Length::Fill)
+                    .on_press(StudioUiMsg::SelectItemDef(def.id.clone()))
+                    .into(),
+                );
+            }
+        } else if self.view_mode == StudioViewMode::ScriptIde {
             left_items.push(text("SCRIPTS 8.5").size(12).color(accent).into());
             for sp in self.script_files.iter().take(12) {
                 let is_sel = self.active_script_path.as_deref() == Some(sp.as_str());
@@ -1006,6 +1205,228 @@ impl SurfaceUi for Studio2dUi {
                     right_items.push(text(line.to_string()).size(9).color(ok_col).into());
                 }
             }
+        } else if self.view_mode == StudioViewMode::ItemDb {
+            right_items.push(text("ITEM & CONSUMABLE EDITOR").size(11).color(accent).into());
+            let sel_cat = self
+                .selected_item_id
+                .as_deref()
+                .and_then(|id| self.item_defs.iter().find(|d| d.id == id))
+                .map(|d| d.category.key().to_string())
+                .unwrap_or_else(|| "misc".into());
+            right_items.push(
+                text_input("Item Name", &self.item_name_text)
+                    .size(10)
+                    .padding(3)
+                    .style(dark_input_style)
+                    .on_input(StudioUiMsg::SetItemName)
+                    .into(),
+            );
+            right_items.push(
+                text_input("Description...", &self.item_desc_text)
+                    .size(10)
+                    .padding(3)
+                    .style(dark_input_style)
+                    .on_input(StudioUiMsg::SetItemDesc)
+                    .into(),
+            );
+            right_items.push(
+                row![
+                    text("Cat:").size(9).color(muted),
+                    pick_list(
+                        &self.item_category_options[..],
+                        Some(sel_cat.clone()),
+                        StudioUiMsg::SetItemCategory,
+                    )
+                    .text_size(9)
+                    .width(Length::Fill),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+            right_items.push(
+                row![
+                    text("Sell").size(9).color(muted),
+                    text_input("0", &self.item_sell_price_text)
+                        .size(10)
+                        .padding(3)
+                        .style(dark_input_style)
+                        .on_input(StudioUiMsg::SetItemSellPrice),
+                    text("Stk").size(9).color(muted),
+                    text_input("99", &self.item_max_stack_text)
+                        .size(10)
+                        .padding(3)
+                        .style(dark_input_style)
+                        .on_input(StudioUiMsg::SetItemMaxStack),
+                ]
+                .spacing(3)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+            right_items.push(
+                row![
+                    checkbox(self.item_edible)
+                        .size(14)
+                        .on_toggle(StudioUiMsg::ToggleItemEdible),
+                    text("Edible / Consumable").size(10).color(fg),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+            if self.item_edible {
+                right_items.push(
+                    row![
+                        text(format!("STA:+{:.0}", self.item_stamina_restore))
+                            .size(9)
+                            .color(ok_col),
+                        slider(
+                            0.0_f32..=200.0_f32,
+                            self.item_stamina_restore,
+                            StudioUiMsg::SetItemStaminaRestore,
+                        )
+                        .step(1.0_f32)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                right_items.push(
+                    row![
+                        text(format!("HP:+{:.0}", self.item_hp_restore))
+                            .size(9)
+                            .color(Color::from_rgb(0.95, 0.48, 0.42)),
+                        slider(
+                            0.0_f32..=200.0_f32,
+                            self.item_hp_restore,
+                            StudioUiMsg::SetItemHpRestore,
+                        )
+                        .step(1.0_f32)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                right_items.push(
+                    row![
+                        checkbox(self.item_quality_scales)
+                            .size(13)
+                            .on_toggle(StudioUiMsg::ToggleItemQualityScales),
+                        text("Quality Scales").size(9).color(muted),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                );
+                right_items.push(
+                    pick_list(
+                        &self.item_buff_options[..],
+                        Some(&self.item_buff_kind),
+                        StudioUiMsg::SetItemBuffKind,
+                    )
+                    .text_size(9)
+                    .width(Length::Fill)
+                    .into(),
+                );
+                if self.item_buff_kind != "none" {
+                    right_items.push(
+                        row![
+                            text(format!("Mag:{:.2}", self.item_buff_mag)).size(9).color(fg),
+                            slider(0.05_f32..=1.0_f32, self.item_buff_mag.max(0.05), StudioUiMsg::SetItemBuffMag)
+                                .step(0.05_f32)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(4)
+                        .into(),
+                    );
+                    right_items.push(
+                        row![
+                            text(format!("Dur:{:.0}s", self.item_buff_dur)).size(9).color(fg),
+                            slider(10.0_f32..=300.0_f32, self.item_buff_dur.max(10.0), StudioUiMsg::SetItemBuffDur)
+                                .step(5.0_f32)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(4)
+                        .into(),
+                    );
+                }
+            }
+            right_items.push(text("DETAIL CARD PREVIEW").size(10).color(accent).into());
+            right_items.push(
+                pick_list(
+                    &self.item_theme_options[..],
+                    Some(&self.item_theme_preset),
+                    StudioUiMsg::SelectItemPreviewTheme,
+                )
+                .text_size(9)
+                .width(Length::Fill)
+                .into(),
+            );
+            let (card_bg, card_border, card_fg, card_accent) = match self.item_theme_preset.as_str() {
+                "bamboo_scroll" => (
+                    Color::from_rgb(0.95, 0.90, 0.78),
+                    Color::from_rgb(0.36, 0.23, 0.13),
+                    Color::from_rgb(0.16, 0.12, 0.08),
+                    Color::from_rgb(0.68, 0.22, 0.15),
+                ),
+                "cozy_wood" => (
+                    Color::from_rgb(0.14, 0.10, 0.07),
+                    Color::from_rgb(0.92, 0.74, 0.34),
+                    Color::from_rgb(0.96, 0.94, 0.88),
+                    Color::from_rgb(0.98, 0.84, 0.38),
+                ),
+                _ => (
+                    Color::from_rgb(0.10, 0.12, 0.16),
+                    Color::from_rgb(0.32, 0.62, 0.92),
+                    Color::from_rgb(0.94, 0.96, 0.99),
+                    Color::from_rgb(0.46, 0.84, 1.0),
+                ),
+            };
+            let stats_preview = if self.item_edible {
+                format!(
+                    "+{:.0} STA  |  +{:.0} HP",
+                    self.item_stamina_restore, self.item_hp_restore
+                )
+            } else {
+                "Non-edible Item".into()
+            };
+            let preview_card = container(
+                column![
+                    text(if self.item_name_text.is_empty() { "Unnamed Item" } else { self.item_name_text.as_str() })
+                        .size(12)
+                        .color(card_accent),
+                    text(format!("{} | {}g", sel_cat, self.item_sell_price_text))
+                        .size(9)
+                        .color(card_fg),
+                    text(stats_preview).size(10).color(card_fg),
+                    text(if self.item_desc_text.is_empty() { "No description." } else { self.item_desc_text.as_str() })
+                        .size(9)
+                        .color(card_fg),
+                ]
+                .spacing(3),
+            )
+            .width(Length::Fill)
+            .padding(8)
+            .style(move |_| iced::widget::container::Style {
+                background: Some(Background::Color(card_bg)),
+                border: Border {
+                    radius: 4.0.into(),
+                    width: 2.0,
+                    color: card_border,
+                },
+                ..Default::default()
+            });
+            right_items.push(preview_card.into());
+            right_items.push(
+                row![
+                    button(text("Save Items").size(10)).on_press(StudioUiMsg::SaveItemDefs),
+                    button(text("Delete").size(10)).on_press(StudioUiMsg::DeleteSelectedItem),
+                ]
+                .spacing(4)
+                .into(),
+            );
         } else if self.view_mode == StudioViewMode::RigAction {
             right_items.push(text("SKIN WEIGHTS & IK 9.5").size(12).color(accent).into());
             right_items.push(
@@ -1496,6 +1917,7 @@ impl SurfaceUi for Studio2dUi {
                 match *m {
                     StudioViewMode::NodeGraph => self.tab = StudioUiTab::NodeGraph,
                     StudioViewMode::ScriptIde => self.tab = StudioUiTab::ScriptIde,
+                    StudioViewMode::ItemDb => self.tab = StudioUiTab::Items,
                     StudioViewMode::Scene2d | StudioViewMode::RigAction => {
                         if matches!(self.tab, StudioUiTab::NodeGraph | StudioUiTab::ScriptIde) {
                             self.tab = StudioUiTab::Scene2d;
@@ -1568,6 +1990,31 @@ impl SurfaceUi for Studio2dUi {
             StudioUiMsg::ToggleGizmoSnap => self.snap_enabled = !self.snap_enabled,
             StudioUiMsg::ToggleAutoTilePreview => {
                 self.autotile_preview_enabled = !self.autotile_preview_enabled;
+            }
+            StudioUiMsg::SelectItemDef(id) => {
+                self.load_item_into_editor(id);
+            }
+            StudioUiMsg::SetItemFilter(f) => {
+                self.item_filter_category = f.clone();
+            }
+            StudioUiMsg::SetItemName(s) => self.item_name_text = s.clone(),
+            StudioUiMsg::SetItemDesc(s) => self.item_desc_text = s.clone(),
+            StudioUiMsg::SetItemSellPrice(s) => self.item_sell_price_text = s.clone(),
+            StudioUiMsg::SetItemMaxStack(s) => self.item_max_stack_text = s.clone(),
+            StudioUiMsg::ToggleItemEdible(v) => self.item_edible = *v,
+            StudioUiMsg::SetItemStaminaRestore(v) => self.item_stamina_restore = *v,
+            StudioUiMsg::SetItemHpRestore(v) => self.item_hp_restore = *v,
+            StudioUiMsg::ToggleItemQualityScales(v) => self.item_quality_scales = *v,
+            StudioUiMsg::SetItemBuffKind(s) => self.item_buff_kind = s.clone(),
+            StudioUiMsg::SetItemBuffMag(v) => self.item_buff_mag = *v,
+            StudioUiMsg::SetItemBuffDur(v) => self.item_buff_dur = *v,
+            StudioUiMsg::SelectItemPreviewTheme(t) => self.item_theme_preset = t.clone(),
+            StudioUiMsg::SetItemCategory(c) => {
+                if let Some(id) = self.selected_item_id.as_deref() {
+                    if let Some(def) = self.item_defs.iter_mut().find(|d| d.id == id) {
+                        def.category = ItemCategory::from_key(c);
+                    }
+                }
             }
             _ => {}
         }

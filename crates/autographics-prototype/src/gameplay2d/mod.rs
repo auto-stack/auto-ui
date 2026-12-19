@@ -45,8 +45,8 @@ pub use festival::{
 };
 pub use hud_ui::{Game2dHudUi, HudAction};
 pub use inventory::{
-    Container, CraftRecipe, CraftingBook, ItemDef, ItemQuality, ItemRegistry, ItemStack,
-    MachineInstance, RecipeIngredient,
+    ConsumableEffect2d, Container, CraftRecipe, CraftingBook, ItemCategory, ItemDef, ItemQuality,
+    ItemRegistry, ItemStack, MachineInstance, RecipeIngredient,
 };
 pub use livestock::{AnimalDef, AnimalInstance, AnimalSpecies, LivestockBook, PetResult};
 pub use navmesh2d::{
