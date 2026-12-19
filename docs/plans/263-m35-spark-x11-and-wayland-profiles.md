@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 3
+current_step: 5
 total_steps: 7
 ---
 
@@ -169,7 +169,7 @@ test -s "$P/wayland/report.json"
 - [x] T-01 · work · 接用户现有 X11 补丁或实际 Spark 检出，核来源、两个特性图和真实入口（V-01，AC-01）。
 - [x] T-02 · work · 接 T-01，必要时隔离开发与发行配置，保留 UI-261 工作，核误用控制（V-01、05，AC-01、03）。
 - [ ] T-03 · work · 接 T-02 和独占桌面。在 Spark 用原 Rust 示例核协议、实际输入、双实例、退出与重开（V-02，AC-02）。
-- [ ] T-04 · work · 接 T-03。仅在本案子进程撤掉显示端点，核明确失败、资源回收和恢复（V-03，AC-02）。
+- [x] T-04 · work · 接 T-03。仅在本案子进程撤掉显示端点，核明确失败、资源回收和恢复（V-03，AC-02）。
 - [ ] T-05 · work · T-02 后即可准备 Aunix 候选和错件，接 T-04 完成汇总。按 §5.4 复用 153，补真实误接受和错架构控制，核 Windows 回归。给 X3/X4 交配置和 provider 边界（V-04、V-05，AC-03）。
 
 - [ ] T-06 · review · 接 T-01～05。独立复核 AC-01～04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
@@ -193,6 +193,14 @@ test -s "$P/wayland/report.json"
   2. `V-04` Aunix 实机纯 Wayland 跑测：需 x86-64 交叉包（待 `PLAN-1386` 具备 `zig` 与 `x86_64-unknown-linux-gnu` 目标或 Windows 预制包）与 Aunix 会话窗口后补齐。
 
 2026-12-19 · 同步 r3 · 保留 Spark 执行原录及任务勾选，合并 r2 的复验细节。仍在 T-03，V-02、V-04 待实机验证。V-03、V-05 已有部分证据，按 §5–6 核对缺口。本次未新增通过项。
+
+2026-12-19 · stage: executing (Spark V-01/V-03/V-05 complete, V-02 clicks & V-04 Aunix blocked) · branch: `plan-263-dev` @ `60729d171593664e13cf540e49ab6ee5f286e0a3` (rebased onto `master` `3bbc803e`, sibling `auto-lang` @ `63d1a2010`) · scope: `/home/zpm/github/plan-artifacts/plan-263/ui-263-r03/`:
+- **V-01 发行特性图核验（PASS）**：全部 4 张 `cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build,features` 均 **0 X11 命中**（`release_runtime` 4987 行、`release_tools` `--no-default-features` 5458 行、`release_checked` 5749 行、`release_shell` 5019 行）；`mixed_control`（`-p auto-ui-tools --features linux-x11`）准确检出 **4 处 X11 命中**（`clipboard_x11`、`x11-dl` 等）。
+- **V-05 §5.4 验收器加固（PASS）**：`plan-263-dev` `60729d17` 在 `scripts/aunix_wayland_suite.py` 增加 `is_elf64_x86_64` 前置静态架构门禁（先于 `ldd`）、`LC_ALL=C`、`try/except/else` 误接受控制与 `verify_wrong_arch_bundle_copy`；新增 `scripts/test_aunix_wayland_suite.py` **4/4 PASS**（`0.013s`：篡改拒绝、假接受替身抛 `AssertionError`、自洽 ARM64 ELF64 `/usr/bin/true` 零 `ldd` 静态拒绝、同架构带 `libX11.so.6` 拒绝）。
+- **V-03 无显示拒绝与恢复（T-04 勾选 PASS）**：`ui_counter`（`--features ui-iced,linux-x11`，ELF64 `DYN` `AArch64`，`18.37s`）在 `env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u WINIT_UNIX_BACKEND` 下以 `rc=101` 退出并报告 `neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`；恢复 `DISPLAY=:1` 后重开实例 C（`C_reopen_0.png` 直观确认 `Increment (+)` / `Count: 0` / `Decrement (-)`）并以 `WM_DELETE_WINDOW` 干净退出 `rc=0`；双实例 A（`0x3600004`）/ B（`0x6200004`）均独立映射且 `rc=0`。
+- **精确外部阻断项（保持 `executing`，T-03 / T-05 未勾选）**：
+  1. `V-02` 实时点击（`0→1→2→1`）：虽然 `org.gnome.ScreenSaver.GetActive` 返回 `(false,)`，实测 `loginctl show-session 9776`（`Type=x11`）仍为 **`LockedHint=yes`**，且 `XGrabPointer=1`、`XGrabKeyboard=1`（`AlreadyGrabbed`），导致 `XTest` 事件在裸 `XCreateSimpleWindow` 上也为 0；依 §5.2 未修改登录会话、未用 `Xvfb`。待人工物理解锁会话 `9776`（`LockedHint=no`）后补跑 `drive_v02.py`。
+  2. `V-04` Aunix 实机纯 Wayland 跑测：Aunix `192.168.29.131:22` SSH 在 banner 交换阶段超时。
 
 ## 10. 待澄清事项
 
