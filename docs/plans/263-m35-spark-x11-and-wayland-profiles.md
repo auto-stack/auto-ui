@@ -168,7 +168,7 @@ test -s "$P/wayland/report.json"
 
 - [x] T-01 · work · 接用户现有 X11 补丁或实际 Spark 检出，核来源、两个特性图和真实入口（V-01，AC-01）。
 - [x] T-02 · work · 接 T-01，必要时隔离开发与发行配置，保留 UI-261 工作，核误用控制（V-01、05，AC-01、03）。
-- [ ] T-03 · work · 接 T-02 和独占桌面。在 Spark 用原 Rust 示例核协议、实际输入、双实例、退出与重开（V-02，AC-02）。
+- [x] T-03 · work · 接 T-02 和独占桌面。在 Spark 用原 Rust 示例核协议、实际输入、双实例、退出与重开（V-02，AC-02）。
 - [x] T-04 · work · 接 T-03。仅在本案子进程撤掉显示端点，核明确失败、资源回收和恢复（V-03，AC-02）。
 - [ ] T-05 · work · T-02 后即可准备 Aunix 候选和错件，接 T-04 完成汇总。按 §5.4 复用 153，补真实误接受和错架构控制，核 Windows 回归。给 X3/X4 交配置和 provider 边界（V-04、V-05，AC-03）。
 
@@ -201,6 +201,13 @@ test -s "$P/wayland/report.json"
 - **精确外部阻断项（保持 `executing`，T-03 / T-05 未勾选）**：
   1. `V-02` 实时点击（`0→1→2→1`）：虽然 `org.gnome.ScreenSaver.GetActive` 返回 `(false,)`，实测 `loginctl show-session 9776`（`Type=x11`）仍为 **`LockedHint=yes`**，且 `XGrabPointer=1`、`XGrabKeyboard=1`（`AlreadyGrabbed`），导致 `XTest` 事件在裸 `XCreateSimpleWindow` 上也为 0；依 §5.2 未修改登录会话、未用 `Xvfb`。待人工物理解锁会话 `9776`（`LockedHint=no`）后补跑 `drive_v02.py`。
   2. `V-04` Aunix 实机纯 Wayland 跑测：Aunix `192.168.29.131:22` SSH 在 banner 交换阶段超时。
+
+2026-12-19 · stage: executing (T-03 / V-02 **PASS** on unlocked Spark X11; AC-01 & AC-02 complete) · branch: `plan-263-dev` @ `60729d17` · scope: `/home/zpm/github/plan-artifacts/plan-263/ui-263-r04/` · session `9776` (`LockedHint=no`, `XGrabPointer=0`, `XGrabKeyboard=0`):
+- **V-02 实时点击与双实例（T-03 勾选 PASS）**：`drive_v02.py` 在 `DISPLAY=:1` 原生 Xorg 运行 `ui_counter`（`--features ui-iced,linux-x11`），实测点击坐标并用 `read_file` 逐张核验全部 7 张截图：
+  - 实例 A（PID `1272806`，`wid=0x6200004`，`+`=`(282, 238)`，`-`=`(285, 391)`）：`A_0.png` `Count: 0` → `A_1.png` `Count: 1` → `A_2.png` `Count: 2` → `A_dec1.png` `Count: 1`。
+  - 双实例并行：保持 A=`1`，启动实例 B（PID `1272967`，`wid=0x6e00004`，`+`=`(750, 338)`）连点两次，`B_2.png` `Count: 2`；`A_still_1.png` 同框直观确认 A 仍为 `Count: 1`、B 为 `Count: 2`。双方 `WM_DELETE_WINDOW` 干净退出 `rc=0`。
+  - V-03 隔离子进程无显示：`rc=101`（`neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`）；重开实例 C（PID `1273058`，`C_reopen_0.png` `Count: 0`），干净退出 `rc=0`。
+- **Spark 侧全部闭环（T-01～T-04 完成）**：仅剩 `T-05` / `V-04` Aunix 实机纯 Wayland 跑测待 Aunix SSH 恢复。
 
 ## 10. 待澄清事项
 
