@@ -19,9 +19,75 @@ pub const PACKAGE_MANIFEST_SCHEMA: &str = "auto.app/1";
 pub const PACKAGE_ENGINE_A2R: &str = "a2r";
 pub const LINUX_X86_64_ARCH: &str = "x86_64";
 pub const LINUX_X86_64_ABI: &str = "x86_64-unknown-linux-gnu.2.42";
+pub const LINUX_AARCH64_ARCH: &str = "aarch64";
+pub const LINUX_AARCH64_DEV_ABI: &str = "aarch64-unknown-linux-gnu";
 pub const RELEASE_IDENTITY_SCHEMA: &str = "auto.release/1";
 pub const RELEASE_SIGNATURE_STATUS: &str = "digest-only-unsigned-m3-w2";
+pub const SPARK_DEV_RELEASE_SIGNATURE_STATUS: &str = "spark-arm64-dev-unsigned";
 pub const ALLOWED_RENDER_MODES: [&str; 2] = ["independent", "rq"];
+
+/// Explicit, mutually exclusive package target profile (PLAN-271).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageTarget {
+    /// Default Aunix COSMIC/Wayland x86-64 release package (`OS-099`).
+    AunixX86_64,
+    /// Opt-in DGX Spark ARM64 X11 development package (`PLAN-271`).
+    SparkArm64Dev,
+}
+
+impl PackageTarget {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "aunix-x86_64" => Ok(Self::AunixX86_64),
+            "spark-arm64-dev" => Ok(Self::SparkArm64Dev),
+            other => Err(format!(
+                "package.target: unsupported target `{other}` (expected `aunix-x86_64` or `spark-arm64-dev`)"
+            )),
+        }
+    }
+
+    pub fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::AunixX86_64 => "aunix-x86_64",
+            Self::SparkArm64Dev => "spark-arm64-dev",
+        }
+    }
+
+    pub fn arch(self) -> &'static str {
+        match self {
+            Self::AunixX86_64 => LINUX_X86_64_ARCH,
+            Self::SparkArm64Dev => LINUX_AARCH64_ARCH,
+        }
+    }
+
+    pub fn abi(self) -> &'static str {
+        match self {
+            Self::AunixX86_64 => LINUX_X86_64_ABI,
+            Self::SparkArm64Dev => LINUX_AARCH64_DEV_ABI,
+        }
+    }
+
+    pub fn runtime_features(self) -> &'static [&'static str] {
+        match self {
+            Self::AunixX86_64 => &[],
+            Self::SparkArm64Dev => &["linux-x11"],
+        }
+    }
+
+    pub fn release_signature_status(self) -> &'static str {
+        match self {
+            Self::AunixX86_64 => RELEASE_SIGNATURE_STATUS,
+            Self::SparkArm64Dev => SPARK_DEV_RELEASE_SIGNATURE_STATUS,
+        }
+    }
+
+    pub(crate) fn image_format(self) -> crate::rust_ui::PublishableImageFormat {
+        match self {
+            Self::AunixX86_64 => crate::rust_ui::PublishableImageFormat::ElfX86_64,
+            Self::SparkArm64Dev => crate::rust_ui::PublishableImageFormat::ElfAarch64,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceManifestEntry {
@@ -317,6 +383,14 @@ pub fn verify_package_dir(
     pkg_root: &Path,
     expected: Option<&ReleaseIdentity>,
 ) -> Result<PackageManifest, String> {
+    verify_package_dir_for_target(pkg_root, expected, PackageTarget::AunixX86_64)
+}
+
+pub fn verify_package_dir_for_target(
+    pkg_root: &Path,
+    expected: Option<&ReleaseIdentity>,
+    target: PackageTarget,
+) -> Result<PackageManifest, String> {
     let manifest_path = pkg_root.join("package-manifest.json");
     let manifest_bytes = fs::read(&manifest_path).map_err(|e| {
         format!(
@@ -345,16 +419,20 @@ pub fn verify_package_dir(
         ));
     }
     let rel_entry = validate_safe_rel_entry(&manifest.entry, &manifest.app_id)?;
-    if manifest.arch != LINUX_X86_64_ARCH {
+    let expected_arch = target.arch();
+    let expected_abi = target.abi();
+    if manifest.arch != expected_arch {
         return Err(format!(
-            "package.manifest: unsupported arch `{}` (expected `{LINUX_X86_64_ARCH}`)",
-            manifest.arch
+            "package.manifest: unsupported arch `{}` (expected `{expected_arch}` for `{}`)",
+            manifest.arch,
+            target.as_cli_str()
         ));
     }
-    if manifest.abi != LINUX_X86_64_ABI {
+    if manifest.abi != expected_abi {
         return Err(format!(
-            "package.manifest: unsupported abi `{}` (expected `{LINUX_X86_64_ABI}`)",
-            manifest.abi
+            "package.manifest: unsupported abi `{}` (expected `{expected_abi}` for `{}`)",
+            manifest.abi,
+            target.as_cli_str()
         ));
     }
     if manifest.render_modes.is_empty() {
@@ -423,11 +501,8 @@ pub fn verify_package_dir(
         ));
     }
 
-    crate::rust_ui::verify_publishable_image_for(
-        &entry_path,
-        crate::rust_ui::PublishableImageFormat::ElfX86_64,
-    )
-    .map_err(|e| format!("package.manifest: ELF check failed for {}: {e}", manifest.entry))?;
+    crate::rust_ui::verify_publishable_image_for(&entry_path, target.image_format())
+        .map_err(|e| format!("package.manifest: ELF check failed for {}: {e}", manifest.entry))?;
 
     let actual_elf_sha = sha256_file(&entry_path)?;
     if actual_elf_sha != manifest.elf_sha256 {
@@ -444,6 +519,19 @@ pub fn verify_package_dir(
             return Err(format!(
                 "package.release: unsupported schema `{}`",
                 rel.schema
+            ));
+        }
+        if rel.arch != expected_arch || rel.abi != expected_abi {
+            return Err(format!(
+                "package.release: target mismatch (expected `{expected_arch}`/`{expected_abi}`, got `{}`/`{}`)",
+                rel.arch, rel.abi
+            ));
+        }
+        let expected_sig = target.release_signature_status();
+        if rel.signature_status != expected_sig {
+            return Err(format!(
+                "package.release: signature_status mismatch (expected `{expected_sig}`, got `{}`)",
+                rel.signature_status
             ));
         }
         let actual_manifest_sha = sha256_hex(&manifest_bytes);
@@ -492,6 +580,22 @@ pub fn stage_package_dir(
     elf_path: &Path,
     build_record: &BuildRecord,
 ) -> Result<(PackageManifest, ReleaseIdentity), String> {
+    stage_package_dir_for_target(
+        staging_dir,
+        app_id,
+        elf_path,
+        build_record,
+        PackageTarget::AunixX86_64,
+    )
+}
+
+pub fn stage_package_dir_for_target(
+    staging_dir: &Path,
+    app_id: &str,
+    elf_path: &Path,
+    build_record: &BuildRecord,
+    target: PackageTarget,
+) -> Result<(PackageManifest, ReleaseIdentity), String> {
     validate_app_id(app_id)?;
     if build_record.app_id != app_id {
         return Err(format!(
@@ -499,11 +603,17 @@ pub fn stage_package_dir(
             build_record.app_id
         ));
     }
-    crate::rust_ui::verify_publishable_image_for(
-        elf_path,
-        crate::rust_ui::PublishableImageFormat::ElfX86_64,
-    )
-    .map_err(|e| format!("package.stage: ELF verification failed: {e}"))?;
+    if build_record.arch != target.arch() || build_record.abi != target.abi() {
+        return Err(format!(
+            "package.stage: build_record target `{}`/`{}` != `{}`/`{}`",
+            build_record.arch,
+            build_record.abi,
+            target.arch(),
+            target.abi()
+        ));
+    }
+    crate::rust_ui::verify_publishable_image_for(elf_path, target.image_format())
+        .map_err(|e| format!("package.stage: ELF verification failed: {e}"))?;
 
     if staging_dir.exists() {
         fs::remove_dir_all(staging_dir)
@@ -545,8 +655,8 @@ pub fn stage_package_dir(
         "app_id": app_id,
         "engine": PACKAGE_ENGINE_A2R,
         "entry": format!("bin/{bin_name}"),
-        "arch": LINUX_X86_64_ARCH,
-        "abi": LINUX_X86_64_ABI,
+        "arch": target.arch(),
+        "abi": target.abi(),
         "render_modes": ["independent", "rq"],
         "services": build_record.services,
         "source_sha256": build_record.source_sha256,
@@ -570,10 +680,10 @@ pub fn stage_package_dir(
         abi: manifest.abi.clone(),
         render_modes: manifest.render_modes.clone(),
         services: manifest.services.clone(),
-        signature_status: RELEASE_SIGNATURE_STATUS.to_string(),
+        signature_status: target.release_signature_status().to_string(),
     };
 
-    verify_package_dir(staging_dir, Some(&release))?;
+    verify_package_dir_for_target(staging_dir, Some(&release), target)?;
     Ok((manifest, release))
 }
 
@@ -586,13 +696,29 @@ pub fn promote_package_atomic(
     expected: Option<&ReleaseIdentity>,
     inject_fail: Option<&str>,
 ) -> Result<(), String> {
+    promote_package_atomic_for_target(
+        staging_dir,
+        target_dir,
+        expected,
+        inject_fail,
+        PackageTarget::AunixX86_64,
+    )
+}
+
+pub fn promote_package_atomic_for_target(
+    staging_dir: &Path,
+    target_dir: &Path,
+    expected: Option<&ReleaseIdentity>,
+    inject_fail: Option<&str>,
+    target: PackageTarget,
+) -> Result<(), String> {
     if inject_fail == Some("verify") {
         return Err(format!(
             "package.promote: injected verify failure before swap (staging preserved at {})",
             staging_dir.display()
         ));
     }
-    verify_package_dir(staging_dir, expected)?;
+    verify_package_dir_for_target(staging_dir, expected, target)?;
 
     if let Some(parent) = target_dir.parent() {
         fs::create_dir_all(parent)
@@ -661,6 +787,149 @@ pub fn promote_package_atomic(
         }
     }
     Ok(())
+}
+
+/// Stage, verify, swap `target_dir`, and atomically publish `release_out`.
+/// On any failure (including injected `verify`, `promote`, or `release` faults),
+/// both prior `target_dir` and prior `release_out` are preserved or restored.
+#[allow(clippy::too_many_arguments)]
+pub fn finalize_package_atomic_for_target(
+    staging_dir: &Path,
+    target_dir: &Path,
+    release_out: &Path,
+    app_id: &str,
+    elf_path: &Path,
+    build_record: &BuildRecord,
+    inject_fail: Option<&str>,
+    target: PackageTarget,
+) -> Result<(PackageManifest, ReleaseIdentity), String> {
+    let (manifest, release) =
+        stage_package_dir_for_target(staging_dir, app_id, elf_path, build_record, target)?;
+
+    if inject_fail == Some("verify") {
+        return Err(format!(
+            "package.promote: injected verify failure before swap (staging preserved at {})",
+            staging_dir.display()
+        ));
+    }
+    verify_package_dir_for_target(staging_dir, Some(&release), target)?;
+
+    if let Some(parent) = target_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create target parent {}: {e}", parent.display()))?;
+    }
+    let release_parent = release_out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(release_parent)
+        .map_err(|e| format!("create {}: {e}", release_parent.display()))?;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let backup_dir = target_dir.with_file_name(format!(
+        ".{}.backup-{pid}-{stamp}",
+        target_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pkg")
+    ));
+    let release_tmp = release_parent.join(format!(
+        ".{}.tmp-{pid}-{stamp}",
+        release_out
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("release.json")
+    ));
+    let release_bytes =
+        serde_json::to_vec_pretty(&release).map_err(|e| format!("serialize release: {e}"))?;
+    fs::write(&release_tmp, &release_bytes)
+        .map_err(|e| format!("write {}: {e}", release_tmp.display()))?;
+
+    let had_prior = target_dir.exists();
+    if had_prior {
+        if let Err(e) = fs::rename(target_dir, &backup_dir) {
+            let _ = fs::remove_file(&release_tmp);
+            return Err(format!(
+                "package.promote: backup existing {} -> {}: {e}",
+                target_dir.display(),
+                backup_dir.display()
+            ));
+        }
+    }
+
+    if inject_fail == Some("promote") {
+        let _ = fs::remove_file(&release_tmp);
+        let mut restore_note = String::new();
+        if had_prior {
+            if let Err(re) = fs::rename(&backup_dir, target_dir) {
+                restore_note = format!("; restore backup {} failed: {re}", backup_dir.display());
+            }
+        }
+        return Err(format!(
+            "package.promote: injected promote failure (staging retained at {}{restore_note})",
+            staging_dir.display()
+        ));
+    }
+
+    if let Err(e) = fs::rename(staging_dir, target_dir) {
+        let _ = fs::remove_file(&release_tmp);
+        let mut restore_note = String::new();
+        if had_prior {
+            if let Err(re) = fs::rename(&backup_dir, target_dir) {
+                restore_note = format!("; restore backup {} failed: {re}", backup_dir.display());
+            }
+        }
+        return Err(format!(
+            "package.promote: rename {} -> {}: {e} (staging retained at {}{restore_note})",
+            staging_dir.display(),
+            target_dir.display(),
+            staging_dir.display()
+        ));
+    }
+
+    let rollback_target = |reason: String| -> String {
+        let _ = fs::remove_file(&release_tmp);
+        let mut restore_note = String::new();
+        if had_prior {
+            if let Err(re) = fs::remove_dir_all(target_dir) {
+                restore_note.push_str(&format!("; remove new target failed: {re}"));
+            }
+            if let Err(re) = fs::rename(&backup_dir, target_dir) {
+                restore_note.push_str(&format!("; restore backup {} failed: {re}", backup_dir.display()));
+            }
+        } else if let Err(re) = fs::remove_dir_all(target_dir) {
+            restore_note.push_str(&format!("; cleanup new target failed: {re}"));
+        }
+        format!("{reason}{restore_note}")
+    };
+
+    if inject_fail == Some("release") {
+        return Err(rollback_target(
+            "package.release: injected release write failure; target rolled back".to_string(),
+        ));
+    }
+    if let Err(e) = fs::rename(&release_tmp, release_out) {
+        return Err(rollback_target(format!(
+            "package.release: rename {} -> {}: {e}; target rolled back",
+            release_tmp.display(),
+            release_out.display()
+        )));
+    }
+
+    if had_prior {
+        if let Err(e) = fs::remove_dir_all(&backup_dir) {
+            return Err(format!(
+                "package.promote: promoted {} but cleanup of backup {} failed: {e}",
+                target_dir.display(),
+                backup_dir.display()
+            ));
+        }
+    }
+    Ok((manifest, release))
 }
 
 // ---------------------------------------------------------------------------
@@ -922,6 +1191,25 @@ pub fn emit_checked_a2r_linux_crate(
     out_crate_dir: &Path,
     services: &[String],
     workspace_root: &Path,
+) -> Result<BuildRecord, String> {
+    emit_checked_a2r_linux_crate_for_target(
+        project_dir,
+        app_id,
+        out_crate_dir,
+        services,
+        workspace_root,
+        PackageTarget::AunixX86_64,
+    )
+}
+
+#[cfg(feature = "ace-vue")]
+pub fn emit_checked_a2r_linux_crate_for_target(
+    project_dir: &Path,
+    app_id: &str,
+    out_crate_dir: &Path,
+    services: &[String],
+    workspace_root: &Path,
+    target: PackageTarget,
 ) -> Result<BuildRecord, String> {
     validate_app_id(app_id)?;
     let mut seen_services = BTreeSet::new();
@@ -1671,6 +1959,7 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
     match base {{
         auto_ui_runtime::ui::desktop_protocol::render_cli::RenderBase::Rq => {{
             let __wrapped = CheckedA2rHost::default();
+            #[cfg(not(target_os = "linux"))]
             auto_ui_runtime::ui::desktop_protocol::rqhost::ensure_rqhost_ready()
                 .map_err(|e| -> Box<dyn std::error::Error> {{ e.into() }})?;
             let wellknown = auto_ui_runtime::ui::desktop_protocol::rqhost::wellknown_pipe();
@@ -1755,6 +2044,10 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
         .to_string_lossy()
         .replace('\\', "/");
     let patches = rewrite_workspace_patches(workspace_root)?;
+    let runtime_dep = match target.runtime_features() {
+        [] => format!("auto-ui-runtime = {{ path = {runtime_path:?} }}"),
+        feats => format!("auto-ui-runtime = {{ path = {runtime_path:?}, features = {feats:?} }}"),
+    };
     let app_cargo = format!(
         "[package]\n\
          name = {bin_name:?}\n\
@@ -1769,7 +2062,7 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
          \n\
          [dependencies]\n\
          a2r_biz = {{ path = \"a2r_biz\" }}\n\
-         auto-ui-runtime = {{ path = {runtime_path:?} }}\n\
+         {runtime_dep}\n\
          serde_json = \"1.0\"\n\
          \n\
          {patches}"
@@ -1793,8 +2086,8 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
         schema: "auto.build-record/1".to_string(),
         app_id: app_id.to_string(),
         engine: PACKAGE_ENGINE_A2R.to_string(),
-        arch: LINUX_X86_64_ARCH.to_string(),
-        abi: LINUX_X86_64_ABI.to_string(),
+        arch: target.arch().to_string(),
+        abi: target.abi().to_string(),
         services: services.to_vec(),
         source_sha256: source_manifest.source_sha256,
         source_manifest: source_manifest.entries,

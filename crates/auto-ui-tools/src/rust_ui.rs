@@ -8280,10 +8280,121 @@ fn front_needs_regeneration(
 pub(crate) enum PublishableImageFormat {
     HostNative,
     ElfX86_64,
+    ElfAarch64,
 }
 
 fn verify_publishable_image(path: &Path) -> AutoResult<()> {
     verify_publishable_image_for(path, PublishableImageFormat::HostNative)
+}
+
+fn inspect_elf64_aarch64_executable(path: &Path) -> AutoResult<()> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot read cached artifact {}: {e}", path.display()))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("cannot stat cached artifact {}: {e}", path.display()))?
+        .len();
+    if file_len < 64 {
+        return Err(format!(
+            "cached artifact {} is too small for ELF64 header ({file_len} bytes)",
+            path.display()
+        )
+        .into());
+    }
+    let mut ehdr = [0u8; 64];
+    file.read_exact(&mut ehdr)
+        .map_err(|e| format!("cannot read ELF64 header of {}: {e}", path.display()))?;
+    if !ehdr.starts_with(&[0x7f, b'E', b'L', b'F'])
+        || ehdr[4] != 2
+        || ehdr[5] != 1
+        || ehdr[6] != 1
+    {
+        return Err(format!(
+            "cached artifact {} is not a little-endian ELF64 image (ident {:02x?})",
+            path.display(),
+            &ehdr[..8]
+        )
+        .into());
+    }
+    let e_type = u16::from_le_bytes([ehdr[16], ehdr[17]]);
+    let e_machine = u16::from_le_bytes([ehdr[18], ehdr[19]]);
+    let e_entry = u64::from_le_bytes(ehdr[24..32].try_into().unwrap());
+    let e_phoff = u64::from_le_bytes(ehdr[32..40].try_into().unwrap());
+    let e_phentsize = u16::from_le_bytes([ehdr[54], ehdr[55]]) as u64;
+    let e_phnum = u16::from_le_bytes([ehdr[56], ehdr[57]]) as u64;
+
+    if e_machine != 0x00b7 {
+        return Err(format!(
+            "cached artifact {} has wrong ELF machine 0x{e_machine:04x} (expected EM_AARCH64=0x00b7)",
+            path.display()
+        )
+        .into());
+    }
+    if !matches!(e_type, 2 | 3) {
+        return Err(format!(
+            "cached artifact {} has unsupported ELF type {e_type} (expected ET_EXEC=2 or ET_DYN=3)",
+            path.display()
+        )
+        .into());
+    }
+    if e_entry == 0 {
+        return Err(format!(
+            "cached artifact {} has zero entry point (not a runnable AArch64 executable)",
+            path.display()
+        )
+        .into());
+    }
+    if e_phnum == 0 || e_phentsize < 56 {
+        return Err(format!(
+            "cached artifact {} has invalid ELF64 program header table (phnum={e_phnum}, phentsize={e_phentsize})",
+            path.display()
+        )
+        .into());
+    }
+    let ph_end = e_phoff
+        .checked_add(e_phentsize.checked_mul(e_phnum).unwrap_or(u64::MAX))
+        .unwrap_or(u64::MAX);
+    if ph_end > file_len {
+        return Err(format!(
+            "cached artifact {} has truncated ELF64 program header table",
+            path.display()
+        )
+        .into());
+    }
+
+    let mut has_load = false;
+    let mut has_interp = false;
+    let mut ph_buf = vec![0u8; e_phentsize as usize];
+    for idx in 0..e_phnum {
+        let off = e_phoff + idx * e_phentsize;
+        file.seek(SeekFrom::Start(off))
+            .map_err(|e| format!("seek ELF64 phdr {idx} in {}: {e}", path.display()))?;
+        file.read_exact(&mut ph_buf)
+            .map_err(|e| format!("read ELF64 phdr {idx} in {}: {e}", path.display()))?;
+        let p_type = u32::from_le_bytes([ph_buf[0], ph_buf[1], ph_buf[2], ph_buf[3]]);
+        if p_type == 1 {
+            has_load = true;
+        } else if p_type == 3 {
+            has_interp = true;
+        }
+    }
+    if !has_load {
+        return Err(format!(
+            "cached artifact {} has no PT_LOAD segment",
+            path.display()
+        )
+        .into());
+    }
+    if e_type == 3 && !has_interp {
+        return Err(format!(
+            "cached artifact {} is an AArch64 shared library / missing PT_INTERP (expected runnable PIE executable)",
+            path.display()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 pub(crate) fn verify_publishable_image_for(
@@ -8292,11 +8403,16 @@ pub(crate) fn verify_publishable_image_for(
 ) -> AutoResult<()> {
     use std::io::Read as _;
 
+    if matches!(format, PublishableImageFormat::ElfAarch64) {
+        return inspect_elf64_aarch64_executable(path);
+    }
+
     let inspect = || -> std::io::Result<(bool, Vec<u8>)> {
         let mut file = std::fs::File::open(path)?;
         let want_pe = match format {
             PublishableImageFormat::HostNative => cfg!(windows),
             PublishableImageFormat::ElfX86_64 => false,
+            PublishableImageFormat::ElfAarch64 => unreachable!(),
         };
         let mut header = vec![0; if want_pe { 2 } else { 20 }];
         file.read_exact(&mut header)?;
@@ -8323,6 +8439,7 @@ pub(crate) fn verify_publishable_image_for(
                 PublishableImageFormat::ElfX86_64 => {
                     header[4] == 2 && header[5] == 1 && machine == 0x003e
                 }
+                PublishableImageFormat::ElfAarch64 => unreachable!(),
             };
             header.starts_with(&[0x7f, b'E', b'L', b'F'])
                 && header[6] == 1
