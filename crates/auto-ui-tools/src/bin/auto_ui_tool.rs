@@ -388,6 +388,10 @@ fn run_internal_vm_session_ace(entry: &str) -> i32 {
         .name("vm-session-stdin".into())
         .spawn(|| {
             use std::io::BufRead;
+            #[cfg(feature = "ace-vue")]
+            if auto_ui_runtime::ui::ace_node_desktop::verification_owns_stdin() {
+                return;
+            }
             let stdin = std::io::stdin();
             for line in stdin.lock().lines() {
                 let Ok(line) = line else { break };

@@ -9377,6 +9377,18 @@ fn page_confirmation(input: impl std::io::Read, expected: &str) -> bool {
         && bytes.strip_suffix(b"\n") == Some(expected.as_bytes())
 }
 
+/// The tool's ordinary quit/surface stream and the bounded confirmation
+/// cannot race for stdin. Only an explicitly scripted evidence process
+/// reserves this stream.
+pub fn verification_owns_stdin() -> bool {
+    std::env::var("AUTO_UI_EVIDENCE_PATH").is_ok_and(|path| !path.trim().is_empty())
+        && std::env::var("AUTO_UI_SCRIPT").is_ok_and(|spec| {
+            parse_env_script(&spec).is_ok_and(|steps| {
+                matches!(steps.last(), Some((_, ScriptStep::AwaitPage { .. })))
+            })
+        })
+}
+
 fn arm_page_confirmation(steps: &[(usize, ScriptStep)]) -> Result<bool, String> {
     use std::io::IsTerminal;
     let Some((_, ScriptStep::AwaitPage { message, released, .. })) = steps.last()
