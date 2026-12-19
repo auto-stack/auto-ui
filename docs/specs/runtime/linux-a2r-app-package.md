@@ -61,3 +61,18 @@
 - **整批门禁与原子保旧**：`--only <id>` 仅作诊断且禁止发布；整批模式下任一 `required: true` 项失败即拒写 `current.json`（已由 `cand-gen1` `tools-checked-av` 失败与真实 `015-notes` 失败双证）；`verify_batch_candidate()` 逐件独立重算子清单与 `.release.json` SHA-256；`atomic_switch_current()` 在 `promote` 与 `index` 故障时完整保留原 `current.json`（`BEFORE_CUR=3dfa0963...`）。
 - **Spark 实测基准**：冷全量 `751.16s`（`tools-normal=228.59s`、`tools-checked-av=325.88s`、`counter=105.13s`、`service-counter=11.31s`），温复用 `cand-gen1-r2` `31.95s`（`430.2 MB`），温无改动 `cand-warm` `26.53s`，仅改 Counter `cand-inc2` `15.03s`（`377.0 MB`）。
 - **如实阻断边界**：`examples/ui/015-notes` 受检发射实测返回 `source.age.component-unsupported: model has no field 'store'. Declare the store in the same package unit.` 且 `auto-os` 未在 Spark 检出（`015-notes/pac.at` 仍含 Windows `npm_deps` 绝对路径），按合同记录为真实阻断项，未删依赖或以 Counter 替代。
+
+## 6. UI-276 · 多单元 `rust-ui` 发射通道与 AutoOS `ui-desktop` 启动合同（2026-12-19）
+
+作为已归档 `UI-266`（X4）的 fix-forward 沉淀（`auto-ui` 合入 `c1eb2d36`）：
+
+- **双发射器与 `Auto` 回退合同**：`emit-aunix-a2r-app emit` 与 `build_aunix_a2r_package.py` / `build_aunix_batch.py` 支持 `--emitter <auto|checked-a2r|rust-ui>`（默认 `auto`）及 `--json-out <path>`（防止 `rust_ui` 进度日志污染 stdout JSON）。
+  - `checked-a2r` 路径完全保留（`002-counter` 与 `plan251_service_counter` 字节级一致），显式 `--emitter checked-a2r` 对多单元 `store` 应用仍拒绝且不回退。
+  - `auto` 仅在受检发射返回 `source.age.component-unsupported` 或 `source.unsupported` 时回退到纯内存 `rust_ui` 发射器（`emit_rust_ui_linux_crate_for_target`），不改写源工程目录，保持纯 Wayland 特性集，且将 `src/back` 纳入 `collect_canonical_source_manifest`。
+- **Linux `RenderBase::Rq` 失败关闭**：`crates/auto-ui-tools/src/rust_ui.rs` 以 `#[cfg(not(target_os = "linux"))]` 保护 `ensure_rqhost_ready()`，确保预编译 Linux 包在缺少独立 `rqhost` 时以 `rc=1` 失败关闭（`No such file or directory`），绝不自递归孵化。
+- **共享 `target-dir` 防陈旧二进制守卫**：`cargo_build_linux_bin()` 在 `cargo build` 前删除顶层 `target_dir/<triple>/release/<bin_name>` 并 `touch src/main.rs`（保留 `deps/`），防止同名生成包复用陈旧产物。
+- **真实验证口径**：
+  - `auto-os/apps/auto-notes`（`78d2b4a`）经默认 `--emitter auto` → `rust-ui` 产出纯 Wayland x86-64 `autonix-notes`（`elf_sha256: 1ac42b8c9c9e2a2f9a4b750511911e85e012a83bbc6e6e5bf4e639c99e02fd86`，`source_sha256: 4bbb821cc41c679f0c08d3d74c3555beb7e7e6084e30817f376b05844b17dead`，0 X11 `NEEDED`）；整批 `ui-276-notes-r01`（`tools-checked-av` + `counter` + `notes` 均 `required: true`）全绿（`batch_manifest_sha256: 19f19d54...`）。
+  - `auto-os` `ui-desktop`（零改动 `auto-os`）X1+X2 交叉构建为纯 Wayland ELF64 x86-64（`17c26867...`，0 X11 `NEEDED`，`max_glibc=2.39`）。
+  - Aunix `session 240` 纯 COSMIC Wayland 实测：`tamper_negative`（`rc=1`，`elf_sha256 mismatch` 零启动）、`absent_rqhost_notes`（`rc=1`，`5050ms` 失败关闭）、`counter`（`independent` + `rq` 首帧 `HostLost` EOF `4ms` `app_rc=0`）、`notes`（`independent` 初始化 `NOTES_DATA_DIR/inbox.db` + `rq` 首帧含 18x18 位图缓存 `HostLost` EOF `7ms` `app_rc=0`）、`readonly_sha_unchanged=true`、`zero_lingering=true`。
+- **已知债务记录**：`examples/ui/015-notes` 较 `auto-os/apps/auto-notes` 陈旧分叉；防陈旧守卫启用后暴露其 `rust-ui` 代码生成存在 45 处编译错误（如 `candidates_visible` 返回型不匹配、`tag_contains`/`tag_trim` 缺失、`self.label`/`self.placeholder` 借用移动）。真实 AutoOS 应用 `auto-os/apps/auto-notes` 已完全打通，示例仓 `015-notes` 待后续同步或代码生成修复。
