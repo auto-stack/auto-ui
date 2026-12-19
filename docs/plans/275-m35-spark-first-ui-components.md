@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-275
-status: drafting
+status: executing
 feature_name: M3.5 D5 · 普通 UI 组件的 Spark 主开发流程
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 0
+current_step: 4
 total_steps: 7
 ---
 
@@ -65,7 +65,7 @@ Auto 源与主题、auto-ui-runtime、auto-ui-tools、Iced、受检 AV、真实 
 
 - Spark：锁定 X11 真桌面，记录程序和宿主 PID、协议、渲染设备、缩放、后端、产物与有效事件。先验 AV，再以同源 A2R 重建。锁屏或无焦点仅作无头验证；不主动改登录会话，不用虚拟桌面替代实际输入。
 - Windows：同版验证 A/B/A 的控件事件和有代表性的缩放场景，记录字体、DPI 和结果，按受影响的系统接口追加 Windows 原生验证。D6 首版只服务语言组，UI 由本仓负责人按 D0 独立回签。
-- Aunix：通过已验的 [C 通道](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel) 交已核的 x86-64 开发验证候选，按原 Wayland 测试流程验证本次变更的业务动作。原包制备可用之前已验路径或 [UI-265](265-m35-spark-counter-cross-package.md) 交付。错架构在执行前拒绝。确认真实会话、关闭和恢复，禁止以 SSH 返回 0 签发 GUI 通过。不得把 X11 开发版混入发行。
+- Aunix：通过已验的 [C 通道](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel) 交已核的 x86-64 开发验证候选，按原 Wayland 测试流程验证本次变更的业务动作。原包制备可用之前已验路径或 [UI-265](archive/265-m35-spark-counter-cross-package.md) 交付。错架构在执行前拒绝。确认真实会话、关闭和恢复，禁止以 SSH 返回 0 签发 GUI 通过。不得把 X11 开发版混入发行。
 - 输出原始交互序列、变体最小差异、各端命令与实际执行者、重建成本、平台差异和上个已验入口。S2d 的完整组合、双实例、失联恢复与 S2e 的 Notes 验收仍归原路线。
 
 ### 规范增量
@@ -76,7 +76,7 @@ Auto 源与主题、auto-ui-runtime、auto-ui-tools、Iced、受检 AV、真实 
 
 ## 6. 测试设计
 
-**全部待执行。** 下表的预期来自既有合同或独立样本。拟增脚本在实现前不可用。留存首次失败、修复及重放，不以选中、零发现、未执行或条件排除代替通过。
+**执行进度见 §8～9。** 下表的预期来自既有合同或独立样本。拟增脚本在实现前不可用。留存首次失败、修复及重放，不以选中、零发现、未执行或条件排除代替通过。
 
 | ID | 输入或操作 | 可核预期与反控 | 验收 |
 |---|---|---|---|
@@ -126,10 +126,10 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 
 预定 `plan-275-dev`，一案一实施树，复用已有获准树。禁止目录链接。另一端只验冻结候选。任务系统如有沿用以下 ID，逐项记录执行人、采用提交和证据。实施、独立复审、合入依次交接。
 
-- [ ] T-01 · work · 复核 UI-263/272/271 的采用修订、当前工程和可用窗口，建立试件身份（V-01，AC-01）。
-- [ ] T-02 · work · 接 T-01。先完成无头输入、主题断言、A/B/A 与旧预期反控（V-02，AC-01）。
-- [ ] T-03 · work · 接 T-02、UI-263 和 UI-272 的已验入口。在 Spark 核 X11 真窗业务与回收（V-03，AC-02）。
-- [ ] T-04 · work · 接 T-02、UI-271。重建 A2R 变体并与 T-03 实际行为核对（V-04，AC-02）。
+- [x] T-01 · work · 复核 UI-263/272/271 的采用修订、当前工程和可用窗口，建立试件身份（V-01，AC-01）。
+- [x] T-02 · work · 接 T-01。先完成无头输入、主题断言、A/B/A 与旧预期反控（V-02，AC-01）。
+- [x] T-03 · work · 接 T-02、UI-263 和 UI-272 的已验入口。在 Spark 核 X11 真窗业务与回收（V-03，AC-02）。
+- [x] T-04 · work · 接 T-02、UI-271。重建 A2R 变体并与 T-03 实际行为核对（V-04，AC-02）。
 - [ ] T-05 · work · 接 T-02 后先排 Windows 和 Aunix。接 T-03、04 汇总差异和复验命令，交 D7（V-05～07，AC-03）。
 - [ ] T-06 · review · 接 T-01～05。独立按 AC-01～04 对实际差异、原始输出和反控复审，检查漏项、跨机身份、格式、告警与规范影响。缺项退回对应任务，§9 记录 reviewer 和冻结提交。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 核最终并集、回退与采用入口，沉淀已核规范，修归档链接。对账各机材料、仅保留具名未决项，按仓守卫清理工作树与分支。
@@ -137,6 +137,43 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-275 r1 · outcome: pass · next: work（T-01）。依据用户批准的 Spark First 分工及本案 §4～8 立项。仅完成静态规划核查。产品实测、跨机交接和独立复审均待执行。
+
+2026-12-19 · stage: work · r1 · Codex 按用户 /goal 接手，专树 `~/.codex/worktrees/ui-275/auto-ui`，`plan-275-dev` 基于 `89b8491e93b688b7c28d21c3434a90499ca89ed0`。只读组内 auto-lang `2a482ac0232924811eaaf6a190bafbf2e69fc23a`，auto-down `48cd962fbd4ada8bdc9411ceaf1e5cdd125aace9`，auto-web `10db13179af1f1cf35ba9f5ca7d05bd9e37082f0`。主检出只记本计划，材料根 `~/autostack/plan-artifacts/plan-275/auto-ui/` 含 owner.json、专用 target、275-r01。首轮 cargo tree 因缺 auto-web 退出 101，补齐只读树后 locked/offline 正常。Spark DGX GB10 AArch64 原生 X11 已解锁，Aunix 经 C 可达。Windows 待 UI 负责人同版回签。UI-263/272/271/265 均已归档，采用节点分别为 b9f8c730、1200e7b7、6370e495、21421864。
+
+### 2026-12-19 · work · V-01～02 与交接决定
+
+- **V-01** · Spark 实机 NVIDIA_DGX_Spark，GB10，Ubuntu 24.04.3，Rust 1.100.1 aarch64-unknown-linux-gnu，UI Cargo.lock `af65e4d8f71a549c0afe112db88eb345ac0b3ea06702ff13a69a6b58ccec5f14`，语言锁 `f5eecabe5c8764389f3123f00075d90bfb179ea9ad05818eb841aaf3ba2024c1`。AutoMan 主检出 `80527ac43d8e6c0eb3b99cf9860edc4cb01862f2`，采用已有 ARM64 debug/auto，文件 SHA-256 `df4e2319c9b8957924dde527f405de2cab18e02b82db719576b5d1043af9064e`，以实际文件和子进程绑定，未重编 AutoMan。开发工具 `cargo build --locked --offline -p auto-ui-tools --features linux-x11 --bin auto-ui-tool --bin emit-aunix-a2r-app`，含 ace-vue、ace-bridge，冷准备 87.94s。首包 A 的默认 x86 验证器拒绝 `unsupported arch aarch64`，rc 1，无启动。错版 40 个 0 在生成试件前拒绝，rc 1（0.02s）。
+- **试件** · `scripts/stage_counter_iteration.py` 从 Git 取原始字节，保留 `pac.at`（4eb18e85…）、`../../../packages/themes`（0.2.0，清单 d691c961…，themes.at 329c2d56…），唯一变化是 `src/front/app.at:36` 内联 + 的 1→2，.Inc 不变。A/B/恢复的 app.at 摘要 02a29bf0… / fd9f837e… / 02a29bf0…，完整源码清单 `c1f155e256dc26a52322994d558421a71bf7d73378aaad137aeaf8d7b1780470` / `d61bd849f4b9e3b4cdd640e4b0141e6664c47185b1d277b78fcacfd93cd0b425` / 同 A，生成 a2r_biz/src/lib.rs 为 `3d8dd2bca09dedd1e45eb642a33d738a945d25c989d2959a8dc4c6fe8e01b678` / `9e48de4f706fb22895826e2bb2c509de6b74f7ea490a34fdbd96396498d99af1` / 同 A。除生成注释外仅第 1292 行 a2x_add 操作数有别。
+- **V-02** · §6 的 p022_stack_click_tests 5/5（过滤 1050，准备 53.09s，运行 1.64s，整命令 54.83s）。新集成用例首轮发现 1（含编译 42.70s），执行 1 失败（测试 0.34s，整命令 0.66s），模型 Auto/light，根绘制却是 #090e1a。现有单组件路径未把 design 投影给绘制，A2R 在注册目录前同步首次选择且缺少语义画布。按既有 [主题发布合同](../specs/ui/theme-scope-and-publication.md) 补现有绑定落地，组件和 Store 约定不变。修复后第一版模拟器 1/1（准备和发现 21.17s，执行 5.663820075s，整命令 5.98s）。终版已改为同一 HeadlessSurface 的实际命中与键盘事件，见下。
+- **跨机决定** · 用户要求独立复审前通过 Git 交冻结候选，Windows 原生验证后只提交脱敏回签。Windows 不跑 Linux 或 WSL，不使用 D6 语言组，回签前 AC-03、T-05～07 保留。X1 工具指纹 a605934d…；C 已核授权 x86_64 来宾、glibc 2.42、COSMIC Wayland 会话与同源 OpenSSL 3.6.5，来宾登记 `~/plan-artifacts/plan-275/auto-ui`。UI-265 历史 SDK 摘要 2a03c101… 被拒 rc 2，按 UI-264 冻结代际与独立摘要 `74e009a9c3706063eb2a8019dc790bff1d19ee3b550b00eff5aad092d81b832a` 复验 rc 0。17:20 C 通道断开，未以 SSH 或制备成功签发业务通过。
+
+### 2026-12-19 · work · Spark 冻结候选与对端接手
+
+**负责人 Codex，T-01～04 已核，T-05 分端待收，复审未开始。** 复现命令、有效条件及回退见交接分支的 `docs/guides/counter-iteration.md`。执行树和依赖见上。按用户决定推送 `plan-275-dev`，Windows 负责人核交接的完整 Git 提交并只追加本计划 §9 回签。候选采用的 UI 工具 SHA-256 为 `cba64c0c5a49a3fff2d4feb3063a21328fefdb474351be2710ba44e384973651`，maker 为 `1a995c785d94af9c5706c8c62b8623e014cc71c73bbc933cdf4c4f26628ccc6d`。产品验证后仅做 theme_policy.rs 声明换行与试件清单格式、文档收尾。对端须本地重建。保留最终冻结验证给 T-07。
+
+**V-02**　终版同一 HeadlessSurface 按实际文字落点点击、真实键事件经焦点判定，核单次派发、显示状态、绘制文本、根画布 RGB、旧预期及会话关闭。§6 新目标 `inline_increment_and_shortcut_keep_theme_and_restore`，1 发现、1 执行、0 排除。test profile 含发现准备 20.59s，执行 1.178510613s（含清理），执行整命令 1.56s。B 的第一步对照旧值 1 检出 2，键盘保持 +1。错误主题输入沿官方校验器和既有 family/mode 原子发布路径处理。只接入单文件根的字段选择和明暗条件，不改 Store、路由、宿主选择或渲染协议。
+
+**V-03、04 真窗**　Spark GNOME 原生 X11 9776，3840×2560，192 DPI，2×，只在 Active=yes、LockedHint=no 和目标 PID 获焦时操作。独立窗映射 libX11、Vulkan / NVIDIA GB10，RQHost 按现有默认 tiny-skia 软件光栅，窗口属于独立宿主，末窗退出。按操作表 §2 用 libXtst 键鼠，xwd 只取自有客户区。独立窗 960×1360，AV 的 + 在 (588,150)，生成窗在 (355,145)，行距和水平位置有差异。窗口标题和焦点按实际归属跟踪。AV 读取 single_file 入口 completed、engine=av、dispatch_log、ui_apply_text、空 errors。A2R 读 AUTO_A2R_TRACE 的八个 handler、源码与 Rust 摘要及 texts。每帧核画布色与标签。按动作顺序计数 A/恢复为 0,1,2,2,2,1,0,0,0，B 为 0,2,3,3,3,2,0,0,0。空白背景依次 ffffff、fdf6e3、002b36、09090b、ffffff。重开全部为 Auto/light/0，无派发，进程已回收。RQ 只验 B 全序列及重开，S2d/e 仍独立负责。
+
+| 实机手动集成 | 业务 PID / 重开 PID | 执行墙钟秒，分别含启动与关闭 |
+|---|---|---|
+| AV A、B、恢复 | 2318304 / 2318973，2320344 / 2323378，2324735 / 2327886 | 7.62 / 2.94，8.26 / 2.62，8.05 / 2.43 |
+| AV B RQ | 2328257 / 2329567，宿主 2328194 / 2329524 | 11.00 / 4.71 |
+| A2R A、B、恢复 | 2333420 / 2333635，2333847 / 2334086，2334176 / 2334688 | 9.22 / 3.94，9.23 / 3.99，9.22 / 4.00 |
+| A2R B RQ | 2335617 / 2341211，宿主 2335302 / 2340986 | 12.47 / 6.35 |
+
+**首败与恢复**　无显示环境两条独立入口均拒绝，子进程 101，外层 1，诊断未设置显示端点。会话中途锁屏，等待用户解锁后重开。首轮观察器误以为 AV 子进程共用父 PGID，改以 ACE 入口 PID 核窗，原探针工作进程经路径确认后收回。首批点击释放后过早移出，只登记 Inc/Dec，改为按下、释放各同步并等待 85ms 后收到完整 8 次。A2R RQ 首次在第 6 事件后指针/焦点检查失败，重放完整序列成功。重开有两次失焦，改为首帧稳定后再次核宿主与焦点，复验初值和退出。运行器身份交叉检查起初误要求 RQ 也映射 NVIDIA，核 rqhost.rs 的显式默认后分开判断。窗口记录摘要 `4abfeff428c080418865cf9391d603beb29dca03865fb563ffa00ad79868eb6d`。这些为实机操作与回收耗时，日常新增测试为上方 1 个 Rust 用例。
+
+**包身份与成本**　初次 ARM64 release 准备 130.32s。修复后 debug 工具 23.44s，ARM64 三次发射后分别 locked release 编译 28.82 / 9.28 / 9.02s，逐件 finalize、verify rc 0。用 UI-265 的 build_a2r_package 传同一 host_tool、X1、X2 与独立工作目录，纯 Wayland x86-64 三包制备 110.066 / 12.261 / 12.311s，整命令 134.67s。六份生成锁仅新增 a2r_biz、autonix-counter，核 readelf、Cargo JSON、包清单及外部 release，交叉核验 0.29s。两架构 B 均不同，restored 与 A 的 ELF 相同。
+
+| 架构 | A / restored ELF SHA-256 | B ELF SHA-256 |
+|---|---|---|
+| AArch64 | `fd6ddb2cb6e244ff6aeded154b606933ce2200541b318093aaff8186ad4047d2` | `7ac9718f08b013f65e0b8180c848b03231cd197381fc0f3cf47f31c3b6841c25` |
+| x86-64 | `28c7de2bc25926610c65754221b30ab61dfacf16ba1a45324de5619c72633875` | `c1fd27a1cdf3aea23b1e2d3cde16b18efe16d6d3ea8f7b1cba2fab064fca225e` |
+
+**V-05～07**　Windows 请求 UI-275-win-r01，目标 x86_64-pc-windows-msvc。按操作表 §4 核单项无头用例及同源控件、键盘、焦点、正常与高 DPI，回传 Git 提交。尚无回执，NOT_RUN。Aunix 通道恢复后重新核代际，通过 C 实传验收 14/14 文件，来宾 `accepted/` 三包只读、无编译器，分别核 x86_64 ELF、解释器、ldd、nm、无 X11 直接依赖，真实 `--trace-script` 9 个状态均符合上表（含传输和检查 2.36 / 1.30 / 1.19s）。来宾重启后是 COSMIC greeter，须用户正常登录后补真窗。为启用该目标的既有验证通道，带标题的 Iced 窗口接回与无标题窗相同的可选 MCP 轮询。Spark B 另验此入口，首次首帧未就绪，等待可见快照后 8 次真实组件事件、9 帧、回收通过（1.97s），不能代签 Wayland。开发与回退说明已备。
+
+**相关回归**　专树 `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge,linux-x11 --lib -- native_theme_carrier::tests theme_policy::tests single_file_counter_exposes_and_dispatches_bind_shortcuts tick_wrap_focus_tests p022_stack_click_tests --test-threads=1` 19/19，过滤 1497，准备 49.95s，运行 1.90s，整命令 51.94s。tools 的 plan251_a2r_linux_package 与 plan271_spark_a2r_package 使用 linux-x11 串行 3/3 + 4/4，准备 12.24s，运行 0.30 + 0.33s，整命令 12.97s。cargo check 两工具通过，36.84s。发现与清理未独立计时。构建保留存量告警，runtime lib 从 285 到 284，tools lib 27，未见新增。专树测试准备前查全机占用，探针与其他计划错开，记录的资源等待 12、44、6、4、28s，桌面操作期间另案曾自行启动编译，未用作独占性能证据。收尾声明换行后重放新测试 1/1（准备和发现 18.72s，执行 1.156086578s，整命令 1.53s），cargo check 3.26s 通过。无全量或压力门。原始证据在本案材料根，T-07 对账后释放。
 
 ## 10. 待澄清事项
 
