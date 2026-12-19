@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-279
-status: executing
+status: execution_done
 feature_name: M3.5 L1 · Spark X11 嵌套 Weston 部署与原生 Wayland 验证
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 3
+current_step: 7
 total_steps: 9
 ---
 
@@ -108,10 +108,10 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 - [x] T-01 · work · 登记专树和本机版本，核 UI-275 入口、资产、候选及未提交工作。V-01 / AC-01。
 - [x] T-02 · work · 接 T-01 做 §5.1 前后对照，在授权内补包。核实际 X11 会话与 Weston 参数。V-01 / AC-01。
 - [x] T-03 · work · 接 T-01 先写脚本负控及进程替身，证明假就绪、碰撞和错误退出可抓。V-02 / AC-01。
-- [ ] T-04 · work · 接 T-02、03 实现 check/run、限时、隔离与收尾，实机验探针。V-01、02 / AC-01。
-- [ ] T-05 · work · 接 T-04，预约桌面并与 UI-277 错峰。按 §6 核 X11 对照与三轮独立窗。V-03 / AC-02。
-- [ ] T-06 · work · 接 T-04、05 验 RQ、错误 socket、中断、恢复与无泄漏。V-04～06 / AC-02、03。
-- [ ] T-07 · work · 接 T-06 补操作指南和 §9，登记真实支持、渲染器、失败、排除和恢复。V-01～06 / AC-01～03。
+- [x] T-04 · work · 接 T-02、03 实现 check/run、限时、隔离与收尾，实机验探针。V-01、02 / AC-01。
+- [x] T-05 · work · 接 T-04，预约桌面并与 UI-277 错峰。按 §6 核 X11 对照与三轮独立窗。V-03 / AC-02。
+- [x] T-06 · work · 接 T-04、05 验 RQ、错误 socket、中断、恢复与无泄漏。V-04～06 / AC-02、03。
+- [x] T-07 · work · 接 T-06 补操作指南和 §9，登记真实支持、渲染器、失败、排除和恢复。V-01～06 / AC-01～03。
 - [ ] T-08 · review · 独立重放并逐条核 §7，检查没有改发行特性、永久授权和全局清理操作。AC-04。
 - [ ] T-09 · merge · 接通过复审，按冻结差额重验，回填路线与文档，按仓规核守卫、折叠证据和清理。AC-05。
 
@@ -150,6 +150,18 @@ OS-101 执行者交叉复核指出，仅用本人当前 Display 会话检查可�
 首跑 27/28，9.343062s，`test_dead_rq_socket` 0.396006s 复现 bind 后退出 0 仍被采信的竞态。修复后 28/28，0 跳过，发现 0.007408s、执行含清理 9.211s、总计 9.218783s。新反例均在 10s 内。专树脚本编译检查、指南 3 个本地链接和 3 个 Bash 片段语法 0.02s，退出 0。真机锁屏前置退出 2，未开窗。
 
 `test_spark_weston.WestonTests.test_*` 最新时长（秒）为 client_failed 0.348847、compositor_lost 0.296904、dead_before_ready 0.168366、dead_rq_socket 0.327879、explicit_xephyr 0.420244、forwarded_display 0.076562、interrupt 0.362161、isolated_argv_and_clean_reopen 0.686055、lock_collision 0.153496、locked_during_run 1.314168、locked_login 0.094292、missing_display 0.028479、missing_tool 0.042314、missing_xdg_shell 0.202395、other_login_display 0.075887、private_rq 0.356893、probe_timeout 1.172746、rq_preserves_unknown_files 0.400655、rq_start_failure 0.281699、socket_collision 0.167826、stale_socket 0.321533、switch_during_start 0.258755、timeout 0.675888、unrelated_process_survives 0.373668、unsafe_close_module 0.153039、unsafe_runtime 0.026748、wrong_peer 0.217109、wrong_socket_type 0.206161。状态仍为 executing，未作终审或归档。
+
+### 2026-12-19 · work · r1 · 解锁会话 H01 · T-04～07
+
+用户确认已解锁并继续。23:45:51 核原树、分支、锁、工具与只读依赖未变。现场为本人 X11 登录，Active=yes、Remote=no、LockedHint=no。以 `76e86619ee35de02cb796546a4f1786444bdbaa9` 执行 `bash "$P/probes/verify279.sh" H01`，23:46:21 完成十个独立 Weston 回合、一次坏连接及两次原 X11 对照，汇总退出 0。原演练不计入本次。逐轮核 Xorg 所属会话、显示号、PID，测试座席为在该登录内独立启动的 Xephyr，限制 -no-host-grab、-nolisten tcp 和一次性 cookie。真实应用连接嵌套 Weston。操作由私有 X11 测试显示的 XTest 注入，未向宿主全局注入，不申报物理设备覆盖。Xephyr 与脚本前置检查间保留原登录状态。GUI 合同复现按脚本指南和 Counter §2，H01 采用 8600ms、500000 帧上限，观察后主动关窗。
+
+- V-01、02 · 原登录另跑 `run -- wayland-info`，4 个全局、进程凭据、套接字和清理均复核，0.051683s 就绪，0.119793s 到回收，整令 0.17s。真实 SIGINT 130，0.215122s，无残留。此前最终 28 项脚本测试及 1 项组件测试同输入有效。
+- V-03 · 原 X11 A 的独立对照 1.070s。H0101、03、05 依次 A/B/恢复，Counter 的初始、加、↑、Solarized、暗、↓、Reset、Auto、明分别为 0,1,2,2,2,1,0,0,0 和 0,2,3,3,3,2,0,0,0 及第一组。B 首点 2 拒 A 的 1，A 与恢复的 9 帧逐像素一致，空白背景白、fdf6e3、002b36、09090b、白。02、04、06 重开 0，无继承派发。三回合首帧取样 0.892/0.894/0.893s，就绪至整轮回收记录为 0.037630→2.738602、0.035929→2.800535、0.035961→2.729261s。重开各轮 1.062154、1.082007、1.066517s，均 exit 0。逐项核 entry=completed、lane=single_file、engine=av、错误空及真协议建立、提交、点击和键盘，应用仅有本轮 Wayland 连接。
+- V-04 · H0107 独立 RQHost 3207926 实际建窗，业务 3207968，只有宿主启用客户端协议跟踪。0→1→2，焦点离返、1024×600→1050×700 后重新提交，↓ 至 1。日志 930 行 xdg_toplevel.close、956 末窗关闭、990 HostLost revision 144、993 宿主与业务退出 0。符合 client_entry.rs 的 EOF 约定，关闭模块只请求关闭，未替代输入或退出。H0108 以新 PID、新 socket 重开 0。两轮从启动到就绪 0.068063/0.037985s、首次画面采样 3.844/3.806s、回收 5.538173/3.952350s。
+- V-05、06 · H01neg 指向不存在的 socket，禁 DISPLAY 与 WAYLAND_SOCKET，NoCompositor，管理器 4。H0109 主动终止此轮 Weston，管理器 3，0.920980s；H0110 全新身份重开 0，0.977428s。H0111 原登录 X11 960×1360 恢复 A 退出 0，0.981s。所有回合的 pending 和 residual 为空。本人会话仍激活、未锁屏，dpkg 摘要未变，无系统安装、常驻服务和全局输入改动。单轮准备及关闭未独立计时，已计入总时耗。临时材料包括真实 PID、命令、版本、stderr、业务 JSON 与本案自有窗口取样，按收尾规则回收。
+- 里程碑双端交接 · 新增仅 Spark 开发工具和操作指南。未改运行时或包，Windows 与 Aunix x64 对本工具不适用；不代替 UI-277、UI-278、OS-102 的主体检查。嵌套的 Pixman 与 tiny-skia 路径仅证明软件功能，外部 Weston 曾有异常退出，保留失败与重开边界。GPU、IME、剪贴板、拖放、COSMIC 和 A2R 独立待验。回退用原 X11 入口。无 SD 项。
+
+**stage: work · outcome: pass · next: T-08。** AC-01～03 由上述结果覆盖，保留独立复核错误连接、恢复与关闭要求。
 
 ## 10. 待澄清事项
 
