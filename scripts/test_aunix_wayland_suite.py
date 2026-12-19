@@ -121,6 +121,24 @@ class TestAunixWaylandSuite(unittest.TestCase):
         self.assertIn("Forbidden X11 reference", str(ctx.exception))
         self.assertIn("libX11.so.6", str(ctx.exception))
 
+    def test_05_missing_wayland_rejects_vm_retired_false_pass(self) -> None:
+        with self.assertRaises(RuntimeError) as ctx:
+            suite.validate_missing_wayland_result(
+                1,
+                "",
+                "VM UI error: ace.ui/vm-retired: legacy VM dynamic UI is retired; use AUTO_UI_ENGINE=ace|a2r|ac",
+            )
+        self.assertIn("ace.ui/vm-retired", str(ctx.exception))
+
+        res = suite.validate_missing_wayland_result(
+            101,
+            "",
+            "Error: EventLoopError: neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set",
+        )
+        self.assertTrue(res["rejected"])
+        self.assertEqual(res["exit_code"], 101)
+        self.assertIn("WAYLAND_DISPLAY", res["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

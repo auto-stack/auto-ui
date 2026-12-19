@@ -191,6 +191,7 @@ def run_smoke(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     log_path = out / "smoke-wayland.log"
     run_env = dict(
         env,
+        AUTO_UI_ENGINE="ace",
         AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"),
         AUTOUI_MCP_PORT=str(port),
         AUTO_VM_STORAGE_FILE=str(out / "smoke-vm-storage.json"),
@@ -312,10 +313,36 @@ def verify_wrong_arch_bundle_copy(bundle: Path, arm64_bin: Path, work_dir: Path,
         raise AssertionError("Negative control failed: ARM64 ELF64 bundle copy was accepted by run_elf_checks")
 
 
+def validate_missing_wayland_result(returncode: int, stdout: str, stderr: str) -> dict:
+    """Validate that a missing-Wayland run failed for display unavailability, not vm-retired."""
+    combined = f"{stdout}\n{stderr}".strip()
+    if returncode == 0:
+        raise RuntimeError("Negative control failed: app exited 0 with no Wayland session")
+    if "ace.ui/vm-retired" in combined:
+        raise RuntimeError(
+            f"Negative control false-pass: app exited {returncode} due to ace.ui/vm-retired before Wayland init: {combined[:800]}"
+        )
+    low = combined.lower()
+    if not any(tok in low for tok in ("wayland", "display", "eventlooperror", "graphics")):
+        raise RuntimeError(
+            f"Negative control failed: app exited {returncode} without a Wayland/display error: {combined[:800]}"
+        )
+    return {
+        "exit_code": returncode,
+        "rejected": True,
+        "detail": combined[:800],
+    }
+
+
 def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     results = {}
     # 1. Missing Wayland session (both WAYLAND_DISPLAY and DISPLAY unset)
-    env_no_wl = dict(os.environ, AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"), LD_LIBRARY_PATH=":".join(lib_dirs))
+    env_no_wl = dict(
+        os.environ,
+        AUTO_UI_ENGINE="ace",
+        AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"),
+        LD_LIBRARY_PATH=":".join(lib_dirs),
+    )
     env_no_wl.pop("WAYLAND_DISPLAY", None)
     env_no_wl.pop("DISPLAY", None)
     env_no_wl["XDG_RUNTIME_DIR"] = "/nonexistent-runtime-dir"
@@ -327,9 +354,7 @@ def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
         text=True,
         timeout=15,
     )
-    if p1.returncode == 0:
-        raise RuntimeError("Negative control failed: app exited 0 with no Wayland session")
-    results["missing_wayland_session"] = {"exit_code": p1.returncode, "rejected": True}
+    results["missing_wayland_session"] = validate_missing_wayland_result(p1.returncode, p1.stdout, p1.stderr)
 
     # 2. Tampered manifest SHA-256 (distinct try/except/else so false-accept fails with AssertionError)
     results["tampered_manifest"] = check_tampered_manifest_rejected(bundle)
