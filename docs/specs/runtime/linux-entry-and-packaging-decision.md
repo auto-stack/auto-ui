@@ -123,3 +123,10 @@
 - `scripts/aunix_sdk.py` 提供 `import` / `verify` / `probe` / `target_env` 离线目标依赖入口，将 Aunix 同一 Nix 代际与同一 derivation 的 `dev_output`（`include/openssl/`）和 `lib_output`（`libssl.so.3`、`libcrypto.so.3` 与无版本 `.so` 副本）导入为无符号链接、路径相对化且可搬迁的 sysroot 目录。
 - `source.json` 强制校验 `dev_output` 与 `lib_output` 同属同一 `derivation_id`（拒绝同版本不同 derivation 混装）；`sysroot-manifest.json` 不含自哈希，消费前必须以独立预期 `--sdk-sha256` 校验目录集合、正文摘要、链接名副本、ELF64 `x86_64` 与 `DT_SONAME`。
 - `scripts/prepare_autoui_linux.py::ensure_openssl_sysroot` 增加 `--offline-sdk` 与 `--sdk-sha256` 离线兼容模式：零 SSH、拒绝缺少 `schema_version == 1` 的旧 `plan-153` 元数据；保留原 Windows 受控取件路径兼容。
+
+---
+
+## 10. ARM64 开发配置与 x86-64 发行配置分离（PLAN-263 SD-02，2026-12-19）
+
+- **Spark ARM64 X11 开发构建**：显式使用 `--features linux-x11`（如 `cargo build --locked -p auto-ui-runtime --example ui_counter --features ui-iced,linux-x11` 与 `cargo build --locked -p auto-ui-tools --bin auto-ui-tool --features linux-x11`）；原生 X11 会话已验 `0→1→2→1`、双实例隔离、无显示 `rc=101` 与重开恢复。
+- **Aunix x86-64 纯 Wayland 发行构建**：禁止开启 `linux-x11`；`auto-ui-tools` 默认特性（`ace-vue`/`ace-bridge`）与 `--no-default-features` 均保持纯 Wayland（内置进程内 `inproc://ui980_native`），通过 X1+X2 产出 `ELF64 x86-64`、`max_glibc=2.39`、零 X11 `NEEDED`/`nm` 的产物。误投入真实 ARM64 ELF64 的自洽包副本在调用 `ldd` 前即被静态拒收。

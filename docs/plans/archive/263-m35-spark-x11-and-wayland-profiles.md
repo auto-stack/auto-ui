@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-263
-status: executing
+status: archived
 feature_name: M3.5 S2a · Spark X11 与 Aunix Wayland 构建配置
 author: [Codex]
 created_at: 2026-12-17
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 6
+current_step: 7
 total_steps: 7
 ---
 
@@ -172,8 +172,8 @@ test -s "$P/wayland/report.json"
 - [x] T-04 · work · 接 T-03。仅在本案子进程撤掉显示端点，核明确失败、资源回收和恢复（V-03，AC-02）。
 - [x] T-05 · work · T-02 后即可准备 Aunix 候选和错件，接 T-04 完成汇总。按 §5.4 复用 153，补真实误接受和错架构控制，核 Windows 回归。给 X3/X4 交配置和 provider 边界（V-04、V-05，AC-03）。
 
-- [ ] T-06 · review · 接 T-01～05。独立复核 AC-01～04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
-- [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
+- [x] T-06 · review · 接 T-01～05。独立复核 AC-01～04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
+- [x] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
 
 ## 9. 复审记录
 
@@ -230,6 +230,17 @@ test -s "$P/wayland/report.json"
   1. `verify_file_dialog.py --visual-only`（未通过，`report.json` 未由 `--stage all` 落盘）：纯 Wayland 窗口与 MCP 服务（`http://127.0.0.1:42871`）均正常拉起，但在等待 `'选择文件'` 时超时 60s；MCP 快照实测报 `ace.route.page: path "/" module "selector" (app::selector): ace.route.handler: handler "Accepted" contains a call outside the checked route commands (body: "")`（`examples/file-dialog/src/front/pages/selector.at` 第 48–54 行在 `.Accepted` 内调用 `json.parse` 与 `file.write_text`，此前依赖已退役的 `PLAN-1317` 旧 VM）。归属正交的 `PLAN-084` / `UI-261` 受检路由迁移债，不纳入 `UI-263` S2a。
   2. Windows 宿主回归超出本轮 Linux Spark 宿主边界（`linux-x11` 仅限 Linux 开发显式开启，`scripts/prepare_autoui_linux.py` 保持未改留给 `UI-266`）。
   3. 交 X3/X4（`UI-265`/`UI-266`）：`auto-ui-tools` 默认特性（`ace-vue`/`ace-bridge`，不含 `linux-x11`）即为纯 Wayland 且内置进程内 `inproc://ui980_native`（`3c249287`）；通过 X1 (`a605934d...`) + X2 (`74e009a9...`) 可交叉构建 `x86_64` ELF64 `max_glibc=2.39`、零 X11 `NEEDED` 的发行件。
+
+2026-12-19 · stage: review & merge (T-06 / T-07 **PASS**, archived) · merged SHA: `b9f8c730c00e61472ea73cfcb0087c215978bd00` (`--no-ff` from `plan-263-dev@5af7cbcba1b0a7262843fec081fad96ef594d2e9`):
+- **T-06 独立复审（AC-01～AC-04）**：
+  - `git diff --stat $(git merge-base master plan-263-dev)..plan-263-dev` 仅含 `crates/auto-ui-runtime/Cargo.toml`、`crates/auto-ui-tools/Cargo.toml`、`scripts/aunix_wayland_suite.py`、`scripts/test_aunix_wayland_suite.py`、`tests/product/wayland_session.py`（`230` 新增 / `21` 删除）；`.wt/ui-263` 0 symlink，4 个兄弟仓 worktree 均为 clean。
+  - `test_aunix_wayland_suite.py`：**5/5 PASS**（`0.004s`）；确认 `prepare_autoui_linux.py` 零改动；确认 `examples/file-dialog` `UI-261` 正交债已如实单列，未伪装 PASS。
+- **T-07 冻结验证、规范沉淀与清理（AC-05）**：
+  - 合入后 `auto-ui` `master@b9f8c730` 复跑 `test_aunix_wayland_suite.py`：**5/5 PASS**（`0.004s`）。
+  - 冻结 `cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build,features`：`runtime=0`、`tools-nodefault=0`、`tools-default=0`、`shell-pack=0`；反控 `mixed_control`（`--features linux-x11`）=`4`。
+  - 冻结 `cargo check --locked -p auto-ui-runtime` 与 `cargo check --locked -p auto-ui-tools --features linux-x11`：**PASS**（exit `0`，`34s`，无新增警告）。
+  - 规范沉淀：`SD-01` → [rq-fidelity-contract.md](../../specs/runtime/rq-fidelity-contract.md)；`SD-02` → [linux-entry-and-packaging-decision.md](../../specs/runtime/linux-entry-and-packaging-decision.md)。
+  - 清理记录：已移除 `/home/zpm/github/.wt/ui-263/`（主工作树 + 4 个 clean detached 兄弟仓，0 symlink）、删除分支 `plan-263-dev`、清理 Spark `/home/zpm/github/plan-artifacts/plan-263/` 与 Aunix `~/plan-artifacts/plan-263/`。解锁 `UI-272` 变基与合入。
 
 ## 10. 待澄清事项
 

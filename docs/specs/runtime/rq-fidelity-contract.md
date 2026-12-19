@@ -166,3 +166,9 @@ PLAN-062（r4）追加 `resource/release/1`（跨进程资源释放，`ResourceR
 
 - 交叉链接 OpenSSL 的 Linux 目标必须经 `scripts/aunix_sdk.py` 验证独立 `--sdk-sha256` 与目标代际，`probe` 阶段通过 `-MD -MF` 依赖文件与 `ld.lld` `-v` 链接追踪双门禁拒绝宿主 `/usr/include` 或 `aarch64-linux-gnu` 污染，并确认 `compile_ver` 与 `runtime_ver` 在 Aunix 默认 `nix-ld` 装载环境下均匹配（实测 OpenSSL 3.6.5：`0x30600050`）。
 - 目标代际变更时必须重新导入并重验来源，禁止静默沿用旧收据或临时覆盖开发机 `LD_LIBRARY_PATH`。
+
+## 13. Spark 开发 `linux-x11` 隔离与 Wayland 验收门禁更新（PLAN-263 SD-01，2026-12-19）
+
+- 将第 11 节 Linux 纯 Wayland 要求限定于默认/发行配置（Aunix x86-64，`auto-ui-runtime`、`auto-ui-tools`、`shell-pack` 默认与 `--no-default-features` 均零 `iced/x11`、`iced_tiny_skia/x11`、`winit/x11`、`x11-dl`、`xkbcommon-x11`、`clipboard_x11`）；Spark 原生 ARM64 X11 开发入口仅经显式 `--features linux-x11` 启用（`linux-x11 = ["iced/x11", "iced_tiny_skia/x11"]`，`auto-ui-tools` 显式透传）。
+- `tests/product/wayland_session.py` 与 `scripts/aunix_wayland_suite.py` 在 Linux 上默认注入 `AUTO_UI_ENGINE=ace`（避免 `PLAN-1317` 已退役旧 VM 导致假通过或误拒）；`run_elf_checks` 在调用 `ldd` 前强制 `is_elf64_x86_64` 静态架构门禁，`LC_ALL=C`，并补 `try/except/else` 误接受负控与 `validate_missing_wayland_result()`。
+- 正交债务注记：`examples/file-dialog/src/front/pages/selector.at` 的 `.Accepted` 在 `AUTO_UI_ENGINE=ace` 下仍待 `UI-261` / `PLAN-084` 迁移至受检路由命令（`chart-widgets` 20/20 已在 Aunix 纯 Wayland 通过）。
