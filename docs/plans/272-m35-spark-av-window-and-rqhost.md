@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 2
+current_step: 5
 total_steps: 7
 ---
 
@@ -128,9 +128,9 @@ if run_m35 absent "$AUTO_BIN" run -d examples/ui/002-counter -r av --av-window r
 
 - [x] T-01 · work · 接 UI-263 开发交接与 1383 记录。按 §5.1 列同版源码、实际二进制、特性与环境，准备 V-01。
 - [x] T-02 · work · 接 T-01。复用已有参数和会话测试，只修真实断点，跑 V-01、V-02，核 AC-01。
-- [ ] T-03 · work · 接 T-02 和可交互桌面。跑独立窗及双实例 V-03，记录实际业务。
-- [ ] T-04 · work · 接 T-02。独立预约宿主窗口，跑 V-04、V-05，交 UI-271 宿主。与 T-03 合核 AC-02。
-- [ ] T-05 · work · 接 T-03、T-04，回放 V-06 和失败恢复，核 AC-03，交 S2d 两格。
+- [x] T-03 · work · 接 T-02 和可交互桌面。跑独立窗及双实例 V-03，记录实际业务。
+- [x] T-04 · work · 接 T-02。独立预约宿主窗口，跑 V-04、V-05，交 UI-271 宿主。与 T-03 合核 AC-02。
+- [x] T-05 · work · 接 T-03、T-04，回放 V-06 和失败恢复，核 AC-03，交 S2d 两格。
 - [ ] T-06 · review · 接 T-01～T-05。独立核对 AC-01～AC-04、实际入口与消费者、负控、未验项、警告和 SD-01、SD-02，失败退回相应工作项，补 §9 记录。
 - [ ] T-07 · merge · 接 T-06，按 AC-05 在冻结版本核验证并集、主线身份与交接，沉淀规范，更新链接、归档并核两端材料和工作树守卫。本案编号为十的倍数。按本仓适用的批量台账查覆盖与到期条件，交主检出单实例错峰办理。Spark 定向验证不能冒充 Windows 全批。
 
@@ -156,6 +156,33 @@ if run_m35 absent "$AUTO_BIN" run -d examples/ui/002-counter -r av --av-window r
   1. **实测发现的视觉问题（待专项排查）**：`rq_client.png` 在 `[rqhost] first frame App` 打印且加入 `RedrawAll` 后仍显示 `[rqhost] 窗口未登记`，说明 `rq_view` 读取 `composed_v2` / `composed` 时未命中已合成面或尚未触发重绘，需在 `rqhost.rs` 继续追查帧存储/视图路径。
   2. **桌面锁屏阻断交互输入（V-03/V-04 键鼠 `0→1→2`）**：Spark 会话 `9776`（`Type=x11`）仍为 `LockedHint=yes`（`XGrabPointer=1`、`XGrabKeyboard=1`），`XTest` 无法注入真实键鼠。
   3. 正式合并（T-06/T-07）须待 `UI-263` 的 `linux-x11` 合入 `master`。
+
+2026-12-19 · stage: executing (T-01～T-05 Spark PASS; T-06/T-07 pending UI-263 merge) · branch: `plan-272-dev` @ `8ae5f75e6ee5d67c3b96fd621f9d1ff6a275545c` (previous: `e36a6ec12416a79f195758d8a81a2abe0faa684e`, based on `plan-263-dev` `60729d17`) · worktree: `/home/zpm/github/.wt/ui-272/auto-ui` · scope: `/home/zpm/github/plan-artifacts/plan-272/272-r03/`：
+- **Root causes fixed in `8ae5f75e`**（消除 `272-r02` 解锁桌面实测暴露的两处真实缺陷）：
+  1. `crates/auto-ui-runtime/src/ui/ace_node_desktop.rs`：`single_file` 装载路径 `NodeDesktopBridge::load_component_source` 原硬编码 `shortcuts: Default::default(), actions: Default::default()`，且 `step_lane()` 仅在 `BridgeEngine::Package` 车道消费 `pending_shortcuts`，导致 `002-counter` 的 `"ArrowUp" -> .Inc` 等绑定失效。现对齐包车道抽出 `widget_shortcuts(&node.members, &node.messages)` 与 `ace_actions::parse`（`load_bytecode` 保持 `Default::default()`），并在 `Component` 车道补消费 `pending_shortcuts`。新增单测 `single_file_counter_exposes_and_dispatches_bind_shortcuts`。
+  2. `crates/auto-ui-runtime/src/ui/desktop_protocol/glyph_fonts.rs`：`font_id_for_hash` 原仅按 `fontdb::ID` 缓存，Spark 上 14 个 17–27MB 多面 `.ttc`（如 `NotoSansCJK-Regular.ttc` 19.5MB）在首帧 CJK `GlyphRun`（`切换明暗`）时被重复读取并做 debug `blake3` 哈希，阻塞 `rqhost` UI 线程约 `10.3s` 并停留在 `[rqhost] 窗口未登记`。现增加 `path_to_hash()` 路径级缓存并先扫 `Source::Binary` 再按路径去重扫 `File`/`SharedFile`。新增单测 `font_id_for_hash_deduplicates_file_backed_font_paths`。
+- **Rust gates & V-06（于 `8ae5f75e` 验证通过）**：
+  - `cargo build --locked -p auto-ui-tools --bin auto-ui-tool --features linux-x11`：PASS
+  - `rqhost_cli_tests`：**2/2 PASS**（`0.00s`）
+  - `glyph_fonts::tests`：**2/2 PASS**（`0.12s`）
+  - `single_file_counter_exposes_and_dispatches_bind_shortcuts`：**1/1 PASS**（`0.26s`）
+  - `av_window_option`（`auto-ui-tools --lib`）：**2/2 PASS**（`0.00s`）
+  - `linux_rq_clients`（`--features ace-bridge -- --test-threads=1`）：**4/4 PASS**（注：并发跑因 `XDG_RUNTIME_DIR` 进程级改写出现 2/4 失败，串行 4/4 PASS）
+  - `plan250_linux_av_window`（`ACE_NODE_DESKTOP_PREPARED_RUSTC="$(rustc --version)"`、`--features ace-bridge,linux-x11 -- --test-threads=1`）：**3/3 PASS**（`5.75s`）
+  - `V-06` 发行图 `cargo tree --locked --target x86_64-unknown-linux-gnu -p auto-ui-tools --no-default-features -e normal,build,features`（2077 行）：显示后端 X11 特性（`feature "x11` / `linux-x11` / `libx11` / `x11-dl` / `xcb` / `smithay-client-toolkit-x11`）**0 命中**（仅存在既有的 `arboard v3.7.0` 剪贴板纯 Rust `x11rb` 传递依赖）。
+- **Live unlocked Spark X11 interactive verification（`DISPLAY=:1`, `verify_272_live.py`, 全部 PNG 经 `read_file` 目视核验）**：
+  - **V-03 / T-03 独立窗 `--av-window independent`（`002-counter`）**：
+    - 实例 A（`AUTO_VM_POSITION=60,80`）：`indep_A_0.png` = `Counter: 0` → 真 X11 `ArrowUp` → `indep_A_up_1.png` = `Counter: 1` → 点击内联 `+` → `indep_A_plus_2.png` = `Counter: 2`。
+    - 并发实例 B（`AUTO_VM_POSITION=620,80`）：`indep_B_0.png` = `Counter: 0` → `ArrowUp` → `indep_B_up_1.png` = `Counter: 1`；此时回看 `indep_A_still_2.png` = `Counter: 2`（互不干扰）。
+    - 关闭 A 后 B 继续响应 `ArrowUp`：`indep_B_after_A_close_2.png` = `Counter: 2`；重开实例 C：`indep_C_reopen_0.png` = `Counter: 0`。A/B/C 三份 stderr 均为 `[X9] vm interpreter returned ok=true`。
+  - **V-04 / V-05 / T-04 / T-05 独立 `auto-ui-tool rqhost` + `--av-window rq`**：
+    - 缺宿主负控（`m35-272-r03-absent`）：`exit_code=1`、`new_windows=0`、stderr 含 `connect m35-272-r03-absent: No such file or directory (os error 2)`，零本地窗回退。
+    - Gen 1（`rq_pid=1299368`, `cli_pid=1299411`）：`wm_pid == rq_pid`（`window_owned_by_rqhost=true`）；`[rqhost] first frame` → `[rqhost] revision` 由修复前 `~10.3s` 降至 **`2.719s`**（`fps` 达 `35.1`）；`rq_gen1_0.png` = `Counter: 0`（`- Reset +` / `Auto / Solarized / 切换明暗` 完整渲染，不再停留 `[rqhost] 窗口未登记`）→ 真 X11 `ArrowUp` → `rq_gen1_up_1.png` = `Counter: 1` → 点击内联 `+` → `rq_gen1_plus_2.png` = `Counter: 2`；杀 `rqhost` 后客户端 `0.114s` 内以 `HostLost` / `exit_code=0` 干净退出。
+    - Gen 2（`rq_pid=1299503`, `cli_pid=1299543`）：`window_owned_by_rqhost=true`，`first_frame_to_revision_s=2.739s`；`rq_gen2_0.png` = `Counter: 0` → `ArrowUp` → `rq_gen2_up_1.png` = `Counter: 1`；发 `WM_DELETE_WINDOW` 后客户端与宿主均以 `exit_code=0` 退出（`daemon_last_window_exit=true`，`[rqhost] 末窗关闭——daemon 退出`）。
+- **Open items**：
+  - `T-06`（独立 review）与 `T-07`（merge/归档）待 `UI-263` 的 `linux-x11` 合入 `master` 后推进。
+  - `UI-263` 的 `T-05` / `V-04`（Aunix 实机 Wayland）仍受限于 Aunix SSH 超时（未代签）。
+  - 可复用交接命令：宿主 `auto-ui-tool rqhost --pipe <name>`；客户端在工程目录 `cwd=examples/ui/002-counter` 设置 `AUTO_UI_TOOL_BIN` / `AUTO_RQHOST_WELLKNOWN` / `ACE_NODE_DESKTOP_PREPARED_RUSTC` 后执行 `auto run -r av --av-window rq` 或 `--av-window independent`。
 
 ## 10. 待澄清事项
 
