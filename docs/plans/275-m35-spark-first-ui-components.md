@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-275
-status: execution_done
+status: reviewed
 feature_name: M3.5 D5 · 普通 UI 组件的 Spark 主开发流程
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 5
+current_step: 6
 total_steps: 7
 ---
 
@@ -131,7 +131,7 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 - [x] T-03 · work · 接 T-02、UI-263 和 UI-272 的已验入口。在 Spark 核 X11 真窗业务与回收（V-03，AC-02）。
 - [x] T-04 · work · 接 T-02、UI-271。重建 A2R 变体并与 T-03 实际行为核对（V-04，AC-02）。
 - [x] T-05 · work · 接 T-02 后先排 Windows 和 Aunix。接 T-03、04 汇总差异和复验命令，交 D7（V-05～07，AC-03）。
-- [ ] T-06 · review · 接 T-01～05。独立按 AC-01～04 对实际差异、原始输出和反控复审，检查漏项、跨机身份、格式、告警与规范影响。缺项退回对应任务，§9 记录 reviewer 和冻结提交。
+- [x] T-06 · review · 接 T-01～05。独立按 AC-01～04 对实际差异、原始输出和反控复审，检查漏项、跨机身份、格式、告警与规范影响。缺项退回对应任务，§9 记录 reviewer 和冻结提交。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 核最终并集、回退与采用入口，沉淀已核规范，修归档链接。对账各机材料、仅保留具名未决项，按仓守卫清理工作树与分支。
 
 ## 9. 复审记录
@@ -223,6 +223,10 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 首轮 wl02 三份业务及重开通过，但 Alt+F4 未关闭，回收为 -15，不计正常关闭。wl03 改用本案随机唯一标题匹配 COSMIC 窗口并请求 close，A/B 正常，恢复轮第 5 条 JSON 混入 wl_keyboard 调试行而读证失败。保留原始输出，只剔除插入的完整键盘调试行，再核 JSON 全部值。wl04 逐轮检查 xdg_toplevel.close、新 PID、重开 0/Auto/light、无旧派发、rc 0、零进程残留、包前后核验。A 的 PID 6512/6544，B 6589/6616，恢复 6660/6686，来宾执行含 SSH、制备校验、业务、重开及回收分别 2.62、2.72、2.66s。跨机收件复核 0.30s，wl04 证据汇总 SHA-256 为 `9b410df252604d991d3244bb11531fddfe89c6af191265114edb3b5183f1351c`。仅开发验证，未签发系统安装。
 
 **stage: work · r1 · pass · next: review**　T-01～05、AC-01～03 已满足。冻结树 `plan-275-dev@e080cbf4784dcd37cdfe5dd153e1e2e88ae0e1c4` 保留 Windows 回签原父子链，合并主线 `a4716ca24a2f5fd88dfb4631d0a1599a6402c471`（远端 0a5a02a3）。新增上游差异限 Linux desktop entry、签名状态校验和对应测试、文档，无样本、业务发射逻辑、主题、输入或锁变化。复审核实际差异，合入前在冻结版本重验包和受影响并集。T-07 需分别核对 Spark、来宾和 Windows 清理。
+
+### 2026-12-19 · T-06 最终复审
+
+**stage: review · r1 · final · pass · next: merge**　Codex 在同一会话独立检查 AC-01～04，无另派审查人。复审提交基面 `a4716ca2`，冻结实现 `e080cbf4784dcd37cdfe5dd153e1e2e88ae0e1c4`，初始计划 `89b8491e`，验收表未变。[正式复审](../reviews/plan-275.md) 单独提交 `a676480f`，已核仅文档。沿用已有主题合同，组件和 Store 语义无变化，无 SD。T-07 接 AC-05，复核合入包、报告、链接与三机清理。
 
 ## 10. 待澄清事项
 
