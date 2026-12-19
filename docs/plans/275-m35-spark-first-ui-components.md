@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-275
-status: executing
+status: reviewed
 feature_name: M3.5 D5 · 普通 UI 组件的 Spark 主开发流程
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 4
+current_step: 6
 total_steps: 7
 ---
 
@@ -130,8 +130,8 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 - [x] T-02 · work · 接 T-01。先完成无头输入、主题断言、A/B/A 与旧预期反控（V-02，AC-01）。
 - [x] T-03 · work · 接 T-02、UI-263 和 UI-272 的已验入口。在 Spark 核 X11 真窗业务与回收（V-03，AC-02）。
 - [x] T-04 · work · 接 T-02、UI-271。重建 A2R 变体并与 T-03 实际行为核对（V-04，AC-02）。
-- [ ] T-05 · work · 接 T-02 后先排 Windows 和 Aunix。接 T-03、04 汇总差异和复验命令，交 D7（V-05～07，AC-03）。
-- [ ] T-06 · review · 接 T-01～05。独立按 AC-01～04 对实际差异、原始输出和反控复审，检查漏项、跨机身份、格式、告警与规范影响。缺项退回对应任务，§9 记录 reviewer 和冻结提交。
+- [x] T-05 · work · 接 T-02 后先排 Windows 和 Aunix。接 T-03、04 汇总差异和复验命令，交 D7（V-05～07，AC-03）。
+- [x] T-06 · review · 接 T-01～05。独立按 AC-01～04 对实际差异、原始输出和反控复审，检查漏项、跨机身份、格式、告警与规范影响。缺项退回对应任务，§9 记录 reviewer 和冻结提交。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 核最终并集、回退与采用入口，沉淀已核规范，修归档链接。对账各机材料、仅保留具名未决项，按仓守卫清理工作树与分支。
 
 ## 9. 复审记录
@@ -213,6 +213,20 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 | 175% Home | 3 / 3 / 0 | 3.795 | 42.381 | 0.246 | 46.422 |
 
 现场时间含操作间读图与等焦点，按窗口轮询观测分段，复用上述构建。原始输出仅留本机 `plan-artifacts/plan-275/auto-ui/win-r01/`。15 窗共 69 帧，54 次有效派发。按表序、A/B/restored、各自 sequence 后 reopen 或单独 home、目录内文件名排序，依次拼入相对路径（UTF-8、正斜杠）和文件 SHA-256 原始字节，汇总 SHA-256 为 `ba4d49a7fa9894deb41926f811ca832955fa2e2563536330e1acf9c8cb08c3a3`。
+
+### 2026-12-19 · Aunix 实机与跨机收件
+
+**V-05 / V-07**　核 `52902e765fa3b340a16369d4eaa67142e7b54567` 直接父提交为 eda3559a，仅追加本案 §9。四个依赖提交、三锁、Git 原字节清单和 A/B/A 三个入口逐一一致。Windows 现场数据按以上具名回签接收，原始 69 帧未跨机搬运。第二执行者按操作表重建试件、错提交阻断后恢复正确提交，六条主序列和重开、三条 Home 共 15 窗，6×8 + 3×2 = 54 次派发。原生 175% 和 96 DPI 兼容场景满足本案代表性缩放要求，原生 100% 显示器仍属 W3 / UI-278。
+
+**V-06**　Codex 在 Spark 经 C 复核来宾系统代际 rig5byqh…、x86_64、glibc 2.42。会话 483 是解锁的 seat0 用户 COSMIC Wayland，套接字 wayland-1。三份已验发行目标只读包，在独立 HOME、无 Cargo/rustc、无 DISPLAY 下直启 `bin/autonix-counter --render-mode independent`。复用 aunix_wayland_suite.py 的 discover_runtime_libs、wayland_env、ELF 和禁止 X11 引用检查。核 readelf、ldd、nm、包与外部 release 摘要、libwayland-client、Mesa、wl_surface、焦点、preferred_scale 180/120、逻辑 480×602 与物理 720×903。六次按钮动作通过本窗 MCP 的真实控件路径，↑↓ 使用 wtype 走 Wayland 键盘，非物理鼠标验收。逐事件核 MCP state、可见标签、A2R handler 及双摘要、空白背景。三轮共 24 次有效派发、30 帧，计数和四个背景 RGB 与 Spark 相同，恢复版与 A 的标签区域逐像素一致。
+
+首轮 wl02 三份业务及重开通过，但 Alt+F4 未关闭，回收为 -15，不计正常关闭。wl03 改用本案随机唯一标题匹配 COSMIC 窗口并请求 close，A/B 正常，恢复轮第 5 条 JSON 混入 wl_keyboard 调试行而读证失败。保留原始输出，只剔除插入的完整键盘调试行，再核 JSON 全部值。wl04 逐轮检查 xdg_toplevel.close、新 PID、重开 0/Auto/light、无旧派发、rc 0、零进程残留、包前后核验。A 的 PID 6512/6544，B 6589/6616，恢复 6660/6686，来宾执行含 SSH、制备校验、业务、重开及回收分别 2.62、2.72、2.66s。跨机收件复核 0.30s，wl04 证据汇总 SHA-256 为 `9b410df252604d991d3244bb11531fddfe89c6af191265114edb3b5183f1351c`。仅开发验证，未签发系统安装。
+
+**stage: work · r1 · pass · next: review**　T-01～05、AC-01～03 已满足。冻结树 `plan-275-dev@e080cbf4784dcd37cdfe5dd153e1e2e88ae0e1c4` 保留 Windows 回签原父子链，合并主线 `a4716ca24a2f5fd88dfb4631d0a1599a6402c471`（远端 0a5a02a3）。新增上游差异限 Linux desktop entry、签名状态校验和对应测试、文档，无样本、业务发射逻辑、主题、输入或锁变化。复审核实际差异，合入前在冻结版本重验包和受影响并集。T-07 需分别核对 Spark、来宾和 Windows 清理。
+
+### 2026-12-19 · T-06 最终复审
+
+**stage: review · r1 · final · pass · next: merge**　Codex 在同一会话独立检查 AC-01～04，无另派审查人。复审提交基面 `a4716ca2`，冻结实现 `e080cbf4784dcd37cdfe5dd153e1e2e88ae0e1c4`，初始计划 `89b8491e`，验收表未变。[正式复审](../reviews/plan-275.md) 单独提交 `a676480f`，已核仅文档。沿用已有主题合同，组件和 Store 语义无变化，无 SD。T-07 接 AC-05，复核合入包、报告、链接与三机清理。
 
 ## 10. 待澄清事项
 
