@@ -8,7 +8,7 @@ reviewer: Codex /root/independent216
 date: 2026-12-20
 branch: codex/reader-216
 base: 0a006fd3aafa5a9fd8e1b5f782a1e4a84691d2a8
-reviewed_commit: cbde2e8d1220c383752d5a676ce20facb6679374
+reviewed_commit: 339803ea9d01abf7730d646066a79e8555f4baa1
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/ace-package-widgets.md, docs/specs/ui/autodown-reading.md]
 new_spec_components: []
 touched_goals: []
@@ -16,7 +16,7 @@ touched_goals: []
 
 # PLAN-216 r1 独立复核
 
-**当前为第二轮退回。** 详见末节第二轮复核。以下保留首轮结论与原始输入。
+**当前为第三轮退回，R4 仍需修复。** 详见末节。以下保留前两轮结论与原始输入。
 
 ## 2026-12-20 首轮复核 · needs_fix
 
@@ -131,3 +131,29 @@ foreach ($probe in 'control','vm','default','asi','missing') {
 当前实现对两种转发都正确拒绝，但诊断有差异。首轮样本将 greet 单独从 greet.at 引入，stamp、mark 改从 `src/front/ports/other.at` 引入。新建 other.web.at，仅含 `use.web stamp, mark from "src/front/ports/greet.vm.at"`。本次 0.5326766 s 得到 source.use-web.signature 且明确写出 desktop-only .vm.at，兄弟页正常。将转发目标改回 src/front/stamp.ts，0.4546082 s 生成两页。纯转发经过 `resolve_name` 的 Unresolved，混合本地与转发端口再次作为单元处理时才会给 ace.web-port。本差异不构成 VM 误入 Web。请把 SD-02 的 “Direct and forwarded imports ... before adapter selection.” 精确改为以下文字，或者统一实现并复核两条路径。
 
 > The Web resolver rejects direct and forwarded references to desktop-only .vm.at files, including mixed-case spellings. Direct imports report ace.web-port. A forwarding-only port reports source.use-web.signature with the rejected path and reason. A port also loaded as a local unit can report ace.web-port.
+
+## 2026-12-20 第三轮复核 · needs_fix
+
+独立复核人为 Codex /root/independent216。上轮回执提交 `781ed073312ef108d1e06d4da331aa53de2a2730`。本轮冻结干净提交 `339803ea9d01abf7730d646066a79e8555f4baa1`，复核 `1c70fcf2c3fa1951e584eee29970be3f41c15524` 的浏览器测试与 SD-02 勘误和[报告末节](../reports/216-reader-ace-verification.md)。分支、基线和依赖同上。工作树内计划 §0～8 的指纹仍为首轮值。未操作主检出。产品源码自 67f80edea 未变；本轮仅跟进 R4 与纯转发诊断。
+
+**两个上轮失败样本已通过。R4 的 asi 用例在本轮仍超时，暂缓合入。** AC-01 端口语义、AC-02、AC-03 冻结产品与 R5 保留前两轮证据。AC-04 仍缺有效的浏览器计时结果，T-02、03 待修复与复核，AC-05 留待 T-04。未重做 124、216 Rust、AV、Reader、文档或其他既有回归，未编译、未启动统一回归。仅文档提交。
+
+### 诊断与工具
+
+沿用第二轮 $storage，下列本轮产物在 `independent-339803ea9`。工具和 216 测试程序摘要均与第二轮一致。按原最小命令复核纯转发 VM、正常转发、control、vm、default、asi、missing，7/7 符合预期。含准备、生成和读回依次为 0.9756456、0.7344814、0.6460851、0.5554085、0.5784723、0.9608937、0.8362591 秒，保留目录。直引拒绝 ace.web-port，纯转发拒绝 source.use-web.signature 并报告 desktop-only 路径。SD-02 勘误已与实物一致。正常 control、asi 的 first.vue 与预制输入 SHA-256 同为 `7979142b16a999184598d841b16ecfe0f49d761e6153bc0a8a33a16be6db81a2`。原 R1～R3 都未复现。
+
+### R4 浏览器实测
+
+`crates/auto-ui-tools/tests/plan216_web_port_browser.py` 使用完整 Chromium 1248。复核路径、版本 156.0.8078.4 和 SHA-256 `7f08161bbeb2853ffe1780a9ded4985087f52efb9725d7d8207aabdd42f7cfb9`。服务仅为不存在的 favicon.ico 返回 204，仍检查 HTTP 错误、控制台、页面异常和挂载行为。没有增加页面或全程时限。启动前两段资源观察约 23.6、22.6 秒，期间 CPU 多次 100%，磁盘队列最高观察到 15。03:05:19 +08:00 启动前可用物理内存约 5 GB，磁盘队列 1。同期有其他工作树的 ace-abi/AV 准备与 lang-018-t05 nextest。不能将超时唯一归因于并发。
+
+按实施报告命令依序单独执行，完整进程含等待与清理。传入旧 headless shell 的负控在 1.7916227 秒按预期拒绝。标准六项本轮实跑 3 项，2 通过、1 失败，explicit、r95edited、r95restore 未跑。下列时间单位为秒。
+
+| 输入 | 断言 | 关闭上下文 | 关闭浏览器 | 完整进程 | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| r95base | 0.823873 | 0.012612 | 1.585077 | 3.9004931 | 本地、同步异步值、离开释放和重绑都通过 |
+| control | 0.696185 | 0.016218 | 7.485229 | 9.5714041 | 相同断言，正常退出 |
+| asi | 3.492991 | 0.013637 | 116.403220 | 121.4751684 | 首次 Page.goto 等待 DOMContentLoaded 超过 3000 ms，未到达端口断言 |
+
+三次正式运行共 134.9715119 秒，含旧浏览器反例和核对共 137.0434227 秒。前两项均读到 web start、ts 1、ts ts 1、两个注册表清空、返回重绑后 ts 1，errors 为空。asi 的静态服务没有记录到首个 GET。Playwright 在关闭阶段 30 秒后请求强制结束，进程直到 03:07:37 才退出，随后清理目录，驱动停止 0.024252 秒，服务关闭 0.043716 秒。未人工终止任何进程。
+
+复现用 `$env:DEBUG = 'pw:browser'`，再执行 `python -B -u crates/auto-ui-tools/tests/plan216_web_port_browser.py "$storage/round2/asi-static" --chrome "$env:LOCALAPPDATA/ms-playwright/chromium-1248/chrome-win64/chrome.exe"`。见 `web-asi.log`。报告的六例通过和开发中旧失败均保留。此次失败发生在浏览器加载前，不能据此判定无分号导出再次失效。按新增用例十秒门退回 R4。建议隔离高负载时段，对照同一浏览器的空白页和原静态目录，追踪冷启动、首次回环请求和关闭等待，核验进程回收，再按相同输入和判据独立复核。
