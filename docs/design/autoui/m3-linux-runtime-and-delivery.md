@@ -79,10 +79,10 @@ UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和�
 | [Lang-1389 · X0](../../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) | Spark 经 [C 开发通道](../../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel)自主上传和回收，Aunix 执行 | 命令行样本已验。正式交付主用 B 由来宾拉取，备用 A 由 Windows 显式 `scp -3` 中转。另核 SDK 回传和结果 |
 | [Lang-1386 · X1](../../../../auto-lang/docs/plans/archive/1386-m35-spark-cross-toolchain.md) | Rust、C、C++ 与混合样本 | 本机目标工具可调用，能拒绝错误架构。交 X2～X4 同一套接口 |
 | [UI-264 · X2](../../plans/archive/264-m35-aunix-sdk-sysroot.md) | 核 Aunix 代际、开发头和运行库 | SDK 可离线重建、验摘要与目标链接。先交校验模块，再向 X4 移交原工具准备脚本 |
-| [UI-265 · X3](../../plans/265-m35-spark-counter-cross-package.md) | 冻结 Counter 原版、变体与 Windows 基准 | 受检发射器在 ARM64 实跑。用 X1、X2 生成两包，在 Aunix 验独立窗、独立 RQ、错误包和失败保旧 |
-| [UI-266 · X4](../../plans/266-m35-spark-batch-cross-delivery.md) | 核工具与真实 Notes 依赖 | 普通及受检工具、AutoMan core、预制 ui980、Counter 和 Notes 可组合交接。任一必做项缺失保留旧批次 |
+| [UI-265 · X3](../../plans/archive/265-m35-spark-counter-cross-package.md) | 冻结 Counter 原版、变体与 Windows 基准 | 受检发射器在 ARM64 实跑。用 X1、X2 生成两包，在 Aunix 验独立窗、独立 RQ、错误包和失败保旧 |
+| [UI-266 · X4](../../plans/archive/266-m35-spark-batch-cross-delivery.md) | 核工具与真实 Notes 依赖 | 普通及受检工具、AutoMan core、预制 ui980、Counter 和 Notes 可组合交接。任一必做项缺失保留旧批次 |
 
-**三机交付**　按 [X0 指南](../../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)选择指定来宾。X2 可反向传输已批准的来源材料，单独核 Spark 收件权限。X3、X4 的开发验证可从 Spark 执行 `ssh aunix`，先核候选摘要和 x86-64 目标。GUI 需接真实 Aunix Wayland 会话。C 的命令退出码不能替代窗口、输入和恢复验证。正式 B/A 交付各自记录。换路时沿用原构建与独立摘要。错来宾或错件拒收。两路都须保留 OS-099 与产品自身校验。
+**三机交付**　按 [X0 指南](../../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)选择指定来宾。X2 可反向传输已批准的来源材料，单独核 Spark 收件权限。X3、X4 的开发验证可从 Spark 执行 `ssh aunix`，先核候选摘要和 x86-64 目标。Spark 只做 SSH 非图形核验。GUI 由 Windows 侧在来宾真实 Wayland 会话完成。C 的命令退出码不能替代窗口、输入和恢复验证。正式 B/A 交付各自记录。换路时沿用原构建与独立摘要。错来宾或错件拒收。两路都须保留 OS-099 与产品自身校验。
 
 **脚本分工**　X2 先管 `prepare_autoui_linux.py` 的 SDK 部分，X4 接手其余工具构建，X3 管 `build_aunix_a2r_package.py`。新路径复用一套目标包装和 SDK 校验。首轮增加显式选项，保留原 Windows 参数与 OS-099 消费格式。宿主工具的 Cargo 特性和运行环境单独核查。用目标参数构建 ELF 后，按实际文件校验 ABI、依赖、清单和内容。不能仅按可执行文件名或旧 target 缓存命中。
 
@@ -112,10 +112,12 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 
 | 变化 | Spark 开发反馈 | 对端最早验收点 |
 |---|---|---|
-| 状态、视图、绑定、消息、主题 | 纯业务断言 → 受检执行 → X11 真实事件及绘制 → 修改后重建和恢复 | 模块完成前同版 Windows 核业务、焦点与显示。目标应用在 Aunix 核真实 Wayland |
-| 共享渲染、事件协议、可访问性、GPU | 同版独立窗口和必要的 RQHost，记录进程、设备、比例、软件回退与重开 | 每个公共接口阶段即核 Windows，涉及 Wayland 的路径同轮核 Aunix |
-| IME、剪贴板、拖放、字体/DPI、对话框、系统托盘及通知 | 按功能端提供真实输入和平台事件，分别记录不适用项 | 在开发途中分端实测。Win32 接口由 Windows 主办，Wayland 协议与 NixOS 集成由 Aunix 承接 |
+| 状态、视图、绑定、消息、主题 | 纯业务断言 → 受检执行 → X11 真实事件及绘制 → 修改后重建和恢复 | W3a 同版核 Windows 业务、焦点与显示。W3b 在真实 Aunix 核 Wayland |
+| 共享渲染、事件协议、可访问性、GPU | 同版独立窗口和必要的 RQHost，记录进程、设备、比例、软件回退与重开 | 公共接口变化时登记两端影响，W3a/b 可各自提前验证高风险样本 |
+| IME、剪贴板、拖放、字体/DPI、对话框、系统托盘及通知 | 按功能端提供真实输入和平台事件，分别记录不适用项 | 按实现职责实测，普通兼容性分别交 W3a/b。Win32 接口由 Windows 主办，Wayland 协议与 NixOS 集成由 Aunix 承接 |
 | 包、安装与恢复 | Spark 验 ARM64 开发包及交叉制备 | 按 X 和 OS 原清单在 x86-64 验装载与恢复。Windows 安装另验 |
+
+从 M3.5 到 M13，普通 Spark 案完成本机、适用 SSH 验证和可重建交接即可独立复审、归档。首期 [W3a](../../plans/278-m35-windows-ui-desktop-acceptance.md) 和 [W3b](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 和来宾图形会话，后续各期独立建账。实锤回归和平台专属实现仍由原责任方解决。
 
 首个试点固定 [002-counter](../../../examples/ui/002-counter/src/front/app.at) 的主题、明暗、计数和重置。对照同一变体的真实输入、业务值、可见标签、主题选择与重新布局；不同字体和 DPI 不要求整窗像素相同。无头结果、Rust 示例、单次开窗和截图都不能独立证明业务进入受检 Auto。没有桌面时保留待验项，C 开发通道可传包和回收结果，GUI 必须绑定已授权的真实会话。按组件记录最后可用命令和版本，回退只影响未通过的路径。
 

@@ -1,0 +1,147 @@
+---
+plan_id: PLAN-278
+status: drafting
+feature_name: M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windows 验收
+author: [Codex]
+created_at: 2026-12-19
+updated_at: 2026-12-19
+plan_revision: 2
+supersedes_spec_components: []
+new_spec_components: []
+touched_goals: []
+affects: [auto-ui-runtime, auto-ui-tools, auto-os]
+current_step: 0
+total_steps: 9
+---
+
+# [PLAN-278] M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windows 验收
+
+## 0. 变更摘要
+
+**Windows 主办。** 先核 UI-275-win-r01、UI-277 变体、OS-101 清单和 OS-100 受影响入口。准备阶段可与 W1、W2 并行。桌面实测只在已获准的可用 Windows 交互时段执行。Spark 的 UI、OS 计划登记后可独立归档。
+
+**r2 分工**　[W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 在真实虚拟机验 Aunix。两案各交 W4，不互相等待或代签。检查 `52902e76` 对 `eda3559a` 的 15 次观察。175% 和进程兼容 96 DPI 各保留原口径。原生 100% 未实测，预约真实 100% 桌面补齐，禁止以进程兼容缩放代签。
+
+## 1. 目标
+
+复核共享改动在 Windows 的实际产品消费，确认组件状态、主题、输入、焦点、缩放、实例、应用发现、安装与恢复无回归。只对承诺的 Windows 路径取证，Linux 专属路径保留其独立结论，不能把 Windows 支持范围扩大为所有 Linux 变体都必须在本机实现。
+
+## 2. 架构方案
+
+| 来源 | W3a 核验 | 不得替代的证据 |
+|---|---|---|
+| [UI-275](archive/275-m35-spark-first-ui-components.md) | 同源 A/B/A、真实绘制、鼠标、键盘、焦点、主题、缩放 | 单个无头用例不能代替真实窗口 |
+| [UI-277](277-m35-spark-counter-four-modes.md) | Windows 原生受支持模式的双实例、关一留一和恢复，核共享 RQ 触面 | Spark 四格与 Aunix Wayland 不能代签 Windows |
+| [OS-101](../../../auto-os/docs/plans/101-m35-linux-product-inventory.md) | 独立读取 C01、manifest、子目录、Windows 实际入口与已采用版本，核首发范围及其余产品的受影响子集 | 盘点完成不代表应用能运行 |
+| [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 与 X4 | 共享菜单、启动、版本、安装件、旧制备入口和失败保旧 | Nix 与预检归 OS-100，来宾实窗与 H4 归 OS-102，ARM64 包归 Spark |
+| 后续 S2e、S5b、共享工具等 | 依据实际 Windows 承诺和消费者新增具名动作，核服务、真实产品与数据恢复 | 不得因为只列出前四案就忽略新合入的用户可见改动 |
+
+## 3. 技术栈
+
+Windows x64 MSVC、PowerShell 7、Rust、Windows 原生 AutoUI 与 AutoOS，匹配提交的 CLI、运行时、应用及服务。使用本仓入口和产品操作表，不经 D6 启动 UI。禁止启用 linux-x11、运行 Linux/WSL 测试、切换用户会话或修改全局 DPI。
+
+## 4. 需求分析与背景调查
+
+依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#windows-acceptance)、[本期分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#w3) 和[交接指南 §9](../../../auto-lang/docs/guides/m35-spark-execution.md#w-handoff)。2026-12-19 用户批准 W 线，Spark 对已交付的 Linux 范围独立归档。以各仓已采用版本、交接记录和实际消费者确定本案范围。
+
+- [Counter 源](../../examples/ui/002-counter/src/front/app.at) 的按钮和 ArrowUp 走两条独立事件路径。[主题依赖](../../examples/ui/002-counter/pac.at) 使用相对根。核 UI-275-win-r01 的冻结候选 `eda3559ac4ec6426122796f54602c1a2eac90b21`、§9 的原始输入与复验条件和候选内 `docs/guides/counter-iteration.md`。若已变基先按文件树、依赖和用例比较，不能从计划标题推定测试 target 已可用。
+- [组件与状态](../specs/runtime/component-and-store-instances.md)、[Windows RQ 覆盖](../specs/runtime/windows-rq-product-coverage.md)、[安装与启动入口](../../../auto-os/docs/specs/shell/desktop-app-launch.md) 和 [C01](../../../auto-os/docs/specs/release/m3-release-app-scope.md) 分别约束组件、模式和产品身份。
+- UI-276 有两个不同归档。X4 只引用 `276-m35-spark-notes-a2r-package-and-os-launch.md`。AGE 同号工作不并入本案。首次缺入口先查应用仓、CLI、锁、依赖根、凭据来源和实际采用提交，不能拿另一个 Demo 代替。
+
+## 5. 详细设计
+
+### 5.1 开工与记录
+
+Windows x64 MSVC 主办。先在主检出核本案修订与在用树，在 `D:/autostack/.wt/ui-278/auto-ui` 使用唯一 `plan-278-dev` 分支。冻结候选只读验证，跨仓按同组真实检出、锁定提交和批准的依赖根解析，不能以链接替代。开工登记 `D:/autostack/plan-artifacts/plan-278/auto-ui/<round>/`。下文 `$P` 是该轮已登记的绝对目录，每次执行用新子目录。原始结果、变异副本、截图和日志不得入库。每次变更后在主检出 §9 留必要摘要、命令、可重建输入与下一步，不能仅留将被清理的路径。
+
+### 5.2 准备与现场操作
+
+1. 读取 W4 指定的 UI、Lang、OS、Man 与应用提交表，核实际依赖解析、Windows 默认功能、字体、DPI、窗口后端、CPU 与应用版本。按源码和已交入口列出受支持组合及明确不适用的 Linux 独有检查。先排无头，在可用真实桌面时按进程逐个执行。禁止抢占他人窗口、全局注入按键、重启用户服务或清理其他项目实例。
+2. 用 UI-275 的制备方法生成隔离原件 A、变体 B、恢复 A。只改 `button "+"` 的内联增量 1→2，保留 ArrowUp 的 Inc 增量 1。核源码、CLI 和被消费版本。使用本机原生受检入口，真实观察初始文本与主题、点击、键盘和焦点，测试前后核窗口 PID。A 和恢复 A 加号再 ArrowUp 应为 0→1→2，B 应为 0→2→3。Home、Reset 后为 0。切主题与明暗后检查真实绘制和计数状态，同一动作不得被分发两次。
+3. 核 UI-275 请求中的普通和高 DPI，优先使用已有显示器或已批准的隔离测试环境。记录实际缩放值、字体、控件边界、点击命中、焦点和输入方式。只有一种环境时保留其余待验，不调整全局设置。按影响补 IME、剪贴板、文件对话框和路径 Unicode。
+4. 对受支持的独立窗或宿主模式，两实例甲乙交替加减、重置，预期 `(1,0)→(1,-1)→(0,-1)`。关闭甲、乙继续工作，重开甲为 0。若共享宿主路径受影响，单独核错误连接、失联和重建。仅停止本案启动的测试宿主。实机证据可按同提交、同场景、同预期复用，不能将单实例图像当作双开证据。
+
+### 5.3 产品与恢复
+
+W3a 从 OS 冻结提交直接读取 `apps.manifest` 和 gitlink，不用 OS-101 输出作唯一预期。区分组合 pin、独立 clone 与旧入口。基线 29 个入口、28 个产品、5 款 M3 首发。AutoJade 两入口留两行按一个产品计。Counter 单列。核真实 Notes、Explorer、Term、Launcher、OS Config 的 Windows 适用入口。其余产品按本期实际变更和共享依赖列全受影响子集。拒绝目录缺失就删行、只看仓根、别名重复计数、非首发自动转必做。
+
+对适用的安装与启动路径，用隔离用户数据和本案候选 A/B 验菜单与 CLI 对应实际进程。保留旧包，制造可控的缺依赖、错误入口或失效候选，确认未启动错误程序、失效不会覆盖可用版本。启动良品、关闭重开、切候选、退回旧版后复核已有测试文档与状态。不得修改系统默认安装或用户资料。没有影响到 Windows 安装路径时提供来源差异、旧入口和不适用判据，不能从 Linux 流程推断通过。
+
+### 规范增量
+
+本案验证现有承诺，计划不改产品、公开接口或既有规范。本期检查和判定写入 §9，复审核实无合同变化时 SD 为空。若发现产品问题，保留失败并交责任仓处理，修复按采用版本回验。归档只更新 W 路线的结论、证据位置和未签边界。
+
+## 6. 测试设计
+
+以下为拟执行检查。示例使用 PowerShell 7。先核位置、采用版本与工具，失败保留退出码和首个差异，不执行来自清单的任意命令。Windows 不运行 Linux/WSL。
+
+先确认 UI 专树和依赖均为采用版本。以下是静态预检及已知用例入口。UI-275 的集成测试在交付 target 后才运行。若候选命名或 feature 不同，核 `cargo metadata` 及操作表后记录新映射。禁止以过滤后 0 项为通过。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+git rev-parse HEAD
+git status --short
+cargo metadata --locked --no-deps --format-version 1
+cargo tree --locked -p auto-ui-runtime --features ace-bridge -e features
+cargo test --locked -p auto-ui-runtime --features ace-bridge --lib p022_stack_click_tests -- --test-threads=1
+cargo test --locked -p auto-ui-runtime --features ace-bridge --test plan275_component_iteration -- --list
+cargo test --locked -p auto-ui-runtime --features ace-bridge --test plan275_component_iteration -- --test-threads=1 --nocapture
+```
+
+在冻结的 OS 检出运行以下只读核对。若有未经核验的本地变更，不把工作区内容当正式基线。UI 启动按 UI-275 采用版操作表逐条核准本机命令，禁止执行计划材料里的任意脚本。按产品原生入口核桌面与应用，记录真实窗口与进程观察。
+
+```powershell
+git rev-parse HEAD
+git ls-tree -r HEAD -- apps
+$items = (Get-Content -LiteralPath apps.manifest -Raw | ConvertFrom-Json).apps
+$items | Group-Object id -CaseSensitive | Where-Object Count -ne 1
+$items | Select-Object id,kind,launch,repo,status
+Get-FileHash -Algorithm SHA256 -LiteralPath apps.manifest,.gitmodules
+python -B scripts/verify-app-links.py --root "$PWD" --metadata-only
+```
+
+| ID | 输入与执行 | 独立预期或反控 |
+|---|---|---|
+| V-01 | 身份与请求 | 核 UI-275-win-r01、UI-277 的 A/B 及依赖匹配。替换旧包或错误变体须被识别，不能混用测试结果 |
+| V-02 | 无头及真实输入 | 核数值、主题、重置和真实画面。测试改错内联路径或事件重复时应能识别，保留原首次失败与修复 |
+| V-03 | 窗口与 DPI | 记录焦点、点击、缩放及必要设备输入。实测普通和高 DPI，不以无头快照冒充物理窗口 |
+| V-04 | 多实例与恢复 | 核甲乙隔离、关闭和重开。适用宿主断连不能转到旧实例，无异常残留 |
+| V-05 | OS-101 清单 | 独立核入口与产品、嵌套、别名、首发和 Windows 触面。以同数换项、删别名、旧 Demo 替代作负控 |
+| V-06 | 桌面与应用 | 核真实产品、启动、安装与可逆恢复，菜单进程与预期一致。受影响产品逐个有结果或已有批准例外 |
+| V-07 | 冻结变更 | 变更主题、运行时、包、gitlink 或服务时标出所有受影响的证据，补重验后交 W4 |
+
+## 7. 验收标准
+
+| ID | 阶段 | 关闭条件 |
+|---|---|---|
+| AC-01 | work | V-01、02 有实现版本、真实目标及正负输入，不复用过期结果。 |
+| AC-02 | work | V-03、04 完成适用真窗、DPI、双开和恢复，必要但缺失的环境不得签收。 |
+| AC-03 | work | V-05、06 产品与入口对账，实际 Windows 原生 义务及恢复路径验证充分。 |
+| AC-04 | work | V-07 与 W4 候选一致，所有检查具名，必要项无未闭差异。 |
+| AC-05 | review | 独立复审全部工作条件，核原件、覆盖、反控、失败与重放，排除同数换项、假通过及过期证据。 |
+| AC-06 | merge | 冻结采用版本的必要并集已验，结论和未覆盖边界已交 [W4 · 1401](../../../auto-lang/docs/plans/1401-m35-windows-milestone-signoff.md)，复核变更及回退依据，完成归档和本案清理。 |
+
+## 8. 执行步骤
+
+- [ ] T-01 · work · 核来源与早验请求、W4 版本和 UI 依赖。先核既有回执与缺项，预约桌面及 DPI 环境。V-01，AC-01。
+- [ ] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。
+- [ ] T-03 · work · 接 T-02，在独占窗口依次实跑 A/B/A，核按键、主题、DPI 和焦点。V-02、03，AC-01、02。
+- [ ] T-04 · work · 接 T-03，核双实例和受影响宿主恢复，记录首次异常和重开。V-04，AC-02。
+- [ ] T-05 · work · 接 T-01，可与 T-02 的准备并行。独立复算 OS-101 与实际登记，核入口、版本、样本及差异。V-05，AC-03。
+- [ ] T-06 · work · 接 T-04、05，核 OS-100 的 Windows 适用项和已交产品，真实演练版本回退与数据恢复。V-06，AC-03。
+- [ ] T-07 · work · 接 T-06 和最终候选，复核 UI、工具与产品差额，补失效覆盖和变异反控，交 W4。V-07，AC-04。
+- [ ] T-08 · review · 接所有 work 项。独立复核 AC-01～04、V-01～07，抽查一次真实原始结果和一项变异拒绝，核来源、遗漏、警告及规范影响。记录提交和结论。AC-05。
+- [ ] T-09 · merge · 接独立复审通过。核冻结后差额并重跑受影响项，写 §9、更新路线和归档链接，登记接收范围。按本仓守卫核本案材料与工作树清理，未闭项不得冒签。AC-06。
+
+## 9. 复审记录
+
+2026-12-19 · stage: new · PLAN-278 r1 · outcome: pass · next: work（T-01）。用户已批准 M3.5 Windows 集中验收，依据 Design 83 §1.1.1 与联合路线 r13。只做过立项静态核查，所有平台实跑与签收均待执行。
+
+每项保留来源请求、各仓版本、窗口协议、实际 DPI 和字体、命令、应用与窗口身份、输入序列、可见值、首次失败、修复、复验、不可用项与 W4 接收记录。不要提交用户桌面图像或未脱敏日志。
+
+2026-12-19 · stage: new · PLAN-278 r2 · 用户批准按操作环境拆分 W3。W3a 只签 Windows 原生，W3b 独立签来宾。 此处只调整交付与验收范围，未新增实测结论。
+
+## 10. 待澄清事项
+
+Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。
