@@ -547,3 +547,14 @@ text and IME commits keep their text paths. Ctrl+C reaches the terminal and
 Ctrl+Shift+C copies the selection. On Linux the clipboard owner remains live
 after the write. Terminal drawing omits trailing blank glyphs while preserving
 cell geometry, selection and backgrounds.
+
+## Linux terminal scrollback (UI-281)
+
+Linux terminal views anchor the Iced scrollable at the bottom on both local
+and remote frames. An offset of zero follows the live rows as history grows.
+A pending scroll request uses the engine's distance from the bottom in rows
+multiplied by the cell height. The viewport observer still reads top-relative
+geometry to compute the gap below the viewport. A pane must supply current
+row snapshots when sampling history, including before the next dirty read.
+AutoTerm supplies this refresh from d758db8. This contract is local to
+terminal views.
