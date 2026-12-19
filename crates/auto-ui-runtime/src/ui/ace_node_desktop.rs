@@ -9692,6 +9692,7 @@ fn run_node_desktop_window(
             bridge.install_script(parse_env_script(&spec)?);
         }
     }
+    let awaits_page = arm_page_confirmation(&bridge.script)?;
     match access {
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,
@@ -9701,8 +9702,7 @@ fn run_node_desktop_window(
         use super::style::theme::{install_theme_scope, ThemeScope};
         install_theme_scope(ThemeScope::capture())
     });
-    let awaits_page = arm_page_confirmation(&bridge.script)?;
-    let requires_script_completion = awaits_page || bridge.expected_awaited_events() > 0;
+    let requires_script_completion = bridge.expected_awaited_events() > 0;
     install_bridge(bridge);
     use crate::ui::iced::renderer::{host_exit_window_begin, run_app_with_theme, shadcn_theme};
     use crate::ui::style::theme::{dark_mode, set_dark_mode, theme_pref_from_env};
@@ -9736,7 +9736,7 @@ fn run_node_desktop_window(
                         return Err("AUTO_UI_SCRIPT: rejected await-page confirmation".into());
                     }
                     let frames = NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
-                    let settled = (!exited_early || requires_script_completion)
+                    let settled = (!exited_early || requires_script_completion || awaits_page)
                         && with_bridge(|b| b.script_settled()).unwrap_or(false);
                     if settled && frames >= min_frames {
                         break (true, exited_early);
@@ -9760,7 +9760,7 @@ fn run_node_desktop_window(
                     crate::ui::iced::renderer::request_host_exit();
                 }
                 write_res?;
-                if !completed && exited_early && requires_script_completion {
+                if !completed && exited_early && (requires_script_completion || awaits_page) {
                     return Err("node desktop window closed before the script settled".into());
                 }
                 if !completed && !exited_early {
