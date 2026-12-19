@@ -671,11 +671,13 @@ def probe_sdk_link(
         '#include <stdio.h>\n'
         '#include <openssl/ssl.h>\n'
         '#include <openssl/crypto.h>\n'
+        '#include <openssl/opensslv.h>\n'
         'int main(void) {\n'
         '    const SSL_METHOD* m = TLS_method();\n'
         '    SSL_CTX* ctx = SSL_CTX_new(m);\n'
-        '    unsigned long ver = OpenSSL_version_num();\n'
-        '    printf("openssl_ver=0x%lx ctx=%d\\n", ver, ctx != NULL ? 1 : 0);\n'
+        '    unsigned long runtime_ver = OpenSSL_version_num();\n'
+        '    unsigned long compile_ver = (unsigned long)OPENSSL_VERSION_NUMBER;\n'
+        '    printf("compile_ver=0x%lx runtime_ver=0x%lx ctx=%d\\n", compile_ver, runtime_ver, ctx != NULL ? 1 : 0);\n'
         '    if (ctx != NULL) SSL_CTX_free(ctx);\n'
         '    return ctx != NULL ? 0 : 2;\n'
         '}\n',
@@ -683,6 +685,7 @@ def probe_sdk_link(
     )
 
     probe_bin = bin_dir / "openssl-probe"
+    depfile = out_root / "openssl-probe.d"
     cc_wrapper = proc_env["CC_x86_64_unknown_linux_gnu"]
     inc_dir = sdk_bundle["env"]["OPENSSL_INCLUDE_DIR"]
     lib_dir = sdk_bundle["env"]["OPENSSL_LIB_DIR"]
@@ -690,8 +693,12 @@ def probe_sdk_link(
         cc_wrapper,
         f"-I{inc_dir}",
         *[f"-I{d}" for d in extra_include_dirs],
+        "-MD",
+        "-MF",
+        str(depfile),
         str(probe_c),
         f"-L{lib_dir}",
+        "-v",
         "-lssl",
         "-lcrypto",
         "-o",
@@ -701,6 +708,53 @@ def probe_sdk_link(
     if proc.returncode != 0:
         raise SdkError("probe_link", probe_bin, f"Failed linking OpenSSL probe (rc={proc.returncode}): {proc.stderr.strip()}")
 
+    depfile_headers: list[str] = []
+    inc_prefix = str(Path(inc_dir).resolve()) + "/"
+    if depfile.is_file():
+        raw_dep = depfile.read_text(encoding="utf-8", errors="replace").replace("\\\n", " ")
+        _, _, rhs = raw_dep.partition(":")
+        for tok in rhs.split():
+            if tok == str(probe_c) or tok.endswith("/openssl_probe.c"):
+                continue
+            depfile_headers.append(tok)
+            if (
+                tok.startswith("/usr/include")
+                or tok.startswith("/lib/aarch64")
+                or tok.startswith("/usr/lib/aarch64")
+                or "aarch64-linux-gnu" in tok
+            ):
+                raise SdkError(
+                    "host_contamination",
+                    tok,
+                    f"Contaminated host/ARM header recorded in depfile: {tok!r}",
+                )
+            if "/openssl/" in tok and not str(Path(tok).resolve()).startswith(inc_prefix):
+                raise SdkError(
+                    "host_contamination",
+                    tok,
+                    f"OpenSSL header resolved outside SDK include dir {inc_dir}: {tok!r}",
+                )
+        if not any(tok.endswith("/openssl/ssl.h") and str(Path(tok).resolve()).startswith(inc_prefix) for tok in depfile_headers):
+            raise SdkError(
+                "probe_headers",
+                depfile,
+                f"Expected SDK openssl/ssl.h under {inc_dir} in depfile {depfile}",
+            )
+
+    link_trace = [
+        line.strip()
+        for line in (proc.stdout + "\n" + proc.stderr).splitlines()
+        if ("ld.lld" in line or "libssl" in line or "libcrypto" in line)
+    ]
+    lib_resolved = str(Path(lib_dir).resolve())
+    trace_joined = "\n".join(link_trace)
+    for expected_so in (f"{lib_resolved}/libssl.so", f"{lib_resolved}/libcrypto.so"):
+        if expected_so not in trace_joined:
+            raise SdkError(
+                "probe_link_trace",
+                expected_so,
+                f"Expected {expected_so} in ld.lld link trace",
+            )
     elf_info = cross_mod.verify_x86_64_elf(probe_bin)
     needed = set(elf_info.get("needed", []))
     if "libssl.so.3" not in needed or "libcrypto.so.3" not in needed:
@@ -717,6 +771,8 @@ def probe_sdk_link(
         "manifest_sha256": sdk_bundle["manifest_sha256"],
         "toolchain_fingerprint": cross_bundle["fingerprint"],
         "elf": elf_info,
+        "depfile_headers": depfile_headers,
+        "link_trace": link_trace,
     }
     (out_root / "openssl-probe-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return report
@@ -744,6 +800,7 @@ def _build_cli() -> argparse.ArgumentParser:
     p_prb.add_argument("--out", required=True, type=Path)
     p_prb.add_argument("--auto-lang-root", default=None, type=Path)
     p_prb.add_argument("--expected-generation", default=None)
+    p_prb.add_argument("--extra-include-dir", action="append", default=[], dest="extra_include_dirs")
 
     return parser
 
@@ -779,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.out,
                 auto_lang_root=args.auto_lang_root,
                 expected_generation=args.expected_generation,
+                extra_include_dirs=args.extra_include_dirs,
             )
             print(json.dumps(res, indent=2, sort_keys=True))
             return 0
