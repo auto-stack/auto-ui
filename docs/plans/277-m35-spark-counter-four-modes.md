@@ -56,7 +56,7 @@ Spark 在当前仓库根的同级 `.wt/ui-277/auto-ui` 建 `plan-277-dev`，按 
 
 1. S 在 §9 登记两仓提交、可执行来源、A/B 输入差异、原始预期和复验命令。W3a 在 Windows 原生入口核加号、按键、重置、双开和恢复，可按版本复用 UI-275 的同源证据，禁止以 Windows 窗口代签 Spark 或 Aunix。
 2. UI-277 若发现共享运行时缺陷，只修可复现的最小触面。先核 UI-275 已采用版本，再交接 Cargo 注册。改变公共启动器、窗口协议或包校验时，将同源 x86-64 包的重建入口交 W3b 集中核收件、装载及受影响的 Wayland、双实例与宿主失联实测，交 [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 按采用版本复验。不得把 ARM64 开发包送入发行安装目录。
-3. S 回填 Spark 结果、目标重建输入、未验项与 W3 交接。给 [OS-101](../../../auto-os/docs/plans/101-m35-linux-product-inventory.md) 交后端、模式、证据、实际依赖与重验触发条件。Counter 是平台样本，不能算第六款应用。
+3. S 回填 Spark 结果、目标重建输入、未验项与 W3 交接。给 [OS-101](../../../auto-os/docs/plans/archive/101-m35-linux-product-inventory.md) 交后端、模式、证据、实际依赖与重验触发条件。Counter 是平台样本，不能算第六款应用。
 
 ### 5.2 A → B → A 的业务判据
 

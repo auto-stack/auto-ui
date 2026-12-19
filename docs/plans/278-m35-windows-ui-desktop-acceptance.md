@@ -34,7 +34,7 @@ total_steps: 9
 |---|---|---|
 | [UI-275](archive/275-m35-spark-first-ui-components.md) | 同源 A/B/A、真实绘制、鼠标、键盘、焦点、主题、缩放 | 单个无头用例不能代替真实窗口 |
 | [UI-277](277-m35-spark-counter-four-modes.md) | Windows 原生受支持模式的双实例、关一留一和恢复，核共享 RQ 触面 | Spark 四格与 Aunix Wayland 不能代签 Windows |
-| [OS-101](../../../auto-os/docs/plans/101-m35-linux-product-inventory.md) | 独立读取 C01、manifest、子目录、Windows 实际入口与已采用版本，核首发范围及其余产品的受影响子集 | 盘点完成不代表应用能运行 |
+| [OS-101](../../../auto-os/docs/plans/archive/101-m35-linux-product-inventory.md) | 独立读取 C01、manifest、子目录、Windows 实际入口与已采用版本，核首发范围及其余产品的受影响子集 | 盘点完成不代表应用能运行 |
 | [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 与 X4 | 共享菜单、启动、版本、安装件、旧制备入口和失败保旧 | Nix 与预检归 OS-100，来宾实窗与 H4 归 OS-102，ARM64 包归 Spark |
 | 后续 S2e、S5b、共享工具等 | 依据实际 Windows 承诺和消费者新增具名动作，核服务、真实产品与数据恢复 | 不得因为只列出前四案就忽略新合入的用户可见改动 |
 
