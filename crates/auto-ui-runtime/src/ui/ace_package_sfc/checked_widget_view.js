@@ -992,6 +992,43 @@ function checkedInterpolate(text, model) {
   });
 }
 
+// Consume a declarative request once, after this pane and its children have
+// been patched. Retain the last applied request on the pane itself so that an
+// unrelated redraw does not undo a user's manual scroll. A new revision may
+// request the same key again, including after the content arrives late.
+function positionCheckedPane(el, controller, key, revision, axis) {
+  const applied = el.__a2xScrollRequest;
+  if (!controller || !key) {
+    delete el.__a2xScrollRequest;
+    return;
+  }
+  if (applied?.controller === controller && applied.key === key && applied.revision === revision) return;
+  delete el.__a2xScrollRequest;
+  // Keys are arbitrary text. As in PLAN-781, the last match in the nearest
+  // owning pane wins. Never scroll a more distant ancestor or a nested pane.
+  let target;
+  for (const candidate of el.querySelectorAll('[data-scroll-anchor]')) {
+    if (candidate.getAttribute('data-scroll-anchor') === key &&
+        candidate.closest('[data-scroll-pane]') === el) target = candidate;
+  }
+  if (!target || !target.getClientRects().length) return;
+  const pane = el.getBoundingClientRect();
+  const child = target.getBoundingClientRect();
+  const delta = (start, size, extent) => size > extent || start < 0 ? start
+    : Math.max(0, start + size - extent);
+  // Native scroll offsets are clamped by the browser. scrollIntoView would
+  // also move the page containing the pane.
+  if (axis !== 'x' && axis !== 'horizontal') {
+    if (!el.clientHeight) return;
+    el.scrollTop += delta(child.top - pane.top - el.clientTop, child.height, el.clientHeight);
+  }
+  if (axis === 'x' || axis === 'horizontal' || axis === 'both') {
+    if (!el.clientWidth) return;
+    el.scrollLeft += delta(child.left - pane.left - el.clientLeft, child.width, el.clientWidth);
+  }
+  el.__a2xScrollRequest = { controller, key, revision };
+}
+
 function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model, viewport = null) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
@@ -1053,13 +1090,38 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     ...(ring ? [ring] : []),
     ...(flagged('disabled') ? ['disabled:pointer-events-none disabled:opacity-50'] : []),
   ];
+  if (properties.has('scroll-anchor')) props['data-scroll-anchor'] = properties.get('scroll-anchor');
+  if (viewport !== null) Object.assign(props, viewport);
   if (tag === 'scroll-pane') {
-    // PLAN-216: the axis picks the overflow class, as in the template lane;
-    // the pane scrolls natively. Controller-driven positioning is not wired.
     const axis = properties.get('axis') ?? properties.get('direction') ?? 'y';
+    const controller = properties.get('controller');
+    const target = properties.get('anchor-target');
+    const revision = properties.get('anchor-revision');
     props.class.push(axis === 'x' || axis === 'horizontal' ? 'overflow-x-auto'
       : axis === 'both' ? 'overflow-auto' : 'overflow-y-auto');
-    props['data-scroll-pane'] = '';
+    props.key = path;
+    props['data-scroll-pane'] = '1';
+    if (controller) props['data-scroll-ctl'] = controller;
+    const position = ({ el }) => positionCheckedPane(el, controller, target, revision, axis);
+    props.onVnodeMounted = node => { position(node); viewport?.onVnodeMounted(node); };
+    props.onVnodeUpdated = node => { position(node); viewport?.onVnodeUpdated(node); };
+  }
+  if (tag === 'doc-surface') {
+    // The Web adapter owns the document. Its route Init may only publish the
+    // host after an awaited port call returns. Notify it at the DOM boundary,
+    // including teardown while the old element is still attached.
+    const url = properties.get('url') ?? '';
+    const notify = (el, name) => el.dispatchEvent(new CustomEvent(name, { bubbles: true, detail: { url } }));
+    props.key = JSON.stringify([path, url]);
+    props['data-auto-tag'] = 'doc-surface';
+    props.onVnodeMounted = node => {
+      viewport?.onVnodeMounted(node);
+      notify(node.el, 'auto-doc-surface-mounted');
+    };
+    props.onVnodeBeforeUnmount = node => {
+      notify(node.el, 'auto-doc-surface-unmounted');
+      viewport?.onVnodeBeforeUnmount(node);
+    };
   }
   if (flagged('disabled')) props.disabled = true;
   props.style = logicalBoxStyle(properties.get('coords'), props.class);
@@ -1075,7 +1137,6 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
   }
   for (const [property, callbacks] of listeners) props[property] = callbacks;
-  if (viewport !== null) Object.assign(props, viewport);
   const label = checkedInterpolate(properties.get('text'), model);
   if (label !== undefined && children.length === 0) children = [label];
   // 视图文本也可能以 child 字符串进入（tape 的 text cell），与 `text` 属性

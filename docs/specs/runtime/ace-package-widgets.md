@@ -335,6 +335,27 @@ path, name); the language owns the call and its checks.
   the Store moved. An owner whose widget definition changed, or a destroyed
   page, is never resumed.
 
+### Checked document hosts and pane anchors
+
+A checked `doc-surface` renders a `div` marked `data-auto-tag="doc-surface"`.
+Its application adapter owns the contents. A bubbling `auto-doc-surface-mounted`
+event announces the attached host. Before removal, `auto-doc-surface-unmounted`
+bubbles from that same host. Both are `CustomEvent` instances with the
+declared URL in `detail.url`. Changing the URL replaces the host. Redrawing
+the same site and URL keeps its DOM and sends no lifecycle events. An adapter
+called during an awaited transition can subscribe then return, since the new
+model and any conditional host become visible only after the handler finishes.
+
+Each checked `scroll-pane` marks its own DOM boundary with `data-scroll-pane="1"`.
+The controller appears as `data-scroll-ctl`. The last matching `scroll-anchor`
+in that pane, excluding inner panes, is the destination of `anchor-target`.
+After a mount or update the pane reveals the destination on its scrolling
+axis, moving only enough to bring it into view. An oversized child aligns
+at the start. A missing target can arrive on a later render. The pane applies
+each controller, target and `anchor-revision` combination once until any of
+the three changes. Redrawing leaves manual scrolling alone. Advancing the
+revision explicitly requests the same target again.
+
 ## Source normalizations before the checked compile (PLAN-115)
 
 AutoUI normalizes authored front sources before the checked compile. The AGE

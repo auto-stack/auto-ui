@@ -1,0 +1,7 @@
+widget App {
+    routes {
+        "/" -> use document
+        "/other" -> use other
+    }
+    view { col { outlet } }
+}

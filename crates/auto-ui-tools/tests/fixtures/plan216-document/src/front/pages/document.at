@@ -1,0 +1,43 @@
+use.web prepare from "src/front/surface.ts"
+widget Document {
+    msg { Init, Seek, More, Replace }
+    model {
+        var handle str = "chapter:1"
+        var destination str = "章:1]#"
+        var key_name str = "章:1]#"
+        var revision int = 0
+        var more bool = false
+        var location str = ""
+    }
+    view {
+        col {
+            row {
+                button (onclick: .Seek) { text "Seek" }
+                button (onclick: .More) { text "More" }
+                button (onclick: .Replace) { text "Replace" }
+            }
+            scroll-pane (controller: .handle, anchor-target: .destination, anchor-revision: .revision.to_string(), style: "h-24 w-64 border") {
+                col { style: "h-64" text "Before" }
+                if .more {
+                    col { scroll-anchor: .key_name, style: "h-8" text "Target" }
+                }
+                col { style: "h-64" text "After" }
+                scroll-pane (style: "h-16") {
+                    col { scroll-anchor: .key_name, style: "h-8" text "Nested" }
+                }
+            }
+            if .location != "" {
+                doc-surface (url: .location, height: 64) {
+                    id: "fixture-host"
+                    style: "h-16"
+                }
+            }
+        }
+    }
+    on {
+        .Init -> { .location = prepare("one").wait }
+        .Seek -> { .revision = .revision + 1 }
+        .More -> { .more = true }
+        .Replace -> { .location = prepare("two").wait }
+    }
+}
