@@ -29,7 +29,7 @@ touched_goals: []
 | Windows AMD64 | 在同一基面核 AutoPub G-01，区分原始 `.offset` 调用和 `drive_scroll` 滚轮绕行。核真实消费者、焦点和任务顺序 | 同一候选的原生组件、桌面宿主、AutoPub 消费场景。区分用了公开入口还是兼容绕行，保留真实 Windows 操作。不要在 Windows 跑 Linux 或 WSL 用例 |
 | Aunix AMD64 | 首次改变共享窗口更新、滚动分派、控制器注册或发行特性时预约 Wayland 窗口 | 上述触面任一变化即验纯 Wayland 的目标程序、用户滚动、程序定位、关闭与重开。仅改测试且无发行影响时说明不适用依据。X11、截图或 SSH 退出码不能代签 |
 
-与 [D5 开发安排](275-m35-spark-first-ui-components.md)共享配置和观察方法，独立取证。UI-271、UI-275 与本案真机窗口错峰。无需等待 ARM64 直接 AC 自举或整批应用发布。
+与 [D5 开发安排](archive/275-m35-spark-first-ui-components.md)共享配置和观察方法，独立取证。UI-271、UI-275 与本案真机窗口错峰。无需等待 ARM64 直接 AC 自举或整批应用发布。
 
 ## 1. 目标
 

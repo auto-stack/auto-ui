@@ -8,7 +8,7 @@
 
 [UI-167 · Rust 组件程序化滚动](167-rust-component-programmatic-scroll.md) r2 由 Spark 主办，Windows 核 AutoPub G-01，Aunix 在共享宿主受影响时验 Wayland。与 UI-275 分开取证，真窗错峰。
 
-[UI-275 · D5](275-m35-spark-first-ui-components.md) · [UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#spark-first-ui) · [D0～D7 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#d-route) · [跨机指南](../../../auto-lang/docs/guides/m35-spark-execution.md#d-work)。[Counter 操作与回签](../guides/counter-iteration.md)已在 Spark 验过独立窗 A/B/A 与变体 RQ。Windows 原生 175% 与 96 DPI 兼容模式、Aunix Wayland 独立窗均已通过，原生 100% 显示器由 W3 补验。UI-274 已由独立 AGE 实施树占用。
+[UI-275 · D5](archive/275-m35-spark-first-ui-components.md) · [UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#spark-first-ui) · [D0～D7 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#d-route) · [跨机指南](../../../auto-lang/docs/guides/m35-spark-execution.md#d-work)。已归档，见[交付报告](../reports/plan-275.md)。[Counter 操作与回签](../guides/counter-iteration.md)已在 Spark 验过独立窗 A/B/A 与变体 RQ。Windows 原生 175% 与 96 DPI 兼容模式、Aunix Wayland 独立窗均已通过，原生 100% 显示器由 W3 补验。UI-274 已由独立 AGE 实施树占用。
 
 ### Spark 交叉构建 x86-64 Aunix 候选
 

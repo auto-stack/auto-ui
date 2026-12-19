@@ -108,7 +108,7 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 
 ## 8. Spark First · 普通 UI 研发（2026-12-19）
 
-按 [Design 83](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#spark-first) 和 [D5 · UI-275](../../plans/275-m35-spark-first-ui-components.md) 分派。新组件、业务状态、绑定、DSL、主题和布局默认在 Spark 原生开发。UI-263 管开发与发行特性，UI-272 管受检 AV 两种窗口和 RQHost，UI-271 管 A2R 开发包，UI-265/266 管 x86 包。D5 用它们验证一次真实应用修改，输出可复用的开发与回退步骤，不重复建设宿主。
+按 [Design 83](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#spark-first) 和 [D5 · UI-275](../../plans/archive/275-m35-spark-first-ui-components.md) 分派。新组件、业务状态、绑定、DSL、主题和布局默认在 Spark 原生开发。UI-263 管开发与发行特性，UI-272 管受检 AV 两种窗口和 RQHost，UI-271 管 A2R 开发包，UI-265/266 管 x86 包。D5 用它们验证一次真实应用修改，输出可复用的开发与回退步骤，不重复建设宿主。
 
 | 变化 | Spark 开发反馈 | 对端最早验收点 |
 |---|---|---|
