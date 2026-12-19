@@ -2,11 +2,15 @@
 
 ## 并行 M3.5（Spark 原生开发）
 
-[UI-263 · X11 开发与 Wayland 发行配置](263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。Spark 已完成 T-01、T-02，正在 T-03，真实点击与 Aunix 纯 Wayland 待验。B06 的原 Aunix 验收不变。
+[UI-263 · X11 开发与 Wayland 发行配置](263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。Spark 已核 T-01、T-02、T-04，T-03 真实点击和 T-05 的 Aunix 纯 Wayland 等仍待验。B06 的原 Aunix 验收不变。
+
+### D 路线 · 普通 UI 默认在 Spark 开发
+
+[UI-275 · D5](275-m35-spark-first-ui-components.md) · [UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#spark-first-ui) · [D0～D7 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#d-route) · [跨机指南](../../../auto-lang/docs/guides/m35-spark-execution.md#d-work)。先验业务、主题和组件，接 UI-263、UI-272、UI-271 复用真窗口与开发包，Windows 按触面同步验证，Aunix 核发行目标。UI-274 已由独立 AGE 实施树占用。
 
 ### Spark 交叉构建 x86-64 Aunix 候选
 
-[设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross) · [17 案按机器分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#dispatch) · [X0～X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross) · [构建指南](../../../auto-lang/docs/guides/m35-spark-execution.md#cross) · [Spark 自主验证 C](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel) · [正式三机交付](../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)。和 UI-263 同期启动。语言仓 [X0 · 1389](../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) 负责 Aunix 拉取和 Windows 备用中转。
+[设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross) · [23 案按机器分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#dispatch) · [X0～X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross) · [构建指南](../../../auto-lang/docs/guides/m35-spark-execution.md#cross) · [Spark 自主验证 C](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel) · [正式三机交付](../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)。和 UI-263 同期启动。语言仓 [X0 · 1389](../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) 负责 Aunix 拉取和 Windows 备用中转。
 
 | 计划 | 实施范围 | 开始与交接 |
 |---|---|---|
