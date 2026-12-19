@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-277
-status: execution_done
+status: reviewed
 feature_name: M3.5 S2d · Spark Counter 双后端双窗口、实例隔离与失联恢复
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 7
+current_step: 8
 total_steps: 9
 ---
 
@@ -139,7 +139,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 - [x] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
 - [x] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
 - [x] T-07 · work · S 接 T-05、06，补本机拒绝测试与目标重建说明，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
-- [ ] T-08 · review · 独立审查 T-01～07、V-01～05、AC-01～04 与三条 SD。对照实际提交、日志和窗口，缺项回退。AC-05。
+- [x] T-08 · review · 独立审查 T-01～07、V-01～05、AC-01～04 与三条 SD。对照实际提交、日志和窗口，缺项回退。AC-05。
 - [ ] T-09 · merge · 接 T-08 通过，复核最终并集，按本仓归档路径沉淀规范和路线，核登记与守卫后清理。AC-06。
 
 ## 9. 复审记录
@@ -318,6 +318,10 @@ UI 运行 `cargo test --offline --locked -j5 --no-run --message-format=json`，�
 | `MatrixTests.test_zero_exit_without_host_lost` | 0.000942 |
 
 **交接冻结。** 上述 W3a UI-277-win-r01、W3b UI-277-aunix-r01 及 S2e、S5a/OS-101 接收清单改用 `7f98f066fe8d8c49b43f24ef1df598e63bc5856a`，运行来源仍为 T-01/02。W3a 的 UI-278 记录 a377e32f 已独立核相同 A/B 输入，尚需 Windows 支持的原生入口与桌面测试，非 Linux 不传 --av-window。W3b OS-102 V-04 按采用版领取。当前无公共接口增量，无需在本案等待或代签任何目标机。仅提交工具、测试和可复用指南，建议三条 SD 作为既有合同实证注明范围。下步 T-08 独立核 §7、真实重放与 SD。
+
+### 2026-12-20 · stage: review · r4 · final pass · T-08
+
+[独立复审](../reviews/plan-277.md) 核定 handoff `4cba8a60`、reviewed_commit `7f98f066fe8d8c49b43f24ef1df598e63bc5856a`。AC-01～05、V-01～05 通过。原会话实机 r1 重放 A2R B 独立窗 11.807s、r2 AV 双客户失联重开 26.313s。复验检查器 3.531s。独立上下文复核原始证据与正反例共 6.282262s，另核错 B、仅 trace、正确 B 分别 0.253/0.802/0.207s。工作和重放共 163 张图、100 个 PID，独立比对通过。SD-01～03 限既有规范实测判据。复审时三棵只读依赖树已不在，提交、锁与产物身份已复核。AC-06 交合入收尾。
 
 ## 10. 待澄清事项
 
