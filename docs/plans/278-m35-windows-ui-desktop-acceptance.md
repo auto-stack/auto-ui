@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-278
-status: drafting
+status: executing
 feature_name: M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windows 验收
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools, auto-os]
-current_step: 0
+current_step: 1
 total_steps: 9
 ---
 
@@ -126,7 +126,7 @@ python -B scripts/verify-app-links.py --root "$PWD" --metadata-only
 
 ## 8. 执行步骤
 
-- [ ] T-01 · work · 核来源与早验请求、W4 版本和 UI 依赖。先核既有回执与缺项，预约桌面及 DPI 环境。V-01，AC-01。
+- [x] T-01 · work · 核来源与早验请求、W4 版本和 UI 依赖。先核既有回执与缺项，预约桌面及 DPI 环境。V-01，AC-01。已向 W4 提报 W3a-278-r01，实机时段待落实，见 §9。
 - [ ] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。
 - [ ] T-03 · work · 接 T-02，在独占窗口依次实跑 A/B/A，核按键、主题、DPI 和焦点。V-02、03，AC-01、02。
 - [ ] T-04 · work · 接 T-03，核双实例和受影响宿主恢复，记录首次异常和重开。V-04，AC-02。
@@ -145,6 +145,53 @@ python -B scripts/verify-app-links.py --root "$PWD" --metadata-only
 2026-12-19 · stage: new · PLAN-278 r2 · 用户批准按操作环境拆分 W3。W3a 只签 Windows 原生，W3b 独立签来宾。 此处只调整交付与验收范围，未新增实测结论。
 
 2026-12-19 · stage: new · PLAN-278 r3 · outcome: pass · next: work / T-01。按用户批准的 M3.5 路线 r16 修订。本期 Windows 迁移案内分工负责 Windows 原生界面、产品安装和恢复。 保留原状态、已验范围与历史记录。此处只评审计划，不计产品实测。
+
+### 2026-12-19 · stage: work · r3 · W3a-278-r01 · 执行中
+
+Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 OS 元数据门失败。向 W4 提报两个独占时段，分别需要原生 168 DPI（175%）和原生 96 DPI（100%）。尚未确认桌面可用时间。先完成无头验证，再按 T-03、04、06 串行操作。本轮没有构建或运行产品、占用桌面、调整 DPI 或启动 Linux/WSL。AC-01～04 均待验。
+
+**W4 预查版本**　主检出仅记本案，专树 `D:/autostack/.wt/ui-278/auto-ui`，`plan-278-dev` 基面与 HEAD 均为 `e5df9779214831673e3acb0bbc6b298e5e7b645f`，开工、核查后均干净。主检出的 Cargo.lock 有其他工作，未取用。组内新建以下三个只读 detached 依赖，无目录链接。材料登记在 `D:/autostack/plan-artifacts/plan-278/auto-ui/r01/`，含 `samples/` 与 `sources.json`，归本案合入时清理。当前仅作早验，T-07 按 W4 最终版本逐项复核。
+
+| 仓 | 采用提交 | 与 UI-275-win-r01 的差异 |
+|---|---|---|
+| auto-ui | `e5df9779` | 从 `eda3559a` 起非文档差异仅 runtime 的 lib.rs、linux_package.rs 与 tools 的 a2r_linux_pkg.rs、plan251_a2r_linux_package.rs。Counter、主题、制备脚本和 plan275 用例未改。 |
+| auto-lang | `9b8f5026f500e4327281b604b7217e746f0b25af` | 从 `2a482ac0` 起 A2R、AV foreign_exec 及 Native 均有变动，需重建。 |
+| auto-down | `48cd962fbd4ada8bdc9411ceaf1e5cdd125aace9` | 同版 |
+| auto-web | `10db13179af1f1cf35ba9f5ca7d05bd9e37082f0` | 同版 |
+| auto-man | `664b9adc64e0fd4661a1d76222cf9c3a53658d07` | 只读。从 `80527ac4` 起安装服务、Nix 适配与测试共 5 文件变化。 |
+| auto-os | `5b82222d965a369ebbf27f53a517cd2f1ded22dc` | 只读，取提交中的登记与 pin，OS-100、101 r4 尚在 drafting。 |
+
+**依赖检查**　Windows MSVC x86_64，20 逻辑处理器，Rust/Cargo 1.98.0，PowerShell 7.7.0，Python 3.14.2。UI、Lang、Man 锁 SHA-256 分别与 [UI-275 §9](archive/275-m35-spark-first-ui-components.md) 的 `af65e4d8…`、`f5eecabe…`、`4bc373ca…` 一致，Web 锁 `3d7dcd882a7467ae658b6a0ff29da7d3f34382c1c3e8d06b2523099da9272bd5`。§6 两条 Cargo 只读命令均加 `--offline`。metadata 首次 0.082s，tree 首次 sccache 探测 rustc 遇沙箱 10013，rc 101，未单计。原命令获准重放 0.052s / 4.270s，均 rc 0。12 包，runtime v0.2.0 缺省 ui-iced，ace-bridge 解析至上述三棵同组树，无 linux-x11。静态可见 p022_stack_click_tests 5 项、plan275_component_iteration 1 项，当前实跑 0。
+
+**V-01 历史证据复算**　`git log -1 --format="%H %P" 52902e76` 核回签 `52902e765fa3b340a16369d4eaa67142e7b54567` 的直接父提交为 `eda3559ac4ec6426122796f54602c1a2eac90b21`。只读原 `plan-275/auto-ui/win-r01`，按原 §9 顺序重算 144 文件的相对路径和原始 SHA-256 拼接摘要 `ba4d49a7fa9894deb41926f811ca832955fa2e2563536330e1acf9c8cb08c3a3`。独立对照 run.entry、watch.jsonl、run.json 与帧文件，15 个不同 PID、69 帧、54 次分派均与原表一致。逐项核源路径、工具摘要、焦点、DPI、背景记录、动作、计数、标签历史、退出 0 和无残留。原生 168 DPI 为 6 个序列及重开窗口加 3 个 Home 窗，进程兼容 96 DPI 为 6 窗，系统均为 168 DPI。仅承认原提交原范围，未把兼容轮计为原生 100%，也未折算成同版双开。
+
+**V-01 新输入与反控**　在 UI 专树运行 `python -B scripts/stage_counter_iteration.py --revision <提交> --out <本轮新目录>`。传旧提交 `eda3559a…` 于写出前拒绝（rc 1，0.079s），传 `e5df9779…` 成功（rc 0，0.259s）。新清单 SHA-256 `816516ecca4689dfa9f85066c12540706b85014fe3e840879183feb8e34137d0`，旧清单 `d2f3dd6a…`。两版各 3×7 文件逐字节对 Git 原件重算。A 和恢复 A 入口 `02a29bf0…`，B `fd9f837e…`，仅内联加号改为加 2。原件顶替 B、改错 .Inc 的副本与 B 摘要均不等。新旧输入及历史回执复算共 1.688s，含输入 1.356s、二进制 0.193s、观察 0.139s。
+
+[UI-277 §5.2](277-m35-spark-counter-four-modes.md) r4 规定同一变体，尚无交付提交。其 Home、Reset 连续序列、双实例和宿主失联仍需单验。Windows 独立 AV 用 [操作表 §4](../guides/counter-iteration.md)，tools 的 `parse_av_window_option` 在非 Linux 拒绝 `--av-window`。Windows 桌面走 OS `host/desktop/src/main.rs` 的 `--ace-launch` 和 ace_host，缺省共享 RQ，显式 `--native-windows` 另验。安装与错误候选按 [LD-10/11](../../../auto-os/docs/specs/shell/desktop-app-launch.md) 核候选摘要、槽位、端点及重开代际。
+
+### T-05 · V-05 独立清单与差异（待 OS-101 复核）
+
+以 OS 上述提交的 `git ls-tree -r`、`git cat-file blob` 及 [C01 §3](../../../auto-os/docs/specs/release/m3-release-app-scope.md) 独立按 ID、路径、kind、launch、status 校核。Git 原字节 SHA-256 为 apps.manifest `9c4e0f8eb7805bc6c5863edca6b7ca0c786a873a06db06ef4b1c597ee07b8be8`，.gitmodules `5e8e1cb6ee754fb3dd56af07d3d8be5b3167d688dfcef19d85f7f7482e9a9a1a`，C01 `d724133a4c97392eda27b3adac83b50ea629d2ea8dd38b7c8a7dfd93483f41ac`。
+
+- 29 个 active 入口，27 个 repo/ace，1 个 repo/native（auto-scape），1 个 local/ace（039-syslog，树 `9030a88d`）。25 个 gitlink 与 .gitmodules 路径集合一致。外部 auto-musk、jade-garden、jade-edit 分别取 `c26a47ca17`、`48cd962fbd`、`52fc8fdee6`。两条 Jade 入口保留，合为 AutoJade，合计 28 产品。首发 5，C08～10 候选池 6 入口 / 5 产品，其余 18 入口 / 18 产品。C01 §1 的“19 个产品 / 20 条目”与其 §3.3 重列 jade-garden 的行数口径均不能直接相加。Counter 单列。
+- 依 `app_registry.rs` 的 `expand_apps_container`、`host_extra_roots` 核相邻清单映射、直接子目录、按 ID 补充 repo 和去重。逐项核大小写、最近 gitlink、嵌套工程、`pac.at` 与 `src/front/app.at`。25 个 pin 均能读取两份原件，9 个从组合库读出，16 个补查兄弟 clone 的指定 pin。其余 4 个入口也均有原件。未切换、初始化或改写任何应用检出。
+- 内存副本将 Notes 同数换为 counter、删 jade-edit、改指旧 `../auto-ui/examples/ui/015-notes`、把 Term 指向仓根，4 项均被原始键或路径核对拒绝，未改原件。清单及反控 0.142s。逐仓来源核对 5.121s，按 ID 排序的 `sources.json` SHA-256 `b56bf810435c08a25ba7511f6a51964305f7ac4142f24aaddc8a593c39661128`。二次按原始 blob 比对两份入口文件 1.703s。各步未另计启动和清理。
+
+| 首发 ID 与工程 | OS pin / 组合 HEAD / 独立 HEAD | Windows 复验范围 |
+|---|---|---|
+| 015-notes · auto-notes | `78d2b4a77a / 938760ee7b / 70cc02828c` | Rust 后端、notes-service、Todo 依赖，中文保存、写失败保旧与重开 |
+| 027-file-manager · auto-explorer | `47d26b49eb / 62152dea56 / 885fdfc799` | managed、auto-get、Unicode 路径、权限与恢复 |
+| auto-term · auto-term/app | 三者 `a6a554bbc1` | desktop_api av、ConPTY 与进程回收 |
+| 028-launcher · auto-launcher | `7d20c1e886 / 92ff75c332 / 7d20c1e886` | 组合前端已异，须取 pin，核 launcher.exe、真实发现与失效入口 |
+| os-config · auto-os-config/auto | `1afc7198ae / 1afc7198ae / e19d25fe51` | auto-os-config-back、autoos、隔离设置读写和回退 |
+
+组合 HEAD 偏离 pin 共 16 项。除上表 3 项外为 014、016、017、018、020、023、024、025、026、029、031、auto-get、auto-scape。独立 HEAD 偏离共 8 项。除上表 3 项外为 016、018、024、auto-get、auto-scape。组合 014、017、024、028、029、031 的前端和 020 的 pac 与 pin 有异，独立 024 两文件都有异。两文件相同不能证明整个应用等价。其余 24 个入口按共享 ACE 消费和原生 auto-scape 分开复核，保留 auto-musk、jade-garden、013-todo、015-notes、auto-get 的 daemon 依赖。应用执行、安装及恢复全待验。
+
+**W3a-278-F01 · OS-101 责任面**　OS 清单、模块表、导入记录和校验器与已采用提交核对一致。运行 `python -B scripts/verify-app-links.py --root <OS> --metadata-only` 首次即在第 25 行拒绝 auto-get 的 SSH 地址（仅接受 HTTPS），单独重放 rc 1，0.510s。独立读取 25 个 URL 仅此项不符。另核 `docs/reports/v0.6-app-import.json`，21 个原导入 pin 均已变化，原 existingSubmodules 中 Term 和 OS Config 也已换版，auto-kanban 已退役。保留首红，未改登记或脚本。待 OS-101 区分原导入版本与当前采用，核准 URL 及修订后的元数据检查，再由 W3a 复验并对照正式清单。T-05 未关闭。
+
+**X4 来源**　仅取 [Notes UI-276](archive/276-m35-spark-notes-a2r-package-and-os-launch.md)。归档内 `900de348` 与 `c1eb2d36` 在此仓无法解析。当前祖先包含实现 `550a70ed`（7 文件，+478/−21）、合并 `dc165c73`、归档 `89b8491e` 和整合 `02095771`。后续以实际代码与 Notes pin 核对应关系，不凭统计量宣称旧提交等价。等待 OS-100 的 Windows 接手项和 W4 冻结版再核安装路径。下一步为 T-02 既有 5+1 无头用例及工具重建。
+
+本轮文档核验用 Python 逐项检查 11 节、9 个任务与计数、22 处本地链接及锚点文本，并运行 `git diff --check`，0.054s，rc 0。无新增产品用例。
 
 ## 10. 待澄清事项
 
