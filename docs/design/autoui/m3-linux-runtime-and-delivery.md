@@ -124,8 +124,8 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 ### 8.1 本地窗口和来宾的证据范围
 
 - [UI-279 · L1](../../plans/archive/279-m35-spark-nested-weston.md) 已在 Spark 解锁的 X11 会话验证[嵌套 Weston](../../guides/spark-weston.md)。仅合成器使用上层 X11，客户端移除 DISPLAY，连接本轮 Wayland socket。AV 独立窗和 RQHost 已核表面、协议输入、业务、错误连接和恢复。只签 Pixman + tiny-skia 软件路径。
-- [OS-103 · L2](../../../../auto-os/docs/plans/103-m35-aunix-arm64-kvm-feasibility.md) 单独验证 ARM64 来宾、COSMIC 与应用。虚拟显卡、软件渲染及硬件加速分别记录。宿主的 Weston 与来宾自己的 Wayland 会话互相独立。
-- L2 另行实测。UI-277 的 X11 四格不因 L1 重跑。冻结时由 Spark 按完整目标清单制备，Mx-A 在 Windows VMware 的 x64 来宾集中核 ELF、加载、输入、安装和恢复。
+- [OS-103 · L2](../../../../auto-os/docs/plans/archive/103-m35-aunix-arm64-kvm-feasibility.md) 已在 Spark 验证 ARM64 KVM 来宾的 COSMIC 原生 Wayland。原 Counter 需要进程级补充 Wayland 和 libxkbcommon 库路径，实测 llvmpipe 软件渲染。见[复现指南](../../../../auto-os/docs/guides/aunix-arm64-kvm.md)。
+- L2 只覆盖单应用诊断，未验硬件加速。UI-277 的 X11 四格不因 L1 重跑。冻结时由 Spark 按完整目标清单制备，Mx-A 在 Windows VMware 的 x64 来宾集中核 ELF、加载、输入、安装和恢复。
 
 首个试点固定 [002-counter](../../../examples/ui/002-counter/src/front/app.at) 的主题、明暗、计数和重置。对照同一变体的真实输入、业务值、可见标签、主题选择与重新布局；不同字体和 DPI 不要求整窗像素相同。无头结果、Rust 示例、单次开窗和截图都不能独立证明业务进入受检 Auto。没有桌面时保留待验项，C 开发通道可传包和回收结果，GUI 必须绑定已授权的真实会话。按组件记录最后可用命令和版本，回退只影响未通过的路径。
 
