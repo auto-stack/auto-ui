@@ -38,6 +38,8 @@ python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.p
 3. 逐次读 X11 的窗口 ID、_NET_WM_PID、可见性和输入焦点。动作发往一个实例。状态稳定后逐窗截取客户区并目读标签。主观察每格按 A、B、restored 取初值、+、↑、↓、Home、+、Reset，应为 0121010、0232020、0121010。
 4. 另取原件做四组双开。甲乙从 (0,0) 依次到 (1,0)、(1,-1)、(0,-1)。关闭甲后先读乙 -1，再点乙减到 -2，重开甲记作 c，核乙 -2、c 为 0。两种 RQ 各另做一组失联。先同名缺宿主拒绝，再开宿主，双开到 (1,-1)。只向本案第一代宿主发 SIGTERM，逐个核 HostLost、退出时间、无残留、监听消失。新 PID 同名再开，c 从 0 点到 1，末窗正常关闭。
 
+**退出判读**　首个窗口关闭时同代宿主继续服务，先关闭的客户端应为 `exit=Closed`。关闭末窗时，宿主会记录 `[rqhost] 末窗关闭——daemon 退出` 并返回 0，此时客户端也可能因 EOF 报 `exit=HostLost`。强制失联要同时看到本案宿主被 SIGTERM 终止、无末窗关闭记录、两个客户端均报 HostLost、旧监听消失和新宿主成功接管。新一代可以重新分配 `-app-1`，连接身份须同时核宿主 PID、代次和本代采纳顺序。
+
 ## 回执格式
 
 保留原始命令、进程链、日志、各次失败和复测。将本次采纳的记录放在同一份 JSON。顶层 `prepared` 取自启动前的 prepared.json，`runs` 是场景数组。见 [单测 fixture](../../scripts/tests/test_spark_counter_matrix.py) 的字段示例，合成输入仅供单测。所有 PID、XID、时间均用数值。命令用字符串数组，路径用绝对路径。

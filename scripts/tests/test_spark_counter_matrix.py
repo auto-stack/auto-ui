@@ -62,7 +62,9 @@ def fixture():
                         host["log"] += f"[rqhost] adopt App -> {pipe}\n"
                         client.update(generation=gen, connection=pipe, owner=host["pid"],
                                       disconnect_ms=12,
-                                      log="exit=HostLost" if host["rc"] else "exit=Closed")
+                                      log="[autodesk-client] exit=HostLost revision=4")
+                        if kind == "pair" and key != "c":
+                            client["log"] = "[autodesk-client] exit=Closed revision=4"
                     if backend == "av":
                         exe = str(TOOLS / "auto-ui-tool")
                         app = ROOT / "samples" / name / "examples/ui/002-counter"
@@ -82,6 +84,8 @@ def fixture():
                                             "--package-target", "spark-arm64-dev", "--pkg",
                                             str(pkg), "--release", str(pkg) + ".release.json",
                                             "--render-mode", mode])
+                if hosts:
+                    hosts[-1]["log"] += "[rqhost] 末窗关闭——daemon 退出\n"
                 if kind == "loss":
                     run["absent"]["argv"] = clients["a"]["argv"].copy()
                 for t, (action, target, states) in enumerate(matrix.sequence(kind, name), 1):
@@ -188,8 +192,24 @@ class MatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate connection"):
             self.check()
 
+    def test_eof_without_last_window_close(self):
+        host = self.rq["hosts"][0]
+        host["log"] = host["log"].split("末窗关闭")[0]
+        with self.assertRaisesRegex(ValueError, "last-window"):
+            self.check()
+
+    def test_last_window_close_is_not_forced_loss(self):
+        self.loss["hosts"][0]["log"] += "[rqhost] 末窗关闭——daemon 退出"
+        with self.assertRaisesRegex(ValueError, "last-window"):
+            self.check()
+
+    def test_first_window_cannot_claim_last_window_eof(self):
+        self.rq["clients"]["a"]["log"] = "[autodesk-client] exit=HostLost revision=1"
+        with self.assertRaisesRegex(ValueError, "early client EOF"):
+            self.check()
+
     def test_zero_exit_without_host_lost(self):
-        self.loss["clients"]["b"]["log"] = "exit=Closed"
+        self.loss["clients"]["b"]["log"] = "[autodesk-client] exit=Closed revision=2"
         with self.assertRaisesRegex(ValueError, "HostLost"):
             self.check()
 

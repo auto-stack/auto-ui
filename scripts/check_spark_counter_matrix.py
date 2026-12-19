@@ -192,6 +192,10 @@ def check_host(host, endpoint, generation, tool, lost):
            argv=[str(tool), "rqhost", "--pipe", endpoint],
            rc=-15 if lost else 0, listener_gone=True)
     require("[rqhost] first frame" in host["log"], "missing RQ first frame")
+    # Closing the last window also produces EOF. Bind the distinction to
+    # the daemon's shutdown path, never to the client's rc=0 alone.
+    last_window = "[rqhost] 末窗关闭——daemon 退出" in host["log"]
+    require(last_window != lost, "wrong RQ last-window shutdown")
 
 
 def check_client(client, root, prepared, name, backend, mode, endpoint, host, lost):
@@ -225,7 +229,9 @@ def check_client(client, root, prepared, name, backend, mode, endpoint, host, lo
         require(re.fullmatch(re.escape(endpoint) + r"-app-\d+", connection),
                 "wrong RQ endpoint")
         fields(client, generation=host["generation"])
-        require(("exit=HostLost" in client["log"]) == lost, "wrong HostLost outcome")
+        exits = re.findall(r"\[autodesk-client\] exit=(\w+)\b", client["log"])
+        require(exits == ["HostLost"] or (not lost and exits == ["Closed"]),
+                "expected RQ HostLost on disconnect or a normal close")
         if lost:
             elapsed = client["disconnect_ms"]
             require(type(elapsed) in (int, float) and 0 <= elapsed < float("inf"),
@@ -295,6 +301,12 @@ def check_matrix(runs, root, prepared, image):
             assigned = [clients[k]["connection"] for k in sorted(clients)
                         if clients[k]["generation"] == host["generation"]]
             require(adopted == assigned, "wrong RQ adoption order")
+            if kind == "pair":
+                # a closes while b is still responsive. Only the last window
+                # may see EOF under a normally exiting daemon.
+                require("exit=Closed" in clients["a"]["log"], "early client EOF")
+                require(sum("exit=HostLost" in c["log"] for c in clients.values()) <= 1,
+                        "multiple EOFs without forced loss")
         if kind != "main":
             require(clients["a"]["window"] != clients["b"]["window"], "shared XID")
             if kind == "pair":
