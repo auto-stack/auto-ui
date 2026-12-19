@@ -11,7 +11,7 @@
 | [Heatmap](chart-heatmap-reference-v1.png) | 由数值决定的配色、读回与缺失格纹理。颜色区间和边界按真实数据验证。 |
 | [MapChart](chart-map-chart-reference-v1.png) | 区块选中与列表双向反馈、图例和缺失纹理。地理轮廓、色阶样本和数值为示意。 |
 
-顺序见 [组件库扩展路线](../component-library-extension-strategy.md#36-图表扩展顺序)。散点首版详见 [PLAN-147](../../../plans/147-scatter-chart-and-autocharts.md#界面参考)。后续图种各在正式立项时引用自己的图。
+实施顺序见 [组件库扩展路线](../component-library-extension-strategy.md#36-图表扩展顺序)。散点见 [147 归档](../../../plans/archived/147-scatter-chart-and-autocharts.md#界面参考)，其余图稿直接对应 [148 直方图](../../../plans/archived/148-histogram-and-autocharts.md#界面参考)、[149 Sparkline](../../../plans/archived/149-sparkline-and-automonitor.md#界面参考)、[150 柱线组合图](../../../plans/archived/150-combo-chart-and-autocharts.md)、[151 热力图](../../../plans/archived/151-heatmap-and-color-scale.md)和 [152 MapChart](../../../plans/archived/152-map-chart-and-autocharts.md#界面参考)。
 
 ## ImageGen 提示词
 

@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本 r16，2026-12-09。主责 auto-ui。127–130、137–140、147–152 均已交付并归档。接续顺序与实测收据见 §3.6 及变更记录。平台补验按归档和债务记录跟踪。
+> 版本 r19，2026-12-13。主责 auto-ui。127–130、137–140、147–152 均已交付并归档。图表交付记录见 §3.6，后续由 [Charting 独立路线](charting-roadmap.md)接续，深入设计与实现从 v0.7 开始。平台补验按归档和债务记录跟踪。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -52,7 +52,7 @@
 | CL-22 | 专业储备 TransformGizmo | AGE相机/命中与后续变换编辑 | 移动/旋转/缩放手柄、轴约束/吸附；等2D/3D对象操控应用再设计 | 仅候选，未立计划 |
 | CL-23 | 专业储备 Timeline / TrackEditor | 现有媒体进度/未来动画模型 | 播放头/轨道/片段/关键帧；等动画/视频剪辑应用明确时间基准后设计 | 仅候选，未立计划 |
 | CL-24 | 专业储备 CurveEditor | 后续图形绘制/数值输入 | 控制点/切线/插值；动画缓动和图像色调曲线可能需不同领域适配 | 仅候选，未立计划 |
-| CL-25 | 专业储备 NodeGraphEditor | 后续通用图形交互和应用图模型 | 节点/端口/连线/分组；等材质/流程/脚本应用明确类型/连线规则后设计 | 仅候选，未立计划 |
+| CL-25 | 专业储备 NodeGraphEditor | AutoUI Flow 专题与应用图模型 | [Flow 设计](flow-design.md)记录工作流、AI 视频生成和节点式管线需求。节点、端口、连线和分组可复用，类型与连线规则由应用提供 | [v0.7 再讨论实现](flow-roadmap.md)，未立项 |
 | CL-26 | 专业储备 CanvasViewport / SceneViewport | 已有Canvas/AGE混合区域；图片部分先由CL-09收拢 | 通用绘图/场景视口、坐标/选择覆盖层；等图像创作或游戏/CAD应用再设计，不重复图片查看器 | 仅候选，未立计划 |
 | CL-27 | CollectionView / Thumbnail | 091 的资源卡片和列表、027 的明细与网格、现有缩略图渲染 | 共用网格、列表、缩略图、焦点与条目动作。AssetBrowser 和 FileManager 均已迁移 | [PLAN-109（归档）](../../plans/archived/109-collection-view-and-thumbnail.md)，已交付 r2，`a6b16627` |
 | CL-28 | SearchField / FilterBar | 027 即时搜索、AssetBrowser 显式搜索和类型过滤 | 共用搜索、清空、筛选条件与结果状态，保留两个应用原查询语义 | [PLAN-129](../../plans/archived/129-search-field-and-filter-bar.md)，已交付 `3cdc168c`，8/8 |
@@ -139,7 +139,9 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 
 ### 3.6 图表扩展顺序
 
-正式包现有折线、面积、分组/堆叠柱状、环形和散点图。147 已在 AutoCharts 正常产品入口交付双列映射、保存重开和 SVG。新图种沿 139 的容器、十进制通道、图例、提示、空态和主题，复用 147 的 Windows/Linux 四轨与 Vue 双驱动配方。MapChart 组合 MapView 和图表包能力。各计划用独立数值校验和实机收据验收。[图表参考图与生成提示](assets/chart-extension-reference-prompts.md)
+**Charting 与数据可视化从 v0.7 开始深入设计与实现。** CL-31 的图表组件与 CL-32 的统计地图能力由[专题路线图](charting-roadmap.md)接续。公共绘图、交互与应用分工见[设计方向](charting-design.md)。MapView 的通用地图能力仍见 §3.7。
+
+下表保留已归档批次的历史顺序。正式包已交付折线、面积、分组与堆叠柱状、环形、散点、直方、迷你趋势、柱线组合和热力图共九个组件。独立的 MapChart 组合 MapView 与共享色阶。[图表参考图与生成提示](assets/chart-extension-reference-prompts.md) · [现状对标与抽测](charting-assessment.md)
 
 | 顺序 | 图种或能力 | 数据、复用和启动条件 | 状态与参考图 |
 | --- | --- | --- | --- |
@@ -150,8 +152,6 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 | 2 | ComboChart 柱线组合图 | 148 合入后接续 AutoCharts 的映射/工程写面，首版单类别轴和同单位 Y 轴 | [PLAN-150](../../plans/archived/150-combo-chart-and-autocharts.md)（已归档 `chart_widgets` 0.5.0） · [参考图](assets/chart-combo-reference-v1.png) |
 | 3 | Heatmap 热力图 | 实际测试收据生成二维耗时矩阵；交付共享色阶。只依赖 139，公共文件协调后可提前做 | [PLAN-151](../../plans/archived/151-heatmap-and-color-scale.md)（已归档 `chart_widgets` 0.6.0） · [参考图](assets/chart-heatmap-reference-v1.png) |
 | 4 | MapChart 地理统计地图 | 139/140/150/151 已交，组合 `map-view` 0.2.0 + `color_scale` 接入离线 GeoJSON/CSV 区域指标 | [PLAN-152](../../plans/archived/152-map-chart-and-autocharts.md)（已归档 `map-view` 0.2.0 / `map-chart` 0.1.0） · [参考图](assets/chart-map-chart-reference-v1.png) |
-
-饼图和水平条形图分别沿环形和柱状几何做变体。箱线、K 线和桑基继续按消费者需求排序。
 
 能力分层和图种参考见 [shadcn/ui Chart](https://ui.shadcn.com/docs/components/base/chart)、[Chart.js Mixed Charts](https://www.chartjs.org/docs/latest/charts/mixed.html) 和 [Apache ECharts 能力图](https://echarts.apache.org/en/cheat-sheet.html)。
 
@@ -193,7 +193,7 @@ macOS 采用相同组件和 API 方向，但当前没有本路线的真实窗口
 
 | ID | 内容 | 关闭依据及 owner |
 |---|---|---|
-| Q-01 | Reader009首报，084双实例复现并归因公共渲染器文本shaping/布局（input/text）；精确修复未交付 | [DEBT-006](../../plans/debts.md#debt-006-native-渲染器文字字形丢失strategy-q-01plan-084-复现)持修复依赖和现有证据；各Plan T-01检查影响，真实截图关闭受影响AC；不在组件包做逐字形workaround，不以MCP文本完整/环境归因结案 |
+| Q-01 | Reader009首报，084双实例复现并归因公共渲染器文本shaping/布局（input/text）；精确修复未交付 | [DEBT-006 复现记录](../../reviews/plan084/evidence.md#视觉证据与-q-01debt-006)保留原生渲染器的归因和截图依据；各Plan T-01检查影响，真实截图关闭受影响AC；不在组件包做逐字形workaround，不以MCP文本完整/环境归因结案 |
 | Q-02 | 声明存在不等于原生交互可用 | 每个候选立项前跟踪声明→生成/转换→真实事件→消费结果；首批各自 T-01 形成决策记录 |
 | Q-03 | 组件主文件升级但依赖/工具未同步 | 交付时列源提交、包文件集合和摘要、运行工具摘要；消费方读回实际所用版本，独立完成产品验收 |
 | Q-04 | 平台或无人值守门缺失被总体 green 隐藏 | 每个平台/后端分别列 pass / fail / not_run 及证据；必需门未运行则相应能力未验收 |
@@ -236,3 +236,6 @@ Q-01 原始消费证据现可在Reader主检出的[实测报告及同目录截�
 | 2026-12-09 | PLAN-150 ComboChart 柱线组合图与 AutoCharts 消费交付 | `chart_widgets` 0.5.0（`packages/chart-widgets/combo_chart.at`，与 `auto-charts/vendor/chart_widgets/` 13 文件 SHA-256 逐字节一致）；`auto-ui-tool` 新增 `serve-back <api.at> [port]`；AutoCharts 补齐命名记录 `SampleRec`/`HeaderRow`、Combo 三列映射与 `/api/v1/combo/{validate,save,export}`（schema v4）并修复 `ComboChart` SVG 位置式 `text` 跨 `gen-vue`/ACE 兼容。`chart_widgets_package` 14/14、`auto-charts` `ace_acceptance.py` 5/5 & `probe_combo.py`（SVG 几何/XML 转义独立对账 + Vue PW E2E）及 Win Native / Win Vue (PW+MCP) / Linux Native (Aunix Wayland 14/14+file_dialog) / Linux Vue (WSL glibc-2.35 + PW+MCP) 四轨全部实测通过并归档。 |
 | 2026-12-09 | PLAN-151 Heatmap 热力图与共享 `color_scale` 交付（并签发给 PLAN-152 `MapChart`） | `chart_widgets` 0.6.0（`packages/chart-widgets/color_scale.at` 纯色阶模块 + `packages/chart-widgets/heatmap.at`），新增 `examples/chart-widgets-heatmap/` 与真实收据消费矩阵 `tests/product/build_receipt_matrix.py` -> `examples/chart-widgets-receipt-matrix/`，扩展 `chart-widgets-narrow` `Heatmap` 页签及 `verify_chart_widgets.py` 跨端验证。`chart_widgets_package` 16/16（`v01..v16`）、Win Native VM（5 用例 ≤8.4s）、Win Vue（PW 1.5s / MCP ≤7.5s）、WSL Ubuntu-22.04 Vue（PW 1.4s / MCP ≤5.8s）、Linux Native Aunix Wayland（全阶段通过，0 残留进程）四轨全部实测通过并归档。 |
 | 2026-12-09 | PLAN-152 MapChart 地理统计地图与 AutoCharts 区域值交付（全系列图表计划收官） | `packages/map-view` 0.2.0（新增可选 `polyFillsJson` 受控多边形填色接缝与 `polyStylesSummary`，选中描边 `#0f172a` 下保持统计填色，兼容 PLAN-140 / `auto-weather`）、`packages/map-chart` 0.1.0（组合 `map_view` + `chart_widgets.color_scale`，精确 ID 关联 `"01"!="1"`、零值/缺测分离、未知 ID 诊断、`staleLock` 保护、键盘与双向修订门控联动）、`examples/map-chart-{demo,narrow}/`；AutoCharts 同步 `vendor/{chart-widgets,map-view,map-chart}` 21 文件 SHA-256 逐字节一致，新增离线 `POST /api/v1/map/geojson`（≤2 MiB，0 外网请求）与 `"Map"` 页签（`csv.at` 严格 RFC 8259 数字判定保真前导零字符串 ID）。`map_view_component` 5/5、`map_chart_package` 3/3、`chart_widgets_package` 16/16（含 `>=4 MiB` `App.ace.js` 拆包校验）、AutoCharts `ace_acceptance.py` 5/5 & `probe_map.py --rebuild-vue` (`external_requests: 0`) 及 Win Native (≤8.516s) + `verify_map_view` 3/3 (≤4.216s) / Win Vue (PW ≤1.518s, MCP ≤4.72s) / Linux Native Aunix Wayland (3.57s / 4.099s / 1.476s, 0 残留进程) / WSL Ubuntu-22.04 Vue (PW ≤1.637s, MCP ≤4.202s) 四轨全部实测通过并归档。 |
+| 2026-12-13 | r17 补充 CL-25 节点编排需求 | [Flow 讨论稿](flow-design.md)区分工作流、AI 管线与 CL-23 时间线。CL-25 仍为候选，未立项。 |
+| 2026-12-13 | r18 确认 Charting 独立路线 | 保留 §3.6 的历史交付记录。[Charting 路线图](charting-roadmap.md)从 v0.7 启动深入设计与实现，具体交付范围届时评审。 |
+| 2026-12-13 | r19 明确 CL-25 讨论时间 | Flow 暂归 AutoUI，[路线图](flow-roadmap.md)记录 v0.7 的评审问题和候选阶段，交付版本待定。 |
