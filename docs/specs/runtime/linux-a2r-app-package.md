@@ -3,6 +3,15 @@
 > **状态**：已合入并实机验证（2026-12-17，[PLAN-251](../../plans/archive/251-m3-a2r-linux-app-package.md)）。
 > **适用范围**：`x86_64-unknown-linux-gnu.2.42`（Aunix 26.05 + COSMIC / Wayland）；承接 [UI-249](linux-entry-and-packaging-decision.md) §3.2 决策。本页同时承载 **SD-01（预编译整包主路径）** 与 **SD-02（`ace_a2r_guest` 跨平台开发模块对照）**。
 
+## Aunix 包与菜单的身份核对
+
+制包与启动共用 `auto_ui_runtime::linux_package`。包内桌面文件只有一个
+`[Desktop Entry]`，`Type=Application`、应用 ID、`X-AutoOS-Engine=a2r`
+与完整可执行文件名各出现一次且严格匹配。安装时另生成的菜单通过
+`--launch-installed` 启动，不可替换包内入口。Aunix x86-64 要求独立发行记录声明
+`digest-only-unsigned-m3-w2`，仍须比对摘要。该声明不表示已签名，
+Spark ARM64 开发包继续使用独立的目标与发行状态。
+
 ## 1. SD-01 · 预编译整包应用规范（生产主路径）
 
 ### 1.1 生成链与包布局
