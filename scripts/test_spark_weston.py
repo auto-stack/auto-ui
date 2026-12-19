@@ -18,6 +18,9 @@ platform.machine = lambda: 'aarch64'
 secrets.token_hex = lambda n: 'fixed'
 sys.path.insert(0, sys.argv.pop(1))
 import spark_weston
+spark_weston.x_server = lambda n: (102, 'Xephyr') if n == '8' else (101, 'Xorg')
+spark_weston.xorg_scope = lambda pid: 'session-77.scope'
+spark_weston.parent_display = lambda pid: '9'
 sys.exit(spark_weston.main())
 """
 
@@ -29,8 +32,9 @@ name = Path(sys.argv[0]).name
 case = os.environ['TEST_SCENARIO']
 if name == 'loginctl':
     if sys.argv[1] == 'show-user':
-        print("77")
+        print("78" if case == "switched" and Path("compositor").exists() else "77")
     else:
+        print("Display=:9\nScope=session-77.scope")
         print(f"User={os.getuid()}\nActive=yes\nType=x11\nRemote=no")
         locked = case == 'locked' or case == 'lock-running' and Path('descendant').exists()
         print('LockedHint=yes' if locked else 'LockedHint=no')
@@ -49,12 +53,14 @@ if name == 'rqhost':
         (ipc / 'unknown').write_text('preserve')
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(str(ipc / (key + '.sock')))
+    if case == "rq-stale":
+        os._exit(0)
     listener.listen()
     while not Path('client').exists():
         time.sleep(.01)
     sys.exit()
 if name == 'xdpyinfo':
-    sys.exit(0 if os.environ.get('DISPLAY') == ':test' else 2)
+    sys.exit(0 if os.environ.get('DISPLAY') in (':8', ':9') else 2)
 if name == 'wayland-info':
     assert os.environ['WAYLAND_DISPLAY'] == 'ui279-fixed'
     assert 'DISPLAY' not in os.environ and 'WAYLAND_SOCKET' not in os.environ
@@ -71,7 +77,7 @@ if '--help' in sys.argv:
     print('--backend=BACKEND --renderer=NAME --no-config --socket=NAME --shell=NAME')
     print('Options for x11:')
     sys.exit()
-assert os.environ['DISPLAY'] == ':test'
+assert os.environ['DISPLAY'] in (':8', ':9')
 assert 'WAYLAND_DISPLAY' not in os.environ and 'WAYLAND_SOCKET' not in os.environ
 assert '--no-config' in sys.argv and '--xwayland' not in sys.argv
 assert '--shell=kiosk-shell.so' in sys.argv
@@ -129,7 +135,7 @@ class WestonTests(unittest.TestCase):
             path = self.work / tool
             path.write_text('#!' + sys.executable + '\n' + TOOLS)
             path.chmod(0o700)
-        self.env = dict(PATH=str(self.work), XDG_RUNTIME_DIR=t.name, DISPLAY=':test',
+        self.env = dict(PATH=str(self.work), XDG_RUNTIME_DIR=t.name, DISPLAY=':9',
                         WAYLAND_DISPLAY='original', WAYLAND_SOCKET='42', WINIT_UNIX_BACKEND='x11',
                         XAUTHORITY='private', GDK_BACKEND='x11', TEST_SCENARIO='ok')
 
@@ -178,6 +184,26 @@ class WestonTests(unittest.TestCase):
         self.assertEqual(self.invoke('locked'), 2, self.log)
         self.assertIn('unlocked', self.log)
         self.assertFalse((self.work / 'compositor').exists())
+
+    def test_forwarded_display(self):
+        self.env['DISPLAY'] = 'localhost:10.0'
+        self.assertEqual(self.invoke(), 2, self.log)
+        self.assertIn('local :N', self.log)
+
+    def test_other_login_display(self):
+        self.env['DISPLAY'] = ':99'
+        self.assertEqual(self.invoke(), 2, self.log)
+        self.assertIn('wrong login DISPLAY', self.log)
+
+    def test_switch_during_start(self):
+        self.assertEqual(self.invoke('switched'), 2, self.log)
+        self.assertIn('session changed', self.log)
+        self.assertFalse((self.work / 'client').exists())
+
+    def test_explicit_xephyr(self):
+        self.env['DISPLAY'] = ':8'
+        self.assertEqual(self.invoke(options=['--xephyr-pid', '103']), 2, self.log)
+        self.assertEqual(self.invoke(options=['--xephyr-pid', '102']), 0, self.log)
 
     def test_locked_during_run(self):
         self.assertEqual(self.invoke('lock-running'), 2, self.log)
@@ -266,6 +292,10 @@ class WestonTests(unittest.TestCase):
         self.assertEqual(self.invoke('rq-fail', options=['--rq-host', 'rqhost', '--trace']), 4, self.log)
         self.assertFalse((self.work / 'client').exists())
         self.assertFalse(list(self.work.glob('rq-*')))
+
+    def test_dead_rq_socket(self):
+        self.assertEqual(self.invoke('rq-stale', options=['--rq-host', 'rqhost', '--trace']), 4, self.log)
+        self.assertFalse((self.work / 'client').exists())
 
     def test_rq_preserves_unknown_files(self):
         self.assertEqual(self.invoke('rq-residue', options=['--rq-host', 'rqhost', '--trace']), 5, self.log)

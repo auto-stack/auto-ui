@@ -6,6 +6,8 @@
 
 在 UI 专树根按 [Counter 操作表](counter-iteration.md) 取候选、准备 A/B/restored、原生 `AUTO_BIN` 与 `AUTO_UI_TOOL_BIN`。设 `P` 为已登记的本轮私有材料绝对目录。用 `loginctl` 核当前本机 X11 已激活且未锁屏，`xdpyinfo` 应成功，`XDG_RUNTIME_DIR` 必须是本人 0700 目录。工具在启动前、就绪后、运行中每秒及客户端退出时复核登录状态，遇锁屏即拒绝或终止测试。缺会话不尝试代登。
 
+首次核验固定登录会话、显示号和 Xorg PID。用 X11 本地套接字对端身份和 Xorg 所在 systemd 会话核对，不接受 SSH 转发。若为自动化验证单独启动了本机 Xephyr，须在命令的 `check` 或 `run` 后显式给 `--xephyr-pid "$pid"`。工具核子显示的进程与父 DISPLAY，仍要求同一解锁会话。不要向宿主全局发送测试键鼠。
+
 已安装 Weston 13 时用本机 `weston` 和 `wayland-info`。否则可在 Ubuntu Noble ARM64 上用发行源包的临时副本。以下示例依赖本机已有 X11、Wayland 和 Pixman 运行库。不要改变系统驱动、桌面服务或登录用户权限。
 
 ```bash

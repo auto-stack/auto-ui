@@ -55,19 +55,70 @@ def capture(argv, env, limit, code):
     return result.stdout
 
 
-def check_login(host):
+def local_display(value):
+    match = re.fullmatch(r":(\d+)(?:\.\d+)?", value)
+    if not match:
+        raise Failure(PREFLIGHT, "requires a local :N X11 DISPLAY")
+    return match.group(1)
+
+
+def x_server(number):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(.5)
+        connection.connect("/tmp/.X11-unix/X" + number)
+        peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    pid, uid, _ = struct.unpack("iII", peer)
+    if uid != os.getuid():
+        raise Failure(PREFLIGHT, "X11 server is not owned by this user")
+    proc = Path("/proc", str(pid))
+    return pid, (proc / "exe").resolve(strict=True).name
+
+
+def xorg_scope(pid):
+    # On Spark, GDM often leaves loginctl's Display property blank.
+    for line in Path("/proc", str(pid), "cgroup").read_text().splitlines():
+        if line.startswith("0::"):
+            return Path(line[3:]).name
+    raise Failure(PREFLIGHT, "Xorg has no systemd session scope")
+
+
+def parent_display(pid):
+    for item in Path("/proc", str(pid), "environ").read_bytes().split(b"\0"):
+        if item.startswith(b"DISPLAY="):
+            return local_display(os.fsdecode(item[8:]))
+    raise Failure(PREFLIGHT, "Xephyr has no parent DISPLAY")
+
+
+def check_login(host, xephyr_pid, expected=None):
     session = capture(["loginctl", "show-user", str(os.getuid()), "-p", "Display", "--value"],
                       host, 2, PREFLIGHT).strip()
     if not session:
         raise Failure(PREFLIGHT, "no local login session")
     properties = capture(["loginctl", "show-session", session, "-p", "Active", "-p", "User",
-                          "-p", "Type", "-p", "Remote", "-p", "LockedHint"], host, 2, PREFLIGHT)
+                          "-p", "Type", "-p", "Remote", "-p", "LockedHint", "-p", "Display",
+                          "-p", "Scope"], host, 2, PREFLIGHT)
     required = {f"User={os.getuid()}", "Active=yes", "LockedHint=no", "Type=x11", "Remote=no"}
     if not required.issubset(properties.splitlines()):
         raise Failure(PREFLIGHT, "requires an active, unlocked local X11 session")
+    fields = dict(line.split("=", 1) for line in properties.splitlines() if "=" in line)
+    number = local_display(host["DISPLAY"])
+    pid, server = x_server(number)
+    if xephyr_pid is not None:
+        if server != "Xephyr" or pid != xephyr_pid:
+            raise Failure(PREFLIGHT, "wrong Xephyr server")
+        number = parent_display(pid)
+        pid, server = x_server(number)
+    if server != "Xorg" or xorg_scope(pid) != fields.get("Scope"):
+        raise Failure(PREFLIGHT, "Xorg outside the login session")
+    if fields.get("Display") and local_display(fields["Display"]) != number:
+        raise Failure(PREFLIGHT, "wrong login DISPLAY")
+    identity = session, number, pid, xephyr_pid
+    if expected is not None and identity != expected:
+        raise Failure(PREFLIGHT, "X11 session changed")
+    return identity
 
 
-def preflight(host, close_module=None):
+def preflight(host, args):
     if platform.system() != "Linux" or platform.machine() != "aarch64":
         raise Failure(PREFLIGHT, "requires Linux AArch64")
     if not host.get("DISPLAY") or host.get("XDG_SESSION_TYPE", "x11") != "x11":
@@ -81,7 +132,7 @@ def preflight(host, close_module=None):
     for tool in ("weston", "xdpyinfo", "wayland-info", "loginctl"):
         if not shutil.which(tool):
             raise Failure(PREFLIGHT, f"missing tool: {tool}")
-    check_login(host)
+    login = check_login(host, args.xephyr_pid)
     capture(["xdpyinfo"], host, 3, PREFLIGHT)
     version = capture(["weston", "--version"], host, 3, PREFLIGHT).strip()
     help_text = capture(["weston", "--help"], host, 3, PREFLIGHT)
@@ -94,6 +145,7 @@ def preflight(host, close_module=None):
         options = ["--backend=x11-backend.so", "--use-pixman"]
     else:
         raise Failure(PREFLIGHT, "no supported Pixman renderer option")
+    close_module = args.close_module
     if close_module is not None:
         if (not version.startswith("weston 13.") or not close_module.is_absolute()
                 or close_module.name != "spark_weston_close.so" or "," in str(close_module)):
@@ -111,7 +163,7 @@ def preflight(host, close_module=None):
         raise Failure(PREFLIGHT, "socket or lock collision")
     report("check", version=version, weston=shutil.which("weston"), backend="x11",
            renderer="pixman", shell="kiosk", close_key=close_module is not None)
-    return path, options
+    return path, options, login
 
 
 def client_env(host, name):
@@ -210,6 +262,24 @@ def drain(exclude):
     return children(exclude)
 
 
+def owns_listener(pid, endpoint):
+    # Connecting as a "probe" would consume the application's rendezvous.
+    # Require a listening kernel socket owned by the actual host process.
+    if not endpoint.is_socket() or endpoint.is_symlink():
+        return False
+    for line in Path("/proc/net/unix").read_text(errors="replace").splitlines():
+        row = line.split(maxsplit=7)
+        if len(row) != 8 or row[7] != str(endpoint) or row[3] != "00010000":
+            continue
+        for fd in Path("/proc", str(pid), "fd").glob("*"):
+            try:
+                if os.readlink(fd) == f"socket:[{row[6]}]":
+                    return True
+            except FileNotFoundError:
+                pass
+    return False
+
+
 def start_rq_host(args, client, root, path, compositor, cancelled):
     # Keep the host's rendezvous sockets and claims away from existing RQ
     # instances. libwayland accepts an absolute display name.
@@ -225,18 +295,20 @@ def start_rq_host(args, client, root, path, compositor, cancelled):
                           env=client, start_new_session=True)
     report("rqhost", pid=rq.pid, exe=shutil.which(args.rq_host))
     deadline = time.monotonic() + args.ready_timeout
-    while not endpoint.is_socket():
+    while True:
         cancelled()
         check_alive(compositor)
         if rq.poll() is not None:
             raise Failure(CLIENT, f"RQHost exited before listening ({rq.returncode})")
+        if owns_listener(rq.pid, endpoint):
+            break
         if time.monotonic() >= deadline:
             raise Failure(TIMEOUT, "RQHost not listening")
         time.sleep(.025)
     return rq
 
 
-def run(args, host, path, options):
+def run(args, host, path, options, login):
     client = client_env(host, path.name)
     start = time.monotonic()
     interruption = None
@@ -251,7 +323,7 @@ def run(args, host, path, options):
         if interruption:
             raise Failure(128 + interruption, "interrupted")
         if time.monotonic() >= check_at:
-            check_login(host)
+            check_login(host, args.xephyr_pid, login)
             check_at = time.monotonic() + 1
 
     become_subreaper()
@@ -265,7 +337,7 @@ def run(args, host, path, options):
         compositor = subprocess.Popen(command, env=host, start_new_session=True)
         report("start", socket=path.name, pid=compositor.pid, cwd=os.getcwd())
         ready(compositor, path, client, args.ready_timeout, cancelled)
-        check_login(host)
+        check_login(host, args.xephyr_pid, login)
         report("ready", elapsed=round(time.monotonic() - start, 6), globals=sorted(REQUIRED))
         code = CLIENT
         if args.trace:
@@ -274,6 +346,8 @@ def run(args, host, path, options):
             rq_root = Path(tempfile.mkdtemp(prefix="rq-", dir=path.parent))
             rq = start_rq_host(args, client, rq_root, path, compositor, cancelled)
             client.pop("WAYLAND_DEBUG", None)
+            if rq.poll() is not None:
+                raise Failure(CLIENT, "RQHost exited before client startup")
         app = subprocess.Popen(args.command, env=client, start_new_session=True)
         report("client", pid=app.pid, exe=shutil.which(args.command[0]))
         deadline = time.monotonic() + args.timeout
@@ -286,7 +360,7 @@ def run(args, host, path, options):
                 if rc != 0 or rq is None or rq.poll() is not None:
                     host_rc = rq.returncode if rq else None
                     report("client-exit", status=rc, rqhost=host_rc)
-                    check_login(host)
+                    check_login(host, args.xephyr_pid, login)
                     code = 0 if rc == 0 and not host_rc else CLIENT
                     break
             if rq and rq.poll() not in (None, 0):
@@ -350,6 +424,7 @@ def main():
     check = commands.add_parser("check")
     launch = commands.add_parser("run")
     for action in (check, launch):
+        action.add_argument("--xephyr-pid", type=int, help="explicit isolated Xephyr display on this login")
         action.add_argument("--close-module", type=Path,
                             help="optional local Weston 13 Ctrl+Shift+F12 module")
     launch.add_argument("--timeout", type=seconds, default=150)
@@ -367,10 +442,10 @@ def main():
     for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "WESTON_CONFIG_FILE"):
         host.pop(key, None)
     try:
-        path, options = preflight(host, args.close_module)
+        path, options, login = preflight(host, args)
         if args.action == "check":
             return 0
-        return run(args, host, path, options)
+        return run(args, host, path, options, login)
     except Failure as exc:
         report("failure", code=exc.code, reason=str(exc))
         return exc.code
