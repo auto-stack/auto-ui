@@ -64,6 +64,7 @@ class TestBuildAunixA2rPackage(unittest.TestCase):
             "--zig",
             "--toolchain",
             "--sdk-sha256",
+            "--emitter",
             "--extra-link-lib",
             "--emit-mutations",
         ):
@@ -240,6 +241,66 @@ class TestBuildAunixA2rPackage(unittest.TestCase):
                     SCRIPTS_DIR.parent, Path("/fake/zig"), self.root / "work", self.root / "sdk",
                     toolchain=self.root / "tc.json", sdk_sha256="b" * 64,
                 )
+
+    def test_10_audit_lockfile_diff_allows_rust_ui_app_only(self) -> None:
+        ws_lock = self.root / "ws.lock"
+        gen_lock = self.root / "gen.lock"
+        base = (
+            '[[package]]\n'
+            'name = "serde"\n'
+            'version = "1.0.200"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n\n'
+        )
+        ws_lock.write_text(base, encoding="utf-8")
+        gen_lock.write_text(
+            base + '[[package]]\nname = "autonix-notes"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        audit = pkg._audit_lockfile_diff(ws_lock, gen_lock, "notes")
+        self.assertEqual(audit["added_packages"], ["autonix-notes"])
+
+    def test_11_cargo_build_linux_bin_unlinks_stale_bin_and_touches_main(self) -> None:
+        import os
+        import time
+        from unittest import mock
+
+        crate_dir = self.root / "crate"
+        main_rs = crate_dir / "src" / "main.rs"
+        main_rs.parent.mkdir(parents=True)
+        main_rs.write_text("fn main() {}\n", encoding="utf-8")
+        old_ts = time.time() - 3600
+        os.utime(main_rs, (old_ts, old_ts))
+
+        target_dir = self.root / "target"
+        release_dir = target_dir / pkg.TARGET / "release"
+        deps_dir = release_dir / "deps"
+        deps_dir.mkdir(parents=True)
+        stale_bin = release_dir / "autonix-notes"
+        stale_bin.write_bytes(b"stale")
+        dep_marker = deps_dir / "libkeep.rlib"
+        dep_marker.write_bytes(b"keep")
+
+        seen: dict = {}
+
+        def fake_run(cmd, cwd, env, capture_output, text, encoding, errors):
+            seen["stale_exists_during_build"] = stale_bin.exists()
+            seen["main_mtime_during_build"] = main_rs.stat().st_mtime
+            stale_bin.write_bytes(b"fresh")
+            stdout = json.dumps({
+                "reason": "compiler-artifact",
+                "executable": str(stale_bin),
+                "target": {"name": "autonix-notes", "kind": ["bin"]},
+            }) + "\n"
+            return mock.Mock(returncode=0, stdout=stdout, stderr="")
+
+        with mock.patch.object(pkg, "_relock_generated_crate_offline"), \
+             mock.patch.object(pkg.subprocess, "run", side_effect=fake_run):
+            elf_path, _, _ = pkg.cargo_build_linux_bin(crate_dir, target_dir, "autonix-notes", {})
+
+        self.assertFalse(seen["stale_exists_during_build"])
+        self.assertGreater(seen["main_mtime_during_build"], old_ts + 100)
+        self.assertTrue(dep_marker.is_file())
+        self.assertEqual(elf_path.read_bytes(), b"fresh")
 
 
 if __name__ == "__main__":

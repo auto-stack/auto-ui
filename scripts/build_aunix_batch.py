@@ -345,6 +345,7 @@ def build_batch(
                     toolchain=toolchain,
                     sdk_sha256=sdk_sha256,
                     services=comp.get("services") or [],
+                    emitter=comp.get("emitter", "auto"),
                     target_dir=work_dir / "target-a2r-apps",
                     host_tool=shared_host_tool,
                 )
@@ -354,6 +355,7 @@ def build_batch(
                     "required": required,
                     "app_id": app_id,
                     "status": "ok",
+                    "emitter": summary.get("emitter"),
                     "manifest_rel": (comp_out / "package-manifest.json").relative_to(out_dir).as_posix(),
                     "manifest_sha256": summary["manifest_sha256"],
                     "release_rel": rel_path.relative_to(out_dir).as_posix(),
