@@ -1088,7 +1088,7 @@ fn push_script_pen(
 }
 
 /// 按消息名点击：取当前帧动作表里第一个消息相同且可用的 target。
-fn push_script_click_message(id: i32, instance: usize, message: &str) {
+fn push_script_click_message(id: i32, instance: usize, message: &str) -> bool {
     let resolved = host()
         .write()
         .unwrap()
@@ -1113,15 +1113,16 @@ fn push_script_click_message(id: i32, instance: usize, message: &str) {
                 target,
                 PackageEventInput::Activation,
                 PackageEventOrigin::Script,
-            );
+            )
         }
         Some((revision, None)) => {
             // 命中不到：记进诊断（不静默吞），脚本作者据此把步距拉开。
             eprintln!(
                 "ace.desktop.script: no enabled action `{message}` yet (revision {revision})"
             );
+            false
         }
-        None => {}
+        None => false,
     }
 }
 
@@ -2125,6 +2126,11 @@ pub enum ScriptStep {
     /// 目标编号会随帧变化（打开对话框、行数变化都会重排），脚本要驱动
     /// "选中行 → 结束进程 → 确认/取消"这类多帧流程时只能用消息名定位。
     ClickMessage {
+        instance: usize,
+        message: String,
+    },
+    /// As for clickmsg, but resolved on the current routed page's own frame.
+    ClickPageMessage {
         instance: usize,
         message: String,
     },
@@ -7159,6 +7165,12 @@ impl NodeDesktopBridge {
                         push_script_click_message(session, instance, &message);
                     }
                 }
+                ScriptStep::ClickPageMessage { instance, message } => {
+                    let page = self.routes.as_deref().and_then(DesktopRoutes::page_session);
+                    if !page.is_some_and(|id| push_script_click_message(id, instance, &message)) {
+                        self.errors.push(format!("clickpagemsg: no enabled page action `{message}`"));
+                    }
+                }
                 ScriptStep::Click { instance, target } => {
                     if let Some(session) = self.session {
                         push_script_click(session, instance, target);
@@ -9217,13 +9229,17 @@ fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
                 let target = parse_u(fields.next(), "target", part)?;
                 ScriptStep::Click { instance, target }
             }
-            "clickmsg" => {
+            "clickmsg" | "clickpagemsg" => {
                 let instance = parse_u(fields.next(), "instance", part)?;
                 let message = fields.collect::<Vec<_>>().join(":");
                 if message.is_empty() {
-                    return Err("AUTO_UI_SCRIPT: clickmsg needs a message name".into());
+                    return Err(format!("AUTO_UI_SCRIPT: {action} needs a message name"));
                 }
-                ScriptStep::ClickMessage { instance, message }
+                if action == "clickpagemsg" {
+                    ScriptStep::ClickPageMessage { instance, message }
+                } else {
+                    ScriptStep::ClickMessage { instance, message }
+                }
             }
             "type" => {
                 let instance = parse_u(fields.next(), "instance", part)?;
