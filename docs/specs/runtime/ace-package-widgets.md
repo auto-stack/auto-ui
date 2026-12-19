@@ -299,9 +299,11 @@ path, name); the language owns the call and its checks.
 
 - A `.at` path selects its Web adapter, `X.web.at` over `X.at`, which is the
   rule the ext copy already uses. An explicit `X.web.at` path is valid.
-  Direct and forwarded imports of `.vm.at` files, including mixed-case
-  spellings, receive `ace.web-port` before adapter selection. A desktop
-  file alone cannot satisfy a Web import.
+  The Web resolver rejects direct and forwarded references to desktop-only
+  `.vm.at` files, including mixed-case spellings. Direct imports report
+  `ace.web-port`. A forwarding-only port reports `source.use-web.signature`
+  with the rejected path and reason. A port also loaded as a local unit
+  can report `ace.web-port`. A desktop file alone cannot satisfy a Web import.
   A function the selected port declares is a local binding and the
   port file joins the page closure as a sibling unit. A name the port forwards
   to a Web module, or a `.ts`/`.js` path written directly, is a host binding
