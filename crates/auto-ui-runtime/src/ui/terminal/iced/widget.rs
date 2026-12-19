@@ -721,7 +721,7 @@ impl<M: Clone + std::fmt::Debug + 'static> Widget<M, Theme, iced::Renderer> for 
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &iced::Renderer,
-        _clipboard: &mut dyn iced::advanced::Clipboard,
+        clipboard: &mut dyn iced::advanced::Clipboard,
         shell: &mut iced::advanced::Shell<'_, M>,
         _viewport: &Rectangle,
     ) {
@@ -796,6 +796,18 @@ impl<M: Clone + std::fmt::Debug + 'static> Widget<M, Theme, iced::Renderer> for 
         // 键入捕获:聚焦(点击过本组件)且菜单未开时,把按键翻译成 VT 串
         // 入队并上抛 on_input(载荷走 TerminalCore 队列,消息只当触发器)。
         if focused && state.menu_open.is_none() {
+            if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Character(key), modifiers, ..
+            }) = event
+            {
+                if modifiers.control() && modifiers.shift() && key.eq_ignore_ascii_case("c") {
+                    if let Some(text) = crate::ui::terminal::terminal_selected_text(core) {
+                        clipboard.write(iced::advanced::clipboard::Kind::Standard, text);
+                    }
+                    shell.capture_event();
+                    return;
+                }
+            }
             let payload = match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -2057,6 +2069,12 @@ mod key_to_vt_tests {
 /// run 聚合:同前景色的连续 cell 合并为一个 span,前景色烘焙进
 /// paragraph(auto-term build_row_paragraph 同款)。
 fn build_row_paragraph(line: &[TermCell], palette: &[u32; 18]) -> Para {
+    // Padding cells remain in the grid for hit testing, backgrounds and
+    // copying. Sending these zero-ink glyphs through RQ rasterizes a whole
+    // terminal of blanks on every keystroke.
+    let cols = line.len();
+    let end = line.iter().rposition(|c| c.ch != ' ').map_or(0, |i| i + 1);
+    let line = &line[..end];
     let mut text = String::with_capacity(line.len());
     let mut runs: Vec<(usize, usize, TermColor)> = Vec::new();
     let mut idx = 0usize;
@@ -2084,7 +2102,7 @@ fn build_row_paragraph(line: &[TermCell], palette: &[u32; 18]) -> Para {
     Para::with_spans(Text {
         content: spans.as_slice(),
         // 宽度加一格余量,避免最末字符因舍入被折行
-        bounds: Size::new(line.len() as f32 * cell_w() + cell_w(), CELL_H),
+        bounds: Size::new(cols as f32 * cell_w() + cell_w(), CELL_H),
         size: FONT_PX.into(),
         line_height: LineHeight::Absolute(CELL_H.into()),
         font: Font::MONOSPACE,

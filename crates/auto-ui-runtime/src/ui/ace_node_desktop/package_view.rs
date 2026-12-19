@@ -405,6 +405,9 @@ impl FrameView<'_> {
         if element.tag == "sheet" {
             return self.sheet(element, path);
         }
+        if element.tag == "terminal" {
+            return self.terminal(element, path, style);
+        }
         if element.tag == "input" {
             return self.input(element, path);
         }
@@ -1160,6 +1163,36 @@ impl FrameView<'_> {
             toggle,
             "rounded-md border border-border px-4 py-2 bg-background text-sm text-foreground",
         )
+    }
+
+    fn terminal(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
+        use crate::ui::terminal::{terminal_core, MAX_RESIZE_COLS, MAX_RESIZE_ROWS, MIN_RESIZE_COLS};
+        let Some(key) = prop(element, "key").filter(|key| !key.is_empty()) else {
+            return View::text("terminal: missing pane key");
+        };
+        let number = |name, fallback| prop(element, name).and_then(|s| s.parse::<u16>().ok()).unwrap_or(fallback);
+        let cols = number("cols", 80).clamp(MIN_RESIZE_COLS, MAX_RESIZE_COLS);
+        let rows = number("rows", 24).clamp(1, MAX_RESIZE_ROWS);
+        // The provider carries the VT grid as styled cells. Preserve the text
+        // between harvest and projection instead of stringifying the list.
+        let lines = terminal_core(key).map(|core| {
+            (0..usize::from(rows)).map(|row| core.line(row).unwrap_or_default()).collect()
+        }).unwrap_or_default();
+        let control = self.frame.control(path);
+        let on_input = control.and_then(|c| c.input)
+            .and_then(|target| self.frame.queued_action(target))
+            .map(|binding| NodeDesktopMsg::PackageTerminalInput {
+            session: self.session, instance: self.instance, binding, key: key.to_owned(),
+        });
+        let shortcuts = control.into_iter().flat_map(|c| &c.keys)
+            .map(|(binding, target)| (binding.clone(), self.action(*target))).collect();
+        View::Terminal {
+            key: key.to_owned(), cols, rows, lines, scroll_offset: 0, preedit: None,
+            on_select: None, on_menu: control.and_then(|c| c.terminal_menu).map(|target| self.action(target)),
+            on_input, cursor_row: number("cursor_row", 0), cursor_col: number("cursor_col", 0),
+            history: 0, scheme: prop(element, "scheme").and_then(|s| s.parse().ok()).unwrap_or(-1),
+            shortcuts, style,
+        }
     }
 
     fn input(&self, element: &WidgetElement, path: &[usize]) -> View<NodeDesktopMsg> {

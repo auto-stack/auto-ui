@@ -946,14 +946,29 @@ fn queue_package_event(
     input: PackageEventInput,
     origin: PackageEventOrigin,
 ) -> bool {
+    queue_checked_package_event(id, instance, Some((revision, target)), None, input, origin)
+}
+
+fn queue_checked_package_event(
+    id: i32,
+    instance: usize,
+    current: Option<(u64, usize)>,
+    terminal: Option<&PackageQueuedAction>,
+    input: PackageEventInput,
+    origin: PackageEventOrigin,
+) -> bool {
     let mut host = host().write().unwrap();
     if let Some(session) = host.get(id) {
         if session.closed {
             session.late_dropped += 1;
-        } else if let Some(frame) = session
-            .package_frame(instance)
-            .filter(|frame| frame.revision == revision && frame.accepts_target(target, &input))
-        {
+        } else if let Some((frame, target)) = session.package_frame(instance).and_then(|frame| {
+            let target = match terminal {
+                Some(binding) => frame.queued_action_target(binding)?,
+                None => current.filter(|(revision, _)| frame.revision == *revision)?.1,
+            };
+            frame.accepts_target(target, &input).then_some((frame, target))
+        }) {
+            let revision = frame.revision;
             // RQ batches may contain several clicks before the worker wakes.
             // Carry only a checked action, revalidated by queued_action_target
             // after a revision change. Local pre-worker clicks stay frame-only.
@@ -1241,6 +1256,21 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
                 revision,
                 target,
                 PackageEventInput::Pen { x, y, phase },
+            );
+        }
+        NodeDesktopMsg::PackageTerminalInput { session, instance, binding, key } => {
+            // One notification corresponds to one VT fragment. Never drain a
+            // different pane, or treat terminal input as a replaceable field.
+            let Some(text) = crate::ui::terminal::terminal_core(&key)
+                .and_then(crate::ui::terminal::terminal_drain_input)
+            else {
+                return false;
+            };
+            // A refresh between painting and delivery may have changed the
+            // revision. Check the authored action and pane again under lock.
+            return queue_checked_package_event(
+                session, instance, None, Some(&binding), PackageEventInput::Text(text),
+                PackageEventOrigin::Live,
             );
         }
         NodeDesktopMsg::PackageText {
@@ -8317,6 +8347,12 @@ pub enum NodeDesktopMsg {
         y: f32,
         phase: crate::ui::ace_package_bridge::PenPhase,
     },
+    PackageTerminalInput {
+        session: i32,
+        instance: usize,
+        binding: PackageQueuedAction,
+        key: String,
+    },
     PackageText {
         session: i32,
         instance: usize,
@@ -8539,6 +8575,7 @@ impl Component for AceNodeDesktopWindow {
             | NodeDesktopMsg::PackagePointer { .. }
             | NodeDesktopMsg::PackageHit { .. }
             | NodeDesktopMsg::PackagePen { .. }
+            | NodeDesktopMsg::PackageTerminalInput { .. }
             | NodeDesktopMsg::PackageText { .. }
             | NodeDesktopMsg::PackageImageSurface { .. }
             | NodeDesktopMsg::PackageFocus { .. }
@@ -10146,6 +10183,45 @@ node BytecodeCounter {
         ));
         bridge.close_session().expect("close_session");
         assert!(super::host_session_stats(session).expect("stats").closed);
+    }
+
+    #[test]
+    fn terminal_input_survives_refresh_but_never_rebinds_to_another_pane() {
+        use super::{BridgeEngine, NodeDesktopBridge, PackageEventInput, PackageModuleInput};
+
+        let frame = |key: &str| {
+            let units = vec![PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "app".into(),
+                source: r#"
+node Probe {
+    model { var text str = "" }
+    msg { Key(str) }
+    view { terminal { key: "PANE" oninput: .Key } }
+    on { .Key(s) -> { .text = s } }
+}
+"#
+                .replace("PANE", key),
+                provider: None,
+            }];
+            let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+                .expect("terminal package");
+            bridge.open().expect("mount");
+            let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() else {
+                panic!("expected checked package");
+            };
+            let frame = engine.package_frame(&bridge.identities[0]).expect("frame");
+            bridge.close_session().expect("close");
+            frame
+        };
+        let first = frame("pane-a");
+        let input = first.control(&[0]).unwrap().input.unwrap();
+        assert!(first.accepts_target(input, &PackageEventInput::Text("中文".into())));
+        assert!(!first.accepts_target(input, &PackageEventInput::Activation));
+        let notice = first.queued_action(input).unwrap();
+        assert_eq!(frame("pane-a").queued_action_target(&notice), Some(input));
+        assert_eq!(frame("pane-b").queued_action_target(&notice), None);
     }
 
     #[test]

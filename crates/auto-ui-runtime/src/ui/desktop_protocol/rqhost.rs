@@ -100,6 +100,16 @@ pub fn live_inputs_from_keyboard(kb: &iced::keyboard::Event) -> Vec<LiveInput> {
             iced::keyboard::Key::Named(name) => named_key_vk(name)
                 .map(|key| vec![LiveInput::KeyPressed { key, modifiers: wire_modifiers(modifiers) }])
                 .unwrap_or_default(),
+            // Character text discards Ctrl/Shift. Preserve the physical
+            // shortcut on the existing key lane, without a duplicate CharTyped.
+            iced::keyboard::Key::Character(c)
+                if modifiers.control() && !modifiers.alt() && c.len() == 1 && c.as_bytes()[0].is_ascii_alphabetic() =>
+            {
+                vec![LiveInput::KeyPressed {
+                    key: u32::from(c.as_bytes()[0].to_ascii_uppercase()),
+                    modifiers: wire_modifiers(modifiers),
+                }]
+            }
             iced::keyboard::Key::Character(_) => text
                 .as_ref()
                 .filter(|t| !t.is_empty())
@@ -2202,6 +2212,27 @@ pub fn run_bridge(wellknown: &str, ws_port: u16, token: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_modifiers_are_preserved_without_double_text() {
+        use iced::keyboard::{Event, Key, Location, Modifiers, key::Code, key::Physical};
+        for (mods, expected) in [
+            (Modifiers::CTRL, LiveInput::KeyPressed { key: 67, modifiers: 2 }),
+            (Modifiers::CTRL | Modifiers::SHIFT, LiveInput::KeyPressed { key: 67, modifiers: 3 }),
+            (Modifiers::empty(), LiveInput::Chars { text: "c".into() }),
+        ] {
+            let event = Event::KeyPressed {
+                key: Key::Character("c".into()),
+                modified_key: Key::Character("c".into()),
+                physical_key: Physical::Code(Code::KeyC),
+                location: Location::Standard,
+                modifiers: mods,
+                text: Some("c".into()),
+                repeat: false,
+            };
+            assert_eq!(live_inputs_from_keyboard(&event), [expected]);
+        }
+    }
 
     /// PLAN-063 T-02（V-01）：`-q` 底座裁决矩阵——rq/remote 别名精确
     /// remote；desktop 需端点（缺 = 具名报错）；independent/queue/缺席/

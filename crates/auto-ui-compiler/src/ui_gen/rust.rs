@@ -6081,22 +6081,24 @@ fn collect_local_elems(
                         }
                         _ => "0i32".to_string(),
                     };
-                    let on_input = ["oninput", "input", "onkey"]
+                    // TerminalCore keeps the VT fragment in its pane queue.
+                    // For a single string handler the empty notification asks
+                    // the consumer to drain the queue, exactly once.
+                    let on_input_expr = ["oninput", "input", "onkey"]
                         .iter()
                         .find_map(|k| events.get(*k))
-                        .map(|h| self.handler_to_rust_direct_msg(&h.handler, &h.params));
-                    let on_input_expr = match on_input {
-                        Some(msg) => {
-                            // PLAN-026 needs_fix: `$event` 实参(VM/dynamic
-                            // 侧键入载荷通道)在 rust 静态生成无运行期替
-                            // 换源——占位 String::new() 保编译;rust 轨
-                            // split 键入载荷断裂与 025 期同态,ui_gen 带参
-                            // oninput 生成器另档(记 Plan 026 §10)。
-                            let msg = msg.replace("$event", "String::new()");
-                            format!("Some({msg})")
-                        }
-                        None => "None".to_string(),
-                    };
+                        .map(|h| {
+                            let mut msg = self.handler_to_rust_direct_msg(&h.handler, &h.params);
+                            if h.params.is_empty() && self.message_variants.iter().any(|v| {
+                                v.name == self.extract_variant_name(&h.handler)
+                                    && v.payload.len() == 1
+                                    && self.auto_type_to_rust(&v.payload[0]) == "String"
+                            }) {
+                                msg.push_str("(String::new())");
+                            }
+                            format!("Some({})", msg.replace("$event", "String::new()"))
+                        })
+                        .unwrap_or_else(|| "None".to_string());
                     // PLAN-015 D3:onmenu 信号位——右键菜单项选择(载荷走
                     // TerminalCore 菜单通道,宿主经 terminal_take_menu_item(_any)
                     // 取走;消息只当触发器,对齐 oninput 模式)。键集与 VM 臂
@@ -13593,6 +13595,13 @@ fn collect_local_elems(
         if let auto_ui_dialect::ir::Expr::Ident(base) = obj {
             if let Some(t) = self.try_namespace_call(base.as_str(), method, call) {
                 return Some(t);
+            }
+        }
+        if method == "to_int" && call.args.args.is_empty() {
+            if let auto_ui_dialect::ir::Expr::Ident(name) = obj {
+                if self.rust_typed_bindings.borrow().contains(name.as_str()) {
+                    return Some(format!("({} as i32)", self.ast_expr_to_rust(obj)));
+                }
             }
         }
         let kind = self.builtin_receiver_kind(obj);

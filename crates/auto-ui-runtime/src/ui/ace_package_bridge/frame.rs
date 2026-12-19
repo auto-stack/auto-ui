@@ -137,6 +137,7 @@ pub(crate) struct PackageControl {
     pub context_menu: Option<usize>,
     pub double_click: Option<usize>,
     pub input: Option<usize>,
+    pub terminal_menu: Option<usize>,
     /// PLAN-120（T-15）：`oncursor` 的受检事件目标（编辑器光标/选区变化）。
     pub cursor: Option<usize>,
     /// PLAN-120：这个 `oninput` 属于受检编辑器（内容变化），不是文本控件的
@@ -157,8 +158,8 @@ pub(crate) struct PackageFocusNotice {
     message: String,
 }
 
-#[derive(Debug)]
-pub(crate) struct PackageQueuedAction {
+#[derive(Clone, Debug)]
+pub struct PackageQueuedAction {
     control: String,
     node: usize,
     instance: Vec<usize>,
@@ -951,11 +952,12 @@ impl ViewBindings<'_> {
                 Some("oninput")
                     if matches!(
                         element.tag.as_str(),
-                        "input" | "textarea" | "code_editor" | "code-editor"
+                        "input" | "textarea" | "code_editor" | "code-editor" | "terminal"
                     ) && name == "oninput" =>
                 {
                     let editor = matches!(element.tag.as_str(), "code_editor" | "code-editor");
-                    let target = self.editor_action(event, true)?;
+                    let pane = (element.tag == "terminal").then(|| property(element, "key")).flatten();
+                    let target = self.editor_action(event, true, pane)?;
                     self.actions[target].editor_change = editor;
                     self.actions[target].value_field = bound_field(element);
                     control.input = Some(target);
@@ -974,7 +976,7 @@ impl ViewBindings<'_> {
                     control.cursor = Some(self.action(event, false)?);
                 }
                 Some("onenter") if element.tag == "input" && name == "onenter" => {
-                    control.submit = Some(self.editor_action(event, false)?);
+                    control.submit = Some(self.editor_action(event, false, None)?);
                 }
                 Some("oncontextmenu") => control.context_menu = Some(self.action(event, false)?),
                 Some("ondblclick") if !self.image_surfaces.contains_key(path) => {
@@ -983,6 +985,14 @@ impl ViewBindings<'_> {
                         self.bind_queued_action(target, &event.key, None);
                     }
                     control.double_click = Some(target);
+                }
+                Some("onmenu") if element.tag == "terminal" => {
+                    control.terminal_menu = Some(self.action(event, false)?);
+                }
+                Some("onkeydown") if element.tag == "terminal" => {
+                    if let Some(binding) = name.strip_prefix("onkeydown.") {
+                        control.keys.push((binding.to_owned(), self.action(event, false)?));
+                    }
                 }
                 Some("onkeydown") => {
                     if let Some(key) = parts.find(|key| matches!(*key,
@@ -1022,14 +1032,14 @@ impl ViewBindings<'_> {
             }
         }
         if control.focus.is_some() || control.context_menu.is_some() || control.double_click.is_some()
-            || control.input.is_some() || control.submit.is_some()
+            || control.input.is_some() || control.submit.is_some() || control.terminal_menu.is_some()
         {
             self.controls.insert(path.to_vec(), control);
         }
         Ok(())
     }
 
-    fn editor_action(&mut self, event: &WidgetEvent, input: bool) -> Result<usize, String> {
+    fn editor_action(&mut self, event: &WidgetEvent, input: bool, pane: Option<&str>) -> Result<usize, String> {
         let target = self.action(event, false)?;
         let action = &mut self.actions[target];
         if input && event.args.is_empty() {
@@ -1046,7 +1056,7 @@ impl ViewBindings<'_> {
                 }
             }
         }
-        self.bind_queued_action(target, &event.key, None);
+        self.bind_queued_action(target, &event.key, pane);
         Ok(target)
     }
 

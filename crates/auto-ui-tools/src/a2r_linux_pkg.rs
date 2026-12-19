@@ -296,6 +296,27 @@ pub fn collect_canonical_source_manifest(
         }
     }
 
+    // Bind native source too. Only regular files beneath the project can
+    // participate in this manifest, including each ancestor component.
+    for (_, relative) in auto_api_gen::sidecar::load_sidecar(project_dir).modules {
+        let mut file = project_dir.to_owned();
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(format!("source.manifest: invalid sidecar path {relative:?}"));
+            };
+            file.push(name);
+            let meta = fs::symlink_metadata(&file)
+                .map_err(|e| format!("source.manifest: sidecar {relative:?}: {e}"))?;
+            if meta.is_symlink() {
+                return Err(format!("source.manifest: symlink in sidecar {relative:?}"));
+            }
+        }
+        if !file.is_file() {
+            return Err(format!("source.manifest: missing sidecar {relative:?}"));
+        }
+        by_path.insert(relative.to_string_lossy().replace('\\', "/"), sha256_file(&file)?);
+    }
+
     let front_dir = project_dir.join("src").join("front");
     if !front_dir.is_dir() {
         return Err(format!(
@@ -2182,12 +2203,6 @@ pub fn emit_rust_ui_linux_crate_for_target(
     fs::write(app_src_dir.join("main.rs"), &compiled.main_rs)
         .map_err(|e| format!("write src/main.rs: {e}"))?;
 
-    let sidecar = source.sidecar_spec(project_dir);
-    if !sidecar.is_empty() {
-        auto_api_gen::sidecar::apply_sidecar_to_crate(&sidecar, project_dir, out_crate_dir)
-            .map_err(|e| format!("a2r.rust-ui: apply sidecar: {e}"))?;
-    }
-
     let bin_name = bin_name_for_app(app_id);
     let norm_path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
     let runtime_path = norm_path(workspace_root.join("crates").join("auto-ui-runtime"));
@@ -2239,6 +2254,13 @@ pub fn emit_rust_ui_linux_crate_for_target(
     fs::write(out_crate_dir.join("Cargo.toml"), app_cargo)
         .map_err(|e| format!("write Cargo.toml: {e}"))?;
 
+    // Sidecar injection adds module declarations and Cargo dependencies.
+    let sidecar = source.sidecar_spec(project_dir);
+    if !sidecar.is_empty() {
+        auto_api_gen::sidecar::apply_sidecar_to_crate(&sidecar, project_dir, out_crate_dir)
+            .map_err(|e| format!("a2r.rust-ui: apply sidecar: {e}"))?;
+    }
+
     let lock_src = workspace_root.join("Cargo.lock");
     if lock_src.is_file() {
         let _ = fs::copy(lock_src, out_crate_dir.join("Cargo.lock"));
@@ -2249,7 +2271,7 @@ pub fn emit_rust_ui_linux_crate_for_target(
     )
     .map_err(|e| format!("write source-manifest.txt: {e}"))?;
 
-    let main_rs_sha256 = sha256_hex(compiled.main_rs.as_bytes());
+    let main_rs_sha256 = sha256_file(&app_src_dir.join("main.rs"))?;
     let record = BuildRecord {
         schema: "auto.build-record/1".to_string(),
         app_id: app_id.to_string(),

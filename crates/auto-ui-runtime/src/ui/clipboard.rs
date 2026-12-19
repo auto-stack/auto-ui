@@ -13,10 +13,24 @@ pub fn clipboard_get() -> Option<String> {
 
 /// Write text to the OS clipboard. Returns false when unavailable.
 pub fn clipboard_set(text: &str) -> bool {
-    match arboard::Clipboard::new() {
-        Ok(mut c) => c.set_text(text.to_owned()).is_ok(),
-        Err(_) => false,
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return false;
+    };
+    if clipboard.set_text(text.to_owned()).is_err() {
+        return false;
     }
+    // An X11 selection belongs to a live client. Without a clipboard
+    // manager, dropping the last handle here discards a successful copy
+    // before any other application can request it.
+    #[cfg(target_os = "linux")]
+    {
+        thread_local! {
+            static OWNER: std::cell::RefCell<Option<arboard::Clipboard>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        OWNER.with(|owner| owner.replace(Some(clipboard)));
+    }
+    true
 }
 
 #[cfg(test)]
