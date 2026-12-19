@@ -43,3 +43,12 @@
 - `crates/auto-ui-tools/src/a2r_linux_pkg.rs` 新增显式互斥的 `PackageTarget`（`AunixX86_64` / `SparkArm64Dev`）及 `*_for_target` 系列入口；旧无目标参数入口始终保持 `aunix-x86_64` 语义。
 - **`SparkArm64Dev` 身份与隔离**：`arch = "aarch64"`、`abi = "aarch64-unknown-linux-gnu"`、`signature_status = "spark-arm64-dev-unsigned"`，生成工程显式启用 `auto-ui-runtime` 的 `features = ["linux-x11"]`（`AunixX86_64` 保持纯 Wayland）；默认 `verify_package_dir`（`aunix-x86_64`）与 `OS-099` 拒收 ARM64 开发包，反之亦然。
 - **`ElfAarch64` 可执行体校验（`rust_ui.rs`）**：检查 ELF64 小端、`EM_AARCH64=0x00b7`、`e_entry != 0`、`PT_LOAD`，且对 `ET_DYN` 强制要求存在 `PT_INTERP`（接受 PIE 可执行体，拒收同架构 `.so` 共享库）；自洽篡改换入 `x86_64` ELF 仍被静态拒收。
+
+---
+
+## 4. Spark X1+X2 交叉构建与真实失败回滚（PLAN-265 SD-01，2026-12-19）
+
+- `scripts/build_aunix_a2r_package.py` 在保留 Windows 旧参数兼容的基础上新增 `--toolchain`、`--sdk-sha256`、`--extra-link-lib`、`--target-dir` 及 `--inject-fail release`；非 Windows 宿主强制要求 `--toolchain` 与 `--sdk-sha256`（经 X1 `aunix_cross.py` 与 X2 `aunix_sdk.py` 验证后构造目标环境，严禁继承到宿主 `emit-aunix-a2r-app` 构建）。
+- **路径与锁隔离**：`validate_output_paths()` 拒绝根目录、工作区根、交叠目录与符号链接；`build_verified_host_tool()` 从 Cargo JSON 唯一锁定 ARM64 `emit-aunix-a2r-app`；`_relock_generated_crate_offline()` 仅在隔离生成工程内离线更新 `Cargo.lock`，`_audit_lockfile_diff()` 强制核验仅允许新增 `a2r_biz` 与 `autonix-<app_id>`，禁止任何既有依赖版本/来源变更。
+- **双宿主同源对照接口（交 X4）**：导出 `build_a2r_package(...) -> dict` 与 `prepare_inc2_variant(...) -> dict`，返回 `source_sha256`、`a2r_lib_rs_sha256`、`elf_sha256`、`manifest_sha256`、`host_tool_sha256`、`elf_info`、`toolchain_fingerprint`、`sdk_manifest_sha256` 及 `lockfile_audit`。
+- **真实失败与原子保旧**：Spark 实测 10/10 变异拒绝、跨清单错配拒绝、`--inject-fail link` 编译错误、`--extra-link-lib nonexistent_m35_x3_lib` 真实 `zig-ld` 缺库失败及 `--inject-fail verify|promote|release` 全阶段均保持旧包与旧凭据逐字节一致（`BEFORE_HASH=e2bd7eb3...`）。
