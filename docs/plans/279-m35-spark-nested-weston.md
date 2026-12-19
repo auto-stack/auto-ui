@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-279
-status: drafting
+status: executing
 feature_name: M3.5 L1 · Spark X11 嵌套 Weston 部署与原生 Wayland 验证
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 0
+current_step: 2
 total_steps: 9
 ---
 
@@ -105,8 +105,8 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 
 ## 8. 执行步骤
 
-- [ ] T-01 · work · 登记专树和本机版本，核 UI-275 入口、资产、候选及未提交工作。V-01 / AC-01。
-- [ ] T-02 · work · 接 T-01 做 §5.1 前后对照，在授权内补包。核实际 X11 会话与 Weston 参数。V-01 / AC-01。
+- [x] T-01 · work · 登记专树和本机版本，核 UI-275 入口、资产、候选及未提交工作。V-01 / AC-01。
+- [x] T-02 · work · 接 T-01 做 §5.1 前后对照，在授权内补包。核实际 X11 会话与 Weston 参数。V-01 / AC-01。
 - [ ] T-03 · work · 接 T-01 先写脚本负控及进程替身，证明假就绪、碰撞和错误退出可抓。V-02 / AC-01。
 - [ ] T-04 · work · 接 T-02、03 实现 check/run、限时、隔离与收尾，实机验探针。V-01、02 / AC-01。
 - [ ] T-05 · work · 接 T-04，预约桌面并与 UI-277 错峰。按 §6 核 X11 对照与三轮独立窗。V-03 / AC-02。
@@ -118,6 +118,13 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-279 r1 · outcome: pass · next: work / T-01。用户批准设计 83 §5 和联合路线 r16 L1 的规划。以上检查未执行。每轮补命令、提交、输入摘要、真实计数、首败、负控、恢复及责任人。不得提交原始日志。
+
+### 2026-12-19 · work · r1 · T-01～02
+
+用户分派 Codex 在 Spark 启动 L1。主检出与专树均干净，基面 `e5df9779214831673e3acb0bbc6b298e5e7b645f`，本机实际采用 Codex 组 `~/.codex/worktrees/ui-279/auto-ui`、`plan-279-dev`。同组只读 auto-lang `9b8f5026f`、auto-down `48cd962`、auto-web `10db131`，未带入 auto-web 主检出未跟踪的 pnpm 锁。材料根 `~/autostack/plan-artifacts/plan-279/auto-ui` 已登记，含临时包、探针和可删构建缓存。
+
+- T-01 · UI-263、272、275 的 b9f8c730、1200e7b7、3a1eeb0d 均为祖先。UI-271 本线采用 6370e495，与路线旧编号 bb2be5ac 的首父差异 stable patch-id 均为 8ddc575ae003102a18c0dc421b8002d386d1c5bd。锁 af65e4d8f71a，Rust 1.100.1。核脚本无 Weston 管理器。按 §6 从 Git 重制 A/B/restored，7 个输入，A 与恢复逐件相同，B 仅 app.at 变化，清单 SHA-256 `816516ecca4689dfa9f85066c12540706b85014fe3e840879183feb8e34137d0`。AutoMan `664b9adc` 原生 debug/auto 与 UI-275 的 df4e2319c9b8 同件。
+- T-02 · DGX Spark AArch64 Ubuntu 24.04.3，xdpyinfo 可用，loginctl 按本人本地会话核 x11、Active=yes、LockedHint=no，XDG 目录本人 0700。apt 模拟安装 weston wayland-utils 新增 67、升级 13、删除 0，未作系统变更。改用 apt-get download 解包 weston、libweston-13-0 13.0.0-4build3、wayland-utils 1.2.0-1build1、libseat1 0.8.0-1 共 1388 kB。初查缺 libexec_weston.so.0，加入隔离的 weston 库目录后四件及模块 ldd 无缺，weston --version 为 13.0.0，--help 确认 X11、pixman、独立 socket、shell 和 --no-config。实机就绪另计 T-04。
 
 ## 10. 待澄清事项
 
