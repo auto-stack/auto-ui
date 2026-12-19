@@ -83,6 +83,32 @@ fn terminal_view() -> View<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn terminal_history_starts_at_the_live_edge() {
+    use crate::ui::terminal::{
+        terminal_dispose, terminal_scroll_delta_pending, terminal_set_history,
+        terminal_set_window_anchor,
+    };
+    let mut view = terminal_view();
+    let pane = "p281-live";
+    if let View::Terminal { key, .. } = &mut view {
+        *key = pane.into();
+    }
+    let core = terminal(pane, COLS, ROWS);
+    terminal_feed(core, &fixed_lines());
+    terminal_set_history(core, 128);
+    terminal_set_window_anchor(core, 128);
+    let mut ui = simulator(view.into_iced());
+    ui.snapshot(&iced::Theme::Light).expect("terminal viewport");
+    // A top-anchored viewport reads zero even when the live rows are
+    // completely outside it. Opening history must not scroll the PTY.
+    assert!(core.scroll_last_view_y() > 0.0);
+    assert_eq!(terminal_scroll_delta_pending(core), 0);
+    drop(ui);
+    terminal_dispose(pane);
+}
+
 /// 重置注册表核心到「无选中 + 光标块在 (1,0)」基线并喂入固定文本。
 fn feed_baseline() {
     let core = terminal(KEY, COLS, ROWS);

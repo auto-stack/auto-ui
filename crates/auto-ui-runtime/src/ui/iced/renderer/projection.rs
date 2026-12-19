@@ -2017,14 +2017,24 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             crate::ui::terminal::terminal_scroll_offset(core)
                         );
                     }
+                    // bind_request_y records top-relative geometry for the
+                    // viewport observer. Iced stores offset from the anchor.
+                    #[cfg(target_os = "linux")]
+                    let y = crate::ui::terminal::terminal_scroll_offset(core) as f32
+                        * crate::ui::terminal::iced::CELL_H;
                     note_scroll_offset(&scroll_key, (0.0, y));
                 }
                 // 官方 scrollable 包装:滚动条视觉/交互(scrollbar_style
                 // 现款)归 iced;读出臂在 widget draw 期(PLAN-022 语义:
                 // scrollable offset = 视图投影,引擎 display_offset 单源)。
-                let el: iced::Element<'static, M> = iced::widget::scrollable(el)
+                let pane = iced::widget::scrollable(el)
                     .width(iced::Length::Fill)
-                    .height(iced::Length::Fill)
+                    .height(iced::Length::Fill);
+                // Linux scrollback grows above the live viewport. Keep offset
+                // zero at the newest row, also on remote frames.
+                #[cfg(target_os = "linux")]
+                let pane = pane.anchor_bottom();
+                let el: iced::Element<'static, M> = pane
                     .id(scroll_key)
                     .style(
                         |_theme: &iced::Theme, _status: iced::widget::scrollable::Status| {
