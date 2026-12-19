@@ -4621,5 +4621,128 @@ fn p273_consumable_vitals_passout_and_detail_card_sync() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn p274_smart_farm_interact_state_machine_and_terrain_guard() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_p274_farm_{stamp}"));
+    fs::create_dir_all(&dir).unwrap();
+    let rgba = vec![120u8; 64 * 32 * 4];
+    fs::write(dir.join("atlas.png"), agp::assets::encode_png_rgba(64, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "atlas.png", "width": 64, "height": 32}],
+            "tiles": [
+                {"id": 1, "name": "grass_0", "atlas": "a", "rect": [0, 0, 16, 16]},
+                {"id": 2, "name": "stone_0", "atlas": "a", "rect": [16, 0, 16, 16]},
+                {"id": 3, "name": "water_f0", "atlas": "a", "rect": [32, 0, 16, 16]},
+                {"id": 4, "name": "soil_dry_0", "atlas": "a", "rect": [48, 0, 16, 16]},
+                {"id": 5, "name": "soil_wet_0", "atlas": "a", "rect": [0, 16, 16, 16]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("map.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tilemap/2",
+            "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+            "tileset": "tileset.json",
+            "layers": [{
+                "name": "ground",
+                "pass": "ground",
+                "cells": [
+                    {"x": 0, "y": 0, "tile_id": 1},
+                    {"x": 1, "y": 0, "tile_id": 2},
+                    {"x": 2, "y": 0, "tile_id": 3}
+                ]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "p274_farm",
+            "tilemap": "map.json",
+            "camera": {"left": 0.0, "top": 0.0, "width": 6.0, "height": 4.0},
+            "player": {"atlas": "a", "rect": [0,0,16,16], "spawn": [0.5, 0.5], "size": [1.0,1.0], "radius": 0.3, "speed": 5.0, "jump_impulse": 9.0},
+            "initial_stamina": 100.0,
+            "crop_defs": [{
+                "id": "rice",
+                "seed_item": "rice_seed",
+                "harvest_item": "fresh_rice",
+                "days_per_stage": 1,
+                "atlas": "a",
+                "stages": [[0,0,16,16],[16,0,16,16]],
+                "sell_gold": 45
+            }],
+            "items": [
+                {"id": "tool_hoe", "name": "Hoe", "max_stack": 1, "sell_price": 0, "edible": false, "tool_kind": "hoe"},
+                {"id": "rice_seed", "name": "Rice Seed", "max_stack": 99, "sell_price": 10, "edible": false, "tool_kind": null},
+                {"id": "fresh_rice", "name": "Fresh Rice", "max_stack": 99, "sell_price": 45, "edible": false, "tool_kind": null}
+            ],
+            "initial_inventory": [
+                {"item_id": "tool_hoe", "count": 1, "quality": "normal"},
+                {"item_id": "rice_seed", "count": 3, "quality": "normal"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut session = Window2dSession::load(&dir).unwrap();
+    // 1. Stone & water blocked
+    assert_eq!(session.farm_interact_at(1, 0), "blocked");
+    assert_eq!(session.farm_interact_at(2, 0), "blocked");
+    assert!(!session.farm_water_at(1, 0));
+    assert_eq!(session.farm_plots.len(), 0);
+    assert_eq!(session.map.get_tile(0, 1, 0).unwrap().tile_id, 2);
+    assert!((session.stamina - 100.0).abs() < 1e-3);
+
+    // 2. Untiled grass while holding seeds -> need_hoe
+    session.select_hotbar(1);
+    assert_eq!(session.farm_interact_at(0, 0), "need_hoe");
+    assert_eq!(session.farm_plots.len(), 0);
+
+    // 3. Untiled grass with hoe -> hoed dry soil (NOT watered)
+    session.select_hotbar(0);
+    assert_eq!(session.farm_interact_at(0, 0), "hoed");
+    assert_eq!(session.farm_plots.len(), 1);
+    assert!(!session.farm_plots[0].watered);
+    assert_eq!(session.map.get_tile(0, 0, 0).unwrap().tile_id, 4);
+
+    // 4. Empty dry plot -> planted (stays dry!)
+    assert_eq!(session.farm_interact_at(0, 0), "planted");
+    assert_eq!(session.farm_plots[0].stage, 1);
+    assert!(!session.farm_plots[0].watered);
+    assert_eq!(session.backpack.count_of("rice_seed"), 2);
+
+    // 5. Planted dry plot -> watered
+    assert_eq!(session.farm_interact_at(0, 0), "watered");
+    assert!(session.farm_plots[0].watered);
+    assert_eq!(session.map.get_tile(0, 0, 0).unwrap().tile_id, 5);
+
+    // 6. Planted watered plot -> non-destructive growing
+    assert_eq!(session.farm_interact_at(0, 0), "growing");
+    assert_eq!(session.farm_plots[0].stage, 1);
+
+    // 7. Grow to mature & harvest
+    session.advance_overnight_world();
+    assert_eq!(session.farm_interact_at(0, 0), "harvested");
+    assert_eq!(session.backpack.count_of("fresh_rice"), 1);
+    assert!(session.farm_plots[0].crop_id.is_none());
+    assert_eq!(session.farm_plots[0].stage, 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 
 

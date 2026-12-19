@@ -48,6 +48,7 @@ pub enum HostScriptCmd {
     AddStamina { delta: f32 },
     SaveSlot { slot: String },
     LoadSlot { slot: String },
+    FarmInteract,
     FarmHoe,
     FarmPlant { crop_id: String },
     FarmWater,
@@ -558,6 +559,7 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                     });
                 }
             }
+            ["farm_interact"] => cmds.push(HostScriptCmd::FarmInteract),
             ["farm_hoe"] => cmds.push(HostScriptCmd::FarmHoe),
             ["farm_plant", crop] => {
                 if !crop.trim().is_empty() {
@@ -2721,10 +2723,19 @@ impl Window2dSession {
                     }
                     self.sync_inventory_slots();
                 }
+                HostScriptCmd::FarmInteract => {
+                    let [fx, fy] = self.facing_tile();
+                    let _ = self.farm_interact_at(fx, fy);
+                    self.sync_vitals_ui();
+                    self.sync_inventory_slots();
+                }
                 HostScriptCmd::FarmHoe => {
                     let [fx, fy] = self.facing_tile();
-                    self.farm_hoe_at(fx, fy);
-                    self.spawn_floating_text("Tilled", [0.88, 0.72, 0.45, 1.0]);
+                    if self.farm_hoe_at(fx, fy) {
+                        self.spawn_floating_text("已开垦土地", [0.88, 0.72, 0.45, 1.0]);
+                    } else {
+                        self.spawn_floating_text("此处不可开垦", [0.92, 0.56, 0.48, 1.0]);
+                    }
                 }
                 HostScriptCmd::FarmPlant { crop_id } => {
                     let [fx, fy] = self.facing_tile();
@@ -2734,8 +2745,11 @@ impl Window2dSession {
                 }
                 HostScriptCmd::FarmWater => {
                     let [fx, fy] = self.facing_tile();
-                    self.farm_water_at(fx, fy);
-                    self.spawn_floating_text("Watered", [0.45, 0.85, 1.0, 1.0]);
+                    if self.farm_water_at(fx, fy) {
+                        self.spawn_floating_text("已浇水", [0.45, 0.85, 1.0, 1.0]);
+                    } else {
+                        self.spawn_floating_text("需先开垦土地", [0.92, 0.68, 0.36, 1.0]);
+                    }
                 }
                 HostScriptCmd::FarmHarvest => {
                     let [fx, fy] = self.facing_tile();

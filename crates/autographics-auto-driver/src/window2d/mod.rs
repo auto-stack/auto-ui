@@ -3240,34 +3240,95 @@ impl Window2dSession {
         }
     }
 
-    pub fn farm_hoe_at(&mut self, tx: i32, ty: i32) {
-        if let Some(tid) = self.map.tileset().tile_by_name("soil_dry_0").map(|d| d.id) {
-            let layer = usize::from(self.map.layers().len() > 1);
-            let _ = self.map.set_tile(layer, tx, ty, TileCellV2::new(tid));
+    /// Returns `true` only if `(tx, ty)` is untiled farmable ground (grass/dirt/ground),
+    /// non-solid, and not covered by a prop center.
+    pub fn is_tile_tillable(&self, tx: i32, ty: i32) -> bool {
+        let layer = usize::from(self.map.layers().len() > 1);
+        let cell = self
+            .map
+            .get_tile(layer, tx, ty)
+            .or_else(|| (layer > 0).then(|| self.map.get_tile(0, tx, ty)).flatten());
+        let Some(cell) = cell else {
+            return false;
+        };
+        let Some(tile) = self.map.tileset().tile(cell.tile_id) else {
+            return false;
+        };
+        if tile.solid {
+            return false;
         }
-        if !self
+        let name = tile.name.as_str();
+        let farmable_ground = name == "dirt"
+            || name.starts_with("dirt_")
+            || name == "grass"
+            || name.starts_with("grass_")
+            || name == "ground";
+        if !farmable_ground {
+            return false;
+        }
+        let cx = tx as f32 + 0.5;
+        let cy = ty as f32 + 0.5;
+        for prop in &self.props {
+            let dx = prop.world_pos[0] - cx;
+            let dy = prop.world_pos[1] - cy;
+            if dx * dx + dy * dy < 0.45 * 0.45 {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn farm_hoe_at(&mut self, tx: i32, ty: i32) -> bool {
+        if self
             .farm_plots
             .iter()
             .any(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
         {
-            self.farm_plots.push(FarmPlotRuntime {
-                zone: self.current_map.clone(),
-                tx,
-                ty,
-                tilled: true,
-                watered: self.clock.weather == Weather::Rain,
-                crop_id: None,
-                stage: 0,
-                days_in_stage: 0,
-            });
+            return false;
         }
+        if !self.is_tile_tillable(tx, ty) {
+            return false;
+        }
+        if let Some(tid) = self.map.tileset().tile_by_name("soil_dry_0").map(|d| d.id) {
+            let layer = usize::from(self.map.layers().len() > 1);
+            let _ = self.map.set_tile(layer, tx, ty, TileCellV2::new(tid));
+        }
+        self.farm_plots.push(FarmPlotRuntime {
+            zone: self.current_map.clone(),
+            tx,
+            ty,
+            tilled: true,
+            watered: self.clock.weather == Weather::Rain,
+            crop_id: None,
+            stage: 0,
+            days_in_stage: 0,
+        });
+        true
     }
 
     pub fn farm_plant_at(&mut self, tx: i32, ty: i32, crop_id: &str) -> bool {
         let Some(def) = self.crop_defs.get(crop_id).cloned() else {
             return false;
         };
-        if !def.seed_item.is_empty() && self.backpack.count_of(&def.seed_item) > 0 {
+        if !def.seed_item.is_empty() && self.backpack.count_of(&def.seed_item) == 0 {
+            return false;
+        }
+        let has_plot = self
+            .farm_plots
+            .iter()
+            .any(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty);
+        if has_plot {
+            let occupied = self
+                .farm_plots
+                .iter()
+                .any(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty && p.crop_id.is_some());
+            if occupied {
+                return false;
+            }
+        } else if !self.farm_hoe_at(tx, ty) {
+            return false;
+        }
+        if !def.seed_item.is_empty() {
             let _ = self.backpack.remove_item(&def.seed_item, 1);
         }
         if let Some(plot) = self
@@ -3275,40 +3336,185 @@ impl Window2dSession {
             .iter_mut()
             .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
         {
-            if plot.crop_id.is_some() {
-                return false;
-            }
             plot.crop_id = Some(crop_id.to_string());
             plot.stage = 1;
             plot.days_in_stage = 0;
-        } else {
-            self.farm_hoe_at(tx, ty);
-            if let Some(plot) = self
-                .farm_plots
-                .iter_mut()
-                .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
-            {
-                plot.crop_id = Some(crop_id.to_string());
-                plot.stage = 1;
-                plot.days_in_stage = 0;
-            }
         }
         self.sync_inventory_slots();
         true
     }
 
-    pub fn farm_water_at(&mut self, tx: i32, ty: i32) {
+    pub fn farm_water_at(&mut self, tx: i32, ty: i32) -> bool {
+        let Some(plot) = self
+            .farm_plots
+            .iter_mut()
+            .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
+        else {
+            return false;
+        };
+        if plot.watered {
+            return false;
+        }
+        plot.watered = true;
         if let Some(tid) = self.map.tileset().tile_by_name("soil_wet_0").map(|d| d.id) {
             let layer = usize::from(self.map.layers().len() > 1);
             let _ = self.map.set_tile(layer, tx, ty, TileCellV2::new(tid));
         }
-        if let Some(plot) = self
+        true
+    }
+
+    pub fn farm_harvest_at(&mut self, tx: i32, ty: i32) -> Option<String> {
+        let idx = self.farm_plots.iter().position(|p| {
+            if p.zone != self.current_map || p.tx != tx || p.ty != ty {
+                return false;
+            }
+            let Some(cid) = &p.crop_id else {
+                return false;
+            };
+            let max_stage = self
+                .crop_defs
+                .get(cid)
+                .map(|d| d.stages.len().max(1))
+                .unwrap_or(3);
+            p.stage >= max_stage
+        })?;
+        let cid = self.farm_plots[idx].crop_id.take()?;
+        self.farm_plots[idx].stage = 0;
+        self.farm_plots[idx].days_in_stage = 0;
+        let harvest_item = self
+            .crop_defs
+            .get(&cid)
+            .map(|d| d.harvest_item.clone())
+            .unwrap_or(cid);
+        let item_name = self
+            .item_registry
+            .get(&harvest_item)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| harvest_item.clone());
+        let _ = self
+            .backpack
+            .add_item(&harvest_item, 1, ItemQuality::Gold, &self.item_registry);
+        self.farm_harvested_count += 1;
+        self.sync_inventory_slots();
+        self.spawn_floating_text(format!("+1 {item_name}"), [0.45, 0.96, 0.56, 1.0]);
+        Some(harvest_item)
+    }
+
+    /// Smart contextual farming action matching the facing tile's exact state:
+    /// - Mature plot -> harvest
+    /// - Empty tilled plot -> plant held seed or first available seed (keeps dry/wet state)
+    /// - Planted dry plot -> water
+    /// - Planted watered plot -> non-destructive growing notice
+    /// - Untiled tillable ground -> till dry soil (only when holding hoe)
+    /// - Stone/water/wood/prop -> blocked (no terrain mutation, no stamina cost)
+    pub fn farm_interact_at(&mut self, tx: i32, ty: i32) -> &'static str {
+        let plot_state = self
             .farm_plots
-            .iter_mut()
+            .iter()
             .find(|p| p.zone == self.current_map && p.tx == tx && p.ty == ty)
-        {
-            plot.watered = true;
+            .map(|p| {
+                let mature = p.crop_id.as_ref().is_some_and(|cid| {
+                    let max_stage = self
+                        .crop_defs
+                        .get(cid)
+                        .map(|d| d.stages.len().max(1))
+                        .unwrap_or(3);
+                    p.stage >= max_stage
+                });
+                (p.crop_id.is_some(), p.watered, mature)
+            });
+
+        if let Some((has_crop, watered, mature)) = plot_state {
+            if mature {
+                if let Some(harvest_item) = self.farm_harvest_at(tx, ty) {
+                    let item_name = self
+                        .item_registry
+                        .get(&harvest_item)
+                        .map(|d| d.name.clone())
+                        .unwrap_or(harvest_item);
+                    self.modify_stamina(-2.0);
+                    let _ = self.audio_engine.play_sfx("sfx_harvest", 0.85, 1.0);
+                    self.node_script_banner = format!("收获 {item_name} (-2 体力)");
+                    return "harvested";
+                }
+            }
+            if !has_crop {
+                let held_item_id = self
+                    .backpack
+                    .slots
+                    .get(self.hotbar_slot)
+                    .and_then(|s| s.as_ref())
+                    .map(|st| st.item_id.clone());
+                let held_crop = held_item_id.as_deref().and_then(|iid| {
+                    self.crop_defs
+                        .iter()
+                        .find(|(_, d)| d.seed_item == iid)
+                        .map(|(cid, _)| cid.clone())
+                });
+                let chosen_crop = held_crop.or_else(|| {
+                    self.crop_defs
+                        .iter()
+                        .find(|(_, d)| {
+                            !d.seed_item.is_empty() && self.backpack.count_of(&d.seed_item) > 0
+                        })
+                        .map(|(cid, _)| cid.clone())
+                });
+                if let Some(crop_id) = chosen_crop {
+                    if self.farm_plant_at(tx, ty, &crop_id) {
+                        self.modify_stamina(-2.0);
+                        let _ = self.audio_engine.play_sfx("sfx_plant", 0.85, 1.0);
+                        self.spawn_floating_text("已播种", [0.58, 0.92, 0.56, 1.0]);
+                        self.node_script_banner = format!("已播种 {crop_id} (-2 体力)");
+                        return "planted";
+                    }
+                }
+                self.spawn_floating_text("背包中没有种子", [0.95, 0.78, 0.36, 1.0]);
+                self.node_script_banner = "背包中没有种子".to_string();
+                return "no_seed";
+            }
+            if !watered {
+                if self.farm_water_at(tx, ty) {
+                    self.modify_stamina(-3.0);
+                    let _ = self.audio_engine.play_sfx("sfx_water", 0.85, 1.0);
+                    self.spawn_floating_text("已浇水", [0.45, 0.85, 1.0, 1.0]);
+                    self.node_script_banner = "已浇水 (-3 体力)".to_string();
+                    return "watered";
+                }
+            }
+            self.spawn_floating_text("生长中 (已浇水)", [0.70, 0.92, 0.78, 1.0]);
+            self.node_script_banner = "作物生长中 (已浇水)".to_string();
+            return "growing";
         }
+
+        if self.is_tile_tillable(tx, ty) {
+            let holding_hoe = self
+                .backpack
+                .slots
+                .get(self.hotbar_slot)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|st| {
+                    st.item_id == "tool_hoe"
+                        || self
+                            .item_registry
+                            .get(&st.item_id)
+                            .and_then(|d| d.tool_kind.as_deref())
+                            == Some("hoe")
+                });
+            if holding_hoe && self.farm_hoe_at(tx, ty) {
+                self.modify_stamina(-4.0);
+                let _ = self.audio_engine.play_sfx("sfx_plant", 0.85, 1.0);
+                self.spawn_floating_text("已开垦土地", [0.88, 0.72, 0.45, 1.0]);
+                self.node_script_banner = "已开垦土地 (-4 体力)".to_string();
+                return "hoed";
+            }
+            self.spawn_floating_text("请切至 [1] 锄头开垦土地", [0.95, 0.80, 0.36, 1.0]);
+            self.node_script_banner = "请切至 [1] 锄头开垦土地".to_string();
+            return "need_hoe";
+        }
+
+        self.spawn_floating_text("此处不可开垦", [0.92, 0.56, 0.48, 1.0]);
+        self.node_script_banner = "此处不可开垦".to_string();
+        "blocked"
     }
 
     pub fn farm_harvest_near(&mut self, tx: i32, ty: i32) -> Option<String> {
