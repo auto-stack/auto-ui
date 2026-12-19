@@ -2054,8 +2054,11 @@ mod plan1134_launcher_tests {
     #[test]
     #[cfg(feature = "ace-vue")]
     fn topology_selection_is_explicit_and_named() {
+        use std::io::{Read, Write};
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
             "AUTO_UI_BACK_TOPOLOGY",
+            "AUTO_VM_MERGE",
+            "AUTO_BACKEND_IMPL",
             auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
         ]);
         super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
@@ -2074,10 +2077,28 @@ pub fn ping() int { return 7 }
         std::fs::write(&entry, "widget App { view { text \"x\" {} } }
 ").unwrap();
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
-        let split_err = super::prepare_checked_back_topology(&entry)
+        // The legacy VM listener is retired. PLAN-172 now runs this API
+        // in the checked AV proxy, which is a separate entry point.
+        super::process_env::EnvGuard::set("AUTO_VM_MERGE", "0");
+        super::process_env::EnvGuard::set("AUTO_BACKEND_IMPL", "vm");
+        let split_err = super::run_vm_ui_flow(&dir, Vec::new(), &crate::rust_ui::PacSource::legacy())
             .err()
-            .expect("split AutoVM back_proxy session must be retired");
+            .expect("split AutoVM HTTP server must be retired").to_string();
         assert!(split_err.contains("vm-retired"), "{split_err}");
+
+        let split = super::prepare_checked_back_topology(&entry).expect("checked AV split");
+        let port = split.proxy.as_ref().unwrap().port;
+        assert_eq!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base(),
+            Some(format!("http://127.0.0.1:{port}/apps/checked-desktop")));
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        stream.write_all(b"GET /apps/checked-desktop/api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let (headers, body) = reply.split_once("\r\n\r\n").expect("split HTTP response");
+        assert!(headers.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(body.trim(), "7");
+        drop(split);
 
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
         let _merged_guard =
