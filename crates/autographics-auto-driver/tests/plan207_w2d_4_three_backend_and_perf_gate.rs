@@ -345,6 +345,10 @@ fn w2d_4_wave2d_runtime_systems_deterministic_parity() {
             sell_price: 40,
             edible: false,
             tool_kind: None,
+        category: Default::default(),
+        description: String::new(),
+        buy_price: 0,
+        consumable: None,
         });
         reg.register(ItemDef {
             id: "cake".into(),
@@ -353,6 +357,10 @@ fn w2d_4_wave2d_runtime_systems_deterministic_parity() {
             sell_price: 120,
             edible: true,
             tool_kind: None,
+        category: Default::default(),
+        description: String::new(),
+        buy_price: 0,
+        consumable: None,
         });
         let mut bag = Container::new_backpack();
         bag.add_item("rice", 4, ItemQuality::Normal, &reg);

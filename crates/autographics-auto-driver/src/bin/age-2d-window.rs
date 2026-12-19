@@ -146,6 +146,15 @@ impl ApplicationHandler for Window2dApp {
                 self.session.ui_pointer_move(self.cursor_pos);
             }
             WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if self.session.has_auto_scripts() {
+                    let _ = self.session.dispatch_ui_action("key_use_item");
+                }
+            }
+            WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
@@ -247,6 +256,7 @@ impl ApplicationHandler for Window2dApp {
                                 KeyCode::KeyQ => Some("key_quests"),
                                 KeyCode::KeyP => Some("key_shop"),
                                 KeyCode::KeyB | KeyCode::KeyI => Some("key_bag"),
+                                KeyCode::KeyU => Some("key_use_item"),
                                 KeyCode::Digit1 => Some("key_1"),
                                 KeyCode::Digit2 => Some("key_2"),
                                 KeyCode::Digit3 => Some("key_3"),

@@ -54,6 +54,12 @@ pub enum HostScriptCmd {
     FarmHarvest,
     ShipItem { item: String, count: u32 },
     SelectHotbar { slot: usize },
+    SelectBagSlot { slot: usize },
+    EatItem { target: String },
+    AddHp { delta: i32 },
+    SyncVitalsUi,
+    BagToHotbar,
+    ShipSelected,
     SyncInventoryUi,
     UiSetTexture { id: String, atlas: String, rect: [u32; 4] },
     SpawnFloatText { text: String, color: [f32; 4] },
@@ -577,6 +583,29 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                     cmds.push(HostScriptCmd::SelectHotbar { slot: s.min(8) });
                 }
             }
+            ["select_bag", slot] => {
+                if let Ok(s) = slot.trim().parse::<usize>() {
+                    cmds.push(HostScriptCmd::SelectBagSlot { slot: s.min(26) });
+                }
+            }
+            ["eat_item"] | ["use_item"] => {
+                cmds.push(HostScriptCmd::EatItem {
+                    target: "selected".into(),
+                });
+            }
+            ["eat_item", target] | ["use_item", target] => {
+                cmds.push(HostScriptCmd::EatItem {
+                    target: target.trim().to_string(),
+                });
+            }
+            ["add_hp", delta] => {
+                if let Ok(d) = delta.trim().parse::<i32>() {
+                    cmds.push(HostScriptCmd::AddHp { delta: d });
+                }
+            }
+            ["sync_vitals_ui"] => cmds.push(HostScriptCmd::SyncVitalsUi),
+            ["bag_to_hotbar"] => cmds.push(HostScriptCmd::BagToHotbar),
+            ["ship_selected"] => cmds.push(HostScriptCmd::ShipSelected),
             ["sync_inv_ui"] => cmds.push(HostScriptCmd::SyncInventoryUi),
             ["ui_set_tex", id, atlas, x, y, w, h] => {
                 if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
@@ -1644,6 +1673,8 @@ struct QuickSaveSnapshot {
     season: String,
     gold: u64,
     stamina: f32,
+    #[serde(default)]
+    player_hp: i32,
     is_dusk: bool,
     backpack: Container,
     livestock_collected: usize,
@@ -1697,11 +1728,15 @@ impl Window2dSession {
             .filter(|e| e.alive && e.doc.zone == self.current_map && e.doc.floor == self.mine_floor)
             .count();
         out.push_str(&format!(
-            "zone={};season={};day={};stamina={};dusk={};spd={:.2};animals={};animal_ready={};artisan_ready={};cooked={};fair={};fair_rank={};inv_total={};face_tx={};face_ty={};weather={};clock={};hotbar={};ship_val={};nearest_npc={};dialogue_open={};quests_done={};fishing={:?};mine_floor={};enemies_alive={};",
+            "zone={};season={};day={};stamina={};max_stamina={};hp={};max_hp={};selected_bag={};dusk={};spd={:.2};animals={};animal_ready={};artisan_ready={};cooked={};fair={};fair_rank={};inv_total={};face_tx={};face_ty={};weather={};clock={};hotbar={};ship_val={};nearest_npc={};dialogue_open={};quests_done={};fishing={:?};mine_floor={};enemies_alive={};",
             self.current_map,
             self.season,
             self.day,
             fmt_scalar(self.stamina),
+            fmt_scalar(self.max_stamina),
+            self.player_hp,
+            self.player_max_hp(),
+            self.selected_bag_slot,
             u8::from(self.is_dusk),
             self.buff_tracker.speed_multiplier(),
             animals_zone,
@@ -2460,8 +2495,8 @@ impl Window2dSession {
                         self.cooking_book
                             .cook(recipe_id, &mut self.backpack, &self.item_registry)
                     {
-                        self.stamina = (self.stamina + outcome.stamina_restore as f32)
-                            .clamp(0.0, self.max_stamina);
+                        self.modify_stamina(outcome.stamina_restore as f32);
+                        self.modify_player_hp(outcome.hp_restore);
                         if let Some(buff) = outcome.buff {
                             self.buff_tracker.apply_buff(buff);
                         }
@@ -2509,7 +2544,57 @@ impl Window2dSession {
                     self.season = season.clone();
                 }
                 HostScriptCmd::AddStamina { delta } => {
-                    self.stamina = (self.stamina + *delta).clamp(0.0, self.max_stamina);
+                    self.modify_stamina(*delta);
+                }
+                HostScriptCmd::AddHp { delta } => {
+                    self.modify_player_hp(*delta);
+                }
+                HostScriptCmd::SyncVitalsUi => {
+                    self.sync_vitals_ui();
+                }
+                HostScriptCmd::SelectBagSlot { slot } => {
+                    self.selected_bag_slot = (*slot).min(26);
+                    self.sync_inventory_slots();
+                }
+                HostScriptCmd::EatItem { target } => {
+                    let res = match target.as_str() {
+                        "selected" | "" => self.consume_item_at_slot(self.selected_bag_slot),
+                        "hotbar" => self.consume_item_at_slot(self.hotbar_slot),
+                        s if s.starts_with("slot:") => s[5..]
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid slot {s}"))
+                            .and_then(|idx| self.consume_item_at_slot(idx)),
+                        item_id => self.consume_item_by_id(item_id),
+                    };
+                    if let Err(err) = res {
+                        self.spawn_floating_text(err, [0.95, 0.72, 0.32, 1.0]);
+                    }
+                }
+                HostScriptCmd::BagToHotbar => {
+                    let src = self.selected_bag_slot.min(26);
+                    let dst = self.hotbar_slot.min(8);
+                    if src != dst && self.backpack.slots.len() > src && self.backpack.slots.len() > dst {
+                        self.backpack.swap_slots(src, dst);
+                        self.selected_bag_slot = dst;
+                        self.sync_inventory_slots();
+                        self.spawn_floating_text("已放入快捷栏", [0.98, 0.85, 0.36, 1.0]);
+                    }
+                }
+                HostScriptCmd::ShipSelected => {
+                    let idx = self.selected_bag_slot.min(26);
+                    if let Some(Some(st)) = self.backpack.slots.get(idx).cloned() {
+                        if self.shipping_bin.add_item(&st.item_id, 1, st.quality, &self.item_registry) == 0 {
+                            if let Some(Some(cur)) = self.backpack.slots.get_mut(idx) {
+                                if cur.count <= 1 {
+                                    self.backpack.slots[idx] = None;
+                                } else {
+                                    cur.count -= 1;
+                                }
+                            }
+                            self.sync_inventory_slots();
+                            self.spawn_floating_text(format!("已出货 1x {}", st.item_id), [1.0, 0.85, 0.35, 1.0]);
+                        }
+                    }
                 }
                 HostScriptCmd::SaveSlot { slot } => {
                     let snap = QuickSaveSnapshot {
@@ -2518,6 +2603,7 @@ impl Window2dSession {
                         season: self.season.clone(),
                         gold: self.gold,
                         stamina: self.stamina,
+                        player_hp: self.player_hp,
                         is_dusk: self.is_dusk,
                         backpack: self.backpack.clone(),
                         livestock_collected: self.livestock_collected,
@@ -2621,6 +2707,10 @@ impl Window2dSession {
                                 }
                             }
                             self.stamina = snap.stamina;
+                            if snap.player_hp > 0 {
+                                self.player_hp = snap.player_hp.min(self.player_max_hp());
+                            }
+                            self.sync_vitals_ui();
                             self.set_dusk(snap.is_dusk);
                             self.livestock_collected = snap.livestock_collected;
                             self.artisan_collected = snap.artisan_collected;
