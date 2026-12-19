@@ -35,6 +35,7 @@ pub(super) fn view(
         dialogs,
         actions,
         viewports: super::package_viewport::resolve(frame),
+        anchor_pane: None,
         trigger_toggle: None,
     };
     let mut builder = View::col()
@@ -89,6 +90,8 @@ struct FrameView<'a> {
     actions: &'a Registry,
     /// PLAN-1135: viewport children and the frame path of their scroll container.
     viewports: Vec<(Vec<usize>, super::package_viewport::ViewportTarget)>,
+    /// Nearest scroll-pane's controller. An unbound nested pane masks its parent.
+    anchor_pane: Option<Arc<str>>,
     /// PLAN-132：正在渲染 sheet 触发器时，其中无点击目标的按钮以"切换开合"为动作。
     trigger_toggle: Option<NodeDesktopMsg>,
 }
@@ -299,6 +302,15 @@ impl FrameView<'_> {
                     if let Some(controller) = viewport {
                         super::package_viewport::name_scrollable(&mut rendered, &controller);
                     }
+                    if let (Some(pane), Some(key)) = (&self.anchor_pane, prop(element, "scroll-anchor")) {
+                        if !key.is_empty() && element.tag != "scroll-pane" {
+                            rendered = View::ScrollAnchorMark {
+                                pane: pane.clone(),
+                                key: key.into(),
+                                child: Box::new(rendered),
+                            };
+                        }
+                    }
                     path.pop();
                     Some(rendered)
                 }
@@ -339,6 +351,28 @@ impl FrameView<'_> {
         }
         if element.tag == "outlet" {
             return outlet.cloned().unwrap_or_else(View::empty);
+        }
+        if element.tag == "scroll-pane" {
+            use crate::ui::{scroll::ScrollAxes, view::ScrollControllerBinding};
+            let axis = prop(element, "axis").or_else(|| prop(element, "direction")).unwrap_or("y");
+            let key = prop(element, "controller").filter(|value| !value.is_empty()).map(Arc::<str>::from);
+            let parent = std::mem::replace(&mut self.anchor_pane, key.clone());
+            let items = self.items(&element.children, path, outlet);
+            self.anchor_pane = parent;
+            let mut pane = View::scrollable(View::col().children(items).build())
+                .axes(ScrollAxes::from_keyword(axis));
+            if let Some(style) = style {
+                pane = pane.with_style(style);
+            }
+            if let Some(key) = key {
+                let mut controller = ScrollControllerBinding::new(key);
+                if let Some(target) = prop(element, "anchor-target").filter(|key| !key.is_empty()) {
+                    let revision = prop(element, "anchor-revision").unwrap_or_default();
+                    controller.anchor = Some((target.into(), revision.into()));
+                }
+                pane = pane.controller(controller);
+            }
+            return pane.build();
         }
         // PLAN-120：没有子元素的 `toolbar` 是注册表工具栏的占位。
         if element.tag == "toolbar" && element.children.is_empty() {
@@ -1884,7 +1918,7 @@ pub(super) fn menubar_release_session(session: i32) {
 #[cfg(all(test, feature = "autodown"))]
 #[test]
 fn checked_book_surface_delivers_the_original_selection_and_target() {
-    use super::{BridgeEngine, NodeDesktopBridge, PackageEventInput, PackageModuleInput};
+    use super::{LegacyWidgetAlias, PackageEventInput, PackageModuleInput, PackageStateEngine};
 
     let source = r#"widget Chapter {
         msg { Selected(str) }
@@ -1910,12 +1944,11 @@ fn checked_book_surface_delivers_the_original_selection_and_target() {
         source: source.into(),
         provider: None,
     }];
-    let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None).unwrap();
-    bridge.open().unwrap();
-    let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
-        panic!("expected checked package");
-    };
-    let identity = &bridge.identities[0];
+    let (mut engine, _) = PackageStateEngine::new_with_root_in(
+        units, "app::app", LegacyWidgetAlias::Accept, None,
+    ).unwrap();
+    let identity = "test-chapter";
+    engine.mount(identity, Vec::new()).unwrap();
     let frame = engine.package_frame(identity).unwrap();
     let root = view(42, 0, &frame, None, None, true, &mut Vec::new(), &Registry::default());
     let View::Column { children, .. } = root else { panic!("expected root") };
@@ -1936,10 +1969,14 @@ fn checked_book_surface_delivers_the_original_selection_and_target() {
         "text": "middle", "before": "Start ", "after": " end.",
     }));
     assert!(!frame.accepts_target(target, &PackageEventInput::Activation));
-    let input = PackageEventInput::Text(text);
+    let input = PackageEventInput::Text(text.clone());
     assert!(frame.accepts_target(target, &input));
     engine.dispatch_frame(identity, revision, target, input).unwrap();
-    bridge.close_session().unwrap();
+    let selected = engine.package_frame(identity).unwrap();
+    assert!(selected.states().iter().any(|(name, value)|
+        name == "selected" && matches!(value, AceStateValue::Str(payload) if payload == &text)
+    ));
+    engine.unmount(identity);
 }
 
 #[cfg(test)]
@@ -1965,6 +2002,35 @@ mod plan132_package_view_defaults_tests {
 
     fn classes(tag: &str) -> Vec<String> {
         style(&element(tag, &[])).expect("a default").classes.iter().map(|c| format!("{c:?}")).collect()
+    }
+
+    #[test]
+    fn checked_scroll_pane_masks_nested_anchors_and_preserves_the_request() {
+        let anchor = || WidgetViewItem::Element(element("col", &[("scroll-anchor", "paragraph")]));
+        let mut nested = element("scroll-pane", &[]);
+        nested.children.push(anchor());
+        let mut outer = element("scroll-pane", &[
+            ("controller", "chapter:1"), ("anchor-target", "paragraph"),
+            ("anchor-revision", "8"), ("axis", "both"),
+        ]);
+        outer.children = vec![WidgetViewItem::Element(nested), anchor()];
+        let frame = PackageFrame::for_test(vec![WidgetViewItem::Element(outer)], vec![]);
+        let root = view(1, 0, &frame, None, None, true, &mut Vec::new(), &Registry::default());
+        let View::Column { children, .. } = root else { panic!("missing root") };
+        let View::Scrollable { child, axes, controller: Some(binding), .. } = &children[0] else {
+            panic!("missing outer pane");
+        };
+        assert!(axes.x && axes.y);
+        assert_eq!(binding.key(), "chapter:1");
+        assert_eq!(binding.anchor, Some(("paragraph".into(), "8".into())));
+        let View::Column { children, .. } = child.as_ref() else { panic!("missing content") };
+        assert!(matches!(&children[1], View::ScrollAnchorMark { pane, key, .. }
+            if pane.as_ref() == "chapter:1" && key.as_ref() == "paragraph"));
+        let View::Scrollable { child, controller: None, .. } = &children[0] else {
+            panic!("missing unbound pane");
+        };
+        let View::Column { children, .. } = child.as_ref() else { panic!("missing nested content") };
+        assert!(!matches!(&children[0], View::ScrollAnchorMark { .. }));
     }
 
     #[test]
