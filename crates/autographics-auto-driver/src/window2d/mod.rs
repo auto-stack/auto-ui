@@ -66,7 +66,9 @@ pub(super) use agp::render2d::lit_sprite2d::{
     LitSprite2dPipeline,
 };
 pub(super) use agp::render2d::particles2d::{ParticleEmitter2d, ParticleEmitterConfig, ParticlePreset};
-pub(super) use agp::render2d::postfx2d::{ColorGradePreset, PostFx2dConfig, PostFx2dPass};
+pub(super) use agp::render2d::postfx2d::{
+    ColorGradePreset, PostFx2dConfig, PostFx2dPass, WaterReflectionRegion,
+};
 pub(super) use agp::render2d::primitives2d::{
     Line2d, NinePatchRect, ParallaxLayer2d, Polygon2d, Trail2d, Vector2dPipeline,
 };
@@ -268,6 +270,7 @@ pub struct Window2dSession {
     pub(super) nine_patches: Vec<NinePatchRect>,
     pub(super) trail: Trail2d,
     pub(super) postfx_cfg: PostFx2dConfig,
+    pub(super) default_water_regions: Vec<WaterReflectionRegion>,
     pub(super) postfx_pass: Option<PostFx2dPass>,
     pub(super) custom_mat_cache: HashMap<CanvasMaterialSource, CanvasMaterial2D>,
     pub(super) vector_pipeline: Option<Vector2dPipeline>,
@@ -1153,6 +1156,10 @@ impl Window2dSession {
         if let Some(cs) = chunk_streamer.as_mut() {
             let _ = cs.update(doc.player.spawn);
         }
+        let mut postfx_cfg = doc.postfx.unwrap_or_default();
+        let default_water_regions = postfx_cfg.water_regions.clone();
+        postfx_cfg.water_regions =
+            Self::resolve_zone_water_regions(&doc.zones, &current_map, &default_water_regions);
         let mut session = Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
@@ -1227,7 +1234,8 @@ impl Window2dSession {
                 [0.45, 0.92, 1.0, 0.95],
                 [0.45, 0.92, 1.0, 0.0],
             ),
-            postfx_cfg: doc.postfx.unwrap_or_default(),
+            postfx_cfg,
+            default_water_regions,
             postfx_pass: None,
             custom_mat_cache: HashMap::new(),
             vector_pipeline: None,
@@ -2477,6 +2485,22 @@ impl Window2dSession {
         }
     }
 
+    fn resolve_zone_water_regions(
+        zone_docs: &BTreeMap<String, Zone2dDoc>,
+        zone_id: &str,
+        default_water_regions: &[WaterReflectionRegion],
+    ) -> Vec<WaterReflectionRegion> {
+        let any_zone_scoped = zone_docs.values().any(|z| z.water_regions.is_some());
+        match zone_docs
+            .get(zone_id)
+            .and_then(|z| z.water_regions.as_ref())
+        {
+            Some(list) => list.clone(),
+            None if any_zone_scoped => Vec::new(),
+            None => default_water_regions.to_vec(),
+        }
+    }
+
     pub fn switch_zone(
         &mut self,
         zone_id: &str,
@@ -2553,6 +2577,13 @@ impl Window2dSession {
                     self.set_bgm_primary(layer, 0.8);
                 }
             }
+            self.postfx_cfg.water_regions = Self::resolve_zone_water_regions(
+                &self.zone_docs,
+                zone_id,
+                &self.default_water_regions,
+            );
+            self.water_ripples.clear();
+            self.water_ripple_cooldown = 0.0;
 
             let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
             let player_body = physics.add_body(BodySpec2d {
