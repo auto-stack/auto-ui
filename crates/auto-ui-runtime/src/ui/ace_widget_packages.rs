@@ -480,6 +480,15 @@ pub(super) fn append_project_dependencies(
     units: &mut Vec<PackageModuleInput>,
     pkg_dirs: &BTreeMap<PathBuf, String>,
 ) -> Result<(), String> {
+    append_project_dependencies_in(root, units, pkg_dirs, None)
+}
+
+pub(super) fn append_project_dependencies_in(
+    root: &Path,
+    units: &mut Vec<PackageModuleInput>,
+    pkg_dirs: &BTreeMap<PathBuf, String>,
+    cache_dir: Option<&Path>,
+) -> Result<(), String> {
     let caps = [PACKAGES_CAPABILITY.to_string()];
     let mut known: BTreeSet<_> = units
         .iter()
@@ -497,50 +506,65 @@ pub(super) fn append_project_dependencies(
         let cur_pkg = &units[index].package;
         let has_unknown_import = scanned.iter().any(|stmt| {
             let m = stmt.module.as_str();
-            if m == "back.api" || m.starts_with("std.") || m.starts_with("auto.") {
+            // scan_use_statements treats a widget's one-line
+            // `use { package: … from "…" }` as a module named "{ package".
+            // Component imports were just handled by the checked package
+            // registry. They cannot name project modules.
+            if m.strip_prefix('{').is_some_and(|tail| tail.trim() == "package")
+                || m == "back.api" || m.starts_with("std.") || m.starts_with("auto.")
+            {
                 return false;
             }
-            if let Some((pkg, mod_id)) = m.split_once('.') {
+            let unknown = if let Some((pkg, mod_id)) = m.split_once('.') {
                 !known.contains(&(pkg.to_string(), mod_id.to_string()))
             } else {
                 !known.contains(&(cur_pkg.clone(), m.to_string()))
+            };
+            if unknown && std::env::var_os("AUTO_AV_CACHE_DIAG").is_some() {
+                eprintln!("[ace-project] checking imports of {cur_pkg}::{} for {m}", units[index].id);
             }
+            unknown
         });
         if !has_unknown_import {
             index += 1;
             continue;
         }
         let relevant = super::ace_route::relevant_units_for(&units[index], units);
-        let syntax = project_age_package_unit_skeleton(
-            &units[index].source,
-            &units[index].package,
-            &relevant,
-            &caps,
-            FrontBudget::WORK_OWNED_64MIB,
+        let unit = &units[index];
+        let imports = super::ace_package_bridge::cache::active_project_imports(
+            cache_dir, unit, &relevant, &caps, &scanned, || {
+                let syntax = project_age_package_unit_skeleton(
+                    &unit.source,
+                    &unit.package,
+                    &relevant,
+                    &caps,
+                    FrontBudget::WORK_OWNED_64MIB,
+                ).ok()?;
+                Some(syntax.imports.iter()
+                    .filter(|import| import.reexport || syntax.referenced.contains(import.bound_name()))
+                    // Only the module path is needed for dependency
+                    // discovery. Symbol resolution remains in the compiler.
+                    .filter_map(|import| import.path.split_last().map(|(_, module)| module.to_vec()))
+                    .collect())
+            },
         );
         index += 1;
-        let Ok(syntax) = syntax else {
+        let Some(imports) = imports else {
             // The package compiler owns any source diagnostics, including
             // deferred failures in an otherwise usable style module.
             continue;
         };
-        for import in &syntax.imports {
-            if !import.reexport && !syntax.referenced.contains(import.bound_name()) {
-                continue;
-            }
+        for import in &imports {
             // PLAN-120（T-14）：模块路径可多于两段（041 的
             // `use bps.navigation.filetree.tree_util: toggle_id`）——首段是包名，
-            // 末段是符号，中间各段拼成点分模块 id（与 VM use 扫描器同义）。
-            let Some((package, tail)) = import.path.split_first() else {
+            // 符号已移除，余下各段拼成点分模块 id（与 VM use 扫描器同义）。
+            let Some((package, tail)) = import.split_first() else {
                 continue;
             };
-            if tail.is_empty() {
-                continue;
-            }
             // PLAN-1190（027 `components/collection_items.at` `use fs_util: is_image_ext`）：
-            // 同目录兄弟模块单段导入（`tail.len() == 1` 且 `<base>/<name>.at` 存在）
+            // 同目录兄弟模块单段导入（`tail.is_empty()` 且 `<base>/<name>.at` 存在）
             // 归属当前单元所在包，与多段路径导入走同一装载与版本解析。
-            if tail.len() == 1 {
+            if tail.is_empty() {
                 let sibling_path = base.join(format!("{package}.at"));
                 if sibling_path.is_file() {
                     let cur_pkg = units[index - 1].package.clone();
@@ -570,7 +594,7 @@ pub(super) fn append_project_dependencies(
                     continue;
                 }
             }
-            let module = tail[..tail.len() - 1].join(".");
+            let module = tail.join(".");
             let key = (package.clone(), module.clone());
             if known.contains(&key) {
                 continue;
@@ -579,7 +603,7 @@ pub(super) fn append_project_dependencies(
             // 绑定键 `components::tree_util`）是同仓兄弟模块。VM 轨对它按“导入者目录 →
             // 父目录”直探、不设 dep 门。此处同规则，但只对**解析落在本前端目录树内**
             // 的模块免门（stdlib、`back.api`、路径依赖各有自己的通道，仍按 pac 声明把关）。
-            let sibling_module = tail.len() == 2
+            let sibling_module = tail.len() == 1
                 && base.ancestors().find_map(|dir| dir.join("app.at").is_file().then_some(dir))
                     .is_some_and(|front| {
                         resolve_module_path(&base, &format!("{package}.{module}"))

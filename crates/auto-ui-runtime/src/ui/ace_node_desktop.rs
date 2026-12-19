@@ -2968,6 +2968,7 @@ pub(super) fn discover_and_append_front_packages(
     app_at: &std::path::Path,
     units: &mut Vec<PackageModuleInput>,
     paths: &RouteModulePaths,
+    cache_dir: Option<&std::path::Path>,
 ) -> Result<BTreeMap<String, std::path::PathBuf>, String> {
     let diag = std::env::var_os("AUTO_AV_CACHE_DIAG").is_some();
     let t_imp = std::time::Instant::now();
@@ -3007,7 +3008,7 @@ pub(super) fn discover_and_append_front_packages(
     let pkg_ms = t_pkg.elapsed().as_millis();
     let t_deps = std::time::Instant::now();
     let parent = app_at.parent().unwrap_or_else(|| std::path::Path::new("."));
-    super::ace_widget_packages::append_project_dependencies(parent, units, &pkg_dirs)?;
+    super::ace_widget_packages::append_project_dependencies_in(parent, units, &pkg_dirs, cache_dir)?;
     if diag {
         eprintln!(
             "[ace-phase-discover] importers_ms={importers_ms} pkg_ms={pkg_ms} deps_ms={}",
@@ -4696,7 +4697,7 @@ impl NodeDesktopBridge {
         // `editor.at` 导入 `tag_input`），逐个应用单元收集；解析不出候选的
         // 单元（纯 store）没有视图，跳过。
         let mut package_paths =
-            discover_and_append_front_packages(app_at, &mut units, &paths)?;
+            discover_and_append_front_packages(app_at, &mut units, &paths, cache_dir)?;
         let _ = &mut package_paths;
         let discover_ms = t3.elapsed().as_millis();
         let t4 = std::time::Instant::now();
@@ -10137,7 +10138,7 @@ mod p064_a20_media_proxy_tests {
         assert_eq!(units.len(), 96);
 
         let started = std::time::Instant::now();
-        let appended = super::discover_and_append_front_packages(&app_at, &mut units, &paths)
+        let appended = super::discover_and_append_front_packages(&app_at, &mut units, &paths, None)
             .expect("96-unit importer discovery succeeds");
         let elapsed = started.elapsed();
         assert!(appended.is_empty());

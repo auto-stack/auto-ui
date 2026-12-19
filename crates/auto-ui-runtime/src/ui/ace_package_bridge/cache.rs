@@ -350,6 +350,69 @@ pub(super) fn package_cache_key(
     compute_widget_package_cache_key(entry, alias_tag, &caps_with_bridge, &borrowed)
 }
 
+/// Cache only the indices of active source imports. A hit still runs the
+/// package resolver, reads current dependency files and checks their versions.
+/// In particular no directory, file path or source text comes from this cache.
+pub(in crate::ui) fn active_project_imports(
+    cache_dir: Option<&Path>,
+    unit: &PackageModuleInput,
+    relevant: &[PackageModuleInput],
+    capabilities: &[String],
+    scanned: &[auto_host_runtime::use_scanner::UseStatement],
+    project: impl FnOnce() -> Option<Vec<Vec<String>>>,
+) -> Option<Vec<Vec<String>>> {
+    let Some(dir) = cache_dir.filter(|_| !relevant.iter().any(|u| u.source.contains("Env"))) else {
+        return project();
+    };
+    // The scanner deduplicates by module, so two use statements for
+    // different symbols of one module share an index.
+    let candidates: Vec<Vec<String>> = scanned.iter()
+        .map(|import| import.module.split('.').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|path| path.iter().all(|segment| {
+            !segment.is_empty() && segment.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        }))
+        .collect();
+    if candidates.is_empty() {
+        return project();
+    }
+    let entry = format!("project-modules/v1/{}::{}", unit.package, unit.id);
+    let key = package_cache_key(relevant, &entry, LegacyWidgetAlias::Accept, capabilities);
+    let path = dir.join("project-imports").join(format!("{key}.json"));
+    let checksum = |indices: &[usize]| {
+        sha256_hex(&serde_json::to_vec(&(&key, &candidates, indices)).expect("string and index list"))
+    };
+    let restore = || {
+        let bytes = std::fs::read(&path).ok()?;
+        let (digest, indices): (String, Vec<usize>) = serde_json::from_slice(&bytes).ok()?;
+        if checksum(&indices) != digest {
+            return None;
+        }
+        indices.iter().map(|&i| candidates.get(i).cloned()).collect::<Option<Vec<_>>>()
+    };
+    if let Some(imports) = restore() {
+        if cache_diag_enabled() {
+            eprintln!("[ace-cache] IMPORTS-HIT entry={entry} count={}", imports.len());
+        }
+        return Some(imports);
+    }
+    let started = std::time::Instant::now();
+    let imports = project()?;
+    if cache_diag_enabled() {
+        eprintln!("[ace-cache] IMPORTS-MISS entry={entry} count={} ms={}", imports.len(), started.elapsed().as_millis());
+    }
+    let indices: Option<Vec<_>> = imports.iter()
+        .map(|path| candidates.iter().position(|candidate| candidate == path)).collect();
+    if let Some(indices) = indices {
+        if let Ok(bytes) = serde_json::to_vec(&(checksum(&indices), indices)) {
+            let _ = std::fs::create_dir_all(dir.join("project-imports"));
+            // Competing writers compute identical bytes. Incomplete writes
+            // or corrupt entries are harmless misses on the next read.
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+    Some(imports)
+}
+
 fn description_to_dto(desc: &AgePackageDescription) -> AgePackageDescriptionDto {
     AgePackageDescriptionDto {
         grammar_id: desc.grammar_id.clone(),
@@ -1215,6 +1278,32 @@ store CounterStore {
 "#,
             ),
         ]
+    }
+
+    #[test]
+    fn active_project_modules_revalidate_source_scope_and_reject_bad_indices() {
+        use auto_host_runtime::use_scanner::scan_use_statements;
+        let dir = TempCacheDir::new("project-modules");
+        let mut units = sample_units("hello");
+        units[0].source.push_str("\nuse child: Another\nuse { package: widgets from \"./components\" }\n");
+        let caps = [PACKAGES_CAPABILITY.to_string()];
+        let read = |units: &[PackageModuleInput], project: fn() -> Option<Vec<Vec<String>>>| {
+            let scanned = scan_use_statements(&units[0].source);
+            active_project_imports(Some(&dir.0), &units[0], units, &caps, &scanned, project)
+        };
+        let project = || Some(vec![vec![String::from("child")]; 2]);
+        assert_eq!(read(&units, project), project());
+        assert_eq!(read(&units, || panic!("cache miss")), project());
+        let path = std::fs::read_dir(dir.0.join("project-imports")).unwrap()
+            .next().unwrap().unwrap().path();
+        std::fs::write(&path, br#"["invalid",[99]]"#).unwrap();
+        assert_eq!(read(&units, || None), None);
+        assert_eq!(read(&units, project), project());
+        units[1].source.push_str("\n// dependency changed");
+        assert_eq!(read(&units, || None), None);
+        units[0].source.push_str("\n// Env.track");
+        assert_eq!(read(&units, project), project());
+        assert_eq!(read(&units, || None), None);
     }
 
     #[test]

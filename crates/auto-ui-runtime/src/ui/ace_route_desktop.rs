@@ -103,14 +103,29 @@ impl DesktopRoutes {
             let mut units = self.table.entry_units(&self.units, entry);
             let unit = units.first()
                 .ok_or_else(|| format!("resolved module {entry:?} disappeared"))?;
+            let started = std::time::Instant::now();
             let candidates = route_candidates(unit, &units)?;
-            let prepared = prepare_page(&unit.source, &candidates, Some(&params))?;
-            units[0].source = prepared.source.clone();
-            let nodes = route_candidates(&units[0], &units)?;
-            let root = nodes.first().ok_or("prepared page widget is missing")?;
+            let root = candidates.first().ok_or("page widget is missing")?;
             let links = route_links(root)?;
+            let prepared = prepare_page(&unit.source, &candidates, Some(&params))?;
+            let changed = unit.source != prepared.source;
+            units[0].source = prepared.source.clone();
+            // Native preparation edits handlers only. Package imports and
+            // view tags are unchanged, but a link carries a byte offset,
+            // so only a changed page with links needs its offsets reprojected.
+            let links = if changed && !links.is_empty() {
+                let nodes = route_candidates(&units[0], &units)?;
+                route_links(nodes.first().ok_or("prepared page widget is missing")?)?
+            } else {
+                links
+            };
+            let projected_ms = started.elapsed().as_millis();
             if let Some(source_path) = self.paths.get(entry) {
-                append_widget_packages(source_path, &prepared.source, &nodes, &mut units)?;
+                append_widget_packages(source_path, &prepared.source, &candidates, &mut units)?;
+            }
+            if std::env::var_os("AUTO_AV_CACHE_DIAG").is_some() {
+                eprintln!("[ace-route-prep] entry={entry} projected_ms={projected_ms} packages_ms={}",
+                    started.elapsed().as_millis().saturating_sub(projected_ms));
             }
             let mut bridge = NodeDesktopBridge::load_package_leaf(units, entry, instances)?;
             if let Some(source_path) = self.paths.get(entry) {
