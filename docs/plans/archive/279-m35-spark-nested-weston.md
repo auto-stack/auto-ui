@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-279
-status: reviewed
+status: archived
 feature_name: M3.5 L1 · Spark X11 嵌套 Weston 部署与原生 Wayland 验证
 author: [Codex]
 created_at: 2026-12-19
@@ -18,7 +18,7 @@ total_steps: 9
 
 ## 0. 变更摘要
 
-**Spark 独立实施，优先级 P0。** 用户已批准纳入 M3.5，当前为计划草案。T-01 可先调查，T-02 起按实施授权部署。让桌面开发者在同一场 X11 登录中按需开关 Weston、跑真实 Auto 应用、确认客户端确实走 Wayland、关闭后继续原有 X11 工作。只在 Spark 实施，不连接 Windows、Aunix 或等待 OS-103。
+**Spark 独立实施，优先级 P0。** 用户已批准纳入 M3.5，原方案及其验收顺序如下，实际交付以 §9 为准。T-01 可先调查，T-02 起按实施授权部署。让桌面开发者在同一场 X11 登录中按需开关 Weston、跑真实 Auto 应用、确认客户端确实走 Wayland、关闭后继续原有 X11 工作。只在 Spark 实施，不连接 Windows、Aunix 或等待 OS-103。
 
 ## 1. 目标
 
@@ -36,9 +36,9 @@ Ubuntu ARM64、Weston X11 后端、wayland-info、Python 3 标准库、Rust/Carg
 
 ## 4. 需求分析与背景调查
 
-- 依据 [Design 83 §5](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#local-linux)、[联合路线 L1](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#l1) 和 [UI 开发分工](../design/autoui/m3-linux-runtime-and-delivery.md#local-wayland)。[受检入口](../specs/runtime/linux-av-session.md)与 [Counter 操作表](../guides/counter-iteration.md) 是复用基线。
+- 依据 [Design 83 §5](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#local-linux)、[联合路线 L1](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#l1) 和 [UI 开发分工](../../design/autoui/m3-linux-runtime-and-delivery.md#local-wayland)。[受检入口](../../specs/runtime/linux-av-session.md)与 [Counter 操作表](../../guides/counter-iteration.md) 是复用基线。
 - 2026-12-19 远程只读看到 aarch64、xdpyinfo、Xwayland，PATH 未发现 weston、wayland-info。SSH 无法证明有解锁桌面。先核本仓 master 已含本案及 UI-263、271、272、275 的归档和实际代码。老检出先同步计划，不重新取号，不覆盖 UI-277 或其他 Agent 的树。
-- 单写入者在 Spark 用 `~/autostack/.wt/ui-279/auto-ui`、`plan-279-dev`。同组真正检出兄弟依赖或使用已核路径，禁止链接。按[指南 §1](../../../auto-lang/docs/guides/m35-spark-execution.md)登记仓外本案材料根 P、责任人、清理范围，Cargo 输出和记录按轮分开。主检出只回填计划。
+- 单写入者在 Spark 用 `~/autostack/.wt/ui-279/auto-ui`、`plan-279-dev`。同组真正检出兄弟依赖或使用已核路径，禁止链接。按[指南 §1](../../../../auto-lang/docs/guides/m35-spark-execution.md)登记仓外本案材料根 P、责任人、清理范围，Cargo 输出和记录按轮分开。主检出只回填计划。
 
 ## 5. 详细设计
 
@@ -76,7 +76,7 @@ stat -Lc '%U %a %F' "$XDG_RUNTIME_DIR"
 
 ## 6. 测试设计
 
-以下未执行。P、REV、AUTO_BIN、AUTO_UI_TOOL_BIN 和 app 按 Counter 指南从实际提交取得。先逐项运行指南 §1，再用 §3 的独立工作目录、entry、证据及超时环境包裹下列命令。每次更换目录和轮次，不能覆盖失败记录。 脚本的 run 在前台管理 Weston，保留客户端命令的工作目录。若切换到材料目录，脚本路径用 `$ui/scripts/spark_weston.py`。RQ 回合先按 [UI-277](277-m35-spark-counter-four-modes.md) 的配置核 RQHost 二进制及同一子环境。每回合核实际退出、错误与残留进程。
+立项时的计划用例如下。可复现命令及当前参数见[操作指南](../../guides/spark-weston.md)。P、REV、AUTO_BIN、AUTO_UI_TOOL_BIN 和 app 按 Counter 指南从实际提交取得。先逐项运行指南 §1，再用 §3 的独立工作目录、entry、证据及超时环境包裹下列命令。每次更换目录和轮次，不能覆盖失败记录。 脚本的 run 在前台管理 Weston，保留客户端命令的工作目录。若切换到材料目录，脚本路径用 `$ui/scripts/spark_weston.py`。RQ 回合先按 [UI-277](../277-m35-spark-counter-four-modes.md) 的配置核 RQHost 二进制及同一子环境。每回合核实际退出、错误与残留进程。
 
 ```bash
 python3 -B -m unittest discover -s scripts -p 'test_spark_weston.py' -v
@@ -165,7 +165,11 @@ OS-101 执行者交叉复核指出，仅用本人当前 Display 会话检查可�
 
 ### 2026-12-19 · stage: review · r1 · final · pass
 
-T-08 在 `76e86619ee35de02cb796546a4f1786444bdbaa9` 核 AC-01～04。主 Agent 独立核 H01 共 10 个唯一 socket、22 个进程身份、业务、画面、RQ 焦点及正常关窗后 EOF，0.128009s。H02 从解锁桌面独立重跑 B、故意错 socket、Wayland A 与 X11 A，6.56s，全部符合预期，首次断言误读及更正见 [正式复审](../reviews/plan-279.md)。无发行契约影响，SD 空，T-09 核 AC-05。
+T-08 在 `76e86619ee35de02cb796546a4f1786444bdbaa9` 核 AC-01～04。主 Agent 独立核 H01 共 10 个唯一 socket、22 个进程身份、业务、画面、RQ 焦点及正常关窗后 EOF，0.128009s。H02 从解锁桌面独立重跑 B、故意错 socket、Wayland A 与 X11 A，6.56s，全部符合预期，首次断言误读及更正见 [正式复审](../../reviews/plan-279.md)。无发行契约影响，SD 空，T-09 核 AC-05。
+
+### 2026-12-19 · stage: merge · r1 · AC-05
+
+在 7c7053d9 主线上 rebase，`git range-diff` 六项均为等价映射，最终实现 76e86619 → `22f482aef9b122cd97d9fc65ea744434c2eb9112`，复审文档 ce5d1d54 → dc7e6741。逐件核脚本、锁、组件、示例、指南和包与已验版本无差异，文档合入 `180c822e9a242c4bb726d321a4fd9fd26fa46675`，主线 ff-only。原复审后只更改设计 §8.1、操作表及计划簿记。指南 SHA-256 `f707f9dcfff7b5055c93a46af08dc063b66a038ace54fb83e8df667aef740dd8`。冻结同版再跑 Python discovery 28/28、0 跳过，执行 10.347s、整令 10.38s，单例计时见前一轮。定向回归复用同版 H01、H02 及已有 Rust 组件结果，不重复占用桌面。交付见 [报告](../../reports/plan-279.md)，跨仓路线交主 Agent 更新。先完成归档，T-09 待核实际清理。
 
 ## 10. 待澄清事项
 

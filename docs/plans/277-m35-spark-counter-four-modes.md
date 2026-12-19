@@ -18,7 +18,7 @@ total_steps: 9
 
 ## 0. 变更摘要
 
-**r4 · Spark 主办。** 保留 Spark 四格十二轮 X11 真实观察，不连接 Aunix。可复用 [L1](279-m35-spark-nested-weston.md) 的协议检查，另列结果，不增加十二轮分母。按影响交 [W3a · UI-278](278-m35-windows-ui-desktop-acceptance.md) 与 [W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，本案无须等待桌面回执。
+**r4 · Spark 主办。** 保留 Spark 四格十二轮 X11 真实观察，不连接 Aunix。可复用 [L1](archive/279-m35-spark-nested-weston.md) 的协议检查，另列结果，不增加十二轮分母。按影响交 [W3a · UI-278](278-m35-windows-ui-desktop-acceptance.md) 与 [W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，本案无须等待桌面回执。
 
 **Spark 主办，Aunix 由 OS-102 按影响领取。** 从 T-01 开始。UI-263、272、271 已归档。无需等待 UI-275、1397、1398 或 ISO。复用现有启动器，验证同版组合、失败恢复和可重复执行的入口。
 
