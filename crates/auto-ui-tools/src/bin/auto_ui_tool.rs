@@ -29,7 +29,8 @@ fn main() {
                         auto-ui-tool --version  print tool version\n\
                         auto-ui-tool run-vm [entry]   run VM/Wayland/MCP app directly\n\
                         auto-ui-tool gen-vue [dir]    generate Vue frontend for project\n\
-                        auto-ui-tool serve-back <api.at> [port]  serve HTTP backend proxy",
+                        auto-ui-tool serve-back <api.at> [port]  serve HTTP backend proxy\n\
+                        auto-ui-tool rqhost [--pipe <name>]  run standalone rqhost compositor daemon",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -141,6 +142,20 @@ fn main() {
             }
             return;
         }
+        [cmd, rest @ ..] if cmd == "rqhost" => {
+            let pipe = match parse_rqhost_pipe_args(rest) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(err) = auto_ui_runtime::ui::desktop_protocol::rqhost::run_daemon(&pipe) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
                 Ok(out) => {
@@ -171,6 +186,55 @@ fn main() {
         eprintln!("auto-ui-tool exiting with code {code}");
     }
     std::process::exit(code);
+}
+
+fn parse_rqhost_pipe_args(rest: &[String]) -> Result<String, String> {
+    match rest {
+        [] => Ok(auto_ui_runtime::ui::desktop_protocol::rqhost::wellknown_pipe()),
+        [flag, pipe] if flag == "--pipe" => {
+            let trimmed = pipe.trim();
+            if trimmed.is_empty() {
+                return Err("rqhost: `--pipe` requires a non-empty endpoint name".to_string());
+            }
+            Ok(trimmed.to_string())
+        }
+        [arg] if arg.starts_with("--pipe=") => {
+            let trimmed = arg.trim_start_matches("--pipe=").trim();
+            if trimmed.is_empty() {
+                return Err("rqhost: `--pipe=` requires a non-empty endpoint name".to_string());
+            }
+            Ok(trimmed.to_string())
+        }
+        other => Err(format!(
+            "unknown rqhost arguments: {other:?} (usage: auto-ui-tool rqhost [--pipe <name>])"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod rqhost_cli_tests {
+    use super::parse_rqhost_pipe_args;
+
+    #[test]
+    fn parses_default_and_explicit_pipe_forms() {
+        let def = parse_rqhost_pipe_args(&[]).expect("default pipe");
+        assert!(!def.trim().is_empty());
+
+        let sep = parse_rqhost_pipe_args(&["--pipe".into(), "m35-272-test".into()])
+            .expect("--pipe <name>");
+        assert_eq!(sep, "m35-272-test");
+
+        let eq = parse_rqhost_pipe_args(&["--pipe=m35-272-eq".into()]).expect("--pipe=<name>");
+        assert_eq!(eq, "m35-272-eq");
+    }
+
+    #[test]
+    fn rejects_empty_and_unknown_rqhost_args() {
+        assert!(parse_rqhost_pipe_args(&["--pipe".into()]).is_err());
+        assert!(parse_rqhost_pipe_args(&["--pipe".into(), "   ".into()]).is_err());
+        assert!(parse_rqhost_pipe_args(&["--pipe=".into()]).is_err());
+        assert!(parse_rqhost_pipe_args(&["--bogus".into()]).is_err());
+    }
 }
 
 /// Generate the Vue frontend (`gen/front/vue`) directly from `pac.at`.

@@ -38,6 +38,14 @@ fn id_to_hash() -> &'static Mutex<HashMap<cosmic_text::fontdb::ID, Option<FontHa
     IDS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 字体文件路径 → 内容身份：多面 `.ttc` 共享同一文件字节，按 `fontdb::ID` 缓存会把
+/// 同一个 20–27MB 文件重复读取并哈希十余次（Spark debug 实测首帧阻塞 ~10.3s）。
+fn path_to_hash() -> &'static Mutex<HashMap<std::path::PathBuf, Option<FontHash>>> {
+    static PATHS: OnceLock<Mutex<HashMap<std::path::PathBuf, Option<FontHash>>>> =
+        OnceLock::new();
+    PATHS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// 取（必要时计算并缓存）某面在宿主字体系统里的内容身份。
 pub fn hash_for_font_id(
     system: &mut cosmic_text::FontSystem,
@@ -102,20 +110,39 @@ pub fn font_id_for_hash(hash: &FontHash) -> Option<cosmic_text::fontdb::ID> {
     // and let the glyph rasterizer load the selected face at the wire weight.
     let db = system.raw().db();
     let mut ids = id_to_hash().lock().unwrap();
-    let id = db.faces().find_map(|face| {
-        let id = face.id;
-        let candidate = match ids.get(&id) {
-            Some(Some(known)) => Some(*known),
-            _ => db.with_face_data(id, |data, _| font_hash(data)),
-        };
-        if let Some(candidate) = candidate {
-            ids.insert(id, Some(candidate));
-            if &candidate == hash {
-                return Some(id);
-            }
+    let mut paths = path_to_hash().lock().unwrap();
+    let mut hash_face = |face: &cosmic_text::fontdb::FaceInfo| -> Option<FontHash> {
+        if let Some(known) = ids.get(&face.id) {
+            return *known;
         }
-        None
-    })?;
+        let candidate = match &face.source {
+            cosmic_text::fontdb::Source::File(path)
+            | cosmic_text::fontdb::Source::SharedFile(path, _) => {
+                if let Some(known) = paths.get(path) {
+                    *known
+                } else {
+                    let computed = db.with_face_data(face.id, |data, _| font_hash(data));
+                    paths.insert(path.clone(), computed);
+                    computed
+                }
+            }
+            cosmic_text::fontdb::Source::Binary(_) => {
+                db.with_face_data(face.id, |data, _| font_hash(data))
+            }
+        };
+        ids.insert(face.id, candidate);
+        candidate
+    };
+    let id = db
+        .faces()
+        .filter(|face| matches!(face.source, cosmic_text::fontdb::Source::Binary(_)))
+        .find_map(|face| (hash_face(face).as_ref() == Some(hash)).then_some(face.id))
+        .or_else(|| {
+            db.faces()
+                .filter(|face| !matches!(face.source, cosmic_text::fontdb::Source::Binary(_)))
+                .find_map(|face| (hash_face(face).as_ref() == Some(hash)).then_some(face.id))
+        })?;
+    drop(paths);
     drop(ids);
     drop(system);
     registry().lock().unwrap().insert(*hash, id);
@@ -138,5 +165,34 @@ mod tests {
         assert_ne!(font_hash(&mutated), hash);
         // 幂等：重复登记不换 ID。
         assert_eq!(register_font_bytes(bytes).expect("重复装载"), id);
+    }
+
+    #[test]
+    fn font_id_for_hash_deduplicates_file_backed_font_paths() {
+        let path = {
+            let mut system = iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("Write font system");
+            let found = system.raw().db().faces().find_map(|face| match &face.source {
+                cosmic_text::fontdb::Source::File(p)
+                | cosmic_text::fontdb::Source::SharedFile(p, _) => Some(p.clone()),
+                cosmic_text::fontdb::Source::Binary(_) => None,
+            });
+            found
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let bytes = std::fs::read(&path).expect("read system font file");
+        let hash = font_hash(&bytes);
+        let first = font_id_for_hash(&hash).expect("resolve file-backed font by hash");
+        assert!(
+            path_to_hash().lock().unwrap().contains_key(&path),
+            "expected path_to_hash to cache {}",
+            path.display()
+        );
+        let second = font_id_for_hash(&hash).expect("cached resolve");
+        assert_eq!(first, second);
+        assert_eq!(registry().lock().unwrap().get(&hash).copied(), Some(first));
     }
 }

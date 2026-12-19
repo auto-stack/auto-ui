@@ -1476,6 +1476,7 @@ fn pump_one_client(
     idx: usize,
     tasks: &mut Vec<iced::Task<RqMessage>>,
 ) -> bool {
+    let frames_before = state.clients[idx].frames;
     let (events, alive) = pump_client(&mut state.clients[idx], &mut state.ids);
     for ev in events {
         match ev {
@@ -1517,6 +1518,12 @@ fn pump_one_client(
     }
     // 首帧观测行（e2e 断言锚点：帧已到宿主并合成）。
     let client = &mut state.clients[idx];
+    if client.frames > frames_before {
+        #[cfg(target_os = "linux")]
+        tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+            iced_runtime::window::Action::RedrawAll,
+        )));
+    }
     if client.frames >= 1 && !client.first_frame_observed {
         client.first_frame_observed = true;
         eprintln!("[rqhost] first frame `{}`", client.app_name);

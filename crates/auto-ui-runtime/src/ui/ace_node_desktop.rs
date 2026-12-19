@@ -4338,8 +4338,14 @@ impl NodeDesktopBridge {
             route_button_spans: Vec::new(),
             control_events: 0,
             package_route_handlers: None,
-            shortcuts: Default::default(),
-            actions: Default::default(),
+            shortcuts: super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages),
+            actions: node
+                .members
+                .iter()
+                .find(|row| row.role == "actions")
+                .and_then(|row| row.text.as_deref())
+                .map(super::ace_actions::parse)
+                .unwrap_or_default(),
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,
@@ -5868,6 +5874,9 @@ impl NodeDesktopBridge {
         };
         if self.has_checked_package_view() {
             return self.step_package_lane(session);
+        }
+        if let Some(message) = self.pending_shortcuts.pop_front() {
+            return self.dispatch_event(0, &message, None);
         }
         let code = match av_call(&format!("ui_poll_event(\"poll\", {session}, 0)")) {
             Ok(c) => c,
@@ -10489,6 +10498,35 @@ store CounterStore {
 
         let _ = std::fs::remove_dir_all(&proj);
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn single_file_counter_exposes_and_dispatches_bind_shortcuts() {
+        let app_at = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/ui/002-counter/src/front/app.at");
+        let src = std::fs::read_to_string(&app_at).expect("read 002-counter app.at");
+        let path_str = app_at.to_string_lossy();
+        let mut bridge = super::NodeDesktopBridge::load(&src, &path_str, 1)
+            .expect("load 002-counter via single_file lane");
+        assert_eq!(bridge.shortcuts.get("ArrowUp").map(String::as_str), Some("Inc"));
+        assert_eq!(bridge.shortcuts.get("ArrowDown").map(String::as_str), Some("Dec"));
+        assert_eq!(bridge.shortcuts.get("Home").map(String::as_str), Some("Reset"));
+        bridge.open().expect("open session");
+        assert_eq!(
+            bridge.last_texts.first().and_then(|t| t.first()).map(String::as_str),
+            Some("Counter: 0")
+        );
+        bridge.pending_shortcuts.push_back("Inc".to_string());
+        let outcome = bridge.step();
+        assert!(
+            matches!(outcome, super::StepOutcome::Dispatched { ref msg, .. } if msg == "Inc"),
+            "expected Dispatched(Inc) after Inc shortcut, got {outcome:?}"
+        );
+        assert_eq!(
+            bridge.last_texts.first().and_then(|t| t.first()).map(String::as_str),
+            Some("Counter: 1")
+        );
+        bridge.close_session().expect("close session");
     }
 }
 
