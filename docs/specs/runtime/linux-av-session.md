@@ -41,6 +41,8 @@
 - **单文件 `bind` 快捷键**：`crates/auto-ui-runtime/src/ui/ace_node_desktop.rs` 在 `NodeDesktopBridge::load_component_source` 对齐包车道抽出 `widget_shortcuts(&node.members, &node.messages)` 与 `ace_actions::parse`，并在 `Component` 车道消费 `pending_shortcuts`（恢复 `002-counter` 的 `"ArrowUp" -> .Inc` 等键盘绑定）。
 - **独立宿主子命令**：因 `auto-man` Route B 已退役 `ui-extra`，`auto-ui-tool` 新增独立 `rqhost [--pipe <name>]` 子命令（默认 `rqhost::wellknown_pipe()`），直调 `auto_ui_runtime::ui::desktop_protocol::rqhost::run_daemon(&pipe)`，供 `UI-271` 与 S2d 复用；客户端以 `AUTO_RQHOST_WELLKNOWN` 指定独立端点，缺宿主时 fail-closed 不回退本地窗。
 
+**[UI-277 · 实例验证](../../guides/spark-counter-matrix.md)**　在 Spark 原生 X11，记录 AutoMan、实际 `auto-ui-tool --internal-vm-exec` 子进程、ACE entry 和窗主 PID。独立窗属于该客户，RQ 窗属于本代宿主。逐步核焦点及可见标签。只将内联加号增量改为 2 后，点击、↑、↓、Home、点击、Reset 对应 2、3、2、0、2、0。原件与恢复轮对应 1、2、1、0、1、0。两个实例同时存活时读取双方，关一留一后重开的实例从 0 开始。
+
 ---
 
 ## 5. Spark ARM64 跨目标预制 `ui980` 与工具包校验（PLAN-266 SD-01，2026-12-19）

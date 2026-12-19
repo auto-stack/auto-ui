@@ -53,6 +53,8 @@ Spark ARM64 开发包继续使用独立的目标与发行状态。
 - **`SparkArm64Dev` 身份与隔离**：`arch = "aarch64"`、`abi = "aarch64-unknown-linux-gnu"`、`signature_status = "spark-arm64-dev-unsigned"`，生成工程显式启用 `auto-ui-runtime` 的 `features = ["linux-x11"]`（`AunixX86_64` 保持纯 Wayland）；默认 `verify_package_dir`（`aunix-x86_64`）与 `OS-099` 拒收 ARM64 开发包，反之亦然。
 - **`ElfAarch64` 可执行体校验（`rust_ui.rs`）**：检查 ELF64 小端、`EM_AARCH64=0x00b7`、`e_entry != 0`、`PT_LOAD`，且对 `ET_DYN` 强制要求存在 `PT_INTERP`（接受 PIE 可执行体，拒收同架构 `.so` 共享库）；自洽篡改换入 `x86_64` ELF 仍被静态拒收。
 
+**[UI-277 · Counter 构建核验](../../guides/spark-counter-matrix.md)**　不同轮次的同名生成工程预先发射并共用 Cargo target，可能复用旧 ELF。新 build-record 与旧 ELF 一同 finalize 时，原 verify 的文件和清单可以自洽。每轮隔离 target 或只清本案的 `a2r_biz`、`autonix-counter` 之后重建。对当前 Counter 生成器，发布前核 Git 输入、规范源清单、业务 Rust 文件与 ELF 内嵌的两项摘要，验包后核真实子进程和派发值。A→B 需能区别源码与业务变动，恢复 A 应重获原业务。此附加检查限于开发验证，通用包格式、签名语义与发行目标不变。
+
 ---
 
 ## 4. Spark X1+X2 交叉构建与真实失败回滚（PLAN-265 SD-01，2026-12-19）

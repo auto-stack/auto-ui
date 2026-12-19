@@ -1,10 +1,10 @@
 # Spark Counter 四格核验
 
-用于 [UI-277](../plans/277-m35-spark-counter-four-modes.md) 的 X11 观察。工具只读输入与证据。准备检查、无头 trace 和 [嵌套 Weston](spark-weston.md) 各自记录，均不计入十二项主观察。使用 Python 3.11 以上，读 PNG 的步骤和单测需要 Pillow。
+用于 [UI-277](../plans/archive/277-m35-spark-counter-four-modes.md) 的 X11 观察。工具只读输入与证据。准备检查、无头 trace 和 [嵌套 Weston](spark-weston.md) 各自记录，均不计入十二项主观察。使用 Python 3.11 以上，读 PNG 的步骤和单测需要 Pillow。
 
 ## 同版输入及发布前检查
 
-在干净专树按 [Counter 迭代指南 §1](counter-iteration.md) 制备三轮。将本轮登记的绝对目录设为 `P`，UI 完整 SHA 设为 `REV`。工具目录统一为 `$P/host/debug`，含同组锁定构建的 auto、auto-ui-tool、emit-aunix-a2r-app。按迭代指南 §3 取 `r=A`、`B`、`restored`，各自 emit 到 `$P/$r/gen` 并核锁。
+在干净专树按 [Counter 迭代指南 §1](counter-iteration.md) 制备三轮。将本轮登记的绝对目录设为 `P`，UI 完整 SHA 设为 `REV`。本案将指南 §1 的 `$P/dev` 替换为 `$P/host`，工具目录统一为 `$P/host/debug`，含同组锁定构建的 auto、auto-ui-tool、emit-aunix-a2r-app。按迭代指南 §3 取 `r=A`、`B`、`restored`，各自 emit 到 `$P/$r/gen` 并核锁。
 
 **多个同名生成工程共享 target 时，先制备全部源码可能命中陈旧 ELF。** 对每轮选用新的空 target，或在本案专用缓存只清理两个生成包。下面是后者。切换轮次前完成本轮 finalize 和 verify。
 

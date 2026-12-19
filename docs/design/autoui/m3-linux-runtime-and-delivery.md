@@ -133,7 +133,11 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 
 受检 AV 的单文件根可用模型字符串字段选主题族，用布尔字段在 light、dark 字面量之间切换。渲染前按[主题发布约定](../../specs/ui/theme-scope-and-publication.md)在窗口作用域一次发布。生成的 A2R 先注册嵌入目录再初始化组件，并用语义背景铺满根画布。开发者应同时核业务值、文字和背景，防止状态已变而画面仍用旧主题。
 
-Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100% 显示器留给 W3。Aunix x86-64 在 150% 的 COSMIC Wayland 验过三轮独立窗和重开，按钮经控件路径，方向键经合成器。完整 RQ 组合和 Notes 分别由 S2d、S2e 验收。
+Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100% 显示器留给 W3。Aunix x86-64 在 150% 的 COSMIC Wayland 验过三轮独立窗和重开，按钮经控件路径，方向键经合成器。Notes 由 S2e 验收。
+
+### 8.2 Spark 原生 Counter 四格
+
+[UI-277 · S2d](../../plans/archive/277-m35-spark-counter-four-modes.md) 已在同一 Spark X11 登录完成 AV 和 A2R 的独立窗、独立 RQHost 三轮共 12 项。四组双开均核关一留一、重开归零。两种 RQ 均核缺宿主拒绝、两客户断连和同名新代恢复。按[核验指南](../../guides/spark-counter-matrix.md)绑定源、包、进程、窗主和实际标签。实包制备须留意同名生成工程命中上一轮缓存。Windows 原生及 Aunix x64 Wayland 仍由 W3a、W3b 按采用版本验收。
 
 <a id="joint-m4-m13-ui"></a>
 

@@ -175,3 +175,10 @@ broker）的输入与服务桥、帧调度合同。来源：PLAN-063（r4）的�
 - **多面 `.ttc` 路径级哈希去重**：`glyph_fonts.rs::font_id_for_hash` 增加 `path_to_hash()` 缓存并先扫 `Source::Binary` 再按路径去重扫描 `File`/`SharedFile`，消除首帧 CJK `GlyphRun` 对多面大 `.ttc` 文件的重复 `blake3` 读取；Spark 实测首帧到 `revision` 延迟由 `~10.3s` 降至 **`2.719s`**（`fps` 达 `35.1`），不再停留 `[rqhost] 窗口未登记`。
 - **会话隔离与回收实证**：Spark X11（`DISPLAY=:1`）上独立 `auto-ui-tool rqhost --pipe <name>` 接管 `002-counter` 真窗，完成 `ArrowUp` → `1`、点击 `+` → `2`、双实例隔离、杀宿主后客户端 `0.114s` 内 `HostLost` / `rc=0` 退出，以及 Gen 2 重开与 `WM_DELETE_WINDOW` 末窗关闭后双进程均 `rc=0` 退出。
 - **并发约束**：`linux_rq_clients` 集成测试进程级改写 `XDG_RUNTIME_DIR`，须以 `--test-threads=1` 串行运行（4/4 PASS）。
+
+## 9. Spark X11 双客户端与代次验证（UI-277）
+
+[Counter 实测](../../guides/spark-counter-matrix.md)中，两客户在同一代 RQHost 获得独立窗口与连接。按宿主 PID、独占端点、本代 adopt 次序及客户 PID 定位。跨代可能复用 `-app-1` 和 XID。
+
+- 先关一窗，客户报告 Closed，另一窗仍可继续计数。末窗关闭时核宿主末窗日志和返回 0，客户端因 EOF 报 HostLost 也符合 §7。
+- 本案宿主被 SIGTERM 终止时，核宿主信号退出、无末窗日志、两客户均 HostLost、无本地回退、旧监听消失及新一代绑定。旧共享段在重启时清除。新客户首帧 0，点击加号后变为 1。单凭客户返回 0 或单独的 HostLost 不能区分以上路径。
