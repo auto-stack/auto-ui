@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-280
-status: reviewed
+status: archived
 feature_name: C05 原生终端的受检窗口和 A2R 侧车
 author: [Codex]
 created_at: 2026-12-20
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 5
 supersedes_spec_components: [docs/specs/runtime/linux-a2r-app-package.md, docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -17,7 +17,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-由 [TERM-029](../../../auto-term/docs/plans/029-m35-spark-linux-terminal.md) §5、C05 的实测失败触发。用户于 2026-12-20 明确授权本仓实施与定向验证，限本地，无推送、发布、系统设置或 OS 组合改动。
+由 AutoTerm 产品计划 TERM-029 §5、C05 的实测失败触发。用户于 2026-12-20 明确授权本仓实施与定向验证，限本地，无推送、发布、系统设置或 OS 组合改动。
 
 ## 1. 目标
 
@@ -58,9 +58,11 @@ AC-01 work · 侧车装配和错误判据以 V-01 复核。AC-02 work · V-02、
 - [✅] T-02 work · 接 T-01 修 Linux 侧车发射与回归。V-01，AC-01。
 - [✅] T-03 work · 接 T-01 修终端投影与输入，接 T-02 复验真实入口。V-02、03，AC-02。
 - [✅] T-04 review · 接 T-02、03 独立审查冻结改动与消费证据，AC-03。
-- [ ] T-05 merge · 接复审，本地合入，登记与清理，AC-04。
+- [✅] T-05 merge · 接复审，本地合入，登记与清理，AC-04。
 
 ## 9. 复审记录
+
+stage: merge · prepared、landed、canonical_verified · master 3b9a6800 → 53e8fa17ae895255664df2c92adc49a76e776888，range-diff 1a7dbaed = 4c78e917，crates 与锁完全一致。复用 §9 冻结结果。SD-01 摘要 fcf063cd9a394aaf1ebd09d33ff43c5a89031a21882181d25e1d12244fd79f77，SD-02 摘要 ba796c91a18f3d72245a4725d6e199119873d88d945861a7b2310808c2db0a44。窗口补核同名 tt29v/tt29a 两代各两客户端，独立 PID、PTY 和焦点，分别强制 HostLost、重开、末窗回收。本案只签 UI。见[报告](../../reports/plan-280.md)。
 
 stage: review · final pass · 1a7dbaed，AC-01～03 与 SD-01、02，见[独立复审](../../reviews/plan-280.md)。转 AC-04。
 
