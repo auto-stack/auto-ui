@@ -175,6 +175,45 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 
 **相关回归**　专树 `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge,linux-x11 --lib -- native_theme_carrier::tests theme_policy::tests single_file_counter_exposes_and_dispatches_bind_shortcuts tick_wrap_focus_tests p022_stack_click_tests --test-threads=1` 19/19，过滤 1497，准备 49.95s，运行 1.90s，整命令 51.94s。tools 的 plan251_a2r_linux_package 与 plan271_spark_a2r_package 使用 linux-x11 串行 3/3 + 4/4，准备 12.24s，运行 0.30 + 0.33s，整命令 12.97s。cargo check 两工具通过，36.84s。发现与清理未独立计时。构建保留存量告警，runtime lib 从 285 到 284，tools lib 27，未见新增。专树测试准备前查全机占用，探针与其他计划错开，记录的资源等待 12、44、6、4、28s，桌面操作期间另案曾自行启动编译，未用作独占性能证据。收尾声明换行后重放新测试 1/1（准备和发现 18.72s，执行 1.156086578s，整命令 1.53s），cargo check 3.26s 通过。无全量或压力门。原始证据在本案材料根，T-07 对账后释放。
 
+### 2026-12-19 · Windows 原生回签 · UI-275-win-r01
+
+执行者 Codex（Windows），交 W3 · UI-278 复用。冻结候选 `eda3559ac4ec6426122796f54602c1a2eac90b21`，即本回签的直接父提交。Windows 11 Pro 10.0.26300，Rust 1.98.0，`x86_64-pc-windows-msvc`，PowerShell 7，Python 3.14.2。按[操作表 §4](../guides/counter-iteration.md)在独立验证组 `.wt/ui-275/` 以 LF 检出，五仓均为干净的 detached HEAD。未启用 linux-x11，未跑 Linux、WSL 或全量回归。
+
+| 同级仓 | 采用提交 |
+|---|---|
+| auto-lang | `2a482ac0232924811eaaf6a190bafbf2e69fc23a` |
+| auto-down | `48cd962fbd4ada8bdc9411ceaf1e5cdd125aace9` |
+| auto-web | `10db13179af1f1cf35ba9f5ca7d05bd9e37082f0` |
+| auto-man | `80527ac43d8e6c0eb3b99cf9860edc4cb01862f2` |
+
+| 输入或工具 | SHA-256 |
+|---|---|
+| auto-ui Cargo.lock | `af65e4d8f71a549c0afe112db88eb345ac0b3ea06702ff13a69a6b58ccec5f14` |
+| auto-lang Cargo.lock | `f5eecabe5c8764389f3123f00075d90bfb179ea9ad05818eb841aaf3ba2024c1` |
+| auto-man Cargo.lock | `4bc373caa1cb443e25037e56f5954d307a4cfa6b227c32ccd8e0656747d36d16` |
+| samples/inputs.json | `d2f3dd6a680c27e731c53d392d3df95a99d5a49a9b61910b1a886952791f4833` |
+| debug/auto-ui-tool.exe | `5c931f2af55352056f21525e1ddde767568e9e8f67faee8df2f9bed82f479215` |
+| debug/auto.exe | `3ac2c8cd22161fa16f19c4d4bb163c2e758dae2a7172247b2043fd895e8626e4` |
+
+**身份与反控**　`stage_counter_iteration.py` 首轮 0.210s。以 `6b5ed88c60122a1ba5619888634ca9a2f54a9e3c` 作错误预期，0.126s 在写出前拒绝（rc 1，wrong revision）。换回冻结提交在空目录重建 0.236s（rc 0），清单与独立交接摘要一致。逐项核每轮 7 个文件，A 与 restored 一致。B 仅 `src/front/app.at` 的内联 + 改为加 2，保留 Inc 加 1。入口 SHA-256 为 A/restored `02a29bf0327e5d78a1a3663999520698d95d822f61af797de833f2d2bac5c038`、B `fd9f837ee09deb9766f893c43d84ecc3f52012bb5db0e2d9bdad5be6e0de33fc`。
+
+**原生用例**　`cargo test --locked -p auto-ui-runtime --features ace-bridge --test plan275_component_iteration -- --test-threads=1 --nocapture`，`inline_increment_and_shortcut_keep_theme_and_restore` 发现 1，执行 1，通过 1，忽略和过滤均 0。test profile，离线 --no-run 191.827s，--list 1.608s，执行命令 1.646s，体内含关闭 0.88437s（≤10s），三段合计 195.080s。按指南 dev 构建 UI 工具 105.231s，同一 target 在 auto-man 执行 `cargo build --locked --offline -p auto --bin auto` 108.676s，均 rc 0，保留编译告警。初查另案 Forge 编译，准备检出期间结束，启动前复查空闲，无额外排队。
+
+**真窗结论**　原生 168 DPI（175%）通过。另以仅传入本轮进程的 `__COMPAT_LAYER=DPIUNAWARE` 复跑，窗口报告 96 DPI（100% 逻辑比例），交互通过。唯一活动显示器为 3840×2560，系统始终 168 DPI。兼容轮次由 Windows 放大，字形略模糊。原生 100% 显示器仍为 NOT_RUN，留 W3 在相应桌面复验，不改全局 DPI。未签发 W3 整体验收或 Aunix V-06。
+
+- 以 `auto.exe run -d <试件>/examples/ui/002-counter -r av` 逐个启动。按指南设 ace、merged、500000 帧、120000ms 和逐窗独立的 entry / evidence。核实际 exe、源码、PID、HWND 和前台焦点，逐动作定向点击文字中心或按键。窗口显示“计数器”，Iced 独立客户区物理 840×1190，NVIDIA GeForce RTX 4060 Ti，窗主进程加载 DXGI、D3D12、D3D12Core 和 NVIDIA 驱动。默认内嵌 Inter Regular/Medium/SemiBold，中文走系统回退，具体字族未单独识别。“切换明暗”四字完整，按钮无重叠、裁切或误命中。
+- 两轮同一顺序为启动、+、↑、Solarized、切换明暗、↓、Reset、Auto、切换明暗。逐步核 `Counter: n` 与模型。A 和 restored 均为 `0,1,2,2,2,1,0,0,0`，B 为 `0,2,3,3,3,2,0,0,0`，B 首击以旧值 1 对照实际 2 可判错。客户区空白点 (10,10) 依次为 `ffffff ×3 → fdf6e3 → 002b36 ×3 → 09090b → ffffff`。两轮恢复版与 A 的对应标签区域逐像素一致。
+- 六条完整序列各 8 次有效派发，依次为 `__age_view_lambda_2, Inc, UseSolarized, ToggleMode, Dec, __age_view_lambda_1, UseAuto, ToggleMode`，无重复。六次重开均为新 PID，Auto 浅色、0、零派发。另在 175% 补核 + 后按 Home，三次各派发一次内联 + 和一次 Reset，A / B / restored 分别为 0→1→0、0→2→0、0→1→0。
+- 15 窗均核 `single_file` 从 `loader_entered` 到 `completed`、`engine=av`、空 errors、状态与 text_history。Alt+F4 关闭，rc 均为 0，每次核本轮进程无残留。`sessions[0].closed=false` 是关窗时的快照，[运行时](../../crates/auto-ui-runtime/src/ui/ace_node_desktop.rs)先等证据线程，再执行 `close_for_shutdown` 并合并返回值。原生 A 首窗待获焦后才输入，B 重开时首次枚举尚未见窗，刷新后核新 PID 再继续。输入期间无失焦，未出现产品首败。
+
+| 真窗现场范围 | 通过 / 执行 / 排除 | 启动至发现窗 (s) | 观察与操作 (s) | 关窗后至退出 (s) | 各次进程用时合计 (s) |
+|---|---|---:|---:|---:|---:|
+| 175% A/B/restored 与重开 | 6 / 6 / 0 | 8.472 | 116.521 | 0.290 | 125.283 |
+| 96 DPI 兼容 A/B/restored 与重开 | 6 / 6 / 0 | 7.022 | 107.942 | 0.738 | 115.701 |
+| 175% Home | 3 / 3 / 0 | 3.795 | 42.381 | 0.246 | 46.422 |
+
+现场时间含操作间读图与等焦点，按窗口轮询观测分段，复用上述构建。原始输出仅留本机 `plan-artifacts/plan-275/auto-ui/win-r01/`。15 窗共 69 帧，54 次有效派发。按表序、A/B/restored、各自 sequence 后 reopen 或单独 home、目录内文件名排序，依次拼入相对路径（UTF-8、正斜杠）和文件 SHA-256 原始字节，汇总 SHA-256 为 `ba4d49a7fa9894deb41926f811ca832955fa2e2563536330e1acf9c8cb08c3a3`。
+
 ## 10. 待澄清事项
 
 若特性、宿主或打包仍未交，保留首个真实缺口并交 UI-263/272/271 或 X3，先做不依赖它的验证。平台权限和交互窗口由会话负责人安排，缺窗口保留未验。使用 Windows 或 Aunix 旧路径时记录准确身份，禁止以其通过替代 Spark 入口。
