@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-279
-status: execution_done
+status: reviewed
 feature_name: M3.5 L1 · Spark X11 嵌套 Weston 部署与原生 Wayland 验证
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 7
+current_step: 8
 total_steps: 9
 ---
 
@@ -112,7 +112,7 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 - [x] T-05 · work · 接 T-04，预约桌面并与 UI-277 错峰。按 §6 核 X11 对照与三轮独立窗。V-03 / AC-02。
 - [x] T-06 · work · 接 T-04、05 验 RQ、错误 socket、中断、恢复与无泄漏。V-04～06 / AC-02、03。
 - [x] T-07 · work · 接 T-06 补操作指南和 §9，登记真实支持、渲染器、失败、排除和恢复。V-01～06 / AC-01～03。
-- [ ] T-08 · review · 独立重放并逐条核 §7，检查没有改发行特性、永久授权和全局清理操作。AC-04。
+- [x] T-08 · review · 独立重放并逐条核 §7，检查没有改发行特性、永久授权和全局清理操作。AC-04。
 - [ ] T-09 · merge · 接通过复审，按冻结差额重验，回填路线与文档，按仓规核守卫、折叠证据和清理。AC-05。
 
 ## 9. 复审记录
@@ -162,6 +162,10 @@ OS-101 执行者交叉复核指出，仅用本人当前 Display 会话检查可�
 - 里程碑双端交接 · 新增仅 Spark 开发工具和操作指南。未改运行时或包，Windows 与 Aunix x64 对本工具不适用；不代替 UI-277、UI-278、OS-102 的主体检查。嵌套的 Pixman 与 tiny-skia 路径仅证明软件功能，外部 Weston 曾有异常退出，保留失败与重开边界。GPU、IME、剪贴板、拖放、COSMIC 和 A2R 独立待验。回退用原 X11 入口。无 SD 项。
 
 **stage: work · outcome: pass · next: T-08。** AC-01～03 由上述结果覆盖，保留独立复核错误连接、恢复与关闭要求。
+
+### 2026-12-19 · stage: review · r1 · final · pass
+
+T-08 在 `76e86619ee35de02cb796546a4f1786444bdbaa9` 核 AC-01～04。主 Agent 独立核 H01 共 10 个唯一 socket、22 个进程身份、业务、画面、RQ 焦点及正常关窗后 EOF，0.128009s。H02 从解锁桌面独立重跑 B、故意错 socket、Wayland A 与 X11 A，6.56s，全部符合预期，首次断言误读及更正见 [正式复审](../reviews/plan-279.md)。无发行契约影响，SD 空，T-09 核 AC-05。
 
 ## 10. 待澄清事项
 
