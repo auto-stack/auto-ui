@@ -209,7 +209,12 @@ class TestAunixSdk(unittest.TestCase):
 
         readelf_bin = shutil.which("readelf")
         if readelf_bin:
-            proc = subprocess.run([readelf_bin, "-hW", "-dW", str(out / "lib" / "libssl.so.3")], capture_output=True, text=True)
+            proc = subprocess.run(
+                [readelf_bin, "-hW", "-dW", str(out / "lib" / "libssl.so.3")],
+                env={**os.environ, "LC_ALL": "C"},
+                capture_output=True,
+                text=True,
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Advanced Micro Devices X86-64", proc.stdout)
             self.assertIn("Library soname: [libssl.so.3]", proc.stdout)
