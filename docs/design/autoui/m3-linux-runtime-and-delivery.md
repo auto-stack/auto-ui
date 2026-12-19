@@ -87,3 +87,19 @@ UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和�
 **脚本分工**　X2 先管 `prepare_autoui_linux.py` 的 SDK 部分，X4 接手其余工具构建，X3 管 `build_aunix_a2r_package.py`。新路径复用一套目标包装和 SDK 校验。首轮增加显式选项，保留原 Windows 参数与 OS-099 消费格式。宿主工具的 Cargo 特性和运行环境单独核查。用目标参数构建 ELF 后，按实际文件校验 ABI、依赖、清单和内容。不能仅按可执行文件名或旧 target 缓存命中。
 
 **候选与采用**　X3、X4 使用隔离目录和独立发布凭据，失败时旧版本仍可打开。B07、C03 继续负责 Notes 的产品支持。工作可先到工具和服务样本，整批仍须真应用。S2c 验 ARM64 本机开发包，S4e 验 Nix 包装、身份重绑、系统安装、切换和恢复。各自签收，不因 Spark 能出包就更改发行默认值。
+
+<a id="m35-native"></a>
+
+## 7. M3.5 第二批 · Spark 原生 AV 与 A2R
+
+[主路线](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#batch2) · [设计 83](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui-native)。两案均由 Spark 主办，采用 UI-263 实际开发特性。远端执行记录中的 `linux-x11` 需在采用提交上核对，不能把开窗记录当成已完成键鼠验收。
+
+### 7.1 [UI-272](../../plans/272-m35-spark-av-window-and-rqhost.md) 受检 AV
+
+使用同版 AutoMan 和 auto-ui-tool 的受检桌面路径。独立窗口核本地事件，RQ 另核呈现进程、真实连接、输入回送、会话代次和断开清理。AutoMan 的 core 形态不能作为 `auto rqhost` 守护进程。优先使用具备 ui-extra 和 X11 的同版宿主。进程内 provider 和独立呈现宿主可共存，两种身份分别留证。
+
+### 7.2 [UI-271](../../plans/271-m35-spark-a2r-native-package.md) 开发整包
+
+拓展受检 A2R 整包的显式输出目标，开发构建让生成的 Rust 工程直接选 X11 开发特性。验证 ARM64 ELF、用途、应用身份、资源、独立发布预期和启动模式。优先复用实际已有的公开开发入口，缺失时由 UI 工具提供独立的开发启动命令，不改 OS-099 的 x86 安装规则。开发件与 x86 发行件互换必须在创建业务进程前被拒绝。失败时上一版可重开。
+
+UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉脚本。UI-261 的输入业务与 UI-263 的桌面配置保持原责任。两种后端都用真实 002-counter 和独立 RQHost，真实桌面操作错开。S2d 复核同版四格，S2e 接 Notes。
