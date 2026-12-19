@@ -113,3 +113,27 @@ corresponding VM behavior. The [Reader](../../../examples/ui/018-book-reader)
 and [Kanban](../../../examples/ui/022-kanban) projects use this routing
 capability within PLAN-105's whole-app integration, including their store,
 backend and list dependencies.
+
+## Desktop verification
+
+The ACE desktop tool resolves `N:clickpagemsg:0:Open` against a named
+enabled action in the current page frame at tick N. A missing target
+appears in the evidence errors. A verifier that observes an asynchronous
+surface can append one final `M:await-page:0:Leave` at a strictly later
+tick. The verifier must set `AUTO_UI_EVIDENCE_PATH`, redirect stdin,
+write the declared message followed by one LF, and close the pipe.
+For that verification process the pipe is reserved for the confirmation.
+Extra data, a different message and an empty confirmation are refused.
+The host waits for outstanding HTTP work, finds the enabled checked
+`onclick` binding on the current page and queues its activation once.
+Completion requires consumption in the originating page session, even
+when the action closes that session. Use the recorded transitions and
+page errors to verify the outcome of the action.
+
+Desktop module discovery can reuse active module indices under
+`AUTO_AV_CACHE_DIR`. The index is tied to the scoped input bytes,
+compiler identity, capabilities and order of source imports. Resolution
+of package names, versions, manifests and files runs again on every hit.
+A changed source, corrupt index or environment-dependent scope falls back
+to ordinary discovery. Widget package declarations still use the checked
+component registry. Route parameters still participate in page compilation.
