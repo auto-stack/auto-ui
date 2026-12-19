@@ -255,6 +255,45 @@ impl UiTheme2d {
             accent_color: [0.46, 0.84, 1.0, 1.0],
         }
     }
+
+    /// Chinese bamboo-scroll & xuan-paper carved-wood theme (`国风竹简/宣纸木雕风`).
+    pub fn bamboo_scroll() -> Self {
+        Self {
+            panel: StyleBox2d::flat(
+                [0.95, 0.91, 0.80, 0.97],
+                [0.36, 0.23, 0.13, 0.98],
+                3.0,
+                [12.0, 10.0, 12.0, 10.0],
+            ),
+            button_normal: StyleBox2d::flat(
+                [0.37, 0.24, 0.15, 0.96],
+                [0.72, 0.56, 0.31, 0.95],
+                1.5,
+                [12.0, 10.0, 12.0, 8.0],
+            ),
+            button_focused: StyleBox2d::flat(
+                [0.56, 0.21, 0.13, 0.98],
+                [0.89, 0.72, 0.34, 0.98],
+                2.5,
+                [12.0, 10.0, 12.0, 8.0],
+            ),
+            button_disabled: StyleBox2d::flat(
+                [0.62, 0.57, 0.48, 0.78],
+                [0.44, 0.38, 0.30, 0.65],
+                1.0,
+                [12.0, 10.0, 12.0, 8.0],
+            ),
+            progress_bg: StyleBox2d::flat(
+                [0.16, 0.11, 0.08, 0.95],
+                [0.62, 0.48, 0.27, 0.95],
+                2.0,
+                [2.0, 2.0, 2.0, 2.0],
+            ),
+            progress_fill: [0.24, 0.62, 0.38, 0.98],
+            text_color: [0.16, 0.12, 0.08, 1.0],
+            accent_color: [0.68, 0.22, 0.15, 1.0],
+        }
+    }
 }
 
 fn default_one_f32() -> f32 {
@@ -327,6 +366,10 @@ pub enum ControlKind2d {
         max_value: f32,
         #[serde(default)]
         fill_color: Option<[f32; 4]>,
+        #[serde(default)]
+        vertical: bool,
+        #[serde(default)]
+        bg_style: Option<StyleBox2d>,
     },
     TextureRect {
         atlas: String,
@@ -622,7 +665,18 @@ impl ControlNode2d {
                     20.0
                 },
             ],
-            ControlKind2d::TextureRect { .. } => [36.0, 36.0],
+            ControlKind2d::TextureRect { .. } => [
+                if self.min_size[0] > 0.0 {
+                    self.min_size[0]
+                } else {
+                    36.0
+                },
+                if self.min_size[1] > 0.0 {
+                    self.min_size[1]
+                } else {
+                    36.0
+                },
+            ],
             ControlKind2d::ItemSlot { .. } => [44.0, 44.0],
             ControlKind2d::ScrollContainer { .. } => [160.0, 120.0],
             ControlKind2d::Slider { .. } => [140.0, 28.0],
@@ -952,6 +1006,52 @@ impl UiTree2d {
         } = &mut node.kind
         {
             *v = value.clamp(0.0, (*max_value).max(0.0));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_progress_with_max(&mut self, id: &str, value: f32, max_value: f32) -> bool {
+        let Some(node) = find_node_mut(&mut self.root, id) else {
+            return false;
+        };
+        if let ControlKind2d::ProgressBar {
+            value: v,
+            max_value: mv,
+            ..
+        } = &mut node.kind
+        {
+            let m = max_value.max(1.0);
+            *mv = m;
+            *v = value.clamp(0.0, m);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_button_state(
+        &mut self,
+        id: &str,
+        label: Option<&str>,
+        disabled: Option<bool>,
+    ) -> bool {
+        let Some(node) = find_node_mut(&mut self.root, id) else {
+            return false;
+        };
+        if let ControlKind2d::Button {
+            label: lbl,
+            disabled: dis,
+            ..
+        } = &mut node.kind
+        {
+            if let Some(new_lbl) = label {
+                *lbl = new_lbl.to_string();
+            }
+            if let Some(new_dis) = disabled {
+                *dis = new_dis;
+            }
             true
         } else {
             false
@@ -1330,32 +1430,59 @@ impl UiTree2d {
                     value,
                     max_value,
                     fill_color,
+                    vertical,
+                    bg_style,
                 } => {
-                    push_clipped_poly(
-                        &mut polys,
-                        style_rect_poly(rect, &self.theme.progress_bg),
-                        clip,
-                    );
+                    let bg = bg_style.as_ref().unwrap_or(&self.theme.progress_bg);
+                    emit_style_box(&mut polys, &mut sprites, &node.id, rect, bg, clip);
                     let ratio = (*value / (*max_value).max(1e-4)).clamp(0.0, 1.0);
-                    let pad = 2.0;
-                    let fill_w = (rect.w - pad * 2.0).max(0.0) * ratio;
-                    if fill_w > 0.5 && rect.h > pad * 2.0 {
-                        let fc = fill_color.unwrap_or(self.theme.progress_fill);
-                        push_clipped_poly(
-                            &mut polys,
-                            rect_poly(
-                                UiRect2d {
-                                    x: rect.x + pad,
-                                    y: rect.y + pad,
-                                    w: fill_w,
-                                    h: rect.h - pad * 2.0,
-                                },
-                                fc,
-                                fc,
-                                0.0,
-                            ),
-                            clip,
-                        );
+                    let pad = if bg.nine_patch_sprite.is_some()
+                        || bg.nine_patch_atlas.is_some()
+                    {
+                        5.0
+                    } else {
+                        2.0
+                    };
+                    let fc = fill_color.unwrap_or(self.theme.progress_fill);
+                    if *vertical {
+                        let fill_h = (rect.h - pad * 2.0).max(0.0) * ratio;
+                        let fill_w = (rect.w - pad * 2.0).max(0.0);
+                        if fill_h > 0.5 && fill_w > 0.5 {
+                            push_clipped_poly(
+                                &mut polys,
+                                rect_poly(
+                                    UiRect2d {
+                                        x: rect.x + pad,
+                                        y: rect.y + rect.h - pad - fill_h,
+                                        w: fill_w,
+                                        h: fill_h,
+                                    },
+                                    fc,
+                                    fc,
+                                    0.0,
+                                ),
+                                clip,
+                            );
+                        }
+                    } else {
+                        let fill_w = (rect.w - pad * 2.0).max(0.0) * ratio;
+                        if fill_w > 0.5 && rect.h > pad * 2.0 {
+                            push_clipped_poly(
+                                &mut polys,
+                                rect_poly(
+                                    UiRect2d {
+                                        x: rect.x + pad,
+                                        y: rect.y + pad,
+                                        w: fill_w,
+                                        h: rect.h - pad * 2.0,
+                                    },
+                                    fc,
+                                    fc,
+                                    0.0,
+                                ),
+                                clip,
+                            );
+                        }
                     }
                 }
                 ControlKind2d::TextureRect {
@@ -2211,6 +2338,8 @@ mod tests {
                         value: 75.0,
                         max_value: 100.0,
                         fill_color: None,
+                        vertical: false,
+                        bg_style: None,
                     },
                 )
                 .with_min_size(240.0, 22.0),
@@ -2292,6 +2421,8 @@ mod tests {
                         value: 50.0,
                         max_value: 100.0,
                         fill_color: None,
+                        vertical: false,
+                        bg_style: None,
                     },
                 )
                 .with_min_size(100.0, 30.0)
@@ -2628,5 +2759,51 @@ mod tests {
         let (_polys, sprites, texts) = tree.build_draw_list_with_sprites(&layout1);
         assert!(sprites.iter().any(|s| s.node_id == "root_panel"));
         assert!(texts.iter().any(|t| (t.font_scale - 0.85).abs() < 1e-3 && t.clip_rect.is_some()));
+    }
+
+    #[test]
+    fn ui_layout_vertical_progress_bar_and_bamboo_scroll_theme() {
+        let bar = ControlNode2d::new(
+            "stamina_bar",
+            ControlKind2d::ProgressBar {
+                value: 25.0,
+                max_value: 100.0,
+                fill_color: Some([0.24, 0.62, 0.38, 1.0]),
+                vertical: true,
+                bg_style: None,
+            },
+        )
+        .with_min_size(24.0, 104.0);
+        let mut tree = UiTree2d::new(bar, UiTheme2d::bamboo_scroll());
+        assert!(tree.theme.panel.bg_color[0] > 0.9);
+        assert!(tree.theme.text_color[0] < 0.25);
+
+        let layout = tree.compute_layout([200.0, 200.0]);
+        let (polys, _sprites, _texts) = tree.build_draw_list_with_sprites(&layout);
+        assert_eq!(polys.len(), 2);
+        // Bottom-up fill: inner height is 100, 25% -> 25px at the bottom edge (y = 77..102)
+        let fill_poly = &polys[1];
+        let min_y = fill_poly
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = fill_poly
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((max_y - 102.0).abs() < 0.5, "max_y={max_y}");
+        assert!((min_y - 77.0).abs() < 0.5, "min_y={min_y}");
+
+        assert!(tree.set_progress_with_max("stamina_bar", 120.0, 120.0));
+        let layout2 = tree.compute_layout([200.0, 200.0]);
+        let (polys2, _, _) = tree.build_draw_list_with_sprites(&layout2);
+        let min_y2 = polys2[1]
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        assert!((min_y2 - 2.0).abs() < 0.5, "min_y2={min_y2}");
     }
 }

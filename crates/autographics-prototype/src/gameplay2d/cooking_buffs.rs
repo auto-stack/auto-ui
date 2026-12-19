@@ -333,6 +333,10 @@ mod tests {
                 sell_price: 80,
                 edible: true,
                 tool_kind: None,
+        category: Default::default(),
+        description: String::new(),
+        buy_price: 0,
+        consumable: None,
             });
         }
         reg

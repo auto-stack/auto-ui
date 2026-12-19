@@ -2129,4 +2129,100 @@ pub fn on_ready(ctx str) str {
         assert_eq!(rep.workbench_captures.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn p273_studio_item_db_editor_roundtrip_and_dock_height() {
+        use agp::gameplay2d::{ConsumableEffect2d, ItemCategory, ItemDef};
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_p273_studio_itemdb_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (atlas_name, _) = write_test_atlas(&dir);
+        fs::write(
+            dir.join("tileset.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tileset/2",
+                "atlases": [{"id": "a", "path": atlas_name, "width": 64, "height": 32}],
+                "tiles": [{"id": 1, "name": "grass", "atlas": "a", "rect": [0, 0, 16, 16]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("map.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.tilemap/2",
+                "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+                "tileset": "tileset.json",
+                "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 0, "y": 0, "tile_id": 1}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "age.game2d/2",
+                "title": "p273_studio_items",
+                "tilemap": "map.json",
+                "camera": {"left": 0.0, "top": 0.0, "width": 8.0, "height": 5.0},
+                "player": {"atlas": "a", "rect": [0, 0, 16, 16], "spawn": [1.0, 1.0], "size": [1.0, 1.0], "radius": 0.3, "speed": 5.0, "jump_impulse": 9.0},
+                "items": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let gpu = GpuDevice::new().unwrap();
+        let mut session = Studio2dSession::new(&dir).unwrap();
+        session.open_project().unwrap();
+        let peach = ItemDef {
+            id: "peach_berry".into(),
+            name: "桃莓".into(),
+            max_stack: 99,
+            sell_price: 110,
+            edible: true,
+            tool_kind: None,
+            category: ItemCategory::Fruit,
+            description: "清甜多汁的桃莓".into(),
+            buy_price: 0,
+            consumable: Some(ConsumableEffect2d {
+                stamina_restore: 28,
+                hp_restore: 18,
+                quality_scales: true,
+                buff_kind: None,
+                buff_magnitude: 0.0,
+                buff_duration_sec: 0.0,
+                use_sfx: Some("sfx_gift".into()),
+                use_particles: None,
+            }),
+        };
+        let rep = session
+            .run_script(
+                &gpu,
+                &[
+                    Studio2dAction::SetViewMode { mode: StudioViewMode::ItemDb },
+                    Studio2dAction::UpsertItemDef { item: peach.clone() },
+                    Studio2dAction::SelectItemDef { id: "peach_berry".into() },
+                    Studio2dAction::SetUiThemePreset { preset: "bamboo_scroll".into() },
+                    Studio2dAction::CaptureWorkbench { label: "itemdb".into(), width: 1280, height: 760 },
+                ],
+                &dir.join("out"),
+            )
+            .unwrap();
+
+        assert_eq!(rep.item_defs_count, 1);
+        assert_eq!(rep.workbench_dock_sizes[0], 80);
+
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("project.json")).unwrap()).unwrap();
+        let items: Vec<ItemDef> = serde_json::from_value(raw["items"].clone()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "peach_berry");
+        assert_eq!(items[0].consumable.as_ref().unwrap().stamina_restore, 28);
+        assert_eq!(items[0].consumable.as_ref().unwrap().hp_restore, 18);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

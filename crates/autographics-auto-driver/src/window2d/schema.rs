@@ -642,6 +642,8 @@ pub struct Game2dProjectDoc {
     #[serde(default)]
     pub initial_stamina: Option<f32>,
     #[serde(default)]
+    pub initial_hp: Option<i32>,
+    #[serde(default)]
     pub initial_season: Option<String>,
     #[serde(default)]
     pub initial_day: Option<u32>,
@@ -1271,6 +1273,16 @@ pub struct Game2dReport {
     pub day: u32,
     #[serde(default)]
     pub stamina: f32,
+    #[serde(default)]
+    pub player_hp: i32,
+    #[serde(default)]
+    pub player_max_hp: i32,
+    #[serde(default)]
+    pub items_consumed: usize,
+    #[serde(default)]
+    pub pass_outs: usize,
+    #[serde(default)]
+    pub selected_bag_slot: usize,
     #[serde(default)]
     pub is_dusk: bool,
     #[serde(default)]

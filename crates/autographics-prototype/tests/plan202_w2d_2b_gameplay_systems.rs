@@ -63,6 +63,10 @@ fn inventory_merge_split_sort_craft_shipping_and_machine_tick() {
         sell_price: 25,
         edible: false,
         tool_kind: None,
+        category: Default::default(),
+        description: String::new(),
+        buy_price: 0,
+        consumable: None,
     });
     reg.register(ItemDef {
         id: "flour".into(),
@@ -71,6 +75,10 @@ fn inventory_merge_split_sort_craft_shipping_and_machine_tick() {
         sell_price: 60,
         edible: false,
         tool_kind: None,
+        category: Default::default(),
+        description: String::new(),
+        buy_price: 0,
+        consumable: None,
     });
     reg.register(ItemDef {
         id: "bread".into(),
@@ -79,6 +87,10 @@ fn inventory_merge_split_sort_craft_shipping_and_machine_tick() {
         sell_price: 150,
         edible: true,
         tool_kind: None,
+        category: Default::default(),
+        description: String::new(),
+        buy_price: 0,
+        consumable: None,
     });
 
     let mut bag = Container::new_backpack();
