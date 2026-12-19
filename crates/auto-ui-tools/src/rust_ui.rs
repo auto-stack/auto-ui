@@ -3687,6 +3687,9 @@ fn wrap_example(
                 // Box<dyn Error> 的 From<_> 非单射（anyhow/miette 等）——
                 // `?`+Into::into 推断二义（E0283 实测）；return 位显式
                 // into（旧臂同款，目标型钉死）。
+                // On Linux precompiled A2R packages, refuse to self-spawn when no
+                // external rqhost daemon is running (fail closed instead of recursion).
+                #[cfg(not(target_os = "linux"))]
                 if let Err(e) = auto_ui_runtime::ui::desktop_protocol::rqhost::ensure_rqhost_ready() {{
                     return Err(e.into());
                 }}

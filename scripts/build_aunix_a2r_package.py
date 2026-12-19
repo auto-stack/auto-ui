@@ -418,6 +418,14 @@ def cargo_build_linux_bin(
     lock_audit = None
     if ws_lock is not None and app_id is not None:
         lock_audit = _audit_lockfile_diff(ws_lock, crate_dir / "Cargo.lock", app_id)
+    # Guard against stale top-level binary reuse when distinct generated crates
+    # share the same package/bin name and --target-dir (deps/ cache stays intact).
+    stale_bin = target_dir / TARGET / "release" / bin_name
+    if stale_bin.is_file() or stale_bin.is_symlink():
+        stale_bin.unlink()
+    main_rs = crate_dir / "src" / "main.rs"
+    if main_rs.is_file():
+        main_rs.touch()
     cmd = [
         "cargo",
         "build",
@@ -588,6 +596,7 @@ def build_a2r_package(
     toolchain: Path | None = None,
     sdk_sha256: str | None = None,
     services: list[str] | None = None,
+    emitter: str = "auto",
     inject_fail: str | None = None,
     extra_link_lib: str | None = None,
     emit_mutations: Path | None = None,
@@ -607,6 +616,7 @@ def build_a2r_package(
     if crate_dir.exists():
         shutil.rmtree(crate_dir)
 
+    emit_json_path = work_dir / f"emit-{app_id}.json"
     emit_args = [
         "emit",
         "--project",
@@ -617,11 +627,15 @@ def build_a2r_package(
         str(crate_dir),
         "--workspace",
         str(ws_root),
+        "--emitter",
+        emitter,
+        "--json-out",
+        str(emit_json_path),
     ]
     for svc in services or []:
         emit_args.extend(["--service", svc])
-    emit_out = run_host_tool(ws_root, emit_args, host_tool=host_tool)
-    emit_info = json.loads(emit_out)
+    run_host_tool(ws_root, emit_args, host_tool=host_tool)
+    emit_info = json.loads(emit_json_path.read_text(encoding="utf-8"))
 
     if inject_fail == "link":
         main_rs = crate_dir / "src" / "main.rs"
@@ -669,6 +683,7 @@ def build_a2r_package(
 
     return {
         "app_id": app_id,
+        "emitter": emit_info.get("emitter", emitter),
         "source_sha256": fin_info["source_sha256"],
         "a2r_lib_rs_sha256": emit_info.get("a2r_lib_rs_sha256"),
         "elf_sha256": fin_info["elf_sha256"],
@@ -696,6 +711,7 @@ def main() -> int:
     parser.add_argument("--toolchain", type=Path, default=None, help="X1 toolchain.json from aunix_cross.py")
     parser.add_argument("--sdk-sha256", default=None, help="Expected SHA-256 of X2 sysroot-manifest.json")
     parser.add_argument("--service", action="append", default=[])
+    parser.add_argument("--emitter", choices=["auto", "checked-a2r", "rust-ui"], default="auto")
     parser.add_argument("--inject-fail", choices=["link", "verify", "promote", "release"], default=None)
     parser.add_argument("--extra-link-lib", default=None, help="Append -l<name> for real linker failure testing")
     parser.add_argument("--emit-mutations", type=Path, default=None)
@@ -715,6 +731,7 @@ def main() -> int:
         toolchain=args.toolchain.resolve() if args.toolchain else None,
         sdk_sha256=args.sdk_sha256,
         services=args.service,
+        emitter=args.emitter,
         inject_fail=args.inject_fail,
         extra_link_lib=args.extra_link_lib,
         emit_mutations=args.emit_mutations,
