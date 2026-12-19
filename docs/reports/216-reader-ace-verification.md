@@ -200,3 +200,39 @@ python -B -u $case verify @shared --out "$work/av-replay-new" --routes-sha $rout
 | T-03 | 未进行。独立上下文需固定候选和依赖，重做 V1 正反例及增量、V2、V3，核查既有失败归因与分支对 master 的差异 |
 | T-04 | 未进行。需复审通过后，由主检出持有者协调在途变更，复核合入树、验收合入后提供的工具、更新执行计划与外仓交接，随后才可归档。未推送或发布 |
 | 额外边界 | 上文附加博客示例仍红。既有回执记录的 980、105 等非目标测试未在这里重跑。AutoLang D-1350-01 尚未在登记仓正式关闭，EPUB 离开后的服务记录由 Reader 决定清理策略。无统一全仓通过或两秒启动结论 |
+
+## 2026-12-20 首轮复审退回后的复验
+
+[首轮独立回执](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 固定于 `c77758875`。本次修复为 `67f80edea8a78a070f69c7d297501505a61424dd`，测试和 SD-02 为 `15d7cd547650ea5a89cd9f5df7ae66ca6b85798e`。仅供再次独立复核，尚未合入、归档或更改首轮判定。仍使用独立回执固定的 Reader 输入，本节不覆盖其后 Reader 的改动。
+
+本机新工件根为 `C:/Users/zhaop/.codex/worktrees/reader-216/plan-216-artifacts`，下文日志相对其 `round2/`。D 盘首次准备在 43.410 s 后因空间不足链接失败。迁至 C 盘后 dev 工具准备 19.338 s，`tool-67f80edea.exe` SHA256 为 `443431c972e0cb292cf3d4873afe5a198c6a5aace77ba40e1414dc4852e56c5f`。独立准备命令如下。
+
+```powershell
+$env:CARGO_TARGET_DIR = 'C:/Users/zhaop/.codex/worktrees/reader-216/plan-216-artifacts/target'
+$env:RUSTC_WRAPPER = ''
+$env:AUTO_UI_ACE_VUE = '1'
+cargo build --offline --locked -j 1 -p auto-ui-tools --bin auto-ui-tool --features ace-vue
+cargo test --offline --locked -j 1 -p auto-ui-tools --lib --features ace-vue --test plan124_ace_vue_routes --test plan216_ace_vue_ports --test plan1072_vue_error_recovery --no-run
+```
+
+### R1 至 R3，选择目标和导出
+
+按首轮命令在副本逐项生成。`probes.log` 记录 control、vm、default、asi、missing、mixed、forwarded、onlyvm、explicit，分别用时 1.158、0.430、0.533、1.195、0.463、0.485、0.405、0.388、0.466 s。显式 VM、混合大小写、转发及只有 VM 的稳定路径进入 `ace.web-port`。仅默认导出的 mark 和删除导出的对照均进入 `source.use-web.signature`。稳定路径、去除 note 行末分号及显式 Web 的具名导入均成功。所有对照的兄弟页正常。
+
+测试准备三轮 38.137、21.033、17.445 s。按上文设置环境后使用 `target/debug/deps/plan216_ace_vue_ports-566ef000e5b1c1fb.exe` 的 `--list` 发现用例，再按 `--exact <name> --nocapture --test-threads=1` 分别执行。前两轮测试设计修正保留在 `tools.log` 和 `tools2.log`。所有消费者都失败时旧 ext 副本可能留在磁盘，故让兄弟页继续消费同一文件的 stamp，严格核对仍使用的源文件、路由与独立清洁生成结果。纯 TS 正文变化可以没有 SFC 改写，此时核对 ext 字节，仅切换错误页及恢复时要求改写计数。没有清除无人引用的磁盘副本。
+
+`tools3.log` 记录最终 7/7，发现用时 0.030 s，每例用时 0.108 至 2.330 s。新增两例覆盖逐项编辑、诊断、兄弟页、独立清洁对拍、撤销后还原、字符串及注释伪导出。既有 PLAN-124 三例 9.726、0.915、0.244 s，1072 恢复例 2.573 s，工具拓扑及清理四例 0.075 至 0.142 s，均通过。
+
+### R4，V1 浏览器退出
+
+首轮 21.716 s 失败和 3.301 s 重试保留。新增 `python -B -u crates/auto-ui-tools/tests/plan216_web_port_browser.py <static>`，对 `r95edited` 和 `r95restore` 追加 `--prefix checked`。复用原 `D:/autostack/plan-artifacts/plan-216/t2/r95*-static`，另为新工具生成的 control、asi、explicit 独立准备静态输出，分别 2.595、1.793、1.578 s。脚本核对本地、异步和同步调用值，离页后两个注册表清空，返回后重绑再调用，拒绝页面异常。含清理超过十秒仍失败。
+
+调试时曾遇到首页导航超时后关浏览器耗时 70.193 s，以及初版脚本整元素精确匹配 start 失败。改按原入口核对可见内容后，`browser3-r95edited.log` 再次出现断言全过而进程用时 20.803 s 的失败。断言 0.565 s，关闭上下文 0.012 s，`browser.close()` 19.390 s，Playwright 停止 0.015 s，HTTP 退出 0.005 s。已定位到浏览器关闭调用，尚未确定其内部等待原因。
+
+打开 `DEBUG=pw:browser` 记录正常退出，按 r95base、control、asi、explicit、r95edited、r95restore 顺序分别重跑，进程共用 2.092、2.095、1.171、1.073、1.138、0.916 s，见 `browser-final-*.log`。此次关闭浏览器用时 0.030 至 0.995 s。未截断退出流程，仍有偶发超时风险。
+
+### R5，Reader 详情跳转
+
+保留首轮 9.288 s 等 iframe 超时及 7.793 s 通过。沿用首轮 `plan216_reader_browser.py pdf` 的 frozen-reader、joint3 后端、ui-combined3 和双摘要，输出目录逐次隔离。原入口两次进程用时 7.649、6.345 s，四路由、导入、打开与关闭、偏好重载均通过。
+
+另复制冻结的 Reader 测试入口观察导航、按钮状态和请求。首次 `pdf-trace.log` 首页 goto 已超时，进程 20.988 s，尚未到达详情页。`pdf-trace2.log` 复跑 9.778 s 通过。相对观察起点，目录 1.380 s 返回 200，继续按钮 1.766 s 已启用，点击 1.805 s 返回，catalog 请求 1.819 s 返回 200，章节导航 4.070 s，PDF open 4.117 s 返回 200，iframe 4.149 s 导航，close 5.068 s 返回 200。该次目录正常且按钮可用，但点击至 iframe 已用 2.344 s，未能确定首轮 3500 ms 等待超时的唯一原因。未延长等待或改动产品入口。
