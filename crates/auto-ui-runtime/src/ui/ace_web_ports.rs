@@ -270,6 +270,16 @@ fn locate(root: &Path, written: &str) -> Result<PathBuf, String> {
             "`{written}` must stay inside the project: absolute paths and `..` are not Web ports"
         ));
     }
+    // Apply the target rule before probing either the adapter or the plain
+    // file. This is also the path used by a forwarding port. Windows may
+    // fold the case and ignore trailing spaces or dots when opening a file.
+    if written_path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        name.trim_end_matches([' ', '.']).to_ascii_lowercase().ends_with(".vm.at")
+    }) {
+        return Err(format!(
+            "`{written}` is a desktop-only .vm.at adapter and cannot supply a Web port"
+        ));
+    }
     for dir in [root.to_path_buf(), root.join("src").join("front")] {
         let plain = dir.join(written_path);
         // The Web adapter wins over the stable port name; `.vm.at` is desktop.
@@ -325,20 +335,22 @@ pub fn parse_ts_export(text: &str, name: &str) -> Result<TsExport, String> {
     while let Some(at) = find_word(rest, "export") {
         let (before, after) = rest.split_at(at);
         rest = &after["export".len()..];
-        // The keyword opens a statement; an identifier suffix is not one.
-        let opens_statement = before
-            .chars()
-            .rev()
-            .find(|c| !c.is_whitespace())
-            .is_none_or(|c| c == ';' || c == '{' || c == '}');
+        // A module declaration can follow a line terminator without an
+        // explicit semicolon. Keep checking the previous token on the same
+        // line so an identifier or a property named export is not a binding.
+        let preceding = before.trim_end();
+        let opens_statement = preceding.is_empty()
+            || preceding.ends_with([';', '{', '}'])
+            || before[preceding.len()..].contains(['\n', '\r', '\u{2028}', '\u{2029}']);
         if !opens_statement {
             continue;
         }
         let after = rest.trim_start();
-        let after = match after.strip_prefix("default") {
-            Some(tail) if tail.starts_with(char::is_whitespace) => tail.trim_start(),
-            _ => after,
-        };
+        // The component emits a named import. A function's local name in
+        // an export default declaration is not a named module export.
+        if word(after).0 == "default" {
+            continue;
+        }
         let (asynchronous, after) = match after.strip_prefix("async") {
             Some(tail) if tail.starts_with(char::is_whitespace) => (true, tail.trim_start()),
             _ => (false, after),
