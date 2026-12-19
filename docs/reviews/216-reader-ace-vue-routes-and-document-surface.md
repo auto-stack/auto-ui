@@ -3,12 +3,12 @@ plan_id: PLAN-216
 plan_revision: 1
 review_scope: final
 stage: review
-outcome: needs_fix
+outcome: blocked
 reviewer: Codex /root/independent216
 date: 2026-12-20
 branch: codex/reader-216
 base: 0a006fd3aafa5a9fd8e1b5f782a1e4a84691d2a8
-reviewed_commit: 339803ea9d01abf7730d646066a79e8555f4baa1
+reviewed_commit: ad71c991c1493037c4040545760c4a3cb197f003
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/ace-package-widgets.md, docs/specs/ui/autodown-reading.md]
 new_spec_components: []
 touched_goals: []
@@ -16,7 +16,7 @@ touched_goals: []
 
 # PLAN-216 r1 独立复核
 
-**当前为第三轮退回，R4 仍需修复。** 详见末节。以下保留前两轮结论与原始输入。
+**第四轮因本机 CPU 饱和阻塞，R4 待复验。** 详见末节。以下保留前三轮结论与原始输入。
 
 ## 2026-12-20 首轮复核 · needs_fix
 
@@ -157,3 +157,17 @@ foreach ($probe in 'control','vm','default','asi','missing') {
 三次正式运行共 134.9715119 秒，含旧浏览器反例和核对共 137.0434227 秒。前两项均读到 web start、ts 1、ts ts 1、两个注册表清空、返回重绑后 ts 1，errors 为空。asi 的静态服务没有记录到首个 GET。Playwright 在关闭阶段 30 秒后请求强制结束，进程直到 03:07:37 才退出，随后清理目录，驱动停止 0.024252 秒，服务关闭 0.043716 秒。未人工终止任何进程。
 
 复现用 `$env:DEBUG = 'pw:browser'`，再执行 `python -B -u crates/auto-ui-tools/tests/plan216_web_port_browser.py "$storage/round2/asi-static" --chrome "$env:LOCALAPPDATA/ms-playwright/chromium-1248/chrome-win64/chrome.exe"`。见 `web-asi.log`。报告的六例通过和开发中旧失败均保留。此次失败发生在浏览器加载前，不能据此判定无分号导出再次失效。按新增用例十秒门退回 R4。建议隔离高负载时段，对照同一浏览器的空白页和原静态目录，追踪冷启动、首次回环请求和关闭等待，核验进程回收，再按相同输入和判据独立复核。
+
+## 2026-12-20 第四轮复核 · blocked
+
+本轮冻结干净提交 `ad71c991c1493037c4040545760c4a3cb197f003`，上轮审查文档为 `abb8f7eedb062f6101cc34a303f599d5452ebdba`。独立复核人 Codex /root/independent216 在同一专用树检查 `4ef7374575891377223c9cf9faaf39994127c4b0` 与[报告末节](../reports/216-reader-ace-verification.md)。唯一程序差异为浏览器测试脚本。计划、产品源码、输入、工具与 SD-01、SD-02 沿用前轮。未改动主检出。
+
+**R4、AC-04 因机器资源阻塞，暂缓签收和合入。** 只运行一次正式入口，r95base 预检退出 75。无浏览器启动，无产品断言执行，六个场景均未取得本次通过证据。control、asi、explicit、r95edited、r95restore 未调用，遵循本次遇阻即停止的指示。保留 AC-01～03 既有范围和全部历史失败。T-02、03 仍待复验，AC-05、T-04 未执行。未编译、未运行统一回归。
+
+### 预检与证据
+
+检查 `crates/auto-ui-tools/tests/plan216_web_port_browser.py` 的 host_cpu、available_memory、require_capacity 及 run。Windows 下以 Playwright 驱动启动前后的系统时间差计算 CPU 占用。占用至少 95% 或可用物理内存不足 2 GiB 即在启动 Chromium 前拒绝。该路径仍执行 pw.stop 和静态服务关闭、等待线程退出。脚本未改动单例十秒与页面三秒时限，保留内容、注册表、错误和资源回收断言。仅增加首次导航分段及浏览器离线启动参数。查阅实施人 round4 的 preflight-controls.log，满载、低内存、正常、边界模拟结果分别为 75、75、0、0。本轮没有把模拟或拒绝当作浏览器通过。
+
+- 预约时段为 03:21:25～03:23:00 +08:00。03:21:33 首次系统采样 CPU 为 100%。03:22:04～03:22:34 仅观察机器约 30 秒，CPU 最低约 99.55%。当时另有 autographics-auto-driver、lang-018-t05 的 ace-abi 和 auto-scape 构建。现场未停止其他任务。
+- 03:22:41 使用 `$env:DEBUG = 'pw:browser'` 和第三轮命令，输入改为 `$work/t2/r95base-static`，浏览器仍指定完整 Chromium 1248。正式入口采样 CPU 100.0%，可用物理内存 5,374,865,408 字节，触发 CPU 条件。驱动启动 0.694231 秒，停止 0.029812 秒，服务回收 0.015594 秒。脚本 0.761705 秒，含 Python 进程退出 1.164156 秒。日志在 `$storage/independent-ad71c991c/host.log`、`web-r95base.log` 和 `times.txt`。
+- 上轮独立 asi 超时 121.4751684 秒，实施者仅 CPU 预检时 asi 仍超时 98.571 秒。新预检此次只证实过载时确实拒绝，尚不能证明原超时已消除。在有足够资源的独立窗口，以同一冻结脚本、六个预制目录、浏览器身份和原始断言复核导航、清理与逐项完整耗时，再判断 AC-04。
