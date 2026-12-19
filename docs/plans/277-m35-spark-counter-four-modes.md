@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-277
-status: drafting
+status: executing
 feature_name: M3.5 S2d · Spark Counter 双后端双窗口、实例隔离与失联恢复
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 0
+current_step: 1
 total_steps: 9
 ---
 
@@ -132,7 +132,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 
 ## 8. 执行步骤
 
-- [ ] T-01 · work · S 核 §4～5 的树、源和字段，记录 A/B 的增量与按键预期。V-01，AC-01。
+- [x] T-01 · work · S 核 §4～5 的树、源和字段，记录 A/B 的增量与按键预期。V-01，AC-01。
 - [ ] T-02 · work · S 接 T-01，按 §6 建工具、三轮输入和独立产物，核 launch-dev 与 AV 进程身份及错件拒绝。V-01，AC-01。
 - [ ] T-03 · work · S 接 T-01，可与 T-02 并行。实现 §5.3 校验，运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'`。V-01、02，AC-01、04。
 - [ ] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
@@ -151,6 +151,13 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 2026-12-19 · stage: new · PLAN-277 r3 · 用户批准按操作环境拆分 W3。保留 X11 十二项，按影响分交两种现场验证。 此处只调整交付与验收范围，未新增实测结论。
 
 2026-12-19 · stage: new · PLAN-277 r4 · outcome: pass · next: work / T-01。按用户批准的 M3.5 路线 r16 修订。X11 四格与负控不变，x64 收件和消费交 OS-102。 保留原状态、已验范围与历史记录。此处只评审计划，不计产品实测。
+
+### 2026-12-19 · stage: work · r4 · T-01 已核，T-02/03 在途
+
+- 用户分派本会话单写 UI-277。主检出 master 和专树基面 `7dafbb88ad4677e88e9c7a5f58bf9b7eb0b3df40`，实施组按本机映射 `~/.codex/worktrees/ui-277/auto-ui`，`plan-277-dev` 已关联本会话。原无同案树或分支。同组 detached 只读依赖 auto-lang `6fa63e219dfdfcbc88a9a9011cb82c95f01eddeb`、auto-man `664b9adc64e0fd4661a1d76222cf9c3a53658d07`、auto-down `48cd962fbd4ada8bdc9411ceaf1e5cdd125aace9`、auto-web `10db13179af1f1cf35ba9f5ca7d05bd9e37082f0`，全组无链接。UI/lang/man Cargo.lock SHA-256 前缀 `af65e4d8f71a/f5eecabe5c87/4bc373caa1cb`。材料登记 `~/autostack/plan-artifacts/plan-277/auto-ui/spark-805f/r01`（下称 P），含可删 target。
+- 已核路线 S2d、Design 83、UI 设计、三份运行规范与 UI-263/271/272/275 §9。开发用 linux-x11、独立 auto-ui-tool rqhost、显式 spark-arm64-dev 与外部 release。UI-275 `52902e76` 至基面样本/主题无差。UI-279 `23528d69` 仅有嵌套 Weston 历史范围，不计 X11。DGX Spark / Ubuntu 24.04.3 / rustc 1.100.1 aarch64-unknown-linux-gnu，`cargo metadata --locked --no-deps --format-version 1` rc 0。23:54 登录 9776 X11 Active=yes LockedHint=yes，未操作桌面。OS-103 需错峰。
+- `python3 -B scripts/stage_counter_iteration.py --revision "$REV" --out "$P/samples"` 从上述 UI 基面镜像每轮 7 个 Git 文件，inputs.json SHA-256 `d706785de9eb0bbe2f2a54dc0579030c0266f18805c0aca15bfa7af1f03ecf8c`。递归 diff A/restored 相同，A/B 只一行 + 内联 1→2，app.at 摘要前缀 `02a29bf0327e/fd9f837ee09d/02a29bf0327e`，themes.at `329c2d56d208`。按 §5.2 从首帧至 Reset 应见 0121010 / 0232020 / 0121010，.Inc 与 .Dec 独立保留。逐项绑定源/进程/包、窗口与焦点、端点/代次、可见计数和退出。尚未计入真窗。
+- W3a · UI-278 · `UI-277-win-r01` 预留 Windows 原生同源四格、DPI、双开和断连重开。W3b · OS-102 · `UI-277-aunix-r01` 按公共路径影响核 x64 Wayland，不发送 ARM 开发包。两端均待冻结核差，未回签。
 
 ## 10. 待澄清事项
 
