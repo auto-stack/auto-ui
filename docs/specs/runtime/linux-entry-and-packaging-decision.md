@@ -130,3 +130,11 @@
 
 - **Spark ARM64 X11 开发构建**：显式使用 `--features linux-x11`（如 `cargo build --locked -p auto-ui-runtime --example ui_counter --features ui-iced,linux-x11` 与 `cargo build --locked -p auto-ui-tools --bin auto-ui-tool --features linux-x11`）；原生 X11 会话已验 `0→1→2→1`、双实例隔离、无显示 `rc=101` 与重开恢复。
 - **Aunix x86-64 纯 Wayland 发行构建**：禁止开启 `linux-x11`；`auto-ui-tools` 默认特性（`ace-vue`/`ace-bridge`）与 `--no-default-features` 均保持纯 Wayland（内置进程内 `inproc://ui980_native`），通过 X1+X2 产出 `ELF64 x86-64`、`max_glibc=2.39`、零 X11 `NEEDED`/`nm` 的产物。误投入真实 ARM64 ELF64 的自洽包副本在调用 `ldd` 前即被静态拒收。
+
+---
+
+## 11. ARM64 开发启动入口、防递归与原子发布回滚（PLAN-271 SD-02，2026-12-19）
+
+- **开发启动入口**：`emit-aunix-a2r-app launch-dev --package-target spark-arm64-dev --pkg <dir> --release <file> --render-mode <independent|rq> [--dry-run] [--trace-script <csv>]` 强校验 `linux/aarch64` 宿主、`spark-arm64-dev` 目标、必选 `--release`、渲染模式白名单及完整包完整性后以 `Command::new` 零 shell 直启；缺凭据/错架构/错模式一律零启动拒绝。
+- **Linux `RenderBase::Rq` 失败关闭**：生成模板在 `#[cfg(not(target_os = "linux"))]` 下才调用 `ensure_rqhost_ready()`，避免 Linux 预编译包在缺独立 `rqhost` 时递归孵化自身或回退本地窗；实测缺宿主立即返回 `rc=1`（`connect <pipe>: No such file or directory`）。
+- **三阶段原子回滚**：`finalize_package_atomic_for_target` 以临时文件 + `fs::rename` 原子发布 `<app>.release.json`，并在 `verify`、`promote`、`release` 任一阶段失败时完整回滚 `target_dir`，保持旧包与旧凭据逐字节一致。`OS-099` 发行端 x86-64 限制保持不变。

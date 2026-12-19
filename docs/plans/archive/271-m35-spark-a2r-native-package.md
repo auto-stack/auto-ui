@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-271
-status: executing
+status: archived
 feature_name: M3.5 S2c · Spark A2R 原生整包与 ARM64 开发启动入口
 author: [Codex]
 created_at: 2026-12-18
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 4
+current_step: 7
 total_steps: 7
 ---
 
@@ -159,10 +159,10 @@ run_m35 rq_window "$maker" launch-dev "${dev[@]}" --pkg "$pkg" --release "$rel" 
 - [x] T-01 · work · 对照 UI-251、263、265 和 1383，登记目标矩阵与共享脚本写入顺序。先跑原测试，准备 V-01、V-06。
 - [x] T-02 · work · 接 T-01、开发特性。透传目标、生成真实应用并检查 Cargo 最终产物，完成 V-01、V-02、AC-01。
 - [x] T-03 · work · 接 T-02。实现验包和开发启动入口，注册测试，先核 V-04 的零启动与正确包身份。
-- [ ] T-04 · work · 接 T-03、UI-272 宿主。完成 V-03、V-04 实际窗口、重开和错误恢复，核 AC-02。
+- [x] T-04 · work · 接 T-03、UI-272 宿主。完成 V-03、V-04 实际窗口、重开和错误恢复，核 AC-02。
 - [x] T-05 · work · 接 T-04。复验发布切换、独立凭据和 x86 兼容，完成 V-05、V-06、AC-03。
-- [ ] T-06 · review · 接 T-01～T-05。独立核对 AC-01～AC-04、实际入口与消费者、负控、未验项、警告和 SD-01、SD-02，失败退回相应工作项，补 §9 记录。
-- [ ] T-07 · merge · 接 T-06，按 AC-05 在冻结版本核验证并集、主线身份与交接，沉淀规范，更新链接、归档并核两端材料和工作树守卫。按本仓批量台账查覆盖和到期条件。
+- [x] T-06 · review · 接 T-01～T-05。独立核对 AC-01～AC-04、实际入口与消费者、负控、未验项、警告和 SD-01、SD-02，失败退回相应工作项，补 §9 记录。
+- [x] T-07 · merge · 接 T-06，按 AC-05 在冻结版本核验证并集、主线身份与交接，沉淀规范，更新链接、归档并核两端材料和工作树守卫。按本仓批量台账查覆盖和到期条件。
 
 ## 9. 复审记录
 
@@ -185,6 +185,20 @@ run_m35 rq_window "$maker" launch-dev "${dev[@]}" --pkg "$pkg" --release "$rel" 
   - `OS-099` 核查：本机磁盘未检出 `auto-os/host/desktop/src/linux_pkg.rs`（本案未改动任何 `auto-os` 文件）。
 - **外部阻断项（保持 `executing`，T-04 未勾选）**：
   - Spark X11 `session 9776`（`DISPLAY=:1`）当前为 **`LockedHint=yes`**，按红线不改登录/锁屏状态、不注入 `XTest`。已就绪并经 `py_compile` 校验 `/home/zpm/github/plan-artifacts/plan-271/271-r01/verify_271_live.py`，待人工解锁 `session 9776` 后直接实跑 `independent` 与 `rq`（`auto-ui-tool rqhost --pipe m35-271-r01`）真窗验收并完成 `T-06`/`T-07`。
+
+2026-12-19 · stage: T-04 live Spark X11 & review/merge (T-04 / T-06 / T-07 **PASS**, archived) · merged SHA: `bb2be5ac0fc27443554e18685490fa9ca4609c31` (`--no-ff` from `plan-271-dev@ec0c5fbb4aef7361450a018ed6c2d9707ce43f08`):
+- **T-04 解锁实机真窗验收（`session 9776`, `Type=x11`, `Active=yes`, `LockedHint=no`, `DISPLAY=:1`, 只读包 `chmod -R a-w`, `PATH=/usr/bin:/bin`, `ctypes libX11+libXtst`, 全部 8 张 PNG 经 `read_file` 目视核验）**：
+  - `independent` 模式（`wid=0x6200002`, `960x1360`, `+`=`(354, 144)`）：`indep_0.png` `Counter: 0` → `ArrowUp` → `indep_up_1.png` `Counter: 1` → 点击 `+` → `indep_plus_2.png` `Counter: 2` → 关窗 `rc=0`；重开 `indep_reopen_0.png` `Counter: 0` → 关窗 `rc=0`。
+  - `rq` 模式（独立 `auto-ui-tool rqhost --pipe m35-271-r01`，`480x320` 逻辑 / `960x640` 物理，窗口归属 `rqhost` PID）：
+    - Gen 1（`wid=0x6200002`, `+`=`(354, 140)`）：`rq_0.png` `Counter: 0` → `ArrowUp` → `rq_up_1.png` `Counter: 1`（`[rqhost] revision 计数器 1`）→ 点击 `+` → `rq_plus_2.png` `Counter: 2`（`[rqhost] cursor counter -> kind 1`, `[rqhost] revision 计数器 2`）；`SIGTERM` 杀宿主后客户端 `0.008s` 内 `HostLost` `revision=2` / `rc=0` 退出。
+    - Gen 2（`wid=0x6400002`）：`rq_reopen_0.png` `Counter: 0` → `WM_DELETE_WINDOW` 末窗关闭，客户端与宿主均 `rc=0` 退出。
+  - 包目录只读 SHA-256 前后完全一致（`readonly_sha_unchanged: true`），`pgrep` 确认零残留进程。
+- **T-06 独立复审（AC-01～AC-04）**：
+  - `git diff --stat $(git merge-base master plan-271-dev)..plan-271-dev` 仅含 5 个 `UI-271` 文件（`1015` 新增 / `42` 删除）；`.wt/ui-271` 0 symlink，4 个兄弟仓 worktree 均 clean。
+- **T-07 冻结验证、规范沉淀与清理（AC-05）**：
+  - 合入后 `auto-ui` `master@bb2be5ac` 复跑：`plan251_a2r_linux_package` **3/3 PASS**（`0.17s`）、`plan271_spark_a2r_package` **4/4 PASS**（`0.18s`）、`tools-nodefault` `x86_64` `cargo tree` **0 X11 命中**（`38.40s`）。
+  - 规范沉淀：`SD-01` → [linux-a2r-app-package.md](../../specs/runtime/linux-a2r-app-package.md)；`SD-02` → [linux-entry-and-packaging-decision.md](../../specs/runtime/linux-entry-and-packaging-decision.md)。
+  - 清理记录：已移除 `/home/zpm/github/.wt/ui-271/`（主工作树 + 4 个 clean detached 兄弟仓，0 symlink）、删除分支 `plan-271-dev`、清理 Spark `/home/zpm/github/plan-artifacts/plan-271/`（`chmod -R u+w` 后删除）。
 
 ## 10. 待澄清事项
 

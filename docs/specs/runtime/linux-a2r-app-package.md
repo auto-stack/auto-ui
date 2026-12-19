@@ -35,3 +35,11 @@
 - **可用平台与产物格式**：解除原 `#[cfg(windows)]` 与 `.a2rmod.dll` 硬编码；Windows 使用 `.dll`，Linux（`x86_64-unknown-linux-gnu`）使用 `.a2rmod.so` + `.a2rmod.rs` + `.a2rmod.json`。
 - **只读 `module_dir` 下实例副本生命周期**：Unix 环境下当 `module_dir` 只读时，实例 `dlopen` 副本不再写回包/模块目录，改为隔离写入 `$XDG_RUNTIME_DIR`（`v06_unix_uses_xdg_runtime_dir_when_module_dir_is_read_only` 于 Aunix 26.05 `plan251_linux_a2r_guest` 实机 `3/3` 通过），并在卸载时清理副本，保留包目录零写入。
 - **拒绝与异常边界**：错收据、损坏收据、错目标平台、缺导出符号与相同入口不同依赖包在执行调度前具名拒绝并回收已装入状态（Windows `ace_a2r_guest` 8/8 + 1 ignored，`plan251_linux_a2r_guest` Windows 2/2 & Linux 3/3）。
+
+---
+
+## 3. Spark ARM64 开发整包目标隔离（PLAN-271 SD-01，2026-12-19）
+
+- `crates/auto-ui-tools/src/a2r_linux_pkg.rs` 新增显式互斥的 `PackageTarget`（`AunixX86_64` / `SparkArm64Dev`）及 `*_for_target` 系列入口；旧无目标参数入口始终保持 `aunix-x86_64` 语义。
+- **`SparkArm64Dev` 身份与隔离**：`arch = "aarch64"`、`abi = "aarch64-unknown-linux-gnu"`、`signature_status = "spark-arm64-dev-unsigned"`，生成工程显式启用 `auto-ui-runtime` 的 `features = ["linux-x11"]`（`AunixX86_64` 保持纯 Wayland）；默认 `verify_package_dir`（`aunix-x86_64`）与 `OS-099` 拒收 ARM64 开发包，反之亦然。
+- **`ElfAarch64` 可执行体校验（`rust_ui.rs`）**：检查 ELF64 小端、`EM_AARCH64=0x00b7`、`e_entry != 0`、`PT_LOAD`，且对 `ET_DYN` 强制要求存在 `PT_INTERP`（接受 PIE 可执行体，拒收同架构 `.so` 共享库）；自洽篡改换入 `x86_64` ELF 仍被静态拒收。
