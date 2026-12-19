@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 3
+current_step: 4
 total_steps: 9
 ---
 
@@ -135,7 +135,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 - [x] T-01 · work · S 核 §4～5 的树、源和字段，记录 A/B 的增量与按键预期。V-01，AC-01。
 - [x] T-02 · work · S 接 T-01，按 §6 建工具、三轮输入和独立产物，核 launch-dev 与 AV 进程身份及错件拒绝。V-01，AC-01。
 - [x] T-03 · work · S 接 T-01，可与 T-02 并行。实现 §5.3 校验，运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'`。V-01、02，AC-01、04。
-- [ ] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
+- [x] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
 - [ ] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
 - [ ] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
 - [ ] T-07 · work · S 接 T-05、06，补本机拒绝测试与目标重建说明，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
@@ -238,6 +238,27 @@ UI 运行 `cargo test --offline --locked -j5 --no-run --message-format=json`，�
 - **W3a · UI-278 · UI-277-win-r01 · Windows-native · 待验。** 独立按 UI-275-win-r01 回执 `52902e76` 和实现 `eda3559a` 对照，样本与主题相同，核本期依赖差额。按 Counter 指南 §4 从 Git 字节镜像三轮。Windows 原生入口逐项按 §5.2 的鼠标、键盘、Home、Reset、切焦点、双开、关一留一和失联重启验收。独立核原生 100% 与 175%，不将兼容 DPI 代签。错件/错窗须拒绝。异常退至已验 UI-275 候选并隔离本轮状态。
 - **W3b · OS-102 · UI-277-aunix-r01 · Aunix-x64-Wayland · 待按影响核定。** `3a1eeb0d` 到基面 UI runtime/tools src、样本、主题、UI 锁无差异。仅按本期实际交付的 x64 组合领取。重建按 Counter 指南 §5、UI-265 §6 和 `scripts/build_aunix_a2r_package.py`，每轮独立 work/out，默认 x86 验证，核外部摘要、加载和无 X11 依赖。按 V-04 核同源键鼠、实例与独占宿主代次，旧件拒收、失联不得静默回退。任何共享启动器、协议、包验证或依赖调整均重新核差，涉及 OS-100 则按其采用版复验。失败保留上个已验 x64 候选。ARM64 开发包不得转交安装。
 - **S2e、S5a / OS-101。** Counter 单列平台样本，复用 §5.2 动作、窗口归属、焦点、实例和 EOF 模板。运行需同组语言依赖、AutoMan、X11 开发工具、主题、独立 RQHost、私有 XDG 及 A2R 动态库。上层业务另立预期。源、锁、工具、架构、协议、输入通道或宿主版本变化须重验对应格。双端和产品清单未代签。
+
+### 2026-12-20 · work · r4 · T-04，V-02 实机 12/12
+
+用户通知已解锁。01:12:54 复核本机 9776、Xorg 2960918、DISPLAY=:1，3840×2560、Active=yes、Remote=no、LockedHint=no。复核 P/final-prepared.json 内容逐字相同。运行身份同 T-02，实施提交 8dd596ef。场景均在授权会话，未解锁或更改系统设置。每次操作重核登录、客户窗及 _NET_WM_PID，切焦点后以 XTest 投递一次，XGetImage 读本窗实际画面并保存 PNG。先用四路径校准轮独立目读 0、1、2、3、0、−1、−2，再按像素匹配计数并目读全部 84 个标签。点击取现窗实际按钮中心。每场使用独占 m35-277-<tag>，RQ 单窗为第一代 -app-1。UID 私有运行目录为本案 auto-ui/S/<tag>。OS-103 无图形占用，启动 A2R 前曾因发现 QEMU 主动停下，核实为 -display none、无 VNC/SPICE 的无头探针才继续。未复用 Weston 窗口。
+
+**首次与重放。** 探针 probe1 与 AutoMan 共用 stdin 导致输入行被转发给工具，关窗后给各启动器隔离 stdin。m02 首次点击后 220ms 截图仍为 0，不能据此断言丢事件。m02b 等待后画面目读 1，AV 独立字形模板未识别 RQ 字形，识别超时。m07 A2R 初值 0 亦被 AV 模板拒绝。按实机校准独立模板，延长按下与等待并在没有画面变化时只重读、不重复投递。完整重开 m02c、m07b 通过。保留各次原始记录至收尾。同名 XID 可在旧进程退出后被 Xorg 复用，证据同时匹配 PID、进程链、端点及动作。
+
+| 场景 | 模式与轮次 | 启动器 → 实际客户端 PID | XID / 窗主 PID | 初值到 Reset | 秒 |
+|---|---|---|---|---|---|
+| m01 | av/independent · A | 3484383 → 3484397 | 0x6200002 / 3484397 | 0121010 | 6.198 |
+| m02c | av/rq · A | 3513138 → 3513152 | 0x6200002 / 3513096 | 0121010 | 12.075 |
+| m03 | av/independent · B | 3514037 → 3514183 | 0x6200002 / 3514183 | 0232020 | 6.852 |
+| m04 | av/rq · B | 3514807 → 3514821 | 0x6200002 / 3514733 | 0232020 | 12.065 |
+| m05 | av/independent · restored | 3515433 → 3515452 | 0x6800002 / 3515452 | 0121010 | 6.656 |
+| m06 | av/rq · restored | 3516064 → 3516078 | 0x6200002 / 3516023 | 0121010 | 12.087 |
+| m07b | a2r/independent · A | 3531673 → 3532582 | 0x6200002 / 3532582 | 0121010 | 10.503 |
+| m08 | a2r/rq · A | 3536955 → 3537751 | 0x6200002 / 3536891 | 0121010 | 13.679 |
+| m09 | a2r/independent · B | 3538627 → 3538669 | 0x6a00002 / 3538669 | 0232020 | 8.458 |
+| m10 | a2r/rq · B | 3539127 → 3539226 | 0x6200002 / 3539086 | 0232020 | 13.355 |
+| m11 | a2r/independent · restored | 3541033 → 3541054 | 0x6200002 / 3541054 | 0121010 | 8.364 |
+| m12 | a2r/rq · restored | 3542322 → 3543071 | 0x6200002 / 3542125 | 0121010 | 14.522 |
 
 ## 10. 待澄清事项
 
