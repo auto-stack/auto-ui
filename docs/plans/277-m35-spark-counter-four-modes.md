@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 2
+current_step: 3
 total_steps: 9
 ---
 
@@ -134,7 +134,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 
 - [x] T-01 · work · S 核 §4～5 的树、源和字段，记录 A/B 的增量与按键预期。V-01，AC-01。
 - [x] T-02 · work · S 接 T-01，按 §6 建工具、三轮输入和独立产物，核 launch-dev 与 AV 进程身份及错件拒绝。V-01，AC-01。
-- [ ] T-03 · work · S 接 T-01，可与 T-02 并行。实现 §5.3 校验，运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'`。V-01、02，AC-01、04。
+- [x] T-03 · work · S 接 T-01，可与 T-02 并行。实现 §5.3 校验，运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'`。V-01、02，AC-01、04。
 - [ ] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
 - [ ] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
 - [ ] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
@@ -179,6 +179,65 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 
 - AV 三轮 independent / rq 的真实 auto → auto-ui-tool → --internal-vm-exec，入口 PID 分别 3325367/3325098、3325507/3325387、3326198/3325534，核项目绝对路径、ACE loader_entered、子进程实参和模式。三次独立均缺显示 101→1，三次 rq 均 connect 对应端点失败 1。desktop 误用返回 av.window/invalid-mode。均为预期拒绝。
 - launch-dev 三件各模式 dry-run 6/6，spawned=false。真实包内 PID 3326140/3326203/3326273，trace 逐事件核两摘要、handler、state、texts，依 §5.2 为 0121010/0232020/0121010。A 无显示 101→1，缺宿主 rq 客户端 3310490 返回 connect 指定端点拒绝。默认 x86 验证 ARM、B 配 A release、desktop 模式分别被 unsupported arch、manifest_sha256 mismatch、not declared 拒绝。此处不计真窗，不能代签同一解锁会话的 V-04。
+
+### 2026-12-20 · stage: work · r4 · T-03 完成，T-04 blocked
+
+实施树 `plan-277-dev@8dd596ef8d928eb8eb017ea0c984943187d06b3b`。从 UI 基面到此只改 Counter 输入工具、检查器、单测和两份指南。Git 字节重放 A/B/restored 与原样本清单逐字一致。运行时代码、锁、主题和样本未变。当前 SD-01～03 待 T-08 对照真实合同复核。未进入 execution_done。
+
+**检查器。** `scripts/check_spark_counter_matrix.py` 分发布前、三轮准备、实测证据三个入口。P 已在本节登记，REV 为 `7dafbb88ad4677e88e9c7a5f58bf9b7eb0b3df40`。在本案实施树运行 `python3 -B scripts/check_spark_counter_matrix.py --root "$P" --revision "$REV" --prepare-only`，0.613s，rc 0，x11=NOT_RUN。P/final-prepared.json SHA-256 `bb18c74a91303f195c0f9e0d96928f0e6a0eb827ebc36d2e4204deaa982273ff`。换 `--check-build B --elf "$P/stale/B/candidate/counter/bin/autonix-counter"` 以 stale ELF source_sha256 拒绝，0.110s，rc 2。将 h3/B.out 真实业务输出填入 runs，`--evidence "$P/trace-only.json"` 缺 X11 场景拒绝，0.603s，rc 2。验收器按实测标签与独立 PNG 交叉核验，重复像素不能证明不同值。无 OCR，复审仍须看原图。真实 X11 失败副本未取得。
+
+**执行账。** 单机先查 ps、材料登记与 worktree，重任务串行发起。23:55 见 ace-av-core 列表，结束后开始工具。23:57:28～23:58:06 避让 Lang-1391 对象准备，00:02:03～00:03:35 避让 Lang-1398 的 prepare 和 dynamic_scalar，00:04:27～40 避让 Lang-1391 spark_elf。其间继续核样本和写工具。重建批内轻量恢复 A 编译时另见 1398 列表准备并行，不作性能对照。00:05:21～07:06 先做无头单项，OS-103 maker 完成后启动 Rust 专项。末轮 Python 测试 00:10:29～12:07 等待 OS-103 release 与 1391 编译空档。以上为观察区间，未把并行工作算入测试时间。
+
+UI 运行 `cargo test --offline --locked -j5 --no-run --message-format=json`，按 §6 两个 package 与特性，runtime 加 `--test plan275_component_iteration`。按 JSON 给出的精确测试文件依次 `--list`、`--test-threads=1 --nocapture`，ACE_NODE_DESKTOP_PREPARED_RUSTC=本机 rustc --version。plan250 内现有 provider 构建反控作为集成测试，保留原检查。四目标联合墙钟 64.207s，清理含在执行内，未单测清理。无忽略、无过滤、无失败。
+
+| 目标 | 发现/执行/通过 | 准备 s | 发现 s | 执行 s |
+|---|---|---|---|---|
+| plan250_linux_av_window | 3/3/3 | runtime 共用 46.162016 | 0.012656 | 5.988619 |
+| linux_rq_clients | 4/4/4 | 同上 | 0.006591 | 0.127212 |
+| plan275_component_iteration | 1/1/1 | 同上 | 0.007885 | 1.109983 |
+| plan271_spark_a2r_package | 4/4/4 | tools 10.372852 | 0.004690 | 0.306325 |
+
+`python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'` 最终 27/27，跳过 0，执行 0.037s、整命令 0.086s。早期子集 21/21、23/23。按 unittest.startTest 到 stopTest 再测 27/27，发现 0.020692s、执行含清理 0.031s、总 0.051949s，均 ≤10s。Python 3.12，无编译。以下各 ID 前缀 `test_spark_counter_matrix.`。合成正例仅验证检查器。另核指南 4 个链接、2 段 Bash 语法、3 份 Python AST，0.009241s。git diff --check 通过。
+
+| 新用例 | 含 setup 和 cleanup 的秒数 |
+|---|---|
+| `InputTests.test_identical_pixels_cannot_prove_state_change` | 0.006997 |
+| `InputTests.test_relabelled_build_with_stale_embedded_source` | 0.000816 |
+| `InputTests.test_second_increment_changed_even_with_updated_manifest` | 0.001772 |
+| `MatrixTests.test_close_survivor_does_not_update` | 0.000914 |
+| `MatrixTests.test_complete_matrix_and_connection_name_reuse_across_generations` | 0.001686 |
+| `MatrixTests.test_cross_delivery` | 0.000670 |
+| `MatrixTests.test_duplicate_cannot_replace_restored` | 0.000626 |
+| `MatrixTests.test_duplicate_connection_in_generation` | 0.000861 |
+| `MatrixTests.test_fallback_window` | 0.000903 |
+| `MatrixTests.test_locked_login` | 0.000490 |
+| `MatrixTests.test_missing_key` | 0.001034 |
+| `MatrixTests.test_missing_loss` | 0.001349 |
+| `MatrixTests.test_old_event_replay` | 0.000978 |
+| `MatrixTests.test_residual_listener` | 0.000904 |
+| `MatrixTests.test_stale_b_count` | 0.001024 |
+| `MatrixTests.test_stale_package` | 0.001030 |
+| `MatrixTests.test_swapped_connections` | 0.000874 |
+| `MatrixTests.test_timeout_is_not_recovery` | 0.000937 |
+| `MatrixTests.test_trace_only_launch` | 0.001017 |
+| `MatrixTests.test_trace_without_captures` | 0.000665 |
+| `MatrixTests.test_wayland_outside_x11` | 0.000526 |
+| `MatrixTests.test_wrong_av_argv` | 0.000494 |
+| `MatrixTests.test_wrong_av_child` | 0.000506 |
+| `MatrixTests.test_wrong_focus` | 0.000884 |
+| `MatrixTests.test_wrong_generation` | 0.000978 |
+| `MatrixTests.test_wrong_window_owner` | 0.000845 |
+| `MatrixTests.test_zero_exit_without_host_lost` | 0.000938 |
+
+**后续操作。** 00:12:25 再核 Spark 会话 9776，Type=x11、Active=yes、LockedHint=yes。复用 UI-279 的 `spark_weston.check_login(os.environ, None)` 返回 PREFLIGHT 2（0.007159s）。未解锁、未触及桌面、未连 Aunix，未运行 Weston。UI-279 的嵌套协议历史结果单列，不能补 X11。T-04 0/12、T-05 0/4、T-06 0/2，AC-02～06 未签。待已授权的正常解锁空档，复核 OS-103 无占用及 Xorg 身份后，在同一实施树依 `docs/guides/spark-counter-matrix.md` 从 AV 开始，按 §5.2、5.3 核每格，备齐真窗原图与失败副本后再做 T-07、独立复审和合入。暂存材料与五棵树仍在途，未推送。
+
+### 2026-12-20 · T-07 前置交接，待真窗后冻结和补录
+
+以下来源均为 auto-ui/277-m35-spark-counter-four-modes.md@r4，候选 `8dd596ef8d928eb8eb017ea0c984943187d06b3b`，运行输入与工具见 T-01/02。只交验证工具，当前无公用运行时、启动器、包校验或协议改动。交接单只登记请求和复验条件，不代表接收端已验。
+
+- **W3a · UI-278 · UI-277-win-r01 · Windows-native · 待验。** 独立按 UI-275-win-r01 回执 `52902e76` 和实现 `eda3559a` 对照，样本与主题相同，核本期依赖差额。按 Counter 指南 §4 从 Git 字节镜像三轮。Windows 原生入口逐项按 §5.2 的鼠标、键盘、Home、Reset、切焦点、双开、关一留一和失联重启验收。独立核原生 100% 与 175%，不将兼容 DPI 代签。错件/错窗须拒绝。异常退至已验 UI-275 候选并隔离本轮状态。
+- **W3b · OS-102 · UI-277-aunix-r01 · Aunix-x64-Wayland · 待按影响核定。** `3a1eeb0d` 到基面 UI runtime/tools src、样本、主题、UI 锁无差异。仅按本期实际交付的 x64 组合领取。重建按 Counter 指南 §5、UI-265 §6 和 `scripts/build_aunix_a2r_package.py`，每轮独立 work/out，默认 x86 验证，核外部摘要、加载和无 X11 依赖。按 V-04 核同源键鼠、实例与独占宿主代次，旧件拒收、失联不得静默回退。任何共享启动器、协议、包验证或依赖调整均重新核差，涉及 OS-100 则按其采用版复验。失败保留上个已验 x64 候选。ARM64 开发包不得转交安装。
+- **S2e、S5a / OS-101。** Counter 单列平台样本，复用 §5.2 动作、窗口归属、焦点、实例和 EOF 模板。运行需同组语言依赖、AutoMan、X11 开发工具、主题、独立 RQHost、私有 XDG 及 A2R 动态库。上层业务另立预期。源、锁、工具、架构、协议、输入通道或宿主版本变化须重验对应格。双端和产品清单未代签。
 
 ## 10. 待澄清事项
 
