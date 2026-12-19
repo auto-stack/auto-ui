@@ -57,6 +57,7 @@ use ace_av::age_component::{
 };
 use ace_core::source::packages::PackageModuleInput;
 
+mod design;
 mod package_images;
 mod package_view;
 pub(crate) mod package_viewport;
@@ -2235,6 +2236,7 @@ pub struct NodeDesktopBridge {
     /// PLAN-104：装载时的 view 树（条件可见性求值用；叶序与 texts 一致）。
     view_items: Vec<ace_core::source::age_component::ComponentViewItem>,
     widget_initial_bools: std::collections::BTreeMap<String, bool>,
+    design: Option<design::BoundDesign>,
     public_assets: Option<Arc<std::path::PathBuf>>,
     /// PLAN-104：文本叶来自循环体模板展开（视图数据，非状态派生）——不参与
     /// 状态驱动的叶刷新。（PLAN-1106 T-05：源串与场景 op 历史随增量会话
@@ -4330,6 +4332,7 @@ impl NodeDesktopBridge {
             stream_routes: Vec::new(),
             view_items: node.view.tree.clone(),
             widget_initial_bools: widgets::initial_bools(&node.fields),
+            design: design::BoundDesign::load(path, &node.design)?,
             public_assets: None,
             expanded_static,
             literal_navigation_menu: false,
@@ -4474,6 +4477,7 @@ impl NodeDesktopBridge {
             stream_routes: Vec::new(),
             view_items: Vec::new(),
             widget_initial_bools: Default::default(),
+            design: None,
             public_assets: None,
             expanded_static: false,
             literal_navigation_menu: false,
@@ -4968,6 +4972,7 @@ impl NodeDesktopBridge {
             stream_routes: Vec::new(),
             view_items: node.view_items,
             widget_initial_bools: node.widget_initial_bools,
+            design: None,
             public_assets: None,
             expanded_static: false,
             literal_navigation_menu: node.literal_navigation_menu,
@@ -8755,6 +8760,14 @@ impl Component for AceNodeDesktopWindow {
             }
         }
         let mounted = with_bridge(|bridge| {
+            // Select on the rendering thread before resolving any semantic classes.
+            if let (Some(design), Some(states)) = (&bridge.design, bridge.last_states.first()) {
+                if let Err(error) = design.publish(states) {
+                    if bridge.errors.last() != Some(&error) {
+                        bridge.errors.push(error);
+                    }
+                }
+            }
             bridge.routes.as_ref().map(|routes| {
                 (
                     routes.outlet_after(),
@@ -9534,6 +9547,11 @@ fn run_node_desktop_window(
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,
     };
+    // Keep the selection local to this window through Iced conversion and RQ drawing.
+    let _scope = bridge.design.as_ref().map(|_| {
+        use super::style::theme::{install_theme_scope, ThemeScope};
+        install_theme_scope(ThemeScope::capture())
+    });
     let requires_script_completion = bridge.expected_awaited_events() > 0;
     install_bridge(bridge);
     use crate::ui::iced::renderer::{host_exit_window_begin, run_app_with_theme, shadcn_theme};

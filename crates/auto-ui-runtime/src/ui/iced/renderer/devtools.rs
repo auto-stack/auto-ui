@@ -791,7 +791,14 @@ where
                 }
                 _ => None,
             });
-            iced::Subscription::batch(vec![tick, win, c.keyboard_subscription(), c.wake_subscription()])
+            // A titled, event-only app has no timer to drain its opt-in MCP queue.
+            iced::Subscription::batch(vec![
+                tick,
+                win,
+                c.keyboard_subscription(),
+                c.wake_subscription(),
+                c.mcp_subscription(),
+            ])
         })
         .window(iced::window::Settings {
             size: seed,

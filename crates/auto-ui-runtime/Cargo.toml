@@ -489,3 +489,7 @@ required-features = ["ace-bridge"]
 [[test]]
 name = "plan251_linux_a2r_guest"
 required-features = ["ace-bridge"]
+
+[[test]]
+name = "plan275_component_iteration"
+required-features = ["ace-bridge", "ui-iced"]

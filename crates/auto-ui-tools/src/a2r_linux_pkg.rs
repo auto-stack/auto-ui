@@ -1351,6 +1351,16 @@ pub fn emit_checked_a2r_linux_crate_for_target(
             Err(e) => return Err(format!("a2r.emit: {e}")),
         };
 
+    // Match the checked AV canvas. Without a semantic root, Iced paints its
+    // own system background around the controls even after a design change.
+    let root_view_expr = if has_theme_pkg && compiled.view_plan.theme_field.is_some() {
+        format!(
+            "View::col().style(\"w-full h-full bg-background text-foreground\").child(\n{root_view_expr}\n).build()"
+        )
+    } else {
+        root_view_expr
+    };
+
     // Emit extern "C" block linking statically into `a2r_biz`
     let mut extern_fns = String::new();
     for (idx, h) in handlers.iter().enumerate() {
@@ -1500,10 +1510,9 @@ struct CheckedA2rHost(auto_ui_runtime::ui::desktop_protocol::native_theme_carrie
 
 impl Default for CheckedA2rHost {
     fn default() -> Self {
-        let app = CheckedA2rApp::new().expect("a2r checked app init failed");
-        let carrier = auto_ui_runtime::ui::desktop_protocol::native_theme_carrier::NativeThemeCarrier::with_package(
-            app,
+        let carrier = auto_ui_runtime::ui::desktop_protocol::native_theme_carrier::NativeThemeCarrier::from_package(
             &__EMBEDDED_THEME_PKG,
+            CheckedA2rApp::default,
         )
         .expect("embedded theme package failed");
         Self(carrier)

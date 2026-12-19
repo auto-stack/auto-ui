@@ -390,17 +390,21 @@ pub fn take_shell_dirty() -> bool {
 // 换源）。校验/digest 全走 compiler 包权威模块，无镜像实现。
 // ---------------------------------------------------------------------------
 
+pub(crate) const OFFICIAL_PACKAGE:
+    auto_ui_compiler::design_tokens::theme_package::ThemePackageExpectation<'static> =
+    auto_ui_compiler::design_tokens::theme_package::ThemePackageExpectation {
+        owner: "auto-ui",
+        package: "themes",
+        version: "0.2.0",
+        schema: 1,
+    };
+
 /// 目录发现 + 校验 + 目录注入。返回人类可读诊断行（启动日志用）；包缺席
 /// 时注入 None 并返回降级诊断。
 pub fn init_catalog_from_discovery() -> String {
     use auto_ui_compiler::design_tokens::theme_package::{
-        theme_package_content_digest, verify_theme_package, ThemePackageExpectation,
+        theme_package_content_digest, verify_theme_package,
     };
-    const OWNER: &str = "auto-ui";
-    const PACKAGE: &str = "themes";
-    const VERSION: &str = "0.2.0";
-    const SCHEMA: u64 = 1;
-
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(dir) = std::env::var("AUTOOS_THEME_PACKAGE_DIR") {
         if !dir.trim().is_empty() {
@@ -420,14 +424,8 @@ pub fn init_catalog_from_discovery() -> String {
     // （family 链具名拒绝），不静默换源到编译期锚定的检出目录（用户机上
     // 该锚 = 主检出，合同明令禁止的隐式来源）。
     for dir in candidates {
-        let expect = ThemePackageExpectation {
-            owner: OWNER,
-            package: PACKAGE,
-            version: VERSION,
-            schema: SCHEMA,
-        };
         let (verified, digest) = match (
-            verify_theme_package(&dir, &expect),
+            verify_theme_package(&dir, &OFFICIAL_PACKAGE),
             theme_package_content_digest(&dir),
         ) {
             (Ok(v), Ok(d)) => (v, d),

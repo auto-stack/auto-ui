@@ -1199,7 +1199,7 @@ fn collect_checked_view_nodes(
     out
 }
 
-fn self_field_name(expr: &ace_core::source::ast::Expr) -> Option<String> {
+pub(super) fn self_field_name(expr: &ace_core::source::ast::Expr) -> Option<String> {
     use ace_core::source::ast::ExprKind;
     match &expr.kind {
         ExprKind::Field { base, name } if matches!(&base.kind, ExprKind::Var(v) if v.name == "self") => {

@@ -68,7 +68,15 @@ impl<C: Component> NativeThemeCarrier<C> {
     /// `collect_named_themes` + `register_theme_trees` 同一收集/注册面）。
     /// 解析/校验失败 = 具名 Err（生成 exe 启动退出留痕，不静默降级）。
     pub fn with_package(inner: C, pkg: &'static EmbeddedThemePackage) -> Result<Self, String> {
-        let ast = {
+        Self::from_package(pkg, || inner)
+    }
+
+    /// Register the embedded catalog before the component reads its initial design.
+    pub fn from_package(
+        pkg: &'static EmbeddedThemePackage,
+        make_component: impl FnOnce() -> C,
+    ) -> Result<Self, String> {
+        let _ast = {
             let session = auto_host_runtime::session::CompilerSession::ui();
             let mut parser = auto_ui_dialect::UiParser::from(pkg.themes_source).with_session(session);
             parser
@@ -100,7 +108,7 @@ impl<C: Component> NativeThemeCarrier<C> {
             pkg.families.len()
         );
         Ok(Self {
-            inner,
+            inner: make_component(),
             pkg: Some(pkg),
             applied_rev: 0,
             pending_frame: std::cell::Cell::new(false),
