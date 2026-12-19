@@ -4,13 +4,13 @@ status: executing
 feature_name: M3.5 X2 · Aunix SDK、目标库与 sysroot 版本化
 author: [Codex]
 created_at: 2026-12-18
-updated_at: 2026-12-18
+updated_at: 2026-12-19
 plan_revision: 1
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 3
+current_step: 5
 total_steps: 7
 ---
 
@@ -120,11 +120,11 @@ run_m35 probe python3 -B scripts/aunix_sdk.py probe --sysroot "$P/sdk" --sdk-sha
 
 一案一树，预定 `plan-264-dev`。分组参考 `D:/autostack/.wt/ui-264/auto-ui` 或宿主已关联的本案专树，Spark 采用经核实的对应原生检出。已有实施树不重复创建。主检出维护本文件。登记 `D:/autostack/plan-artifacts/plan-264/` 与远端实际路径，区分仓名，沿用下列任务 ID。
 
-- [ ] T-01 · work · 核两份脚本与 Aunix 提供的输出对应关系，拟定 source 和 manifest 实例。准备 V-01，向 X3/X4 固定字段。
-- [ ] T-02 · work · 接 T-01。实现离线导入、相对目录和来源校验，跨目录重放 V-01、V-02，核 AC-01。
-- [ ] T-03 · work · 接 T-02。加入独立摘要、文件集合、路径与 ELF 拒绝测试，接原 SDK 取用，核 V-03、V-04 和 AC-02，交共享脚本的冻结提交与写入权。若复审退回先协调写入者。
-- [ ] T-04 · work · 接 T-03 和 X1 工具。实现 probe，核真实头路径、链接映射和污染反控，完成 V-05。
-- [ ] T-05 · work · 接 T-04。Aunix 装载，跑 V-06 和实际消费者读取，核 AC-03，记录换代更新与恢复方法。
+- [x] T-01 · work · 核两份脚本与 Aunix 提供的输出对应关系，拟定 source 和 manifest 实例。准备 V-01，向 X3/X4 固定字段。
+- [x] T-02 · work · 接 T-01。实现离线导入、相对目录和来源校验，跨目录重放 V-01、V-02，核 AC-01。
+- [x] T-03 · work · 接 T-02。加入独立摘要、文件集合、路径与 ELF 拒绝测试，接原 SDK 取用，核 V-03、V-04 和 AC-02，交共享脚本的冻结提交与写入权。若复审退回先协调写入者。
+- [x] T-04 · work · 接 T-03 和 X1 工具。实现 probe，核真实头路径、链接映射和污染反控，完成 V-05。
+- [x] T-05 · work · 接 T-04。Aunix 装载，跑 V-06 和实际消费者读取，核 AC-03，记录换代更新与恢复方法。
 - [ ] T-06 · review · 接 T-01～T-05。独立复核 AC-01、AC-02、AC-03、AC-04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
 
@@ -145,6 +145,30 @@ run_m35 probe python3 -B scripts/aunix_sdk.py probe --sysroot "$P/sdk" --sdk-sha
   1. Real Aunix OpenSSL `source.json` + dev/lib bundle (Aunix SSH `192.168.29.131:22` timed out).
   2. Real Spark ARM64 `zig` + Rust `x86_64-unknown-linux-gnu` target (`PLAN-1386`) needed for live V-05 link probe and V-06 Aunix load.
 - **Next unblock actions**: Supply approved Aunix OpenSSL bundle (`--source`), run `aunix_sdk.py import` + `verify` against real Aunix files, and run `aunix_sdk.py probe` (V-05) once `PLAN-1386` has ARM64 `zig` + `x86_64-unknown-linux-gnu`.
+
+2026-12-19 · stage: work (T-01～T-05 / V-01～V-06 / AC-01～AC-03 **PASS** with real Aunix OpenSSL 3.6.5 SDK) · host: DGX Spark (`aarch64`, `zig 0.17.1`, `plan-1386-dev@605efd4a2`) → Aunix (`visus`, `Linux x86_64`, `glibc 2.42`, C tunnel) · branch: `plan-264-dev` @ `0a133619d0db7d1d3dc8490969c70f69618ba7d1` (previous: `7e90c0b0`) · Spark scope: `/home/zpm/github/plan-artifacts/plan-264/264-r02/` · Aunix scope: `~/plan-artifacts/plan-264/auto-ui/r02-*/` · outcome: **AC-01 / AC-02 / AC-03 PASS** (T-06 review & T-07 merge remain open):
+- **Real Aunix OpenSSL 3.6.5 provenance**（经 `nix-store -q --outputs` 与 `openssl.pc` 双重核对同源）：
+  - `system_generation`: `/nix/store/rig5byqhf47sgywip89qxqxb13adjyc5-nixos-system-nixos-26.05.19800101.dirty`
+  - `nix_lock_sha256` (`/etc/nixos/flake.lock`): `9ee8fa51e5e8ccbee56177339e9c2934f9383dd2cb848e108f3d930d1b3af675`
+  - `derivation_id`: `/nix/store/hd73dkpv6dx8qyq3yl4jv8iyi9955vr8-openssl-3.6.5.drv`
+  - `dev_output`: `/nix/store/7l09089ahshxjx4js3zswqk6azhx6ccq-openssl-3.6.5-dev`（142 headers under `include/openssl/`）
+  - `lib_output`: `/nix/store/kysvfcf8d8v26rr32xfqji8ri2lczlqk-openssl-3.6.5`（`libssl.so.3` / `libcrypto.so.3`，`/run/current-system/sw/share/nix-ld/lib/` 实指目标）
+  - 导出 `source-aunix/`：144 业务文件 + `source.json` = 145 普通文件，**0 symlink**。
+- **Code update in `0a133619` (`scripts/aunix_sdk.py`)**：`probe_sdk_link` 输出编译期与运行期双版本（`compile_ver` / `runtime_ver`），追加 `-MD -MF` 头文件污染门禁（拒 `/usr/include` 与 `aarch64-linux-gnu`，同时不误报 Zig 安装目录名 `zig-aarch64-linux-0.17.1`），并因 Zig 0.17.1 不支持 `-Wl,-t` 改用 `-v` 捕获并校验 `ld.lld` 对 `<sdk>/lib/libssl.so` 与 `<sdk>/lib/libcrypto.so` 的显式链接；新增 CLI `--extra-include-dir`。`test_aunix_sdk.py`：**14/14 PASS**（`0.049s`）。
+- **V-01～V-04 真实包验证（Spark 离线）**：
+  - `V-01` 正控 `import`：PASS，`files_count=146`（含两个 `.so` 副本），`SDK_SHA256=74e009a9c3706063eb2a8019dc790bff1d19ee3b550b00eff5aad092d81b832a`。
+  - `V-01` 真实同版本异 derivation 反控（替换为 Aunix 上另一 3.6.5 dev `/nix/store/yn3q72z4mvpvh60giyahjczv3gn4xvar-openssl-3.6.5-dev` / `pplsyfbxh5vlg384bd2h8khxjjiyhsky-openssl-3.6.5.drv`）：`rc=2`，`[provenance] dev_output and lib_output come from different derivations`，零输出目录。
+  - `V-02` 搬迁复验 `sdk-reloc/`：`aunix_sdk.py verify` PASS；`prepare_autoui_linux.ensure_openssl_sysroot(..., offline=True, sdk_sha256=..., expected_generation=...)` PASS（零 SSH，`openssl_version=3.6.5`, `146` files）。
+  - `readelf`：`libssl.so.3` 与 `libcrypto.so.3` 均为 ELF64 `ET_DYN` `x86_64`，`SONAME` 精确匹配，`NEEDED` 为 `libdl.so.2` / `libpthread.so.0` / `libc.so.6`（`libssl.so.3` 另含 `libcrypto.so.3`）。
+  - `V-03` 篡改 `include/openssl/evp.h`：`rc=2`、`[file_digest]` 拒绝。
+  - `V-06` 代际变更反控（`--expected-generation .../nixos-system-other`）：`rc=2`、`[generation]` 拒绝。
+- **V-05 Spark 交叉链接探针（X1 `a605934d...` + X2 `74e009a9...`）**：
+  - 正控：`probe_sha256=6f76329826843c3c9c5b77526cfd29a8909b94e0665cc1da66d94d72cfaf7f6b`，`arch=x86_64`，`NEEDED=['libssl.so.3', 'libcrypto.so.3', 'libc.so.6', 'ld-linux-x86-64.so.2']`，`max_glibc=2.36`；depfile 共 `68` 个 OpenSSL 头文件全部位于 `264-r02/sdk/include/openssl/`；`ld.lld` 追踪含 `-l:.../264-r02/sdk/lib/libssl.so -l:.../264-r02/sdk/lib/libcrypto.so`。
+  - 污染反控（`--extra-include-dir /usr/include`）：`rc=2`、`[host_contamination]` 拒绝。
+- **V-06 Aunix 默认环境装载与运行（无 `LD_LIBRARY_PATH` 覆盖）**：
+  - `rsync` → `sha256sum -c` → `mv -T incoming accepted` → `timeout 30 ./accepted/probe`：`rc=0`，stderr 为空，stdout = **`compile_ver=0x30600050 runtime_ver=0x30600050 ctx=1`**。
+  - `LD_DEBUG=libs`（因 NixOS `nix-ld` 由 `NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib` 解析，普通 `ldd` 不读该变量）确认运行期实际装载 `/run/current-system/sw/share/nix-ld/lib/libssl.so.3` 与 `libcrypto.so.3`，二者 `readlink -f` 均指向 `/nix/store/kysvfcf8d8v26rr32xfqji8ri2lczlqk-openssl-3.6.5/lib/`。
+- **材料留存**：保留 `264-r02/sdk` 与 `264-r02/link` 供 `T-06` 复审及下游 X3/X4（`UI-265`、`UI-266`）消费。
 
 ## 10. 待澄清事项
 
