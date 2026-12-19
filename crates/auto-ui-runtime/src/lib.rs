@@ -14,6 +14,8 @@
 
 // ── 模块树（PLAN-814 T-04 自 auto-lang 整体随迁；cfg 门原名保持） ──
 
+pub mod linux_package;
+
 // Plan 015: AutoUI Core (feature-gated)
 pub mod ui;
 
