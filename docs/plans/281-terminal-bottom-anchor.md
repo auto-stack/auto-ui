@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-281
-status: execution_done
+status: reviewed
 feature_name: C05 终端滚动视口
 author: [Codex]
 created_at: 2026-12-20
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 2
+current_step: 3
 total_steps: 4
 supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -55,10 +55,12 @@ AC-01 work · V-01、02 核各态实际内容与选区输入。AC-02 review · �
 
 - [✅] T-01 work · 核基线和复现，在终端投影修复，V-01。
 - [✅] T-02 work · 接 T-01，V-02 实测和反例，AC-01。
-- [ ] T-03 review · 独立复审及 SD-01，AC-02。
+- [✅] T-03 review · 独立复审及 SD-01，AC-02。
 - [ ] T-04 merge · 合入规范，归档和守卫清理，AC-03。
 
 ## 9. 复审记录
+
+2026-12-20 · stage: review · final pass · e421373d，AC-01、02 与 SD-01 通过，详见[独立复审](../../reviews/plan-281.md)。AC-03 待合入。
 
 2026-12-20 · stage: work · pass · 26cb5daf §1～8，codex/ui-281，/home/zpm/.codex/worktrees/ui-281/auto-ui，冻结 e421373d88cb39a1a97222382d7263f8a6d35447。兄弟 auto-lang feeaa232c、auto-down 48cd962、auto-web 10db131，消费者 auto-term d758db8。先核 S3e 等占用，材料仅在 plan-artifacts 下按 UI-281、TERM-029 隔离。
 
