@@ -7,14 +7,16 @@ use ace_core::source::ast::{Expr, ExprKind};
 use ace_core::source::packages::PackageModuleInput;
 
 use super::ace_node_desktop::NodeDesktopBridge;
+use super::ace_node_desktop::prepared_routes::PreparedEntries;
 use super::ace_package_bridge::PackageQueuedAction;
 use super::ace_route::{prepare_page, route_candidates, RouteAction, RouteModulePaths, RouteNavigation, RouteTable};
 use super::ace_widget_packages::append_widget_packages;
 
 pub(super) struct DesktopRoutes {
-    table: RouteTable,
+    pub(super) table: RouteTable,
+    pub(super) prepared: Option<PreparedEntries>,
     units: Vec<PackageModuleInput>,
-    paths: RouteModulePaths,
+    pub(super) paths: RouteModulePaths,
     history: Vec<String>,
     current: Option<ActivePage>,
     transitions: Vec<serde_json::Value>,
@@ -32,6 +34,7 @@ impl DesktopRoutes {
     pub fn new(table: RouteTable, units: Vec<PackageModuleInput>, paths: RouteModulePaths) -> Self {
         Self {
             table,
+            prepared: None,
             units,
             paths,
             history: Vec::new(),
@@ -97,9 +100,17 @@ impl DesktopRoutes {
     }
 
     fn load_page(&self, path: &str, instances: usize) -> Result<NodeDesktopBridge, String> {
+        self.build_page(path, instances, true)
+    }
+
+    pub(super) fn build_page(&self, path: &str, instances: usize, mount: bool) -> Result<NodeDesktopBridge, String> {
         let (route, params) = self.table.resolve(path)?;
         let entry = route.page.as_ref().map_err(Clone::clone)?;
         let result = (|| {
+            if let Some(prepared) = &self.prepared {
+                let bridge = prepared.restore_page(path, entry, instances)?;
+                return self.mount_page(bridge, entry, false);
+            }
             let mut units = self.table.entry_units(&self.units, entry);
             let unit = units.first()
                 .ok_or_else(|| format!("resolved module {entry:?} disappeared"))?;
@@ -128,20 +139,12 @@ impl DesktopRoutes {
                     started.elapsed().as_millis().saturating_sub(projected_ms));
             }
             let mut bridge = NodeDesktopBridge::load_package_leaf(units, entry, instances)?;
-            if let Some(source_path) = self.paths.get(entry) {
-                bridge.set_source_assets(source_path);
-            }
             bridge.set_route_controls(prepared.commands, links);
-            bridge.set_routed_backends(self.backends.clone());
-            bridge.set_routed_store_owner(self.store_owner.clone());
-            bridge.open()?;
-            if prepared.has_init && !bridge.uses_checked_package_view_projection() {
-                if let Err(err) = bridge.initialize_route_page() {
-                    let _ = bridge.close_for_shutdown();
-                    return Err(err);
-                }
+            if mount {
+                self.mount_page(bridge, entry, prepared.has_init)
+            } else {
+                Ok(bridge)
             }
-            Ok(bridge)
         })();
         result.map_err(|reason: String| {
             format!(
@@ -149,6 +152,24 @@ impl DesktopRoutes {
                 route.module
             )
         })
+    }
+
+    fn mount_page(
+        &self, mut bridge: NodeDesktopBridge, entry: &str, has_init: bool,
+    ) -> Result<NodeDesktopBridge, String> {
+        if let Some(source_path) = self.paths.get(entry) {
+            bridge.set_source_assets(source_path);
+        }
+        bridge.set_routed_backends(self.backends.clone());
+        bridge.set_routed_store_owner(self.store_owner.clone());
+        bridge.open()?;
+        if has_init && !bridge.uses_checked_package_view_projection() {
+            if let Err(err) = bridge.initialize_route_page() {
+                let _ = bridge.close_for_shutdown();
+                return Err(err);
+            }
+        }
+        Ok(bridge)
     }
 
     fn close_page(&mut self) -> Result<(), String> {

@@ -60,6 +60,8 @@ use ace_core::source::packages::PackageModuleInput;
 mod design;
 mod package_images;
 mod package_view;
+pub(super) mod prepared_routes;
+pub use prepared_routes::prepare_av_routes;
 pub(crate) mod package_viewport;
 pub(in crate::ui) mod widgets;
 pub use widgets::Action as WidgetAction;
@@ -4598,6 +4600,9 @@ impl NodeDesktopBridge {
             let modules = front_route_modules(app_at)?;
             let back_files = back_dir_at_files(app_at);
             let rewrite_probe = rewrite(APP_FAST_REWRITE_PROBE);
+            if std::env::var_os("AUTO_UI_AV_ROUTES_SHA256").is_some() {
+                return prepared_routes::restore(app_at, instances, &rewrite_probe, &modules, &back_files);
+            }
             if let Some(dir) = cache_dir.filter(|_| !guest_active) {
                 if let Some((restored, backend)) = super::ace_package_bridge::cache::try_restore_app_fast_at(
                     dir,

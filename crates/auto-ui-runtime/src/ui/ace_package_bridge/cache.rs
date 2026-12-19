@@ -754,6 +754,17 @@ pub(super) fn try_restore_bridge_at(
     try_restore_bridge_by_key(dir, &pkg_key, entry, true)
 }
 
+pub(in crate::ui) fn restore_eager_by_key(
+    dir: &Path, key: &str, entry: &str,
+) -> Result<RestoredBridge, String> {
+    let restored = try_restore_bridge_by_key(dir, key, entry, true)
+        .ok_or_else(|| format!("ace.prepared: missing or inadmissible package for {entry}"))?;
+    if restored.live_package.lazy_stats().is_some() {
+        return Err(format!("ace.prepared: lazy program for {entry}"));
+    }
+    Ok(restored)
+}
+
 pub(super) fn try_restore_bridge_by_key(
     dir: &Path,
     pkg_key: &str,
@@ -999,7 +1010,7 @@ struct AppFastManifest {
     watched_files: Vec<(String, String)>,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(in crate::ui) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
     for b in digest {
@@ -1021,7 +1032,7 @@ fn normalize_path_list(paths: &[PathBuf]) -> Vec<String> {
     items
 }
 
-fn compute_app_fast_key(app_at: &Path, rewrite_probe: &str) -> String {
+pub(in crate::ui) fn compute_app_fast_key(app_at: &Path, rewrite_probe: &str) -> String {
     let mut hasher = Sha256::new();
     for part in [
         APP_FAST_CACHE_VERSION,

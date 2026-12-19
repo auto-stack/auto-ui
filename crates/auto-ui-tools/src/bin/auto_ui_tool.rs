@@ -63,6 +63,17 @@ fn main() {
             return;
         }
         #[cfg(feature = "ace-vue")]
+        [flag, entry, routes @ ..] if flag == "--prepare-av-routes" => {
+            match auto_ui_runtime::ui::ace_node_desktop::prepare_av_routes(entry.as_ref(), routes) {
+                Ok(hash) => println!("AUTO_UI_AV_ROUTES_SHA256={hash}"),
+                Err(error) => {
+                    eprintln!("AV route preparation: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        #[cfg(feature = "ace-vue")]
         [flag] if flag == "--prepare-rq-provider" => {
             if let Err(error) = auto_ui_runtime::ui::ace_node_desktop::ensure_ui980_provider() {
                 eprintln!("RQ provider preparation: {error}");

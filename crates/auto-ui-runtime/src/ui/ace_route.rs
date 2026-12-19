@@ -486,14 +486,14 @@ fn package_diagnostics(diagnostics: Vec<ace_core::atom_text::Diagnostic>) -> Str
         .join(", ")
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RouteTable {
     root: String,
     outlet_after: usize,
     routes: Vec<Route>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Route {
     pub pattern: String,
     pub module: String,
@@ -501,7 +501,7 @@ pub(crate) struct Route {
     segments: Vec<Segment>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Segment {
     Literal(String),
     Param(String),
@@ -917,13 +917,13 @@ mod tests {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum RouteAction {
     Push(Vec<RoutePart>),
     Back,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum RoutePart {
     Literal(String),
     IntField(String),
