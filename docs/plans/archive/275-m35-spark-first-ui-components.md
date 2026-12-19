@@ -245,7 +245,13 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 
 **合入核对**　主检出审签 `b78e7b38` 已完整包含 Windows 段，专树只按主检出解该计划文件冲突。直接线性 rebase 重放回签遇冲突，已中止并保留原提交。用已包含当前 master 的 `747f901d` 作集成基面，rebase 确认已是最新，前后守卫、干净状态和 SHA 均核过。主检出 `git merge --ff-only plan-275-dev` 落到 `ea6b888b5210d69b81ec759bc2bf39932d0464d9`。原回签是其祖先，除 docs 外与复审树完全一致。交付时设计 §8、操作表、复审的 SHA-256 依次为 `25fa9aa57dbef479c3bd966675ec1e498ee87125ce1caf104c7825703ff8b5ee`、`a52d2c0176af038d5a0fcc6a942d67eb0f2242faa9eed4d1ecf51777d22a2af0`、`5966336867831dac0ddc73b879d2ed632f44d965a830d5c4534eb903c646604e`。设计链接随归档改址，主题与实例合同未改。更新本仓计划索引和 UI-167 引用，D5 跨仓引用交语言仓维护者，见[交付报告](../../reports/plan-275.md)。
 
-**stage: merge · r1 · archived**　已核合入与规范，分机清理尚待登记。Windows 端确认验证树及 win-r01 待清理。T-07 未勾选。
+### 2026-12-19 · T-07 分机清理
+
+**stage: merge · r1 · archived · cleanup pending**　归档提交 `3a1eeb0d366a33b7a081772148efb151d0715dd0`。交付、复审、规范和本仓归档引用已核。核对 55 个本案相关链接和锚点。报告 SHA-256 为 `767570318e1c6d43f7cec0a894f632f8b62f10ecbc38b594d2fa9329b1c5bbc0`。T-07 仅余 Windows 清理回执，进度 6/7。
+
+- **Spark**　确认分支已合入，依赖为原登记的三个 detached 提交。对 `~/.codex/worktrees/ui-275/{auto-ui,auto-lang,auto-down,auto-web}` 逐树核 Git 归属、干净状态、无忽略输出、Linux check-junctions.sh 和全深度链接扫描，检查进程引用、挂载与目录边界。4 树共 22,121 文件、695,160,003 字节。用 git worktree remove 逐树移除，再删空组及已合入的本地 plan-275-dev。远端同名分支保留 Windows 回签 `52902e76`。
+- **材料**　对账命令与输出路径、owner、依赖、链接、占用和挂载。Spark 的 `~/autostack/plan-artifacts/plan-275/auto-ui` 含 275-r01、dev、native、cross 和登记文件，删除 42,607 文件、19,760,205,111 字节（3.475s）。Aunix 的 `~/plan-artifacts/plan-275/auto-ui` 含 source、accepted 和 owner，重算 wl04 汇总与 §9 一致，删除 452 文件、166,797,041 字节（0.017s）。两端无本案散落输出或在用引用，空父目录已移除，复查路径均不存在。在 Spark 的 `plan-artifacts/.retention/policy.json` 记录两项删除。共享工具、主检出与其他计划未清理。
+- **Windows 待办**　用户确认 `.wt/ui-275/` 的五棵验证树及 `plan-artifacts/plan-275/auto-ui/win-r01/` 仍在，Spark 无 Windows 文件系统入口。Windows 执行者核对回签已保存、各树身份和状态、材料归属及占用，在 PowerShell 7 对每树执行 `pwsh -NoProfile -File D:/autostack/wt-guard.ps1 <验证树>`，仅对 clean 的本案树执行 git worktree remove。只移除本案材料和空目录，更新本机登记表，回传实际路径、删除量与复查结果。不得覆盖主检出或其他案变更。如有具名保留项，须有 owner、路径、理由和释放条件。收到后只补清理记录与 T-07 计数，保留 archived。
 
 ## 10. 待澄清事项
 
