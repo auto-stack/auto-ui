@@ -28,6 +28,7 @@
 |---|---|---|
 | [UI-272 · S2b](archive/272-m35-spark-av-window-and-rqhost.md) | 受检 AV 独立窗与独立 RQHost | 已归档，独立窗口与 RQHost 已实测，交 UI-271 复用 |
 | [UI-271 · S2c](archive/271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | 已归档，独立窗口与 RQ 实测通过，交 UI-275 和 S2d 复用 |
+| [UI-277 · S2d](archive/277-m35-spark-counter-four-modes.md) | [Counter 四格与恢复](../guides/spark-counter-matrix.md) | 已归档，Spark X11 12 项主观察、4 组双开、2 组失联重开通过。[报告与验收边界](../reports/plan-277.md) |
 
 ## 联合 M3（Linux 平台与运行入口）
 

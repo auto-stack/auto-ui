@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-277
-status: reviewed
+status: archived
 feature_name: M3.5 S2d · Spark Counter 双后端双窗口、实例隔离与失联恢复
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 8
+current_step: 9
 total_steps: 9
 ---
 
@@ -18,7 +18,9 @@ total_steps: 9
 
 ## 0. 变更摘要
 
-**r4 · Spark 主办。** 保留 Spark 四格十二轮 X11 真实观察，不连接 Aunix。可复用 [L1](archive/279-m35-spark-nested-weston.md) 的协议检查，另列结果，不增加十二轮分母。按影响交 [W3a · UI-278](278-m35-windows-ui-desktop-acceptance.md) 与 [W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，本案无须等待桌面回执。
+**2026-12-20 已交付。** Spark X11 三轮四格 12/12，双实例 4/4，失联重开 2/2。见[交付报告](../../reports/plan-277.md)、[实机复核](../../reviews/plan-277.md)和[使用指南](../../guides/spark-counter-matrix.md)。以下保留立项方案和初次阻断历史，以 §9 最新收尾为准。
+
+**r4 · Spark 主办。** 保留 Spark 四格十二轮 X11 真实观察，不连接 Aunix。可复用 [L1](279-m35-spark-nested-weston.md) 的协议检查，另列结果，不增加十二轮分母。按影响交 [W3a · UI-278](../278-m35-windows-ui-desktop-acceptance.md) 与 [W3b · OS-102](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，本案无须等待桌面回执。
 
 **Spark 主办，Aunix 由 OS-102 按影响领取。** 从 T-01 开始。UI-263、272、271 已归档。无需等待 UI-275、1397、1398 或 ISO。复用现有启动器，验证同版组合、失败恢复和可重复执行的入口。
 
@@ -41,22 +43,22 @@ Rust、Cargo、受检 AV、A2R、Iced、X11、Linux RQ、本机进程与窗口�
 
 ## 4. 需求分析与背景调查
 
-读取 [联合分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2d)、[Design 83 §5](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui-native)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui)、[运行规范](../specs/runtime/linux-av-session.md) 与 [A2R 包规范](../specs/runtime/linux-a2r-app-package.md)。
+读取 [联合分派](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2d)、[Design 83 §5](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui-native)、[UI 设计](../../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui)、[运行规范](../../specs/runtime/linux-av-session.md) 与 [A2R 包规范](../../specs/runtime/linux-a2r-app-package.md)。
 
-- [UI-272 §9](archive/272-m35-spark-av-window-and-rqhost.md) 已交受检 AV 窗口与独立 `auto-ui-tool rqhost --pipe`。沿用该工具，旧 AutoMan 的 `auto rqhost` 不能替代。受进程级 XDG 环境影响，相关测试须串行。
-- [UI-271 §9](archive/271-m35-spark-a2r-native-package.md) 已交 `spark-arm64-dev`、ELF 身份、外部 release、launch-dev 和原子恢复。不要重写包格式。OS-099 保留原 x86-64 限制。
-- [UI-275](archive/275-m35-spark-first-ui-components.md) 管主题、组件迭代和 Windows 行为。约定同一变体，独立材料，不同时改原示例。UI-277 主写组合测试与会话恢复，UI-275 的同版真机单格证据须含本案要求的全部字段才可复用。UI-261 仍管桌面输入与文件服务。
-- 样本为 [pac.at](../../examples/ui/002-counter/pac.at) 与 [src/front/app.at](../../examples/ui/002-counter/src/front/app.at)。相对依赖 `../../../packages/themes`。只取受版本控制的输入，不能把旧 gen、rust-workspace 或 .am 当作新构建输入。
+- [UI-272 §9](272-m35-spark-av-window-and-rqhost.md) 已交受检 AV 窗口与独立 `auto-ui-tool rqhost --pipe`。沿用该工具，旧 AutoMan 的 `auto rqhost` 不能替代。受进程级 XDG 环境影响，相关测试须串行。
+- [UI-271 §9](271-m35-spark-a2r-native-package.md) 已交 `spark-arm64-dev`、ELF 身份、外部 release、launch-dev 和原子恢复。不要重写包格式。OS-099 保留原 x86-64 限制。
+- [UI-275](275-m35-spark-first-ui-components.md) 管主题、组件迭代和 Windows 行为。约定同一变体，独立材料，不同时改原示例。UI-277 主写组合测试与会话恢复，UI-275 的同版真机单格证据须含本案要求的全部字段才可复用。UI-261 仍管桌面输入与文件服务。
+- 样本为 [pac.at](../../../examples/ui/002-counter/pac.at) 与 [src/front/app.at](../../../examples/ui/002-counter/src/front/app.at)。相对依赖 `../../../packages/themes`。只取受版本控制的输入，不能把旧 gen、rust-workspace 或 .am 当作新构建输入。
 
 ## 5. 详细设计
 
 ### 5.1 工作树与交接
 
-Spark 在当前仓库根的同级 `.wt/ui-277/auto-ui` 建 `plan-277-dev`，按 [Spark 指南 §1](../../../auto-lang/docs/guides/m35-spark-execution.md) 核匹配的 auto-lang、auto-man、锁文件和主题依赖。当前根为 `~/autostack`，以实际检出为准。禁止建链接。临时副本、日志、截图和产物只进已登记的 `plan-277/auto-ui/<host>/<round>`。Windows 核同一冻结提交，不在第二棵树改实现。
+Spark 在当前仓库根的同级 `.wt/ui-277/auto-ui` 建 `plan-277-dev`，按 [Spark 指南 §1](../../../../auto-lang/docs/guides/m35-spark-execution.md) 核匹配的 auto-lang、auto-man、锁文件和主题依赖。当前根为 `~/autostack`，以实际检出为准。禁止建链接。临时副本、日志、截图和产物只进已登记的 `plan-277/auto-ui/<host>/<round>`。Windows 核同一冻结提交，不在第二棵树改实现。
 
 1. S 在 §9 登记两仓提交、可执行来源、A/B 输入差异、原始预期和复验命令。W3a 在 Windows 原生入口核加号、按键、重置、双开和恢复，可按版本复用 UI-275 的同源证据，禁止以 Windows 窗口代签 Spark 或 Aunix。
-2. UI-277 若发现共享运行时缺陷，只修可复现的最小触面。先核 UI-275 已采用版本，再交接 Cargo 注册。改变公共启动器、窗口协议或包校验时，将同源 x86-64 包的重建入口交 W3b 集中核收件、装载及受影响的 Wayland、双实例与宿主失联实测，交 [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 按采用版本复验。不得把 ARM64 开发包送入发行安装目录。
-3. S 回填 Spark 结果、目标重建输入、未验项与 W3 交接。给 [OS-101](../../../auto-os/docs/plans/archive/101-m35-linux-product-inventory.md) 交后端、模式、证据、实际依赖与重验触发条件。Counter 是平台样本，不能算第六款应用。
+2. UI-277 若发现共享运行时缺陷，只修可复现的最小触面。先核 UI-275 已采用版本，再交接 Cargo 注册。改变公共启动器、窗口协议或包校验时，将同源 x86-64 包的重建入口交 W3b 集中核收件、装载及受影响的 Wayland、双实例与宿主失联实测，交 [OS-100](../../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 按采用版本复验。不得把 ARM64 开发包送入发行安装目录。
+3. S 回填 Spark 结果、目标重建输入、未验项与 W3 交接。给 [OS-101](../../../../auto-os/docs/plans/archive/101-m35-linux-product-inventory.md) 交后端、模式、证据、实际依赖与重验触发条件。Counter 是平台样本，不能算第六款应用。
 
 ### 5.2 A → B → A 的业务判据
 
@@ -140,13 +142,13 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 - [x] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
 - [x] T-07 · work · S 接 T-05、06，补本机拒绝测试与目标重建说明，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
 - [x] T-08 · review · 独立审查 T-01～07、V-01～05、AC-01～04 与三条 SD。对照实际提交、日志和窗口，缺项回退。AC-05。
-- [ ] T-09 · merge · 接 T-08 通过，复核最终并集，按本仓归档路径沉淀规范和路线，核登记与守卫后清理。AC-06。
+- [x] T-09 · merge · 接 T-08 通过，复核最终并集，按本仓归档路径沉淀规范和路线，核登记与守卫后清理。AC-06。
 
 ## 9. 复审记录
 
 2026-12-19 · stage: new · PLAN-277 r1 · outcome: pass · next: work（T-01）。用户确认 M3.5 S2d 立项。基线为 UI-272、271 的归档与 Spark UI `89b8491e`。仅核设计、入口与命令语法，未执行产品测试。每步写提交、版本、命令、真实数量、首败、重放和交接人。
 
-2026-12-19 · stage: new · PLAN-277 r2 · outcome: pass · next: work（按 §8 首个未完成项继续）。用户批准集中验收。Windows 同源输入、双实例与恢复由 W3 集中复验，保留 Spark 十二项和受影响的 Aunix 验证。 此修订取代旧记录中等待普通 Windows 回执的条件，原有实测、首败和回执请求保留，不代勾任何步骤。合入前在此记录来源提交、影响面、检查名、目标、独立预期、回退及接收计划 [W3 · UI-278](278-m35-windows-ui-desktop-acceptance.md)。
+2026-12-19 · stage: new · PLAN-277 r2 · outcome: pass · next: work（按 §8 首个未完成项继续）。用户批准集中验收。Windows 同源输入、双实例与恢复由 W3 集中复验，保留 Spark 十二项和受影响的 Aunix 验证。 此修订取代旧记录中等待普通 Windows 回执的条件，原有实测、首败和回执请求保留，不代勾任何步骤。合入前在此记录来源提交、影响面、检查名、目标、独立预期、回退及接收计划 [W3 · UI-278](../278-m35-windows-ui-desktop-acceptance.md)。
 
 2026-12-19 · stage: new · PLAN-277 r3 · 用户批准按操作环境拆分 W3。保留 X11 十二项，按影响分交两种现场验证。 此处只调整交付与验收范围，未新增实测结论。
 
@@ -321,7 +323,13 @@ UI 运行 `cargo test --offline --locked -j5 --no-run --message-format=json`，�
 
 ### 2026-12-20 · stage: review · r4 · final pass · T-08
 
-[独立复审](../reviews/plan-277.md) 核定 handoff `4cba8a60`、reviewed_commit `7f98f066fe8d8c49b43f24ef1df598e63bc5856a`。AC-01～05、V-01～05 通过。原会话实机 r1 重放 A2R B 独立窗 11.807s、r2 AV 双客户失联重开 26.313s。复验检查器 3.531s。独立上下文复核原始证据与正反例共 6.282262s，另核错 B、仅 trace、正确 B 分别 0.253/0.802/0.207s。工作和重放共 163 张图、100 个 PID，独立比对通过。SD-01～03 限既有规范实测判据。复审时三棵只读依赖树已不在，提交、锁与产物身份已复核。AC-06 交合入收尾。
+[独立复审](../../reviews/plan-277.md) 核定 handoff `4cba8a60`、reviewed_commit `7f98f066fe8d8c49b43f24ef1df598e63bc5856a`。AC-01～05、V-01～05 通过。原会话实机 r1 重放 A2R B 独立窗 11.807s、r2 AV 双客户失联重开 26.313s。复验检查器 3.531s。独立上下文复核原始证据与正反例共 6.282262s，另核错 B、仅 trace、正确 B 分别 0.253/0.802/0.207s。工作和重放共 163 张图、100 个 PID，独立比对通过。SD-01～03 限既有规范实测判据。复审时三棵只读依赖树已不在，提交、锁与产物身份已复核。AC-06 交合入收尾。
+
+### 2026-12-20 · stage: merge · r4 · T-09，AC-06
+
+在 `7933d717` 上 rebase，range-diff 四项等价。8dd596ef → 2c8194bb，7f98f066 → `a5c1d5c9887692e7b219dd07744e4a2424981dad`，a21a6229 → a63f25ee，65ed03c7 → `997a13b3ba620ace180bb878fc48f007e33a4c8b`。本机 master 快进，保留其他会话和远端进度。检查器 SHA-256 `d2129f4121ba2086ec8aa7e2fae4657db7dcd4645655aadb2d81bce8bd08dd58`。复核三份运行规范已落地，SHA-256 前缀依 SD 顺序为 1f34b297334b、41244f99a596、507a19662baa。UI 设计 §8.2 及本案指南指向归档。无公共包格式、协议、工具和运行时代码改变。
+
+01:29:18～01:32:09 避让 OS-100 的交叉和 provider 编译。变基后在冻结树再次跑 Python 检查器 30/30、无排除，测试 0.047s，命令 0.108s，完整 18 场景 CLI 3.414s 通过。复用 7f98f066 脚本同字节的 30 项逐例计时、9 个真实错误副本、同源 UI Rust 12/12、工作阶段和复测窗口证据，检查未变更实现与消费身份。此次合入不重建应用，不跑语言全量或跨机专项。计划归档、W3 目标与报告链接一并核对，守卫清理结果另记。
 
 ## 10. 待澄清事项
 
