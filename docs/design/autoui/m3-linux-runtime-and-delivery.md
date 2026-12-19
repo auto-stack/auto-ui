@@ -76,13 +76,13 @@ UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和�
 
 | 负责人 | 可独立起步 | 交给下一案的条件 |
 |---|---|---|
-| [Lang-1389 · X0](../../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) | 选定虚拟机，用小样本验证两条传输路径 | Aunix 主动从 Spark 拉取为主，Windows 显式 `scp -3` 中转为备。交接收据、反向 SDK 通道和结果回收 |
+| [Lang-1389 · X0](../../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) | Spark 经 [C 开发通道](../../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel)自主上传和回收，Aunix 执行 | 命令行样本已验。正式交付主用 B 由来宾拉取，备用 A 由 Windows 显式 `scp -3` 中转。另核 SDK 回传和结果 |
 | [Lang-1386 · X1](../../../../auto-lang/docs/plans/1386-m35-spark-cross-toolchain.md) | Rust、C、C++ 与混合样本 | 本机目标工具可调用，能拒绝错误架构。交 X2～X4 同一套接口 |
 | [UI-264 · X2](../../plans/264-m35-aunix-sdk-sysroot.md) | 核 Aunix 代际、开发头和运行库 | SDK 可离线重建、验摘要与目标链接。先交校验模块，再向 X4 移交原工具准备脚本 |
 | [UI-265 · X3](../../plans/265-m35-spark-counter-cross-package.md) | 冻结 Counter 原版、变体与 Windows 基准 | 受检发射器在 ARM64 实跑。用 X1、X2 生成两包，在 Aunix 验独立窗、独立 RQ、错误包和失败保旧 |
 | [UI-266 · X4](../../plans/266-m35-spark-batch-cross-delivery.md) | 核工具与真实 Notes 依赖 | 普通及受检工具、AutoMan core、预制 ui980、Counter 和 Notes 可组合交接。任一必做项缺失保留旧批次 |
 
-**三机交付**　按 [X0 指南](../../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)选择指定来宾。X2 可反向传输已批准的来源材料，单独核 Spark 收件权限。X3、X4 的编译和本地验包可以先行，实机交付复用已验路径。换路时沿用原构建与独立摘要。错来宾或错件拒收。两路都须保留 OS-099 与产品自身校验。
+**三机交付**　按 [X0 指南](../../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)选择指定来宾。X2 可反向传输已批准的来源材料，单独核 Spark 收件权限。X3、X4 的开发验证可从 Spark 执行 `ssh aunix`，先核候选摘要和 x86-64 目标。GUI 需接真实 Aunix Wayland 会话。C 的命令退出码不能替代窗口、输入和恢复验证。正式 B/A 交付各自记录。换路时沿用原构建与独立摘要。错来宾或错件拒收。两路都须保留 OS-099 与产品自身校验。
 
 **脚本分工**　X2 先管 `prepare_autoui_linux.py` 的 SDK 部分，X4 接手其余工具构建，X3 管 `build_aunix_a2r_package.py`。新路径复用一套目标包装和 SDK 校验。首轮增加显式选项，保留原 Windows 参数与 OS-099 消费格式。宿主工具的 Cargo 特性和运行环境单独核查。用目标参数构建 ELF 后，按实际文件校验 ABI、依赖、清单和内容。不能仅按可执行文件名或旧 target 缓存命中。
 
