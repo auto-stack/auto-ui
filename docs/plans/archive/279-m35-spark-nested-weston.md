@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 8
+current_step: 9
 total_steps: 9
 ---
 
@@ -113,7 +113,7 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 - [x] T-06 · work · 接 T-04、05 验 RQ、错误 socket、中断、恢复与无泄漏。V-04～06 / AC-02、03。
 - [x] T-07 · work · 接 T-06 补操作指南和 §9，登记真实支持、渲染器、失败、排除和恢复。V-01～06 / AC-01～03。
 - [x] T-08 · review · 独立重放并逐条核 §7，检查没有改发行特性、永久授权和全局清理操作。AC-04。
-- [ ] T-09 · merge · 接通过复审，按冻结差额重验，回填路线与文档，按仓规核守卫、折叠证据和清理。AC-05。
+- [x] T-09 · merge · 接通过复审，按冻结差额重验，回填路线与文档，按仓规核守卫、折叠证据和清理。AC-05。
 
 ## 9. 复审记录
 
@@ -170,6 +170,12 @@ T-08 在 `76e86619ee35de02cb796546a4f1786444bdbaa9` 核 AC-01～04。主 Agent �
 ### 2026-12-19 · stage: merge · r1 · AC-05
 
 在 7c7053d9 主线上 rebase，`git range-diff` 六项均为等价映射，最终实现 76e86619 → `22f482aef9b122cd97d9fc65ea744434c2eb9112`，复审文档 ce5d1d54 → dc7e6741。逐件核脚本、锁、组件、示例、指南和包与已验版本无差异，文档合入 `180c822e9a242c4bb726d321a4fd9fd26fa46675`，主线 ff-only。原复审后只更改设计 §8.1、操作表及计划簿记。指南 SHA-256 `f707f9dcfff7b5055c93a46af08dc063b66a038ace54fb83e8df667aef740dd8`。冻结同版再跑 Python discovery 28/28、0 跳过，执行 10.347s、整令 10.38s，单例计时见前一轮。定向回归复用同版 H01、H02 及已有 Rust 组件结果，不重复占用桌面。交付见 [报告](../../reports/plan-279.md)，跨仓路线交主 Agent 更新。先完成归档，T-09 待核实际清理。
+
+### 2026-12-19 · merge · cleaned · pass · 9/9
+
+归档 `23528d696baad50107d8fe7a5de078198456c0b0`。按用户批准的 Linux 等价守卫核 `~/.codex/worktrees/ui-279` 四棵专树和全部父路径、各仓身份、已合入祖先、空工作区（含忽略项）、check-junctions.sh、全深度链接、挂载和进程占用。各树 0 链接，无额外挂载，用户可读 /proc 的 cwd、exe、fd、maps 无占用。受限系统进程 sshd、systemd --user、sd-pam、ssh-agent、sd_espeak-ng-mb 已另核，未新增桌面服务。移除 auto-ui、只读 auto-lang、auto-down、auto-web 四树及 plan-279-dev、空组。主检出未动其他计划树或 auto-web 既有锁文件。
+
+本案材料仅在 `~/autostack/plan-artifacts/plan-279/auto-ui`，核 dev、deps、samples、probes、构建与回归日志，无外置 SDK 或第二输出目录。deps 中 16 个发行包相对链接均在解包范围内，逐个仅 unlink 链接后全树 0 链接。删除 20,035 个常规文件，共 9,142,268,893 逻辑字节，清空本案目录。四树、分支、材料及空组处理共 3.29s，复查不存在，登记表已刷新。临时 H01、H02 操作脚本随计划清理，后续按 [指南](../../guides/spark-weston.md) 和 Counter 操作表重建。无具名保留，T-09、AC-05 均已完成。
 
 ## 10. 待澄清事项
 
