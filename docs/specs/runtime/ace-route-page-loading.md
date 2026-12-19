@@ -137,3 +137,27 @@ of package names, versions, manifests and files runs again on every hit.
 A changed source, corrupt index or environment-dependent scope falls back
 to ordinary discovery. Widget package declarations still use the checked
 component registry. Route parameters still participate in page compilation.
+
+### Prepared AV verification
+
+For a checked AV project, the tool accepts `--prepare-av-routes <app.at> /
+<concrete-route> ...` with `AUTO_UI_ENGINE=ace`, `AUTO_AV_LAZY=0` and a
+fresh absolute `AUTO_AV_CACHE_DIR`. Preparation compiles all handlers in
+the shell and selected pages. It records the actual table, checked
+navigation bindings, exact source identities and package keys in
+`av-routes-v1.json`. Save the SHA-256 printed by preparation separately.
+
+A verifier pins that digest in `AUTO_UI_AV_ROUTES_SHA256` using the
+same project, active cache and eager mode, a prepared desktop provider
+and the checked loopback service. It validates the input paths, file
+bytes and route table identity before restoring any package. It then
+uses the AV program verifier for each required package. Missing, changed
+or inadmissible programs and paths outside the prepared set cannot
+trigger compilation. The verification flow reads prepared programs
+through the normal managed store, which owns its lock and journal files.
+
+The first page and the shell can verify concurrently. The optional
+`AUTO_UI_AV_PREFETCH` names one additional exact path in the manifest.
+Only its program admission starts ahead of navigation. Page instances,
+Store attachment, HTTP effects and document lifetimes still begin at
+the actual route activation.

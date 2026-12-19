@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -70,7 +70,8 @@ def verify_reader(args, work):
                     page.get_by_text("继续阅读", exact=True).wait_for()
                     assert page.url.endswith("/book/" + record["book_id"]), page.url
                     if args.case == "epub":
-                        with page.expect_response(base + "/api/reader/epub/open") as opened:
+                        endpoint = urljoin(page.url, "/api/reader/epub/open")
+                        with page.expect_response(endpoint) as opened:
                             page.get_by_text("继续阅读", exact=True).click()
                         session = opened.value.json()
                         if isinstance(session, str):
