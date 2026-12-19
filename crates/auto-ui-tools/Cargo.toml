@@ -86,6 +86,11 @@ path = "tests/plan251_a2r_linux_package.rs"
 required-features = ["ace-vue"]
 
 [[test]]
+name = "plan271_spark_a2r_package"
+path = "tests/plan271_spark_a2r_package.rs"
+required-features = ["ace-vue"]
+
+[[test]]
 name = "plan980_ace_vue_tool_wiring"
 path = "tests/plan980_ace_vue_tool_wiring.rs"
 required-features = ["ace-vue"]

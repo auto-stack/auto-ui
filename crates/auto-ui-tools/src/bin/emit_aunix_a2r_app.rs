@@ -2,10 +2,11 @@
 //! packages atomically, and verify read-only package roots against ReleaseIdentity.
 
 use auto_ui_tools::a2r_linux_pkg::{
-    emit_checked_a2r_linux_crate, promote_package_atomic, stage_package_dir, verify_package_dir,
-    BuildRecord, ReleaseIdentity,
+    emit_checked_a2r_linux_crate_for_target, finalize_package_atomic_for_target,
+    verify_package_dir_for_target, BuildRecord, PackageTarget, ReleaseIdentity,
 };
 use std::path::PathBuf;
+use std::process::Command;
 
 fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
     *idx += 1;
@@ -28,6 +29,7 @@ fn run_emit(args: &[String]) -> Result<(), String> {
     let mut out_crate: Option<PathBuf> = None;
     let mut workspace: Option<PathBuf> = None;
     let mut services: Vec<String> = Vec::new();
+    let mut target = PackageTarget::AunixX86_64;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -36,6 +38,9 @@ fn run_emit(args: &[String]) -> Result<(), String> {
             "--out-crate" => out_crate = Some(PathBuf::from(next_arg(args, &mut i, "--out-crate")?)),
             "--workspace" => workspace = Some(PathBuf::from(next_arg(args, &mut i, "--workspace")?)),
             "--service" => services.push(next_arg(args, &mut i, "--service")?),
+            "--package-target" => {
+                target = PackageTarget::parse(&next_arg(args, &mut i, "--package-target")?)?
+            }
             other => return Err(format!("emit: unknown flag `{other}`")),
         }
         i += 1;
@@ -45,11 +50,21 @@ fn run_emit(args: &[String]) -> Result<(), String> {
     let out_crate = out_crate.ok_or("emit: --out-crate is required")?;
     let workspace = workspace.unwrap_or_else(default_workspace_root);
 
-    let record = emit_checked_a2r_linux_crate(&project, &app_id, &out_crate, &services, &workspace)?;
+    let record = emit_checked_a2r_linux_crate_for_target(
+        &project,
+        &app_id,
+        &out_crate,
+        &services,
+        &workspace,
+        target,
+    )?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "app_id": record.app_id,
+            "package_target": target.as_cli_str(),
+            "arch": record.arch,
+            "abi": record.abi,
             "source_sha256": record.source_sha256,
             "a2r_lib_rs_sha256": record.a2r_lib_rs_sha256,
             "handlers": record.handlers.len(),
@@ -70,6 +85,7 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
     let mut release_out: Option<PathBuf> = None;
     let mut target_dir: Option<PathBuf> = None;
     let mut inject_fail: Option<String> = None;
+    let mut target = PackageTarget::AunixX86_64;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -86,6 +102,9 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
                 target_dir = Some(PathBuf::from(next_arg(args, &mut i, "--target-dir")?))
             }
             "--inject-fail" => inject_fail = Some(next_arg(args, &mut i, "--inject-fail")?),
+            "--package-target" => {
+                target = PackageTarget::parse(&next_arg(args, &mut i, "--package-target")?)?
+            }
             other => return Err(format!("finalize: unknown flag `{other}`")),
         }
         i += 1;
@@ -102,28 +121,24 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
     let build_record: BuildRecord = serde_json::from_slice(&record_bytes)
         .map_err(|e| format!("parse {}: {e}", build_record_path.display()))?;
 
-    let (manifest, release) = stage_package_dir(&staging, &app_id, &elf, &build_record)?;
-    promote_package_atomic(
+    let (manifest, release) = finalize_package_atomic_for_target(
         &staging,
         &target_dir,
-        Some(&release),
-        inject_fail.as_deref(),
-    )?;
-
-    if let Some(parent) = release_out.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    std::fs::write(
         &release_out,
-        serde_json::to_vec_pretty(&release).map_err(|e| format!("serialize release: {e}"))?,
-    )
-    .map_err(|e| format!("write {}: {e}", release_out.display()))?;
+        &app_id,
+        &elf,
+        &build_record,
+        inject_fail.as_deref(),
+        target,
+    )?;
 
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "app_id": manifest.app_id,
+            "package_target": target.as_cli_str(),
+            "arch": manifest.arch,
+            "abi": manifest.abi,
             "entry": manifest.entry,
             "source_sha256": manifest.source_sha256,
             "elf_sha256": manifest.elf_sha256,
@@ -139,11 +154,15 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
 fn run_verify(args: &[String]) -> Result<(), String> {
     let mut pkg: Option<PathBuf> = None;
     let mut release_path: Option<PathBuf> = None;
+    let mut target = PackageTarget::AunixX86_64;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--pkg" => pkg = Some(PathBuf::from(next_arg(args, &mut i, "--pkg")?)),
             "--release" => release_path = Some(PathBuf::from(next_arg(args, &mut i, "--release")?)),
+            "--package-target" => {
+                target = PackageTarget::parse(&next_arg(args, &mut i, "--package-target")?)?
+            }
             other => return Err(format!("verify: unknown flag `{other}`")),
         }
         i += 1;
@@ -160,8 +179,106 @@ fn run_verify(args: &[String]) -> Result<(), String> {
         }
         None => None,
     };
-    let manifest = verify_package_dir(&pkg, expected.as_ref())?;
+    let manifest = verify_package_dir_for_target(&pkg, expected.as_ref(), target)?;
     println!("{}", serde_json::to_string_pretty(&manifest).unwrap());
+    Ok(())
+}
+
+fn run_launch_dev(args: &[String]) -> Result<(), String> {
+    let mut target: Option<PackageTarget> = None;
+    let mut pkg: Option<PathBuf> = None;
+    let mut release_path: Option<PathBuf> = None;
+    let mut render_mode: Option<String> = None;
+    let mut dry_run = false;
+    let mut trace_script: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--package-target" => {
+                target = Some(PackageTarget::parse(&next_arg(
+                    args,
+                    &mut i,
+                    "--package-target",
+                )?)?)
+            }
+            "--pkg" => pkg = Some(PathBuf::from(next_arg(args, &mut i, "--pkg")?)),
+            "--release" => release_path = Some(PathBuf::from(next_arg(args, &mut i, "--release")?)),
+            "--render-mode" => render_mode = Some(next_arg(args, &mut i, "--render-mode")?),
+            "--dry-run" => dry_run = true,
+            "--trace-script" => trace_script = Some(next_arg(args, &mut i, "--trace-script")?),
+            other => return Err(format!("launch-dev: unknown flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let target = target.ok_or("launch-dev: --package-target spark-arm64-dev is required")?;
+    if target != PackageTarget::SparkArm64Dev {
+        return Err(format!(
+            "launch-dev: only `spark-arm64-dev` is permitted (got `{}`)",
+            target.as_cli_str()
+        ));
+    }
+    if std::env::consts::OS != "linux" || std::env::consts::ARCH != "aarch64" {
+        return Err(format!(
+            "launch-dev: host must be linux/aarch64 (got {}/{})",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
+    }
+    let pkg = pkg.ok_or("launch-dev: --pkg is required")?;
+    let release_path = release_path.ok_or("launch-dev: --release is required")?;
+    let render_mode = render_mode.ok_or("launch-dev: --render-mode is required")?;
+
+    let rel_bytes = std::fs::read(&release_path)
+        .map_err(|e| format!("launch-dev: read release {}: {e}", release_path.display()))?;
+    let release: ReleaseIdentity = serde_json::from_slice(&rel_bytes)
+        .map_err(|e| format!("launch-dev: parse release {}: {e}", release_path.display()))?;
+
+    let manifest = verify_package_dir_for_target(&pkg, Some(&release), target)?;
+    if !manifest.render_modes.iter().any(|m| m == &render_mode) {
+        return Err(format!(
+            "launch-dev: render_mode `{render_mode}` not declared in package render_modes {:?}",
+            manifest.render_modes
+        ));
+    }
+
+    let canon_pkg = std::fs::canonicalize(&pkg)
+        .map_err(|e| format!("launch-dev: canonicalize {}: {e}", pkg.display()))?;
+    let entry_path = canon_pkg.join(&manifest.entry);
+
+    if dry_run {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "verified": true,
+                "spawned": false,
+                "package_target": target.as_cli_str(),
+                "entry_path": entry_path,
+                "render_mode": render_mode,
+                "arch": manifest.arch,
+                "abi": manifest.abi,
+                "source_sha256": manifest.source_sha256,
+                "elf_sha256": manifest.elf_sha256,
+            }))
+            .unwrap()
+        );
+        return Ok(());
+    }
+
+    let mut cmd = Command::new(&entry_path);
+    cmd.arg("--render-mode").arg(&render_mode);
+    if let Some(script) = trace_script {
+        cmd.arg("--trace-script").arg(script);
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("launch-dev: spawn {}: {e}", entry_path.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "launch-dev: child exited with status {}",
+            status.code().map(|c| c.to_string()).unwrap_or_else(|| "signal".to_string())
+        ));
+    }
     Ok(())
 }
 
@@ -171,7 +288,8 @@ fn main() {
         Some("emit") => run_emit(&args[1..]),
         Some("finalize") => run_finalize(&args[1..]),
         Some("verify") => run_verify(&args[1..]),
-        _ => Err("usage: emit-aunix-a2r-app <emit|finalize|verify> ...".to_string()),
+        Some("launch-dev") => run_launch_dev(&args[1..]),
+        _ => Err("usage: emit-aunix-a2r-app <emit|finalize|verify|launch-dev> ...".to_string()),
     };
     if let Err(err) = res {
         eprintln!("{err}");
