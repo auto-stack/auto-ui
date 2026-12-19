@@ -12,20 +12,27 @@ ENTRY = APP / "src/front/app.at"
 PLUS = b'button "+" { onclick: () => {.count += 1} }'
 
 
-def stage(out: Path, revision: str) -> None:
+def tracked_files(revision: str) -> dict[Path, bytes]:
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT)
 
-    head = git("rev-parse", "HEAD").decode().strip()
+    head = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
     if revision != head:
-        raise SystemExit(f"wrong revision: expected {revision}, checkout {head}")
-    if not out.is_absolute() or out.resolve().is_relative_to(ROOT):
-        raise SystemExit("use a fresh absolute directory outside the checkout")
+        raise SystemExit("expected a full commit ID")
     # Git bytes keep the package's checked digests intact even on CRLF checkouts.
     names = git(
         "ls-tree", "-r", "--name-only", "-z", head, "--", APP.as_posix(), "packages/themes"
     ).decode().split("\0")
-    files = {Path(name): git("cat-file", "blob", f"{head}:{name}") for name in names if name}
+    return {Path(name): git("cat-file", "blob", f"{head}:{name}") for name in names if name}
+
+
+def stage(out: Path, revision: str) -> None:
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip()
+    if revision != head:
+        raise SystemExit(f"wrong revision: expected {revision}, checkout {head}")
+    if not out.is_absolute() or out.resolve().is_relative_to(ROOT):
+        raise SystemExit("use a fresh absolute directory outside the checkout")
+    files = tracked_files(head)
     original = files[ENTRY]
     if sum(line.strip() == PLUS for line in original.splitlines()) != 1 or original.count(PLUS) != 1:
         raise SystemExit("expected exactly one active inline + handler")

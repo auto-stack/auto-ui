@@ -74,7 +74,7 @@ elf="$P/native/aarch64-unknown-linux-gnu/release/autonix-counter"
 readelf -hW -lW "$elf"
 ```
 
-这是实包制备。核生成锁没有漂移已有依赖，新增包仅为 a2r_biz 和 autonix-counter，确认 Cargo JSON 唯一 bin 的 executable 等于上面的 ELF 且为 AArch64。核 `build-record.json` 的 source_sha256 和 a2r_lib_rs_sha256，A 与恢复 A 一致，B 两项必须均不同。每轮先完成验包再复用构建缓存。
+这是实包制备。核生成锁没有漂移已有依赖，新增包仅为 a2r_biz 和 autonix-counter，确认 Cargo JSON 唯一 bin 的 executable 等于上面的 ELF 且为 AArch64。核 `build-record.json` 的 source_sha256 和 a2r_lib_rs_sha256，A 与恢复 A 一致，B 两项必须均不同。每轮先完成验包再复用构建缓存。若已提前生成多轮工程，共用 target 可能误用另一轮同名包的 ELF。参见[四格核验的发布前检查](spark-counter-matrix.md)，先隔离 target 或仅清理本案两个生成包，再核 ELF 内嵌的源和业务摘要。
 
 ```bash
 mkdir "$d/candidate"
