@@ -91,9 +91,14 @@ pub(super) fn generate_compiled(
             && unit.id == super::back_api::MODULE
             && unit.source.contains(super::back_api::SCOPED_URL)
     });
-    let (icons, dynamic_icons) = icon_imports(&compiled);
+    let (icons, dynamic_icons, uses_autodown) = view_imports(&compiled);
     let appearance = checked_appearance(&compiled.description.components[root_index]);
     let mut script = String::from("import { computed, Fragment, h, inject, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
+    if uses_autodown {
+        script.push_str("import { StreamingRenderer as AceStreamingRenderer } from '@autodown/engine/render'\n");
+    } else {
+        script.push_str("const AceStreamingRenderer = null;\n");
+    }
     if file_directory.is_some() || file_mutation.is_some() || scoped_backend {
         let mut imports = Vec::new();
         if file_directory.is_some() {
@@ -864,11 +869,17 @@ fn write_components(
     Ok(roots)
 }
 
-fn icon_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, bool) {
-    fn collect(items: &[ComponentViewItem], names: &mut BTreeSet<String>, dynamic: &mut bool) {
+fn view_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, bool, bool) {
+    fn collect(
+        items: &[ComponentViewItem],
+        names: &mut BTreeSet<String>,
+        dynamic: &mut bool,
+        autodown: &mut bool,
+    ) {
         for item in items {
             match item {
                 ComponentViewItem::Element(element) => {
+                    *autodown |= element.tag == "autodown";
                     let property = match element.tag.as_str() {
                         "icon" => Some("name"),
                         "button" => Some("icon"),
@@ -891,19 +902,20 @@ fn icon_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, 
                             *dynamic = true;
                         }
                     }
-                    collect(&element.items, names, dynamic);
+                    collect(&element.items, names, dynamic, autodown);
                 }
                 ComponentViewItem::Cond(branch) => {
-                    collect(&branch.then_items, names, dynamic);
-                    collect(&branch.else_items, names, dynamic);
+                    collect(&branch.then_items, names, dynamic, autodown);
+                    collect(&branch.else_items, names, dynamic, autodown);
                 }
-                ComponentViewItem::For(iteration) => collect(&iteration.items, names, dynamic),
+                ComponentViewItem::For(iteration) => collect(&iteration.items, names, dynamic, autodown),
                 _ => {}
             }
         }
     }
     let mut names = BTreeSet::new();
     let mut dynamic = false;
+    let mut autodown = false;
     for runtime in &compiled.widget_runtime {
         let component = &compiled.description.components[runtime.node];
         if let Some(unit) = compiled.bound.units.get(&component.module) {
@@ -912,7 +924,7 @@ fn icon_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, 
                 .iter()
                 .find(|(node, _, _)| node.name.name == component.name)
             {
-                collect(&node.view.tree, &mut names, &mut dynamic);
+                collect(&node.view.tree, &mut names, &mut dynamic, &mut autodown);
             }
         }
     }
@@ -932,7 +944,7 @@ fn icon_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, 
             (name, symbol)
         })
         .collect();
-    (imports, dynamic)
+    (imports, dynamic, autodown)
 }
 
 fn quoted(text: &str) -> String {

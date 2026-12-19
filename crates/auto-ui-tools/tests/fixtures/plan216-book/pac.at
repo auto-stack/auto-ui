@@ -1,0 +1,6 @@
+name: "plan216-book"
+render: "vue"
+shadcn: off
+npm_deps: {
+    "@autodown/engine": "0.5.0"
+}

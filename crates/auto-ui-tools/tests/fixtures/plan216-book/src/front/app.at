@@ -1,0 +1,7 @@
+widget App {
+    routes {
+        "/" -> use chapter
+        "/other" -> use other
+    }
+    view { col { outlet } }
+}

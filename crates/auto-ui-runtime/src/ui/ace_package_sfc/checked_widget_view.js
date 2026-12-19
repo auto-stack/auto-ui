@@ -1282,6 +1282,20 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       },
     }, children);
   }
+  if (tag === 'autodown' && AceStreamingRenderer !== null) {
+    return h(AceStreamingRenderer, {
+      ...props,
+      source: properties.get('content') ?? '',
+      streaming: properties.has('streaming') ? flagged('streaming')
+        : properties.has('final') && !flagged('final'),
+      readingMode: flagged('reading_mode'),
+      readingChapterId: properties.get('reading_chapter_id'),
+      readingCardId: properties.get('reading_card_id'),
+      readingTargetId: properties.get('reading_target_id'),
+      darkMode: flagged('dark_mode'),
+      accent: properties.get('accent'),
+    });
+  }
   if (tag === 'separator') return h('hr', props);
   if (tag === 'spacer') return h('div', { ...props, 'aria-hidden': 'true' });
   if (tag === 'checkbox') {
@@ -1987,6 +2001,16 @@ function render(items, owner, parentPath, suppliedSlot) {
           const kind = event.kind.toLowerCase();
           if (bindings.has(kind)) throw new Error(`ace.widget.event: duplicate binding '${event.kind}'`);
           bindings.add(kind);
+          if (element.tag === 'autodown' && kind === 'onbookselect') {
+            if (event.types.length !== 0) throw new Error('ace.widget.book: selection supplies one text argument');
+            const selection = checkedWidgetAction(owner, event, false, ['str']);
+            listeners.set('onBookselect', payload => {
+              if (!active || current !== frame || element.properties.get('disabled') === 'true') return;
+              if (typeof payload !== 'string') throw new Error('ace.widget.book: expected a selection string');
+              dispatch(frame, { ...selection, values: [payload] });
+            });
+            continue;
+          }
           // PLAN-118（T-06）：onhit 的命中 id 由渲染层注入（native 侧同款：
           // PackageEventInput::Hit），视图协议里不含显式实参——按 input 位校验。
           const acceptsInputValue = event.types.length === 0 && (kind === 'onhit' ||

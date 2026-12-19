@@ -421,6 +421,10 @@ impl FrameView<'_> {
         if matches!(element.tag.as_str(), "code_editor" | "code-editor") {
             return self.code_editor(element, path, style);
         }
+        #[cfg(feature = "autodown")]
+        if element.tag == "autodown" {
+            return self.autodown(element, path, style);
+        }
         #[cfg(all(windows, feature = "doc-surface"))]
         if element.tag == "doc-surface" {
             let url = prop(element, "url").unwrap_or_default();
@@ -1165,6 +1169,57 @@ impl FrameView<'_> {
         )
     }
 
+    #[cfg(feature = "autodown")]
+    fn autodown(
+        &self,
+        element: &WidgetElement,
+        path: &[usize],
+        style: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
+        use crate::ui::autodown_render::{render_book_document, render_document};
+        use autodown_core::book_reading::BookSelection;
+
+        let content = prop(element, "content").unwrap_or_default();
+        let is_final = prop(element, "streaming")
+            .map_or_else(|| prop(element, "final") != Some("false"), |streaming| streaming != "true");
+        let mut view = if prop(element, "reading_mode") == Some("true") {
+            let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+            let on_selection = self.frame.control(path).and_then(|control| control.input)
+                .filter(|_| prop(element, "disabled") != Some("true"))
+                .map(|target| {
+                    Arc::new(move |selection: BookSelection| NodeDesktopMsg::PackageText {
+                        session, instance, revision, target,
+                        text: serde_json::json!({
+                            "chapterId": selection.chapterId,
+                            "cardId": selection.cardId,
+                            "paragraphId": selection.paragraphId,
+                            "targetId": selection.targetId,
+                            "text": selection.text,
+                            "before": selection.before,
+                            "after": selection.after,
+                        }).to_string(),
+                    }) as Arc<dyn Fn(BookSelection) -> NodeDesktopMsg + Send + Sync>
+                });
+            render_book_document(
+                content,
+                prop(element, "reading_chapter_id").unwrap_or_default(),
+                prop(element, "reading_card_id").unwrap_or_default(),
+                prop(element, "reading_target_id").unwrap_or_default(),
+                format!("ace-book-{session}-{instance}-{path:?}").into(),
+                is_final,
+                on_selection,
+            )
+        } else {
+            render_document(content, is_final)
+        };
+        if let Some(style) = style {
+            match &mut view {
+                View::Column { style: slot, .. } | View::Scrollable { style: slot, .. } => *slot = Some(style),
+                _ => {}
+            }
+        }
+        view
+
     fn terminal(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
         use crate::ui::terminal::{terminal_core, MAX_RESIZE_COLS, MAX_RESIZE_ROWS, MIN_RESIZE_COLS};
         let Some(key) = prop(element, "key").filter(|key| !key.is_empty()) else {
@@ -1824,6 +1879,67 @@ pub(super) fn menubar_release_session(session: i32) {
             open.retain(|(owner, _, _)| *owner != session);
         }
     }
+}
+
+#[cfg(all(test, feature = "autodown"))]
+#[test]
+fn checked_book_surface_delivers_the_original_selection_and_target() {
+    use super::{BridgeEngine, NodeDesktopBridge, PackageEventInput, PackageModuleInput};
+
+    let source = r#"widget Chapter {
+        msg { Selected(str) }
+        model {
+            var body str = "Start [middle]{^phrase} end. ^p1"
+            var selected str = ""
+        }
+        view {
+            autodown {
+                content: .body
+                reading_mode: true
+                reading_chapter_id: "chapter"
+                reading_target_id: "phrase"
+                onbookselect: .Selected
+            }
+        }
+        on { .Selected(payload str) -> { .selected = payload } }
+    }"#;
+    let units = vec![PackageModuleInput {
+        package: "app".into(),
+        version: "1.0.0".into(),
+        id: "app".into(),
+        source: source.into(),
+        provider: None,
+    }];
+    let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None).unwrap();
+    bridge.open().unwrap();
+    let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
+        panic!("expected checked package");
+    };
+    let identity = &bridge.identities[0];
+    let frame = engine.package_frame(identity).unwrap();
+    let root = view(42, 0, &frame, None, None, true, &mut Vec::new(), &Registry::default());
+    let View::Column { children, .. } = root else { panic!("expected root") };
+    let View::Scrollable { child, controller: Some(controller), .. } = &children[0] else {
+        panic!("missing book pane");
+    };
+    let View::Column { children, .. } = child.as_ref() else { panic!("missing body") };
+    let View::ScrollAnchorMark { key, child, .. } = &children[0] else { panic!("missing anchor") };
+    assert_eq!(controller.anchor.as_ref().map(|(key, _)| key), Some(key));
+    let View::Rich { on_selection: Some(selection), .. } = child.as_ref() else {
+        panic!("missing rich selection");
+    };
+    let Some(NodeDesktopMsg::PackageText { target, revision, text, .. }) = selection.call(6, 12) else {
+        panic!("expected selection");
+    };
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::json!({
+        "chapterId": "chapter", "cardId": "", "paragraphId": "p1", "targetId": "phrase",
+        "text": "middle", "before": "Start ", "after": " end.",
+    }));
+    assert!(!frame.accepts_target(target, &PackageEventInput::Activation));
+    let input = PackageEventInput::Text(text);
+    assert!(frame.accepts_target(target, &input));
+    engine.dispatch_frame(identity, revision, target, input).unwrap();
+    bridge.close_session().unwrap();
 }
 
 #[cfg(test)]

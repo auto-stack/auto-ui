@@ -1,0 +1,29 @@
+use.web cardId from "src/front/name.ts"
+widget Chapter {
+    msg { Card, Full, Selected(str) }
+    model {
+        var body str = "Start [middle]{^phrase} end. ^p1\n\nSecond paragraph. ^p2\n\n::card ^one ^phrase Inside"
+        var card str = ""
+        var selected str = ""
+    }
+    view {
+        col {
+            button (onclick: .Card) { text "Card" }
+            button (onclick: .Full) { text "Full" }
+            autodown {
+                content: .body
+                reading_mode: true
+                reading_chapter_id: "chapter"
+                reading_card_id: .card
+                reading_target_id: "phrase"
+                onbookselect: .Selected
+            }
+            text .selected { id: "selection" }
+        }
+    }
+    on {
+        .Card -> { .card = cardId() }
+        .Full -> { .card = "" }
+        .Selected(value str) -> { .selected = value }
+    }
+}

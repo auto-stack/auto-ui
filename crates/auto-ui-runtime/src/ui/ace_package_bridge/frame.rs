@@ -403,12 +403,14 @@ impl PackageFrame {
                 && match input {
                     PackageEventInput::Text(_) => {
                         action.source.key.eq_ignore_ascii_case("oninput")
+                            || action.source.key.eq_ignore_ascii_case("onbookselect")
                     }
                     PackageEventInput::EditorChange => {
                         action.editor_change
                             && action.source.key.eq_ignore_ascii_case("oninput")
                     }
-                    _ => !action.source.key.eq_ignore_ascii_case("oninput"),
+                    _ => !action.source.key.eq_ignore_ascii_case("oninput")
+                        && !action.source.key.eq_ignore_ascii_case("onbookselect"),
                 }
                 && match input {
                     PackageEventInput::Pen { .. } => {
@@ -949,6 +951,24 @@ impl ViewBindings<'_> {
             let name = event.key.to_ascii_lowercase();
             let mut parts = name.split('.');
             match parts.next() {
+                Some("onbookselect") if element.tag == "autodown" && name == "onbookselect" => {
+                    if control.input.is_some() || !event.args.is_empty() {
+                        return Err("ace.desktop.book: expected one implicit selection binding".into());
+                    }
+                    let disabled = property(element, "disabled") == Some("true");
+                    let target = self.action(event, disabled)?;
+                    let action = &mut self.actions[target];
+                    let message = self.description.components[action.node].messages.iter()
+                        .find(|message| message.name == action.message);
+                    if !message.is_some_and(|message| matches!(
+                        message.payload.as_slice(), [kind] if kind.eq_ignore_ascii_case("str")
+                    )) || !action.source.args.is_empty() {
+                        return Err("ace.desktop.book: selection requires one text argument".into());
+                    }
+                    // Never replay a selection on a replacement chapter or card.
+                    action.input_value = Some(0);
+                    control.input = Some(target);
+                }
                 Some("oninput")
                     if matches!(
                         element.tag.as_str(),

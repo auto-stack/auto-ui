@@ -1,9 +1,11 @@
-"""Probe a prebuilt copy of fixtures/plan216-document with Playwright Chromium.
+"""Probe a prebuilt plan216-document or plan216-book with Playwright Chromium.
 
 Prepare with AUTO_UI_ACE_VUE=1 auto-ui-tool gen-vue <copy>, then run vite build
-in its gen/front/vue. Pass the resulting static directory as the only argument.
+in its gen/front/vue. Pass the static directory, then --book for the second
+fixture, which requires the PLAN-087 package of @autodown/engine.
 """
 
+import json
 import sys
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -84,7 +86,30 @@ def verify(page, url):
     assert not errors, errors
 
 
-def run(directory):
+def verify_book(page, url):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(2000)
+    page.goto(url, wait_until="domcontentloaded")
+    book = page.locator(".autodown-book")
+    full = book.inner_text()
+    assert full.split() == "Start middle end. Second paragraph.".split(), full
+    page.get_by_role("button", name="Card").click()
+    assert book.locator(".autodown-book-title").inner_text() == "Inside"
+    assert book.inner_text().split() == ["Inside", "middle"]
+    book.locator("p").dblclick(position={"x": 8, "y": 8})
+    page.wait_for_function("document.querySelector('#selection').textContent !== ''")
+    selection = json.loads(page.locator("#selection").inner_text())
+    assert selection == {
+        "chapterId": "chapter", "cardId": "one", "paragraphId": "p1",
+        "targetId": "phrase", "text": "middle", "before": "Start ", "after": " end.",
+    }, selection
+    page.get_by_role("button", name="Full").click()
+    assert book.inner_text() == full
+    assert not errors, errors
+
+
+def run(directory, check):
     assert (directory / "index.html").is_file(), "prepare the checked fixture first"
     handler = partial(SimpleHTTPRequestHandler, directory=directory)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
@@ -99,7 +124,7 @@ def run(directory):
                 try:
                     context = browser.new_context()
                     try:
-                        verify(context.new_page(), f"http://127.0.0.1:{server.server_port}/")
+                        check(context.new_page(), f"http://127.0.0.1:{server.server_port}/")
                     finally:
                         context.close()
                 finally:
@@ -112,6 +137,6 @@ def run(directory):
 if __name__ == "__main__":
     start = monotonic()
     try:
-        run(Path(sys.argv[1]))
+        run(Path(sys.argv[1]), verify_book if "--book" in sys.argv else verify)
     finally:
         print(f"plan216_document_browser elapsed={monotonic() - start:.6f}s")
