@@ -4,13 +4,13 @@ status: executing
 feature_name: M3.5 S2d · Spark Counter 双后端双窗口、实例隔离与失联恢复
 author: [Codex]
 created_at: 2026-12-19
-updated_at: 2026-12-19
+updated_at: 2026-12-20
 plan_revision: 4
 supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/runtime/linux-a2r-app-package.md, docs/specs/runtime/rq-execution-input-and-host-services.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 1
+current_step: 2
 total_steps: 9
 ---
 
@@ -100,7 +100,7 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 cargo test --locked -p auto-ui-tools --features linux-x11 --test plan271_spark_a2r_package -- --nocapture
 ```
 
-以下在可用桌面分次执行。独立窗完成后关闭。RQ 用另一个继承相同变量的终端运行 `"$AUTO_UI_TOOL_BIN" rqhost --pipe "$AUTO_RQHOST_WELLKNOWN"`，核监听就绪。按 UI-271 §6 对每轮 `APP` 做 emit、锁核对、真实构建、finalize。`PKG` 和 `REL` 是该轮产物与外部发布记录的绝对路径。使用独立目录，不覆盖旧包。
+以下在可用桌面分次执行。独立窗完成后关闭。RQ 用另一个继承相同变量的终端运行 `"$AUTO_UI_TOOL_BIN" rqhost --pipe "$AUTO_RQHOST_WELLKNOWN"`，核监听就绪。按 UI-271 §6 对每轮 `APP` 做 emit、锁核对、真实构建、finalize。`PKG` 和 `REL` 是该轮产物与外部发布记录的绝对路径。使用独立目录，不覆盖旧包。若共用本案专用 target，先按 §9 首败记录清理两个同名生成包。finalize 前用 `python3 -B scripts/check_spark_counter_matrix.py --root "$P" --revision "$REV" --check-build "$r" --elf "$elf"` 交叉核源码。
 
 ```bash
 (cd "$APP" && "$AUTO_BIN" run -r av --av-window independent)
@@ -133,7 +133,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 ## 8. 执行步骤
 
 - [x] T-01 · work · S 核 §4～5 的树、源和字段，记录 A/B 的增量与按键预期。V-01，AC-01。
-- [ ] T-02 · work · S 接 T-01，按 §6 建工具、三轮输入和独立产物，核 launch-dev 与 AV 进程身份及错件拒绝。V-01，AC-01。
+- [x] T-02 · work · S 接 T-01，按 §6 建工具、三轮输入和独立产物，核 launch-dev 与 AV 进程身份及错件拒绝。V-01，AC-01。
 - [ ] T-03 · work · S 接 T-01，可与 T-02 并行。实现 §5.3 校验，运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'`。V-01、02，AC-01、04。
 - [ ] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
 - [ ] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
@@ -158,6 +158,27 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 - 已核路线 S2d、Design 83、UI 设计、三份运行规范与 UI-263/271/272/275 §9。开发用 linux-x11、独立 auto-ui-tool rqhost、显式 spark-arm64-dev 与外部 release。UI-275 `52902e76` 至基面样本/主题无差。UI-279 `23528d69` 仅有嵌套 Weston 历史范围，不计 X11。DGX Spark / Ubuntu 24.04.3 / rustc 1.100.1 aarch64-unknown-linux-gnu，`cargo metadata --locked --no-deps --format-version 1` rc 0。23:54 登录 9776 X11 Active=yes LockedHint=yes，未操作桌面。OS-103 需错峰。
 - `python3 -B scripts/stage_counter_iteration.py --revision "$REV" --out "$P/samples"` 从上述 UI 基面镜像每轮 7 个 Git 文件，inputs.json SHA-256 `d706785de9eb0bbe2f2a54dc0579030c0266f18805c0aca15bfa7af1f03ecf8c`。递归 diff A/restored 相同，A/B 只一行 + 内联 1→2，app.at 摘要前缀 `02a29bf0327e/fd9f837ee09d/02a29bf0327e`，themes.at `329c2d56d208`。按 §5.2 从首帧至 Reset 应见 0121010 / 0232020 / 0121010，.Inc 与 .Dec 独立保留。逐项绑定源/进程/包、窗口与焦点、端点/代次、可见计数和退出。尚未计入真窗。
 - W3a · UI-278 · `UI-277-win-r01` 预留 Windows 原生同源四格、DPI、双开和断连重开。W3b · OS-102 · `UI-277-aunix-r01` 按公共路径影响核 x64 Wayland，不发送 ARM 开发包。两端均待冻结核差，未回签。
+
+### 2026-12-20 · stage: work · r4 · T-02，V-01 制备与实际错包
+
+基面及四仓依赖同上。登记根 auto-ui 下另以 `S/{t,h1,h2}` 作为 Spark 短 XDG_RUNTIME_DIR，0700，满足 UDS 107 字节限制。所有日志、缓存、失败副本留在本案 scope。没有修改公共运行时、RQ 协议、包格式、Cargo 注册或发行目标。
+
+- `cargo build --offline --locked -j5` 按 §6 在 P/host 构建 linux-x11 两工具 108.330s，同组 `--manifest-path ../auto-man/Cargo.toml -p auto --bin auto` 48.378s。三件均 ELF64 LE AArch64。SHA-256 为 auto `a89f568dfd6162255ff57d7c8eb6a151a52cef817b1dcdb470e5a42a1e4fcb26`，auto-ui-tool `01ccf2df9a534ea515c0e4816a0f04606a9a7577269a06c44f594be75c037749`，maker `2bc42b802575c81f22288cdbfc25668f9491bb6fa229a8ade86826fff1f0db6b`。专项后复核未变。保留依赖及原 Rust 警告，含 runtime 284、tools 27、AutoMan auto 5、proc-macro-error2 未来不兼容，本案不改 Rust。
+- 按 UI-271 §6 从 P/samples/{A,B,restored} 发射到各轮 gen，先行计时脚本把 round 当变量导致 TypeError，保留 first-emit-A 后更名重跑。emit 0.0997/0.1090/0.0882s。离线 metadata 0.2535/0.2267/0.2351s。生成锁均 `5e3f6c5bd587117d7fcab876cbd8e0923a91b504264a5053420b157cf1347ee1`，仅新增 a2r_biz 和 autonix-counter，UI 锁未改。
+- **首次真实错件**。三轮事先 emit，共用空 P/native 串行 locked release。A 冷编 219.5747s。B 和恢复 A 分别仅 0.2989/0.2529s，Cargo JSON 两个同名包均 fresh=true。B 的新 build-record 配上 A 的 ELF，finalize 和原 verify 均 rc 0。B 的 `launch-dev --render-mode independent --trace-script 'button:+,key:ArrowUp'` 实为 0→1→2，源及业务摘要均为 A。外部清单一致不能证明生成器编译了新源码。保留 P/stale/{B,restored} 和 stale.trace，B 错件 release `d00fb68ae85f639fc243f1fb5df1e656df9b9d49f5dadf069fbc2daa28bdad2e`。新检查器在 finalize 前能按 ELF 中的源及业务摘要拒绝错件，实测 rc 2。
+- 同一缓存逐轮 `cargo clean --manifest-path "$P/$r/gen/Cargo.toml" --release --target aarch64-unknown-linux-gnu --target-dir "$P/native" -p a2r_biz -p autonix-counter`，再按 §6 编译 B 和恢复 A。清理 0.1005/0.1230s，编译 9.7103/9.9707s。两包 fresh=false，唯一 Cargo bin 及 readelf 均通过。三轮有效 finalize 6.2851/6.3395/6.3328s，包与 release 去写后 verify 2.1069/2.0912/2.0826s。A 与恢复 A 全同，B 单独。解释器 ld-linux-aarch64.so.1，直接依赖 libssl.so.3、libcrypto.so.3、libgcc_s.so.1、libm.so.6、libc.so.6 和上述解释器。
+
+| 身份 SHA-256 | A 和恢复 A | B |
+|---|---|---|
+| source | `c1f155e256dc26a52322994d558421a71bf7d73378aaad137aeaf8d7b1780470` | `d61bd849f4b9e3b4cdd640e4b0141e6664c47185b1d277b78fcacfd93cd0b425` |
+| a2r_lib_rs | `3d8dd2bca09dedd1e45eb642a33d738a945d25c989d2959a8dc4c6fe8e01b678` | `9e48de4f706fb22895826e2bb2c509de6b74f7ea490a34fdbd96396498d99af1` |
+| ELF | `fac0ae1be6327ab1cc36f1f72cf672b92c3f6e1851a28d501e86af5c413be193` | `67efa3ff607969fb469db8aefd6b1523aceb186e0c1a74343ba3f0d15a60efd1` |
+| release | `c7c4fd5b9950ec0c63fb9f0dea1769eee928913c5d50d63550f821bac95f612d` | `cd5f5c7f9fe22b2d197812318bcc73e761fa38607a97af8ea0efba925a071965` |
+
+**无头，真实进程。** 子进程不带 DISPLAY/WAYLAND_DISPLAY/WAYLAND_SOCKET。A2R 用 PATH=/usr/bin:/bin。h1 20 次调用累计 49.466922s，第 20 次父退出瞬间仍有工具 PID 3318152，脚本断言失败，未跑最后一项。复查进程已消失。h2 从新端点、干净输入重放 AV 全 7 项，累计 17.556491s。两次立即采样仍有进程，5.15ms 后均消失，最终残留 0。保留 AutoMan 生成的 .am/state.at 到独立材料，每次清出后再核输入。h3 对三件 A2R trace 用 `strace -f -e trace=execve,exit_group` 复核，另计约 7s，输出逐字一致。
+
+- AV 三轮 independent / rq 的真实 auto → auto-ui-tool → --internal-vm-exec，入口 PID 分别 3325367/3325098、3325507/3325387、3326198/3325534，核项目绝对路径、ACE loader_entered、子进程实参和模式。三次独立均缺显示 101→1，三次 rq 均 connect 对应端点失败 1。desktop 误用返回 av.window/invalid-mode。均为预期拒绝。
+- launch-dev 三件各模式 dry-run 6/6，spawned=false。真实包内 PID 3326140/3326203/3326273，trace 逐事件核两摘要、handler、state、texts，依 §5.2 为 0121010/0232020/0121010。A 无显示 101→1，缺宿主 rq 客户端 3310490 返回 connect 指定端点拒绝。默认 x86 验证 ARM、B 配 A release、desktop 模式分别被 unsupported arch、manifest_sha256 mismatch、not declared 拒绝。此处不计真窗，不能代签同一解锁会话的 V-04。
 
 ## 10. 待澄清事项
 
