@@ -1114,6 +1114,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     const notify = (el, name) => el.dispatchEvent(new CustomEvent(name, { bubbles: true, detail: { url } }));
     props.key = JSON.stringify([path, url]);
     props['data-auto-tag'] = 'doc-surface';
+    props['data-auto-doc-lifecycle'] = '1';
     props.onVnodeMounted = node => {
       viewport?.onVnodeMounted(node);
       notify(node.el, 'auto-doc-surface-mounted');
@@ -1357,6 +1358,10 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   }
   if (isCheckedImageSurface(tag)) return checkedImageNode(properties, props, path);
   if (tag === 'outlet' && aceRouting?.outlet) {
+    // RouterView forwards even empty attributes to its child. A routed
+    // checked page can have a fragment root with nowhere to inherit them.
+    if (!props.class.some(Boolean)) delete props.class;
+    if (props.style === undefined) delete props.style;
     return h(aceRouting.outlet, props, { default: ({ Component, route }) => Component
       ? h(Component, { key: route.path })
       : h('pre', `ace.route.no-match: no route for ${route.path}`) });

@@ -17,6 +17,8 @@ from playwright.sync_api import sync_playwright
 def verify(page, url):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text)
+            if "Extraneous non-props attributes" in msg.text else None)
     page.set_default_timeout(2000)
     # Observe the lifecycle on the document, without mounting content or
     # emitting any of the host events in the test.
@@ -32,6 +34,7 @@ def verify(page, url):
     page.goto(url, wait_until="domcontentloaded")
     host = page.locator("#fixture-host")
     host.wait_for()
+    assert host.get_attribute("data-auto-doc-lifecycle") == "1"
     pane = page.locator('[data-scroll-pane]').first
     target = page.get_by_text("Target", exact=True)
 

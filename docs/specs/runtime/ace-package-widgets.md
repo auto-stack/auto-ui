@@ -337,7 +337,8 @@ path, name); the language owns the call and its checks.
 
 ### Checked document hosts and pane anchors
 
-A checked `doc-surface` renders a `div` marked `data-auto-tag="doc-surface"`.
+A checked `doc-surface` renders a `div` marked `data-auto-tag="doc-surface"`
+and `data-auto-doc-lifecycle="1"`.
 Its application adapter owns the contents. A bubbling `auto-doc-surface-mounted`
 event announces the attached host. Before removal, `auto-doc-surface-unmounted`
 bubbles from that same host. Both are `CustomEvent` instances with the
