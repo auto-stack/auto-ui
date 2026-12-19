@@ -27,7 +27,7 @@
 | 计划 | 实施范围 | 接手顺序 |
 |---|---|---|
 | [UI-272 · S2b](archive/272-m35-spark-av-window-and-rqhost.md) | 受检 AV 独立窗与独立 RQHost | 已归档，独立窗口与 RQHost 已实测，交 UI-271 复用 |
-| [UI-271 · S2c](271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | RQ 复用 UI-272 已交付的宿主。与 UI-265 协调共享文件 |
+| [UI-271 · S2c](archive/271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | 已归档，独立窗口与 RQ 实测通过，交 UI-275 和 S2d 复用 |
 
 ## 联合 M3（Linux 平台与运行入口）
 
