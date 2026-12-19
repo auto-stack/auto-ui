@@ -1,16 +1,16 @@
 ---
 plan_id: PLAN-216
-status: executing
+status: reviewed
 feature_name: reader-ace-vue-routes-and-document-surface
 author: [codex]
 created_at: 2026-12-13
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 2
+current_step: 4
 total_steps: 5
 depends_on: []
 affects: [auto-ui, auto-reader]
-supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/ace-package-widgets.md]
+supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/ace-package-widgets.md, docs/specs/ui/autodown-reading.md]
 new_spec_components: []
 touched_goals: []
 ---
@@ -79,8 +79,8 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 
 - [x] T-00 work，无依赖。固定工具与消费提交，在 vue.rs 和 ace_route.rs 上用 V1～3 分离首错、核现有可用实现、冻结责任和实际复现，记录 AC-01～03 基线。
 - [x] T-01 work，依赖 T-00。修复路由页实际依赖闭包和 Store 作用域，补 V2 与 SD-01，验 AC-02。
-- [ ] T-02 work，依赖 T-00、01 及已确认的接口。接通受检端口与资源，补 V1、V3 和 SD-02，复跑 V2，验 AC-01～03。
-- [ ] T-03 review，依赖 T-02。冻结实施写入，独立复演 V1～3 并绑定提交，验 AC-04。
+- [x] T-02 work，依赖 T-00、01 及已确认的接口。接通受检端口与资源，补 V1、V3 和 SD-02，复跑 V2，验 AC-01～03。
+- [x] T-03 review，依赖 T-02。冻结实施写入，独立复演 V1～3 并绑定提交，验 AC-04。
 - [ ] T-04 merge，依赖 T-03 通过。交付、归档、核对合同和消费回执，验 AC-05。
 
 ## 9. 复审记录
@@ -145,8 +145,14 @@ git show 74e6140e9:docs/reviews/216-reader-ace-vue-routes-and-document-surface.m
 
 独立复核 abb8f7eed 记录了两项正常运行和 asi 首次导航超时。该项含浏览器退出共 121.4751684 s。后续候选 ad71c991c 显式使用完整 Chromium 1248 和独立临时环境，增加资源预检。复核 74e6140e9 在 03:22:41 测得 CPU 占用 100%，可用内存 5,374,865,408 字节。首项在 1.164156 s 内返回 BLOCKED 和退出码 75，没有启动浏览器。其余五项未运行，R4 与 AC-04 未关闭。保留 T-02 至 T-04 未勾选，未修改 10 s 限额。
 
+### 2026-12-20 · r1 · 独立复核通过 · 4/5
+
+[实施核验](../reports/216-reader-ace-verification.md) 和 [最终复核](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 对应受审提交 `ad71c991c1493037c4040545760c4a3cb197f003`，签收提交 `7cf10af70944346c046b09791ffb3cbac0b7c607`。R1～R3 的端口反例和 R5 的 Reader 复演已通过。R4 先通过两例，另一次预检以 75 拒绝，恢复后其余四例通过。六个正式场景含清理耗时 1.461 至 2.227 s，均确认真实调用、离页释放、返回重绑和正常退出。前次失败和过载拒绝原样保留。AC-01～04 通过，AC-05 尚需核实合入树和真实消费。
+
+规范清单按审查回执补列 [AutoDown 选区合同](../specs/ui/autodown-reading.md)，对应真实文章与卡片选区，配合 SD-01、SD-02 交付。Reader 的 PDF、双端和 Notes 业务仍由 Reader 验收。
+
 ## 10. 待澄清事项
 
 12 月 13 日的核查结论保留如下。AutoLang PLAN-1350 的受检调用接口已由 T-02 消费。解除 T-02 余下部分需要三件事：AutoLang 修正非具名记录字段的文本叶脱糖（详情页）；AutoUI 为受检渲染器的 `scroll-pane` 接上控制器语义，或由 PLAN 另行安排；Reader 提供与消费 d3f9d57 匹配的后端，并确认 `import-upload` 的响应形态。Reader 的解除条件仍是获得可重建提交并复验真实路由，不取决于计划编号。
 
-当前仍需在可用的独立环境以同一冻结版本复核六项浏览器用例，保留全部退出记录。独立复核通过后再按 T-04 核对合并结果和 Reader 消费版本。
+六个浏览器用例均已完成独立复核。T-04 需核对合入树、可重建工具、依赖版本和 Reader 消费结果。
