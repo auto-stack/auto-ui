@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-275
-status: executing
+status: execution_done
 feature_name: M3.5 D5 · 普通 UI 组件的 Spark 主开发流程
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 4
+current_step: 5
 total_steps: 7
 ---
 
@@ -130,7 +130,7 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 - [x] T-02 · work · 接 T-01。先完成无头输入、主题断言、A/B/A 与旧预期反控（V-02，AC-01）。
 - [x] T-03 · work · 接 T-02、UI-263 和 UI-272 的已验入口。在 Spark 核 X11 真窗业务与回收（V-03，AC-02）。
 - [x] T-04 · work · 接 T-02、UI-271。重建 A2R 变体并与 T-03 实际行为核对（V-04，AC-02）。
-- [ ] T-05 · work · 接 T-02 后先排 Windows 和 Aunix。接 T-03、04 汇总差异和复验命令，交 D7（V-05～07，AC-03）。
+- [x] T-05 · work · 接 T-02 后先排 Windows 和 Aunix。接 T-03、04 汇总差异和复验命令，交 D7（V-05～07，AC-03）。
 - [ ] T-06 · review · 接 T-01～05。独立按 AC-01～04 对实际差异、原始输出和反控复审，检查漏项、跨机身份、格式、告警与规范影响。缺项退回对应任务，§9 记录 reviewer 和冻结提交。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 核最终并集、回退与采用入口，沉淀已核规范，修归档链接。对账各机材料、仅保留具名未决项，按仓守卫清理工作树与分支。
 
@@ -174,6 +174,55 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 **V-05～07**　Windows 请求 UI-275-win-r01，目标 x86_64-pc-windows-msvc。按操作表 §4 核单项无头用例及同源控件、键盘、焦点、正常与高 DPI，回传 Git 提交。尚无回执，NOT_RUN。Aunix 通道恢复后重新核代际，通过 C 实传验收 14/14 文件，来宾 `accepted/` 三包只读、无编译器，分别核 x86_64 ELF、解释器、ldd、nm、无 X11 直接依赖，真实 `--trace-script` 9 个状态均符合上表（含传输和检查 2.36 / 1.30 / 1.19s）。来宾重启后是 COSMIC greeter，须用户正常登录后补真窗。为启用该目标的既有验证通道，带标题的 Iced 窗口接回与无标题窗相同的可选 MCP 轮询。Spark B 另验此入口，首次首帧未就绪，等待可见快照后 8 次真实组件事件、9 帧、回收通过（1.97s），不能代签 Wayland。开发与回退说明已备。
 
 **相关回归**　专树 `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge,linux-x11 --lib -- native_theme_carrier::tests theme_policy::tests single_file_counter_exposes_and_dispatches_bind_shortcuts tick_wrap_focus_tests p022_stack_click_tests --test-threads=1` 19/19，过滤 1497，准备 49.95s，运行 1.90s，整命令 51.94s。tools 的 plan251_a2r_linux_package 与 plan271_spark_a2r_package 使用 linux-x11 串行 3/3 + 4/4，准备 12.24s，运行 0.30 + 0.33s，整命令 12.97s。cargo check 两工具通过，36.84s。发现与清理未独立计时。构建保留存量告警，runtime lib 从 285 到 284，tools lib 27，未见新增。专树测试准备前查全机占用，探针与其他计划错开，记录的资源等待 12、44、6、4、28s，桌面操作期间另案曾自行启动编译，未用作独占性能证据。收尾声明换行后重放新测试 1/1（准备和发现 18.72s，执行 1.156086578s，整命令 1.53s），cargo check 3.26s 通过。无全量或压力门。原始证据在本案材料根，T-07 对账后释放。
+
+### 2026-12-19 · Windows 原生回签 · UI-275-win-r01
+
+执行者 Codex（Windows），交 W3 · UI-278 复用。冻结候选 `eda3559ac4ec6426122796f54602c1a2eac90b21`，即本回签的直接父提交。Windows 11 Pro 10.0.26300，Rust 1.98.0，`x86_64-pc-windows-msvc`，PowerShell 7，Python 3.14.2。按[操作表 §4](../guides/counter-iteration.md)在独立验证组 `.wt/ui-275/` 以 LF 检出，五仓均为干净的 detached HEAD。未启用 linux-x11，未跑 Linux、WSL 或全量回归。
+
+| 同级仓 | 采用提交 |
+|---|---|
+| auto-lang | `2a482ac0232924811eaaf6a190bafbf2e69fc23a` |
+| auto-down | `48cd962fbd4ada8bdc9411ceaf1e5cdd125aace9` |
+| auto-web | `10db13179af1f1cf35ba9f5ca7d05bd9e37082f0` |
+| auto-man | `80527ac43d8e6c0eb3b99cf9860edc4cb01862f2` |
+
+| 输入或工具 | SHA-256 |
+|---|---|
+| auto-ui Cargo.lock | `af65e4d8f71a549c0afe112db88eb345ac0b3ea06702ff13a69a6b58ccec5f14` |
+| auto-lang Cargo.lock | `f5eecabe5c8764389f3123f00075d90bfb179ea9ad05818eb841aaf3ba2024c1` |
+| auto-man Cargo.lock | `4bc373caa1cb443e25037e56f5954d307a4cfa6b227c32ccd8e0656747d36d16` |
+| samples/inputs.json | `d2f3dd6a680c27e731c53d392d3df95a99d5a49a9b61910b1a886952791f4833` |
+| debug/auto-ui-tool.exe | `5c931f2af55352056f21525e1ddde767568e9e8f67faee8df2f9bed82f479215` |
+| debug/auto.exe | `3ac2c8cd22161fa16f19c4d4bb163c2e758dae2a7172247b2043fd895e8626e4` |
+
+**身份与反控**　`stage_counter_iteration.py` 首轮 0.210s。以 `6b5ed88c60122a1ba5619888634ca9a2f54a9e3c` 作错误预期，0.126s 在写出前拒绝（rc 1，wrong revision）。换回冻结提交在空目录重建 0.236s（rc 0），清单与独立交接摘要一致。逐项核每轮 7 个文件，A 与 restored 一致。B 仅 `src/front/app.at` 的内联 + 改为加 2，保留 Inc 加 1。入口 SHA-256 为 A/restored `02a29bf0327e5d78a1a3663999520698d95d822f61af797de833f2d2bac5c038`、B `fd9f837ee09deb9766f893c43d84ecc3f52012bb5db0e2d9bdad5be6e0de33fc`。
+
+**原生用例**　`cargo test --locked -p auto-ui-runtime --features ace-bridge --test plan275_component_iteration -- --test-threads=1 --nocapture`，`inline_increment_and_shortcut_keep_theme_and_restore` 发现 1，执行 1，通过 1，忽略和过滤均 0。test profile，离线 --no-run 191.827s，--list 1.608s，执行命令 1.646s，体内含关闭 0.88437s（≤10s），三段合计 195.080s。按指南 dev 构建 UI 工具 105.231s，同一 target 在 auto-man 执行 `cargo build --locked --offline -p auto --bin auto` 108.676s，均 rc 0，保留编译告警。初查另案 Forge 编译，准备检出期间结束，启动前复查空闲，无额外排队。
+
+**真窗结论**　原生 168 DPI（175%）通过。另以仅传入本轮进程的 `__COMPAT_LAYER=DPIUNAWARE` 复跑，窗口报告 96 DPI（100% 逻辑比例），交互通过。唯一活动显示器为 3840×2560，系统始终 168 DPI。兼容轮次由 Windows 放大，字形略模糊。原生 100% 显示器仍为 NOT_RUN，留 W3 在相应桌面复验，不改全局 DPI。未签发 W3 整体验收或 Aunix V-06。
+
+- 以 `auto.exe run -d <试件>/examples/ui/002-counter -r av` 逐个启动。按指南设 ace、merged、500000 帧、120000ms 和逐窗独立的 entry / evidence。核实际 exe、源码、PID、HWND 和前台焦点，逐动作定向点击文字中心或按键。窗口显示“计数器”，Iced 独立客户区物理 840×1190，NVIDIA GeForce RTX 4060 Ti，窗主进程加载 DXGI、D3D12、D3D12Core 和 NVIDIA 驱动。默认内嵌 Inter Regular/Medium/SemiBold，中文走系统回退，具体字族未单独识别。“切换明暗”四字完整，按钮无重叠、裁切或误命中。
+- 两轮同一顺序为启动、+、↑、Solarized、切换明暗、↓、Reset、Auto、切换明暗。逐步核 `Counter: n` 与模型。A 和 restored 均为 `0,1,2,2,2,1,0,0,0`，B 为 `0,2,3,3,3,2,0,0,0`，B 首击以旧值 1 对照实际 2 可判错。客户区空白点 (10,10) 依次为 `ffffff ×3 → fdf6e3 → 002b36 ×3 → 09090b → ffffff`。两轮恢复版与 A 的对应标签区域逐像素一致。
+- 六条完整序列各 8 次有效派发，依次为 `__age_view_lambda_2, Inc, UseSolarized, ToggleMode, Dec, __age_view_lambda_1, UseAuto, ToggleMode`，无重复。六次重开均为新 PID，Auto 浅色、0、零派发。另在 175% 补核 + 后按 Home，三次各派发一次内联 + 和一次 Reset，A / B / restored 分别为 0→1→0、0→2→0、0→1→0。
+- 15 窗均核 `single_file` 从 `loader_entered` 到 `completed`、`engine=av`、空 errors、状态与 text_history。Alt+F4 关闭，rc 均为 0，每次核本轮进程无残留。`sessions[0].closed=false` 是关窗时的快照，[运行时](../../crates/auto-ui-runtime/src/ui/ace_node_desktop.rs)先等证据线程，再执行 `close_for_shutdown` 并合并返回值。原生 A 首窗待获焦后才输入，B 重开时首次枚举尚未见窗，刷新后核新 PID 再继续。输入期间无失焦，未出现产品首败。
+
+| 真窗现场范围 | 通过 / 执行 / 排除 | 启动至发现窗 (s) | 观察与操作 (s) | 关窗后至退出 (s) | 各次进程用时合计 (s) |
+|---|---|---:|---:|---:|---:|
+| 175% A/B/restored 与重开 | 6 / 6 / 0 | 8.472 | 116.521 | 0.290 | 125.283 |
+| 96 DPI 兼容 A/B/restored 与重开 | 6 / 6 / 0 | 7.022 | 107.942 | 0.738 | 115.701 |
+| 175% Home | 3 / 3 / 0 | 3.795 | 42.381 | 0.246 | 46.422 |
+
+现场时间含操作间读图与等焦点，按窗口轮询观测分段，复用上述构建。原始输出仅留本机 `plan-artifacts/plan-275/auto-ui/win-r01/`。15 窗共 69 帧，54 次有效派发。按表序、A/B/restored、各自 sequence 后 reopen 或单独 home、目录内文件名排序，依次拼入相对路径（UTF-8、正斜杠）和文件 SHA-256 原始字节，汇总 SHA-256 为 `ba4d49a7fa9894deb41926f811ca832955fa2e2563536330e1acf9c8cb08c3a3`。
+
+### 2026-12-19 · Aunix 实机与跨机收件
+
+**V-05 / V-07**　核 `52902e765fa3b340a16369d4eaa67142e7b54567` 直接父提交为 eda3559a，仅追加本案 §9。四个依赖提交、三锁、Git 原字节清单和 A/B/A 三个入口逐一一致。Windows 现场数据按以上具名回签接收，原始 69 帧未跨机搬运。第二执行者按操作表重建试件、错提交阻断后恢复正确提交，六条主序列和重开、三条 Home 共 15 窗，6×8 + 3×2 = 54 次派发。原生 175% 和 96 DPI 兼容场景满足本案代表性缩放要求，原生 100% 显示器仍属 W3 / UI-278。
+
+**V-06**　Codex 在 Spark 经 C 复核来宾系统代际 rig5byqh…、x86_64、glibc 2.42。会话 483 是解锁的 seat0 用户 COSMIC Wayland，套接字 wayland-1。三份已验发行目标只读包，在独立 HOME、无 Cargo/rustc、无 DISPLAY 下直启 `bin/autonix-counter --render-mode independent`。复用 aunix_wayland_suite.py 的 discover_runtime_libs、wayland_env、ELF 和禁止 X11 引用检查。核 readelf、ldd、nm、包与外部 release 摘要、libwayland-client、Mesa、wl_surface、焦点、preferred_scale 180/120、逻辑 480×602 与物理 720×903。六次按钮动作通过本窗 MCP 的真实控件路径，↑↓ 使用 wtype 走 Wayland 键盘，非物理鼠标验收。逐事件核 MCP state、可见标签、A2R handler 及双摘要、空白背景。三轮共 24 次有效派发、30 帧，计数和四个背景 RGB 与 Spark 相同，恢复版与 A 的标签区域逐像素一致。
+
+首轮 wl02 三份业务及重开通过，但 Alt+F4 未关闭，回收为 -15，不计正常关闭。wl03 改用本案随机唯一标题匹配 COSMIC 窗口并请求 close，A/B 正常，恢复轮第 5 条 JSON 混入 wl_keyboard 调试行而读证失败。保留原始输出，只剔除插入的完整键盘调试行，再核 JSON 全部值。wl04 逐轮检查 xdg_toplevel.close、新 PID、重开 0/Auto/light、无旧派发、rc 0、零进程残留、包前后核验。A 的 PID 6512/6544，B 6589/6616，恢复 6660/6686，来宾执行含 SSH、制备校验、业务、重开及回收分别 2.62、2.72、2.66s。跨机收件复核 0.30s，wl04 证据汇总 SHA-256 为 `9b410df252604d991d3244bb11531fddfe89c6af191265114edb3b5183f1351c`。仅开发验证，未签发系统安装。
+
+**stage: work · r1 · pass · next: review**　T-01～05、AC-01～03 已满足。冻结树 `plan-275-dev@e080cbf4784dcd37cdfe5dd153e1e2e88ae0e1c4` 保留 Windows 回签原父子链，合并主线 `a4716ca24a2f5fd88dfb4631d0a1599a6402c471`（远端 0a5a02a3）。新增上游差异限 Linux desktop entry、签名状态校验和对应测试、文档，无样本、业务发射逻辑、主题、输入或锁变化。复审核实际差异，合入前在冻结版本重验包和受影响并集。T-07 需分别核对 Spark、来宾和 Windows 清理。
 
 ## 10. 待澄清事项
 
