@@ -282,6 +282,8 @@ pub struct Zone2dDoc {
     pub warps: Vec<WarpPortal>,
     #[serde(default)]
     pub indoor: bool,
+    #[serde(default)]
+    pub water_regions: Option<Vec<agp::render2d::postfx2d::WaterReflectionRegion>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

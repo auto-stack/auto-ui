@@ -4744,4 +4744,135 @@ fn p274_smart_farm_interact_state_machine_and_terrain_guard() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn plan276_per_zone_water_regions_switch_and_isolation() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("age_p276_water_zones_{stamp}"));
+    fs::create_dir_all(&dir).unwrap();
+    let rgba = vec![96u8; 32 * 32 * 4];
+    fs::write(dir.join("a.png"), agp::assets::encode_png_rgba(32, 32, &rgba).unwrap()).unwrap();
+    fs::write(
+        dir.join("tileset.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.tileset/2",
+            "atlases": [{"id": "a", "path": "a.png", "width": 32, "height": 32}],
+            "tiles": [{"id": 1, "name": "grass_0", "atlas": "a", "rect": [0, 0, 16, 16]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let map_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema": "age.tilemap/2",
+        "projection": {"layout": "square", "tile_w": 1.0, "tile_h": 1.0},
+        "tileset": "tileset.json",
+        "layers": [{"name": "ground", "pass": "ground", "cells": [{"x": 0, "y": 0, "tile_id": 1}]}]
+    }))
+    .unwrap();
+    fs::write(dir.join("map_a.json"), &map_bytes).unwrap();
+    fs::write(dir.join("map_b.json"), &map_bytes).unwrap();
+    fs::write(dir.join("map_c.json"), &map_bytes).unwrap();
+
+    // Case 1: zone-scoped project isolates zones that omit water_regions from global fallback.
+    fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "p276_scoped",
+            "tilemap": "map_a.json",
+            "initial_map": "zone_a",
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "player": {"atlas": "a", "rect": [0,0,16,16], "spawn": [0.5, 0.5], "size": [1.0,1.0], "radius": 0.3, "speed": 5.0, "jump_impulse": 9.0},
+            "postfx": {
+                "enabled": true,
+                "water_regions": [
+                    {"min": [9.0, 9.0], "max": [10.0, 10.0]}
+                ]
+            },
+            "zones": {
+                "zone_a": {
+                    "tilemap": "map_a.json",
+                    "water_regions": [
+                        {"min": [1.0, 0.0], "max": [2.0, 4.0]},
+                        {"min": [1.0, 5.0], "max": [2.0, 8.0]}
+                    ]
+                },
+                "zone_b": {
+                    "tilemap": "map_b.json",
+                    "water_regions": [
+                        {"min": [4.0, 2.0], "max": [6.0, 5.0]}
+                    ]
+                },
+                "zone_c": {
+                    "tilemap": "map_c.json"
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut session = Window2dSession::load(&dir).unwrap();
+    assert_eq!(session.postfx_cfg.water_regions.len(), 2);
+    assert_eq!(session.postfx_cfg.water_regions[0].min, [1.0, 0.0]);
+    assert_eq!(session.postfx_cfg.water_regions[1].max, [2.0, 8.0]);
+
+    // Seed a ripple & cooldown to verify zone switch clears them.
+    session.water_ripples.push([1.5, 1.5, 0.1, 0.5]);
+    session.water_ripple_cooldown = 0.25;
+
+    session.switch_zone("zone_b", None).unwrap();
+    assert_eq!(session.postfx_cfg.water_regions.len(), 1);
+    assert_eq!(session.postfx_cfg.water_regions[0].min, [4.0, 2.0]);
+    assert!(session.water_ripples.is_empty());
+    assert_eq!(session.water_ripple_cooldown, 0.0);
+
+    session.switch_zone("zone_c", None).unwrap();
+    assert!(session.postfx_cfg.water_regions.is_empty());
+
+    // Case 2: legacy fallback when NO zone specifies water_regions.
+    let dir_legacy = std::env::temp_dir().join(format!("age_p276_water_legacy_{stamp}"));
+    fs::create_dir_all(&dir_legacy).unwrap();
+    fs::copy(dir.join("a.png"), dir_legacy.join("a.png")).unwrap();
+    fs::copy(dir.join("tileset.json"), dir_legacy.join("tileset.json")).unwrap();
+    fs::copy(dir.join("map_a.json"), dir_legacy.join("map_a.json")).unwrap();
+    fs::copy(dir.join("map_b.json"), dir_legacy.join("map_b.json")).unwrap();
+    fs::write(
+        dir_legacy.join("project.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "age.game2d/2",
+            "title": "p276_legacy",
+            "tilemap": "map_a.json",
+            "initial_map": "zone_a",
+            "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+            "player": {"atlas": "a", "rect": [0,0,16,16], "spawn": [0.5, 0.5], "size": [1.0,1.0], "radius": 0.3, "speed": 5.0, "jump_impulse": 9.0},
+            "postfx": {
+                "enabled": true,
+                "water_regions": [
+                    {"min": [2.0, 2.0], "max": [5.0, 5.0]}
+                ]
+            },
+            "zones": {
+                "zone_a": {"tilemap": "map_a.json"},
+                "zone_b": {"tilemap": "map_b.json"}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut legacy = Window2dSession::load(&dir_legacy).unwrap();
+    assert_eq!(legacy.postfx_cfg.water_regions.len(), 1);
+    assert_eq!(legacy.postfx_cfg.water_regions[0].min, [2.0, 2.0]);
+    legacy.switch_zone("zone_b", None).unwrap();
+    assert_eq!(legacy.postfx_cfg.water_regions.len(), 1);
+    assert_eq!(legacy.postfx_cfg.water_regions[0].min, [2.0, 2.0]);
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir_legacy);
+}
+
+
 

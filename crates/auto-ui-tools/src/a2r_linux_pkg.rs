@@ -89,6 +89,37 @@ impl PackageTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinuxAppEmitter {
+    /// Try `checked-a2r` first; fall back cleanly to `rust-ui` on multi-unit
+    /// `store` / `source.age.component-unsupported` apps such as `015-notes`.
+    #[default]
+    Auto,
+    CheckedA2r,
+    RustUi,
+}
+
+impl LinuxAppEmitter {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "auto" => Ok(Self::Auto),
+            "checked-a2r" => Ok(Self::CheckedA2r),
+            "rust-ui" => Ok(Self::RustUi),
+            other => Err(format!(
+                "unknown emitter `{other}` (expected `auto`, `checked-a2r`, or `rust-ui`)"
+            )),
+        }
+    }
+
+    pub fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::CheckedA2r => "checked-a2r",
+            Self::RustUi => "rust-ui",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceManifestEntry {
     pub path: String,
@@ -273,6 +304,10 @@ pub fn collect_canonical_source_manifest(
         ));
     }
     collect_at_files_rel(project_dir, &front_dir, "", &mut by_path)?;
+    let back_dir = project_dir.join("src").join("back");
+    if back_dir.is_dir() {
+        collect_at_files_rel(project_dir, &back_dir, "", &mut by_path)?;
+    }
     if !by_path.keys().any(|k| k.ends_with(".at")) {
         return Err(format!(
             "source.manifest: no .at sources under {}",
@@ -2087,4 +2122,204 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
         .map_err(|e| format!("write build-record.json: {e}"))?;
 
     Ok(record)
+}
+
+#[cfg(feature = "ace-vue")]
+fn validate_services_list(services: &[String]) -> Result<(), String> {
+    let mut seen_services = BTreeSet::new();
+    for svc in services {
+        if svc.is_empty()
+            || !svc
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+        {
+            return Err(format!("a2r.emit: invalid service id `{svc}`"));
+        }
+        if !seen_services.insert(svc.as_str()) {
+            return Err(format!("a2r.emit: duplicate service id `{svc}`"));
+        }
+    }
+    Ok(())
+}
+
+/// Emit a standalone multi-unit `rust-ui` Linux A2R package crate into
+/// `out_crate_dir` without mutating `project_dir/rust-workspace/`.
+#[cfg(feature = "ace-vue")]
+pub fn emit_rust_ui_linux_crate_for_target(
+    project_dir: &Path,
+    app_id: &str,
+    out_crate_dir: &Path,
+    services: &[String],
+    workspace_root: &Path,
+    target: PackageTarget,
+) -> Result<BuildRecord, String> {
+    validate_app_id(app_id)?;
+    validate_services_list(services)?;
+
+    let source_manifest = collect_canonical_source_manifest(project_dir)?;
+    let source = crate::rust_ui::PacSource::legacy();
+    let compiled = crate::rust_ui::compile_rust_ui_app(project_dir, &source)
+        .map_err(|e| format!("a2r.rust-ui: {e}"))?
+        .ok_or_else(|| {
+            format!(
+                "a2r.rust-ui: no .at widget components under {}",
+                project_dir.display()
+            )
+        })?;
+
+    let app_src_dir = out_crate_dir.join("src");
+    fs::create_dir_all(&app_src_dir)
+        .map_err(|e| format!("create {}: {e}", app_src_dir.display()))?;
+    fs::write(app_src_dir.join("main.rs"), &compiled.main_rs)
+        .map_err(|e| format!("write src/main.rs: {e}"))?;
+
+    let sidecar = source.sidecar_spec(project_dir);
+    if !sidecar.is_empty() {
+        auto_api_gen::sidecar::apply_sidecar_to_crate(&sidecar, project_dir, out_crate_dir)
+            .map_err(|e| format!("a2r.rust-ui: apply sidecar: {e}"))?;
+    }
+
+    let bin_name = bin_name_for_app(app_id);
+    let norm_path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+    let runtime_path = norm_path(workspace_root.join("crates").join("auto-ui-runtime"));
+    let lang_root = workspace_root
+        .parent()
+        .map(|p| p.join("auto-lang"))
+        .unwrap_or_else(|| workspace_root.join("../auto-lang"));
+    let host_runtime_path = norm_path(lang_root.join("crates").join("auto-host-runtime"));
+    let a2r_std_path = norm_path(lang_root.join("crates").join("a2r-std"));
+    let media_core_path = norm_path(lang_root.join("crates").join("auto-media-core"));
+
+    let runtime_dep = match target.runtime_features() {
+        [] => format!("auto-ui-runtime = {{ path = {runtime_path:?} }}"),
+        feats => format!("auto-ui-runtime = {{ path = {runtime_path:?}, features = {feats:?} }}"),
+    };
+    let iced_features = match target.runtime_features() {
+        [] => r#"["wgpu", "tiny-skia", "crisp", "web-colors", "thread-pool", "linux-theme-detection", "wayland", "tokio", "image", "svg", "advanced", "canvas", "unconditional-rendering"]"#,
+        _ => r#"["wgpu", "tiny-skia", "crisp", "web-colors", "thread-pool", "linux-theme-detection", "wayland", "x11", "tokio", "image", "svg", "advanced", "canvas", "unconditional-rendering"]"#,
+    };
+    let patches = rewrite_workspace_patches(workspace_root)?;
+    let app_cargo = format!(
+        "[package]\n\
+         name = {bin_name:?}\n\
+         version = \"0.1.0\"\n\
+         edition = \"2021\"\n\
+         \n\
+         [workspace]\n\
+         \n\
+         [[bin]]\n\
+         name = {bin_name:?}\n\
+         path = \"src/main.rs\"\n\
+         \n\
+         [dependencies]\n\
+         {runtime_dep}\n\
+         auto-host-runtime = {{ path = {host_runtime_path:?} }}\n\
+         a2r-std = {{ path = {a2r_std_path:?} }}\n\
+         auto-media-core = {{ path = {media_core_path:?} }}\n\
+         serde_json = {{ version = \"1.0\", features = [\"preserve_order\"] }}\n\
+         serde = {{ version = \"1.0\", features = [\"derive\"] }}\n\
+         once_cell = \"1\"\n\
+         reqwest = {{ version = \"0.12\", features = [\"blocking\", \"json\", \"multipart\", \"cookies\", \"gzip\", \"brotli\"] }}\n\
+         tungstenite = {{ version = \"0.30.0\", features = [\"native-tls\"] }}\n\
+         lazy_static = \"1\"\n\
+         tokio = {{ version = \"1.49\", features = [\"full\"] }}\n\
+         iced = {{ version = \"0.14.0\", default-features = false, features = {iced_features} }}\n\
+         \n\
+         {patches}"
+    );
+    fs::write(out_crate_dir.join("Cargo.toml"), app_cargo)
+        .map_err(|e| format!("write Cargo.toml: {e}"))?;
+
+    let lock_src = workspace_root.join("Cargo.lock");
+    if lock_src.is_file() {
+        let _ = fs::copy(lock_src, out_crate_dir.join("Cargo.lock"));
+    }
+    fs::write(
+        out_crate_dir.join("source-manifest.txt"),
+        &source_manifest.text,
+    )
+    .map_err(|e| format!("write source-manifest.txt: {e}"))?;
+
+    let main_rs_sha256 = sha256_hex(compiled.main_rs.as_bytes());
+    let record = BuildRecord {
+        schema: "auto.build-record/1".to_string(),
+        app_id: app_id.to_string(),
+        engine: PACKAGE_ENGINE_A2R.to_string(),
+        arch: target.arch().to_string(),
+        abi: target.abi().to_string(),
+        services: services.to_vec(),
+        source_sha256: source_manifest.source_sha256,
+        source_manifest: source_manifest.entries,
+        a2r_lib_rs_sha256: main_rs_sha256,
+        producer_tool: format!("auto-ui-tools/{} (rust-ui)", env!("CARGO_PKG_VERSION")),
+        handlers: Vec::new(),
+        cells: Vec::new(),
+        text_count: 0,
+        shortcuts: Vec::new(),
+    };
+    let rec_json =
+        serde_json::to_string_pretty(&record).map_err(|e| format!("serialize build-record: {e}"))?;
+    fs::write(out_crate_dir.join("build-record.json"), rec_json)
+        .map_err(|e| format!("write build-record.json: {e}"))?;
+    Ok(record)
+}
+
+#[cfg(feature = "ace-vue")]
+pub fn emit_a2r_linux_crate_with_emitter(
+    project_dir: &Path,
+    app_id: &str,
+    out_crate_dir: &Path,
+    services: &[String],
+    workspace_root: &Path,
+    target: PackageTarget,
+    emitter: LinuxAppEmitter,
+) -> Result<(BuildRecord, LinuxAppEmitter), String> {
+    match emitter {
+        LinuxAppEmitter::CheckedA2r => emit_checked_a2r_linux_crate_for_target(
+            project_dir,
+            app_id,
+            out_crate_dir,
+            services,
+            workspace_root,
+            target,
+        )
+        .map(|r| (r, LinuxAppEmitter::CheckedA2r)),
+        LinuxAppEmitter::RustUi => emit_rust_ui_linux_crate_for_target(
+            project_dir,
+            app_id,
+            out_crate_dir,
+            services,
+            workspace_root,
+            target,
+        )
+        .map(|r| (r, LinuxAppEmitter::RustUi)),
+        LinuxAppEmitter::Auto => match emit_checked_a2r_linux_crate_for_target(
+            project_dir,
+            app_id,
+            out_crate_dir,
+            services,
+            workspace_root,
+            target,
+        ) {
+            Ok(r) => Ok((r, LinuxAppEmitter::CheckedA2r)),
+            Err(err)
+                if err.contains("source.age.component-unsupported")
+                    || err.contains("source.unsupported") =>
+            {
+                if out_crate_dir.exists() {
+                    let _ = fs::remove_dir_all(out_crate_dir);
+                }
+                emit_rust_ui_linux_crate_for_target(
+                    project_dir,
+                    app_id,
+                    out_crate_dir,
+                    services,
+                    workspace_root,
+                    target,
+                )
+                .map(|r| (r, LinuxAppEmitter::RustUi))
+            }
+            Err(err) => Err(err),
+        },
+    }
 }

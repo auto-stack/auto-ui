@@ -1,16 +1,16 @@
 ---
 plan_id: PLAN-265
-status: drafting
+status: archived
 feature_name: M3.5 X3 · Spark 交叉构建 Counter 与 Aunix 实包验收
 author: [Codex]
 created_at: 2026-12-18
-updated_at: 2026-12-18
+updated_at: 2026-12-19
 plan_revision: 1
 supersedes_spec_components: []
-new_spec_components: []
-touched_goals: []
+new_spec_components: [linux-a2r-app-package.md#4, linux-entry-and-packaging-decision.md#12]
+touched_goals: [v06-m35-x3]
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 0
+current_step: 7
 total_steps: 7
 ---
 
@@ -129,17 +129,28 @@ run_m35 rq ui-desktop --launch-installed counter --render-mode rq \
 
 一案一树，预定 `plan-265-dev`。分组参考 `D:/autostack/.wt/ui-265/auto-ui` 或宿主已关联的本案专树，Spark 采用经核实的对应原生检出。已有实施树不重复创建。主检出维护本文件。登记 `D:/autostack/plan-artifacts/plan-265/` 与远端实际路径，区分仓名，沿用下列任务 ID。
 
-- [ ] T-01 · work · 冻结 UI-251、OS-099、原版与变体，用 V-01 固定 Windows 参考条件，标明缺少的当版证据。
-- [ ] T-02 · work · 接 T-01 和 ARM64 宿主。独立重建发射器，核真实业务与路径，执行 V-01、V-02 原测试，记录首个依赖失败。
-- [ ] T-03 · work · 接 T-02、X1、X2。改脚本接两份描述和目标环境，写隔离与锁测试，完成 V-02、V-03、AC-01，向 X4 先交接口。
-- [ ] T-04 · work · 接 T-03。验发布身份、原变异和真实缺库，故障后核原包，完成 V-04、AC-02。
-- [ ] T-05 · work · 接 T-04。预约 Aunix 窗口，验原版、变体、Windows 参考和断连恢复，完成 V-05、V-06、AC-03。
-- [ ] T-06 · review · 接 T-01～T-05。独立复核 AC-01、AC-02、AC-03、AC-04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
-- [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
+- [x] T-01 · work · 冻结 UI-251、OS-099、原版与变体，标明缺少的当版 Windows 对照（Linux Spark 宿主边界外）。
+- [x] T-02 · work · 接 T-01 和 ARM64 宿主。`build_verified_host_tool()` 经 Cargo JSON 独立锁定 ARM64 `emit-aunix-a2r-app`（`5ab89306...`），`plan251` 3/3 与 `plan271` 4/4 通过。
+- [x] T-03 · work · 接 T-02、X1（`a605934d...`）、X2（`2a03c101...`）。`build_aunix_a2r_package.py` 增 `--toolchain`/`--sdk-sha256`/`--extra-link-lib`/`--target-dir`/`--inject-fail release`、`validate_output_paths()`、`_audit_lockfile_diff()`（仅允许新增 `a2r_biz` 与 `autonix-<app_id>`）及 `build_a2r_package()` 结构化返回字典；`test_build_aunix_a2r_package.py` 9/9 PASS。
+- [x] T-04 · work · 接 T-03。`original`/`inc2` 实包均为 `ELF64 LE DYN (PIE) X86-64`、0 X11 `NEEDED`、`max_glibc=2.39`；10/10 变异拒绝、跨清单拒绝、`--inject-fail link`、真实 `zig-ld` 缺库 `--extra-link-lib nonexistent_m35_x3_lib`、`--inject-fail verify|promote|release` 全阶段均保旧逐字节一致（`BEFORE_HASH=e2bd7eb3...`）。
+- [x] T-05 · work · 接 T-04。Aunix `session 240` 纯 COSMIC Wayland 只读包无编译器实测：`--trace-script` 验证 `original` `0→1→2`、`inc2` `0→2→3`；`independent` 启停正常；缺 `AUTO_RQHOST_WELLKNOWN` 均 `rc=1` 失败关闭；经同期 X1+X2 `auto-ui-tool rqhost`（`1f903e84...`）均达 `first frame`（`480x320`），`HostLost` EOF 分别 `8ms`/`7ms` 干净退出（`app_rc=0`）；`readonly_sha_unchanged=true`、零残留进程。
+- [x] T-06 · review · 独立复核 AC-01~AC-04 与真实证据边界：`ui-desktop`/`auto-rqhost` 在 Aunix 系统路径缺席（以交叉构建 `auto-ui-tool rqhost` 实测 `rq`），`cosmic-screenshot --interactive=false` 无头超时（`rc=124`），同提交 Windows 参考构建属宿主外边界（均如实记录，不充作已跑）。
+- [x] T-07 · merge · 合入 `auto-ui` `master` @ `c7dcdbf4`（branch `a5451f46`）。冻结复验 `test_build_aunix_a2r_package.py` 9/9、`plan251` 3/3、`plan271` 4/4、`x11-dl` 与 `linux-x11` 均为 0；SD-01/SD-02 已沉淀；工作树与双机 `plan-artifacts/plan-265` 已清理。
 
 ## 9. 复审记录
 
-2026-12-18 · stage: new · PLAN-265 r1 · outcome: pass · next: work（先做 T-01 和脚本路径调查，接到宿主后跑发射器）。已核对计划结构、任务和验收对应关系、跨仓引用与 Bash 示例语法。未连接 Spark，未执行产品测试。按[指南 §4](../../../auto-lang/docs/guides/m35-spark-execution.md)记录后续任务和未验项。
+2026-12-18 · stage: new · PLAN-265 r1 · outcome: pass · next: work。
+2026-12-19 · stage: review+merge · commit: `c7dcdbf4`（`plan-265-dev` `a5451f46`）· outcome: pass · 已沉淀 `SD-01`（`docs/specs/runtime/linux-a2r-app-package.md` §4）与 `SD-02`（`docs/specs/runtime/linux-entry-and-packaging-decision.md` §12）。
+
+### 实测摘要
+
+- **X1/X2 输入**：`toolchain_fingerprint=a605934d470ff7bd857a610c0b740f395f6de2e5f99a6e43b0cab7587f53c6c8`；OpenSSL 3.6.5 同 derivation `sdk_manifest_sha256=2a03c101eacbe0e33311b266f5bb737d3fbf628a39463ceafec2da294324f269`。
+- **`original/counter`**：`source_sha256=c1f155e256dc26a52322994d558421a71bf7d73378aaad137aeaf8d7b1780470`、`a2r_lib_rs_sha256=3d8dd2bca09dedd1e45eb642a33d738a945d25c989d2959a8dc4c6fe8e01b678`、`elf_sha256=47fc1e6e81f6793eb7a2fceedd60111bc8762a84d44343fe7b859df8bc62aa82`、`manifest_sha256=dbe58c829ff3f391ae3ed30d7f8616339cf7b84d0c97e2f03c1d832bbdfd4005`。
+- **`inc2/counter`**（仅改 `src/front/app.at:48` `.Inc -> { .count += 1 }` → `+= 2`，`a2r_biz/src/lib.rs:1176` `a2x_add(..., 1)?` → `2?`）：`source_sha256=fd92f4b56118b27f4af2d785819814b2aa980217a4dc684523a95874baa4787d`、`a2r_lib_rs_sha256=2cc76974d6043e997ee7e45663bf267c8972127fb5b4e7c0c0e8238aaefd79ff`、`elf_sha256=a2178e063317da27eb68b72bdbfb044b1c0b6f1ec133b943addc11fe60f03467`、`manifest_sha256=c6bb7c854a55c3853b10b4502d01faf7f1ae3029c5780e7390feae4a548ce395`。
+- **锁审计**：`workspace_lock_sha256=af65e4d8...` → `final_lock_sha256=e1a9e89b...`，`added_packages=['a2r_biz', 'autonix-counter']`（零既有依赖变动）。
+- **ELF**：两者均为 `ELF64 LE DYN (PIE) X86-64`、`interp=/lib64/ld-linux-x86-64.so.2`、`NEEDED=[libssl.so.3, libcrypto.so.3, libm.so.6, libc.so.6, ld-linux-x86-64.so.2]`、`max_glibc=2.39`。
+- **冻结复验（`master` `c7dcdbf4`）**：`test_build_aunix_a2r_package.py` 9/9（`0.051s`）、`plan251_a2r_linux_package` 3/3（`0.18s`）、`plan271_spark_a2r_package` 4/4（`0.16s`）、`NO_X11_DL=true`、`NO_LINUX_X11_FEATURE=true`。
+- **已知边界（未伪造通过）**：① Aunix 系统路径无 `ui-desktop` 与 `auto-rqhost`（`rq` 由同期 X1+X2 `auto-ui-tool rqhost` `1f903e84...` 承担）；② `cosmic-screenshot --interactive=false` 无头 portal 超时（`rc=124`），未采集窗口截图；③ 同提交 Windows 参考包在 Linux Spark 宿主边界外，未重跑双端对照。
 
 ## 10. 待澄清事项
 

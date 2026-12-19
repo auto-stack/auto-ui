@@ -138,3 +138,15 @@
 - **开发启动入口**：`emit-aunix-a2r-app launch-dev --package-target spark-arm64-dev --pkg <dir> --release <file> --render-mode <independent|rq> [--dry-run] [--trace-script <csv>]` 强校验 `linux/aarch64` 宿主、`spark-arm64-dev` 目标、必选 `--release`、渲染模式白名单及完整包完整性后以 `Command::new` 零 shell 直启；缺凭据/错架构/错模式一律零启动拒绝。
 - **Linux `RenderBase::Rq` 失败关闭**：生成模板在 `#[cfg(not(target_os = "linux"))]` 下才调用 `ensure_rqhost_ready()`，避免 Linux 预编译包在缺独立 `rqhost` 时递归孵化自身或回退本地窗；实测缺宿主立即返回 `rc=1`（`connect <pipe>: No such file or directory`）。
 - **三阶段原子回滚**：`finalize_package_atomic_for_target` 以临时文件 + `fs::rename` 原子发布 `<app>.release.json`，并在 `verify`、`promote`、`release` 任一阶段失败时完整回滚 `target_dir`，保持旧包与旧凭据逐字节一致。`OS-099` 发行端 x86-64 限制保持不变。
+
+---
+
+## 12. Spark 交叉候选的 Aunix 纯 Wayland 接收实证（PLAN-265 SD-02，2026-12-19）
+
+- **纯 Wayland 产物特征**：Spark X1+X2（指纹 `a605934d...` + OpenSSL 3.6.5 SDK `2a03c101...`）产出的 `original/counter`（`elf_sha256=47fc1e6e...`）与 `inc2/counter`（`elf_sha256=a2178e06...`）均为 `ELF64 LE DYN (PIE) X86-64`、`interp=/lib64/ld-linux-x86-64.so.2`、`NEEDED=[libssl.so.3, libcrypto.so.3, libm.so.6, libc.so.6, ld-linux-x86-64.so.2]`（零 X11）、`max_glibc=2.39`。
+- **只读无编译器接收验证**：Aunix `session 240`（`unset DISPLAY`、`WAYLAND_DISPLAY=wayland-1`、`PATH=/usr/bin:/bin`、隔离 `HOME`/`XDG_*`、`chmod -R a-w`）预检 SHA-256 与跨清单拒绝后：
+  - `--trace-script "key:ArrowUp,button:+"` 实测 `original` `0→1→2`、`inc2` `0→2→3`；
+  - `independent` 均成功拉起并干净退出；
+  - `AUTO_RQHOST_WELLKNOWN` 缺宿主均失败关闭（`rc=1`），无独立窗回退；
+  - 经同期 X1+X2 纯 Wayland `auto-ui-tool rqhost`（`sha256=1f903e84...`）均达 `first frame`（`480x320`），宿主退出后分别以 `8ms` / `7ms` 完成 `HostLost` EOF 退出（`app_rc=0`），`readonly_sha_unchanged=true` 且零残留进程。
+- **已知环境边界**：Aunix `/run/current-system/sw/bin/` 未安装 `ui-desktop`/`auto-rqhost`（本次 `rq` 由交叉构建 `auto-ui-tool rqhost` 承担）；`cosmic-screenshot --interactive=false` 在无头 portal 会话超时（`rc=124`）；同提交 Windows 参考构建位于 Linux Spark 宿主边界外（未声称双端已重跑）。

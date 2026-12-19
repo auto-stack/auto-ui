@@ -40,3 +40,11 @@
 - **开发构建与运行边界**：DGX Spark（`aarch64-unknown-linux-gnu`）开发期显式启用 `--features linux-x11` 构建 `auto-ui-tool`，走进程内 `inproc://ui980_native` 注册；Aunix x86-64 发行与预制 `ui980` 校验边界（`ensure_ui980_provider_at` 错件拒绝）保持不变。
 - **单文件 `bind` 快捷键**：`crates/auto-ui-runtime/src/ui/ace_node_desktop.rs` 在 `NodeDesktopBridge::load_component_source` 对齐包车道抽出 `widget_shortcuts(&node.members, &node.messages)` 与 `ace_actions::parse`，并在 `Component` 车道消费 `pending_shortcuts`（恢复 `002-counter` 的 `"ArrowUp" -> .Inc` 等键盘绑定）。
 - **独立宿主子命令**：因 `auto-man` Route B 已退役 `ui-extra`，`auto-ui-tool` 新增独立 `rqhost [--pipe <name>]` 子命令（默认 `rqhost::wellknown_pipe()`），直调 `auto_ui_runtime::ui::desktop_protocol::rqhost::run_daemon(&pipe)`，供 `UI-271` 与 S2d 复用；客户端以 `AUTO_RQHOST_WELLKNOWN` 指定独立端点，缺宿主时 fail-closed 不回退本地窗。
+
+---
+
+## 5. Spark ARM64 跨目标预制 `ui980` 与工具包校验（PLAN-266 SD-01，2026-12-19）
+
+- **`prepare_ui980_target.rs` 跨宿主修复**：原调用 `describe_rust_provider(UI980_PROVIDER_SOURCE, ...)` 仅在 Windows 宿主偶然命中 `F0_TARGET`；在 Linux ARM64 宿主改用 `ace_abi::rust_provider::host_rust_target()` 构造 `host_source` 调用 `describe_rust_provider`，同时保留 `--target` 生成的 `target_source` 用于 `provider_digest`、`src/lib.rs` 与 `rustc --target` 交叉编译。
+- **`scripts/prepare_autoui_linux.py` X1+X2 离线模式**：新增 `--toolchain`、`--target-dir`、`--man-target-dir`、`--host-target-dir`、`--man-root`、`--expected-man-rev` 及 `prepare_tools_bundle(...) -> dict`；非 Windows 强制要求 `--toolchain` 与 `--sdk-sha256`，宿主 `prepare_ui980_target` 经 `_clean_host_env()` 隔离交叉变量并传 X1 `zig-ld` 作为 `--linker`；兄弟 `auto-man` 强用 `--locked`；`verify_ui980_bundle()` 核 `libf0_text_provider.so`（ELF64 x86-64）、`libf0_text_provider.a`（337 个 x86-64 ELF 成员）与 `f0-build-stamp.txt` 的 `rustc` 身份。
+- **当前运行边界**：`ace_node_desktop::ensure_ui980_provider()` 在主干直接注册进程内零 `rustc` 的 `inproc://ui980_native`；`auto`（`--no-default-features --features core`）不含 `auto-lang-ace-host`，Aunix 受检 AV 桌面实测由 `auto-ui-tool run-vm .`（及 `AUTO_UI_AV_WINDOW=rq` + `auto-ui-tool rqhost`）完成（`missing_wayland_session` `rc=101`，`rq` 首帧与 `HostLost` EOF `7ms` `app_rc=0`）。

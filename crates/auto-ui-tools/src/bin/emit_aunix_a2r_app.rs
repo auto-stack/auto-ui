@@ -2,8 +2,8 @@
 //! packages atomically, and verify read-only package roots against ReleaseIdentity.
 
 use auto_ui_tools::a2r_linux_pkg::{
-    emit_checked_a2r_linux_crate_for_target, finalize_package_atomic_for_target,
-    verify_package_dir_for_target, BuildRecord, PackageTarget, ReleaseIdentity,
+    emit_a2r_linux_crate_with_emitter, finalize_package_atomic_for_target,
+    verify_package_dir_for_target, BuildRecord, LinuxAppEmitter, PackageTarget, ReleaseIdentity,
 };
 use std::path::PathBuf;
 use std::process::Command;
@@ -30,6 +30,8 @@ fn run_emit(args: &[String]) -> Result<(), String> {
     let mut workspace: Option<PathBuf> = None;
     let mut services: Vec<String> = Vec::new();
     let mut target = PackageTarget::AunixX86_64;
+    let mut emitter = LinuxAppEmitter::Auto;
+    let mut json_out: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -41,6 +43,10 @@ fn run_emit(args: &[String]) -> Result<(), String> {
             "--package-target" => {
                 target = PackageTarget::parse(&next_arg(args, &mut i, "--package-target")?)?
             }
+            "--emitter" => {
+                emitter = LinuxAppEmitter::parse(&next_arg(args, &mut i, "--emitter")?)?
+            }
+            "--json-out" => json_out = Some(PathBuf::from(next_arg(args, &mut i, "--json-out")?)),
             other => return Err(format!("emit: unknown flag `{other}`")),
         }
         i += 1;
@@ -50,30 +56,38 @@ fn run_emit(args: &[String]) -> Result<(), String> {
     let out_crate = out_crate.ok_or("emit: --out-crate is required")?;
     let workspace = workspace.unwrap_or_else(default_workspace_root);
 
-    let record = emit_checked_a2r_linux_crate_for_target(
+    let (record, used_emitter) = emit_a2r_linux_crate_with_emitter(
         &project,
         &app_id,
         &out_crate,
         &services,
         &workspace,
         target,
+        emitter,
     )?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "app_id": record.app_id,
-            "package_target": target.as_cli_str(),
-            "arch": record.arch,
-            "abi": record.abi,
-            "source_sha256": record.source_sha256,
-            "a2r_lib_rs_sha256": record.a2r_lib_rs_sha256,
-            "handlers": record.handlers.len(),
-            "cells": record.cells.len(),
-            "texts": record.text_count,
-            "out_crate": out_crate,
-        }))
-        .unwrap()
-    );
+    let payload = serde_json::to_string_pretty(&serde_json::json!({
+        "app_id": record.app_id,
+        "package_target": target.as_cli_str(),
+        "emitter": used_emitter.as_cli_str(),
+        "arch": record.arch,
+        "abi": record.abi,
+        "source_sha256": record.source_sha256,
+        "a2r_lib_rs_sha256": record.a2r_lib_rs_sha256,
+        "handlers": record.handlers.len(),
+        "cells": record.cells.len(),
+        "texts": record.text_count,
+        "out_crate": out_crate,
+    }))
+    .unwrap();
+    if let Some(path) = json_out {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("emit: create json-out parent {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, &payload)
+            .map_err(|e| format!("emit: write json-out {}: {e}", path.display()))?;
+    }
+    println!("{payload}");
     Ok(())
 }
 
