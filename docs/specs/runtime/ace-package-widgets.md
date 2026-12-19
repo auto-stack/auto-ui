@@ -357,6 +357,11 @@ each controller, target and `anchor-revision` combination once until any of
 the three changes. Redrawing leaves manual scrolling alone. Advancing the
 revision explicitly requests the same target again.
 
+On the checked desktop a declared pane uses the same axis and anchor
+properties. Each marked child belongs to its nearest pane. An inner pane
+without a controller isolates its children from an outer controller. The
+desktop renderer resolves the request from the laid-out bounds of the child.
+
 ## Source normalizations before the checked compile (PLAN-115)
 
 AutoUI normalizes authored front sources before the checked compile. The AGE
@@ -585,6 +590,15 @@ Entries that match none of these criteria keep the single-source ACE lane (`run_
 Under `merged` topology (default), the launcher clears `AUTO_UI_CHECKED_BACK_SPLIT` (zero TCP), registers checked photos under `checked-desktop` only when `pac.at` declares `photo_root` (or for manifest-less runs with `AUTO_PHOTO_ROOT` set), aligns the photo URL base with `resolve_http_base_url("/")`, and attaches an in-process photo-only session when no `api.at` exists. Under `split` topology, the launcher binds an ephemeral loopback `back_proxy` carrying both the `checked-desktop` backend session and (when applicable) `NativePhotoApp` under the same `checked-desktop` identity; `PackageImages` gives an active `AUTO_UI_CHECKED_BACK_SPLIT` base precedence over ambient `AUTO_HTTP_BASE`/`AUTO_HTTP_PORT` and preserves the `/apps/checked-desktop/` prefix when joining relative `/api/...` paths. An RAII topology guard tears down the split app/session thread, unregisters in-process checked photos, and restores `AUTO_UI_CHECKED_BACK_SPLIT` when the launch exits or fails. An opt-in `AUTO_UI_ACE_ENTRY_TRACE` file path records JSONL routing, topology, and stage milestones across child spawns whose stdout/stderr are closed by the desktop host, reporting `photo_registered: true` only after topology preparation succeeds.
 
 An app with its own `api: "rust"` declaration uses the same strictly assembled Rust routes as its HTTP backend. The merged topology dispatches these routes inside the app process with no listener. The split topology exposes the same routes through the checked loopback proxy. Both dispatchers release each response through the library that allocated it. Startup rejects unbound modules and streaming endpoints before loading the library. The generated library's receipt cannot authorize reuse of a separate HTTP service.
+
+For an independently started service, the explicit `AUTO_UI_BACK_TOPOLOGY=service`
+entry requires the project's backend `api.at` contract and an `AUTO_HTTP_BASE`
+such as `http://127.0.0.1:17825`. The host accepts only an HTTP loopback IP
+with an explicit nonzero port and no path, then checks that the listener is
+reachable within two seconds. The caller owns the service and its build.
+The host neither loads a library nor starts a proxy on this path. It uses
+the verified base for the current session and restores the preceding value
+on exit. This reachability check does not establish a service's build identity.
 
 An app can declare `desktop_api: "av"` to use its checked AV backend for ACE desktop while retaining its HTTP generation settings. AutoTerm uses this to share PTY handles and terminal widget queues with the desktop host. A declared external backend uses the external backend path.
 
