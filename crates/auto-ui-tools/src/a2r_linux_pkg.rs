@@ -22,7 +22,7 @@ pub const LINUX_X86_64_ABI: &str = "x86_64-unknown-linux-gnu.2.42";
 pub const LINUX_AARCH64_ARCH: &str = "aarch64";
 pub const LINUX_AARCH64_DEV_ABI: &str = "aarch64-unknown-linux-gnu";
 pub const RELEASE_IDENTITY_SCHEMA: &str = "auto.release/1";
-pub const RELEASE_SIGNATURE_STATUS: &str = "digest-only-unsigned-m3-w2";
+pub const RELEASE_SIGNATURE_STATUS: &str = auto_ui_runtime::linux_package::AUNIX_RELEASE_STATUS;
 pub const SPARK_DEV_RELEASE_SIGNATURE_STATUS: &str = "spark-arm64-dev-unsigned";
 pub const ALLOWED_RENDER_MODES: [&str; 2] = ["independent", "rq"];
 
@@ -351,29 +351,12 @@ fn verify_desktop_entry(pkg_root: &Path, manifest: &PackageManifest) -> Result<(
     }
     let content = fs::read_to_string(&expected_file)
         .map_err(|e| format!("read {}: {e}", expected_file.display()))?;
-    let mut seen_app = None;
-    let mut seen_exec = None;
-    for line in content.lines() {
-        if let Some(v) = line.strip_prefix("X-AutoOS-AppId=") {
-            seen_app = Some(v.trim().to_string());
-        } else if let Some(v) = line.strip_prefix("Exec=") {
-            seen_exec = Some(v.trim().to_string());
-        }
-    }
-    if seen_app.as_deref() != Some(manifest.app_id.as_str()) {
-        return Err(format!(
-            "package.manifest: desktop X-AutoOS-AppId {:?} does not match `{}`",
-            seen_app, manifest.app_id
-        ));
-    }
-    let bin = bin_name_for_app(&manifest.app_id);
-    if !seen_exec.as_deref().is_some_and(|e| e.contains(&bin)) {
-        return Err(format!(
-            "package.manifest: desktop Exec {:?} does not name `{bin}`",
-            seen_exec
-        ));
-    }
-    Ok(())
+    auto_ui_runtime::linux_package::verify_desktop_entry(
+        &content,
+        &manifest.app_id,
+        &bin_name_for_app(&manifest.app_id),
+    )
+    .map_err(|e| format!("package.manifest: {e}"))
 }
 
 /// Verify an extracted or installed read-only A2R package directory.

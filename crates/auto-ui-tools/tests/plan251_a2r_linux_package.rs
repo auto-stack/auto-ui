@@ -182,6 +182,27 @@ fn v04_v05_verifier_mutations_and_atomic_promote_rollback() {
     let baseline_manifest_bytes = fs::read(target_dir.join("package-manifest.json")).unwrap();
     let baseline_elf_bytes = fs::read(target_dir.join("bin/autonix-counter")).unwrap();
 
+    for status in ["spark-arm64-dev-unsigned", "signed", ""] {
+        let mut wrong = rel_v1.clone();
+        wrong.signature_status = status.into();
+        let err = verify_package_dir(&target_dir, Some(&wrong)).unwrap_err();
+        assert!(err.contains("signature_status"), "{err}");
+    }
+    let desktop = target_dir.join("share/applications/autonix-counter.desktop");
+    let original = fs::read_to_string(&desktop).unwrap();
+    for broken in [
+        original.replace("X-AutoOS-Engine=a2r", ""),
+        original.replace("Engine=a2r", "Engine=av"),
+        original.replace("Exec=autonix-counter", "Exec=autonix-counter-old"),
+        format!("{original}Exec=autonix-counter\n"),
+    ] {
+        fs::write(&desktop, broken).unwrap();
+        let err = verify_package_dir(&target_dir, Some(&rel_v1)).unwrap_err();
+        assert!(err.contains("X-AutoOS-Engine") || err.contains("Exec"), "{err}");
+    }
+    fs::write(&desktop, original).unwrap();
+    verify_package_dir(&target_dir, Some(&rel_v1)).unwrap();
+
     // V-04 mutation matrix: every single mutation must be rejected with clear cause.
     let mutations: [(&str, Box<dyn Fn(&Path)>); 8] = [
         (
