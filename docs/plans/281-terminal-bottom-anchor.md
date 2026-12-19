@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-281
-status: drafting
+status: execution_done
 feature_name: C05 终端滚动视口
 author: [Codex]
 created_at: 2026-12-20
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 0
+current_step: 2
 total_steps: 4
 supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -53,12 +53,18 @@ AC-01 work · V-01、02 核各态实际内容与选区输入。AC-02 review · �
 
 ## 8. 执行步骤
 
-- [ ] T-01 work · 核基线和复现，在终端投影修复，V-01。
-- [ ] T-02 work · 接 T-01，V-02 实测和反例，AC-01。
+- [✅] T-01 work · 核基线和复现，在终端投影修复，V-01。
+- [✅] T-02 work · 接 T-01，V-02 实测和反例，AC-01。
 - [ ] T-03 review · 独立复审及 SD-01，AC-02。
 - [ ] T-04 merge · 合入规范，归档和守卫清理，AC-03。
 
 ## 9. 复审记录
+
+2026-12-20 · stage: work · pass · 26cb5daf §1～8，codex/ui-281，/home/zpm/.codex/worktrees/ui-281/auto-ui，冻结 e421373d88cb39a1a97222382d7263f8a6d35447。兄弟 auto-lang feeaa232c、auto-down 48cd962、auto-web 10db131，消费者 auto-term d758db8。先核 S3e 等占用，材料仅在 plan-artifacts 下按 UI-281、TERM-029 隔离。
+
+- V-01 · cargo build --locked --offline -j5 -p auto-ui-tools --features linux-x11 --bin auto-ui-tool --bin emit-aunix-a2r-app 首次 109.353s，修订 18.094s。cargo test --offline --locked -j5 -p auto-ui-runtime --features ace-bridge,linux-x11 --lib --no-run 57.653s，终端 --list 后私有 X11 逐项 --exact，62 项中 61 过、原 terminal_pixel_dump_golden_stats 忽略，12.147s，新增 terminal_history_starts_at_the_live_edge 0.398s，退出 0。锁定可视区原点与 PTY 滚动待处理量。
+- V-02 · f4 首次停在 54～57，单改锚点 sc1 首行仍是错位的 89，产品修复预取后才复测。滚动偏移写回按 Linux Iced 底锚计像素，读出保持顶部坐标。TERM-029 的 auto run -r av 及真实 A2R E2 包 launch-dev，各按独立窗、RQ 顺序执行。私有 X11、隔离 Fcitx5 和真实 shell。ok1、2、7、8 窗口归属进程分别 387175、392671、404025、404549，13.464、14.478、17.017、18.070s。seq 1 90 后可见末行，上翻与返回后同一图，再 echo 991。AV 独立 65～90 上翻到 50～76，A2R RQ 回看 43～81，回底后执行命令可见 55～90 和 991。
+- ok3、4、9、10 分别 22.591、23.595、26.181、27.483s。拼音实输，拖选复制均从独立剪贴板客户读回 1234。切换到新 shell 输入 777，关闭后回原 pane 继续执行 991。四格均核独立 PID、tty、库映射、窗口终态，客户和所用宿主退出 0，无遗留。复验工具与包的 8 件 SHA256 清单摘要 df4ea615e81ef8dfa8eb8b74947eec4e1abcc2c657218e193a1ee8faf5645ef1，两端校验一致，产品自有副本在 TERM-029/final-replay 随该案处置。仅签私有显示器的实际终端交互，物理桌面另列。
 
 stage: new · r1 · pass · 用户已明确授权本仓 C05 终端与窗口处理。已呈示补充计划和范围，未改通用队列或认领 UI-167。
 
