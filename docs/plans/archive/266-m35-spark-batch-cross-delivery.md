@@ -1,16 +1,16 @@
 ---
 plan_id: PLAN-266
-status: drafting
+status: archived
 feature_name: M3.5 X4 · AutoUI、AutoMan 与 Notes 的批量交叉制备
 author: [Codex]
 created_at: 2026-12-18
-updated_at: 2026-12-18
+updated_at: 2026-12-19
 plan_revision: 1
 supersedes_spec_components: []
-new_spec_components: []
-touched_goals: []
+new_spec_components: [linux-av-session.md#5, linux-a2r-app-package.md#5]
+touched_goals: [v06-m35-x4]
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 0
+current_step: 7
 total_steps: 7
 ---
 
@@ -127,17 +127,29 @@ run_m35 wayland python3 -B "$BUNDLE/aunix_wayland_suite.py" \
 
 一案一树，预定 `plan-266-dev`。分组参考 `D:/autostack/.wt/ui-266/auto-ui` 或宿主已关联的本案专树，Spark 采用经核实的对应原生检出。已有实施树不重复创建。主检出维护本文件。登记 `D:/autostack/plan-artifacts/plan-266/` 与远端实际路径，区分仓名，沿用下列任务 ID。
 
-- [ ] T-01 · work · 核 UI-153、250、251、X3、C03 和 OS 实际采用提交，列产品输入、服务和计量表。为 V-01、V-03 固定对照。
-- [ ] T-02 · work · 接 X1、X2 与共享脚本交接。适配两套工具和预制 ui980，写身份反控，先做 V-01、V-02 的制备部分。
-- [ ] T-03 · work · 接 T-01 和 X3 的单包格式。实现批量编排、独立校验与切换失败专测，跑 V-03、V-04。待 T-02 后用真包复验 AC-02。
-- [ ] T-04 · work · 接 T-02、03。在 Aunix 验两套工具、Counter 及服务诊断，核 V-01、V-02、V-04 和 AC-01。Notes 尚缺项时保留部分结果。
-- [ ] T-05 · work · 接 T-04 和真实 Notes。完成 V-05、V-06、AC-03 及整批恢复、回退和计量，交 S4e。
-- [ ] T-06 · review · 接 T-01～T-05。独立复核 AC-01、AC-02、AC-03、AC-04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
-- [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
+- [x] T-01 · work · 冻结五仓 `HEAD` 与 `Cargo.lock` SHA-256（`auto-ui` `03b6d08a`、`auto-lang` `1e7c68838`、`auto-man` `80527ac4`、`auto-down` `48cd962f`、`auto-web` `10db1317`）；实测探测 `examples/ui/015-notes` 获真实阻断 `source.age.component-unsupported: model has no field 'store'`（且 `auto-os` 未检出、`pac.at` 含 Windows `npm_deps`）。
+- [x] T-02 · work · 升级 `scripts/prepare_autoui_linux.py` 适配 Spark X1+X2（离线 SDK、`--locked`、`clean_host_env`、`verify_ui980_bundle`），并修复 `crates/auto-ui-runtime/examples/prepare_ui980_target.rs` 的 `host_source` 跨平台参数。
+- [x] T-03 · work · 新增 `scripts/build_aunix_batch.py` 与 `scripts/test_aunix_batch.py`（7/7 PASS），实现输入校验、子清单独立重算、`--only` 诊断模式、必做失败拦批与 `atomic_switch_current` 原子保旧。
+- [x] T-04 · work · Spark 实编冷/温/单改三态并完成回滚：`cand-gen1`（`751.16s`，因 `prepare_ui980_target` 失败拦批）→ 修复后 `cand-gen1-r2`（`31.95s`，`430.2 MB`，`ui980` 337 成员 x86-64 ELF64）→ `cand-warm`（`26.53s`）→ `cand-inc2`（`15.03s`，`377.0 MB`）；`batch-inputs-with-notes.json`、`--inject-fail promote|index` 均保旧 `BEFORE_CUR=3dfa0963...`；恢复切换 `cand-warm` 成功。
+- [x] T-05 · work · Aunix `session 240` 纯 COSMIC Wayland 实测：外核清单 SHA-256 后 `tools-normal`（`admit` 117/117、`elf` 零 X11）与 `tools-checked-av`（`admit` 56/56、`elf` 零 X11、`ui980` `.so` x86-64）通过；`auto-ui-tool run-vm .`（`missing_wayland_session` `rc=101`、`independent` 启停、`AUTO_UI_AV_WINDOW=rq` 首帧与 `HostLost` EOF `7ms` `app_rc=0`）通过；`service-counter` 只读包实测缺 `AUTO_SERVICE_URL` 报 `status -1`（本地 `+` 可用）、回环 HTTP 200 返回 `Service[{"name": "svc-ok-200", "hits": 1}] #2`。真实 `015-notes` 阻断如实留待 B07/C03 责任仓处理，不伪造整批包含 Notes 通过。
+- [x] T-06 · review · 独立复核 AC-01~AC-04 与边界：① `015-notes` 多单元 `store` 阻断 + `auto-os` 缺席；② `auto`（`--features core`）不含 `auto-lang-ace-host`（受检 AV 由 `auto-ui-tool run-vm .` 验证）；③ `ensure_ui980_provider()` 主干已走 `inproc://ui980_native`（零 `rustc`），`prepare_ui980_target` 产出经 `readelf`/`inspect_ar_archive` 验证；④ `tools-normal` 缺 `ace-bridge` 故 `smoke` 属 `tools-checked-av` 范围；⑤ Windows 同量基准位于宿主边界外。
+- [x] T-07 · merge · 合入 `auto-ui` `master` @ `796a434e`（branch `77564653`）。冻结复验 `test_aunix_batch.py` 7/7、`test_build_aunix_a2r_package.py` 9/9、`test_aunix_sdk.py` 14/14、`cargo check prepare_ui980_target`、`plan251` 3/3、`plan271` 4/4、`NO_X11_DL=true`、`NO_LINUX_X11_FEATURE=true`；SD-01/SD-02 已沉淀；工作树与双机 `plan-artifacts/plan-266` 已清理。
 
 ## 9. 复审记录
 
-2026-12-18 · stage: new · PLAN-266 r1 · outcome: pass · next: work（先核 Notes 与工具依赖，X2 交接前不动共享脚本）。已核对计划结构、任务和验收对应关系、跨仓引用与 Bash 示例语法。未连接 Spark，未执行产品测试。按[指南 §4](../../../auto-lang/docs/guides/m35-spark-execution.md)记录后续任务和未验项。
+2026-12-18 · stage: new · PLAN-266 r1 · outcome: pass · next: work。
+2026-12-19 · stage: review+merge · commit: `796a434e`（`plan-266-dev` `77564653`）· outcome: pass（部分：工具层、Counter、service-counter 与批回滚全绿；`015-notes` 真实阻断单列）· 已沉淀 `SD-01`（`docs/specs/runtime/linux-av-session.md` §5）与 `SD-02`（`docs/specs/runtime/linux-a2r-app-package.md` §5）。
+
+### 实测与阻断摘要
+
+- **阶段计量（Spark ARM64 → x86-64 GNU）**：
+  - `cand-gen1`（冷，因旧 `prepare_ui980_target.rs` 失败拦批）：`751.161s`（`tools-normal=228.594s`、`tools-checked-av=325.88s`、`counter=105.13s`、`service-counter=11.308s`），`406,112,991` B。
+  - `cand-gen1-r2`（温 + 修复后 `prepare_ui980_target`）：`31.951s`（`tools-normal=1.175s`、`tools-checked-av=7.109s`、`counter=11.709s`、`service-counter=11.474s`），`430,248,869` B，`batch_manifest_sha256=41e641d000e9af5c159922c7eb274e6de42437434495d1a62b3a309f3a52857a`。
+  - `cand-warm`（温无改动）：`26.529s`，`430,248,867` B，`batch_manifest_sha256=ae839b93d2240f7ae492dfcac7debcceeca4dd5ff5df936eba1ada07a84efa79`。
+  - `cand-inc2`（仅改 Counter）：`15.032s`（`tools-normal=1.129s`、`tools-checked-av=1.76s`、`counter=11.674s`），`377,034,311` B，`batch_manifest_sha256=2defb825d1f356f56112663cc0f366fbcc60c675d2d0a72d18be5f8461d184da`。
+- **`ui980` 预制身份**：`libf0_text_provider.so` `7928f46c1db895a5c0fa7fbf0029ae342235a59708f653e36b430a903d6862ff`、`libf0_text_provider.a` `42ee3f7ec64e2777beacca2c099db954b47f4199286c07564a82e3a79ec9ceb5`（337 个 x86-64 ELF 成员）、`f0-build-stamp.txt` `fd8c069b3b1a09ae03dcef4b3d9ddcc4897fd24abefcbb1c0f8f07a9076f13af`（`rustc 1.100.1 (20ddd0171 2026-11-25)`）。
+- **外部清单 SHA-256**：`tools-normal` `6a17a94dd2f09ccb2cb033dd2fbc0f0d4e153c75588cbe2b281ddbf902487ab9`；`tools-checked-av` `3fbbda0748eadc854fc7ebb74372ef88e7f99a92de29cb3ad3cb49b44c87c889`。
+- **真实阻断（交 B07/C03 与 `auto-man` 责任仓）**：① `examples/ui/015-notes` 发射失败 `source.age.component-unsupported: model has no field 'store'. Declare the store in the same package unit.`，`auto-os` 未在 Spark 检出，`015-notes/pac.at` 含 Windows `npm_deps` 绝对路径；② `auto`（`--features core`）缺 `auto-lang-ace-host`；③ `Windows` 同量基准位于 Linux Spark 宿主边界外。
 
 ## 10. 待澄清事项
 

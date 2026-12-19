@@ -52,3 +52,12 @@
 - **路径与锁隔离**：`validate_output_paths()` 拒绝根目录、工作区根、交叠目录与符号链接；`build_verified_host_tool()` 从 Cargo JSON 唯一锁定 ARM64 `emit-aunix-a2r-app`；`_relock_generated_crate_offline()` 仅在隔离生成工程内离线更新 `Cargo.lock`，`_audit_lockfile_diff()` 强制核验仅允许新增 `a2r_biz` 与 `autonix-<app_id>`，禁止任何既有依赖版本/来源变更。
 - **双宿主同源对照接口（交 X4）**：导出 `build_a2r_package(...) -> dict` 与 `prepare_inc2_variant(...) -> dict`，返回 `source_sha256`、`a2r_lib_rs_sha256`、`elf_sha256`、`manifest_sha256`、`host_tool_sha256`、`elf_info`、`toolchain_fingerprint`、`sdk_manifest_sha256` 及 `lockfile_audit`。
 - **真实失败与原子保旧**：Spark 实测 10/10 变异拒绝、跨清单错配拒绝、`--inject-fail link` 编译错误、`--extra-link-lib nonexistent_m35_x3_lib` 真实 `zig-ld` 缺库失败及 `--inject-fail verify|promote|release` 全阶段均保持旧包与旧凭据逐字节一致（`BEFORE_HASH=e2bd7eb3...`）。
+
+---
+
+## 5. 批量候选编排、独立核验与原子切换（PLAN-266 SD-02，2026-12-19）
+
+- 新增 `scripts/build_aunix_batch.py`（输入 schema `auto.aunix-batch-inputs/1`，输出 `auto.aunix-batch-manifest/1` 与索引 `auto.aunix-batch-current/1`）：仅编排 `prepare_tools_bundle()` 与 `build_a2r_package()`（共享校验后 ARM64 `host_tool`），禁止输入 JSON 携带任意命令字段（`cmd`/`command`/`shell`/`exec`/`script`/`args`），核对各仓 `HEAD` 与 `Cargo.lock` SHA-256 及唯一 `app_id`。
+- **整批门禁与原子保旧**：`--only <id>` 仅作诊断且禁止发布；整批模式下任一 `required: true` 项失败即拒写 `current.json`（已由 `cand-gen1` `tools-checked-av` 失败与真实 `015-notes` 失败双证）；`verify_batch_candidate()` 逐件独立重算子清单与 `.release.json` SHA-256；`atomic_switch_current()` 在 `promote` 与 `index` 故障时完整保留原 `current.json`（`BEFORE_CUR=3dfa0963...`）。
+- **Spark 实测基准**：冷全量 `751.16s`（`tools-normal=228.59s`、`tools-checked-av=325.88s`、`counter=105.13s`、`service-counter=11.31s`），温复用 `cand-gen1-r2` `31.95s`（`430.2 MB`），温无改动 `cand-warm` `26.53s`，仅改 Counter `cand-inc2` `15.03s`（`377.0 MB`）。
+- **如实阻断边界**：`examples/ui/015-notes` 受检发射实测返回 `source.age.component-unsupported: model has no field 'store'. Declare the store in the same package unit.` 且 `auto-os` 未在 Spark 检出（`015-notes/pac.at` 仍含 Windows `npm_deps` 绝对路径），按合同记录为真实阻断项，未删依赖或以 Counter 替代。
