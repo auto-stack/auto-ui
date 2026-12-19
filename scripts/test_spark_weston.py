@@ -27,6 +27,14 @@ import os, signal, socket, subprocess, sys, time
 from pathlib import Path
 name = Path(sys.argv[0]).name
 case = os.environ['TEST_SCENARIO']
+if name == 'loginctl':
+    if sys.argv[1] == 'show-user':
+        print("77")
+    else:
+        print(f"User={os.getuid()}\nActive=yes\nType=x11\nRemote=no")
+        locked = case == 'locked' or case == 'lock-running' and Path('descendant').exists()
+        print('LockedHint=yes' if locked else 'LockedHint=no')
+    sys.exit()
 if name == 'rqhost':
     key = Path(os.environ['XDG_RUNTIME_DIR']).name[-5:]
     assert sys.argv[1:] == ['rqhost', '--pipe', key]
@@ -98,7 +106,7 @@ from pathlib import Path
 env = {k:os.getenv(k) for k in ['DISPLAY','WAYLAND_SOCKET','WAYLAND_DISPLAY','WINIT_UNIX_BACKEND','XAUTHORITY','GDK_BACKEND']}
 data = [env,sys.argv[1:]]
 case = os.environ['TEST_SCENARIO']
-if case in ['timeout', 'interrupt', 'lost']:
+if case in ['timeout', 'interrupt', 'lost', 'lock-running']:
     p = subprocess.Popen([sys.executable,'-c','import time; time.sleep(20)'])
     Path('descendant').write_text(str(p.pid))
     if case == 'lost':
@@ -117,7 +125,7 @@ class WestonTests(unittest.TestCase):
         self.work = Path(t.name)
         self.sock = self.work / 'ui279-fixed'
         self.lock = self.sock.with_suffix('.lock')
-        for tool in ['xdpyinfo', 'weston', 'wayland-info', 'rqhost']:
+        for tool in ['xdpyinfo', 'weston', 'wayland-info', 'rqhost', 'loginctl']:
             path = self.work / tool
             path.write_text('#!' + sys.executable + '\n' + TOOLS)
             path.chmod(0o700)
@@ -165,6 +173,17 @@ class WestonTests(unittest.TestCase):
         del self.env['DISPLAY']
         self.assertEqual(self.invoke(check=True), 2, self.log)
         self.assertIn('DISPLAY', self.log)
+
+    def test_locked_login(self):
+        self.assertEqual(self.invoke('locked'), 2, self.log)
+        self.assertIn('unlocked', self.log)
+        self.assertFalse((self.work / 'compositor').exists())
+
+    def test_locked_during_run(self):
+        self.assertEqual(self.invoke('lock-running'), 2, self.log)
+        self.assertTrue((self.work / 'descendant').exists())
+        self.assertFalse(self.sock.exists())
+        self.assertFalse(self.lock.exists())
 
     def test_missing_tool(self):
         (self.work / 'wayland-info').unlink()

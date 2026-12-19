@@ -4,7 +4,7 @@
 
 ## 准备
 
-在 UI 专树根按 [Counter 操作表](counter-iteration.md) 取候选、准备 A/B/restored、原生 `AUTO_BIN` 与 `AUTO_UI_TOOL_BIN`。设 `P` 为已登记的本轮私有材料绝对目录。用 `loginctl` 核当前本机 X11 已激活且未锁屏，`xdpyinfo` 应成功，`XDG_RUNTIME_DIR` 必须是本人 0700 目录。缺会话不尝试代登。
+在 UI 专树根按 [Counter 操作表](counter-iteration.md) 取候选、准备 A/B/restored、原生 `AUTO_BIN` 与 `AUTO_UI_TOOL_BIN`。设 `P` 为已登记的本轮私有材料绝对目录。用 `loginctl` 核当前本机 X11 已激活且未锁屏，`xdpyinfo` 应成功，`XDG_RUNTIME_DIR` 必须是本人 0700 目录。工具在启动前、就绪后、运行中每秒及客户端退出时复核登录状态，遇锁屏即拒绝或终止测试。缺会话不尝试代登。
 
 已安装 Weston 13 时用本机 `weston` 和 `wayland-info`。否则可在 Ubuntu Noble ARM64 上用发行源包的临时副本。以下示例依赖本机已有 X11、Wayland 和 Pixman 运行库。不要改变系统驱动、桌面服务或登录用户权限。
 
@@ -77,4 +77,4 @@ run_counter rq rq-a-01
 
 - `check` 只查前置。运行期默认就绪 15 秒、业务 150 秒，可在 `--` 前分别给 `--ready-timeout`、`--timeout`。退出码 2 为前置或参数，3 为 Weston 失败，4 为客户端或 RQ 失败，5 为清理未完成，124 为超时，130 为 Ctrl+C。先查 stderr 的第一处失败、实际客户端状态、`pending` 和 `residual`。
 - 负控可把独立窗命令中 `--` 后的程序改为 `env -u DISPLAY -u WAYLAND_SOCKET WAYLAND_DISPLAY=ui279-missing-$$ "$AUTO_BIN" ...`，先核新名字未占用。预期无法建窗。另在活动中关闭本轮合成器，必须报失联并回收。之后重新启动，核新 PID、socket、计数 0，再回原登录验 X11。
-- 有未清项时只核本轮登记的目录、进程、UID、监听者和文件身份。遇到别人的锁、同名文件或不明来源项应保留。不要全局清理。默认 GPU 路径、IME、剪贴板、拖放及 COSMIC 不在本次通过范围。
+- RQ 仅对子进程设 `GSETTINGS_BACKEND=memory`，防止工具包在私有运行目录生成 dconf 用户状态。有未清项时只核本轮登记的目录、进程、UID、监听者和文件身份。遇到别人的锁、同名文件或不明来源项应保留。不要全局清理。默认 GPU 路径、IME、剪贴板、拖放及 COSMIC 不在本次验证范围。

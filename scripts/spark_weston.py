@@ -55,6 +55,18 @@ def capture(argv, env, limit, code):
     return result.stdout
 
 
+def check_login(host):
+    session = capture(["loginctl", "show-user", str(os.getuid()), "-p", "Display", "--value"],
+                      host, 2, PREFLIGHT).strip()
+    if not session:
+        raise Failure(PREFLIGHT, "no local login session")
+    properties = capture(["loginctl", "show-session", session, "-p", "Active", "-p", "User",
+                          "-p", "Type", "-p", "Remote", "-p", "LockedHint"], host, 2, PREFLIGHT)
+    required = {f"User={os.getuid()}", "Active=yes", "LockedHint=no", "Type=x11", "Remote=no"}
+    if not required.issubset(properties.splitlines()):
+        raise Failure(PREFLIGHT, "requires an active, unlocked local X11 session")
+
+
 def preflight(host, close_module=None):
     if platform.system() != "Linux" or platform.machine() != "aarch64":
         raise Failure(PREFLIGHT, "requires Linux AArch64")
@@ -66,9 +78,10 @@ def preflight(host, close_module=None):
     st = runtime.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
         raise Failure(PREFLIGHT, "XDG_RUNTIME_DIR must be a private 0700 directory owned by you")
-    for tool in ("weston", "xdpyinfo", "wayland-info"):
+    for tool in ("weston", "xdpyinfo", "wayland-info", "loginctl"):
         if not shutil.which(tool):
             raise Failure(PREFLIGHT, f"missing tool: {tool}")
+    check_login(host)
     capture(["xdpyinfo"], host, 3, PREFLIGHT)
     version = capture(["weston", "--version"], host, 3, PREFLIGHT).strip()
     help_text = capture(["weston", "--help"], host, 3, PREFLIGHT)
@@ -227,14 +240,19 @@ def run(args, host, path, options):
     client = client_env(host, path.name)
     start = time.monotonic()
     interruption = None
+    check_at = start + 1
 
     def interrupt(sig, frame):
         nonlocal interruption
         interruption = sig
 
     def cancelled():
+        nonlocal check_at
         if interruption:
             raise Failure(128 + interruption, "interrupted")
+        if time.monotonic() >= check_at:
+            check_login(host)
+            check_at = time.monotonic() + 1
 
     become_subreaper()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -247,6 +265,7 @@ def run(args, host, path, options):
         compositor = subprocess.Popen(command, env=host, start_new_session=True)
         report("start", socket=path.name, pid=compositor.pid, cwd=os.getcwd())
         ready(compositor, path, client, args.ready_timeout, cancelled)
+        check_login(host)
         report("ready", elapsed=round(time.monotonic() - start, 6), globals=sorted(REQUIRED))
         code = CLIENT
         if args.trace:
@@ -267,6 +286,7 @@ def run(args, host, path, options):
                 if rc != 0 or rq is None or rq.poll() is not None:
                     host_rc = rq.returncode if rq else None
                     report("client-exit", status=rc, rqhost=host_rc)
+                    check_login(host)
                     code = 0 if rc == 0 and not host_rc else CLIENT
                     break
             if rq and rq.poll() not in (None, 0):
