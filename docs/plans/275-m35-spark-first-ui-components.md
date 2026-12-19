@@ -178,3 +178,9 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge,linux-x11 --test pl
 ## 10. 待澄清事项
 
 若特性、宿主或打包仍未交，保留首个真实缺口并交 UI-263/272/271 或 X3，先做不依赖它的验证。平台权限和交互窗口由会话负责人安排，缺窗口保留未验。使用 Windows 或 Aunix 旧路径时记录准确身份，禁止以其通过替代 Spark 入口。
+
+### 2026-12-19 · T-05 待接手
+
+远端已核 `origin/plan-275-dev` = `eda3559ac4ec6426122796f54602c1a2eac90b21`，冻结后重建原件、B、恢复三目录与实测件逐字节一致（0.04s）。`inputs.json` 的独立 SHA-256 为 `d2f3dd6a680c27e731c53d392d3df95a99d5a49a9b61910b1a886952791f4833`。新 Rust 文件格式检查 0.01s，33 处链接、Bash 片段语法、Python AST 与改动行格式检查 0.35s。须从该提交收 Windows UI-275-win-r01 的 §9 回签，保持本候选不变。主检出只记账，未合产品。
+
+Aunix 上次检查仅 COSMIC greeter，无用户 Wayland socket，`wl01A` 于启动前报 `no unlocked user Wayland session`（0.46s），零 Counter 残留。保留本案来宾 `accepted/` 和 Spark 的 `275-r01`。用户正常登录后，从本案 UI 专树设置 `M35_SCOPE="$HOME/autostack/plan-artifacts/plan-275/auto-ui"`、`export P="$M35_SCOPE/275-r01"`，重核 C、来宾身份和解锁会话，用新轮次执行 `bash "$P/wayland" wl02 A B restored`。该临时探针复用套件环境、真实窗口和控件通道；逐轮核截图、焦点、事件来源、退出和收尾后再判 V-06。证据齐全后才交独立 review。
