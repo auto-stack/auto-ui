@@ -56,7 +56,7 @@ Windows 只做交叉构建和适用的 Windows 回归。专用 Aunix x86-64、CO
 
 ## 5. M3.5 · Spark 开发与 Aunix 发行配置
 
-2026-12-17 · 追加设计，原 W2 交付记录保留。[Design 83 §5](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui)与 [S2 路线](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#later)采用两个 Linux 配置。第一份执行合同见 [UI-263](../../plans/263-m35-spark-x11-and-wayland-profiles.md)。
+2026-12-17 · 追加设计，原 W2 交付记录保留。[Design 83 §5](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui)与 [S2 路线](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#later)采用两个 Linux 配置。第一份执行合同见 [UI-263](../../plans/archive/263-m35-spark-x11-and-wayland-profiles.md)。
 
 | 场景 | 构建与运行 | 验收 |
 |---|---|---|
@@ -77,8 +77,8 @@ UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和�
 | 负责人 | 可独立起步 | 交给下一案的条件 |
 |---|---|---|
 | [Lang-1389 · X0](../../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) | Spark 经 [C 开发通道](../../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel)自主上传和回收，Aunix 执行 | 命令行样本已验。正式交付主用 B 由来宾拉取，备用 A 由 Windows 显式 `scp -3` 中转。另核 SDK 回传和结果 |
-| [Lang-1386 · X1](../../../../auto-lang/docs/plans/1386-m35-spark-cross-toolchain.md) | Rust、C、C++ 与混合样本 | 本机目标工具可调用，能拒绝错误架构。交 X2～X4 同一套接口 |
-| [UI-264 · X2](../../plans/264-m35-aunix-sdk-sysroot.md) | 核 Aunix 代际、开发头和运行库 | SDK 可离线重建、验摘要与目标链接。先交校验模块，再向 X4 移交原工具准备脚本 |
+| [Lang-1386 · X1](../../../../auto-lang/docs/plans/archive/1386-m35-spark-cross-toolchain.md) | Rust、C、C++ 与混合样本 | 本机目标工具可调用，能拒绝错误架构。交 X2～X4 同一套接口 |
+| [UI-264 · X2](../../plans/archive/264-m35-aunix-sdk-sysroot.md) | 核 Aunix 代际、开发头和运行库 | SDK 可离线重建、验摘要与目标链接。先交校验模块，再向 X4 移交原工具准备脚本 |
 | [UI-265 · X3](../../plans/265-m35-spark-counter-cross-package.md) | 冻结 Counter 原版、变体与 Windows 基准 | 受检发射器在 ARM64 实跑。用 X1、X2 生成两包，在 Aunix 验独立窗、独立 RQ、错误包和失败保旧 |
 | [UI-266 · X4](../../plans/266-m35-spark-batch-cross-delivery.md) | 核工具与真实 Notes 依赖 | 普通及受检工具、AutoMan core、预制 ui980、Counter 和 Notes 可组合交接。任一必做项缺失保留旧批次 |
 
@@ -94,7 +94,7 @@ UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和�
 
 [主路线](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#batch2) · [设计 83](../../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#ui-native)。两案均由 Spark 主办，采用 UI-263 实际开发特性。远端执行记录中的 `linux-x11` 需在采用提交上核对，不能把开窗记录当成已完成键鼠验收。
 
-### 7.1 [UI-272](../../plans/272-m35-spark-av-window-and-rqhost.md) 受检 AV
+### 7.1 [UI-272](../../plans/archive/272-m35-spark-av-window-and-rqhost.md) 受检 AV
 
 使用同版 AutoMan 和 auto-ui-tool 的受检桌面路径。独立窗口核本地事件，RQ 另核呈现进程、真实连接、输入回送、会话代次和断开清理。AutoMan 的 core 形态不能作为 `auto rqhost` 守护进程。优先使用具备 ui-extra 和 X11 的同版宿主。进程内 provider 和独立呈现宿主可共存，两种身份分别留证。
 

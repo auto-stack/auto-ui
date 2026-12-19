@@ -2,7 +2,7 @@
 
 ## 并行 M3.5（Spark 原生开发）
 
-[UI-263 · X11 开发与 Wayland 发行配置](263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。Spark 已核 T-01、T-02、T-04，T-03 真实点击和 T-05 的 Aunix 纯 Wayland 等仍待验。B06 的原 Aunix 验收不变。
+[UI-263 · X11 开发与 Wayland 发行配置](archive/263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。已归档，Spark X11 与 Aunix Wayland 分别实测，UI-261 的独立路由问题单列。B06 的原 Aunix 验收不变。
 
 ### D 路线 · 普通 UI 默认在 Spark 开发
 
@@ -10,11 +10,11 @@
 
 ### Spark 交叉构建 x86-64 Aunix 候选
 
-[设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross) · [23 案按机器分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#dispatch) · [X0～X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross) · [构建指南](../../../auto-lang/docs/guides/m35-spark-execution.md#cross) · [Spark 自主验证 C](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel) · [正式三机交付](../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)。和 UI-263 同期启动。语言仓 [X0 · 1389](../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) 负责 Aunix 拉取和 Windows 备用中转。
+[设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross) · [23 案按机器分派](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#dispatch) · [X0～X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#cross) · [构建指南](../../../auto-lang/docs/guides/m35-spark-execution.md#cross) · [Spark 自主验证 C](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel) · [正式三机交付](../../../auto-lang/docs/guides/m35-spark-execution.md#transfer)。UI-263 与 X1、X2 已归档。语言仓 [X0 · 1389](../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) 负责 Aunix 拉取和 Windows 备用中转。
 
 | 计划 | 实施范围 | 开始与交接 |
 |---|---|---|
-| [UI-264 · X2](264-m35-aunix-sdk-sysroot.md) | Aunix SDK 版本化和目标库验证 | 与 [Lang-1386 · X1](../../../auto-lang/docs/plans/1386-m35-spark-cross-toolchain.md) 并行，合验链接 |
+| [UI-264 · X2](archive/264-m35-aunix-sdk-sysroot.md) | Aunix SDK 版本化和目标库验证 | 与 [Lang-1386 · X1](../../../auto-lang/docs/plans/archive/1386-m35-spark-cross-toolchain.md) 已完成链接与装载验证，均已归档 |
 | [UI-265 · X3](265-m35-spark-counter-cross-package.md) | Spark 生成 Counter 真包并在 Aunix 验收 | 先备对照，实包接 X1、X2 和可运行的受检发射器 |
 | [UI-266 · X4](266-m35-spark-batch-cross-delivery.md) | AutoUI、AutoMan、ui980 和应用批量制备 | 先核依赖，工具接 X1/X2，整批接 X3 和真实 Notes |
 
@@ -24,8 +24,8 @@
 
 | 计划 | 实施范围 | 接手顺序 |
 |---|---|---|
-| [UI-272 · S2b](272-m35-spark-av-window-and-rqhost.md) | 受检 AV 独立窗与独立 RQHost | 接 UI-263 开发配置和 1383，先交可复用的独立宿主 |
-| [UI-271 · S2c](271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | 可与 UI-272 并行制备，RQ 接宿主。与 UI-265 协调共享文件 |
+| [UI-272 · S2b](archive/272-m35-spark-av-window-and-rqhost.md) | 受检 AV 独立窗与独立 RQHost | 已归档，独立窗口与 RQHost 已实测，交 UI-271 复用 |
+| [UI-271 · S2c](271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | RQ 复用 UI-272 已交付的宿主。与 UI-265 协调共享文件 |
 
 ## 联合 M3（Linux 平台与运行入口）
 

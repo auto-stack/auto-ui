@@ -36,7 +36,7 @@ Auto 源与主题、auto-ui-runtime、auto-ui-tools、Iced、受检 AV、真实 
 
 依据 [D 路线](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#d5)、[主机判定](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#spark-first)、[执行指南](../../../auto-lang/docs/guides/m35-spark-execution.md#d-work)及[UI 规范](../specs/README.md)。规划基面为 auto-ui `8510fee7`、auto-lang `8a3944214c`，开工先核主检出最新计划、实际采用提交及依赖，不能把规划时版本当执行结果。
 
-读 [UI 设计 §8](../design/autoui/m3-linux-runtime-and-delivery.md#spark-first-ui)、[组件和状态](../specs/runtime/component-and-store-instances.md)、[Linux 入口](../specs/runtime/linux-entry-and-packaging-decision.md)和 [目标工程](../../examples/ui/002-counter/src/front/app.at)。[UI-263](263-m35-spark-x11-and-wayland-profiles.md) 已有特性隔离与部分证据，须核所用提交，不能从 master 名称推定已合入。其历史进度中锁屏、输入和 Aunix 待验继续分别记账。[UI-272](272-m35-spark-av-window-and-rqhost.md) 管 AV 窗口与独立宿主，[UI-271](271-m35-spark-a2r-native-package.md) 管 ARM64 生成物和启动器。
+读 [UI 设计 §8](../design/autoui/m3-linux-runtime-and-delivery.md#spark-first-ui)、[组件和状态](../specs/runtime/component-and-store-instances.md)、[Linux 入口](../specs/runtime/linux-entry-and-packaging-decision.md)和 [目标工程](../../examples/ui/002-counter/src/front/app.at)。[UI-263](archive/263-m35-spark-x11-and-wayland-profiles.md) 已归档，复用已核的特性隔离、X11 交互与 Aunix Wayland 配置。[UI-272](archive/272-m35-spark-av-window-and-rqhost.md) 已交付 AV 窗口与独立宿主，[UI-271](271-m35-spark-a2r-native-package.md) 管 ARM64 生成物和启动器。
 
 现有 App 用内联 +、-、Reset 改 count，ArrowUp/ArrowDown/Home 走绑定，UseAuto、UseSolarized、ToggleMode 改主题及模式。用这两条真实消息路径做交叉验收。Rust ui_counter、浏览器预览、仅解析或截图不证明受检应用业务执行。
 

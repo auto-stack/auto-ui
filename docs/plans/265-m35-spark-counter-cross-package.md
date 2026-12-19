@@ -34,7 +34,7 @@ Python 3、Rust、auto-ui-tools、受检 A2R、Zig、Cargo JSON、COSMIC/Wayland
 
 ## 4. 需求分析与背景调查
 
-依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#cross)、[X3 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#x3)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross)和[UI-251 包规范](../specs/runtime/linux-a2r-app-package.md)、[OS-099 入口](../../../auto-os/docs/specs/release/linux-app-launch.md)、[X1](../../../auto-lang/docs/plans/1386-m35-spark-cross-toolchain.md)与[X2](264-m35-aunix-sdk-sysroot.md)。规划基面 auto-ui `58e9dc58` 和 auto-lang `a335a06856`，采用时重新核对。
+依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#cross)、[X3 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#x3)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross)和[UI-251 包规范](../specs/runtime/linux-a2r-app-package.md)、[OS-099 入口](../../../auto-os/docs/specs/release/linux-app-launch.md)、[X1](../../../auto-lang/docs/plans/archive/1386-m35-spark-cross-toolchain.md)与[X2](archive/264-m35-aunix-sdk-sysroot.md)。规划基面 auto-ui `58e9dc58` 和 auto-lang `a335a06856`，采用时重新核对。
 
 从 `crates/auto-ui-tools/src/a2r_linux_pkg.rs` 查规范源清单、受检编译、Rust 工程、路径改写、验包和提交。旧脚本 `run_host_tool` 只因 debug 文件存在就可能直接调用，`cargo_build_linux_bin` 目前用 offline。UI-251 的合成 ELF 测试验证规则，旧实包摘要仅作历史证据。需另验新 ELF、实际启动和行为。
 

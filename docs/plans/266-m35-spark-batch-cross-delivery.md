@@ -34,7 +34,7 @@ Python 3、Cargo JSON、Zig、受检 AV/A2R、预制 provider、AutoMan core、A
 
 ## 4. 需求分析与背景调查
 
-依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#cross)、[X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#x4)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross)和[UI-250](../specs/runtime/linux-av-session.md)、[UI-251](../specs/runtime/linux-a2r-app-package.md)、[首发清单 C03](../../../auto-os/docs/specs/release/m3-release-app-scope.md)、[X2](264-m35-aunix-sdk-sysroot.md)与[X3](265-m35-spark-counter-cross-package.md)。规划基面 auto-ui `58e9dc58` 和 auto-lang `a335a06856`，采用时重新核对。
+依据 [v0.6 总路线](../../../auto-lang/docs/roadmap-v0.6.md#v06-m35)、[Design 83](../../../auto-lang/docs/design/83-spark-native-linux-and-arm64.md#cross)、[X4 排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#x4)、[UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-cross)和[UI-250](../specs/runtime/linux-av-session.md)、[UI-251](../specs/runtime/linux-a2r-app-package.md)、[首发清单 C03](../../../auto-os/docs/specs/release/m3-release-app-scope.md)、[X2](archive/264-m35-aunix-sdk-sysroot.md)与[X3](265-m35-spark-counter-cross-package.md)。规划基面 auto-ui `58e9dc58` 和 auto-lang `a335a06856`，采用时重新核对。
 
 读 `scripts/prepare_autoui_linux.py` 的 `cross_env`、`cargo_build_bin`、工具选择、ui980 预制、输出清理和清单写入。原脚本给 AutoMan 使用 offline，旧 bundle 存在时会先删除。`scripts/aunix_wayland_suite.py` 只覆盖相应工具与产品样本。核实际 fixture 与模式匹配。对照 Notes 的 pac.at、服务、锁、OS gitlink 和使用中的安装入口。
 
