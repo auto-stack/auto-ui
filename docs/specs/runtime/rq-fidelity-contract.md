@@ -161,3 +161,8 @@ PLAN-062（r4）追加 `resource/release/1`（跨进程资源释放，`ResourceR
 2. **SD-02（Windows 交叉交付链与 Aunix 本地运行边界）**：
    - Linux 目标二进制（`auto-ui-tool` 与 `auto`）统一在 Windows 上通过 Rust + Zig（`x86_64-linux-gnu.<glibc>`，当前钉定 `2.42`）交叉构建，严禁在 WSL 或 Aunix 上现场编译（no lazy build）。
    - `scripts/prepare_autoui_linux.py` 产出带所有文件 SHA-256、`Cargo.lock` 摘要、源码修订与工具版本的 `manifest.json`；Aunix 入口（`scripts/aunix_wayland_suite.py`）在创建结果目录或执行前先逐文件核对清单摘要，缺工具、错架构、过期包或摘要不符均具名失败。
+
+## 12. OpenSSL SDK 链接与装载核验（PLAN-264 SD-02，2026-12-19）
+
+- 交叉链接 OpenSSL 的 Linux 目标必须经 `scripts/aunix_sdk.py` 验证独立 `--sdk-sha256` 与目标代际，`probe` 阶段通过 `-MD -MF` 依赖文件与 `ld.lld` `-v` 链接追踪双门禁拒绝宿主 `/usr/include` 或 `aarch64-linux-gnu` 污染，并确认 `compile_ver` 与 `runtime_ver` 在 Aunix 默认 `nix-ld` 装载环境下均匹配（实测 OpenSSL 3.6.5：`0x30600050`）。
+- 目标代际变更时必须重新导入并重验来源，禁止静默沿用旧收据或临时覆盖开发机 `LD_LIBRARY_PATH`。

@@ -115,3 +115,11 @@
 | **B04** | `auto-ui` + `auto-os` | Unix RQHost（`auto rqhost` + `linux_ipc.rs` + `transport.rs` + `shm.rs`）在 Aunix COSMIC/Wayland 实测绘制、输入、多实例、断连与死段清理 | `auto-ui/crates/auto-ui-runtime/src/ui/desktop_protocol/{rqhost,linux_ipc,transport,shm,client_entry}.rs` |
 | **B05** | `auto-os` + `auto-man` | Linux 包清单消费与启动器（按 `app_id` 解析只读包、`.desktop`、XDG 数据/运行目录、环境变量与宿主）、消除 Windows `.exe`/窗口探针假设 | `auto-man/crates/auto/src/cmd_run.rs`、`auto-man/crates/auto/src/tool_ui_ops.rs`；`auto-os/host/desktop/src/ace_host.rs`（若涉及宿主清单） |
 | **B07** | `auto-man` + `auto-ui` + `auto-os` | 公开入口四格联调（AV / A2R × 独立窗 / 独立 RQHost），验证路由、错误与 Windows 原入口零回归 | 仅联调与集成测试，不各自重写 B02～B05 接口定义 |
+
+---
+
+## 9. 版本化离线 Aunix OpenSSL SDK（PLAN-264 SD-01，2026-12-19）
+
+- `scripts/aunix_sdk.py` 提供 `import` / `verify` / `probe` / `target_env` 离线目标依赖入口，将 Aunix 同一 Nix 代际与同一 derivation 的 `dev_output`（`include/openssl/`）和 `lib_output`（`libssl.so.3`、`libcrypto.so.3` 与无版本 `.so` 副本）导入为无符号链接、路径相对化且可搬迁的 sysroot 目录。
+- `source.json` 强制校验 `dev_output` 与 `lib_output` 同属同一 `derivation_id`（拒绝同版本不同 derivation 混装）；`sysroot-manifest.json` 不含自哈希，消费前必须以独立预期 `--sdk-sha256` 校验目录集合、正文摘要、链接名副本、ELF64 `x86_64` 与 `DT_SONAME`。
+- `scripts/prepare_autoui_linux.py::ensure_openssl_sysroot` 增加 `--offline-sdk` 与 `--sdk-sha256` 离线兼容模式：零 SSH、拒绝缺少 `schema_version == 1` 的旧 `plan-153` 元数据；保留原 Windows 受控取件路径兼容。

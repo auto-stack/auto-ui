@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-264
-status: executing
+status: archived
 feature_name: M3.5 X2 · Aunix SDK、目标库与 sysroot 版本化
 author: [Codex]
 created_at: 2026-12-18
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 5
+current_step: 7
 total_steps: 7
 ---
 
@@ -125,8 +125,8 @@ run_m35 probe python3 -B scripts/aunix_sdk.py probe --sysroot "$P/sdk" --sdk-sha
 - [x] T-03 · work · 接 T-02。加入独立摘要、文件集合、路径与 ELF 拒绝测试，接原 SDK 取用，核 V-03、V-04 和 AC-02，交共享脚本的冻结提交与写入权。若复审退回先协调写入者。
 - [x] T-04 · work · 接 T-03 和 X1 工具。实现 probe，核真实头路径、链接映射和污染反控，完成 V-05。
 - [x] T-05 · work · 接 T-04。Aunix 装载，跑 V-06 和实际消费者读取，核 AC-03，记录换代更新与恢复方法。
-- [ ] T-06 · review · 接 T-01～T-05。独立复核 AC-01、AC-02、AC-03、AC-04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
-- [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
+- [x] T-06 · review · 接 T-01～T-05。独立复核 AC-01、AC-02、AC-03、AC-04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
+- [x] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
 
 ## 9. 复审记录
 
@@ -169,6 +169,16 @@ run_m35 probe python3 -B scripts/aunix_sdk.py probe --sysroot "$P/sdk" --sdk-sha
   - `rsync` → `sha256sum -c` → `mv -T incoming accepted` → `timeout 30 ./accepted/probe`：`rc=0`，stderr 为空，stdout = **`compile_ver=0x30600050 runtime_ver=0x30600050 ctx=1`**。
   - `LD_DEBUG=libs`（因 NixOS `nix-ld` 由 `NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib` 解析，普通 `ldd` 不读该变量）确认运行期实际装载 `/run/current-system/sw/share/nix-ld/lib/libssl.so.3` 与 `libcrypto.so.3`，二者 `readlink -f` 均指向 `/nix/store/kysvfcf8d8v26rr32xfqji8ri2lczlqk-openssl-3.6.5/lib/`。
 - **材料留存**：保留 `264-r02/sdk` 与 `264-r02/link` 供 `T-06` 复审及下游 X3/X4（`UI-265`、`UI-266`）消费。
+
+2026-12-19 · stage: review & merge (T-06 / T-07 **PASS**, archived) · merged SHA: `2e78d054d6ce4daf42bbaab02346ee377e628f09` (`--no-ff` from `plan-264-dev@0a133619d0db7d1d3dc8490969c70f69618ba7d1`):
+- **T-06 独立复审（AC-01～AC-04）**：
+  - `git diff --stat $(git merge-base master plan-264-dev)..plan-264-dev` 仅含 `scripts/aunix_sdk.py`、`scripts/prepare_autoui_linux.py`、`scripts/test_aunix_sdk.py`（`1352` 新增 / `2` 删除）；`.wt/ui-264` 0 symlink，4 个兄弟仓 worktree 均为 clean。
+  - `test_aunix_sdk.py`：**14/14 PASS**（`0.049s`）；`prepare_autoui_linux.py --help` 确认 `--sysroot`、`--sdk-sha256`、`--offline-sdk`。
+- **T-07 冻结重放、规范沉淀与清理（AC-05）**：
+  - 合入后 `auto-ui` `master@2e78d054` 复跑 `test_aunix_sdk.py`：**14/14 PASS**（`0.050s`）。
+  - 使用已合入的 `auto-lang` `master` `scripts/aunix_cross.py` 在临时目录 `/tmp/verify-264-frozen` 完成全新 `configure` → `aunix_sdk.py import` → `verify` → `probe` 冻结重放：**PASS**（`fingerprint=a605934d470ff7bd857a610c0b740f395f6de2e5f99a6e43b0cab7587f53c6c8`，`manifest_sha256=74e009a9c3706063eb2a8019dc790bff1d19ee3b550b00eff5aad092d81b832a`，`146` files，`probe_sha256=7d1fee2172b84fface287f08d45030771b171259d25ec8e93ecbfd868d878584`，`NEEDED=['libssl.so.3', 'libcrypto.so.3', 'libc.so.6', 'ld-linux-x86-64.so.2']`，`max_glibc=2.36`，显式 `-l:<sdk>/lib/lib{ssl,crypto}.so`）；`/tmp/verify-264-frozen` 已随退出销毁。
+  - 规范沉淀：`SD-01` → [linux-entry-and-packaging-decision.md](../../specs/runtime/linux-entry-and-packaging-decision.md)；`SD-02` → [rq-fidelity-contract.md](../../specs/runtime/rq-fidelity-contract.md)。
+  - 清理记录：已移除 `/home/zpm/github/.wt/ui-264/`（主工作树 + 4 个 clean detached 兄弟仓，0 symlink）、删除分支 `plan-264-dev`、清理 Spark `/home/zpm/github/plan-artifacts/plan-264/` 与 Aunix `~/plan-artifacts/plan-264/`。`prepare_autoui_linux.py` SDK 取用接口写入权已释放给 `UI-266`。
 
 ## 10. 待澄清事项
 
