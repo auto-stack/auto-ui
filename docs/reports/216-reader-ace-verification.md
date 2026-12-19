@@ -236,3 +236,36 @@ cargo test --offline --locked -j 1 -p auto-ui-tools --lib --features ace-vue --t
 保留首轮 9.288 s 等 iframe 超时及 7.793 s 通过。沿用首轮 `plan216_reader_browser.py pdf` 的 frozen-reader、joint3 后端、ui-combined3 和双摘要，输出目录逐次隔离。原入口两次进程用时 7.649、6.345 s，四路由、导入、打开与关闭、偏好重载均通过。
 
 另复制冻结的 Reader 测试入口观察导航、按钮状态和请求。首次 `pdf-trace.log` 首页 goto 已超时，进程 20.988 s，尚未到达详情页。`pdf-trace2.log` 复跑 9.778 s 通过。相对观察起点，目录 1.380 s 返回 200，继续按钮 1.766 s 已启用，点击 1.805 s 返回，catalog 请求 1.819 s 返回 200，章节导航 4.070 s，PDF open 4.117 s 返回 200，iframe 4.149 s 导航，close 5.068 s 返回 200。该次目录正常且按钮可用，但点击至 iframe 已用 2.344 s，未能确定首轮 3500 ms 等待超时的唯一原因。未延长等待或改动产品入口。
+
+## 2026-12-20 二审退回后的浏览器及 SD-02 复验
+
+[二审回执](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 固定于 `781ed0733`。原 headless shell 首轮 r95base 94.312 s、control 33.626 s 的失败和原样重测均保留。该次改动只涉及浏览器测试及 SD-02。对照 `independent-cbde2e8d1/forwardonly` 的实物，纯转发报 `source.use-web.signature` 并指向 desktop-only 的 `greet.vm.at`，直接导入和作为本地单元加载的混合端口可报 `ace.web-port`。未改编译器和既有输入。
+
+沿用上节 C 盘工件根，新日志在 `round3/`。使用离线完整 Chromium 1248，Playwright 以 headless 方式启动，无持久化用户目录。脚本核验安装目录和运行版本 `156.0.8078.4`，Windows 还核对可执行文件 SHA256 `7f08161bbeb2853ffe1780a9ded4985087f52efb9725d7d8207aabdd42f7cfb9`。传入旧 headless shell 在启动前拒绝，0.748 s。按二审六个预制静态目录逐一运行，以下为单例命令。未传 `--chrome` 时仍选用 Playwright 安装的完整 Chromium 并作相同校验。
+
+```powershell
+$env:DEBUG = 'pw:browser'
+$chrome = "$env:LOCALAPPDATA/ms-playwright/chromium-1248/chrome-win64/chrome.exe"
+python -B -u crates/auto-ui-tools/tests/plan216_web_port_browser.py $static --chrome $chrome
+```
+
+`r95base`、`r95edited`、`r95restore` 取 `D:/autostack/plan-artifacts/plan-216/t2/<name>-static`，后两者加 `--prefix checked`。control、asi、explicit 取 C 盘工件根下 `round2/<name>-static`。本次脚本与 SD-02 为 `1c70fcf2c3fa1951e584eee29970be3f41c15524`。
+
+完整浏览器会请求页面中声明但六个目录均缺少的 `/favicon.ico`。起初 r95base 失败两次，6.456、2.442 s。`http-r95base.log` 确认仅该请求返回 404。独立静态服务现只在这个文件缺失时返回 204，保留原有图标和其他所有请求的真实结果。端口只绑定回环地址，服务以同一进程的线程运行，关闭时等待请求线程和服务线程退出。控制台和页面错误仍拒绝，并增加 HTTP 错误、主页 200、完整单词及返回后完整值校验。页面等待仍为 3000 ms，脚本总计超过十秒失败。测试不改动任何预制文件。
+
+| 预制输入 | 串行进程秒 | 其中 browser.close 秒 | 无路径参数再验进程秒 |
+| --- | ---: | ---: | ---: |
+| r95base | 2.646 | 1.164 | 6.372 |
+| control | 2.100 | 0.547 | 1.997 |
+| asi | 1.786 | 0.376 | — |
+| explicit | 1.557 | 0.164 | — |
+| r95edited | 1.446 | 0.093 | — |
+| r95restore | 1.420 | 0.151 | — |
+
+`times.txt` 记录从启动 Python 到进程退出的耗时。以上八次均在 `serial-*.log` 或 `default-*.log` 读到 web start、ts 1、ts ts 1 或对应 checked 值。两个注册表初始各有相同的两个符号，离开后均为空，返回后按原符号重绑并重新调用，errors 为空。Playwright 日志均有正常关闭、exitCode=0、signal=null、临时目录清理完成，无强杀。脚本在浏览器关闭后还计入驱动停止和 HTTP 服务退出。
+
+补充失败与限制如下，均保留原日志。
+
+- 无页面的独立上下文 `empty.log` 进程 9.685 s，关闭浏览器 7.612 s，其中约 1.027 s 用于临时目录清理。早期服务改动后的 `ports-r95base.log` 断言通过但进程 12.599 s，脚本 11.040 s，浏览器关闭 4.241 s，按原时限判失败。
+- 另取 control 的隔离副本，故意不复制样式或字体。准备分别 0.091、0.206 s。缺少样式时 `no-css.log` 记录 index.css 404，未读到 start，进程 4.138 s 后返回非零。缺字体的探查 `no-font.log` 在请求字体前首页导航已超时，HTTP 服务在上下文关闭后才记录首次 GET 并遇到 10053。进程 22.313 s，其中正常关闭 17.517 s。此次超时不能作为字体反例通过的证据。
+- 六个正式样本及两个默认入口已完整复验。切换到同版完整浏览器也不能保证每次调度和退出都在十秒内，尚无证据能确定 Windows 偶发等待的唯一原因。保留二审判定，R4 交独立复核，未修改计划、主检出或合入状态。
