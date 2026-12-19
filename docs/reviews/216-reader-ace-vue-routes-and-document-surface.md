@@ -8,13 +8,17 @@ reviewer: Codex /root/independent216
 date: 2026-12-20
 branch: codex/reader-216
 base: 0a006fd3aafa5a9fd8e1b5f782a1e4a84691d2a8
-reviewed_commit: 747de6a9ea925ad16ec8911d86f68d32abf76db1
+reviewed_commit: cbde2e8d1220c383752d5a676ce20facb6679374
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/ace-package-widgets.md, docs/specs/ui/autodown-reading.md]
 new_spec_components: []
 touched_goals: []
 ---
 
 # PLAN-216 r1 独立复核
+
+**当前为第二轮退回。** 详见末节第二轮复核。以下保留首轮结论与原始输入。
+
+## 2026-12-20 首轮复核 · needs_fix
 
 **退回 T-02，暂缓合入。** AC-01 的目标选择与导出检查存在三个可复现反例。AC-02 通过，AC-03 的产品路径已有成功复演，首次 PDF 超时仍需查明。AC-04 未通过，AC-05 留给合入负责人。保留 T-00、01，共 2/5。
 
@@ -89,3 +93,41 @@ foreach ($probe in 'control','vm','default','asi','missing') {
 - [SD-01](../specs/runtime/ace-route-page-loading.md) 的 Store 可达性与错误隔离同 `generate_route_file` 及 V2 相符。计划 §6 指定的 124 为 tools 测试，3/3。另一个 runtime 的 `plan124_routes::routed_blog_contract_uses_the_checked_app_backend` 不单独阻塞本计划。查阅两份旧、新运行日志和隔离投影，均在 574 行无 articles。夹具对 future 取 len、读字段，投影已具名报错。该夹具无 Web 端口；实施报告中的 .wait 对照只用于定位。这里保留失败，未复跑、未修改断言，也未声称全仓通过。980、105 等非目标套件同样未跑。
 - [SD-02](../specs/runtime/ace-package-widgets.md) 的生命周期、滚动、服务约束有实证，Web 目标与检查仍受 R1～R3 阻塞。当前差异还包含 AV 验证接口、复用缓存和[AutoDown 选区合同](../specs/ui/autodown-reading.md)。后者在原计划头未列出，三份真实路径已列在本复核头。交付前由计划持有者同步规范清单，核定额外桌面验证和 Reader-014 选区范围。无 specs.json、设计或路线状态写入。
 - master 为 `a377e32fe4adcb491f3c9e59899ca6c1a803907a`，双方独有 233 / 28 提交。共同触及 ace_node_desktop.rs、ui/mod.rs、bin/auto_ui_tool.rs 及 tool_ops.rs。合入前需复核合成树、重建并验证实际消费工具，按 Reader 012 再验。Reader 的 Notes、双端 PDF 业务与 EPUB 服务记录回收策略由 Reader 负责。当前无合入、发布或归档授权结论。
+
+## 2026-12-20 第二轮复核 · needs_fix
+
+复核人仍为独立上下文 Codex /root/independent216，分支、路径、合并基线、r1 合同指纹与依赖版本同首轮。主检出计划 SHA-256 未变。首轮退回对象为 `747de6a9ea925ad16ec8911d86f68d32abf76db1`，文档提交为 `c77758875eb1f93f1f23c78ae0e0008747bf0771`。本轮冻结干净提交 `cbde2e8d1220c383752d5a676ce20facb6679374`。对照修复 `67f80edea8a78a070f69c7d297501505a61424dd`、永久用例与 SD-02 `15d7cd547650ea5a89cd9f5df7ae66ca6b85798e` 以及[实施报告末节](../reports/216-reader-ace-verification.md)。
+
+**R1～R3 的原始反例及 R5 已通过。R4 仍阻塞 AC-04。** AC-01 的目标选择、导出检查与实际动态值已复演，AC-02 保留通过，AC-03 复核限首轮冻结产品。新增浏览器脚本在两个输入中超过每例 10 秒。T-02 仍需修复测试，T-03 尚未签收，T-04、AC-05 暂缓。保留 2/5，未改共享计划。master 仍为 a377e32fe，双方独有 233 / 32 提交。
+
+### 本轮精确复演
+
+`$storage` 为 `C:/Users/zhaop/.codex/worktrees/reader-216/plan-216-artifacts`。本轮日志在其 `independent-cbde2e8d1`，实施工件在 `round2`。工具 `tool-67f80edea.exe` 的 SHA-256 为 `443431c972e0cb292cf3d4873afe5a198c6a5aace77ba40e1414dc4852e56c5f`，本轮 test 二进制 `target/debug/deps/plan216_ace_vue_ports-566ef000e5b1c1fb.exe` 为 `09119e062279fcad20486e7bec9d9e5f8201b0c0cc5e305cc5bf2916b883badd`。使用已准备 dev/test 工件，无宿主编译、统一回归或排队。以下均为秒，含各自清理和退出，未单列的清理没有独立计时。
+
+- 将首轮最小命令的工具指向本次工具。control、vm、default、asi、missing 分别 0.5522400、0.3882990、0.4089080、0.4977651、0.4379054。显式 VM 被 ace.web-port 拒绝，默认导出和缺失导出正确报 source.use-web.signature。无分号和正常对照都产生正确的具名导入。兄弟页全部保留。两份正常 first.vue 的摘要均与实施者预制输入匹配。
+- 逐项执行测试后 7/7 通过，未排除。发现 0.0120552，模块 7.9761035。按首轮命令执行共享 Store 0.7696282、受检端口 1.1141825、独立消息 0.7198945、孤立 Store 0.1254236、文本 HTTP 0.6595450。新增 `checked_web_ports_refuse_desktop_adapters_on_direct_and_forwarded_imports` 2.1892806，`checked_web_ports_require_named_exports_and_accept_semicolon_free_modules` 2.2775384。核了混合大小写、仅桌面、显式 Web、默认与具名共存、伪导出、单页诊断、使用中的 ext 副本、增量对拍与撤销。未据此主张清理未被引用的历史 ext 文件。
+- R5 用首轮 frozen-reader、joint3 与 ui-combined3 原双摘要运行 `plan216_reader_browser.py`。3/3 通过，合计 21.8670866。pdf 9.1677064，真实导入、详情、正文、关闭和设置恢复。pdf-reopen 6.8183800，两个画布及会话分别关闭。epub 5.8761849，两次原文和返回，独立会话的记录仍可查。退出时代理有 10054 断连。实施方观测中目录成功、按钮可用、点击到 iframe 2.344 s。本次未复现首轮停在详情页的问题，未延长等待，不能推断首轮超时的唯一原因。
+- 原 124、1072、拓扑、AV、TXT/MD、文档和选区沿用首轮及实施报告的对应范围，本轮未重跑。旧博客归因不变。Reader 本轮工作树已到 `b8433f65` 且部分前端字节有变化。此处只复核首轮固定输入，新 Reader 和 AutoUI 合入树的消费仍需另验。
+
+### R4 仍需处理
+
+`DEBUG=pw:browser`，用 `python -B -u crates/auto-ui-tools/tests/plan216_web_port_browser.py <static>`。旧 r95 三个样本在首轮 $work/t2 下，新 control、asi、explicit 在 $storage/round2 下，目录均以 -static 结尾。r95edited 和 r95restore 加 `--prefix checked`。无构建、无脚本注入。验证本地、异步、同步值，离页清空两个表，返回重绑并调用。六个进程总计 132.6598685，四过两失败，重做失败项共 2.1589462。
+
+| 输入 | 含退出首测秒 | 浏览器关闭秒 | 原样重测 |
+| --- | ---: | ---: | --- |
+| r95base | 94.3124933 失败 | 90.180070 | 1.0937417 通过，关闭 0.046955 |
+| control | 33.6258860 失败 | 29.703760 | 1.0343930 通过，关闭 0.046757 |
+| asi | 1.3871265 通过 | 0.041301 | 未重跑 |
+| explicit | 1.2313290 通过 | 0.085181 | 未重跑 |
+| r95edited | 1.0364051 通过 | 0.051022 | 未重跑 |
+| r95restore | 0.9985043 通过 | 0.063649 | 未重跑 |
+
+两个首测均在首页 `Page.goto` 等待 DOMContentLoaded 超过 3000 ms，尚未读到业务值。断言阶段 3.229762、3.145227，关闭上下文 0.006837、0.041993，耗时主要在 Chromium headless shell 1248 的 browser.close()。r95base 进入关闭 30 s 后 Playwright 请求强制结束，约 60 s 后才退出。同期有其他工作树的 ace-abi 构建等任务，不能据此认定因果。两次复跑均在正常清理后通过，保留首次失败。按 auto-plan-review 引用的 test-discipline，新增脚本的超时需要修复，单纯重跑未改变浏览器启动或退出路径。
+
+建议实施者显式选择已安装的独立离线浏览器，例如同版本 `chromium-1248/chrome-win64/chrome.exe`，核验身份、使用独立上下文并完整回收。保留断言、时限和清理计时，复核这两个输入与编辑恢复对照。禁止用强杀后不计清理或放宽时限换取通过。
+
+### SD-02 勘误
+
+当前实现对两种转发都正确拒绝，但诊断有差异。首轮样本将 greet 单独从 greet.at 引入，stamp、mark 改从 `src/front/ports/other.at` 引入。新建 other.web.at，仅含 `use.web stamp, mark from "src/front/ports/greet.vm.at"`。本次 0.5326766 s 得到 source.use-web.signature 且明确写出 desktop-only .vm.at，兄弟页正常。将转发目标改回 src/front/stamp.ts，0.4546082 s 生成两页。纯转发经过 `resolve_name` 的 Unresolved，混合本地与转发端口再次作为单元处理时才会给 ace.web-port。本差异不构成 VM 误入 Web。请把 SD-02 的 “Direct and forwarded imports ... before adapter selection.” 精确改为以下文字，或者统一实现并复核两条路径。
+
+> The Web resolver rejects direct and forwarded references to desktop-only .vm.at files, including mixed-case spellings. Direct imports report ace.web-port. A forwarding-only port reports source.use-web.signature with the rejected path and reason. A port also loaded as a local unit can report ace.web-port.
