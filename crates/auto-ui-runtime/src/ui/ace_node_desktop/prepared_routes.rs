@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 const MANIFEST: &str = "av-routes-v1.json";
+type Admission = std::thread::JoinHandle<Result<cache::RestoredBridge, String>>;
 
 #[derive(Serialize, Deserialize)]
 struct PreparedEntry {
@@ -32,6 +33,7 @@ struct Manifest {
 pub(in crate::ui) struct PreparedEntries {
     dir: PathBuf,
     pages: BTreeMap<String, PreparedEntry>,
+    admissions: Mutex<BTreeMap<String, Admission>>,
 }
 
 impl PreparedEntry {
@@ -52,11 +54,31 @@ impl PreparedEntry {
         })
     }
 
-    fn load(&self, dir: &Path, entry: &str, instances: usize) -> Result<NodeDesktopBridge, String> {
+    fn load(
+        &self,
+        dir: &Path,
+        entry: &str,
+        instances: usize,
+        pending: Option<Admission>,
+    ) -> Result<NodeDesktopBridge, String> {
         if self.entry != entry {
             return Err(format!("ace.prepared: entry mismatch for {entry}"));
         }
-        let restored = cache::restore_eager_by_key(dir, &self.key, entry)?;
+        let restored = if let Some(job) = pending {
+            let started = std::time::Instant::now();
+            let result = job
+                .join()
+                .map_err(|_| format!("ace.prepared: admission failed for {entry}"))??;
+            if std::env::var_os("AUTO_AV_CACHE_DIAG").is_some() {
+                eprintln!(
+                    "[ace-prepared] entry={entry} wait_ms={}",
+                    started.elapsed().as_millis()
+                );
+            }
+            result
+        } else {
+            cache::restore_eager_by_key(dir, &self.key, entry)?
+        };
         let (engine, node) =
             PackageStateEngine::from_restored(entry, LegacyWidgetAlias::Accept, restored);
         let mut bridge =
@@ -67,16 +89,53 @@ impl PreparedEntry {
 }
 
 impl PreparedEntries {
+    // Only decode and verify the immutable programs. Construct and mount
+    // the actual instances on the UI thread when their routes activate.
+    fn begin(&mut self, path: &str) -> Result<(), String> {
+        let page = self
+            .pages
+            .get(path)
+            .ok_or_else(|| format!("ace.prepared: route {path:?} is not in the manifest"))?;
+        let dir = self.dir.clone();
+        let entry = page.entry.clone();
+        let key = page.key.clone();
+        let job = std::thread::Builder::new()
+            .name("ace-verify-page".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || cache::restore_eager_by_key(&dir, &key, &entry))
+            .map_err(|e| e.to_string())?;
+        self.admissions
+            .get_mut()
+            .unwrap()
+            .insert(path.to_owned(), job);
+        Ok(())
+    }
+
     pub(in crate::ui) fn restore_page(
         &self,
         path: &str,
         entry: &str,
         instances: usize,
     ) -> Result<NodeDesktopBridge, String> {
+        let pending = self
+            .admissions
+            .lock()
+            .map_err(|_| "ace.prepared: admission lock")?
+            .remove(path);
         self.pages
             .get(path)
             .ok_or_else(|| format!("ace.prepared: route {path:?} is not in the manifest"))?
-            .load(&self.dir, entry, instances)
+            .load(&self.dir, entry, instances, pending)
+    }
+}
+
+impl Drop for PreparedEntries {
+    fn drop(&mut self) {
+        if let Ok(jobs) = self.admissions.get_mut() {
+            for (_, job) in std::mem::take(jobs) {
+                let _ = job.join();
+            }
+        }
     }
 }
 
@@ -183,6 +242,13 @@ pub fn prepare_av_routes(entry: &Path, routes: &[String]) -> Result<String, Stri
     })
 }
 
+fn checked_manifest(bytes: &[u8], expected: &str) -> Result<Manifest, String> {
+    if !cache::sha256_hex(bytes).eq_ignore_ascii_case(expected) {
+        return Err("ace.prepared: route manifest digest mismatch".into());
+    }
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+
 pub(super) fn restore(
     app: &Path,
     instances: usize,
@@ -201,10 +267,7 @@ pub(super) fn restore(
     let expected = std::env::var("AUTO_UI_AV_ROUTES_SHA256").map_err(|e| e.to_string())?;
     let bytes =
         std::fs::read(dir.join(MANIFEST)).map_err(|e| format!("ace.prepared: manifest: {e}"))?;
-    if !cache::sha256_hex(&bytes).eq_ignore_ascii_case(&expected) {
-        return Err("ace.prepared: route manifest digest mismatch".into());
-    }
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let manifest = checked_manifest(&bytes, &expected)?;
     if manifest.application != cache::compute_app_fast_key(app, rewrite)
         || manifest.modules != modules(front, back)?
     {
@@ -223,13 +286,48 @@ pub(super) fn restore(
             started.elapsed().as_millis()
         );
     }
-    let mut bridge = manifest.shell.load(&dir, "app::app", instances)?;
-    let mut desktop = DesktopRoutes::new(manifest.table, Vec::new(), manifest.paths);
-    desktop.prepared = Some(PreparedEntries {
-        dir,
+    let mut prepared = PreparedEntries {
+        dir: dir.clone(),
         pages: manifest.pages,
-    });
+        admissions: Default::default(),
+    };
+    if let Ok(path) = std::env::var("AUTO_UI_AV_PREFETCH") {
+        if path != "/" {
+            prepared.begin(&path)?;
+        }
+    }
+    prepared.begin("/")?;
+    let mut bridge = manifest.shell.load(&dir, "app::app", instances, None)?;
+    let mut desktop = DesktopRoutes::new(manifest.table, Vec::new(), manifest.paths);
+    desktop.prepared = Some(prepared);
     bridge.routes = Some(Box::new(desktop));
     NodeDesktopBridge::attach_app_backend(&mut bridge, manifest.backend)?;
     Ok(bridge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_routes_reject_substitution_before_opening_the_store() {
+        let bytes = b"{}";
+        let error = checked_manifest(bytes, &cache::sha256_hex(b"[]"))
+            .err()
+            .unwrap();
+        assert!(error.contains("digest mismatch"));
+        let entry = PreparedEntry {
+            entry: "app::other".into(),
+            key: String::new(),
+            handlers: Default::default(),
+        };
+        let prepared = PreparedEntries {
+            dir: PathBuf::new(),
+            pages: BTreeMap::from([("/objects/1".to_owned(), entry)]),
+            admissions: Default::default(),
+        };
+        let reason = |path| prepared.restore_page(path, "app::detail", 1).err().unwrap();
+        assert!(reason("/objects/1").contains("entry mismatch"));
+        assert!(reason("/objects/2").contains("not in the manifest"));
+    }
 }
