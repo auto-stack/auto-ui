@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 5
+current_step: 6
 total_steps: 7
 ---
 
@@ -170,7 +170,7 @@ test -s "$P/wayland/report.json"
 - [x] T-02 · work · 接 T-01，必要时隔离开发与发行配置，保留 UI-261 工作，核误用控制（V-01、05，AC-01、03）。
 - [x] T-03 · work · 接 T-02 和独占桌面。在 Spark 用原 Rust 示例核协议、实际输入、双实例、退出与重开（V-02，AC-02）。
 - [x] T-04 · work · 接 T-03。仅在本案子进程撤掉显示端点，核明确失败、资源回收和恢复（V-03，AC-02）。
-- [ ] T-05 · work · T-02 后即可准备 Aunix 候选和错件，接 T-04 完成汇总。按 §5.4 复用 153，补真实误接受和错架构控制，核 Windows 回归。给 X3/X4 交配置和 provider 边界（V-04、V-05，AC-03）。
+- [x] T-05 · work · T-02 后即可准备 Aunix 候选和错件，接 T-04 完成汇总。按 §5.4 复用 153，补真实误接受和错架构控制，核 Windows 回归。给 X3/X4 交配置和 provider 边界（V-04、V-05，AC-03）。
 
 - [ ] T-06 · review · 接 T-01～05。独立复核 AC-01～04、从输入到真实消费者的证据、反控、平台排除、警告与遗漏。失败退回对应工作项，记录复审提交和 SD 结论。
 - [ ] T-07 · merge · 接 T-06。按 AC-05 验冻结并集、核合入身份及下游接收，沉淀规范、修归档链接、对账材料和受保护工作树，按本仓守卫与批量台账办理。
@@ -209,6 +209,30 @@ test -s "$P/wayland/report.json"
   - V-03 隔离子进程无显示：`rc=101`（`neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`）；重开实例 C（PID `1273058`，`C_reopen_0.png` `Count: 0`），干净退出 `rc=0`。
 - **Spark 侧全部闭环（T-01～T-04 完成）**：仅剩 `T-05` / `V-04` Aunix 实机纯 Wayland 跑测待 Aunix SSH 恢复。
 
+2026-12-19 · stage: executing (T-05 / V-04 **PASS** on Aunix COSMIC Wayland; T-01～T-05 全部完成，待 T-06 独立复审) · branch: `plan-263-dev` @ `5af7cbcba1b0a7262843fec081fad96ef594d2e9` (in `60729d17` 基础上仅改 `scripts/aunix_wayland_suite.py`、`scripts/test_aunix_wayland_suite.py`、`tests/product/wayland_session.py`，`scripts/prepare_autoui_linux.py` 零改动留给 `UI-266`) · scopes: Spark `/home/zpm/github/plan-artifacts/plan-263/ui-263-r05` & `ui-263-r06`, Aunix `~/plan-artifacts/plan-263/auto-ui/r05-wayland` & `r06-wayland` · session `240` (`Type=wayland`, `Active=yes`, `State=active`, `LockedHint=no`, `/run/user/1000/wayland-1`, `DISPLAY` / `WINIT_UNIX_BACKEND` 已移除):
+- **`r05` 首轮基线（`--no-default-features`，`BUNDLE_SHA256=764358d41789a950be8877201157f101fad5a38004ed610ae1ee1487ecce4df9`）**：
+  - `admit` 与 `elf` 通过（`bin/auto-ui-tool` 与 `bin/auto` 均 `x86_64`, `max_glibc=2.39`, **0** X11 `NEEDED`/`nm`）。
+  - `smoke` 暴露 `PLAN-1317` 遗留漂移：`ace.ui/vm-retired: legacy VM dynamic UI is retired; use AUTO_UI_ENGINE=ace|a2r|ac`（`PLAN-154` `8fc6e4c7` 仅在 `wayland_session.py` 的 Windows 分支加了 `AUTO_UI_ENGINE=ace`，遗漏 Linux 与 `aunix_wayland_suite.py`；且 `run_negatives` 原仅判 `returncode != 0` 会把 `vm-retired` 误判为缺 Wayland 拒绝）。
+- **修复与单测（`plan-263-dev` @ `5af7cbcb`）**：
+  - `tests/product/wayland_session.py`：`AUTO_UI_ENGINE=ace` 移至 `if os.name == "nt":` 之前。
+  - `scripts/aunix_wayland_suite.py`：`run_smoke` 与 `run_negatives` 注入 `AUTO_UI_ENGINE=ace`，新增 `validate_missing_wayland_result()` 拒绝 `ace.ui/vm-retired` 假通过并校验显示错误关键词（截断上限 `combined[:800]` 以完整保留 `error:` 原因行）。
+  - `scripts/test_aunix_wayland_suite.py`：新增 `test_05_missing_wayland_rejects_vm_retired_false_pass`，Spark 实跑 **5/5 OK**（`0.004s`）。
+- **`r06` 纯 Wayland 默认特性包实机验收（X1 `a605934d...` + X2 `74e009a9...`，`115.19s`，`BUNDLE_SHA256=36dfdb8c32fc1916afb8a92dd39381507eae334cd358071d728a460ebe351009`，120 文件）**：
+  - 产物 ELF：`auto-ui-tool`（默认 `ace-vue`/`ace-bridge`，无 `linux-x11`，`118590280B`）与 `ui_counter_x86_64`（`ui-iced`，`51533072B`）均 `ELF64 x86-64`, `NEEDED=['libssl.so.3', 'libcrypto.so.3', 'libm.so.6', 'libc.so.6', 'ld-linux-x86-64.so.2']`, `max_glibc=2.39`；`auto`（`--no-default-features --features core`）`NEEDED=['libm.so.6', 'libc.so.6', 'ld-linux-x86-64.so.2']`。
+  - Aunix `admit` & `elf`：**PASS**（`bin/auto-ui-tool` 与 `bin/auto` 均 `x11_needed=0`, `x11_nm_symbols=0`；运行时 `libssl.so.3`/`libcrypto.so.3` 解析自 `/nix/store/kysvfcf8d8v26rr32xfqji8ri2lczlqk-openssl-3.6.5/lib/`）。
+  - Aunix `smoke`：**PASS**（`smoke-wayland.png` `90857B`，`read_file` 直观确认纯 Wayland `ChartWidgets Showcase` 柱状图与按钮清晰渲染）。
+  - Aunix `negative`：**PASS**（`missing_wayland_session` `rc=101`，精确报 `Misc("neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.")` 而非 `vm-retired`；`tampered_manifest` 拒绝；`wrong_arch_elf` 32-bit ELF 拒绝）。
+  - Aunix 实机 `verify_wrong_arch_bundle_copy`（真实 Spark `ELF64 AArch64` `auto-ui-tool`，`202022736B`）：**PASS**（自洽副本通过 `admit_bundle` 后被 `run_elf_checks` 在调用 `ldd` 前静态以 `Wrong ELF architecture for bin/auto-ui-tool: not ELF64 x86-64` 拒收）。
+  - Aunix 独立 `ui_counter_x86_64`：缺 Wayland `rc=101`（`neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.`）；实机 Wayland 存活 `>2.5s`（`stdout="🎨 Running with Iced backend"`、空 stderr，加载 `libwayland-client.so.0.25.0`、`libwayland-egl.so.1.25.0`、`libxkbcommon.so.0.13.1` 与 OpenSSL 3.6.5；`/proc/<pid>/maps` 亦见 Mesa GL/EGL/Vulkan 驱动侧间接加载的 `libX11`/`libxcb`，非二进制直接 `NEEDED`），`SIGTERM`（`-15`）干净退出。
+  - Aunix `product` — `verify_chart_widgets.py`：**20/20 PASS**（`min=0.59s` `signed-baseline-oracle`、`max=4.405s` `migrated-024-charts`，15 张 PNG；已拉回并用 `read_file` 目视核验 `0-native-narrow-visual.png` 与 `0-native-heatmap-receipts.png`，图表与中文字符均清晰正常）。
+  - 残留清理：`product-file-dialog` 超时残留的 PID `14098` 已 `SIGTERM` 终止，最终 `pgrep -u visus -f 'auto-ui-tool|ui_counter'` 确认零残留进程。
+- **正交债务 / 范围边界与下游交接（不伪装 PASS）**：
+  1. `verify_file_dialog.py --visual-only`（未通过，`report.json` 未由 `--stage all` 落盘）：纯 Wayland 窗口与 MCP 服务（`http://127.0.0.1:42871`）均正常拉起，但在等待 `'选择文件'` 时超时 60s；MCP 快照实测报 `ace.route.page: path "/" module "selector" (app::selector): ace.route.handler: handler "Accepted" contains a call outside the checked route commands (body: "")`（`examples/file-dialog/src/front/pages/selector.at` 第 48–54 行在 `.Accepted` 内调用 `json.parse` 与 `file.write_text`，此前依赖已退役的 `PLAN-1317` 旧 VM）。归属正交的 `PLAN-084` / `UI-261` 受检路由迁移债，不纳入 `UI-263` S2a。
+  2. Windows 宿主回归超出本轮 Linux Spark 宿主边界（`linux-x11` 仅限 Linux 开发显式开启，`scripts/prepare_autoui_linux.py` 保持未改留给 `UI-266`）。
+  3. 交 X3/X4（`UI-265`/`UI-266`）：`auto-ui-tools` 默认特性（`ace-vue`/`ace-bridge`，不含 `linux-x11`）即为纯 Wayland 且内置进程内 `inproc://ui980_native`（`3c249287`）；通过 X1 (`a605934d...`) + X2 (`74e009a9...`) 可交叉构建 `x86_64` ELF64 `max_glibc=2.39`、零 X11 `NEEDED` 的发行件。
+
 ## 10. 待澄清事项
 
 如有 `3c249287` 后续修订，先与 UI-261 核对采用版本及共享文件写入顺序。若预制 provider 与实际入口不一致，将调用证据交 UI-266 和 UI-250 的责任模块，不能在此案重做桥接。未取得图形会话时可先完成依赖分析和构建，保留窗口待验。更改 Aunix 的默认协议须由发行负责人另行决定。
+
+- **正交迁移债（`UI-261` / `PLAN-084`）**：`examples/file-dialog/src/front/pages/selector.at` 的 `.Accepted` 处理器调用 `json.parse`/`file.write_text`，在 `AUTO_UI_ENGINE=ace` 受检路由校验下被拒（`ace.route.handler: handler "Accepted" contains a call outside the checked route commands`），须另行迁移以恢复 `verify_file_dialog.py` 全绿；`UI-263` 不改该示例或路由检验器。
