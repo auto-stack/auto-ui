@@ -2134,6 +2134,14 @@ pub enum ScriptStep {
         instance: usize,
         message: String,
     },
+    /// One final page click, released by the verification process after
+    /// observing an external surface. The input cannot select a new action.
+    AwaitPage {
+        instance: usize,
+        message: String,
+        released: Arc<OnceLock<bool>>,
+        queued: Option<(i32, usize)>,
+    },
     /// Run an ordered script action when its current frame exposes the binding.
     AwaitAction {
         instance: usize,
@@ -7151,10 +7159,11 @@ impl NodeDesktopBridge {
         for step in due {
             // PLAN-1134（T-04）：脚本步 = 真实输入注入点；同时记门闩状态
             //（该实例此刻是否有在途 Http 请求）。
-            if !matches!(&step, ScriptStep::AwaitAction { .. }) {
+            if !matches!(&step, ScriptStep::AwaitAction { .. } | ScriptStep::AwaitPage { .. }) {
                 mark_input_injected(self.package_http_in_flight());
             }
             match step {
+                ScriptStep::AwaitPage { .. } => {} // Poll below, also on later ticks.
                 ScriptStep::AwaitAction { instance, message, text } => {
                     self.awaited_script_actions.push_back((instance, message, text));
                 }
@@ -7399,6 +7408,36 @@ impl NodeDesktopBridge {
             }
         }
         self.run_awaited_script_action();
+        self.run_awaited_page_click();
+    }
+
+    fn run_awaited_page_click(&mut self) {
+        let Some((tick, ScriptStep::AwaitPage { released, queued: None, .. })) = self.script.last()
+        else { return };
+        if self.tick_no < *tick || released.get() != Some(&true)
+            || !self.awaited_script_actions.is_empty() || self.package_http_in_flight()
+        {
+            return;
+        }
+        let Some(id) = self.routes.as_deref().and_then(DesktopRoutes::page_session) else { return };
+        let Some((_, ScriptStep::AwaitPage { instance, message, queued, .. })) = self.script.last_mut()
+        else { return };
+        let input = PackageEventInput::Activation;
+        let resolved = host().write().unwrap().get(id).and_then(|session| {
+            if session.closed || !session.package_events.is_empty() {
+                return None;
+            }
+            let frame = session.package_frame(*instance)?;
+            frame.action_rows().iter().find(|row| {
+                row.message == *message && row.key == "onclick" && !row.disabled
+                    && frame.accepts_target(row.target, &input)
+            }).map(|row| (frame.revision, row.target, session.taken_awaited_events))
+        });
+        let Some((revision, target, taken)) = resolved else { return };
+        if queue_package_event(id, *instance, revision, target, input, PackageEventOrigin::AwaitedScript) {
+            mark_input_injected(false);
+            *queued = Some((id, taken + 1));
+        }
     }
 
     fn run_awaited_script_action(&mut self) {
@@ -7503,6 +7542,11 @@ impl NodeDesktopBridge {
         self.script.iter().all(|(t, _)| *t <= self.tick_no)
     }
 
+    fn page_release_denied(&self) -> bool {
+        matches!(self.script.last(), Some((_, ScriptStep::AwaitPage { released, .. }))
+            if released.get() == Some(&false))
+    }
+
     fn expected_awaited_events(&self) -> usize {
         self.script
             .iter()
@@ -7535,6 +7579,15 @@ impl NodeDesktopBridge {
             && self.awaited_script_actions.is_empty()
             && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
+                if let Some((_, ScriptStep::AwaitPage { queued, .. })) = self.script.last() {
+                    // Navigation can close the originating page in the same
+                    // tick. Its host ledger retains the actual consumption.
+                    if !queued.is_some_and(|(id, count)| host.sessions.iter().any(|s|
+                        s.id == id && s.taken_awaited_events == count
+                    )) {
+                        return false;
+                    }
+                }
                 if expected_awaited_events > 0
                     && !host.sessions.iter().any(|session| {
                         Some(session.id) == self.session
@@ -9209,6 +9262,8 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
 /// `tick:late`, `tick:reopen`) for automated CLI window verification (`AUTO_UI_SCRIPT`).
 /// `await-click:inst:msg` and `await-type:inst:msg:text` run in order after
 /// the previous scripted input settles and the named binding is enabled.
+/// A final `await-page:inst:msg` also requires the exact message plus LF
+/// followed by EOF on a redirected verification stdin.
 fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
     let parse_u = |raw: Option<&str>, label: &str, part: &str| -> Result<usize, String> {
         raw.ok_or_else(|| format!("AUTO_UI_SCRIPT: missing {label} in `{part}`"))?
@@ -9224,7 +9279,23 @@ fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
         let mut fields = part.split(':');
         let tick = parse_u(fields.next(), "tick", part)?;
         let action = fields.next().unwrap_or("");
+        if matches!(out.last(), Some((_, ScriptStep::AwaitPage { .. }))) {
+            return Err("AUTO_UI_SCRIPT: await-page must be the final step".into());
+        }
         let step = match action {
+            "await-page" => {
+                let instance = parse_u(fields.next(), "instance", part)?;
+                let message = fields.next().unwrap_or("");
+                if tick == 0 || out.iter().any(|(t, _)| *t >= tick)
+                    || fields.next().is_some() || message.is_empty() || message.len() > 128
+                    || !message.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return Err("AUTO_UI_SCRIPT: invalid await-page tick or message".into());
+                }
+                ScriptStep::AwaitPage {
+                    instance, message: message.into(), released: Arc::new(OnceLock::new()), queued: None,
+                }
+            }
             "click" => {
                 let instance = parse_u(fields.next(), "instance", part)?;
                 let target = parse_u(fields.next(), "target", part)?;
@@ -9297,6 +9368,30 @@ fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
         out.push((tick, step));
     }
     Ok(out)
+}
+
+fn page_confirmation(input: impl std::io::Read, expected: &str) -> bool {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    input.take(expected.len() as u64 + 2).read_to_end(&mut bytes).is_ok()
+        && bytes.strip_suffix(b"\n") == Some(expected.as_bytes())
+}
+
+fn arm_page_confirmation(steps: &[(usize, ScriptStep)]) -> Result<bool, String> {
+    use std::io::IsTerminal;
+    let Some((_, ScriptStep::AwaitPage { message, released, .. })) = steps.last()
+    else { return Ok(false) };
+    if std::env::var("AUTO_UI_EVIDENCE_PATH").map_or(true, |path| path.trim().is_empty())
+        || std::io::stdin().is_terminal()
+    {
+        return Err("AUTO_UI_SCRIPT: await-page needs evidence and redirected stdin".into());
+    }
+    let expected = message.clone();
+    let release = Arc::clone(released);
+    std::thread::spawn(move || {
+        let _ = release.set(page_confirmation(std::io::stdin().lock(), &expected));
+    });
+    Ok(true)
 }
 
 /// 解析 `pac.at` 单行标量值：支持成对 `"..."` / `'...'` 引号串或非空白裸路径；
@@ -9606,7 +9701,8 @@ fn run_node_desktop_window(
         use super::style::theme::{install_theme_scope, ThemeScope};
         install_theme_scope(ThemeScope::capture())
     });
-    let requires_script_completion = bridge.expected_awaited_events() > 0;
+    let awaits_page = arm_page_confirmation(&bridge.script)?;
+    let requires_script_completion = awaits_page || bridge.expected_awaited_events() > 0;
     install_bridge(bridge);
     use crate::ui::iced::renderer::{host_exit_window_begin, run_app_with_theme, shadcn_theme};
     use crate::ui::style::theme::{dark_mode, set_dark_mode, theme_pref_from_env};
@@ -9635,6 +9731,10 @@ fn run_node_desktop_window(
                     std::time::Instant::now() + std::time::Duration::from_millis(hold_ms);
                 let (completed, exited_early) = loop {
                     let exited_early = exited_flag.load(std::sync::atomic::Ordering::SeqCst);
+                    if awaits_page && with_bridge(|b| b.page_release_denied()).unwrap_or(false) {
+                        crate::ui::iced::renderer::request_host_exit();
+                        return Err("AUTO_UI_SCRIPT: rejected await-page confirmation".into());
+                    }
                     let frames = NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
                     let settled = (!exited_early || requires_script_completion)
                         && with_bridge(|b| b.script_settled()).unwrap_or(false);
@@ -9998,6 +10098,25 @@ mod p064_a20_media_proxy_tests {
             "AUTO_MEDIA_ROOT must override pac.at media_root: {resp2}"
         );
         drop(guard2);
+    }
+
+    #[test]
+    fn awaited_page_signals_are_bounded_and_cannot_choose_another_action() {
+        let steps = parse_env_script("1:clickpagemsg:0:Open,2:await-page:0:Leave").unwrap();
+        assert!(matches!(&steps[1], (2, ScriptStep::AwaitPage {
+            message, instance: 0, released, queued: None
+        }) if message == "Leave" && released.get().is_none()));
+        for invalid in [
+            "0:await-page:0:Leave", "1:await-page:0:", "1:await-page:0:Leave:payload",
+            "1:await-page:0:Leave Next", "3:clickmsg:0:Open,2:await-page:0:Leave",
+            "1:await-page:0:Leave,2:close", "1:await-page:0:Leave,2:await-page:0:Leave",
+        ] {
+            assert!(parse_env_script(invalid).is_err(), "{invalid}");
+        }
+        assert!(super::page_confirmation(&b"Leave\n"[..], "Leave"));
+        for invalid in ["", "Other\n", "Leave", "Leave\r\n", "Leave\nOther\n", "Leave\n\0"] {
+            assert!(!super::page_confirmation(invalid.as_bytes(), "Leave"));
+        }
     }
 
     #[test]
