@@ -9763,7 +9763,22 @@ fn run_node_desktop_window(
                     }
                     std::thread::sleep(std::time::Duration::from_millis(40));
                 };
-                if completed {
+                if completed && awaits_page {
+                    // A confirmation already waits for real input consumption.
+                    // Observe a subsequent stable draw when available, keeping
+                    // the existing grace period for an idle window.
+                    let first = NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+                    let grace = std::time::Instant::now() + std::time::Duration::from_millis(250);
+                    while std::time::Instant::now() < grace {
+                        if NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed) > first
+                            && with_bridge(|b| b.route_requests.is_empty() && b.script_settled())
+                                .unwrap_or(false)
+                        {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                } else if completed {
                     std::thread::sleep(std::time::Duration::from_millis(250));
                 }
                 let json = with_bridge(|b| b.evidence())

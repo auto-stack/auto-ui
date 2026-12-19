@@ -34,6 +34,7 @@ pub(in crate::ui) struct PreparedEntries {
     dir: PathBuf,
     pages: BTreeMap<String, PreparedEntry>,
     admissions: Mutex<BTreeMap<String, Admission>>,
+    root: OnceLock<cache::RestoredBridge>,
 }
 
 impl PreparedEntry {
@@ -60,11 +61,17 @@ impl PreparedEntry {
         entry: &str,
         instances: usize,
         pending: Option<Admission>,
+        root: Option<&OnceLock<cache::RestoredBridge>>,
     ) -> Result<NodeDesktopBridge, String> {
         if self.entry != entry {
             return Err(format!("ace.prepared: entry mismatch for {entry}"));
         }
-        let restored = if let Some(job) = pending {
+        let restored = if let Some(verified) = root.and_then(OnceLock::get) {
+            if std::env::var_os("AUTO_AV_CACHE_DIAG").is_some() {
+                eprintln!("[ace-prepared] remount entry={entry}");
+            }
+            verified.fresh_mount()
+        } else if let Some(job) = pending {
             let started = std::time::Instant::now();
             let result = job
                 .join()
@@ -79,6 +86,9 @@ impl PreparedEntry {
         } else {
             cache::restore_eager_by_key(dir, &self.key, entry)?
         };
+        if let Some(slot) = root {
+            slot.get_or_init(|| restored.fresh_mount());
+        }
         let (engine, node) =
             PackageStateEngine::from_restored(entry, LegacyWidgetAlias::Accept, restored);
         let mut bridge =
@@ -125,7 +135,13 @@ impl PreparedEntries {
         self.pages
             .get(path)
             .ok_or_else(|| format!("ace.prepared: route {path:?} is not in the manifest"))?
-            .load(&self.dir, entry, instances, pending)
+            .load(
+                &self.dir,
+                entry,
+                instances,
+                pending,
+                (path == "/").then_some(&self.root),
+            )
     }
 }
 
@@ -290,6 +306,7 @@ pub(super) fn restore(
         dir: dir.clone(),
         pages: manifest.pages,
         admissions: Default::default(),
+        root: OnceLock::new(),
     };
     if let Ok(path) = std::env::var("AUTO_UI_AV_PREFETCH") {
         if path != "/" {
@@ -297,7 +314,9 @@ pub(super) fn restore(
         }
     }
     prepared.begin("/")?;
-    let mut bridge = manifest.shell.load(&dir, "app::app", instances, None)?;
+    let mut bridge = manifest
+        .shell
+        .load(&dir, "app::app", instances, None, None)?;
     let mut desktop = DesktopRoutes::new(manifest.table, Vec::new(), manifest.paths);
     desktop.prepared = Some(prepared);
     bridge.routes = Some(Box::new(desktop));
@@ -325,6 +344,7 @@ mod tests {
             dir: PathBuf::new(),
             pages: BTreeMap::from([("/objects/1".to_owned(), entry)]),
             admissions: Default::default(),
+            root: OnceLock::new(),
         };
         let reason = |path| prepared.restore_page(path, "app::detail", 1).err().unwrap();
         assert!(reason("/objects/1").contains("entry mismatch"));

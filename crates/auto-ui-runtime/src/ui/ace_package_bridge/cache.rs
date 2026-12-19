@@ -108,6 +108,33 @@ pub(in crate::ui) struct RestoredBridge {
     pub(super) root_meta: RootNodeMeta,
 }
 
+impl RestoredBridge {
+    /// A page revisit gets its own child-forward mailbox. Only its fully
+    /// verified eager program is shared across mounts in this window.
+    pub(in crate::ui) fn fresh_mount(&self) -> Self {
+        let (program, desc, refs, root, timers, children) = self.live_package.cache_parts();
+        let live = LivePackage::from_cached(
+            desc.clone(), refs.clone(), Arc::clone(program), root, timers, children,
+        );
+        Self {
+            pkg_key: self.pkg_key.clone(),
+            restore_verify_ms: self.restore_verify_ms,
+            entry_node: self.entry_node,
+            event_anchor: self.event_anchor,
+            message_spans: self.message_spans.clone(),
+            message_arities: self.message_arities.clone(),
+            timers: self.timers.clone(),
+            file_directory: self.file_directory.clone(),
+            file_mutation: self.file_mutation.clone(),
+            file_open: self.file_open.clone(),
+            preferences: self.preferences.clone(),
+            todo_reply: self.todo_reply.clone(),
+            live_package: Arc::new(live),
+            root_meta: self.root_meta.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct CachedBridgeMeta {
     bridge_version: String,
@@ -1348,14 +1375,20 @@ store CounterStore {
         let cold_frame = cold_engine.package_frame("m1").unwrap();
 
         // Warm restore must now hit cleanly and execute identically.
-        assert!(try_restore_bridge_at(
+        let restored = try_restore_bridge_at(
             &dir.0,
             &units,
             "app::app",
             LegacyWidgetAlias::Accept,
             &live_caps,
         )
-        .is_some());
+        .expect("prepared bridge");
+        let second = restored.fresh_mount();
+        assert!(!Arc::ptr_eq(&restored.live_package, &second.live_package));
+        assert!(Arc::ptr_eq(
+            restored.live_package.cache_parts().0,
+            second.live_package.cache_parts().0,
+        ));
 
         let (mut warm_engine, warm_meta) = PackageStateEngine::new_with_root_in(
             units.clone(),

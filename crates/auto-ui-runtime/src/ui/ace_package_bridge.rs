@@ -311,6 +311,7 @@ pub(crate) struct RootReplay {
     pub errors: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(in crate::ui) struct RootNodeMeta {
     pub(super) name: String,
     pub(super) file_root: Option<String>,
