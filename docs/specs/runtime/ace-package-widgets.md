@@ -298,13 +298,20 @@ before the page compiles and hands AutoLang one binding per (module, written
 path, name); the language owns the call and its checks.
 
 - A `.at` path selects its Web adapter, `X.web.at` over `X.at`, which is the
-  rule the ext copy already uses. A `.vm.at` file is never selected for the
-  browser. A function the selected port declares is a local binding and the
+  rule the ext copy already uses. An explicit `X.web.at` path is valid.
+  Direct and forwarded imports of `.vm.at` files, including mixed-case
+  spellings, receive `ace.web-port` before adapter selection. A desktop
+  file alone cannot satisfy a Web import.
+  A function the selected port declares is a local binding and the
   port file joins the page closure as a sibling unit. A name the port forwards
   to a Web module, or a `.ts`/`.js` path written directly, is a host binding
   whose signature is read from the module's export: `export [async] function`
   or `export const … =>`, with `string`, `boolean` and `number` parameters and
-  results and `Promise<T>` for an export the page must `.wait`.
+  results and `Promise<T>` for an export the page must `.wait`. The host
+  binding needs a named export. The local name of a default declaration
+  does not supply one. Other named exports in the same file remain
+  available, including declarations after a semicolon-free statement on
+  the previous line. Strings and comments cannot supply exports.
 - The path is project-root relative, then `src/front`. An absolute path or `..`
   is a page diagnostic (`ace.web-port`), and so is a missing file. A name the
   port neither declares nor forwards, a missing or re-exported export, or a

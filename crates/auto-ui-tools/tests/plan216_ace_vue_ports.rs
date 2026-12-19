@@ -464,6 +464,141 @@ fn checked_web_ports_bind_local_and_forwarded_functions() {
     assert_eq!(generated(fresh.path()), changed);
 }
 
+/// Compare the actual routed files after each edit with an independent
+/// clean generation. Only files still referenced by the router count.
+fn check_port_edits(edits: &[(&str, Option<String>, Option<&str>)]) {
+    let (workspace, request) = portal();
+    let root = workspace.path();
+    // Keep stamp.ts live even when first is rejected. This also checks
+    // that an unrelated default declaration cannot mask its named sibling
+    // and that the ext copy follows edits on the failing incremental build.
+    fs::write(
+        root.join("src/front/pages/other.at"),
+        r#"use.web stamp from "src/front/stamp.ts"
+widget Other {
+    msg { Stamp }
+    model { var value str = "other" }
+    view { col { text .value button (onclick: .Stamp) { text "Stamp" } } }
+    on { .Stamp -> { .value = stamp().wait } }
+}
+"#,
+    )
+    .unwrap();
+    VueProject::from_workspace_with_request(root, &request)
+        .unwrap()
+        .generate()
+        .unwrap();
+    let baseline = generated(root);
+    assert!(baseline["pages/other.vue"].contains("{ stamp as ace_web_"));
+    for (path, replacement, error) in edits {
+        let file = root.join("src/front").join(path);
+        let saved = fs::read(&file).unwrap();
+        match replacement {
+            Some(source) => fs::write(&file, source).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        // The count covers SFC writes only. A valid edit to a TS body
+        // updates its ext copy even when the SFC is byte-identical.
+        let updated = incremental_compile_changed(root, None).unwrap();
+        let actual = generated(root);
+        assert_eq!(
+            actual.get("pages/other.vue"),
+            baseline.get("pages/other.vue")
+        );
+        if *path == "stamp.ts" {
+            assert_eq!(
+                actual["ext/src/front/stamp.ts"],
+                replacement.as_deref().unwrap()
+            );
+        }
+        let diagnostic = page_diagnostic(&actual);
+        if let Some(reason) = error {
+            assert!(updated > 0, "the router must switch to the diagnostic page");
+            assert!(
+                diagnostic.contains(reason),
+                "{path} expected {reason}: {diagnostic}"
+            );
+            assert!(!actual.contains_key("pages/first.vue"));
+            assert!(!diagnostic.contains("as ace_web_"));
+        } else {
+            assert!(diagnostic.is_empty(), "{diagnostic}");
+            let page = &actual["pages/first.vue"];
+            assert!(page.contains("{ stamp as ace_web_") && page.contains("{ mark as ace_web_"));
+            assert!(!page.contains("vm "));
+        }
+        let clean = tempfile::tempdir().unwrap();
+        fs::copy(root.join("pac.at"), clean.path().join("pac.at")).unwrap();
+        copy_tree(&root.join("src"), &clean.path().join("src"));
+        VueProject::from_workspace_with_request(clean.path(), &request)
+            .unwrap()
+            .generate()
+            .unwrap();
+        assert_eq!(
+            actual,
+            generated(clean.path()),
+            "{path}: clean and incremental differ"
+        );
+        fs::write(&file, saved).unwrap();
+        let restored = incremental_compile_changed(root, None).unwrap();
+        if error.is_some() {
+            assert!(restored > 0, "the original route must become live again");
+        }
+        assert_eq!(
+            generated(root),
+            baseline,
+            "{path}: failed to recover after restoration"
+        );
+    }
+}
+
+#[test]
+fn checked_web_ports_refuse_desktop_adapters_on_direct_and_forwarded_imports() {
+    let direct = |adapter: &str| {
+        let (_, widget) = FIRST.split_once('\n').unwrap();
+        format!(
+            "use.web greet from \"src/front/ports/{adapter}\"\n\
+                 use.web stamp, mark from \"src/front/stamp.ts\"\n{widget}"
+        )
+    };
+    let refusal = Some("desktop-only .vm.at");
+    check_port_edits(&[
+        ("pages/first.at", Some(direct("greet.vm.at")), refusal),
+        ("pages/first.at", Some(direct("greet.Vm.AT")), refusal),
+        (
+            "ports/greet.web.at",
+            Some(GREET_WEB.replace("src/front/stamp.ts", "src/front/ports/greet.VM.at")),
+            refusal,
+        ),
+        ("ports/greet.web.at", None, Some("no Web source")),
+        ("pages/first.at", Some(direct("greet.web.at")), None),
+    ]);
+}
+
+#[test]
+fn checked_web_ports_require_named_exports_and_accept_semicolon_free_modules() {
+    let default_only = STAMP_TS.replace("export function mark", "export default function mark");
+    let sibling =
+        format!("export default function other(): string {{ return 'ignored' }}\n{STAMP_TS}");
+    let asi = STAMP_TS.replace("string';\n", "string'\n");
+    assert_ne!(asi, STAMP_TS);
+    check_port_edits(&[
+        (
+            "stamp.ts",
+            Some(default_only),
+            Some("source.use-web.signature"),
+        ),
+        ("stamp.ts", Some(sibling), None),
+        ("stamp.ts", Some(asi), None),
+        (
+            "pages/first.at",
+            Some(format!(
+                "use.web decoy from \"src/front/stamp.ts\"\n{FIRST}"
+            )),
+            Some("`decoy` is not exported"),
+        ),
+    ]);
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap().flatten() {
