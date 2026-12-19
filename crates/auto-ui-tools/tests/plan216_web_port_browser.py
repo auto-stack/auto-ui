@@ -1,6 +1,7 @@
 """Exercise a prepared PLAN-216 routed Web fixture, including process cleanup."""
 
 import argparse
+import ctypes
 from contextlib import contextmanager
 from functools import partial
 import hashlib
@@ -11,6 +12,44 @@ from threading import Thread
 import time
 
 from playwright.sync_api import sync_playwright
+
+
+def host_cpu():
+    if sys.platform == "win32":
+        idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+        if not ctypes.windll.kernel32.GetSystemTimes(
+            ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+        ):
+            raise ctypes.WinError()
+        # Windows includes idle time in the kernel counter.
+        return idle.value, kernel.value + user.value
+
+
+def available_memory():
+    if sys.platform == "win32":
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                        ("total", ctypes.c_uint64), ("available", ctypes.c_uint64),
+                        ("remaining_fields", ctypes.c_uint64 * 5)]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(status)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise ctypes.WinError()
+        return status.available
+
+
+def require_capacity(before, after, available):
+    # Sample over driver startup, without waiting for a quieter interval.
+    if before is None or after is None:
+        return
+    total = after[1] - before[1]
+    busy = 100 * (1 - (after[0] - before[0]) / total) if total > 0 else 0
+    print(f"host_cpu={busy:.1f}% available_bytes={available}", flush=True)
+    # Local test admission only. Neither condition is a passing result.
+    if busy >= 95 or available < 2 * 1024**3:
+        print("BLOCKED: saturated Windows host, browser test not run", file=sys.stderr)
+        raise SystemExit(75)
 
 
 def full_chromium(pw, chrome):
@@ -62,7 +101,8 @@ def exercise(page, url, prefix):
             Object.keys(globalThis.__a2xWebImportRefs ?? {}).sort()
         ]""")
 
-    response = page.goto(url, wait_until="domcontentloaded")
+    with phase("first_navigation"):
+        response = page.goto(url, wait_until="domcontentloaded")
     assert response is not None and response.status == 200, response
     wait_value("start")
     click("Change", "web start")
@@ -117,13 +157,20 @@ def static_server(directory):
 def run(directory, prefix, chrome):
     assert (directory / "index.html").is_file(), "prepare the fixture first"
     with static_server(directory) as url:
+        initial_cpu = host_cpu()
         with phase("playwright_start"):
             pw = sync_playwright().start()
         try:
+            require_capacity(initial_cpu, host_cpu(), available_memory())
             with phase("browser_start"):
+                # Playwright creates a fresh local user-data-dir per launch
+                # and removes it on browser.close(). Keep this fixture offline.
                 browser = pw.chromium.launch(
                     executable_path=full_chromium(pw, chrome), headless=True,
-                    args=["--disable-gpu", "--no-proxy-server", "--disable-background-networking",
+                    args=["--disable-gpu", "--disable-gpu-shader-disk-cache",
+                          "--no-proxy-server", "--disable-background-networking",
+                          "--disable-component-update", "--disable-updater-scheduler",
+                          "--disable-sync", "--no-first-run",
                           "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
             try:
                 print(f"version={browser.version}", flush=True)
