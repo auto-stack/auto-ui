@@ -62,6 +62,8 @@ AC-01 work · 侧车装配和错误判据以 V-01 复核。AC-02 work · V-02、
 
 ## 9. 复审记录
 
+stage: merge · archived、cleaned · pass · 1858b86e 归档 5/5。组内 UI、Lang、Down、Web 树身份、状态、进程和守卫逐个清洁，移除四树、已合分支和空组。UI 树内 crates/auto-ui-runtime/test/ui/terminal_pixel 由既有 golden_audit 生成 4 个未跟踪基准图、115349 字节，核来源后随专树移除，不宣称外部金样比对。plan-artifacts/plan-280/auto-ui 删除 33504 文件、28694032997 字节，无链接与活跃映射。TERM-029 自有 replay 存本轮工具及 C8 消费件，8 文件逐项 SHA256 相符，清单 SHA256 85451cd0d2b5d5b7ea1aea5fdcf11cc0235fec1bafa96617a260888a5321ab6b，由产品收尾清理。无其他输出或保留，未推送。
+
 stage: merge · prepared、landed、canonical_verified · master 3b9a6800 → 53e8fa17ae895255664df2c92adc49a76e776888，range-diff 1a7dbaed = 4c78e917，crates 与锁完全一致。复用 §9 冻结结果。SD-01 摘要 fcf063cd9a394aaf1ebd09d33ff43c5a89031a21882181d25e1d12244fd79f77，SD-02 摘要 ba796c91a18f3d72245a4725d6e199119873d88d945861a7b2310808c2db0a44。窗口补核同名 tt29v/tt29a 两代各两客户端，独立 PID、PTY 和焦点，分别强制 HostLost、重开、末窗回收。本案只签 UI。见[报告](../../reports/plan-280.md)。
 
 stage: review · final pass · 1a7dbaed，AC-01～03 与 SD-01、02，见[独立复审](../../reviews/plan-280.md)。转 AC-04。
