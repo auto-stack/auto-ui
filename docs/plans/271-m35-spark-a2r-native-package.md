@@ -1,16 +1,16 @@
 ---
 plan_id: PLAN-271
-status: drafting
+status: executing
 feature_name: M3.5 S2c · Spark A2R 原生整包与 ARM64 开发启动入口
 author: [Codex]
 created_at: 2026-12-18
-updated_at: 2026-12-18
+updated_at: 2026-12-19
 plan_revision: 1
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-tools, auto-ui-runtime]
-current_step: 0
+current_step: 4
 total_steps: 7
 ---
 
@@ -156,17 +156,35 @@ run_m35 rq_window "$maker" launch-dev "${dev[@]}" --pkg "$pkg" --release "$rel" 
 
 一案一树，预定 `plan-271-dev`。在 Spark 使用已关联的本案分组专树，沿用实际同级依赖和原生路径。Windows 分组映射为 `D:/autostack/.wt/ui-271/auto-ui`，不另建并写的第二份实现。主检出维护计划。登记 `D:/autostack/plan-artifacts/plan-271/` 和 Spark 本案材料目录，分仓、机器与轮次留存。禁止在树内建立链接。任务系统沿用下列 ID。
 
-- [ ] T-01 · work · 对照 UI-251、263、265 和 1383，登记目标矩阵与共享脚本写入顺序。先跑原测试，准备 V-01、V-06。
-- [ ] T-02 · work · 接 T-01、开发特性。透传目标、生成真实应用并检查 Cargo 最终产物，完成 V-01、V-02、AC-01。
-- [ ] T-03 · work · 接 T-02。实现验包和开发启动入口，注册测试，先核 V-04 的零启动与正确包身份。
+- [x] T-01 · work · 对照 UI-251、263、265 和 1383，登记目标矩阵与共享脚本写入顺序。先跑原测试，准备 V-01、V-06。
+- [x] T-02 · work · 接 T-01、开发特性。透传目标、生成真实应用并检查 Cargo 最终产物，完成 V-01、V-02、AC-01。
+- [x] T-03 · work · 接 T-02。实现验包和开发启动入口，注册测试，先核 V-04 的零启动与正确包身份。
 - [ ] T-04 · work · 接 T-03、UI-272 宿主。完成 V-03、V-04 实际窗口、重开和错误恢复，核 AC-02。
-- [ ] T-05 · work · 接 T-04。复验发布切换、独立凭据和 x86 兼容，完成 V-05、V-06、AC-03。
+- [x] T-05 · work · 接 T-04。复验发布切换、独立凭据和 x86 兼容，完成 V-05、V-06、AC-03。
 - [ ] T-06 · review · 接 T-01～T-05。独立核对 AC-01～AC-04、实际入口与消费者、负控、未验项、警告和 SD-01、SD-02，失败退回相应工作项，补 §9 记录。
 - [ ] T-07 · merge · 接 T-06，按 AC-05 在冻结版本核验证并集、主线身份与交接，沉淀规范，更新链接、归档并核两端材料和工作树守卫。按本仓批量台账查覆盖和到期条件。
 
 ## 9. 复审记录
 
 2026-12-18 · stage: new · PLAN-271 r1 · outcome: pass · next: work（先核原包与实际发射器，和 UI-265 锁定共享边界）。用户批准 M3.5 第二批四案。规划依据见 §4 及 Design 83 r4。本轮只核文档、入口与依赖，没有执行产品测试或签收前置以外的结果。后续按 T/V/AC 记录采用提交、原始命令、退出、关键观测、未验和下一步。
+
+2026-12-19 · stage: executing (T-01～T-03、T-05 **PASS**；T-04 阻塞于 Spark 会话 `9776` `LockedHint=yes`) · branch: `plan-271-dev` @ `ec0c5fbb4aef7361450a018ed6c2d9707ce43f08` · worktree: `/home/zpm/github/.wt/ui-271/auto-ui` · scope: `/home/zpm/github/plan-artifacts/plan-271/271-r01/`：
+- **实现改动（5 文件，`1015` 新增 / `42` 删除，0 symlink）**：
+  1. `crates/auto-ui-tools/src/rust_ui.rs`：新增 `PublishableImageFormat::ElfAarch64`，校验 ELF64 小端、`EM_AARCH64=0x00b7`、`e_entry != 0`、`PT_LOAD` 及 `ET_DYN` 必含 `PT_INTERP`（拒绝 `.so` 共享库）；保留原 `ElfX86_64` 与 `HostNative` 不变。
+  2. `crates/auto-ui-tools/src/a2r_linux_pkg.rs`：新增 `PackageTarget`（`AunixX86_64` / `SparkArm64Dev`）及 `*_for_target` 系列入口（原无目标参数入口保持 x86 语义）；`SparkArm64Dev` 生成工程显式启用 `features = ["linux-x11"]`，`AunixX86_64` 保持纯 Wayland；在生成 `src/main.rs` 的 `RenderBase::Rq` 为 `ensure_rqhost_ready()` 加 `#[cfg(not(target_os = "linux"))]` 防止 Linux 下递归孵化；新增 `finalize_package_atomic_for_target`（含临时文件写 `release_out` 与 `verify|promote|release` 三阶段故障回滚）。
+  3. `crates/auto-ui-tools/src/bin/emit_aunix_a2r_app.rs`：`emit`/`finalize`/`verify` 新增可选 `--package-target`（默认 `aunix-x86_64`），`finalize` 改走 `finalize_package_atomic_for_target`；新增 `launch-dev` 子命令（强校验 `spark-arm64-dev` + `linux/aarch64` 宿主 + 必选 `--release` + 模式白名单 + 零 shell 直启 + `--dry-run` + `--trace-script`）。
+  4. `crates/auto-ui-tools/Cargo.toml` & `tests/plan271_spark_a2r_package.rs`：新增 4 项集成测试（目标隔离、PIE/`PT_INTERP` 与 `.so`/x86 拒绝、跨目标与自洽错架构零启动拒绝、三阶段原子回滚）。
+- **已通过验证**：
+  - 基线与新增测试：`plan251_a2r_linux_package` **3/3 PASS**（`0.16s`）；`plan271_spark_a2r_package` **4/4 PASS**（`0.16s`）。
+  - `V-06` 默认发行图：`cargo tree --locked --target x86_64-unknown-linux-gnu -p auto-ui-tools --no-default-features -e normal,build,features` 显示后端 X11 **0 命中**。
+  - 宿主工具：`emit-aunix-a2r-app` 与 `auto-ui-tool`（均 `--features linux-x11`）编出 `ELF64 AArch64`。
+  - 真实 ARM64 `autonix-counter`（`002-counter`，隔离目录离线重锁 `$P/gen/Cargo.lock` 新增 `a2r_biz`/`autonix-counter`，仓内 `Cargo.lock` 未动，再 `--locked --release --target aarch64-unknown-linux-gnu` 构建）：`63475424B`，`ELF64 LE PIE AArch64`，`interp=/lib/ld-linux-aarch64.so.1`，`NEEDED=[libssl.so.3, libcrypto.so.3, libgcc_s.so.1, libm.so.6, libc.so.6, ld-linux-aarch64.so.1]`；`source_sha256=c1f155e2...`、`a2r_lib_rs_sha256=3d8dd2bc...`、`elf_sha256=efcb3646...`、`manifest_sha256=380ea95a...`。
+  - 验包隔离：`verify --package-target spark-arm64-dev` PASS；默认无参 `verify`（`aunix-x86_64`）具名拒绝（`unsupported arch aarch64`）。
+  - 只读运行（`chmod -R a-w`，`env -i PATH=/usr/bin:/bin`）：`launch-dev --dry-run` PASS（`spawned: false`）；`--trace-script "key:ArrowUp,button:+"` 实跑 `a2r.init.v1`（`Counter: 0`）→ `a2r.call.2.v1`（`Inc`, `Counter: 1`）→ `a2r.call.10.v1`（`__age_view_lambda_2`, `Counter: 2`）；无宿主 `--render-mode rq` 返回 `rc=1`（`connect m35-271-absent: No such file or directory (os error 2)`，零递归/零本地回退）；包内全部 SHA-256 不变。
+  - `T-05` CLI 原子回滚（`rollback-check/` 真实 63MB 包）：`--inject-fail verify|promote|release` 均 `rc=1` 且 `package-manifest.json`（`380ea95a...`）、`bin/autonix-counter`（`efcb3646...`）、`counter.release.json`（`cd6a4780...`）逐字节保留，`verify` 仍通过。
+  - `OS-099` 核查：本机磁盘未检出 `auto-os/host/desktop/src/linux_pkg.rs`（本案未改动任何 `auto-os` 文件）。
+- **外部阻断项（保持 `executing`，T-04 未勾选）**：
+  - Spark X11 `session 9776`（`DISPLAY=:1`）当前为 **`LockedHint=yes`**，按红线不改登录/锁屏状态、不注入 `XTest`。已就绪并经 `py_compile` 校验 `/home/zpm/github/plan-artifacts/plan-271/271-r01/verify_271_live.py`，待人工解锁 `session 9776` 后直接实跑 `independent` 与 `rq`（`auto-ui-tool rqhost --pipe m35-271-r01`）真窗验收并完成 `T-06`/`T-07`。
 
 ## 10. 待澄清事项
 
