@@ -12,6 +12,9 @@ keywords = ["ui", "runtime", "renderer", "desktop"]
 # 默认重后端"，§5.7）。
 [features]
 default = ["ui-iced"]
+# PLAN-263 (S2a): explicit Spark Linux X11 development backend opt-in. Release
+# defaults (and Aunix COSMIC/Wayland builds) keep pure Wayland without x11.
+linux-x11 = ["iced/x11", "iced_tiny_skia/x11"]
 # Enabled only by the single-output desktop with its workspace iced patch.
 desktop-rq-present = ["dep:iced_wgpu"]
 age-renderqueue = ["dep:agp", "dep:autographics-auto-driver", "dep:glam", "dep:winit", "dep:iced_wgpu"]
@@ -182,7 +185,6 @@ iced = { version = "0.14.0", default-features = false, features = [
     "thread-pool",
     "linux-theme-detection",
     "wayland",
-    "x11",
     "tokio",
     "image",
     "svg",
@@ -199,7 +201,7 @@ glam = { version = "0.34", optional = true }
 winit = { version = "0.30.13", optional = true }
 libloading = { version = "0.8", optional = true }
 iced_runtime = { version = "0.14" }
-iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland", "x11"] }
+iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland"] }
 arboard = { version = "3" }
 rfd = { version = "0.15" }
 raw-window-handle = { version = "0.6" }

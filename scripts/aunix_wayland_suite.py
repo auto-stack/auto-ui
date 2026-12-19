@@ -119,16 +119,19 @@ def run_elf_checks(bundle: Path, lib_dirs: list[str]) -> dict:
     ldd_bin = find_nix_tool("ldd", "/run/current-system/sw/bin/ldd")
     strings_bin = find_nix_tool("strings", "/nix/store/*-binutils-*/bin/strings")
 
-    env = dict(os.environ, LD_LIBRARY_PATH=":".join(lib_dirs))
+    env = dict(os.environ, LD_LIBRARY_PATH=":".join(lib_dirs), LC_ALL="C")
     results = {}
     for bin_rel in ("bin/auto-ui-tool", "bin/auto"):
-        bpath = str(bundle / bin_rel)
-        f_out = subprocess.check_output([file_bin, bpath], text=True).strip()
-        h_out = subprocess.check_output([readelf_bin, "-h", bpath], text=True)
-        d_out = subprocess.check_output([readelf_bin, "-d", bpath], text=True)
+        bpath_obj = bundle / bin_rel
+        if not is_elf64_x86_64(bpath_obj):
+            raise RuntimeError(f"Wrong ELF architecture for {bin_rel}: not ELF64 x86-64")
+        bpath = str(bpath_obj)
+        f_out = subprocess.check_output([file_bin, bpath], env=env, text=True).strip()
+        h_out = subprocess.check_output([readelf_bin, "-h", bpath], env=env, text=True)
+        d_out = subprocess.check_output([readelf_bin, "-d", bpath], env=env, text=True)
         ldd_out = subprocess.check_output([ldd_bin, bpath], env=env, text=True)
-        nm_out = subprocess.check_output([nm_bin, "-D", bpath], text=True)
-        str_out = subprocess.check_output([strings_bin, bpath], text=True)
+        nm_out = subprocess.check_output([nm_bin, "-D", bpath], env=env, text=True)
+        str_out = subprocess.check_output([strings_bin, bpath], env=env, text=True)
 
         if "x86-64" not in f_out and "x86-64" not in h_out:
             raise RuntimeError(f"Wrong ELF architecture for {bin_rel}: {f_out}")
@@ -188,6 +191,7 @@ def run_smoke(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     log_path = out / "smoke-wayland.log"
     run_env = dict(
         env,
+        AUTO_UI_ENGINE="ace",
         AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"),
         AUTOUI_MCP_PORT=str(port),
         AUTO_VM_STORAGE_FILE=str(out / "smoke-vm-storage.json"),
@@ -271,10 +275,74 @@ def run_smoke(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     }
 
 
+def check_tampered_manifest_rejected(bundle: Path) -> dict:
+    """Verify admit_bundle rejects a mismatched manifest digest; false-accept raises AssertionError."""
+    try:
+        admit_bundle(bundle, "0" * 64)
+    except RuntimeError as e:
+        return {"rejected": True, "detail": str(e)}
+    else:
+        raise AssertionError("Negative control failed: tampered manifest SHA-256 was accepted")
+
+
+def verify_wrong_arch_bundle_copy(bundle: Path, arm64_bin: Path, work_dir: Path, lib_dirs: list[str]) -> dict:
+    """Replace bin/auto-ui-tool with an ARM64 ELF64 in a self-consistent copy; confirm static arch rejection."""
+    copy_dir = work_dir / "wrong-arch-bundle"
+    if copy_dir.exists():
+        shutil.rmtree(copy_dir)
+    shutil.copytree(bundle, copy_dir)
+    dst_bin = copy_dir / "bin" / "auto-ui-tool"
+    shutil.copyfile(arm64_bin, dst_bin)
+    dst_bin.chmod(0o755)
+    manifest_path = copy_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"]["bin/auto-ui-tool"]["sha256"] = sha256_file(dst_bin)
+    manifest["files"]["bin/auto-ui-tool"]["size"] = dst_bin.stat().st_size
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    new_sha = sha256_file(manifest_path)
+
+    # Must pass admit_bundle cleanly so architecture gate is genuinely reached.
+    admit_bundle(copy_dir, new_sha)
+    try:
+        run_elf_checks(copy_dir, lib_dirs)
+    except RuntimeError as e:
+        if "Wrong ELF architecture" not in str(e):
+            raise
+        return {"rejected": True, "detail": str(e)}
+    else:
+        raise AssertionError("Negative control failed: ARM64 ELF64 bundle copy was accepted by run_elf_checks")
+
+
+def validate_missing_wayland_result(returncode: int, stdout: str, stderr: str) -> dict:
+    """Validate that a missing-Wayland run failed for display unavailability, not vm-retired."""
+    combined = f"{stdout}\n{stderr}".strip()
+    if returncode == 0:
+        raise RuntimeError("Negative control failed: app exited 0 with no Wayland session")
+    if "ace.ui/vm-retired" in combined:
+        raise RuntimeError(
+            f"Negative control false-pass: app exited {returncode} due to ace.ui/vm-retired before Wayland init: {combined[:800]}"
+        )
+    low = combined.lower()
+    if not any(tok in low for tok in ("wayland", "display", "eventlooperror", "graphics")):
+        raise RuntimeError(
+            f"Negative control failed: app exited {returncode} without a Wayland/display error: {combined[:800]}"
+        )
+    return {
+        "exit_code": returncode,
+        "rejected": True,
+        "detail": combined[:800],
+    }
+
+
 def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     results = {}
     # 1. Missing Wayland session (both WAYLAND_DISPLAY and DISPLAY unset)
-    env_no_wl = dict(os.environ, AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"), LD_LIBRARY_PATH=":".join(lib_dirs))
+    env_no_wl = dict(
+        os.environ,
+        AUTO_UI_ENGINE="ace",
+        AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"),
+        LD_LIBRARY_PATH=":".join(lib_dirs),
+    )
     env_no_wl.pop("WAYLAND_DISPLAY", None)
     env_no_wl.pop("DISPLAY", None)
     env_no_wl["XDG_RUNTIME_DIR"] = "/nonexistent-runtime-dir"
@@ -286,22 +354,16 @@ def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
         text=True,
         timeout=15,
     )
-    if p1.returncode == 0:
-        raise RuntimeError("Negative control failed: app exited 0 with no Wayland session")
-    results["missing_wayland_session"] = {"exit_code": p1.returncode, "rejected": True}
+    results["missing_wayland_session"] = validate_missing_wayland_result(p1.returncode, p1.stdout, p1.stderr)
 
-    # 2. Tampered manifest SHA-256
-    try:
-        admit_bundle(bundle, "0" * 64)
-        raise RuntimeError("Negative control failed: tampered manifest SHA-256 was accepted")
-    except RuntimeError as e:
-        results["tampered_manifest"] = {"rejected": True, "detail": str(e)}
+    # 2. Tampered manifest SHA-256 (distinct try/except/else so false-accept fails with AssertionError)
+    results["tampered_manifest"] = check_tampered_manifest_rejected(bundle)
 
     # 3. Wrong-arch ELF probe
     bad_elf = out / "wrong-arch-probe.bin"
     bad_elf.write_bytes(b"\x7fELF\x01\x01\x01" + b"\x00" * 57)  # 32-bit ELF
     file_bin = find_nix_tool("file", "/nix/store/*-file-*/bin/file")
-    fout = subprocess.check_output([file_bin, str(bad_elf)], text=True).strip()
+    fout = subprocess.check_output([file_bin, str(bad_elf)], env=dict(os.environ, LC_ALL="C"), text=True).strip()
     if "x86-64" in fout:
         raise RuntimeError("Negative control failed: 32-bit ELF detected as x86-64")
     results["wrong_arch_elf"] = {"rejected": True, "file_output": fout}

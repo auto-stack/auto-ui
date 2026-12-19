@@ -15,8 +15,8 @@ def prepare_native_env(env: dict, *, require_wayland: bool = True) -> dict:
     On Linux/Unix, forbids X11 fallback: removes DISPLAY and WINIT_UNIX_BACKEND,
     and verifies XDG_RUNTIME_DIR/WAYLAND_DISPLAY points to an active Unix socket.
     """
+    env.setdefault("AUTO_UI_ENGINE", "ace")
     if os.name == "nt":
-        env.setdefault("AUTO_UI_ENGINE", "ace")
         return env
     env.pop("DISPLAY", None)
     env.pop("WINIT_UNIX_BACKEND", None)
