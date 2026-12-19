@@ -48,9 +48,15 @@ fn main() -> Result<(), String> {
         1,
     );
 
+    let host_source = UI980_PROVIDER_SOURCE.replacen(
+        "target=x86_64-pc-windows-msvc",
+        &format!("target={}", ace_abi::rust_provider::host_rust_target()),
+        1,
+    );
+
     // `generate_shim` only depends on exported signatures, not host triple.
     let described = ace_abi::rust_provider::describe_rust_provider(
-        UI980_PROVIDER_SOURCE,
+        &host_source,
         rustc_identity.clone(),
         out_root.join("dummy.dll"),
         out_root.join("dummy.lib"),
