@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-280
-status: execution_done
+status: reviewed
 feature_name: C05 原生终端的受检窗口和 A2R 侧车
 author: [Codex]
 created_at: 2026-12-20
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 3
+current_step: 4
 total_steps: 5
 supersedes_spec_components: [docs/specs/runtime/linux-a2r-app-package.md, docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -57,10 +57,12 @@ AC-01 work · 侧车装配和错误判据以 V-01 复核。AC-02 work · V-02、
 - [✅] T-01 work · 核 master 和专树 codex/ui-280，定位两条生产链和复现。V-01、02。
 - [✅] T-02 work · 接 T-01 修 Linux 侧车发射与回归。V-01，AC-01。
 - [✅] T-03 work · 接 T-01 修终端投影与输入，接 T-02 复验真实入口。V-02、03，AC-02。
-- [ ] T-04 review · 接 T-02、03 独立审查冻结改动与消费证据，AC-03。
+- [✅] T-04 review · 接 T-02、03 独立审查冻结改动与消费证据，AC-03。
 - [ ] T-05 merge · 接复审，本地合入，登记与清理，AC-04。
 
 ## 9. 复审记录
+
+stage: review · final pass · 1a7dbaed，AC-01～03 与 SD-01、02，见[独立复审](../../reviews/plan-280.md)。转 AC-04。
 
 stage: work · r1 · pass · AC-01、02。基线 c2234fef，授权契约 7d480ad7 §1～8，专树 ~/.codex/worktrees/ui-280/auto-ui 分支 codex/ui-280，冻结 1a7dbaed331e82b117d0fe3cb51d20ce31105c14。auto-down 48cd962、auto-web 10db131、auto-lang feeaa232c、auto-term ec8812a、auto-man 664b9ad。rustc 1.100.1，ARM64，材料 plan-artifacts/plan-280/auto-ui 与消费者各自登记。仅本地。
 
