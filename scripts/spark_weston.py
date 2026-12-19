@@ -204,8 +204,10 @@ def start_rq_host(args, client, root, path, compositor, cancelled):
     endpoint = root / "autoos-rq" / (name + ".sock")
     if len(os.fsencode(root / "autoos-rq" / (name + "-app-1.sock"))) >= 108:
         raise Failure(PREFLIGHT, "RQ socket path too long")
+    # Keep toolkit settings process-local. Otherwise GLib creates dconf/user
+    # inside this disposable runtime directory, outside the RQ namespace.
     client.update(XDG_RUNTIME_DIR=str(root), WAYLAND_DISPLAY=str(path),
-                  AUTO_RQHOST_WELLKNOWN=name)
+                  AUTO_RQHOST_WELLKNOWN=name, GSETTINGS_BACKEND="memory")
     rq = subprocess.Popen([args.rq_host, "rqhost", "--pipe", name],
                           env=client, start_new_session=True)
     report("rqhost", pid=rq.pid, exe=shutil.which(args.rq_host))

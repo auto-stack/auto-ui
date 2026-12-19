@@ -30,6 +30,7 @@ case = os.environ['TEST_SCENARIO']
 if name == 'rqhost':
     key = Path(os.environ['XDG_RUNTIME_DIR']).name[-5:]
     assert sys.argv[1:] == ['rqhost', '--pipe', key]
+    assert os.environ['GSETTINGS_BACKEND'] == 'memory'
     assert os.environ['WAYLAND_DEBUG'] == 'client' and 'DISPLAY' not in os.environ
     assert Path(os.environ['WAYLAND_DISPLAY']).is_absolute()
     ipc = Path(os.environ['XDG_RUNTIME_DIR']) / 'autoos-rq'
