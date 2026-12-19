@@ -4,7 +4,7 @@ status: executing
 feature_name: reader-ace-vue-routes-and-document-surface
 author: [codex]
 created_at: 2026-12-13
-updated_at: 2026-12-13
+updated_at: 2026-12-20
 plan_revision: 1
 current_step: 2
 total_steps: 5
@@ -101,6 +101,52 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 
 **接续。** T-02、AC-01/03 待 1350 确认接口，AutoUI 仍需完成本地端口解析、依赖与资源更新、受检调用、错误隔离、四页产品、旧格式和桌面复验。AC-04/05 未执行。仅实施分支，未发布。
 
+### 2026-12-13 · stage: work · r1 · outcome: blocked · 2/5
+
+AutoLang PLAN-1350 已合并，T-02 接入其 `AgeWebImports`。原实施工作树已被清理，按分支重建于 C:/Users/zhaop/.codex/worktrees/reader-216/auto-ui，先并入 master 0a006fd3（无冲突）；master 此后前进到 b2ff32a5（PLAN-226/227），分支尚未再同步。同级依赖取各仓 master 的 git archive：AutoLang d9230278aedffe27cddbb142782753559cfb76d1、AutoWeb 10db13179af1f1cf35ba9f5ca7d05bd9e37082f0、AutoDown 84f67df7be8546eaece576146506f46a5fa128b2。实施提交 ed7de172、97fc939a、c86144f2、6e63c911、82c3869a，未发布。输出仍用 D:/autostack/plan-artifacts/plan-216/，`CARGO_TARGET_DIR` 指向其 `target`。工具 `cargo build --offline --locked -j 4 -p auto-ui-tools --bin auto-ui-tool --features ace-vue`：依赖快照更换后全量 183 s，其后增量 45–63 s，SHA-256 0f426a8bf67c403af497dea5bc10089ba78abf1d4acc279f0c57933b05dfe5c8。
+
+**T-02 实施。**
+
+1. `crates/auto-ui-runtime/src/ui/ace_web_ports.rs`：投影前按 Web 目标解析 `use.web <fn>` 导入。`.at` 路径优先 `X.web.at`，与 ext 复用同一选择规则，`.vm.at` 不进浏览器。端口内声明的函数是 `Local` 绑定，端口文件作为同级单元进页面闭包；端口转发的导出或直接写的 `.ts` 是 `Host` 绑定，签名读自模块导出（`export [async] function`、`export const … =>`，参数与结果为 string/boolean/number，`Promise<T>` 表示须 `.wait`）。绝对路径与 `..` 具名拒绝 `ace.web-port`；其余留 `Unresolved`，由绑定器以 `source.use-web.signature` 具名拒绝。
+2. `ace_package_sfc.rs`：`generate_route_file` 先解析端口，页面在 `compile_age_package_widget_runtime_web` 下编译。声明了函数导入的页面一律走受检 widget 通道，因为只有该通道发射调用。场景编译与运行时编译都失败时，报带绑定那一次的诊断。
+3. `checked_widgets.rs`、`checked_widget_view.js`：SFC 从 `@/ext/<path>` 导入每个导出，在视图工厂内按调用符号登记 `globalThis.__a2xWebImports`，按实例引用计数，最后一个实例卸载时释放。挂起宿主等待 Web 调用交出的 Promise 并回传结算值，不取消、不重试。
+4. `vue.rs`：导出模块在完整构建（ext 集）与增量构建（`write_if_changed`）里都复制到 `src/ext/<path>`。
+5. 真实产品暴露的宿主缺口：Web 等待期间，兄弟过渡替换页面模型或改动共享 Store 时，挂起的过渡会被取消或续段被跳过，没有任何报错，选中的文件就此丢失。现在 Web 等待跨兄弟发布保持挂起，回包时接管当前所有者并带上等待前的改动；没有写 Store 字段的过渡按 Store 当前值提交，写了的仍按原基准丢弃（`currentStoreBase`、`rebaseWebWait`）。HTTP 等待的既有语义不变。
+6. 受检渲染器补 `scroll-pane`（轴到滚动类、原生滚动、所有权标记）、`image`/`img`、`progress`、`doc-surface` 挂载点。超过 4 MiB 而拆成 `X.ace.js` 的页面，登记随 import 留在工厂内。
+7. SD-02 写入 `docs/specs/runtime/ace-package-widgets.md`。SD-01 已在 7922a19a。
+
+**V1、AC-01。** `plan216_ace_vue_ports::checked_web_ports_bind_local_and_forwarded_functions`：本地 `.web.at` 函数、转发的同步与异步导出并存，`.vm.at` 不入页面。错参数（导出为 `source.use-web.argument`，本地函数为 `source.argument`）、同名两路径（`source.use-web.conflict`）、缺实现、越界（`ace.web-port`）、删导出各落在单页诊断，兄弟页照常生成；恢复后与首次生成逐字节一致。改端口与导出模块后，增量结果与清洁构建逐字节一致，ext 副本同步。浏览器实测（Playwright Chromium，预构建静态件，`t2/run.py`）：`start → web start`（本地函数，不是 `.vm.at` 的值）→ `ts 1`（等待异步导出）→ `ts ts 1`（同步导出）；离开页面后注册表清空，返回后重新绑定；零页面异常，1.535 s。
+
+**测试。** §6 命令 -j 1：124 为 3/3（16.97 s），216 为 5/5（2.48 s），plan1072 为 1/1（2.43 s），准备 88.6 s。`auto-ui-runtime --lib ace_web_ports` 单元 3/3（0.00 s，链接 140 s）。运行时套件：`plan980_package_sfc` 22/23、`plan980_closure_sfc` 2/2、`plan105_p013_sfc` 4/5、`plan120_a2vue` 1/1、`plan124_routes` 5/10。四处失败（p057 的 store drain、p980 tool wiring 的 fp_editor 组件通道、p105 的缺 Store 单元拒绝、p107 图表图例的 `source.age.view-list`）把本次改动文件切回 0a006fd3 后逐条同文复现，属既有失败，非本计划引入。`plan124_routes` 另有 5 例要求预置的 `ACE_NODE_DESKTOP_PREPARED_RUSTC`，未执行，不计通过。
+
+**V3、AC-03。** Reader 消费 d3f9d579 隔离复制（pac.at、src、vendor 与同级 Notes 组件），`gen-vue` 3m7s 至 5m27s，退出 0。书架、正文、设置三页是真实受检页面，无诊断占位；详情页仍是诊断页。后端用现存的 `auto-reader-0f93a0e7-back.exe`，与消费版本匹配的 `reader-4fa17f92-back.exe` 已不存在。真实服务走查（`v3/run.py`，7.2 至 8.1 s）：
+
+- 书架页空库、导航与 Demo 列表正常。点「导入书籍」，经隐藏文件输入选一份真实 TXT，页面自身的 Web 端口依次完成 `uploads/begin`、上传、`import-upload`，服务记录了这本 txt 书。
+- 之后页面在解析 `import-upload` 响应时 trap（`dynamic value does not match object,dyn`）：该替代后端把响应双重编码为 JSON 字符串，页面按对象解析。归 Reader 页面与后端的契约及后端版本，本轮未下结论。
+- 阅读页挂载并渲染真实界面（工具栏、搜索、注释、目录、进度条、上一章与下一章），零页面异常；本章显示「内容缺失」，真实正文没有出现。
+- 设置页本轮因前一步失败没有走到，仍是 T-01 记录的 1.80 s 结果。
+
+**下一实错与归属。**
+
+1. AutoLang。AGE 包面把 `text .book.title {}` 这类文本叶脱糖成隐藏函数时，字段若不是具名记录类型（`var book = null`，或对象字面量初值），隐藏函数没有模型参数，诊断 `source.undefined: no local named self in scope`。最小复现不带 `use.web`，与分支重复无关；`type Book` 具名记录、属性绑定、处理器内读取都通过。详情页因此停在诊断页。复现件在 `t2/dup`。
+2. AutoUI。受检渲染器的 `scroll-pane` 没有控制器语义，`controller`、`anchor-target`、`anchor-revision` 的定位与恢复未接，目前只有原生滚动。
+3. Reader。`import-upload` 的响应形态与后端版本；真实正文需要与消费版本匹配的后端。EPUB 与 PDF 样本、TXT/MD 对照、桌面 AV 原有 EPUB 与默认关闭的 PDF 开关均未执行。
+
+**接续。** AC-01、AC-02 成立；AC-03 未成立，三页真实，详情页与正文内容受上述三项限制；AC-04/05 未执行。T-02 保持未勾，计划留在 executing，分支未发布。D-1350-01 的 AutoUI 接入腿已由 V1 与书架页的真实导入证实，可在 AutoLang 侧关闭。
+
+### 2026-12-20 · r1 · 独立复核受阻 · 2/5
+
+保留前两条 12 月 13 日的实测和失败记录。后续实施在 `codex/reader-216`，尚未向 master 交付运行时代码。Reader 联合开发版本已能使用受检四页、离线文档宿主和预构建桌面路由。旧记录中的详情页占位与正文缺失已在新组合中复核。分支报告及回执可由以下命令取得。
+
+```powershell
+git show ad71c991c:docs/reports/216-reader-ace-verification.md
+git show 74e6140e9:docs/reviews/216-reader-ace-vue-routes-and-document-surface.md
+```
+
+独立复核 abb8f7eed 记录了两项正常运行和 asi 首次导航超时。该项含浏览器退出共 121.4751684 s。后续候选 ad71c991c 显式使用完整 Chromium 1248 和独立临时环境，增加资源预检。复核 74e6140e9 在 03:22:41 测得 CPU 占用 100%，可用内存 5,374,865,408 字节。首项在 1.164156 s 内返回 BLOCKED 和退出码 75，没有启动浏览器。其余五项未运行，R4 与 AC-04 未关闭。保留 T-02 至 T-04 未勾选，未修改 10 s 限额。
+
 ## 10. 待澄清事项
 
-AutoLang PLAN-1350 负责核实并提供受检调用接口，AutoUI T-02 消费。Reader 的解除条件是获得可重建提交并复验真实路由，不取决于计划编号。
+12 月 13 日的核查结论保留如下。AutoLang PLAN-1350 的受检调用接口已由 T-02 消费。解除 T-02 余下部分需要三件事：AutoLang 修正非具名记录字段的文本叶脱糖（详情页）；AutoUI 为受检渲染器的 `scroll-pane` 接上控制器语义，或由 PLAN 另行安排；Reader 提供与消费 d3f9d57 匹配的后端，并确认 `import-upload` 的响应形态。Reader 的解除条件仍是获得可重建提交并复验真实路由，不取决于计划编号。
+
+当前仍需在可用的独立环境以同一冻结版本复核六项浏览器用例，保留全部退出记录。独立复核通过后再按 T-04 核对合并结果和 Reader 消费版本。
