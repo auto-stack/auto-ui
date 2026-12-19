@@ -76,7 +76,7 @@ UI-261 继续完成 B06。S2b～e 接入受检开发与实包，按独立窗和�
 
 | 负责人 | 可独立起步 | 交给下一案的条件 |
 |---|---|---|
-| [Lang-1389 · X0](../../../../auto-lang/docs/plans/1389-m35-spark-aunix-transfer.md) | Spark 经 [C 开发通道](../../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel)自主上传和回收，Aunix 执行 | 命令行样本已验。正式交付主用 B 由来宾拉取，备用 A 由 Windows 显式 `scp -3` 中转。另核 SDK 回传和结果 |
+| [Lang-1389 · X0](../../../../auto-lang/docs/plans/archive/1389-m35-spark-aunix-transfer.md) | Spark 经 [C 开发通道](../../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel)自主上传和回收，Aunix 执行 | 命令行样本已验。正式交付主用 B 由来宾拉取，备用 A 由 Windows 显式 `scp -3` 中转。另核 SDK 回传和结果 |
 | [Lang-1386 · X1](../../../../auto-lang/docs/plans/archive/1386-m35-spark-cross-toolchain.md) | Rust、C、C++ 与混合样本 | 本机目标工具可调用，能拒绝错误架构。交 X2～X4 同一套接口 |
 | [UI-264 · X2](../../plans/archive/264-m35-aunix-sdk-sysroot.md) | 核 Aunix 代际、开发头和运行库 | SDK 可离线重建、验摘要与目标链接。先交校验模块，再向 X4 移交原工具准备脚本 |
 | [UI-265 · X3](../../plans/archive/265-m35-spark-counter-cross-package.md) | 冻结 Counter 原版、变体与 Windows 基准 | 受检发射器在 ARM64 实跑。用 X1、X2 生成两包，在 Aunix 验独立窗、独立 RQ、错误包和失败保旧 |
@@ -117,7 +117,15 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 | IME、剪贴板、拖放、字体/DPI、对话框、系统托盘及通知 | 按功能端提供真实输入和平台事件，分别记录不适用项 | 按实现职责实测，普通兼容性分别交 W3a/b。Win32 接口由 Windows 主办，Wayland 协议与 NixOS 集成由 Aunix 承接 |
 | 包、安装与恢复 | Spark 验 ARM64 开发包及交叉制备 | 按 X 和 OS 原清单在 x86-64 验装载与恢复。Windows 安装另验 |
 
-从 M3.5 到 M13，普通 Spark 案完成本机、适用 SSH 验证和可重建交接即可独立复审、归档。首期 [W3a](../../plans/278-m35-windows-ui-desktop-acceptance.md) 和 [W3b](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 和来宾图形会话，后续各期独立建账。实锤回归和平台专属实现仍由原责任方解决。
+从 M3 到 M13，普通案完成 Spark 本机验证、反控和可重建交接即可独立复审归档，无需逐案交叉构建、来宾 SSH 或 Windows 同步。M3.5 的 [W3a](../../plans/278-m35-windows-ui-desktop-acceptance.md) 与 [W3b](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 本机与 Aunix x64。M4 起分别并入 Mx-W 和 Mx-A。已知回归和平台专属实现由原责任方解决。
+
+<a id="local-wayland"></a>
+
+### 8.1 本地窗口和来宾的证据范围
+
+- [UI-279 · L1](../../plans/279-m35-spark-nested-weston.md) 在 Spark 的 X11 会话按需启动嵌套 Weston。仅合成器使用宿主 X11。客户端取消 DISPLAY，固定专属 socket，验证建窗进程、真实输入和错误 socket 反控。RQ 模式追踪实际 RQHost。通过后供普通窗口协议开发使用。
+- [OS-103 · L2](../../../../auto-os/docs/plans/103-m35-aunix-arm64-kvm-feasibility.md) 单独验证 ARM64 来宾、COSMIC 与应用。虚拟显卡、软件渲染及硬件加速分别记录。宿主的 Weston 与来宾自己的 Wayland 会话互相独立。
+- 两项均为已立项待实测。UI-277 的 X11 四格不因 L1 重跑。冻结时由 Spark 按完整目标清单制备，Mx-A 在 Windows VMware 的 x64 来宾集中核 ELF、加载、输入、安装和恢复。
 
 首个试点固定 [002-counter](../../../examples/ui/002-counter/src/front/app.at) 的主题、明暗、计数和重置。对照同一变体的真实输入、业务值、可见标签、主题选择与重新布局；不同字体和 DPI 不要求整窗像素相同。无头结果、Rust 示例、单次开窗和截图都不能独立证明业务进入受检 Auto。没有桌面时保留待验项，C 开发通道可传包和回收结果，GUI 必须绑定已授权的真实会话。按组件记录最后可用命令和版本，回退只影响未通过的路径。
 
@@ -131,12 +139,12 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 ## 9. 联合 M4～M13 的 UI 工作
 
-按[联合里程碑分工](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#stage)接续 §8。此处 M4 指 v0.6 前端统一。AGE 历史 M4 融合已按其原分期处理。以下均为后续验证安排，UI 只验实际消费的能力。
+按[联合里程碑分工](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#stage)接续 §8。此处 M4 指 v0.6 前端统一。AGE 历史 M4 融合已按其原分期处理。以下均为后续验证安排，UI 只验实际消费的能力。 表中两端的集中验证与产品切换分开，首个高风险样本可提前抽验。
 
 | 接手点 | Spark 实施 | AMD64 验证 |
 |---|---|---|
 | M4、M5 | 用普通组件与 AGE 事件重放同一表达式。核绑定、错误位置、热更新后旧事件拒绝。将会话改接稳定接口，分开编译工具与目标运行库 | Windows 核真实输入和本机宿主。触及公共窗口或服务时在 Aunix 验 Wayland。可取 [UI-167](../../plans/167-rust-component-programmatic-scroll.md) 做滚动回报样本，保留 AutoPub 的原始复现 |
-| M6 | 验 Rust 宿主调用、ARM64 回调、撤销后迟到和最后一次释放 | Win64 与 SysV AMD64 分别重放，首次可调用即核真实宿主 |
+| M6 | 验 Rust 宿主调用、ARM64 回调、撤销后迟到和最后一次释放 | Win64 与 SysV AMD64 分别重放，首次高风险样本可早验，最终核真实宿主 |
 | M7、M8 | 在新编译器上重建同源组件，隔离旧前端，核 AV 开发、A2R 发布、RQHost 与 ARM64 开发包 | Windows 核本机安装与恢复。Aunix 核 AMD64 发行包、输入法、服务失联、重启与业务数据。按实际后端清单取证 |
 | M9、M10 | 用带约束组件和受控生成验证诊断与失效。生成代码仍走共享检查 | 在两个 AMD64 系统各核运行时选用的目标资源，检查未误用 ARM64 缓存 |
 | M11、M12、M13 | 依次重放挂起后关窗、工作线程通知 UI、宿主失联及重连。核对象释放和资源回收 | Windows 核本机消息与线程亲和，Aunix 核 Wayland 事件与进程恢复。原 RQ 协议按实际接入范围复验 |

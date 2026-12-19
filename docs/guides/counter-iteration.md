@@ -2,6 +2,8 @@
 
 使用 [002-counter](../../examples/ui/002-counter/src/front/app.at) 和它声明的 [主题包](../../packages/themes/themes.at)。每次从干净的 UI 候选提交开始，确认同级 auto-lang、auto-down、auto-web 的提交，记录 Cargo.lock、Rust 版本、AutoMan 和 auto-ui-tool 的 SHA-256。三端共享源码，二进制按目标分开。
 
+**执行时机**　普通迭代只在 Spark 运行本机步骤。[UI-279](../plans/279-m35-spark-nested-weston.md) 通过后可另跑独立 Wayland 会话，单列客户端协议和故障恢复。后文跨机命令供里程碑迁移负责人重建样本，Windows 与 Aunix x64 只在各自候选上签收。
+
 ## 1. Spark 准备
 
 在专树根执行。先按[执行指南](../../../auto-lang/docs/guides/m35-spark-execution.md#d-work)登记一个新的仓外材料目录，设置绝对路径 `P`、交接的完整 `REV` 和已核过的原生 AutoMan `AUTO_BIN`。下文从当前目录构建，启动时切至材料目录，避免 CLI 状态落进工作树。

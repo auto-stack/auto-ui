@@ -5,7 +5,7 @@ feature_name: rust-component-programmatic-scroll
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-19
-plan_revision: 4
+plan_revision: 5
 current_step: 0
 total_steps: 2
 depends_on: []
@@ -21,7 +21,7 @@ touched_goals: []
 
 承接 AutoPub G-01。复现、工具版本和截图索引见 [AutoPub 上游复现记录](../../../auto-pub/docs/plans/evidence/upstream-gaps.md)。
 
-**r3 · 2026-12-19 · Spark 主办。** Rust 组件用 Linux ARM64/X11 实测。Aunix 交叉件经 SSH 核验，Wayland 实测交首次采用里程碑的 W3b。AutoPub G-01 的 Windows 复现优先安排早验，按[Windows 集中验收](../../../auto-lang/docs/guides/m35-spark-execution.md#w-handoff)登记到首次采用本案的里程碑 W3（按当前路线为 M4）。如果变更已进入 M3.5 候选，则由 UI-278 先收件。原案不等普通 Windows 回执，不代签 AutoPub 采用或删除绕行。
+**r5 · Spark 本机闭环。** Rust 组件在 ARM64/X11 实测。按[双端模板](../../../auto-lang/docs/guides/m35-spark-execution.md#w-handoff)登记首次采用里程碑的 Mx-W 与 Mx-A（预计 M4）。文内 W3a/b 分别代表这两案的 UI 部分，若提前进入 M3.5 则交 UI-278 和 OS-102。AutoPub G-01 保留 Windows 高风险早验，未实测不得宣称已移除应用绕行。
 
 若本期采用即交 [W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，后续采用交对应里程碑新案。两端待验不阻塞原案，真实失败先处理。
 
@@ -29,7 +29,7 @@ touched_goals: []
 |---|---|---|
 | Spark | 对照 X11 开发配置，先跑队列和控制器，再跑最小 Rust 组件实窗。无头部分可与 Parser-012～015 并行 | 共享修复、自动断言、X11 真窗两种公开入口及桌面回归。记录视口真实位置和用户输入。桌面被占用或锁屏时窗口项待验 |
 | Windows AMD64 · W3a | 在同一基面核 AutoPub G-01，区分原始 `.offset` 调用和 `drive_scroll` 滚轮绕行。核真实消费者、焦点和任务顺序 | 同一候选的原生组件、桌面宿主、AutoPub 消费场景。区分用了公开入口还是兼容绕行，保留真实 Windows 操作。不要在 Windows 跑 Linux 或 WSL 用例 |
-| Aunix AMD64 · W3b | 首次改变共享窗口更新、滚动分派、控制器注册或发行特性时预约 Wayland 窗口 | 上述触面任一变化即验纯 Wayland 的目标程序、用户滚动、程序定位、关闭与重开。仅改测试且无发行影响时说明不适用依据。X11、截图或 SSH 退出码不能代签 |
+| Aunix AMD64 · W3b | 首次改变共享窗口更新、滚动分派、控制器注册或发行特性时登记集中窗口 | 上述触面有变化则集中验纯 Wayland 的目标程序、用户滚动、程序定位、关闭与重开。仅改测试且无发行影响时说明不适用依据。X11、截图或 SSH 退出码不能代签 |
 
 与 [D5 开发安排](archive/275-m35-spark-first-ui-components.md)共享配置和观察方法，独立取证。UI-271、UI-275 与本案真机窗口错峰。无需等待 ARM64 直接 AC 自举或整批应用发布。
 
@@ -93,7 +93,7 @@ cargo test --locked -p auto-ui-runtime --features linux-x11 --test plan167_compo
 ```
 
 - Windows 在 W3 的同版本专属验证树去掉 `--features linux-x11` 执行上述定向用例，保留默认 Rust 组件配置。另验应用实际特性和 `drive_scroll` 的调用计数或消息轨迹，证明公开入口对照没有依赖兼容滚轮。若触及 `ace-bridge`，两机分别补其真实消费入口。
-- Aunix 由已验制备路径建 x86-64 GNU、纯 Wayland 的测试程序。按 [C 通道](../../../auto-lang/docs/guides/m35-spark-execution.md#dev-tunnel)经 SSH 核目标、摘要，部署到独立目录。W3b 在真实桌面验 V-02、04、05。缺会话记未执行，不在来宾上编译，不安装或替换系统应用。
+- Mx-A 采用冻结版 x86-64 GNU 纯 Wayland 程序，核摘要后在真实来宾独立目录验 V-02、04、05。缺会话保留待验，不安装或替换系统应用。
 - 逐次写入 §9 的摘要包含候选 SHA、锁和特性、主机／目标／协议、窗口与实例、输入和预期、实际视口和事件、退出清理、首次失败及复验。只保留必要摘要，原始材料留在本案登记范围。
 
 ## 7. 验收标准
@@ -110,8 +110,8 @@ cargo test --locked -p auto-ui-runtime --features linux-x11 --test plan167_compo
   1. 按 §4 核同版来源和实际 Cargo 依赖。确定现行 Rust 组件与桌面宿主入口，跑已有单测和未改版实窗。锁输入、视口 ID、现有操作和回报时序。登记 AutoPub 原例、最小表格和调用位置，W3 按实际采用版本验证。
   2. 列出两个路径的首个差异、期望和失败观察。以手动滚动能移动证明内容确实可滚动。若当前已修复则记录采用提交，T-02 仅补遗漏的保护测试和 W3 登记。环境不具备时保留待验，不凭旧行号写补丁。
 - [ ] T-02 · Spark / work，依赖 T-01 · V-01～05 → AC-01
-  1. 先补失败控制，再接本实例的偏移与控制器，按 §5 核时序、隔离、回收。重放修复前后同一夹具与受影响入口，列出新增测试真实文件和名字。若修改共享队列，必须增加两个实例交错验证和 Aunix SSH 核验及 W3b 实测清单。
-  2. 冻结后核受影响的 Aunix SSH 结果，按 §9 登记 W3a/b 的来源、版本、真实预期、拒绝绕行及回退办法。已确认的共性回归先修复，缺普通 Windows 回签不阻塞本案。
+  1. 先补失败控制，再接本实例的偏移与控制器，按 §5 核时序、隔离、回收。重放修复前后同一夹具与受影响入口，列出新增测试真实文件和名字。若修改共享队列，必须增加两个实例交错验证和 Mx-A 装载与 Wayland 实测清单。
+  2. 冻结后核 Spark 实跑与受影响的目标清单，按 §9 登记 W3a/b 的来源、版本、真实预期、拒绝绕行及回退办法。已确认的共性回归先修复，缺两端普通回签不阻塞本案。
   3. review 独立检查 AC-01、SD-01、绕行关闭对照、首次红和重验、Linux 桌面实测及 W3 交接。merge 仅在通过后记录可供 AutoPub 采用的提交和剩余边界，按仓规归档与清理。不得代签 AutoPub 的绕行删除。
 
 ## 9. 复审记录
@@ -123,6 +123,8 @@ cargo test --locked -p auto-ui-runtime --features linux-x11 --test plan167_compo
 2026-12-19 · stage: new · PLAN-167 r3 · outcome: pass · next: work / T-01。保留原场景，Windows 同版对照纳入采用里程碑 W3，实际验证仍待执行。
 
 2026-12-19 · stage: new · PLAN-167 r4 · 用户批准按操作环境拆分 W3。原生 Windows 与适用的来宾现场分别按首次采用里程碑登记。 此处只调整交付与验收范围，未新增实测结论。
+
+2026-12-19 · stage: new · PLAN-167 r5 · outcome: pass · next: work / T-01。按用户批准的 M3.5 路线 r16 修订。普通组件在 Spark 复现，交首次采用里程碑集中验证真实目标。 保留原状态、已验范围与历史记录。此处只评审计划，不计产品实测。
 
 ## 10. 待澄清事项
 

@@ -5,7 +5,7 @@ feature_name: M3.5 S2d · Spark Counter 双后端双窗口、实例隔离与失�
 author: [Codex]
 created_at: 2026-12-19
 updated_at: 2026-12-19
-plan_revision: 3
+plan_revision: 4
 supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/runtime/linux-a2r-app-package.md, docs/specs/runtime/rq-execution-input-and-host-services.md]
 new_spec_components: []
 touched_goals: []
@@ -18,9 +18,9 @@ total_steps: 9
 
 ## 0. 变更摘要
 
-**r3 · Spark 主办。** 保留 Spark 四格十二轮 X11 真实观察，Aunix 只经 SSH 做非图形检查。按影响交 [W3a · UI-278](278-m35-windows-ui-desktop-acceptance.md) 与 [W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，本案无须等待桌面回执。
+**r4 · Spark 主办。** 保留 Spark 四格十二轮 X11 真实观察，不连接 Aunix。可复用 [L1](279-m35-spark-nested-weston.md) 的协议检查，另列结果，不增加十二轮分母。按影响交 [W3a · UI-278](278-m35-windows-ui-desktop-acceptance.md) 与 [W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)，本案无须等待桌面回执。
 
-**Spark 主办，Aunix 按影响验证。** 从 T-01 开始。UI-263、272、271 已归档。无需等待 UI-275、1397、1398 或 ISO。复用现有启动器，验证同版组合、失败恢复和可重复执行的入口。
+**Spark 主办，Aunix 由 OS-102 按影响领取。** 从 T-01 开始。UI-263、272、271 已归档。无需等待 UI-275、1397、1398 或 ISO。复用现有启动器，验证同版组合、失败恢复和可重复执行的入口。
 
 ## 1. 目标
 
@@ -55,8 +55,8 @@ Rust、Cargo、受检 AV、A2R、Iced、X11、Linux RQ、本机进程与窗口�
 Spark 在当前仓库根的同级 `.wt/ui-277/auto-ui` 建 `plan-277-dev`，按 [Spark 指南 §1](../../../auto-lang/docs/guides/m35-spark-execution.md) 核匹配的 auto-lang、auto-man、锁文件和主题依赖。当前根为 `~/autostack`，以实际检出为准。禁止建链接。临时副本、日志、截图和产物只进已登记的 `plan-277/auto-ui/<host>/<round>`。Windows 核同一冻结提交，不在第二棵树改实现。
 
 1. S 在 §9 登记两仓提交、可执行来源、A/B 输入差异、原始预期和复验命令。W3a 在 Windows 原生入口核加号、按键、重置、双开和恢复，可按版本复用 UI-275 的同源证据，禁止以 Windows 窗口代签 Spark 或 Aunix。
-2. UI-277 若发现共享运行时缺陷，只修可复现的最小触面。先核 UI-275 已采用版本，再交接 Cargo 注册。改变公共启动器、窗口协议或包校验时，经 SSH 核同源 x86-64 包，交 W3b 补受影响的 Wayland、双实例与宿主失联实测，交 [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 按采用版本复验。不得把 ARM64 开发包送入发行安装目录。
-3. S 回填 Spark 与 SSH 结果、未验项与 W3 交接。给 [OS-101](../../../auto-os/docs/plans/101-m35-linux-product-inventory.md) 交后端、模式、证据、实际依赖与重验触发条件。Counter 是平台样本，不能算第六款应用。
+2. UI-277 若发现共享运行时缺陷，只修可复现的最小触面。先核 UI-275 已采用版本，再交接 Cargo 注册。改变公共启动器、窗口协议或包校验时，将同源 x86-64 包的重建入口交 W3b 集中核收件、装载及受影响的 Wayland、双实例与宿主失联实测，交 [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 按采用版本复验。不得把 ARM64 开发包送入发行安装目录。
+3. S 回填 Spark 结果、目标重建输入、未验项与 W3 交接。给 [OS-101](../../../auto-os/docs/plans/101-m35-linux-product-inventory.md) 交后端、模式、证据、实际依赖与重验触发条件。Counter 是平台样本，不能算第六款应用。
 
 ### 5.2 A → B → A 的业务判据
 
@@ -117,7 +117,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 | V-02 | 四格分别完成 §5.2 三轮，12 条主记录及原始业务观察 | 删一格再复制另一格补数、后端声明与进程不符、只跑 trace 都不得通过 |
 | V-03 | 四格各有双实例观察，关一留一和重开正确 | 交叉投递、窗口归错、首帧无状态更新必须暴露 |
 | V-04 | 两个 rq 格均有缺宿主、失联、第二代重开，独立窗不依赖宿主 | 无回退、旧事件、错代连接或残留。超时或锁屏记待验 |
-| V-05 | W3a/b 分开登记、按影响核 SSH 和来宾复验条件、原专项和检查器测试 | 冻结变体、输入、双开及恢复条件，变更共享代码须列出受影响消费者 |
+| V-05 | W3a/b 分开登记、核两端消费及复验条件、原专项和检查器测试 | 冻结变体、输入、双开及恢复条件，变更共享代码须列出受影响消费者 |
 
 ## 7. 验收标准
 
@@ -126,7 +126,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 | AC-01 | work | V-01 身份与四条路径可独立重建，控制有效 |
 | AC-02 | work | V-02 的 12 项真实输入和渲染结果完整，恢复 A 无漂移 |
 | AC-03 | work | V-03、04 逐格核实例、代次、错误和回收，首次失败与复测分列 |
-| AC-04 | work | V-05 Spark 和受影响的 SSH 对照及 W3a/b 登记齐备，检查器有真实失败副本 |
+| AC-04 | work | V-05 Spark 实测、目标独立预期及 W3a/b 登记齐备，检查器有真实失败副本 |
 | AC-05 | review | 独立复核源码到窗口的证据和 SD，重放至少一个独立窗、一个 RQ 失联及变体 |
 | AC-06 | merge | 冻结版受影响并集、接收记录、规范、归档和清理均对账 |
 
@@ -138,7 +138,7 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 - [ ] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
 - [ ] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
 - [ ] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
-- [ ] T-07 · work · S 接 T-05、06，按影响补 SSH 及拒绝测试，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
+- [ ] T-07 · work · S 接 T-05、06，补本机拒绝测试与目标重建说明，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
 - [ ] T-08 · review · 独立审查 T-01～07、V-01～05、AC-01～04 与三条 SD。对照实际提交、日志和窗口，缺项回退。AC-05。
 - [ ] T-09 · merge · 接 T-08 通过，复核最终并集，按本仓归档路径沉淀规范和路线，核登记与守卫后清理。AC-06。
 
@@ -149,6 +149,8 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 2026-12-19 · stage: new · PLAN-277 r2 · outcome: pass · next: work（按 §8 首个未完成项继续）。用户批准集中验收。Windows 同源输入、双实例与恢复由 W3 集中复验，保留 Spark 十二项和受影响的 Aunix 验证。 此修订取代旧记录中等待普通 Windows 回执的条件，原有实测、首败和回执请求保留，不代勾任何步骤。合入前在此记录来源提交、影响面、检查名、目标、独立预期、回退及接收计划 [W3 · UI-278](278-m35-windows-ui-desktop-acceptance.md)。
 
 2026-12-19 · stage: new · PLAN-277 r3 · 用户批准按操作环境拆分 W3。保留 X11 十二项，按影响分交两种现场验证。 此处只调整交付与验收范围，未新增实测结论。
+
+2026-12-19 · stage: new · PLAN-277 r4 · outcome: pass · next: work / T-01。按用户批准的 M3.5 路线 r16 修订。X11 四格与负控不变，x64 收件和消费交 OS-102。 保留原状态、已验范围与历史记录。此处只评审计划，不计产品实测。
 
 ## 10. 待澄清事项
 
