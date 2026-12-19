@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-277
-status: executing
+status: execution_done
 feature_name: M3.5 S2d · Spark Counter 双后端双窗口、实例隔离与失联恢复
 author: [Codex]
 created_at: 2026-12-19
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/linux-av-session.md, docs/specs/
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 4
+current_step: 7
 total_steps: 9
 ---
 
@@ -136,9 +136,9 @@ dev=(--package-target spark-arm64-dev --pkg "$PKG" --release "$REL")
 - [x] T-02 · work · S 接 T-01，按 §6 建工具、三轮输入和独立产物，核 launch-dev 与 AV 进程身份及错件拒绝。V-01，AC-01。
 - [x] T-03 · work · S 接 T-01，可与 T-02 并行。实现 §5.3 校验，运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_spark_counter_matrix.py'`。V-01、02，AC-01、04。
 - [x] T-04 · work · S 接 T-02、03，预约 X11，先 AV 再 A2R 完成三轮四格，逐项交实际计数和宿主身份。V-02，AC-02。
-- [ ] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
-- [ ] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
-- [ ] T-07 · work · S 接 T-05、06，补本机拒绝测试与目标重建说明，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
+- [x] T-05 · work · S 接 T-04，按 §5.2 插入四格双实例、切焦点、关一留一与重开。V-03，AC-03。
+- [x] T-06 · work · S 接 T-04，在独立时段做两种 RQ 失联、错误模式与新宿主再开，核进程回收。V-04，AC-03。
+- [x] T-07 · work · S 接 T-05、06，补本机拒绝测试与目标重建说明，重放首败，登记 W3a/b，交 S2e、S5a 模板和已验范围。V-05，AC-04。
 - [ ] T-08 · review · 独立审查 T-01～07、V-01～05、AC-01～04 与三条 SD。对照实际提交、日志和窗口，缺项回退。AC-05。
 - [ ] T-09 · merge · 接 T-08 通过，复核最终并集，按本仓归档路径沉淀规范和路线，核登记与守卫后清理。AC-06。
 
@@ -259,6 +259,65 @@ UI 运行 `cargo test --offline --locked -j5 --no-run --message-format=json`，�
 | m10 | a2r/rq · B | 3539127 → 3539226 | 0x6200002 / 3539086 | 0232020 | 13.355 |
 | m11 | a2r/independent · restored | 3541033 → 3541054 | 0x6200002 / 3541054 | 0121010 | 8.364 |
 | m12 | a2r/rq · restored | 3542322 → 3543071 | 0x6200002 / 3542125 | 0121010 | 14.522 |
+
+### 2026-12-20 · stage: work · r4 · T-05～07，AC-01～04 pass
+
+同组同源。01:20:14～01:21:43 按 §5.2 交替投递，甲乙 (0,0) → (1,0) → (1,−1) → (0,−1)，关甲后乙仍 −1，再点减得到 −2。甲重开 0，乙保持 −2。4/4 逐次读双方，48 张 PNG 核对。RQ 共用同代，按顺序分配 -app-1/2/3，先关的甲乙 Closed，末窗后宿主打印末窗关闭并 rc 0、客户端 HostLost rc 0。
+
+| 场景 | 甲、乙、新甲的 PID | XID 十六进制 | 宿主 PID | 秒 |
+|---|---|---|---|---|
+| p1 AV 独立 | 3548370 / 3549073 / 3552968 | 6800002 / 7000002 / 6800002 | 各自 | 18.431 |
+| p2 AV RQ | 3554745 / 3555589 / 3557854 | 6200002 / 6200006 / 6200011 | 3554623 | 20.842 |
+| p3 A2R 独立 | 3558960 / 3559466 / 3560775 | 6200002 / 7000002 / 6200002 | 各自 | 21.615 |
+| p4 A2R RQ | 3561414 / 3561745 / 3562387 | 6200002 / 6200006 / 6200011 | 3561223 | 26.046 |
+
+**失联 2/2。** 01:22 单独时段。每次先同登录、同端点请求，无窗、connect 指定端点失败 rc 1，再开并核属于本案的实际监听者。双窗到 (1,−1) 后只向本案第一代宿主送 SIGTERM，宿主 rc −15，无末窗关闭行。两客户 HostLost、rc 0，无超时。旧监听消失，死宿主留下的四个共享段均在同名第二代启动时清除。复用 -app-1 名称和 6200002 XID，新宿主和客户 PID 不同。0→1，无重放，末窗关闭后回收，无活监听，仅有合同保留的零字节 sock/lock 名称。16 张截图核对。断连时间取从发信号到确认进程退出的上界。
+
+| 端点 | 缺宿主 ms | 宿主 PID 一代 → 二代 | 原客户 PID 与断连 ms | 新客户 | 秒 |
+|---|---|---|---|---|---|
+| AV m35-277-l1 | 5645.971 | 3564963 → 3565722 | 3565032 / 73.852，3565325 / 73.927 | 3565880 | 22.194 |
+| A2R m35-277-l2 | 7304.579 | 3568702 → 3569971 | 3569093 / 9.385，3569676 / 9.472 | 3570412 | 30.306 |
+
+**检查器修正。** 8dd596ef 对正确 m02c 误报 wrong HostLost outcome。按 rq-execution-input-and-host-services §7、linux-av-session 与 rqhost.rs WindowClosed 路径，正常关末窗也可 EOF。实施树 `plan-277-dev@7f98f066fe8d8c49b43f24ef1df598e63bc5856a` 同时核宿主终态、末窗日志、前窗关闭、两个客户的失联原因与独立代次。无协议或产品改动。18 组共 264.245s 现场操作，含启动、取证、关闭，校准/首败另列不计入合格样本。P/live/matrix.json SHA-256 `fcfcd677b1fe42a258a678767baafc84458697646e3e6bb36831c31f834f38a5`。用 §6 检查器加 `--evidence "$P/live/matrix.json"` 3.551s rc 0。全部 148 张业务帧目读，87 个启动、代理、客户和宿主 PID 复查无存活。另核包内 A2R 全部派发的两摘要和文本与实际帧一致，未用 trace 替代截图。
+
+实测副本各改一项重放 CLI，分别 rc 2，错误命中预期，秒数为重复补格 1.026842、A 替 B 1.994962、错窗主 0.968029、缺动作 1.351837、串值 2.769041、缺 HostLost 3.451539、错代 3.525932、旧事件 3.745973、监听残留 3.443816。无头首败和重放见 T-02。真实校准与拒绝副本只留在在途材料区。
+
+按 T-03 命令 30/30、0 跳过，执行 0.052s、墙钟 0.114s，逐例计时复跑发现 0.030943s、执行含清理 0.050s、总 0.081092s，最长 0.011802s。Python 3.12，无构建，前缀 test_spark_counter_matrix.。本轮不改 Rust 和输入，复用同锁、同源、同工具 12/12 专项。等待占用与 CLI 抽样分开。测试前无其他 Cargo、X11 测试占用，OS-103 另有命令行 Nix 进程。
+
+| 冻结用例 | 秒 |
+|---|---|
+| `InputTests.test_identical_pixels_cannot_prove_state_change` | 0.011802 |
+| `InputTests.test_relabelled_build_with_stale_embedded_source` | 0.009993 |
+| `InputTests.test_second_increment_changed_even_with_updated_manifest` | 0.001878 |
+| `MatrixTests.test_close_survivor_does_not_update` | 0.000969 |
+| `MatrixTests.test_complete_matrix_and_connection_name_reuse_across_generations` | 0.001794 |
+| `MatrixTests.test_cross_delivery` | 0.000685 |
+| `MatrixTests.test_duplicate_cannot_replace_restored` | 0.000625 |
+| `MatrixTests.test_duplicate_connection_in_generation` | 0.000884 |
+| `MatrixTests.test_eof_without_last_window_close` | 0.000828 |
+| `MatrixTests.test_fallback_window` | 0.000929 |
+| `MatrixTests.test_first_window_cannot_claim_last_window_eof` | 0.000889 |
+| `MatrixTests.test_last_window_close_is_not_forced_loss` | 0.000897 |
+| `MatrixTests.test_locked_login` | 0.000499 |
+| `MatrixTests.test_missing_key` | 0.001046 |
+| `MatrixTests.test_missing_loss` | 0.001409 |
+| `MatrixTests.test_old_event_replay` | 0.000979 |
+| `MatrixTests.test_residual_listener` | 0.000905 |
+| `MatrixTests.test_stale_b_count` | 0.001063 |
+| `MatrixTests.test_stale_package` | 0.001122 |
+| `MatrixTests.test_swapped_connections` | 0.000961 |
+| `MatrixTests.test_timeout_is_not_recovery` | 0.001118 |
+| `MatrixTests.test_trace_only_launch` | 0.001330 |
+| `MatrixTests.test_trace_without_captures` | 0.001139 |
+| `MatrixTests.test_wayland_outside_x11` | 0.000616 |
+| `MatrixTests.test_wrong_av_argv` | 0.000586 |
+| `MatrixTests.test_wrong_av_child` | 0.000603 |
+| `MatrixTests.test_wrong_focus` | 0.000924 |
+| `MatrixTests.test_wrong_generation` | 0.000996 |
+| `MatrixTests.test_wrong_window_owner` | 0.000971 |
+| `MatrixTests.test_zero_exit_without_host_lost` | 0.000942 |
+
+**交接冻结。** 上述 W3a UI-277-win-r01、W3b UI-277-aunix-r01 及 S2e、S5a/OS-101 接收清单改用 `7f98f066fe8d8c49b43f24ef1df598e63bc5856a`，运行来源仍为 T-01/02。W3a 的 UI-278 记录 a377e32f 已独立核相同 A/B 输入，尚需 Windows 支持的原生入口与桌面测试，非 Linux 不传 --av-window。W3b OS-102 V-04 按采用版领取。当前无公共接口增量，无需在本案等待或代签任何目标机。仅提交工具、测试和可复用指南，建议三条 SD 作为既有合同实证注明范围。下步 T-08 独立核 §7、真实重放与 SD。
 
 ## 10. 待澄清事项
 
