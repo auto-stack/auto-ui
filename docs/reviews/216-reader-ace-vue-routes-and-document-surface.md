@@ -1,0 +1,91 @@
+---
+plan_id: PLAN-216
+plan_revision: 1
+review_scope: final
+stage: review
+outcome: needs_fix
+reviewer: Codex /root/independent216
+date: 2026-12-20
+branch: codex/reader-216
+base: 0a006fd3aafa5a9fd8e1b5f782a1e4a84691d2a8
+reviewed_commit: 747de6a9ea925ad16ec8911d86f68d32abf76db1
+supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/ace-package-widgets.md, docs/specs/ui/autodown-reading.md]
+new_spec_components: []
+touched_goals: []
+---
+
+# PLAN-216 r1 独立复核
+
+**退回 T-02，暂缓合入。** AC-01 的目标选择与导出检查存在三个可复现反例。AC-02 通过，AC-03 的产品路径已有成功复演，首次 PDF 超时仍需查明。AC-04 未通过，AC-05 留给合入负责人。保留 T-00、01，共 2/5。
+
+我是独立于实施者的复核上下文，在 `C:/Users/zhaop/.codex/worktrees/reader-216/auto-ui` 对上述干净提交复核。最后 Rust 提交为 `95c35d560eb527725dc3261adf12ff6760aedcb8`，随后仅测试、合同与报告。该复核文件单独提交。共享[计划](../plans/216-reader-ace-vue-routes-and-document-surface.md)在主检出另有未提交记录，未改其 §9 或状态。复核时主检出计划 SHA-256 为 `9f086cedc12808559cc547d4ee13eb037322b749766f26b3a593909c4f329fbc`。两份计划取 §0 起至 §9 前，换行统一 LF，勾选还原为空，按 UTF-8 算 SHA-256 都是 `1e84c16ecf6da9829e386f8a2fff87f2439ed7e6b5f499250c4e0e03f22810bb`。本次接受[实施核验](../reports/216-reader-ace-verification.md)作为 T-02 送审材料。
+
+## 退回原因和复现
+
+在 `crates/auto-ui-runtime/src/ui/ace_web_ports.rs`、`ace_package_sfc/checked_widgets.rs` 核对解析与实际 SFC。下列耗时包含建目录、复制样本、源投影与回读，保留输出。三个反例都能生成兄弟页 other，进程退出码都为 0。验收须读路由、页面与 ext。
+
+| 编号 | AC-01、SD-02 预期与实测 | 修复与复查 |
+| --- | --- | --- |
+| R1 | 显式引用 `greet.vm.at` 应具名拒绝。0.4854355 s 后 first.vue 含 `a2x_str_concat(a2x_str_lit("vm "), p0_name)`。稳定路径对照 0.4466928 s 仅带 Web 值。 | `locate` 的 plain 分支接受桌面文件。按 Web 目标统一校验直引和转发，含 Windows 大小写及只有 VM 文件的场景，保留稳定路径、显式 Web 和本地函数。 |
+| R2 | 将具名 mark 改为仅默认导出，页面应报 `source.use-web.signature`。0.4996139 s 后 ext 仅有 `export default function mark`，SFC 却发出 `import { mark as ace_web_0 } from '@/ext/src/front/stamp.ts'`。直接撤销 export 对照 0.4234634 s 正确报错。 | `parse_ts_export` 跳过 default 后误认具名导出，生成器只会发具名 import。拒绝这类无对应具名符号的声明，同时测试同文件其他合法具名出口。 |
+| R3 | 只去掉 note 字符串声明行末分号，下一行仍是合法的具名异步导出。0.4409353 s 后错误页称 stamp is not exported by this module。 | 检查 `opens_statement` 对换行声明的判断，保留字符串与注释中伪 export 的拒绝。三例都应加入永久测试，检查增量、撤回、恢复、兄弟页及清洁对拍。 |
+
+以下为最小重放。基准输入等同于 `crates/auto-ui-tools/tests/plan216_ace_vue_ports.rs` 的 `portal()`，stamp.ts 少一行无效注释。无本地工件时按该函数和 FIRST、GREET_WEB、GREET_VM、STAMP_TS 还原 pac.at 与 src。仅使用已有工具投影，未编译宿主、打包或编辑生成物。
+
+```powershell
+$work = 'D:/autostack/plan-artifacts/plan-216'
+$tool = "$work/tool-95c35d560.exe"
+$env:AUTO_UI_ACE_VUE = '1'
+$review = Join-Path $work ([guid]::NewGuid().ToString())
+foreach ($probe in 'control','vm','default','asi','missing') {
+    $dir = "$review/$probe"
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    Copy-Item -LiteralPath "$work/t2/r95base/pac.at","$work/t2/r95base/src" -Destination $dir -Recurse
+    $first = "$dir/src/front/pages/first.at"
+    $stamp = "$dir/src/front/stamp.ts"
+    $ts = Get-Content -Raw -LiteralPath $stamp
+    switch ($probe) {
+        'vm' {
+            $lines = 'use.web greet from "src/front/ports/greet.vm.at"', 'use.web stamp, mark from "src/front/stamp.ts"'
+            (Get-Content -Raw -LiteralPath $first).Replace('use.web greet, stamp, mark from "src/front/ports/greet.at"', ($lines -join "`n")) | Set-Content -LiteralPath $first -Encoding utf8 -NoNewline
+        }
+        'default' { $ts.Replace('export function mark(', 'export default function mark(') | Set-Content -LiteralPath $stamp -Encoding utf8 -NoNewline }
+        'asi' { $ts.Replace("string';", "string'") | Set-Content -LiteralPath $stamp -Encoding utf8 -NoNewline }
+        'missing' { $ts.Replace('export function mark(', 'function mark(') | Set-Content -LiteralPath $stamp -Encoding utf8 -NoNewline }
+    }
+    & $tool gen-vue $dir
+    Get-ChildItem "$dir/gen/front/vue/src/pages"
+    Select-String -Path "$dir/gen/front/vue/src/pages/*.vue" -SimpleMatch -Pattern '"vm "', '"web "', '{ mark as ace_web_', 'data-ace-route-error'
+}
+```
+
+## 本轮实测与边界
+
+依赖沿用实施报告，AutoLang `d9230278aedffe27cddbb142782753559cfb76d1`、AutoWeb `10db13179af1f1cf35ba9f5ca7d05bd9e37082f0`、AutoDown `84f67df7be8546eaece576146506f46a5fa128b2`。工件根为上文 $work，本轮输出为其 `independent-747de6a9e/` 下的 times.txt、probes.log、各用例日志、截图和 AV evidence.json。未运行统一回归，无队列等待。已有测试与 dev 构建耗时见实施报告，本次没有编译。复用 `target/debug/deps` 下按报告准备的 test 产物。先 `--list`，再逐项 `--exact <完整名> --test-threads=1`。表中秒数含进程启动、清理和退出，清理未单测。模块总计含散列核验、发现、断言和日志。仅下方明确列出的范围成立，早于桌面改动的 Vue 用例不证明整棵候选或合入树重新编译成功。
+
+| test 二进制 | 通过 / 未选 | 发现秒 | 逐例秒与实际断言 | 总秒 |
+| --- | --- | --- | --- | --- |
+| plan216_ace_vue_ports-566ef000e5b1c1fb | 5 / 0 | 0.1928144 | checked_store_is_shared_by_consumers_and_absent_from_independent_page 0.9295866，壳和别名、未知 Store 隔离与恢复。checked_web_ports_bind_local_and_forwarded_functions 1.3940574，受检挂起、错参、冲突、缺失与越界、恢复、端口和 TS 更新、增量与清洁对拍。independent_route_dispatches_checked_text_payloads 0.6346134，存储与字符串消息。orphan_store_still_fails_package_admission 0.1001259，拒绝孤立 Store。routed_text_reads_keep_the_checked_http_descriptors 0.6006186，GET 和 PATCH 描述 | 4.0786486 |
+| plan124_ace_vue_routes-e59579116a643da2 | 3 / 0 | 0.2466385 | 原图库 9.3520865，路由诊断和恢复 0.9265538，独立组件与包身份 0.2665349 | 10.9170705 |
+| auto_ui_runtime-ff4a5e78a3ac9c35 | 8 / 1557 | 0.0781420 | awaited_page_signals_are_bounded_and_cannot_choose_another_action 0.0671299，确认管道受限。checked_book_surface_delivers_the_original_selection_and_target 0.1289158，原文选区。checked_scroll_pane_masks_nested_anchors_and_preserves_the_request 0.0744519，嵌套所有权。prepared_routes_reject_substitution_before_opening_the_store 0.0763721，清单替换。active_project_modules_revalidate_source_scope_and_reject_bad_indices 0.0750286，缓存。names_what_a_checked_call_cannot_carry 0.0763954、reads_the_shapes_a_checked_call_carries 0.0781314、scans_only_function_imports 0.0776996，签名正反例与导入形态 | 1.0222677 |
+| auto_ui_tools-37ed970de27ea923 | 4 / 271 | 0.4312711 | service_topology_admits_only_a_live_loopback_with_a_contract 0.0716671，契约与回环地址。topology_selection_is_explicit_and_named 0.1394417，旧 VM 拒绝及 split 响应 7。PLAN-146 trace 和拓扑清理 0.0898539、0.0904906 | 1.0538398 |
+| plan1072_vue_error_recovery-136d89a1f24cac23 | 1 / 0 | 0.1868414 | 冷生成失败、保留和恢复 2.3348407 | 2.6486357 |
+
+各项按独立 Python 进程计时。相同的 `python -B -u`、工具、浏览器、服务、清单与参数见实施报告“交付候选与最后一次复演”。Reader 取 `7368fb17b7c446729b068daeeea1358b75add642`。浏览器使用该提交 `git archive` 的 tests 和 src/assets/engine-assets，提取 0.3707199 s，避开 Reader 在途编辑。桌面使用原固定路径、预备 provider 与 av-j3 清单，未调用 prepare。核对工具、joint3 后端、ui-combined3.json 与 av-routes-v1.json 的 SHA-256 分别为 `b04b8ca68f1a0481adddbad692bffebd1d08eba1e6d20d8538b022a5ece4dff5`、`f93a1adfbffbea9f76a85366cce430dfe4ed69f93b9cadcdb2993335f63573bb`、`b345010abfd881da03471d8f34ba5be04a44047936a8c069e18776fabc957e86`、`3b7d0426df5a4735e8125488653ebcd41bf0429dd638221d27f047f0c55ad8ec`。Vue 站点来自报告所列 79bb6e3a6，桌面与上面反例直接使用 95c35d560。浏览器、桌面首轮串行 12 次总计 70.0297659 s，10 过、2 失败，原样再做 2 次如下。
+
+| 范围 | 实测含退出秒 | 判据和结果 |
+| --- | --- | --- |
+| V1，t2/run.py r95base | 21.7158177 失败，重跑 3.3006474 通过 | 两次均读到 web start、ts 1、ts ts 1，离开后两个注册表为空，返回重绑。首次 errors 为空后仍等到脚本计时 21.44 才退出。**R4** 违反新增用例十秒门。为关闭上下文、浏览器及 HTTP 子进程分阶段计时，查明拖延并保留首次记录，再按相同断言、含清理复查。 |
+| V1，t2/r95-run.py r95edited 和 r95restore | 1.2883267、1.4877517 | 都读到 checked checked 1。删除导出的失败样本另见上文。 |
+| V2，static3.py，独立日志目录 | 1.7432495 | 复用 T-01 三页静态件，跨页 0→1→2，设置 large 返回仍为 2，刷新仍为 large。与本次 Rust 增量用例互补。 |
+| plan216_document_browser.py，document 和 book | 1.3736881、1.0693627 | 复用 r216-current/static 和 r216-087/r216-book/static 加 --book。嵌套滚动、锚点和 URL 替换及离页事件顺序通过，AutoDown 卡片选区七字段和返回全文通过。 |
+| V3，plan216_reader_browser.py pdf-reopen | 7.1277883 | 原件上传，两次可见画布和正文，单 iframe，两个不同会话均确认释放。 |
+| 同脚本 epub、txt、md | 5.5064957、7.8789886、6.2729386 | 默认 PDF 拒绝。真实文件字节相同，详情、正文、返回和再开通过。TXT/MD 有滚动锚点，EPUB 每次单引擎，离页宿主移除，两个服务记录仍可查。 |
+| 同脚本 pdf | 9.2881850 失败，重跑 7.7926656 通过 | **R5** 第一次在 Reader verify_pdf_product.py:130 等 iframe 超过 3500 ms，日志仍在详情页且无 JS 异常。复跑四路由、正文、关闭、设置重载通过。保留两次结果，复核详情按钮就绪和跳转是否存在偶发失败。代理在断连时曾打印 10053/10054，未据此判断页面成功。 |
+| V3，plan216_reader_desktop.py verify | 5.2250708 | 清单 50 文件，94/292/530/241 个单元全命中，无惰性存根。WebView2 2.8824755 s，EPUB 原文 3.0634331 s，单引擎，返回详情无错误，服务仍有记录。journal.db 前后 SHA-256 相同。两秒显示未达成，不是本计划 AC。 |
+
+## 合同、既有失败与移交
+
+- [SD-01](../specs/runtime/ace-route-page-loading.md) 的 Store 可达性与错误隔离同 `generate_route_file` 及 V2 相符。计划 §6 指定的 124 为 tools 测试，3/3。另一个 runtime 的 `plan124_routes::routed_blog_contract_uses_the_checked_app_backend` 不单独阻塞本计划。查阅两份旧、新运行日志和隔离投影，均在 574 行无 articles。夹具对 future 取 len、读字段，投影已具名报错。该夹具无 Web 端口；实施报告中的 .wait 对照只用于定位。这里保留失败，未复跑、未修改断言，也未声称全仓通过。980、105 等非目标套件同样未跑。
+- [SD-02](../specs/runtime/ace-package-widgets.md) 的生命周期、滚动、服务约束有实证，Web 目标与检查仍受 R1～R3 阻塞。当前差异还包含 AV 验证接口、复用缓存和[AutoDown 选区合同](../specs/ui/autodown-reading.md)。后者在原计划头未列出，三份真实路径已列在本复核头。交付前由计划持有者同步规范清单，核定额外桌面验证和 Reader-014 选区范围。无 specs.json、设计或路线状态写入。
+- master 为 `a377e32fe4adcb491f3c9e59899ca6c1a803907a`，双方独有 233 / 28 提交。共同触及 ace_node_desktop.rs、ui/mod.rs、bin/auto_ui_tool.rs 及 tool_ops.rs。合入前需复核合成树、重建并验证实际消费工具，按 Reader 012 再验。Reader 的 Notes、双端 PDF 业务与 EPUB 服务记录回收策略由 Reader 负责。当前无合入、发布或归档授权结论。
