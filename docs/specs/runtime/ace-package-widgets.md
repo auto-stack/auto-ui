@@ -347,6 +347,18 @@ the same site and URL keeps its DOM and sends no lifecycle events. An adapter
 called during an awaited transition can subscribe then return, since the new
 model and any conditional host become visible only after the handler finishes.
 
+The Web adapter resolves same-origin requests against the mounted page,
+including when the application serves its assets and API through the same
+loopback proxy. A host release announces the end of that DOM instance.
+Closing a server-side document session belongs to the consuming application.
+The host does not infer a session ID or an API path from the document URL.
+V3 checks mounted frame count, original content and server state separately.
+
+Checked book components use the [AutoDown reading contract](../ui/autodown-reading.md).
+Only a page containing `autodown` imports the engine renderer. Its DOM selection
+handler sends one serialized selection to the owning component. Replacing
+the component or leaving the route releases its renderer and event listener.
+
 Each checked `scroll-pane` marks its own DOM boundary with `data-scroll-pane="1"`.
 The controller appears as `data-scroll-ctl`. The last matching `scroll-anchor`
 in that pane, excluding inner panes, is the destination of `anchor-target`.

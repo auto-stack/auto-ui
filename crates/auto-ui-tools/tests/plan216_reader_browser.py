@@ -16,6 +16,49 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from playwright.sync_api import sync_playwright
 
 
+def verify_pdf_reopen(args, work):
+    from verify_pdf_product import product, frame_of
+    from service import reader, TEXT, sha
+
+    with reader(args.binary, work) as (base, call), sync_playwright() as pw, pw.chromium.launch(
+            executable_path=args.chrome,
+            args=["--disable-gpu", "--no-proxy-server", "--disable-background-networking",
+                  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]) as browser:
+        ctx = browser.new_context(viewport={"width": 1366, "height": 850})
+        try:
+            page = product(ctx, base, args)
+            with page.expect_file_chooser() as chooser:
+                page.get_by_text("导入书籍", exact=True).first.click()
+            chooser.value.set_files(str(TEXT))
+            page.get_by_text("详情", exact=True).wait_for()
+            record, = call("/api/library/books")["books"]
+            assert record["format"] == "pdf" and record["source_hash"] == "sha256:" + sha(TEXT)
+            sessions = set()
+            for visit in range(2):
+                page.get_by_text("详情", exact=True).click()
+                page.get_by_text("继续阅读", exact=True).click()
+                frame = frame_of(page)
+                sid, = parse_qs(urlsplit(frame.url).query)["session"]
+                assert sid and sid not in sessions
+                sessions.add(sid)
+                assert call("/api/reader/pdf/surface?session_id=" + sid)["ok"]
+                assert page.locator('iframe[title="PDF 阅读器"]').count() == 1
+                canvas = frame.locator("article canvas").first
+                canvas.wait_for(state="visible")
+                assert canvas.bounding_box()["width"] > 100
+                assert canvas.evaluate("c => c.width > 0 && c.height > 0")
+                assert "AutoReader PDF page 1" in frame.locator("article .textLayer").first.inner_text()
+                page.screenshot(path=args.out_dir / f"reopen-{visit}.png")
+                page.get_by_text("← 书架", exact=True).click()
+                page.get_by_text("详情", exact=True).wait_for()
+                assert page.locator('iframe[title="PDF 阅读器"], [data-auto-doc-lifecycle]').count() == 0
+                assert not call("/api/reader/pdf/surface?session_id=" + sid)["ok"]
+            assert not args.errors, args.errors
+            print("two PDF canvases, distinct sessions and two confirmed releases", sorted(sessions))
+        finally:
+            ctx.close()
+
+
 def verify_reader(args, work):
     sys.path.insert(0, str(args.reader / "tests/product"))
     from verify_pdf_product import product, routes
@@ -29,6 +72,9 @@ def verify_reader(args, work):
     if not args.assets or any(sha(args.ui / k) != v for k, v in args.assets.items()):
         raise RuntimeError("PREP_STALE: Vue static site")
     args.errors = []
+    if args.case == "pdf-reopen":
+        verify_pdf_reopen(args, work)
+        return
     if args.case == "pdf":
         routes(args, work)
         assert not args.errors, args.errors
@@ -101,6 +147,9 @@ def verify_reader(args, work):
                     page.get_by_text("详情", exact=True).wait_for()
                     assert page.locator("foliate-view, [data-auto-doc-lifecycle]").count() == 0
                 assert not args.errors, args.errors
+                for sid in sorted(sessions):
+                    state = call("/api/reader/session?session_id=" + sid)
+                    print("EPUB service record after host release", sid, state["found"])
                 print("upload, byte identity, two reads and two returns", args.case, sorted(sessions))
             finally:
                 ctx.close()
@@ -108,7 +157,7 @@ def verify_reader(args, work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["epub", "txt", "md", "pdf"])
+    parser.add_argument("case", choices=["epub", "txt", "md", "pdf", "pdf-reopen"])
     for option in ("reader", "ui", "binary", "out-dir"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--sha256", required=True)

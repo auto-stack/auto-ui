@@ -161,3 +161,9 @@ The first page and the shell can verify concurrently. The optional
 Only its program admission starts ahead of navigation. Page instances,
 Store attachment, HTTP effects and document lifetimes still begin at
 the actual route activation.
+
+Within that one shell the verified root program may be used again when
+returning to `/`. Each return gets a new session, model and child-message
+mailbox. Only the application Store retains its mounted state. A verifier
+using the final page click can finish the normal close grace period after
+another draw with an empty navigation queue and all inputs settled.
