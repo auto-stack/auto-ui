@@ -34,3 +34,9 @@
 
 - 专项回归：`plan250_linux_av_window`（3/3，需 `ACE_NODE_DESKTOP_PREPARED_RUSTC`）、`ace_node_desktop` `p980_node_desktop_*`（8/8，需 `ace_node_desktop_window --prep-only` 与 `ace_hello_window --prep-only --provider p980_nd_bytelen`）、`tool_ops::tests`（2/2）。
 - 实机边界：`x86_64-unknown-linux-gnu` 上确认 `libwayland-client`/`libxkbcommon`/`libGL`/`libfontconfig` 动态库解析与 Wayland 会话交互；`auto-ui-tools` 中既有 `run_vm::plan1134_launcher_tests::topology_selection_is_explicit_and_named` 在 `auto-ui` `master@a1c54d2e` 亦同现失败（`run_vm.rs:2051`，未受 PLAN-250 改动影响）。
+
+## 5. Spark ARM64 X11 开发入口与独立 `rqhost`（PLAN-272 SD-01，2026-12-19）
+
+- **开发构建与运行边界**：DGX Spark（`aarch64-unknown-linux-gnu`）开发期显式启用 `--features linux-x11` 构建 `auto-ui-tool`，走进程内 `inproc://ui980_native` 注册；Aunix x86-64 发行与预制 `ui980` 校验边界（`ensure_ui980_provider_at` 错件拒绝）保持不变。
+- **单文件 `bind` 快捷键**：`crates/auto-ui-runtime/src/ui/ace_node_desktop.rs` 在 `NodeDesktopBridge::load_component_source` 对齐包车道抽出 `widget_shortcuts(&node.members, &node.messages)` 与 `ace_actions::parse`，并在 `Component` 车道消费 `pending_shortcuts`（恢复 `002-counter` 的 `"ArrowUp" -> .Inc` 等键盘绑定）。
+- **独立宿主子命令**：因 `auto-man` Route B 已退役 `ui-extra`，`auto-ui-tool` 新增独立 `rqhost [--pipe <name>]` 子命令（默认 `rqhost::wellknown_pipe()`），直调 `auto_ui_runtime::ui::desktop_protocol::rqhost::run_daemon(&pipe)`，供 `UI-271` 与 S2d 复用；客户端以 `AUTO_RQHOST_WELLKNOWN` 指定独立端点，缺宿主时 fail-closed 不回退本地窗。

@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-272
-status: executing
+status: archived
 feature_name: M3.5 S2b · Spark 受检 AV 独立窗口与独立 RQHost
 author: [Codex]
 created_at: 2026-12-18
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 5
+current_step: 7
 total_steps: 7
 ---
 
@@ -131,8 +131,8 @@ if run_m35 absent "$AUTO_BIN" run -d examples/ui/002-counter -r av --av-window r
 - [x] T-03 · work · 接 T-02 和可交互桌面。跑独立窗及双实例 V-03，记录实际业务。
 - [x] T-04 · work · 接 T-02。独立预约宿主窗口，跑 V-04、V-05，交 UI-271 宿主。与 T-03 合核 AC-02。
 - [x] T-05 · work · 接 T-03、T-04，回放 V-06 和失败恢复，核 AC-03，交 S2d 两格。
-- [ ] T-06 · review · 接 T-01～T-05。独立核对 AC-01～AC-04、实际入口与消费者、负控、未验项、警告和 SD-01、SD-02，失败退回相应工作项，补 §9 记录。
-- [ ] T-07 · merge · 接 T-06，按 AC-05 在冻结版本核验证并集、主线身份与交接，沉淀规范，更新链接、归档并核两端材料和工作树守卫。本案编号为十的倍数。按本仓适用的批量台账查覆盖与到期条件，交主检出单实例错峰办理。Spark 定向验证不能冒充 Windows 全批。
+- [x] T-06 · review · 接 T-01～T-05。独立核对 AC-01～AC-04、实际入口与消费者、负控、未验项、警告和 SD-01、SD-02，失败退回相应工作项，补 §9 记录。
+- [x] T-07 · merge · 接 T-06，按 AC-05 在冻结版本核验证并集、主线身份与交接，沉淀规范，更新链接、归档并核两端材料和工作树守卫。本案编号为十的倍数。按本仓适用的批量台账查覆盖与到期条件，交主检出单实例错峰办理。Spark 定向验证不能冒充 Windows 全批。
 
 ## 9. 复审记录
 
@@ -183,6 +183,17 @@ if run_m35 absent "$AUTO_BIN" run -d examples/ui/002-counter -r av --av-window r
   - `T-06`（独立 review）与 `T-07`（merge/归档）待 `UI-263` 的 `linux-x11` 合入 `master` 后推进。
   - `UI-263` 的 `T-05` / `V-04`（Aunix 实机 Wayland）仍受限于 Aunix SSH 超时（未代签）。
   - 可复用交接命令：宿主 `auto-ui-tool rqhost --pipe <name>`；客户端在工程目录 `cwd=examples/ui/002-counter` 设置 `AUTO_UI_TOOL_BIN` / `AUTO_RQHOST_WELLKNOWN` / `ACE_NODE_DESKTOP_PREPARED_RUSTC` 后执行 `auto run -r av --av-window rq` 或 `--av-window independent`。
+
+2026-12-19 · stage: review & merge (T-06 / T-07 **PASS**, archived) · merged SHA: `1200e7b7a051a62b07cb26a091a8466171e810a2` (`--no-ff` from rebased `plan-272-dev@15f06752`, commits `56e7b1e5` + `15f06752`):
+- **变基与 T-06 独立复审（AC-01～AC-04）**：
+  - `git rebase --onto master 60729d17 plan-272-dev` 零冲突；`git diff --stat master..HEAD` 仅含 `crates/auto-ui-runtime/src/ui/ace_node_desktop.rs`、`crates/auto-ui-runtime/src/ui/desktop_protocol/glyph_fonts.rs`、`crates/auto-ui-runtime/src/ui/desktop_protocol/rqhost.rs`、`crates/auto-ui-tools/src/bin/auto_ui_tool.rs`（`181` 新增 / `16` 删除）；`.wt/ui-272` 0 symlink，4 个兄弟仓 worktree 均为 clean。
+  - 变基后全量定向 Rust 门禁（`1m36s`，exit `0`）：`rqhost_cli_tests` **2/2 PASS**（`0.00s`）、`av_window_option` **2/2 PASS**（`0.00s`）、`glyph_fonts::tests` **2/2 PASS**（`0.14s`）、`single_file_counter_exposes_and_dispatches_bind_shortcuts` **1/1 PASS**（`0.28s`）、`linux_rq_clients`（`--test-threads=1`）**4/4 PASS**（`0.15s`）、`plan250_linux_av_window`（`--test-threads=1`）**3/3 PASS**（`5.73s`）、`tools-nodefault X11_HITS=0`。
+  - 注记：`UI-263` 现已合入 `auto-ui` `master@b9f8c730`（Aunix 纯 Wayland `chart-widgets` 20/20 与独立 `ui_counter` 已验）。
+- **T-07 冻结验证、规范沉淀与清理（AC-05）**：
+  - 合入后 `auto-ui` `master@1200e7b7` 复跑：`rqhost_cli_tests` **2/2 PASS**、`glyph_fonts::tests` **2/2 PASS**（`0.14s`）。
+  - 规范沉淀：`SD-01` → [linux-av-session.md](../../specs/runtime/linux-av-session.md)；`SD-02` → [rq-execution-input-and-host-services.md](../../specs/runtime/rq-execution-input-and-host-services.md)。
+  - 批量回归边界：本案由原草稿 `270` 重编号为 `272`（非 10 的倍数），且 Windows 全批回归保持在 Windows 主检出单实例口径（Spark 定向验证不冒充 Windows 全批）。
+  - 清理记录：已移除 `/home/zpm/github/.wt/ui-272/`（主工作树 + 4 个 clean detached 兄弟仓，0 symlink）、删除分支 `plan-272-dev`、清理 Spark `/home/zpm/github/plan-artifacts/plan-272/`。已向 `UI-271` 交接 `auto-ui-tool rqhost --pipe <name>`。
 
 ## 10. 待澄清事项
 

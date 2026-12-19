@@ -168,3 +168,10 @@ broker）的输入与服务桥、帧调度合同。来源：PLAN-063（r4）的�
   - 末窗关闭时 `rqhost` 输出 `[rqhost] 末窗关闭——daemon 退出` 并停止服务；客户端读端触发 EOF（`[rqhost-client] host lost -> exit（exit-on-EOF 策略档）`）干净退出。
   - **段/锁/套接字回收模型**：正常关闭时 `.seg` 通过 `shm::Mapping::drop` 立即 `unlink`；意外终止或 `SIGTERM` 遗留的死 PID `.seg` 由下一次 `rqhost` 启动时经 `linux_ipc::sweep_stale_segments` 自动清扫（已实机验证 `4058` 残段自动清理）。0 字节 `.sock` 由下一轮 `transport::bind_at` 探测 `ECONNREFUSED` 后回收重建；`autodesk-rqhost-lock.lock` 按 Unix `flock` 语义保留在目录中以避免删除锁文件导致的 inode 竞态。
 - **既有 Windows 回归与专项测试**：`desktop_protocol::rqhost`（10/10）、`desktop_protocol::client_entry`（2/2）、`desktop_protocol::shm`（4/4）、`linux_rq_clients`（3/3）。未覆盖项：物理上屏 P95/M-03 GPU 计时、高刷新率与中文 IME/剪贴板（由后续 B06/C02 验收）。
+
+## 8. Spark ARM64 RQ 重绘泵、TTC 去重与失联实证（PLAN-272 SD-02，2026-12-19）
+
+- **Linux 重绘泵**：`rqhost.rs::pump_one_client` 在检测到 `client.frames > frames_before` 时于 `#[cfg(target_os = "linux")]` 推送 `Action::Window(RedrawAll)`，确保独立宿主窗口及时刷新合成帧。
+- **多面 `.ttc` 路径级哈希去重**：`glyph_fonts.rs::font_id_for_hash` 增加 `path_to_hash()` 缓存并先扫 `Source::Binary` 再按路径去重扫描 `File`/`SharedFile`，消除首帧 CJK `GlyphRun` 对多面大 `.ttc` 文件的重复 `blake3` 读取；Spark 实测首帧到 `revision` 延迟由 `~10.3s` 降至 **`2.719s`**（`fps` 达 `35.1`），不再停留 `[rqhost] 窗口未登记`。
+- **会话隔离与回收实证**：Spark X11（`DISPLAY=:1`）上独立 `auto-ui-tool rqhost --pipe <name>` 接管 `002-counter` 真窗，完成 `ArrowUp` → `1`、点击 `+` → `2`、双实例隔离、杀宿主后客户端 `0.114s` 内 `HostLost` / `rc=0` 退出，以及 Gen 2 重开与 `WM_DELETE_WINDOW` 末窗关闭后双进程均 `rc=0` 退出。
+- **并发约束**：`linux_rq_clients` 集成测试进程级改写 `XDG_RUNTIME_DIR`，须以 `--test-threads=1` 串行运行（4/4 PASS）。
