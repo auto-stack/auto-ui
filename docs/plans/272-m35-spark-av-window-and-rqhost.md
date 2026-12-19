@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-272
-status: drafting
+status: executing
 feature_name: M3.5 S2b · Spark 受检 AV 独立窗口与独立 RQHost
 author: [Codex]
 created_at: 2026-12-18
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 0
+current_step: 2
 total_steps: 7
 ---
 
@@ -126,8 +126,8 @@ if run_m35 absent "$AUTO_BIN" run -d examples/ui/002-counter -r av --av-window r
 
 一案一树，预定 `plan-272-dev`。在 Spark 使用已关联的本案分组专树，沿用实际同级依赖和原生路径。Windows 分组映射为 `D:/autostack/.wt/ui-272/auto-ui`，不另建并写的第二份实现。主检出维护计划。登记 `D:/autostack/plan-artifacts/plan-272/` 和 Spark 本案材料目录，分仓、机器与轮次留存。禁止在树内建立链接。任务系统沿用下列 ID。
 
-- [ ] T-01 · work · 接 UI-263 开发交接与 1383 记录。按 §5.1 列同版源码、实际二进制、特性与环境，准备 V-01。
-- [ ] T-02 · work · 接 T-01。复用已有参数和会话测试，只修真实断点，跑 V-01、V-02，核 AC-01。
+- [x] T-01 · work · 接 UI-263 开发交接与 1383 记录。按 §5.1 列同版源码、实际二进制、特性与环境，准备 V-01。
+- [x] T-02 · work · 接 T-01。复用已有参数和会话测试，只修真实断点，跑 V-01、V-02，核 AC-01。
 - [ ] T-03 · work · 接 T-02 和可交互桌面。跑独立窗及双实例 V-03，记录实际业务。
 - [ ] T-04 · work · 接 T-02。独立预约宿主窗口，跑 V-04、V-05，交 UI-271 宿主。与 T-03 合核 AC-02。
 - [ ] T-05 · work · 接 T-03、T-04，回放 V-06 和失败恢复，核 AC-03，交 S2d 两格。
@@ -139,6 +139,23 @@ if run_m35 absent "$AUTO_BIN" run -d examples/ui/002-counter -r av --av-window r
 2026-12-18 · stage: new · PLAN-272 r1 · outcome: pass · next: work（先核 UI-263 的实际分支和可用桌面，再查工具与宿主）。用户批准 M3.5 第二批四案。规划依据见 §4 及 Design 83 r4。本轮只核文档、入口与依赖，没有执行产品测试或签收前置以外的结果。后续按 T/V/AC 记录采用提交、原始命令、退出、关键观测、未验和下一步。
 
 2026-12-19 · 同步两端编号。原草案与已归档的 AGE 计划 270 重号，S2b 在开工前改用 272。任务和验收范围不变。
+
+2026-12-19 · stage: executing (T-01/T-02 complete; live launch/absent-host/adoption/EOF verified; live clicks & rqhost frame view pending) · branch: `plan-272-dev` @ `e36a6ec12416a79f195758d8a81a2abe0faa684e` (based on `plan-263-dev` `60729d17`) · worktree: `/home/zpm/github/.wt/ui-272/auto-ui` · scope: `/home/zpm/github/plan-artifacts/plan-272/272-r01/`:
+- **Delivered in `plan-272-dev` (`e36a6ec1`)**：
+  1. `crates/auto-ui-tools/src/bin/auto_ui_tool.rs`：因 `auto-man` Route B 已退役 `ui-extra`（`auto rqhost` 报 `desktop protocol host is not linked in auto`），在 `auto-ui-tool` 新增独立 `rqhost` / `rqhost --pipe <name>` 子命令（默认取 `rqhost::wellknown_pipe()`），直调 `auto_ui_runtime::ui::desktop_protocol::rqhost::run_daemon(&pipe)`，附 `rqhost_cli_tests` 2 项单测。
+  2. `crates/auto-ui-runtime/src/ui/desktop_protocol/rqhost.rs`：在 `pump_one_client` 中检测到 `client.frames > frames_before` 时，于 `#[cfg(target_os = "linux")]` 推送 `Action::Window(RedrawAll)`（与 `ImeRequest` 同型）。
+- **Verified (after final edit on `e36a6ec1`)**：
+  - `auto-ui-tool --features linux-x11` 与 `auto-man/target/debug/auto` 均为 ELF64 `DYN` `AArch64`。
+  - `rqhost_cli_tests`：**2/2 PASS**；`av_window_option`：**2/2 PASS**；`linux_rq_clients`：**4/4 PASS**；`plan250_linux_av_window`（需显式 `ACE_NODE_DESKTOP_PREPARED_RUSTC="$(rustc --version)"`）：**3/3 PASS**（`5.64s`）。
+  - `V-06` 发行图 `cargo tree --locked --target x86_64-unknown-linux-gnu -p auto-ui-tools --no-default-features -e normal,build,features`：**0 X11 命中**（5458 行）。
+  - `V-02` CLI 负控（重复 `--av-window`、未知值 `desktop`、`-r rs --av-window independent`、`-r av -q`）：全部 `rc=1` 具名拒绝，零窗口创建。
+  - 独立窗 `002-counter`（注：需从 `cwd=examples/ui/002-counter` 不带 `-d` 运行；`-d examples/ui/002-counter` 曾触发路径翻倍报错 `examples/ui/002-counter/examples/ui/002-counter/src/front/app.at`）：trace 确认 `AUTO_UI_ENGINE=ace, topology=merged, av_window=independent, backend in-process`；内层客户窗 `0x3600004` 截图 `indep_client.png` 直观确认 `Counter: 0`、`- Reset +`、`Auto / Solarized / 切换明暗` 清晰渲染，关窗 `rc=0`。
+  - 缺宿主负控（`AUTO_RQHOST_WELLKNOWN=m35-272-r01`，无 daemon）：`rc=1`，报 `rqhost 采纳失败: Io("connect m35-272-r01: No such file or directory (os error 2)")`，未回退本地窗。
+  - 独立 `auto-ui-tool rqhost --pipe m35-272-r01` 两代实测：一代 `rqhost_pid=1258815` 接管 `client_auto_pid=1258845`（`window_owned_by_rqhost=true`，`[rqhost] adopt App -> m35-272-r01-app-1`，`[rqhost] first frame App`），杀 daemon 后客户端 `0.114s` 内以 `HostLost` / `rc=0` 干净退出；二代 `rqhost_pid=1258885` 成功重新接管并在末窗关闭后退出 `rc=0`。
+- **Open issues / external blockers（T-03～T-07 保持未勾选）**：
+  1. **实测发现的视觉问题（待专项排查）**：`rq_client.png` 在 `[rqhost] first frame App` 打印且加入 `RedrawAll` 后仍显示 `[rqhost] 窗口未登记`，说明 `rq_view` 读取 `composed_v2` / `composed` 时未命中已合成面或尚未触发重绘，需在 `rqhost.rs` 继续追查帧存储/视图路径。
+  2. **桌面锁屏阻断交互输入（V-03/V-04 键鼠 `0→1→2`）**：Spark 会话 `9776`（`Type=x11`）仍为 `LockedHint=yes`（`XGrabPointer=1`、`XGrabKeyboard=1`），`XTest` 无法注入真实键鼠。
+  3. 正式合并（T-06/T-07）须待 `UI-263` 的 `linux-x11` 合入 `master`。
 
 ## 10. 待澄清事项
 
