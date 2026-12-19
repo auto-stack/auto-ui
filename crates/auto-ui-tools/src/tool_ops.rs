@@ -523,11 +523,12 @@ impl CheckedDesktopEnv {
         let topology = match inherited.as_deref() {
             None | Some("merged") => "merged",
             Some("split") => "split",
+            Some("service") => "service",
             Some(other) => {
                 return Err(ToolError::invalid_field(
                     "request",
                     format!(
-                        "run_ui `{profile}`: unknown AUTO_UI_BACK_TOPOLOGY `{other}` in the tool environment (merged|split)"
+                        "run_ui `{profile}`: unknown AUTO_UI_BACK_TOPOLOGY `{other}` in the tool environment (merged|split|service)"
                     ),
                 ))
             }

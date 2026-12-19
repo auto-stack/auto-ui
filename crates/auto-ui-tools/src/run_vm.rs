@@ -895,7 +895,7 @@ fn resolve_effective_photo_registration(
     }
 }
 
-/// PLAN-1134 / PLAN-146：`AUTO_UI_BACK_TOPOLOGY=merged|split`。split 在启动器里
+/// PLAN-1134 / PLAN-146：`AUTO_UI_BACK_TOPOLOGY=merged|split|service`。split 在启动器里
 /// 起受检 back proxy（同一 `checked-desktop` 会话），把回环基址写进
 /// `AUTO_UI_CHECKED_BACK_SPLIT`；merged 清掉该基址，桌面桥挂进程内会话。
 #[cfg(feature = "ace-vue")]
@@ -1036,8 +1036,36 @@ fn prepare_checked_back_topology_for_plan(
                 prev_split_env,
             })
         }
+        // READER-012 (8497600f0): connect to an already running service.
+        // This arm neither starts a backend nor grants access to an arbitrary URL.
+        "service" => {
+            if plan.back_api.is_none() {
+                return Err("service topology requires a backend api.at contract".into());
+            }
+            let base = std::env::var("AUTO_HTTP_BASE")
+                .map_err(|_| "service topology requires AUTO_HTTP_BASE for the running local service")?;
+            let address = base.strip_prefix("http://")
+                .and_then(|address| address.trim_end_matches('/').parse::<std::net::SocketAddr>().ok())
+                .filter(|address| address.ip().is_loopback() && address.port() != 0)
+                .ok_or("service topology requires an HTTP loopback address and port")?;
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))
+                .map_err(|error| format!("checked backend service at {address}: {error}"))?;
+            let split_env = auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV;
+            let prev_split_env = std::env::var_os(split_env);
+            std::env::set_var(split_env, format!("http://{address}"));
+            println!("  [ace-desktop] topology: service (loopback {address})");
+            Ok(CheckedBackTopologyGuard {
+                topology: "service",
+                app_id: CHECKED_DESKTOP_APP_ID.into(),
+                proxy: None,
+                _rust_backend: None,
+                registered_merged_photos: false,
+                photo_registered: false,
+                prev_split_env,
+            })
+        }
         other => Err(format!(
-            "unknown AUTO_UI_BACK_TOPOLOGY `{other}` (merged|split)"
+            "unknown AUTO_UI_BACK_TOPOLOGY `{other}` (merged|split|service)"
         )),
     }
 }
@@ -2066,6 +2094,43 @@ pub fn ping() int { return 7 }
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    #[cfg(feature = "ace-vue")]
+    fn service_topology_admits_only_a_live_loopback_with_a_contract() {
+        use super::process_env::EnvGuard;
+        use auto_ui_runtime::ui::ace_state_bridge::{checked_back_split_base, CHECKED_BACK_SPLIT_ENV};
+        let (_serial, _env) = EnvGuard::lock_and_capture(&[
+            "AUTO_UI_BACK_TOPOLOGY", "AUTO_HTTP_BASE", CHECKED_BACK_SPLIT_ENV,
+        ]);
+        EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "service");
+        EnvGuard::set(CHECKED_BACK_SPLIT_ENV, "prior");
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("src/front/app.at");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "widget App { view { text \"x\" {} } }\n").unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        EnvGuard::set("AUTO_HTTP_BASE", &base);
+        let prepare = || super::prepare_checked_back_topology(&entry);
+        assert!(prepare().err().unwrap().contains("api.at"));
+        std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
+        std::fs::write(dir.path().join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 7 }\n",
+        ).unwrap();
+        for invalid in ["http://192.0.2.1:1234", "http://localhost:1234", "http://127.0.0.1:0",
+                        "https://127.0.0.1:1234", "http://127.0.0.1:1234/path"] {
+            EnvGuard::set("AUTO_HTTP_BASE", invalid);
+            assert!(prepare().err().unwrap().contains("loopback"), "{invalid}");
+            assert_eq!(checked_back_split_base().as_deref(), Some("prior"));
+        }
+        EnvGuard::set("AUTO_HTTP_BASE", &base);
+        let guard = prepare().unwrap();
+        assert_eq!(checked_back_split_base().as_deref(), Some(base.as_str()));
+        assert!(guard.proxy.is_none() && guard._rust_backend.is_none());
+        drop(guard);
+        assert_eq!(checked_back_split_base().as_deref(), Some("prior"));
     }
 
     #[test]
