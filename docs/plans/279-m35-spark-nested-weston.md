@@ -143,6 +143,14 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 
 **stage: work · blocked · next: T-04。** 由用户正常解锁后原实施者按新版本复核。临时复验入口为登记目录 `$P/probes/verify279.sh`，Bash 调用并传唯一新批号。仅在受检本机桌面运行。无原材料时按本案 §6 和专树 `docs/guides/spark-weston.md` 重建。保留 T-07 交接、T-08 独立复审及 T-09 合入清理。尚未交付默认切换。
 
+### 2026-12-19 · work · r1 · 同屏与 RQ 交叉检查
+
+OS-101 执行者交叉复核指出，仅用本人当前 Display 会话检查可能漏掉显示漂移，端点已存在也可能是退出宿主的残件。实机 logind 的 Display 属性为空，已只读核本机 X11 套接字 SO_PEERCRED 及其 Xorg 的 systemd cgroup 对应同一登录 Scope。实现 `76e86619ee35de02cb796546a4f1786444bdbaa9` 固定首次 Session、显示号、PID 与可选隔离 Xephyr 关系，拒绝转发、错误显示、会话切换和旧 RQ 假就绪。Xephyr 只在父 Display 的 Xorg 确属激活且未锁屏的原会话时可用。RQ 必须是对应 PID 持有的内核监听端点。补充从其他两案指向已归档 OS-101 的链接，主检出 62794ee1，核两个目标存在。
+
+首跑 27/28，9.343062s，`test_dead_rq_socket` 0.396006s 复现 bind 后退出 0 仍被采信的竞态。修复后 28/28，0 跳过，发现 0.007408s、执行含清理 9.211s、总计 9.218783s。新反例均在 10s 内。专树脚本编译检查、指南 3 个本地链接和 3 个 Bash 片段语法 0.02s，退出 0。真机锁屏前置退出 2，未开窗。
+
+`test_spark_weston.WestonTests.test_*` 最新时长（秒）为 client_failed 0.348847、compositor_lost 0.296904、dead_before_ready 0.168366、dead_rq_socket 0.327879、explicit_xephyr 0.420244、forwarded_display 0.076562、interrupt 0.362161、isolated_argv_and_clean_reopen 0.686055、lock_collision 0.153496、locked_during_run 1.314168、locked_login 0.094292、missing_display 0.028479、missing_tool 0.042314、missing_xdg_shell 0.202395、other_login_display 0.075887、private_rq 0.356893、probe_timeout 1.172746、rq_preserves_unknown_files 0.400655、rq_start_failure 0.281699、socket_collision 0.167826、stale_socket 0.321533、switch_during_start 0.258755、timeout 0.675888、unrelated_process_survives 0.373668、unsafe_close_module 0.153039、unsafe_runtime 0.026748、wrong_peer 0.217109、wrong_socket_type 0.206161。状态仍为 executing，未作终审或归档。
+
 ## 10. 待澄清事项
 
 缺已授权的图形会话由桌面负责人预约，缺安装权限交环境负责人补齐。未看到独立窗或 RQ 真实 surface 不可计通过。只有软件渲染时列出限制并保留硬件验证待办。
