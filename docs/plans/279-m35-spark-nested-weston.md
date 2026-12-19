@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools]
-current_step: 2
+current_step: 3
 total_steps: 9
 ---
 
@@ -107,7 +107,7 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 
 - [x] T-01 · work · 登记专树和本机版本，核 UI-275 入口、资产、候选及未提交工作。V-01 / AC-01。
 - [x] T-02 · work · 接 T-01 做 §5.1 前后对照，在授权内补包。核实际 X11 会话与 Weston 参数。V-01 / AC-01。
-- [ ] T-03 · work · 接 T-01 先写脚本负控及进程替身，证明假就绪、碰撞和错误退出可抓。V-02 / AC-01。
+- [x] T-03 · work · 接 T-01 先写脚本负控及进程替身，证明假就绪、碰撞和错误退出可抓。V-02 / AC-01。
 - [ ] T-04 · work · 接 T-02、03 实现 check/run、限时、隔离与收尾，实机验探针。V-01、02 / AC-01。
 - [ ] T-05 · work · 接 T-04，预约桌面并与 UI-277 错峰。按 §6 核 X11 对照与三轮独立窗。V-03 / AC-02。
 - [ ] T-06 · work · 接 T-04、05 验 RQ、错误 socket、中断、恢复与无泄漏。V-04～06 / AC-02、03。
@@ -125,6 +125,23 @@ python3 -B scripts/spark_weston.py run -- "$AUTO_BIN" run -d "$app" -r av --av-w
 
 - T-01 · UI-263、272、275 的 b9f8c730、1200e7b7、3a1eeb0d 均为祖先。UI-271 本线采用 6370e495，与路线旧编号 bb2be5ac 的首父差异 stable patch-id 均为 8ddc575ae003102a18c0dc421b8002d386d1c5bd。锁 af65e4d8f71a，Rust 1.100.1。核脚本无 Weston 管理器。按 §6 从 Git 重制 A/B/restored，7 个输入，A 与恢复逐件相同，B 仅 app.at 变化，清单 SHA-256 `816516ecca4689dfa9f85066c12540706b85014fe3e840879183feb8e34137d0`。AutoMan `664b9adc` 原生 debug/auto 与 UI-275 的 df4e2319c9b8 同件。
 - T-02 · DGX Spark AArch64 Ubuntu 24.04.3，xdpyinfo 可用，loginctl 按本人本地会话核 x11、Active=yes、LockedHint=no，XDG 目录本人 0700。apt 模拟安装 weston wayland-utils 新增 67、升级 13、删除 0，未作系统变更。改用 apt-get download 解包 weston、libweston-13-0 13.0.0-4build3、wayland-utils 1.2.0-1build1、libseat1 0.8.0-1 共 1388 kB。初查缺 libexec_weston.so.0，加入隔离的 weston 库目录后四件及模块 ldd 无缺，weston --version 为 13.0.0，--help 确认 X11、pixman、独立 socket、shell 和 --no-config。实机就绪另计 T-04。
+
+### 2026-12-19 · work · r1 · T-03 完成，T-04～07 部分
+
+实施提交 e4325085（入口和反控）、a92d7c53（指南）、41b31d00（RQ 私有配置）、`7143f56d35aa85ce7a39ffa08a54bfc6f202d3f7`（锁屏复核）。本案仅新增开发脚本及指南，未改运行时、包契约和发行配置。常规 check/run 不编译工具。Kiosk 不提供标题栏关闭键，RQ 进程强停不能代替实际关闭。新增仅本轮显式装入的脚本辅助模块 `scripts/spark_weston_close.c`，在独立准备阶段以匹配 Weston 13 头和库编译，Ctrl+Shift+F12 调用正式 `weston_desktop_surface_close`。不更改全局键盘绑定。
+
+- T-03 / V-02 · `TMPDIR="$P" python3 -B -m unittest discover -s scripts -p test_spark_weston.py -v` 等价 discovery 加计时。初版 16/16，4.506035s。新增 RQ 后首次 18/21（5.345265s），临时目录造成 Unix 地址过长。缩短一次仍 18/21（4.687216s），改用独立短端点后 21/21（5.529751s）。保留 socket 路径上限。最终含锁屏 23/23、0 跳过，Python 3.12 原生，无编译，发现 0.007572s、执行含清理 7.754s、总计 7.761721s。最长 1.284983s，每项含子进程均 ≤10s。
+- `test_spark_weston.WestonTests.test_*` 时长（秒）依次为 client_failed 0.329148、compositor_lost 0.370837、dead_before_ready 0.157789、interrupt 0.342597、isolated_argv_and_clean_reopen 0.690305、lock_collision 0.114614、locked_during_run 1.284983、locked_login 0.064735、missing_display 0.028710、missing_tool 0.026942、missing_xdg_shell 0.194446、private_rq 0.299845、probe_timeout 1.155926、rq_preserves_unknown_files 0.408683、rq_start_failure 0.265233、socket_collision 0.138047、stale_socket 0.321501、timeout 0.647695、unrelated_process_survives 0.328223、unsafe_close_module 0.127040、unsafe_runtime 0.028165、wrong_peer 0.238012、wrong_socket_type 0.190099。覆盖真实子进程及 Unix 套接字、错误对端 PID、回收和外部进程保护。
+- T-04 / V-01 · 解锁时在原始 X11 用 `scripts/spark_weston.py run -- wayland-info`，Weston 13.0.0 的 x11-backend + kiosk + Pixman，四个全局和 SO_PEERCRED 验证通过，0.053167s 就绪、0.104334s 到回收，无残留。无 DISPLAY、0755 运行目录、缺 weston 均 rc 2。加 loginctl 后锁屏实测 rc 2，未开窗。须在解锁会话重验新版本。
+- 准备 · 1390 原生准备占机时先写反例，空闲后 `cargo build --locked --offline -j4 -p auto-ui-tools --features linux-x11 --bin auto-ui-tool` 153.20s，ARM64 dev SHA-256 `99774ba8f804cd752b1235ec4f217492c901d094469f53a09094a7c12d7b6922`。按 Counter §1 跑 `cargo test --locked --offline -j4 -p auto-ui-runtime --features ace-bridge,linux-x11 --test plan275_component_iteration`，--no-run 51.26s，--list 0.34s，--test-threads=1 --nocapture 1.41s，原 inline_increment_and_shortcut_keep_theme_and_restore 1/1、0 排除、体内含关闭 1.06514852s。复用原 Rust 代码，存在原有编译告警，未更改依赖。资源等待与独立调查重叠，未单独计时。
+
+**诊断结果，未签现场。** 后查本地 X11 已由系统 300 秒策略锁屏，GNOME GetActiveTime 反推约 20:48:51 起，覆盖 Counter 轮次。即使 X11 原生 A 控制前后都完成，以下结果也仅供复核，不签 T-05、06。已停止桌面操作，加入本人本机 X11 活跃及锁屏状态检查。
+
+1. X01 进程识别未等实际 entry，120s 配置缩短为 9s 的探针超时。X02 改按 entry PID 核原登录 X11 开关窗 2.503s。W01 向自有 Weston 窗发 XSendEvent 引发 X11 后端断言，默认 wgpu 同轮有 surface 错误，未签 GPU。随后以显式 tiny-skia 和临时 Xephyr 私有显示验证，X11 授权只限私有进程，-no-host-grab、-nolisten tcp，核本人专属 X server 的 PID 后只向隔离显示模拟键鼠。未操作宿主全局输入。N01、N02 小帧上限先关窗，N03～08 达成独立序列。N09～10 等待 RQ 关闭超时 14.2s，属探索失败。普通 desktop-shell 对照 D01 尺寸超出显示，D02～05 发生 Weston -11；不交该模式。Kiosk 的关闭模块随后用真实 xdg_toplevel.close 验通 N11。
+2. F01～06 独立三轮与再开，F05 首次 Weston -11、rc 5，未改输入隔离重验 F05b 正常。本案不宣称外部 Weston 稳定性。按操作顺序 A/恢复 0,1,2,2,2,1,0,0,0，B 0,2,3,3,3,2,0,0,0，B 套 A 判错，九帧恢复像素相同，白、fdf6e3、002b36、09090b、白，重开为零。F07、08 真实 RQ 初次关闭后 dconf/user 残留，rc 5。以本轮 RQ 子进程私有 GSETTINGS_BACKEND=memory 处理，F07b/08b 无残留。F07b 的 rqhost PID 3083614、业务 PID 3083658，0→1→2、焦点离返、1024×600→1050×700 重绘、↓ 至 1。协议行 932 close、957 末窗关闭 daemon 退出、992 客户端 HostLost、994 两进程 rc 0，符合 rqhost.rs 与 client_entry.rs 的 EOF 约定。F08b 重开 0，同序退出。错 socket 真实客户端 NoCompositor，工具 101、AutoMan 1、管理器 4。F09 中止合成器 rc 3，F10 重开通过，X03 原 X11 A 开关窗 2.516s。
+3. W01、D01～05、N09～11、F05 早期探针由本案逐件按进程、时间、UID、锁和无监听核验，清理 38 个无主套接字和锁；F07、F08 的两个私有 dconf 目录核名、UID、时间及无占用后清理。复查本案运行时路径、进程无残留。dpkg 状态前后 SHA-256 `58aaa677f3369b9a4978eb6c3dfd0b78402ef7897fc6f42eaf74e349c8adfdbd` 相同，无系统安装、服务或会话策略修改。
+
+**stage: work · blocked · next: T-04。** 由用户正常解锁后原实施者按新版本复核。临时复验入口为登记目录 `$P/probes/verify279.sh`，Bash 调用并传唯一新批号。仅在受检本机桌面运行。无原材料时按本案 §6 和专树 `docs/guides/spark-weston.md` 重建。保留 T-07 交接、T-08 独立复审及 T-09 合入清理。尚未交付默认切换。
 
 ## 10. 待澄清事项
 
