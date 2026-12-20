@@ -305,6 +305,22 @@ W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
 
 采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
 
+### 2026-12-21 · work · r03 · W3a 集中验收交接项实测（`B07-W` / `D05-W` / `B08-W` / `B09-W` / `S5b-W`）
+
+候选基线：`auto-ui@9bf62b0525ca2d304b509e21e9c9bbce0526add1`（`Cargo.lock` `99394a0a...`；本轮提交后主线仅增 `f09377c24` 文档链接）、`auto-lang@8132195d86`、`auto-man@e70dca7f64`、`auto-term@893c1064db`。材料区 `D:/autostack/plan-artifacts/plan-278/auto-ui/r03/`。本轮未干扰并发 ZCode `w3a_window.py` 桌面运行（其 DPI 216 对照记录见上文“W4 真窗对照”）。
+
+- **`D05-W` · 通过（无头安装服务；关闭 `W3a-278-F03`）**：`auto-man@e70dca7f64` 上游已修复 `Cargo.lock`，无需临时补丁直接 `--locked --offline`：`auto-man-install --test core` **`19/19 PASS`**（`0.60s`），`--test nix_adapter` **`8/8 PASS`**（`1.40s`），exit 0（`d05-w.log` SHA-256 `ff6a917d71f6e9ca6219c756e6778b22307f153f183f2494eee1a773a43ff6e4`）。WinGet 业务仍归 [Man-008](../../../auto-man/docs/plans/008-install-windows-winget.md)。
+- **`B07-W` · 部分通过（无头 CLI `8/8`；8 窗口用例待验）**：`auto-man@e70dca7f64` `plan005_av_ui_cli` 8 条无窗帮助/拒绝用例 **`8/8 PASS`**（`3.76s`，8 filtered，exit 0；`b07-w-cli.log` SHA-256 `d15ca52d5b1770a0130ea2e10f1c67062c206e6167021b4f2260472167017ff3`）。8 条真窗用例因 `Man-009` 仍在执行（3/6）及桌面并发占用暂缓。
+- **`B08-W` · 失败（Windows DLL `0xC0000005` 缺陷，具名交 `auto-term`）**：`cargo build --locked --offline -p autoterm-core` exit 0（`target/debug/autoterm_core.dll`，`1451520B`，SHA-256 `4a9147bc7f82e2283862f64362a0ac8cf0f3d24ab0c527b31ab2e01b5d721a26`）。`engine_ffi_integration`（Windows 实际发现 7 例：4 `cfg(windows)` + 3 palette）：
+  - 通过（exit 0，4 例）：`spawn_ex_cwd_takes_effect`、`spawn_ex_argv_takes_effect`、`palette_classic_dark_matches_current_behavior`、`palette_light_scheme_is_light`。
+  - **崩溃（exit `-1073741819` / `0xC0000005 STATUS_ACCESS_VIOLATION`，3 例）**：`ffi_echo_resize_interrupt_round_trip` 在 `[diag] interrupt ret = 1` 后崩溃；`spawn_ex_two_handles_isolated`、`set_palette_per_handle_contract` 打印 `ok` 后在退出/卸载阶段崩溃（`b08-w.log` `3714ad610ca155501eac1f7f349b5d369659f992ac86d7816eb09e551678b431`、`b08-w-rest6.log` `44fa0d6a5cae95bcea1dfd66b84339ef88b6866aad1d01ec7317691ef2d812a5`）。阻断 `B08-W` 与 W3a 签收。
+- **`B09-W` · 失败（`plan116_av_package_media` 共享状态隔离回归，具名交 `auto-ui`）**：
+  - `plan286_scale_media_lifecycle`：**`4/4 PASS`**（`0.59s`，exit 0；第 5 例 `missing_media_engine_is_a_handleable_unavailable` 在当前 feature 下未编入）。
+  - `plan275_component_iteration`：**`1/1 PASS`**（`0.84s`，exit 0；变基后 `9bf62b052` 保留 T-02）。日志 `b09-w.log` SHA-256 `a1b112fa6c611a260c88c4dd8b81a4549508c9e649fef45ce1e747506a907bd2`。
+  - `plan116_av_package_media`：首轮未备 UI980 报 `PREPARATION_REQUIRED`（0/6，exit 101）；运行 `ace_node_desktop_window --prep-only`（exit 0，`rustc 1.98.0`）后整组重跑 **`3/6 FAIL`（exit 101，`b09-w-plan116-r2.log` SHA-256 `669288cb7a863ab088d66fa061294566ef133133f8962cc10061e2306449b8ae`）**：`an_ordinary_pointer_click_does_not_settle_a_refused_scripted_click` 在 `plan116_av_package_media.rs:408:9` 报 `assertion failed: !bridge.script_settled()`，随后 `old_video_reports_cannot_cross_a_source_change_or_return_to_the_same_url` 与 `package_lane_projects_media_and_routes_each_report_to_its_element_owner` 在 `ace_node_desktop.rs:8318:19` 报 `PoisonError`。
+  - 单例隔离重跑（`b09-w-plan116-iso.log` SHA-256 `ff6238dd2681efba8af8658f38ef1b60c427be6a2ca8eb0770b7b9e465359ed8`）：上述 3 例**单独运行全部 PASS（`0.33s` / `0.55s` / `0.97s`，均 exit 0）**，确认为整组共享全局状态污染与锁中毒缺陷。阻断 `B09-W` 整组通过。
+- **`S5b-W` 与既有阻塞项**：`OS102-APP-LINKS` 仍 exit 1（`apps/auto-get` SSH URL）；`W3a-278-F04`（`auto-os` `Cargo.lock` rc 101）与 `auto-web` `Cargo.lock`（rc 101）仍开；`OS-105` 台账仅在 `origin/codex/os-105` 未合入；`Explorer-009`、`Launcher-005` 未落主。本案 T-02 及后续真窗正式档（原生 168/96 DPI）仍开放。
+
 ## 10. 待澄清事项
 
 Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。

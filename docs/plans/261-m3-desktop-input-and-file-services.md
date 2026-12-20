@@ -124,3 +124,11 @@ Win 统筹，现场为 Aunix/x86-64。T-05 使用真实 COSMIC 登录验中文�
 T-05 自动化部分已跑，真实桌面仍待验。按已勾选任务将进度统一为 4/7。
 
 采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
+
+### 2026-12-21 · work · r02 · Aunix/x86-64 实机 COSMIC Wayland 自动化复核与交接登记
+
+- **实机环境（`visus@192.168.29.131`，`D:/autostack/plan-artifacts/plan-261/auto-ui/r02/live-wayland-auto.log` SHA-256 `ddf3eaa22c1ed825559232a6976f07d53d2dcdbe6472a308de3983e463fa815c`）**：`Linux x86_64`、`XDG_SESSION_TYPE=wayland`、`XDG_CURRENT_DESKTOP=COSMIC`、`WAYLAND_DISPLAY=wayland-1`（socket OK）、`xdg-desktop-portal=active`、`fcitx5 5.1.19` 运行中、`Virtual-1 2560x1600@59.987Hz Scale 150%`、GPU `VMware SVGA II [15ad:0405]`。注：`/run/user/1000/cosmic-greeter-483.lock` 存在（图形桌面可能处于锁屏态，未绕过）。
+- **live Wayland 下自动化复跑（`env -u DISPLAY WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/1000`）**：
+  - `plan261_desktop_input_and_file_services`（SHA-256 `ef82b081c473dcf109a536f17b8d91b84d67716ff2d70b18d9338f6b310fdb18`）：**`4/4 PASS`**（`2.94s`，`P261_EXIT=0`）。
+  - `linux_rq_clients`（SHA-256 `d4687d5e07432eb24011cdeaaaa2f8d20d81529d37375f9905bf1f81df035d58`）：**`4/4 PASS`**（`0.13s`，`LRC_EXIT=0`）。
+- **交接项 `C03-A`、`B09-A` 状态**：协议与无头自动化在 live `wayland-1` 下通过；物理交互验证（`fcitx5` 中文预编辑/取消/提交、真实 Wayland 剪贴板、OS 文件对话打开/保存/取消、真实拖放及两档缩放指针命中）待解锁的交互式 COSMIC 控制台场次。另确认 Aunix VM 缺少 `libmpv`/`mpv`（影响 `B09-A` 播放验证）。**`T-05` 保持开放（`4/7`）。**
