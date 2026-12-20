@@ -486,3 +486,85 @@ widget Parent {
         "UI-283 controls must remain intact:\n{parent_code}"
     );
 }
+
+#[test]
+fn v01_scoped_store_field_type_same_store_sharing_and_unknown_alias() {
+    RustGenerator::clear_project_caches();
+    STORE_FIELD_TYPES.with(|m| {
+        let mut map = m.borrow_mut();
+        // Same field name `val` with DIFFERENT types across two stores (B-01 regression).
+        map.insert(
+            "AlphaStore".to_string(),
+            HashMap::from([("val".to_string(), "i32".to_string())]),
+        );
+        map.insert(
+            "BetaStore".to_string(),
+            HashMap::from([("val".to_string(), "String".to_string())]),
+        );
+    });
+    WIDGET_STORES.with(|m| {
+        let mut map = m.borrow_mut();
+        map.insert(
+            "ChildOne".to_string(),
+            vec![("store".to_string(), "AlphaStore".to_string())],
+        );
+        map.insert(
+            "ChildTwo".to_string(),
+            vec![("store".to_string(), "AlphaStore".to_string())],
+        );
+        // Unknown / unregistered store type must NOT blindly fall back to `self.store`.
+        map.insert(
+            "UnknownStoreChild".to_string(),
+            vec![("store".to_string(), "MissingStore".to_string())],
+        );
+    });
+    let src = r#"
+widget Parent {
+    msg { Check }
+    model { var ok bool = false }
+    view {
+        col {
+            if .store.val == 11 { text "int" }
+            if .beta_store.val == "hi" { text "str" }
+            ChildOne {}
+            ChildTwo {}
+            UnknownStoreChild {}
+        }
+    }
+    on {
+        .Check -> {
+            let a = .store.val + 1
+            let b = .beta_store.val + "!"
+        }
+    }
+}
+"#;
+    let code = emit_widget(
+        src,
+        "Parent",
+        &[("store", "AlphaStore"), ("beta_store", "BetaStore")],
+    );
+    // Scoped typing: AlphaStore.val (i32) uses numeric `+ 1`, BetaStore.val (String) uses format! concat.
+    assert!(
+        code.contains("let a = self.store.val + 1;"),
+        "AlphaStore.val (i32) must NOT be misclassified as String:\n{code}"
+    );
+    assert!(
+        code.contains("let b = format!(\"{}{}\", self.beta_store.val, \"!\");"),
+        "BetaStore.val (String) must be classified as String:\n{code}"
+    );
+    // Same-store sharing: both ChildOne and ChildTwo sync to the single parent `self.store`.
+    assert!(
+        code.contains("self.child_one.store = self.store.clone();")
+            && code.contains("self.store = self.child_one.store.clone();")
+            && code.contains("self.child_two.store = self.store.clone();")
+            && code.contains("self.store = self.child_two.store.clone();"),
+        "both children sharing AlphaStore must sync with parent.store:\n{code}"
+    );
+    // UnknownStoreChild must not get blind fallback to `self.store` (AlphaStore) —
+    // ensure_child_store_aliases registers `missing_store` explicitly instead.
+    assert!(
+        !code.contains("self.unknown_store_child.store = self.store.clone();"),
+        "UnknownStoreChild must not blindly sync from AlphaStore:\n{code}"
+    );
+}

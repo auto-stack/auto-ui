@@ -982,6 +982,20 @@ impl RustGenerator {
         })
     }
 
+    /// PLAN-284 B-01：按指定 store 别名精确查询字段 Rust 型，避免多 store
+    /// 同名异型字段按 HashMap 随机序误判。
+    fn store_field_rust_type_in(&self, store_alias: &str, field: &str) -> Option<String> {
+        STORE_NAMES.with(|sn| {
+            let store_ty = sn.borrow().get(store_alias)?.clone();
+            STORE_FIELD_TYPES.with(|m| {
+                m.borrow()
+                    .get(&store_ty)
+                    .and_then(|f| f.get(field))
+                    .cloned()
+            })
+        })
+    }
+
     /// PLAN-039 T-13：store 字段是否 Value 型（多级点链降链判据）。
     fn store_field_is_value(&self, field: &str) -> bool {
         self.store_field_rust_type(field)
@@ -15360,7 +15374,7 @@ fn collect_local_elems(
                             && STORE_NAMES.with(|sn| sn.borrow().contains_key(store_alias))
                         {
                             return self
-                                .store_field_rust_type(field.as_str())
+                                .store_field_rust_type_in(store_alias, field.as_str())
                                 .map_or(false, |ty| ty == "String");
                         }
                     }
