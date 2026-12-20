@@ -252,6 +252,16 @@ plan275 输出：A `0 -> 1 -> 2 -> 1 -> 0`，重开 0；B `0 -> 2 -> 3 -> 2 -> 0
 
 T-02 关闭。W4 早验回交记录桌面当时锁屏、取不到前台，真窗仍待时段。
 
+**T-06 静态预核（r02，冻结前，不计通过）**　原件 `r02/c01/`、`r02/man-install/`。
+
+- OS 桌面宿主：auto-os `5b82222d`→`bfd7054` 在 `host/desktop/src/` 只有 `ace_host.rs` 的 `mod tests` 新增 `p100_linux_pkg_notes_uses_xdg_unless_overridden`，无生产改动。launch 两键的来源 `063396e0d`、`ec6e9ebe4`（auto-os）生产改动全在 `linux_pkg.rs`，只由显式 `--launch-installed` 进入，Windows 原生不走。Windows 原生入口仍是 `--ace-launch` 与 `--native-windows`。
+- UI 包装两键：`3eed2834` 改 `linux_package.rs`、`a2r_linux_pkg.rs` 及 plan251 用例，`02095771` 整合 Aunix 批量与 A2R 包脚本和两组 Python 用例。均为 Aunix 包制备，Windows 适用性待按 OS100.W3a 的“旧包入口隔离”实测。
+- **W3a-278-F03 · auto-man 主线锁同样未跟随语言默认前端**　auto-man `90e75da943` 主检出运行 `cargo test --locked --offline -p auto-man-install --test core --test nix_adapter` rc 101，0.264s，零执行。解锁差异 16 行，同样是 `ace-frontend-autoparser`、`ace-source-ast`，补丁存 `r02/man-install/lock-drift.patch`，未改 auto-man。该检出另有他人未提交的 4 份文档改动，本案未触碰。
+- install 三键适用性：`8f951147`、`e5925e5c`、`664b9adc` 改 `auto-man-install/src/service.rs` 的无平台门控共享代码（锁下重验写入意图、升级无凭据判为未提交、目的地不符转 Interrupted），Windows 同样编译生效，**适用**。自带的 `tests/core.rs`、`tests/nix_adapter.rs` 是 Windows 可无头执行的入口，受 F03 阻塞，待 auto-man 更新锁后重跑。
+- C01 入口：29 个入口按 OS pin 读原件，25 个在本机兄弟 clone 命中。ACE 类应用在树内无任何 Windows 可执行或安装件，Windows 入口只能是桌面宿主经 auto-ui-tool 启动。auto-scape 声明 `desktop_exe: target/debug/auto-scape.exe` 并带 `scripts/build-auto-os.ps1`；036、037、038 三款游戏声明 `rust-workspace/target/debug/*.exe`，树内无对应构建脚本。015-notes、018-book-reader、auto-get 的 `pac.at` 声明启动前 daemon 依赖。auto-musk、jade-edit、jade-garden、039-syslog 未在本次脚本命中，沿用 T-01 的单独核对。实际启动、菜单进程对应与回退演练仍待桌面时段。
+
+**占用补充**　22:10 的 F03 解锁探测与 W2 1400 的 `ace-abi` conformance（22:10:49 起）重叠，`cargo tree` 只读元数据，未编译。
+
 **下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占且解锁的桌面时段执行 T-03、04、06。
 
 ### W4 待交清单 · 2026-12-20
