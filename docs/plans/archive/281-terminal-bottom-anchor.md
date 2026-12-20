@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-281
-status: reviewed
+status: archived
 feature_name: C05 终端滚动视口
 author: [Codex]
 created_at: 2026-12-20
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 3
+current_step: 4
 total_steps: 4
 supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -56,9 +56,11 @@ AC-01 work · V-01、02 核各态实际内容与选区输入。AC-02 review · �
 - [✅] T-01 work · 核基线和复现，在终端投影修复，V-01。
 - [✅] T-02 work · 接 T-01，V-02 实测和反例，AC-01。
 - [✅] T-03 review · 独立复审及 SD-01，AC-02。
-- [ ] T-04 merge · 合入规范，归档和守卫清理，AC-03。
+- [✅] T-04 merge · 合入规范，归档和守卫清理，AC-03。
 
 ## 9. 复审记录
+
+2026-12-20 · stage: merge · prepared、landed、canonical_verified · master 224a3f9a → 8755c1c0，range-diff e421373d = 9f0a153c，crates 与 Cargo.lock 一致，复用冻结验证。SD-01 的 SHA256 4df8498d546523c011f1bca74611c6011862eb22be11843c9bda7f2e19e3b80e。产品另以 ae4bba6 重建 E3 验证自身退出态，AutoUI 无新变更。见[交付报告](../../reports/plan-281.md)。
 
 2026-12-20 · stage: review · final pass · e421373d，AC-01、02 与 SD-01 通过，详见[独立复审](../../reviews/plan-281.md)。AC-03 待合入。
 
