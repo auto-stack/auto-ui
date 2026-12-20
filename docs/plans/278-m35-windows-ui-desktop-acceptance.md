@@ -219,7 +219,10 @@ W4 总账（auto-lang [PLAN-1401](../../../auto-lang/docs/plans/1401-m35-windows
 
 - 每键的 `key,status,evidence`，状态只用 `待验 / 受阻 / 失败 / 通过 / 已批准不适用`，通过须带可定位的原始结果与摘要。
 - 本案冻结候选：auto-ui 完整提交。T-01 记录的 `e5df977921` 之后主线已有 1021 个非文档文件变更，含 `Cargo.lock`、auto-ui-compiler、auto-ui-dialect、auto-ui-runtime。请给出采用的提交、锁、依赖的 auto-lang / auto-down 提交。
-- 首败、修复提交与同版重放；`OS102-APP-LINKS` 的现状。
+- 首败，待本案出修复提交：**UI 锁与语言冻结候选不配。** 语言候选 `17dfb1871f0c8c01dc70bd04340778cf7fd51466`（经 `6a85db0f` 默认启用 autoparser 前端）新增依赖 `ace-frontend-autoparser`。UI `e5df977921` 的锁 `af65e4d8…` 与主线 `597beb688` 的锁 `e708e6a6…` 在配 auto-lang `17dfb1871f`、auto-down `48cd962f`、auto-web `10db1317` 时，`--locked --offline` 全部拒绝（tree、test、build 五条命令 rc=101，零执行）。W4 在一次性探针树对 `e5df977921` 执行 `cargo metadata --offline`，差异仅新增 `ace-frontend-autoparser`、`ace-source-ast` 两个包及一条依赖边，补丁 14 行，锁变为 `2a91291a610fe776d1cc606305a0a75d5837a2bc9e7809438dc5ce479acfb67d`。请 auto-ui 在采用的 UI 提交上提交这条锁更新，并给出最终的 UI 候选提交；W4 用“`e5df977921` 加该锁差异”做的结果只算冻结前早验。
+- `OS102-APP-LINKS` 现状：auto-os `5b82222d` 与主线 `bfd7054` 上 `verify-app-links.py --metadata-only` 仍以 rc=1 拒绝 auto-get 的 SSH 子模块 URL。29 个入口、无重复 ID、28 产品加 1 个本仓 syslog 与 T-01 一致。
+- AutoMan：W4 早验沿用 UI-275 的 `debug/auto.exe`（SHA-256 `3ac2c8cd22161fa16f19c4d4bb163c2e758dae2a7172247b2043fd895e8626e4`，auto-man `80527ac4` 构建）。auto-man 主线 `90e75da` 相差 5 个安装服务类非文档文件，未重编，冻结时请确认应采用的 AutoMan 提交与二进制摘要。
+- 首败、修复提交与同版重放。
 - 回退入口与上一可用版本。
 
 W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
