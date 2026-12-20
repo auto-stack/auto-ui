@@ -4,7 +4,7 @@ status: executing
 feature_name: M3 W3 B06 桌面输入与文件服务（独立窗与 RQHost）
 author: [Antigravity]
 created_at: 2026-12-17
-updated_at: 2026-12-17
+updated_at: 2026-12-20
 plan_revision: 2
 supersedes_spec_components:
   - docs/specs/runtime/rq-execution-input-and-host-services.md
@@ -97,3 +97,5 @@ total_steps: 7
 - **Decision Gate（待图形会话登录）**：
   - `ls -la /run/user/1000/` 仅见 `bus` / `pipewire-0` / `autoos-rq` 等目录，**无 `wayland-*` socket**；`loginctl list-sessions` 显示 Session 1 为 `cosmic-greeter`（`tty1`），`systemctl --user is-active xdg-desktop-portal` 为 `inactive`。
   - 依红线不绕过 `greetd` / 不探测 `/run/user/998`，当前在此暂停 merge 与归档，等待用户或 VM 会话登录 `visus` 到 COSMIC 桌面后再执行实机 Wayland 交互验收或裁定下一步。
+
+**2026-12-20 · 排期核对**　[顺序 1 · Windows 统筹，Aunix 现场](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#aunix)。B06 当前等待真实 COSMIC 登录。T-05 自动化已有记录，补 IME、剪贴板、拖放、文件选择与取消后再复审。 文件头 5/7 表示当前在 T-05。已勾选 4 项，实机登录条件待现场确认。 本次仅更新分工，未新增实测或签收。

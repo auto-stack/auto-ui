@@ -4,18 +4,18 @@
 
 [UI-263 · X11 开发与 Wayland 发行配置](archive/263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。已归档，Spark X11 与 Aunix Wayland 分别实测，UI-261 的独立路由问题单列。B06 的原 Aunix 验收不变。
 
-### 优先补齐 Explorer 和 Config 的 A2R 编译能力
+### M3 和 M3.5 的 UI 交付与后续验收
 
-2026-12-20 · 四案均为草案，尚未执行。[UI-282](../reports/plan-282.md) 已能发射两款应用，遗留问题出现在生成工程的编译阶段。[S5b](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s5b) 的应用运行验收另计。
+2026-12-20 · UI-283～285 已归档，语言仓 1413 待 Windows 复验。原样编译与实机窗口分开验收。[S5b](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s5b) 接收产品侧结果。
 
 | 顺序 | 计划 | 可核验的交付 |
 |---|---|---|
-| 首批并行 | [UI-283 · 控件与键盘](archive/283-m35-spark-a2r-controls-and-keyboard.md) | 已归档（`43ae4d43`），Explorer/Config PLAN-027 清零，Launcher 链接通过，见[交付报告](../reports/plan-283.md) |
-| 首批并行 | [语言仓 1413 · 文件、环境与类型](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) | 后端原样生成并执行，核对目录、预览、写入与拒绝行为 |
-| 接 UI-283 | [UI-284 · Store、实例和值](archive/284-m35-spark-a2r-store-and-value-binding.md) | 已归档（`61d296dd`），Config 325→201（E0609/E0599/E0618/E0605 清零）、Explorer 161→155、Launcher 链接通过，见[交付报告](../reports/plan-284.md) |
-| 最终联合验证 | [UI-285 · API 等待与双应用构建](archive/285-m35-spark-a2r-api-and-app-builds.md) | 已归档（`77e4c17f`），Explorer/Config 原样离线检查与 ARM64 ELF64 链接均为 0 错误（`auto == rust-ui`），Launcher 保持 0 错误，见[交付报告](../reports/plan-285.md) |
+| 首批并行 | [UI-283 · 控件与键盘](archive/283-m35-spark-a2r-controls-and-keyboard.md) | 已归档（`3fdf7323`），Explorer/Config PLAN-027 清零，Launcher 链接通过，见[交付报告](../reports/plan-283.md) |
+| 首批并行 | [语言仓 1413 · 文件、环境与类型](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) | 已合入，5/6，Windows 复验 V-04 和失败余项 |
+| 接 UI-283 | [UI-284 · Store、实例和值](archive/284-m35-spark-a2r-store-and-value-binding.md) | 已归档（`4b057efb`），Config 325→201（E0609/E0599/E0618/E0605 清零）、Explorer 161→155、Launcher 链接通过，见[交付报告](../reports/plan-284.md) |
+| 最终联合验证 | [UI-285 · API 等待与双应用构建](archive/285-m35-spark-a2r-api-and-app-builds.md) | 已归档（`8d42e2d4`），Explorer/Config 原样离线检查与 ARM64 ELF64 链接均为 0 错误（`auto == rust-ui`），Launcher 保持 0 错误，见[交付报告](../reports/plan-285.md) |
 
-UI 三案共用生成器，依次修改。UI-285 可提前只读核对 Config 的终端提供方及 API 来源。
+[UI-286 · B09](286-m3-graphics-media-devices.md) 由 Spark 先核设备与媒体，接 [UI-261 · B06](261-m3-desktop-input-and-file-services.md) 的 Aunix 现场结果。[UI-278 · W3a](278-m35-windows-ui-desktop-acceptance.md) 继续 Windows 原生验收。见[全队列](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md)。
 
 ### D 路线 · 普通 UI 默认在 Spark 开发
 

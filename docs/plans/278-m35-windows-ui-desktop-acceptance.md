@@ -4,7 +4,7 @@ status: executing
 feature_name: M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windows 验收
 author: [Codex]
 created_at: 2026-12-19
-updated_at: 2026-12-19
+updated_at: 2026-12-20
 plan_revision: 3
 supersedes_spec_components: []
 new_spec_components: []
@@ -192,6 +192,8 @@ Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 
 **X4 来源**　仅取 [Notes UI-276](archive/276-m35-spark-notes-a2r-package-and-os-launch.md)。归档内 `900de348` 与 `c1eb2d36` 在此仓无法解析。当前祖先包含实现 `550a70ed`（7 文件，+478/−21）、合并 `dc165c73`、归档 `89b8491e` 和整合 `02095771`。后续以实际代码与 Notes pin 核对应关系，不凭统计量宣称旧提交等价。等待 OS-100 的 Windows 接手项和 W4 冻结版再核安装路径。下一步为 T-02 既有 5+1 无头用例及工具重建。
 
 本轮文档核验用 Python 逐项检查 11 节、9 个任务与计数、22 处本地链接及锚点文本，并运行 `git diff --check`，0.054s，rc 0。无新增产品用例。
+
+**2026-12-20 · 排期核对**　[顺序 1 · Windows](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#windows)。W3a 可并行准备 T-02、05。预约 A/B/A、原生 168/96 DPI、实例和恢复，收 S5b 分批结果。 1401 增量 08 分派 59 键，按冻结候选重核。 本次仅更新分工，未新增实测或签收。
 
 ## 10. 待澄清事项
 
