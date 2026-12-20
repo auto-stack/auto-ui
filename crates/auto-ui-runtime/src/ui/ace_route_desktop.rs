@@ -23,6 +23,7 @@ pub(super) struct DesktopRoutes {
     backends: BTreeMap<String, Arc<crate::native_proxy::FileBackendSession>>,
     store_owner: Option<Arc<WidgetStoreOwner>>,
     route_activations: BTreeMap<String, (usize, PackageQueuedAction)>,
+    owned_sessions: Vec<i32>,
 }
 
 struct ActivePage {
@@ -43,7 +44,33 @@ impl DesktopRoutes {
             backends: BTreeMap::new(),
             store_owner: None,
             route_activations: BTreeMap::new(),
+            owned_sessions: Vec::new(),
         }
+    }
+
+    fn record_page_sessions(&mut self, page: &NodeDesktopBridge) {
+        for id in page.all_owned_sessions() {
+            if !self.owned_sessions.contains(&id) {
+                self.owned_sessions.push(id);
+            }
+        }
+    }
+
+    pub(super) fn all_owned_sessions(&self) -> Vec<i32> {
+        let mut ids = self.owned_sessions.clone();
+        if let Some(page) = self.page() {
+            for id in page.all_owned_sessions() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    pub(super) fn owns_session(&self, id: i32) -> bool {
+        self.owned_sessions.contains(&id)
+            || self.page().is_some_and(|page| page.owns_session(id))
     }
 
     pub(super) fn begin_store_mount(&mut self) -> Arc<WidgetStoreOwner> {
@@ -89,12 +116,18 @@ impl DesktopRoutes {
         let restored_focus = self.route_activations.remove(&path).is_some_and(|(instance, action)| {
             content.as_ref().is_ok_and(|page| page.restore_route_activation(instance, &action))
         });
+        if let Ok(page) = &content {
+            self.record_page_sessions(page);
+        }
         self.transitions.push(serde_json::json!({
             "path": path,
             "session": content.as_ref().ok().and_then(|page| page.session),
             "error": content.as_ref().err(),
             "restored_focus": restored_focus,
         }));
+        if let Some(ActivePage { content: Ok(prev), .. }) = self.current.take() {
+            self.record_page_sessions(&prev);
+        }
         self.current = Some(ActivePage { path, content });
         Ok(())
     }
@@ -178,7 +211,9 @@ impl DesktopRoutes {
             ..
         }) = self.current.take()
         {
+            self.record_page_sessions(&page);
             page.close_for_shutdown()?;
+            self.record_page_sessions(&page);
         }
         Ok(())
     }

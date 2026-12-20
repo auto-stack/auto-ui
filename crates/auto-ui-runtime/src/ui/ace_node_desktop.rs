@@ -2250,6 +2250,7 @@ pub struct NodeDesktopBridge {
     pub(super) engine: Option<BridgeEngine>,
     identities: Vec<String>,
     pub session: Option<i32>,
+    owned_sessions: Vec<i32>,
     instances: usize,
     buttons: Vec<ButtonSpec>,
     /// PLAN-980 B-AV U01：输入目标（目标编号=buttons.len() 起）。
@@ -4357,6 +4358,7 @@ impl NodeDesktopBridge {
             engine,
             identities,
             session: None,
+            owned_sessions: Vec::new(),
             instances,
             buttons: shape.buttons,
             inputs: shape.inputs,
@@ -4502,6 +4504,7 @@ impl NodeDesktopBridge {
             engine: Some(BridgeEngine::Component(e)),
             identities,
             session: None,
+            owned_sessions: Vec::new(),
             instances,
             buttons,
             inputs,
@@ -5000,6 +5003,7 @@ impl NodeDesktopBridge {
             engine: Some(BridgeEngine::Package(engine)),
             identities,
             session: None,
+            owned_sessions: Vec::new(),
             instances,
             buttons: shape.buttons,
             inputs: shape.inputs,
@@ -5379,6 +5383,9 @@ impl NodeDesktopBridge {
             return Err(format!("ui_open refused: {session}"));
         }
         self.session = Some(session);
+        if !self.owned_sessions.contains(&session) {
+            self.owned_sessions.push(session);
+        }
         self.deferred_snapshot = deferred_snapshot;
         {
             let mut h = host().write().unwrap();
@@ -7559,6 +7566,33 @@ impl NodeDesktopBridge {
             .count()
     }
 
+    /// Returns all host session IDs opened by this bridge and any routed child pages.
+    pub(super) fn all_owned_sessions(&self) -> Vec<i32> {
+        let mut ids = self.owned_sessions.clone();
+        if let Some(id) = self.session {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if let Some(routes) = self.routes.as_deref() {
+            for id in routes.all_owned_sessions() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    pub(super) fn owns_session(&self, id: i32) -> bool {
+        self.owned_sessions.contains(&id)
+            || self.session == Some(id)
+            || self
+                .routes
+                .as_deref()
+                .is_some_and(|routes| routes.owns_session(id))
+    }
+
     /// A refused input still finishes once the host has taken it from the queue.
     pub fn script_settled(&self) -> bool {
         let expected_events = self
@@ -7607,6 +7641,7 @@ impl NodeDesktopBridge {
                 }
                 host.sessions
                     .iter()
+                    .filter(|s| self.owns_session(s.id))
                     .map(|s| s.consumed_events)
                     .sum::<usize>()
                     >= expected_events
@@ -7807,6 +7842,7 @@ impl NodeDesktopBridge {
             .map(|h| {
                 h.sessions
                     .iter()
+                    .filter(|s| self.owns_session(s.id))
                     .map(|s| {
                         serde_json::json!({
                             "id": s.id,
@@ -8315,7 +8351,11 @@ static BRIDGE: OnceLock<RwLock<Option<NodeDesktopBridge>>> = OnceLock::new();
 
 pub fn install_bridge(bridge: NodeDesktopBridge) {
     let cell = BRIDGE.get_or_init(|| RwLock::new(None));
-    *cell.write().unwrap() = Some(bridge);
+    let mut guard = cell.write().unwrap_or_else(|err| {
+        cell.clear_poison();
+        err.into_inner()
+    });
+    *guard = Some(bridge);
 }
 
 pub fn with_bridge<R>(f: impl FnOnce(&mut NodeDesktopBridge) -> R) -> Option<R> {
