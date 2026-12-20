@@ -96,4 +96,11 @@ character-offset compatibility adapter is retired with the updated SDK.
 - `div (text: ...)`：在 `div` 降层为 `col` 时将 `text` 属性转为首个 `View::text(...)` 子节点并从属性链跳过；裸 `col (text: ...)` 及未知属性继续由 PLAN-027 显式拒绝。
 - `col`/`div` 的 `onkeydown.*`：严格校验修饰键（`ctrl`/`alt`/`shift`）及受支持导航键名（`up`/`down`/`home`/`end`/`pageup`/`pagedown`/`shift.up`/`shift.down`），剥离 Vue 事件修饰符（`.prevent`/`.stop` 等）后包装为 `View::FocusTarget`。派发时先交由子控件处理并在 `shell.is_event_captured()` 时跳过，避免抢占输入框或弹框，修饰键精确区分（`shift.up` 不触发 `up`）。既有 `terminal` 快捷键与 `onfrobnicate` / 非法键名的 PLAN-027 拒绝边界保持不变。
 
+### 原生多 Store 字段定型与值绑定转换（UI-284）
+
+- **按别名限域的 Store 字段定型**：`ast_expr_is_string` 判定 `self.<alias>.<field>` / `.<alias>.<field>` 时经 `store_field_rust_type_in(store_alias, field)` 严格查对应 store 类型表，避免多 Store 同名异型字段按 `HashMap` 遍历序误判。
+- **事件实参 `if` 分支**：`convert_param_value_access` 通过 `rewrite_if_event_arg` 改写 `if <cond> { <then> } else { <else> }` 中的 `Value` 字段/索引访问，在目标载荷为 `String` 时为字符串字面量分支补 `.to_string()`，并在 `format!("{}.clone()", param)` 路径排除含空格的复合表达式。
+- **安全布尔与索引转换**：`checkbox` 的 `checked:` 对 `Expr::Index` 使用 `usize::try_from(...).ok().and_then(|__i| (...).get(__i)).is_some_and(auto_host_runtime::a2r_std::json::truthy)`（负数/越界返回 `false`、单次求值），对 `Value` 变量的 `Expr::Dot` 使用 `json::truthy`；`convert_condition` 跳过后接 `.len()` 的 `Value` 字段避免包裹 `truthy`；`Expr::Index` 在 `String` 键下改用 `.as_str()` 索引而非 `as usize`。
+- **字符串、嵌套循环与 `is_null` 转换**：支持 `to_lower`/`to_upper`/`to_str` 别名与 `Value` 接收者上的 `contains`/`starts_with`/`ends_with`/`sub`/`is_null`；`item == nil` 对 `Value` 接收者使用原始括号链 `.is_null()`；嵌套 `for m in g.members` 将内层循环变量登记为 `value_loop_vars` 并走 `.as_array().into_iter().flatten()`；`rhs_is_bool_call` 防止将返回 `bool` 的字符串谓词误包进 `json::truthy`；`View::select` 的字面量 `style`/`class` 包装为 `View::col().style(...).child(...).build()`（动态样式表达式暂待后续支持）。
+
 

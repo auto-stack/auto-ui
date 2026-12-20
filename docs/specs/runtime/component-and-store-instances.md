@@ -232,3 +232,9 @@
 - 同一父组件的各个可持久化静态子组件调用位持有各自的状态字段和消息转发。视图发出的消息派发到对应子实例。
 - 子实例依次发出的回调在转发后消费一次。回调按该调用位上绑定的父消息转发，并保留原 payload 类型。未绑定的回调终止于当前实例。编译生成的 Rust 时，非法父消息绑定给出具名诊断。
 - 原生静态调用位采用源码位置顺序，循环内多行的状态与 keyed 重排沿已有运行合同。
+
+## 12. Native Rust 多 Store 归属与调用位 key 实例身份（UI-284）
+
+- **多 Store 显式归属与无 store 子件**：`collect_route_store_bindings` 将每个组件文件导入的全部 `(字段别名, store 型名)` 写入 `WIDGET_STORES`（首个为 `"store"`，其余按模块别名）。多 Store 工程中未导入 store 的组件显式登记为空向量，`compile_at_file` 不再覆盖注入最后一个 store（单 Store 工程保留既有默认 `"store"`）。`child_store_sync_pairs` 在 `on()`、`view()`、`__apply_route`、`OutletRoute::Multi` 与循环子件之间按精确别名配对同步，`ensure_child_store_aliases` 为父组件补齐子件所需别名，`state_snapshot()` 遍历全部已注册 store。跨工程重编译前通过 `RustGenerator::clear_project_caches()` 清空全部线程局部表。
+- **调用位 `key:` 实例身份与过期消息守卫**：除非子组件显式声明 `key` prop（`component_keeps_key_prop`），否则调用位 `key:` 从构造参数和属性同步中剥离，不污染组件模型字段；普通记录字段（如 `e.key`）保持 JSON 键访问。带 `key:` 的持久子组件拆分为 `__new_uninit` / `__init_after_sync` / `__sync_keyed_children`，持有 `__key_<field>` 与 `__gen_<field>`，消息包装携带 `u64` 代次并在 `on()` 中按 `if __msg_gen == self.__gen_<field>` 丢弃旧 key 的迟到消息；重建时先注入父级 live store 再执行 `__init_after_sync()` 并回写。同名并列子组件各自持有独立字段、代次和消息变体。
+- **已知边界**：当前 `__sync_keyed_children()` 在父级 `active_id` 变更时会急切重建并初始化所有动态 keyed 子分支（后续可按条件分支惰性化）。
