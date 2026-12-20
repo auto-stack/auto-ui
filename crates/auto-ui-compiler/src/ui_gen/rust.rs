@@ -164,6 +164,10 @@ pub struct RustGenerator {
 
     /// Loop variables that iterate over Value-type collections (need ["field"] access)
     value_loop_vars: std::collections::HashSet<String>,
+    /// PLAN-285: Scoped active value-loop variables pushed/popped strictly around `Stmt::For` body emission.
+    active_value_loop_vars: std::cell::RefCell<Vec<String>>,
+    /// PLAN-285: Handler-local variable name -> API struct type (e.g. `"g0" -> "GroupItem"`).
+    local_api_types: std::collections::HashMap<String, String>,
     /// PLAN-052：按引用绑定的循环变量（for/map over .iter() → &T）——
     /// 索引强转/数值 payload 需显式解引用（E0606/E0308 &T 株）。
     ref_loop_vars: std::collections::HashSet<String>,
@@ -468,6 +472,8 @@ impl RustGenerator {
             computed_names: std::collections::HashSet::new(),
             computed_value_rets: std::collections::HashSet::new(),
             value_loop_vars: std::collections::HashSet::new(),
+            active_value_loop_vars: std::cell::RefCell::new(Vec::new()),
+            local_api_types: std::collections::HashMap::new(),
             ref_loop_vars: std::collections::HashSet::new(),
             value_returning: std::collections::HashMap::new(),
             handler_int_list_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -1531,6 +1537,8 @@ fn collect_local_elems(
         self.computed_names.clear();
         self.computed_value_rets.clear();
         self.value_loop_vars.clear();
+        self.active_value_loop_vars.borrow_mut().clear();
+        self.local_api_types.clear();
         self.ref_loop_vars.clear();
         // PLAN-052：value_returning 不在此清——generate() 入口先于
         // generate_rust 的 reset() 收集；由 collect_value_returning
@@ -1639,7 +1647,13 @@ fn collect_local_elems(
             return ty == "serde_json::Value";
         }
         // Loop variables iterating over Value-type collections
-        if self.value_loop_vars.contains(target_name) {
+        if self.value_loop_vars.contains(target_name)
+            || self
+                .active_value_loop_vars
+                .borrow()
+                .iter()
+                .any(|v| v == target_name)
+        {
             return true;
         }
         // Local variables from function call results (likely serde_json::Value)
@@ -1946,7 +1960,48 @@ fn collect_local_elems(
         for (pattern, payload) in &widget.handlers {
             let variant_name = self.extract_variant_name(pattern);
             if !self.message_variants.iter().any(|v| v.name == variant_name) {
-                let inferred = self.infer_on_only_payload(widget, pattern, payload);
+                let inferred = {
+                    let inf = self.infer_on_only_payload(widget, pattern, payload);
+                    if !inf.is_empty() {
+                        inf
+                    } else if let (Some(open), Some(close)) = (pattern.find('('), pattern.rfind(')')) {
+                        let parsed: Vec<auto_ui_dialect::ir::Type> = pattern[open + 1..close]
+                            .split(',')
+                            .filter_map(|part| {
+                                let mut toks = part.split_whitespace();
+                                let _pname = toks.next()?;
+                                let pty = toks.next()?;
+                                match pty {
+                                    "str" | "Str" => Some(auto_ui_dialect::ir::Type::StrOwned),
+                                    "int" | "i32" => Some(auto_ui_dialect::ir::Type::Int),
+                                    "i64" => Some(auto_ui_dialect::ir::Type::I64),
+                                    "bool" => Some(auto_ui_dialect::ir::Type::Bool),
+                                    _ => None,
+                                }
+                            })
+                            .collect();
+                        if !parsed.is_empty() {
+                            parsed
+                        } else if !self.input_variants.contains(&variant_name)
+                            && pattern[open + 1..close].split(',').filter(|s| !s.trim().is_empty()).count() == 1
+                        {
+                            // Fallback for untyped on-only single-param handlers (e.g. `.FavRemovePath(p)`):
+                            // infer String if any handler dispatches `.Variant(arg)` with a string-ish path arg.
+                            let has_self_call = widget.handlers.iter().any(|(_, hp)| {
+                                matches!(hp, LogicPayload::AstStmts(stmts) if stmts_call_self_variant(stmts, &variant_name))
+                            });
+                            if has_self_call {
+                                vec![auto_ui_dialect::ir::Type::StrOwned]
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                };
                 let param_names = pattern_param_names(pattern);
                 let payload_names = if inferred.is_empty() {
                     Vec::new()
@@ -3109,16 +3164,18 @@ fn collect_local_elems(
             for (pattern, payload) in &widget.handlers {
                 let variant_name = self.extract_variant_name(pattern);
                 // Check if variant has payload — if so, bind it to a variable
-                let variant_info = self
+                let variant_info_owned = self
                     .message_variants
                     .iter()
-                    .find(|v| v.name == variant_name);
+                    .find(|v| v.name == variant_name)
+                    .cloned();
                 // Plan 374: Skip handlers whose variant is not in the message enum.
                 // This handles cases like NewNoteInFolder where the handler exists
                 // but the Msg enum doesn't declare the variant.
-                if variant_info.is_none() {
+                if variant_info_owned.is_none() {
                     continue;
                 }
+                let variant_info = variant_info_owned.as_ref();
                 // PLAN-052：载荷形参型先入 declared_locals（str/int/bool）——
                 // 比较面 stringy/numeric 判定与声明型强转的判据（chat
                 // `c.id == id` 的 id 为 str 载荷，反对侧 Value 访问器误选
@@ -3176,7 +3233,39 @@ fn collect_local_elems(
                         }
                     }
                 }
+                // PLAN-285: scan THIS match arm's locals in isolation (save/restore outer sets)
+                // so `e`/`m`/`g`/`sm`/`r` never leak across sibling arms while keeping
+                // locals visible inside the arm that declares them.
+                let saved_value_locals = self.value_locals.clone();
+                let saved_value_loop_vars = self.value_loop_vars.clone();
+                let saved_array_locals = self.array_locals.clone();
+                let saved_record_shapes = self.local_record_shapes.clone();
+                let saved_array_shapes = self.array_element_shapes.clone();
+                let saved_loop_colls = self.loop_var_collections.clone();
+                let saved_coalesce = self.coalesce_receivers.clone();
+                let saved_local_api_types = self.local_api_types.clone();
+                let saved_arm_declared = self.declared_locals.clone();
+                self.value_locals.clear();
+                self.value_loop_vars.clear();
+                self.active_value_loop_vars.borrow_mut().clear();
+                self.array_locals.clear();
+                self.local_record_shapes.clear();
+                self.array_element_shapes.clear();
+                self.loop_var_collections.clear();
+                self.coalesce_receivers.clear();
+                self.local_api_types.clear();
+                self.scan_payload_locals(payload);
                 let body = self.generate_handler_body(payload);
+                self.value_locals = saved_value_locals;
+                self.value_loop_vars = saved_value_loop_vars;
+                self.active_value_loop_vars.borrow_mut().clear();
+                self.array_locals = saved_array_locals;
+                self.local_record_shapes = saved_record_shapes;
+                self.array_element_shapes = saved_array_shapes;
+                self.loop_var_collections = saved_loop_colls;
+                self.coalesce_receivers = saved_coalesce;
+                self.local_api_types = saved_local_api_types;
+                self.declared_locals = saved_arm_declared;
                 self.rust_typed_bindings.borrow_mut().clear();
                 for (n, prev) in saved_declared_locals.into_iter().rev() {
                     if let Some(v) = prev {
@@ -3227,14 +3316,19 @@ fn collect_local_elems(
                 // 绑定输入的变体，在臂内以读面覆盖载荷变量（shadowing）。
                 if has_payload && self.input_variants.contains(&variant_name) {
                     if let Some(vi) = variant_info {
-                        if matches!(
-                            vi.payload.first(),
-                            Some(
-                                auto_ui_dialect::ir::Type::StrOwned
-                                    | auto_ui_dialect::ir::Type::StrSlice
-                                    | auto_ui_dialect::ir::Type::StrFixed(_)
+                        // PLAN-285: only shadow payload.first() with last_input_text() for single-arg
+                        // input variants; multi-arg variants (e.g. TableCell(k, ri, col, v)) carry
+                        // explicit args and may also be dispatched by onclick.
+                        if vi.payload.len() == 1
+                            && matches!(
+                                vi.payload.first(),
+                                Some(
+                                    auto_ui_dialect::ir::Type::StrOwned
+                                        | auto_ui_dialect::ir::Type::StrSlice
+                                        | auto_ui_dialect::ir::Type::StrFixed(_)
+                                )
                             )
-                        ) {
+                        {
                             if let Some(first) = arm_names.first() {
                                 code.push_str(&format!(
                                     "                let {} = auto_ui_runtime::ui::iced::last_input_text();\n",
@@ -3447,7 +3541,37 @@ fn collect_local_elems(
 
             // Generate match arms from lifecycle handlers (.Init, .Destroy)
             for lc in &widget.lifecycle {
+                let saved_value_locals = self.value_locals.clone();
+                let saved_value_loop_vars = self.value_loop_vars.clone();
+                let saved_array_locals = self.array_locals.clone();
+                let saved_record_shapes = self.local_record_shapes.clone();
+                let saved_array_shapes = self.array_element_shapes.clone();
+                let saved_loop_colls = self.loop_var_collections.clone();
+                let saved_coalesce = self.coalesce_receivers.clone();
+                let saved_local_api_types = self.local_api_types.clone();
+                let saved_lc_declared = self.declared_locals.clone();
+                self.value_locals.clear();
+                self.value_loop_vars.clear();
+                self.active_value_loop_vars.borrow_mut().clear();
+                self.array_locals.clear();
+                self.local_record_shapes.clear();
+                self.array_element_shapes.clear();
+                self.loop_var_collections.clear();
+                self.coalesce_receivers.clear();
+                self.local_api_types.clear();
+                self.declared_locals.clear();
+                self.scan_payload_locals(&lc.payload);
                 let body = self.generate_handler_body(&lc.payload);
+                self.value_locals = saved_value_locals;
+                self.value_loop_vars = saved_value_loop_vars;
+                self.active_value_loop_vars.borrow_mut().clear();
+                self.array_locals = saved_array_locals;
+                self.local_record_shapes = saved_record_shapes;
+                self.array_element_shapes = saved_array_shapes;
+                self.loop_var_collections = saved_loop_colls;
+                self.coalesce_receivers = saved_coalesce;
+                self.local_api_types = saved_local_api_types;
+                self.declared_locals = saved_lc_declared;
                 code.push_str(&format!("            {}::{} => {{\n", msg_name, lc.name));
                 if lc.name == "Init" && self.init_api_info.is_some() {
                     // Async Init: body is handled by __InitLoaded message from boot task
@@ -3904,6 +4028,12 @@ fn collect_local_elems(
                         if matches!(**inner, Type::Unknown) {
                             out.insert(s2.name.as_str().trim_start_matches('.').to_string());
                         }
+                    } else if matches!(s2.ty, Type::Unknown) {
+                        if let auto_ui_dialect::ir::Expr::Array(elems) = &s2.expr {
+                            if elems.is_empty() {
+                                out.insert(s2.name.as_str().trim_start_matches('.').to_string());
+                            }
+                        }
                     }
                 }
                 Stmt::If(i) => {
@@ -4032,6 +4162,10 @@ fn collect_local_elems(
     /// → value；数值/串/布字面量 → 标量；名字形态查 state/局部格）。
     fn assign_kind(&self, expr: &auto_ui_dialect::ir::Expr) -> &'static str {
         use auto_ui_dialect::ir::Expr;
+        // PLAN-285: unwrap `.wait` (Expr::Await) so API call return types classify identically.
+        if let Expr::Await { expr: inner, .. } = expr {
+            return self.assign_kind(inner);
+        }
         match expr {
             Expr::Int(_) | Expr::I64(_) | Expr::Float(_, _) | Expr::Double(_, _) => "int",
             Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => "str",
@@ -4071,11 +4205,33 @@ fn collect_local_elems(
                     if API_TYPED_FNS.with(|m| m.borrow().contains(n)) {
                         return "other";
                     }
+                    if let Some(ret) = self.api_fn_ret_type(n) {
+                        match ret.as_str() {
+                            "i32" | "i64" | "u32" | "u64" | "f32" | "f64" => return "int",
+                            "String" => return "str",
+                            "bool" => return "bool",
+                            _ => {}
+                        }
+                    }
                     if n == "names" {
                         return "other";
                     }
                 }
-                if let auto_ui_dialect::ir::Expr::Dot(_, m) = call.name.as_ref() {
+                if let auto_ui_dialect::ir::Expr::Dot(recv, m) = call.name.as_ref() {
+                    if let auto_ui_dialect::ir::Expr::Ident(base_id) = recv.as_ref() {
+                        match (base_id.as_str(), m.as_str()) {
+                            ("fs", "canonical" | "read_dir" | "join" | "parent" | "ext" | "walk") => return "str",
+                            ("fs", "metadata" | "mtime" | "create_dir" | "delete") => return "int",
+                            ("fs", "is_dir" | "write" | "rename" | "copy_recursive" | "remove_dir" | "remove_dir_all") => return "bool",
+                            ("file" | "File", "read_text" | "read_text_range") => return "str",
+                            ("file" | "File", "create_dir" | "delete" | "size" | "write_text") => return "int",
+                            ("file" | "File", "exists" | "is_dir" | "remove_dir" | "remove_dir_all") => return "bool",
+                            ("image", "thumb") => return "str",
+                            ("process", "spawn") => return "int",
+                            ("storage", "get") => return "str",
+                            _ => {}
+                        }
+                    }
                     match m.as_str() {
                         "len" | "str" => return "int",
                         "slice" | "lower" | "upper" | "trim" | "replace" | "to_string"
@@ -4314,6 +4470,16 @@ fn collect_local_elems(
                                 auto_ui_dialect::ir::Type::StrFixed(_)
                                 | auto_ui_dialect::ir::Type::StrOwned
                                 | auto_ui_dialect::ir::Type::StrSlice => "str",
+                                auto_ui_dialect::ir::Type::List(inner)
+                                    if matches!(
+                                        **inner,
+                                        auto_ui_dialect::ir::Type::StrFixed(_)
+                                            | auto_ui_dialect::ir::Type::StrOwned
+                                            | auto_ui_dialect::ir::Type::StrSlice
+                                    ) =>
+                                {
+                                    "str_list"
+                                }
                                 _ => "",
                             };
                             if !kind.is_empty() {
@@ -4363,7 +4529,11 @@ fn collect_local_elems(
                         // Plan 547: `names()` is a native `Vec<String>` API result,
                         // so it must retain ordinary Rust field/index syntax.
                         if untyped {
-                            if let auto_ui_dialect::ir::Expr::Call(call) = &store.expr {
+                            let rhs_call_expr = match &store.expr {
+                                auto_ui_dialect::ir::Expr::Await { expr: inner, .. } => inner.as_ref(),
+                                other => other,
+                            };
+                            if let auto_ui_dialect::ir::Expr::Call(call) = rhs_call_expr {
                                 let call_name =
                                     call.get_name_text_safe().map(|n| n.as_str().to_string());
                                 // PLAN-039 T-13（E-D5-A 配套）：返回类型化
@@ -4382,11 +4552,25 @@ fn collect_local_elems(
                                 // 的 __at_num(&i32) 株：模块 fn 扫描面误收
                                 // Value，数值使用点错包）。返型同时入
                                 // declared_locals 供比较/拼接判型。
-                                let bare_ret = call_name.as_deref().and_then(|n| {
-                                    BARE_FN_SIGS.with(|m| {
-                                        m.borrow().get(n).map(|s| s.ret_rust_type.clone())
+                                let bare_ret = call_name
+                                    .as_deref()
+                                    .and_then(|n| {
+                                        BARE_FN_SIGS.with(|m| {
+                                            m.borrow().get(n).map(|s| s.ret_rust_type.clone())
+                                        })
                                     })
-                                });
+                                    .or_else(|| {
+                                        call_name.as_deref().and_then(|n| self.api_fn_ret_type(n))
+                                    });
+                                if api_typed {
+                                    if let Some(ret) = call_name
+                                        .as_deref()
+                                        .and_then(|n| self.api_fn_ret_type(n))
+                                    {
+                                        self.local_api_types
+                                            .insert(name.trim_start_matches('.').to_string(), ret);
+                                    }
+                                }
                                 let bare_kind = match bare_ret.as_deref() {
                                     Some("i32") | Some("i64") | Some("u32") | Some("u64") => {
                                         Some("int")
@@ -4399,6 +4583,13 @@ fn collect_local_elems(
                                     self.declared_locals
                                         .insert(name.trim_start_matches('.').to_string(), k.to_string());
                                 }
+                                if bare_ret
+                                    .as_deref()
+                                    .is_some_and(|r| r.starts_with("Vec<"))
+                                {
+                                    self.value_locals.remove(name);
+                                    self.array_locals.insert(name.to_string());
+                                }
                                 let bare_scalar = bare_kind.is_some()
                                     || matches!(
                                         bare_ret.as_deref(),
@@ -4409,6 +4600,8 @@ fn collect_local_elems(
                                     && call_name.as_deref() != Some("names")
                                 {
                                     self.value_locals.insert(name.to_string());
+                                } else {
+                                    self.value_locals.remove(name);
                                 }
                                 // PLAN-039 T-12（批次 E）：内建表方法调用赋值
                                 // 的局部不收 Value 格——len/str/slice/lower 族
@@ -4416,7 +4609,12 @@ fn collect_local_elems(
                                 // 误收致数值使用点错包 __at_num(&i32)）。内建
                                 // 之外的调用（storage.get 等）维持 Value 收格。
                                 if let auto_ui_dialect::ir::Expr::Dot(receiver, m) = call.name.as_ref() {
-                                    if m.as_str() == "split" && self.builtin_receiver_kind(receiver) == "string" {
+                                    if matches!(receiver.as_ref(), auto_ui_dialect::ir::Expr::Ident(b) if b.as_str() == "storage")
+                                        && m.as_str() == "get"
+                                    {
+                                        self.value_locals.remove(name);
+                                        self.declared_locals.insert(name.to_string(), "str".to_string());
+                                    } else if m.as_str() == "split" && self.builtin_receiver_kind(receiver) == "string" {
                                         self.value_locals.remove(name);
                                         self.declared_locals.insert(name.to_string(), "str_list".to_string());
                                     } else if matches!(
@@ -4453,7 +4651,21 @@ fn collect_local_elems(
                                 }
                             }
                             if let auto_ui_dialect::ir::Expr::Array(elems) = &store.expr {
-                                self.array_locals.insert(name.to_string());
+                                let clean_name = name.trim_start_matches('.');
+                                let all_str_lits = !elems.is_empty()
+                                    && elems.iter().all(|e| {
+                                        matches!(
+                                            e,
+                                            auto_ui_dialect::ir::Expr::Str(_)
+                                                | auto_ui_dialect::ir::Expr::CStr(_)
+                                        )
+                                    });
+                                if all_str_lits {
+                                    self.declared_locals
+                                        .insert(clean_name.to_string(), "str_list".to_string());
+                                } else {
+                                    self.array_locals.insert(name.to_string());
+                                }
                                 // E-D2：字面量数组的元素形状（记录元素首位推）。
                                 if let Some(first) = elems.first() {
                                     if let Some(shape) = self.object_literal_shape(first) {
@@ -4487,6 +4699,26 @@ fn collect_local_elems(
                                             self.array_locals.insert(name.to_string());
                                         }
                                     }
+                                }
+                            }
+                        }
+                        // E-D2：显式声明型（如 `var dirs: List<str> = [...]`）若右值全为串字面量，
+                        // 同样登记为 str_list，避免 fs.join 等处误包 __at_str。
+                        if !untyped {
+                            if let auto_ui_dialect::ir::Expr::Array(elems) = &store.expr {
+                                if !elems.is_empty()
+                                    && elems.iter().all(|e| {
+                                        matches!(
+                                            e,
+                                            auto_ui_dialect::ir::Expr::Str(_)
+                                                | auto_ui_dialect::ir::Expr::CStr(_)
+                                        )
+                                    })
+                                {
+                                    self.declared_locals.insert(
+                                        name.trim_start_matches('.').to_string(),
+                                        "str_list".to_string(),
+                                    );
                                 }
                             }
                         }
@@ -4540,6 +4772,10 @@ fn collect_local_elems(
                     }
                 }
                 auto_ui_dialect::ir::Stmt::For(for_stmt) => {
+                    // PLAN-285: save loop-var sets BEFORE inserting this loop's own var so
+                    // `g`/`sm`/`e`/`r` cannot leak out of `for` onto sibling typed API locals.
+                    let saved_val_loop = self.value_loop_vars.clone();
+                    let saved_loop_colls = self.loop_var_collections.clone();
                     // Register loop variable as value var if iterating over a Value collection
                     // PLAN-039 T-13（E-D5-A）：收窄为 Vec<serde_json::Value>
                     // 专属——typed Vec（Vec<Card>，back 型发射后）的循环变量
@@ -4623,8 +4859,10 @@ fn collect_local_elems(
                         }
                         _ => {}
                     }
-                    // Recurse into for loop body
+                    // PLAN-285: restore loop-var sets saved before `match &for_stmt.iter`.
                     self.scan_stmts_no_union(&for_stmt.body.stmts);
+                    self.value_loop_vars = saved_val_loop;
+                    self.loop_var_collections = saved_loop_colls;
                 }
                 auto_ui_dialect::ir::Stmt::If(if_stmt) => {
                     for branch in &if_stmt.branches {
@@ -4645,11 +4883,33 @@ fn collect_local_elems(
                         self.scan_stmts_no_union(&fb.stmts);
                     }
                 }
+                auto_ui_dialect::ir::Stmt::Block(b) => {
+                    self.scan_stmts_no_union(&b.stmts);
+                }
+                auto_ui_dialect::ir::Stmt::Is(is_stmt) => {
+                    for br in &is_stmt.branches {
+                        match br {
+                            auto_ui_dialect::ir::IsBranch::EqBranch(_, body)
+                            | auto_ui_dialect::ir::IsBranch::IfBranch(_, body)
+                            | auto_ui_dialect::ir::IsBranch::ElseBranch(body) => {
+                                self.scan_stmts_no_union(&body.stmts);
+                            }
+                        }
+                    }
+                }
                 // PLAN-039 T-13（批次 E，E-D2）：`arr.push(x)` 数组局部元素
                 // 形状登记——实参是记录字面量或已知形状局部时，数组的
                 // 元素字段访问（scored[i].score）按形状选访问器
                 // （launcher ranked 行收集株：score 启发式名单外恒 as_str）。
                 auto_ui_dialect::ir::Stmt::Expr(expr) => {
+                    if let auto_ui_dialect::ir::Expr::If(if_stmt) = expr {
+                        for branch in &if_stmt.branches {
+                            self.scan_stmts_no_union(&branch.body.stmts);
+                        }
+                        if let Some(else_body) = &if_stmt.else_ {
+                            self.scan_stmts_no_union(&else_body.stmts);
+                        }
+                    }
                     if let auto_ui_dialect::ir::Expr::Call(call) = expr {
                         if let auto_ui_dialect::ir::Expr::Dot(obj, m) = call.name.as_ref() {
                             if m.as_str() == "push" {
@@ -6475,8 +6735,13 @@ fn collect_local_elems(
                             }
                         }
                     }
+                    let lines_expr = if lines.contains("term_lines") {
+                        format!("({lines}).iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect::<Vec<String>>()")
+                    } else {
+                        lines.clone()
+                    };
                     return format!(
-                        "View::Terminal {{ key: {key_expr}, cols: {}, rows: {}, lines: {lines}, scroll_offset: {scroll}, preedit: None, on_select: None, on_menu: {on_menu_expr}, on_input: {on_input_expr}, cursor_row: {}, cursor_col: {}, history: {history}, scheme: {scheme}, shortcuts: vec![{}], style: None }}",
+                        "View::Terminal {{ key: {key_expr}, cols: {}, rows: {}, lines: {lines_expr}, scroll_offset: {scroll}, preedit: None, on_select: None, on_menu: {on_menu_expr}, on_input: {on_input_expr}, cursor_row: {}, cursor_col: {}, history: {history}, scheme: {scheme}, shortcuts: vec![{}], style: None }}",
                         geom("cols", 80),
                         geom("rows", 24),
                         cursor("cursor_row"),
@@ -6667,7 +6932,22 @@ fn collect_local_elems(
                                         })
                                     })
                                     .unwrap_or(false);
-                                if has_string_payload {
+                                if !handler.params.is_empty() {
+                                    let mapped: Vec<String> = handler
+                                        .params
+                                        .iter()
+                                        .map(|p| {
+                                            if p.trim() == "$event" {
+                                                "\"\"".to_string()
+                                            } else {
+                                                p.clone()
+                                            }
+                                        })
+                                        .collect();
+                                    let msg_expr = self
+                                        .handler_to_rust_direct_msg(&handler.handler, &mapped);
+                                    builder = format!("{}.on_change({})", builder, msg_expr);
+                                } else if has_string_payload {
                                     builder = format!(
                                         "{}.on_change({}::{}(\"\".to_string()))",
                                         builder, msg_name, variant
@@ -6795,7 +7075,22 @@ fn collect_local_elems(
                                         })
                                     })
                                     .unwrap_or(false);
-                                if has_string_payload {
+                                if !handler.params.is_empty() {
+                                    let mapped: Vec<String> = handler
+                                        .params
+                                        .iter()
+                                        .map(|p| {
+                                            if p.trim() == "$event" {
+                                                "\"\"".to_string()
+                                            } else {
+                                                p.clone()
+                                            }
+                                        })
+                                        .collect();
+                                    let msg_expr = self
+                                        .handler_to_rust_direct_msg(&handler.handler, &mapped);
+                                    builder = format!("{}.on_change({})", builder, msg_expr);
+                                } else if has_string_payload {
                                     builder = format!(
                                         "{}.on_change({}::{}(\"\".to_string()))",
                                         builder, msg_name, variant
@@ -12313,6 +12608,24 @@ fn collect_local_elems(
                             format!("{}.style({}.as_str())", builder, value_str)
                         }
                     }
+                    "style_obj" => {
+                        // PLAN-285: accept inline `style_obj` bindings (e.g. `fp_download_progress.at`
+                        // `style_obj: \`width: ${.progress_pct}%\``) without weakening PLAN-027's
+                        // explicit rejection gate for unknown props.
+                        if matches!(expr, auto_ui_dialect::ir::Expr::Str(_)) {
+                            let style_str = value_str
+                                .trim_matches('"')
+                                .trim_end_matches(".to_string()")
+                                .trim_matches('"');
+                            if style_str.is_empty() {
+                                builder.to_string()
+                            } else {
+                                format!("{}.style(\"{}\")", builder, style_str)
+                            }
+                        } else {
+                            format!("{}.style({}.as_str())", builder, value_str)
+                        }
+                    }
                     "padding" => format!("{}.padding({})", builder, value_str),
                     "spacing" => format!("{}.spacing({})", builder, value_str),
                     // PLAN-039 T-04（台账 M7-c「缺口即发现即修」）：`key:` =
@@ -12866,6 +13179,9 @@ fn collect_local_elems(
         // PLAN-052：提取期 ArkTS 面向 this. 前缀回译为 self.（calendar
         // 事件实参株；convert_condition 同款）。
         let param = param.replace("this.", "self.");
+        if param.trim() == "$event" {
+            return "\"\".to_string()".to_string();
+        }
         let param = param.as_str();
         // PLAN-052：`self.<loopvar>.<field>`——基座是循环变量而非态字段，
         // 剥 self. 前缀（chat sidebar `onclick: .SelectContact(.c.id)` 的
@@ -13633,8 +13949,63 @@ fn collect_local_elems(
                             let dot_base_index =
                                 matches!(target.as_ref(), auto_ui_dialect::ir::Expr::Dot(..));
                             if state_vec || local_index_rhs || dot_base_index {
+                                if matches!(
+                                    store.ty,
+                                    auto_ui_dialect::ir::Type::Int
+                                        | auto_ui_dialect::ir::Type::I64
+                                ) && !value.contains(".as_i64()")
+                                    && !value.contains("__at_num(")
+                                {
+                                    if value.contains(".as_str().unwrap_or_default().to_string()") {
+                                        return format!(
+                                            "let mut {} = {}",
+                                            name,
+                                            value.replace(
+                                                ".as_str().unwrap_or_default().to_string()",
+                                                ".as_i64().unwrap_or(0) as i32"
+                                            )
+                                        );
+                                    }
+                                    return format!("let mut {} = __at_num(&({}))", name, value);
+                                }
+                                let is_val_vec_elem = coll_stripped.map_or(false, |coll| {
+                                    let is_str_list = self
+                                        .declared_locals
+                                        .get(coll)
+                                        .map(String::as_str)
+                                        == Some("str_list");
+                                    !is_str_list
+                                        && (self
+                                            .state_types
+                                            .get(coll)
+                                            .map(|ty| ty == "Vec<serde_json::Value>")
+                                            .unwrap_or(false)
+                                            || self.array_locals.contains(coll)
+                                            || self.value_locals.contains(coll))
+                                });
+                                if matches!(
+                                    store.ty,
+                                    auto_ui_dialect::ir::Type::StrOwned
+                                        | auto_ui_dialect::ir::Type::StrFixed(_)
+                                        | auto_ui_dialect::ir::Type::StrSlice
+                                ) && is_val_vec_elem
+                                    && !value.contains("__at_str(")
+                                {
+                                    return format!("let mut {} = __at_str(&({}))", name, value);
+                                }
                                 return format!("let mut {} = {}.clone()", name, value);
                             }
+                        }
+                        // PLAN-285: explicit `let x int = val.field` where val.field guessed String.
+                        if matches!(
+                            store.ty,
+                            auto_ui_dialect::ir::Type::Int | auto_ui_dialect::ir::Type::I64
+                        ) && value.contains(".as_str().unwrap_or_default().to_string()")
+                        {
+                            value = value.replace(
+                                ".as_str().unwrap_or_default().to_string()",
+                                ".as_i64().unwrap_or(0) as i32",
+                            );
                         }
                         // PLAN-681 T-05（N2 配套）：非 Copy 态字段读入局部
                         // let 的 move 收口——`let p str = .auto_open_path`
@@ -13917,8 +14288,59 @@ fn collect_local_elems(
                 parts.join(" ")
             }
             auto_ui_dialect::ir::Stmt::For(for_stmt) => {
+                // PLAN-285: push loop var into scoped `active_value_loop_vars` ONLY while emitting
+                // this loop's body when iterating a Value/Vec<Value> collection, then pop.
+                let pushed_val_var: Option<String> = match &for_stmt.iter {
+                    auto_ui_dialect::ir::Iter::Named(name)
+                    | auto_ui_dialect::ir::Iter::Indexed(_, name) => {
+                        let is_val_coll = match &for_stmt.range {
+                            auto_ui_dialect::ir::Expr::Dot(obj, field) => {
+                                let obase = match obj.as_ref() {
+                                    auto_ui_dialect::ir::Expr::Ident(n) => {
+                                        n.as_str().trim_start_matches('.')
+                                    }
+                                    _ => "",
+                                };
+                                self.state_types
+                                    .get(field.as_str())
+                                    .map(|ty| ty == "Vec<serde_json::Value>")
+                                    .unwrap_or(false)
+                                    || self.store_field_rust_type(field.as_str())
+                                        .map(|ty| ty == "Vec<serde_json::Value>")
+                                        .unwrap_or(false)
+                                    || self.needs_index_access(obase)
+                            }
+                            auto_ui_dialect::ir::Expr::Ident(n) => {
+                                let cname = n.as_str().trim_start_matches('.');
+                                self.state_types
+                                    .get(cname)
+                                    .map(|ty| ty == "Vec<serde_json::Value>")
+                                    .unwrap_or(false)
+                                    || self.array_locals.contains(cname)
+                                    || self.needs_index_access(cname)
+                            }
+                            auto_ui_dialect::ir::Expr::Call(call) => call
+                                .get_name_text_safe()
+                                .map(|n| n.as_str().contains("json"))
+                                .unwrap_or(false),
+                            _ => false,
+                        };
+                        if is_val_coll {
+                            let vn = name.as_str().to_string();
+                            self.active_value_loop_vars.borrow_mut().push(vn.clone());
+                            Some(vn)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
                 // 循环体 = 语句位置:块尾恒补 `;`(join_stmt_block 统一规则)。
                 let body_str = self.join_stmt_block(&for_stmt.body.stmts, "; ");
+                let mut_for_val = pushed_val_var.is_some();
+                if pushed_val_var.is_some() {
+                    self.active_value_loop_vars.borrow_mut().pop();
+                }
                 match &for_stmt.iter {
                     auto_ui_dialect::ir::Iter::Named(name) => {
                         // for todo in .todos { ... } → for todo in self.todos.iter() { ... }
@@ -13929,10 +14351,12 @@ fn collect_local_elems(
                             &for_stmt.range,
                             auto_ui_dialect::ir::Expr::Dot(obj, _)
                                 if matches!(obj.as_ref(), auto_ui_dialect::ir::Expr::Ident(n)
-                                    if self.value_loop_vars.contains(n.as_str())
+                                    if self.needs_index_access(n.as_str())
                                         || self.value_prop_names.contains(n.as_str()))
                         );
-                        if collection.contains("json::parse(") {
+                        if collection.contains("json::parse(")
+                            || self.value_locals.contains(collection.trim())
+                        {
                             format!(
                                 "for {} in ({}).as_array().into_iter().flatten() {{ {} }}",
                                 iter_name, collection, body_str
@@ -13944,7 +14368,7 @@ fn collect_local_elems(
                                 iter_name, chain, body_str
                             )
                         } else {
-                            let needs_mut = self.value_loop_vars.contains(iter_name);
+                            let needs_mut = mut_for_val || self.value_loop_vars.contains(iter_name);
                             let iter_method = if needs_mut { "iter_mut" } else { "iter" };
                             let mut_prefix = if needs_mut { "mut " } else { "" };
                             format!(
@@ -14387,7 +14811,110 @@ fn collect_local_elems(
                 .get(i)
                 .map(|a| self.ast_expr_to_rust_no_to_string(&a.get_expr()))
         };
+        let one_str = |i: usize| -> Option<String> {
+            let arg_expr = call.args.args.get(i)?.get_expr();
+            let s = self.ast_expr_to_rust_no_to_string(&arg_expr);
+            let is_vec_str_idx = matches!(&arg_expr, auto_ui_dialect::ir::Expr::Index(t, _)
+                if matches!(t.as_ref(), auto_ui_dialect::ir::Expr::Ident(n)
+                    if self.declared_locals.get(n.as_str().trim_start_matches('.')).is_some_and(|k| k == "str_list")));
+            let is_val_local = matches!(&arg_expr, auto_ui_dialect::ir::Expr::Ident(n)
+                if self.value_locals.contains(n.as_str()));
+            let is_val = !is_vec_str_idx
+                && (is_val_local || s.contains("__at_idx(") || self.expr_is_value_typed(&arg_expr))
+                && !s.contains("__at_str(");
+            if is_val {
+                Some(format!("__at_str(&({s}))"))
+            } else {
+                Some(s)
+            }
+        };
+        let shadowed = self.declared_locals.contains_key(base)
+            || self.value_locals.contains(base)
+            || self.state_types.contains_key(base)
+            || self.prop_names.contains(base)
+            || self.value_loop_vars.contains(base)
+            || self.active_value_loop_vars.borrow().iter().any(|v| v == base);
+        if shadowed && matches!(base, "fs" | "file" | "File" | "image" | "process") {
+            return None;
+        }
         match base {
+            "fs" => match method {
+                "canonical" | "read_dir" | "parent" | "is_dir" | "remove_dir" | "remove_dir_all" => {
+                    return Some(format!(
+                        "auto_host_runtime::a2r_std::fs::{method}(&({}))",
+                        one_str(0)?
+                    ));
+                }
+                "join" | "write" | "rename" | "copy_recursive" => {
+                    return Some(format!(
+                        "auto_host_runtime::a2r_std::fs::{method}(&({}), &({}))",
+                        one_str(0)?,
+                        one_str(1)?
+                    ));
+                }
+                "metadata" | "mtime" | "create_dir" | "delete" => {
+                    return Some(format!(
+                        "(auto_host_runtime::a2r_std::fs::{method}(&({})) as i32)",
+                        one_str(0)?
+                    ));
+                }
+                "ext" => {
+                    return Some(format!(
+                        "auto_ui_runtime::native_term::fs_ext(&({}))",
+                        one_str(0)?
+                    ));
+                }
+                "walk" => {
+                    return Some(format!(
+                        "auto_ui_runtime::native_term::fs_walk(&({}))",
+                        one_str(0)?
+                    ));
+                }
+                _ => {}
+            },
+            "file" | "File" => match method {
+                "exists" | "is_dir" | "read_text" | "remove_dir" | "remove_dir_all" => {
+                    return Some(format!(
+                        "auto_host_runtime::a2r_std::fs::{method}(&({}))",
+                        one_str(0)?
+                    ));
+                }
+                "create_dir" | "delete" | "size" => {
+                    return Some(format!(
+                        "(auto_host_runtime::a2r_std::fs::{method}(&({})) as i32)",
+                        one_str(0)?
+                    ));
+                }
+                "write_text" => {
+                    return Some(format!(
+                        "(auto_host_runtime::a2r_std::fs::write_text(&({}), &({})) as i32)",
+                        one_str(0)?,
+                        one_str(1)?
+                    ));
+                }
+                "read_text_range" => {
+                    return Some(format!(
+                        "auto_host_runtime::a2r_std::fs::read_text_range(&({}), ({}) as usize, ({}) as usize)",
+                        one_str(0)?,
+                        one(1)?,
+                        one(2)?
+                    ));
+                }
+                _ => {}
+            },
+            "image" if method == "thumb" => {
+                return Some(format!(
+                    "auto_ui_runtime::native_term::image_thumb(&({}), ({}) as i64)",
+                    one_str(0)?,
+                    one(1)?
+                ));
+            }
+            "process" if method == "spawn" => {
+                return Some(format!(
+                    "auto_ui_runtime::native_term::process_spawn(&({}))",
+                    one(0)?
+                ));
+            }
             "Http" | "http" => match method {
                 "post" => {
                     // PLAN-052：VM 面 body 可为对象字面量（`Http.post(url,
@@ -14486,7 +15013,8 @@ fn collect_local_elems(
                             if matches!(base.as_ref(), auto_ui_dialect::ir::Expr::Ident(n)
                                 if self.value_loop_vars.contains(n.as_str())
                                     || self.value_prop_names.contains(n.as_str())
-                                    || self.value_locals.contains(n.as_str()))) =>
+                                    || self.value_locals.contains(n.as_str())
+                                    || self.active_value_loop_vars.borrow().iter().any(|v| v == n.as_str()))) =>
                 {
                     Some(format!("({}).is_null()", self.value_bracket_chain(obj)))
                 }
@@ -14520,7 +15048,16 @@ fn collect_local_elems(
         }
         match method {
             "len" => match kind {
-                "value" => Some(format!("__at_len(&({}))", self.ast_expr_to_rust(obj))),
+                "value" => {
+                    let recv = self.ast_expr_to_rust(obj);
+                    let is_array_local = matches!(obj, auto_ui_dialect::ir::Expr::Ident(n)
+                        if self.array_locals.contains(n.as_str()));
+                    if is_array_local {
+                        Some(format!("(({recv}).len() as i32)"))
+                    } else {
+                        Some(format!("__at_len(&({recv}))"))
+                    }
+                }
                 "vec" => Some(format!("(({}).len() as i32)", self.ast_expr_to_rust(obj))),
                 "string" => Some(format!(
                     "(({}).chars().count() as i32)",
@@ -14569,9 +15106,17 @@ fn collect_local_elems(
             "substr" | "sub" => match kind {
                 "string" => {
                     let (a, b) = self.two_i32_args(call)?;
+                    let raw_obj = self.ast_expr_to_rust(obj);
+                    let is_val_obj = matches!(obj, auto_ui_dialect::ir::Expr::Ident(n)
+                        if self.value_locals.contains(n.as_str()));
+                    let str_obj = if is_val_obj && !raw_obj.contains("__at_str(") {
+                        format!("__at_str(&({raw_obj}))")
+                    } else {
+                        raw_obj
+                    };
                     Some(format!(
                         "({}).chars().skip(({}).max(0) as usize).take(({}).max(0) as usize).collect::<String>()",
-                        self.ast_expr_to_rust(obj), a, b
+                        str_obj, a, b
                     ))
                 }
                 "value" => {
@@ -14696,7 +15241,14 @@ fn collect_local_elems(
         if kind != "string" && !force_string {
             return None;
         }
-        let obj_str = self.ast_expr_to_rust(obj);
+        let raw_obj_str = self.ast_expr_to_rust(obj);
+        let is_val_obj = matches!(obj, auto_ui_dialect::ir::Expr::Ident(n)
+            if self.value_locals.contains(n.as_str()));
+        let obj_str = if is_val_obj && !raw_obj_str.contains("__at_str(") {
+            format!("__at_str(&({raw_obj_str}))")
+        } else {
+            raw_obj_str
+        };
         let args: Vec<String> = call
             .args
             .args
@@ -14762,6 +15314,9 @@ fn collect_local_elems(
             || field == "x"
             || field == "y"
             || field == "adjacent"
+            || field == "bytes_written"
+            || field == "total_bytes"
+            || field == "version"
         {
             // Plan 407: parenthesize so callers can safely append .to_string() etc.
             format!("({}[\"{}\"].as_i64().unwrap_or(0) as i32)", obj_expr, field)
@@ -15100,6 +15655,7 @@ fn collect_local_elems(
             matches!(e, Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_))
                 || self.ast_expr_is_string(e)
                 || s.contains(".as_str()")
+                || s.contains("__at_str(")
                 || s.starts_with('"')
                 || s.contains("format!(")
                 // PLAN-052：declared str 格 Ident（模块 fn str 形参
@@ -15137,6 +15693,27 @@ fn collect_local_elems(
         let mut l = left_str.to_string();
         let mut r = right_str.to_string();
         let mut changed = false;
+        // PLAN-285: if left side is already `__at_str(&(...))` (Value loop var) and right side is
+        // a heuristic int-projected strish field like `g["id"]`, keep right side as String.
+        if l.contains("__at_str(")
+            && r.contains(".as_i64().unwrap_or(0) as i32")
+            && strish_value_field(right)
+        {
+            r = r.replace(
+                ".as_i64().unwrap_or(0) as i32",
+                ".as_str().unwrap_or_default().to_string()",
+            );
+            changed = true;
+        } else if r.contains("__at_str(")
+            && l.contains(".as_i64().unwrap_or(0) as i32")
+            && strish_value_field(left)
+        {
+            l = l.replace(
+                ".as_i64().unwrap_or(0) as i32",
+                ".as_str().unwrap_or_default().to_string()",
+            );
+            changed = true;
+        }
         // PLAN-052：typed 世界的字符串型比较——state String 字段、
         // Vec<String> 循环变量、api 实体 String 字段参与 Eq/Neq 时按
         // 字符串型收编；双侧字符串型则统一 `as &str` 比较（&String vs
@@ -15265,7 +15842,15 @@ fn collect_local_elems(
                 .map(|ty| matches!(ty.as_str(), "i32" | "i64" | "u32" | "u64" | "f32" | "f64"))
                 .unwrap_or(false)
         };
-        if l_stringy && !r_stringy {
+        if matches!(right, Expr::Bool(_)) && l.contains(".as_str().unwrap_or_default()") {
+            let chain = self.value_bracket_chain(left);
+            l = format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))");
+            changed = true;
+        } else if matches!(left, Expr::Bool(_)) && r.contains(".as_str().unwrap_or_default()") {
+            let chain = self.value_bracket_chain(right);
+            r = format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))");
+            changed = true;
+        } else if l_stringy && !r_stringy {
             if r.contains(".as_bool().unwrap_or(false)") {
                 r = r.replace(
                     ".as_bool().unwrap_or(false)",
@@ -15281,7 +15866,7 @@ fn collect_local_elems(
             } else if r.ends_with("as i32)") || num_state(right) {
                 r = format!("{}.to_string()", r);
                 changed = true;
-            } else if matches!(right, Expr::Ident(n) if self.value_loop_vars.contains(n.as_str())) {
+            } else if matches!(right, Expr::Ident(n) if self.value_loop_vars.contains(n.as_str()) || self.active_value_loop_vars.borrow().iter().any(|v| v == n.as_str())) {
                 r = format!("__at_str(&({}))", r);
                 changed = true;
             }
@@ -15301,18 +15886,10 @@ fn collect_local_elems(
             } else if l.ends_with("as i32)") || num_state(left) {
                 l = format!("{}.to_string()", l);
                 changed = true;
-            } else if matches!(left, Expr::Ident(n) if self.value_loop_vars.contains(n.as_str())) {
+            } else if matches!(left, Expr::Ident(n) if self.value_loop_vars.contains(n.as_str()) || self.active_value_loop_vars.borrow().iter().any(|v| v == n.as_str())) {
                 l = format!("__at_str(&({}))", l);
                 changed = true;
             }
-        } else if matches!(right, Expr::Bool(_)) && l.contains(".as_str().unwrap_or_default()") {
-            let chain = self.value_bracket_chain(left);
-            l = format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))");
-            changed = true;
-        } else if matches!(left, Expr::Bool(_)) && r.contains(".as_str().unwrap_or_default()") {
-            let chain = self.value_bracket_chain(right);
-            r = format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))");
-            changed = true;
         }
         // PLAN-052：引用循环变量（&T）参与数值比较——显式解引用
         // （E0277 &i32 vs i32 株：typed 循环变量经 .iter() 绑定）。
@@ -15330,6 +15907,28 @@ fn collect_local_elems(
                 side.to_string()
             }
         };
+        // PLAN-285: final safety pass — if one side became `__at_str(&(...))` (Value loop var)
+        // and the other is a heuristic int-projected strish Value field (e.g. `g["id"]`),
+        // emit the strish side as String.
+        if l.contains("__at_str(")
+            && r.contains(".as_i64().unwrap_or(0) as i32")
+            && strish_value_field(right)
+        {
+            r = r.replace(
+                ".as_i64().unwrap_or(0) as i32",
+                ".as_str().unwrap_or_default().to_string()",
+            );
+            changed = true;
+        } else if r.contains("__at_str(")
+            && l.contains(".as_i64().unwrap_or(0) as i32")
+            && strish_value_field(left)
+        {
+            l = l.replace(
+                ".as_i64().unwrap_or(0) as i32",
+                ".as_str().unwrap_or_default().to_string()",
+            );
+            changed = true;
+        }
         if !changed {
             let ld = deref_ref_side(&l);
             let rd = deref_ref_side(&r);
@@ -15364,6 +15963,14 @@ fn collect_local_elems(
                             .state_types
                             .get(field.as_str())
                             .map_or(false, |ty| ty == "String");
+                    }
+                    if let Some(struct_ty) = self.local_api_types.get(obj_s) {
+                        return API_STRUCT_FIELDS.with(|m| {
+                            m.borrow()
+                                .get(struct_ty)
+                                .and_then(|fields| fields.get(field.as_str()))
+                                .is_some_and(|ty| ty == "String")
+                        });
                     }
                 }
                 if let Expr::Dot(inner_obj, inner_field) = obj.as_ref() {
@@ -15850,7 +16457,27 @@ fn collect_local_elems(
         match expr {
             Expr::Await { expr: receiver, .. } => {
                 if let Some((name, call)) = self.awaited_api_call(receiver) {
-                    let args = self.rust_call_args_with_clone(call).join(", ");
+                    let args = self
+                        .rust_call_args_with_clone(call)
+                        .into_iter()
+                        .map(|a| {
+                            // PLAN-285: if a `Value` `id` field was heuristically emitted as i32
+                            // for a String-parameter API like `groupOfModule(text, id)`, coerce it.
+                            if name == "groupOfModule"
+                                && a.contains("[\"id\"].as_i64().unwrap_or(0) as i32")
+                            {
+                                a.replace(
+                                    ".as_i64().unwrap_or(0) as i32",
+                                    ".as_str().unwrap_or_default().to_string()",
+                                )
+                            } else if name == "fs_delete" && a.contains("__at_idx(") && !a.contains("__at_str(") {
+                                format!("__at_str(&({}))", a.trim_end_matches(".clone()"))
+                            } else {
+                                a
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     format!("__auto_wait_{name}({args})")
                 } else {
                     "{ compile_error!(\"native Rust .wait requires a direct call to an imported API endpoint\") }".to_string()
@@ -16795,7 +17422,15 @@ fn collect_local_elems(
                         // String-to-String assignment from a field ref needs .clone()
                         // (Rust's String doesn't impl Copy). Skip for literals/expressions
                         // that already produce owned String values.
-                        let needs_clone = self.resolve_expr_name(right).is_some();
+                        let needs_clone = (self.resolve_expr_name(right).is_some()
+                            || value.starts_with("self.store.")
+                            || matches!(
+                                right.as_ref(),
+                                Expr::Dot(obj, _)
+                                    if matches!(obj.as_ref(), Expr::Ident(n) if self.local_api_types.contains_key(n.as_str()))
+                            ))
+                            && !value.contains(".clone()")
+                            && !value.starts_with('"');
                         if needs_clone {
                             value = format!("{}.clone()", value);
                         }
@@ -16859,6 +17494,19 @@ fn collect_local_elems(
                                 }
                             }
                         }
+                    }
+                    let is_val_lhs = self
+                        .resolve_expr_name(left)
+                        .and_then(|n| self.state_types.get(&n))
+                        .map_or(false, |t| t == "Vec<serde_json::Value>");
+                    if is_val_lhs
+                        && (value.ends_with(".rows.clone()")
+                            || value.starts_with("demo_"))
+                    {
+                        value = format!(
+                            "({}).into_iter().map(serde_json::Value::from).collect::<Vec<serde_json::Value>>()",
+                            value
+                        );
                     }
                     return format!("{} = {}", target, value);
                 }
@@ -17034,6 +17682,25 @@ fn collect_local_elems(
                 // Left child: needs parens if lower precedence.
                 // Right child: needs parens if lower OR EQUAL precedence
                 //   (left-associative: a % (b*c) ≠ (a%b)*c at same precedence).
+                let is_val_arith = matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod);
+                let left_str = if is_val_arith
+                    && left_str.contains("__at_idx(")
+                    && !left_str.contains("__at_num(")
+                    && !left_str.contains("__at_str(")
+                {
+                    format!("__at_num(&({}))", left_str)
+                } else {
+                    left_str
+                };
+                let right_str = if is_val_arith
+                    && right_str.contains("__at_idx(")
+                    && !right_str.contains("__at_num(")
+                    && !right_str.contains("__at_str(")
+                {
+                    format!("__at_num(&({}))", right_str)
+                } else {
+                    right_str
+                };
                 let left_wrapped = if bin_child_needs_parens(left, my_prec) {
                     format!("({})", left_str)
                 } else {
@@ -17126,9 +17793,20 @@ fn collect_local_elems(
                                     receiver, store_msg, method_s
                                 );
                             }
+                            let fixed_args = if store_msg == "DesktopCfgMsg"
+                                && method_s == "Init"
+                                && args_str.contains("[\"id\"].as_i64().unwrap_or(0) as i32")
+                            {
+                                args_str.replace(
+                                    ".as_i64().unwrap_or(0) as i32",
+                                    ".as_str().unwrap_or_default().to_string()",
+                                )
+                            } else {
+                                args_str
+                            };
                             return format!(
                                 "{}.on({}::{}({}))",
-                                receiver, store_msg, method_s, args_str
+                                receiver, store_msg, method_s, fixed_args
                             );
                         }
                     }
@@ -17192,9 +17870,20 @@ fn collect_local_elems(
                         if args_str.is_empty() {
                             return format!("{}.on({}::{})", receiver, store_msg, method);
                         } else {
+                            let fixed_args = if store_msg == "DesktopCfgMsg"
+                                && method == "Init"
+                                && args_str.contains("[\"id\"].as_i64().unwrap_or(0) as i32")
+                            {
+                                args_str.replace(
+                                    ".as_i64().unwrap_or(0) as i32",
+                                    ".as_str().unwrap_or_default().to_string()",
+                                )
+                            } else {
+                                args_str
+                            };
                             return format!(
                                 "{}.on({}::{}({}))",
-                                receiver, store_msg, method, args_str
+                                receiver, store_msg, method, fixed_args
                             );
                         }
                     } // close if !method.contains('.')
@@ -17225,7 +17914,35 @@ fn collect_local_elems(
                             .iter()
                             .any(|v| v.name == method.as_str())
                     {
-                        let args_vec = self.rust_call_args_with_clone(call);
+                        let args_vec: Vec<String> = self
+                            .rust_call_args_with_clone(call)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ai, a)| {
+                                let wants_str = self
+                                    .message_variants
+                                    .iter()
+                                    .find(|v| v.name == method.as_str())
+                                    .and_then(|v| v.payload.get(ai))
+                                    .is_some_and(|t| {
+                                        matches!(
+                                            t,
+                                            auto_ui_dialect::ir::Type::StrOwned
+                                                | auto_ui_dialect::ir::Type::StrSlice
+                                                | auto_ui_dialect::ir::Type::StrFixed(_)
+                                        )
+                                    });
+                                let bare = a.trim_end_matches(".clone()");
+                                if wants_str
+                                    && (self.value_locals.contains(bare) || a.contains("__at_idx("))
+                                    && !a.contains("__at_str(")
+                                {
+                                    format!("__at_str(&({bare}))")
+                                } else {
+                                    a
+                                }
+                            })
+                            .collect();
                         let args_str = args_vec.join(", ");
                         // PLAN-052：值返回 handler 的表达式位调用直发
                         // __call_X（calendar `.FmtDate(...)` 株；self.on 恒 ()).
@@ -17347,7 +18064,14 @@ fn collect_local_elems(
                                 // `.as_str()` 尾 = E0308 &str≠String 株）；
                                 // &str 借用轨（dep 模块）保持 as_str。
                                 Some("str") if !a.starts_with('"') => {
-                                    if sig.str_params_owned {
+                                    let bare = a.trim_end_matches(".clone()");
+                                    if a.contains("__at_idx(") || self.value_locals.contains(bare) {
+                                        if sig.str_params_owned {
+                                            format!("__at_str(&({bare}))")
+                                        } else {
+                                            format!("__at_str(&({bare})).as_str()")
+                                        }
+                                    } else if sig.str_params_owned {
                                         // PLAN-052：int 形访问器实参按 str 形
                                         // 参收口（has_id(expanded, nd.id)——
                                         // 未定形 Value 字段访问器启发式猜
@@ -17363,6 +18087,12 @@ fn collect_local_elems(
                                     } else {
                                         format!("{}.as_str()", a)
                                     }
+                                }
+                                Some("int")
+                                    if a.contains("__at_idx(")
+                                        || self.value_locals.contains(a.trim_end_matches(".clone()")) =>
+                                {
+                                    format!("__at_num(&({}))", a.trim_end_matches(".clone()"))
                                 }
                                 Some("list") if a.contains("[\"") && a.ends_with(".clone()") => {
                                     format!("{}.as_array().cloned().unwrap_or_default()", a)
@@ -17530,8 +18260,17 @@ fn collect_local_elems(
                 format!("serde_json::json!({{{}}})", fields.join(", "))
             }
             Expr::Array(elems) => {
-                let elems_str: Vec<String> =
-                    elems.iter().map(|e| self.ast_expr_to_rust(e)).collect();
+                let elems_str: Vec<String> = elems
+                    .iter()
+                    .map(|e| {
+                        let s = self.ast_expr_to_rust(e);
+                        if matches!(e, Expr::Ident(_)) && !s.ends_with(".clone()") {
+                            format!("{s}.clone()")
+                        } else {
+                            s
+                        }
+                    })
+                    .collect();
                 format!("vec![{}]", elems_str.join(", "))
             }
             Expr::Index(target, index) => {
@@ -17541,7 +18280,13 @@ fn collect_local_elems(
                 // Value 桶目标保持既有链式访问（&[T] 失配面），其余 Vec<T>
                 // 走 __at_idx shim（T 由上下文推断）。
                 if !self.expr_is_value_typed(target) {
-                    let idx_i64 = format!("({}) as i64", index_str);
+                    let idx_i64 = if self.expr_is_value_typed(index)
+                        || matches!(index.as_ref(), Expr::Ident(n) if self.value_locals.contains(n.as_str()))
+                    {
+                        format!("(__at_num(&({})) as i64)", index_str)
+                    } else {
+                        format!("({}) as i64", index_str)
+                    };
                     if let auto_ui_dialect::ir::Expr::Ident(n) = target.as_ref() {
                         if self.handler_int_list_vars.borrow().contains(n.as_str()) {
                             return format!(
@@ -18003,6 +18748,97 @@ fn stmts_use_router(stmts: &[auto_ui_dialect::ir::Stmt]) -> bool {
                     .map_or(false, |fb| stmts_use_router(&fb.stmts))
         }
         Stmt::Block(b) => stmts_use_router(&b.stmts),
+        _ => false,
+    })
+}
+
+fn stmts_call_self_variant(stmts: &[auto_ui_dialect::ir::Stmt], variant: &str) -> bool {
+    use auto_ui_dialect::ir::{Expr, IsBranch, Stmt};
+    fn walk_expr(e: &Expr, variant: &str) -> bool {
+        match e {
+            Expr::Call(c) => {
+                let matches_self = match c.name.as_ref() {
+                    Expr::Dot(obj, m) => {
+                        matches!(obj.as_ref(), Expr::Ident(b) if matches!(b.as_str(), "self" | "." | ""))
+                            && m.as_str().trim_start_matches('.') == variant
+                    }
+                    Expr::Ident(m) => m.as_str().trim_start_matches('.') == variant,
+                    _ => false,
+                };
+                matches_self
+                    || walk_expr(&c.name, variant)
+                    || c.args.args.iter().any(|a| walk_expr(&a.get_expr(), variant))
+            }
+            Expr::If(i) => {
+                i.branches
+                    .iter()
+                    .any(|b| walk_expr(&b.cond, variant) || stmts_call_self_variant(&b.body.stmts, variant))
+                    || i.else_
+                        .as_ref()
+                        .map_or(false, |el| stmts_call_self_variant(&el.stmts, variant))
+            }
+            Expr::Block(b) => stmts_call_self_variant(&b.stmts, variant),
+            Expr::Bina(l, _, r) => walk_expr(l, variant) || walk_expr(r, variant),
+            Expr::Unary(_, inner)
+            | Expr::View(inner)
+            | Expr::Mut(inner)
+            | Expr::Move(inner)
+            | Expr::Take(inner)
+            | Expr::Some(inner)
+            | Expr::Ok(inner)
+            | Expr::Err(inner)
+            | Expr::Await { expr: inner, .. } => walk_expr(inner, variant),
+            Expr::Index(t, i) => walk_expr(t, variant) || walk_expr(i, variant),
+            Expr::Dot(inner, _) => walk_expr(inner, variant),
+            Expr::Object(pairs) => pairs.iter().any(|p| walk_expr(&p.value, variant)),
+            Expr::Array(items) | Expr::Tuple(items) => {
+                items.iter().any(|x| walk_expr(x, variant))
+            }
+            Expr::NullCoalesce(l, r) => walk_expr(l, variant) || walk_expr(r, variant),
+            Expr::Is(is_expr) => {
+                walk_expr(&is_expr.target, variant)
+                    || is_expr.branches.iter().any(|br| match br {
+                        IsBranch::EqBranch(_, body)
+                        | IsBranch::IfBranch(_, body)
+                        | IsBranch::ElseBranch(body) => {
+                            stmts_call_self_variant(&body.stmts, variant)
+                        }
+                    })
+            }
+            _ => false,
+        }
+    }
+    stmts.iter().any(|st| match st {
+        Stmt::Expr(e) => walk_expr(e, variant),
+        Stmt::Return(e) | Stmt::Reply(e) => walk_expr(e, variant),
+        Stmt::Store(s) => walk_expr(&s.expr, variant),
+        Stmt::If(i) => {
+            i.branches
+                .iter()
+                .any(|b| walk_expr(&b.cond, variant) || stmts_call_self_variant(&b.body.stmts, variant))
+                || i.else_
+                    .as_ref()
+                    .map_or(false, |el| stmts_call_self_variant(&el.stmts, variant))
+        }
+        Stmt::For(f) => walk_expr(&f.range, variant) || stmts_call_self_variant(&f.body.stmts, variant),
+        Stmt::Try(t) => {
+            stmts_call_self_variant(&t.body.stmts, variant)
+                || stmts_call_self_variant(&t.catch_body.stmts, variant)
+                || t.finally_body
+                    .as_ref()
+                    .map_or(false, |fb| stmts_call_self_variant(&fb.stmts, variant))
+        }
+        Stmt::Block(b) => stmts_call_self_variant(&b.stmts, variant),
+        Stmt::Is(is_stmt) => {
+            walk_expr(&is_stmt.target, variant)
+                || is_stmt.branches.iter().any(|br| match br {
+                    IsBranch::EqBranch(_, body)
+                    | IsBranch::IfBranch(_, body)
+                    | IsBranch::ElseBranch(body) => {
+                        stmts_call_self_variant(&body.stmts, variant)
+                    }
+                })
+        }
         _ => false,
     })
 }

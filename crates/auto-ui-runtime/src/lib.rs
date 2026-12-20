@@ -26,6 +26,9 @@ pub mod host_adapters;
 // PLAN-1316: VM-free native HTTP/media/photo/sys-kill proxy host.
 pub mod native_proxy;
 
+// PLAN-285: In-process native terminal engine (`Term.engine_*`) and host shims.
+pub mod native_term;
+
 #[cfg(all(feature = "ace-bridge", test))]
 // placeholder: ui_tests removed in PLAN-1316
 const _PLAN_1316_UI_TESTS_RETIRED: () = ();

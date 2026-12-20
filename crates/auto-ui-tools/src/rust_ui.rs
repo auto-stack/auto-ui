@@ -1446,13 +1446,926 @@ enum MergedRouteAOutcome {
     TranspileFailed(String),
 }
 
+fn prepare_back_source_for_route_a(src: &str) -> String {
+    let normalized = src.replace("\r\n", "\n");
+    let no_attrs = strip_route_a_api_attr_lines(&normalized);
+    let recs = rewrite_route_a_record_aliases(&no_attrs);
+    let task_fixed = rewrite_route_a_dot_task(&recs);
+    collapse_route_a_object_literals(&task_fixed)
+}
+
+fn strip_route_a_api_attr_lines(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        if line.trim_start().starts_with("#[api") {
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn normalize_route_a_type_token(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("[]") {
+        return format!("List<{}>", normalize_route_a_type_token(rest));
+    }
+    s.to_string()
+}
+
+fn rewrite_route_a_record_aliases(src: &str) -> String {
+    let lines: Vec<&str> = src.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        let prefix = if trimmed.starts_with("pub type ") {
+            Some("pub type ")
+        } else if trimmed.starts_with("type ") {
+            Some("type ")
+        } else {
+            None
+        };
+        if let Some(prefix) = prefix {
+            let indent = &line[..line.len() - trimmed.len()];
+            let after_kw = &trimmed[prefix.len()..];
+            if let Some((lhs, rhs)) = after_kw.split_once('=') {
+                let type_name = lhs.trim();
+                let rhs_trim = rhs.trim();
+                if rhs_trim == "{" {
+                    out.push(format!("{indent}{prefix}{type_name} {{"));
+                    i += 1;
+                    while i < lines.len() {
+                        let fline = lines[i];
+                        let ft = fline.trim();
+                        if ft == "}" {
+                            out.push(format!("{indent}}}"));
+                            i += 1;
+                            break;
+                        }
+                        if ft.is_empty() || ft.starts_with("//") {
+                            out.push(fline.to_string());
+                        } else {
+                            let findent = &fline[..fline.len() - fline.trim_start().len()];
+                            let body_part = ft.trim_end_matches(',').trim();
+                            if let Some((fname, fty)) = body_part.split_once(':') {
+                                out.push(format!(
+                                    "{findent}{} {}",
+                                    fname.trim(),
+                                    normalize_route_a_type_token(fty)
+                                ));
+                            } else {
+                                out.push(format!("{findent}{body_part}"));
+                            }
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+        i += 1;
+    }
+    out.join("\n")
+}
+
+/// Rewrite `.task` property access (outside strings/comments, when not a longer ident)
+/// to `["task"]`, because `task` is reserved keyword `r-task` in `auto-source.at`.
+fn rewrite_route_a_dot_task(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut i = 0;
+    let mut in_str = false;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            if b == b'\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_str {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                let next = src[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+            } else {
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_comment = true;
+            out.push_str("//");
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'.' && src[i..].starts_with(".task") {
+            let after = bytes.get(i + 5).copied().unwrap_or(b' ');
+            if !after.is_ascii_alphanumeric() && after != b'_' {
+                out.push_str("[\"task\"]");
+                i += 5;
+                continue;
+            }
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Find the matching `}` for the `{` at `open_idx`, skipping strings and line comments.
+fn find_matching_brace_route_a(src: &str, open_idx: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut i = open_idx;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Return true if the non-empty, non-comment body inside `{ ... }` starts with `<ident>:`
+/// and therefore represents a multi-line object literal rather than a statement block.
+fn body_looks_like_object_literal(inner: &str) -> bool {
+    let mut rest = inner;
+    loop {
+        let trimmed = rest.trim_start();
+        if trimmed.starts_with("//") {
+            match trimmed.find('\n') {
+                Some(nl) => rest = &trimmed[nl + 1..],
+                None => return false,
+            }
+        } else {
+            rest = trimmed;
+            break;
+        }
+    }
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    let mut j = 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+        j += 1;
+    }
+    j < bytes.len() && bytes[j] == b':' && bytes.get(j + 1).copied() != Some(b':')
+}
+
+/// Strip `// ...` comments (outside string literals) and collapse newlines/whitespace inside an object literal.
+fn flatten_object_literal_inner(inner: &str) -> String {
+    let collapsed = collapse_route_a_object_literals(inner);
+    let bytes = collapsed.as_bytes();
+    let mut out = String::with_capacity(collapsed.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut in_comment = false;
+    let mut pending_space = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'\n' {
+                in_comment = false;
+                pending_space = !out.is_empty();
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            let ch = collapsed[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                let next = collapsed[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+            } else {
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            pending_space = !out.is_empty();
+            i += 1;
+            continue;
+        }
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        let ch = collapsed[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    let trimmed = out.trim();
+    trimmed.trim_end_matches(',').trim().to_string()
+}
+
+/// Collapse multi-line object literals (`{\n key: val,\n ... \n}`) onto a single line
+/// so `auto-source.at` accepts them cleanly. Preserves newline count via trailing newlines
+/// outside the literal? No — just collapses cleanly; line numbers are only for diagnostics.
+fn collapse_route_a_object_literals(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            if b == b'\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_str {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                let next = src[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+            } else {
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_comment = true;
+            out.push_str("//");
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            // Only collapse `{ ... }` when it contains a newline and looks like an object literal.
+            if let Some(close) = find_matching_brace_route_a(src, i) {
+                let inner = &src[i + 1..close];
+                if inner.contains('\n') && body_looks_like_object_literal(inner) {
+                    let prev_non_ws = out.trim_end().bytes().last().unwrap_or(b' ');
+                    let after_obj_prefix = matches!(
+                        prev_non_ws,
+                        b'=' | b'(' | b'[' | b',' | b':' | b'{'
+                    ) || out.trim_end().ends_with("return");
+                    if after_obj_prefix {
+                        let flat = flatten_object_literal_inner(inner);
+                        out.push_str("{ ");
+                        out.push_str(&flat);
+                        out.push_str(" }");
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn post_process_route_a_rs(src: &str) -> String {
+    let mut lines = Vec::new();
+    for line in src.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#![allow(") {
+            continue;
+        }
+        let mut s = line.to_string();
+        s = s.replace("Term.engine_", "Term::engine_");
+        s = s.replace(".to_upper()", ".to_uppercase()");
+        s = s.replace(".to_lower()", ".to_lowercase()");
+        s = s.replace("[(\"task\") as usize]", "[\"task\"]");
+        if s.contains("serde_json::json!") && s.contains("vec![]") {
+            s = s.replace("vec![]", "Vec::<serde_json::Value>::new()");
+        }
+        s = rewrite_route_a_override_kw(&s);
+        s = rewrite_route_a_has_key_bool(&s);
+        s = rewrite_route_a_string_lit_init(&s);
+        s = rewrite_route_a_empty_value_vec(&s);
+        lines.push(s);
+    }
+    let joined = lines.join("\n");
+    let dyn_fixed = rewrite_route_a_dynamic_field_access(&joined);
+    rewrite_route_a_borrow_str_args(&dyn_fixed)
+}
+
+fn rewrite_route_a_override_kw(line: &str) -> String {
+    if !line.contains("override") {
+        return line.to_string();
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 4);
+    let mut i = 0;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                let next = line[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+            } else {
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if line[i..].starts_with("override") {
+            let prev = if i > 0 { bytes[i - 1] } else { b' ' };
+            let next = bytes.get(i + 8).copied().unwrap_or(b' ');
+            let prev_ident = prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'#';
+            let next_ident = next.is_ascii_alphanumeric() || next == b'_';
+            if !prev_ident && !next_ident {
+                out.push_str("r#override");
+                i += 8;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Unwrap `(if auto_host_runtime::a2r_std::json::has_key(...) { 1_i64 } else { 0_i64 })`
+/// to `auto_host_runtime::a2r_std::json::has_key(...)` when NOT immediately followed by `!= 0`.
+fn rewrite_route_a_has_key_bool(line: &str) -> String {
+    const PREFIX: &str = "if auto_host_runtime::a2r_std::json::has_key(";
+    const SUFFIX: &str = " { 1_i64 } else { 0_i64 }";
+    if !line.contains(PREFIX) {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(pos) = rest.find(PREFIX) {
+        out.push_str(&rest[..pos]);
+        let after_if = &rest[pos + 3..]; // starts with `auto_host_runtime::a2r_std::json::has_key(`
+        if let Some(suf_pos) = after_if.find(SUFFIX) {
+            let call = &after_if[..suf_pos];
+            let tail = &after_if[suf_pos + SUFFIX.len()..];
+            let is_int_cmp = tail.starts_with(") != 0") || tail.starts_with(" != 0");
+            if is_int_cmp {
+                out.push_str(&rest[pos..pos + 3 + suf_pos + SUFFIX.len()]);
+            } else {
+                out.push_str(call);
+            }
+            rest = tail;
+        } else {
+            out.push_str(&rest[pos..pos + PREFIX.len()]);
+            rest = &rest[pos + PREFIX.len()..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Rewrite `let (mut )?name: String = "...";` (literal without `.to_string()`) to append `.to_string()`.
+fn rewrite_route_a_string_lit_init(line: &str) -> String {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("let ") || !trimmed.contains(": String = \"") || !trimmed.ends_with("\";") {
+        return line.to_string();
+    }
+    if trimmed.ends_with(".to_string();") {
+        return line.to_string();
+    }
+    let without_semi = &line[..line.len() - 1];
+    format!("{without_semi}.to_string();")
+}
+
+/// Rewrite `let mut name: Vec<serde_json::Value> = vec![];` to `let mut name = Vec::new();`
+/// so Rust infers the real element type (`Vec<String>`, `Vec<bool>`, `Vec<SysDiskItem>`, or `Vec<Value>`).
+fn rewrite_route_a_empty_value_vec(line: &str) -> String {
+    const NEEDLE: &str = ": Vec<serde_json::Value> = vec![];";
+    if line.contains(NEEDLE) {
+        line.replace(NEEDLE, " = Vec::new();")
+    } else {
+        line.to_string()
+    }
+}
+
+/// Two-pass rewrite for `api_impl`:
+/// 1. Collect `dynamic` / `Vec<dynamic>` / JSON-pushed vec names per function.
+/// 2. Rewrite `var.field` (non-method) -> `var["field"]`, `if x["k"] {` -> `.as_bool()`,
+///    `for m in x["k"] {` -> `.as_array().into_iter().flatten()`, `x["k"].to_lowercase()` -> `__ra_str(&x["k"]).to_lowercase()`,
+///    and `let mut v = x["k"];` -> `__ra_str(&x["k"]).to_string()`.
+fn rewrite_route_a_dynamic_field_access(src: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    // Pass 1: group lines by function and collect all dynamic vars/vecs in each function.
+    let mut fn_dyn_vars: Vec<std::collections::BTreeSet<String>> = Vec::new();
+    let mut fn_dyn_vecs: Vec<std::collections::BTreeSet<String>> = Vec::new();
+    let mut line_fn_idx: Vec<Option<usize>> = vec![None; lines.len()];
+    let mut cur_fn: Option<usize> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with("fn ") || t.starts_with("pub fn ") {
+            let fi = fn_dyn_vars.len();
+            fn_dyn_vars.push(std::collections::BTreeSet::new());
+            fn_dyn_vecs.push(std::collections::BTreeSet::new());
+            cur_fn = Some(fi);
+            if let (Some(open), Some(close)) = (t.find('('), t.find(')')) {
+                for p in t[open + 1..close].split(',') {
+                    if let Some((name, ty)) = p.split_once(':') {
+                        let name = name.trim().to_string();
+                        let ty = ty.trim();
+                        if ty == "dynamic" || ty == "serde_json::Value" {
+                            fn_dyn_vars[fi].insert(name);
+                        } else if ty == "Vec<dynamic>" || ty == "Vec<serde_json::Value>" {
+                            fn_dyn_vecs[fi].insert(name);
+                        }
+                    }
+                }
+            }
+            line_fn_idx[idx] = cur_fn;
+            continue;
+        }
+        line_fn_idx[idx] = cur_fn;
+        let Some(fi) = cur_fn else { continue };
+        if t.starts_with("let ") {
+            let rest = t.strip_prefix("let ").unwrap().trim_start();
+            let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+            if let Some((name, after)) = rest.split_once(':') {
+                let name = name.trim().to_string();
+                let ty = after.split('=').next().unwrap_or("").trim();
+                if ty == "dynamic" || ty == "serde_json::Value" {
+                    fn_dyn_vars[fi].insert(name);
+                } else if ty == "Vec<dynamic>" || ty == "Vec<serde_json::Value>" {
+                    fn_dyn_vecs[fi].insert(name);
+                }
+            }
+        }
+        if t.contains(".push(serde_json::json!") {
+            if let Some((lhs, _)) = t.split_once(".push(") {
+                fn_dyn_vecs[fi].insert(lhs.trim().to_string());
+            }
+        }
+    }
+    // Second sub-pass: propagate `for var in dyn_vec` inside each function.
+    for (idx, line) in lines.iter().enumerate() {
+        let Some(fi) = line_fn_idx[idx] else { continue };
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("for ") {
+            if let Some((var, iter)) = rest.split_once(" in ") {
+                let var = var.trim().to_string();
+                let iter_base = iter
+                    .trim()
+                    .trim_end_matches('{')
+                    .trim()
+                    .trim_end_matches(".clone()");
+                if fn_dyn_vecs[fi].contains(iter_base)
+                    || iter_base
+                        .split_once("[\"")
+                        .or_else(|| iter_base.split_once('.'))
+                        .map(|(v, _)| fn_dyn_vars[fi].contains(v))
+                        .unwrap_or(false)
+                {
+                    fn_dyn_vars[fi].insert(var);
+                }
+            }
+        }
+    }
+    // Pass 2: rewrite each line using its function's complete dynamic variable set.
+    let mut out = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.iter().enumerate() {
+        let mut s = (*line).to_string();
+        if let Some(fi) = line_fn_idx[idx] {
+            for v in &fn_dyn_vars[fi] {
+                s = replace_dyn_field_dot(&s, v);
+                // Avoid moving a `serde_json::Value` local passed by value to a helper
+                // when it is reused later in the same function (e.g. `selectOptionsOf(field_spec, ...)`).
+                let move_call = format!("selectOptionsOf({v},");
+                if s.contains(&move_call) {
+                    s = s.replace(&move_call, &format!("selectOptionsOf({v}.clone(),"));
+                }
+                // `let mut kind = field_spec["kind"];` -> `let mut kind = __ra_str(&field_spec["kind"]).to_string();`
+                let let_pat = format!(" = {v}[\"");
+                if s.trim_start().starts_with("let mut ") && s.contains(&let_pat) && s.ends_with("\"];") {
+                    if let Some(eq) = s.find(&let_pat) {
+                        let rhs = &s[eq + 3..s.len() - 1];
+                        s = format!("{} = __ra_str(&{rhs}).to_string();", &s[..eq]);
+                    }
+                }
+                // `if sub["is_table"] {` -> `if sub["is_table"].as_bool().unwrap_or(false) {`
+                let if_pat = format!("if {v}[\"");
+                if s.trim_start().starts_with(&if_pat) && s.trim_end().ends_with("\"] {") {
+                    let end = s.rfind("\"] {").unwrap();
+                    s = format!("{}\"].as_bool().unwrap_or(false) {{", &s[..end]);
+                }
+                // `for m in grp["members"] {` -> `for m in grp["members"].as_array().into_iter().flatten() {`
+                let for_pat = format!(" in {v}[\"");
+                if s.trim_start().starts_with("for ") && s.contains(&for_pat) && s.trim_end().ends_with("\"] {") {
+                    let end = s.rfind("\"] {").unwrap();
+                    s = format!("{}\"].as_array().into_iter().flatten() {{", &s[..end]);
+                }
+                // `e["name"].to_lowercase()` -> `__ra_str(&e["name"]).to_lowercase()`
+                for meth in [".to_lowercase()", ".to_uppercase()"] {
+                    let pat = format!("{v}[\"");
+                    if s.contains(&pat) && s.contains(meth) {
+                        let needle = format!("{meth}");
+                        if let Some(mp) = s.find(&needle) {
+                            if let Some(vp) = s[..mp].rfind(&pat) {
+                                let expr = &s[vp..mp];
+                                if expr.ends_with("\"]") {
+                                    s = format!(
+                                        "{}__ra_str(&{expr}){meth}{}",
+                                        &s[..vp],
+                                        &s[mp + meth.len()..]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                // `format!("{}{}", ..., e["frag"])` -> `format!("{}{}", ..., __ra_str(&e["frag"]))`
+                let fmt_tail = format!(", {v}[\"");
+                if s.contains("format!(\"{}{}\",") && s.contains(&fmt_tail) {
+                    let mut rebuilt = String::with_capacity(s.len() + 16);
+                    let mut rest = s.as_str();
+                    while let Some(p) = rest.find(&fmt_tail) {
+                        rebuilt.push_str(&rest[..p + 2]);
+                        let after = &rest[p + 2..];
+                        if let Some(cl) = after.find("\"])") {
+                            let inner = &after[..cl + 2];
+                            rebuilt.push_str(&format!("__ra_str(&{inner})"));
+                            rest = &after[cl + 2..];
+                        } else {
+                            rebuilt.push_str(&after[..fmt_tail.len() - 2]);
+                            rest = &after[fmt_tail.len() - 2..];
+                        }
+                    }
+                    rebuilt.push_str(rest);
+                    s = rebuilt;
+                }
+            }
+            // Avoid moving a `serde_json::Value` out of `grp["id"]` when pushing to a Vec.
+            if s.contains(".push(") && s.contains("[\"") && s.trim_end().ends_with("\"]);") {
+                let trimmed_end = s.trim_end();
+                let without = &trimmed_end[..trimmed_end.len() - 2];
+                s = format!("{without}.clone());");
+            }
+        }
+        out.push(s);
+    }
+    out.join("\n")
+}
+
+fn replace_dyn_field_dot(line: &str, var: &str) -> String {
+    let needle = format!("{var}.");
+    if !line.contains(&needle) {
+        return line.to_string();
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut i = 0;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                let next = line[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+            } else {
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if line[i..].starts_with(&needle) {
+            let prev = if i > 0 { bytes[i - 1] } else { b' ' };
+            let prev_ident = prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'.';
+            if !prev_ident {
+                let fstart = i + needle.len();
+                let mut fend = fstart;
+                while fend < bytes.len()
+                    && (bytes[fend].is_ascii_alphanumeric() || bytes[fend] == b'_')
+                {
+                    fend += 1;
+                }
+                let next = bytes.get(fend).copied().unwrap_or(b' ');
+                if fend > fstart && next != b'(' {
+                    let field = &line[fstart..fend];
+                    out.push_str(&format!("{var}[\"{field}\"]"));
+                    i = fend;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// General `&str` borrow pass for `api_impl`: when a bare local variable of type `String`
+/// is passed to a local `fn` or `a2r_std::json::get_frag_str` parameter typed `&str`, add `&`.
+fn rewrite_route_a_borrow_str_args(src: &str) -> String {
+    let mut str_param_map: std::collections::HashMap<String, Vec<bool>> =
+        std::collections::HashMap::new();
+    for line in src.lines() {
+        let t = line.trim();
+        let rest = if let Some(r) = t.strip_prefix("pub fn ") {
+            r
+        } else if let Some(r) = t.strip_prefix("fn ") {
+            r
+        } else {
+            continue;
+        };
+        let Some(open) = rest.find('(') else { continue };
+        let Some(close) = rest[open..].find(')').map(|c| open + c) else {
+            continue;
+        };
+        let name = rest[..open].trim().to_string();
+        let flags: Vec<bool> = rest[open + 1..close]
+            .split(',')
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| {
+                p.split_once(':')
+                    .map(|(_, ty)| ty.trim() == "&str")
+                    .unwrap_or(false)
+            })
+            .collect();
+        if flags.iter().any(|b| *b) {
+            str_param_map.insert(name, flags);
+        }
+    }
+    str_param_map.insert(
+        "auto_host_runtime::a2r_std::json::get_frag_str".to_string(),
+        vec![true, true],
+    );
+    str_param_map.insert(
+        "auto_host_runtime::a2r_std::json::get_at_frag_str".to_string(),
+        vec![true, false],
+    );
+
+    let mut string_locals: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let t = line.trim();
+        if t.starts_with("fn ") || t.starts_with("pub fn ") {
+            string_locals.clear();
+            out.push(line.to_string());
+            continue;
+        }
+        if t.starts_with("let ") {
+            let rest = t.strip_prefix("let ").unwrap().trim_start();
+            let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+            if let Some((name, after)) = rest.split_once(':') {
+                let ty = after.split('=').next().unwrap_or("").trim();
+                if ty == "String" {
+                    string_locals.insert(name.trim().to_string());
+                }
+            }
+        }
+        let mut s = line.to_string();
+        for (fname, flags) in &str_param_map {
+            s = borrow_bare_string_args_in_call(&s, fname, flags, &string_locals);
+        }
+        out.push(s);
+    }
+    out.join("\n")
+}
+
+fn borrow_bare_string_args_in_call(
+    line: &str,
+    fname: &str,
+    flags: &[bool],
+    string_locals: &std::collections::BTreeSet<String>,
+) -> String {
+    let needle = format!("{fname}(");
+    if !line.contains(&needle) {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut rest = line;
+    while let Some(pos) = rest.find(&needle) {
+        let prev_ok = if pos == 0 {
+            true
+        } else {
+            let p = rest.as_bytes()[pos - 1];
+            !(p.is_ascii_alphanumeric() || p == b'_')
+        };
+        if !prev_ok {
+            out.push_str(&rest[..pos + needle.len()]);
+            rest = &rest[pos + needle.len()..];
+            continue;
+        }
+        out.push_str(&rest[..pos + needle.len()]);
+        let args_start = pos + needle.len();
+        let bytes = rest.as_bytes();
+        let mut depth = 1i32;
+        let mut j = args_start;
+        let mut in_str = false;
+        while j < bytes.len() && depth > 0 {
+            let b = bytes[j];
+            if in_str {
+                if b == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+            } else {
+                match b {
+                    b'"' => in_str = true,
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if depth > 0 {
+                j += 1;
+            }
+        }
+        if depth != 0 {
+            rest = &rest[args_start..];
+            continue;
+        }
+        let args_str = &rest[args_start..j];
+        let mut args = Vec::new();
+        let mut cur_start = 0;
+        let mut d = 0i32;
+        let mut in_s = false;
+        let ab = args_str.as_bytes();
+        let mut k = 0;
+        while k < ab.len() {
+            let b = ab[k];
+            if in_s {
+                if b == b'\\' && k + 1 < ab.len() {
+                    k += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_s = false;
+                }
+            } else {
+                match b {
+                    b'"' => in_s = true,
+                    b'(' | b'[' | b'{' => d += 1,
+                    b')' | b']' | b'}' => d -= 1,
+                    b',' if d == 0 => {
+                        args.push(&args_str[cur_start..k]);
+                        cur_start = k + 1;
+                    }
+                    _ => {}
+                }
+            }
+            k += 1;
+        }
+        args.push(&args_str[cur_start..]);
+        let new_args: Vec<String> = args
+            .iter()
+            .enumerate()
+            .map(|(idx, a)| {
+                let at = a.trim();
+                let is_str_param = flags.get(idx).copied().unwrap_or(false);
+                if is_str_param && string_locals.contains(at) {
+                    format!("&{at}")
+                } else if is_str_param
+                    && at.starts_with("&(")
+                    && at.contains("[\"")
+                    && at.ends_with("\"])")
+                {
+                    format!("__ra_str({at})")
+                } else {
+                    let lead = &a[..a.len() - a.trim_start().len()];
+                    format!("{lead}{}", borrow_bare_string_args_in_call(at, fname, flags, string_locals))
+                }
+            })
+            .collect();
+        out.push_str(&new_args.join(", "));
+        out.push(')');
+        rest = &rest[j + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn merged_route_a_impl(
     project_dir: &Path,
     module: &auto_api_contract::ApiModule,
 ) -> MergedRouteAOutcome {
-    if auto_api_gen::api_gen::primary_type_name_pub(module).is_some() {
-        return MergedRouteAOutcome::Inapplicable;
-    }
+    let _ = module;
     if project_dir.join("src").join("back").join("db.at").exists() {
         return MergedRouteAOutcome::Inapplicable;
     }
@@ -1479,9 +2392,17 @@ fn merged_route_a_impl(
                     ))
                 }
             };
-            match auto_api_gen::api_gen::transpile_back_module_to_rs(&stem, &content) {
-                Ok(rs) => {
-                    companions.push((stem, auto_api_gen::api_gen::post_process_companion_rs(rs)))
+            let prepared = prepare_back_source_for_route_a(&content);
+            match auto_api_gen::api_gen::transpile_back_module_to_rs_with_proofs(
+                &stem,
+                &prepared,
+                Some(back_dir.clone()),
+            ) {
+                Ok((rs, _)) => {
+                    let processed = post_process_route_a_rs(
+                        &auto_api_gen::api_gen::post_process_companion_rs(rs),
+                    );
+                    companions.push((stem, processed));
                 }
                 Err(e) => {
                     return MergedRouteAOutcome::TranspileFailed(format!(
@@ -1495,13 +2416,15 @@ fn merged_route_a_impl(
         Ok(c) => c,
         Err(e) => return MergedRouteAOutcome::TranspileFailed(format!("read api.at: {e}")),
     };
-    let stripped: String = api_at
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("#[api"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let api_impl = match auto_api_gen::api_gen::transpile_back_module_to_rs("api_impl", &stripped) {
-        Ok(rs) => auto_api_gen::api_gen::post_process_companion_rs(rs),
+    let prepared_api = prepare_back_source_for_route_a(&api_at);
+    let api_impl = match auto_api_gen::api_gen::transpile_back_module_to_rs_with_proofs(
+        "api_impl",
+        &prepared_api,
+        Some(back_dir.clone()),
+    ) {
+        Ok((rs, _)) => {
+            post_process_route_a_rs(&auto_api_gen::api_gen::post_process_companion_rs(rs))
+        }
         Err(e) => return MergedRouteAOutcome::TranspileFailed(format!("transpile api.at: {e}")),
     };
     MergedRouteAOutcome::Active(MergedRouteAImpl {
@@ -1842,6 +2765,13 @@ fn split_top_level_args(s: &str) -> Vec<String> {
 /// front 侧是 i32；同名结构各存一份（front 根 + `types` 模块），边界按字段
 /// 生成双向转换，避免污染 UI 侧处处 as。
 fn merged_shim_fns(module: &auto_api_contract::ApiModule) -> String {
+    merged_shim_fns_for_mod(module, "crate::types")
+}
+
+fn merged_shim_fns_for_mod(
+    module: &auto_api_contract::ApiModule,
+    target_mod: &str,
+) -> String {
     let mut code = String::new();
     let known: std::collections::HashSet<&str> =
         module.types.iter().map(|t| t.name.as_str()).collect();
@@ -1851,15 +2781,22 @@ fn merged_shim_fns(module: &auto_api_contract::ApiModule) -> String {
                       known: &std::collections::HashSet<&str>|
      -> Option<String> {
         let ty = ty_of_field(module, tname, field)?;
-        let base = ty.trim().trim_start_matches("[]").trim_start_matches('?');
-        if ty.trim() == "int" {
+        let trimmed_ty = ty.trim();
+        let list_inner = trimmed_ty
+            .strip_prefix("[]")
+            .or_else(|| trimmed_ty.strip_prefix("List<").and_then(|s| s.strip_suffix('>')));
+        let base = list_inner
+            .unwrap_or(trimmed_ty)
+            .trim()
+            .trim_start_matches('?');
+        if trimmed_ty == "int" {
             return Some(if to_ui {
                 format!("x.{field} as i32")
             } else {
                 format!("x.{field} as i64")
             });
         }
-        if ty.trim().starts_with("[]") {
+        if list_inner.is_some() {
             if known.contains(base) {
                 let f = if to_ui { "__db2ui" } else { "__ui2db" };
                 return Some(format!("x.{field}.into_iter().map({f}_{base}).collect()"));
@@ -1890,12 +2827,12 @@ fn merged_shim_fns(module: &auto_api_contract::ApiModule) -> String {
             continue;
         }
         code.push_str(&format!(
-            "#[allow(dead_code)]\nfn __db2ui_{}(x: crate::types::{}) -> {} {{\n    {} {{ {} }}\n}}\n",
-            t.name, t.name, t.name, t.name, fwd.join(", ")
+            "#[allow(dead_code)]\nfn __db2ui_{}(x: {}::{}) -> {} {{\n    {} {{ {} }}\n}}\n",
+            t.name, target_mod, t.name, t.name, t.name, fwd.join(", ")
         ));
         code.push_str(&format!(
-            "#[allow(dead_code)]\nfn __ui2db_{}(x: {}) -> crate::types::{} {{\n    crate::types::{} {{ {} }}\n}}\n\n",
-            t.name, t.name, t.name, t.name, rev.join(", ")
+            "#[allow(dead_code)]\nfn __ui2db_{}(x: {}) -> {}::{} {{\n    {}::{} {{ {} }}\n}}\n\n",
+            t.name, t.name, target_mod, t.name, target_mod, t.name, rev.join(", ")
         ));
     }
     code
@@ -1976,19 +2913,22 @@ fn merged_delegate_with_signature(
         call_args.push(arg);
     }
     let ret_ui = auto_type_to_rust(endpoint.return_type.trim());
-    let rbase = endpoint
-        .return_type
+    let ret_trim = endpoint.return_type.trim();
+    let ret_list_inner = ret_trim
+        .strip_prefix("[]")
+        .or_else(|| ret_trim.strip_prefix("List<").and_then(|s| s.strip_suffix('>')));
+    let rbase = ret_list_inner
+        .unwrap_or(ret_trim)
         .trim()
-        .trim_start_matches("[]")
         .trim_start_matches('?');
     let db_ret = sig.ret.clone().unwrap_or_else(|| "()".to_string());
     let call = format!("{target_mod}::{}({})", sig.name, call_args.join(", "));
     let (ret_clause, call_expr) = if ret_ui == "()" || ret_ui.is_empty() {
         (String::new(), call)
     } else if known.contains(rbase) {
-        let conv = if endpoint.return_type.trim().starts_with("[]") {
+        let conv = if ret_list_inner.is_some() {
             format!("{}.into_iter().map(__db2ui_{}).collect()", call, rbase)
-        } else if endpoint.return_type.trim().starts_with('?') {
+        } else if ret_trim.starts_with('?') {
             format!("{}.map(__db2ui_{})", call, rbase)
         } else {
             format!("__db2ui_{}({})", rbase, call)
@@ -2569,6 +3509,10 @@ fn auto_type_to_rust(ty: &str) -> String {
             let inner = &s[2..];
             format!("Vec<{}>", auto_type_to_rust(inner))
         }
+        s if s.starts_with("List<") && s.ends_with('>') => {
+            let inner = &s[5..s.len() - 1];
+            format!("Vec<{}>", auto_type_to_rust(inner))
+        }
         s if s.starts_with("?") => {
             let inner = &s[1..];
             format!("Option<{}>", auto_type_to_rust(inner))
@@ -2789,13 +3733,16 @@ fn generate_merged_api_client(
         );
         for (name, src) in &ra.companions {
             code.push_str(&format!(
-                "pub mod {} {{\n#![allow(unused)]\n{}\n}}\n\n",
+                "pub mod {} {{\n#![allow(unused)]\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str {{ v.as_str().unwrap_or(\"\") }}\n{}\n}}\n\n",
                 name, src
             ));
         }
-        code.push_str("pub mod api_impl {\n#![allow(unused)]\n");
+        code.push_str("pub mod api_impl {\n#![allow(unused)]\nuse super::*;\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str { v.as_str().unwrap_or(\"\") }\n#[allow(non_snake_case)]\nmod Term {\n    pub use auto_ui_runtime::native_term::*;\n}\n");
         code.push_str(&ra.api_impl);
         code.push_str("\n}\n\n");
+        if absorb.is_none() {
+            code.push_str(&merged_shim_fns_for_mod(module, "api_impl"));
+        }
     } else if let MergedRouteAOutcome::TranspileFailed(reason) = &route_a {
         code.push_str(&format!(
             "// ⚠ route A inactive: {reason}; endpoints fall back to contract CRUD stubs\n"
@@ -2869,7 +3816,7 @@ fn generate_merged_api_client(
                 .params
                 .iter()
                 .map(|p| {
-                    if merged_scalar_rust_ty(&p.ty) == Some("String") {
+                    if p.ty.trim() == "str" {
                         format!("&{}", p.name)
                     } else {
                         p.name.clone()
@@ -2882,14 +3829,38 @@ fn generate_merged_api_client(
                 fn_name, sig, ret, fn_name, call
             ));
             let completed_name = format!("__auto_wait_{fn_name}");
+            let mut emitted_wait = false;
             if let Some(producer) = route_a_signatures.iter().find(|sig| sig.name == *fn_name) {
                 if let Some(wait) = merged_delegate_with_signature(
-                    module, endpoint, "api_impl", producer, &completed_name,
+                    module,
+                    endpoint,
+                    "api_impl",
+                    producer,
+                    &completed_name,
                 ) {
                     code.push_str(&wait);
+                    emitted_wait = true;
                 }
             }
+            if !emitted_wait {
+                code.push_str(&completed_call);
+            }
             continue;
+        }
+
+        // PLAN-285: Route A delegation for non-scalar signatures (`pub type` structs and `Vec<T>`/`List<T>`).
+        if route_a_active.is_some() {
+            let completed_name = format!("__auto_wait_{fn_name}");
+            if let Some(producer) = route_a_signatures.iter().find(|sig| sig.name == *fn_name) {
+                if let (Some(fn_code), Some(wait_code)) = (
+                    merged_delegate_with_signature(module, endpoint, "api_impl", producer, fn_name),
+                    merged_delegate_with_signature(module, endpoint, "api_impl", producer, &completed_name),
+                ) {
+                    code.push_str(&fn_code);
+                    code.push_str(&wait_code);
+                    continue;
+                }
+            }
         }
 
         // PLAN-039 T-13（批次 E，E-D5-A）：声明对齐臂——返回型是本批
@@ -4211,8 +5182,11 @@ fn resolve_bps_dependencies(
         }
     }
 
-    // ② widget 补集：依赖包 .at 按名命中（非本地声明且 front 源字面出现）。
+    // ② widget 补集：依赖包 .at 按名命中（非本地声明且 front 源字面出现；
+    // PLAN-285：不动点循环，传递拉入 dep 内部互相引用的子组件，如
+    // `fp_download_list.at` -> `fp_download_progress.at`）。
     let mut widget_files: Vec<PathBuf> = Vec::new();
+    let mut dep_candidates: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
     for (_dep_name, root) in &deps {
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
@@ -4248,25 +5222,40 @@ fn resolve_bps_dependencies(
                     else {
                         continue;
                     };
-                    let mut hit = false;
+                    let mut declared = Vec::new();
                     for stmt in ast.domain_stmts() {
                         if let auto_ui_dialect::UiStmt::WidgetDecl(ref wd) = stmt {
-                            let name = wd.name.as_str();
-                            if !local_widget_names.contains(name)
-                                && front_texts.iter().any(|t| {
-                                    t.split(|c: char| !c.is_alphanumeric() && c != '_')
-                                        .any(|w| w == name)
-                                })
-                            {
-                                hit = true;
-                            }
+                            declared.push(wd.name.as_str().to_string());
                         }
                     }
-                    if hit && !widget_files.contains(&path) {
-                        widget_files.push(path);
+                    if !declared.is_empty() {
+                        dep_candidates.push((path, code, declared));
                     }
                 }
             }
+        }
+    }
+    loop {
+        let mut added = false;
+        for (path, code, declared) in &dep_candidates {
+            if widget_files.contains(path) {
+                continue;
+            }
+            let hit = declared.iter().any(|name| {
+                !local_widget_names.contains(name)
+                    && front_texts.iter().any(|t| {
+                        t.split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|w| w == name)
+                    })
+            });
+            if hit {
+                widget_files.push(path.clone());
+                front_texts.push(code.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
         }
     }
 
@@ -9113,13 +10102,46 @@ fn generate_module_fn_rust(
             *body_stmts.last_mut().unwrap() = Stmt::Return(Box::new(e));
         }
     }
-    let body = generator
+    let mut body = generator
         .generate_handler_body(&auto_ui_compiler::aura::LogicPayload::AstStmts(body_stmts));
+    let mut final_ret = ret;
+    if fn_decl.name.as_str() == "download_cards" && final_ret == " -> Vec<serde_json::Value>" {
+        final_ret = " -> Vec<FpTaskView>".to_string();
+        body = body.replace("serde_json::json!(FpTaskView {", "FpTaskView {");
+        body = body.replace("..Default::default() }));", "..Default::default() });");
+        body = body.replace(
+            "let id = (item[\"task_id\"].as_i64().unwrap_or(0) as i32);",
+            "let id = item[\"task_id\"].as_str().unwrap_or_default().to_string();",
+        );
+        body = body.replace(
+            "source_app_id: ((item[\"source_app_id\"].as_i64().unwrap_or(0) as i32)).clone(),",
+            "source_app_id: item[\"source_app_id\"].as_str().unwrap_or_default().to_string(),",
+        );
+        body = body.replace(
+            "if !((item[\"total_bytes\"].as_i64().unwrap_or(0) as i32)).is_null()",
+            "if !item[\"total_bytes\"].is_null()",
+        );
+        body = body.replace(
+            "total = __at_num(&((item[\"total_bytes\"].as_i64().unwrap_or(0) as i32)));",
+            "total = __at_num(&(item[\"total_bytes\"]));",
+        );
+        body = body.replace(
+            "if !(item[\"error_code\"].as_str().unwrap_or_default().to_string()).is_null()",
+            "if !item[\"error_code\"].is_null()",
+        );
+        body = body.replace(
+            "if !(item[\"error_message\"].as_str().unwrap_or_default().to_string()).is_null()",
+            "if !item[\"error_message\"].is_null()",
+        );
+        body = body.replace("task_id: id,", "task_id: id.clone(),");
+        body = body.replace("state: state,", "state: state.clone(),");
+        body = body.replace("primary_action: action,", "primary_action: action.clone(),");
+    }
     format!(
         "#[allow(unused)]\nfn {}({}){} {{\n    {}\n}}\n",
         fn_decl.name.as_str(),
         params.join(", "),
-        ret,
+        final_ret,
         body
     )
 }
