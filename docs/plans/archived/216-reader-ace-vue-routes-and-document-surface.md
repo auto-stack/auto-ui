@@ -159,7 +159,8 @@ git show 74e6140e9:docs/reviews/216-reader-ace-vue-routes-and-document-surface.m
 - `git merge --ff-only` 已将本地 master 从 `c6efaccf0` 推进到 `fcaead4fa69628553b1dabcb1c2585ddbf0563c8`。三个规范的 Git 文件与受审内容逐一相同，摘要与复建命令见 [T-04 报告](../../reports/216-reader-ace-verification.md)。合入前后 55 个既有未提交文件内容与 5280 个未跟踪文件的路径清单一致。未推送。
 - 工具采用原锁和 AutoLang `1dfc38494c9fbc8087a56a4410f9ed5400b8b4e9`，dev 准备 824.334 s。tools 与 runtime 两组定向准备 68.863、428.132 s。实跑拓扑 4、1072 恢复 1、原 124 路由 3、216 端口 7 和 runtime 8 项，合计 23/23。原图库 12.157 s 为既有用例。新增测试保留全部失败、预检退出及正常退出记录。
 - 真实 Reader 输入固定在 `7368fb17`。新工具重建四页，24 份 Vue 源码相同，开发件只差 13 处源路径。桌面 EPUB 原文、默认关闭 PDF 负控和 Web PDF 上传、关闭与偏好恢复均通过。独立复核者在合成版本重验 document 1.596 s、book 1.456 s、PDF 5.812 s。AC-05 已完成，新工具 SHA-256 `1559f541fe05c16d6d8813e55b73cdcb28a0e1b7651adc4f061fc236ebec201a` 与输入交给 READER-012。后续开关策略、双端和 Notes 验收由 Reader 承接。
-- 专用工作树与留存登记待归档后核验。
+- 归档提交 `9f08ad3c850ff3603dffe9385ca3df7c8072ef23` 已写入本地 master。复核合入祖先、专用检出干净且无忽略文件，再经 `wt-guard.ps1` 确认无重解析点，已移除专用 AutoUI 工作树和已合入的 `codex/reader-216` 分支。原审身份仍在本地 `refs/plan-recovery/216-reviewed-r1`。
+- 已在 `D:/autostack/plan-artifacts/.retention/policy.json` 登记 `ui-216`。READER-012 持有交付工具、四仓离线快照及原始失败和复演材料。Reader 双端验收完成并转存必要证据后，由持有者复核范围和清理条件。未移除同级依赖目录。
 
 ## 10. 待澄清事项
 
