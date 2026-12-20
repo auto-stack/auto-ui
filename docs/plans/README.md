@@ -14,7 +14,7 @@
 | 首批并行 | [语言仓 1413 · 文件、环境与类型](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) | 已合入，5/6，Windows 复验 V-04 和失败余项 |
 | 接 UI-283 | [UI-284 · Store、实例和值](archive/284-m35-spark-a2r-store-and-value-binding.md) | 已归档（`4b057efb`），Config 325→201（E0609/E0599/E0618/E0605 清零）、Explorer 161→155、Launcher 链接通过，见[交付报告](../reports/plan-284.md) |
 | 最终联合验证 | [UI-285 · API 等待与双应用构建](archive/285-m35-spark-a2r-api-and-app-builds.md) | 已归档（`8d42e2d4`），Explorer/Config 原样离线检查与 ARM64 ELF64 链接均为 0 错误（`auto == rust-ui`），Launcher 保持 0 错误，见[交付报告](../reports/plan-285.md) |
-| Wave 4 | [UI-286 · 图形、缩放与媒体设备](archive/286-m3-graphics-media-devices.md) | 已归档（`5b22f275`），Spark 真窗两档缩放 × 三种渲染路径实测，进程内缩放与媒体生命周期 4 例；真实解码、Wayland、Aunix 保持开放，见[交付报告](../reports/plan-286.md) |
+| Wave 4 | [UI-286 · 图形、缩放与媒体设备](archive/286-m3-graphics-media-devices.md) | 已归档（`5b22f275`）；Spark 补验已收口真实 `libmpv` 解码（11/11 + 15/15）、嵌套 Weston 纯 Wayland 两档缩放、2× 中文字形物理栅格化、`mpv-native` 单特性编译与 `wgpu` 适配器观测，仅余 Windows / Aunix V-04 与宿主合成指针命中，见[交付报告](../reports/plan-286.md#7-spark-补验与缺陷收口2026-12-20) |
 
 [UI-286 · B09](archive/286-m3-graphics-media-devices.md) 的 Spark 部分已交；Aunix 现场结果接 [UI-261 · B06](261-m3-desktop-input-and-file-services.md)。[UI-278 · W3a](278-m35-windows-ui-desktop-acceptance.md) 继续 Windows 原生验收。见[全队列](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md)。
 

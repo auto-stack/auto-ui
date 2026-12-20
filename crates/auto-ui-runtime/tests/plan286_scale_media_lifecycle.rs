@@ -208,6 +208,13 @@ fn two_scales_keep_logical_cjk_layout_image_and_hit() {
             "logical point hits at scale {scale}"
         );
         assert_eq!(surface.component.clicks, 1);
+        // F4: in-bounds negative control on the top CJK label (inside 320x240, outside button).
+        assert_eq!(
+            press(&mut surface, origin),
+            0,
+            "in-bounds non-button point does not hit at scale {scale}"
+        );
+        assert_eq!(surface.component.clicks, 1);
         if scale != 1.0 {
             // Device pixels read as logical land elsewhere and must not hit the button.
             let device = Point::new(hit.x * scale, hit.y * scale);
@@ -234,13 +241,15 @@ fn media_advances_pauses_and_switches_source() {
     media_poster::clear_all();
     let mut surface = HeadlessSurface::new(deck("a.mp4"), W, H);
     let mut ids = Vec::new();
-    let mut stamps = Vec::new();
     for n in 1..=12u8 {
         assert!(media_poster::publish("a.mp4", FW, FH, frame(n)));
         ids.push(image(&surface.render_frame_v2()).expect("playing frame").3);
-        stamps.push(Instant::now());
     }
-    assert!(stamps.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!(
+        media_poster::generation("a.mp4"),
+        12,
+        "generation increments monotonically on each publish"
+    );
     assert_eq!(
         ids.iter().collect::<std::collections::HashSet<_>>().len(),
         12,
@@ -309,6 +318,88 @@ fn bad_source_close_and_reopen_leave_only_the_live_frame() {
         start.elapsed().as_secs_f64()
     );
     media_poster::clear_all();
+}
+
+/// Open Gap ⑤: Verify that consumer-side rasterization (mirroring
+/// `broker_surface.rs`) produces physical-resolution CJK glyph bitmaps when
+/// multiplying logical `font_size` and `(x, y)` by `device_scale`.
+#[test]
+fn device_scale_rasterizes_cjk_glyphs_at_physical_resolution() {
+    use auto_ui_runtime::ui::desktop_protocol::glyph_fonts::font_id_for_hash;
+    use cosmic_text::{CacheKey, CacheKeyFlags, SwashCache, fontdb::Weight};
+
+    let start = Instant::now();
+    let mut surface = HeadlessSurface::new(deck("glyph-scale.mp4"), W, H);
+    surface.set_glyph_runs(true);
+    let list = surface.render_frame_v2();
+    surface.set_glyph_runs(false);
+
+    let (font_hash, font_size, weight, flags, glyphs) = list
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            DisplayOp::GlyphRun {
+                font_hash,
+                font_size,
+                weight,
+                flags,
+                glyphs,
+                ..
+            } if glyphs.len() >= 2 => {
+                Some((*font_hash, *font_size, *weight, *flags, glyphs.clone()))
+            }
+            _ => None,
+        })
+        .expect("CJK glyph run with >= 2 glyphs");
+
+    let font_id = font_id_for_hash(&font_hash).expect("font hash registered in font_system");
+    let system = iced::advanced::graphics::text::font_system();
+    let mut guard = system.write().expect("write font system");
+    let mut swash = SwashCache::new();
+
+    let mut checked = 0usize;
+    for glyph in glyphs.iter().take(6) {
+        let mut dims = Vec::new();
+        for device_scale in [1.0f32, 2.0f32] {
+            let (key, _, _) = CacheKey::new(
+                font_id,
+                glyph.glyph_id,
+                font_size * device_scale,
+                (glyph.x * device_scale, glyph.y * device_scale),
+                Weight(weight),
+                CacheKeyFlags::from_bits_truncate(flags),
+            );
+            let Some(img) = swash.get_image_uncached(guard.raw(), key) else {
+                continue;
+            };
+            let w = img.placement.width;
+            let h = img.placement.height;
+            let ink = img.data.iter().filter(|&&b| b != 0).count();
+            if w > 0 && h > 0 && ink > 0 {
+                dims.push((w, h));
+            }
+        }
+        if dims.len() == 2 {
+            let (w1, h1) = dims[0];
+            let (w2, h2) = dims[1];
+            let rw = w2 as f32 / w1 as f32;
+            let rh = h2 as f32 / h1 as f32;
+            assert!(
+                w2 > w1 && h2 > h1 && (1.7..=2.3).contains(&rw) && (1.7..=2.3).contains(&rh),
+                "glyph {} expected ~2x physical bitmap: 1x=({w1},{h1}) 2x=({w2},{h2})",
+                glyph.glyph_id
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 2,
+        "expected >= 2 non-empty CJK glyphs rasterized at both scales, got {checked}"
+    );
+    eprintln!(
+        "glyph rasterization ({checked} glyphs): {:.3}s",
+        start.elapsed().as_secs_f64()
+    );
 }
 
 /// V-03 · With no libmpv in this process the engine reports a named, handleable

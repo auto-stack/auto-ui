@@ -509,9 +509,9 @@ pub struct WireStroke {
     pub join: u8,
 }
 
-/// v3 字形实例：`x`/`y` 是送入 cosmic-text `CacheKey::new` 的**物理坐标**
-/// （含亚像素），Host 用同一 `(字体内容id, glyph id, 字号, x, y, 字重, flags)`
-/// 取回同一张字形位图——因此 Host 不需要任何重排。
+/// v3 字形实例：`x`/`y` 为**逻辑坐标**（由 `headless.rs` 产出）；
+/// Host（`broker_surface.rs`）在送入 cosmic-text `CacheKey::new` 前按 `device_scale`
+/// 缩放 `font_size` 与 `(x, y)`，取回设备分辨率字形位图——因此 Host 不需要任何重排。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlyphInstance {
     pub glyph_id: u16,

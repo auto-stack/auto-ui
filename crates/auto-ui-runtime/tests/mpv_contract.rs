@@ -35,13 +35,15 @@ fn sample_video() -> Option<PathBuf> {
 /// （会自由跑，媒体时钟 30×）。`ao=null` 给了一个「有节奏但不出声」的时钟，
 /// 正好适合断言「时间在前进」而不惊动扬声器。真实运行时用默认 ao（见音频用例）。
 fn contract_engine() -> Option<MpvEngine> {
-    MpvEngine::new_with_options(&[
+    let mut engine = MpvEngine::new_with_options(&[
         ("vo", "libmpv"),
         ("ao", "null"),
         ("terminal", "no"),
         ("msg-level", "all=error"),
     ])
-    .ok()
+    .ok()?;
+    engine.create_sw_render_context().ok()?;
+    Some(engine)
 }
 
 /// 轮询直到 `pred` 为真或超时；返回期间收到的全部契约事件。
@@ -678,7 +680,7 @@ fn audio_output_is_delegated_to_mpv() {
         return;
     };
     // 不设 ao/audio：让 mpv 用它自己的默认音频输出（Windows 上是 wasapi 之类）。
-    let Ok(engine) = MpvEngine::new_with_options(&[
+    let Ok(mut engine) = MpvEngine::new_with_options(&[
         ("vo", "libmpv"),
         ("terminal", "no"),
         ("msg-level", "all=error"),
@@ -687,6 +689,10 @@ fn audio_output_is_delegated_to_mpv() {
         eprintln!("SKIP: 引擎构造失败");
         return;
     };
+    if let Err(e) = engine.create_sw_render_context() {
+        eprintln!("SKIP: 建 render context 失败：{e}");
+        return;
+    }
     let mut contract = MediaContract::new();
     let mut down = VideoContractDown::default();
     down.src = Some(video.to_string_lossy().into_owned());

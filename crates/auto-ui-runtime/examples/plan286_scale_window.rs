@@ -27,6 +27,9 @@ struct Probe {
     redraws: u32,
     scale: Option<f32>,
     backend: String,
+    adapter_name: String,
+    adapter_backend: String,
+    adapter_device_type: String,
     started: Option<Instant>,
 }
 
@@ -51,14 +54,67 @@ fn frame(n: u8) -> Vec<u8> {
     v
 }
 
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn probe_adapter(backend: &str) -> (String, String, String) {
+    if backend == "tiny-skia" {
+        return ("tiny-skia".into(), "software".into(), "Cpu".into());
+    }
+    let instance = iced_wgpu::wgpu::Instance::new(&iced_wgpu::wgpu::InstanceDescriptor::default());
+    let adapter = iced::futures::executor::block_on(instance.request_adapter(
+        &iced_wgpu::wgpu::RequestAdapterOptions::default(),
+    ));
+    match adapter {
+        Ok(adapter) => {
+            let info = adapter.get_info();
+            (
+                info.name,
+                format!("{:?}", info.backend),
+                format!("{:?}", info.device_type),
+            )
+        }
+        Err(_) => {
+            let first = instance.enumerate_adapters(iced_wgpu::wgpu::Backends::all()).into_iter().next();
+            match first {
+                Some(adapter) => {
+                    let info = adapter.get_info();
+                    (
+                        info.name,
+                        format!("{:?}", info.backend),
+                        format!("{:?}", info.device_type),
+                    )
+                }
+                None => ("unavailable".into(), "unknown".into(), "Other".into()),
+            }
+        }
+    }
+}
+
 fn report(probe: &Probe) -> String {
     let scale = probe
         .scale
         .map(|s| s.to_string())
         .unwrap_or_else(|| "null".into());
     format!(
-        "{{\"backend\":\"{}\",\"scale_factor\":{scale},\"redraws\":{},\"frames_published\":{},\"clicks\":{},\"elapsed_ms\":{}}}",
-        probe.backend,
+        "{{\"backend\":\"{}\",\"adapter_name\":\"{}\",\"adapter_backend\":\"{}\",\"adapter_device_type\":\"{}\",\"scale_factor\":{scale},\"redraws\":{},\"frames_published\":{},\"clicks\":{},\"elapsed_ms\":{}}}",
+        json_escape(&probe.backend),
+        json_escape(&probe.adapter_name),
+        json_escape(&probe.adapter_backend),
+        json_escape(&probe.adapter_device_type),
         probe.redraws,
         probe.published,
         probe.clicks,
@@ -176,10 +232,15 @@ fn subscribe(_: &Probe) -> Subscription<Message> {
 fn main() -> iced::Result {
     iced::application(
         || {
+            let backend = std::env::var("ICED_BACKEND").unwrap_or_else(|_| "wgpu".into());
+            let (adapter_name, adapter_backend, adapter_device_type) = probe_adapter(&backend);
             (
                 Probe {
                     started: Some(Instant::now()),
-                    backend: std::env::var("ICED_BACKEND").unwrap_or_else(|_| "wgpu".into()),
+                    backend,
+                    adapter_name,
+                    adapter_backend,
+                    adapter_device_type,
                     ..Probe::default()
                 },
                 window::latest().map(Message::Latest),

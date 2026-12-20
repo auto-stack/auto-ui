@@ -38,6 +38,7 @@
 use std::ops::RangeInclusive;
 
 use super::engine::{MpvEngine, MpvEventInfo};
+#[cfg(feature = "mpv-widget")]
 use super::widget::{VideoHostCommand, VideoSnapshot};
 use super::loader::{end_file_reason, event_id};
 
@@ -423,6 +424,7 @@ impl MediaContract {
     /// PLAN-115（`<video controls>`）：宿主控件直接驱动引擎。**不**改 `applied`——下行是
     /// 差量写入，作者面的值没变，下一帧 `apply` 就不会把宿主的操作写回去；作者面的值
     /// 一旦变化，差量照常生效并接管（作者状态优先于宿主覆盖）。
+    #[cfg(feature = "mpv-widget")]
     pub fn host_control(&mut self, engine: &MpvEngine, command: VideoHostCommand) -> Result<(), String> {
         match command {
             VideoHostCommand::TogglePause => {
@@ -445,6 +447,7 @@ impl MediaContract {
     }
 
     /// 宿主控件条的显示快照（直接读引擎实态，不走 4 Hz 的事件回灌）。
+    #[cfg(feature = "mpv-widget")]
     pub fn host_snapshot(&self, engine: &MpvEngine) -> VideoSnapshot {
         VideoSnapshot {
             time: engine.get_f64("time-pos").unwrap_or(0.0).max(0.0),

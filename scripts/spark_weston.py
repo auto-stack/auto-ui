@@ -42,6 +42,13 @@ def seconds(value):
     return n
 
 
+def positive_int(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("positive integer required")
+    return n
+
+
 def capture(argv, env, limit, code):
     try:
         result = subprocess.run(argv, env=env, capture_output=True, timeout=limit,
@@ -71,7 +78,10 @@ def x_server(number):
     if uid != os.getuid():
         raise Failure(PREFLIGHT, "X11 server is not owned by this user")
     proc = Path("/proc", str(pid))
-    return pid, (proc / "exe").resolve(strict=True).name
+    target = os.readlink(proc / "exe")
+    if target.endswith(" (deleted)"):
+        target = target[: -len(" (deleted)")]
+    return pid, Path(target).name
 
 
 def xorg_scope(pid):
@@ -155,6 +165,9 @@ def preflight(host, args):
                 or module.st_mode & 0o022):
             raise Failure(PREFLIGHT, "unsafe close module owner, type or mode")
         options.append("--modules=" + str(close_module))
+    scale = getattr(args, "scale", None)
+    if scale is not None:
+        options.append(f"--scale={scale}")
     name = "ui279-" + secrets.token_hex(6)
     path = runtime / name
     if len(os.fsencode(path)) >= 108:
@@ -162,7 +175,8 @@ def preflight(host, args):
     if os.path.lexists(path) or os.path.lexists(str(path) + ".lock"):
         raise Failure(PREFLIGHT, "socket or lock collision")
     report("check", version=version, weston=shutil.which("weston"), backend="x11",
-           renderer="pixman", shell="kiosk", close_key=close_module is not None)
+           renderer="pixman", shell="kiosk", scale=scale or 1,
+           close_key=close_module is not None)
     return path, options, login
 
 
@@ -429,6 +443,7 @@ def main():
                             help="optional local Weston 13 Ctrl+Shift+F12 module")
     launch.add_argument("--timeout", type=seconds, default=150)
     launch.add_argument("--ready-timeout", type=seconds, default=15)
+    launch.add_argument("--scale", type=positive_int, help="nested Weston output scale factor (>=1)")
     launch.add_argument("--rq-host", metavar="AUTO_UI_TOOL", help="start a private RQHost")
     launch.add_argument("--trace", action="store_true",
                         help="enable client protocol diagnostics for the window owner only")

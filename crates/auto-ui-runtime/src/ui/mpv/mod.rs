@@ -45,7 +45,6 @@ pub mod present;
 pub mod widget;
 
 pub use contract::{MediaContract, VideoContractDown, VideoContractEvent};
-pub use widget::{host_channel, send_host_command, VideoHostBridge, VideoHostCommand, VideoSnapshot};
 pub use engine::{MpvEngine, MpvEventInfo, MpvUnavailable};
 pub use frame::FrameBuffer;
 pub use loader::{MpvApi, MpvLoadError, MpvSymbols};
@@ -55,4 +54,7 @@ pub use channel::{FrameChannelStats, FrameOutcome, VideoFrameChannel, VideoLates
 #[cfg(feature = "mpv-gpu")]
 pub use present::VideoPresenter;
 #[cfg(feature = "mpv-widget")]
-pub use widget::{VideoPrimitive, VideoProgram, VideoWidgetProps};
+pub use widget::{
+    host_channel, send_host_command, VideoHostBridge, VideoHostCommand, VideoPrimitive,
+    VideoProgram, VideoSnapshot, VideoWidgetProps,
+};

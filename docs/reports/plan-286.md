@@ -61,3 +61,40 @@ Spark：Xorg `nvidia_drv.so` 580.82.09，NVIDIA GB10，`HDMI-0 3840x2560@50Hz`�
 - 仅 `--features mpv-native` 时 `auto-ui-runtime` 库不编译：`mpv/contract.rs` 引用被 `mpv-widget` 门控的 `widget`，`mpv_engine`、`mpv_contract` 目标在其声明的 `required-features` 下不可构建。
 - 默认特性（仅 `ui-iced`）的 winit 不含 X11，建窗即失败；Linux X11 必须启用 `linux-x11`。
 - `GlyphInstance` 的注释称坐标为物理坐标，与生产端实际发出的逻辑坐标不一致。
+
+## 7. Spark 补验与缺陷收口（2026-12-20）
+
+归档后 Spark 宿主已具备 `/lib/aarch64-linux-gnu/libmpv.so.2`（client API 2.2）、`ffmpeg`、`weston 13.0.0`、`wayland-info` 与 `Xvfb`。本轮在不改动历史归档验收范围的前提下，收口 Spark 侧全部非 Windows/Aunix 缺口与 §6 / 评审 F2–F5 问题。
+
+### 7.1 修复与测试加强
+
+- **`mpv-native` 单特性编译**：`crates/auto-ui-runtime/src/ui/mpv/mod.rs`、`contract.rs` 补齐 `#[cfg(feature = "mpv-widget")]` 门控（`VideoHostCommand` / `VideoSnapshot` / `host_control` / `host_snapshot`）。`cargo check --locked --offline -p auto-ui-runtime --features mpv-native` 与 `--features mpv-widget` 均 `rc=0`。
+- **`mpv_contract.rs`**：`contract_engine()` 与 `audio_output_is_delegated_to_mpv()` 在启动后建立 `create_sw_render_context()`。
+- **`GlyphInstance` 文档对齐（F2）**：`crates/auto-ui-runtime/src/ui/desktop_protocol/message.rs` 明确 `x`/`y` 为 `headless.rs` 产出的逻辑坐标，由 `broker_surface.rs` 按 `device_scale` 缩放后送入 `cosmic_text::CacheKey::new`。
+- **F4 / F5 与设备分辨率字形栅格化（原缺口⑤）**：`crates/auto-ui-runtime/tests/plan286_scale_media_lifecycle.rs` 补充页内非按钮点负控（`origin` 点击不命中）、以 `media_poster::generation("a.mp4") == 12` 替代 `Instant` 恒真断言，并新增 `device_scale_rasterizes_cjk_glyphs_at_physical_resolution`（按 `broker_surface.rs` 同一公式验证 6 个中文字形在 2× 设备缩放下的物理位图放大且比例位于 `[1.7, 2.3]`）。
+- **真窗探针适配器观测（F3）**：`examples/plan286_scale_window.rs` 新增 `adapter_name`、`adapter_backend`、`adapter_device_type` 字段。
+- **`scripts/spark_weston.py`**：`x_server()` 允许升级后 `/proc/<pid>/exe` 末尾带 `" (deleted)"`（保留 UID / `SO_PEERCRED` / cgroup 会话核验）；`run` 新增可选 `--scale`（正整数 >= 1）。`scripts/test_spark_weston.py` 增补 2 例，30/30 通过（11.03s）。
+
+### 7.2 实测结果
+
+| 范围 | 结果 | 备注 |
+|---|---|---|
+| `mpv_engine`（`mpv-native`，真实 libmpv + ffmpeg 8s 样本） | **11/11（0 SKIP）** | 2.37s；`client API 2.2`、色彩协商与 SW 渲染缓冲写入均实跑 |
+| `mpv_contract`（`mpv-native`，同上） | **15/15（0 SKIP）** | 16.78s；`current-ao=pipewire` / `aac` 48kHz stereo，seek `3.21s → 3.21s`（时长 `8.02s`），坏源错误码 `-13` |
+| `mpv_engine` + `mpv_contract`（`mpv-widget`，同上） | **11/11 + 15/15（0 SKIP）** | 2.01s + 17.18s |
+| `plan286_scale_media_lifecycle`（默认特性 / `mpv-native`，`env -u AUTO_MPV_LIB`） | **4/4 / 5/5** | 2.62s / 2.47s；含 6 个中文字形 2× 物理栅格化（2.347s）与 `NoLibrary` 降级 |
+| `scripts/test_spark_weston.py` | **30/30** | 11.03s；宿主 `spark_weston.py check` 通过（`weston 13.0.0`，`x11`/`pixman`/`kiosk`） |
+| Spark 嵌套 Weston 13 · 纯 Wayland（无 `linux-x11`）· `tiny-skia` scale 1 | **通过** | `scale_factor=1`、`redraws=44`、`frames_published=99`、`elapsed_ms=4071`；trace 见 `xdg_toplevel` 与 `attach(wl_buffer`；清理 `pending: [], residual: []` |
+| Spark 嵌套 Weston 13 · 纯 Wayland（无 `linux-x11`）· `tiny-skia` scale 2 | **通过** | `scale_factor=2`、`redraws=14`、`frames_published=101`、`elapsed_ms=4147` |
+| 纯 Wayland 无合成器负控（`env -u DISPLAY` + 缺失 `WAYLAND_DISPLAY`） | **通过（`rc=101`）** | `WaylandError(Connection(NoCompositor))` |
+| X11 `wgpu`（`--features linux-x11`，2.5s） | **通过** | `adapter_name="NVIDIA Tegra NVIDIA GB10"`、`Vulkan`、`IntegratedGpu`；`redraws=59` / `frames_published=60` |
+| X11 `wgpu` + lavapipe（`--features linux-x11`，2.5s） | **通过** | `adapter_name="llvmpipe (LLVM 20.1.2, 128 bits)"`、`Vulkan`、`Cpu`；`redraws=380` / `frames_published=61` |
+
+### 7.3 剩余待验与 Windows / Aunix 交接
+
+原 §5 开放缺口中 **② 真实解码**、**③ Spark Wayland**、**⑤ 设备分辨率字形栅格化** 已在 Spark 收口；剩余：
+
+1. **V-04 Aunix x86-64 Wayland 与 Windows `plan116_av_package_media`（6 例）**：需在 Windows / Aunix 侧回验并收尾。
+2. **宿主真窗合成指针命中**：按 `spark-weston.md` 规范不向宿主 X11 发送全局合成键鼠，真窗 `clicks=0`；命中行为由进程内双核用例（含页内非按钮负控）覆盖。
+
+**Aunix ARM64 KVM 说明**：Spark `/dev/kvm` 可读写，OS-103 指南已验证同锁 COSMIC ARM64 来宾可在 `llvmpipe` 软件渲染下启动；因本机未全局安装 `nix`/`qemu-system-aarch64` 且 OS-103 私有缓存已清理（重建需约 2.2 GiB 下载与交互 VT8/VT1 登录），而 Spark 纯 Wayland 两档缩放已通过嵌套 Weston 13 实测验证，本轮跳过重复 ARM64 KVM 自举，最终 V-04 交由 Windows / Aunix x86-64 收尾。

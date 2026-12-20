@@ -316,6 +316,27 @@ class WestonTests(unittest.TestCase):
             finally:
                 other.terminate()
 
+    def test_x_server_allows_deleted_exe_suffix(self):
+        import struct
+        import unittest.mock as mock
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            import spark_weston
+            fake_sock = mock.MagicMock()
+            fake_sock.__enter__.return_value = fake_sock
+            fake_sock.getsockopt.return_value = struct.pack("iII", 1234, os.getuid(), 0)
+            with mock.patch("spark_weston.socket.socket", return_value=fake_sock), \
+                 mock.patch("spark_weston.os.readlink", return_value="/usr/lib/xorg/Xorg (deleted)"):
+                self.assertEqual(spark_weston.x_server("1"), (1234, "Xorg"))
+        finally:
+            sys.path.remove(str(SCRIPTS))
+
+    def test_scale_option_passed_and_rejects_zero(self):
+        self.assertEqual(self.invoke(options=['--scale', '2']), 0, self.log)
+        self.assertIn('"scale": 2', self.log)
+        self.assertEqual(self.invoke(options=['--scale', '0']), 2, self.log)
+        self.assertIn('positive integer', self.log)
+
 
 if __name__ == '__main__':
     unittest.main()
