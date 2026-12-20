@@ -143,7 +143,7 @@ T-05 按批核产品与公共 CLI，T-06 核桌面控制和回收，T-07 复核�
 ## 8. 执行步骤
 
 - [x] T-01 · work · 核来源与早验请求、W4 版本和 UI 依赖。先核既有回执与缺项，预约桌面及 DPI 环境。V-01，AC-01。已向 W4 提报 W3a-278-r01，实机时段待落实，见 §9。
-- [ ] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。
+- [ ] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。r02 已重建 A/B/A 并实跑 5+1 无头用例，修复 F02 锁；原生工具构建与变异反控未做。
 - [ ] T-03 · work · 接 T-02，在独占窗口依次实跑 A/B/A，核按键、主题、DPI 和焦点。V-02、03，AC-01、02。
 - [ ] T-04 · work · 接 T-03，核双实例和受影响宿主恢复，记录首次异常和重开。V-04，AC-02。
 - [ ] T-05 · work · 接 T-01，可与 T-02 的准备并行。独立复算 OS-101 与实际登记，核入口、版本、样本及差异。V-05，AC-03。同步核本案集中验收交接项。
@@ -168,7 +168,7 @@ T-05 按批核产品与公共 CLI，T-06 核桌面控制和回收，T-07 复核�
 
 Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 OS 元数据门失败。向 W4 提报两个独占时段，分别需要原生 168 DPI（175%）和原生 96 DPI（100%）。尚未确认桌面可用时间。先完成无头验证，再按 T-03、04、06 串行操作。本轮没有构建或运行产品、占用桌面、调整 DPI 或启动 Linux/WSL。AC-01～04 均待验。
 
-**W4 预查版本**　主检出仅记本案，专树 `D:/autostack/.wt/ui-278/auto-ui`，`plan-278-dev` 基面与 HEAD 均为 `e5df9779214831673e3acb0bbc6b298e5e7b645f`，开工、核查后均干净。主检出的 Cargo.lock 有其他工作，未取用。组内新建以下三个只读 detached 依赖，无目录链接。材料登记在 `D:/autostack/plan-artifacts/plan-278/auto-ui/r01/`，含 `samples/` 与 `sources.json`，归本案合入时清理。当前仅作早验，T-07 按 W4 最终版本逐项复核。
+**W4 预查版本**　主检出仅记本案，专树 `D:/autostack/.wt/ui-278/auto-ui`，`plan-278-dev` 开工时基面与 HEAD 为 `e5df9779214831673e3acb0bbc6b298e5e7b645f`，r02 起为 `0662677bd64021b61d4dc63f32a7aadaf727ae05`，均干净。主检出的 Cargo.lock 有其他工作，未取用。组内新建以下三个只读 detached 依赖，无目录链接。材料登记在 `D:/autostack/plan-artifacts/plan-278/auto-ui/r01/`，含 `samples/` 与 `sources.json`，归本案合入时清理。当前仅作早验，T-07 按 W4 最终版本逐项复核。
 
 | 仓 | 采用提交 | 与 UI-275-win-r01 的差异 |
 |---|---|---|
@@ -212,6 +212,38 @@ Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 
 本轮文档核验用 Python 逐项检查 11 节、9 个任务与计数、22 处本地链接及锚点文本，并运行 `git diff --check`，0.054s，rc 0。无新增产品用例。
 
 **2026-12-20 · 排期核对**　[顺序 1 · Windows](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#windows)。W3a 可并行准备 T-02、05。预约 A/B/A、原生 168/96 DPI、实例和恢复，收 S5b 分批结果。 1401 增量 08 分派 59 键，按冻结候选重核。 本次仅更新分工，未新增实测或签收。
+
+### 2026-12-20 · stage: work · r3 · W3a-278-r02 · T-02 无头与锁修复
+
+ZCode 续办。材料登记在 `D:/autostack/plan-artifacts/plan-278/auto-ui/r02/`。本轮未占用桌面、未调 DPI、未启动 Linux/WSL、未构建或运行产品。T-03、04、06 仍待独占桌面时段，AC-01 的真窗部分与 AC-02～04 未签。
+
+**依赖换版**　组内 auto-lang 专树于 21:40:20 由 `9b8f5026` 移到 `17dfb1871f0c8c01dc70bd04340778cf7fd51466`，即 W4 增量 09 的语言冻结候选，其锁 `5808a67e…` 与 1401 记录相符。auto-down `48cd962f…`、auto-web `10db1317…` 未变。T-01 的配对因此失效。
+
+**W3a-278-F02 · UI 锁未跟随语言默认前端，已修**　与下方 W4 待交清单第 3 条同一问题。
+
+- 首败一：UI `e5df9779` × Lang `17dfb1871`。`cargo metadata --locked --offline --no-deps` rc 0；tree、p022、plan275 `--list` 与实跑 4 条 `--locked` 均 rc 101，零执行。解锁需增 16 行，含 `ace-frontend-autoparser`、`ace-source-ast`。原件 `r02/e5df9779/`。
+- 专树干净，`git merge --ff-only master` 快进 `e5df97792`→`597beb688`。
+- 首败二：UI `597beb688` × Lang `17dfb1871`，同 4 条 rc 101（tree 0.369s、p022 0.388s、list 0.374s、run 0.403s）。解锁差异仅 ace-core 增依赖边 `ace-frontend-autoparser` 及其包条目，共 10 行，`ace-source-ast` 已在锁内。来源是 Lang `32913f2c1b`（PLAN-018 T-06 默认开启），UI 锁最后修改于 `3a0cb3096`。原件 `r02/locked-red-597beb688/`。
+- 修复提交 `0662677bd64021b61d4dc63f32a7aadaf727ae05`，在 master 上，只改 `Cargo.lock` 10 行，锁 SHA-256 由 `e708e6a6…` 变为 `99394a0abf368f35e743269ea7380f73455662b97499cb963c5b6ce484eeb1de`。全工作区 `cargo metadata --locked --offline` rc 0。回退是还原该锁并回到 `a1d5f33bf`。未推送。W4 对 `e5df977921` 的 14 行补丁未采用，本案以 master 为采用面。
+
+**V-01 新输入**　在 UI 专树 `597beb688` 运行 `python -B scripts/stage_counter_iteration.py --revision <提交> --out <r02/stage-597beb688>`，rc 0，0.380s，清单 SHA-256 `b2709c128ed55d34f4ad8a29c86a7f221b543b8982233887f687f176ad8565e5`。21 个文件与 `e5df9779` 制备件逐字节相同，A 与恢复 A 入口 `02a29bf0…`、B `fd9f837e…`，只有 `src/front/app.at:36` 内联加号 1→2，恢复 A 目录递归比较无差异。错版本 `eda3559a…` 在写出前拒绝，rc 1，0.077s。`597beb688` 之后只有文档和锁变更，输入不变。
+
+**V-02 无头实跑**　UI `2d1e6aa965fbe40d02274755d963bb03be52b5cc`（与 `0662677bd` 只差 W4 的一条文档提交，锁字节相同）、Lang `17dfb1871`、Down `48cd962f`、Web `10db1317`，test 档。原件 `r02/locked-2d1e6aa96/`。
+
+| 命令 | 结果 | 准备 | 执行 |
+|---|---|---|---|
+| `cargo tree --locked --offline -p auto-ui-runtime --features ace-bridge -e features` | rc 0，0 条 linux-x11 | 复用 | 0.557s |
+| `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge --lib p022_stack_click_tests -- --test-threads=1` | 5 通过 / 0 失败 / 0 忽略，过滤 1564 | 0.73s | 2.36s，整条 3.286s |
+| 同前缀 `--test plan275_component_iteration -- --list` | 发现 1 项 | 0.72s | 整条 0.821s |
+| 同前缀 `--test plan275_component_iteration -- --test-threads=1 --nocapture` | 1 通过 / 0 失败 / 0 忽略 | 0.72s | 体内 1.048s，整条 1.868s |
+
+plan275 输出：A `0 -> 1 -> 2 -> 1 -> 0`，重开 0；B `0 -> 2 -> 3 -> 2 -> 0`，重开 0；恢复 A 同 A，同一动作未重复分发。首轮全量编译 187s，含 p022 整条 191.080s、`--list` 45.457s，用的是同字节的临时锁，随后还原再按提交重跑。编译保留 331 条 lib test 与 297 条 lib 警告，未处理。
+
+**占用披露**　开跑前有他人 `ace-aac-syntax-conformance` nextest（21:47:51 起），等到 21:51 空闲后才开跑。22:00 的锁提交重跑前查到 3 个 cargo 进程，已属 W2 1400 的 `cargo t ace-abi`（22:00:22 起），同条命令内未再等待，三条共约 6 秒的热跑与其重叠，可能扰动其时限测量。
+
+**T-05 复核**　auto-os main 为 `bfd70549749c081d2652848f3d2bb724448721a7`。`apps.manifest`、`.gitmodules`、`apps/` 与 `scripts/verify-app-links.py` 自 `5b82222d` 无差异。`python -B scripts/verify-app-links.py --root "$PWD" --metadata-only` 仍在第 25 行拒绝 auto-get 的 SSH 地址，rc 1，0.297s。[OS102-APP-LINKS](../../../auto-os/docs/plans/DEBTS.md#os102-app-links) 仍 open，W3a-278-F01 未闭。OS-100 交 W3a 的 `OS100.W3a` 是 Windows 复核原生 p064/p075 引擎、旧包、工具、菜单/CLI 与隔离环境，不走 Nix 和 `--launch-installed`。
+
+**下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占时段执行 T-03、04、06。T-07 前补改错内联路径与事件重复的变异反控。
 
 ### W4 待交清单 · 2026-12-20
 
