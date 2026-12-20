@@ -88,3 +88,12 @@ character-offset compatibility adapter is retired with the updated SDK.
 
 原生Rust生成的普通row/col在求值实际样式后，将overflow-y-auto/overflow-auto转换为真正的Y轴Scrollable。动态样式同样只求值一次，转换不重放组件消息。无overflow、overflow-hidden与显式scroll保持原有结构；显式scroll不重复包装。背景、边框、圆角等视口视觉与内容布局的拆分复用VM的同一实现，原有列/行子项、间距、padding和点击回调保留。该规则不声称其他尚未接入的标签支持，也不新增自动滚到底或横向滚动合同。当前原生交付身份front-layout/v15使旧v13/v14输出在正式构建时重生成（同时包含安全合并索引与主题包装层命名消息转发修复）；所建、所发布、所测的输入与产物仍按现有receipt验证。
 
+### 原生控件属性、表单绑定与布局键事件（UI-283）
+
+- `button`：`title` 通过既有 `\u{EE03}` 提示协议附着于 `View::Button.label` 并保留可见正文/图标内容；`disabled` 接受布尔表达式，禁用时同时阻断左键 `on_press`、右键 `mouse_area` 与 `extract_handler_from_view` 派发，恢复后单次输入只派发一次。
+- `select`：`value` 通过 `View::selected_value` 按选项值匹配选中项（显式 `selected` 优先）；缺少静态 `options` 数组时收集静态或动态 `for`/`if` `<option>` 子节点的值。
+- `input`：仅当字面量 `"type": "checkbox"` 时路由至 `View::Checkbox` 分支，`onclick`/`onClick`/`on_click`/`onchange`/`onChange` 均映射到 `on_toggle`，单级 `.field`/`self.field` 规范为 `self.<field>`；非 checkbox 的 `input` 使用 `checked` 继续由 PLAN-027 显式拒绝。
+- `div (text: ...)`：在 `div` 降层为 `col` 时将 `text` 属性转为首个 `View::text(...)` 子节点并从属性链跳过；裸 `col (text: ...)` 及未知属性继续由 PLAN-027 显式拒绝。
+- `col`/`div` 的 `onkeydown.*`：严格校验修饰键（`ctrl`/`alt`/`shift`）及受支持导航键名（`up`/`down`/`home`/`end`/`pageup`/`pagedown`/`shift.up`/`shift.down`），剥离 Vue 事件修饰符（`.prevent`/`.stop` 等）后包装为 `View::FocusTarget`。派发时先交由子控件处理并在 `shell.is_event_captured()` 时跳过，避免抢占输入框或弹框，修饰键精确区分（`shift.up` 不触发 `up`）。既有 `terminal` 快捷键与 `onfrobnicate` / 非法键名的 PLAN-027 拒绝边界保持不变。
+
+
