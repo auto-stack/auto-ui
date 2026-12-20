@@ -4,15 +4,15 @@ status: executing
 feature_name: M3 W3 B06 桌面输入与文件服务（独立窗与 RQHost）
 author: [Antigravity]
 created_at: 2026-12-17
-updated_at: 2026-12-20
-plan_revision: 2
+updated_at: 2026-12-21
+plan_revision: 3
 supersedes_spec_components:
   - docs/specs/runtime/rq-execution-input-and-host-services.md
   - docs/specs/runtime/linux-av-session.md
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime]
-current_step: 5
+current_step: 4
 total_steps: 7
 ---
 
@@ -60,17 +60,32 @@ total_steps: 7
 | V-03 | 双窗 `RqDaemon` + 独立 `Component`，真实 UTF-8 中文临时文件 `FileHovered` → `FilesHoveredLeft` 取消，再 `FileDropped` | 取消后 hover 清除且正文不变；drop 后 A 收到真实路径并读回 `"拖放文件正文：第一行\n第二行"`，B 内容保持 `"B-初始"` 不串扰 |
 | V-04 | `DialogHostProvider` / `FileSession`（打开真文件 / 取消打开 / 保存真文件 / 取消保存）+ `host_adapters::dialog` | 打开返回真实路径并读取内容；取消返回 `""` 且不改原缓冲；保存写盘回读一致，取消保存不写文件 |
 
+### 集中验收交接
+
+Win 统筹，现场为 Aunix/x86-64。T-05 使用真实 COSMIC 登录验中文预编辑、取消、提交、剪贴板、拖放、文件选择和取消及宿主指针命中。记录两窗口焦点和系统缩放。先用独立样本，不等待镜像或 Notes 整体验收。
+
+| 移交键 | 来源 | 验证范围（按上文分工执行） |
+|---|---|---|
+| C03-A | [Notes-010 · C03](../../../auto-notes/docs/plans/010-m3-notes-installed-recovery.md) | UI-261 核输入与文件服务，OS-106 装 Notes 并核服务、数据根和库。OS-107 核四格中文预编辑、取消、保存、搜索、附件、冲突拒写与重启恢复，连同 Counter 交八格。OS-109 核同版回归。 |
+| B09-A | [UI-286 · B09](archive/286-m3-graphics-media-devices.md) | UI-261 核 COSMIC 两档缩放下的真实指针命中与焦点，OS-102 核 Wayland 独立窗及 RQ 的设备与软件回退标识、缩放输入、视频和音频设备、libmpv 实际装载、暂停恢复与退出。缺设备须列明。 |
+
+记录来源提交、工具和包、系统/架构、预期、实际、失败重放及负责人。移交时状态为待核，已有同版证据核实后可复用。原始分母、排除依据和未执行项单列。缺件、零执行、其他架构通过均不能抵扣。
+
+**集中验收通过条件**　上述本案适用项逐项有可复算的同版通过证据或明确范围裁定。首败需具名修复和重验。独立复审确认无漏项后方可归档或签收。
+
 ## 5. 执行步骤
 
 - [x] T-01 · work · 建工作树与暂存区，核对 `arboard` / `InputMsg` / `rqhost` / `headless` / `devtools` 基线。
 - [x] T-02 · work · 完成零新依赖 `iced::clipboard` + `ControlMsg::{ClipboardWrite, ClipboardSync}` 宿主剪贴板代理，以及 `InputMsg` 拖放扩展与所有匹配端更新。
 - [x] T-03 · work · 实现 `Component`/`devtools`/`ace_node_desktop` 独立窗拖放，以及 `rqhost`/`headless` 快捷键、焦点/IME 隔离、拖放路由与预编辑重绘修复。
 - [x] T-04 · work · 编写并跑通 Windows 全量新增及回归测试（`plan261_desktop_input_and_file_services`、`rqhost`、`message`、`headless::tests`、`dialog`、`clipboard`、`linux_rq_clients`、`plan250_linux_av_window`）。
-- [ ] T-05 · work · 交叉构建 `x86_64-unknown-linux-gnu` 测试与运行件并在 Aunix VM（`visus@192.168.29.131`）执行（自动化 ELF 已通过，实机 COSMIC/Wayland 交互验证待会话登录）。
+- [ ] T-05 · work · 交叉构建 `x86_64-unknown-linux-gnu` 测试与运行件并在 Aunix VM（`visus@192.168.29.131`）执行（自动化 ELF 已通过，实机 COSMIC/Wayland 交互验证待会话登录）。同步核本案集中验收交接项。
 - [ ] T-06 · review · 独立复核 diff、测试发现与实际结果、零告警、格式化、遗漏与 SD-01 规范增量。
 - [ ] T-07 · merge · 冻结复核并合入 `master`，更新 `rq-execution-input-and-host-services.md` 与 `linux-av-session.md`，清理 `.wt/ui-261` 与 `plan-artifacts/plan-261/`，归档计划并同步 `v06-m3-delivery-roadmap.md`。
 
 ## 6. 验证记录与复审门禁
+
+### 修订前记录（以下旧排期按本节末尾的修订执行）
 
 - 2026-12-17 · stage: execute-start | base: `auto-ui` `master@9953f4b1` | worktree: `D:/autostack/.wt/ui-261/auto-ui` (`plan-261-dev`) | staging: `D:/autostack/plan-artifacts/plan-261/auto-ui/`。
 - **编译器告警核查（Windows）**：`cargo check --offline --manifest-path D:/autostack/.wt/ui-261/auto-ui/Cargo.toml -p auto-ui-runtime --features ace-bridge --tests --message-format=json`（exit `0`），本次修改/新增的 11 个文件 `MATCHED_WARNINGS=0`。
@@ -99,3 +114,13 @@ total_steps: 7
   - 依红线不绕过 `greetd` / 不探测 `/run/user/998`，当前在此暂停 merge 与归档，等待用户或 VM 会话登录 `visus` 到 COSMIC 桌面后再执行实机 Wayland 交互验收或裁定下一步。
 
 **2026-12-20 · 排期核对**　[顺序 1 · Windows 统筹，Aunix 现场](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#aunix)。B06 当前等待真实 COSMIC 登录。T-05 自动化已有记录，补 IME、剪贴板、拖放、文件选择与取消后再复审。 文件头 5/7 表示当前在 T-05。已勾选 4 项，实机登录条件待现场确认。 本次仅更新分工，未新增实测或签收。
+
+### 2026-12-21 · stage: new · PLAN-261 · revision: 3 · outcome: pass（仅分工修订） · next: work（T-05）
+
+用户确认两台主机、四种系统与架构组合。原计划 r2 文本 SHA-256 为 `7d956ce533950080ee0a83f1667ad853915d0bc35be495a4b844768f658e3598`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4～6 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
+
+接收 C03-A、B09-A。保留原有验证和未决项，按本版分工完成目标环境的实测或签收核对。
+
+T-05 自动化部分已跑，真实桌面仍待验。按已勾选任务将进度统一为 4/7。
+
+采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。

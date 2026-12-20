@@ -4,8 +4,8 @@ status: executing
 feature_name: M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windows 验收
 author: [Codex]
 created_at: 2026-12-19
-updated_at: 2026-12-20
-plan_revision: 3
+updated_at: 2026-12-21
+plan_revision: 4
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
@@ -22,7 +22,7 @@ total_steps: 9
 
 **M3.5-W 分工。** 本案只签 Windows 原生界面、产品安装和恢复。按 1401 T-03 的同一批仓库提交、锁与输入领取，按来源键保留覆盖关系，共用组只计一次。准备与其他两组并行，冻结后在 Windows 本地集中补差，除高风险样本外无需逐案取件。目标故障在本端定位，公共故障交 Spark。修复换版后重验受影响项。独立于 OS-102，不能以 Weston、KVM 或来宾结果代签。
 
-**r3 分工**　[W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 在真实虚拟机验 Aunix。两案各交 W4，不互相等待或代签。检查 `52902e76` 对 `eda3559a` 的 15 次观察。175% 和进程兼容 96 DPI 各保留原口径。原生 100% 未实测，预约真实 100% 桌面补齐，禁止以进程兼容缩放代签。
+**r4 分工**　[W3b · OS-102](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 在真实虚拟机验 Aunix。两案各交 W4，不互相等待或代签。检查 `52902e76` 对 `eda3559a` 的 15 次观察。175% 和进程兼容 96 DPI 各保留原口径。原生 100% 未实测，预约真实 100% 桌面补齐，禁止以进程兼容缩放代签。
 
 ## 1. 目标
 
@@ -35,7 +35,7 @@ total_steps: 9
 | [UI-275](archive/275-m35-spark-first-ui-components.md) | 同源 A/B/A、真实绘制、鼠标、键盘、焦点、主题、缩放 | 单个无头用例不能代替真实窗口 |
 | [UI-277](archive/277-m35-spark-counter-four-modes.md) | Windows 原生受支持模式的双实例、关一留一和恢复，核共享 RQ 触面 | Spark 四格与 Aunix Wayland 不能代签 Windows |
 | [OS-101](../../../auto-os/docs/plans/archive/101-m35-linux-product-inventory.md) | 独立读取 C01、manifest、子目录、Windows 实际入口与已采用版本，核首发范围及其余产品的受影响子集 | 盘点完成不代表应用能运行 |
-| [OS-100](../../../auto-os/docs/plans/100-m35-aunix-desktop-release-adoption.md) 与 X4 | 共享菜单、启动、版本、安装件、旧制备入口和失败保旧 | Nix 与预检归 OS-100，来宾实窗与 H4 归 OS-102，ARM64 包归 Spark |
+| [OS-100](../../../auto-os/docs/plans/archive/100-m35-aunix-desktop-release-adoption.md) 与 X4 | 共享菜单、启动、版本、安装件、旧制备入口和失败保旧 | Nix 与预检归 OS-100，来宾实窗与 H4 归 OS-102，ARM64 包归 Spark |
 | 后续 S2e、S5b、共享工具等 | 依据实际 Windows 承诺和消费者新增具名动作，核服务、真实产品与数据恢复 | 不得因为只列出前四案就忽略新合入的用户可见改动 |
 
 ## 3. 技术栈
@@ -113,6 +113,20 @@ python -B scripts/verify-app-links.py --root "$PWD" --metadata-only
 | V-06 | 桌面与应用 | 核真实产品、启动、安装与可逆恢复，菜单进程与预期一致。受影响产品逐个有结果或已有批准例外 |
 | V-07 | 冻结变更 | 变更主题、运行时、包、gitlink 或服务时标出所有受影响的证据，补重验后交 W4 |
 
+### 集中验收交接
+
+T-05 按批核产品与公共 CLI，T-06 核桌面控制和回收，T-07 复核候选差额。Windows 真实窗验证保留 A/B/A、原生 168/96 DPI、双实例、焦点与故障恢复。D05-W 按 W4 实际采用范围核宿主，Man-008 的独立产品范围单列，不能把整个外案当作 W4 的前置。
+
+| 移交键 | 来源 | 验证范围（按上文分工执行） |
+|---|---|---|
+| B07-W | [Man-009 · B07](../../../auto-man/docs/plans/009-m3-public-av-a2r-rq.md) | P-03 的 Windows 公开参数、默认执行器、独立窗与 RQ、双实例和非法组合拒绝。记录实际进程与宿主退出。 |
+| D05-W | [Man-007 · D05](../../../auto-man/docs/plans/007-install-app-and-featurepack.md) | Man-008 用 WinGet 核独立与嵌入入口、身份拒绝、同一任务、关闭重开、失败与恢复。UI-278 核 Windows 宿主与焦点，另列 WinGet 外部结果。 |
+| B08-W | [Term-030 · B08](../../../auto-term/docs/plans/archived/030-m3-shared-linux-pty.md) | Windows 同版 autoterm_core.dll 实跑 engine_ffi_integration.rs 的 4 个 cfg(windows) 用例，核 cmd、timeout 和清退。 |
+| B09-W | [UI-286 · B09](archive/286-m3-graphics-media-devices.md) | Windows 用 ace-bridge 实跑 plan116_av_package_media 六例，验设备、缩放与媒体，核真实渲染后端、解码、首帧、暂停、重开和释放。 |
+| S5b-W | [OS-105 · S5b](../../../auto-os/docs/plans/105-m35-spark-apps-acceptance.md) | 按 OS-105 的 29 入口、28 产品及采用差异，逐批核 Windows 适用入口、交互、错误与恢复。两条 Jade 分列。 |
+
+记录来源提交、工具和包、系统/架构、预期、实际、失败重放及负责人。移交时状态为待核，已有同版证据核实后可复用。原始分母、排除依据和未执行项单列。缺件、零执行、其他架构通过均不能抵扣。
+
 ## 7. 验收标准
 
 | ID | 阶段 | 关闭条件 |
@@ -120,9 +134,11 @@ python -B scripts/verify-app-links.py --root "$PWD" --metadata-only
 | AC-01 | work | V-01、02 有实现版本、真实目标及正负输入，不复用过期结果。 |
 | AC-02 | work | V-03、04 完成适用真窗、DPI、双开和恢复，必要但缺失的环境不得签收。 |
 | AC-03 | work | V-05、06 产品与入口对账，实际 Windows 原生 义务及恢复路径验证充分。 |
-| AC-04 | work | V-07 与 W4 候选一致，所有检查具名，必要项无未闭差异。 |
+| AC-04 | work | V-07 与 W4 候选一致，所有检查具名，必要项无未闭差异。核 §6 集中验收交接项及其适用范围。 |
 | AC-05 | review | 独立复审全部工作条件，核原件、覆盖、反控、失败与重放，排除同数换项、假通过及过期证据。 |
 | AC-06 | merge | 冻结采用版本的必要并集已验，结论和未覆盖边界已交 [W4 · 1401](../../../auto-lang/docs/plans/1401-m35-windows-milestone-signoff.md)，复核变更及回退依据，完成归档和本案清理。 |
+
+**集中验收通过条件**　上述本案适用项逐项有可复算的同版通过证据或明确范围裁定。首败需具名修复和重验。独立复审确认无漏项后方可归档或签收。
 
 ## 8. 执行步骤
 
@@ -130,13 +146,15 @@ python -B scripts/verify-app-links.py --root "$PWD" --metadata-only
 - [ ] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。
 - [ ] T-03 · work · 接 T-02，在独占窗口依次实跑 A/B/A，核按键、主题、DPI 和焦点。V-02、03，AC-01、02。
 - [ ] T-04 · work · 接 T-03，核双实例和受影响宿主恢复，记录首次异常和重开。V-04，AC-02。
-- [ ] T-05 · work · 接 T-01，可与 T-02 的准备并行。独立复算 OS-101 与实际登记，核入口、版本、样本及差异。V-05，AC-03。
+- [ ] T-05 · work · 接 T-01，可与 T-02 的准备并行。独立复算 OS-101 与实际登记，核入口、版本、样本及差异。V-05，AC-03。同步核本案集中验收交接项。
 - [ ] T-06 · work · 接 T-04、05，核 OS-100 的 Windows 适用项和已交产品，真实演练版本回退与数据恢复。V-06，AC-03。
 - [ ] T-07 · work · 接 T-06 和最终候选，复核 UI、工具与产品差额，补失效覆盖和变异反控，交 W4。V-07，AC-04。 同时交 M3.5-W 的来源键、复用依据和未闭项。
 - [ ] T-08 · review · 接所有 work 项。独立复核 AC-01～04、V-01～07，抽查一次真实原始结果和一项变异拒绝，核来源、遗漏、警告及规范影响。记录提交和结论。AC-05。
 - [ ] T-09 · merge · 接独立复审通过。核冻结后差额并重跑受影响项，写 §9、更新路线和归档链接，登记接收范围。按本仓守卫核本案材料与工作树清理，未闭项不得冒签。AC-06。
 
 ## 9. 复审记录
+
+### 修订前记录（以下旧排期按本节末尾的修订执行）
 
 2026-12-19 · stage: new · PLAN-278 r1 · outcome: pass · next: work（T-01）。用户已批准 M3.5 Windows 集中验收，依据 Design 83 §1.1.1 与联合路线 r13。只做过立项静态核查，所有平台实跑与签收均待执行。
 
@@ -194,6 +212,14 @@ Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 
 本轮文档核验用 Python 逐项检查 11 节、9 个任务与计数、22 处本地链接及锚点文本，并运行 `git diff --check`，0.054s，rc 0。无新增产品用例。
 
 **2026-12-20 · 排期核对**　[顺序 1 · Windows](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#windows)。W3a 可并行准备 T-02、05。预约 A/B/A、原生 168/96 DPI、实例和恢复，收 S5b 分批结果。 1401 增量 08 分派 59 键，按冻结候选重核。 本次仅更新分工，未新增实测或签收。
+
+### 2026-12-21 · stage: new · PLAN-278 · revision: 4 · outcome: pass（仅分工修订） · next: work（T-02）
+
+用户确认两台主机、四种系统与架构组合。原计划 r3 文本 SHA-256 为 `3a54668316976afaff4b41281b63aac98e784d718a7815f5a8deb0dd1cde37e9`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
+
+接收 B07-W、D05-W、B08-W、B09-W、S5b-W。保留原有验证和未决项，按本版分工完成目标环境的实测或签收核对。
+
+采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
 
 ## 10. 待澄清事项
 
