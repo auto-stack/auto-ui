@@ -213,6 +213,17 @@ Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 
 
 **2026-12-20 · 排期核对**　[顺序 1 · Windows](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#windows)。W3a 可并行准备 T-02、05。预约 A/B/A、原生 168/96 DPI、实例和恢复，收 S5b 分批结果。 1401 增量 08 分派 59 键，按冻结候选重核。 本次仅更新分工，未新增实测或签收。
 
+### W4 待交清单 · 2026-12-20
+
+W4 总账（auto-lang [PLAN-1401](../../../auto-lang/docs/plans/1401-m35-windows-milestone-signoff.md) 增量 09）为本案保留 59 个 Windows-native 键，当前全部待验。里程碑签收前请交回：
+
+- 每键的 `key,status,evidence`，状态只用 `待验 / 受阻 / 失败 / 通过 / 已批准不适用`，通过须带可定位的原始结果与摘要。
+- 本案冻结候选：auto-ui 完整提交。T-01 记录的 `e5df977921` 之后主线已有 1021 个非文档文件变更，含 `Cargo.lock`、auto-ui-compiler、auto-ui-dialect、auto-ui-runtime。请给出采用的提交、锁、依赖的 auto-lang / auto-down 提交。
+- 首败、修复提交与同版重放；`OS102-APP-LINKS` 的现状。
+- 回退入口与上一可用版本。
+
+W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
+
 ### 2026-12-21 · stage: new · PLAN-278 · revision: 4 · outcome: pass（仅分工修订） · next: work（T-02）
 
 用户确认两台主机、四种系统与架构组合。原计划 r3 文本 SHA-256 为 `3a54668316976afaff4b41281b63aac98e784d718a7815f5a8deb0dd1cde37e9`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
