@@ -185,7 +185,7 @@ Windows Codex 完成 T-01 预查和 T-02 输入准备，T-05 独立核查发现 
 
 **V-01 新输入与反控**　在 UI 专树运行 `python -B scripts/stage_counter_iteration.py --revision <提交> --out <本轮新目录>`。传旧提交 `eda3559a…` 于写出前拒绝（rc 1，0.079s），传 `e5df9779…` 成功（rc 0，0.259s）。新清单 SHA-256 `816516ecca4689dfa9f85066c12540706b85014fe3e840879183feb8e34137d0`，旧清单 `d2f3dd6a…`。两版各 3×7 文件逐字节对 Git 原件重算。A 和恢复 A 入口 `02a29bf0…`，B `fd9f837e…`，仅内联加号改为加 2。原件顶替 B、改错 .Inc 的副本与 B 摘要均不等。新旧输入及历史回执复算共 1.688s，含输入 1.356s、二进制 0.193s、观察 0.139s。
 
-[UI-277 §5.2](277-m35-spark-counter-four-modes.md) r4 规定同一变体，尚无交付提交。其 Home、Reset 连续序列、双实例和宿主失联仍需单验。Windows 独立 AV 用 [操作表 §4](../guides/counter-iteration.md)，tools 的 `parse_av_window_option` 在非 Linux 拒绝 `--av-window`。Windows 桌面走 OS `host/desktop/src/main.rs` 的 `--ace-launch` 和 ace_host，缺省共享 RQ，显式 `--native-windows` 另验。安装与错误候选按 [LD-10/11](../../../auto-os/docs/specs/shell/desktop-app-launch.md) 核候选摘要、槽位、端点及重开代际。
+[UI-277 §5.2](archive/277-m35-spark-counter-four-modes.md) r4 规定同一变体，尚无交付提交。其 Home、Reset 连续序列、双实例和宿主失联仍需单验。Windows 独立 AV 用 [操作表 §4](../guides/counter-iteration.md)，tools 的 `parse_av_window_option` 在非 Linux 拒绝 `--av-window`。Windows 桌面走 OS `host/desktop/src/main.rs` 的 `--ace-launch` 和 ace_host，缺省共享 RQ，显式 `--native-windows` 另验。安装与错误候选按 [LD-10/11](../../../auto-os/docs/specs/shell/desktop-app-launch.md) 核候选摘要、槽位、端点及重开代际。
 
 ### T-05 · V-05 独立清单与差异（待 OS-101 复核）
 
