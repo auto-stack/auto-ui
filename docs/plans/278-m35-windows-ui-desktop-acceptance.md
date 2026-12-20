@@ -321,6 +321,24 @@ W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
   - 单例隔离重跑（`b09-w-plan116-iso.log` SHA-256 `ff6238dd2681efba8af8658f38ef1b60c427be6a2ca8eb0770b7b9e465359ed8`）：上述 3 例**单独运行全部 PASS（`0.33s` / `0.55s` / `0.97s`，均 exit 0）**，确认为整组共享全局状态污染与锁中毒缺陷。阻断 `B09-W` 整组通过。
 - **`S5b-W` 与既有阻塞项**：`OS102-APP-LINKS` 仍 exit 1（`apps/auto-get` SSH URL）；`W3a-278-F04`（`auto-os` `Cargo.lock` rc 101）与 `auto-web` `Cargo.lock`（rc 101）仍开；`OS-105` 台账仅在 `origin/codex/os-105` 未合入；`Explorer-009`、`Launcher-005` 未落主。本案 T-02 及后续真窗正式档（原生 168/96 DPI）仍开放。
 
+### 2026-12-21 · work · r04 · 锁落主线，关闭 `W3a-278-F04`（07:25～07:30）
+
+用户 2026-12-21 只授权一项：在 auto-os 与 auto-man 主线各提交一次 16 行 `Cargo.lock` 更新，只提交该文件。桌面独占时段未授权，本轮无桌面操作，未启动任何窗口或宿主。基线：主检出 `auto-ui@ed187d8a44`、auto-lang `c58c34ae07`、auto-man `e70dca7f64`、auto-web `10db13179a`、auto-os `3fd47617c`→`2fc0c894ca`。材料区 `D:/autostack/plan-artifacts/plan-278/auto-ui/r04/os-host/`。开工与构建前两次查进程，均无 cargo、rustc、nextest、link。
+
+- **auto-man 无需提交**：主线 `e70dca7f64` 的锁已由上游修复，`ace-core` 已列出 `ace-frontend-autoparser`，r02 的 `man-install/lock-drift.patch` 已不适用，未改动。F03 已在 r03 `D05-W` 关闭，本轮未重跑。
+- **auto-os 提交 `2fc0c89`**：未套用 r02 旧补丁，改以 `cargo metadata --format-version 1 --offline` 对当前 auto-lang `c58c34ae07` 重新解析，结果与旧补丁逐字节相同，16 行新增、0 删除（`af5d64a..85b6019`），即 `ace-frontend-autoparser`、`ace-source-ast` 两个新包、`ace-core` 的两条新依赖和一行 `rustix 1.1.5`。提交在 `main` 分支（该仓主线名是 `main`，不是 master），只含 `Cargo.lock`，未推送。检出内他人未跟踪项 `apps/auto-scape`、`apps/auto-syslog/1`、`experimental/autoime/` 未触碰。
+- **`W3a-278-F04` · 关闭**：`cargo metadata --locked --offline` rc 0 后，在 auto-os `2fc0c894ca` 运行 `cargo build --locked --offline -p os-desktop`，rc 0，25.66s，dev profile，5 条 warning。`target/debug/ui-desktop.exe` 73190912 字节，SHA-256 `b43345f736a6e2a2a56beb7c71b8591e1144bb5487b70ea39353fd2827e864bb`；`build.log` SHA-256 `49515e2880b83af06c73c095efcea949e855a77a9db9fe4a4f891bce8dcd565a`。被覆盖的旧产物是 r02 本案自己的诊断构建（`2f22087d…`，2026-12-20 22:19），已先备份为 `ui-desktop.exe.before.bak`。这只是构建核对，不计 T-06 签收。
+- **`W3a-278-F05` · auto-web 主线锁同样未跟随语言默认前端**：auto-web `10db13179a` 的 `ace-core` 仍不列 `ace-frontend-autoparser`，`cargo metadata --locked --offline` rc 101。auto-web 是 UI 与 OS 的依赖 pin，不在本次授权范围，未改动，待授权或上游更新。
+- **`DEBT-022` 登记**：r03 `B09-W` 的 `plan116_av_package_media` 整组 3/6 失败此前只写在 §9，未进本仓台账。现已登记到[债务台账](debts.md)的 `DEBT-022`，责任方为本仓 runtime 的用例隔离。`B08-W` 的 DLL 崩溃仍交 auto-term，本轮未跟进。
+
+| 测试模块 / 实际范围 | 结果与执行/排除数 | 准备构建 | 发现 | 测试 | 清理 | 总墙钟 |
+|---|---|---|---|---|---|---|
+| auto-os `cargo build --locked --offline -p os-desktop`（构建核对，非用例） | rc 0 | 25.66s | 未单计 | 无 | 无 | 25.756s |
+| auto-os `cargo metadata --locked --offline` | rc 0 | 无 | 未单计 | 无 | 无 | 未计时 |
+| auto-web `cargo metadata --locked --offline` | rc 101（预期失败，F05） | 无 | 未单计 | 无 | 无 | 未计时 |
+
+本轮无新用例。桌面时段获批后按 T-03→T-04→T-06 执行，并一并判定 W4 对照留下的两项观察（部分轮次鼠标点击未被接收、首轮 `WM_CLOSE` 未生效）。
+
 ## 10. 待澄清事项
 
 Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。

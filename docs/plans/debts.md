@@ -324,3 +324,9 @@
 ## PLAN-180 · Widgets Vue 历史金样偏移（open）
 
 AutoUI Vue 生成维护者。用同一生成器在 AutoOS 4b9448dd 与 5a0adffd 运行 gallery_golden，均有 32/87 项早于迁移的差异。改名前后实际输出与聚合值相同。保留原金样。逐项对照 Vue 生成变更、原内容与适用合同，修正真实差异，按原 import、生成成功和全文哈希门复核后关闭。该检查与 v12 的 AV 画廊判据分列。
+
+## DEBT-022 `plan116_av_package_media` 整组共享全局状态污染与锁中毒（B09-W）
+
+- **来源**为 [PLAN-278](278-m35-windows-ui-desktop-acceptance.md) r03 的 `B09-W` 实测，2026-12-21，Windows x64 MSVC、`auto-ui@9bf62b052`、`auto-lang@8132195d86`。按 UI-286 的 `--features ace-bridge` 整组运行 `cargo test -p auto-ui-runtime --test plan116_av_package_media` 得 `3/6 FAIL`：`an_ordinary_pointer_click_does_not_settle_a_refused_scripted_click` 在 `plan116_av_package_media.rs:408:9` 报 `assertion failed: !bridge.script_settled()`，随后 `old_video_reports_cannot_cross_a_source_change_or_return_to_the_same_url` 与 `package_lane_projects_media_and_routes_each_report_to_its_element_owner` 在 `ace_node_desktop.rs:8318:19` 报 `PoisonError`。同版三例单独运行全部通过（`0.33s` / `0.55s` / `0.97s`）。
+- **状态**为开放，责任方为 AutoUI runtime 的用例隔离。首败是整组内进程全局状态被前序用例改动，后两例是首败后的锁中毒连带；单例通过不能抵扣整组失败。阻断 `B09-W` 整组通过与 W3a 集中验收。原始日志 `b09-w-plan116-r2.log`（SHA-256 `669288cb…`）与 `b09-w-plan116-iso.log`（SHA-256 `ff6238dd…`）留存于 `D:/autostack/plan-artifacts/plan-278/auto-ui/r03/`，不入库。
+- **关闭条件**为定位并在 `auto-ui-runtime` 内消除该组用例对进程全局状态的共享（每例自备并还原，或改为不共享的入口），同版整组 `6/6 PASS`，每例不超过 10 秒，且 `B09-W` 按 PLAN-278 复验通过。修复不以串行化、拆分断言或标 ignored 代替。
