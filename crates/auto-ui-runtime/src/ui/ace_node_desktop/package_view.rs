@@ -1253,6 +1253,7 @@ impl FrameView<'_> {
             }
         }
         view
+    }
 
     fn terminal(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
         use crate::ui::terminal::{terminal_core, MAX_RESIZE_COLS, MAX_RESIZE_ROWS, MIN_RESIZE_COLS};
