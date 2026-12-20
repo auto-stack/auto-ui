@@ -15,6 +15,22 @@ pub fn accept_surface_snapshot(line: &str) {
     }
 }
 
+// Launch receipts from the desktop, newest last. Each is the payload after the
+// `autoos.launch.result\t` prefix: `<id>\t<status>\t<detail>`.
+static RECEIPTS: std::sync::Mutex<Vec<String>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub fn accept_surface_receipt(line: &str) {
+    if !enabled() {
+        return;
+    }
+    if let Some(payload) = line.strip_prefix("autoos.launch.result\t") {
+        if let Ok(mut queue) = RECEIPTS.lock() {
+            queue.push(payload.to_string());
+        }
+    }
+}
+
 fn enabled() -> bool {
     std::env::var("AUTO_UI_IN_DESKTOP").as_deref() == Ok("1")
         && matches!(
@@ -38,6 +54,18 @@ impl SurfaceClient {
 
     pub(super) fn receive(&self) -> Option<String> {
         SNAPSHOT.try_lock().ok()?.take()
+    }
+
+    /// One pending `autoos.launch.result` payload, launcher only.
+    pub(super) fn receive_receipt(&self) -> Option<String> {
+        if !self.launcher {
+            return None;
+        }
+        let mut queue = RECEIPTS.try_lock().ok()?;
+        if queue.is_empty() {
+            return None;
+        }
+        Some(queue.remove(0))
     }
 
     pub(super) fn publish(&mut self, states: &[(String, AceStateValue)]) {

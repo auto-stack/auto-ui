@@ -224,6 +224,9 @@ mod ace_widget_props;
 mod ace_svg;
 #[cfg(feature = "ace-bridge")]
 mod ace_widget_packages;
+// LAUNCHER-005: per-app AV host storage (`$XDG_STATE_HOME/autoos/<app_id>/`).
+#[cfg(feature = "ace-bridge")]
+pub mod ace_app_storage;
 #[cfg(feature = "ace-bridge")]
 pub mod ace_widget_host;
 #[cfg(feature = "ace-bridge")]

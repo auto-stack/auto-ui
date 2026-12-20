@@ -708,10 +708,19 @@ impl DesktopHostState {
         any_frame |= !bus_cmds.is_empty();
         for cmd in bus_cmds {
             match cmd {
-                DesktopBusCmd::Activate(id) => self.launch_or_activate(&id),
-                DesktopBusCmd::FocusWid(wid) => self.raise_slot(wid),
-                DesktopBusCmd::CloseWid(wid) => self.close_slot(wid),
-                DesktopBusCmd::Minimize(wid) => self.minimize_slot(wid),
+                DesktopBusCmd::Activate(id) => {
+                    let (status, detail) = self.launch_or_activate(&id);
+                    self.launcher_receipt(&id, status, &detail);
+                }
+                DesktopBusCmd::FocusWid(wid) => {
+                    self.raise_slot(wid);
+                }
+                DesktopBusCmd::CloseWid(wid) => {
+                    self.close_slot(wid);
+                }
+                DesktopBusCmd::Minimize(wid) => {
+                    self.minimize_slot(wid);
+                }
                 DesktopBusCmd::DockPin(id) => {
                     if !self.dock_pinned.iter().any(|x| x == &id) {
                         self.dock_pinned.push(id);
@@ -877,19 +886,22 @@ impl DesktopHostState {
         publish_ace_ledger(&records);
     }
 
-    fn launch_or_activate(&mut self, id: &str) {
+    /// Starts `id` or raises its running window. Returns the launch receipt for
+    /// the launcher (`status`, `detail`), see `launcher_receipt`.
+    fn launch_or_activate(&mut self, id: &str) -> (&'static str, String) {
         eprintln!("[session] launch_app(ace) {id}");
         if let Some(existing) = self.spawned.iter_mut().find(|s| s.record.app == id) {
             existing.record.activations += 1;
-            if let Some(slot) = existing.record.slot {
+            let slot = existing.record.slot;
+            if let Some(slot) = slot {
                 self.raise_slot(slot);
             }
             self.publish_ledger();
-            return;
+            return ("focus", format!("window slot {}", slot.unwrap_or(0)));
         }
         let Some(launcher) = self.opts.ace_launcher.clone() else {
             eprintln!("{ACE_DISPATCH_ERROR_PREFIX} {id}: no ace_launcher configured");
-            return;
+            return ("fail", "no ace_launcher configured".to_string());
         };
         let entry = self.registry.iter().find(|e| e.id == id);
         let title = entry
@@ -908,7 +920,7 @@ impl DesktopHostState {
             Ok(cmd) => cmd,
             Err(reason) => {
                 eprintln!("{ACE_DISPATCH_ERROR_PREFIX} {id}: {reason}");
-                return;
+                return ("fail", reason.to_string());
             }
         };
 
@@ -953,7 +965,7 @@ impl DesktopHostState {
             Ok(c) => c,
             Err(err) => {
                 eprintln!("{ACE_DISPATCH_ERROR_PREFIX} {id}: spawn failed: {err}");
-                return;
+                return ("fail", format!("spawn failed: {err}"));
             }
         };
         let pid = child.id();
@@ -990,6 +1002,20 @@ impl DesktopHostState {
             child,
         });
         self.publish_ledger();
+        ("ok", format!("pid {pid}"))
+    }
+
+    /// LAUNCHER-005: report how a launch intent from the launcher ended, so the
+    /// launcher records history only for `ok` and `focus`.
+    fn launcher_receipt(&self, id: &str, status: &str, detail: &str) {
+        if let Some(surface) = self
+            .spawned
+            .iter()
+            .find(|s| s.record.app == surface_io::LAUNCHER_ID)
+            .and_then(|s| s.surface.as_ref())
+        {
+            surface.receipt(id, status, detail);
+        }
     }
 
     fn poll_ace_children(&mut self) -> bool {
@@ -1070,7 +1096,8 @@ impl DesktopHostState {
             self.notify_focus(true);
         }
         for id in launches {
-            self.launch_or_activate(&id);
+            let (status, detail) = self.launch_or_activate(&id);
+            self.launcher_receipt(&id, status, &detail);
             changed = true;
         }
         if changed {

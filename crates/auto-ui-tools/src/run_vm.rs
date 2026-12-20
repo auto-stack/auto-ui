@@ -62,6 +62,9 @@ pub fn run_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<String>
 /// （`start_vm_server`、受管 VM HTTP 后端）用来跑非 UI 的 `api.at`，它们继承
 /// 进程环境；在那里放宽会把后端错误地送进 ACE UI 车道。
 pub fn run_ace_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<String> {
+    // LAUNCHER-005: `storage.get/set` of this app persist under the user state dir.
+    #[cfg(feature = "ace-vue")]
+    auto_ui_runtime::ui::ace_app_storage::bind(std::path::Path::new(path));
     auto_ui_runtime::native_proxy::install_vm_sys_kill_gate_from_env().map_err(|error| {
         auto_diagnostics::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;

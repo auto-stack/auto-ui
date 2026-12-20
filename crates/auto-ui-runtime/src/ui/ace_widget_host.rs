@@ -143,6 +143,11 @@ static HOST_STORAGE: Mutex<std::collections::BTreeMap<String, String>> =
 
 const STORAGE_KEY_MAX_BYTES: usize = 256;
 
+/// LAUNCHER-005: the live table, for seeding from the app's state file.
+pub(super) fn host_storage() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, String>> {
+    HOST_STORAGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn check_storage_key(key: &str) -> Result<(), HostError> {
     if key.is_empty() {
         return Err(HostError::Io(
@@ -845,7 +850,15 @@ impl WidgetHostProvider for UiWidgetHostProvider {
                 ace_av_core::widget_host::MAX_CALL_BYTES
             )));
         }
-        HOST_STORAGE.lock().unwrap().insert(key.to_string(), value.to_string());
+        let map = {
+            let mut map = HOST_STORAGE.lock().unwrap();
+            map.insert(key.to_string(), value.to_string());
+            map.clone()
+        };
+        // LAUNCHER-005: write through to the app's state file when one is bound.
+        if let Some(Err(error)) = super::ace_app_storage::persist(&map) {
+            return Err(HostError::Io(format!("storage.set({key}): {error}")));
+        }
         Ok(())
     }
 

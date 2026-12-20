@@ -4153,6 +4153,7 @@ impl NodeDesktopBridge {
     }
 
     fn load_component_source(src: &str, path: &str, instances: usize) -> Result<Self, String> {
+        super::ace_app_storage::bind(std::path::Path::new(path));
         let standalone_source =
             super::ace_widget_packages::normalize_event_placeholders(src, false);
         let src = standalone_source.as_str();
@@ -4421,6 +4422,7 @@ impl NodeDesktopBridge {
         path: &str,
         instances: usize,
     ) -> Result<Self, String> {
+        super::ace_app_storage::bind(std::path::Path::new(path));
         if instances == 0 {
             return Err("instances must be >= 1".to_string());
         }
@@ -4593,6 +4595,8 @@ impl NodeDesktopBridge {
         rewrite: &(dyn Fn(&str) -> String + Sync),
         cache_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
+        // LAUNCHER-005: `storage.get/set` of this app persist under the user state dir.
+        super::ace_app_storage::bind(app_at);
         on_widget_stack("compile", || {
             #[cfg(windows)]
             let guest_active =
@@ -5644,6 +5648,11 @@ impl NodeDesktopBridge {
         }
         if let Some(body) = self.surface.as_ref().and_then(|s| s.receive()) {
             self.dispatch_typed(0, "HostSnapshot", &[AceStateValue::Str(body)]);
+        }
+        // LAUNCHER-005: `id\tstatus\tdetail` -> `LaunchResult("id|status|detail")`.
+        while let Some(payload) = self.surface.as_ref().and_then(|s| s.receive_receipt()) {
+            let payload = payload.replace('\t', "|");
+            self.dispatch_typed(0, "LaunchResult", &[AceStateValue::Str(payload)]);
         }
         let outcome = self.step_inner();
         UI_STEP_EXITED.fetch_add(1, Ordering::Relaxed);
@@ -10833,4 +10842,5 @@ store CounterStore {
 }
 
 mod surface_client;
+pub use surface_client::accept_surface_receipt;
 pub use surface_client::accept_surface_snapshot;

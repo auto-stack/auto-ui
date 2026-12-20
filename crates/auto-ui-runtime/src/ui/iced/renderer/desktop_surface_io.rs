@@ -8,7 +8,8 @@ use std::{
     time::Instant,
 };
 
-const LAUNCHER: &str = "028-launcher";
+pub(super) const LAUNCHER_ID: &str = "028-launcher";
+const LAUNCHER: &str = LAUNCHER_ID;
 const VIEWER: &str = "039-syslog";
 
 pub(super) fn prepare(cmd: &mut Command, id: &str) {
@@ -21,13 +22,33 @@ pub(super) fn prepare(cmd: &mut Command, id: &str) {
     }
 }
 
+/// Downstream traffic to one child's stdin. Snapshots travel as JSON strings so
+/// the child's reader can tell them from protocol lines.
+pub(super) enum Downstream {
+    Snapshot(String),
+    Line(String),
+}
+
 pub(super) enum Surface {
-    Launcher(Receiver<String>),
+    Launcher {
+        tx: SyncSender<Downstream>,
+        rx: Receiver<String>,
+    },
     Viewer {
         tx: SyncSender<String>,
         last: u64,
         at: Option<Instant>,
     },
+}
+
+/// LAUNCHER-005: the launcher's answer line to a launch intent. Tabs and
+/// newlines never cross, so the child's line reader sees exactly one record.
+pub(super) fn receipt_line(id: &str, status: &str, detail: &str) -> String {
+    format!(
+        "autoos.launch.result\t{}\t{status}\t{}",
+        cell(id),
+        cell(detail)
+    )
 }
 
 fn cell(s: &str) -> String {
@@ -76,17 +97,30 @@ impl Surface {
             return None;
         }
         let mut input = child.stdin.take()?;
-        let (tx, rx) = mpsc::sync_channel::<String>(1);
+        let (tx, rx) = mpsc::sync_channel::<Downstream>(1);
         std::thread::spawn(move || {
             for body in rx {
-                if writeln!(input, "{}", serde_json::Value::String(body)).is_err() {
+                let line = match body {
+                    Downstream::Snapshot(body) => serde_json::Value::String(body).to_string(),
+                    Downstream::Line(line) => line,
+                };
+                if writeln!(input, "{line}").is_err() {
                     break;
                 }
             }
         });
         if id == VIEWER {
+            // The viewer only ever sends snapshots; adapt its plain channel.
+            let (viewer_tx, viewer_rx) = mpsc::sync_channel::<String>(1);
+            std::thread::spawn(move || {
+                for body in viewer_rx {
+                    if tx.send(Downstream::Snapshot(body)).is_err() {
+                        break;
+                    }
+                }
+            });
             return Some(Self::Viewer {
-                tx,
+                tx: viewer_tx,
                 last: 0,
                 at: None,
             });
@@ -107,7 +141,7 @@ impl Surface {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        tx.send(catalog).ok()?;
+        tx.send(Downstream::Snapshot(catalog)).ok()?;
         let (commands, rx) = mpsc::sync_channel(8);
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -118,12 +152,21 @@ impl Surface {
                 }
             }
         });
-        Some(Self::Launcher(rx))
+        Some(Self::Launcher { tx, rx })
+    }
+
+    /// LAUNCHER-005: write a launch receipt to the launcher's stdin.
+    /// `status` is `ok` (new process), `focus` (existing window raised) or `fail`.
+    pub(super) fn receipt(&self, id: &str, status: &str, detail: &str) {
+        let Self::Launcher { tx, .. } = self else {
+            return;
+        };
+        let _ = tx.try_send(Downstream::Line(receipt_line(id, status, detail)));
     }
 
     pub(super) fn poll(&mut self, registry: &[AppRegistryEntry]) -> Option<String> {
         match self {
-            Self::Launcher(rx) => {
+            Self::Launcher { rx, .. } => {
                 let id = rx.try_recv().ok()?;
                 if allowed(registry, &id) {
                     return Some(id);
@@ -133,6 +176,7 @@ impl Surface {
                     "launcher",
                     "Unknown application".into(),
                 );
+                self.receipt(&id, "fail", "unknown application");
             }
             Self::Viewer { tx, last, at } => {
                 let now = Instant::now();

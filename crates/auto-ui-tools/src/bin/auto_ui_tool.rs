@@ -411,6 +411,11 @@ fn run_internal_vm_session_ace(entry: &str) -> i32 {
                     auto_ui_runtime::ui::ace_node_desktop::accept_surface_snapshot(&line);
                     continue;
                 }
+                // LAUNCHER-005: the desktop's answer to an `autoos.launch` intent.
+                if line.starts_with("autoos.launch.result\t") {
+                    auto_ui_runtime::ui::ace_node_desktop::accept_surface_receipt(&line);
+                    continue;
+                }
                 let trimmed = line.trim();
                 if trimmed == "q" || trimmed == "quit" || trimmed == "exit" {
                     auto_ui_runtime::ui::iced::renderer::request_host_exit();
