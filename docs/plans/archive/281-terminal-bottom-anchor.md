@@ -60,6 +60,8 @@ AC-01 work · V-01、02 核各态实际内容与选区输入。AC-02 review · �
 
 ## 9. 复审记录
 
+2026-12-20 · stage: merge · archived、cleaned · pass · 6c96900f 归档 4/4。核已合树及三个只读依赖树的提交、进程、状态和链接，逐个通过守卫后移除四树、开发分支及空组。既有 golden_audit 在 UI 树的 crates/auto-ui-runtime/test/ui/terminal_pixel 生成 4 图、115349 字节，随树清理。plan-artifacts/plan-281/auto-ui 删除 32342 文件、26779195433 字节，无链接或使用进程。另有产品在途副本 plan-029/auto-term/final-replay，E2/E3 工具包均逐件核摘要，E3 清单 SHA256 27a21bca6fc1044d1546957a36bcbe1c2dfad1c392fd8497f6bca3f105dcd2ac。实包源摘要、日志和生成代码抽样副本随 TERM-029 清理。无其他本案输出或持有。
+
 2026-12-20 · stage: merge · prepared、landed、canonical_verified · master 224a3f9a → 8755c1c0，range-diff e421373d = 9f0a153c，crates 与 Cargo.lock 一致，复用冻结验证。SD-01 的 SHA256 4df8498d546523c011f1bca74611c6011862eb22be11843c9bda7f2e19e3b80e。产品另以 ae4bba6 重建 E3 验证自身退出态，AutoUI 无新变更。见[交付报告](../../reports/plan-281.md)。
 
 2026-12-20 · stage: review · final pass · e421373d，AC-01、02 与 SD-01 通过，详见[独立复审](../../reviews/plan-281.md)。AC-03 待合入。
