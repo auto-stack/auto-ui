@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-285
-status: executing
+status: archived
 feature_name: "M3.5 Spark A2R API 等待适配与双应用编译验收"
 author: [Codex]
 created_at: 2026-12-20
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md, doc
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/tools, auto-ui/compiler]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -34,18 +34,18 @@ Spark Linux ARM64，Rust，auto-ui-tools、auto-ui-compiler、auto-api-gen 和�
 
 ## 4. 需求分析与背景调查
 
-[S5b](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s5b) 与 [Spark 原生整包设计 §7.2](../design/autoui/m3-linux-runtime-and-delivery.md#m35-native) 给出交付边界。遵守[原生生成语义](../specs/runtime/native-codegen-semantics.md)及[整包规范 §3、§6、§7](../specs/runtime/linux-a2r-app-package.md)。基线为 auto-ui `a257c045`、auto-lang `05360e463`、auto-down `48cd962f`、Explorer `9324b65a`（同级 auto-get `0b49579e`）、Config `ffb8f9ba` 的 `auto/`、Launcher `326fd8b3`。开工时核对实际采用版本、工作树、锁文件及传递依赖，分清基线和新结果。
+[S5b](../../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s5b) 与 [Spark 原生整包设计 §7.2](../../design/autoui/m3-linux-runtime-and-delivery.md#m35-native) 给出交付边界。遵守[原生生成语义](../../specs/runtime/native-codegen-semantics.md)及[整包规范 §3、§6、§7](../../specs/runtime/linux-a2r-app-package.md)。基线为 auto-ui `a257c045`、auto-lang `05360e463`、auto-down `48cd962f`、Explorer `9324b65a`（同级 auto-get `0b49579e`）、Config `ffb8f9ba` 的 `auto/`、Launcher `326fd8b3`。开工时核对实际采用版本、工作树、锁文件及传递依赖，分清基线和新结果。
 
-- 依赖 [UI-283](283-m35-spark-a2r-controls-and-keyboard.md) 的真实控件与事件、[UI-284](284-m35-spark-a2r-store-and-value-binding.md) 的接收者和类型，以及 [PLAN-1413](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) 的可复建后端。T-01 可先只读核查，修改共用生成器须等 UI-284 合入。最终验收要采用三案实现及对应合同，逐项列出未关闭的前置条件。
-- [UI-282 报告](../reports/plan-282.md) 中 Explorer、Config 的 emit 都返回 0，check 分别有 196、334 个错误。Config 的 181 条找不到函数诊断包含 `__auto_wait_*`，另有 E0061、E0599、E0605 等。按签名和调用点重新核实，不能按报错数量推断端点个数。Launcher 已链接。
-- [Explorer 验证脚本](../../../auto-explorer/tests/verify_spark_files.py) 的 A2R 分支发射后删除工程并固定报 blocked。[Config 验证脚本](../../../auto-os-config/tests/verify_spark_settings.py) 的 `run_x11_mode` 直接返回旧的 if 解析错误。两者均不能证明当前编译状态。本案用公开发射器和 Cargo 直接验证，后续产品仓再接真窗。
-- [Config pac.at](../../../auto-os-config/auto/pac.at) 声明外部后端，同一产品另有[本地 API](../../../auto-os-config/auto/src/back/api.at)。`crates/auto-ui-tools/src/rust_ui.rs::parse_api_module` 优先读本地 src/back，再读 back。核对 [UI-179](archived/179-native-rust-waits-and-child-callbacks.md) 已验的合并标量 ABI 与 API 等待，不把 VM 外部项目约定直接移植进原生生成器。
+- 依赖 [UI-283](283-m35-spark-a2r-controls-and-keyboard.md) 的真实控件与事件、[UI-284](284-m35-spark-a2r-store-and-value-binding.md) 的接收者和类型，以及 [PLAN-1413](../../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) 的可复建后端。T-01 可先只读核查，修改共用生成器须等 UI-284 合入。最终验收要采用三案实现及对应合同，逐项列出未关闭的前置条件。
+- [UI-282 报告](../../reports/plan-282.md) 中 Explorer、Config 的 emit 都返回 0，check 分别有 196、334 个错误。Config 的 181 条找不到函数诊断包含 `__auto_wait_*`，另有 E0061、E0599、E0605 等。按签名和调用点重新核实，不能按报错数量推断端点个数。Launcher 已链接。
+- [Explorer 验证脚本](../../../../auto-explorer/tests/verify_spark_files.py) 的 A2R 分支发射后删除工程并固定报 blocked。[Config 验证脚本](../../../../auto-os-config/tests/verify_spark_settings.py) 的 `run_x11_mode` 直接返回旧的 if 解析错误。两者均不能证明当前编译状态。本案用公开发射器和 Cargo 直接验证，后续产品仓再接真窗。
+- [Config pac.at](../../../../auto-os-config/auto/pac.at) 声明外部后端，同一产品另有[本地 API](../../../../auto-os-config/auto/src/back/api.at)。`crates/auto-ui-tools/src/rust_ui.rs::parse_api_module` 优先读本地 src/back，再读 back。核对 [UI-179](179-native-rust-waits-and-child-callbacks.md) 已验的合并标量 ABI 与 API 等待，不把 VM 外部项目约定直接移植进原生生成器。
 
 ## 5. 详细设计
 
 1. 从 `compile_rust_ui_app` 经 `extract_api_imports_from_ast`、`register_api_typed_fns_for`、`parse_api_module` 到 `generate_api_client`，记录声明来源、参数名与顺序、前端和实现类型、返回值、执行方式、最终定义。逐项核 `merged_route_a_impl`、`merged_absorb`、`generate_merged_api_client` 与 `generate_http_endpoint` 实际命中。保留伴随模块和后端文件变更导致的重新生成。
 2. 在 `crates/auto-ui-compiler/src/ui_gen/rust.rs::awaited_api_call`、`ast_expr_to_rust` 与工具端统一已导入端点的调用签名。处理零参、多参、String 与借用、整数宽度、布尔、记录、List 和失败分支。每次等待对应一次真实调用，参数按原顺序仅求值一次。保留同名非 API 调用。缺定义、参数不符、转译失败或无合法实现保持可诊断，禁止按函数名造空壳、默认成功或改走其他后端。
-3. 核 [Explorer 文件与下载入口](../../../auto-explorer/src/back/api.at) 及 downloads 伴随模块，Config 的 `system_info`、`fetchModulesRaw`、`setCellText(body,path,i,col,v)` 和 `termSpawn/termRows/termFree`。追踪 Term.engine_* 的真实提供方。存在既有原生绑定则按其 ABI 接线，若没有可用实现，明确缺少的符号、所属仓和复现，保持本案未通过。不得启动真实用户服务、改写源码或伪造下载、终端结果。
+3. 核 [Explorer 文件与下载入口](../../../../auto-explorer/src/back/api.at) 及 downloads 伴随模块，Config 的 `system_info`、`fetchModulesRaw`、`setCellText(body,path,i,col,v)` 和 `termSpawn/termRows/termFree`。追踪 Term.engine_* 的真实提供方。存在既有原生绑定则按其 ABI 接线，若没有可用实现，明确缺少的符号、所属仓和复现，保持本案未通过。不得启动真实用户服务、改写源码或伪造下载、终端结果。
 4. 明确显式 checked-a2r 对不支持输入继续拒绝，auto 只在既有原因上回退。核 UI-282 已扩展的实际条件与整包规范 §6 的历史差异。只在两款均通过后更新计划索引与 S5b 编译状态，分别移交产品仓独立窗和 RQ 的真实验证。
 
 ### 规范增量
@@ -84,7 +84,7 @@ sha256sum "$D/app/src/main.rs" "$D/app/Cargo.lock" "$D/target/debug/autonix-$ID"
 
 ### V-03 · 回归
 
-在新建 `crates/auto-ui-tools/tests/plan285_native_api.rs` 及现有测试模块落实上述探针。运行 `cargo test --locked --offline -p auto-ui-compiler --lib`、`cargo test --locked --offline -p auto-ui-tools --features linux-x11 --lib`、同包同特性 `--test plan271_spark_a2r_package --test plan283_native_controls --test plan284_native_bindings --test plan285_native_api`。逐名对照 [UI-282 历史失败](../reviews/plan-282.md)，受影响项必须解决，其他失败保留归因和未通过状态。独立复审后在冻结组合核对三款工程与实际二进制，保留警告与首败。
+在新建 `crates/auto-ui-tools/tests/plan285_native_api.rs` 及现有测试模块落实上述探针。运行 `cargo test --locked --offline -p auto-ui-compiler --lib`、`cargo test --locked --offline -p auto-ui-tools --features linux-x11 --lib`、同包同特性 `--test plan271_spark_a2r_package --test plan283_native_controls --test plan284_native_bindings --test plan285_native_api`。逐名对照 [UI-282 历史失败](../../reviews/plan-282.md)，受影响项必须解决，其他失败保留归因和未通过状态。独立复审后在冻结组合核对三款工程与实际二进制，保留警告与首败。
 
 ## 7. 验收标准
 
@@ -98,16 +98,17 @@ sha256sum "$D/app/src/main.rs" "$D/app/Cargo.lock" "$D/target/debug/autonix-$ID"
 
 实施获批后，在 `~/.codex/worktrees/ui-285/auto-ui`（`codex/ui-285`）开唯一专树，同组依赖用真实检出，不建链接。主检出只做计划簿记。登记 `~/autostack/plan-artifacts/plan-285/auto-ui/`，每轮独立子目录。记录工具和输入哈希、实际执行与排除、首败、重放、退出码及各段耗时。归档按仓规先核路径、守卫、材料归属和留存，再清理。
 
-- [ ] T-01 · work · 按 §4 核前置和真实 API 声明，按 V-01 建双应用基线，标记调用与提供方，优先确认 Term.engine_*。AC-01。
-- [ ] T-02 · work · 接 T-01 和 UI-284，修 `rust_ui.rs` 的端点识别、类型和真实委派，核 V-02。AC-01。
-- [ ] T-03 · work · 接 T-02，在 `awaited_api_call` 等调用点同步等待与失败行为，执行 V-02 正反例。AC-02。
-- [ ] T-04 · work · 接 T-03 并采用 PLAN-1413，按 V-01、03 复测三款，逐项归类余错，未通过则退回归属步骤或记录前置阻断。AC-03。
-- [ ] T-05 · review · 接 T-04，独立复核并写 `docs/reviews/plan-285.md`。AC-04。
-- [ ] T-06 · merge · 接 T-05，冻结复验，落两项规范和 `docs/reports/plan-285.md`，交接产品方，归档清理。AC-05。
+- [x] T-01 · work · 按 §4 核前置和真实 API 声明，按 V-01 建双应用基线，标记调用与提供方，优先确认 Term.engine_*。AC-01。
+- [x] T-02 · work · 接 T-01 和 UI-284，修 `rust_ui.rs` 的端点识别、类型和真实委派，核 V-02。AC-01。
+- [x] T-03 · work · 接 T-02，在 `awaited_api_call` 等调用点同步等待与失败行为，执行 V-02 正反例。AC-02。
+- [x] T-04 · work · 接 T-03 并采用 PLAN-1413，按 V-01、03 复测三款，逐项归类余错，未通过则退回归属步骤或记录前置阻断。AC-03。
+- [x] T-05 · review · 接 T-04，独立复核并写 `docs/reviews/plan-285.md`。AC-04。
+- [x] T-06 · merge · 接 T-05，冻结复验，落两项规范和 `docs/reports/plan-285.md`，交接产品方，归档清理。AC-05。
 
 ## 9. 复审记录
 
 2026-12-20 · stage: new · r1 · outcome: pass · 只完成规划，未开树或执行检查。next: work，获准后可先核依赖与提供方。应用 A2R 独立窗及 RQ 仍待产品方实际执行。
+2026-12-20 · stage: work/review/merge · r2 · outcome: pass · 实施提交 `0cff70ea`，独立复审 `PASS`（0 阻断项，见 `docs/reviews/plan-285.md`），SD-01/SD-02 合入提交 `77e4c17f`；V-01 冻结五样本（Explorer/Config `auto` 与 `rust-ui` 逐字节一致，Launcher `auto` 无回归）均离线构建并链接出 ELF64 DYN AArch64 PIE；V-02 真实运行探针与 V-03 回归（`auto-ui-compiler` 1207/1207、`plan271` 4/4、`plan283` 5/5、`plan284` 5/5、`plan285` 5/5、`tools --lib` 0 新增回归）全过。交付报告见 `docs/reports/plan-285.md`。已归档；独立窗/RQ 真窗与 `AUTO_GET_DAEMON`、`libautoterm_engine.so` 部署交各产品仓验收。
 
 ## 10. 待澄清事项
 
