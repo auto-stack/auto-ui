@@ -338,6 +338,11 @@ required-features = ["ui-iced"]
 name = "ui_hello_loader"
 required-features = ["ui-iced"]
 
+# PLAN-286：真窗缩放/连续帧探针（见 example 头部注释）。
+[[example]]
+name = "plan286_scale_window"
+required-features = ["ui-iced"]
+
 [[example]]
 name = "ui_input"
 required-features = ["ui-iced"]
