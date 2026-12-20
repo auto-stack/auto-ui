@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-285
-status: drafting
+status: executing
 feature_name: "M3.5 Spark A2R API 等待适配与双应用编译验收"
 author: [Codex]
 created_at: 2026-12-20
