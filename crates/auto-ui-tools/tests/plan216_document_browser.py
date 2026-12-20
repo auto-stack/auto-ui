@@ -7,13 +7,13 @@ fixture, which requires the PLAN-087 package of @autodown/engine.
 
 import json
 import sys
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
 from time import monotonic
 
 from playwright.sync_api import sync_playwright
+from plan216_web_port_browser import (
+    available_memory, full_chromium, host_cpu, phase, require_capacity, static_server,
+)
 
 
 def verify(page, url):
@@ -111,27 +111,31 @@ def verify_book(page, url):
 
 def run(directory, check):
     assert (directory / "index.html").is_file(), "prepare the checked fixture first"
-    handler = partial(SimpleHTTPRequestHandler, directory=directory)
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        worker = Thread(target=server.serve_forever, args=(0.05,))
-        worker.start()
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(args=[
-                    "--disable-gpu", "--no-proxy-server", "--disable-background-networking",
-                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                ])
+    with static_server(directory) as url:
+        initial_cpu = host_cpu()
+        with sync_playwright() as pw:
+            require_capacity(initial_cpu, host_cpu(), available_memory())
+            with phase("browser_start"):
+                browser = pw.chromium.launch(
+                    executable_path=full_chromium(pw, None), headless=True,
+                    args=["--disable-gpu", "--disable-gpu-shader-disk-cache",
+                          "--no-proxy-server", "--disable-background-networking",
+                          "--disable-component-update", "--disable-updater-scheduler",
+                          "--disable-sync", "--no-first-run",
+                          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            try:
+                if browser.version != "156.0.8078.4":
+                    raise RuntimeError(f"unexpected Chromium runtime version {browser.version}")
+                context = browser.new_context()
                 try:
-                    context = browser.new_context()
-                    try:
-                        check(context.new_page(), f"http://127.0.0.1:{server.server_port}/")
-                    finally:
-                        context.close()
+                    with phase("assertions"):
+                        check(context.new_page(), url)
                 finally:
+                    with phase("context_close"):
+                        context.close()
+            finally:
+                with phase("browser_close"):
                     browser.close()
-        finally:
-            server.shutdown()
-            worker.join()
 
 
 if __name__ == "__main__":
@@ -139,4 +143,7 @@ if __name__ == "__main__":
     try:
         run(Path(sys.argv[1]), verify_book if "--book" in sys.argv else verify)
     finally:
-        print(f"plan216_document_browser elapsed={monotonic() - start:.6f}s")
+        elapsed = monotonic() - start
+        print(f"plan216_document_browser elapsed={elapsed:.6f}s")
+    if elapsed > 10:
+        raise SystemExit("deadline exceeded")
