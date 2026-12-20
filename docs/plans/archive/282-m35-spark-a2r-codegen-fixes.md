@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-282
-status: executing
+status: archived
 feature_name: "M3.5 Spark A2R 代码生成修复（Explorer / Launcher / Config）与 PLAN-1411 同步"
 author: [Antigravity]
 created_at: 2026-12-20
@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler, auto-ui/dialect, auto-ui/tools]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -73,7 +73,7 @@ SD-01：无对外破坏性规范变更（修复既有语法/代码生成缺陷�
 - **V-02（三款真实应用发射与离线编译）**：
   - 使用新构建 `emit-aunix-a2r-app --emitter auto --target spark-arm64-dev` 发射并离线 `cargo check`/`cargo build` 验证 `auto-launcher`、`auto-explorer`、`auto-os-config`。
 
-当前状态：未执行。
+当前状态：已执行并合入 `master`（`d00d849d13e1c9f7ceae530efe9ed71461f2652d`）；Launcher emit/`cargo check`/`cargo build` 全部通过；Explorer/Config emit 通过，剩余 `PLAN-027` 门控与运行时/多 store 缺口已如实记录于 [plan-282.md](../reports/plan-282.md)。
 
 ## 7. 验收标准
 
@@ -85,16 +85,17 @@ SD-01：无对外破坏性规范变更（修复既有语法/代码生成缺陷�
 
 ## 8. 执行步骤
 
-- [ ] T-01 · work · 建 `ui-282` 四仓 worktree 组并离线同步 `Cargo.lock`。AC-01。
-- [ ] T-02 · work · 修复 `rust.rs:11360` UTF-8 切片与 `a2r_linux_pkg.rs` manifest 过滤/`Auto` 回落。AC-02。
-- [ ] T-03 · work · 修复 Launcher `HostSnapshot`/`used[best]`/`PickCat` 生成错误。AC-02。
-- [ ] T-04 · work · 修复 Config 事件参数 `if/else` 与 `[oi]` 下标解析与生成。AC-02。
-- [ ] T-05 · work · 构建工具、跑 `V-01` 与 `V-02`（三款真实应用 emit + 离线编译）。AC-02、AC-03。
-- [ ] T-06 · review/merge · 独立复审、合入 `master`、归档及守卫清理。AC-04、AC-05。
+- [x] T-01 · work · 建 `ui-282` 四仓 worktree 组并离线同步 `Cargo.lock`。AC-01。
+- [x] T-02 · work · 修复 `rust.rs:11360` UTF-8 切片与 `a2r_linux_pkg.rs` manifest 过滤/`Auto` 回落。AC-02。
+- [x] T-03 · work · 修复 Launcher `HostSnapshot`/`used[best]`/`PickCat` 生成错误。AC-02。
+- [x] T-04 · work · 修复 Config 事件参数 `if/else` 与 `[oi]` 下标解析与生成。AC-02。
+- [x] T-05 · work · 构建工具、跑 `V-01` 与 `V-02`（三款真实应用 emit + 离线编译）。AC-02、AC-03。
+- [x] T-06 · review/merge · 独立复审、合入 `master`、归档及守卫清理。AC-04、AC-05。
 
 ## 9. 复审记录
 
 - 2026-12-20 · stage: new · PLAN-282 r1 · outcome: pass · next: work
+- 2026-12-20 · stage: review/merge · commit `d00d849d13e1c9f7ceae530efe9ed71461f2652d` · outcome: PASS · report: [plan-282.md](../reports/plan-282.md) · review: [plan-282.md](../reviews/plan-282.md)
 
 ## 10. 待澄清事项
 
