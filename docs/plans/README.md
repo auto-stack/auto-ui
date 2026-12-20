@@ -10,7 +10,7 @@
 
 | 顺序 | 计划 | 可核验的交付 |
 |---|---|---|
-| 首批并行 | [UI-283 · 控件与键盘](283-m35-spark-a2r-controls-and-keyboard.md) | 合法属性生效、焦点与按键分派正确、未知输入继续拒绝 |
+| 首批并行 | [UI-283 · 控件与键盘](archive/283-m35-spark-a2r-controls-and-keyboard.md) | 已归档（`43ae4d43`），Explorer/Config PLAN-027 清零，Launcher 链接通过，见[交付报告](../reports/plan-283.md) |
 | 首批并行 | [语言仓 1413 · 文件、环境与类型](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) | 后端原样生成并执行，核对目录、预览、写入与拒绝行为 |
 | 接 UI-283 | [UI-284 · Store、实例和值](284-m35-spark-a2r-store-and-value-binding.md) | 多 Store 读写、实例 key 和跨组件类型可执行验证 |
 | 最终联合验证 | [UI-285 · API 等待与双应用构建](285-m35-spark-a2r-api-and-app-builds.md) | 采用前述实现，核查真实 API，Explorer 与 Config 分别完成离线检查和 ARM64 链接，Launcher 保持通过 |

@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-283
-status: drafting
+status: archived
 feature_name: "M3.5 Spark A2R 控件属性与键盘事件"
 author: [Codex]
 created_at: 2026-12-20
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler, auto-ui/runtime]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -79,16 +79,19 @@ SD-01 · 修改 `docs/specs/runtime/native-codegen-semantics.md`。在现有布�
 
 实施获批后，在 `~/.codex/worktrees/ui-283/auto-ui`（`codex/ui-283`）开唯一专树，同组依赖用真实检出，不建链接。主检出只做计划簿记。登记 `~/autostack/plan-artifacts/plan-283/auto-ui/`，每轮独立子目录。记录工具和输入哈希、实际执行与排除、首败、重放、退出码及各段耗时。归档按仓规先核路径、守卫、材料归属和留存，再清理。
 
-- [ ] T-01 · work · 无前置，按 §4 在 `a2r_linux_pkg.rs` 真实入口重建 V-03 和 V-01 首败，定位 col.text 及 8 键。AC-01～03。
-- [ ] T-02 · work · 接 T-01，在 `rust.rs` 的控件分支和 builder 补属性、表单值与显示，落实 V-01。AC-01。
-- [ ] T-03 · work · 接 T-02，在 `add_event_to_builder` 及必要的输入派发点实现焦点、修饰键与禁用守卫，落实 V-02。AC-02。
-- [ ] T-04 · work · 接 T-03，执行 V-03、04，逐项交接剩余编译错误。AC-03。
-- [ ] T-05 · review · 接 T-04，独立复核实际生成物和负控，记录于 `docs/reviews/plan-283.md`。AC-04。
-- [ ] T-06 · merge · 接 T-05，通过冻结验证后落 SD-01 和 `docs/reports/plan-283.md`，归档清理并交 UI-284。AC-05。
+- [x] T-01 · work · 无前置，按 §4 在 `a2r_linux_pkg.rs` 真实入口重建 V-03 和 V-01 首败，定位 col.text 及 8 键。AC-01～03。
+- [x] T-02 · work · 接 T-01，在 `rust.rs` 的控件分支和 builder 补属性、表单值与显示，落实 V-01。AC-01。
+- [x] T-03 · work · 接 T-02，在 `add_event_to_builder` 及必要的输入派发点实现焦点、修饰键与禁用守卫，落实 V-02。AC-02。
+- [x] T-04 · work · 接 T-03，执行 V-03、04，逐项交接剩余编译错误。AC-03。
+- [x] T-05 · review · 接 T-04，独立复核实际生成物和负控，记录于 `docs/reviews/plan-283.md`。AC-04。
+- [x] T-06 · merge · 接 T-05，通过冻结验证后落 SD-01 和 `docs/reports/plan-283.md`，归档清理并交 UI-284。AC-05。
 
 ## 9. 复审记录
 
 2026-12-20 · stage: new · r1 · outcome: pass · 仅完成规划。next: work，确认执行后从 T-01 开始。当前无专树、无实测。原样应用仍按 UI-282 记录为编译受阻。
+2026-12-20 · stage: work · r1 · outcome: execution_done · worktree `/home/zpm/.codex/worktrees/ui-283/auto-ui` (`codex/ui-283`) commit `3067026fb4ab793b1ca006d94eb29f277df3ef79` (base `dc3ad6f1`). V-03: Explorer PLAN-027 `17→0` (195→162 errors), Config PLAN-027 `12→0` (333→325 errors), Launcher `check rc=0`, `build rc=0`. V-04: `auto-ui-compiler --lib` 1207 passed/0 failed (1.09s), `auto-ui-runtime --lib -- focus_target extract_handler_tests` 6 passed/0 failed (0.00s), `plan271_spark_a2r_package` 4 passed/0 failed (0.16s), `plan283_native_controls` 5 passed/0 failed (0.14s, fixed `.flag` -> `self.flag` in `rust.rs:7590`; merge gate should re-emit V-03 on `3067026f`). next: review (`docs/reviews/plan-283.md`).
+2026-12-20 · stage: review · r1 · outcome: pass · 独立复审 `docs/reviews/plan-283.md`（文档提交 `43ae4d43`，实现 `3067026f`），含 1 条 merge 前冻结 V-03 门禁与 1 条非阻塞 follow-up（`tab`/`delete`/`backspace` 映射对齐）。
+2026-12-20 · stage: merge · r1 · outcome: archived · 冻结 V-03（`v03-frozen/`）：Explorer `161` 错、`PLAN-027=0`、`self.self=0`；Config `325` 错、`PLAN-027=0`、`self.self=0`；Launcher `check rc=0`、`build rc=0`（38.66s，53 告警）。快进合入 `43ae4d43` 至 `master`，落 `SD-01`、`docs/reports/plan-283.md`，归档并执行无链接守卫清理。交接 UI-284。
 
 ## 10. 待澄清事项
 
