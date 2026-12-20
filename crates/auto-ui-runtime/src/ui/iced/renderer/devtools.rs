@@ -2373,7 +2373,9 @@ fn extract_handler_from_view<M: Clone + Debug>(
     value_str: &str,
 ) -> Option<M> {
     match (view, action_str) {
-        (AbstractView::Button { onclick, .. }, "press" | "click") => Some(onclick.clone()),
+        (AbstractView::Button { onclick, disabled, .. }, "press" | "click") => {
+            (!*disabled).then(|| onclick.clone())
+        }
         (AbstractView::Column { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
         (AbstractView::Row { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
         (AbstractView::Container { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
@@ -3611,5 +3613,24 @@ mod extract_handler_tests {
             extract_handler_from_view(&ta, "clear", "Z").as_deref(),
             Some("ta:")
         );
+    }
+
+    #[test]
+    fn extract_handler_from_view_blocks_disabled_button_and_allows_enabled() {
+        let disabled = View::button("Save")
+            .title("Save tip")
+            .disabled(true)
+            .on_click(|_| "clicked")
+            .build();
+        assert_eq!(extract_handler_from_view(&disabled, "press", ""), None);
+        assert_eq!(extract_handler_from_view(&disabled, "click", ""), None);
+
+        let enabled = View::button("Save")
+            .title("Save tip")
+            .disabled(false)
+            .on_click(|_| "clicked")
+            .build();
+        assert_eq!(extract_handler_from_view(&enabled, "press", ""), Some("clicked"));
+        assert_eq!(extract_handler_from_view(&enabled, "click", ""), Some("clicked"));
     }
 }

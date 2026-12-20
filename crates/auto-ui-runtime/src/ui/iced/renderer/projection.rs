@@ -1404,7 +1404,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 // on_right_press fires on right mouse button press.
                 let el: iced::Element<'static, M> = btn.into();
                 let el: iced::Element<'static, M> = if let Some(right_msg) = on_right_click {
-                    if !inspect_capture_active() {
+                    if !inspect_capture_active() && !disabled {
                         mouse_area(el).on_right_press(right_msg).into()
                     } else {
                         el

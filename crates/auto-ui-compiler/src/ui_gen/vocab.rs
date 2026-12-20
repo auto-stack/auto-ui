@@ -38,6 +38,11 @@ pub enum ViewPropShape {
 /// （折叠契约 = 解释态 convert_menubar_component 镜像），不经本表。
 pub fn view_prop_vocab(kind: &str) -> &'static [(&'static str, ViewPropShape)] {
     match kind {
+        // ViewBuilder button props (PLAN-283).
+        "button" => &[
+            ("title", ViewPropShape::Str),
+            ("disabled", ViewPropShape::Bool),
+        ],
         // ViewInputBuilder（value/placeholder/type 由 input 专用臂消费；
         // 表值兜底别名/漏网形）。
         "input" => &[

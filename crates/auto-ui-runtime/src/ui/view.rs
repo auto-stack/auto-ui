@@ -1754,6 +1754,8 @@ pub struct ViewBuilder<M: Clone + Debug> {
     button_label: String,
     button_onclick: Option<M>,
     button_on_right_click: Option<M>,
+    button_disabled: bool,
+    button_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1779,6 +1781,8 @@ impl<M: Clone + Debug> ViewBuilder<M> {
             button_label: String::new(),
             button_onclick: None,
             button_on_right_click: None,
+            button_disabled: false,
+            button_title: None,
         }
     }
 
@@ -1795,6 +1799,8 @@ impl<M: Clone + Debug> ViewBuilder<M> {
             button_label: String::new(),
             button_onclick: None,
             button_on_right_click: None,
+            button_disabled: false,
+            button_title: None,
         }
     }
 
@@ -1813,6 +1819,8 @@ impl<M: Clone + Debug> ViewBuilder<M> {
             button_label: String::new(),
             button_onclick: None,
             button_on_right_click: None,
+            button_disabled: false,
+            button_title: None,
         }
     }
 
@@ -1829,6 +1837,8 @@ impl<M: Clone + Debug> ViewBuilder<M> {
             button_label: String::new(),
             button_onclick: None,
             button_on_right_click: None,
+            button_disabled: false,
+            button_title: None,
         }
     }
 
@@ -1845,6 +1855,8 @@ impl<M: Clone + Debug> ViewBuilder<M> {
             button_label: String::new(),
             button_onclick: None,
             button_on_right_click: None,
+            button_disabled: false,
+            button_title: None,
         }
     }
 
@@ -2092,17 +2104,26 @@ impl<M: Clone + Debug> ViewBuilder<M> {
                 style: self.style,
                 selectable: false,
             },
-            ViewBuilderKind::Button => View::Button {
-                disabled: false,
-                keyboard: None,
-                label: self.button_label,
-                onclick: self
-                    .button_onclick
-                    .unwrap_or_else(|| panic!("button requires onclick")),
-                on_right_click: self.button_on_right_click,
-                style: self.style,
-                content: None,
-            },
+            ViewBuilderKind::Button => {
+                let mut label = self.button_label;
+                if let Some(title) = self.button_title.filter(|t| !t.is_empty()) {
+                    if !label.contains('\u{EE03}') {
+                        label.push('\u{EE03}');
+                        label.push_str(&title);
+                    }
+                }
+                View::Button {
+                    disabled: self.button_disabled,
+                    keyboard: None,
+                    label,
+                    onclick: self
+                        .button_onclick
+                        .unwrap_or_else(|| panic!("button requires onclick")),
+                    on_right_click: self.button_on_right_click,
+                    style: self.style,
+                    content: None,
+                }
+            }
             ViewBuilderKind::Grid => View::Grid {
                 cols: self.cols.max(1),
                 gap: self.spacing,
@@ -2128,6 +2149,20 @@ impl<M: Clone + Debug> ViewBuilder<M> {
         F: Fn(()) -> M,
     {
         self.button_on_right_click = Some(_handler(()));
+        self
+    }
+
+    /// Set disabled state for buttons.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.button_disabled = disabled;
+        self
+    }
+
+    /// Set tooltip/title text for buttons, preserving the visible label via
+    /// the existing `\u{EE03}` tooltip marker protocol.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        let title = title.into();
+        self.button_title = if title.is_empty() { None } else { Some(title) };
         self
     }
 }
@@ -4309,6 +4344,20 @@ impl<M: Clone + Debug> View<M> {
     pub fn selected(mut self, index: usize) -> Self {
         if let View::Select { selected_index, .. } = &mut self {
             *selected_index = Some(index);
+        }
+        self
+    }
+
+    /// Set selected option by matching its value string against `options`.
+    pub fn selected_value(mut self, value: impl AsRef<str>) -> Self {
+        if let View::Select {
+            options,
+            selected_index,
+            ..
+        } = &mut self
+        {
+            let target = value.as_ref();
+            *selected_index = options.iter().position(|opt| opt == target);
         }
         self
     }

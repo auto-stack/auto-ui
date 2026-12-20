@@ -6295,8 +6295,15 @@ fn collect_local_elems(
                     }
                 }
 
+                let is_input_checkbox = tag == "input"
+                    && matches!(
+                        props.get("type").or_else(|| props.get("\"type\"")),
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)))
+                            if s == "checkbox"
+                    );
+
                 // Special handling for input elements — View::input(placeholder).value(...).on_change(...)
-                if tag == "input" {
+                if tag == "input" && !is_input_checkbox {
                     let placeholder = props
                         .get("placeholder")
                         .and_then(|v| {
@@ -7534,7 +7541,7 @@ fn collect_local_elems(
                 // Special handling for checkbox — View::Checkbox { ... } direct construction
                 // View::checkbox() returns View<M> (enum), not a builder, so we can't chain
                 // .style() / .on_click() / .build(). Use direct struct literal instead.
-                if tag == "checkbox" {
+                if tag == "checkbox" || is_input_checkbox {
                     let is_checked = props
                         .get("checked")
                         .or_else(|| props.get("is_checked"))
@@ -7578,6 +7585,11 @@ fn collect_local_elems(
                                                 );
                                             }
                                         }
+                                    }
+                                }
+                                if let auto_ui_dialect::ir::Expr::Ident(base) = object.as_ref() {
+                                    if base.as_str() == "." || base.as_str() == "self" {
+                                        return format!("self.{}", field.as_str());
                                     }
                                 }
                                 let obj_str = match object.as_ref() {
@@ -7648,9 +7660,10 @@ fn collect_local_elems(
                     let on_toggle = events
                         .iter()
                         .find(|(e, _)| {
-                            e.as_str() == "onclick"
-                                || e.as_str() == "onClick"
-                                || e.as_str() == "on_click"
+                            matches!(
+                                e.as_str(),
+                                "onclick" | "onClick" | "on_click" | "onchange" | "onChange"
+                            )
                         })
                         .map(|(_, handler)| {
                             self.handler_to_rust_direct_msg(&handler.handler, &handler.params)
@@ -7757,13 +7770,21 @@ fn collect_local_elems(
                                 .collect();
                             format!("vec![{}]", elems.join(", "))
                         }
-                        _ => "Vec::new()".to_string(),
+                        _ => self.collect_select_options_expr(children),
                     };
                     let mut builder = format!("View::select({options_expr})");
                     if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(i))) =
                         props.get("selected")
                     {
                         builder = format!("{builder}.selected({i})");
+                    } else if let Some(AuraPropValue::Expr(expr)) = props.get("value") {
+                        let val_expr = match expr {
+                            auto_ui_dialect::ir::Expr::Str(s) => {
+                                format!("\"{}\"", Self::rust_str_lit_body(s))
+                            }
+                            _ => format!("format!(\"{{}}\", {})", self.ast_expr_to_rust(expr)),
+                        };
+                        builder = format!("{builder}.selected_value({val_expr})");
                     }
                     if let Some((_, handler)) = events
                         .iter()
@@ -7787,7 +7808,7 @@ fn collect_local_elems(
                         builder = format!("{builder}.on_choose({closure})");
                     }
                     for (key, value) in props_sorted.clone() {
-                        if key == "options" || key == "selected" {
+                        if matches!(key.as_str(), "options" | "selected" | "value") {
                             continue;
                         }
                         builder = self.add_prop_to_builder(&builder, tag, key, value);
@@ -8492,28 +8513,72 @@ fn collect_local_elems(
                     return format!("{}.build()", builder);
                 }
 
+                let div_text_child: Option<String> = if tag == "div" {
+                    props.get("text").and_then(|v| match v {
+                        AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) => {
+                            if s.contains("${") {
+                                Some(format!("View::text({})", self.interpolate_str(s)))
+                            } else {
+                                Some(format!("View::text(\"{}\")", Self::rust_str_lit_body(s)))
+                            }
+                        }
+                        AuraPropValue::Expr(expr) => Some(format!(
+                            "View::text(format!(\"{{}}\", {}))",
+                            self.ast_expr_to_rust(expr)
+                        )),
+                        _ => None,
+                    })
+                } else {
+                    None
+                };
+
+                let col_key_bindings: Vec<(String, String)> = if matches!(tag.as_str(), "col" | "div") {
+                    events_sorted
+                        .iter()
+                        .filter_map(|(ev, h)| {
+                            Self::normalize_col_keydown_key(ev).map(|norm| {
+                                let msg = self.handler_to_rust_direct_msg(&h.handler, &h.params);
+                                (norm, msg)
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let skip_col_keydown = |ev: &str| -> bool {
+                    matches!(tag.as_str(), "col" | "div")
+                        && Self::normalize_col_keydown_key(ev).is_some()
+                };
+
                 if children.is_empty() {
                     // Single element without children
                     let mut builder = builder_start;
 
-                    // Add props (skip "text" if already used as constructor arg)
+                    // Add props (skip "text" if already used as constructor arg or div text child)
                     for (key, value) in props_sorted.clone() {
-                        if text_prop_consumed && key == "text" {
+                        if (text_prop_consumed || div_text_child.is_some()) && key == "text" {
                             continue;
                         }
                         builder = self.add_prop_to_builder(&builder, tag, key, value);
                     }
+                    if let Some(ref tc) = div_text_child {
+                        builder = format!("{}.child({})", builder, tc);
+                    }
 
                     // Add events
                     for (event, handler) in events_sorted.clone() {
+                        if skip_col_keydown(event) {
+                            continue;
+                        }
                         builder = self.add_event_to_builder(&builder, tag, event, handler);
                     }
 
-                    self.wrap_button_double_click(
+                    let built = self.wrap_button_double_click(
                         format!("{}.build(){}", builder,
                             if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" }),
                         dbl_event,
-                    )
+                    );
+                    Self::wrap_col_focus_keys(built, &col_key_bindings)
                 } else if tag == "button" {
                     // Button with children. The View::Button model only has a
                     // `label` (no children field), so `.child()` calls are
@@ -8540,12 +8605,15 @@ fn collect_local_elems(
                     // Element with children
                     let mut builder = builder_start;
 
-                    // Add props (skip "text" if already used as constructor arg)
+                    // Add props (skip "text" if already used as constructor arg or div text child)
                     for (key, value) in props_sorted.clone() {
-                        if text_prop_consumed && key == "text" {
+                        if (text_prop_consumed || div_text_child.is_some()) && key == "text" {
                             continue;
                         }
                         builder = self.add_prop_to_builder(&builder, tag, key, value);
+                    }
+                    if let Some(ref tc) = div_text_child {
+                        builder = format!("{}.child({})", builder, tc);
                     }
 
                     // Add children — use .children() for for-loops (which produce Vec<View>),
@@ -8575,6 +8643,9 @@ fn collect_local_elems(
 
                     // Add events last
                     for (event, handler) in events_sorted.clone() {
+                        if skip_col_keydown(event) {
+                            continue;
+                        }
                         builder = self.add_event_to_builder(&builder, tag, event, handler);
                     }
 
@@ -8595,11 +8666,12 @@ fn collect_local_elems(
                         builder = format!("{}.on_click(|_| ())", builder);
                     }
 
-                    self.wrap_button_double_click(
+                    let built = self.wrap_button_double_click(
                         format!("{}.build(){}", builder,
                             if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" }),
                         dbl_event,
-                    )
+                    );
+                    Self::wrap_col_focus_keys(built, &col_key_bindings)
                 }
             }
 
@@ -12041,6 +12113,244 @@ fn collect_local_elems(
                      on_double_click: Some({direct}), on_click: None, on_context_menu: None, \
                      on_release: None, on_move: None, logical_extent: None, style: None }}"
                 )
+            }
+        }
+    }
+
+    /// PLAN-283: strictly normalize `onkeydown.<key>` events accepted on `col`/`div`.
+    /// Unknown keys or modifiers return `None` so they stay rejected by the PLAN-027 gate.
+    fn normalize_col_keydown_key(event: &str) -> Option<String> {
+        let rest = event.strip_prefix("onkeydown.")?;
+        let mut has_ctrl = false;
+        let mut has_alt = false;
+        let mut has_shift = false;
+        let mut base: Option<&'static str> = None;
+        for raw in rest.split('.') {
+            let seg = raw.to_ascii_lowercase();
+            match seg.as_str() {
+                "prevent" | "stop" | "exact" | "capture" | "self" | "once" => {}
+                "ctrl" | "control" => has_ctrl = true,
+                "alt" => has_alt = true,
+                "shift" => has_shift = true,
+                "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
+                | "enter" | "space" | "escape" | "tab" | "delete" | "backspace" => {
+                    if base.is_some() {
+                        return None;
+                    }
+                    base = Some(match seg.as_str() {
+                        "up" => "up",
+                        "down" => "down",
+                        "left" => "left",
+                        "right" => "right",
+                        "home" => "home",
+                        "end" => "end",
+                        "pageup" => "pageup",
+                        "pagedown" => "pagedown",
+                        "enter" => "enter",
+                        "space" => "space",
+                        "escape" => "escape",
+                        "tab" => "tab",
+                        "delete" => "delete",
+                        "backspace" => "backspace",
+                        _ => unreachable!(),
+                    });
+                }
+                _ => return None,
+            }
+        }
+        let key = base?;
+        let mut out = String::new();
+        if has_ctrl {
+            out.push_str("ctrl.");
+        }
+        if has_alt {
+            out.push_str("alt.");
+        }
+        if has_shift {
+            out.push_str("shift.");
+        }
+        out.push_str(key);
+        Some(out)
+    }
+
+    fn wrap_col_focus_keys(built: String, bindings: &[(String, String)]) -> String {
+        if bindings.is_empty() {
+            return built;
+        }
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for (k, m) in bindings {
+            for b in k.bytes().chain(std::iter::once(b':')).chain(m.bytes()).chain(std::iter::once(b';')) {
+                hash ^= b as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+        let pairs: Vec<String> = bindings
+            .iter()
+            .map(|(k, m)| format!("(\"{k}\".to_string(), {m})"))
+            .collect();
+        format!(
+            "View::FocusTarget {{ id: \"col_keys_{hash:016x}\".to_string(), activation: None, \
+             keys: vec![{}], on_focus: None, on_blur: None, child: Box::new({built}) }}",
+            pairs.join(", ")
+        )
+    }
+
+    /// PLAN-283: collect `<option>` values from children of `<select>` when no
+    /// static `options: [...]` prop is present.
+    fn collect_select_options_expr(&mut self, children: &[AuraNode]) -> String {
+        fn is_dynamic(nodes: &[AuraNode]) -> bool {
+            nodes.iter().any(|n| match n {
+                AuraNode::ForLoop { .. } | AuraNode::Conditional { .. } => true,
+                AuraNode::Element {
+                    tag,
+                    props,
+                    children,
+                    ..
+                } => {
+                    if tag == "option" {
+                        let expr = props.get("value").or_else(|| props.get("text"));
+                        !matches!(
+                            expr,
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(_)))
+                        )
+                    } else {
+                        is_dynamic(children)
+                    }
+                }
+                _ => false,
+            })
+        }
+        if !is_dynamic(children) {
+            let mut static_vals: Vec<String> = Vec::new();
+            for n in children {
+                if let AuraNode::Element { tag, props, .. } = n {
+                    if tag == "option" {
+                        if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
+                            props.get("value").or_else(|| props.get("text"))
+                        {
+                            static_vals
+                                .push(format!("\"{}\".to_string()", Self::rust_str_lit_body(s)));
+                        }
+                    }
+                }
+            }
+            return if static_vals.is_empty() {
+                "Vec::new()".to_string()
+            } else {
+                format!("vec![{}]", static_vals.join(", "))
+            };
+        }
+        let mut stmts = String::new();
+        self.emit_select_option_pushes(children, &mut stmts);
+        format!("{{ let mut __opts: Vec<String> = Vec::new(); {stmts}__opts }}")
+    }
+
+    fn emit_select_option_pushes(&mut self, nodes: &[AuraNode], out: &mut String) {
+        for node in nodes {
+            match node {
+                AuraNode::Element {
+                    tag,
+                    props,
+                    children,
+                    ..
+                } => {
+                    if tag == "option" {
+                        let val_expr = match props.get("value").or_else(|| props.get("text")) {
+                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
+                                format!("\"{}\".to_string()", Self::rust_str_lit_body(s))
+                            }
+                            Some(AuraPropValue::Expr(expr)) => {
+                                format!("format!(\"{{}}\", {})", self.ast_expr_to_rust(expr))
+                            }
+                            _ => "String::new()".to_string(),
+                        };
+                        out.push_str(&format!("__opts.push({val_expr}); "));
+                    } else {
+                        self.emit_select_option_pushes(children, out);
+                    }
+                }
+                AuraNode::Conditional {
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let cond = self.convert_condition(condition);
+                    out.push_str(&format!("if {cond} {{ "));
+                    self.emit_select_option_pushes(then_body, out);
+                    out.push_str("} ");
+                    if let Some(eb) = else_body {
+                        out.push_str("else { ");
+                        self.emit_select_option_pushes(eb, out);
+                        out.push_str("} ");
+                    }
+                }
+                AuraNode::ForLoop {
+                    var,
+                    index,
+                    iterable,
+                    body,
+                    ..
+                } => {
+                    let var = sanitize_rust_ident(var);
+                    let index = index.as_ref().map(|i| sanitize_rust_ident(i));
+                    let iter_name = iterable.trim_start_matches('.');
+                    let iter_last_name = iter_name.rsplit('.').next().unwrap_or(iter_name);
+                    let iter_on_value_loop_var_field = matches!(
+                        iter_name.split_once('.'),
+                        Some((base, field))
+                            if !field.contains('.')
+                                && !field.is_empty()
+                                && self.value_loop_vars.contains(base)
+                    );
+                    let iter_expr = if iter_on_value_loop_var_field {
+                        let (base, field) = iter_name.split_once('.').unwrap();
+                        format!("{base}[\"{field}\"].as_array().cloned().unwrap_or_default()")
+                    } else if iterable.starts_with('.') {
+                        self.resolve_dotted_path(iter_name)
+                    } else {
+                        iterable.clone()
+                    };
+                    let store_field_ty =
+                        if iter_name.starts_with("store.") || iter_name.starts_with(".store.") {
+                            self.store_field_rust_type(iter_last_name)
+                        } else {
+                            None
+                        };
+                    let store_typed_iter = store_field_ty.map_or(false, |t| {
+                        t != "Vec<serde_json::Value>" && t != "serde_json::Value"
+                    });
+                    let local_iter_ty = self
+                        .state_types
+                        .get(iter_name)
+                        .or_else(|| self.prop_types.get(iter_name))
+                        .or_else(|| self.state_types.get(iter_last_name))
+                        .or_else(|| self.prop_types.get(iter_last_name));
+                    let is_value_iter =
+                        local_iter_ty.is_some_and(|ty| ty.contains("serde_json::Value"))
+                            || (iter_name.contains('.')
+                                && local_iter_ty.is_none()
+                                && !store_typed_iter)
+                            || iter_on_value_loop_var_field;
+                    self.push_loop_vars(&var, index.as_deref());
+                    self.loop_var_collections
+                        .insert(var.clone(), iter_last_name.to_string());
+                    if is_value_iter {
+                        self.value_loop_vars.insert(var.clone());
+                    }
+                    let pat = match &index {
+                        Some(idx) => format!("({idx}, {var})"),
+                        None => var.clone(),
+                    };
+                    let enum_call = if index.is_some() { ".enumerate()" } else { "" };
+                    out.push_str(&format!("for {pat} in ({iter_expr}).iter(){enum_call} {{ "));
+                    self.emit_select_option_pushes(body, out);
+                    out.push_str("} ");
+                    self.pop_loop_vars(&var, index.as_deref());
+                    self.value_loop_vars.remove(&var);
+                    self.loop_var_collections.remove(&var);
+                }
+                _ => {}
             }
         }
     }

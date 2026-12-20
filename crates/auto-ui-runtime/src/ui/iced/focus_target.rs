@@ -174,12 +174,33 @@ fn scoped_key_name(key: &iced::keyboard::Key) -> Option<&str> {
         Key::Named(Named::ArrowDown) => Some("down"),
         Key::Named(Named::Home) => Some("home"),
         Key::Named(Named::End) => Some("end"),
+        Key::Named(Named::PageUp) => Some("pageup"),
+        Key::Named(Named::PageDown) => Some("pagedown"),
         Key::Named(Named::Enter) => Some("enter"),
         Key::Named(Named::Space) => Some("space"),
         Key::Named(Named::Escape) => Some("escape"),
         Key::Character(text) if text.as_str() == " " => Some("space"),
         _ => None,
     }
+}
+
+pub fn scoped_key_binding_name(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<String> {
+    let base = scoped_key_name(key)?;
+    let mut name = String::new();
+    if modifiers.control() {
+        name.push_str("ctrl.");
+    }
+    if modifiers.alt() {
+        name.push_str("alt.");
+    }
+    if modifiers.shift() {
+        name.push_str("shift.");
+    }
+    name.push_str(base);
+    Some(name)
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for FocusTarget<'_, Message>
@@ -257,7 +278,7 @@ where
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State<Message>>();
-        if self.activation.is_some() && matches!(
+        if (self.activation.is_some() || !self.key_bindings.is_empty()) && matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
         ) {
@@ -277,21 +298,6 @@ where
             if let Some(message) = message {
                 shell.publish(message.clone());
             }
-        }
-        let scoped_message = match event {
-            Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
-                if state.focused && modifiers.is_empty() =>
-            {
-                scoped_key_name(key).and_then(|name| {
-                    self.key_bindings.iter().find(|(key, _)| key == name)
-                })
-            }
-            _ => None,
-        };
-        if let Some((_, message)) = scoped_message {
-            shell.publish(message.clone());
-            shell.capture_event();
-            return;
         }
         if state.focused
             && matches!(event, Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. })
@@ -313,6 +319,24 @@ where
             shell,
             viewport,
         );
+        if shell.is_event_captured() {
+            return;
+        }
+        let state = tree.state.downcast_ref::<State<Message>>();
+        let scoped_message = match event {
+            Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
+                if state.focused =>
+            {
+                scoped_key_binding_name(key, *modifiers).and_then(|name| {
+                    self.key_bindings.iter().find(|(key, _)| key == &name)
+                })
+            }
+            _ => None,
+        };
+        if let Some((_, message)) = scoped_message {
+            shell.publish(message.clone());
+            shell.capture_event();
+        }
     }
 
     fn mouse_interaction(
@@ -734,5 +758,22 @@ mod unfocus_tests {
         let mut current = guarded_unfocus::<()>(generation, 3);
         visit(&mut current, &mut page);
         assert!(!page.0, "the current modal without focusable controls clears focus");
+    }
+
+    #[test]
+    fn scoped_key_binding_name_tracks_navigation_keys_and_modifiers() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let empty = Modifiers::empty();
+        let shift = Modifiers::SHIFT;
+        let ctrl = Modifiers::CTRL;
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::ArrowUp), empty).as_deref(), Some("up"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::ArrowUp), shift).as_deref(), Some("shift.up"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::ArrowDown), empty).as_deref(), Some("down"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::ArrowDown), shift).as_deref(), Some("shift.down"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::Home), empty).as_deref(), Some("home"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::End), empty).as_deref(), Some("end"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::PageUp), empty).as_deref(), Some("pageup"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::PageDown), empty).as_deref(), Some("pagedown"));
+        assert_eq!(scoped_key_binding_name(&Key::Named(Named::ArrowUp), ctrl).as_deref(), Some("ctrl.up"));
     }
 }
