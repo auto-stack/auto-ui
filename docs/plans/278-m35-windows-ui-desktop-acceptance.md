@@ -143,7 +143,7 @@ T-05 按批核产品与公共 CLI，T-06 核桌面控制和回收，T-07 复核�
 ## 8. 执行步骤
 
 - [x] T-01 · work · 核来源与早验请求、W4 版本和 UI 依赖。先核既有回执与缺项，预约桌面及 DPI 环境。V-01，AC-01。已向 W4 提报 W3a-278-r01，实机时段待落实，见 §9。
-- [ ] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。r02 已重建 A/B/A 并实跑 5+1 无头用例，修复 F02 锁；原生工具构建与变异反控未做。
+- [x] T-02 · work · 接 T-01，按 UI-275 重建三轮，核原生工具和无头用例。V-01、02，AC-01。r02 重建 A/B/A，`--locked` 实跑 5+1 无头用例通过，修复 F02 锁 `0662677bd`，auto-ui-tool 构建成功，两项变异被拒。真窗部分归 T-03。
 - [ ] T-03 · work · 接 T-02，在独占窗口依次实跑 A/B/A，核按键、主题、DPI 和焦点。V-02、03，AC-01、02。
 - [ ] T-04 · work · 接 T-03，核双实例和受影响宿主恢复，记录首次异常和重开。V-04，AC-02。
 - [ ] T-05 · work · 接 T-01，可与 T-02 的准备并行。独立复算 OS-101 与实际登记，核入口、版本、样本及差异。V-05，AC-03。同步核本案集中验收交接项。
@@ -243,7 +243,16 @@ plan275 输出：A `0 -> 1 -> 2 -> 1 -> 0`，重开 0；B `0 -> 2 -> 3 -> 2 -> 0
 
 **T-05 复核**　auto-os main 为 `bfd70549749c081d2652848f3d2bb724448721a7`。`apps.manifest`、`.gitmodules`、`apps/` 与 `scripts/verify-app-links.py` 自 `5b82222d` 无差异。`python -B scripts/verify-app-links.py --root "$PWD" --metadata-only` 仍在第 25 行拒绝 auto-get 的 SSH 地址，rc 1，0.297s。[OS102-APP-LINKS](../../../auto-os/docs/plans/DEBTS.md#os102-app-links) 仍 open，W3a-278-F01 未闭。OS-100 交 W3a 的 `OS100.W3a` 是 Windows 复核原生 p064/p075 引擎、旧包、工具、菜单/CLI 与隔离环境，不走 Nix 和 `--launch-installed`。
 
-**下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占时段执行 T-03、04、06。T-07 前补改错内联路径与事件重复的变异反控。
+**V-02 原生工具与变异反控**　UI `05bfe449c53a74b9fe5a392b35bc7a514eac4e33`（较 `0662677bd` 只多文档），Lang `17dfb1871`。原件 `r02/tools-and-mutation/`。等 W2 的测试于 22:08:20 结束后开跑。
+
+- `cargo build --locked --offline -p auto-ui-tools --bin auto-ui-tool` rc 0，dev 档 62.197s，保留 299 条 lib 警告。`target/debug/auto-ui-tool.exe` 518080 字节，SHA-256 `5d5fdced929b39eb6a249eaea3673a43156fb25c20d200d4916382f928de2ceb`。与 W4 早验的 `744d31d1…` 不同，基面不同，不混用。
+- 变异一，改错内联路径：把变体改成只动 `.count -= 1`，B 等同 A。用例在 `:143` 失败，`B accepted the stale A expectation`，左右均为 `Counter: 1`。rc 101，整条 7.834s，体内 0.56s。
+- 变异二，同一动作分发两次：点击 `+` 后再分发一次。用例在 `:88` 失败，A 得 `2`、期望 `1`。rc 101，整条 4.425s，体内 0.27s。
+- 两次变异均只临时改 `plan275_component_iteration.rs`，跑完 `git checkout` 还原，专树干净。还原后对照 1 通过，整条 4.954s，体内 0.87s，输出与上表一致。
+
+T-02 关闭。W4 早验回交记录桌面当时锁屏、取不到前台，真窗仍待时段。
+
+**下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占且解锁的桌面时段执行 T-03、04、06。
 
 ### W4 待交清单 · 2026-12-20
 
