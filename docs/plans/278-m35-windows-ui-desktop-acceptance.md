@@ -330,6 +330,7 @@ W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
 - **`W3a-278-F04` · 关闭**：`cargo metadata --locked --offline` rc 0 后，在 auto-os `2fc0c894ca` 运行 `cargo build --locked --offline -p os-desktop`，rc 0，25.66s，dev profile，5 条 warning。`target/debug/ui-desktop.exe` 73190912 字节，SHA-256 `b43345f736a6e2a2a56beb7c71b8591e1144bb5487b70ea39353fd2827e864bb`；`build.log` SHA-256 `49515e2880b83af06c73c095efcea949e855a77a9db9fe4a4f891bce8dcd565a`。被覆盖的旧产物是 r02 本案自己的诊断构建（`2f22087d…`，2026-12-20 22:19），已先备份为 `ui-desktop.exe.before.bak`。这只是构建核对，不计 T-06 签收。
 - **`W3a-278-F05` · auto-web 主线锁同样未跟随语言默认前端**：auto-web `10db13179a` 的 `ace-core` 仍不列 `ace-frontend-autoparser`，`cargo metadata --locked --offline` rc 101。auto-web 是 UI 与 OS 的依赖 pin，不在本次授权范围，未改动，待授权或上游更新。
 - **`DEBT-022` 登记**：r03 `B09-W` 的 `plan116_av_package_media` 整组 3/6 失败此前只写在 §9，未进本仓台账。现已登记到[债务台账](debts.md)的 `DEBT-022`，责任方为本仓 runtime 的用例隔离。`B08-W` 的 DLL 崩溃仍交 auto-term，本轮未跟进。
+- **T-05 复核不变**：auto-os `2fc0c894ca` 上 `python -B scripts/verify-app-links.py --root "$PWD" --metadata-only` 仍 rc 1（0.582s），第 25 行拒绝 `apps/auto-get` 的 `git@github.com:auto-stack/auto-get.git`。`OS102-APP-LINKS` 未闭，T-05 保持未勾。
 
 | 测试模块 / 实际范围 | 结果与执行/排除数 | 准备构建 | 发现 | 测试 | 清理 | 总墙钟 |
 |---|---|---|---|---|---|---|
