@@ -13955,6 +13955,8 @@ fn collect_local_elems(
                                         | auto_ui_dialect::ir::Type::I64
                                 ) && !value.contains(".as_i64()")
                                     && !value.contains("__at_num(")
+                                    && !value.ends_with(" as i32)")
+                                    && !value.ends_with(" as i64)")
                                 {
                                     if value.contains(".as_str().unwrap_or_default().to_string()") {
                                         return format!(
@@ -17687,6 +17689,8 @@ fn collect_local_elems(
                     && left_str.contains("__at_idx(")
                     && !left_str.contains("__at_num(")
                     && !left_str.contains("__at_str(")
+                    && !left_str.ends_with(" as i32)")
+                    && !left_str.ends_with(" as i64)")
                 {
                     format!("__at_num(&({}))", left_str)
                 } else {
@@ -17696,6 +17700,8 @@ fn collect_local_elems(
                     && right_str.contains("__at_idx(")
                     && !right_str.contains("__at_num(")
                     && !right_str.contains("__at_str(")
+                    && !right_str.ends_with(" as i32)")
+                    && !right_str.ends_with(" as i64)")
                 {
                     format!("__at_num(&({}))", right_str)
                 } else {
@@ -24097,8 +24103,34 @@ widget Demo {
         );
         assert!(
             !code.contains("__at_num(&(c)"),
-            "显式 int 用点不得包裹:
-{code}"
+            "显式 int 用点不得包裹:\n{code}"
+        );
+    }
+
+    #[test]
+    fn typed_int_list_index_arith_does_not_wrap_in_at_num() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    model {
+        var tabH int = 24
+        var ns List<int> = []
+        var ch int = 0
+    }
+    msg { Tick }
+    view { col { text "t" } }
+    on {
+        .Tick -> {
+            let h = .ns[2] - .tabH
+            .ch = h + .ns[1]
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            !code.contains("__at_num(&((__at_idx("),
+            "already-cast i32/i64 __at_idx must not be wrapped in __at_num:\n{code}"
         );
     }
 
