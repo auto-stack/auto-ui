@@ -272,6 +272,10 @@ T-02 关闭。W4 早验回交记录桌面当时锁屏、取不到前台，真窗
 与三笔修复直接对应的用例均通过：`queued_writes_recover_from_persisted_intent_without_replay`、`queued_writes_fail_closed_if_identity_changes_after_submit`、`failed_journal_write_never_replays_a_committed_change`、`nix_interrupted_update_requires_more_than_an_installed_package`、`nix_queue_is_bound_to_the_original_empty_profile`。`nix_adapter` 用替身 argv，不证明真实 Nix。F03 未闭前不签 install 三键。
 **W3a-278-F04 · auto-os 主线锁同样未跟随语言默认前端**　22:16 机器空闲后，在 auto-os `bfd7054` 主检出运行 `cargo metadata --locked --offline`，rc 101，0.388s。解锁差异 16 行，与 F03 相同的 `ace-frontend-autoparser`、`ace-source-ast`，此时 UI 为 `2a7575f93`、Lang `d5bb6758f`。补丁存 `r02/os-host/lock-drift.patch`，锁已还原为 `ddd550a6…`，未改 auto-os。桌面的 `ui-desktop`（`host/desktop`）因此在当前主线上无法按 `--locked` 构建，T-03、T-06 的真窗与产品实测除桌面时段外还受此阻塞，需 auto-os 更新锁。
 
+**桌面宿主无头诊断构建，不计签收**　22:18:18 机器空闲后，在 auto-os `bfd7054` 主检出临时应用 F04 的 16 行锁补丁，`cargo build --locked --offline -p os-desktop` rc 0，dev 档 67.350s。`target/debug/ui-desktop.exe` 86816 字节，SHA-256 `2f22087dc5786983c0199cf4fe0dbfc03344dedb70d8005600efbd4841bd1065`。跑完锁已还原为 `ddd550a6…`。首次误用包名 `ui-desktop`（实为可执行名），rc 101，0.452s，未构建。
+
+**副作用披露**　该构建覆盖了 auto-os 主检出 `target/debug/ui-desktop.exe`。此前文件生成于 17:22:09，SHA-256 `337f90d5fdc42fc2ddf4…`，属他人在同仓的构建产物，原二进制未备份。任何依赖该旧产物的在途取证需重新取摘要。
+
 **占用补充**　22:10 的 F03 解锁探测与 W2 1400 的 `ace-abi` conformance（22:10:49 起）重叠，`cargo tree` 只读元数据，未编译。
 
 **下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占且解锁的桌面时段执行 T-03、04、06。
