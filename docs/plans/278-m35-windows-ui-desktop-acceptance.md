@@ -340,6 +340,22 @@ W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
 
 本轮无新用例。桌面时段获批后按 T-03→T-04→T-06 执行，并一并判定 W4 对照留下的两项观察（部分轮次鼠标点击未被接收、首轮 `WM_CLOSE` 未生效）。
 
+### 2026-12-21 · work · r05 · auto-web 锁落主线，关闭 `W3a-278-F05`（07:31～07:34）
+
+用户 2026-12-21 追加授权一项：在 auto-web 主线提交一次仅 `Cargo.lock` 的更新。桌面独占时段仍未授权，本轮无桌面操作。基线：主检出 `auto-ui@1f0d41eeea`、auto-lang `c58c34ae07`、auto-web `10db13179a`→`41f490cdd0`。材料区 `D:/autostack/plan-artifacts/plan-278/auto-ui/r04/web-host/`（r04 段的延续，新子目录）。
+
+- **占用**：开工时机器上有 6 个 cargo、rustc 进程，均为他人（`.wt/fix-m35-blockers/auto-os` 的 `-p os-desktop` 构建与一个 `cargo test --locked --offline --lib`），未触碰。本轮只跑 `cargo metadata`，不编译、不占 target 目录锁，未新增构建负载。
+- **auto-web 提交 `41f490cdd0`**：`cargo metadata --format-version 1 --offline` 对当前 auto-lang 重新解析，`--locked` 由 rc 101 转 rc 0。16 行新增、0 删除，与 auto-os、auto-man 的同一形状：新增 `ace-frontend-autoparser`、`ace-source-ast` 两个 path 包（各一条 `[[package]]`、`name`、`version`），另有 5 条依赖行：`ace-core` 增 `ace-frontend-autoparser`、`ace-syntax-grammar`、`ace-syntax-runtime`、`rustix`，`ace-frontend-autoparser` 增 `ace-source-ast`，另 3 行为列表收尾。提交在 `master`，只含 `Cargo.lock`，未推送；他人未提交的 `README.md` 未触碰。锁 SHA-256 `3d7dcd88…`→`60ecc7e0852c1e8f0fd8ae4c85bee73bca800a6b72d52c441a53e968cd55bd75`。
+- **`W3a-278-F05` · 关闭**：提交后 `cargo metadata --locked --offline` rc 0。本案三个下游仓（auto-os、auto-man、auto-web）的锁现在都与 auto-lang `c58c34ae07` 一致。未构建 auto-web，不计任何 T 项签收。
+
+| 测试模块 / 实际范围 | 结果与执行/排除数 | 准备构建 | 发现 | 测试 | 清理 | 总墙钟 |
+|---|---|---|---|---|---|---|
+| auto-web `cargo metadata --locked --offline`（重解析前） | rc 101（预期失败） | 无 | 未单计 | 无 | 无 | 未计时 |
+| auto-web `cargo metadata --format-version 1 --offline` | rc 0 | 无 | 未单计 | 无 | 无 | 未计时 |
+| auto-web `cargo metadata --locked --offline`（提交后） | rc 0 | 无 | 未单计 | 无 | 无 | 未计时 |
+
+F01～F05 至此全部关闭。仍开放：T-03、T-04、T-06（含 W4 两项观察的判定）、T-07、T-08、T-09 待桌面时段；T-05 待 auto-os `OS102-APP-LINKS`；`B09-W` 待 `DEBT-022`；`B08-W` 待 auto-term。
+
 ## 10. 待澄清事项
 
 Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。
