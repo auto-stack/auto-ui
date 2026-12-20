@@ -2915,6 +2915,7 @@ fn collect_local_elems(
                 // `c.id == id` 的 id 为 str 载荷，反对侧 Value 访问器误选
                 // as_i64 → E0277 i32 vs String 株）。先于体生成落格。
                 let mut arm_names: Vec<String> = Vec::new();
+                let mut saved_declared_locals: Vec<(String, Option<String>)> = Vec::new();
                 if let Some(vi) = variant_info {
                     if !vi.payload.is_empty() {
                         arm_names = self.extract_payload_names(pattern, vi);
@@ -2931,18 +2932,18 @@ fn collect_local_elems(
                                 _ => None,
                             };
                             if let Some(k) = kind {
-                                self.declared_locals.insert(n.clone(), k.to_string());
+                                let prev = self.declared_locals.insert(n.clone(), k.to_string());
+                                saved_declared_locals.push((n.clone(), prev));
                             }
                         }
                     }
                 }
-                let body = self.generate_handler_body(payload);
                 let has_payload = variant_info.map_or(false, |v| !v.payload.is_empty());
                 // PLAN-055 T-01：臂体发射前登记本臂 payload 绑定的已知
-                // Rust 型（数值/bool——枚举按声明型发射具体绑定）。同
+                // Rust 型（数值/bool/str——枚举按声明型发射具体绑定）。同
                 // widget 他臂的无型 Value 局部（如 clock `.Tick` 的
-                // `var secs`）不得借同名遮蔽本臂绑定（E0308 实证）；
-                // 臂毕移除，臂间互不渗透。
+                // `var secs` 或 launcher `.RebuildCats` 的 `var c`）不得借
+                // 同名遮蔽本臂绑定（E0308 实证）；臂毕移除，臂间互不渗透。
                 {
                     let binding_names = self.extract_payload_names(pattern, variant_info.unwrap());
                     let payload_tys = &variant_info.unwrap().payload;
@@ -2958,6 +2959,9 @@ fn collect_local_elems(
                                 | auto_ui_dialect::ir::Type::Float
                                 | auto_ui_dialect::ir::Type::Double
                                 | auto_ui_dialect::ir::Type::Bool
+                                | auto_ui_dialect::ir::Type::StrFixed(_)
+                                | auto_ui_dialect::ir::Type::StrOwned
+                                | auto_ui_dialect::ir::Type::StrSlice
                         ) {
                             typed.insert(name.clone());
                         }
@@ -2965,6 +2969,13 @@ fn collect_local_elems(
                 }
                 let body = self.generate_handler_body(payload);
                 self.rust_typed_bindings.borrow_mut().clear();
+                for (n, prev) in saved_declared_locals.into_iter().rev() {
+                    if let Some(v) = prev {
+                        self.declared_locals.insert(n, v);
+                    } else {
+                        self.declared_locals.remove(&n);
+                    }
+                }
                 // Tick handler: guard with running check if "running" field exists
                 let is_tick_guarded =
                     variant_name == "Tick" && self.state_types.contains_key("running");
@@ -3569,8 +3580,43 @@ fn collect_local_elems(
     /// These locals likely hold `serde_json::Value` results and need index access
     /// for field reads (e.g., `note.id` → `note["id"]`).
     fn scan_handler_locals(&mut self, widget: &AuraWidget) {
-        for (_pattern, payload) in &widget.handlers {
+        for (pattern, payload) in &widget.handlers {
+            let variant_name = self.extract_variant_name(pattern);
+            let variant_info = self
+                .message_variants
+                .iter()
+                .find(|v| v.name == variant_name);
+            let mut saved_declared_locals: Vec<(String, Option<String>)> = Vec::new();
+            if let Some(vi) = variant_info {
+                if !vi.payload.is_empty() {
+                    let arm_names = self.extract_payload_names(pattern, vi);
+                    for (n, ty) in arm_names.iter().zip(vi.payload.iter()) {
+                        let kind = match ty {
+                            auto_ui_dialect::ir::Type::StrFixed(_)
+                            | auto_ui_dialect::ir::Type::StrOwned
+                            | auto_ui_dialect::ir::Type::StrSlice => Some("str"),
+                            auto_ui_dialect::ir::Type::Int
+                            | auto_ui_dialect::ir::Type::I64
+                            | auto_ui_dialect::ir::Type::Uint
+                            | auto_ui_dialect::ir::Type::U64 => Some("int"),
+                            auto_ui_dialect::ir::Type::Bool => Some("bool"),
+                            _ => None,
+                        };
+                        if let Some(k) = kind {
+                            let prev = self.declared_locals.insert(n.clone(), k.to_string());
+                            saved_declared_locals.push((n.clone(), prev));
+                        }
+                    }
+                }
+            }
             self.scan_payload_locals(payload);
+            for (n, prev) in saved_declared_locals.into_iter().rev() {
+                if let Some(v) = prev {
+                    self.declared_locals.insert(n, v);
+                } else {
+                    self.declared_locals.remove(&n);
+                }
+            }
         }
         for lc in &widget.lifecycle {
             self.scan_payload_locals(&lc.payload);
@@ -4250,6 +4296,15 @@ fn collect_local_elems(
                                 };
                                 if let Some(coll) = coll_stripped {
                                     if self
+                                        .declared_locals
+                                        .get(coll)
+                                        .map(String::as_str)
+                                        == Some("str_list")
+                                    {
+                                        self.value_locals.remove(name);
+                                        self.declared_locals
+                                            .insert(name.to_string(), "str".to_string());
+                                    } else if self
                                         .state_types
                                         .get(coll)
                                         // PLAN-039 T-13（E-D5-A）：收窄为
@@ -11357,9 +11412,9 @@ fn collect_local_elems(
                     if j >= bytes.len() {
                         break;
                     }
-                    let two = &out[j..(j + 2).min(out.len())];
-                    if two == "&&"
-                        || two == "||"
+                    let two = bytes.get(j..j + 2);
+                    if two == Some(b"&&")
+                        || two == Some(b"||")
                         || bytes[j] == b'{'
                         || bytes[j] == b'}'
                         || bytes[j] == b','
@@ -13599,7 +13654,9 @@ fn collect_local_elems(
         }
         if method == "to_int" && call.args.args.is_empty() {
             if let auto_ui_dialect::ir::Expr::Ident(name) = obj {
-                if self.rust_typed_bindings.borrow().contains(name.as_str()) {
+                if self.rust_typed_bindings.borrow().contains(name.as_str())
+                    && self.declared_locals.get(name.as_str()).map(String::as_str) != Some("str")
+                {
                     return Some(format!("({} as i32)", self.ast_expr_to_rust(obj)));
                 }
             }
@@ -15385,11 +15442,31 @@ fn collect_local_elems(
                         if !self.expr_is_value_typed(collection)
                             && matches!(collection.as_ref(), Expr::Ident(_) | Expr::Dot(..))
                         {
-                            let collection = self.ast_expr_to_rust(collection);
+                            let collection_is_value_vec = self
+                                .resolve_expr_name(collection)
+                                .map(|name| {
+                                    self.array_locals.contains(&name)
+                                        || self
+                                            .state_types
+                                            .get(&name)
+                                            .map(|t| t == "Vec<serde_json::Value>")
+                                            .unwrap_or(false)
+                                })
+                                .unwrap_or(false);
+                            let collection_rs = self.ast_expr_to_rust(collection);
                             let index = self.ast_expr_to_rust(index);
-                            let value = self.ast_expr_to_rust(right);
+                            let mut value = self.ast_expr_to_rust(right);
+                            if collection_is_value_vec
+                                && !self.expr_is_value_typed(right)
+                                && !value.contains("serde_json::json!")
+                            {
+                                value = format!(
+                                    "serde_json::json!({})",
+                                    self.ast_expr_to_rust_no_to_string(right)
+                                );
+                            }
                             return format!(
-                                "{{ let __index = usize::try_from(({index}) as i64).ok(); let __value = {value}; if let Some(__target) = __index.and_then(|index| ({collection}).get_mut(index)) {{ *__target = __value; }} }}"
+                                "{{ let __index = usize::try_from(({index}) as i64).ok(); let __value = {value}; if let Some(__target) = __index.and_then(|index| ({collection_rs}).get_mut(index)) {{ *__target = __value; }} }}"
                             );
                         }
                     }
@@ -22351,6 +22428,113 @@ widget Demo {
             code.contains(".waste_card[\"svg_src\"].as_str()"),
             "str 子字段保持 as_str:
 {code}"
+        );
+    }
+
+    #[test]
+    fn normalize_condition_compares_handles_multibyte_utf8_near_eq() {
+        let gen = RustGenerator::new();
+        for cond in [
+            "self.query == \"æ\"",
+            "\"搜索\" != self.label",
+            "self.a == \"搜索\" && self.b != \"æ\"",
+        ] {
+            let out = gen.normalize_condition_compares(cond);
+            assert!(!out.is_empty(), "empty output for {cond}");
+        }
+    }
+
+    #[test]
+    fn launcher_codegen_fixes_json_index_asn_string_binding_and_nested_split() {
+        let src = r#"
+widget LauncherMini {
+    model {
+        var cat str = "all"
+        var cats = ["all", "tools"]
+        var count int = 0
+        var first str = ""
+        var out str = ""
+    }
+    msg {
+        PickCat(str),
+        RebuildCats,
+        MarkUsed(int),
+        HostSnapshot(str)
+    }
+    on {
+        .PickCat(c) -> {
+            .cat = c
+        }
+        .RebuildCats -> {
+            var c = .cats[0]
+            .out = c
+        }
+        .MarkUsed(best) -> {
+            var used = []
+            used.push(0)
+            used[best] = 1
+        }
+        .HostSnapshot(payload) -> {
+            let lines = payload.split("\n")
+            var li = 0
+            while li < lines.len() {
+                let line = lines[li]
+                let parts = line.split("\t")
+                if parts.len() == 4 {
+                    .first = parts[0]
+                }
+                li = li + 1
+            }
+            .count = lines.len()
+        }
+    }
+    view {
+        col {
+            for c in .cats {
+                button c { onclick: .PickCat(c) }
+            }
+        }
+    }
+}
+"#;
+        let ast = crate::parse_ui(src).expect("parse LauncherMini");
+        let mut gen = RustGenerator::new();
+        let mut code = String::new();
+        for stmt in ast.domain_stmts() {
+            if let auto_ui_dialect::UiStmt::WidgetDecl(decl) = stmt {
+                let widget = crate::aura::extract::extract_widget_from_decl(decl)
+                    .unwrap_or_else(|e| panic!("extract: {e:?}"));
+                code = gen.generate(&widget).expect("generate");
+            }
+        }
+        assert!(
+            code.contains("self.cat = c.clone();"),
+            "PickCat(c) should not wrap String payload in __at_str:\n{code}"
+        );
+        assert!(
+            !code.contains("self.cat = __at_str(&(c))"),
+            "PickCat(c) must not emit __at_str(&(c)):\n{code}"
+        );
+        assert!(
+            code.contains("let __value = serde_json::json!(1);"),
+            "used[best] = 1 on Vec<Value> must wrap RHS in serde_json::json!(1):\n{code}"
+        );
+        assert!(
+            code.contains("::a2r_std::str::str_split(&(payload)")
+                && code.contains("::a2r_std::str::str_split(&(line)"),
+            "HostSnapshot nested split must lower via a2r_std::str::str_split:\n{code}"
+        );
+        assert!(
+            !code.contains("__at_len(&(lines))") && !code.contains("__at_len(&(parts))"),
+            "HostSnapshot split lists must not use __at_len:\n{code}"
+        );
+        assert!(
+            code.contains("(lines).len()") && code.contains("(parts).len()"),
+            "HostSnapshot split lists must use native .len():\n{code}"
+        );
+        assert!(
+            !code.contains("line.split(\"\\t\".to_string())"),
+            "HostSnapshot line.split must not emit raw str::split(String):\n{code}"
         );
     }
 }

@@ -484,7 +484,7 @@ fn parse_element_head(cx: &mut dyn DomainParseContext) -> AutoResult<ViewNode> {
     // Plan 407: also accept ident followed by LParen so that `text t('nav.chat')`
     // parses the whole fn-call expr as the primary prop value (Expr::Call),
     // letting text nodes render i18n `{{ t('nav.chat') }}` without escape hatches.
-    // Plan 492 M2 (族 A1): also accept ident followed by LBracket so that
+    // Plan 492 M2 (族 A1): also accept ident followed by LSquare so that
     // `text t["label"]` parses the whole Index chain as the primary prop
     // value (Expr::Index) — previously the `["label"]` suffix split off
     // into a stray dump/child node.
@@ -493,7 +493,7 @@ fn parse_element_head(cx: &mut dyn DomainParseContext) -> AutoResult<ViewNode> {
         || cx.is_kind(TokenKind::Task))
         && {
             // Peek ahead: ident 后跟 Dot（字段访问）/ LParen（函数调用）/
-            // LBracket（索引访问）
+            // LSquare（索引访问）
             if let Ok(next_token) = cx.probe_next_token() {
                 let is_field_or_call = next_token.kind == TokenKind::Dot
                     || next_token.kind == TokenKind::LParen
@@ -1745,6 +1745,95 @@ pub(crate) fn parse_event_arg(cx: &mut dyn DomainParseContext) -> AutoResult<Str
             let lit = cx.cur_text().to_string();
             cx.advance();
             parts.push(lit);
+        } else if cx.is_kind(TokenKind::LSquare) && prev_was_ident {
+            cx.advance();
+            let idx = parse_event_arg(cx)?;
+            cx.expect(TokenKind::RSquare)?;
+            parts.push(format!("[{idx}]"));
+            prev_was_ident = true;
+        } else if cx.is_kind(TokenKind::If) {
+            cx.advance();
+            let mut cond_parts: Vec<String> = Vec::new();
+            let mut cond_prev_ident = false;
+            let mut citers = 0u32;
+            while !cx.is_kind(TokenKind::LBrace) {
+                citers += 1;
+                if citers > 128 {
+                    return Err(SyntaxError::Generic {
+                        message: format!(
+                            "event argument `if` condition too complex or unterminated (near `{}`)",
+                            cx.cur_text()
+                        ),
+                        span: pos_to_span(cx.cur_pos()),
+                    }
+                    .into());
+                }
+                if cx.is_kind(TokenKind::Dot) {
+                    cx.advance();
+                    let name = cx.cur_text().to_string();
+                    cx.advance();
+                    if cond_prev_ident {
+                        cond_parts.push(format!(".{name}"));
+                    } else {
+                        cond_parts.push(format!("this.{name}"));
+                    }
+                    cond_prev_ident = true;
+                } else if cx.is_kind(TokenKind::LSquare) && cond_prev_ident {
+                    cx.advance();
+                    let idx = parse_event_arg(cx)?;
+                    cx.expect(TokenKind::RSquare)?;
+                    cond_parts.push(format!("[{idx}]"));
+                    cond_prev_ident = true;
+                } else if cx.is_kind(TokenKind::Str) {
+                    cond_parts.push(format!("\"{}\"", cx.cur_text().as_str()));
+                    cx.advance();
+                    cond_prev_ident = false;
+                } else if cx.is_kind(TokenKind::Int)
+                    || cx.is_kind(TokenKind::Float)
+                    || cx.is_kind(TokenKind::True)
+                    || cx.is_kind(TokenKind::False)
+                {
+                    cond_parts.push(cx.cur_text().to_string());
+                    cx.advance();
+                    cond_prev_ident = false;
+                } else if cx.is_kind(TokenKind::Ident) || cx.cur_is_soft_ident() {
+                    cond_parts.push(cx.cur_text().to_string());
+                    cx.advance();
+                    cond_prev_ident = true;
+                } else {
+                    let op_text = cx.cur_text().to_string();
+                    if matches!(
+                        op_text.as_str(),
+                        "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" | "!"
+                    ) {
+                        cond_parts.push(format!(" {op_text} "));
+                        cx.advance();
+                        cond_prev_ident = false;
+                    } else {
+                        return Err(SyntaxError::Generic {
+                            message: format!(
+                                "unsupported token `{op_text}` in event argument `if` condition"
+                            ),
+                            span: pos_to_span(cx.cur_pos()),
+                        }
+                        .into());
+                    }
+                }
+            }
+            cx.expect(TokenKind::LBrace)?;
+            let then_expr = parse_event_arg(cx)?;
+            cx.expect(TokenKind::RBrace)?;
+            cx.expect(TokenKind::Else)?;
+            cx.expect(TokenKind::LBrace)?;
+            let else_expr = parse_event_arg(cx)?;
+            cx.expect(TokenKind::RBrace)?;
+            parts.push(format!(
+                "if {} {{ {} }} else {{ {} }}",
+                cond_parts.join("").trim(),
+                then_expr,
+                else_expr
+            ));
+            prev_was_ident = false;
         } else if cx.is_kind(TokenKind::Str) {
             let s = format!("\"{}\"", cx.cur_text().as_str());
             cx.advance();
@@ -1872,4 +1961,75 @@ pub(crate) fn parse_handler_params(cx: &mut dyn DomainParseContext) -> AutoResul
         .into_iter()
         .filter_map(|g| g.into_iter().next())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::UiStmt;
+    use crate::parse_ui_code;
+
+    #[test]
+    fn event_arg_if_else_and_index_parse() {
+        let src = r#"
+widget Demo {
+    msg {
+        Toggle(str, str),
+        MsToggle(str, str, str)
+    }
+    view {
+        col {
+            input ("type": "checkbox") {
+                onclick: .Toggle(e.key, if e.value == "true" { "false" } else { "true" })
+            }
+            input ("type": "checkbox") {
+                onclick: .MsToggle(e.key, o.value, if e.ms_checked[oi] { "false" } else { "true" })
+            }
+        }
+    }
+}
+"#;
+        let code = parse_ui_code(src).expect("parse widget with if/else and indexed event args");
+        let widget = code
+            .domain_stmts()
+            .find_map(|s| match s {
+                UiStmt::WidgetDecl(w) => Some(w),
+                _ => None,
+            })
+            .expect("expected WidgetDecl");
+        let root = &widget.view.as_ref().expect("view").root;
+        let children = match root {
+            crate::ast::ViewNode::Element { children, .. } => children,
+            other => panic!("expected col element, got {other:?}"),
+        };
+        let events: Vec<_> = children
+            .iter()
+            .flat_map(|c| match c {
+                crate::ast::ViewNode::Element { events, .. } => events.as_slice(),
+                _ => &[],
+            })
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].handler.as_str(), ".Toggle");
+        assert_eq!(
+            events[0]
+                .params
+                .iter()
+                .map(|p| p.as_str())
+                .collect::<Vec<_>>(),
+            vec!["e.key", r#"if e.value == "true" { "false" } else { "true" }"#]
+        );
+        assert_eq!(events[1].handler.as_str(), ".MsToggle");
+        assert_eq!(
+            events[1]
+                .params
+                .iter()
+                .map(|p| p.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "e.key",
+                "o.value",
+                r#"if e.ms_checked[oi] { "false" } else { "true" }"#
+            ]
+        );
+    }
 }

@@ -1005,7 +1005,12 @@ fn collect_front_at_files(front_dir: &Path) -> Result<Vec<PathBuf>, String> {
         for p in entries {
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().and_then(|s| s.to_str()) == Some("at") {
+            } else if p.extension().and_then(|s| s.to_str()) == Some("at")
+                && !matches!(
+                    p.file_name().and_then(|s| s.to_str()),
+                    Some("package.at" | "pac.at")
+                )
+            {
                 out.push(p);
             }
         }
@@ -2296,6 +2301,13 @@ pub fn emit_rust_ui_linux_crate_for_target(
 }
 
 #[cfg(feature = "ace-vue")]
+fn should_auto_fallback_to_rust_ui(err: &str) -> bool {
+    err.contains("source.age.component-unsupported")
+        || err.contains("source.unsupported")
+        || err.contains("source.age.component-package-unresolved")
+        || (err.contains("a2r.emit: button ") && err.contains("references missing ACE handler"))
+}
+
 pub fn emit_a2r_linux_crate_with_emitter(
     project_dir: &Path,
     app_id: &str,
@@ -2333,10 +2345,7 @@ pub fn emit_a2r_linux_crate_with_emitter(
             target,
         ) {
             Ok(r) => Ok((r, LinuxAppEmitter::CheckedA2r)),
-            Err(err)
-                if err.contains("source.age.component-unsupported")
-                    || err.contains("source.unsupported") =>
-            {
+            Err(err) if should_auto_fallback_to_rust_ui(&err) => {
                 if out_crate_dir.exists() {
                     let _ = fs::remove_dir_all(out_crate_dir);
                 }
@@ -2352,5 +2361,57 @@ pub fn emit_a2r_linux_crate_with_emitter(
             }
             Err(err) => Err(err),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collect_front_at_files, should_auto_fallback_to_rust_ui};
+    use std::fs;
+
+    #[test]
+    fn collect_front_at_files_skips_package_manifests() {
+        let dir = std::env::temp_dir().join(format!(
+            "plan282-front-at-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("app.at"), "widget App {}\n").unwrap();
+        fs::write(dir.join("package.at"), "package demo {}\n").unwrap();
+        fs::write(dir.join("pac.at"), "package demo {}\n").unwrap();
+        fs::write(dir.join("sub/helper.at"), "widget Helper {}\n").unwrap();
+        fs::write(dir.join("sub/package.at"), "package sub {}\n").unwrap();
+        fs::write(dir.join("notes.txt"), "ignored\n").unwrap();
+
+        let files = collect_front_at_files(&dir).expect("collect front .at files");
+        let names: Vec<String> = files
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(names, vec!["app.at", "sub/helper.at"]);
+    }
+
+    #[test]
+    fn auto_fallback_matches_expected_checked_a2r_diagnostics() {
+        assert!(should_auto_fallback_to_rust_ui(
+            "source.age.component-package-unresolved: missing project component package official"
+        ));
+        assert!(should_auto_fallback_to_rust_ui(
+            "a2r.emit: button `Save` references missing ACE handler `Save`"
+        ));
+        assert!(should_auto_fallback_to_rust_ui(
+            "source.age.component-unsupported: custom widget"
+        ));
+        assert!(should_auto_fallback_to_rust_ui(
+            "source.unsupported: feature"
+        ));
+        assert!(!should_auto_fallback_to_rust_ui(
+            "a2r.emit: unrelated syntax error"
+        ));
+        assert!(!should_auto_fallback_to_rust_ui(
+            "a2r.emit: button `Save` has invalid label"
+        ));
     }
 }
