@@ -17686,7 +17686,7 @@ fn collect_local_elems(
                 //   (left-associative: a % (b*c) ≠ (a%b)*c at same precedence).
                 let is_val_arith = matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod);
                 let left_str = if is_val_arith
-                    && left_str.contains("__at_idx(")
+                    && left_str.trim().starts_with("__at_idx(")
                     && !left_str.contains("__at_num(")
                     && !left_str.contains("__at_str(")
                     && !left_str.ends_with(" as i32)")
@@ -17697,7 +17697,7 @@ fn collect_local_elems(
                     left_str
                 };
                 let right_str = if is_val_arith
-                    && right_str.contains("__at_idx(")
+                    && right_str.trim().starts_with("__at_idx(")
                     && !right_str.contains("__at_num(")
                     && !right_str.contains("__at_str(")
                     && !right_str.ends_with(" as i32)")
@@ -24121,8 +24121,8 @@ widget Demo {
     view { col { text "t" } }
     on {
         .Tick -> {
-            let h = .ns[2] - .tabH
-            .ch = h + .ns[1]
+            let h = .ns[2] - .tabH - .tabH
+            .ch = .ns[14] * h / 1000
         }
     }
 }
