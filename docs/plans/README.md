@@ -12,7 +12,7 @@
 |---|---|---|
 | 首批并行 | [UI-283 · 控件与键盘](archive/283-m35-spark-a2r-controls-and-keyboard.md) | 已归档（`43ae4d43`），Explorer/Config PLAN-027 清零，Launcher 链接通过，见[交付报告](../reports/plan-283.md) |
 | 首批并行 | [语言仓 1413 · 文件、环境与类型](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) | 后端原样生成并执行，核对目录、预览、写入与拒绝行为 |
-| 接 UI-283 | [UI-284 · Store、实例和值](284-m35-spark-a2r-store-and-value-binding.md) | 多 Store 读写、实例 key 和跨组件类型可执行验证 |
+| 接 UI-283 | [UI-284 · Store、实例和值](archive/284-m35-spark-a2r-store-and-value-binding.md) | 已归档（`61d296dd`），Config 325→201（E0609/E0599/E0618/E0605 清零）、Explorer 161→155、Launcher 链接通过，见[交付报告](../reports/plan-284.md) |
 | 最终联合验证 | [UI-285 · API 等待与双应用构建](285-m35-spark-a2r-api-and-app-builds.md) | 采用前述实现，核查真实 API，Explorer 与 Config 分别完成离线检查和 ARM64 链接，Launcher 保持通过 |
 
 UI 三案共用生成器，依次修改。UI-285 可提前只读核对 Config 的终端提供方及 API 来源。

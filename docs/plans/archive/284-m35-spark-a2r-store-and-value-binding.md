@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-284
-status: drafting
+status: archived
 feature_name: "M3.5 Spark A2R 多 Store、实例身份与值绑定"
 author: [Codex]
 created_at: 2026-12-20
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/component-and-store-instances.md
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler, auto-ui/tools]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -75,16 +75,22 @@ Spark ARM64 Linux，Rust，auto-ui-compiler 与 auto-ui-tools，原生消息、s
 
 实施获批后，在 `~/.codex/worktrees/ui-284/auto-ui`（`codex/ui-284`）开唯一专树，同组依赖用真实检出，不建链接。主检出只做计划簿记。登记 `~/autostack/plan-artifacts/plan-284/auto-ui/`，每轮独立子目录。记录工具和输入哈希、实际执行与排除、首败、重放、退出码及各段耗时。归档按仓规先核路径、守卫、材料归属和留存，再清理。
 
-- [ ] T-01 · work · 接 UI-283 合入，在 `compile_at_file` 和真实工程重现 V-01～03，冻结前端诊断清单。AC-01～03。
-- [ ] T-02 · work · 接 T-01，修 Store 注册、类型表和父子消息写回，落实 V-01。AC-01。
-- [ ] T-03 · work · 接 T-02，修 `rust.rs` 调用位 key 归属与重建，落实 V-02。AC-02。
-- [ ] T-04 · work · 接 T-03，修声明到属性和载荷的转换，执行 V-03、04，移交剩余 API 诊断。AC-03。
-- [ ] T-05 · review · 接 T-04，独立复核并写 `docs/reviews/plan-284.md`。AC-04。
-- [ ] T-06 · merge · 接 T-05，冻结重验、落实 SD-01、02 和 `docs/reports/plan-284.md`，归档清理并交 UI-285。AC-05。
+- [x] T-01 · work · 接 UI-283 合入，在 `compile_at_file` 和真实工程重现 V-01～03，冻结前端诊断清单。AC-01～03。
+- [x] T-02 · work · 接 T-01，修 Store 注册、类型表和父子消息写回，落实 V-01。AC-01。
+- [x] T-03 · work · 接 T-02，修 `rust.rs` 调用位 key 归属与重建，落实 V-02。AC-02。
+- [x] T-04 · work · 接 T-03，修声明到属性和载荷的转换，执行 V-03、04，移交剩余 API 诊断。AC-03。
+- [x] T-05 · review · 接 T-04，独立复核并写 `docs/reviews/plan-284.md`。AC-04。
+- [x] T-06 · merge · 接 T-05，冻结重验、落实 SD-01、02 和 `docs/reports/plan-284.md`，归档清理并交 UI-285。AC-05。
 
 ## 9. 复审记录
 
 2026-12-20 · stage: new · r1 · outcome: pass · 仅规划，未开工。next: work，待执行确认和 UI-283 合入。可与使用独立语言树的 PLAN-1413 并行，记录所用语言提交。
+
+2026-12-20 · stage: review · r1 · outcome: needs_fix · 独立复审（`f407129c`）提出 B-01（`ast_expr_is_string` 未限域 store 别名查询）与 B-02（补齐同型共享/未知别名测试并落盘 V-04 日志）。
+
+2026-12-20 · stage: review · r2 · outcome: pass · `ae8c1718` 修复 B-01/B-02 并落盘全部 V-04 日志（`auto-ui-compiler --lib` 1207/0/2、`plan271` 4/0、`plan283` 5/0、`plan284` 5/0、`tools-lib` 266/10 [7 项严格归属 282 基线 + 3 项隔离重放 3/0]）。`SD-01`/`SD-02` 与 `docs/reviews/plan-284.md` 在 `61d296dd` 快进合入 `master`。
+
+2026-12-20 · stage: merge · archived · Config `325 → 201`（E0609/E0599/E0618/E0605 全部清零），Explorer `161 → 155`，Launcher `0` 错且 `autonix-launcher` 链接通过。见[交付报告](../../reports/plan-284.md)，剩余项移交 UI-285。
 
 ## 10. 待澄清事项
 
