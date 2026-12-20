@@ -549,7 +549,9 @@ impl LightingEnvSession {
         )?;
         let mut large_scene = LargeSceneState::from_compiled(compiled, profile.component)?;
         large_scene.synchronize(&mut candidate, 0.0, self.pixels)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         self.current = candidate;
         self.interaction = Some(profile);
         self.large_scene = Some(large_scene);
@@ -607,7 +609,9 @@ impl LightingEnvSession {
             };
             candidate.advance_camera(&self.current, input, seconds)?;
             large_scene.synchronize(&mut candidate, elapsed, self.pixels)?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, elapsed,
+            )?;
             Ok((candidate, uploads))
         };
         let (candidate, uploads) = match &profile.events {

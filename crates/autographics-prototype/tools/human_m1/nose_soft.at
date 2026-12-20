@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "centre": {
+    "scan": 0.72, "tissue": 0.85, "curvature": 1.23, "under_tip": 0.39,
+    "curl": 0.82, "lift": 0.02, "skew": 0.80, "teardrop": 0.57, "spread": 0.03,
+    "size": 0.039, "eccentricity": -0.01, "roll": -0.18, "asymmetry": 0.70,
+    "pinch": 0.52, "inferior": 0.09, "arch": 0.08, "shoulder": 0.26, "sill": 0.56,
+    "reveal": 0.58, "heel": 0.44, "fairing": 0.88
+  },
+  "offsets": [
+    {"curl": 0.22, "reveal": 0.17, "skew": -0.27, "roll": 0.22, "heel": -0.39},
+    {"pinch": 0.35, "skew": -0.4, "spread": 0.18, "roll": 0.23},
+    {"lift": -0.26, "size": 0.035, "inferior": 0.16, "teardrop": 0.14},
+    {"size": -0.043, "curl": -0.27, "heel": 0.33, "reveal": 0.15},
+    {"eccentricity": 0.037, "inferior": -0.21, "roll": -0.14, "spread": -0.16, "reveal": -0.24},
+    {"curvature": 0.13, "under_tip": 0.23, "sill": -0.24, "scan": -0.24, "tissue": 0.19},
+    {"pinch": -0.34, "heel": 0.36, "lift": -0.21, "reveal": -0.19, "skew": 0.23, "teardrop": -0.27},
+    {"curl": 0.35, "arch": -0.21, "skew": -0.12, "pinch": -0.23, "under_tip": -0.13, "roll": 0.12},
+    {"arch": -0.18, "roll": 0.62, "skew": -0.12, "reveal": -0.15, "teardrop": -0.28},
+    {"size": 0.022, "roll": -0.19, "lift": 0.13, "pinch": 0.18, "spread": -0.13, "skew": -0.32, "heel": -0.55}
+  ],
+  "steps": [1.0, 0.65, 0.85]
+}

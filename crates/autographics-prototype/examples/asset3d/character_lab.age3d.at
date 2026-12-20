@@ -1,0 +1,303 @@
+// 三种身材，每种各两套工装。体型同时驱动网格、关节与配件。
+recipe {
+    version: 1
+    width: 1600
+    height: 900
+    material(shell) {
+        color: [1, 1, 1]
+        roughness: 0.45
+        metallic: 0.15
+    }
+
+    mesh(survey_swift) {
+        kind: technician
+        outfit: survey
+        body: {"height": 1.58, "shoulders": 0.9, "arm_length": 0.95, "leg_fraction": 0.48, "depth": 0.91}
+    }
+    rig(survey_swift) {
+        template: humanoid
+        fit: survey_swift
+    }
+    module(survey_swift) {
+        rig: survey_swift
+        clip: walk
+        part {
+            mesh: survey_swift
+            material: shell
+            skin: auto
+        }
+    }
+
+    mesh(survey_core) {
+        kind: technician
+        outfit: survey
+        body: {"height": 1.8, "shoulders": 1, "arm_length": 1, "leg_fraction": 0.51, "depth": 1}
+    }
+    rig(survey_core) {
+        template: humanoid
+        fit: survey_core
+    }
+    module(survey_core) {
+        rig: survey_core
+        clip: walk
+        part {
+            mesh: survey_core
+            material: shell
+            skin: auto
+        }
+    }
+
+    mesh(survey_summit) {
+        kind: technician
+        outfit: survey
+        body: {"height": 2.02, "shoulders": 1.1, "arm_length": 1.05, "leg_fraction": 0.535, "depth": 1.08}
+    }
+    rig(survey_summit) {
+        template: humanoid
+        fit: survey_summit
+    }
+    module(survey_summit) {
+        rig: survey_summit
+        clip: walk
+        part {
+            mesh: survey_summit
+            material: shell
+            skin: auto
+        }
+    }
+
+    mesh(rescue_swift) {
+        kind: technician
+        outfit: rescue
+        body: {"height": 1.58, "shoulders": 0.9, "arm_length": 0.95, "leg_fraction": 0.48, "depth": 0.91}
+    }
+    rig(rescue_swift) {
+        template: humanoid
+        fit: rescue_swift
+    }
+    module(rescue_swift) {
+        rig: rescue_swift
+        clip: wave
+        part {
+            mesh: rescue_swift
+            material: shell
+            skin: auto
+        }
+    }
+
+    mesh(rescue_core) {
+        kind: technician
+        outfit: rescue
+        body: {"height": 1.8, "shoulders": 1, "arm_length": 1, "leg_fraction": 0.51, "depth": 1}
+    }
+    rig(rescue_core) {
+        template: humanoid
+        fit: rescue_core
+    }
+    module(rescue_core) {
+        rig: rescue_core
+        clip: wave
+        part {
+            mesh: rescue_core
+            material: shell
+            skin: auto
+        }
+    }
+
+    mesh(rescue_summit) {
+        kind: technician
+        outfit: rescue
+        body: {"height": 2.02, "shoulders": 1.1, "arm_length": 1.05, "leg_fraction": 0.535, "depth": 1.08}
+    }
+    rig(rescue_summit) {
+        template: humanoid
+        fit: rescue_summit
+    }
+    module(rescue_summit) {
+        rig: rescue_summit
+        clip: wave
+        part {
+            mesh: rescue_summit
+            material: shell
+            skin: auto
+        }
+    }
+
+    mesh(block) {
+        kind: box
+    }
+    mesh(base) {
+        kind: cylinder
+        segments: 64
+    }
+    mesh(ring) {
+        kind: tube
+        segments: 64
+        inner: 0.494
+    }
+    material(floor) {
+        preset: weathered_concrete
+        size: 512
+        tint: [0.18, 0.29, 0.38]
+        bump: 0.3
+        uv: [12, 12]
+    }
+    material(slate) {
+        color: [0.036, 0.066, 0.098]
+        roughness: 0.71
+        metallic: 0.33
+    }
+    material(line) {
+        color: [0.17, 0.38, 0.47]
+        emission: [0.19, 1.2, 1.63]
+    }
+    module(dock) {
+        part {
+            mesh: base
+            material: slate
+            position: [0, -0.046, 0]
+            scale: [1.39, 0.092, 1.39]
+        }
+        part {
+            mesh: ring
+            material: line
+            position: [0, 0.002, 0]
+            scale: [1.27, 0.004, 1.27]
+        }
+        part {
+            mesh: block
+            material: slate
+            position: [0, 1.37, -1.8]
+            scale: [1.59, 4, 0.08]
+        }
+        part {
+            mesh: block
+            material: line
+            position: [-0.777, 1.22, -1.748]
+            scale: [0.011, 2.85, 0.024]
+        }
+    }
+    root {
+        module: survey_swift
+        position: [-4.62, 0, 0]
+        phase: 0.14
+    }
+    root {
+        module: dock
+        position: [-4.62, 0, 0]
+    }
+    root {
+        module: survey_core
+        position: [-3, 0, 0]
+        phase: 0.32
+    }
+    root {
+        module: dock
+        position: [-3, 0, 0]
+    }
+    root {
+        module: survey_summit
+        position: [-1.38, 0, 0]
+        phase: 0.57
+    }
+    root {
+        module: dock
+        position: [-1.38, 0, 0]
+    }
+    root {
+        module: rescue_swift
+        position: [1.38, 0, 0]
+        phase: 0.14
+    }
+    root {
+        module: dock
+        position: [1.38, 0, 0]
+    }
+    root {
+        module: rescue_core
+        position: [3, 0, 0]
+        phase: 0.32
+    }
+    root {
+        module: dock
+        position: [3, 0, 0]
+    }
+    root {
+        module: rescue_summit
+        position: [4.62, 0, 0]
+        phase: 0.57
+    }
+    root {
+        module: dock
+        position: [4.62, 0, 0]
+    }
+
+    root {
+        mesh: block
+        material: floor
+        position: [0, -0.192, 0]
+        scale: [24, 0.2, 15]
+    }
+    root {
+        mesh: block
+        material: slate
+        position: [0, 1.5, -2.4]
+        scale: [30, 9, 0.2]
+    }
+    root {
+        mesh: block
+        material: slate
+        position: [0, 1.5, 6]
+        scale: [38, 10, 0.2]
+    }
+    root {
+        mesh: block
+        material: line
+        position: [0, 0.53, 5.89]
+        scale: [37, 0.045, 0.025]
+    }
+    environment {
+        sun: [-0.45, 0.78, 0.68]
+        sun_energy: 2.6
+        sun_color: [1, 0.91, 0.78]
+        exposure: 1.12
+        density: 0
+        shadow_center: [0, 0.9, 0]
+        shadow_radius: 7
+        lights: [
+            {"position": [-3, 1.65, -1.1], "color": [0.19, 0.64, 1], "energy": 21, "distance": 4.8},
+            {"position": [3, 1.65, -1.1], "color": [0.18, 0.62, 1], "energy": 21, "distance": 4.8},
+            {"position": [0, 2.8, 2], "color": [1, 0.8, 0.54], "energy": 21, "distance": 8}
+        ]
+    }
+    shot(survey) {
+        eye: [-2.6, 1.28, 4.65]
+        target: [-3, 1, 0]
+        fov: 32
+    }
+    shot(stride) {
+        eye: [-2.6, 1.28, 4.65]
+        target: [-3, 1, 0]
+        fov: 32
+        time: 0.45
+        motion: true
+    }
+    shot(rescue) {
+        eye: [3.4, 1.33, 4.9]
+        target: [3.09, 1, 0]
+        fov: 32
+        time: 0.43
+    }
+    shot(terminal) {
+        eye: [2.91, 1.91, 1.43]
+        target: [3.17, 1.56, 0]
+        fov: 31
+        time: 0.43
+    }
+    shot(packs) {
+        eye: [-1.6, 1.64, -1.67]
+        target: [-2.93, 1.31, -0.1]
+        fov: 35
+        time: 0.32
+    }
+}

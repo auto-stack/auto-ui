@@ -1,0 +1,15 @@
+world {
+    version: 1
+    entity(west) {
+        asset: "vane.age3d.at"
+        clip: "wind"
+    }
+    entity(east) {
+        asset: { source: "vane.age3d.at" }
+        position: [0.84, 0, -0.2]
+        scale: [0.88, 0.88, 0.88]
+        tint: [0.48, 0.83, 1]
+        clip: "wind"
+        phase: 1.1
+    }
+}

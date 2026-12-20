@@ -3,6 +3,28 @@
 
 use serde::{Deserialize, Serialize};
 
+mod meadow;
+mod wind;
+pub use wind::{Wind2d, WindRegion2d};
+
+/// Pick a stable atlas frame for a planted root without changing the public
+/// MultiMesh instance format used by authored sprites and existing games.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoliageSpecies2d {
+    #[default]
+    Grass,
+    Wildflower,
+    Reed,
+    Shrub,
+}
+
+impl FoliageSpecies2d {
+    pub fn frame(self, pos: [f32; 2]) -> [f32; 4] {
+        meadow::tuft_uv(pos, self as usize, default_uv())
+    }
+}
+
 use super::postfx2d::SubViewport2d;
 use crate::renderer::{error::RendererError, pipeline::pop_error_scope_blocking, sprite::SpriteStore, GpuDevice};
 
@@ -493,13 +515,14 @@ pub struct MultiMesh2dInstance {
 const MULTIMESH2D_SHADER: &str = r#"
 struct Uniforms {
     camera: mat4x4<f32>,
-    wind_cfg: vec4<f32>, // time_sec, wind_strength, wind_speed, trampler_count
+    wind_cfg: vec4<f32>, // time_sec, gust (<0 for custom sprites), speed, trampler_count
     tramplers: array<vec4<f32>, 8>, // world_x, world_y, radius, strength
+    meadow_tone: vec4<f32>, // dry foliage, frost coverage
 };
 
 struct MeshInst {
     pos_size: vec4<f32>,  // cx, cy, sx, sy
-    rot_phase: vec4<f32>, // rot, wind_phase, 0, 0
+    rot_phase: vec4<f32>, // rotation, phase, local wind X/Y
     uv_rect: vec4<f32>,   // u0, v0, u1, v1
     color: vec4<f32>,
 };
@@ -526,14 +549,25 @@ struct VsOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
     let m = instances[ii];
-    let corner = vec2<f32>(
-        f32((vi << 1u) & 2u) * 0.5,
-        f32(vi & 2u) * 0.5,
-    );
-    // Anchor bottom center at m.pos_size.xy so blades bend cleanly at top
-    let top_weight = 1.0 - corner.y;
-    var sway = sin(uniforms.wind_cfg.x * uniforms.wind_cfg.z + m.rot_phase.y)
-        * uniforms.wind_cfg.y * top_weight;
+    let meadow = uniforms.wind_cfg.y >= 0.0;
+    let corner = vec2<f32>(f32(vi & 1u), f32(vi >> 1u) / select(1.0, 3.0, meadow));
+    // Three strips bend the upper leaves while keeping roots firmly planted.
+    let top = 1.0 - corner.y;
+    let top_weight = select(top, top * top, meadow);
+    let time = uniforms.wind_cfg.x * uniforms.wind_cfg.z;
+    let velocity = m.rot_phase.zw;
+    var sway = velocity.x * sin(time + m.rot_phase.y) * top_weight;
+    var lift = 0.0;
+    if meadow {
+        let dir = velocity / max(length(velocity), 0.001);
+        let along = dot(m.pos_size.xy, dir);
+        let phase = time - along * 1.38;
+        let gust = 1.0 + uniforms.wind_cfg.y * sin(time * 0.57 - along * 0.63);
+        let wave = (0.32 + 0.67 * sin(phase) + 0.20 * sin(time * 2.1 + m.rot_phase.y)) * gust;
+        let bend = wave * m.pos_size.w * top_weight;
+        sway = velocity.x * bend;
+        lift = velocity.y * bend * 0.55 + abs(sway) * 0.12;
+    }
     var trample_y = 0.0;
     let tcount = u32(max(uniforms.wind_cfg.w, 0.0) + 0.5);
     for (var ti: u32 = 0u; ti < tcount; ti = ti + 1u) {
@@ -542,15 +576,14 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         let dist = length(diff);
         let rad = max(tr.z, 0.05);
         if dist < rad {
-            let push = (1.0 - dist / rad) * tr.w * top_weight;
-            let sign_x = select(diff.x / max(dist, 0.01), 1.0, dist < 0.01);
-            sway = sway + sign_x * push;
-            trample_y = trample_y + push * 0.35;
+            let push = (1.0 - smoothstep(0.0, rad, dist)) * tr.w * top_weight;
+            sway += diff.x / max(dist, rad * 0.18) * push;
+            trample_y += push * 0.45;
         }
     }
     let local = vec2<f32>(
         (corner.x - 0.5) * m.pos_size.z + sway,
-        (corner.y - 1.0) * m.pos_size.w + trample_y,
+        (corner.y - 1.0) * m.pos_size.w + min(trample_y, m.pos_size.w * 0.38 * top_weight) + lift,
     );
     let c = cos(m.rot_phase.x);
     let s = sin(m.rot_phase.x);
@@ -567,9 +600,19 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let texel = textureSampleLevel(mesh_tex, mesh_sampler, in.uv, 0.0);
-    let col = texel * in.color;
+    var col = texel * in.color;
     if col.a < 0.02 {
         discard;
+    }
+    // Preserve the folds and individual pixel highlights of the original blades.
+    if uniforms.meadow_tone.x + uniforms.meadow_tone.y > 0.0 {
+        let light = dot(texel.rgb, vec3<f32>(0.22, 0.68, 0.10));
+        let straw = mix(vec3<f32>(0.044,0.024,0.021), vec3<f32>(1.0,0.67,0.125),
+                        clamp(light*1.27, 0.0, 1.0));
+        let snow = mix(vec3<f32>(0.055,0.09,0.13), vec3<f32>(0.92,0.99,1.0),
+                       smoothstep(0.05, 0.68, light + (0.56 - in.local.y)*0.37));
+        let dry = mix(col.rgb, straw, uniforms.meadow_tone.x);
+        col = vec4<f32>(mix(dry, snow, uniforms.meadow_tone.y), col.a);
     }
     return col;
 }
@@ -577,6 +620,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 /// Single-draw-call GPU instanced 2D mesh/foliage pipeline (`MAX_MULTIMESH_2D_INSTANCES = 32768`).
 pub struct MultiMesh2dPipeline {
+    /// Dry-grass and frost weights, in [0,1]. Only affects procedural meadows.
+    pub meadow_tone: [f32; 2],
     pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     inst_buf: wgpu::Buffer,
@@ -601,7 +646,7 @@ impl MultiMesh2dPipeline {
         });
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp multimesh2d uniforms"),
-            size: 208,
+            size: 224,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -617,7 +662,7 @@ impl MultiMesh2dPipeline {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -679,30 +724,14 @@ impl MultiMesh2dPipeline {
             ..Default::default()
         });
 
-        // Procedural crisp tapered grass-blade silhouette 16x16 fallback texture
-        let mut blade_px = vec![0u8; 16 * 16 * 4];
-        for py in 0..16usize {
-            let v = py as f32 / 15.0; // 0 = tip, 1 = root
-            let half_w = 0.08 + 0.34 * v;
-            let shade = (180.0 + 75.0 * (1.0 - v * 0.6)) as u8;
-            for px in 0..16usize {
-                let u = (px as f32 + 0.5) / 16.0 - 0.5;
-                if u.abs() <= half_w {
-                    let i = (py * 16 + px) * 4;
-                    blade_px[i] = shade;
-                    blade_px[i + 1] = 255;
-                    blade_px[i + 2] = shade;
-                    blade_px[i + 3] = 255;
-                }
-            }
-        }
+        let atlas_size = wgpu::Extent3d {
+            width: meadow::WIDTH as u32,
+            height: meadow::HEIGHT as u32,
+            depth_or_array_layers: 1,
+        };
         let fallback_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("agp multimesh2d fallback"),
-            size: wgpu::Extent3d {
-                width: 16,
-                height: 16,
-                depth_or_array_layers: 1,
-            },
+            size: atlas_size,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -717,17 +746,13 @@ impl MultiMesh2dPipeline {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &blade_px,
+            &meadow::atlas(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(16 * 4),
-                rows_per_image: Some(16),
+                bytes_per_row: Some(atlas_size.width * 4),
+                rows_per_image: Some(atlas_size.height),
             },
-            wgpu::Extent3d {
-                width: 16,
-                height: 16,
-                depth_or_array_layers: 1,
-            },
+            atlas_size,
         );
         let fb_view = fallback_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let fallback_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -795,6 +820,7 @@ impl MultiMesh2dPipeline {
             sampler,
             _fallback_tex: fallback_tex,
             fallback_bg,
+            meadow_tone: [0.; 2],
             capacity,
         })
     }
@@ -840,6 +866,51 @@ impl MultiMesh2dPipeline {
         texture_key: Option<&str>,
         tramplers: &[[f32; 4]],
     ) -> Result<usize, RendererError> {
+        self.render_batch(
+            gpu, target_view, cam_rect, time_sec, wind_strength, wind_speed,
+            instances, store, texture_key, tramplers, None,
+        )
+    }
+
+    /// Instances already contain the selected species UVs in the meadow atlas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_meadow(
+        &self,
+        gpu: &GpuDevice,
+        target_view: &wgpu::TextureView,
+        cam_rect: [f32; 4],
+        time_sec: f32,
+        wind: &Wind2d,
+        instances: &[MultiMesh2dInstance],
+        tramplers: &[[f32; 4]],
+    ) -> Result<usize, RendererError> {
+        // A broad brush at overview zoom can fill several instance buffers.
+        // Keep the original draw order instead of dropping the front rows.
+        let mut count = 0;
+        for batch in instances.chunks(self.capacity) {
+            count += self.render_batch(
+                gpu, target_view, cam_rect, time_sec, wind.strength, wind.speed,
+                batch, None, None, tramplers, Some(wind),
+            )?;
+        }
+        Ok(count)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_batch(
+        &self,
+        gpu: &GpuDevice,
+        target_view: &wgpu::TextureView,
+        cam_rect: [f32; 4],
+        time_sec: f32,
+        wind_strength: f32,
+        wind_speed: f32,
+        instances: &[MultiMesh2dInstance],
+        store: Option<&SpriteStore>,
+        texture_key: Option<&str>,
+        tramplers: &[[f32; 4]],
+        wind: Option<&Wind2d>,
+    ) -> Result<usize, RendererError> {
         if instances.is_empty() {
             return Ok(0);
         }
@@ -848,10 +919,10 @@ impl MultiMesh2dPipeline {
         let h = ch.max(1e-4);
         let right = left + w;
         let bottom = top + h;
-        let cull_margin = 2.0;
         let visible: Vec<&MultiMesh2dInstance> = instances
             .iter()
             .filter(|inst| {
+                let cull_margin = inst.size[1].max(2.0);
                 inst.pos[0] >= left - cull_margin
                     && inst.pos[0] <= right + cull_margin
                     && inst.pos[1] >= top - cull_margin
@@ -864,8 +935,14 @@ impl MultiMesh2dPipeline {
             return Ok(0);
         }
 
+        let meadow = store.is_none() || texture_key.is_none();
+        let gust = if meadow {
+            wind.map_or(0.0, |w| w.gust.clamp(0.0, 1.0))
+        } else {
+            -1.0
+        };
         let tcount = tramplers.len().min(8);
-        let mut u_floats = Vec::with_capacity(52);
+        let mut u_floats = Vec::with_capacity(56);
         u_floats.extend_from_slice(&[
             2.0 / w,
             0.0,
@@ -884,14 +961,16 @@ impl MultiMesh2dPipeline {
             0.0,
             1.0,
             time_sec,
-            wind_strength,
+            gust,
             wind_speed,
             tcount as f32,
         ]);
         for i in 0..8 {
             u_floats.extend_from_slice(&tramplers.get(i).copied().unwrap_or([0.0; 4]));
         }
-        let mut ubytes = [0u8; 208];
+        let [dry, frost] = if wind.is_some() { self.meadow_tone } else { [0.; 2] };
+        u_floats.extend_from_slice(&[dry.clamp(0., 1.), frost.clamp(0., 1.), 0., 0.]);
+        let mut ubytes = [0u8; 224];
         for (i, f) in u_floats.iter().enumerate() {
             ubytes[i * 4..i * 4 + 4].copy_from_slice(&f.to_ne_bytes());
         }
@@ -899,6 +978,12 @@ impl MultiMesh2dPipeline {
 
         let mut ibytes = Vec::with_capacity(draw_count * MULTIMESH_INSTANCE_STRIDE);
         for inst in &visible {
+            let uv = if meadow && wind.is_none() {
+                meadow::tuft_uv(inst.pos, 0, inst.uv_rect)
+            } else {
+                inst.uv_rect
+            };
+            let [wx, wy] = wind.map_or([wind_strength, 0.0], |w| w.velocity_at(inst.pos));
             for f in [
                 inst.pos[0],
                 inst.pos[1],
@@ -906,12 +991,12 @@ impl MultiMesh2dPipeline {
                 inst.size[1],
                 inst.rotation,
                 inst.wind_phase,
-                0.0,
-                0.0,
-                inst.uv_rect[0],
-                inst.uv_rect[1],
-                inst.uv_rect[2],
-                inst.uv_rect[3],
+                wx,
+                wy,
+                uv[0],
+                uv[1],
+                uv[2],
+                uv[3],
                 inst.color[0],
                 inst.color[1],
                 inst.color[2],
@@ -970,7 +1055,7 @@ impl MultiMesh2dPipeline {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.global_bg, &[]);
             pass.set_bind_group(1, tex_bg, &[]);
-            pass.draw(0..4, 0..draw_count as u32);
+            pass.draw(0..if meadow { 8 } else { 4 }, 0..draw_count as u32);
         }
         gpu.queue().submit([enc.finish()]);
         Ok(draw_count)
@@ -995,36 +1080,25 @@ pub fn scatter_foliage_grid(
         ((state >> 40) as f32) / 16777215.0
     };
     let mut out = Vec::with_capacity(count);
-    for i in 0..count {
+    for _ in 0..count {
         let u = next_u01();
         let v = next_u01();
         let jit = (next_u01() * 2.0 - 1.0) * color_jitter.clamp(0.0, 0.35);
-        let scale = 0.8 + next_u01() * 0.45;
-        let is_flower = i % 11 == 0;
-        let color = if is_flower {
-            [
-                (0.95 + jit * 0.3).clamp(0.3, 1.0),
-                (0.82 - jit * 0.3).clamp(0.3, 1.0),
-                (0.38 + jit * 0.4).clamp(0.2, 1.0),
-                1.0,
-            ]
-        } else {
-            [
-                (0.26 + jit * 0.4).clamp(0.08, 0.85),
-                (0.76 + jit * 0.5).clamp(0.25, 1.0),
-                (0.30 + jit * 0.3).clamp(0.08, 0.75),
-                1.0,
-            ]
-        };
+        let pos = [x0 + u * w, y0 + v * h];
+        // Vary height in patches and taper the perimeter of the brush.
+        let edge = (u.min(1.0 - u) * w).min(v.min(1.0 - v) * h);
+        let patch = (pos[0] * 2.7 + pos[1]).sin() * (pos[1] * 3.1).sin();
+        let scale = (0.82 + next_u01() * 0.47 + patch * 0.18) * (0.68 + edge.min(0.64) * 0.5);
         out.push(MultiMesh2dInstance {
-            pos: [x0 + u * w, y0 + v * h],
-            size: [0.22 * scale, (if is_flower { 0.30 } else { 0.38 }) * scale],
-            rotation: (next_u01() - 0.5) * 0.16,
+            pos,
+            size: [0.88 * scale, 0.90 * scale],
+            rotation: (next_u01() - 0.5) * 0.10,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
-            color,
+            color: [0.94 + 1.4 * jit, 0.96 + jit, 0.91 - jit, 1.0],
             wind_phase: next_u01() * std::f32::consts::TAU,
         });
     }
+    out.sort_by(|a, b| a.pos[1].total_cmp(&b.pos[1]));
     out
 }
 

@@ -161,7 +161,7 @@ impl DeformAnimation {
                     .get(node)
                     .map(Vec::len)
                     .filter(|n| (1..=MAX_MORPH_TARGETS).contains(n))
-                    .ok_or_else(|| invalid("morph channel target must have 1–8 targets"))?;
+                    .ok_or_else(|| invalid("morph channel target must have 1–28 targets"))?;
                 if !morph_nodes.insert(node) {
                     return Err(invalid("duplicate morph channel target"));
                 }

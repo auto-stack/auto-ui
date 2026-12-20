@@ -1,0 +1,22 @@
+{
+  "version": 5,
+  "lining": {"roll": 0.13, "throat": 0.23, "sill": 0.14, "pocket": 0.22},
+  "seed": {
+    "f1": {"rise":0.07, "pitch":-0.05, "taper":-0.10, "aperture":0.021, "spacing":0.03},
+    "m1": {"rise":0.05, "floor":0.04, "pitch":-0.04, "taper":-0.10, "aperture":0.009},
+    "a": {"length":-0.34,"hook":-0.23, "rise":0.18, "flare":-0.21, "pitch":-0.12, "aperture":-0.034,"floor":-0.24},
+    "b": {"flare":0.48, "lobule":0.25, "sill":0.18, "taper":0.11, "oblique":-0.19, "aperture":-0.014},
+    "c": {"flare":0.33, "floor":0.42, "pitch":-0.36,"rise":0.36, "oblique":0.16, "length":-0.3, "ridge":0.32}
+  },
+  "probes": [
+    {"length":0.22,"hook":0.08},
+    {"length":-0.16,"ridge":0.24,"keel":-0.1},
+    {"dome":0.19,"medial":-0.2,"lateral":0.31,"hook":-0.16},
+    {"spacing":-0.18,"aperture":-0.018,"pitch":0.08},
+    {"taper":-0.34,"aperture":0.015,"spacing":0.12,"rise":-0.1},
+    {"floor":-0.22,"rise":0.12,"pitch":-0.23},
+    {"oblique":0.26,"taper":0.16,"lateral":-0.12},
+    {"lobule":0.35,"flare":-0.32,"crease":0.28,"sill":-0.26}
+  ],
+  "steps":[0.77,0.9,0.57,0.8,0.41]
+}

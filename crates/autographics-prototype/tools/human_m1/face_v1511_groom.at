@@ -1,0 +1,11 @@
+{
+  "version":"15.11",
+  "f1":{
+    "skin":{"seed":15111,"relief":0.18,"blush":0.35,"rim":0.011,"shade":0.027,"iris":1.02,"relax":0.105,"white":2.15,"wet":0.154,"pupil":2.33},
+    "hair":{"seed":3211,"root":0.40,"darken":0.01,"flow":0.55,"rough":1.00,"silk":0.936,"blend":0.31}
+  },
+  "m1":{
+    "skin":{"seed":15112,"relief":0.39,"blush":0.26,"rim":0.024,"shade":0.012,"iris":1.25,"relax":0.59,"white":2.46,"wet":0.153,"pupil":2.30},
+    "hair":{"seed":3221,"root":0.36,"darken":0.19,"flow":0.68,"rough":1.00,"silk":0.934,"blend":0.35}
+  }
+}

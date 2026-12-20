@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 15.11 · 实体视靶验证</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152e31;--note:#526568;--green:#006b5c;--blue:#255eb2;--red:#af4b25;--line:#d7dfda}
+body{margin:0;color:var(--ink);background:#f7f7f2;font:15px/1.52 "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1540px;margin:auto;padding:24px clamp(14px,2.8vw,42px)}
+header,.row,.bar,figcaption{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header,.bar,figcaption{justify-content:space-between}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(26px,2.4vw,36px);letter-spacing:-.04em}
+h2{font-size:17px}
+header small{color:var(--green);letter-spacing:.19em;font-weight:bold}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline}
+button,select{color:inherit;background:white;font:inherit;cursor:pointer;padding:6px 11px;border-radius:7px;border:1px solid #cbd6d2}
+button:hover,select:hover{background:#e5efe9}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+#controls{margin:15px 0 10px}
+.grid,.bottom{display:grid;gap:13px}
+.grid{grid-template-columns:1fr 1fr 1.14fr}
+figure{overflow:hidden;border-radius:10px;align-self:start;background:var(--ink)}
+figcaption{padding:8px 13px;color:white;font-weight:600}
+figcaption span{font-weight:400}
+figure a{position:relative;display:block;aspect-ratio:1;overflow:hidden;color:white}
+img{display:block;position:absolute;height:auto}
+#candidate{background:var(--blue)}
+section{padding:16px 20px;background:white;border:1px solid var(--line);border-radius:10px;min-width:0}
+svg{display:block;max-width:100%;width:100%}
+svg [data-pos]{cursor:pointer}
+svg [data-pos]:hover circle,svg [data-pos]:focus circle{fill:#d17724}
+small,p,footer{color:var(--note);font-size:13px}
+#pick{margin:4px 0}
+#jump{font-size:14px;display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+#jump button{flex:1;padding:4px 6px;white-space:nowrap}
+#details{margin:10px 0 14px;overflow-wrap:anywhere}
+.bottom{grid-template-columns:1.12fr 1fr}
+table{border-collapse:collapse;width:100%;margin:8px 0;font-size:14px}
+th,td{text-align:right;padding:6px 4px;border-bottom:1px solid #e5ebe7}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--note);font-weight:500}
+.blue{color:var(--blue)}.red{color:var(--red)}.green{color:var(--green)}
+.tag{font-weight:600}
+footer{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
+footer p{margin-top:5px}
+@media(max-width:1040px){.grid{grid-template-columns:repeat(2,1fr)}.grid section{grid-column:span 2}.bottom{grid-template-columns:1fr}#pick{max-width:525px;margin:auto}}
+@media(max-width:690px){header small{letter-spacing:.03em}main{padding:12px}.grid{gap:6px}section{padding:11px}button,select,figcaption{padding:5px 7px;font-size:13px}figcaption{gap:1px}figcaption span{font-size:12px}th,td{padding:5px 1px;font-size:12px}.row{gap:5px}}
+</style>
+<main>
+<header><div><small>AGE　/　15.11　/　COLUMBIA GAZE</small><h1>实体视靶验证</h1></div>
+<div class="row"><a href="../index.html">角色复评 ↗</a>　<a href="report.json">逐人结果 ↗</a>　<a href="source.json">影像记录 ↗</a></div></header>
+<div class="bar" id="controls">
+<div class="row"><button data-set="primary">新受试者</button><button data-set="novel">新受试者与未训练靶位</button></div>
+<div class="row"><select id="person" aria-label="受试者"></select><select id="zoom" aria-label="放大"><option value="0">面部</option><option value="1">眼部</option></select><button id="prev" aria-label="上一靶位">←</button><button id="next" aria-label="下一靶位">→</button></div>
+</div>
+<div class="grid">
+<figure id="anchor"></figure><figure id="candidate"></figure>
+<section>
+<div class="bar"><h2>注视目标与预测</h2><small>向右为正 H　向上为正 V</small></div>
+<div id="pick"></div>
+<div id="measure"></div>
+<p>点击靶位切换实拍。中心照片仅供单点校准，所有误差均排除中心靶。</p>
+</section>
+</div>
+<p id="details"></p>
+<div class="bottom">
+<section><div class="bar"><h2>独立验证</h2><small id="counts"></small></div><div id="metrics"></div><p id="ci"></p></section>
+<section><div class="bar"><h2 id="named"></h2><small>平均三维角误差 · 越小越好</small></div><div id="ind"></div><p id="description"></p></section>
+</div>
+<footer>
+<p>哥伦比亚大学研究人员用墙面靶点指定注视方向。这里使用 56 人正头位、相机距离 2 米的照片。45 人按身份分五折选模型，其余 11 人独立验证。每张照片是一次静态采集。指定靶角不等同于眼球转角的仪器实测值。</p>
+<p>在双眼自身的坐标系内测量虹膜、眼睑和局部灰度特征。分别校准无个体参考和使用一张同人中心照片的模型。三维角误差采用两条归一化方向 [tan H, tan V, 1] 的夹角。虚线连接靶点和预测值。曲线与模型仅供本地非商业研究。</p>
+<p><a href="https://ceal.cs.columbia.edu/columbiagaze/">Columbia Gaze Data Set</a>　/　B. A. Smith, Q. Yin, S. K. Feiner, S. K. Nayar. <a href="https://doi.org/10.1145/2501988.2501994">Gaze Locking: Passive Eye Contact Detection for Human–Object Interaction</a>. ACM UIST 2013.</p>
+</footer>
+</main>
+<script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id)
+const n=x=>x.toFixed(2)+'°'
+const pair=p=>p[0]+'°, '+p[1]+'°'
+const names={forward:'始终正视',free:'跨人预测',single:'单点校准'}
+const colors={free:'#af4b25',single:'#006b5c'}
+const methods={iris:'虹膜',geometry:'眼部几何',profile:'灰度分布',joint:'几何与灰度'}
+let set='primary',person=data.held[0],pos=5
+function picture(id,path,desc,angles){
+ const f=$(id),a=document.createElement('a'),img=document.createElement('img')
+ const cap=document.createElement('figcaption');cap.textContent=desc
+ const s=document.createElement('span');s.textContent=pair(angles)+' ↗';cap.append(s)
+ a.target='_blank';a.href=path.src
+ img.alt=desc+' '+person+' '+pair(angles);img.src=path.src
+ const [size,x,y]=path.boxes[+$('zoom').value]
+ img.style.width=size+'%';img.style.left=x+'%';img.style.top=y+'%'
+ a.append(img);f.replaceChildren(cap,a)
+}
+function table(headers,rows){
+ return '<table><thead><tr>'+headers.map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function plot(rows,row){
+ const maxH=Math.max(19,Math.abs(row.free[0])+3,Math.abs(row.single[0])+3)
+ const maxV=Math.max(14,Math.abs(row.free[1])+3,Math.abs(row.single[1])+3)
+ const x=h=>235+h*192/maxH,y=v=>127-v*109/maxV
+ const [h,v]=row.target
+ let body=''
+ for(const a of [-15,-10,-5,0,5,10,15]){
+  body+='<path d="M'+x(a)+' 16V238" stroke="#dfe7e3"/><text x="'+x(a)+'" y="255" text-anchor="middle" font-size="13" fill="#4b676a">'+a+'°</text>'
+ }
+ for(const a of [10,0,-10]){
+  body+='<path d="M40 '+y(a)+'H433" stroke="#dfe7e3"/><text x="33" y="'+(y(a)+4)+'" text-anchor="end" font-size="13" fill="#4b676a">'+a+'°</text>'
+ }
+ const pt=(p,r,c)=>'<circle cx="'+x(p[0])+'" cy="'+y(p[1])+'" r="'+r+'" fill="'+c+'" stroke="white" stroke-width="1.6"/>'
+ body+=pt([0,0],5,'#758384')
+ for(const m of ['free','single']){
+  const p=row[m]
+  body+='<path d="M'+x(h)+' '+y(v)+' L'+x(p[0])+' '+y(p[1])+'" fill="none" stroke="'+colors[m]+'" stroke-dasharray="4 3" stroke-width="1.75"/>'
+ }
+ rows.forEach((r,j)=>{
+  const p=r.target,nav=pt(p,j===pos?9:5,j===pos?'#255eb2':'#8b9d9f')
+  body+='<g role="button" tabindex="0" data-pos="'+j+'" aria-label="'+pair(p)+'">'+nav+'<rect x="'+(x(p[0])-16)+'" y="'+(y(p[1])-16)+'" width="32" height="32" fill="transparent"/></g>'
+ })
+ body+='<g pointer-events="none">'+pt(row.free,6.3,colors.free)+pt(row.single,5.8,colors.single)+'</g>'
+ $('pick').innerHTML='<svg role="group" viewBox="0 0 456 268">'+body+'</svg>'
+ for(const dot of document.querySelectorAll('[data-pos]')){
+  dot.onclick=()=>draw(+dot.dataset.pos)
+  dot.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();draw(+dot.dataset.pos)}}
+ }
+}
+function draw(next){
+ const report=data[set],actor=report.subjects[person],rows=actor.rows
+ pos=(next+rows.length)%rows.length
+ const r=rows[pos],pics=data.pictures[person]
+ picture('anchor',pics['0,0'],'中心参考',[0,0])
+ picture('candidate',pics[r.target.join(',')],'当前实拍',r.target)
+ plot(rows,r)
+ const vec=(t,c,p,e)=>['<span class="tag '+c+'">'+t+'</span>',n(p[0]),n(p[1]),e]
+ $('measure').innerHTML=table(['本靶位','H','V','角误差'],[vec('指定靶点','blue',r.target,'—'),vec(names.free,'red',r.free,n(r.degrees.free)),vec(names.single,'green',r.single,n(r.degrees.single))])
+ $('details').textContent='受试者 '+person+'　 /　 评估靶位 '+(pos+1)+' / '+rows.length+'　 /　 '+pics[r.target.join(',')].src.split('/').at(-1)+'　 /　 点击照片检查原始 JPEG。'
+ $('counts').textContent='11 人 · '+report.count+' / '+report.expected+' 靶'
+ $('metrics').innerHTML=table(['方法','均值','中位数','P90','≤ 5°'],['forward','free','single'].map(m=>[names[m],n(report[m].mean),n(report[m].median),n(report[m].p90),(report[m].under5*100).toFixed(1)+'%']))
+ $('ci').textContent='按受试者重采样 10,000 次，单点校准的平均角误差 95% 区间为 '+report.bootstrap95.single.map(n).join(' 至 ')+'。'
+ $('named').textContent='受试者 '+person
+ $('ind').innerHTML=table(['方法','均值','水平绝对误差','垂直绝对误差'],['forward','free','single'].map(m=>[names[m],n(actor[m].mean),n(actor[m].mae[0]),n(actor[m].mae[1])]))
+ $('description').textContent=(set==='novel'?'训练及选模排除了 H = ±5° 两列，本项只测这两列。':'训练使用全部靶位，待测受试者未参与拟合。')+'跨人模型使用'+methods[data.methods[set].free.method]+'，单点模型使用'+methods[data.methods[set].single.method]+'。'
+ for(const b of document.querySelectorAll('[data-set]'))b.setAttribute('aria-pressed',b.dataset.set===set)
+}
+for(const k of data.held)$('person').add(new Option('受试者 '+k,k))
+$('person').onchange=()=>{person=$('person').value;draw(pos)}
+$('zoom').onchange=()=>draw(pos)
+$('prev').onclick=()=>draw(pos-1);$('next').onclick=()=>draw(pos+1)
+for(const b of document.querySelectorAll('[data-set]'))b.onclick=()=>{set=b.dataset.set;draw(0)}
+document.onkeydown=e=>{if(e.target.matches('select')||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();draw(pos+(e.key==='ArrowLeft'?-1:1))}
+draw(pos)
+</script>
+</html>

@@ -1,0 +1,40 @@
+{
+  "version": "15.2",
+  "base": {
+    "f1": {
+      "bare": "c3be973ee3a820805d8f306595a6ab014e06b26b8399a9e345870d5120e83e61",
+      "styled": "5b3842548c31469ce4abbfc02532d33cd5249bac8d9d17bdcf2a0bb548946a32",
+      "measurement": "64eb3fbf272775728a2eea2be9e30eed3558198d6e7335447b2a7e35dd5683e9",
+      "stage": "76f841571256ca062e32c361c6c6f7a6dcabeb44280317907a182974635ded13",
+      "portrait": "79dba6604165f3bb5278e88714370e1bc2daeda2bb902ce099a6bb14b01bce9b",
+      "sun_left": "e9853ace1545c91188744a8a9f938700650e2f52f4084dbbf061485c0740fcb8",
+      "sun_right": "dbb54e3348f0fa95fbf9a66665ea76ba24430c8961caa331a94b93181100171f",
+      "sun_grazing": "190b5a5f7ec1ba70db856a525e3d857233bd33ec716d765c26b39af5cede5f05"
+    },
+    "m1": {
+      "bare": "0881908637ba28d65a4c2457551e342370c703c1e177ccd25455e1203cfc8736",
+      "styled": "e2811a7b30d0bb519bafbe2f7a1dcd62568cb503a68a9403337a2ebb679dd2ce",
+      "measurement": "29b25eecc13f85c95732c2dbd2a8cefe4bfecc28d6a6bb59c1aa2cf85816fe62",
+      "stage": "76f841571256ca062e32c361c6c6f7a6dcabeb44280317907a182974635ded13",
+      "portrait": "bf89bbe88fac28dee8976eebb781713c7420d3174a0365fe433fe879f29ecee2",
+      "sun_left": "10facd2a30665a73bc58e18e82f26e3952610a2aafa8cc066c983a8343ec2b32",
+      "sun_right": "e47da948b38263b95ce412a42649856621b84fed82d7d75ffb0eb7f4053235c0",
+      "sun_grazing": "2bc49b721d7e57b31c334b39eec0bb512d1f7c9205cc793b9103374b3d4246a5"
+    }
+  },
+  "reference": "4839f82cccb5a15b6bdda6f49e894b68904fb443b478aeffb086d711d8c33557",
+  "skin": {
+    "f1": {
+      "pigment": 0.73,
+      "relief": 0.60,
+      "film": 0.83,
+      "detail": 1.0
+    },
+    "m1": {
+      "pigment": 0.64,
+      "relief": 0.60,
+      "film": 0.83,
+      "detail": 1.0
+    }
+  }
+}

@@ -213,8 +213,8 @@ impl MeshStore {
         if let Some(image) = visual.and_then(|v| v.image.as_ref()) {
             if image.width == 0
                 || image.height == 0
-                || image.width > 2048
-                || image.height > 2048
+                || image.width > 4096
+                || image.height > 4096
                 || (image.width as usize)
                     .checked_mul(image.height as usize)
                     .and_then(|n| n.checked_mul(4))

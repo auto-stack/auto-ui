@@ -1,0 +1,17 @@
+{
+  "version": 13,
+  "source": "https://osf.io/download/ym24q/",
+  "paper": "https://www.nature.com/articles/s41597-026-07098-2",
+  "v12_protocol": "082782c771aff34ed2e57c270877fd49872be2a60a658a54f973a8fd23489a6c",
+  "v12_actors": "c7a8bbb4bfc93f456d7ad5bf0707d2b4c4a0877736a26949e4ff5c910ce1fc7f",
+  "v12_results": "c0bfca79b4ead7b2357336401a77fb5611be28223ff2e0715cbdb4e4a01bb430",
+  "renderer": "d0b269e525ede7933579634e355f5627d926f5628fd2ebfba30fe7b831b8ac23",
+  "roster": "Public anonymous AU0 only. Last 16 in the V12 SHA256 order. No exclusions or replacements. Re-score V12 panel as development only. Do not pool.",
+  "test": ["ast046","ast057","ast064","ast062","ast007","ast059","ast028","ast056","ast050","ast042","ast018","ast019","ast040","ast033","ast068","ast094"],
+  "development": ["ast047","ast065","ast061","ast054","ast083","ast072","ast031","ast077","ast038","ast051","ast063","ast027","ast009","ast080","ast091","ast067"],
+  "primary": "For each identity, mean of two profile-support MAEs at plus45 and minus45. Then equal identity weights. Negative V13 minus V12 indicates improvement. Report whether M1 is also below V11. V11 is a pre-V12 benchmark, not an additional trial. Report F1 independently.",
+  "secondary": "Front bilateral sections, each 45 degree side, profile, fixed-depth ray panels, +/-3 degree pitch perturbations using V12 exact settings. Recompute common support across the three versions for both actors. Do not drop missing subjects.",
+  "uncertainty": "Paired percentile bootstrap of the 16 subject-level differences, 2.5 and 97.5 quantiles. Same resampled indices across versions, actors and regions. Descriptive only. No claim of population representativeness.",
+  "seed": 122613,
+  "draws": 10000
+}

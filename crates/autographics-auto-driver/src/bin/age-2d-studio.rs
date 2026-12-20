@@ -2,6 +2,7 @@
 //!
 //! - Headless authoring scripts: `age-2d-studio --work-dir <dir> --script <studio_script.json>`
 //! - Live interactive desktop GUI: `age-2d-studio --project <dir> --window`
+//! - Open directly in the outdoor editor: `age-2d-studio --project <dir> --environment`
 
 use std::env;
 use std::fs;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 
 use agp::renderer::{GpuDevice, WindowTarget};
 use autographics_auto_driver::studio2d::{
-    PckPackager, Studio2dAction, Studio2dSession, Studio2dWorkbench,
+    PckPackager, Studio2dAction, Studio2dSession, Studio2dWorkbench, StudioUiMsg, StudioViewMode,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -28,6 +29,7 @@ struct CliArgs {
     export_exe: Option<PathBuf>,
     template_exe: Option<PathBuf>,
     window: bool,
+    environment: bool,
     lsp: bool,
     dap: bool,
 }
@@ -42,6 +44,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut export_exe = None;
     let mut template_exe = None;
     let mut window = false;
+    let mut environment = false;
     let mut lsp = false;
     let mut dap = false;
 
@@ -64,6 +67,7 @@ fn parse_args() -> Result<CliArgs, String> {
                 template_exe = Some(PathBuf::from(args.next().ok_or("missing --template-exe")?));
             }
             "--window" => window = true,
+            "--environment" => environment = true,
             "--lsp" => lsp = true,
             "--dap" => dap = true,
             other => return Err(format!("unknown flag: {other}")),
@@ -83,6 +87,7 @@ fn parse_args() -> Result<CliArgs, String> {
         export_exe,
         template_exe,
         window,
+        environment,
         lsp,
         dap,
     })
@@ -246,6 +251,9 @@ fn run_window(cli: &CliArgs) -> Result<(), String> {
     if cli.work_dir.join("project.json").is_file() {
         session.open_project()?;
     }
+    if cli.environment {
+        session.apply_ui_msg(StudioUiMsg::SetViewMode(StudioViewMode::Environment))?;
+    }
     let event_loop = EventLoop::new().map_err(|e| format!("EventLoop: {e}"))?;
     let mut app = Studio2dApp {
         session,
@@ -296,7 +304,7 @@ fn run() -> Result<(), String> {
     if let Some(out_exe) = &cli.export_exe {
         return run_export_exe(&cli, out_exe);
     }
-    let open_live_gui = cli.window
+    let open_live_gui = cli.window || cli.environment
         || (cli.used_project_flag
             && cli.script.is_none()
             && !cli.work_dir.join("studio_script.json").is_file());

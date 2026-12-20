@@ -1,0 +1,28 @@
+{
+  "version": "15.1",
+  "field_sha256": "4ef9ff5080a826da8b5c29dcfc96b84d365a8c1026ef1741397693407e7f4d3d",
+  "renderer_sha256": "d0b269e525ede7933579634e355f5627d926f5628fd2ebfba30fe7b831b8ac23",
+  "detail": {
+    "pitch_mm": 5, "half": 20, "bend": 0.25, "ridge": 0.05,
+    "huber_mm": 1.4, "steps": 4, "limit_mm": 3, "socket_mm": 2,
+    "area_bounds": [0.35, 2.6], "max_shift_mm": 22
+  },
+  "cases": {
+    "HSR0028-Body-058": {
+      "actor": "f1",
+      "v8": "e801f8f7f45deccd100f3867ae6f3b5b8dd8d7d401438404d0f9e9705272adac",
+      "anchors": "0f1fb30796b1c6864084933a31b31d810dfbb4c91ebf0b1e82a8bd0a2d03baf7",
+      "scan": "dd2e205e94d30e73f578c2e38a7984cf53f0f71c4dc4cb0ee83e5c7ce0aa9406",
+      "v10": "385d2c7bd2422e65d647bc8fd2ce62c0565a4108ddac299be6d1b1c97f88c23e",
+      "v14": "c3be973ee3a820805d8f306595a6ab014e06b26b8399a9e345870d5120e83e61"
+    },
+    "HSR0081-Body-014": {
+      "actor": "m1",
+      "v8": "6390d94f997392737273f10d6c09a566c92aac287c1c2a4a2f9b71ace11c1670",
+      "anchors": "f0360e5a8352eb5593eeb328ffa873b12384367b666a3931f1ef7fcb21ef139e",
+      "scan": "953bfbb44c69a3abcfcdb706ea5800533dcc4d53b1a5dead2a31e26e25e8b4c9",
+      "v10": "3499d4ed2895312ae89f39d2a9cb36be401dc31562232c6a62ab3e7796d49c12",
+      "v14": "0881908637ba28d65a4c2457551e342370c703c1e177ccd25455e1203cfc8736"
+    }
+  }
+}

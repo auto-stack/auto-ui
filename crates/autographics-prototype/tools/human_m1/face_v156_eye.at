@@ -1,0 +1,5 @@
+{
+  "version":"15.6",
+  "f1":{"iris_gain":1.44,"sclera_gain":1.91,"shadow_relief":0.48,"limbus_gain":1.28},
+  "m1":{"iris_gain":2.41,"sclera_gain":2.27,"shadow_relief":0.68,"limbus_gain":1.32}
+}

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE V14 · 独立面形复核</title>
+<style>
+:root { color-scheme:dark;--base:#101820;--sheet:#19242f;--text:#edf2f5;--sub:#acbfca;--rule:#334453;--old:#ffbb8a;--new:#68daca }
+*{box-sizing:border-box}body{font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;background:var(--base);color:var(--text);margin:0}
+main{max-width:1280px;padding:22px clamp(14px,3vw,36px) 48px;margin:auto}
+h1,h2,p,figure{margin:0}h1{font-size:clamp(24px,3vw,34px);font-weight:630;letter-spacing:.02em}
+h2{font-size:19px;font-weight:600;margin:24px 0 8px}p,small,label{color:var(--sub)}
+small{font-size:13px}a{color:#9ad4ff;text-underline-offset:4px}
+.bar,.legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar{margin:16px 0 12px}
+select,button{font:inherit;color:var(--text);background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;cursor:pointer}
+button[aria-pressed=true]{background:#214746;border-color:var(--new);color:#cdfff7}
+.review{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+figure{background:var(--sheet);border-radius:9px;overflow:hidden}
+figcaption{padding:7px 12px;font-weight:600}img{width:100%;display:block;aspect-ratio:1;background:#334452}
+.old{color:var(--old)}.new{color:var(--new)}.badge{color:var(--new);font:600 12px/2.2 monospace;letter-spacing:.15em}
+.sheet,details{background:var(--sheet);border:1px solid var(--rule);border-radius:9px;padding:16px;margin-top:12px}
+.sheet h2{margin-top:0}.legend{gap:18px}.legend span{font-size:14px}.chart{width:100%;margin-top:8px;display:block}
+.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{border-bottom:1px solid var(--rule);padding:7px 10px}th{color:var(--sub);font-size:13px;font-weight:500}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--base)}tr[data-current=true] td{background:#203d42}
+summary{cursor:pointer}li{margin:.3em 0}footer{margin-top:24px;line-height:2}
+.finding{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 18px}.finding div{background:var(--sheet);border-left:3px solid #619589;padding:9px 14px}.finding p{font-variant-numeric:tabular-nums}.finding b{color:var(--text);font-size:20px}
+.early{color:#9abaff}.less{color:var(--new)}.more{color:var(--old)}#people tr{cursor:pointer}#people tr:hover td{background:#245050}
+@media(max-width:760px){.review{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.finding{grid-template-columns:1fr}.finding b{font-size:18px}figcaption{font-size:12px;padding:6px}button,select{padding:5px 8px}main{padding-top:16px}.bar{gap:6px}.sheet{padding:10px}.chart{min-width:650px}}
+</style>
+<main>
+<div class="badge">AGE / 14 &nbsp; · &nbsp; HUTUBS &nbsp; / &nbsp; HEAD MESH</div>
+<h1>真人面形与三代角色</h1>
+<p>独立 16 人的声学头模与合成角色按真实单位统一为毫米。沿用 V13 AGE 灰模、灯光和四个相机。</p>
+<nav class="bar" aria-label="角色与参照">
+<label>角色 <select id="actor"><option value="m1">M1</option><option value="f1">F1</option></select></label>
+
+<label>对照者 <select id="subject"></select></label>
+<button data-view="front">正面</button>
+<button data-view="plus45">+45°</button>
+<button data-view="minus45">−45°</button>
+<button data-view="profile">90°</button>
+</nav>
+<div class="review">
+<figure><figcaption id="real"></figcaption><a target="_blank"><img alt="受试者声学头模"></a></figure>
+<figure><figcaption class="early" id="first"></figcaption><a target="_blank"><img alt="V12 无发灰模"></a></figure>
+<figure><figcaption class="old" id="old"></figcaption><a target="_blank"><img alt="V13 无发灰模"></a></figure>
+<figure><figcaption class="new" id="new"></figcaption><a target="_blank"><img alt="V14 无发灰模"></a></figure>
+</div>
+<small><span id="quality"></span>　点击图像查看 704 × 704 原图。裁出面部前方，眼窝、口腔与外圈切口不可用于判断外观品质。</small>
+<h2 id="primary"></h2>
+<div class="finding" id="cards"></div>
+<p>双侧 45° 为预先指定的主指标。先对同一人两个方向的轮廓误差取均值，再对全部有效身份等权平均。变化取 V14 减 V13，负值表示差距缩小。区间为按人配对重抽 10,000 次的 2.5% 与 97.5% 分位，仅描述当前样本。</p>
+<section class="sheet">
+<h2 id="caption"></h2>
+<div class="legend"><span style="color:#b2c7db">■ 当前组 P10–P90</span><span>┄ 中位数</span><span class="early">┄ V12</span><span class="old">━ V13</span><span class="new">━ V14</span><label id="sidebox">正面截面 <select id="side"><option value="front_neg">负 X 侧</option><option value="front_pos">正 X 侧</option></select></label></div>
+<div class="table"><svg class="chart" id="plot" viewBox="0 0 1030 232" role="img" aria-label="沿鼻尖相对高度的轮廓投影极值"></svg></div>
+<p id="summary"></p>
+<small>横轴为相对鼻尖高度，从颏部到眉上。纵轴为三角形水平截面的正交投影极值，单位为毫米。此数据与透视截图分开计算。</small>
+</section>
+<h2>相对本组的平均绝对差</h2>
+<p>真人互差为有效组内所有不同身份两两比较的均值。带内占比指落在 P10–P90 分位带内的固定采样比例。数值越小表示与所选组差距越小，无法据此定义人群常模。</p>
+<div class="table">
+<table><thead><tr><th>区域</th><th>有效 / 总计</th><th>真人互差</th><th class="early">V12</th><th class="old">V13</th><th class="new">V14</th><th>变化</th><th>带内占比 V13 → V14</th></tr></thead><tbody id="results"></tbody></table>
+</div>
+<h2>逐人配对</h2>
+<p><a href="sensitivity.json">单位、鼻尖和尺度复核</a> · <a href="SOURCES.md">事后敏感性诊断说明</a></p>
+<label>查看指标 <select id="metric"></select></label>
+<p id="tilt"></p>
+<div class="table"><table><thead><tr><th>点击切换受试者</th><th class="early">V12</th><th class="old">V13</th><th class="new">V14</th><th>变化</th></tr></thead><tbody id="people"></tbody></table></div>
+<h2>事后诊断 · V13 → V14</h2>
+<p>对两代模型统一换算。首行重新计算主指标。50 mm 高度切到了 M1 的局部耳尖，影响颅宽，故保留此项并加测 65 mm。最后一行用评分区域外的支撑点扣除深度平面。</p>
+<div class="table"><table><thead><tr><th>条件</th><th>双侧 45°</th><th>侧面</th><th>眼周</th><th>面颊</th><th>颏部</th></tr></thead><tbody id="diagnostics"></tbody></table></div>
+<details open>
+<summary>测量边界与复验</summary>
+<ul>
+<li>角色和真人身份不同。以各自预定义鼻尖为原点，保留原姿态和尺度。俯仰扰动仅改变角色角度。原始 PLY 以米为单位，统一乘 1000。</li>
+<li>逐行求三角形水平截面，裁至鼻尖后 48 个毫米。正面取左右宽度分量，±45° 取远侧轮廓，90° 取最前深度。截面宽度随深度截断而变。</li>
+<li>眼周、面颊和颏部另算正面固定射线深度。声学头模无法核验精确睑缘、眼神、发型与材质。</li>
+<li>先锁定 16 个此前未用身份与量法，再锁定两位角色的三代无发 GLB，之后才读取 PLY。没有逐人年龄、表情标签及标定原照，不能据此判定同人还原度。</li>
+</ul>
+<p>本地核验使用 Fabian Brinkmann 等人的 <a href="https://doi.org/10.14279/depositonce-8487">HUTUBS</a> 头部网格，来源为 <a href="https://www.sofaconventions.org/data/database/hutubs/">SOFA</a>。<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>。裁出面部、重算法线，AGE 以灰模重渲染。详见来源说明。</p>
+</details>
+<footer><a href="../index.html">返回 V14</a>　<a href="SOURCES.md">来源和复验</a>　<a href="lock.json">协议封存</a>　<a href="actors.json">角色封存</a>　<a href="results.json">独立组</a>　<a href="quality.json">质量检查</a>　<a href="paired.json">逐人差值</a>　<a href="frames.json">实机记录</a></footer>
+</main>
+<script>
+const all=__REPORT__;
+const $ = id => document.getElementById(id);
+const names={front_neg:'正面 · 负 X',front_pos:'正面 · 正 X',plus45:'+45° 轮廓',minus45:'−45° 轮廓',profile:'90° 轮廓',orbit:'眼周深度',cheek:'颊部深度',chin:'颏部深度'};
+const metrics={yaw:'双侧 45°',front:'正面双侧',...names};
+const fields={yaw:['plus45','minus45'],front:['front_neg','front_pos']};
+const f=v=>v.toFixed(3), signed=v=>(v>0?'+':'')+f(v), pct=v=>(100*v).toFixed(1)+'%';
+const delta=v=>'<span class="'+(v<0?'less':v>0?'more':'')+'">'+signed(v)+'</span>';
+const indexLabel=i=>data.subjects[i].toUpperCase();
+const version=r=>['v12','v13','v14'].map(v=>f(r.mae[v])).join(' → ');
+const row=(cells,mark=false)=>'<tr data-current="'+mark+'"><td>'+cells.join('</td><td>')+'</td></tr>';
+let data,view='plus45';
+function draw(metric,actor){
+ const d=data.measures[metric], [lo,med,hi]=d.bands;
+ const first=d.curves['v12/'+actor], old=d.curves['v13/'+actor], now=d.curves['v14/'+actor];
+ const low=5*Math.floor(Math.min(...lo,...first,...old,...now)/5), high=5*Math.ceil(Math.max(...hi,...first,...old,...now)/5);
+ const X=x=>43+(x-data.rows[0])*960/100, Y=y=>196-172*(y-low)/(high-low);
+ const points=values=>values.map((v,i)=>X(data.rows[i])+','+Y(v));
+ const txt=(x,y,s,anchor='middle')=>'<text x="'+x+'" y="'+y+'" fill="#b6c6d1" font-size="13" text-anchor="'+anchor+'">'+s+'</text>';
+ const line=(x,y,u,v)=>'<path d="M'+x+' '+y+'L'+u+' '+v+'" stroke="#384b5b" />';
+ const path=(a,color,dash='')=>'<polyline points="'+points(a).join(' ')+'" fill="none" stroke="'+color+'" stroke-width="2.5" stroke-dasharray="'+dash+'"/>';
+ let html='';
+ for(let y=low; y<=high; y+=(high-low>40?10:5))html+=txt(33,Y(y)+5,y,'end')+line(43,Y(y),1003,Y(y));
+ for(let x=-50; x<=40; x+=10)html+=txt(X(x),218,x)+line(X(x),24,X(x),196);
+ html+='<polygon points="'+points(lo).concat(points(hi).reverse()).join(' ')+'" fill="#a8bfd6" opacity=".25"/>';
+ $('plot').innerHTML=html+path(med,'#e9f1fa','5 4')+path(first,'#9abaff','8 3')+path(old,'#ffbb8a')+path(now,'#68daca');
+}
+
+function refresh(){
+ const actor=$('actor').value,ref=$('subject').value,title=actor.toUpperCase(),n=$('metric').value;
+ const [a,b,c]=['v12','v13','v14'].map(v=>v+'/'+actor),k=view==='front'?$('side').value:view;
+ const paired=all.paired.metrics;
+ $('real').textContent='HUTUBS · '+ref.toUpperCase();
+ const meta=all.quality[ref];
+ $('quality').textContent=ref.toUpperCase()+' 鼻区中位边长 '+f(meta.median_edge_mm)+' mm，双侧深度差 '+f(meta.bilateral_disparity_mm)+' mm。投影遮罩 IoU '+all.iou[ref][view].toFixed(6)+'。';
+ $('first').textContent=title+' · V12';$('old').textContent=title+' · V13';$('new').textContent=title+' · V14';
+ $('sidebox').hidden=view!=='front';
+ document.querySelectorAll('[data-view]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.view===view));
+ document.querySelectorAll('figure img').forEach((el,i)=>el.parentElement.href=el.src='renders/'+[ref,a,b,c][i]+'/'+view+'.png');
+ $('primary').textContent=title+' 与独立组的差距 · V12 → V13 → V14';
+ $('cards').innerHTML=['yaw','profile'].map(g=>{
+  let s=paired[g].actors[actor][0];
+  return '<div><small>'+metrics[g]+' · 毫米</small><p><b>'+version(s)+'</b></p><p>变化 '+delta(s.v14_minus_v13)+'　配对区间 ['+s.interval.map(f).join(', ')+']</p><p>'+s.improved+' 人缩小，'+s.worsened+' 人扩大。相对 V12 变化 '+delta(s.v14_minus_v12)+'</p></div>'
+ }).join('');
+ $('caption').textContent=title+'　'+names[k]+'与当前组分布';
+ const values=data.measures[k].items;
+ $('summary').textContent='相对真人中位数的平均绝对差依次为 '+[a,b,c].map(id=>f(values[id].median_mae)).join(' → ')+'。相对当前组为 '+version(paired[k].actors[actor][0])+'。';
+ $('results').innerHTML=Object.keys(names).map(id=>{
+  const d=data.measures[id], x=d.items[a], y=d.items[b], z=d.items[c];
+  return row([names[id],d.common+' / '+d.requested,f(d.real_pair_mae),f(x.mae),f(y.mae),f(z.mae),delta(z.mae-y.mae),pct(y.within)+' → '+pct(z.within)],k===id)
+ }).join('');
+ const byPitch=paired[n].actors[actor], base=byPitch[0];
+ $('tilt').textContent=metrics[n]+'　'+(byPitch[3]?'将角色绕鼻尖俯仰 −3°、0°、+3°，相对 V13 的变化依次为 '+[-3,0,3].map(p=>signed(byPitch[p].v14_minus_v13)).join(' / ')+'。':'区域深度沿用中性原姿态。')+'本组 '+base.improved+' 人缩小，'+base.worsened+' 人扩大。';
+ $('people').innerHTML=data.subjects.map((id,i)=>{
+  const set=fields[n]||[n], one=key=>set.reduce((sum,name)=>sum+data.measures[name].items[key].per_subject[i],0)/set.length;
+  return row(['<button type="button" data-person="'+i+'">'+indexLabel(i)+'</button>',...[a,b,c].map(id=>f(one(id))),delta(base.per_subject[i])],id===ref)
+ }).join('');
+ Array.from($('people').children).forEach((el,i)=>el.onclick=()=>{$('subject').selectedIndex=i;refresh();$('actor').scrollIntoView({block:'start'})});
+ const options={head_only:'原量法 · 仅头部',common_tip:'统一最前点',clip60:'截断 60 mm',width160:'按高 50 mm 以上宽度等比缩放',crown160:'按高 65 mm 以上宽度等比缩放',common_plane:'独立扣除深度平面'};
+ $('diagnostics').innerHTML=Object.entries(options).map(([key,title])=>{
+  const d=all.diagnostic[key];
+  return row([title,...['yaw','profile','orbit','cheek','chin'].map(id=>d[id]?f(d[id][b])+' → '+f(d[id][c]):'—')]);
+ }).join('');
+ draw(k,actor);
+}
+function panel(){
+ data=all.test;$('subject').replaceChildren();
+ data.subjects.forEach((id,i)=>$('subject').add(new Option(indexLabel(i),id)));refresh();
+}
+Object.entries(metrics).forEach(([k,n])=>$('metric').add(new Option(n,k)));
+document.querySelectorAll('[data-view]').forEach(el=>el.onclick=()=>{view=el.dataset.view;refresh()});
+document.querySelectorAll('select').forEach(el=>el.onchange=refresh);
+panel();
+</script>
+</html>

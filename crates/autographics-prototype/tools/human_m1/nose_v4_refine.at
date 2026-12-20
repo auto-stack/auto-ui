@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "settings": {
+    "f1": {"brace":0.33,"medial":0.00,"lateral":0.09,"crease":0.37,"sill":0.13,"soften":0.43,"lobule":0.24,"hook":0.06,"rise":-0.09,"pitch":-0.03,"floor":-0.08,"aperture":0.014,"taper":-0.08,"spacing":0.05},
+    "m1": {"brace":0.36,"medial":-0.13,"lateral":0.25,"crease":0.38,"sill":0.26,"soften":0.46,"lobule":0.28,"hook":0.12,"rise":-0.11,"pitch":-0.04,"floor":-0.09,"aperture":0.022,"taper":-0.08,"spacing":0.01}
+  },
+  "probes": [
+    {"length":0.235,"ridge":0.065},
+    {"length":-0.16,"ridge":0.22},
+    {"keel":-0.23,"medial":-0.06,"sill":0.06},
+    {"rise":-0.12,"lateral":0.04},
+    {"floor":0.23,"keel":0.05},
+    {"aperture":0.04,"spacing":0.07},
+    {"aperture":-0.016,"taper":-0.26},
+    {"spacing":-0.16,"oblique":-0.065},
+    {"pitch":-0.155,"rise":0.12,"floor":-0.13},
+    {"oblique":0.19,"rise":0.025},
+    {"dome":0.23,"hook":-0.14,"crease":-0.12},
+    {"lateral":0.39,"medial":-0.25,"flare":-0.21,"lobule":-0.19},
+    {"floor":-0.31,"pitch":0.09,"oblique":-0.13,"sill":0.15,"taper":0.19,"aperture":0.029}
+  ],
+  "refine": [0.79,1.0,0.69,0.50,0.73,0.53,0.34]
+}

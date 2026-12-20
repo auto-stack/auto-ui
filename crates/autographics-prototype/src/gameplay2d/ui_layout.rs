@@ -757,9 +757,24 @@ pub struct UiLayoutResult {
     pub tab_rects: Vec<(String, usize, String, UiRect2d)>,
 }
 
+/// Optional illustrated controls. A visible modal replaces its siblings in both
+/// the render list and the hit / keyboard focus lists.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSkin2d {
+    pub modals: Vec<String>,
+    pub buttons: BTreeMap<String, StyleBox2d>,
+    pub slot: Option<StyleBox2d>,
+    pub selected_slot: Option<StyleBox2d>,
+    pub scrim: [f32; 4],
+    pub tooltip: Option<StyleBox2d>,
+}
+
 /// Complete declarative 2D UI tree with theme, layout solver, focus router, and draw emitter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiTree2d {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<UiSkin2d>,
     #[serde(default)]
     pub theme: UiTheme2d,
     pub root: ControlNode2d,
@@ -778,6 +793,7 @@ pub struct UiTree2d {
 impl UiTree2d {
     pub fn new(root: ControlNode2d, theme: UiTheme2d) -> Self {
         Self {
+            skin: None,
             theme,
             root,
             focused_id: None,
@@ -786,6 +802,12 @@ impl UiTree2d {
             drag_cursor: None,
             hover_tooltip: None,
         }
+    }
+
+    pub fn active_modal(&self) -> Option<&ControlNode2d> {
+        let skin = self.skin.as_ref()?;
+        self.root.children.iter().rev()
+            .find(|n| self.root.visible && n.visible && skin.modals.contains(&n.id))
     }
 
     pub fn compute_layout(&self, viewport: [f32; 2]) -> UiLayoutResult {
@@ -810,7 +832,11 @@ impl UiTree2d {
                     h: vh,
                 },
             );
-            layout_recursive(&self.root, root_rect, None, &mut res);
+            if let Some(modal) = self.active_modal() {
+                layout_recursive(modal, resolve_anchored_rect(modal, root_rect), None, &mut res);
+            } else {
+                layout_recursive(&self.root, root_rect, None, &mut res);
+            }
         }
         res
     }
@@ -975,6 +1001,12 @@ impl UiTree2d {
         let Some(node) = find_node_mut(&mut self.root, id) else {
             return false;
         };
+        if node.visible != visible && self.skin.as_ref().is_some_and(|s| s.modals.iter().any(|m| m == id)) {
+            self.hover_tooltip = None;
+            self.dragging_slot = None;
+            self.drag_cursor = None;
+            self.focused_id = None;
+        }
         node.visible = visible;
         true
     }
@@ -1359,6 +1391,10 @@ impl UiTree2d {
         let mut polys = Vec::new();
         let mut sprites = Vec::new();
         let mut texts = Vec::new();
+        if let Some(skin) = self.skin.as_ref().filter(|_| self.active_modal().is_some()) {
+            let [w,h] = layout.viewport;
+            polys.push(rect_poly(UiRect2d {x:0.,y:0.,w,h},skin.scrim,[0.;4],0.));
+        }
         for id in &layout.draw_order {
             let Some(node) = find_node(&self.root, id) else {
                 continue;
@@ -1377,6 +1413,7 @@ impl UiTree2d {
                 }
             }
             let fscale = node.font_scale.clamp(0.4, 3.0);
+            let base = polys.len();
             match &node.kind {
                 ControlKind2d::Panel { style } => {
                     let st = style.as_ref().unwrap_or(&self.theme.panel);
@@ -1387,24 +1424,32 @@ impl UiTree2d {
                 } => {
                     let focused =
                         !*disabled && self.focused_id.as_deref() == Some(node.id.as_str());
+                    let custom = self.skin.as_ref().and_then(|s| s.buttons.get(id));
                     let st = if *disabled {
                         &self.theme.button_disabled
+                    } else if let Some(art) = custom {
+                        art
                     } else if focused {
                         &self.theme.button_focused
                     } else {
                         &self.theme.button_normal
                     };
                     emit_style_box(&mut polys, &mut sprites, &node.id, rect, st, clip);
-                    let prefix = if focused { "[color=#FFD166]>[/color] " } else { "" };
+                    let centered = self.skin.is_some();
+                    if focused && custom.is_some() {
+                        polys.push(rect_poly(UiRect2d {y:rect.y + rect.h, h:2., ..rect},
+                            self.theme.accent_color, [0.;4], 0.));
+                    }
+                    let prefix = if focused && !centered { "[color=#FFD166]>[/color] " } else { "" };
                     let lh = 24.0 * fscale;
                     let text_y = rect.y + (rect.h - lh).max(0.0) * 0.5;
                     texts.push(UiTextDraw {
                         node_id: node.id.clone(),
                         bbcode: format!("{prefix}{label}"),
-                        pos: [rect.x + st.padding[0].max(10.0), text_y],
+                        pos: [rect.x + if centered { st.padding[0] } else { st.padding[0].max(10.0) }, text_y],
                         max_w: (rect.w - st.padding[0] - st.padding[2]).max(40.0),
                         line_h: lh,
-                        align: TextAlign2d::Left,
+                        align: if centered { TextAlign2d::Center } else { TextAlign2d::Left },
                         font_scale: fscale,
                         clip_rect: clip,
                     });
@@ -1524,6 +1569,9 @@ impl UiTree2d {
                         st.border_color = [0.98, 0.84, 0.24, 1.0];
                         st.border_width = 3.0;
                     }
+                    if let Some(slot) = self.skin.as_ref().and_then(|s|
+                        if *selected || focused {s.selected_slot.as_ref()} else {s.slot.as_ref()}
+                    ) { st = slot.clone(); }
                     emit_style_box(&mut polys, &mut sprites, &node.id, rect, &st, clip);
                     if !atlas.is_empty() && sr[2] > 0 && sr[3] > 0 {
                         let pad = 6.0;
@@ -1575,10 +1623,10 @@ impl UiTree2d {
                         texts.push(UiTextDraw {
                             node_id: node.id.clone(),
                             bbcode: format!("[color=#FFFFFF]{count}[/color]"),
-                            pos: [rect.x + rect.w - 22.0, rect.y + rect.h - 20.0],
-                            max_w: 24.0,
+                            pos: [rect.x + rect.w - if self.skin.is_some(){38.}else{22.}, rect.y + rect.h - 20.0],
+                            max_w: if self.skin.is_some(){32.}else{24.},
                             line_h: 18.0 * fscale,
-                            align: TextAlign2d::Left,
+                            align: if self.skin.is_some(){TextAlign2d::Right}else{TextAlign2d::Left},
                             font_scale: fscale,
                             clip_rect: clip,
                         });
@@ -1799,6 +1847,13 @@ impl UiTree2d {
                 | ControlKind2d::GridContainer { .. }
                 | ControlKind2d::Spacer => {}
             }
+            if self.skin.is_some() {
+                // Flat controls (sliders, gauges, clipping tracks) must stay
+                // above their parent artwork, even on a sprite-backed panel.
+                for poly in polys.drain(base..) {
+                    push_ui_rect(&mut sprites, id, poly);
+                }
+            }
         }
         if let (Some(src_id), Some([cx, cy])) = (&self.dragging_slot, self.drag_cursor) {
             if let Some(node) = find_node(&self.root, src_id) {
@@ -1820,10 +1875,16 @@ impl UiTree2d {
             }
         }
         if let Some((tip, [hx, hy])) = &self.hover_tooltip {
-            let tw = (tip.chars().count() as f32 * 11.5 + 32.0).clamp(132.0, 340.0);
-            let th = 30.0;
+            let skinned = self.skin.is_some();
+            let tw = if skinned {
+                (tip.chars().map(|c| if c.is_ascii(){10.}else{18.}).sum::<f32>() + 48.).clamp(158., 460.)
+            } else { (tip.chars().count() as f32 * 11.5 + 32.0).clamp(132.0, 340.0) };
+            let th = if skinned {36.}else{30.};
             let tx = (hx + 12.0).clamp(6.0, (layout.viewport[0] - tw - 6.0).max(6.0));
             let ty = (hy - th - 8.0).clamp(6.0, (layout.viewport[1] - th - 6.0).max(6.0));
+            if let Some(style) = self.skin.as_ref().and_then(|s|s.tooltip.as_ref()) {
+                emit_style_box(&mut polys, &mut sprites, "__tooltip", UiRect2d{x:tx,y:ty,w:tw,h:th}, style,None);
+            } else {
             polys.push(rect_poly(
                 UiRect2d {
                     x: tx,
@@ -1835,18 +1896,42 @@ impl UiTree2d {
                 [0.95, 0.80, 0.36, 0.98],
                 1.5,
             ));
+            }
             texts.push(UiTextDraw {
                 node_id: "__tooltip".into(),
                 bbcode: format!("[color=#FFEAA8]{tip}[/color]"),
-                pos: [tx + 8.0, ty + 5.0],
+                pos: [tx + 8.0, ty + if skinned {8.}else{5.}],
                 max_w: tw - 16.0,
                 line_h: 20.0,
-                align: TextAlign2d::Left,
-                font_scale: 0.9,
+                align: if skinned {TextAlign2d::Center}else{TextAlign2d::Left},
+                font_scale: if skinned {0.76}else{0.9},
                 clip_rect: None,
             });
         }
         (polys, sprites, texts)
+    }
+}
+
+/// Preserve order across textured and untextured controls using the renderer’s
+/// white swatch. UI polygons have already been clipped to axis-aligned boxes.
+fn push_ui_rect(out: &mut Vec<UiSpriteDraw>, id: &str, poly: Polygon2d) {
+    let [x,y] = poly.points[0];
+    let [u,v] = poly.points[2];
+    let (w,h) = (u-x,v-y);
+    let mut add = |dst: [f32;4], color:[f32;4]| {
+        if color[3]>0. && dst[2]>0. && dst[3]>0. {
+            out.push(UiSpriteDraw {
+                node_id:id.to_owned(), atlas:"__ui_solid".into(), rect:[0,0,4,4],
+                dst_px:dst, color, clip_rect:None,
+            });
+        }
+    };
+    add([x,y,w,h],poly.fill_color);
+    let t=poly.outline_width.min(w*0.5).min(h*0.5);
+    if t>0. {
+        for r in [[x,y,w,t],[x,v-t,w,t],[x,y+t,t,h-2.*t],[u-t,y+t,t,h-2.*t]] {
+            add(r,poly.outline_color);
+        }
     }
 }
 
@@ -1891,10 +1976,15 @@ fn emit_style_box(
                 let s_r = (mr as u32).min(sr[2].saturating_sub(s_l));
                 let s_t = (mt as u32).min(sr[3] / 2);
                 let s_b = (mb as u32).min(sr[3].saturating_sub(s_t));
-                let d_l = ml.min(rect.w * 0.45);
-                let d_r = mr.min((rect.w - d_l).max(0.0));
-                let d_t = mt.min(rect.h * 0.45);
-                let d_b = mb.min((rect.h - d_t).max(0.0));
+                // Oversize source art needs uniform corner scaling when it
+                // shrinks. Otherwise a square bevel becomes a long ellipse.
+                let fit = if ml + mr > rect.w || mt + mb > rect.h {
+                    (rect.w / sr[2] as f32).min(rect.h / sr[3] as f32)
+                } else { 1. };
+                let d_l = (ml * fit).min(rect.w * 0.45);
+                let d_r = (mr * fit).min((rect.w - d_l).max(0.0));
+                let d_t = (mt * fit).min(rect.h * 0.45);
+                let d_b = (mb * fit).min((rect.h - d_t).max(0.0));
                 let s_cw = sr[2].saturating_sub(s_l + s_r);
                 let s_ch = sr[3].saturating_sub(s_t + s_b);
                 let d_cw = (rect.w - d_l - d_r).max(0.0);
@@ -2384,6 +2474,39 @@ mod tests {
             .with_min_size(420.0, 260.0)
             .with_children(vec![margin]);
         UiTree2d::new(panel, UiTheme2d::cozy_wood())
+    }
+
+    #[test]
+    fn illustrated_modal_isolates_input_and_keeps_gauges_over_paper() {
+        let mut tree = sample_modal_tree();
+        let panel = tree.root.clone();
+        let shortcut = ControlNode2d::new("open", ControlKind2d::Button {
+            label: "Open".into(), action_id: "open".into(), disabled: false,
+        });
+        tree.root = ControlNode2d::new("hud", ControlKind2d::Panel {style: None})
+            .with_anchor(AnchorPreset::FullRect)
+            .with_children(vec![shortcut, panel]);
+        tree.skin = Some(UiSkin2d {
+            modals: vec!["modal".into()],
+            scrim: [0.0,0.0,0.0,0.5],
+            ..Default::default()
+        });
+        tree.theme.panel.nine_patch_atlas = Some("book".into());
+        tree.theme.panel.nine_patch_rect = Some([0,0,256,128]);
+        let layout = tree.compute_layout([1280.,720.]);
+        assert!(!layout.rects.contains_key("open"));
+        assert!(layout.focusables.iter().all(|(id,_,_)| id != "open"));
+        let (polys, sprites, texts) = tree.build_draw_list_with_sprites(&layout);
+        assert_eq!(polys.len(), 1);
+        assert_eq!(sprites[0].atlas, "book");
+        assert!(sprites.iter().any(|s| s.node_id == "hp_bar" && s.atlas == "__ui_solid"));
+        assert!(texts.iter().any(|t| t.node_id == "btn_start" && t.align == TextAlign2d::Center));
+        tree.hover_tooltip = Some(("Previous".into(), [10.,10.]));
+        tree.set_visible("modal",false);
+        assert!(tree.hover_tooltip.is_none());
+        let restored = tree.compute_layout([1280.,720.]);
+        assert_eq!(restored.focusables.len(),1);
+        assert_eq!(restored.focusables[0].0, "open");
     }
 
     #[test]

@@ -1,0 +1,13 @@
+{
+  "version": 11,
+  "reference": "4839f82cccb5a15b6bdda6f49e894b68904fb443b478aeffb086d711d8c33557",
+  "v10_renderer": "8d77009e7b8e11ce4149d900b3ad670916940f38bf4212107d9408d474b5b1ea",
+  "people": {
+    "f1": {"bare":"ea572259ea5a9d5a9ed314dddcfaa341de16140f4f8d5e20c58b4d5b415dfdf2","full":"948e181a89584bb07ea7353771484b127b4c3e994c3714b343c4c9f861bb6d8b","rig":"efdf2511ae67f3c1fcf908d92d750d9d4b14e792a7971f98c658853b72cdbaf2"},
+    "m1": {"bare":"a90a12bfa5806eeacf0dd12adf8e35def91565674499af240abf73a062327ace","full":"17b053c5e4c70fe7788478df37402c421a48e9d24bf00bb8bdac38c0082c624d","rig":"9c06207ba754b5d3e260cc4b50902e7baff22984b3092626f4793f91b69d8d1d"}
+  },
+  "views": ["front","left","profile"],
+  "lights": ["left","right","grazing"],
+  "size": 1024,
+  "ssaa": 2
+}

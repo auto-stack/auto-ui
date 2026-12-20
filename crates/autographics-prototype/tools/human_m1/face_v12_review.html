@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 12 · 成人面部审阅</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:24px clamp(12px,3.7vw,72px) 48px;max-width:1800px;background:#15191c;color:#ecece9;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header,.controls,nav,.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between;border-bottom:1px solid #353a3e;padding-bottom:19px}
+small,.num,th{font:600 12px/1.5 ui-monospace,Consolas,monospace;letter-spacing:1.3px;color:#9cd9c4}
+h1,h2,h3,p{margin:0}h1{font-size:25px;letter-spacing:.03em}h2{font-size:19px}h3{font-size:15px}
+a{color:#a9dacb;text-underline-offset:4px}nav a{text-decoration:none;font-size:14px;padding:3px 5px}
+button,select{background:#252b30;color:#eef0ef;border:1px solid #42484d;padding:8px 12px;border-radius:6px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#afe1cb;color:#14241e;border-color:#afe1cb;font-weight:700}
+button:hover,select:hover,nav a:hover{border-color:#afe1cb;color:#cef6eb;background:#354641}
+.controls{margin:18px 0 11px}.grow{flex:1}.controls label{display:flex;align-items:center;gap:6px}
+input{accent-color:#a0e0c7}.trio,.pair,.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.pair{grid-template-columns:1fr 1fr;gap:24px}
+figure{margin:0;overflow:hidden;border-radius:8px;background:#252a2e}figcaption{padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:5px;font-weight:500}
+.plane{position:relative;overflow:hidden;aspect-ratio:1;background:#3f444b}.plane img,svg{position:absolute;width:100%;top:0;left:0;display:block}.plane img{height:auto}
+svg{pointer-events:none}p,.muted{color:#b6c0c6;font-size:14px}.line{justify-content:space-between;margin:14px 0}
+section{margin-top:28px;padding-top:19px;border-top:1px solid #333c41}section p{margin:9px 0 12px}
+.stats>div{padding:12px 16px;border-left:2px solid #5c8074;background:#1d2327;color:#c2c8cc;font-size:14px}
+.stats strong{display:block;font:500 23px/1.55 Consolas,monospace;color:#e6eeee}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{text-align:right;border-bottom:1px solid #33393d;font-size:14px;padding:6px 8px}td:first-child,th:first-child{text-align:left}
+.pos{color:#a8dec2}.neg{color:#f0b285}.selected{background:#293234}.dot{display:inline-block;width:10px;height:10px;border-radius:100%;margin-right:5px}
+video{display:block;max-width:100%;max-height:84vh;margin:auto}footer{margin-top:32px;overflow-wrap:anywhere}#cal{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:900px){.trio{gap:6px}figcaption{padding:7px;font-size:13px}.pair{grid-template-columns:1fr}.controls{gap:5px}small{letter-spacing:0}.stats>div{padding:7px}.stats strong{font-size:17px}}
+@media(max-width:650px){body{padding-top:12px}h1{font-size:21px}.grow{display:none}.trio,.stats{grid-template-columns:1fr 1fr}.trio figure:first-child,.stats div:first-child{grid-column:1/-1}.trio figure:first-child{width:70%;justify-self:center}td,th{padding:5px 3px;font-size:12px}figcaption small{display:none}.controls button,.controls select{font-size:13px;padding:6px}#cal{grid-template-columns:1fr 1fr}nav{gap:5px}}
+</style></head><body>
+<header><div><small>AGE &nbsp; / &nbsp; DIGITAL HUMAN &nbsp; &nbsp; 12</small><h1>成年角色 · 面部对照</h1></div>
+<nav><a href="eye/index.html">眼睑与视线 ↗</a><a href="hair/index.html">头发 ↗</a><a href="real/index.html">16 人灰模 ↗</a><a href="#scan">标定相机</a><a href="#motion">动作</a><a href="runtime/index.html">原生包 ↗</a></nav></header>
+<div class="controls"><button id="f1">F1 女性</button><button id="m1">M1 男性</button>
+<select id="mode" aria-label="对照条件"><option value="full">完整造型</option><option value="skin">无发型</option><option value="mat">同材质 · 无发型</option><option value="shape">只换面形</option><option value="eye">只换眼部光学与颜色</option><option value="hair">同头换发</option><option value="light">同材质换光</option></select>
+<select id="angle" aria-label="机位或动作"></select><div class="grow"></div><label><input type="checkbox" id="outline">轮廓叠线</label><label><input type="checkbox" id="dots">投影点</label></div>
+<main id="images" class="trio"></main><div class="line"><p id="legend"></p><a id="raw">测量记录 ↗</a></div>
+<div id="stats" class="stats"></div>
+<section class="pair"><div><h2>同一参考图的角度敏感性</h2><p>无发模型轮廓的平均绝对水平偏差，单位为头高百分点。正面测两侧下颌，斜面测远侧眼眶至下颌，侧面测眉至颏。均沿用 V11 的头顶、颏点和颅顶中线。</p>
+<table><thead><tr><th>机位</th><th>V11</th><th>V12</th><th>变化</th><th>V12 P95</th></tr></thead><tbody id="curve"></tbody></table><p id="method"></p></div>
+<div><h2>独立验证 · 16 个 AST-Face 身份</h2><p>名义毫米，数值越小代表与这批人越接近。真人互差为 120 对不同身份的平均值。角色与留出者身份不同，统一拓扑的面形无法验证眼神和毛发。</p>
+<table><thead><tr><th>区域</th><th>V11</th><th>V12</th><th>变化</th><th>真人互差</th></tr></thead><tbody id="external"></tbody></table>
+<p id="finding"></p><a href="real/index.html">逐个查看 16 人和双侧 45° 灰模 →</a></div></section>
+<section id="scan"><div class="line"><h2>原始面扫与标定实拍 · HSRD-100</h2><select id="cam" aria-label="真实机位"></select></div>
+<div class="pair"><div id="cal"></div><div><h3 id="lab"></h3><p id="notes"></p><table><thead><tr><th>共享射线</th><th>V11</th><th>V12</th><th>变化</th><th>覆盖率</th></tr></thead><tbody id="depth"></tbody></table>
+<p>上表按鼻尖平移，保持尺度和头姿，比较本角色与该受试者在三个正交角度的表面深度，单位为毫米。两者身份不同。相机选择仅影响左侧的原照与对应面扫。0081 的 A11 已按原协议排除。</p>
+<p><a href="calibration/report.json">标定实验记录</a>　<a href="https://huggingface.co/datasets/digitalrealitylab/HSRD-100">Digital Reality Lab · HSRD-100</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · 本机面部裁窗，刚性配准，重算法线与灰模光照。</p></div></div></section>
+<section id="motion"><div class="line"><h2>实机动作 · 左 V11 / 右 V12</h2><a href="movie/comparison.mp4">打开视频 ↗</a></div><p>上排 F1，下排 M1。相同 13 路形变和 11.3 秒时间轴，20 帧每秒，无声。</p><video controls playsinline preload="metadata" src="movie/comparison.mp4"></video></section>
+<footer><p>仅供本机研究　·　<a href="review.json">复核清单</a>　·　<a href="../AGE-Face-12-local.zip">双人合成资产包</a>　·　<a href="../face-v11-lab/index.html">V11 档案</a></p></footer>
+<script>
+const D=__DATA__;
+const $=id=>document.getElementById(id),num=(x,n=3)=>x.toFixed(n),opt=(v,t)=>'<option value="'+v+'">'+t+'</option>';
+const pairs={full:['styled11','styled'],skin:['old','bare'],mat:['old','geometry'],shape:['old','shape'],eye:['geometry','bare'],hair:['groom11','styled'],light:['old','geometry']};
+const titles={styled11:'V11 完整造型',styled:'V12 完整造型',old:'V11 无发',bare:'V12 无发',geometry:'V12 形体 × V11 材质',groom11:'V12 头 × V11 头发',shape:'V11 × 新颊颌'};
+const acts={portrait:'全头正面',turn:'全头斜面',side:'全头侧面',gaze:'转眼',blink:'闭眼',up:'上看',down:'下看',smile:'微笑',open:'张口',round_o:'圆唇',wide_i:'展唇',closed_m:'闭唇',upper_lip_raise:'抬上唇',lower_lip_drop:'降下唇',corner_left:'左嘴角',corner_right:'右嘴角'};
+const state=new URLSearchParams(location.search);
+let k=state.get('k')==='m1'?'m1':'f1',last='matched';
+if(Object.hasOwn(pairs,state.get('mode')))$('mode').value=state.get('mode');
+$('outline').checked=state.has('lines');
+function panel(label,sub,url,style='',svg='',ratio='1'){
+return '<figure><div class="plane" style="aspect-ratio:'+ratio+'"><img alt="'+label+'" style="'+style+'" src="'+url+'">'+svg+'</div><figcaption>'+label+'<small>'+sub+'</small></figcaption></figure>'}
+function crop(size,origin,window){
+return 'width:'+100*size[0]/window[0]+'%;left:'+(-100*origin[0]/window[0])+'%;top:'+(-100*origin[1]/window[1])+'%'}
+function row(name,b,a,end,selected=false){
+let delta=a-b;
+return '<tr class="'+(selected?'selected':'')+'"><td>'+name+'</td><td>'+num(b)+'</td><td>'+num(a)+'</td><td class="'+(delta>0?'neg':'pos')+'">'+(delta>0?'+':'')+num(delta)+'</td><td>'+end+'</td></tr>'}
+function choose(actor){
+ k=actor;
+ for(let a of ['f1','m1'])$(a).setAttribute('aria-pressed',k===a);
+ const d=D.actors[k],yaw=d.calibration.yaw,light=$('mode').value==='light';
+ const views=Object.entries(d.views).sort((a,b)=>a[1].angle-b[1].angle);
+ $('angle').innerHTML=light?opt('left','左侧光')+opt('right','右侧光')+opt('grazing','掠射光'):
+ views.map(([key,x])=>opt(key,x.angle+'° '+(x.angle===yaw?'估计斜面':x.angle===45?'原机位':x.angle===0?'正面':x.angle===90?'侧面':''))).join('')+Object.entries(acts).map(([n,t])=>opt(n,t)).join('');
+ if(!light)$('angle').value=last==='matched'?'angle'+yaw:last;
+ draw()
+}
+function overlay(r,ref,mode){
+ const [cx,y,h]=r.frame;
+ const old=['old','styled11'].includes(mode),color=old?'#fdba76':'#69ffcf';
+ let path='';
+ if($('outline').checked){
+   for(let side of (r.kind==='front'?[0,1]:[0])){
+     for(let [label,col] of [['target','#fff'],['old','#fdba76'],['bare','#69ffcf']]){
+       let str=ref.u.map((u,i)=>(!i||ref.region[i]!==ref.region[i-1]?'M':'L')+(label==='target'?cx+ref.line[i][side]*h:r.cases[label].xy[i][side])+' '+(y+u*h)).join(' ');
+       path+='<path d="'+str+'" fill="none" stroke="'+col+'" stroke-width="3.6"/>';
+     }
+   }
+ }
+ if($('dots').checked){
+   let points=(r.hair[mode]||r.cases[old?'old':'bare']).anchors;
+   for(let [n,v] of Object.entries(points))path+='<circle cx="'+v.xy[0]+'" cy="'+v.xy[1]+'" r="5.5" fill="'+(v.visible?color:'none')+'" stroke="#282828" stroke-width="2"><title>'+n+'</title></circle>'
+ }
+ return '<svg viewBox="0 0 1024 1024">'+path+'</svg>'
+}
+function draw(){
+ const mode=$('mode').value,key=$('angle').value,d=D.actors[k],yaw=d.calibration.yaw,light=mode==='light';
+ const geo=!light&&Object.hasOwn(d.views,key),r=geo?d.views[key]:d.views.front,ref=d.refs[r.kind];
+ const [x,y,end,bottom]=ref.box;
+ for(let id of ['outline','dots'])$(id).disabled=!geo||mode==='shape';
+ const [cx,y0,head]=r.frame,win=geo?1024*ref.height/head:Math.min(end-x,bottom-y);
+ const corner=geo?[ref.center-cx*win/1024,ref.top-y0*win/1024]:[(x+end-win)*.5,y];
+ const style=crop([1536,1024],corner,[win,light?win*.75:win])+';clip-path:inset('+[y/1024,(1536-end)/1536,(1024-bottom)/1024,x/1536].map(x=>100*x+'%').join(' ')+')';
+ const url='../face-v9-lab/surface/refs/adult-face.png';
+ let panels=panel('参考 · '+({front:'正面',oblique:'斜面',profile:'侧面'}[r.kind]),'AI 灰模',url,style,'',light?'4/3':'1');
+ for(let name of pairs[mode]){
+   let file='actors/'+k+'/'+name+'/'+(light?'sun_'+key+'/':'frames/')+key+'.png';
+   panels+=panel(titles[name],'AGE',file,'',geo&&mode!=='shape'?overlay(r,ref,name):'',light?'4/3':'1')
+ }
+ $('images').innerHTML=panels;
+ $('legend').textContent=!geo?'参考图仅供身份对照。表情、全头构图和换光画面不计入轮廓评分。':
+  mode==='shape'?'两列均保留 V11 眼睛，以下数字按最终无发模型统计。':
+  $('outline').checked?'白线为参考，橙线为 V11，绿线为 V12。叠线均取自无发网格。空心点表示深度检查未通过。':
+  '左右相机、灯光、时间均锁定。轮廓指标取无发模型。投影点按可见性显示实心或空心。';
+ $('raw').href='actors/'+k+'/measurement.json';
+ const card=(name,v)=>'<div>'+name+'<strong>'+v+'</strong></div>';
+ $('stats').innerHTML=geo?
+  card('无发轮廓 · V11 → V12（头高百分点）',num(r.cases.old.mae_pp)+' → '+num(r.cases.bare.mae_pp))+
+  card('同头换发 · 中部横带遮挡',num(r.hair.groom11.middle_pct,2)+'% → '+num(r.hair.styled.middle_pct,2)+'%')+
+  card('CPU 与 AGE 遮罩 · 最低 IoU',num(Math.min(...Object.values(r.iou)),6)):'';
+ $('curve').innerHTML=Object.values(d.views).sort((a,b)=>a.angle-b.angle).map(x=>row(x.angle+'°'+(x.angle===yaw?' 估计':x.angle===45?' 原始':''),x.cases.old.mae_pp,x.cases.bare.mae_pp,num(x.cases.bare.p95_pp),geo&&r===x)).join('');
+ const sens=d.calibration.sensitivity_deg;
+ $('method').textContent='用 V11 眼球前极和手标瞳心估算 '+yaw+'°，瞳心横移 ±2 像素时为 '+Math.min(...sens)+'–'+Math.max(...sens)+'°。正面、估算角及 45° 参与拟合，其他斜角复用同一张图。中部遮挡按头高 43.5%–71% 的整个头部横带统计，含耳廓和后脑。';
+ $('external').innerHTML=Object.entries({front:'正面截面',yaw:'双侧 45°',profile:'90°',orbit:'眼周深度',cheek:'面颊深度',chin:'颏部深度'}).map(([id,t])=>{let a=D.real[id];return row(t,a['v11/'+k],a['v12/'+k],num(a.baseline),id==='yaw')}).join('');
+ $('finding').textContent=k==='f1'?'F1 与 14 人的斜面差距缩小。面颊更接近样本，眼周表面深度偏差扩大，侧面基本未变。':'M1 与 15 人的斜面差距扩大。参考图拟合的小幅改善没有在独立组复现，45° 下颌仍偏离参考。';
+ calibrate()
+}
+function calibrate(){
+ let [pose,id]=$('cam').value.split('/'),scan=D.cal.scans[pose],c=scan.cameras[id];
+ let range=c.end.map((v,i)=>v-c.start[i]);
+ $('cal').innerHTML=panel('原始照片',id,'calibration/'+c.file,crop(c.size,c.origin,c.window),'','6/7')+
+ panel('面扫灰模','AGE','calibration/'+pose+'/'+id+'/clay.png',crop([1152,1152],c.start,range),'','6/7');
+ $('lab').textContent=pose+' · '+id+'　 /　 '+k.toUpperCase();
+ $('notes').textContent='同人同表情，面扫用原相机姿态。针孔与 Brown3 的平均投影差为 '+num(c.check.projection_gap_px.mean)+' 原图像素。CPU 与 AGE 面扫遮罩 IoU 为 '+num(c.check.mask_iou,6)+'。';
+ $('depth').innerHTML=[-45,0,45].map(a=>{let b=scan.depth[a],q=b.depth_mm;return row(a+'°',q[k+'_old'].mean,q[k+'_bare'].mean,num(b.coverage*100,1)+'%')}).join('')
+}
+$('cam').innerHTML=Object.entries(D.cal.scans).flatMap(([p,s])=>Object.keys(s.cameras).map(n=>opt(p+'/'+n,p.slice(0,7)+' · '+n))).join('');
+$('cam').onchange=calibrate;
+$('f1').onclick=()=>choose('f1');$('m1').onclick=()=>choose('m1');
+$('mode').onchange=()=>choose(k);
+$('angle').onchange=()=>{let key=$('angle').value;if($('mode').value!=='light')last=key==='angle'+D.actors[k].calibration.yaw?'matched':key;draw()};
+$('outline').onchange=$('dots').onchange=draw;
+choose(k);
+</script></body></html>

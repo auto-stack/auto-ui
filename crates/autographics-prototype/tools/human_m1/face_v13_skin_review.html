@@ -1,0 +1,65 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE V13 · 皮肤光照分项复核</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f6f5;color:#193731;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;margin:auto;width:94%;max-width:1820px;font-variant-numeric:tabular-nums}
+nav,header,section,figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}header{padding:13px 0;border-bottom:1px solid #ccd7d6}header strong{letter-spacing:.15em;color:#00695d}a{color:#00695d;text-decoration:none}
+h1{font-size:26px;margin:14px 0 4px}h2{font-size:18px;margin-top:20px}p{color:#49605e;margin:6px 0 12px}nav{justify-content:flex-start}
+button{font:inherit;color:inherit;border-radius:5px;border:1px solid #b5c9c3;padding:4px 11px;background:none;cursor:pointer}button[aria-pressed=true]{background:#00695d;color:white;border-color:#00695d}
+main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}figure{margin:0;border-radius:6px;overflow:hidden;background:#344749}figcaption{color:white;padding:6px 10px}figure:nth-child(4){background:#00695d}figcaption a{color:#f2f8f6;font-size:13px}
+figure div{overflow:hidden}img{width:100%;display:block;transform-origin:var(--focus);cursor:zoom-in}.zoom img{transform:scale(2.25);cursor:zoom-out}
+aside{display:grid;grid-template-columns:1.12fr 1fr;gap:4%}table{border-collapse:collapse;width:100%;text-align:right;font-size:14px}th,td{padding:6px;border-bottom:1px solid #cad9d5}th{text-align:inherit}th:first-child,td:first-child{text-align:left}tbody tr:nth-child(3){background:#e4efea;color:#00695d}
+@media(max-width:1000px){main{grid-template-columns:repeat(2,minmax(0,1fr))}aside{display:block}h1{font-size:22px}}@media(max-width:540px){body{font-size:13px}table{font-size:12px}th,td{padding:4px 1px}button{padding:4px 6px}figcaption a{display:none}}
+
+header a{padding:0 5px}small{font-size:12px}main{align-items:start}td,th{font-variant-numeric:tabular-nums}
+</style>
+<header><strong>AGE HUMAN　 /　13</strong><nav><a href="measurements.json">实测数据 ↗</a><a href="../hair/index.html">同头换发 ↗</a><a href="../index.html">最终角色对照 ↗</a></nav></header>
+<section><h1>皮肤变化来自哪里？</h1><nav id="actor"></nav></section>
+<p>使用最终 V13 无发角色和相同眼部。基准列保留旧皮肤。第二列只换顶点肤色和底色图，第三列只改光学贴图，末列同时应用两组改动。四列共用相机、网格、法线、表情、光照和曝光。</p>
+<section><nav id="shot"></nav><button id="zoom" aria-pressed="false">联动放大</button></section>
+<main></main>
+<aside>
+<div><h2 id="label"></h2><table><thead id="head"></thead><tbody id="body"></tbody></table><p id="scope"></p></div>
+<div><h2>粗糙度与肤色</h2><p id="rough"></p>
+<p>配方沿鼻梁、鼻头、双颊、眼下、颞部和下巴平滑过渡，额头和鼻梁的光泽使用共同分区。保留旧毛孔法线和原有毛囊纹理，减小中等尺度的颜色斑驳。口缝的接触图、眼部光学参数、完整 13 路形变和面部三角形保持不动。</p>
+<p>测量用于核对效果和定位差异。当前两名角色没有同人色卡或多灯实拍，无法从亮度和像素差判断绝对肤色精度。查看左、右及掠射光下的鼻梁、眼下和嘴角，仍可见人工皮肤和唇缘的过渡。</p></div>
+</aside>
+<script>
+const data=__DATA__;
+const $=s=>document.querySelector(s),actors=['f1','m1'],choices=['front','left','profile','sun_left','sun_right','sun_grazing','portrait','turn','side'];
+const names=['V12 皮肤','仅变更肤色','仅变更光学','V13 完整皮肤'],modes=['old','pigment','optics','full'];
+const regions={socket:'眼下',cheek:'面颊',upper_lip:'上唇',bridge:'鼻梁',forehead:'额头',chin:'下巴'};
+function setBar(id,list,on,fn){
+ $(id).replaceChildren(...list.map((label,i)=>{let b=document.createElement('button');b.textContent=label;b.setAttribute('aria-pressed',on===i);b.onclick=()=>fn(i);return b}))
+}
+function tab(head,rows){
+ $('#head').innerHTML='<tr><th>'+head.join('</th><th>')+'</th></tr>';
+ $('#body').innerHTML=rows.map(r=>'<tr><td>'+r.join('</td><td>')+'</td></tr>').join('')
+}
+function render(){
+ let [a,b]=location.hash.slice(1).split('/'),k=actors.includes(a)?a:'f1',shot=choices.includes(b)?b:'sun_left';
+ let d=data.actors[k],light=shot.startsWith('sun_'),sun=shot.slice(4);
+ setBar('#actor',['F1','M1'],actors.indexOf(k),i=>location.hash=actors[i]+'/'+shot);
+ setBar('#shot',['正面','斜面','侧面','左光','右光','掠射光','全头正面','全头斜面','全头侧面'],choices.indexOf(shot),i=>location.hash=k+'/'+choices[i]);
+ $('main').style.setProperty('--focus',light?'42% 42%':shot==='profile'?'32% 54%':'50% 55%');
+ $('main').innerHTML=modes.map((mode,i)=>{
+   let src=k+'/'+mode+'/'+(light?shot+'/'+sun:'frames/'+shot)+'.png';
+   return '<figure><figcaption>'+names[i]+'<a href="'+src+'" target="_blank">原帧 ↗</a></figcaption><div><img alt="'+names[i]+'" src="'+src+'"></div></figure>'
+ }).join('');
+ if(light){
+   $('#label').textContent='与基准列的区域 RGB 平均绝对差';
+   tab(['区域','只换肤色','只换光学','同时应用'],Object.entries(d.regions[sun]).map(([name,row])=>[regions[name],...modes.slice(1).map(m=>row[m].toFixed(3))]));
+   $('#scope').textContent='单位为 0–255 色阶。数值越高表明变化越大。窗口来自原有换光协议，坐标见实测数据。';
+ }else{
+   $('#label').textContent='标准正面固定窗口 · 平均亮度 / 细节强度';
+   tab(['皮肤','面颊','额头','下巴'],modes.map((mode,i)=>[names[i],...['cheek','forehead','chin'].map(region=>{
+      let r=d.cases[mode].texture[region];return r.mean.toFixed(1)+' / '+r.fine_sd.toFixed(2)
+   })]));
+   $('#scope').textContent='表格固定取正面近照。平均亮度按 0–255 计算。细节强度取 0.52 与 2.1 像素高斯滤波结果之差的标准差。';
+ }
+ $('#rough').textContent='T 区平均粗糙度通道由 '+d.stats.t_roughness.map(x=>x.toFixed(3)).join(' 降至 ')+'。光学图更新 '+d.stats.changed_orm.toLocaleString('en-US')+' 个像素，底色图更新 '+d.stats.changed_albedo.toLocaleString('en-US')+' 个像素。'
+}
+$('#zoom').onclick=()=>$('#zoom').setAttribute('aria-pressed',$('main').classList.toggle('zoom'));
+$('main').onclick=e=>{if(e.target.tagName==='IMG')$('#zoom').click()};
+onhashchange=render;
+render();
+</script></html>

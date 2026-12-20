@@ -468,14 +468,35 @@ pub struct SaveV2Doc {
     pub schema: String,
     pub sha256: String,
     pub payload: SaveV2Payload,
+    /// Optional game-specific state included in the world checksum.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, String>,
+}
+
+fn save_digest(payload: &SaveV2Payload, ext: &BTreeMap<String, String>) -> Result<String, String> {
+    // Preserve the exact byte representation of every pre-extension save.
+    let raw = if ext.is_empty() {
+        serde_json::to_vec(payload)
+    } else {
+        serde_json::to_vec(&(payload, ext))
+    }
+    .map_err(|e| format!("save_v2 serialize payload: {e}"))?;
+    Ok(sha256_hex(&raw))
 }
 
 /// Atomically writes a checksummed [`SaveV2Doc`] (`write .tmp` -> replace target).
 pub fn save_atomic(path: &Path, payload: &SaveV2Payload) -> Result<String, String> {
-    let payload_bytes =
-        serde_json::to_vec(payload).map_err(|e| format!("save_v2 serialize payload: {e}"))?;
-    let sha = sha256_hex(&payload_bytes);
+    save_atomic_extended(path, payload, BTreeMap::new())
+}
+
+pub fn save_atomic_extended(
+    path: &Path,
+    payload: &SaveV2Payload,
+    extensions: BTreeMap<String, String>,
+) -> Result<String, String> {
+    let sha = save_digest(payload, &extensions)?;
     let doc = SaveV2Doc {
+        extensions,
         schema: SAVE_V2_SCHEMA.to_string(),
         sha256: sha.clone(),
         payload: payload.clone(),
@@ -495,6 +516,10 @@ pub fn save_atomic(path: &Path, payload: &SaveV2Payload) -> Result<String, Strin
 
 /// Reads and SHA-256 validates a [`SaveV2Doc`], rejecting any corrupted or tampered payload.
 pub fn load_verified(path: &Path) -> Result<SaveV2Payload, String> {
+    Ok(load_verified_extended(path)?.payload)
+}
+
+pub fn load_verified_extended(path: &Path) -> Result<SaveV2Doc, String> {
     let raw = fs::read(path).map_err(|e| format!("load_v2 read {}: {e}", path.display()))?;
     let doc: SaveV2Doc =
         serde_json::from_slice(&raw).map_err(|e| format!("load_v2 parse: {e}"))?;
@@ -504,14 +529,12 @@ pub fn load_verified(path: &Path) -> Result<SaveV2Payload, String> {
             doc.schema
         ));
     }
-    let payload_bytes =
-        serde_json::to_vec(&doc.payload).map_err(|e| format!("load_v2 reserialize: {e}"))?;
-    let actual_sha = sha256_hex(&payload_bytes);
+    let actual_sha = save_digest(&doc.payload, &doc.extensions)?;
     if actual_sha != doc.sha256 {
         return Err(format!(
             "load_v2 checksum mismatch: expected {}, got {actual_sha}",
             doc.sha256
         ));
     }
-    Ok(doc.payload)
+    Ok(doc)
 }

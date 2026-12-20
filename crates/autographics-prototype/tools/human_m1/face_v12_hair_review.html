@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE V12 · 同头换发实机对照</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f6f5;color:#193731;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;margin:auto;width:94%;max-width:1820px;font-variant-numeric:tabular-nums}
+nav,header,section,figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}header{padding:13px 0;border-bottom:1px solid #ccd7d6}header strong{letter-spacing:.15em;color:#00695d}a{color:#00695d;text-decoration:none}
+h1{font-size:26px;margin:14px 0 4px}h2{font-size:18px;margin-top:20px}p{color:#49605e;margin:6px 0 12px}nav{justify-content:flex-start}
+button{font:inherit;color:inherit;border-radius:5px;border:1px solid #b5c9c3;padding:4px 11px;background:none;cursor:pointer}button[aria-pressed=true]{background:#00695d;color:white;border-color:#00695d}
+main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}figure{margin:0;border-radius:6px;overflow:hidden;background:#344749}figcaption{color:white;padding:6px 10px}figure:nth-child(3){background:#00695d}figcaption a{color:#f2f8f6;font-size:13px}
+figure div{overflow:hidden}img{width:100%;display:block;transform-origin:var(--focus);cursor:zoom-in}.zoom img{transform:scale(2.25);cursor:zoom-out}
+aside{display:grid;grid-template-columns:1.12fr 1fr;gap:4%}table{border-collapse:collapse;width:100%;text-align:right;font-size:14px}th,td{padding:6px;border-bottom:1px solid #cad9d5}th{text-align:inherit}th:first-child,td:first-child{text-align:left}tbody tr:nth-child(2){background:#e4efea;color:#00695d}
+@media(max-width:1000px){main{grid-template-columns:repeat(2,minmax(0,1fr))}aside{display:block}h1{font-size:22px}}@media(max-width:540px){body{font-size:13px}table{font-size:12px}th,td{padding:4px 1px}button{padding:4px 6px}figcaption a{display:none}}
+</style>
+<header><strong>AGE HUMAN　 /　12</strong><nav><a href="measurements.json">实测数据 ↗</a><a href="../runtime/index.html">最终角色自动选档 ↗</a></nav></header>
+<section><h1>同一张脸，单独比较发型</h1><nav id="actor"></nav></section>
+<p>固定 V11 头模、皮肤、灯光、相机和 AGE 版本，分别加载两代发型。表格和各视角均使用实机原帧。这里未应用 V12 的面形和眼睑更新。</p>
+<section><nav id="view"></nav><button id="zoom" aria-pressed="false">联动放大</button></section>
+<main></main>
+<aside>
+<div><h2>分缝、颞部及发型开销</h2><table><thead><tr><th>发型</th><th>分缝 / px</th><th>颞部变化 / px</th><th>面颊变化 / px</th><th>新增三角面</th></tr></thead><tbody></tbody></table><p id="range"></p></div>
+<div><h2>读图方法</h2><p>正面全头图的分缝深度取发缝中央最先露肤的位置与两侧发际线中位数的纵向距离。斜面图统计与裸头相比，任一通道差值超过 16 的像素。颞部窗口为 x 600–744、y 500–649，面颊为 x 250–624、y 490–689。</p>
+<p>这些数字用于排查发缝漏肤和鬓角覆盖，受光照、抗锯齿与碎发密度影响。数值较小也可能是细节减少。请检查侧面耳上发束的接缝和中档发际线，近景仍可看到发片边缘。</p></div></aside>
+<script>
+const data=__DATA__,el=s=>document.querySelector(s),views=['portrait','turn','side','front','left','profile'],actors=['f1','m1'],layers=['bare','styled','full','medium'],labels=['V11 裸头','V11 发型','V12 高清','V12 中档'];
+const pills=(selector,list,active,fn)=>el(selector).replaceChildren(...list.map((v,i)=>{let b=document.createElement('button');b.textContent=v;b.setAttribute('aria-pressed',active===i);b.onclick=()=>fn(i);return b}));
+function render(){
+ let [id,cam]=location.hash.slice(1).split('/'),k=actors.includes(id)?id:'f1',shot=views.includes(cam)?cam:'portrait',d=data[k];
+ pills('#actor',['F1','M1'],actors.indexOf(k),i=>location.hash=actors[i]+'/'+shot);
+ pills('#view',['正面全头','斜面全头','侧面全头','正面特写','斜面特写','侧面特写'],views.indexOf(shot),i=>location.hash=k+'/'+views[i]);
+ el('main').style.setProperty('--focus',['side','profile'].includes(shot)?'61% 33%':'50% 26%');
+ el('main').innerHTML=layers.map((mode,i)=>{const src=(i<2?'../../face-v11-lab/actors/':'')+k+'/'+mode+'/frames/'+shot+'.png';return '<figure><figcaption>'+labels[i]+'<a href="'+src+'" target="_blank">原帧 ↗</a></figcaption><div><img alt="'+labels[i]+'" src="'+src+'"></div></figure>'}).join('');
+ el('tbody').innerHTML=layers.slice(1).map((mode,i)=>{let a=d[mode],row=[labels[i+1],a.part_px[1].toFixed(1),a.temple_pixels,a.cheek_pixels,a.mesh?a.mesh.triangles.toLocaleString('en-US'):'—'];return '<tr><td>'+row.join('</td><td>')+'</td></tr>'}).join('');
+ el('#range').textContent='以 x = '+d.part_x+' 为中心取 73 列。R > 120 且 R − B > 16 记为露肤。将 R 阈值换为 110、120、130 时，V12 高清分缝深度依次为 '+d.full.part_px.join('、')+' px。';
+}
+el('#zoom').onclick=()=>el('#zoom').setAttribute('aria-pressed',el('main').classList.toggle('zoom'));el('main').onclick=e=>{if(e.target.tagName==='IMG')el('#zoom').click()};onhashchange=render;render()
+</script></html>

@@ -1,0 +1,133 @@
+// AGE P4 · HM08 场景角色。游戏发布时只携带此配方与 AGE 运行时。
+recipe {
+    version: 1
+    width: 1080
+    height: 900
+    mesh(river) {
+        kind: human
+        base_mesh: {kind: "hm08", stature: 1, shoulders: 1.05, pelvis: 1, mass: 0.2, tone: 0.56, face_width: 1.02, jaw: 0.9, nose: 0.96, subdivide: true}
+        anatomy: {muscle: 0.68, body_fat: 0.28, arms: 1.08, legs: 1.04, chest: 1.05, definition: 0.67, correctives: 0.83}
+        wardrobe: {top_color: [0.035,0.18,0.215], yoke_color: [0.023,0.047,0.079], accent_color: [0.93,0.46,0.09], pants_color: [0.037,0.07,0.102]}
+        cloth: {width: 0.81, length: 0.72, wind: [4,0.5,-4.5], stiffness: 0.7, color: [0.035,0.16,0.20], trim: [0.93,0.46,0.09]}
+        face: {hair: "sweep", hair_color: [0.049,0.021,0.016], skin: [0.55,0.274,0.17], iris: [0.07,0.23,0.18], smile: 0.02}
+        portrait: {lip_fullness: 1.02, cheekbones: 1.03, chin: 0.88}
+        expressions: {blink_period: 4, blink_duration: 0.19, smile: 0.15, brow: 0.08, period: 4}
+        action: {
+            emotion: {joy: 0.22}
+            au: {au2_right: 0.21, au12_left: 0.18}
+            looping: true
+            visemes: [
+                {time: 0, viseme: "sil"},
+                {time: 0.25, viseme: "pp"},
+                {time: 0.5, viseme: "aa", strength: 0.87},
+                {time: 0.75, viseme: "e"},
+                {time: 1, viseme: "ou"},
+                {time: 1.25, viseme: "th"},
+                {time: 1.5, viseme: "ff"},
+                {time: 1.75, viseme: "oh"},
+                {time: 2, viseme: "sil"}
+            ]
+        }
+        groom: {seed: 47, density: 0.9, volume: 1.09, flyaways: 0.42, lashes: 0.67}
+        dynamics: {wind: [4,0.5,-2.8], stiffness: 0.54, damping: 0.46}
+        skin_detail: {size: 2048, seed: 419, freckles: 0.41, pores: 0.54, blush: 0.52, roughness: 0.82}
+        complexion: {diffusion: 0.82, transmission: 0.7, cornea: 0.87, iris_detail: 0.9, moisture: 0.6}
+        lod: {distances: [4,8], ratios: [0.62,0.33], hysteresis: 0.08}
+    }
+    material(suit) {
+        roughness: 0.72
+    }
+    rig(river) {
+        template: human
+        fit: river
+    }
+    module(river) {
+        rig: river
+        clip: idle
+        part {
+            mesh: river
+            skin: auto
+            material: suit
+        }
+    }
+    root {
+        module: river
+    }
+    environment {
+        sun: [-0.51,0.58,0.71]
+        sun_energy: 1.64
+        sun_color: [1,0.89,0.81]
+        exposure: 1.06
+        density: 0
+        shadow_center: [0,1.2,0]
+        shadow_radius: 2
+        lights: [
+            {position: [0.8,2.4,-1.03],color: [0.34,0.72,1],energy: 5.3,distance: 3.5},
+            {position: [-0.63,2.03,0.84],color: [1,0.87,0.77],energy: 1.15,distance: 2.5},
+            {position: [1.05,1.4,0.66],color: [0.48,0.76,1],energy: 0.9,distance: 2.5}
+        ]
+    }
+    shot(portrait) {
+        eye: [0.154,1.7,0.54]
+        target: [0,1.666,0.016]
+        fov: 38
+        time: 0
+    }
+    shot(vowel) {
+        eye: [0.154,1.7,0.54]
+        target: [0,1.666,0.016]
+        fov: 38
+        time: 0.5
+        motion: true
+    }
+    shot(round) {
+        eye: [0.154,1.7,0.54]
+        target: [0,1.666,0.016]
+        fov: 38
+        time: 1
+        motion: true
+    }
+    shot(cape) {
+        eye: [-1.3,1.36,-2.55]
+        target: [0,1.17,0]
+        fov: 32
+        time: 0
+    }
+    shot(breeze) {
+        eye: [-1.3,1.36,-2.55]
+        target: [0,1.17,0]
+        fov: 32
+        time: 0.15
+        motion: true
+    }
+    shot(side) {
+        eye: [-0.44,1.775,0.28]
+        target: [0,1.685,0.006]
+        fov: 39
+        time: 0.29
+    }
+    shot(near) {
+        eye: [0.48,1.04,3.2]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.65
+    }
+    shot(mid) {
+        eye: [0.48,1.04,5.4]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.65
+    }
+    shot(far) {
+        eye: [0.48,1.04,9.5]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.65
+    }
+    shot(return) {
+        eye: [0.48,1.04,3.2]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.65
+    }
+}

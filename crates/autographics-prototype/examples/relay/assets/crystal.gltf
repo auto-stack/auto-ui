@@ -1,0 +1,145 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "Relay / make_assets.py"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "crystal",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "crystal",
+      "mesh": 0
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 1008,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1008,
+      "byteLength": 1008,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2016,
+      "byteLength": 672,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2688,
+      "byteLength": 168,
+      "target": 34963
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "type": "VEC3",
+      "count": 84,
+      "componentType": 5126,
+      "min": [
+        -0.10999542474746704,
+        0.0,
+        -0.10392206907272339
+      ],
+      "max": [
+        0.10556727647781372,
+        0.5,
+        0.11055314540863037
+      ]
+    },
+    {
+      "bufferView": 1,
+      "type": "VEC3",
+      "count": 84,
+      "componentType": 5126
+    },
+    {
+      "bufferView": 2,
+      "type": "VEC2",
+      "count": 84,
+      "componentType": 5126
+    },
+    {
+      "bufferView": 3,
+      "type": "SCALAR",
+      "count": 84,
+      "componentType": 5123
+    }
+  ],
+  "images": [
+    {
+      "uri": "crystal.png"
+    }
+  ],
+  "textures": [
+    {
+      "sampler": 0,
+      "source": 0
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 33071,
+      "wrapT": 33071
+    }
+  ],
+  "meshes": [
+    {
+      "name": "crystal",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "indices": 3,
+          "material": 0,
+          "mode": 4
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "crystal Finish",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicFactor": 0.15,
+        "roughnessFactor": 0.19
+      },
+      "emissiveTexture": {
+        "index": 0
+      },
+      "emissiveFactor": [
+        0.24,
+        0.85,
+        1.0
+      ]
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 2856,
+      "uri": "crystal.bin"
+    }
+  ]
+}

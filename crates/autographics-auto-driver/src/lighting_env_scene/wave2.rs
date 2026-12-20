@@ -539,7 +539,7 @@ impl LightingEnvSession {
             return Err("physics.world: no active physics".into());
         }
         if let Some(physics) = self.physics.as_mut() {
-            physics.apply_host_poses(&self.dynamic_poses)?;
+            physics.apply_host_poses(&self.poses.world)?;
         }
         let mut effects = self.effects.clone();
         if let Some(command) = input.effects {
@@ -559,7 +559,7 @@ impl LightingEnvSession {
         let tp_dist = self.camera_third_person_dist;
         let tp_offset = self.camera_third_person_offset;
         let camera_pose_override = self.camera_pose_override;
-        let hide_view_space = self.hide_view_space;
+        let hide_view_space = self.poses.hide_view;
         let directional_shadow = self.directional_shadow;
         let stylized_cel_rim = self.stylized_cel_rim;
         let pmrem_ibl = self.pmrem_ibl;
@@ -569,8 +569,8 @@ impl LightingEnvSession {
         let postfx_override = self.postfx_override;
         let dynamic_point_lights = &self.dynamic_point_lights;
         let surface_decals = &self.surface_decals;
-        let dynamic_poses = &self.dynamic_poses;
-        let view_space_poses = &self.view_space_poses;
+        let dynamic_poses = &self.poses.world;
+        let view_space_poses = &self.poses.view;
         let physics = &mut self.physics;
         let current = &self.current;
         let surface = self.surface;
@@ -640,7 +640,12 @@ impl LightingEnvSession {
                     effects.synchronize_with_poses(candidate, dynamic_poses, view_space_poses)?;
                 }
                 LightingEnvSession::apply_surface_decals(surface_decals, candidate);
-                publish(runtime, surface, candidate)
+                let elapsed = world.map_or(elapsed, |w| {
+                    (w.tick() as f64 * f64::from(w.fixed_dt())) as f32
+                });
+                publish(
+                    runtime, surface, candidate, &mut self.entity_layer, &self.poses, elapsed,
+                )
             };
             let effects_event = input
                 .effects
@@ -806,7 +811,9 @@ impl LightingEnvSession {
         {
             return Err("wave2.texture-receipt: emitter assets changed since mount".into());
         }
-        let uploads = publish(runtime, self.surface, &current)?;
+        let uploads = publish(
+            runtime, self.surface, &current, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         self.current = current;
         self.interaction = Some(profile);
         self.wave2 = state;

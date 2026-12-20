@@ -13,6 +13,9 @@ description = "wgpu-based 2D/3D game prototype workspace (frozen-sample oracles:
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+# Same static Atom grammar and value model as the Auto toolchain.
+auto-atom = { path = "../../../auto-lang/crates/auto-atom" }
+auto-val = { path = "../../../auto-lang/crates/auto-val" }
 # --- GPU/window foundation -------------------------------------------------
 # Version alignment contract (PLAN-829 T-02): the wgpu instance MUST be the
 # same 27.x version the production iced_wgpu 0.14.0 stack locks in the root
@@ -30,6 +33,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] } # probes and lazy tile chunks
 sha2 = "0.10"      # real keyframe hashing for probe reports
+flate2 = "1"      # bounded in-memory AF9 payload decoding
 fontdue = "0.9"    # text: HUD glyph rasterization (glyphon has no wgpu-27 line)
 # T-08 Iced seam: iced 0.14 aligns with the production stack (see
 # research/support-profile.md §1); iced_wgpu pulls the SAME wgpu 27.0.1

@@ -1,0 +1,35 @@
+{
+  "version":1,
+  "meshes":{
+    "shaft":{"kind":"cylinder"},
+    "panel":{"kind":"bevel","radius":0.12},
+    "housing":{"kind":"lathe","profile":[[0.5,-0.5],[0.5,-0.23],[0.38,-0.13],[0.27,0.4],[0.18,0.5]]}
+  },
+  "materials":{
+    "orange":{"color":[0.92,0.19,0.03],"metallic":0.36,"roughness":0.32},
+    "metal":{"color":[0.47,0.54,0.62],"metallic":0.76,"roughness":0.26},
+    "lamp":{"color":[0.16,0.72,0.86],"emission":[0.07,1.8,2.15]}
+  },
+  "rigs":{
+    "mast":{
+      "bones":[{"name":"turntable","offset":[0,1.04,0]}],
+      "clips":{
+        "wind":{"duration":3,"tracks":[{"kind":"spin","bone":"turntable","axis":[0,1,0]}]},
+        "rock":{"duration":2,"tracks":[{"bone":"turntable","axis":[0,1,0],"amplitude":48}]}
+      }
+    }
+  },
+  "modules":{
+    "anemometer":{"rig":"mast","clip":"wind","parts":[
+      {"mesh":"housing","material":"orange","position":[0,0.14,0],"scale":[0.55,0.28,0.55]},
+      {"mesh":"shaft","material":"metal","position":[0,0.66,0],"scale":[0.115,0.84,0.115]},
+      {"mesh":"shaft","material":"orange","position":[0,1.04,0],"scale":[0.21,0.23,0.21]},
+      {"mesh":"shaft","material":"lamp","position":[0,1.19,0],"scale":[0.105,0.07,0.105]},
+      {"mesh":"panel","material":"metal","bone":"turntable","scale":[1.0,0.053,0.07]},
+      {"mesh":"panel","material":"orange","bone":"turntable","position":[-0.42,0,0],"scale":[0.22,0.32,0.066]},
+      {"mesh":"panel","material":"lamp","bone":"turntable","position":[0.47,0,0],"scale":[0.115,0.13,0.12]}
+    ]}
+  },
+  "root":[{"module":"anemometer"}],
+  "shots":[{"name":"vane","eye":[1.2,1.4,2.6],"target":[0,0.62,0]}]
+}

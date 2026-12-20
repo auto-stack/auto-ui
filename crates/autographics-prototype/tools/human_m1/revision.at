@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "people": {
+    "f1": {"age": 22, "sex": "female", "wardrobe": "sport_two_piece", "head": "oval", "brow": "arch", "variants": {"head-oval": 0.22, "mouth-angles-up": 0.18, "nose-point-up": 0.18}},
+    "m1": {"age": 22, "sex": "male", "wardrobe": "trunks", "head": "angular", "brow": "straight", "variants": {"head-square": 0.19, "chin-prominent-incr": 0.21, "eyebrows-trans-forward": 0.12}},
+    "f2": {"age": 42, "sex": "female", "wardrobe": "sport_two_piece", "head": "oval", "brow": "gentle", "variants": {"head-round": 0.11, "mouth-angles-up": 0.08, "head-age-incr": 0.44, "both-eye-bag-incr": 0.19, "mouth-laugh-lines-in": 0.22}},
+    "m2": {"age": 42, "sex": "male", "wardrobe": "trunks", "head": "angular", "brow": "broad", "variants": {"head-rectangular": 0.25, "head-age-incr": 0.55, "both-eye-bag-incr": 0.22, "nose-hump-incr": 0.16, "mouth-laugh-lines-in": 0.25}},
+    "c1": {"age": 10, "sex": "female", "wardrobe": "tracksuit", "head": "young", "brow": "gentle", "variants": {"head-oval": 0.12, "mouth-angles-up": 0.18}},
+    "c2": {"age": 10, "sex": "male", "wardrobe": "tracksuit", "head": "young", "brow": "straight", "variants": {"head-round": 0.14, "mouth-angles-up": 0.12}},
+    "s1": {"age": 67, "sex": "female", "wardrobe": "tracksuit", "head": "older", "brow": "gentle", "variants": {"head-oval": 0.13, "mouth-angles-up": 0.12, "chin-width-decr": 0.24}},
+    "s2": {"age": 67, "sex": "male", "wardrobe": "tracksuit", "head": "older", "brow": "broad", "variants": {"head-square": 0.24, "eyebrows-trans-forward": 0.18, "nose-hump-incr": 0.27}}
+  },
+  "profiles": {
+    "oval": {
+      "head-fat-decr": 0.58, "chin-width-decr": 0.45, "chin-triangle": 0.17,
+      "chin-prominent-incr": 0.15, "both-cheek-bones-decr": 0.24,
+      "neck-scale-horiz-decr": 0.36, "neck-scale-depth-decr": 0.18,
+      "both-eye-scale-incr": 0.52, "both-eye-height2-incr": 0.16, "both-eye-eyefold-up": 0.32,
+      "nose-scale-depth-incr": 0.26, "nose-point-width-decr": 0.43,
+      "nose-width1-decr": 0.29, "nose-width2-decr": 0.23,
+      "mouth-upperlip-volume-incr": 0.49, "mouth-lowerlip-volume-incr": 0.20,
+      "mouth-cupidsbow-incr": 0.19, "breast-dist-decr": 0.43
+    },
+    "angular": {
+      "chin-width-incr": 0.23, "chin-prognathism-incr": 0.29, "head-fat-decr": 0.25,
+      "nose-scale-depth-incr": 0.34, "nose-point-width-decr": 0.29,
+      "both-eye-scale-incr": 0.41, "both-eye-height2-incr": 0.13,
+      "mouth-scale-horiz-incr": 0.29, "mouth-upperlip-volume-incr": 0.25,
+      "mouth-angles-up": 0.18, "torso-muscle-pectoral-incr": 0.2
+    },
+    "young": {"both-eye-scale-incr": 0.24, "both-eye-height2-incr": 0.10},
+    "older": {"head-age-incr": 0.9, "both-eye-bag-incr": 0.58, "mouth-laugh-lines-in": 0.5, "both-cheek-volume-decr": 0.28, "both-eye-scale-incr": 0.17}
+  }
+}

@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 人像实验室 · V15.11</title>
+<style>
+:root{--ink:#17252e;--muted:#54636a;--line:#d5dcd9;--paper:#f6f7f4;--teal:#076957;--risk:#984321;--white:#fff}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink)}
+main{margin:auto;width:min(96%,1660px);padding:24px 12px 54px}
+a{color:var(--teal);text-decoration:none}a:hover{text-decoration:underline}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,2.4vw,36px);letter-spacing:-.03em;line-height:1.3;margin-top:5px}
+h2{font-size:20px}small,.hint{color:var(--muted);font-size:13px}
+.brand{font:600 12px/1.25 system-ui;color:var(--teal);letter-spacing:.16em}
+.row,header,nav,.tools,.pair,footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+header,.tools,.pair{justify-content:space-between}nav{margin:22px 0 12px;border-bottom:1px solid var(--line);gap:4px}
+button,select{font:inherit;color:inherit;cursor:pointer;background:transparent;border:1px solid transparent;border-radius:6px;padding:6px 12px}
+nav button{color:var(--muted);border-radius:0;border-bottom:3px solid transparent;padding:8px 14px}
+nav button[aria-pressed=true]{color:var(--teal);font-weight:650;border-color:transparent transparent var(--teal)}
+#people{background:#e6ebe7;border-radius:8px;gap:2px;padding:4px}
+#people button[aria-pressed=true]{background:var(--ink);color:white}
+button:hover{background:#dce6e0}select,.btn{border-color:var(--line);background:white}label{display:flex;align-items:center;gap:8px;font-size:14px}
+:focus-visible{outline:3px solid #d78a49;outline-offset:2px}
+#photos,.cards,.panels{display:grid;gap:9px;margin-top:16px;align-items:start}
+#photos{grid-template-columns:repeat(var(--columns),minmax(0,1fr))}
+figure{margin:0;border-radius:8px;overflow:hidden;background:#3c454e}
+figcaption{background:#31434b;color:white;display:flex;align-items:center;justify-content:space-between;padding:9px 13px;font-weight:550;font-size:14px}
+figure.ref figcaption{background:#605445}figure.new figcaption{background:var(--teal)}figcaption span{font-size:12px;font-weight:400;opacity:.9}
+.photo{position:relative;display:block;aspect-ratio:1;overflow:hidden}img{position:absolute;display:block;max-width:none}
+#caption{margin:10px 1px 16px;font-size:14px;color:var(--muted)}
+.cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+article,section{background:white;padding:17px 20px;border:1px solid var(--line);border-radius:10px}
+article strong{font-size:clamp(21px,2vw,30px);display:block;font-variant-numeric:tabular-nums}
+.panels{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch}
+section p{margin:9px 0 0;font-size:14px;color:var(--muted)}.scroll{overflow:auto;margin:9px 0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{font-size:14px;text-align:right;white-space:nowrap;padding:7px 9px;border-bottom:1px solid #e6ebe8}
+td:first-child,th:first-child{text-align:left;padding-left:0}th{font-size:13px;font-weight:500;color:var(--muted)}
+.good{color:var(--teal)}.bad{color:var(--risk)}.notice{padding:12px 16px;border-left:3px solid #c06c38;background:#fff3e7;margin-top:14px;color:#763a21}
+footer{margin:20px 0 8px;gap:17px}
+@media(max-width:1120px){#photos{grid-template-columns:repeat(2,minmax(0,1fr))}.panels{grid-template-columns:minmax(0,1fr)}.cards{gap:7px}article{padding:12px}nav button{padding:6px 8px}}
+@media(max-width:740px){main{width:100%;padding:14px 10px}header{gap:15px}#photos,.cards{grid-template-columns:minmax(0,1fr)}#photos{max-width:510px;margin:12px auto}section{padding:13px}article strong{font-size:22px}nav{margin:10px 0}nav button{font-size:14px}footer{gap:10px}}
+#timeline{margin-top:10px;padding:12px 18px;background:white;border:1px solid var(--line);border-radius:10px}
+#frame{min-width:80px;max-width:100%;flex:1;accent-color:var(--teal)}
+#events button{font-size:13px;padding:4px 9px;border-color:var(--line)}
+#play{background:var(--teal);color:white}#out{font-variant-numeric:tabular-nums}#events button[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
+#curve{display:block;width:100%;height:110px;margin:8px 0;cursor:crosshair}
+#legend{font-size:13px}#legend b{font-weight:650}
+#timeline[hidden]{display:none}select{max-width:190px}
+@media(max-width:740px){#timeline{padding:9px}#out{font-size:13px}#events{gap:4px}.tools{gap:8px}label{gap:4px}select{padding:6px}.photo img{max-width:none}}
+</style>
+<main>
+<header><div><div class="brand">AGE　 /　 HUMAN LAB　 /　 15.11</div><h1>表情、口周与三维运动</h1></div>
+<div class="row"><a href="gaze/age.html">注视靶标 ↗</a><a href="../face-v15-10-lab/source/index.html">三机位原片 ↗</a><a href="motion/index.html">原生表情 ↗</a><a href="stability/lamps.html">四灯位 ↗</a><a href="stability/index.html">发丝微移 ↗</a><div id="people" class="row"><button data-k="f1">F1　女</button><button data-k="m1">M1　男</button></div></div></header>
+<nav id="tabs"></nav>
+<div class="tools"><div class="row"><label>画面<select id="view"></select></label><label>放大<select id="zoom"><option value="full">全脸</option><option value="eye">眼睑</option><option value="mouth">口唇与牙齿</option><option value="jaw">下颌</option><option value="hair">发际线</option></select></label></div>
+<div class="row"><button class="btn" id="reverse">反转顺序</button><a id="source" target="_blank">参考原图 ↗</a></div></div>
+<div id="photos"></div><p id="caption"></p>
+
+<div id="timeline">
+<div class="row"><button id="play">慢放</button><input id="frame" aria-label="当前时刻" type="range" min="0" max="15" value="5"><output id="out"></output></div>
+<div class="row" id="events"></div>
+</div>
+<div class="cards" id="cards"></div>
+<div class="notice" id="notice"></div>
+<div class="panels">
+<section id="chart"><div class="pair"><h2>16 帧变化</h2><select id="field" aria-label="曲线指标"><option value="lip">中央开口</option><option value="eye">眼裂</option><option value="teeth">露齿估计</option><option value="width">嘴宽</option></select></div>
+<svg id="curve" viewBox="0 0 640 100" preserveAspectRatio="none" role="img" aria-label="真人与两代角色的脸部变化"></svg>
+<div id="legend" class="row"></div><p id="tip"></p></section>
+<section><div class="pair"><h2>可见特征误差</h2><a href="comparison.json">详细记录 ↗</a></div><div id="table" class="scroll"></div>
+<p>开口、唇缘、嘴宽和眼裂为脸宽百分点。牙齿候选区以脸宽平方的万分之一计。第 3、14 帧照片及全部高机位照片未参与拟合，三维基线覆盖全段。</p></section>
+<section><div class="pair"><h2>三维动作误差</h2><a href="cross.json">同动作交叉验证 ↗</a></div><div id="geometry" class="scroll"></div>
+<p>从中性到当前的三维位移误差，单位为名义毫米。二阶差按发布间隔的平方计。除局部口眼约束外，保留外围软组织原有运动。</p></section>
+<section><div class="pair"><h2>与 AI 参考图的亮度差</h2><a href="scores.json">逐格测量 ↗</a></div><div id="lights" class="scroll"></div>
+<p>固定灯光、曝光和相机，四格等权。原灯与拟合灯分别计算。亮度按 0–255 计，绿色代表绝对误差缩小。</p></section></div>
+<footer><a id="recipe">角色 Atom</a><a id="head">常规头模</a><a id="bare">无发头模</a><a id="clip">当前研究动画</a><a href="track/report.json">接触验收</a><a href="track/optics/report.json">闭眼探针</a><a href="dental/report.json">牙弓测试</a><a href="gaze/index.html">真人标定</a><a href="regression.json">扫描回归</a><a href="review.json">实测记录</a></footer>
+<p class="hint">AGE　 /　 RTX 4060 Ti　 /　 Vulkan　 /　 1024²　 /　 2× SSAA　 /　 Multiface · CC BY-NC 4.0　 /　本地研究</p>
+</main><script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id)
+let k='f1',tab='front',key='speech_a',reverse=false
+const tabs={front:'真人动作',high:'高机位留出',sync:'同材质同灯',bare:'无发动作',ref:'AI 写实参考',skin:'毛发与肤质',naked:'无发同灯',dental:'牙弓与牙冠'}
+const dynamic=()=>['front','high','sync','bare'].includes(tab)
+const colors=['#9e6437','#647ba2','#008275']
+const fronts={front:'正面',match:'参考斜面',left:'左光',right:'右光'}
+const neutral={...fronts,profile:'侧面',angle60:'斜面 60°',grazing:'掠射光',open:'张嘴',smile:'微笑',blink:'闭眼',gaze:'侧视',up:'向上看',down:'向下看'}
+let playing
+function stop(){clearInterval(playing);playing=null;$('play').textContent='慢放'}
+
+function views(){
+ stop()
+ const d=dynamic()
+ $('timeline').hidden=!d
+ const opts=d?Object.fromEntries(Object.entries(data.real).map(([id,r])=>[id,r.label])):tab==='dental'?{smile:'微笑',open:'张嘴',front:'静息'}:tab==='ref'?fronts:tab==='skin'?neutral:{...fronts,profile:'侧面',smile:'微笑',blink:'闭眼',gaze:'侧视',open:'张嘴'}
+ $('view').replaceChildren(...Object.entries(opts).map(([id,n])=>new Option(n,id)))
+ if(d)$('view').value=key
+}
+function table(id,head,rows){
+ $(id).innerHTML='<table><thead><tr>'+head.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(n=>'<td>'+n+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function f(x,n=3){return x.toFixed(n)}
+function cmp(x,b,n=3){return '<span class="'+(Math.abs(x-b)<1e-6?'':x<b?'good':'bad')+'">'+f(x,n)+'</span>'}
+
+function stats(a,seq,clip,cam,i){
+ const name=tab==='sync'?'matched':'joint',field=$('field').value
+ const value=(m,n,view=cam)=>clip.summary[m][view][n].total
+ const labels={lip:'开口',contour:'唇缘',width:'嘴宽',eye:'眼裂',teeth:'露齿'}
+ const delta=(x,y)=>f(x,2)+' → '+cmp(y,x,2)
+ const cards=dynamic()?[
+  [seq.label+' · 开口误差',value('prior','lip'),value(name,'lip'),'全段 16 帧　/　脸宽百分点'],
+  [seq.label+' · 口周三维误差',clip.geometry[0].mouth,clip.geometry[1].mouth,'留出顶点　/　名义 mm'],
+  [seq.label+' · 全脸二阶差',clip.geometry[0].acceleration,clip.geometry[1].acceleration,'每发布间隔平方　/　名义 mm']]:
+  [['发顶','hair'],['面颊','cheek'],['眼周','orbit']].map(([title,n])=>[title+'亮度误差',a.scores.prior_fit[n].mean,a.scores.styled_fit[n].mean,'四格等权　/　拟合灯'])
+ $('cards').innerHTML=cards.map(([t,x,y,u])=>'<article><small>'+t+'</small><strong>'+delta(x,y)+'</strong><small>'+u+'</small></article>').join('')
+ $('notice').textContent=dynamic()?'实拍人物与角色身份不同。正在比较 '+seq.label+' · '+seq.subject+' 的动作。'+(tab==='bare'?'曲线与统计使用带发正面画面。':tab==='sync'?'正面曲线取同材质两栏。高机位统计取最终材质。':'')+'原始照片及派生动画仅限非商业研究。':'使用 V15.4 的 AI 外观参考。保留原有中性面部轮廓，新版调整了牙冠与牙弓。动态测量沿用当前片段 '+seq.label+'，可在真人动作页切换。'
+ const series=[seq.views[cam],clip.curves.prior[cam],clip.curves[name][cam]].map(rows=>rows.map(row=>(row.metrics||row)[field]))
+ const top=Math.max(.01,...series.flat())*1.06
+ const x=j=>12+j*616/15
+ $('curve').innerHTML=[2,13].map(j=>'<rect x="'+(x(j)-10)+'" width="20" height="100" fill="#f0ede2"/>').join('')+
+ series.map((v,j)=>'<polyline fill="none" stroke="'+colors[j]+'" stroke-width="2.5" points="'+v.map((p,z)=>[x(z),94-88*p/top].join(',')).join(' ')+'"/>').join('')+
+ '<line x1="'+x(i)+'" x2="'+x(i)+'" y1="0" y2="100" stroke="#243341" stroke-dasharray="3 3"/>'
+ $('legend').innerHTML=series.map((v,j)=>'<b style="color:'+colors[j]+'">'+['实拍','V15.10','V15.11'][j]+'　'+f(v[i],2)+'</b>').join('')
+ $('tip').textContent='第 '+(i+1)+' 帧　/　'+(cam==='high'?'高机位全段留出':'浅色柱为未参加求解的照片时刻')+'。按曲线跳至相应帧。'
+ table('table',[seq.label+' 全段','正面 15.10 → 15.11','高位 15.10 → 15.11'],Object.entries(labels).map(([n,t])=>[t,...['front','high'].map(v=>delta(value('prior',n,v),value(name==='matched'&&v==='high'?'joint':name,n,v)))]))
+ table('geometry',['名义 mm','V15.10','V15.11'],Object.entries({mae:'全脸位移',mouth:'口周位移',velocity:'一阶差',acceleration:'二阶差'}).map(([n,t])=>[t,f(clip.geometry[0][n]),cmp(clip.geometry[1][n],clip.geometry[0][n])]))
+ table('lights',['区域','棚灯 15.10 → 15.11','拟合灯 15.10 → 15.11'],Object.entries({hair:'发顶',orbit:'眼周',cheek:'面颊'}).map(([n,t])=>[t,...['','_fit'].map(s=>delta(a.scores['prior'+s][n].mean,a.scores['styled'+s][n].mean))]))
+}
+function draw(){
+ const a=data.actors[k],v=$('view').value,zoom=$('zoom').value
+ const dir='actors/'+k+'/',ref='../face-v15-4-lab/refs/'+k+'.png'
+ const light=['left','right','grazing'].includes(v)?v:'studio',file=light!=='studio'?'front':v==='match'?'angle'+a.yaw:v
+ const image=(label,mode,fit=false)=>[label,(mode==='prior'||mode==='old'?'../face-v15-10-lab/'+dir+(mode==='prior'?'styled':'bare'):dir+mode)+'/'+(fit?'fit_':'')+light+'/'+file+'.png']
+ const source=['AI 写实参考',ref,Object.keys(fronts).indexOf(v)]
+
+
+ const j=+$('frame').value,seq=data.real[key],tag=seq.tags[j],cam=tab==='high'?'high':'front'
+ const sample=seq.views[cam][j],clip=a.clips[key]
+ const driven=(title,mode,plain=false)=>[title,(mode==='prior'?'../face-v15-10-lab/':'')+(plain?'transfer':'playback')+'/'+key+'/'+k+'/'+(mode==='prior'?'joint':mode)+'/studio/'+(cam==='high'?'h':'p')+tag+'.png']
+ const photo=['同步实拍',sample.path]
+ const versions=[photo,driven('V15.10 · 口眼拟合','prior'),driven('V15.11 · 局部约束','joint')]
+ const cases={
+ front:[versions,'同一时刻，角色共用棚灯和正面相机。实拍来自 400029。'],
+ high:[versions,'400002 全段照片未参与求解。按标定相机位置和头部姿态重设 AGE 视角，保留角色构图，不作逐像素配准。'],
+ sync:[[photo,driven('V15.10 · 原材质','prior'),driven('V15.11 · 同材质','matched'),driven('V15.11 · 新材质','joint')],'两代共用棚灯。中间两栏固定旧发、旧肤质，调整动作和牙列。'],
+ bare:[[photo,driven('V15.10 · 无发','prior',true),driven('V15.11 · 无发','joint',true)],'去掉发型并冻结一致的无发材质，检查口眼轮廓。'],
+ ref:[[source,image('V15.10 · 冻结灯光','prior',true),image('V15.11 · 冻结灯光','styled',true)],'固定 V15.7 的拟合灯、相机和曝光。斜面 '+a.yaw+'°。'],
+ skin:[[image('V15.10 · 棚灯','prior'),image('V15.11 · 新发旧肤','fiber'),image('V15.11 · 新发新肤','styled')],'采用共同的原生表情。分别核对发际线、肤质、眼白与高光。'],
+ naked:[[image('V15.10 · 原灯','old'),image('V15.11 · 原灯','bare'),image('V15.10 · 拟合灯','old',true),image('V15.11 · 拟合灯','bare',true)],'无发造型，锁定皮肤轮廓和曝光，牙列已更新。'],
+ dental:tab==='dental'?[[image('V15.10 · 无发','old'),image('V15.11 · 只改牙列','neutral'),image('V15.11 · 牙列与新肤质','bare')],'前两栏共用无发材质、棚灯和表情。正交可见牙面 '+f(a.dental[v].visible_mm2.old,2)+' → '+f(a.dental[v].visible_mm2.neutral,2)+' mm²。选择口唇与牙齿可放大。']:null
+ }
+ $('out').textContent=tag+'　·　'+(j+1)+' / 16'
+ $('events').replaceChildren(...seq.events.map(([v,n])=>{
+    const b=document.createElement('button');b.textContent=v+'　'+n;b.setAttribute('aria-pressed',v===j+1);b.onclick=()=>seek(v-1);return b
+ }))
+ let [group,note]=cases[tab]
+ if(reverse)group.reverse()
+ $('photos').style.setProperty('--columns',group.length)
+ $('photos').replaceChildren(...group.map(([label,url,cell],i)=>{
+  const fig=document.createElement('figure'),cap=document.createElement('figcaption')
+  const link=document.createElement('a'),img=document.createElement('img'),num=document.createElement('span')
+  const sheet=cell!==undefined,side=v==='profile',angle=v==='match'||v==='angle35'||v==='angle60'||v.endsWith('_angle35')
+  fig.className=(sheet||label==='同步实拍')?'ref':url.includes('/prior/')||url.includes('face-v15-10-lab')?'':'new'
+  cap.textContent=label;num.textContent=k.toUpperCase()+'　↗';cap.append(num)
+  link.target='_blank';link.className='photo';link.href=url;img.src=url;img.alt=k.toUpperCase()+' '+label
+  const [scale,x,y]={full:[1,.5,.5],eye:[2.38,side ? .30:angle ? .4:.5,sheet ? .46:.49],mouth:[2.66,side ? .26:angle ? .35:.5,sheet ? .72:.75],jaw:[1.9,side ? .35:angle ? .39:.5,.79],hair:[1.82,.5,.25]}[zoom]
+  const offset=(c,j)=>100*(Math.min(0,Math.max(1-scale,.5-c*scale))-j*scale)+'%'
+  img.style.width=100*scale*(sheet?2:1)+'%'
+  img.style.left=offset(x,sheet?cell%2:0);img.style.top=offset(y,sheet?Math.floor(cell/2):0)
+
+  if(label==='同步实拍'){
+   const center=zoom==='eye'?sample.eye:zoom==='mouth'?sample.mouth:[sample.x,sample.y-16]
+   const size=sample.width*1.94
+   img.alt=seq.label+' 同步实拍 '+tag
+   img.style.width=100*scale*1334/size+'%'
+   img.style.left=100*(.5-scale*center[0]/size)+'%'
+   img.style.top=100*(.5-scale*center[1]/size)+'%'
+   num.textContent=tag+'　↗'
+  }
+  link.append(img);fig.append(cap,link);return fig
+ }))
+ $('caption').textContent=k.toUpperCase()+'　/　'+note+(dynamic()&&key==='smile_c'?' 原片一侧脸颊出画，本轮大笑的安全测试上限为 14 mm。':'')+' 点击画面查看原图。'
+ $('clip').href=(tab==='bare'?'transfer':'playback')+'/'+key+'/'+k+'/joint/'+k+'.glb'
+ $('source').href=dynamic()?sample.path:ref
+ $('source').textContent=dynamic()?'实拍原图 ↗':'参考原图 ↗'
+ $('recipe').href=dir+'identity.at';$('head').href=dir+'styled/'+k+'.glb';$('bare').href=dir+'bare/'+k+'.glb'
+ for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-pressed',b.dataset.tab===tab)
+ for(const b of document.querySelectorAll('[data-k]'))b.setAttribute('aria-pressed',b.dataset.k===k)
+
+ stats(a,seq,clip,cam,j)
+}
+function seek(i){stop();$('frame').value=Math.min(15,Math.max(0,i));draw()}
+for(const [n,label] of Object.entries(tabs)){
+ const b=document.createElement('button');b.dataset.tab=n;b.textContent=label
+ b.onclick=()=>{tab=n;reverse=false;views();draw()};$('tabs').append(b)
+}
+for(const b of document.querySelectorAll('[data-k]'))b.onclick=()=>{k=b.dataset.k;draw()}
+
+$('view').oninput=()=>{if(dynamic()){key=$('view').value;stop()}draw()}
+$('field').oninput=$('zoom').oninput=draw
+$('reverse').onclick=()=>{reverse=!reverse;draw()}
+$('frame').oninput=()=>seek(+$('frame').value)
+$('curve').onclick=e=>{const b=$('curve').getBoundingClientRect();seek(Math.round(((e.clientX-b.left)*640/b.width-12)/616*15))}
+$('play').onclick=()=>{
+ if(playing){stop();return}
+ $('play').textContent='暂停'
+ playing=setInterval(()=>{$('frame').value=(+$('frame').value+1)%16;draw()},300)
+}
+views();draw()
+</script></html>

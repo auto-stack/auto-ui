@@ -1,0 +1,11 @@
+{
+  "version":"15.8",
+  "f1":{
+    "geometry":{"lip":0.83,"arch":0.85,"asymmetry":0.67,"opening":0.8,"smile":0.84,"lids":0.78},
+    "color":{"enamel":0.84,"lip":0.81,"variation":0.71}
+  },
+  "m1":{
+    "geometry":{"lip":0.62,"arch":0.83,"asymmetry":0.78,"opening":0.86,"smile":0.69,"lids":0.95},
+    "color":{"enamel":0.91,"lip":0.73,"variation":0.94}
+  }
+}

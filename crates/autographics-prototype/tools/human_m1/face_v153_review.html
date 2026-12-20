@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE · 角色近景复评 15.3</title>
+<style>
+:root{--ink:#1d3336;--muted:#516462;--card:#e4ebe6;--sea:#00695f;--rule:#cbd5ce;--rust:#a44221}
+*{box-sizing:border-box}
+body{margin:auto;background:#f6f5f0;color:var(--ink);font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1690px;padding:16px clamp(12px,3.3vw,60px) 34px;margin:auto}
+header,footer,nav,.line,.panel,.group,.note,figcaption,.tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+header,footer,.line,.panel,.note,figcaption,.tools{justify-content:space-between}
+header{padding:0 0 13px;border-bottom:1px solid var(--rule)}
+header strong{letter-spacing:.18em}header span{font-size:13px;letter-spacing:.15em;margin-left:14px;color:var(--sea)}
+nav{gap:19px}nav a,footer a{font-size:13px}
+a{color:var(--sea);text-underline-offset:4px}
+h1{font-size:clamp(25px,2.2vw,33px);margin:0;font-weight:700;line-height:1.32}
+h2{font-size:18px;margin:0 0 10px}p{color:var(--muted);margin:8px 0}
+.line{padding:14px 0}
+.group{gap:4px}button,select{background:transparent;color:inherit;font:inherit;padding:6px 11px;border-radius:5px;border:1px solid transparent;cursor:pointer}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #ad693f;outline-offset:1px}
+button:hover{background:white}button:disabled{opacity:.4;cursor:default}
+button[aria-pressed=true]{background:var(--ink);color:white}
+#modes button,select{border-color:var(--rule)}#modes button[aria-pressed=true],#actors button[aria-pressed=true]{background:var(--sea)}
+select{background:white;font-size:13px}.panel{background:var(--card);border-radius:7px;padding:6px 10px}
+.tools{padding:8px 0 10px;gap:4px;font-size:13px}
+label,.small{font-size:13px;color:var(--muted)}
+input{accent-color:var(--sea);vertical-align:-1px}
+#images{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px}
+#images.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+#images.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+figure{margin:0;border-radius:7px;overflow:hidden;background:#22373c;color:#f6f5f0}
+figure:last-child{background:var(--sea)}.plate{background:#625c53}
+figcaption{font-weight:600;font-size:14px;padding:8px 11px;gap:3px}
+figcaption a{color:#e6f0ef;font-weight:400;font-size:12px;text-decoration:none}
+.clip{aspect-ratio:1;position:relative;overflow:hidden;background:#3d4249;cursor:zoom-in}
+#images.crop .clip{aspect-ratio:1.86}
+.world{position:absolute;top:0;left:0;width:100%;aspect-ratio:1;transform-origin:top left}
+img,svg{width:100%;position:absolute;left:0;top:0;pointer-events:none;user-select:none}
+.note{padding:10px 0 13px;font-size:13px;border-bottom:1px solid var(--rule)}
+.note span{color:var(--muted)}
+#tables{display:grid;grid-template-columns:1.05fr 1fr 1.07fr;gap:clamp(20px,2.4vw,44px);padding:17px 0 10px}
+table{border-collapse:collapse;font-size:13px;text-align:right;width:100%}
+th,td{padding:6px 7px;border-bottom:1px solid var(--rule);font-weight:400}
+th{background:var(--card);font-weight:600}th:first-child,td:first-child{text-align:left}
+td:last-child{color:var(--sea);font-weight:650}
+td.bad:last-child{color:var(--rust)}tr.on{background:#daeae1}
+section p,details p,footer{font-size:13px;color:var(--muted)}
+details{padding:13px 0;border-top:1px solid var(--rule)}
+summary{cursor:pointer;color:var(--sea);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;margin:12px 0}
+footer{border-top:1px solid var(--rule);padding-top:11px}
+@media(max-width:1030px){#tables,.grid{grid-template-columns:1fr 1fr}button{padding:6px 8px}#images.four{grid-template-columns:1fr 1fr}figcaption{font-size:13px}}
+@media(max-width:720px){#tables,.grid{grid-template-columns:1fr}#images{grid-template-columns:1fr 1fr;gap:6px}#images:not(.two):not(.four) figure:first-child{grid-column:span 2;width:60%;margin:auto}button,select{font-size:12px;padding:5px 7px}.panel{padding:6px}.group{gap:3px}nav{gap:11px}figcaption{font-size:12px;padding:6px}figcaption a{font-size:0}figcaption a:after{content:'↗';font-size:12px}.tools{display:block}.tools .group{padding:3px 0}#images.crop{grid-template-columns:1fr}#images.crop figure:first-child{width:100%!important}.small{font-size:12px}.line{padding:10px 0}.note{font-size:12px}nav a{font-size:12px}}
+</style>
+<main>
+<header><div><strong>AGE HUMAN</strong><span>FACE / 15.3</span></div><nav><a href="stability/index.html">发丝微移试验</a><a href="contact-guard/report.json">眼睑数据</a><a href="panels.json">头模回归</a><a href="../face-v15-2-lab/index.html">V15.2 档案</a></nav></header>
+<div class="line"><h1>角色近景复评</h1><div id="modes" class="group"></div></div>
+<div class="panel"><div class="group" id="actors"></div><div class="group" id="views"></div><div class="group" id="lights"></div></div>
+<div class="tools"><div class="group"><label for="crop">放大区域</label><select id="crop"><option value="all">全幅</option><option value="hair">头顶与分缝</option><option value="line">发际线</option><option value="eyes">眼周</option><option value="jaw">下颌和颏</option></select>
+<label><input id="outline" type="checkbox">轮廓叠线</label><button id="reset">复位</button></div><span class="small" id="key"></span></div>
+<div id="images"></div>
+<div class="note"><b id="state"></b><span id="tip"></span></div>
+<div id="tables"></div>
+<details><summary>查看分区轮廓、左右斜面和 48 份已用过的头模</summary><div class="grid" id="parts"></div><div class="grid" id="groups"></div>
+<p>三组各 16 人，按原有鼻尖坐标测量正面、双侧 45°、侧面和面颊。这是不同人物之间的差异，不能据此判断某个角色是否像本人。AST 为名义毫米，HUTUBS 按原数据的毫米坐标，两者不合并。</p></details>
+<details><summary>测量条件和限制</summary><p>F1、M1 沿用已有中国成年角色与 AI 灰模。参考图只有正面、一个斜面和侧面。每人使用原 V11 相机登记和头高，轮廓只测无发模型。正面为下颌双侧边界，斜面为远侧眶、面颊和下颌，侧面为眉弓、鼻、唇和下巴。拟合使用过这些轮廓，数值仅表示与造型参考的差距。</p>
+<p>固定四灯和同一着色器，保留同一套眼球、肤色和头发图集。表面法线随几何调整。镜头微移用于检查采样抖动。闭眼比较在 V2 和旧版角膜响应之间切换，统计最大 RGB 通道差至少 2 级的像素，不能证明所有组织都没有穿插。睫毛根部随动是检查初版后的修正。</p></details>
+<footer><span id="summary"></span><a href="review.json">完整记录 ↗</a></footer>
+</main>
+<script>
+const data=@@RESULT@@;
+const $=id=>document.getElementById(id);
+const modes={compare:'造型对照',bare:'无发轮廓',hair:'同脸换发',contact:'眼睑接触',pair:'双人预览',light:'四灯对照'};
+const lamps={studio:'棚灯',left:'左光',right:'右光',grazing:'掠射光'},actors={f1:'F1 女性',m1:'M1 男性'};
+const expressions={front:'正面',oblique:'匹配斜面',profile:'侧面',left:'左 45°',right45:'右 45°',portrait:'全头',smile:'微笑',blink:'闭眼',gaze:'转眼',open:'张口'};
+const closing={open:'睁眼',half:'半闭',almost:'将闭',blink:'闭眼',blink35:'闭眼 35°',blink60:'闭眼 60°',gaze:'侧视',up:'上视',down:'下视'};
+const spots={orbit:'眼眶',cheek:'面颊',jaw:'下颌',brow:'眉弓',nose:'鼻部',lips:'口唇',chin:'下巴'};
+const names={old:'V15.2 无发',prior:'V15.2 完整造型',control:'新脸 · 旧发型',styled:'V15.3 完整造型',bare:'V15.3 无发',shape:'仅轮廓修正'};
+const s={k:'f1',mode:'compare',tag:'front',light:'studio',crop:'all'};let focus=null;
+function choose(id,map,field,enabled=()=>true){
+ $(id).replaceChildren(...Object.entries(map).map(([k,label])=>{
+ const b=document.createElement('button');b.textContent=label;b.disabled=!enabled(k);b.setAttribute('aria-pressed',k===s[field]);
+ b.onclick=()=>{s[field]=k;focus=null;if(field==='mode'){s.crop=k==='contact'?'eyes':'all';s.tag=k==='contact'?'blink':'front';s.light='studio'}draw()};return b}));
+}
+function crop(){
+ const short=s.crop!=='all';
+ $('images').classList.toggle('crop',short);
+ const scale=focus?2.3:short?1.85:1;
+ const p=focus||[.5,({hair:.15,line:.317,eyes:.484,jaw:.777,all:.5})[s.crop]];
+ const off=p.map((v,i)=>{let size=short&&i?1/1.86:1;return Math.max(size-scale,Math.min(0,size*.5-v*scale))*100});
+ for(let w of document.querySelectorAll('.world'))w.style.transform='translate('+off[0]+'%,'+off[1]+'%) scale('+scale+')'
+}
+function paths(r,ref,d){
+ let a='<svg viewBox="0 0 1024 1024">', [cx,top,h]=r.frame;
+ for(let side of r.kind==='front'?[0,1]:[0]){
+  for(let [line,colour] of [[ref.line.map(q=>cx+q[side]*h),'#ffdd89'],[r.faces[d].xy.map(q=>q[side]),'#40f4da']]){
+   const path=ref.u.map((u,i)=>(i===0||ref.region[i]!==ref.region[i-1]?'M':'L')+line[i]+' '+(top+h*u)).join(' ');
+   a+='<path stroke="'+colour+'" d="'+path+'" fill="none" stroke-width="3.2"/>'
+  }
+ }
+ return a+'</svg>'
+}
+function tile(title,url,style='',vector='',type=''){
+ const f=document.createElement('figure');f.className=type;
+ f.innerHTML='<figcaption>'+title+'<a href="'+url+'" target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="clip"><div class="world"><img src="'+url+'" alt="'+title+'" style="'+style+'">'+vector+'</div></div>';
+ f.querySelector('.clip').onclick=e=>{const b=f.querySelector('.world').getBoundingClientRect();focus=focus?null:[(e.clientX-b.x)/b.width,(e.clientY-b.y)/b.height];crop()};
+ return f
+}
+function reference(a,r){
+ const ref=a.refs[r.kind],[cx,top,h]=r.frame,w=1024*ref.height/h;
+ const [x,y,end,bottom]=ref.box,offsetX=ref.center-cx*w/1024,offsetY=ref.top-top*w/1024;
+ const style='width:'+153600/w+'%;left:'+(-100*offsetX/w)+'%;top:'+(-100*offsetY/w)+'%;clip-path:inset('+[y/1024,(1536-end)/1536,(1024-bottom)/1024,x/1536].map(n=>n*100+'%').join(' ')+')';
+ return tile('AI 灰模 · 造型参考','../face-v9-lab/surface/refs/adult-face.png',style,'','plate')
+}
+function table(head,rows,n=3){
+ return '<table><thead><tr>'+head.map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+rows.map(([title,a,b,tag])=>'<tr class="'+(tag&&tag===s.tag?'on':'')+'"><td>'+title+'</td><td>'+a.toFixed(n)+'</td><td class="'+(b>a?'bad':'')+'">'+b.toFixed(n)+'</td></tr>').join('')+'</tbody></table>'
+}
+function stats(a){
+ const score=a.matched.map((tag,i)=>{let r=a.views[tag].faces;return [['正面下颌','斜面 '+a.views[tag].angle+'°','侧面'][i],r.old.mae_pp,r.bare.mae_pp,['front','oblique','profile'][i]]});
+ const section=(t,content,p)=>'<section><h2>'+t+'</h2>'+content+'<p>'+p+'</p></section>';
+ const head=['角度','V15.2','V15.3'];
+ const lid=a.lash,guard=a.extra;
+ const visible=['blink','blink35','blink60'].map((tag,i)=>[['正面','35°','60°'][i],lid.old.visibility[tag].pixels_ge2,guard.visibility[tag],tag]);
+ const jitter=['edge','part','taper','ear'].map((tag,i)=>[['发际线','分缝','鬓角','耳际'][i],a.stability.baseline[tag].rmse,a.stability.styled[tag].rmse]);
+ $('tables').innerHTML=section('轮廓误差 · 头高百分比',table(head,score),'以无发模型测量。数值越低越接近灰模，斜面使用该角色的原标定角度。')+
+ section('闭眼残留 · 差异像素',table(head,visible,0),'睑缘纵深 RMS '+lid.old.shape.gap_z_rms_mm.toFixed(4)+' → '+lid.bare.shape.gap_z_rms_mm.toFixed(4)+' mm。初版与最终版的眼睑位置相同。')+
+ section('发丝微移 · 亮度误差',table(['窗口','V15.2','V15.3'],jitter,2),'对照 2× 超采样，数值越低越稳。发量、对比度和窗口内的细丝数量也会影响读数。');
+ $('parts').innerHTML=a.matched.map((tag,i)=>{
+  const r=a.views[tag].faces;
+  return section(['正面下颌','匹配斜面','侧面'][i],table(['部位','V15.2','V15.3'],Object.keys(r.old.regions).map(v=>[spots[v],r.old.regions[v],r.bare.regions[v]])),'单位为头高百分点。');
+ }).join('');
+ $('groups').innerHTML=Object.entries(data.panels).map(([panel,v])=>section(({ast12:'AST 第一组',ast13:'AST 第二组',hutubs:'HUTUBS'})[panel],
+ table(['方向','V15.2','V15.3'],['front','yaw','profile','cheek','chin'].map((id,i)=>[['正面','双侧 45°','侧面','颊部','颏部'][i],v[id][s.k].before,v[id][s.k].after])),'')).join('');
+ $('summary').textContent='AGE · 1024² · 2× SSAA · '+data.count+' 张主对照 · 最低遮罩 IoU '+data.io_min.toFixed(6)
+}
+function draw(){
+ const a=data.subjects[s.k],contact=s.mode==='contact',four=s.mode==='light',pair=s.mode==='pair',primary=s.mode==='compare'||s.mode==='bare';
+ if(contact)s.light='studio';
+ const labels=contact?closing:(four||s.light!=='studio'?{front:'正面',angle35:'35°'}:expressions);
+ if(!Object.hasOwn(labels,s.tag))s.tag=contact?'blink':'front';
+ const slot=s.tag==='oblique'?a.matched[1]:s.tag,r=a.views[slot];
+ const aligned=primary&&a.matched.includes(slot)&&s.light==='studio';
+ choose('modes',modes,'mode');choose('views',labels,'tag');choose('actors',actors,'k');choose('lights',lamps,'light',()=>!contact&&!four);
+ $('crop').value=s.crop;$('outline').disabled=!aligned;
+ const selected=aligned&&$('outline').checked;
+ const pictures=[];
+ function add(k,d,light=s.light,label=names[d]){
+  const mode=d==='prior'||d==='old'||d==='shape'?'actors':'final',tag=s.tag==='oblique'?data.subjects[k].matched[1]:s.tag;
+  const overlay=selected?paths(r,a.refs[r.kind],['prior','old'].includes(d)?'old':'bare'):'';
+  pictures.push(tile(label,mode+'/'+k+'/'+d+'/'+light+'/'+tag+'.png','',overlay))
+ }
+ if(aligned)pictures.push(reference(a,r));
+ if(primary){
+  const bare=s.mode==='bare';add(s.k,bare?'old':'prior');add(s.k,bare?'bare':'styled');
+ }else if(s.mode==='hair'){add(s.k,'bare');add(s.k,'control');add(s.k,'styled')}
+ else if(four){for(let l in lamps)add(s.k,'styled',l,lamps[l]+' · V15.3')}
+ else if(pair){for(let k in actors)add(k,'styled',s.light,actors[k]+' · V15.3')}
+ else{
+  for(let [id,title] of [['old','V15.2'],['bare','只改眼睑'],['guard','V15.3 睫毛跟随']]){
+   let path=id==='guard'?'contact-guard/'+s.k:'contact/'+s.k+'/'+id;
+   let count=id==='guard'?a.extra.visibility[s.tag]:a.lash[id].visibility[s.tag].pixels_ge2;
+   pictures.push(tile(title+' · '+count+' px',path+'/v2/frames/'+s.tag+'.png'))
+  }
+ }
+ $('images').className=({2:'two',4:'four'})[pictures.length]||'';$('images').replaceChildren(...pictures);crop();
+ $('key').textContent=selected?'黄色为参考轮廓，青色为无发投影':contact?'数值为切换角膜响应后的差异像素':'点击图片联动放大，再点一次复位';
+ $('state').textContent=(pair?'F1 / M1':actors[s.k])+'　'+(four?'四灯复评':lamps[s.light])+' · '+(s.tag==='oblique'&&!pair?a.views[a.matched[1]].angle+'°':labels[s.tag]);
+ $('tip').textContent=contact?'皮肤与睫毛、泪膜交叉峰值　'+[a.lash.old.peak.skin_detail,a.lash.bare.peak.skin_detail,a.extra.peak.skin_detail].join(' → ')+' 对':aligned?'固定相机和头高，参考灰模不提供发型或材质真值。':pair?'下方数据随所选角色切换。':s.mode==='hair'?'三列使用同一张脸和相同眼睑动作。':'该视角只作实机对照，不参与匹配评分。';
+ stats(a);history.replaceState(null,'','#'+new URLSearchParams(s))
+}
+function init(){
+ const q=new URLSearchParams(location.hash.slice(1));
+ for(const [key,valid] of Object.entries({k:actors,mode:modes,light:lamps,tag:{...expressions,...closing,angle35:1},crop:{all:1,hair:1,line:1,eyes:1,jaw:1}})){
+  const v=q.get(key);if(Object.hasOwn(valid,v))s[key]=v
+ }
+ focus=null;draw()
+}
+$('reset').onclick=()=>{focus=null;s.crop='all';$('outline').checked=false;draw()};
+$('crop').onchange=e=>{focus=null;s.crop=e.target.value;draw()};
+$('outline').onchange=draw;
+document.onkeydown=e=>{if(e.target.tagName==='SELECT'||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+ const tabs=[...$('views').children],i=tabs.findIndex(b=>b.getAttribute('aria-pressed')==='true');tabs[(i+(e.key==='ArrowLeft'?-1:1)+tabs.length)%tabs.length].click()};
+onhashchange=init;init();
+</script>
+</html>

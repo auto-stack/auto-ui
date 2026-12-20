@@ -15,6 +15,7 @@ pub mod compute_particles;
 pub mod culling;
 pub mod custom_material;
 pub mod editor_grid;
+pub mod hard_surface;
 pub mod ibl;
 pub mod ik;
 pub mod instancing;

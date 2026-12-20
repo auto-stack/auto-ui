@@ -44,6 +44,12 @@ fn v_all_presets_bake_valid_pbr_maps_and_seam_continuity() {
 
         assert!(alb.srgb && !nrm.srgb && !rgh.srgb && !met.srgb && !ao.srgb);
         assert_eq!((alb.width, alb.height), (128, 128));
+        assert!(maps.ao_in_roughness_r);
+        assert!(std::sync::Arc::ptr_eq(&rgh.rgba, &met.rgba));
+        assert_eq!(ao.rgba.len(), rgh.rgba.len());
+        for (gray, orm) in ao.rgba.chunks_exact(4).zip(rgh.rgba.chunks_exact(4)) {
+            assert_eq!(gray, [orm[0], orm[0], orm[0], 255]);
+        }
 
         // Ensure non-flat detail across albedo and normal XY perturbations
         let (_, alb_std) = mean_and_std(&alb.rgba, 0);
@@ -83,11 +89,93 @@ fn v_all_presets_bake_valid_pbr_maps_and_seam_continuity() {
         // Metallic separation: GunmetalPhosphate vs SandstoneBrick
         let (met_mean, _) = mean_and_std(&met.rgba, 2);
         if preset == ProceduralMaterialPreset::GunmetalPhosphate {
-            assert!(met_mean > 180.0, "gunmetal should be metallic, mean={met_mean}");
+            assert!(
+                met_mean > 180.0,
+                "gunmetal should be metallic, mean={met_mean}"
+            );
         } else if preset == ProceduralMaterialPreset::SandstoneBrick {
-            assert!(met_mean < 5.0, "sandstone must be dielectric, mean={met_mean}");
+            assert!(
+                met_mean < 5.0,
+                "sandstone must be dielectric, mean={met_mean}"
+            );
         }
     }
+}
+
+#[test]
+fn v_baker_supports_2048_and_checks_edited_specs_before_allocation() {
+    let gpu = GpuDevice::new().expect("headless GPU adapter available");
+    let baker = ProceduralPbrBaker::new(gpu.device()).unwrap();
+    let mut spec = ProceduralPbrSpec::admit(
+        ProceduralMaterialPreset::AsphaltWet,
+        2048,
+        12.0,
+        1.0,
+        0.5,
+        [1.0; 3],
+    )
+    .unwrap();
+    let maps = baker.bake(&gpu, &spec).unwrap();
+    let orm = maps.roughness.as_ref().unwrap();
+    for image in [
+        maps.albedo.as_ref().unwrap(),
+        maps.normal.as_ref().unwrap(),
+        orm,
+    ] {
+        assert_eq!((image.width, image.height), (2048, 2048));
+        assert_eq!(image.rgba.len(), 2048 * 2048 * 4);
+    }
+    assert!(std::sync::Arc::ptr_eq(
+        &orm.rgba,
+        &maps.metallic.unwrap().rgba
+    ));
+    assert!(orm.rgba.chunks_exact(4).any(|px| px[1] != orm.rgba[1]));
+
+    for size in [0, 32, 1536, 8192] {
+        spec.size = size;
+        assert!(baker.bake(&gpu, &spec).is_err());
+    }
+}
+
+#[test]
+#[ignore = "4K GPU readback retains 192 MiB of CPU image data"]
+fn v_baker_4096_tiled_readback() {
+    let gpu = GpuDevice::new().expect("headless GPU adapter available");
+    let baker = ProceduralPbrBaker::new(gpu.device()).unwrap();
+    let spec = ProceduralPbrSpec::admit(
+        ProceduralMaterialPreset::AsphaltWet,
+        4096,
+        12.0,
+        1.4,
+        0.5,
+        [1.0; 3],
+    )
+    .unwrap();
+    let maps = baker.bake(&gpu, &spec).expect("4K bake and readback");
+    let orm = maps.roughness.as_ref().unwrap();
+    let albedo = maps.albedo.as_ref().unwrap();
+    let normal = maps.normal.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &orm.rgba,
+        &maps.metallic.as_ref().unwrap().rgba
+    ));
+    assert!(maps.ao_in_roughness_r && albedo.srgb && !orm.srgb && !normal.srgb);
+    for image in [albedo, normal, orm] {
+        assert_eq!((image.width, image.height), (4096, 4096));
+        assert_eq!(image.rgba.len(), 4096 * 4096 * 4);
+        // All four corners of every tile, including the global wrap boundaries.
+        let edges = [0usize, 1023, 1024, 2047, 2048, 3071, 3072, 4095];
+        for y in edges {
+            for x in edges {
+                assert_eq!(image.rgba[4 * (y * 4096 + x) + 3], 255);
+            }
+        }
+    }
+    // A tiled copy of one 1024px image would repeat the first row/column blocks.
+    assert_ne!(&albedo.rgba[..4096], &albedo.rgba[4096..8192]);
+    let next = 4 * 4096 * 1024;
+    assert_ne!(&albedo.rgba[..4096], &albedo.rgba[next..next + 4096]);
+    assert!(normal.rgba.chunks_exact(4).any(|p| p[0].abs_diff(128) > 2));
 }
 
 #[test]
@@ -117,9 +205,18 @@ fn v_baker_is_deterministic_and_renders_with_lighting_env() {
     let m1a = baker.bake(&gpu, &s1).unwrap();
     let m1b = baker.bake(&gpu, &s1).unwrap();
     let m2 = baker.bake(&gpu, &s2).unwrap();
-    assert_eq!(m1a.albedo.as_ref().unwrap().sha256, m1b.albedo.as_ref().unwrap().sha256);
-    assert_eq!(m1a.normal.as_ref().unwrap().sha256, m1b.normal.as_ref().unwrap().sha256);
-    assert_ne!(m1a.albedo.as_ref().unwrap().sha256, m2.albedo.as_ref().unwrap().sha256);
+    assert_eq!(
+        m1a.albedo.as_ref().unwrap().sha256,
+        m1b.albedo.as_ref().unwrap().sha256
+    );
+    assert_eq!(
+        m1a.normal.as_ref().unwrap().sha256,
+        m1b.normal.as_ref().unwrap().sha256
+    );
+    assert_ne!(
+        m1a.albedo.as_ref().unwrap().sha256,
+        m2.albedo.as_ref().unwrap().sha256
+    );
 
     // Render onto a cube with LightingEnvFrame
     let mut runtime = SurfaceRuntime::new(gpu).unwrap();
@@ -130,7 +227,10 @@ fn v_baker_is_deterministic_and_renders_with_lighting_env() {
     }))
     .unwrap();
     let mut store = MeshStore::default();
-    let name = store.get_or_upload_scene_with_uv(runtime.gpu(), &cube, 0).unwrap().0;
+    let name = store
+        .get_or_upload_scene_with_uv(runtime.gpu(), &cube, 0)
+        .unwrap()
+        .0;
     let key = (cube.source_sha256, name);
 
     let eye = Vec3::new(0.0, 0.4, 3.2);
@@ -169,10 +269,13 @@ fn v_baker_is_deterministic_and_renders_with_lighting_env() {
         vec![batch],
     )
     .unwrap()
-    .with_postfx(Some(PostFxDef::admit("aces", 1.0, false, 1.0, 0.0, 0.5).unwrap()));
+    .with_postfx(Some(
+        PostFxDef::admit("aces", 1.0, false, 1.0, 0.0, 0.5).unwrap(),
+    ));
 
     let mut mesh = MeshPipeline::new_scene(runtime.gpu(), OffscreenTarget::FORMAT).unwrap();
-    mesh.set_lighting_env_frame(runtime.gpu(), Some(frame)).unwrap();
+    mesh.set_lighting_env_frame(runtime.gpu(), Some(frame))
+        .unwrap();
     let surface = runtime
         .add_surface(
             [128.0, 128.0],
@@ -204,6 +307,15 @@ fn v_baker_is_deterministic_and_renders_with_lighting_env() {
 fn v_spec_validation_rejects_invalid_sizes_and_nonfinite() {
     assert!(ProceduralPbrSpec::admit(
         ProceduralMaterialPreset::SandstoneBrick,
+        4096,
+        1.0,
+        1.0,
+        0.5,
+        [1.0; 3],
+    )
+    .is_ok());
+    assert!(ProceduralPbrSpec::admit(
+        ProceduralMaterialPreset::SandstoneBrick,
         100,
         1.0,
         1.0,
@@ -213,7 +325,7 @@ fn v_spec_validation_rejects_invalid_sizes_and_nonfinite() {
     .is_err());
     assert!(ProceduralPbrSpec::admit(
         ProceduralMaterialPreset::SandstoneBrick,
-        4096,
+        8192,
         1.0,
         1.0,
         0.5,

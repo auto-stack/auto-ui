@@ -1,0 +1,19 @@
+{
+  "version":"15.8",
+  "regression":"64acf81afad2edcff0db269bbbff0544b5b3c408ecbb058d17d000f699eddf01",
+  "scores":"42dc2a6f9fa3db36fedf69fbacb4db28d8634dab2ddb6aaf8b5e8654283aa14f",
+  "regions":"97f0073d4e5c50cc8ef2430c9c8d9fda66ada1fa2f99d991dc8fe755705fcc32",
+  "contour":"32d5b275f41c69a5e3e424e8e5d9ff8d3720ac034deb223722c0b1efacfb1e2b",
+  "f1":{
+    "dense":"24cdccf0934c4632347f2adfa47e50c5052d339157a08c86ef037f3afb4fb919",
+    "hero":"e31bb4e78a46e7ed88c5bb4f31ecfa999f66fbadc0546a30bb1956c85eb11b11",
+    "guard":"c154fd0b02e02995ce054195e13d1c24473ba2c65764343118a27da4d418246c",
+    "joint":{"shape":1.0,"contour":1.08,"motion":0.34,"ridge":0.15}
+  },
+  "m1":{
+    "dense":"02f2c1c6fcc92e0186ea78382082244691482cacd9d28922f7625c14ccf60bda",
+    "hero":"da373afefadedcd9158dc085e645d2cc5726e79ee18c3c4425b8cb6b91587b91",
+    "guard":"5cbca839b2a5453a6c38a04fb378db4c801c8bf6f7a59917466e685ad2638144",
+    "joint":{"shape":1.0,"contour":0.40,"motion":0.34,"ridge":0.15}
+  }
+}

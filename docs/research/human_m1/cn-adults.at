@@ -1,0 +1,68 @@
+{
+  "format": "age.research.cn-adults.v1",
+  "purpose": "工程拟合与复测用的合成对照组，非真实身份。不得将群体均值当作个体边界或配方默认值。",
+  "checked": "2026-12-15",
+  "sources": {
+    "cases": {
+      "url": "https://www.sport.gov.cn/n315/n329/c24335066/content.html",
+      "source": "第五次国民体质监测公报（2020 年调查），表 2 成年人，按性别和年龄分组",
+      "age_range_years": [20, 59],
+      "statistic": "group_mean",
+      "source_length_unit": "cm",
+      "source_mass_unit": "kg",
+      "note": "身高、腰围、臀围由厘米乘十。年龄取各档中点，仅为测试标签。"
+    },
+    "head": {
+      "url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=EBA82667F88F480D25A3EFBDDF48A2E2",
+      "values_url": "https://www.gb-gbt.com/PDF/Chinese.aspx/GBT2428-2024",
+      "source": "GB/T 2428-2024，4.2，表 1 男子及表 2 女子。取均值列，数字经公开文本摘核。",
+      "age_range_years": [18, 70],
+      "statistic": "group_mean",
+      "source_length_unit": "mm",
+      "note": "同一性别跨年龄组使用同一中心。check 是未参与拟合的测量项，非独立样本。"
+    },
+    "holdout": {
+      "url": "https://www.sizechina.com/pdf/Luximon-Ball-Justice_2011-The_Chinese_3D_head_and_face_modelling.pdf#page=5",
+      "source": "Luximon, Ball & Justice, The 3D Chinese head and face modeling, Table 1, Average rows",
+      "age_range_years": [18, 30],
+      "statistic": "measurement_on_average_mesh",
+      "source_length_unit": "mm",
+      "note": "SizeChina 选取男女各 72 例。仅用于完成拟合后的外部参照，报告年龄范围内 f1、m1，勿混入训练或目标选择。"
+    }
+  },
+  "landmarks": {
+    "height_mm": "站姿地面至头顶的垂高，模型去除鞋和头发",
+    "mass_kg": "体重。几何估计须记录体积算法与假定密度",
+    "waist_mm": "腰部水平围长。公告未给出测带位置，复测须注明模型切片高度",
+    "hip_mm": "臀部水平围长。公告未给出测带位置，复测须注明模型切片高度",
+    "head_breadth_mm": "第 4 项。头颅最大横宽，不含外耳",
+    "head_height_mm": "第 7 项。头顶与颏下点垂直距离",
+    "ipd_mm": "第 16 项。双眼平视的瞳孔点直线距离，报告是否用眼球中心近似",
+    "alare_mm": "第 14 项。左右鼻翼最外点之间的宽度",
+    "lower_face_mm": "第 15 项。鼻下点与颏下点直线距离",
+    "face_width_mm": "第 11 项。双侧颧弓最外点的横向距离，外部参考按原论文 X 轴",
+    "profile_depth_mm": "第 8 项。眼耳平面定位时鼻尖至枕后点的前后轴投影",
+    "glabella_depth_mm": "SizeChina。眉间点至头部最后点的前后轴投影",
+    "nasion_depth_mm": "SizeChina。鼻根点至耳屏点的前后轴投影"
+  },
+  "cases": {
+    "f1": {"sex":"female", "age_years":22, "age_band":[20,24], "body":{"height_mm":1606, "mass_kg":55.7, "waist_mm":728, "hip_mm":914}},
+    "m1": {"sex":"male",   "age_years":22, "age_band":[20,24], "body":{"height_mm":1726, "mass_kg":70.4, "waist_mm":824, "hip_mm":958}},
+    "f2": {"sex":"female", "age_years":42, "age_band":[40,44], "body":{"height_mm":1580, "mass_kg":59.7, "waist_mm":793, "hip_mm":943}},
+    "m2": {"sex":"male",   "age_years":42, "age_band":[40,44], "body":{"height_mm":1694, "mass_kg":73.2, "waist_mm":890, "hip_mm":973}}
+  },
+  "head": {
+    "female": {
+      "fit": {"head_breadth_mm":151, "head_height_mm":227, "ipd_mm":58, "alare_mm":37, "lower_face_mm":65},
+      "check": {"face_width_mm":144, "profile_depth_mm":200}
+    },
+    "male": {
+      "fit": {"head_breadth_mm":158, "head_height_mm":232, "ipd_mm":61, "alare_mm":40, "lower_face_mm":71},
+      "check": {"face_width_mm":151, "profile_depth_mm":209}
+    }
+  },
+  "holdout": {
+    "female": {"face_width_mm":146.94, "glabella_depth_mm":188.18, "nasion_depth_mm":90.61},
+    "male": {"face_width_mm":154.44, "glabella_depth_mm":199.17, "nasion_depth_mm":96.71}
+  }
+}

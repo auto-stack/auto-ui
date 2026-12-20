@@ -22,6 +22,8 @@ pub const MAX_SCENE_ASSETS: usize = 32;
 pub const MAX_RAW_TOTAL: usize = 32 * 1024 * 1024;
 pub const MAX_GEOMETRY: usize = 64 * 1024 * 1024;
 pub const MAX_SCENE_RAW: usize = 24 * 1024 * 1024;
+/// Independent retained allocation budget for high resolution skinned actors.
+pub const MAX_SKINNED_GEOMETRY: usize = 384 * 1024 * 1024;
 pub const MAX_SCENE_GEOMETRY: usize = 128 * 1024 * 1024;
 /// Largest accepted PNG side and decoded RGBA payload (PLAN-004 5.1).
 pub const MAX_IMAGE_SIDE: u32 = 2048;
@@ -500,6 +502,7 @@ pub(super) fn preflight_deformable(bytes: &[u8]) -> Result<(usize, usize, usize,
 }
 
 fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<(usize, usize, usize, bool), String> {
+    let max_indices = if deformable { 1_572_864 } else { 786_432 };
     let max_raw = if scene_asset { MAX_SCENE_RAW + MAX_JSON + 28 } else { MAX_RAW };
     if bytes.len() > max_raw {
         return Err("resource limit: asset 8MiB".into());
@@ -763,7 +766,7 @@ fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<
                 }
             }
             let ic = p.indices().map_or(count, |a| a.count());
-            if ic == 0 || ic % 3 != 0 || ic > 786432 {
+            if ic == 0 || ic % 3 != 0 || ic > max_indices {
                 return Err("invalid: triangle index count/budget".into());
             }
             let reader = p.reader(|_| Some(data));
@@ -799,7 +802,7 @@ fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<
             }
             parts += 1;
             let max_parts = if scene_asset { 64 } else { 16 };
-            if parts > max_parts || vertices > 262144 || indices > 786432 {
+            if parts > max_parts || vertices > 262144 || indices > max_indices {
                 return Err("resource limit: declared mesh geometry".into());
             }
         }
@@ -807,7 +810,7 @@ fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<
         declared.1 += vertices;
         declared.2 += indices;
         let max_parts = if scene_asset { 64 } else { 16 };
-        if declared.0 > max_parts || declared.1 > 262144 || declared.2 > 786432 {
+        if declared.0 > max_parts || declared.1 > 262144 || declared.2 > max_indices {
             return Err("resource limit: declared file geometry".into());
         }
         mesh_parts.push(parts);
@@ -872,7 +875,7 @@ fn preflight_model(bytes: &[u8], scene_asset: bool, deformable: bool) -> Result<
         }
     }
     let max_parts = if scene_asset { 64 } else { 16 };
-    if total.0 > max_parts || total.1 > 262144 || total.2 > 786432 {
+    if total.0 > max_parts || total.1 > 262144 || total.2 > max_indices {
         return Err("resource limit: expanded geometry".into());
     }
     let mut roots = BTreeSet::new();

@@ -131,6 +131,8 @@ pub struct PropDoc {
     pub occlusion_fade: bool,
     #[serde(default)]
     pub cast_sun_shadow: bool,
+    #[serde(default)]
+    pub shadow: Option<Shadow2d>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -260,6 +262,8 @@ pub struct NodeScript2dBinding {
 #[serde(deny_unknown_fields)]
 pub struct Zone2dDoc {
     pub tilemap: String,
+    #[serde(default)]
+    pub environment: Option<Environment2d>,
     #[serde(default)]
     pub display_name: Option<String>,
     #[serde(default)]
@@ -440,6 +444,9 @@ fn default_true_bool() -> bool {
 pub struct Minimap2dConfig {
     #[serde(default = "default_true_bool")]
     pub enabled: bool,
+    /// Draw terrain and landmarks using the same logical canvas as the HUD.
+    #[serde(default)]
+    pub illustrated: bool,
     #[serde(default = "default_minimap_rect")]
     pub anchor_px: [f32; 4],
     #[serde(default = "default_true_bool")]
@@ -456,6 +463,7 @@ impl Default for Minimap2dConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            illustrated: false,
             anchor_px: default_minimap_rect(),
             show_enemies: true,
             show_npcs: true,
@@ -474,6 +482,8 @@ fn default_sun_shadow_dir() -> [f32; 2] {
 pub struct Game2dProjectDoc {
     pub schema: String,
     pub title: String,
+    #[serde(default)]
+    pub environment: Option<Environment2d>,
     pub tilemap: String,
     pub camera: CameraDoc,
     #[serde(default)]
@@ -590,7 +600,7 @@ pub struct Game2dProjectDoc {
     #[serde(default)]
     pub multimesh_instances: Vec<MultiMesh2dInstance>,
     #[serde(default)]
-    pub multimesh_wind: [f32; 2],
+    pub multimesh_wind: Option<[f32; 2]>,
     #[serde(default)]
     pub gpu_sdf_enabled: bool,
     #[serde(default)]
@@ -648,11 +658,19 @@ pub struct Game2dProjectDoc {
     #[serde(default)]
     pub initial_season: Option<String>,
     #[serde(default)]
+    pub living_world: bool,
+    #[serde(default)]
+    pub world_art: world_art::WorldArt,
+    #[serde(default)]
+    pub trades: Option<trades::Catalog>,
+    #[serde(default)]
     pub initial_day: Option<u32>,
     #[serde(default)]
     pub sound_assets: BTreeMap<String, String>,
     #[serde(default)]
     pub item_icons: BTreeMap<String, ItemIconDoc>,
+    #[serde(default)]
+    pub animal_icons: BTreeMap<String, ItemIconDoc>,
     #[serde(default)]
     pub crop_defs: Vec<CropDefDoc>,
     #[serde(default)]
@@ -1024,6 +1042,13 @@ pub enum Game2dAction {
         #[serde(default = "default_layer_mask")]
         layer_mask: u32,
     },
+    /// Sample a trade pose and its effects without touching inventory or progression.
+    PreviewTrade {
+        key: String,
+        tier: usize,
+        direction: FacingDir,
+        time: f32,
+    },
     UiFocusMove {
         dir: [i32; 2],
     },
@@ -1078,6 +1103,10 @@ pub enum Game2dAction {
     SelectHotbar {
         slot: usize,
     },
+    SetSeason {
+        season: Season,
+    },
+    #[serde(alias = "set_weather")]
     StepWeather {
         weather: Weather,
     },

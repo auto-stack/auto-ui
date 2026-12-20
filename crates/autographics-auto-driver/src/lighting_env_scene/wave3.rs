@@ -469,7 +469,9 @@ impl LightingEnvSession {
         let mut current = projection.project(&events, None)?;
         let mut w3 = Wave3State::from_compiled(compiled, profile.component, root, profile_kind)?;
         w3.synchronize(&mut current, 0.0, 0.0, self.pixels)?;
-        let uploads = publish(runtime, self.surface, &current)?;
+        let uploads = publish(
+            runtime, self.surface, &current, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         runtime
             .frame(None, &Default::default())
             .map_err(|e| e.to_string())?;
@@ -528,7 +530,7 @@ impl LightingEnvSession {
         let surface = self.surface;
         let pixels = self.pixels;
         let follow_target = self.follow_target_override;
-        let dynamic_poses = &self.dynamic_poses;
+        let dynamic_poses = &self.poses.world;
         let night_factor = self.night_factor;
         let fov_override = self.camera_fov_override;
         let eye_y_offset = self.camera_eye_y_offset;
@@ -598,7 +600,9 @@ impl LightingEnvSession {
                 &mut candidate,
             );
             LightingEnvSession::apply_pose_map(dynamic_poses, &mut candidate);
-            let uploads = publish(runtime, surface, &candidate)?;
+            let uploads = publish(
+                runtime, surface, &candidate, &mut self.entity_layer, &self.poses, elapsed,
+            )?;
             Ok((candidate, uploads))
         };
 

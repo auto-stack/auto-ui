@@ -1,0 +1,121 @@
+// P3 • 输入位于模板局部空间，采用米制单位。
+recipe {
+    version: 1
+    width: 1280
+    height: 960
+    mesh(arden) {
+        kind: human
+        body: {height: 1.8, shoulders: 1.02, waist: 0.97}
+        anatomy: {muscle: 0.83, body_fat: 0.22, chest: 1.08, arms: 1.12, legs: 1.08, definition: 0.88, correctives: 1}
+        face: {hair: "sweep", hair_color: [0.085,0.031,0.013], skin: [0.55,0.274,0.175], jaw: 0.88, width: 0.98, smile: 0.05, brow: -0.07, iris: [0.055,0.225,0.195]}
+        portrait: {lip_fullness: 1.07, mouth_width: 1.03, cheekbones: 1.16, chin: 0.91, nostril_width: 0.94}
+        expressions: {blink_period: 4, blink_duration: 0.21, smile: 0.48, brow: 0.42, period: 4}
+        performance: {period: 2, peak: {jaw_open: 0.97, sneer: 0.14, cheek_puff: 0.12}}
+        complexion: {diffusion: 0.88, transmission: 0.72, cornea: 0.93, iris_detail: 0.95, moisture: 0.68}
+        groom: {seed: 731, density: 1, volume: 1.08, flyaways: 0.34, brows: 1, lashes: 0.7}
+        wardrobe: {top: "transit", pants: "straight", shoes: "boots", top_color: [0.025,0.19,0.19], yoke_color: [0.037,0.074,0.098], accent_color: [0.8,0.43,0.12]}
+        skin_detail: {size: 2048, seed: 419, freckles: 0.54, pores: 0.5, blush: 0.58, roughness: 0.81}
+        lod: {distances: [3.9,7.6], ratios: [0.55,0.25], hysteresis: 0.08}
+    }
+    material(surface) {
+        roughness: 0.71
+    }
+    rig(arden) {
+        template: human
+        fit: arden
+    }
+    module(arden) {
+        rig: arden
+        clip: idle
+        part {
+            mesh: arden
+            skin: auto
+            material: surface
+        }
+    }
+    root {
+        module: arden
+    }
+    environment {
+        sun: [-0.48,0.62,0.71]
+        sun_energy: 1.53
+        sun_color: [1,0.89,0.79]
+        exposure: 1.03
+        density: 0
+        shadow_center: [0,1.32,0]
+        shadow_radius: 1.62
+        lights: [
+            {position: [0.51,2.04,-0.54],color: [0.36,0.72,1],energy: 2.61,distance: 2.4},
+            {position: [-0.61,1.99,0.83],color: [1,0.88,0.76],energy: 1.15,distance: 2.5},
+            {position: [0.93,1.41,0.92],color: [0.48,0.77,1],energy: 0.66,distance: 2.5}
+        ]
+    }
+    shot(portrait) {
+        eye: [0.116,1.69,0.536]
+        target: [0,1.674,0.016]
+        fov: 37
+        time: 0
+    }
+    shot(speech) {
+        eye: [0.116,1.69,0.536]
+        target: [0,1.674,0.016]
+        fov: 37
+        time: 1
+        motion: true
+    }
+    shot(blink) {
+        eye: [0.116,1.69,0.536]
+        target: [0,1.674,0.016]
+        fov: 37
+        time: 2
+        motion: true
+    }
+    shot(eyes) {
+        eye: [0.039,1.68,0.302]
+        target: [0.012,1.676,0.076]
+        fov: 27
+        time: 0.11
+    }
+    shot(mouth) {
+        eye: [-0.013,1.597,0.285]
+        target: [0,1.595,0.075]
+        fov: 25
+        time: 1
+    }
+    shot(profile) {
+        eye: [-0.41,1.762,0.28]
+        target: [0,1.682,0.005]
+        fov: 40
+        time: 0.37
+    }
+    shot(shoulders) {
+        eye: [-0.41,1.49,1.33]
+        target: [0,1.42,0.01]
+        fov: 41
+        time: 0.19
+    }
+    shot(near) {
+        eye: [0.1,1.08,3.2]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.46
+    }
+    shot(mid) {
+        eye: [0.1,1.08,5.7]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.46
+    }
+    shot(far) {
+        eye: [0.1,1.08,9.2]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.46
+    }
+    shot(return) {
+        eye: [0.1,1.08,3.2]
+        target: [0,0.94,0]
+        fov: 37
+        time: 0.46
+    }
+}

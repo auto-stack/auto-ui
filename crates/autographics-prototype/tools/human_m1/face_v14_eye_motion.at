@@ -1,0 +1,10 @@
+{
+  "version": 14,
+  "attribution": "Raphael Menges. GazeMining v1.0.2. CC0 1.0. P01, 90 Hz Tobii 4C. Gaze Studio JSON conversion.",
+  "doi": "https://doi.org/10.5281/zenodo.5031618",
+  "repository": "https://github.com/pajama-studio/gaze-studio/tree/37ef39cd1908e5d02eeb6c09234923354e9ce87a/public/datasets",
+  "api": "https://api.github.com/repos/pajama-studio/gaze-studio/contents/public/datasets/gazemining.json?ref=37ef39cd1908e5d02eeb6c09234923354e9ce87a",
+  "file_bytes": 620476,
+  "prefix_bytes": 100000,
+  "sha256": "092b12be283b218c9a601b3eb566b57d44649c35438ad342173551fb7a8ae26f"
+}

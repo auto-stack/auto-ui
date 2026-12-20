@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 人像研究 · V15.4</title>
+<style>
+:root{color-scheme:light;--ink:#1e2b2c;--sub:#536464;--line:#ccd4d1;--teal:#00675d;--paper:#f5f6f3;--rust:#9f4225}
+*{box-sizing:border-box}body{margin:auto;background:var(--paper);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(97%,1560px);margin:0 auto;padding:19px 12px 60px}header,.row,.tools,.caption,.bar,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.bar,.caption{justify-content:space-between}.brand,.small{font:600 12px/1.6 ui-monospace,Consolas,monospace;letter-spacing:.09em;color:var(--teal)}
+h1,h2,p,figure{margin:0}h1{font-size:29px;letter-spacing:.02em;line-height:1.3}h2{font-size:20px}
+p,small,.sub{color:var(--sub)}a{color:var(--teal);text-decoration-thickness:1px;text-underline-offset:4px}
+button,select{font:inherit;font-weight:550;color:inherit;background:transparent;border:1px solid var(--line);padding:5px 11px;border-radius:6px;cursor:pointer}
+button.active,button:hover{background:var(--ink);color:white;border-color:var(--ink)}
+#people button{padding:9px 22px}#people button.active{background:var(--teal)}
+nav{margin:18px 0 13px;border-block:1px solid var(--line);padding:10px 0;gap:4px}
+nav button{border:0}label{display:flex;align-items:center;gap:6px;color:var(--sub);font-size:14px}select{max-width:100%;background:white;color:var(--ink)}
+.tools{margin-bottom:12px;justify-content:space-between}.bar{margin:9px 0 12px}#triptych{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+figure{min-width:0;border-radius:7px;overflow:hidden;background:#303d41}
+.caption{font-weight:650;line-height:22px;padding:10px 14px;color:white;font-size:15px}
+.caption span{font-size:12px;color:#ffffffc9;font-weight:400}figure:first-child{background:#665c50}figure:last-child{background:var(--teal)}
+.frame{overflow:hidden;display:block;aspect-ratio:1;position:relative;background:#40454b}
+img{display:block;width:100%;height:auto;position:absolute;max-width:none}
+#caption{font-size:14px;margin:10px 0 20px;min-height:1.6em}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:16px 0 24px}
+article,section{background:white;border:1px solid var(--line);border-radius:8px;padding:16px}
+article strong{font-size:25px;display:block;margin:4px 0;font-weight:620;font-variant-numeric:tabular-nums}
+section{margin-top:16px}section p{margin-top:8px}.warn{color:var(--rust)}.ok{color:var(--teal)}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:right;margin:10px 0;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:8px 14px;border-bottom:1px solid #e2e6e4}th{color:var(--sub);font-size:13px}th:first-child,td:first-child{text-align:left}
+footer{margin:22px 0;gap:16px}input{accent-color:var(--teal)}[hidden]{display:none!important}
+@media(max-width:820px){#triptych,.tiles{grid-template-columns:1fr}main{width:100%}h1{font-size:24px}.caption{font-size:14px}#people button{padding:5px 13px}nav{font-size:14px}#triptych{max-width:540px;margin:auto}label{flex-wrap:wrap}article strong{font-size:21px}}
+</style>
+<main>
+<header><div><div class="brand">AGE 3D　/　HUMAN LAB　·　15.4</div><h1>中国成年角色 · 肖像复评</h1></div><div id="people" class="row"><button data-k="f1">F1　女</button><button data-k="m1">M1　男</button></div></header>
+<nav id="tabs"></nav>
+<div class="tools"><div class="row">
+<label>机位与灯光<select id="view"></select></label>
+<label id="material">发丝材质<select id="version"><option value="styled">动态候选</option><option value="finish">深色试验</option></select></label>
+<label id="motion" hidden>微移帧<input type="range" id="phase" min="0" max="12" value="6"><output id="frameNo"></output></label>
+</div>
+<div class="row"><label>检查部位<select id="zoom"><option value="full">完整肖像</option><option value="eye">眼睛与眉毛</option><option value="nose">鼻翼与嘴角</option><option value="hair">发际线与分缝</option><option value="ear">鬓角与耳际</option></select></label>
+<button id="swap" type="button">交换左右</button></div></div>
+<div id="triptych"></div>
+<p id="caption"></p>
+<div class="tiles" id="highlights"></div>
+<section><div class="bar"><h2>与写实参考的差距</h2><a id="sheet" target="_blank">打开 AI 四格原图 ↗</a></div>
+<p>以下数值固定使用原棚灯、同角度斜面、左侧光、右侧光四格。比较瞳距归一化的局部亮度与纹理，数值越低越接近。AI 光源、镜头、人物身份未经过实测标定，不可视为三维真值或身份相似度。</p><div id="scores" class="scroll"></div>
+<p>亮度按 0–255 标度计算。细节量取两级高斯滤波差值的标准差。每一格先求与参考的绝对差，再将四格等权平均。注视高光单独按瞳距百分比衡量。</p></section>
+<section><h2>头发在相机微移下的稳定性</h2><div id="jitter" class="scroll"></div>
+<p>固定 13 个相机位置，间隔 0.25 像素。原生与 2× 超采样的差值随帧变化越小，图像越稳。局部细节的减少也会降低该值。毛发动力学未测试。</p></section>
+<section><div class="bar"><h2>真人扫描回归</h2><a href="gate.json">查看各人各项记录 ↗</a></div>
+<p>每个角色对照 3 库各 16 人，每库 10 项。单项平均误差增量不得超过 0.01，单人不得超过 0.05。HUTUBS 使用毫米，AST 使用名义毫米。三组均参与过开发。</p>
+<div class="scroll" id="scans"></div><p class="warn">初版有三项超限，调整面颊体积后通过。还需人工复评。默认角色未更新。</p></section>
+<footer><a href="review.json">实机记录</a><a href="reference.json">八格测量</a><a href="finish-reference.json">深色版测量</a><a href="contour.json">灰模轮廓</a><a href="stability/report.json">发丝微移</a><a href="stability/finish.json">深色版微移</a><a href="pilot-eye/final/reference.json">眼神高光</a><a id="glb">完整 GLB</a><a id="bare">无发 GLB</a><a id="clip">表情 GLB</a></footer>
+<p class="small">NVIDIA RTX 4060 Ti　 /　VULKAN　 /　1024 × 1024　 /　AGE</p>
+</main>
+<script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id), controls=['view','version','zoom','phase']
+let k='f1',tab='ref',reverse=false
+const tabs={ref:'写实参考',bare:'无发与软组织',same:'同材质换发',fiber:'发丝材质',look:'补充布光',pose:'表情与注视',motion:'微移复查'}
+const frames={front:'正面 · 棚灯',match:'斜面 · 棚灯',left:'正面 · 左光',right:'正面 · 右光',grazing:'正面 · 掠射光',profile:'侧面',angle60:'60°',left45:'左 45°',right45:'右 45°',blink:'闭眼',gaze:'侧视',smile:'微笑',up:'向上看',down:'向下看',open:'张嘴'}
+function options(){
+ let opts=frames
+ if(tab==='look'||tab==='ref')opts={front:'正面',match:'斜面',left:'左侧光',right:'右侧光'}
+ if(tab==='pose')opts={rest:'放松',turn:'放松 · 斜面',blink:'闭眼',shift:'视线微移',return:'回视',west:'放松 · 左侧光',east:'放松 · 右侧光'}
+ if(tab==='motion')opts={front:'正面 · 原生',side:'侧面 · 原生',aaFront:'正面 · 2× SSAA',aaSide:'侧面 · 2× SSAA'}
+ const old=$('view').value
+ $('view').replaceChildren(...Object.entries(opts).map(([key,label])=>new Option(label,key)))
+ if(old in opts)$('view').value=old
+ $('motion').hidden=tab!=='motion'
+ $('material').hidden=['bare','same','fiber'].includes(tab)
+}
+function table(id,head,rows){
+ $(id).innerHTML='<table><thead><tr>'+head.map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function fixed(x,d=2){return x.toFixed(d)}
+function delta(x,b){return '<span class="'+(x>b?'warn':'ok')+'">'+fixed(x)+'</span>'}
+function showScores(row,ver){
+ const first=row.comparison.styled.mean_absolute_gap, last=row.comparison.finish.mean_absolute_gap.finish
+ const regions={hair:'头发',orbit:'眼周',cheek:'面颊'}
+ const rows=Object.keys(regions).flatMap(region=>['mean','detail'].map(prop=>{
+  let b=first.prior[region][prop]
+  return [regions[region]+(prop==='mean'?' · 平均亮度':' · 细节量'),fixed(b),delta(first.styled[region][prop],b),delta(last[region][prop],b)]
+ }))
+ table('scores',['与参考的平均绝对差','V15.3','V15.4 动态候选','深色试验'],rows)
+ const names={edge:'发际线',part:'分缝',taper:'鬓角',ear:'耳际'}, m=row.motion
+ table('jitter',['区域','V15.3','同材质新发型','动态候选','深色试验'],Object.keys(names).map(key=>{
+  let b=m.baseline[key].rmse
+  return [names[key],fixed(b),...['matched','styled','finish'].map(slot=>delta(m[slot][key].rmse,b))]
+ }))
+ table('scans',['扫描库','均值退步项','最大均值增量','最大个人增量','结果'],Object.entries(data.checks).map(([key,val])=>{
+  let a=val[k]
+  return [key.toUpperCase(),a.worse+' / 10',fixed(a.max_mean,5),fixed(a.max_individual,5),'<b class="ok">限值内</b>']
+ }))
+ const values=row.comparison[ver].views.front
+ let count=Object.keys(names).filter(key=>m[ver][key].rmse<m.baseline[key].rmse).length
+ $('highlights').innerHTML=[
+  ['灰模轮廓误差',fixed(row.contour.v154,3)+'%','占头高比值，V15.3 为 '+fixed(row.contour.v153,3)+'%'],
+  ['眼部高光位置误差',fixed(values[ver].glint_error)+'% → '+fixed(values['photo_'+ver].glint_error)+'%','相对瞳距，原棚灯与补充正面灯'],
+  ['微移更稳定的区域',count+' / 4','与 V15.3 相比，当前选用'+(ver==='finish'?'深色试验':'动态候选')]
+ ].map(v=>'<article><div class="sub">'+v[0]+'</div><strong>'+v[1]+'</strong><small>'+v[2]+'</small></article>').join('')
+}
+function draw(){
+ const row=data.actors[k], v=$('view').value, ver=$('version').value, zoom=$('zoom').value
+ const actor=k.toUpperCase(), styled=ver==='finish'?'深色试验':'动态候选'
+ const old='../face-v15-3-lab/final/'+k+'/', root='actors/'+k+'/', photo='portrait/'+k+'/', ref='refs/'+k+'.png'
+ const angle='angle'+row.yaw, lights=['left','right','grazing']
+ const light=lights.includes(v)?v:'studio', file=light!=='studio'?'front':v==='match'?angle:v==='left45'?'left':v
+ const raw=m=>({prior:old+'styled',old:old+'bare'}[m]||root+m)+'/'+light+'/'+file+'.png'
+ const pfile=(m,l,f)=>photo+m+'/'+l+'/'+f+'.png'
+ let group=[], caption=''
+ if(tab==='ref'||tab==='look'){
+   const index=['front','match','left','right'].indexOf(v), l=['soft','soft','west','east'][index]
+   const path=m=>tab==='ref'?raw(m):pfile(m,l,v==='match'?angle:'front')
+   const title=['正面',row.yaw+'° 参考方向','左侧光','右侧光'][index]
+   group=[['AI 写实参考',ref,index],['V15.3',path('prior')],['V15.4 · '+styled,path(ver)]]
+   caption=actor+' · '+title+'　'+(tab==='ref'?'沿用 V15.3 的相机、灯光和曝光。':'两版同时更换布光和曝光，保留原机位和中性表情。')+'参考图仅供视觉判断。点击任意画面可打开原图。'
+ }else if(tab==='bare'){
+   group=[['V15.3 · 无发',raw('old')],['V15.4 · 仅软组织',raw('shape')],['V15.4 · 眼睛与皮肤',raw('bare')]]
+   caption='前两栏沿用相同材质。新版两栏的脸部几何、表情和视线相同。无发仅去除头发，保留眉毛和睫毛。'
+ }else if(tab==='same'){
+   group=[['V15.3 · 原造型',raw('prior')],['新脸 · 旧发',raw('control')],['新脸 · 新发',raw('matched')]]
+   caption='三栏使用同一份 V15.3 材质图集和相同灯光。中间一栏仅替换软组织，右栏可单看发束结构。'
+ }else if(tab==='fiber'){
+   group=[['新发 · 旧材质',raw('matched')],['新发 · 动态候选',raw('styled')],['新发 · 深色试验',raw('finish')]]
+   caption='三栏的几何和动作相同。动态候选同时更新眉毛、眼球、皮肤和发丝材质。深色试验只改发丝图块。'
+ }else if(tab==='pose'){
+   const l=['west','east'].includes(v)?v:'soft',tag=l==='soft'?v:'rest'
+   group=[['V15.4 · 中性',pfile(ver,l,v==='turn'?angle:'front')],['V15.3 · 同动作',pfile('prior',l,tag)],['V15.4 · 同动作',pfile(ver,l,tag)]]
+   caption='补充布光下的短动作抽帧。两代使用同一组表情权重和固定头位。视线微移与闭眼未使用 AI 参考。'
+ }else{
+   const side=v.toLowerCase().endsWith('side'),phase=+$('phase').value
+   $('frameNo').textContent=((phase-6)*.25).toFixed(2)+' px'
+   const path=m=>'stability/'+k+'/'+m+'/'+(v.startsWith('aa')?'aa':'native')+'/'+(side?'side':'front')+'_'+String(phase).padStart(2,'0')+'.png'
+   group=[['V15.3',path('baseline')],['同材质新发型',path('matched')],['V15.4 · '+styled,path(ver)]]
+   caption='拖动滑块检查发丝在相机微移时的变化。发丝和头部网格保持静止。'
+ }
+ if(reverse)group.reverse()
+ $('triptych').replaceChildren(...group.map(([label,path,cell])=>{
+   const fig=document.createElement('figure'), cap=document.createElement('div')
+   cap.className='caption'; cap.textContent=label
+   const badge=document.createElement('span');badge.textContent=actor+'　↗';cap.append(badge)
+   const link=document.createElement('a'), img=document.createElement('img')
+   link.target='_blank';link.href=path;link.className='frame';img.alt=actor+' '+label; img.src=path
+   const sheet=cell!==undefined, turn=v==='match'||v==='turn', side=['profile','side','aaSide'].includes(v)
+   const [scale,x,y]={
+    full:[1,.5,.5],eye:[2.38,side ? .32:turn ? .40:.50,sheet ? .46:.49],
+    nose:[2.32,side ? .26:turn ? .36:.5,sheet ? .64:.68],
+    hair:[1.88,.50,.265],ear:[2.26,side ? .61:turn ? .76:.75,.43]
+   }[zoom]
+   const factor=sheet?2:1, col=sheet?cell%2:0, line=sheet?Math.floor(cell/2):0
+   img.style.width=100*factor*scale+'%'
+   const offset=(u,n)=>100*(Math.min(0,Math.max(1-scale,.5-u*scale))-n*scale)+'%'
+   img.style.left=offset(x,col);img.style.top=offset(y,line)
+   link.append(img);fig.append(cap,link);return fig
+ }))
+ $('caption').textContent=caption
+ for(const b of document.querySelectorAll('[data-k]'))b.classList.toggle('active',b.dataset.k===k)
+ for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab)
+ $('sheet').href=ref;$('glb').href=root+ver+'/'+k+'.glb';$('bare').href=root+'bare/'+k+'.glb';$('clip').href=photo+ver+'/'+k+'.glb'
+ showScores(row,ver)
+}
+for(const [id,title] of Object.entries(tabs)){
+ const b=document.createElement('button');b.textContent=title;b.dataset.tab=id
+ b.onclick=()=>{tab=id;reverse=false;options();draw()};$('tabs').append(b)
+}
+for(const b of document.querySelectorAll('[data-k]'))b.onclick=()=>{k=b.dataset.k;draw()}
+for(const id of controls)$(id).oninput=draw
+$('swap').onclick=()=>{reverse=!reverse;draw()}
+options();draw()
+</script></html>

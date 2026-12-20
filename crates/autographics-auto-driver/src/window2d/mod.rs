@@ -14,7 +14,7 @@ pub(super) use agp::audio::{
 pub(super) use agp::core::hot_reload::{HotReloadWatcher, ReloadDelta};
 pub(super) use agp::gameplay2d::{
     aabb_overlap, check_warp, combat_box_world_aabb, layout_rich_text, load_verified,
-    parse_bbcode, resolve_damage, run_combat_monte_carlo, run_economy_sim, save_atomic,
+    parse_bbcode, resolve_damage, run_combat_monte_carlo, run_economy_sim,
     step_enemy_combat_ai, AStarGrid2d, ActionCombatController, ActionMoveDef,
     ActionTimelineClip2d, ActionTimelinePlayer2d, Afterimage2d, AnimalDef, ArtisanStation,
     ArtisanWorkshop, BalanceCurve2d, ActiveBuff2d, BuffKind2d, BuffTracker2d, CombatBox2d, CombatBoxKind, CombatSimConfig,
@@ -100,6 +100,16 @@ pub(super) use iced_wgpu::wgpu;
 pub(super) use crate::tilemap_v2::{CameraDoc, CaptureRecord};
 
 
+mod display_strings;
+mod atmosphere;
+mod world_art;
+mod trades;
+mod trade_fx;
+mod environment;
+mod minimap;
+mod shadows;
+pub use environment::*;
+pub use shadows::*;
 mod render;
 mod schema;
 mod script;
@@ -312,6 +322,12 @@ pub struct Window2dSession {
     pub refraction_props: Vec<PropDoc>,
     pub directional_lights: Vec<DirectionalLight2D>,
     pub multimesh_instances: Vec<MultiMesh2dInstance>,
+    // Scripted meadow patches belong to the map on which they were scattered.
+    zone_foliage: BTreeMap<String, Vec<MultiMesh2dInstance>>,
+    pub environment: Environment2d,
+    pub(super) default_environment: Environment2d,
+    meadow: Meadow2d,
+    environment_preview: bool,
     pub multimesh_wind: [f32; 2],
     pub gpu_sdf_enabled: bool,
     pub(super) canvas_group_pass: Option<CanvasGroup2dPass>,
@@ -385,6 +401,15 @@ pub struct Window2dSession {
     pub pass_outs: usize,
     pub last_consumed_summary: String,
     pub season: String,
+    pub living_world: bool,
+    pub world_art: world_art::WorldArt,
+    trades: Option<trades::Catalog>,
+    trade_state: trades::Progress,
+    trade_feedback: String,
+    trade_cooldown: f32,
+    trade_impact: Option<String>,
+    trade_preview: Option<trades::Preview>,
+    actor_motion: BTreeMap<String, world_art::ActorMotion>,
     pub day: u32,
     pub is_dusk: bool,
     pub livestock_collected: usize,
@@ -396,6 +421,7 @@ pub struct Window2dSession {
     pub sound_assets: BTreeMap<String, String>,
     pub sounds_loaded: usize,
     pub item_icons: BTreeMap<String, ItemIconDoc>,
+    pub animal_icons: BTreeMap<String, ItemIconDoc>,
     pub crop_defs: BTreeMap<String, CropDefDoc>,
     pub farm_plots: Vec<FarmPlotRuntime>,
     pub farm_harvested_count: usize,
@@ -529,6 +555,11 @@ impl Window2dSession {
         }
         let current_map = doc.initial_map.clone().unwrap_or_else(|| "main".to_string());
         let initial_zone_doc = doc.zones.get(&current_map).cloned();
+        let default_environment = doc.environment.unwrap_or_else(|| {
+            Environment2d::from_legacy(doc.sun_shadow_dir, doc.multimesh_wind)
+        });
+        let environment = initial_zone_doc.as_ref().and_then(|z| z.environment.clone())
+            .unwrap_or_else(|| default_environment.clone());
         let initial_map_rel = initial_zone_doc
             .as_ref()
             .map(|z| z.tilemap.clone())
@@ -801,6 +832,9 @@ impl Window2dSession {
             emitters.insert(pd.id.clone(), em);
         }
 
+        if let Some(data) = &doc.trades {
+            data.validate(&doc.world_art.clips)?;
+        }
         let anim_graph = if doc.anim_clips.is_empty() {
             None
         } else {
@@ -1025,16 +1059,8 @@ impl Window2dSession {
         }
         let mut visited_zones = BTreeSet::new();
         visited_zones.insert(current_map.clone());
-        let season_enum = doc
-            .initial_season
-            .as_deref()
-            .and_then(|s| match s.to_ascii_lowercase().as_str() {
-                "spring" => Some(Season::Spring),
-                "summer" => Some(Season::Summer),
-                "autumn" | "fall" => Some(Season::Autumn),
-                "winter" => Some(Season::Winter),
-                _ => None,
-            })
+        let season_enum = doc.initial_season.as_deref()
+            .and_then(world_art::parse_season)
             .unwrap_or(clock.season);
         let mut clock = clock;
         clock.season = season_enum;
@@ -1346,7 +1372,16 @@ impl Window2dSession {
             refraction_props: doc.refraction_props,
             directional_lights: doc.directional_lights,
             multimesh_instances: doc.multimesh_instances,
-            multimesh_wind: doc.multimesh_wind,
+            zone_foliage: BTreeMap::new(),
+            environment,
+            default_environment,
+            meadow: Meadow2d::default(),
+            environment_preview: false,
+            multimesh_wind: doc.multimesh_wind.unwrap_or(if doc.multimesh_atlas.is_none() {
+                [0.045, 1.85]
+            } else {
+                [0.0; 2]
+            }),
             gpu_sdf_enabled: doc.gpu_sdf_enabled,
             canvas_group_pass: None,
             back_buffer_copy: None,
@@ -1425,6 +1460,16 @@ impl Window2dSession {
             sound_assets: doc.sound_assets,
             sounds_loaded,
             item_icons: doc.item_icons,
+            animal_icons: doc.animal_icons,
+            living_world: doc.living_world,
+            world_art: doc.world_art,
+            trades: doc.trades,
+            trade_state: trades::Progress::default(),
+            trade_feedback: String::new(),
+            trade_cooldown: 0.,
+            trade_impact: None,
+            trade_preview: None,
+            actor_motion: BTreeMap::new(),
             crop_defs: crop_defs_map,
             farm_plots,
             farm_harvested_count: 0,
@@ -1551,6 +1596,8 @@ impl Window2dSession {
         }
         session.node_script_ready_fired = true;
         session.dispatch_node_scripts("ready", "", 0)?;
+        session.refresh_trades();
+        session.rebuild_meadow();
         Ok(session)
     }
 
@@ -1914,9 +1961,16 @@ impl Window2dSession {
     }
 
     pub fn step_player(&mut self, input_dx: f32, input_dy: f32, dt: f32) -> Result<(), String> {
+        self.end_trade_preview();
+        let (input_dx, input_dy) = if self.trades.is_some() && self.fishing.phase != FishingPhase::Idle {
+            (0., 0.)
+        } else {
+            (input_dx, input_dy)
+        };
         let (eff_dt, hitstop_frozen) = self.combat_time.step(dt);
         let world_dt = if hitstop_frozen { 0.0 } else { eff_dt };
         self.elapsed_sec += dt;
+        self.step_foliage(dt);
         self.buff_tracker.step(world_dt);
         self.script3_state.advance_coros(world_dt);
         self.livestock.step_wander(world_dt, self.elapsed_sec);
@@ -1988,6 +2042,8 @@ impl Window2dSession {
         for mp in &mut self.moving_platforms {
             mp.step(dt);
         }
+        let previous_foot = self.active_player_pos();
+        self.trade_cooldown = (self.trade_cooldown - dt).max(0.);
         let (anim_dx, anim_dy, anim_moving) = if let Some(mut cb) = self.character_body.take() {
             self.physics.step(dt);
             cb.velocity[0] = input_dx * self.player_doc.speed * speed_mult;
@@ -2079,20 +2135,35 @@ impl Window2dSession {
                 }
             }
         }
+        let travel = previous_foot.zip(self.active_player_pos())
+            .map(|(a,b)| (a[0]-b[0]).hypot(a[1]-b[1])).unwrap_or(0.);
+        // Keep the active tool facing its target throughout a swing.
+        let working = self.trade_pose().is_some();
         if let Some(g) = &mut self.anim_graph {
             if let Some(dir) = FacingDir::from_delta(anim_dx, anim_dy, true) {
-                g.facing = dir;
+                if !working {
+                    g.facing = dir;
+                }
                 self.facing_dir = dir;
             }
             if g.return_state.is_none() {
-                if anim_moving {
+                if anim_moving && (!self.living_world || travel > 0.0001) {
                     g.set_state("walk", None);
                 } else {
                     g.set_state("idle", None);
                 }
             }
-            let evs = g.step(dt);
+            // Keep grounded steps in phase with displacement, including speed buffs.
+            let anim_dt = if self.living_world && g.state == "walk" {
+                (travel / self.player_doc.speed.max(0.01)).min(dt * 2.5)
+            } else { dt };
+            let evs = g.step(anim_dt);
             self.anim_notifies.extend(evs);
+        }
+        if self.trade_impact.is_some()
+            && !self.trade_pose().is_some_and(|(_, _, _, phase)| phase < 0.48)
+        {
+            self.trade_impact = None;
         }
         for em in self.emitters.values_mut() {
             em.step(dt);
@@ -2247,9 +2318,7 @@ impl Window2dSession {
             }
         }
 
-        for npc in &mut self.npcs {
-            npc.step_schedule(&self.clock, &self.nav_grids, dt);
-        }
+        self.step_villagers(dt);
         if self.fishing.phase != FishingPhase::Idle {
             self.step_fishing(dt, self.fishing_hold_reel);
         }
@@ -2324,7 +2393,8 @@ impl Window2dSession {
                     self.gold = self.gold.saturating_add(ld.gold);
                 }
                 self.loot_collected_count += 1;
-                self.spawn_floating_text(format!("+1 {}", ld.item_id), [0.55, 0.92, 1.0, 1.0]);
+                let name = self.display_item_name(&ld.item_id);
+                self.spawn_floating_text(format!("+1 {name}"), [0.55, 0.92, 1.0, 1.0]);
                 self.sync_inventory_slots();
             }
         }
@@ -2362,7 +2432,37 @@ impl Window2dSession {
             && ppos[1] <= prop.foot_y
     }
 
-    fn build_entities(&self) -> Vec<TileMapV2Entity> {
+    fn player_sprite(&self, ppos: [f32; 2]) -> TileMapV2Entity {
+        let elevation = self.player_elev.z * self.map.projection().elev_scale;
+        if let Some(sprite) = self.action_sprite(ppos, elevation) {
+            return sprite;
+        }
+        let (rect, flip_x) = self.anim_graph.as_ref().and_then(|g| g.sample())
+            .map(|s| (s.rect, s.flip_x))
+            .unwrap_or((self.player_doc.rect, false));
+        let mut size = self.player_doc.size;
+        let mut lift = 0.;
+        if self.living_world {
+            if let Some(graph) = &self.anim_graph {
+                if graph.state == "walk" {
+                    lift = 0.053 * (graph.elapsed * 6.0 * std::f32::consts::PI).sin().abs();
+                } else if graph.state == "idle" {
+                    size[1] *= 1. + 0.009 * (self.elapsed_sec * 2.85).sin();
+                }
+            }
+        }
+        TileMapV2Entity {
+            atlas: self.player_doc.atlas.clone(),
+            rect,
+            world_pos: [ppos[0], ppos[1] - size[1] * if self.living_world {0.48} else {0.45} - elevation - lift],
+            size,
+            foot_y: ppos[1],
+            flip_x,
+            color: [1.0; 4],
+        }
+    }
+
+    fn build_entities(&self, player: Option<TileMapV2Entity>) -> Vec<TileMapV2Entity> {
         let mut ents = Vec::new();
         let elev_scale = self.map.projection().elev_scale;
         let ppos_opt = self.active_player_pos();
@@ -2373,27 +2473,21 @@ impl Window2dSession {
                 } else {
                     1.0
                 };
-                ents.push(TileMapV2Entity {
-                    atlas: prop.atlas.clone(),
-                    rect: prop.rect,
-                    world_pos: prop.world_pos,
-                    size: prop.size,
-                    foot_y: prop.foot_y,
-                    flip_x: false,
-                    color: [1.0, 1.0, 1.0, alpha],
-                });
+                let mut sprite = self.prop_sprite(prop);
+                sprite.color[3] *= alpha;
+                ents.push(sprite);
             }
         }
-        if let Some(ppos) = self.active_player_pos() {
+        if let Some(ppos) = ppos_opt {
             if let (Some(sa), Some(sr)) = (
-                self.player_doc.shadow_atlas.as_ref(),
+                self.player_doc.shadow_atlas.as_ref().filter(|_| !self.player_shadow_managed()),
                 self.player_doc.shadow_rect,
             ) {
                 let (s_scale, s_alpha) = project_shadow_scale(self.player_elev.z, 0.0);
                 ents.push(TileMapV2Entity {
                     atlas: sa.clone(),
                     rect: sr,
-                    world_pos: [ppos[0], ppos[1] - 0.04],
+                    world_pos: [ppos[0], ppos[1] + self.player_doc.size[1] * 0.025],
                     size: [
                         self.player_doc.size[0] * 0.75 * s_scale,
                         self.player_doc.size[1] * 0.35 * s_scale,
@@ -2403,24 +2497,8 @@ impl Window2dSession {
                     color: [1.0, 1.0, 1.0, 0.72 * s_alpha],
                 });
             }
-            if self.paper_doll.is_none() && self.player_hit_flash.is_none() {
-                let (rect, flip_x) = if let Some(s) = self.anim_graph.as_ref().and_then(|g| g.sample()) {
-                    (s.rect, s.flip_x)
-                } else {
-                    (self.player_doc.rect, false)
-                };
-                ents.push(TileMapV2Entity {
-                    atlas: self.player_doc.atlas.clone(),
-                    rect,
-                    world_pos: [
-                        ppos[0],
-                        ppos[1] - self.player_doc.size[1] * 0.45 - self.player_elev.z * elev_scale,
-                    ],
-                    size: self.player_doc.size,
-                    foot_y: ppos[1],
-                    flip_x,
-                    color: [1.0; 4],
-                });
+            if self.player_hit_flash.is_none() {
+                ents.extend(player);
             }
         }
         for drop in &self.drops {
@@ -2439,6 +2517,10 @@ impl Window2dSession {
         }
         for npc in &self.npcs {
             if npc.map_id == self.current_map {
+                if let Some(sprite) = self.actor_sprite(&npc.id, npc.pos, npc.size) {
+                    ents.push(sprite);
+                    continue;
+                }
                 ents.push(TileMapV2Entity {
                     atlas: npc.atlas.clone(),
                     rect: npc.rect,
@@ -2509,6 +2591,14 @@ impl Window2dSession {
         if zone_id != self.current_map && !self.zone_maps.contains_key(zone_id) {
             return Err(format!("game2d.switch_zone: unknown zone {zone_id:?}"));
         }
+        if self.trades.is_some() && self.fishing.phase != FishingPhase::Idle {
+            self.fishing.cancel();
+            self.fishing_hold_reel = false;
+        }
+        if self.trades.is_some() {
+            self.floating_texts.clear();
+            self.player_hit_flash = None;
+        }
         let target_spawn = spawn_override
             .or_else(|| self.zone_docs.get(zone_id).and_then(|z| z.spawn))
             .unwrap_or(self.player_doc.spawn);
@@ -2531,6 +2621,9 @@ impl Window2dSession {
 
             self.current_map = zone_id.to_string();
             self.visited_zones.insert(zone_id.to_string());
+            self.environment = self.zone_docs.get(zone_id).and_then(|z| z.environment.clone())
+                .unwrap_or_else(|| self.default_environment.clone());
+            self.rebuild_meadow();
 
             if let Some(zdoc) = self.zone_docs.get(zone_id).cloned() {
                 self.lights = zdoc.lights;
@@ -2583,6 +2676,8 @@ impl Window2dSession {
                 &self.default_water_regions,
             );
             self.water_ripples.clear();
+            // Floating labels are anchored in the previous map's world coordinates.
+            self.floating_texts.clear();
             self.water_ripple_cooldown = 0.0;
 
             let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
@@ -2608,7 +2703,12 @@ impl Window2dSession {
             self.raw_solid_tiles = raw_solid;
             self.merged_collider_count = merged;
             self.autobump_footprints = footprints;
-            self.renderer = None;
+            // Seasonal maps share preloaded GPU atlases. Only chunks change at a doorway.
+            if self.living_world {
+                if let Some(renderer) = &mut self.renderer { renderer.clear_cache(); }
+            } else {
+                self.renderer = None;
+            }
         } else {
             self.physics.set_body_pos(self.player_body, target_spawn)?;
         }
@@ -2778,11 +2878,28 @@ impl Window2dSession {
     }
 
     pub fn dispatch_ui_action(&mut self, action: &str) -> Result<(), String> {
+        self.end_trade_preview();
         self.ui_actions_triggered.push(action.to_string());
-        self.dispatch_node_scripts("ui_action", action, 0)
+        if self.trades.is_some() && self.trade_action(action)? {
+            self.refresh_trades();
+            return Ok(());
+        }
+        self.dispatch_node_scripts("ui_action", action, 0)?;
+        if self.trades.is_some() {
+            if action == "key_j" || action == "trade_lessons" || action == "toggle_locale" {
+                self.trade_feedback.clear();
+            }
+            self.refresh_trades();
+        }
+        Ok(())
     }
 
     pub fn trigger_node_interact(&mut self, arg: &str) -> Result<(), String> {
+        self.end_trade_preview();
+        if self.trades.is_some() && self.trade_interact()? {
+            self.refresh_trades();
+            return Ok(());
+        }
         self.dispatch_node_scripts("interact", arg, 0)
     }
 
@@ -2843,12 +2960,21 @@ impl Window2dSession {
         self.sync_inventory_slots();
     }
 
+    fn display_item_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.item_registry
+            .get(id)
+            .map(|def| display_strings::item_name(&self.i18n, def))
+            .unwrap_or(id)
+    }
+
     pub fn spawn_floating_text(&mut self, text: impl Into<String>, color: [f32; 4]) {
+        let text = text.into();
         let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
         let y_stagger = 0.42 * (self.floating_texts.len().min(3) as f32);
+        let offset = if self.living_world { self.player_doc.size[1] + 0.37 } else { 1.15 };
         self.floating_texts.push(FloatingText2d {
-            pos: [ppos[0], ppos[1] - 1.15 - y_stagger],
-            text: text.into(),
+            pos: [ppos[0], ppos[1] - offset - y_stagger],
+            text: display_strings::source(&self.i18n, &text).into_owned(),
             color,
             age: 0.0,
             max_age: 1.35,
@@ -2890,8 +3016,17 @@ impl Window2dSession {
     }
 
     pub fn expand_ui_template(&self, raw: &str) -> String {
-        if !raw.contains('{') {
-            return raw.to_string();
+        let localized = display_strings::compact(&self.i18n);
+        let mut text = if localized {
+            display_strings::source(&self.i18n, raw).into_owned()
+        } else {
+            raw.to_string()
+        };
+        if localized {
+            display_strings::translate(&self.i18n, &mut text);
+        }
+        if !text.contains('{') {
+            return text;
         }
         let weather_str = match self.clock.weather {
             Weather::Sunny => "Sunny",
@@ -2905,11 +3040,16 @@ impl Window2dSession {
             .and_then(|z| z.display_name.as_deref())
             .unwrap_or(&self.current_map);
         let buff_spd = format!("{:.0}%", (self.buff_tracker.speed_multiplier() - 1.0) * 100.0);
-        let mut s = raw
+        let zone_display = display_strings::value(&self.i18n, &format!("zone.{}", self.current_map), zone_display);
+        let season = display_strings::value(&self.i18n, &format!("season.{}", self.season), &self.season);
+        let weather = display_strings::value(&self.i18n, &format!("weather.{weather_str}"), weather_str);
+        let minutes = self.clock.minutes_of_day;
+        let mut s = text
             .replace("{gold}", &self.gold.to_string())
             .replace("{day}", &self.day.to_string())
-            .replace("{season}", &self.season)
-            .replace("{weather}", weather_str)
+            .replace("{season}", season)
+            .replace("{weather}", weather)
+            .replace("{clock_hm}", &format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60))
             .replace("{clock}", &self.clock.formatted_time())
             .replace("{stamina}", &format!("{}", self.stamina.round() as i32))
             .replace("{max_stamina}", &format!("{}", self.max_stamina.round() as i32))
@@ -2922,7 +3062,7 @@ impl Window2dSession {
                     .slots
                     .get(self.selected_bag_slot)
                     .and_then(|s| s.as_ref())
-                    .and_then(|st| self.item_registry.get(&st.item_id).map(|d| d.name.as_str()))
+                    .and_then(|st| self.item_registry.get(&st.item_id).map(|d| display_strings::item_name(&self.i18n, d)))
                     .unwrap_or(""),
             )
             .replace("{zone}", &self.current_map)
@@ -2939,8 +3079,8 @@ impl Window2dSession {
         if let Some(ds) = &self.active_dialogue {
             if let Some(dn) = ds.node() {
                 s = s
-                    .replace("{dialogue_speaker}", &dn.speaker)
-                    .replace("{dialogue_text}", &dn.text);
+                    .replace("{dialogue_speaker}", &display_strings::source(&self.i18n, &dn.speaker))
+                    .replace("{dialogue_text}", &display_strings::source(&self.i18n, &dn.text));
             }
         }
         while let Some(start) = s.find("{npc_hearts:") {
@@ -2976,18 +3116,8 @@ impl Window2dSession {
             s.replace_range(start..end, &val);
             cursor = start + val.len();
         }
-        let mut cursor = 0usize;
-        while let Some(rel) = s[cursor..].find("{tr.") {
-            let start = cursor + rel;
-            let rest = &s[start + 4..];
-            let Some(end_rel) = rest.find('}') else {
-                break;
-            };
-            let key = rest[..end_rel].to_string();
-            let val = self.i18n.tr(&key);
-            let end = start + 4 + end_rel + 1;
-            s.replace_range(start..end, &val);
-            cursor = start + val.len();
+        if !localized {
+            display_strings::translate(&self.i18n, &mut s);
         }
         s
     }
@@ -3004,8 +3134,9 @@ impl Window2dSession {
         if let Some(tree) = self.ui_tree.as_mut() {
             let _ = tree.set_progress_with_max("stamina_bar", sta, max_sta);
             let _ = tree.set_progress_with_max("hp_bar", hp, max_hp);
-            let _ = tree.set_text("stamina_lbl", format!("体 {}", sta.round() as i32));
-            let _ = tree.set_text("hp_lbl", format!("命 {}", hp.round() as i32));
+            let (sta_label, hp_label) = if display_strings::compact(&self.i18n) { ("","") } else { ("体 ","命 ") };
+            let _ = tree.set_text("stamina_lbl", format!("{sta_label}{}", sta.round() as i32));
+            let _ = tree.set_text("hp_lbl", format!("{hp_label}{}", hp.round() as i32));
         }
     }
 
@@ -3133,8 +3264,10 @@ impl Window2dSession {
     }
 
     pub fn sync_inventory_slots(&mut self) {
-        let mut tips: Vec<Option<String>> = Vec::with_capacity(27);
-        for i in 0..27 {
+        let localized = display_strings::compact(&self.i18n);
+        let capacity = self.backpack.slots.len();
+        let mut tips: Vec<Option<String>> = Vec::with_capacity(capacity);
+        for i in 0..capacity {
             let tip = self
                 .backpack
                 .slots
@@ -3142,6 +3275,15 @@ impl Window2dSession {
                 .and_then(|s| s.as_ref())
                 .map(|st| {
                     if let Some(def) = self.item_registry.get(&st.item_id) {
+                        if localized {
+                            let name = display_strings::item_name(&self.i18n, def);
+                            let price = (def.sell_price as f32 * st.quality.price_multiplier()).round() as u32;
+                            let gain = if def.is_consumable() {
+                                let (sta, hp) = def.effective_restore(st.quality);
+                                format!("  +{sta} {}  +{hp} {}", self.i18n.tr("inventory.stamina"), self.i18n.tr("inventory.health"))
+                            } else { String::new() };
+                            return format!("{name} ×{} · {price}g{gain}", st.count);
+                        }
                         if def.is_consumable() {
                             let (sta, hp) = def.effective_restore(st.quality);
                             format!(
@@ -3157,7 +3299,7 @@ impl Window2dSession {
                 });
             tips.push(tip);
         }
-        let sel_idx = self.selected_bag_slot.min(26);
+        let sel_idx = self.selected_bag_slot.min(capacity.saturating_sub(1));
         let detail = self
             .backpack
             .slots
@@ -3176,7 +3318,13 @@ impl Window2dSession {
                     ItemQuality::Normal => "",
                 };
                 let (name, meta, stats, desc, edible) =
-                    if let Some(def) = self.item_registry.get(&st.item_id) {
+                    if localized {
+                        if let Some(def) = self.item_registry.get(&st.item_id) {
+                            display_strings::detail(&self.i18n, def, st)
+                        } else {
+                            (format!("[color=#173E36]{}[/color]", st.item_id), format!("[color=#6D5335]×{}[/color]",st.count), String::new(), String::new(), false)
+                        }
+                    } else if let Some(def) = self.item_registry.get(&st.item_id) {
                         let cat_lbl = def.category.display_label();
                         let sell_each = (def.sell_price as f32 * st.quality.price_multiplier()).round() as u32;
                         let meta = format!("[color=#5A412B]分类: {cat_lbl} · 数量: {} · 售价: {sell_each}g[/color]", st.count);
@@ -3215,7 +3363,7 @@ impl Window2dSession {
         let Some(tree) = self.ui_tree.as_mut() else {
             return;
         };
-        for i in 0..27 {
+        for i in 0..capacity {
             let stack_opt = self.backpack.slots.get(i).and_then(|s| s.as_ref());
             let (atlas, rect, count, qcol) = if let Some(st) = stack_opt {
                 let icon = self.item_icons.get(&st.item_id);
@@ -3250,6 +3398,8 @@ impl Window2dSession {
             let _ = tree.set_item_slot(&bid, atlas, rect, count, qcol, i == sel_idx);
             let _ = tree.set_tooltip(&bid, tip);
         }
+        let use_label = display_strings::value(&self.i18n, "inventory.use", "食用 / 使用");
+        let disabled_label = display_strings::value(&self.i18n, "inventory.no_use", "不可食用");
         if let Some((atlas, rect, name, meta, stats, desc, edible)) = detail {
             let _ = tree.set_texture("item_detail_icon", atlas, rect);
             let _ = tree.set_text("item_detail_name", name);
@@ -3258,16 +3408,18 @@ impl Window2dSession {
             let _ = tree.set_text("item_detail_desc", desc);
             let _ = tree.set_button_state(
                 "btn_item_use",
-                Some(if edible { "食用 / 使用" } else { "不可食用" }),
+                Some(if edible { use_label } else { disabled_label }),
                 Some(!edible),
             );
         } else {
             let _ = tree.set_texture("item_detail_icon", "", [0; 4]);
-            let _ = tree.set_text("item_detail_name", "[b][color=#2A1E15]空行囊格[/color][/b]");
-            let _ = tree.set_text("item_detail_meta", "[color=#5A412B]点击左侧任意格子查看详情[/color]");
+            let empty = display_strings::value(&self.i18n, "inventory.empty", "空行囊格");
+            let inspect = display_strings::value(&self.i18n, "inventory.inspect", "点击左侧任意格子查看详情");
+            let _ = tree.set_text("item_detail_name", format!("[b][color=#2A1E15]{empty}[/color][/b]"));
+            let _ = tree.set_text("item_detail_meta", format!("[color=#5A412B]{inspect}[/color]"));
             let _ = tree.set_text("item_detail_stats", "");
             let _ = tree.set_text("item_detail_desc", "");
-            let _ = tree.set_button_state("btn_item_use", Some("食用 / 使用"), Some(true));
+            let _ = tree.set_button_state("btn_item_use", Some(use_label), Some(true));
         }
     }
 
@@ -3417,16 +3569,12 @@ impl Window2dSession {
             .get(&cid)
             .map(|d| d.harvest_item.clone())
             .unwrap_or(cid);
-        let item_name = self
-            .item_registry
-            .get(&harvest_item)
-            .map(|d| d.name.clone())
-            .unwrap_or_else(|| harvest_item.clone());
         let _ = self
             .backpack
             .add_item(&harvest_item, 1, ItemQuality::Gold, &self.item_registry);
         self.farm_harvested_count += 1;
         self.sync_inventory_slots();
+        let item_name = self.display_item_name(&harvest_item);
         self.spawn_floating_text(format!("+1 {item_name}"), [0.45, 0.96, 0.56, 1.0]);
         Some(harvest_item)
     }
@@ -3584,7 +3732,8 @@ impl Window2dSession {
             .add_item(&harvest_item, 1, ItemQuality::Gold, &self.item_registry);
         self.farm_harvested_count += 1;
         self.sync_inventory_slots();
-        self.spawn_floating_text(format!("+1 {harvest_item}"), [0.45, 0.96, 0.56, 1.0]);
+        let name = self.display_item_name(&harvest_item);
+        self.spawn_floating_text(format!("+1 {name}"), [0.45, 0.96, 0.56, 1.0]);
         Some(harvest_item)
     }
 
@@ -3609,6 +3758,16 @@ impl Window2dSession {
         let _ = self.clock.sleep_to_next_day(seed);
         self.day = self.clock.day;
         self.season = self.clock.season.label().to_string();
+        // A finite mine must still offer enough encounters to train every rank.
+        if self.trade_clip("combat").is_some() {
+            self.mine_floor = 1;
+            for enemy in &mut self.enemies {
+                enemy.alive = true;
+                enemy.hp = enemy.doc.max_hp.max(1);
+                enemy.pos = enemy.doc.pos;
+                enemy.hit_flash = 0.;
+            }
+        }
         self.stamina = self.max_stamina;
         self.player_hp = self.player_max_hp();
         self.sync_vitals_ui();
@@ -3667,21 +3826,30 @@ impl Window2dSession {
         let next = self.fishing.step(dt, hold_reel);
         if prev != FishingPhase::Caught && next == FishingPhase::Caught {
             let fish = self.fishing.fish_id.clone();
-            let _ = self
+            let overflow = self
                 .backpack
                 .add_item(&fish, 1, ItemQuality::Gold, &self.item_registry);
+            if overflow > 0 {
+                self.fishing.cancel();
+                self.spawn_floating_text(self.say("行囊已满", "Bag full"), [1., 0.71, 0.49, 1.]);
+                return;
+            }
+            self.award_trade("fishing");
             self.fish_caught_count += 1;
             self.sync_inventory_slots();
-            self.spawn_floating_text(format!("Caught {fish}!"), [0.42, 0.92, 1.0, 1.0]);
+            self.spawn_floating_text(format!("{} ×1", self.display_item_name(&fish)), [0.42, 0.92, 1.0, 1.0]);
             let _ = self.audio_engine.play_sfx("sfx_fish_catch", 0.9, 1.0);
             self.fishing.cancel();
         } else if next == FishingPhase::Escaped {
-            self.spawn_floating_text("Fish Escaped", [1.0, 0.55, 0.45, 1.0]);
+            self.spawn_floating_text(self.say("鱼儿跑了", "Fish escaped"), [1.0, 0.55, 0.45, 1.0]);
             self.fishing.cancel();
         }
     }
 
     pub fn melee_swing(&mut self, damage: i32, range: f32) -> usize {
+        let tier = self.trade_tier("combat");
+        let damage = damage.saturating_add(12 * tier as i32);
+        let range = range + 0.5 * tier as f32;
         let ppos = self.physics.body_pos(self.player_body).unwrap_or([0.0, 0.0]);
         let mut hits = 0usize;
         let mut new_drops = Vec::new();
@@ -3727,6 +3895,7 @@ impl Window2dSession {
         }
         self.loot_drops.extend(new_drops);
         if hits > 0 {
+            self.award_trade("combat");
             let _ = self.audio_engine.play_sfx("sfx_harvest", 0.8, 1.15);
         }
         hits

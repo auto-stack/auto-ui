@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "entities": [
+    {"id":"west", "asset":{"source":"vane.age3d.json"}, "clip":"wind"},
+    {"id":"east", "asset":{"source":"vane.age3d.json"}, "position":[1.22,0,-0.55],
+     "scale":[0.84,0.84,0.84], "tint":[0.36,0.91,1], "clip":"wind", "phase":0.6},
+    {"id":"keeper", "asset":{"source":"assets/charger.glb","type":"model"},
+     "rotation":[0,10,0], "position":[0.02,0,0.24], "clip":"wave", "phase":0.48},
+    {"id":"prism", "asset":{"source":"assets/crystal.gltf"},
+     "attach":{"entity":"keeper","bone":"hand_r"}, "position":[0,0,0.15], "scale":[0.8,0.8,0.8]}
+  ]
+}

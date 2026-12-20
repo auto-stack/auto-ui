@@ -1,0 +1,77 @@
+{
+  "version": 8,
+  "controls": {
+    "f1": {
+      "chin": 3.5,
+      "chin_span": 1.4,
+      "jaw": 3.1,
+      "cheek": 1,
+      "forehead": 3.2,
+      "recede": 0.55,
+      "roll": 0.28,
+      "lower": 0.45,
+      "lift": -0.05,
+      "orbital": 0.94,
+      "brow": 1.34
+    },
+    "m1": {
+      "chin": 2.75,
+      "chin_span": 0.35,
+      "jaw": 0.85,
+      "cheek": 1.18,
+      "forehead": -1.35,
+      "recede": 0.95,
+      "roll": 0.1,
+      "lower": 0.95,
+      "lift": 0.03,
+      "orbital": 1.26,
+      "brow": 2.12
+    }
+  },
+  "bounds": {
+    "chin": [
+      0,
+      5
+    ],
+    "chin_span": [
+      -1,
+      3
+    ],
+    "jaw": [
+      -3,
+      5
+    ],
+    "cheek": [
+      -2,
+      2
+    ],
+    "forehead": [
+      -3,
+      5
+    ],
+    "recede": [
+      0,
+      3
+    ],
+    "roll": [
+      0,
+      1
+    ],
+    "lower": [
+      0,
+      1.6
+    ],
+    "lift": [
+      -0.3,
+      0.5
+    ],
+    "orbital": [
+      0,
+      2.1
+    ],
+    "brow": [
+      0,
+      2.7
+    ]
+  }
+}

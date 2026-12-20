@@ -263,6 +263,14 @@ impl SpriteAnimGraph {
         events
     }
 
+    /// Duration of the resolved clip for the current facing, in seconds.
+    pub fn clip_duration(&self) -> Option<f32> {
+        let (key, _) = self.resolve_clip_key(&self.state, self.facing)?;
+        let clip = self.clips.get(&key)?;
+        (clip.fps.is_finite() && clip.fps > 0. && !clip.frames.is_empty())
+            .then(|| clip.frames.len() as f32 / clip.fps)
+    }
+
     pub fn sample(&self) -> Option<AnimSample> {
         let (clip_key, flip_x) = self.resolve_clip_key(&self.state, self.facing)?;
         let clip = self.clips.get(&clip_key)?;

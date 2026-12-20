@@ -1,0 +1,21 @@
+{
+  "version": 12,
+  "source": "https://osf.io/download/ym24q/",
+  "paper": "https://www.nature.com/articles/s41597-026-07098-2",
+  "roster": "AST-Face standardized anonymous AU0 only. Exclude V5 ast001-004, all V6 48 and both V10 tests of 8 + 6. First 16 remaining by SHA256(ASCII 'AGE/AST/V12/1/'+id). No replacement. Other 16 untouched. Prior from V6 40 training AU0 only.",
+  "test": ["ast047","ast065","ast061","ast054","ast083","ast072","ast031","ast077","ast038","ast051","ast063","ast027","ast009","ast080","ast091","ast067"],
+  "v11": {
+    "f1": "11008d3ed6d7d3cf3677173b094891a0a2cc55f763588257675c4581dc5a04b6",
+    "m1": "06228651f5525a83468f2301cee079b6f6aa6dd82f161150c7fa3477c0d24002"
+  },
+  "renderer": "a9501df4eee1bd3489801236ba04588654299ab89a2e1dfd0efe5d7179440165",
+  "frame": "Raw frontal axes, centered at registered nasal tip (AST #8191 zero based, AGE V10 named tip). AST x100 nominal mm. No fitted pose, scale, image landmarks, per-case or sex-specific adaptation. AGE bare POSITION, no applied expression.",
+  "metric": "Orthographic support of actual horizontal triangle sections clipped anterior to z=-48. Both frontal extents (a section, not head width), both exposed 45-degree contours and one shared profile. Mean absolute distance to each subject, then equal subject weights. P10/P50/P90 per row, excess outside P10-P90, median distance and within-band fraction. Real-to-real baseline excludes self. Secondary front surface depth at fixed integer rays with published coverage.",
+  "rows": [-55.5, 45.5, 1.0],
+  "depth_cutoff": -48.0,
+  "supports": {"front_neg":[-1,0],"front_pos":[1,0],"plus45":[-1,1],"minus45":[1,1],"profile":[0,1]},
+  "regions_absx_y_inclusive": {"orbit":[18,40,18,35],"cheek":[28,43,-28,-5],"chin":[0,13,-58,-46]},
+  "pitch_sensitivity_deg": [-3,3],
+  "angle_degrees": {"front":0,"plus45":45,"minus45":-45,"profile":90},
+  "interpretation": "Cross-identity discrepancy and descriptive sample envelope, not same-person reconstruction, a likeness score or a physical millimetre calibration. Registered surfaces do not establish eyelid or hair fidelity."
+}

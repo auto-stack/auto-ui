@@ -1,0 +1,108 @@
+recipe {
+    version: 1
+
+    // 沿用整套灯具零件和材质。此处的手提灯只实例化四个圆柱。
+    mesh(bar) {
+        kind: box
+    }
+    mesh(round) {
+        kind: bevel
+        radius: 0.08
+        segments: 2
+    }
+    mesh(drum) {
+        kind: cylinder
+        segments: 48
+    }
+    mesh(ring) {
+        kind: tube
+        segments: 64
+        inner: 0.47
+    }
+    mesh(line) {
+        kind: tube
+        segments: 64
+        inner: 0.493
+    }
+
+    material(carbon) {
+        color: [0.012, 0.023, 0.047]
+        metallic: 0.61
+        roughness: 0.45
+    }
+    material(indigo) {
+        color: [0.033, 0.082, 0.14]
+        metallic: 0.28
+        roughness: 0.42
+    }
+    material(enamel) {
+        color: [0.66, 0.76, 0.74]
+        metallic: 0.27
+        roughness: 0.35
+    }
+    material(tile) {
+        preset: weathered_concrete
+        size: 512
+        wear: 0.24
+        bump: 0.23
+        tint: [0.51, 0.8, 1.04]
+        roughness: 0.63
+    }
+    material(rim) {
+        color: [0.89, 0.29, 0.042]
+        metallic: 0.35
+        roughness: 0.39
+    }
+    material(gold) {
+        color: [1, 0.53, 0.026]
+        emission: [0.47, 0.11, 0.008]
+    }
+    material(light) {
+        color: [0.1, 0.87, 0.92]
+        emission: [0.04, 2.8, 3.17]
+    }
+    material(amber) {
+        color: [1, 0.4, 0.1]
+        emission: [3, 0.58, 0.062]
+    }
+    material(steel) {
+        preset: corrugated_steel
+        size: 512
+        wear: 0.26
+        tint: [0.31, 0.42, 0.69]
+        metallic: 0.61
+        roughness: 0.61
+        uv: [4, 1]
+    }
+
+    // 原点位于握柄上端。沿负 Y 方向依次放置握柄、上盖、灯芯和底盖。
+    root {
+        mesh: drum
+        material: carbon
+        position: [0, -0.103, 0]
+        scale: [0.07, 0.2, 0.07]
+    }
+    root {
+        mesh: drum
+        material: rim
+        position: [0, -0.145, 0]
+        scale: [0.207, 0.07, 0.207]
+    }
+    root {
+        mesh: drum
+        material: amber
+        position: [0, -0.232, 0]
+        scale: [0.154, 0.117, 0.154]
+    }
+    root {
+        mesh: drum
+        material: carbon
+        position: [0, -0.311, 0]
+        scale: [0.202, 0.04, 0.202]
+    }
+
+    shot(asset) {
+        eye: [1.4, 1.4, 3.4]
+        target: [0, 0.75, 0]
+    }
+}

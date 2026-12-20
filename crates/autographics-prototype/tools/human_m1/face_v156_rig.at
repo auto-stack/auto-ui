@@ -1,0 +1,33 @@
+{
+  "version": "15.6",
+  "full": {
+    "guides": 0.53,
+    "surface": 0.48,
+    "band": 0.34,
+    "jaw": 0.9,
+    "orbit": 0.74,
+    "cheek": 0.9,
+    "smile": 0.22,
+    "lock": false
+  },
+  "f1": {
+    "guides": 0.29,
+    "surface": 0.14,
+    "band": 0.74,
+    "jaw": 0.05,
+    "orbit": 0.1,
+    "cheek": 0.035,
+    "smile": 0.22,
+    "lock": true
+  },
+  "m1": {
+    "guides": 0.28,
+    "surface": 0.15,
+    "band": 0.76,
+    "jaw": 0.05,
+    "orbit": 0.1,
+    "cheek": 0.035,
+    "smile": 0.22,
+    "lock": true
+  }
+}

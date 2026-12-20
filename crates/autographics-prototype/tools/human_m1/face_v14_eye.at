@@ -1,0 +1,5 @@
+{
+ "version":14,
+ "f1":{"contact":0.52,"closure":0.83,"settle_mm":0.29,"arc_mm":0.23,"tint":0.91,"pupil_mm":2.16,"root_mm":0.12},
+ "m1":{"contact":0.57,"closure":0.87,"settle_mm":0.16,"arc_mm":0.21,"tint":0.95,"pupil_mm":2.09,"root_mm":0.16}
+}

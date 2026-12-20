@@ -1,0 +1,26 @@
+{
+  "format": "age.research.age_cases.v1",
+  "purpose": "四组合成工程样本。儿童采用地区分组均值，老人采用全国分组均值。只供全覆盖运动衣长裤版实机验证。未以四个样本验证全年龄段。",
+  "sources": {
+    "bj2019": {
+      "url": "https://wjw.beijing.gov.cn/wjwh/ztzl/awjk/awjkjkcj/202206/P020220606413809112453.pdf#page=64",
+      "title": "北京市人群健康状况报告 2020，2019—2020 学年度北京市学生，表 16 身高、表 17 体重，10 岁行",
+      "statistic": "group_mean",
+      "source_units": ["cm","kg"],
+      "note": "北京样本不代表全国。无腰臀围和头面接触点目标。"
+    },
+    "national2020": {
+      "url": "https://www.sport.gov.cn/n315/n329/c24335066/content.html",
+      "title": "第五次国民体质监测公报，表 3 老年人，65～69 岁行",
+      "statistic": "group_mean",
+      "source_units": ["cm","kg","cm","cm"],
+      "note": "形态年龄取年龄区间中点。公报未说明精确的腰臀测带位置。"
+    }
+  },
+  "cases": {
+    "c1": {"sex":"female","source":"bj2019","age_years":10,"age_band":[10,10],"body":{"height_mm":1463,"mass_kg":38.1}},
+    "c2": {"sex":"male","source":"bj2019","age_years":10,"age_band":[10,10],"body":{"height_mm":1458,"mass_kg":40.7}},
+    "s1": {"sex":"female","source":"national2020","age_years":67,"age_band":[65,69],"body":{"height_mm":1544,"mass_kg":59.8,"waist_mm":864,"hip_mm":954}},
+    "s2": {"sex":"male","source":"national2020","age_years":67,"age_band":[65,69],"body":{"height_mm":1654,"mass_kg":68.1,"waist_mm":893,"hip_mm":963}}
+  }
+}

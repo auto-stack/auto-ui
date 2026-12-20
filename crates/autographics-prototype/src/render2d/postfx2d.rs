@@ -192,6 +192,8 @@ pub struct PostFx2dConfig {
     pub fog_color: [f32; 3],
     pub fog_density: f32,
     pub fog_height_falloff: f32,
+    /// Amount of broken sunlight, anchored in world space. Zero skips sampling.
+    pub canopy_light: f32,
     pub lut_preset: ColorGradePreset,
 }
 
@@ -211,6 +213,7 @@ impl Default for PostFx2dConfig {
             fog_color: [0.68, 0.80, 0.90],
             fog_density: 0.0,
             fog_height_falloff: 1.4,
+            canopy_light: 0.0,
             lut_preset: ColorGradePreset::None,
         }
     }
@@ -226,7 +229,7 @@ struct PostUniforms {
     extra_cfg: vec4<f32>,     // temperature, dir_x, dir_y, region_count_f32
     inv_size: vec4<f32>,      // 1/src_w, 1/src_h, 0, 0
     fog_cfg: vec4<f32>,       // fog_r, fog_g, fog_b, fog_density
-    lut_cfg: vec4<f32>,       // fog_falloff, lut_id, ripple_count, 0
+    lut_cfg: vec4<f32>,       // fog_falloff, lut_id, ripple_count, canopy_light
     ripples: array<vec4<f32>, 8>, // world_x, world_y, age_sec, max_radius
 };
 
@@ -297,6 +300,20 @@ fn fs_blur(in: FsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(acc, 1.0);
 }
 
+fn leaf_seed(cell: vec2<f32>) -> f32 {
+    var q = fract(cell.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q += vec3<f32>(dot(q, q.yzx + vec3<f32>(33.33)));
+    return fract((q.x + q.y) * q.z);
+}
+
+fn leaf_noise(p: vec2<f32>) -> f32 {
+    let ij = floor(p);
+    let v = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(p));
+    let a = mix(leaf_seed(ij), leaf_seed(ij + vec2<f32>(1.,0.)), v.x);
+    let b = mix(leaf_seed(ij + vec2<f32>(0.,1.)), leaf_seed(ij + vec2<f32>(1.,1.)), v.x);
+    return mix(a, b, v.y);
+}
+
 @fragment
 fn fs_composite(in: FsOut) -> @location(0) vec4<f32> {
     var col = textureSampleLevel(tex_main, post_sampler, in.uv, 0.0).rgb;
@@ -359,6 +376,21 @@ fn fs_composite(in: FsOut) -> @location(0) vec4<f32> {
     if post_u.bloom_cfg.x > 0.5 {
         let bloom = textureSampleLevel(tex_aux, post_sampler, in.uv, 0.0).rgb;
         col = col + bloom * max(post_u.bloom_cfg.z, 0.0);
+    }
+
+    if post_u.lut_cfg.w > 0.0 {
+        // Quantize at the ground atlas pitch. Broad pools of cool shade and
+        // small, warmer sun flecks move with the breeze, never with the camera.
+        let p = floor(world_xy * 32.0) / 32.0;
+        let drift = vec2<f32>(0.075, 0.037) * sin(0.63 * time_s + p.y * 0.71);
+        let canopy = leaf_noise(p * 0.36 + vec2<f32>(9.5, 27.0) + drift * 0.22);
+        let branch = leaf_noise((p + drift) * vec2<f32>(1.8, 2.5));
+        let gaps = leaf_noise((p + drift * 0.4) * vec2<f32>(6.2, 9.0));
+        let shade = smoothstep(0.49, 0.79, canopy * 0.65 + branch * 0.35);
+        let sparkle = smoothstep(0.68, 0.81, branch * 0.35 + gaps * 0.65) * smoothstep(0.23,0.56,canopy);
+        let filtered = col * (vec3<f32>(1.0) - shade * vec3<f32>(0.55,0.38,0.12)
+            + sparkle * vec3<f32>(0.66,0.42,0.15));
+        col = mix(col, filtered, post_u.lut_cfg.w);
     }
 
     // Atmospheric upper-horizon height fog
@@ -651,7 +683,7 @@ impl PostFx2dPass {
             cfg.fog_height_falloff,
             cfg.lut_preset.as_u32() as f32,
             rip_cnt as f32,
-            0.0,
+            cfg.canopy_light.clamp(0.0, 1.0),
         ]);
         for i in 0..8 {
             let rp = ripples.get(i).copied().unwrap_or([0.0, 0.0, -1.0, 1.0]);

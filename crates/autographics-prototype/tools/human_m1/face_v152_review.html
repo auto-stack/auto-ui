@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE 15.2 · 眼周与皮肤换光复评</title>
+<style>
+:root{--ink:#142c34;--tone:#086a60;--paper:#f5f5f0;--edge:#cad4d1;--muted:#4c646a;--pale:#e6ece9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1560px;padding:18px clamp(14px,3.6vw,54px) 44px}
+header,nav,.line,.group,.controls,figcaption,.note,.tags,footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.line,header,.controls,.note,figcaption,footer{justify-content:space-between}
+header{border-bottom:1px solid var(--edge);padding-bottom:13px}
+header strong{letter-spacing:.18em;font-weight:800}
+header span{color:var(--tone);letter-spacing:.14em;margin-left:12px}
+nav{gap:20px;font-size:13px}
+a{color:var(--tone);text-underline-offset:4px}
+h1{font-size:clamp(24px,2.3vw,34px);line-height:1.2;letter-spacing:.01em;margin:0}
+h2{font-size:18px;margin:0 0 9px}
+.line{padding:16px 0}
+.group{gap:3px}
+button,select{font:inherit;background:transparent;border:1px solid transparent;color:inherit;padding:6px 11px;cursor:pointer;border-radius:5px}
+button:hover{background:white}
+button[aria-pressed=true]{background:var(--tone);color:white}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #b27738;outline-offset:1px}
+#modes button,select{border-color:var(--edge)}
+.controls{background:var(--pale);padding:5px 9px;border-radius:7px}
+#angles button[aria-pressed=true],#lights button[aria-pressed=true]{background:var(--ink)}
+.tools{margin:9px 0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tools label{font-size:13px;color:var(--muted);margin-right:3px}
+.tools div{display:flex;align-items:center;gap:2px}
+.tools div:last-child{margin-left:auto}
+select{background:white;padding:5px 7px}
+#frames{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#frames.triple{grid-template-columns:repeat(3,minmax(0,1fr))}
+#frames.four{grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+figure{margin:0;background:#26383f;color:white;border-radius:7px;overflow:hidden}
+figure.new{background:var(--tone)}
+figcaption{font-weight:600;padding:8px 13px;gap:2px}
+figcaption a{color:#e4efee;text-decoration:none;font-weight:400;font-size:12px}
+.viewport{position:relative;overflow:hidden;aspect-ratio:1;cursor:zoom-in;background:#3d4249}
+.viewport>div{position:absolute;inset:0;transform-origin:top left}
+.viewport img{position:absolute;width:100%;left:0;top:0;pointer-events:none;user-select:none}
+#frames.detail .viewport{aspect-ratio:2.05}
+#frames.detail .viewport>div{bottom:auto;aspect-ratio:1}
+#frames.detail{grid-template-columns:repeat(2,minmax(0,1fr))}
+.note,footer{font-size:13px;color:var(--muted);padding:12px 0}
+.note{border-bottom:1px solid var(--edge)}
+.note b{color:var(--ink)}
+.columns{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:clamp(22px,3.8vw,60px);padding:17px 0}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:13px}
+td,th{padding:6px;border-bottom:1px solid var(--edge)}
+th{background:#e3e9e5;font-weight:600}
+td:first-child,th:first-child{text-align:left}
+td:last-child{font-weight:600;color:var(--tone)}
+section p{color:var(--muted);margin:7px 0}
+.caption{font-size:13px;color:var(--muted);margin-top:10px}
+.tags{gap:18px;margin:8px 0 11px}
+.tags strong{font-size:22px;font-weight:650;line-height:1.3;display:block;color:var(--tone)}
+.tags span{font-size:12px}
+footer{border-top:1px solid var(--edge)}
+@media(max-width:1020px){.columns{grid-template-columns:1fr}#frames.four{grid-template-columns:repeat(2,minmax(0,1fr))}#frames.triple{grid-template-columns:repeat(3,minmax(0,1fr))}button{padding:6px 8px}.group{gap:2px}.tools div:last-child{margin-left:0}}
+@media(max-width:670px){nav{gap:11px;font-size:12px}.line{padding:12px 0}button,select{font-size:13px;padding:5px 7px}.controls{gap:5px}.tools{gap:4px}#frames,#frames.triple,#frames.detail,#frames.four{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#frames.triple figure:first-child{grid-column:span 2;width:63%;margin:auto}figcaption{font-size:12px;padding:6px}figcaption a{font-size:0}figcaption a:after{content:'↗';font-size:13px}.tags{gap:10px}.tags strong{font-size:18px}td,th{padding:5px 3px;font-size:12px}.columns{gap:14px}header{padding-bottom:10px}#frames.detail{grid-template-columns:1fr}}
+</style>
+<main>
+<header><div><strong>AGE HUMAN</strong><span>FACE / 15.2</span></div><nav><a href="paired/index.html">真人六机位</a><a href="report.json">换光数据</a><a href="paired/report.json">实拍数据</a><a href="../face-v14-lab/index.html">V14 档案</a></nav></header>
+<div class="line"><h1>眼周与皮肤换光复评</h1><div class="group" id="modes" aria-label="对照模式"></div></div>
+<div class="controls"><div class="group" id="actors" aria-label="角色"></div><div class="group" id="lights" aria-label="灯位"></div><div class="group" id="angles" aria-label="机位与表情"></div></div>
+<div class="tools">
+<div><label for="change">比较</label><select id="change"></select></div>
+<div><label for="zone">局部</label><select id="zone"><option value="all">全幅</option><option value="eye">双眼与眉弓</option><option value="nose">鼻梁和面颊</option></select></div>
+<div><button id="reset">复位</button><span id="legend" class="caption" style="margin:0"></span></div>
+</div>
+<div id="frames"></div>
+<div class="note"><b id="status"></b><span>点图联动放大 · 方向键切换灯位 · 原图可单独打开</span></div>
+<div class="columns">
+<section><h2 id="title"></h2><table><thead><tr><th>无发正面</th><th>V14</th><th id="stage">单项</th><th>V15.2</th></tr></thead><tbody id="stats"></tbody></table>
+<p class="caption">固定区域测量 8 位亮度。高光差为 P99 减中位值，过渡为 5 像素跨度的剖面变化 P95，细节为带通亮度标准差。平滑度须结合细节和实机图判断。</p></section>
+<section><h2>同人实拍回归</h2><div id="cards" class="tags"></div>
+<p>六机位的虹膜定位更准，面颊局部相关性都上升。028 的四个机位整体改善，081 两个机位都退步，尤其是眼周。原照灯光未经标定。</p>
+<p><a href="paired/index.html#081-A03">查看 081 反例 ↗</a>　<a href="paired/index.html#028-A02">查看 028 对照 ↗</a></p>
+<p><a href="transfer/index.html">追加对照 · 保留眼周底色 ↗</a>　开发复测将 081 眼周相关性从 0.144 恢复到 0.410，仍需新样本验证。</p>
+<p class="caption">真人样本只作技术回归。F1、M1 是中国人形象的合成角色。AI 灰模仅供造型参考，不能充当灯光或肤色真值。</p></section>
+</div>
+<footer><span id="stamp"></span><span>同一底座、视线与相机 · Vulkan · 1024 × 1024 · 2× SSAA</span></footer>
+</main>
+<script>
+const data=@@DATA@@;
+const $=id=>document.getElementById(id);
+const actors={f1:'F1 女性',m1:'M1 男性'},lights={studio:'棚灯',left:'左侧光',right:'右侧光',grazing:'掠射光'};
+const angles={front:'正面',angle35:'35°',angle60:'60°',profile:'侧面',portrait:'全头',smile:'微笑',blink:'闭眼',gaze:'转眼'};
+const stages={hair152:'完整造型',final:'无发材质',eyes:'仅眼球',pigment:'仅肤色',relief:'仅法线',film:'仅粗糙度与散射'};
+const modes={compare:'版本对照',pair:'双人预览',light:'四灯对照',reference:'参考灰模'};
+const options={actor:'f1',mode:'compare',light:'studio',angle:'front',step:'hair152',zone:'all'};
+let focus=null;
+const init=()=>{const query=new URLSearchParams(location.hash.slice(1));for(let [id,vals] of Object.entries({actor:actors,mode:modes,light:lights,angle:angles,step:stages,zone:{all:1,eye:1,nose:1}}))if(Object.hasOwn(vals,query.get(id)))options[id]=query.get(id);focus=null;draw()};
+const names={hair14:'V14 · 完整造型',baseline:'V14 · 无发',hair152:'V15.2 · 完整造型',final:'V15.2 · 无发'};
+const buttons=(id,items,field,allowed=()=>true)=>$(id).replaceChildren(...Object.entries(items).map(([k,label])=>{let b=document.createElement('button');b.textContent=label;b.disabled=!allowed(k);b.setAttribute('aria-pressed',k===options[field]);b.onclick=()=>{options[field]=k;focus=null;draw();$(id).querySelector('[aria-pressed=true]').focus({preventScroll:true})};return b}));
+function zoom(){
+ let detail=options.zone!=='all';
+ $('frames').classList.toggle('detail',detail);
+ for(let d of document.querySelectorAll('.viewport>div')){
+  const m=focus?2.35:detail?1.98:1;
+  const xy=focus||[.5,options.zone==='eye'?.484:.604];
+  const off=xy.map((v,i)=>{let size=detail&&i===1?1/2.05:1;return Math.max(size-m,Math.min(0,size/2-v*m))*100});
+  d.style.transform='translate('+off[0]+'%,'+off[1]+'%) scale('+m+')';
+ }
+}
+function tile(k,step,light,label){
+ const fig=document.createElement('figure'),ref=step==='ref';
+ const url=ref?'../face-v9-lab/surface/refs/adult-face.png':'actors/'+k+'/'+step+'/'+light+'/'+options.angle+'.png';
+ fig.className=stages[step]?'new':'old';
+ fig.innerHTML='<figcaption>'+label+'<a target="_blank" rel="noopener" href="'+url+'">原图 ↗</a></figcaption><div class="viewport"><div><img alt="'+label+'" src="'+url+'"></div></div>';
+ if(ref){
+   const plate=data.actors[k].plate[options.angle],img=fig.querySelector('img');
+   const [cx,y0,head]=plate.frame,win=1024*plate.height/head, [a,b,c,d]=plate.box;
+   const ox=plate.center-cx*win/1024,oy=plate.top-y0*win/1024;
+   img.style.cssText='width:'+153600/win+'%;left:'+(-100*ox/win)+'%;top:'+(-100*oy/win)+'%;clip-path:inset('+[b/1024,(1536-c)/1536,(1024-d)/1024,a/1536].map(v=>v*100+'%').join(' ')+')';
+ }
+ fig.querySelector('.viewport').onclick=e=>{const r=fig.querySelector('.viewport>div').getBoundingClientRect();focus=focus?null:[(e.clientX-r.x)/r.width,(e.clientY-r.y)/r.height];zoom()};
+ return fig;
+}
+function report(k,l,step){
+ const a=data.actors[k],test=['hair152','final'].includes(step)?'eyes':step;
+ $('title').textContent=k.toUpperCase()+' · '+lights[l]+' · 固定正面测量';
+ $('stage').textContent=stages[test];
+ const labels=[['眼白中位值','sclera','median'],['虹膜中位值','iris','median'],['鼻梁高光差','bridge','highlight'],['眉弓过渡','brow','step_p95'],['下睑过渡','lower_lid','step_p95'],['鼻颊过渡','nose_cheek','step_p95'],['面颊细节','cheek','fine_sd']];
+ $('stats').innerHTML=labels.map(([name,r,v])=>'<tr><td>'+name+'</td>'+['baseline',test,'final'].map(s=>'<td>'+a.metrics[s].lights[l][r][v].toFixed(2)+'</td>').join('')+'</tr>').join('');
+ const m=data.paired;
+ $('cards').innerHTML=['v151','v152'].map((s,i)=>'<span>V15.'+(i+1)+' 虹膜误差<strong>'+m.detector[s].iris_pp.toFixed(3)+'%</strong></span><span>局部相关<strong>'+m.means[s].zncc.toFixed(3)+'</strong></span>').join('');
+ $('stamp').textContent='角色实机 '+data.frames+' 帧 · 旧版棚灯复现 '+data.legacy_equal+'/32 · '+k.toUpperCase()+' 双眼高光移动 '+data.glints[k].horizontal_peak_shift_px.join(' / ')+' px';
+}
+function draw(){
+ const o=options, k=o.actor, step=o.step, hair=step==='hair152', unlocked=hair||step==='final', grid=o.mode==='light';
+ if(o.mode==='reference'&&!unlocked)o.step='final';
+ const valid=tag=>(o.light==='studio'&&!grid||['front','angle35'].includes(tag))&&
+             (o.mode!=='reference'||Object.hasOwn(data.actors[k].plate,tag))&&
+             (['hair152','final'].includes(o.step)||tag==='front')&&(o.zone==='all'||tag==='front');
+ if(!valid(o.angle))o.angle='front';
+ buttons('modes',modes,'mode');buttons('actors',actors,'actor');buttons('lights',lights,'light');
+ buttons('angles',angles,'angle',valid);
+ $('change').value=o.step;$('zone').value=o.zone;
+ for(let option of $('change').options)option.disabled=o.mode==='reference'&&!['hair152','final'].includes(option.value);
+ const source=hair?'hair14':'baseline',label=names[o.step]||stages[o.step],cells=[];
+ if(grid){for(let key in lights)cells.push(tile(k,o.step,key,lights[key]+' · '+label))}
+ else if(o.mode==='pair'){for(let a in actors)cells.push(tile(a,o.step,o.light,actors[a]+' · '+label))}
+ else{
+   if(o.mode==='reference')cells.push(tile(k,'ref',o.light,'概念灰模 · 造型参考'));
+   cells.push(tile(k,source,o.light,names[source]),tile(k,o.step,o.light,label));
+ }
+ $('frames').className=cells.length===4?'four':cells.length===3?'triple':'';
+ $('frames').replaceChildren(...cells);zoom();
+ $('status').textContent=(o.mode==='pair'?'F1 / M1':actors[k])+' · '+(grid?'同一机位四种照明':lights[o.light])+' · '+angles[o.angle];
+ $('legend').textContent=grid?'选灯位查看下方数据':o.mode==='pair'?'选择角色查看下方数据':o.mode==='reference'?'灰模仅作造型对照':'同灯光 · 同动作 · 同机位';
+ report(k,o.light,o.step);history.replaceState(null,'','#'+new URLSearchParams(o));
+}
+for(let [k,v] of Object.entries(stages))$('change').add(new Option(v,k));
+$('change').onchange=e=>{options.step=e.target.value;focus=null;draw()};
+$('zone').onchange=e=>{options.zone=e.target.value;focus=null;draw()};
+$('reset').onclick=()=>{focus=null;options.zone='all';draw()};
+document.onkeydown=e=>{if(e.target.tagName==='SELECT'||!['ArrowRight','ArrowLeft'].includes(e.key))return;let keys=Object.keys(lights);options.light=keys[(keys.indexOf(options.light)+(e.key==='ArrowRight'?1:3))%4];draw()};
+onhashchange=init;init();
+</script>
+</html>

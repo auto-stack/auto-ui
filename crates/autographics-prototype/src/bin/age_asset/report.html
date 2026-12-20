@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>AGE 3D · 实机截图质量报告</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#e9edf0;--muted:#9da9b2;--line:#2a333b;--mint:#70e0c3;--bad:#ff9d80}
+body{margin:auto;max-width:1760px;padding:0 clamp(14px,2.6vw,48px) 32px;background:#0e1216;color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0}h1{font-size:18px}h2{font-size:15px}small,.meta,footer{font-size:12px;color:var(--muted)}
+header,.row{display:flex;align-items:center;gap:14px}header{min-height:76px;border-bottom:1px solid var(--line);flex-wrap:wrap;padding:14px 0}
+header strong{color:var(--mint);font-size:18px;letter-spacing:.06em;padding-right:15px;border-right:1px solid var(--line)}
+#gpu{margin-left:auto;overflow-wrap:anywhere}.status{color:var(--mint);font-weight:600;white-space:nowrap}.status:before{content:"●";font-size:10px;margin-right:7px}.bad{color:var(--bad)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 308px;gap:28px;padding:22px 0}
+.row{justify-content:space-between;min-height:32px;margin-bottom:10px}
+#name{font:600 17px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+#info{text-align:right}.stage{position:relative;background:#06090b;overflow:hidden;border-radius:5px}
+#photo{display:block;width:100%;max-height:max(300px,calc(100vh - 310px));object-fit:contain}
+#previous{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#line{position:absolute;inset:0 auto 0 var(--split);width:2px;background:var(--mint);box-shadow:0 0 4px #000}
+#compare{display:flex;align-items:center;gap:12px;margin:12px 0;color:var(--mint);font-size:12px}
+#compare span{max-width:28%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+input{accent-color:var(--mint);flex:1;min-width:60px;cursor:ew-resize}
+button{background:#181f25;border:1px solid var(--line);border-radius:5px;color:inherit;font:inherit;cursor:pointer}
+button:hover{border-color:var(--muted)}:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#strip{display:flex;gap:10px;overflow:auto;padding:4px 3px 10px;margin:13px -3px 0;scrollbar-width:thin}
+#strip button{flex:none;width:138px;padding:3px;overflow:hidden;text-align:left;font-size:12px}
+#strip button[aria-pressed=true]{border-color:var(--mint);background:#13332e}
+#strip img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#070a0c;border-radius:2px}
+#strip span{display:block;margin:5px 5px 2px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+aside{min-width:0}#issues{margin:0 0 12px;padding:10px 12px 10px 27px;color:var(--bad);background:#2d201f;border-radius:5px;overflow-wrap:anywhere}
+#issues:empty,[hidden]{display:none!important}
+.measure{border-top:1px solid var(--line);padding:11px 0;display:grid;grid-template-columns:1fr auto;gap:3px 10px}
+.measure small{grid-column:1/-1}.measure em{color:var(--muted);font:12px "Segoe UI",sans-serif;margin-left:8px}b{font:600 15px ui-monospace,Consolas,monospace}
+#assets{border-top:1px solid var(--line);padding-top:18px}
+#stats{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin:16px 0}
+#stats b{display:block;font-size:17px;margin-top:4px}
+footer{overflow-wrap:anywhere}code{user-select:all}a{color:var(--mint);text-decoration:none}
+@media(max-width:960px){main{grid-template-columns:minmax(0,1fr)}#stats{grid-template-columns:repeat(3,1fr)}#gpu{order:4;width:100%}#summary{margin-left:auto}}
+@media(max-width:550px){#stats{grid-template-columns:1fr 1fr}h1{font-size:15px}header{gap:8px}header strong{padding-right:8px;font-size:15px}}
+</style>
+<header><strong>AGE 3D</strong><h1>实机截图质量报告</h1><small id="gpu"></small><span id="summary"></span></header>
+<main>
+ <section>
+  <div class="row"><h2 id="name"></h2><span class="meta" id="info"></span></div>
+  <div class="stage" id="stage">
+   <img id="photo" alt="当前镜头"><img id="previous" hidden alt="上一帧"><div id="line" hidden></div>
+  </div>
+  <p class="bad" id="missing" role="alert"></p>
+  <div id="compare" hidden>
+   <span id="before"></span><input type="range" id="split" min="0" max="100" value="50" aria-label="拖动分界线比较同机位前后帧"><span>当前帧</span>
+  </div>
+  <nav id="strip" aria-label="镜头选择"></nav>
+  <div class="row meta"><span id="position"></span><a id="open" target="_blank" rel="noopener">查看原图 ↗</a></div>
+ </section>
+ <aside aria-live="polite">
+  <div class="row"><h2>镜头检测</h2><span id="status"></span></div>
+  <ul id="issues"></ul><div id="metrics"></div>
+ </aside>
+</main>
+<section id="assets"><h2>场景资源</h2><div id="stats"></div></section>
+<footer>资产体积包含紧凑配方和引用的模型与外部依赖。程序材质与导入贴图分别估算，包含 mip 层。实体像素数按深度可见的几何轮廓统计。<br>SHA-256　<code id="hash"></code></footer>
+<script>
+"use strict";
+const report = __AGE_REPORT__;
+const {shots,stats}=report, $=id=>document.getElementById(id);
+const number=v=>v.toLocaleString("zh-CN"), pct=v=>v==null?"—":(v*100).toFixed(2)+"%";
+const bytes=v=>v<1024?v+" B":v<1048576?(v/1024).toFixed(2)+" KiB":(v/1048576).toFixed(2)+" MiB";
+function add(parent,tag,text){
+ const node=document.createElement(tag);
+ if(text!=null)node.textContent=text;
+ parent.append(node);
+ return node;
+}
+function status(node,ok,text){
+ node.className=ok?"status":"status bad";
+ node.textContent=text;
+}
+// Only local relative paths. Escape each segment, including any URL delimiters.
+function source(file){
+ const parts=file.split("/");
+ return parts.every(s=>s&&s!=="."&&s!==".."&&!/[\\:]/.test(s))?parts.map(encodeURIComponent).join("/"):null;
+}
+const paths=shots.map(s=>source(s.file));
+$("gpu").textContent=report.adapter+"　·　"+report.backend;
+status($("summary"),report.passed,report.passed?"全部通过":"需要检查");
+$("hash").textContent=stats.sha256;
+for(const [label,value] of [
+ ["资产体积",bytes(stats.packed_bytes)],["程序材质估算",bytes(stats.estimated_pbr_bytes)],
+ ["导入贴图估算",bytes(stats.model_texture_bytes)],["程序化实体",stats.procedural_entities],["模型实体",stats.model_entities],["复用次数",stats.cache_hits],
+ ["挂接",stats.attachments],["动作映射",stats.retargets],["材质覆盖",stats.material_overrides],["独立资产",stats.unique_assets],
+ ["网格",stats.meshes],["材质",stats.materials],["PBR 纹理组",stats.pbr_sets],["批次",stats.batches],
+ ["实例",stats.instances],["动画实例",stats.animated_instances],["去重三角形",stats.unique_triangles],
+ ["实例化后三角形",stats.instanced_triangles],["骨架",stats.skeletons],["骨骼",stats.bones],
+ ["蒙皮批次",stats.skinned_draws],["独立绑定",stats.unique_skins],["绑定顶点",stats.skin_vertices],["多骨混合顶点",stats.mixed_vertices]
+]){
+ const group=add($("stats"),"div");
+ add(group,"small",label);add(group,"b",typeof value==="number"?number(value):value);
+}
+let active=0;
+const thumbs=shots.map((shot,i)=>{
+ const btn=add($("strip"),"button"), img=add(btn,"img");
+ img.alt="";img.loading="lazy";if(paths[i])img.src=paths[i];
+ const ok=!shot.inspection.failures.length;
+ status(add(btn,"span"),ok,shot.name);
+ btn.title=shot.name+(ok?" · 通过":" · 需要检查");
+ btn.onclick=()=>select(i);
+ return btn;
+});
+function split(){
+ const n=$("split").valueAsNumber;
+ $("stage").style.setProperty("--split",n+"%");
+ $("line").hidden=$("compare").hidden||n===0||n===100;
+}
+$("split").oninput=split;
+function select(i){
+ active=i;
+ const shot=shots[i], m=shot.inspection, ok=!m.failures.length;
+ thumbs.forEach((b,j)=>b.setAttribute("aria-pressed",i===j));
+ thumbs[i].scrollIntoView({block:"nearest",inline:"nearest"});
+ $("name").textContent=shot.name;
+ $("info").textContent=m.width+" × "+m.height+"　·　"+number(shot.time)+" s　·　"+number(shot.draw_calls)+" 次绘制";
+ $("position").textContent="镜头 "+(i+1)+" / "+shots.length+"　　← → 切换";
+ $("missing").textContent="";
+ $("photo").alt=shot.name;
+ $("photo").onerror=()=>{$("missing").textContent="无法读取截图 "+shot.file};
+ if(paths[i]){$("photo").src=paths[i];$("open").href=paths[i]}
+ else{$("photo").removeAttribute("src");$("open").removeAttribute("href");$("missing").textContent="截图路径无效"}
+ const compare=i>0&&m.motion_fraction!=null&&paths[i]&&paths[i-1];
+ $("previous").hidden=$("compare").hidden=!compare;
+ if(compare){
+  $("before").textContent="上一帧 · "+shots[i-1].name;
+  $("previous").onerror=()=>{
+   $("previous").hidden=$("compare").hidden=$("line").hidden=true;
+   $("missing").textContent="无法读取上一帧 "+shots[i-1].file;
+  };
+  $("previous").src=paths[i-1];
+ }else $("previous").removeAttribute("src");
+ $("split").value=0;split();
+ status($("status"),ok,ok?"通过":m.failures.length+" 项异常");
+ $("issues").replaceChildren();
+ m.failures.forEach(reason=>add($("issues"),"li",reason==="no visible geometry in camera frustum"?"镜头内没有可见几何体":reason));
+ $("metrics").replaceChildren();
+ for(const [id,pixels] of Object.entries(shot.subjects||{})){
+  const row=add($("metrics"),"div");row.className="measure";
+  add(row,"span",id);add(row,"b",pixels.toLocaleString()+" px");add(row,"small","主体可见像素");
+ }
+ for(const [label,value,note,key] of [
+  ["几何覆盖率",shot.coverage,"几何体占画面的比例，含地面和建筑，不含天空和后处理"],
+  ["暗部占比",m.black_fraction,"三个颜色通道均不高于 6 的像素","max_black_fraction"],
+  ["高光溢出",m.clipped_fraction,"三个颜色通道均不低于 250 的像素","max_clipped_fraction"],
+  ["边缘密度",m.edge_fraction,"水平或垂直相邻像素中，亮度差达到 12 的比例","min_edge_fraction"],
+  ["基准图误差",m.baseline_mae,m.baseline_mae==null?"未计算基准差异":"RGB 通道平均绝对误差除以 255，越低越接近基准","max_baseline_mae"],
+  ["动作变化率",m.motion_fraction,m.motion_fraction==null?"未与同机位上一帧比较":"任一通道变化达到 8 的像素比例。向右拖动图下滑杆展开上一帧","min_motion_fraction"]
+ ]){
+  const row=add($("metrics"),"div");row.className="measure";
+  const title=add(row,"span",label),actual=add(row,"b",pct(value));
+  const limit=key&&report.limits?.[key];
+  if(limit!=null&&value!=null){
+   const min=key.startsWith("min");
+   add(title,"em",(min?"≥ ":"≤ ")+pct(limit));
+   if(min?value<limit:value>limit)actual.className="bad";
+  }
+  add(row,"small",note);
+ }
+}
+document.addEventListener("keydown",e=>{
+ if(e.target===$("split")||e.altKey||e.ctrlKey||e.metaKey||!shots.length)return;
+ const d=e.key==="ArrowLeft"?-1:e.key==="ArrowRight"?1:0;
+ if(d){e.preventDefault();select((active+d+shots.length)%shots.length)}
+});
+if(shots.length)select(Math.max(0,shots.findIndex(s=>s.inspection.failures.length)));
+else document.querySelector("main").textContent="没有可展示的截图";
+</script>
+</html>

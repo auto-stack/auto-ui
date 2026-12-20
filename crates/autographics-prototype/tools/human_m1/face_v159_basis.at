@@ -1,0 +1,11 @@
+{
+  "version":"15.9",
+  "centers":128,
+  "radius":11.5,
+  "ridge":0.004,
+  "adjacency":0.018,
+  "temporal":0.035,
+  "limit_mm":14.0,
+  "retained":0.9998,
+  "max_modes":10
+}

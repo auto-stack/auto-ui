@@ -1,0 +1,4 @@
+{
+ "f1": {"iris_gain":1.69, "sclera_gain":1.44, "shadow_relief":0.21, "limbus_gain":1.17},
+ "m1": {"iris_gain":1.99, "sclera_gain":1.60, "shadow_relief":0.28, "limbus_gain":1.17}
+}

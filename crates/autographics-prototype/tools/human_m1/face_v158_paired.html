@@ -1,0 +1,89 @@
+<!doctype html><html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE · 真实表情与同步相机</title>
+<style>
+:root{--ink:#17252e;--muted:#526067;--accent:#076957;--line:#ced7d3}
+*{box-sizing:border-box}body{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0;color:var(--ink);background:#f6f7f4}
+main{max-width:1660px;margin:auto;padding:24px 2.4vw}
+header,.row,#cases,#cams,figcaption,.tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header,.tools,figcaption{justify-content:space-between}
+h1,h2,p{margin:0}h1{font-size:clamp(21px,3.1vw,35px);line-height:1.35;margin:6px 0 0}
+h2{font-size:18px}small{font-size:12px;color:var(--accent);font-weight:600;letter-spacing:.14em}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+button,select{background:white;text-align:left;font:inherit;font-size:14px;color:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 11px;cursor:pointer}
+button[aria-pressed=true]{color:#fff;background:var(--ink);border-color:var(--ink)}#cams button[aria-pressed=true]{background:var(--accent);border-color:var(--accent)}
+#cases{padding-top:20px;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:12px}
+#film,#stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:15px auto 10px}
+figure{margin:0;background:#232c31;border-radius:8px;overflow:hidden}
+figcaption{background:#31434b;color:white;padding:9px 12px;font-size:14px}
+figure:first-child figcaption{background:#655746}figure:nth-child(3) figcaption{background:var(--accent)}
+figure a{display:block;position:relative;overflow:hidden;aspect-ratio:1}
+img{display:block;position:absolute;max-width:none}
+#stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+section{padding:15px;background:white;border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{text-align:right;white-space:nowrap;padding:6px 9px;border-bottom:1px solid #e2e8e5}
+td:first-child,th:first-child{text-align:left;padding-left:0}
+th{font-weight:500;color:var(--muted);font-size:13px}
+.scroll{overflow:auto}p,footer{color:var(--muted);font-size:14px}section p,footer{margin-top:10px}
+.good{color:var(--accent)}.worse{color:#a33921}
+@media(max-width:1100px){#film{grid-template-columns:repeat(2,minmax(0,1fr))}#stats{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:550px){#film{gap:6px}figcaption{font-size:11px;padding:5px}button{font-size:12px;padding:4px 6px}section{padding:10px}#cases{padding-top:12px}main{padding-top:12px}}
+</style>
+<main>
+<header><div><small>AGE　 /　15.8　 /　 MULTIFACE</small><h1>同人表情与同步机位</h1></div><a href="report.json">完整测量记录 ↗</a></header>
+<div id="cases"></div>
+<div class="tools"><div id="cams"></div><div class="row"><label for="zoom">局部放大</label>
+<select id="zoom"><option value="full">全脸</option><option value="lower">口周与下颌</option><option value="eyes">眼睑</option></select></div></div>
+<div id="film"></div><p id="caption"></p>
+<div id="stats">
+<section><h2>表情位移误差 · 模型毫米</h2><div id="geo" class="scroll"></div><p>以闭眼帧为基准，先用 129 个额头顶点配准头部，再由 112 个实测三维点驱动。测量排除配准区和控制点周围 3 mm。统计面部其余 2,332 个顶点。</p></section>
+<section><h2>实拍关键点误差 · 占脸宽百分比</h2><div id="proj" class="scroll"></div><p>首帧正机位的 14 个照片标记固定在网格上，之后使用原始标定投影到每个实拍机位，并与各自的检测坐标比较。源网格也有跟踪与定位误差。</p></section>
+</div>
+<p>每个片段选一个帧号，三台相机与跟踪面共享该帧。五个片段分开录制。原照保持原色，点击查看原始文件。灰模由 AGE 直接渲染，使用等效居中投影窗，左右空白为相机视口外区域。跟踪网格没有独立眼球或牙列，不能用它验证牙齿或角膜。总体结果排除基准帧。</p>
+<footer>本地非商业研究 · <a href="https://github.com/facebookresearch/multiface">Multiface</a>，C. Wuu 等，Reality Labs Research，2022，<a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>。表情驱动和灰模投影为本地派生测试，未用于 F1、M1 身份生成。<a href="https://arxiv.org/abs/2207.11243">采集论文 ↗</a></footer>
+</main>
+<script>
+const report=@@DATA@@
+const labels={E003:'闭眼基准',E004:'放松轻张',E006:'睁眼',E009:'露齿微笑',E010:'拉伸微笑'}
+const models={photo:'同步实拍',rigid:'仅头部配准',driven:'112 点驱动',measured:'同帧跟踪网格'}
+let tag='E009',camera='400029'
+const $=s=>document.getElementById(s)
+function show(name,labels,nameKey,active,fn){
+ $(name).replaceChildren(...Object.entries(labels).map(([k,t])=>{
+  const b=document.createElement('button');b.textContent=t;b.dataset[nameKey]=k
+  b.setAttribute('aria-pressed',active===k);b.onclick=()=>{fn(k);draw()};return b
+ }))
+}
+function figure(mode,row){
+ let fig=document.createElement('figure'),label=document.createElement('figcaption'),a=document.createElement('a'),img=document.createElement('img')
+ const original=mode==='photo',scale=$('zoom').value==='full'?1:1.85,cy={full:.5,eyes:.42,lower:.67}[$('zoom').value]
+ label.textContent=models[mode]+'　↗';a.target='_blank';a.href=original?'source/'+row.photo:tag+'/'+camera+'/'+mode+'.png'
+ img.src=a.href;img.alt=labels[tag]+' '+camera+' '+models[mode]
+ const [cx,py]=row.principal, size=report.window
+ img.style.width=100*scale*(original?1334/size:1)+'%'
+ img.style.left=100*(.5+scale*(original?-cx/size:-.5))+'%'
+ img.style.top=100*(.5+scale*((original ? .5-py/size:0)-cy))+'%'
+ a.append(img);fig.append(label,a);return fig
+}
+const f=x=>x.toFixed(3)
+function table(id,keys,model,all,stages){
+ const row=(label,values)=>'<tr><td>'+label+'</td>'+stages.map((n,i)=>'<td class="'+(i!==1?'':values[n]<=values.rigid?'good':'worse')+'">'+f(values[n])+'</td>').join('')+'</tr>'
+ $(id).innerHTML='<table><thead><tr><th>区域</th>'+stages.map(n=>'<th>'+models[n]+'</th>').join('')+'</tr></thead><tbody>'+
+ Object.entries(keys).map(([k,title])=>row(title,Object.fromEntries(stages.map(n=>[n,model[n][k]])))).join('')+
+ row('四个动作均值',all)+'</tbody></table>'
+}
+function draw(){
+ show('cases',Object.fromEntries(Object.entries(labels).map(([k,v])=>[k,k+'　'+v])),'tag',tag,k=>tag=k)
+ show('cams',{'400029':'正面 400029','400019':'斜面 400019','400026':'斜面 400026'},'cam',camera,k=>camera=k)
+ const item=report.cases[tag],row=item.views[camera]
+ $('film').replaceChildren(...Object.keys(models).map(n=>figure(n,row)))
+ $('caption').textContent='帧号 '+item.frame+'　/　'+(row.observed?'实拍估计唇隙 '+row.mouth_pct.toFixed(2)+'%，眼裂高度 '+row.eye_pct.toFixed(2)+'%，均按脸宽归一。':'该图未检出完整标记。')+'　表情名称来自片段及图像观察，单帧未必处于峰值。'
+ const all=report.overall,stages=['rigid','driven','measured']
+ table('geo',{face:'整脸',eye:'眼周',mouth:'口周',chin:'下巴'},item.geometry,Object.fromEntries(stages.map(n=>[n,all[n].surface.face])),stages.slice(0,2))
+ if(row.observed)table('proj',{total:'14 点',eye:'眼角',lip:'口唇',nose:'鼻部',chin:'下巴'},row.points,Object.fromEntries(stages.map(n=>[n,all[n].photo.total])),stages)
+ else $('proj').textContent='该机位无有效观测。'
+}
+$('zoom').onchange=draw
+draw()
+</script></html>

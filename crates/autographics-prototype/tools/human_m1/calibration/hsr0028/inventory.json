@@ -1,0 +1,230 @@
+{
+  "credit": "HSRD-100 by Digital Reality Lab (www.digitalrealitylab.com), CC BY 4.0. Manual photo observations, rigid registration and triangulation for AGE.",
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "pose": "HSR0028-Body-058",
+  "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100",
+  "files": {
+    "photos.last": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "-131072",
+      "member": null,
+      "sha256": "9ed26213d7f997d5df7095740443ba664877bef0e355f825cdbd458abf532899"
+    },
+    "reality_capture.last": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-RealityCapture.zip",
+      "range": "-131072",
+      "member": null,
+      "sha256": "16b75637e1d7c84715488b0a8cc7f4f44c98323a6ec027102adbf6b3a7681f5a"
+    },
+    "model.head": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-RealityCapture.zip",
+      "range": "0-45020000",
+      "member": null,
+      "sha256": "a01bcb615a00239709058d33b7aefb316d5ac1967f0cfc4dcb49ffa70e0032bc"
+    },
+    "A02.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "7826386-15830836",
+      "member": "HSR0028-Body-058_A02.jpg",
+      "sha256": "2cc0aa945a8ebdfb8983ee013d51558859ac6d170709af8a10c8d085b9ddb430"
+    },
+    "A02.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "15830837-16043369",
+      "member": "HSR0028-Body-058_A02.mask.png",
+      "sha256": "14ed857ffbf8d65c9a22a744d2b7e346622212af6615f1d566d4d6068949c9db"
+    },
+    "A02.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "16043370-16044073",
+      "member": "HSR0028-Body-058_A02.xmp",
+      "sha256": "5ed204edc026b29098442deea706d852f8e74d604056816079478bc5e6df3e3c"
+    },
+    "A03.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "16044074-25379262",
+      "member": "HSR0028-Body-058_A03.jpg",
+      "sha256": "2d4d960425388eeb8384fd823c75e1f3cb8a6dd9c7fddc20b0f311e853fc407f"
+    },
+    "A03.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "25379263-25613783",
+      "member": "HSR0028-Body-058_A03.mask.png",
+      "sha256": "0350f22778ad345e910f45c3ec7d553991d2bd128372ab1976a8c3d0b3d5dfc8"
+    },
+    "A03.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "25613784-25614494",
+      "member": "HSR0028-Body-058_A03.xmp",
+      "sha256": "6becac24d0bd4ee4fc6d409c8f1a707083ec4404696bca4defcf7ad32a8977da"
+    },
+    "A04.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "25614495-33748750",
+      "member": "HSR0028-Body-058_A04.jpg",
+      "sha256": "5b8157c81213f22d72b5903b47294fde50e8f46dab4d7ceb4d3879f66cf2f80c"
+    },
+    "A04.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "33748751-33925593",
+      "member": "HSR0028-Body-058_A04.mask.png",
+      "sha256": "13caa1b6b55b81e8e9484101571a17a4b960d99ff14db7163e9400874a5de279"
+    },
+    "A04.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "33925594-33926300",
+      "member": "HSR0028-Body-058_A04.xmp",
+      "sha256": "5285d9f47617689defc2f824a3fcb932b67193b1abcc00b8ca9c822100d1b081"
+    },
+    "A05.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "33926301-43786349",
+      "member": "HSR0028-Body-058_A05.jpg",
+      "sha256": "e7c5c4455ba9f696c28eecfa3ae83be3b18f42c366bb6844c165cc2ebafbca6b"
+    },
+    "A05.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "43786350-44061824",
+      "member": "HSR0028-Body-058_A05.mask.png",
+      "sha256": "3fc4c590b64a351486ae07bb26fad9942ca4c459b87691b451155dda55b216da"
+    },
+    "A05.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "44061825-44062537",
+      "member": "HSR0028-Body-058_A05.xmp",
+      "sha256": "9e1b3576d7ac0ad0e7202a34b751281f83e25562ce7e99ee62b969ad519d2ff4"
+    },
+    "A06.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "44062538-52527554",
+      "member": "HSR0028-Body-058_A06.jpg",
+      "sha256": "6aa64ae4a331277f57706a2ccb01703bb79454a1ca5c97eedc6d2dbb8bc042e8"
+    },
+    "A06.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "52527555-52689230",
+      "member": "HSR0028-Body-058_A06.mask.png",
+      "sha256": "023a8d676ba25b39b4250b06dee34b98065856a4ccd44747480d05d3430126bb"
+    },
+    "A06.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "52689231-52689945",
+      "member": "HSR0028-Body-058_A06.xmp",
+      "sha256": "d62d4bced581ce5883f2b55b3acb9389dff6df7c05e6ebc4e9f4bf1b969ab834"
+    },
+    "A07.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "52689946-62764605",
+      "member": "HSR0028-Body-058_A07.jpg",
+      "sha256": "9cab02ccb6a90c93bb1fb6fc9a660473a9abf3de54529fe1f61b8aaf8e2c1bd8"
+    },
+    "A07.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "62764606-62978022",
+      "member": "HSR0028-Body-058_A07.mask.png",
+      "sha256": "1bb3d873408869400df31399be06e21c3e7fdf79572693281e076a82ce97b1bc"
+    },
+    "A07.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "62978023-62978734",
+      "member": "HSR0028-Body-058_A07.xmp",
+      "sha256": "4c8b7ffebb0b57b268bdf382b60719efde1d162d99b9093c0a951be6f608e2e2"
+    },
+    "A11.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "94449022-102134949",
+      "member": "HSR0028-Body-058_A11.jpg",
+      "sha256": "b13c4ccbdeb131f883df591b073db7fed3834a8900dad94da669f04fd372745d"
+    },
+    "A11.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "102134950-102376650",
+      "member": "HSR0028-Body-058_A11.mask.png",
+      "sha256": "842b48f20bb2f1ca26347d6f0017919d40e7fb8dfc65cb9af575036697b15f90"
+    },
+    "A11.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "102376651-102377356",
+      "member": "HSR0028-Body-058_A11.xmp",
+      "sha256": "e7cdf8030300b1ddb4c797abca384de0a1edfb690c2b84f03931ff2ab668230c"
+    },
+    "AB02.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "170817806-178138925",
+      "member": "HSR0028-Body-058_AB02.jpg",
+      "sha256": "d64ec8d69ab2cbe91ab13f04a7de2a2292550732b706bcc1ce7dbce48f2d3552"
+    },
+    "AB02.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "178138926-178270711",
+      "member": "HSR0028-Body-058_AB02.mask.png",
+      "sha256": "3739431e758ce8101826382a14b1b96cabb93bc44ff0bc0a900131e5eb0a8aa7"
+    },
+    "AB02.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "178270712-178271421",
+      "member": "HSR0028-Body-058_AB02.xmp",
+      "sha256": "4f1c7c1c7365988140f3558ffdefbd4c79c15aabe1260609c7d01ae2d4eff6e3"
+    },
+    "B04.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "224727567-231801234",
+      "member": "HSR0028-Body-058_B04.jpg",
+      "sha256": "29747bd9ec061228c5c9d0486a01628fdb56dd1316cd4e410205d2f3164dc503"
+    },
+    "B04.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "231801235-231948301",
+      "member": "HSR0028-Body-058_B04.mask.png",
+      "sha256": "ee1d1ace78b4aa0940dd5ea90fdd6e674140d50b4c7b11b45f3cca9fbb63c49c"
+    },
+    "B04.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "231948302-231949014",
+      "member": "HSR0028-Body-058_B04.xmp",
+      "sha256": "25f6969ac1e552884e8dacfea1103ffec4c5e4000f31ff9f1dde4f665141aab3"
+    },
+    "B07.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "247848897-255048698",
+      "member": "HSR0028-Body-058_B07.jpg",
+      "sha256": "6c0742dd397cc0f88e5bd2a83759a58b25e11ba4fd0203e9ca9ebd7a0202ec08"
+    },
+    "B07.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "255048699-255232257",
+      "member": "HSR0028-Body-058_B07.mask.png",
+      "sha256": "54fecd05cb08a09004c177194d369a95a50e9ef5145ae3cc7648c48c72870ddd"
+    },
+    "B07.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "255232258-255232964",
+      "member": "HSR0028-Body-058_B07.xmp",
+      "sha256": "61271b1eee44fec985b4f47a101010f9fb5c48e9a147ac36df6865ecf2a97698"
+    },
+    "FA02.jpg": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "1022132206-1029192979",
+      "member": "HSR0028-Body-058_FA02.jpg",
+      "sha256": "b26fafb2615e5e285374a1d534d4fe774787279b7d53da87f8e360ce0a971116"
+    },
+    "FA02.mask.png": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "1029192980-1029331710",
+      "member": "HSR0028-Body-058_FA02.mask.png",
+      "sha256": "99e80c1343a0eba10ca62e673cac62c9008932114c80ca8e6807e1980a12e1d3"
+    },
+    "FA02.xmp": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/source/HSR0028-Body-058-Photos.zip",
+      "range": "1029331711-1029332422",
+      "member": "HSR0028-Body-058_FA02.xmp",
+      "sha256": "94523e4db79f7a6f5663571bff310a5c358962e496144411f33d2e92bb72ca33"
+    },
+    "HSR0028-Body-058.first": {
+      "source": "https://huggingface.co/datasets/digitalrealitylab/HSRD-100/resolve/main/data/HSR0028/HSR0028-Body-058/scans/HSR0028-Body-058-Scan-LOD0.zip",
+      "range": "0-38842847",
+      "member": null,
+      "sha256": "71aac5fed3afa2ef8e59fb78e40d0dbe49520a7fd26088b65c0ea52d60415885"
+    }
+  }
+}

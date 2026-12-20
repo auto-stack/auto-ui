@@ -168,6 +168,11 @@ pub fn decode_png_bytes(bytes: &[u8], source_sha256: &str) -> Result<ImageData, 
 
 /// Decode an admitted PNG or JPEG (<= 4096px, auto-downscaled cleanly to <= 2048px) into RGBA8.
 pub fn preflight_image(bytes: &[u8]) -> Result<PngHeader, String> {
+    preflight_scene_image(bytes, false)
+}
+
+/// Keep original texels only for callers with an explicit HD memory budget.
+pub fn preflight_scene_image(bytes: &[u8], hd: bool) -> Result<PngHeader, String> {
     if bytes.starts_with(&SIGNATURE) {
         if let Ok(hdr) = preflight(bytes) {
             return Ok(hdr);
@@ -188,7 +193,7 @@ pub fn preflight_image(bytes: &[u8]) -> Result<PngHeader, String> {
             "resource limit: image side {w}x{h} outside 1..=4096"
         ));
     }
-    let (cw, ch) = clamp_dimensions(w, h);
+    let (cw, ch) = if hd { (w,h) } else { clamp_dimensions(w, h) };
     Ok(PngHeader {
         width: cw,
         height: ch,
@@ -209,11 +214,15 @@ fn clamp_dimensions(w: u32, h: u32) -> (u32, u32) {
 }
 
 pub fn decode_image_bytes(bytes: &[u8], source_sha256: &str) -> Result<ImageData, String> {
-    let header = preflight_image(bytes)?;
+    decode_scene_image(bytes, source_sha256, false)
+}
+
+pub fn decode_scene_image(bytes: &[u8], source_sha256: &str, hd: bool) -> Result<ImageData, String> {
+    let header = preflight_scene_image(bytes, hd)?;
     let img = image::load_from_memory(bytes)
         .map_err(|e| format!("invalid: image decoder {e}"))?;
     let mut rgba = img.to_rgba8();
-    if rgba.width() > MAX_SIDE || rgba.height() > MAX_SIDE {
+    if !hd && (rgba.width() > MAX_SIDE || rgba.height() > MAX_SIDE) {
         let (cw, ch) = clamp_dimensions(rgba.width(), rgba.height());
         rgba = image::imageops::resize(&rgba, cw, ch, image::imageops::FilterType::Triangle);
     }
@@ -222,7 +231,7 @@ pub fn decode_image_bytes(bytes: &[u8], source_sha256: &str) -> Result<ImageData
         return Err("invalid: decoded image dimensions mismatch".into());
     }
     let raw = rgba.into_raw();
-    if raw.len() > MAX_DECODED {
+    if raw.len() > (if hd { 4 * MAX_DECODED } else { MAX_DECODED }) {
         return Err("invalid: decoded RGBA length".into());
     }
     Ok(ImageData {

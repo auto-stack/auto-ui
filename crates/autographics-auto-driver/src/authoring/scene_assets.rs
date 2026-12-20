@@ -134,7 +134,7 @@ impl SceneAsset {
         let doc = gltf::Gltf::from_slice(prepared).map_err(|error| format!("invalid: {error}"))?;
         let bin = doc.blob.as_deref().ok_or("invalid: missing scene BIN")?;
         let (image_refs, image_raws, _) =
-            textured_models::image_inputs(&plan, prepared, |uri| files.read(uri))?;
+            textured_models::image_inputs(&plan, prepared, deformable, |uri| files.read(uri))?;
         let mut hashes = BTreeSet::new();
         let mut image_bytes = 0usize;
         for image in &image_refs {
@@ -151,8 +151,8 @@ impl SceneAsset {
         });
         let cpu_bytes = plan.cpu + image_bytes + plan.animation_bytes() + deform_cpu;
         let gpu_bytes = plan.gpu + image_bytes + deform_gpu;
-        if cpu_bytes > assets::MAX_SCENE_GEOMETRY
-            || gpu_bytes > assets::MAX_SCENE_GEOMETRY
+        let limit = if deformable { assets::MAX_SKINNED_GEOMETRY } else { assets::MAX_SCENE_GEOMETRY };
+        if cpu_bytes > limit || gpu_bytes > limit
         {
             return Err("resource limit: scene geometry and image union".into());
         }
@@ -162,7 +162,7 @@ impl SceneAsset {
             let image = if let Some(image) = decoded.get(&reference.sha256) {
                 Arc::clone(image)
             } else {
-                let image = Arc::new(agp::assets::decode_image_bytes(&bytes, &reference.sha256)?);
+                let image = Arc::new(agp::assets::png::decode_scene_image(&bytes, &reference.sha256, deformable)?);
                 decoded.insert(reference.sha256.clone(), Arc::clone(&image));
                 image
             };

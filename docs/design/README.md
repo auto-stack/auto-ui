@@ -1,5 +1,39 @@
 # auto-ui设计索引
 
+## AGE 3D 资产与数字人（2026-12-17）
+
+[统一资产与 Human 2.0 设计](autographics/age-human-2-design.md) · [里程碑、验收和下一步](autographics/age-human-2-roadmap.md) · [八人多视角拟合实测](../research/age-human-m1-multiview.md) · [修订 02 灰模](../research/age-human-m1-revision.md) · [M1 首轮](../research/age-human-m1-results.md) · [现有资产工具](../../crates/autographics-prototype/examples/asset3d/README.md)
+
+最新专项为[面部 V15.11 三维与视觉平衡](../research/age-human-m1-face-v15-11.md)。包含牙弓与牙冠校准、三维二阶差、同动作跨人验证、真实视靶和[AGE 两版逐帧复评](../../artifacts/age-human-m1/face-v15-11-lab/index.html)。
+
+上一轮为[面部 V15.10 多视角真人表情与实机还原](../research/age-human-m1-face-v15-10.md)。包括同步说话、闭唇、笑中眨眼、上视回落、三机位照片留出、接触检查及 V15.9 对照。
+
+[面部 V15.2 眼周、皮肤与换光验证](../research/age-human-m1-face-v15-2.md)。包含 F1、M1 四灯原生实机、[角膜材质契约](../specs/auto-graphics/age-asset-cornea-v2.md)、六机位同人回归和眼周分项诊断。
+
+[面部 V15.1 真人静态重建](../research/age-human-m1-face-v15-1.md)。用两位已知人物的扫描、训练照片和六个复评机位，区分形体、肤色和静态视线的影响。深度拟合改善，面颊和鼻部的明暗结构仍待改进。
+
+[面部 V14 分区面形、眼动和独立头模验证](../research/age-human-m1-face-v14.md)。F1、M1 在相同 AGE 镜头和灯光下分离形体、眼睑、材质和发型。按来源分列 HUTUBS 独立组、两组 AST 回归及 HSRD 标定机位，另有实测左眼轨迹转译和发缘微移检查。
+
+[数字人系统设计](autographics/age-human-2-design.md)另收录[面部 V10 新身份、表情与运行时分级](../research/age-human-m1-face-v10.md)。覆盖 26 人的 104 份标准化面部网格、两轮留出验证、七组实机角色、六机位彩色回归及双档压缩资产。
+
+[面部 V9 同人拟合、眼唇拓扑与资产分级](../research/age-human-m1-face-v9.md)。含两份同人标定照片和面扫、六机位实测、保形对照与五组合成角色复评。
+
+[面部 V8 整脸拓扑、独立眨眼与实拍标定](../research/age-human-m1-face-v8.md)。包含两名成人和三种鼻型的整脸、表情与 V7 对比，以及两组同次采集的照片和扫描验证。
+
+[面部 V7 稠密迁移、眼周表情与口腔接触](../research/age-human-m1-face-v7.md)。包含五组原图与 V6 对照、三向换光、分区退步约束和独立面扫结果。
+
+[面部 V6 鼻唇和面颊联动](../research/age-human-m1-face-v6.md)。含配对供体、异拓扑面扫留出、原图与 V5 的 100 帧实机复评、鼻部单项退步和复现方法。
+
+[鼻部 V5 高维形变、剖面与独立身份验证](../research/age-human-m1-nose-v5.md)。含五组与 V4 的 AGE 对照、四位独立受试者的区域留出及局限。[鼻部 V4 实拍重建、分区拟合与近景光照](../research/age-human-m1-nose-v4.md)对两套真实拍摄按相机留出，五组原合成图另做逐镜复评，记录标定异常和退步项。[鼻部 V3 多供体基底、精细模型和换灯对照](../research/age-human-m1-nose-v3.md)包含 11 个供体、三套新鼻型、原两人复评、退步项和独立包复现。[V2 曲面、曲率与实扫迁移](../research/age-human-m1-nose-v2.md)与[V1 的原始六视角实测](../research/age-human-m1-nose.md)保留历史基线。
+
+**每个可独立验收的小里程碑结束时，由执行者在当次工作中同步文档。** 适用范围包括 AGE 3D 资产和数字人。重要决定被推翻、实测失败导致改道或会话需要交接时也及时记录。
+
+1. 从会话精选影响后续工作的结论。长期取舍、原因与兼容边界写入主题设计。把提议、已确认决定和已验证行为分开，保留被否决方案的关键教训。省略聊天原文、临时路径和重复讨论。
+2. 在主题路线图更新对应任务的状态、证据、未决问题和下一步。已有 Plan 时同步实施记录。实测细节留在报告或研究记录，复现命令和限制随证据保存。实际接口变化同步规范、样例与 AI 指南。
+3. 检查链接、证据和 Git 状态，区分工作区文件与已提交版本。只有通过对应验收的工作才能标为完成。小改动更新原条目即可，新增主题时再更新本索引。
+
+简短交接格式为 `日期 · 任务编号 · 状态｜结论与依据｜验证及限制｜下一步`。下次会话先读对应路线图和最近一条交接。
+
 ## AutoUI Charting 与数据可视化（2026-12-13）
 
 **Charting 成为 AutoUI 独立技术路线，从 v0.7 开始深入设计与实现。** 首个候选场景是 AutoMonitor 实时趋势与 AutoCharts 制图导出共用绘图计算。当前未立项，后续阶段按验证结果排期。

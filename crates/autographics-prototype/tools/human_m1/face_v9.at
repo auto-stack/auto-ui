@@ -1,0 +1,17 @@
+{
+  "version": 9,
+  "rig": "V8",
+  "cases": {
+    "HSR0028-Body-058": "f1",
+    "HSR0081-Body-014": "m1"
+  },
+  "grid": {
+    "xy": {"pitch_mm": 18, "half": 7, "bend": 0.12, "ridge": 0.005},
+    "z": {"pitch_mm": 8, "half": 13, "bend": 3.5, "ridge": 0.04}
+  },
+  "limits_mm": [6, 8, 18],
+  "control_unit_mm": 0.001,
+  "scan_split": {"tile_mm": 8, "modulus": 5, "fold": 2},
+  "depth": {"huber_mm": 2.25, "steps": 5},
+  "eyes": {"rigid_mm": 16.2, "blend_mm": 26.0}
+}

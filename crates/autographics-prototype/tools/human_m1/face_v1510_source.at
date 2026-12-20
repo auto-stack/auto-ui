@@ -1,0 +1,3085 @@
+{
+  "source": "https://github.com/facebookresearch/multiface",
+  "license": "https://creativecommons.org/licenses/by-nc/4.0/",
+  "archive_root": "https://fb-baas-f32eacb9-8abb-11eb-b2b8-4857dd089e15.s3.amazonaws.com/MugsyDataRelease/v0.0/identities/",
+  "step": 3,
+  "topology": "8e013a8e9419b3294d57aade6d6e80e88334966405e5f63654b3bee467218ac0",
+  "version": "15.10",
+  "cameras": [
+    "400029",
+    "400019",
+    "400002"
+  ],
+  "subjects": {
+    "speech_a": {
+      "subject": "002643814",
+      "action": "SEN_how_do_oysters_make_pearls",
+      "take": "m--20180426--0000--002643814--GHS",
+      "cameras": [
+        "400029",
+        "400019",
+        "400002"
+      ],
+      "released": 71,
+      "offset": 39,
+      "records": {
+        "039704": {
+          "photos": {
+            "400029": {
+              "name": "039704-400029.png",
+              "start": 8816427520,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039704.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3347445,
+              "sha256": "5c10079e3a33bf3cc9b6fa29a9be99cbc71516283565c47255a06b23da09090b"
+            },
+            "400019": {
+              "name": "039704-400019.png",
+              "start": 2482277376,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039704.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2756579,
+              "sha256": "fe640f387547f1dfa79bac1cfd2ca9d154f7f090687c44b07e98896a5ae209fd"
+            },
+            "400002": {
+              "name": "039704-400002.png",
+              "start": 8568063488,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039704.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3547227,
+              "sha256": "fcb87828c54197d09245b9229b1bdec1642854b670b58e6dc4f2d990a0bda4db"
+            }
+          },
+          "surface": {
+            "name": "039704.obj",
+            "start": 35636736,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039704.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280446,
+            "sha256": "d3ea1cfc1b48d515ec2bdcc22c33afc98a9fc5b877bb66b90e0e35d587856e93"
+          }
+        },
+        "039707": {
+          "photos": {
+            "400029": {
+              "name": "039707-400029.png",
+              "start": 8900303872,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039707.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3346395,
+              "sha256": "edc720637310565c3b8ca408b6893a4ec0b6bd6f8d855fe8e5a2419c4af3488c"
+            },
+            "400019": {
+              "name": "039707-400019.png",
+              "start": 2551079424,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039707.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2755796,
+              "sha256": "936d59668603d41529c24a80f5956fba7835b00f11531d33c399b1ed76894bef"
+            },
+            "400002": {
+              "name": "039707-400002.png",
+              "start": 8656846848,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039707.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3543781,
+              "sha256": "7dae5c26915ed714b9805e4042633f0d830383e405f2d673b673fac6ab24ec18"
+            }
+          },
+          "surface": {
+            "name": "039707.obj",
+            "start": 62124544,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039707.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280390,
+            "sha256": "387fc7709084e6983832f83d386efc85fce358df24d0dd07631e0c773bcd5b4d"
+          }
+        },
+        "039710": {
+          "photos": {
+            "400029": {
+              "name": "039710-400029.png",
+              "start": 8953954816,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039710.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3347975,
+              "sha256": "14ad4f9f90bcc187f5562bde7e268be31284fa69b39e3c6e19edf1955ecc584f"
+            },
+            "400019": {
+              "name": "039710-400019.png",
+              "start": 2595053568,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039710.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2751861,
+              "sha256": "0136e59fd24792064ed4712ae5b2aa6b1a2f922914cc3a2535a2ff9511773904"
+            },
+            "400002": {
+              "name": "039710-400002.png",
+              "start": 8713664512,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039710.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3541632,
+              "sha256": "c20df7781cf706876f27821b6481b8ed32886329ad1a7f63fa5b5d517b361144"
+            }
+          },
+          "surface": {
+            "name": "039710.obj",
+            "start": 1281536,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039710.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280344,
+            "sha256": "18976daf53189b7437d01e8b04c1c80df50d06bf79fbac2da72080ca0c86289e"
+          }
+        },
+        "039713": {
+          "photos": {
+            "400029": {
+              "name": "039713-400029.png",
+              "start": 8910346240,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039713.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3346861,
+              "sha256": "1ef10804f7ffaedb05fc6bd22d3cff14dca6fb060c0b4eaad6454b6d19ad4629"
+            },
+            "400019": {
+              "name": "039713-400019.png",
+              "start": 2559324672,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039713.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2748950,
+              "sha256": "599d86e0a3b5b40f7a5c01e57e962bbf2c70ca82ead2c70cffc271d08b9b84c4"
+            },
+            "400002": {
+              "name": "039713-400002.png",
+              "start": 8667491328,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039713.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3543565,
+              "sha256": "5e87ff6641354af86373fa98b36f696b91519d1f07f93b3dbe2c86ab13ab4e70"
+            }
+          },
+          "surface": {
+            "name": "039713.obj",
+            "start": 2562560,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039713.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280359,
+            "sha256": "83116f588ca6e7f422c376b535ad02f326373504d2235c4254657a7c1eb45a2c"
+          }
+        },
+        "039716": {
+          "photos": {
+            "400029": {
+              "name": "039716-400029.png",
+              "start": 8890237440,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039716.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3346690,
+              "sha256": "f52d346a7e7fb726d2daf60787e6d4cb36c2a5711918e2c6641ddaa7ebedca17"
+            },
+            "400019": {
+              "name": "039716-400019.png",
+              "start": 2542812672,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039716.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2746164,
+              "sha256": "cf41b07e125d74e7f5e62f58726337ef39b20997a4ef1432493d3200059e437f"
+            },
+            "400002": {
+              "name": "039716-400002.png",
+              "start": 8646206976,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039716.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3547834,
+              "sha256": "5960c8563fcab79c5aad30483886c833ac339e071386ee28a8b117da9375bf7b"
+            }
+          },
+          "surface": {
+            "name": "039716.obj",
+            "start": 41293312,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039716.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280253,
+            "sha256": "35706d3667f8f47d72f176ac14a3a44118b96aebf9aef76b7f325216f0c885c9"
+          }
+        },
+        "039719": {
+          "photos": {
+            "400029": {
+              "name": "039719-400029.png",
+              "start": 8752723968,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039719.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3349262,
+              "sha256": "a5a180a21ed096cd7b2ec5f278c9e3f8336b7602bb705b3aa36d13fa601d6fe3"
+            },
+            "400019": {
+              "name": "039719-400019.png",
+              "start": 2430107136,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039719.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2744009,
+              "sha256": "ad6aaa214c1396c0388e146fb079640643f53de34b7306eaecbf87ce5a87c945"
+            },
+            "400002": {
+              "name": "039719-400002.png",
+              "start": 8500559360,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039719.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3551502,
+              "sha256": "d3206944973d2af47aac45b8b7894a8edd9b3815b84bce4f5c3f83e1ccd19698"
+            }
+          },
+          "surface": {
+            "name": "039719.obj",
+            "start": 69902336,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039719.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280253,
+            "sha256": "ec3bd688a940c0ea178a929644a4d1dbcca7421a25ec1a1ab0f904cf2c973101"
+          }
+        },
+        "039722": {
+          "photos": {
+            "400029": {
+              "name": "039722-400029.png",
+              "start": 8796318720,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039722.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3343904,
+              "sha256": "d721b2489c927af896b3f546b41aa0a7ca08ff80dc6b23bd35d4e3e4cd6ffd1e"
+            },
+            "400019": {
+              "name": "039722-400019.png",
+              "start": 2465855488,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039722.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2732513,
+              "sha256": "fc3e2e777bd03c771f332389f3cdcf7dfaa6775419f3c984adf14a1dbf3af8a7"
+            },
+            "400002": {
+              "name": "039722-400002.png",
+              "start": 8546743296,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039722.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3548411,
+              "sha256": "2ba932ec3a5da9070ac6105595c01ca19ff52a9cc8e4234a0fdda956f7a61615"
+            }
+          },
+          "surface": {
+            "name": "039722.obj",
+            "start": 58192896,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039722.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280227,
+            "sha256": "c5d4e4fad815ebc528aaa0ccea99be464d9c00532d1cb74a60c4a8797f047dd4"
+          }
+        },
+        "039725": {
+          "photos": {
+            "400029": {
+              "name": "039725-400029.png",
+              "start": 8809735680,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039725.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3342349,
+              "sha256": "e68382abdac63f9d2d8192faf1c2b738814e625d3b153f017503cab2a41e1e4d"
+            },
+            "400019": {
+              "name": "039725-400019.png",
+              "start": 2476818944,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039725.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2729386,
+              "sha256": "eb2080f0844d4e03618f874a1e14a356a24c729d51503ecccb3794731b72b80b"
+            },
+            "400002": {
+              "name": "039725-400002.png",
+              "start": 8560956416,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039725.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3548337,
+              "sha256": "ed8e3477e4861f8fd7d2803d8844f00500eb28bf19b3abbcb83aa05c6d09114c"
+            }
+          },
+          "surface": {
+            "name": "039725.obj",
+            "start": 78124032,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039725.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280350,
+            "sha256": "52a5dd48d38d783eebd255b147a249f0d3ad1d5db03dcacef94c750a08f52baf"
+          }
+        },
+        "039728": {
+          "photos": {
+            "400029": {
+              "name": "039728-400029.png",
+              "start": 8907002880,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039728.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3342356,
+              "sha256": "315e7b714afb08003511b618f87db4aeb8e8f1302c49bfdb48f674ea46a05844"
+            },
+            "400019": {
+              "name": "039728-400019.png",
+              "start": 2556595200,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039728.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2728652,
+              "sha256": "04c1fbca3d3749398ffbe23a0d5152ce38f8d57cd6bd9442328e209a5a1fba06"
+            },
+            "400002": {
+              "name": "039728-400002.png",
+              "start": 8663941632,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039728.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3549125,
+              "sha256": "5cb2f93f1d0325b1a655cbf893e404e4afd75bbd5a048845b396729e3f807b07"
+            }
+          },
+          "surface": {
+            "name": "039728.obj",
+            "start": 76843008,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039728.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280277,
+            "sha256": "dd4304fb763f6dcab85dfe63edbddf434792c2b1523199662a5bfa56f2ee4d68"
+          }
+        },
+        "039731": {
+          "photos": {
+            "400029": {
+              "name": "039731-400029.png",
+              "start": 8974078976,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039731.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3334930,
+              "sha256": "6b4fb5cebf0801e1fdac0da735ba9b7ce54cbaf08244fd48c50137619704de7e"
+            },
+            "400019": {
+              "name": "039731-400019.png",
+              "start": 2611580928,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039731.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2722728,
+              "sha256": "2460997e63b39437cde66a437144b2a1660248acc87f230be4fcbf6edd825825"
+            },
+            "400002": {
+              "name": "039731-400002.png",
+              "start": 8734955520,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039731.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3548585,
+              "sha256": "21a32ab4719247cd97e578311e78c3cfec89ef4ecae8e9a893fefc0751cbcd93"
+            }
+          },
+          "surface": {
+            "name": "039731.obj",
+            "start": 67249664,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039731.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280217,
+            "sha256": "82f6c1c1089893a848ccb6ba126a985c4cd6314ec3561fb4e8b0160820414b8a"
+          }
+        },
+        "039734": {
+          "photos": {
+            "400029": {
+              "name": "039734-400029.png",
+              "start": 8772869632,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039734.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3346154,
+              "sha256": "a26cdc2b1a999477008f66c9ccf4c2ab410981f52c1fa112e1acfbb229df99fe"
+            },
+            "400019": {
+              "name": "039734-400019.png",
+              "start": 2446637568,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039734.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2728449,
+              "sha256": "5517e982e095810bf40c9483887a103f2a0e8da216a0de099dcef9e13d1eeeb8"
+            },
+            "400002": {
+              "name": "039734-400002.png",
+              "start": 8521870336,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039734.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3556180,
+              "sha256": "08973c7b8339bcd62f9bb6db36b3d9a6ecb18c3d3bf2f3de5ed87ddbb325f337"
+            }
+          },
+          "surface": {
+            "name": "039734.obj",
+            "start": 63406592,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039734.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280189,
+            "sha256": "d714046504a3798d53d951e974a9266a2a849474fb16a4ca98030b467e0feb14"
+          }
+        },
+        "039737": {
+          "photos": {
+            "400029": {
+              "name": "039737-400029.png",
+              "start": 8762789376,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039737.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3357335,
+              "sha256": "137838d18a96286e44b153d42ea9cb15a608e267d1d634c0a79d5e8590879a53"
+            },
+            "400019": {
+              "name": "039737-400019.png",
+              "start": 2438377984,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039737.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2731540,
+              "sha256": "96b3e9de94e5c232532c00821ab10226fa7e23ea79d966f2c5109d8f28e7ecde"
+            },
+            "400002": {
+              "name": "039737-400002.png",
+              "start": 8511211520,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039737.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3558516,
+              "sha256": "6ba1e2f4d7b823bb98b09bf2f9b4d458f6c51034df464382b95a82e85c1822c7"
+            }
+          },
+          "surface": {
+            "name": "039737.obj",
+            "start": 84530176,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039737.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280055,
+            "sha256": "a4dcabfa66a68643b41e514f25ca78d90fc737803a648860bff5486da896017a"
+          }
+        },
+        "039740": {
+          "photos": {
+            "400029": {
+              "name": "039740-400029.png",
+              "start": 8977414656,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039740.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3358698,
+              "sha256": "b560679b0b95d6dde25c17c1a6528b433cb43c29cdfb2d4d4f393f898b3cdd60"
+            },
+            "400019": {
+              "name": "039740-400019.png",
+              "start": 2614304256,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039740.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2730753,
+              "sha256": "24edd73bda5a317f675355fccaf9bc62f3d4a88d056cd67b6f132090e3692aad"
+            },
+            "400002": {
+              "name": "039740-400002.png",
+              "start": 8738504704,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039740.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3558653,
+              "sha256": "e9e1adee927e2b04c2a50a64282eef5dfc14d9583d1394378dc1325f3e0e9f7a"
+            }
+          },
+          "surface": {
+            "name": "039740.obj",
+            "start": 22282752,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039740.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280182,
+            "sha256": "002755e508843d24b152554182dc4c02e1151df8e27b5e49f98c3d34a0dfe43f"
+          }
+        },
+        "039743": {
+          "photos": {
+            "400029": {
+              "name": "039743-400029.png",
+              "start": 8927109632,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039743.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3355347,
+              "sha256": "39835384b3c5e37a5a77b7223f36aacb65656bdd7bf77fedc7994f1f3454cad8"
+            },
+            "400019": {
+              "name": "039743-400019.png",
+              "start": 2573036544,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039743.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2727667,
+              "sha256": "70fa1ab6b316c78820ca484900f9b1615a1b0f49a6ffadaf01c10502ee1c1927"
+            },
+            "400002": {
+              "name": "039743-400002.png",
+              "start": 8685252096,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039743.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3555909,
+              "sha256": "13195c3e1d8d14f9a3507984cd3113489be28fd87245b716b800da6084a7cb9d"
+            }
+          },
+          "surface": {
+            "name": "039743.obj",
+            "start": 93293568,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039743.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280211,
+            "sha256": "c58d1b243c4fefb32a49b4071b34caaa56df2ce0d8f0428c29b051b60d42491c"
+          }
+        },
+        "039746": {
+          "photos": {
+            "400029": {
+              "name": "039746-400029.png",
+              "start": 8799663616,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039746.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3353900,
+              "sha256": "935eee24f459ba93c2de9cab1d76070c578d17c0fe028156ef81a841a32bf21e"
+            },
+            "400019": {
+              "name": "039746-400019.png",
+              "start": 2468588544,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039746.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2727568,
+              "sha256": "dd87e348518a81477684669af711a4ee0116e12151f16f45f5d2c2f5ec7f110d"
+            },
+            "400002": {
+              "name": "039746-400002.png",
+              "start": 8550292480,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039746.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3555207,
+              "sha256": "423d31b9c417af137c2821375f24b75e1bab769c92e02a4bdc19f3494bd51e0b"
+            }
+          },
+          "surface": {
+            "name": "039746.obj",
+            "start": 3844608,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039746.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280225,
+            "sha256": "a555cc20cc2922ccc65bbd0591d19538ab5252884c42fb43c762618f3f247ec7"
+          }
+        },
+        "039749": {
+          "photos": {
+            "400029": {
+              "name": "039749-400029.png",
+              "start": 8886882304,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400029/039749.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3354226,
+              "sha256": "eb1e6b18984b63b207bbe0cdb0b602995551c682a218bed5dfeb46fa2b4e4edb"
+            },
+            "400019": {
+              "name": "039749-400019.png",
+              "start": 2540082688,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400019/039749.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2729190,
+              "sha256": "c8bca168e06d325ea066e6af50c16426ee04ea1b45a42d02409d88b3e8b7f08a"
+            },
+            "400002": {
+              "name": "039749-400002.png",
+              "start": 8642651136,
+              "member": "m--20180426--0000--002643814--GHS/images/SEN_how_do_oysters_make_pearls/400002/039749.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 3555070,
+              "sha256": "6ca4d2d77d5eb3a960c5ba60b1c1ae7a8ec226dd7d4104ebf25b253ecd384a44"
+            }
+          },
+          "surface": {
+            "name": "039749.obj",
+            "start": 5304832,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/039749.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1280110,
+            "sha256": "c757621d467804ce1fbc719be9c9e4e5d33d0544c7cf78813284f7da4a8767c4"
+          }
+        }
+      },
+      "krt": {
+        "member": "m--20180426--0000--002643814--GHS/KRT",
+        "start": 415744,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 8590,
+        "sha256": "f43d288ef8aa8779fa5bd3aced75ffdb47187642283b45c9adf1c0a53f61111c"
+      },
+      "list": {
+        "member": "m--20180426--0000--002643814--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 415203,
+        "sha256": "c4820f57a56cf77489176351ecaabcd97a5cbe6405dcee5477d25959fea75cac"
+      },
+      "neutral": {
+        "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E001_Neutral_Eyes_Open/000114.obj",
+        "start": 512,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1279751,
+        "sha256": "2382d42cb9e4a91e8e63bcb55d29ebbf3dc907b3cfbb8f6853bb1921efb56a64"
+      }
+    },
+    "speech_b": {
+      "subject": "002914589",
+      "action": "SEN_how_do_oysters_make_pearls",
+      "take": "m--20181017--0000--002914589--GHS",
+      "cameras": [
+        "400029",
+        "400019",
+        "400002"
+      ],
+      "released": 77,
+      "offset": 36,
+      "records": {
+        "083651": {
+          "photos": {
+            "400029": {
+              "name": "083651-400029.png",
+              "start": 6675006976,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083651.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2448130,
+              "sha256": "689c4db2561151f7656abfa77396569d2e85567b63f5950deacc1058a32dc47d"
+            },
+            "400019": {
+              "name": "083651-400019.png",
+              "start": 1799622656,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083651.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2111510,
+              "sha256": "6b32da88566ca023ce2276f547d7a7ffc79ef7f3f54288350f895861204a2f15"
+            },
+            "400002": {
+              "name": "083651-400002.png",
+              "start": 6480933376,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083651.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2719457,
+              "sha256": "414bfd56527438d15ad367186f6ce8305993aa840324597f894402454c5a4bc2"
+            }
+          },
+          "surface": {
+            "name": "083651.obj",
+            "start": 67957760,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083651.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278277,
+            "sha256": "0e39f43e117e6dde1f7fe4a864c051cbf563388c50624b3d33c3cb1839b69c02"
+          }
+        },
+        "083654": {
+          "photos": {
+            "400029": {
+              "name": "083654-400029.png",
+              "start": 6684817408,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083654.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2447043,
+              "sha256": "c8879b0214134e3dbfe5e4c5ecd117ceaf7ec256d03e89d3aad82420c00c5b13"
+            },
+            "400019": {
+              "name": "083654-400019.png",
+              "start": 1808074240,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083654.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2111253,
+              "sha256": "a84a86bd4eb1598d827914721e7abb5298f995a1e8ba51499a83753a0a99d934"
+            },
+            "400002": {
+              "name": "083654-400002.png",
+              "start": 6491819520,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083654.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2714121,
+              "sha256": "dc0652508bc615d3ff3013646abd71723e447b5a5b615aa741fbf1e854f44cd8"
+            }
+          },
+          "surface": {
+            "name": "083654.obj",
+            "start": 70692864,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083654.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278163,
+            "sha256": "eb3b3bfb513ab67f8ceafbc2d0f35f630259a61966ef51a44ffa4364fa882e37"
+          }
+        },
+        "083657": {
+          "photos": {
+            "400029": {
+              "name": "083657-400029.png",
+              "start": 6572106752,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083657.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2447168,
+              "sha256": "7d453ab0b38d6cac3f252f828c65e5bb07eee1c335ab36bb55aa68f858d63977"
+            },
+            "400019": {
+              "name": "083657-400019.png",
+              "start": 1710832640,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083657.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2111941,
+              "sha256": "d3d4de5c84cc920a220e8f27d2b5e6348f71f3e5b2feb8d8f90f0bc5b178c671"
+            },
+            "400002": {
+              "name": "083657-400002.png",
+              "start": 6366733824,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083657.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2715146,
+              "sha256": "5a7b659222b7388d5a9fe65af8d4220b93ffd20a113471aa0f5b8ca8f66f841e"
+            }
+          },
+          "surface": {
+            "name": "083657.obj",
+            "start": 37577216,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083657.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278239,
+            "sha256": "4cb1a0367b21ce0f9d9da5ee6abb7c8be6068da1a7b368c8d4bb9dd3eeb0f0b6"
+          }
+        },
+        "083660": {
+          "photos": {
+            "400029": {
+              "name": "083660-400029.png",
+              "start": 6704394240,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083660.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2446253,
+              "sha256": "1f1d72a3e05650207896285636ccf48d306214fa646aef58014222cabf3f6a92"
+            },
+            "400019": {
+              "name": "083660-400019.png",
+              "start": 1824980480,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083660.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2111740,
+              "sha256": "d6bce641f8528eb626c27c1d307599805c6b18f45b42ffb29acc8bac9ef00949"
+            },
+            "400002": {
+              "name": "083660-400002.png",
+              "start": 6513553920,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083660.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2713617,
+              "sha256": "154b937e248b9715685b742f7a2f3d3bee14538452f0f419bfc71634b6d6d0d2"
+            }
+          },
+          "surface": {
+            "name": "083660.obj",
+            "start": 81281536,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083660.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278129,
+            "sha256": "90a03b7f87bc669c014b74338d6048ee1952b4b9fe8816b56eeca5fc119e74bd"
+          }
+        },
+        "083663": {
+          "photos": {
+            "400029": {
+              "name": "083663-400029.png",
+              "start": 6603978752,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083663.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2443459,
+              "sha256": "ef47d96fa70fd4089741f7ec84b0e15522522d0fa4a827120d56565d9f85314f"
+            },
+            "400019": {
+              "name": "083663-400019.png",
+              "start": 1738316800,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083663.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2110535,
+              "sha256": "a93b282bf0012c9f0150b6fbf07eed8e2216f4227bc75d63bfb742b6778a05cf"
+            },
+            "400002": {
+              "name": "083663-400002.png",
+              "start": 6402102272,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083663.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2713711,
+              "sha256": "22ca27bebec36ea1402cb04c589547eed48779f33c17ef079f89c8e391938558"
+            }
+          },
+          "surface": {
+            "name": "083663.obj",
+            "start": 29455360,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083663.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278237,
+            "sha256": "46d604b7a67da953035091497a62c876cc9786ec861877e96eb3fe08d7521919"
+          }
+        },
+        "083666": {
+          "photos": {
+            "400029": {
+              "name": "083666-400029.png",
+              "start": 6618660864,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083666.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2443524,
+              "sha256": "dcad32d2eac930020e275da9c16577c4326de386ef88a0ebe68be1adeff3bc16"
+            },
+            "400019": {
+              "name": "083666-400019.png",
+              "start": 1750989824,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083666.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2108897,
+              "sha256": "60299bec935377958adc1cca422976c05e02730b2c3638b0b18ad19e747e32e9"
+            },
+            "400002": {
+              "name": "083666-400002.png",
+              "start": 6418412544,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083666.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2714578,
+              "sha256": "a9396c387313bfcca58f9c6934af61ec11a0e15f787d265726cc6ec96edb580b"
+            }
+          },
+          "surface": {
+            "name": "083666.obj",
+            "start": 13026304,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083666.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278238,
+            "sha256": "f865db951ec4303e35402695c3cc79207ad9a23fe6e8a1431a4266f12f8c579a"
+          }
+        },
+        "083669": {
+          "photos": {
+            "400029": {
+              "name": "083669-400029.png",
+              "start": 6633353216,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083669.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2442674,
+              "sha256": "47ed99e81b360136278ea3506bd66315e796c0eef952ea21a57b7f156df1e737"
+            },
+            "400019": {
+              "name": "083669-400019.png",
+              "start": 1763670016,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083669.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2109904,
+              "sha256": "4c3c64ee3747fdcee09d55fd3ea3d74d65d02a1347fc534ebbe7c4a95d4fb03e"
+            },
+            "400002": {
+              "name": "083669-400002.png",
+              "start": 6434721792,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083669.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2712564,
+              "sha256": "e09eaab4e946be71dbae0beba11f55460bdd585fb5b5fe8023d57c0f92edd8c4"
+            }
+          },
+          "surface": {
+            "name": "083669.obj",
+            "start": 87944192,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083669.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278190,
+            "sha256": "67d7621c97132671022919aca8b42a7bf99f9847d074316fdf452b01f7153578"
+          }
+        },
+        "083672": {
+          "photos": {
+            "400029": {
+              "name": "083672-400029.png",
+              "start": 6689729024,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083672.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2438679,
+              "sha256": "85f568d58450c970ee57bfa4d1938edc0849465426248732ad265324e01b5dca"
+            },
+            "400019": {
+              "name": "083672-400019.png",
+              "start": 1812309504,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083672.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2108125,
+              "sha256": "8fe607d15354dfcc15d8ae0353013c73db4776a067f024cd6395197ce0cc8de5"
+            },
+            "400002": {
+              "name": "083672-400002.png",
+              "start": 6497260544,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083672.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2712142,
+              "sha256": "5b6c8bb99acbe01445e5b5e66b790b74351a8391f493e84e583e1cc12f0c84cc"
+            }
+          },
+          "surface": {
+            "name": "083672.obj",
+            "start": 83928064,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083672.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278276,
+            "sha256": "c8abd91f544daa0c786402b23ebfd03152f0a093242566c119e12af250d94f3e"
+          }
+        },
+        "083675": {
+          "photos": {
+            "400029": {
+              "name": "083675-400029.png",
+              "start": 6652927488,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083675.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2439772,
+              "sha256": "77ed5d8a39b8ec0af36ffb30bb9427dcf95dda58ac8b3368e49d2cb81af77f0e"
+            },
+            "400019": {
+              "name": "083675-400019.png",
+              "start": 1780569600,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083675.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2109596,
+              "sha256": "24fe97a66302634cd9b9fab3007dd269b1e7f72af979c8130c0a4142e7540a96"
+            },
+            "400002": {
+              "name": "083675-400002.png",
+              "start": 6456450560,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083675.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2712893,
+              "sha256": "5104602a73557934910fcc03209c69a1dd1c1956c702fca8ed6ea541217cdd22"
+            }
+          },
+          "surface": {
+            "name": "083675.obj",
+            "start": 25347584,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083675.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278255,
+            "sha256": "b83b0bee488b54f6cebe4224079a09944cf522125b0624487aed97f22f489ae4"
+          }
+        },
+        "083678": {
+          "photos": {
+            "400029": {
+              "name": "083678-400029.png",
+              "start": 6626007040,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083678.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2443420,
+              "sha256": "a0bc5db465f10e24767b21b083c6c990eaf888807830294644882dcf20a7db96"
+            },
+            "400019": {
+              "name": "083678-400019.png",
+              "start": 1757328896,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083678.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2112090,
+              "sha256": "02b663f6fdbf58fb652693e05ab910f4eb70dd93f8054441d22109093e8b423d"
+            },
+            "400002": {
+              "name": "083678-400002.png",
+              "start": 6426570240,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083678.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2713093,
+              "sha256": "d19a322661bc618c1b25aa0388c7ca7c0880b475c6f7b5956bcdc1794e47c468"
+            }
+          },
+          "surface": {
+            "name": "083678.obj",
+            "start": 45787648,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083678.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278148,
+            "sha256": "c11a1a6c4a46acb1d6569a243c55b44e48923cbab751dfaff86753ee2c0c3f40"
+          }
+        },
+        "083681": {
+          "photos": {
+            "400029": {
+              "name": "083681-400029.png",
+              "start": 6584352256,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083681.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2446523,
+              "sha256": "033339e0b1320360324ecb099adfaa78bc08d2d276e4e67133adf0a7a13c9cc1"
+            },
+            "400019": {
+              "name": "083681-400019.png",
+              "start": 1721390592,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083681.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2113868,
+              "sha256": "ad996e6b967d9ef0a6283fcae7b365ebb0989bc541a0deba8d33eebde4ed16e6"
+            },
+            "400002": {
+              "name": "083681-400002.png",
+              "start": 6380327424,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083681.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2714180,
+              "sha256": "eb83ed0ce43edf718eb79c0e58f78d08098a4f643f1e9bf9118d4b632a01a5de"
+            }
+          },
+          "surface": {
+            "name": "083681.obj",
+            "start": 77176832,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083681.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278111,
+            "sha256": "c4675d156d4b5a07df956d8078cb5b20ef4cf8eb471022233c575c15ae9568da"
+          }
+        },
+        "083684": {
+          "photos": {
+            "400029": {
+              "name": "083684-400029.png",
+              "start": 6599077376,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083684.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2442457,
+              "sha256": "77081bf0fc01ad47bbb1503f5e79125bd5fe48068c4273deca9ef4726bdabb6c"
+            },
+            "400019": {
+              "name": "083684-400019.png",
+              "start": 1734086144,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083684.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2111871,
+              "sha256": "823bb8e7b9221fc34a8f4ae3ac7cae263d5512134704bf3d4011c98f080ab4f8"
+            },
+            "400002": {
+              "name": "083684-400002.png",
+              "start": 6396661248,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083684.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2714123,
+              "sha256": "05ab8962c8f7eeef35e05923cf8139bd4920737530d0fa7321bc245f0fc4f255"
+            }
+          },
+          "surface": {
+            "name": "083684.obj",
+            "start": 1368064,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083684.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278190,
+            "sha256": "761c70794fda32ab9be7bb2024a32af3a69680ef39c777bef7c471385599ba3b"
+          }
+        },
+        "083687": {
+          "photos": {
+            "400029": {
+              "name": "083687-400029.png",
+              "start": 6537810432,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083687.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2440443,
+              "sha256": "5d21926b03ca180924eaeaad322eb9357db9b180b7195056bb4511882c06334f"
+            },
+            "400019": {
+              "name": "083687-400019.png",
+              "start": 1683351040,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083687.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2108635,
+              "sha256": "58469b70d05b1cdbfc8e363f1adfae1b3b89e0a051cb57511f80ad7bde4683bd"
+            },
+            "400002": {
+              "name": "083687-400002.png",
+              "start": 6328659456,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083687.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2714211,
+              "sha256": "f5e1f548bdc81614cec2f4b83d79ddcc578c48bd7b10942b5d7f1ba74ed2939f"
+            }
+          },
+          "surface": {
+            "name": "083687.obj",
+            "start": 18590208,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083687.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278261,
+            "sha256": "476c1a281906aa9a7f5e4d42895b5f7eda7ecabe9d2651f1500afeda6e999f5b"
+          }
+        },
+        "083690": {
+          "photos": {
+            "400029": {
+              "name": "083690-400029.png",
+              "start": 6635796480,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083690.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2440420,
+              "sha256": "c0d236897ce2c696e36dba276cd7541ff42e36b0770c39ad80afefe3368e3aaa"
+            },
+            "400019": {
+              "name": "083690-400019.png",
+              "start": 1765780480,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083690.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2109495,
+              "sha256": "b7c34ed9a10ed919c778593bfa1638d7d4c0f0b1919692a9b51833fe36e66221"
+            },
+            "400002": {
+              "name": "083690-400002.png",
+              "start": 6437434880,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083690.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2711852,
+              "sha256": "b7dee8ea27b4c811485ab3370a5294c7f5d98519290518ef3d24ffb5af7a03d8"
+            }
+          },
+          "surface": {
+            "name": "083690.obj",
+            "start": 59383808,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083690.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278121,
+            "sha256": "c6462e29ea9b22ad6f91f8f38c8cb99b72fc6498822480e13817c2abf879e7db"
+          }
+        },
+        "083693": {
+          "photos": {
+            "400029": {
+              "name": "083693-400029.png",
+              "start": 6648038912,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083693.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2441855,
+              "sha256": "04caec7139f361d091099c454cf52989e0f073b502b170516611d066aad2414d"
+            },
+            "400019": {
+              "name": "083693-400019.png",
+              "start": 1776349696,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083693.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2109935,
+              "sha256": "6a5947073c8a149299fd163f030f2fe638d00663bbcf615ad40cd04bf61bd795"
+            },
+            "400002": {
+              "name": "083693-400002.png",
+              "start": 6451019264,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083693.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2714779,
+              "sha256": "00927a492f50373f3d11000121a74592f5755359255cb2850a9d3491c32add5d"
+            }
+          },
+          "surface": {
+            "name": "083693.obj",
+            "start": 60754432,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083693.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278117,
+            "sha256": "04a463cb3f237b477b71576701d68033f07a047888fda55369a58fd1445e8923"
+          }
+        },
+        "083696": {
+          "photos": {
+            "400029": {
+              "name": "083696-400029.png",
+              "start": 6616220160,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400029/083696.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2440047,
+              "sha256": "5d71b44a86f645876a4ccbfd0a4f396543aaf4509e51589385b0c257fd4a8406"
+            },
+            "400019": {
+              "name": "083696-400019.png",
+              "start": 1748881920,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400019/083696.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2107382,
+              "sha256": "27b1b4c1ae32b10b2cb24a631334a275c95d1e1507c3852fbe5b9681d184bdad"
+            },
+            "400002": {
+              "name": "083696-400002.png",
+              "start": 6415697920,
+              "member": "m--20181017--0000--002914589--GHS/images/SEN_how_do_oysters_make_pearls/400002/083696.png",
+              "archive": "images--SEN_how_do_oysters_make_pearls.tar",
+              "bytes": 2713907,
+              "sha256": "7adf42e083394c6150211b2f7fd611f3dc324ca7b026a3ab18b0e4044c79af34"
+            }
+          },
+          "surface": {
+            "name": "083696.obj",
+            "start": 64947712,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/SEN_how_do_oysters_make_pearls/083696.obj",
+            "archive": "tracked_mesh--SEN_how_do_oysters_make_pearls.tar",
+            "bytes": 1278255,
+            "sha256": "899e9ca23223d14903439fc1739193ce5d3ab5a0676c5eff6bd81472d593e6fb"
+          }
+        }
+      },
+      "krt": {
+        "member": "m--20181017--0000--002914589--GHS/KRT",
+        "start": 415232,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 7300,
+        "sha256": "e5d82c4a2081a3fa7075d706da6a58d62efe7699b7d6010fba57f907f676c95e"
+      },
+      "list": {
+        "member": "m--20181017--0000--002914589--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 414242,
+        "sha256": "08bb601188b2a357daeff824c0d350e929f76228747e7c01ae42a30d2c006f4e"
+      },
+      "neutral": {
+        "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E001_Neutral_Eyes_Open/043633.obj",
+        "start": 89088,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1278249,
+        "sha256": "b5eb0859afb74a9176b4ab9b898e655685f2fbdb9318b63d4dc1f54ecd9bc9f1"
+      }
+    },
+    "gaze_a": {
+      "subject": "002643814",
+      "action": "E023_Hide_Lips_Look_Up",
+      "take": "m--20180426--0000--002643814--GHS",
+      "cameras": [
+        "400029",
+        "400019",
+        "400002"
+      ],
+      "released": 50,
+      "offset": 13,
+      "records": {
+        "008211": {
+          "photos": {
+            "400029": {
+              "name": "008211-400029.png",
+              "start": 6244093952,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008211.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3376952,
+              "sha256": "d0382bf0f7c95a7f381061bf7e547d97ebbaa6a9f94a9ed5bb4ec7b60a710d71"
+            },
+            "400019": {
+              "name": "008211-400019.png",
+              "start": 1795311104,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008211.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2723879,
+              "sha256": "a857b66e143ef785e37e9918c87098b562070733cc8fefb990ae4cc5cee4ac00"
+            },
+            "400002": {
+              "name": "008211-400002.png",
+              "start": 6073315328,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008211.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3540892,
+              "sha256": "68639aacc4c819189d39a7746140d2e5829b8dfdfbedea78167b3365cc296078"
+            }
+          },
+          "surface": {
+            "name": "008211.obj",
+            "start": 16269312,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008211.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1280043,
+            "sha256": "d08e212216422cdb9ece2cc7c75ac9b086eea27510b774445ab35b44b8533220"
+          }
+        },
+        "008214": {
+          "photos": {
+            "400029": {
+              "name": "008214-400029.png",
+              "start": 6176731648,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008214.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3378073,
+              "sha256": "d6bb51ffe51d4ac05b0e1672e881c6b65d505a1e044d19d3420c8d6a5a4a7352"
+            },
+            "400019": {
+              "name": "008214-400019.png",
+              "start": 1740997120,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008214.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2724519,
+              "sha256": "4433742e6221b3fed2b0fb1867e6c276f2e655c61fb19b8118f807d51520b6cc"
+            },
+            "400002": {
+              "name": "008214-400002.png",
+              "start": 6002484224,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008214.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3540961,
+              "sha256": "8a231efd39fc20def8b3485920ef89eec5b8f313fe7d5ebbd5c01e9b781b9572"
+            }
+          },
+          "surface": {
+            "name": "008214.obj",
+            "start": 6851584,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008214.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279909,
+            "sha256": "e08cf5f35dc8bded71c2e194058d386eef2a254ecd5f83ec8f9a0fe15cec0d98"
+          }
+        },
+        "008217": {
+          "photos": {
+            "400029": {
+              "name": "008217-400029.png",
+              "start": 6139695104,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008217.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3377467,
+              "sha256": "6b908f3c7d702562110091beca0d069d53d0c258edc9680fd2f300fc8c94ef2a"
+            },
+            "400019": {
+              "name": "008217-400019.png",
+              "start": 1711120896,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008217.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2724613,
+              "sha256": "72a33dae76868dbfd68dfa4a563ba4344d898b6cbb3a395542460fb5cf07177a"
+            },
+            "400002": {
+              "name": "008217-400002.png",
+              "start": 5963538944,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008217.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3540982,
+              "sha256": "704831dc282d669fb306febe9a4848c771766cdf3f4e694f09f5c3a4b42c84fc"
+            }
+          },
+          "surface": {
+            "name": "008217.obj",
+            "start": 25680384,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008217.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279975,
+            "sha256": "25ac4b801adcc76b7e8d2ca9377b6cc3109e545a0e53df596125625f214c77f3"
+          }
+        },
+        "008220": {
+          "photos": {
+            "400029": {
+              "name": "008220-400029.png",
+              "start": 6217147904,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008220.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3378861,
+              "sha256": "bb85b0530ce63c7063ec8ac0d07b9ba15caf1bd4f91461ef102a2b65056fbbda"
+            },
+            "400019": {
+              "name": "008220-400019.png",
+              "start": 1773586432,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008220.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2725135,
+              "sha256": "ae57368f2662d55acb4bff25b3478c0467d80c76e70f8e0570b72b5ac6c333d7"
+            },
+            "400002": {
+              "name": "008220-400002.png",
+              "start": 6044981760,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008220.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3541187,
+              "sha256": "ae25f5fd8c19157a059429e90606c5035f5f8ea6ee320c18d941bc84da3a1179"
+            }
+          },
+          "surface": {
+            "name": "008220.obj",
+            "start": 356864,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008220.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1280100,
+            "sha256": "25bd97e557e58537d4e333a3eb3c520f81c580eccbe184a8f23a95c021a1a464"
+          }
+        },
+        "008223": {
+          "photos": {
+            "400029": {
+              "name": "008223-400029.png",
+              "start": 6220527616,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008223.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3378611,
+              "sha256": "a5e8970a4ef6449c6ac6c8d25f7f28d7df65840639d23c4713763732c4b35eea"
+            },
+            "400019": {
+              "name": "008223-400019.png",
+              "start": 1776312320,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008223.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2725501,
+              "sha256": "adb9bf2ffc216926b8585ec8a20f0a0b6143011b39541f1f76d38c1a990e29c0"
+            },
+            "400002": {
+              "name": "008223-400002.png",
+              "start": 6048523776,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008223.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3541787,
+              "sha256": "d25c2550a76e913011ebfe5c8ea3a91d6054ff8b884f8d1bef3a9a5001c63562"
+            }
+          },
+          "surface": {
+            "name": "008223.obj",
+            "start": 10693120,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008223.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279946,
+            "sha256": "8d13abebbee5ca27149f096cb263210331567c299ea971589303201fd1a78205"
+          }
+        },
+        "008226": {
+          "photos": {
+            "400029": {
+              "name": "008226-400029.png",
+              "start": 6153152000,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008226.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3373507,
+              "sha256": "e7d9287fd551074fc6f041b1143549b818a840e4be05c8edb7c809f96b5366bc"
+            },
+            "400019": {
+              "name": "008226-400019.png",
+              "start": 1721974784,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008226.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2722470,
+              "sha256": "d592be029af85c94aff0cb51cdc495ae5a8899a57e4800f3366a18a9a7727a76"
+            },
+            "400002": {
+              "name": "008226-400002.png",
+              "start": 5977695744,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008226.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3537819,
+              "sha256": "36e4b826a2e4f1341a2dd4ea9b53f25965ca6716796fea44fa7d3c2fdc997b52"
+            }
+          },
+          "surface": {
+            "name": "008226.obj",
+            "start": 62106112,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008226.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279961,
+            "sha256": "73bc3d3e84f09510c8cff36beb927ff5dcf846e7cb40624d35ebe332b5c4efe0"
+          }
+        },
+        "008229": {
+          "photos": {
+            "400029": {
+              "name": "008229-400029.png",
+              "start": 6149788160,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008229.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3363302,
+              "sha256": "6d98acfb746c76375651ed3290b7ccc29c69a2330851430a4a63a78caaeb9c52"
+            },
+            "400019": {
+              "name": "008229-400019.png",
+              "start": 1719260672,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008229.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2713219,
+              "sha256": "b1193fc5782f2bc16be734cff3eea4afa58c5794c5c078aaa1a8367a2f1e1b68"
+            },
+            "400002": {
+              "name": "008229-400002.png",
+              "start": 5974160384,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008229.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3534441,
+              "sha256": "07879f9120216cbff175ddc3a9908caf8cc0cff00aa59afdb01cf80700ab465b"
+            }
+          },
+          "surface": {
+            "name": "008229.obj",
+            "start": 31159296,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008229.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279977,
+            "sha256": "cf7c74d4f33d884a4f86e66463da6d5dcd1099589a8a765033e3d3003af5963e"
+          }
+        },
+        "008232": {
+          "photos": {
+            "400029": {
+              "name": "008232-400029.png",
+              "start": 6287797248,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008232.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3361070,
+              "sha256": "92e549670b4e67a0cd8f38cd3fd66fea7e85c475427a3bce4768b786ebf12930"
+            },
+            "400019": {
+              "name": "008232-400019.png",
+              "start": 1830546944,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008232.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2709569,
+              "sha256": "c90385d322aec139ebf8136bf4bf8f914ee89a90c2c03f23e3f9a69a8ea10093"
+            },
+            "400002": {
+              "name": "008232-400002.png",
+              "start": 6119348736,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008232.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3538182,
+              "sha256": "77398d997e653b4017dfaa257a914b44387493867f968e8694f113c28ea634a0"
+            }
+          },
+          "surface": {
+            "name": "008232.obj",
+            "start": 28419584,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008232.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1280015,
+            "sha256": "0dfff63335f4c79a2bf78b470032a7a55e69a84f96454ae7e41d5877b13fd343"
+          }
+        },
+        "008235": {
+          "photos": {
+            "400029": {
+              "name": "008235-400029.png",
+              "start": 6129618944,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008235.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3361649,
+              "sha256": "b1e7bb3a78b5dc98eb674a9d9d1e317d1cb05136ed86958729a3a62e64d1740c"
+            },
+            "400019": {
+              "name": "008235-400019.png",
+              "start": 1702998016,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008235.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2709966,
+              "sha256": "3d24b13563863d876a71d643b556c19e0283ac9bfdc8cc6b4719d72079590b8f"
+            },
+            "400002": {
+              "name": "008235-400002.png",
+              "start": 5952913920,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008235.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3540498,
+              "sha256": "cce99cc11041376e7d9335843ef90423501027786f398822647365aa4244e82d"
+            }
+          },
+          "surface": {
+            "name": "008235.obj",
+            "start": 23030784,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008235.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279968,
+            "sha256": "c12c73712869b2894a43ecc95a1943fd2a004bdee4f0843ceb90081e842459e4"
+          }
+        },
+        "008238": {
+          "photos": {
+            "400029": {
+              "name": "008238-400029.png",
+              "start": 6180110336,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008238.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3360628,
+              "sha256": "cfefa8759c712aa1cdd4781d58e409e2419470ec54e2265024edfd163dad8baa"
+            },
+            "400019": {
+              "name": "008238-400019.png",
+              "start": 1743722496,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008238.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2707283,
+              "sha256": "1912364dcb0b0ad7ba4673bf111497b2e3b4489977192cbb40d9ddf09637c05f"
+            },
+            "400002": {
+              "name": "008238-400002.png",
+              "start": 6006025728,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008238.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3539242,
+              "sha256": "3207a6f68485bda47999d1342f8b886d9650825cece61f4cc3c34de7e44d53f7"
+            }
+          },
+          "surface": {
+            "name": "008238.obj",
+            "start": 24311296,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008238.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279933,
+            "sha256": "598045d77d36e7e1bf9c52c000ef332127a3192e2d98046d20e6d5d2b715fc79"
+          }
+        },
+        "008241": {
+          "photos": {
+            "400029": {
+              "name": "008241-400029.png",
+              "start": 6146428928,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008241.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3358720,
+              "sha256": "dd5e5b96d6067df628b4932eba09fcbc4d64cdaa8c95226376f25ad52a692f08"
+            },
+            "400019": {
+              "name": "008241-400019.png",
+              "start": 1716551680,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008241.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2708453,
+              "sha256": "c075b7acf9b1ffd430206f6f8b91d4f2ef3e2a95addf63a701cad89eef51dc17"
+            },
+            "400002": {
+              "name": "008241-400002.png",
+              "start": 5970620416,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008241.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3539229,
+              "sha256": "1585a6e897e8fe95fffc81aa276800f4ee04e2ecb36371f194ae481bb1084168"
+            }
+          },
+          "surface": {
+            "name": "008241.obj",
+            "start": 58263040,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008241.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1280073,
+            "sha256": "534c56179d8ce78aad38870abc202dd09187e07f3cc8ccc99c23d70383f4e2f9"
+          }
+        },
+        "008244": {
+          "photos": {
+            "400029": {
+              "name": "008244-400029.png",
+              "start": 6257586688,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008244.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3356690,
+              "sha256": "eb930d090c438aee7674d690ed57cdb57e42954e1970c3a1be2df05d3ea01892"
+            },
+            "400019": {
+              "name": "008244-400019.png",
+              "start": 1806193152,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008244.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2708478,
+              "sha256": "6fa8e0203c4115122e9994c12f07fdc4896bc0d1b48d5fa8c51185344aea8717"
+            },
+            "400002": {
+              "name": "008244-400002.png",
+              "start": 6087480320,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008244.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3539922,
+              "sha256": "c48a75a431669d3f1fe8804a07e5cb701679827545fb3e57a14b31b7d22b5a39"
+            }
+          },
+          "surface": {
+            "name": "008244.obj",
+            "start": 18920448,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008244.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279984,
+            "sha256": "a61770f2f4a7e0f7bc5a2d12ed7c31f2f496575f740ea396645ebcbf5bfbe263"
+          }
+        },
+        "008247": {
+          "photos": {
+            "400029": {
+              "name": "008247-400029.png",
+              "start": 6166661632,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008247.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3356471,
+              "sha256": "0ee61cbf3ea363b5e840a025c8aea7abeed07355d187dd2af9b42e1da020e859"
+            },
+            "400019": {
+              "name": "008247-400019.png",
+              "start": 1732875776,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008247.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2708700,
+              "sha256": "ad681aa6116388bef4208dee90d9fda98c6566b5f09bff395e66807741e90cd6"
+            },
+            "400002": {
+              "name": "008247-400002.png",
+              "start": 5991859200,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008247.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3540762,
+              "sha256": "393e0c0de35d8e1b93e57902d4922b4d431121f3e5d217413ce15d24682fbac8"
+            }
+          },
+          "surface": {
+            "name": "008247.obj",
+            "start": 59544064,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008247.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279946,
+            "sha256": "711ed27ff46d89f6945016980866c0a56aa7151258201adaace9fb9af37e3459"
+          }
+        },
+        "008250": {
+          "photos": {
+            "400029": {
+              "name": "008250-400029.png",
+              "start": 6173373952,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008250.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3356927,
+              "sha256": "089d458b732659b775ddb9031c3de73302f51e61169c42e85b3a6bd59597c185"
+            },
+            "400019": {
+              "name": "008250-400019.png",
+              "start": 1738289152,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008250.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2706999,
+              "sha256": "a181dead717e18a8abb99b56cb5d97e2cde5c5ff026991ce93ea9ea7376e5651"
+            },
+            "400002": {
+              "name": "008250-400002.png",
+              "start": 5998942208,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008250.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3541049,
+              "sha256": "f3b60465f9fa99d56f541b5143248bb5710670b617f3a01a388eeeb4daa2781a"
+            }
+          },
+          "surface": {
+            "name": "008250.obj",
+            "start": 65949184,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008250.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279936,
+            "sha256": "57c23f7dfeb6a7835e1e4c9ffe8a2d3e73c0abcd744d9b1864a9a32a85b89b93"
+          }
+        },
+        "008253": {
+          "photos": {
+            "400029": {
+              "name": "008253-400029.png",
+              "start": 6260944384,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008253.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3356129,
+              "sha256": "ac3546bbbe7f4cd0cf3973b6a7e18186abf1d6b5d31a532c5a90e3c0dd972340"
+            },
+            "400019": {
+              "name": "008253-400019.png",
+              "start": 1808902144,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008253.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2708662,
+              "sha256": "165a2a95e815e367c0bfee6863b7d5c67a61a55b1ecd242548666b5c263c002c"
+            },
+            "400002": {
+              "name": "008253-400002.png",
+              "start": 6091020800,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008253.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3541960,
+              "sha256": "b4af8c870e45b770382b9e81fdfc11b740be16d8395ee727c86a55dcef196778"
+            }
+          },
+          "surface": {
+            "name": "008253.obj",
+            "start": 29878784,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008253.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1279916,
+            "sha256": "61bec280c76500e9981ca11fe1f92943856c2b58df6063be70ced46282f6500d"
+          }
+        },
+        "008256": {
+          "photos": {
+            "400029": {
+              "name": "008256-400029.png",
+              "start": 6136338432,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400029/008256.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3356148,
+              "sha256": "26fb7b03825e1a5b2cbf97223a8c09c7a290349051e046cf414d74d7778ae1b7"
+            },
+            "400019": {
+              "name": "008256-400019.png",
+              "start": 1708413952,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400019/008256.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2706090,
+              "sha256": "988a30873e520fe3d148762dff968537ed98ba3d5d3d177562374c2ca9f23e5c"
+            },
+            "400002": {
+              "name": "008256-400002.png",
+              "start": 5959997952,
+              "member": "m--20180426--0000--002643814--GHS/images/E023_Hide_Lips_Look_Up/400002/008256.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 3540320,
+              "sha256": "176b3994517584d0e3b55327a85fb087be22c1686f258beb8adcbe5443b72562"
+            }
+          },
+          "surface": {
+            "name": "008256.obj",
+            "start": 36371456,
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/008256.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1280003,
+            "sha256": "aa63199d9a97393f9b00e0f96d8292e0314b9c4796074588935defc9a17f58eb"
+          }
+        }
+      },
+      "krt": {
+        "member": "m--20180426--0000--002643814--GHS/KRT",
+        "start": 415744,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 8590,
+        "sha256": "f43d288ef8aa8779fa5bd3aced75ffdb47187642283b45c9adf1c0a53f61111c"
+      },
+      "list": {
+        "member": "m--20180426--0000--002643814--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 415203,
+        "sha256": "c4820f57a56cf77489176351ecaabcd97a5cbe6405dcee5477d25959fea75cac"
+      },
+      "neutral": {
+        "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E001_Neutral_Eyes_Open/000114.obj",
+        "start": 512,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1279751,
+        "sha256": "2382d42cb9e4a91e8e63bcb55d29ebbf3dc907b3cfbb8f6853bb1921efb56a64"
+      }
+    },
+    "gaze_b": {
+      "subject": "002914589",
+      "action": "E023_Hide_Lips_Look_Up",
+      "take": "m--20181017--0000--002914589--GHS",
+      "cameras": [
+        "400029",
+        "400019",
+        "400002"
+      ],
+      "released": 54,
+      "offset": 15,
+      "records": {
+        "050167": {
+          "photos": {
+            "400029": {
+              "name": "050167-400029.png",
+              "start": 4536023552,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050167.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2473242,
+              "sha256": "d0b01fbacd1516ec8263ccdeeac34cb9da56cd197de317d9dc564a37398069ef"
+            },
+            "400019": {
+              "name": "050167-400019.png",
+              "start": 1177548800,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050167.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2083804,
+              "sha256": "854bfdd43c470e3730eb9e86c62fe1dd0e8df7d22d795792b56ea82dbb3a9f43"
+            },
+            "400002": {
+              "name": "050167-400002.png",
+              "start": 4391565824,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050167.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2698177,
+              "sha256": "3671e1c17ca40cb2f0fb911db8bd8e5f9e1c8e9ece9183cf2a7d5b28b735cf84"
+            }
+          },
+          "surface": {
+            "name": "050167.obj",
+            "start": 8035840,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050167.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278695,
+            "sha256": "aeede78df230f084ad9772a5c3be02f4c88509325ed6bc1fb60e6c19dfd71829"
+          }
+        },
+        "050170": {
+          "photos": {
+            "400029": {
+              "name": "050170-400029.png",
+              "start": 4595253248,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050170.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2474679,
+              "sha256": "e2b5a7e5d5ef8f8e21a6b4e1534de03ad2a4e2ff7c86b36113ed11fcbd097a9c"
+            },
+            "400019": {
+              "name": "050170-400019.png",
+              "start": 1227501568,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050170.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2083304,
+              "sha256": "7303029bc34ba90a56d08286a3e089696c247b1cbe62e241a8eaa2ce7e066200"
+            },
+            "400002": {
+              "name": "050170-400002.png",
+              "start": 4456271872,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050170.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2699905,
+              "sha256": "58f9924d02000c9781c146945225bc89ad152fd2642a058a422a8898a753e7a9"
+            }
+          },
+          "surface": {
+            "name": "050170.obj",
+            "start": 6755328,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050170.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278778,
+            "sha256": "4e69d0c23c0d57e3aae7dc911de8b4d001641ec03af49814ab830c59820345fc"
+          }
+        },
+        "050173": {
+          "photos": {
+            "400029": {
+              "name": "050173-400029.png",
+              "start": 4615001600,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050173.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2472544,
+              "sha256": "566a0bd8b02ea9fd8c00b01c9fb12d7cca171854da8a40027f7d102d43cf5599"
+            },
+            "400019": {
+              "name": "050173-400019.png",
+              "start": 1244146176,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050173.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2082739,
+              "sha256": "e833a4170d21335f6b30f5b4e8c62a58a45a9e4268d549a8d1b94e3e5c040895"
+            },
+            "400002": {
+              "name": "050173-400002.png",
+              "start": 4477847040,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050173.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2699939,
+              "sha256": "9bb741f5d42394c8a803b2dc280e5413dd549f471ecba75c604cf57c054d9ab9"
+            }
+          },
+          "surface": {
+            "name": "050173.obj",
+            "start": 1281024,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050173.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278701,
+            "sha256": "26a72a8503e70ca9354bb7cbe698629a88d85df379a382c5025c78a125f04cd9"
+          }
+        },
+        "050176": {
+          "photos": {
+            "400029": {
+              "name": "050176-400029.png",
+              "start": 4612530688,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050176.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2470233,
+              "sha256": "d45dde6def5712b790b2b7913eac066a5922df5125dffb404a5b46889c24bb80"
+            },
+            "400019": {
+              "name": "050176-400019.png",
+              "start": 1242064896,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050176.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2080446,
+              "sha256": "9b4a9fead664e9a2b33c142ce5c314f48cec88373c128bd3f2405f2d2a793ba8"
+            },
+            "400002": {
+              "name": "050176-400002.png",
+              "start": 4475147264,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050176.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2698860,
+              "sha256": "545652ecb8344ede7e507c15faf6567a52bb27e74b196c3b0f0400dd83d199dc"
+            }
+          },
+          "surface": {
+            "name": "050176.obj",
+            "start": 15596032,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050176.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278738,
+            "sha256": "495eb0fe7107d885ab20ac6e12cff445d661d634c40a8e17f5c98a66de228359"
+          }
+        },
+        "050179": {
+          "photos": {
+            "400029": {
+              "name": "050179-400029.png",
+              "start": 4607596032,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050179.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2471342,
+              "sha256": "210a62e1b169a8dfa85c6f3603922d7a5d6a39e62253bbd70c8c2e5a571db34f"
+            },
+            "400019": {
+              "name": "050179-400019.png",
+              "start": 1237906432,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050179.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2080951,
+              "sha256": "0d9b9523eb6b6c9b6b76b924742254db892552de1ce33e8ee8a960ab669da215"
+            },
+            "400002": {
+              "name": "050179-400002.png",
+              "start": 4469752832,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050179.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2698841,
+              "sha256": "16a4084be3c584c8069d6cf4a4245b16933bbb3b1c8ac6920e54a1de83af49af"
+            }
+          },
+          "surface": {
+            "name": "050179.obj",
+            "start": 27649024,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050179.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278663,
+            "sha256": "ea228ec1cda3caa4f8fe5fdb8932ef9bd588733155e17abfc3fedead32add3b3"
+          }
+        },
+        "050182": {
+          "photos": {
+            "400029": {
+              "name": "050182-400029.png",
+              "start": 4565617664,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050182.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2468423,
+              "sha256": "cbc54816e6e99448f8ec4f5c3e48b262a0983b181c19a05dba9b2e96d62927a8"
+            },
+            "400019": {
+              "name": "050182-400019.png",
+              "start": 1202514432,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050182.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2079084,
+              "sha256": "8633fbdd9d602fbadc9de32314756e2024f93483f35ef528db70b98fd115ab8a"
+            },
+            "400002": {
+              "name": "050182-400002.png",
+              "start": 4423905280,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050182.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2695281,
+              "sha256": "275e8596b29e476cd10c2da022cb3d8950765518993a91366cb9e9f877cdab3c"
+            }
+          },
+          "surface": {
+            "name": "050182.obj",
+            "start": 39528960,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050182.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278775,
+            "sha256": "fbc52262ae9f108f17317cac83066038c5935db8b4a669fa0b41db4bbdfef4b1"
+          }
+        },
+        "050185": {
+          "photos": {
+            "400029": {
+              "name": "050185-400029.png",
+              "start": 4538497536,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050185.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2467495,
+              "sha256": "7d188cb6c91f8b58ac9b10648bac51845fe41b306a67954076e9380ddbbda554"
+            },
+            "400019": {
+              "name": "050185-400019.png",
+              "start": 1179633152,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050185.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2079721,
+              "sha256": "8456934a9a25a757a896e78f8c3f4b5f204c0fad5e65b2821248d57011129692"
+            },
+            "400002": {
+              "name": "050185-400002.png",
+              "start": 4394264576,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050185.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2693942,
+              "sha256": "3b1e1dd6dcb94690f99a5612e18415ad670f006ff1508cf64805c137df55d12b"
+            }
+          },
+          "surface": {
+            "name": "050185.obj",
+            "start": 36969984,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050185.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278683,
+            "sha256": "8a8a67155755139e8cc89576d09e93db8425b0c3c9ade0a9c0a5c7ae62f65458"
+          }
+        },
+        "050188": {
+          "photos": {
+            "400029": {
+              "name": "050188-400029.png",
+              "start": 4647092224,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050188.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2465885,
+              "sha256": "a5143011717e0b0b0052379177f8f43829c9397b8b93eb624a61bc7a1d76f2d8"
+            },
+            "400019": {
+              "name": "050188-400019.png",
+              "start": 1271203328,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050188.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2077403,
+              "sha256": "ba7f9e0abe973081ad320a0e09c879e2d35cbce5e872ce00bb671d807e400291"
+            },
+            "400002": {
+              "name": "050188-400002.png",
+              "start": 4512907776,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050188.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2693821,
+              "sha256": "02acfa602fbb11859575403dafab53f57e3c60b91480af4ef94d4884278defa1"
+            }
+          },
+          "surface": {
+            "name": "050188.obj",
+            "start": 67175424,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050188.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278689,
+            "sha256": "46c23465d959e667612c1476a2362194e6d9e0f3a5e534e36d59981e910beb05"
+          }
+        },
+        "050191": {
+          "photos": {
+            "400029": {
+              "name": "050191-400029.png",
+              "start": 4545892864,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050191.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2464627,
+              "sha256": "4091966fe806f71752fa472adc2d76cc8ed957a62cf53ebca250065c6563e703"
+            },
+            "400019": {
+              "name": "050191-400019.png",
+              "start": 1185874432,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050191.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2077016,
+              "sha256": "37a2b4fcb02162cfdc5ace56f44975be38bbb7b3b7f0c468576b5427014cba19"
+            },
+            "400002": {
+              "name": "050191-400002.png",
+              "start": 4402345984,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050191.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2691828,
+              "sha256": "07b2f687ca6e95336d536da5dcff0b5957e031edfc4d3b307ebec7ba591cd423"
+            }
+          },
+          "surface": {
+            "name": "050191.obj",
+            "start": 12231680,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050191.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278675,
+            "sha256": "8884d9a4c6bd9d2231420ba0d9bf40e12076d68e0a47b959945105ce75cda971"
+          }
+        },
+        "050194": {
+          "photos": {
+            "400029": {
+              "name": "050194-400029.png",
+              "start": 4597728768,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050194.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2462384,
+              "sha256": "f6de8102b1645b9590b6411e49fbc33385956e1ff442f8a6c9aa3a1b5ca3f48c"
+            },
+            "400019": {
+              "name": "050194-400019.png",
+              "start": 1229585408,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050194.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2075114,
+              "sha256": "56c98f4df6395f5ed704e5bf96802a1a281beee005ce798fe21553e108590703"
+            },
+            "400002": {
+              "name": "050194-400002.png",
+              "start": 4458972672,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050194.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2693079,
+              "sha256": "5c53c830f502ca4443388b99442c727fc766942bf14f7b0c04e287cd83abe005"
+            }
+          },
+          "surface": {
+            "name": "050194.obj",
+            "start": 53394944,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050194.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278692,
+            "sha256": "aaf31ea03316b7b1b873df9d8584d6527bed7e3fdb196c1c3c752278c2e6398f"
+          }
+        },
+        "050197": {
+          "photos": {
+            "400029": {
+              "name": "050197-400029.png",
+              "start": 4558217216,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050197.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2464802,
+              "sha256": "edc919fbcf2c8085c70d8f24820474268f5ce26886e428a7a6486d0919c10a1d"
+            },
+            "400019": {
+              "name": "050197-400019.png",
+              "start": 1196273152,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050197.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2075426,
+              "sha256": "b934147f18fc716930da87791719e5e6d1be838aefa429818a2cd4047e53d749"
+            },
+            "400002": {
+              "name": "050197-400002.png",
+              "start": 4415817216,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050197.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2692567,
+              "sha256": "1119798e4b16ff0678654c539dbdb5d6f0970d26789a39212004086a0ab7bd27"
+            }
+          },
+          "surface": {
+            "name": "050197.obj",
+            "start": 35598848,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050197.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278656,
+            "sha256": "5a5d44ad26b07d6bdffd0f2563cb2987ee4c6e6a0700f1f94ead76438bf4ffcc"
+          }
+        },
+        "050200": {
+          "photos": {
+            "400029": {
+              "name": "050200-400029.png",
+              "start": 4619939328,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050200.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2463875,
+              "sha256": "9265c7febfdf5f8913897ee6fcd1f006dfe848601ce4ec34544489ae39dd42e4"
+            },
+            "400019": {
+              "name": "050200-400019.png",
+              "start": 1248307712,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050200.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2076985,
+              "sha256": "b36d612c0b1130764f6865835f7f7f3b33bf1fe0151c1df1f579f99b996c20c7"
+            },
+            "400002": {
+              "name": "050200-400002.png",
+              "start": 4483241984,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050200.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2692570,
+              "sha256": "255a620b4f737d1a0cd615a207bb201cf33fed7a446582e77ff9a630c29ee856"
+            }
+          },
+          "surface": {
+            "name": "050200.obj",
+            "start": 54674432,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050200.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278655,
+            "sha256": "0eb953f743f18d72a2ef8051a165cc09c9e4e8d7a58cecc34255abc1f4a12e74"
+          }
+        },
+        "050203": {
+          "photos": {
+            "400029": {
+              "name": "050203-400029.png",
+              "start": 4652023808,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050203.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2464126,
+              "sha256": "9e4af0da1a95693b92e016e950bc09a7bfc81ea1e4f1f78bdfaa6d3cd0f703e0"
+            },
+            "400019": {
+              "name": "050203-400019.png",
+              "start": 1275362304,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050203.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2077653,
+              "sha256": "df7a71a6f3d25a9b8984aab17864b7b947be54f207476aa900f83783e3a526ce"
+            },
+            "400002": {
+              "name": "050203-400002.png",
+              "start": 4518296064,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050203.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2691438,
+              "sha256": "20fdf872acb4e7b71c119850fa1029959d9f1a19a9e4d2e662585d70a2d5c462"
+            }
+          },
+          "surface": {
+            "name": "050203.obj",
+            "start": 46639104,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050203.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278685,
+            "sha256": "3604eb38eaea7860a0fbf834d325425b73a0b9315eb8c25eef04d29d3ab3becd"
+          }
+        },
+        "050206": {
+          "photos": {
+            "400029": {
+              "name": "050206-400029.png",
+              "start": 4622404096,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050206.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2463872,
+              "sha256": "ee98987c3ef4f5044000511992f5abf9ebbacb536588038bedf58a12ead7fe22"
+            },
+            "400019": {
+              "name": "050206-400019.png",
+              "start": 1250385408,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050206.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2078610,
+              "sha256": "52cfb3aef166289295c1096e3dd203fac4d25ddca0aab208498331baf2840d7f"
+            },
+            "400002": {
+              "name": "050206-400002.png",
+              "start": 4485935104,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050206.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2692809,
+              "sha256": "7b000725d3ccab356bb8ef6548c2a45179993ea01fe813ce5be132465989bbab"
+            }
+          },
+          "surface": {
+            "name": "050206.obj",
+            "start": 38249472,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050206.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278752,
+            "sha256": "75b5cb155bc8ee99710b69f35b244c37dd1cb095975b19e79644f3c378f70cdc"
+          }
+        },
+        "050209": {
+          "photos": {
+            "400029": {
+              "name": "050209-400029.png",
+              "start": 4550823424,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050209.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2464496,
+              "sha256": "2a8b3b660958d9396403fcb107068408e7e570e2563bfb297341341dc247bb08"
+            },
+            "400019": {
+              "name": "050209-400019.png",
+              "start": 1190033920,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050209.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2077841,
+              "sha256": "f1ce70e80a97f5519277ce8e1810dd29b2c31d9b5cd845b8f9267b28162f1d9e"
+            },
+            "400002": {
+              "name": "050209-400002.png",
+              "start": 4407733248,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050209.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2694292,
+              "sha256": "b626e5bca76c901f538723c09cb030e137c5aa920d5eb6eb1a520fad8a50f04a"
+            }
+          },
+          "surface": {
+            "name": "050209.obj",
+            "start": 71103488,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050209.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278826,
+            "sha256": "262f1de7c54412acfe1776cbd77b89222b35fc69a517c5137a18c3facb409259"
+          }
+        },
+        "050212": {
+          "photos": {
+            "400029": {
+              "name": "050212-400029.png",
+              "start": 4617475072,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400029/050212.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2463665,
+              "sha256": "5a7379ff7972bd03904fa6e8d7d167464acf416d378d3869f0953df79897a093"
+            },
+            "400019": {
+              "name": "050212-400019.png",
+              "start": 1246229504,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400019/050212.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2077694,
+              "sha256": "480e0e1b0f8f93ee1f233a89d72e119fe83fe00d2406f3896446c1ea7e2a8a7b"
+            },
+            "400002": {
+              "name": "050212-400002.png",
+              "start": 4480547840,
+              "member": "m--20181017--0000--002914589--GHS/images/E023_Hide_Lips_Look_Up/400002/050212.png",
+              "archive": "images--E023_Hide_Lips_Look_Up.tar",
+              "bytes": 2693144,
+              "sha256": "eca1cee892a76b60437f865760be4248f0d8c0b7b747abcd351aab69db641a9a"
+            }
+          },
+          "surface": {
+            "name": "050212.obj",
+            "start": 2651136,
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E023_Hide_Lips_Look_Up/050212.obj",
+            "archive": "tracked_mesh--E023_Hide_Lips_Look_Up.tar",
+            "bytes": 1278686,
+            "sha256": "6b6eef6f289692dcd6076bdddc38a1f576dd3d25bbce18abbb5b66b3f57d73ba"
+          }
+        }
+      },
+      "krt": {
+        "member": "m--20181017--0000--002914589--GHS/KRT",
+        "start": 415232,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 7300,
+        "sha256": "e5d82c4a2081a3fa7075d706da6a58d62efe7699b7d6010fba57f907f676c95e"
+      },
+      "list": {
+        "member": "m--20181017--0000--002914589--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 414242,
+        "sha256": "08bb601188b2a357daeff824c0d350e929f76228747e7c01ae42a30d2c006f4e"
+      },
+      "neutral": {
+        "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E001_Neutral_Eyes_Open/043633.obj",
+        "start": 89088,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1278249,
+        "sha256": "b5eb0859afb74a9176b4ab9b898e655685f2fbdb9318b63d4dc1f54ecd9bc9f1"
+      }
+    },
+    "smile_c": {
+      "subject": "6674443",
+      "action": "E010_Smile_Stretched",
+      "take": "m--20180226--0000--6674443--GHS",
+      "cameras": [
+        "400029",
+        "400019",
+        "400002"
+      ],
+      "released": 46,
+      "offset": 5,
+      "records": {
+        "004213": {
+          "photos": {
+            "400029": {
+              "name": "004213-400029.png",
+              "start": 5101752832,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004213.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3231875,
+              "sha256": "83bf85cb454605216ee98de013edc8d1ce4d116cbd4ec0c73432c04ecb112dae"
+            },
+            "400019": {
+              "name": "004213-400019.png",
+              "start": 1339282944,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004213.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2432702,
+              "sha256": "6052cb5f4fdf6474ad38fb26c0db131909f46c402ef6f06cc2a66007b0083376"
+            },
+            "400002": {
+              "name": "004213-400002.png",
+              "start": 4941234176,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004213.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3503688,
+              "sha256": "dc2e0d3d77c38091b84a6f9a73e78966eaba7c3b57e9100fe1fa6c34ad86b1f4"
+            }
+          },
+          "surface": {
+            "name": "004213.obj",
+            "start": 10403840,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004213.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370497,
+            "sha256": "e2b1db73690596df1350f998ccc4b3d0115cbe8ff462721bdc547d272a73236d"
+          }
+        },
+        "004216": {
+          "photos": {
+            "400029": {
+              "name": "004216-400029.png",
+              "start": 5124389376,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004216.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3232084,
+              "sha256": "33a98c717c5c255c5b4d04497b0b710742e49fe30ebfd11ad9c389e1d488b15e"
+            },
+            "400019": {
+              "name": "004216-400019.png",
+              "start": 1356321280,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004216.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2432565,
+              "sha256": "58d299060c0926706a06cf7fe06690fcc2f9d6a8651fadf2c39672c21ebce9bd"
+            },
+            "400002": {
+              "name": "004216-400002.png",
+              "start": 4965754880,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004216.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3502205,
+              "sha256": "30ef227f94b3a1ec3f19cc13d1bde833d55b07e2a8ecbbf4f66b1e54d4dccd7a"
+            }
+          },
+          "surface": {
+            "name": "004216.obj",
+            "start": 57234432,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004216.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370438,
+            "sha256": "977812463c2a2e76db935f5eb3bfc6405625108b75fb55876ff6cd36771692ca"
+          }
+        },
+        "004219": {
+          "photos": {
+            "400029": {
+              "name": "004219-400029.png",
+              "start": 5240716288,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004219.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3228630,
+              "sha256": "89aaef76ee902a5862f7196e2c82f17624348cd290c14b5758dc24c9449c12a7"
+            },
+            "400019": {
+              "name": "004219-400019.png",
+              "start": 1443860480,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004219.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2430108,
+              "sha256": "e5bfcd07a82a3f80288e32e377e2c8a370ab0498da58362aeb39731fddff20be"
+            },
+            "400002": {
+              "name": "004219-400002.png",
+              "start": 5091793408,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004219.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3499382,
+              "sha256": "00c763afb780e3cdb36fdeb3dccfcd3dd5aea51b041a7d0acce6bb961d6a22b1"
+            }
+          },
+          "surface": {
+            "name": "004219.obj",
+            "start": 12040704,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004219.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370549,
+            "sha256": "8e95b48a1f908eb1848533e8374ff2d209084927b17bf9f4d7a8480d7a5fb939"
+          }
+        },
+        "004222": {
+          "photos": {
+            "400029": {
+              "name": "004222-400029.png",
+              "start": 5108218368,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004222.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3227925,
+              "sha256": "d88957bfd7f7991550ec35e2e07d272eb40bf5d1617e29fb4728278149365d6e"
+            },
+            "400019": {
+              "name": "004222-400019.png",
+              "start": 1344150528,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004222.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2430641,
+              "sha256": "10c694e4a825b471c03aac732eac387c2c4a630fa7caf656137e25782e601101"
+            },
+            "400002": {
+              "name": "004222-400002.png",
+              "start": 4948243456,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004222.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3499752,
+              "sha256": "e143c20b802d3e2c700e99b0b664145c14597ed715e2914abd03220adf0902ca"
+            }
+          },
+          "surface": {
+            "name": "004222.obj",
+            "start": 64364032,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004222.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370426,
+            "sha256": "70742acec7b0cde48a5c9ca5da1d25561d3563664439a103600e676b0bd739bc"
+          }
+        },
+        "004225": {
+          "photos": {
+            "400029": {
+              "name": "004225-400029.png",
+              "start": 5130851840,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004225.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3229624,
+              "sha256": "8fbaf8540cc697705df4846d4b0e1cba0f9c7fbaf0a5b7c7e8f018a521a1b673"
+            },
+            "400019": {
+              "name": "004225-400019.png",
+              "start": 1361187840,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004225.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2430811,
+              "sha256": "083463061c87fa9f2e78e565c54f736ca3c856b6ef05727e07010e129d529cdd"
+            },
+            "400002": {
+              "name": "004225-400002.png",
+              "start": 4972759040,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004225.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3502003,
+              "sha256": "f486afafbf163b4a70faf7989a4169d13fdf0c89d7f787c3a4b912e0693bac5b"
+            }
+          },
+          "surface": {
+            "name": "004225.obj",
+            "start": 42618880,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004225.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370426,
+            "sha256": "03bb66eaaa12d58de5bd13907e16a0610d4ed511f498d9b13f53c7413b8f68d0"
+          }
+        },
+        "004228": {
+          "photos": {
+            "400029": {
+              "name": "004228-400029.png",
+              "start": 5117922816,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004228.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3228160,
+              "sha256": "952352d9fe7251eb8a4a055f39a0b4857966ac8219ff896a6d58e4fb56c90a14"
+            },
+            "400019": {
+              "name": "004228-400019.png",
+              "start": 1351453696,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004228.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2430178,
+              "sha256": "9b58cf5d48bad87a2d009ce9660a880a71bf8c9a31fab383479a78be72c9798c"
+            },
+            "400002": {
+              "name": "004228-400002.png",
+              "start": 4958752256,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004228.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3500605,
+              "sha256": "a378be06dbf4b44fc663cab83ac89a5ca47e3d366454c6902d1acf18a85f3f5a"
+            }
+          },
+          "surface": {
+            "name": "004228.obj",
+            "start": 1731072,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004228.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370352,
+            "sha256": "019340802b9ad30cbbd1efffe93112db63c1a6c389a89279c73102b6e1f6697d"
+          }
+        },
+        "004231": {
+          "photos": {
+            "400029": {
+              "name": "004231-400029.png",
+              "start": 5098524672,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004231.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3227148,
+              "sha256": "ac3c30df09213ae87144bf5b962c2498b2bace4c53e3abe8ab2e04295352bdb3"
+            },
+            "400019": {
+              "name": "004231-400019.png",
+              "start": 1336852480,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004231.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2429886,
+              "sha256": "21bd55ca2cc2d63deabb2bd02698ff2e39507ba458c9297bedb08723a4887133"
+            },
+            "400002": {
+              "name": "004231-400002.png",
+              "start": 4937732096,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004231.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3501422,
+              "sha256": "63013880ddcf99d8cd588680c6cc9831b81b49e96a48db96b8dd527d730dc044"
+            }
+          },
+          "surface": {
+            "name": "004231.obj",
+            "start": 29472256,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004231.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370654,
+            "sha256": "088597bc98b1c4ebf9ffe4017158d52218a2138b397ef2f6f327ce73b8173709"
+          }
+        },
+        "004234": {
+          "photos": {
+            "400029": {
+              "name": "004234-400029.png",
+              "start": 5156722688,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004234.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3228148,
+              "sha256": "8562a81cd860942a0a03e140ea3c66bbcea9e27b21d980a9de84cf03c3fea1d4"
+            },
+            "400019": {
+              "name": "004234-400019.png",
+              "start": 1380648960,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004234.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2429276,
+              "sha256": "5a74b876dd156cb64d9ddc4e954198ffbabec8e86fc4a7425b578889ad097bb3"
+            },
+            "400002": {
+              "name": "004234-400002.png",
+              "start": 5000768000,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004234.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3500506,
+              "sha256": "58d63f414bd782e0781605574ead857f436bca3eee9fb397fc1fddc11986928e"
+            }
+          },
+          "surface": {
+            "name": "004234.obj",
+            "start": 54489088,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004234.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370492,
+            "sha256": "24cb73955e7f39fbc829489dfe51c5318413a529b16d54db99cd7768d11f7a28"
+          }
+        },
+        "004237": {
+          "photos": {
+            "400029": {
+              "name": "004237-400029.png",
+              "start": 5208386048,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004237.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3227204,
+              "sha256": "2d071625bb5ca730fcd085c7cbf1686c07b6aa7747886a1f200695e6565ec239"
+            },
+            "400019": {
+              "name": "004237-400019.png",
+              "start": 1419534848,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004237.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2429194,
+              "sha256": "c25c36b7be1717407bcb510541d8f8214730b7ea6052c25b425e4e986d65e76b"
+            },
+            "400002": {
+              "name": "004237-400002.png",
+              "start": 5056779776,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004237.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3500747,
+              "sha256": "ad128ce8aa05de85d25db61fecc5deaa3bd58118bfe99fc332096b76cd1f1f50"
+            }
+          },
+          "surface": {
+            "name": "004237.obj",
+            "start": 65824768,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004237.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370410,
+            "sha256": "65d5a89087acfb9ec565fc77d707ef564754561e6c0270c892604a9069adfd3d"
+          }
+        },
+        "004240": {
+          "photos": {
+            "400029": {
+              "name": "004240-400029.png",
+              "start": 5134082048,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004240.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3224112,
+              "sha256": "7c0731d68b4b7c1c2617220655cfcce99c9411d24c239315eb7a85c19e40c943"
+            },
+            "400019": {
+              "name": "004240-400019.png",
+              "start": 1363619328,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004240.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2428300,
+              "sha256": "0d9d9d1b0b41c21b5bb007b0c8be92e5728a098b1b4cfdd111bdcf44a57724b2"
+            },
+            "400002": {
+              "name": "004240-400002.png",
+              "start": 4976261632,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004240.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3499087,
+              "sha256": "724a9c42a5391edf7e05dda97dabe43936c7b5c9ce69b0040a6c47929f8883e3"
+            }
+          },
+          "surface": {
+            "name": "004240.obj",
+            "start": 24737792,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004240.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370465,
+            "sha256": "ee3fd6248a9df5c0e616f88a599cb10180526ff205a7c6c20784c027cd3b50b0"
+          }
+        },
+        "004243": {
+          "photos": {
+            "400029": {
+              "name": "004243-400029.png",
+              "start": 5179321856,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004243.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3227631,
+              "sha256": "208039c75a4ed332185262afdbaedfd2a5a1952134255346233959e44c652248"
+            },
+            "400019": {
+              "name": "004243-400019.png",
+              "start": 1397659648,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004243.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2430451,
+              "sha256": "6a666ed73911081d490df87aaaaca4ebd292ebd2877171ebfcff47c3bf1a3b8c"
+            },
+            "400002": {
+              "name": "004243-400002.png",
+              "start": 5025271296,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004243.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3501002,
+              "sha256": "8d6acadb433044630d9928d50f32a5a5c0f0a998f98aef31363c420ec1d3c9ee"
+            }
+          },
+          "surface": {
+            "name": "004243.obj",
+            "start": 14783488,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004243.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370815,
+            "sha256": "aec483a6d9a27d01293da56533203369bedbc907d7bc4f75e5d96db291201eca"
+          }
+        },
+        "004246": {
+          "photos": {
+            "400029": {
+              "name": "004246-400029.png",
+              "start": 5182550016,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004246.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3227622,
+              "sha256": "19e5ec97cca466a425a47d574163c679db5720592fd5e7a9fdb4d2bb1b5dfc28"
+            },
+            "400019": {
+              "name": "004246-400019.png",
+              "start": 1400090624,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004246.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2430942,
+              "sha256": "4fdf85279a6398ef9482d0b8a328024a14ee720592f1b3e1189556cb43d04d5b"
+            },
+            "400002": {
+              "name": "004246-400002.png",
+              "start": 5028772864,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004246.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3501561,
+              "sha256": "2d9f7ee79016b94069c2b505385a2275a88df89b0882d799ca24b6a801676fa1"
+            }
+          },
+          "surface": {
+            "name": "004246.obj",
+            "start": 45719552,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004246.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370345,
+            "sha256": "2bb20ebc5c3a351bcea2b74cf2bf5f3c95427af2adb498595256738ec616dfae"
+          }
+        },
+        "004249": {
+          "photos": {
+            "400029": {
+              "name": "004249-400029.png",
+              "start": 5192221184,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004249.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3228607,
+              "sha256": "e2c91e617af140fcdbbeff123fa478228ddff962cf8f434e11c8765c682c9aa2"
+            },
+            "400019": {
+              "name": "004249-400019.png",
+              "start": 1407370240,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004249.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2431424,
+              "sha256": "57778442262617ec4482f031203c7b9e22d1ddf0e8688c712282369c4b4f1d17"
+            },
+            "400002": {
+              "name": "004249-400002.png",
+              "start": 5039269376,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004249.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3501263,
+              "sha256": "c3487f77e304eba4e329c16bdad94339ff8776a4a8d19e9491b48925899dae04"
+            }
+          },
+          "surface": {
+            "name": "004249.obj",
+            "start": 55862272,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004249.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370215,
+            "sha256": "d69a7538b1909a53b1d0c31784e3fc452008d91289931716d05bcbcb425b9d3e"
+          }
+        },
+        "004252": {
+          "photos": {
+            "400029": {
+              "name": "004252-400029.png",
+              "start": 5198681600,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004252.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3228926,
+              "sha256": "1e3c19944c3781913a08bc2ab19eac24780b287627286b3f82da2a80613b94c1"
+            },
+            "400019": {
+              "name": "004252-400019.png",
+              "start": 1412229632,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004252.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2432079,
+              "sha256": "99273a49d32ffcff271af5dde2f76f2faf2500419aae105f2daf3975c984685e"
+            },
+            "400002": {
+              "name": "004252-400002.png",
+              "start": 5046269952,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004252.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3501073,
+              "sha256": "8fac52afe429b1fa022df27a4a4fa8fb0769b2c443677d20f55b979bc5715d92"
+            }
+          },
+          "surface": {
+            "name": "004252.obj",
+            "start": 178688,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004252.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370462,
+            "sha256": "8706d4128d13d5654f048c0b275d5b262024a01a405300ddb34402d3dcb1fdf2"
+          }
+        },
+        "004255": {
+          "photos": {
+            "400029": {
+              "name": "004255-400029.png",
+              "start": 5127622144,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004255.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3229095,
+              "sha256": "e7d3e74d50bae4c4ca80ea6eefc4a0092b43fc8ecd2bc55c15146ea167f80fff"
+            },
+            "400019": {
+              "name": "004255-400019.png",
+              "start": 1358754816,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004255.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2432251,
+              "sha256": "486941f7615a4fa983cb7b8e9fe3efe61dcd9db594261c9413941ab17db2545f"
+            },
+            "400002": {
+              "name": "004255-400002.png",
+              "start": 4969257984,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004255.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3500538,
+              "sha256": "dc3fd0dbbdcc64b22de5daa9325303c9414998225f1cbeadfa45a2e315591b7e"
+            }
+          },
+          "surface": {
+            "name": "004255.obj",
+            "start": 26729984,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004255.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370396,
+            "sha256": "0bf603925ee721ad0ad5f58d58adbcaaa81d41d4e499ba9ecd14d4b3d94f91e3"
+          }
+        },
+        "004258": {
+          "photos": {
+            "400029": {
+              "name": "004258-400029.png",
+              "start": 5237486080,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400029/004258.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3229237,
+              "sha256": "a02a754bb9d66b1f0503bad1cf2ce17f01f48bf7cdee132a643a3d8d51a236b4"
+            },
+            "400019": {
+              "name": "004258-400019.png",
+              "start": 1441427968,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400019/004258.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 2431872,
+              "sha256": "0c8adf2695b36a2789b23d85f9502532785f32e1afba1fe96a67de55a6f9239e"
+            },
+            "400002": {
+              "name": "004258-400002.png",
+              "start": 5088293376,
+              "member": "m--20180226--0000--6674443--GHS/images/E010_Smile_Stretched/400002/004258.png",
+              "archive": "images--E010_Smile_Stretched.tar",
+              "bytes": 3499502,
+              "sha256": "efba923cf28705de7d2849f6130a9b4e5a9bd3c8647e2766ea0eaf2b93e691fb"
+            }
+          },
+          "surface": {
+            "name": "004258.obj",
+            "start": 60162048,
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E010_Smile_Stretched/004258.obj",
+            "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+            "bytes": 1370380,
+            "sha256": "c8ee700cbd13db96b6f9a816316c29c868f8634301e7822e2c6871728516b6c8"
+          }
+        }
+      },
+      "krt": {
+        "member": "m--20180226--0000--6674443--GHS/KRT",
+        "start": 510976,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 8378,
+        "sha256": "3b271d09f761ea0e565ca8a127c84a5811106e1d4c4ca5c77338a2233d220304"
+      },
+      "list": {
+        "member": "m--20180226--0000--6674443--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 510181,
+        "sha256": "a1caed810c9196a61a5087a455b3948a1c82f17b939c15dc1f8d9a7dee35d3db"
+      },
+      "neutral": {
+        "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E001_Neutral_Eyes_Open/000283.obj",
+        "start": 512,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1370297,
+        "sha256": "b854813611d25ad576f9ec913a91400eb23d5ee3ce0e3ef9733a6156c13b4a96"
+      }
+    }
+  }
+}

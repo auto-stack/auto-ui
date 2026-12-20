@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AGE V15.6 · 同人中性脸 · 形变迁移</title>
+<style>
+:root{--ink:#182e31;--dim:#4e6564;--line:#cfd8cf;--paper:#f6f5f0;--mint:#dfece5;--green:#056855;--rust:#a7471c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.52 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1780px;margin:auto;padding:16px clamp(12px,3vw,55px) 36px}
+header,nav,.row,.controls,.scope,.group,figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+header,.row,figcaption,.controls{justify-content:space-between}
+header{padding-bottom:11px;border-bottom:1px solid var(--line);font-size:13px}
+header b{letter-spacing:.14em}header span{font-weight:500;color:var(--green)}
+a{color:var(--green);text-underline-offset:4px}nav{gap:16px}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(23px,2vw,32px)}h2{font-size:18px;margin:0 0 9px}
+.row{margin:16px 0 13px}
+.controls{background:#e6ebe4;padding:6px 10px;border-radius:6px;margin-bottom:10px;font-size:14px}
+button{font:inherit;font-size:14px;color:inherit;background:none;border:1px solid transparent;border-radius:5px;cursor:pointer;padding:5px 10px}
+button:hover{background:white}button[aria-pressed=true]{color:white;background:var(--ink)}
+button:focus-visible,a:focus-visible{outline:3px solid #c7764a;outline-offset:2px}
+#views button{border-color:var(--line);font-size:13px}#views button[aria-pressed=true]{border-color:var(--green);background:var(--green)}
+#frames{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+figure{overflow:hidden;background:var(--ink);border-radius:7px}
+figcaption{padding:8px 12px;color:white;font-weight:600}small{font-size:12px;font-weight:400;color:#d6ede5}
+figure:last-child{background:var(--green)}
+.clip{position:relative;overflow:hidden;width:100%;aspect-ratio:6/7;cursor:zoom-in}
+.clip div{position:absolute;inset:0}
+.clip img{position:absolute;max-width:none;pointer-events:none;user-select:none}
+.zoom .clip div{transform:scale(2.5);transform-origin:var(--x,50%) var(--y,50%)}.zoom .clip{cursor:crosshair}
+#caption,footer,.note{color:var(--dim);font-size:13px}
+#caption{margin:10px 0 16px;border-bottom:1px solid var(--line);padding-bottom:11px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:clamp(20px,4vw,70px)}
+article{min-width:0}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:14px}th,td{padding:6px 8px;border-bottom:1px solid var(--line)}
+th{font-size:13px;font-weight:500;background:#e8ece6}
+th:first-child,td:first-child{text-align:left}
+td.improved{color:var(--green)}td.declined{color:var(--rust)}
+tbody tr:last-child{background:var(--mint);font-weight:600}
+.note{margin-top:9px}footer{border-top:1px solid var(--line);margin-top:18px;padding-top:14px}
+@media(max-width:990px){#frames{grid-template-columns:1fr 1fr}.columns{grid-template-columns:1fr}}
+@media(max-width:590px){main{padding-top:10px}.row{gap:11px}button,#views button{font-size:12px;padding:5px 6px}.row,.controls{margin-bottom:8px}
+.controls{padding:5px}.group,.scope{gap:2px}#frames{gap:6px}figcaption{font-size:13px;padding:6px 8px}small{display:none}
+td,th{font-size:12px;padding:5px 3px}.columns{gap:16px}h2{font-size:16px}}
+</style>
+<main>
+<header><b>AGE HUMAN　<span>FACE / 15.6</span></b><nav><a href="../../face-v15-lab/index.html">V15.1 复评</a><a href="report.json">完整记录</a></nav></header>
+<div class="row"><h1>同人中性脸 · 形变迁移</h1><div id="views" class="group" aria-label="选择人物和机位"></div></div>
+<div class="controls">
+<div id="scope" class="group" aria-label="统计范围"></div>
+<div id="mode" class="group" aria-label="区域指标"></div>
+<button type="button" id="zoom" aria-pressed="false">联动放大 2.5×</button>
+</div>
+<div id="frames"></div>
+<p id="caption"></p>
+<div class="columns">
+<article><h2 id="regionTitle"></h2>
+<table><thead><tr><th>区域</th><th>V15.2</th><th>旧拟合</th><th>XYZ</th><th>较旧拟合</th></tr></thead><tbody id="regions"></tbody></table>
+<p id="legend" class="note"></p></article>
+<article><h2 id="pointTitle"></h2>
+<table><thead><tr><th>指标</th><th>V15.2</th><th>旧拟合</th><th>XYZ</th><th>较旧拟合</th></tr></thead><tbody id="scores"></tbody></table>
+<p class="note" id="coverage"></p>
+<p class="note">前两项为 8 位灰度级。14 点和虹膜误差为图像检测距离占原照脸宽的百分比。最右列为新增 XYZ 校正相对旧拟合的变化，橙色表示误差扩大或相关降低。</p>
+</article>
+</div>
+<section style="padding-top:14px"><h2 id="geometry"></h2>
+<table><thead><tr><th>区域</th><th>V15.1/2</th><th>旧拟合</th><th>XYZ</th><th>较旧拟合</th></tr></thead><tbody id="depth"></tbody></table>
+<p class="note">五个独立拟合结果合并统计。沿用历史登记与训练相机标记点，按空间块隐藏深度。两个样本均参与过系统开发。没有动态动作的同人真值。</p></section>
+<footer>
+<p>所有无发模型由同一版 AGE 以相同机位和棚灯渲染，尺寸 1152 × 1152，2× 超采样。沿用 V15.2 虹膜 UV、材质和肤色。旧拟合与 XYZ 两栏用同一个关闭 HSRD 中频贡献的 V15.5 起点。实拍光照未标定。左右键切换机位，放大后可在任意一张图上移动指针。</p>
+<p>六区等权，再按机位等权。028 占四个机位，081 占两个。081 的 A11 延续先前的标定排除。仅用于已知样本技术回归，不用于选角或证明新身份效果。</p>
+<p>本机研究 · 原照和扫描来自 Digital Reality Lab 的 <a href="https://huggingface.co/datasets/digitalrealitylab/HSRD-100">HSRD-100</a>，依据 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> 本地拟合和测量。</p>
+</footer>
+</main>
+<script>
+const data=@@DATA@@;
+const $=id=>document.getElementById(id),slug=r=>r.pose.slice(4,7)+'-'+r.key;
+const titles={ref:'同次实拍',v152:'V15.2',control:'V15.5 底座 · 旧拟合',xyz:'V15.6 · XYZ'};
+const metric={zncc:'局部相关 ↑',mae:'亮度误差 ↓',bias:'明暗偏差'};
+const explain={zncc:'7 毫米窗口的零均值归一化互相关中位数，步长 3 毫米。低对比区域对噪声敏感。',mae:'亮度误差取渲染与实拍灰度之差的绝对值再求平均。',bias:'明暗偏差取渲染灰度减去实拍灰度的均值。负值表示渲染偏暗。'};
+let view=0,scope=0,mode='zncc';
+function choose(id,names,value,act){
+ $(id).replaceChildren(...names.map((name,i)=>{const el=document.createElement('button');el.textContent=name;el.setAttribute('aria-pressed',i===value);el.onclick=()=>act(i);return el}));
+}
+function panel(r,s){
+ const real=s==='ref',xy=real?r.origin:r.start,extent=real?r.window:r.end.map((x,i)=>x-xy[i]),size=real?r.image_size:[1152,1152];
+ const figure=document.createElement('figure');
+ figure.innerHTML='<figcaption>'+titles[s]+'<small>'+(real?'HSRD-100':'AGE · 无发')+'</small></figcaption><div class="clip"><div><img alt="'+titles[s]+'"></div></div>';
+ const img=figure.querySelector('img');
+ img.style.cssText='left:'+(-100*xy[0]/extent[0])+'%;top:'+(-100*xy[1]/extent[1])+'%;width:'+(100*size[0]/extent[0])+'%;height:'+(100*size[1]/extent[1])+'%';
+ img.src=real?r.url:r.pose+'/'+s+'/'+r.key+'.png';
+ figure.querySelector('.clip').onpointermove=e=>{
+  if(!document.body.classList.contains('zoom'))return;
+  const b=e.currentTarget.getBoundingClientRect();
+  document.body.style.setProperty('--x',100*(e.clientX-b.left)/b.width+'%');
+  document.body.style.setProperty('--y',100*(e.clientY-b.top)/b.height+'%');
+ };
+ return figure;
+}
+function line(name,key,values){
+ const [old,next]=values.slice(1),digits=['mae','bias'].includes(key)?2:3;
+ const f=x=>x==null?'—':x.toFixed(digits);
+ let delta='—',cls='';
+ if(old!=null&&next!=null){
+  const d=next-old,step=key==='bias'?Math.abs(next)-Math.abs(old):key==='zncc'?-d:d;
+  delta=(d>0?'+':'')+f(d);
+  if(Math.abs(step)>.5*10**(-digits))cls=step>0?'declined':'improved';
+ }
+ return '<tr><td>'+name+'</td>'+values.map(x=>'<td>'+f(x)+'</td>').join('')+'<td class="'+cls+'">'+delta+'</td></tr>';
+}
+function renderMetrics(){
+ const r=data.views[view],scopes=['本机位',r.pose.slice(4,7)+' 全部机位','两人六机位'];
+ choose('scope',scopes,scope,i=>{scope=i;renderMetrics()});
+ choose('mode',Object.values(metric),Object.keys(metric).indexOf(mode),i=>{mode=Object.keys(metric)[i];renderMetrics()});
+ const paired=data.stages.every(s=>r.detector[s].ok);
+ const report=[{regions:r.appearance,means:r.means,detector:r.detector,frames:1,paired_detections:+paired},data.by_pose[r.pose],data.overall][scope];
+ $('regionTitle').textContent=scopes[scope]+' · '+metric[mode];
+ $('pointTitle').textContent=scopes[scope]+' · 总体比较';
+ $('regions').innerHTML=Object.entries(data.labels).map(([k,label])=>line(label,mode,data.stages.map(s=>report.regions[s][k][mode]))).join('')+line('六区均值',mode,data.stages.map(s=>report.means[s][mode]));
+ $('legend').textContent=explain[mode];
+ $('scores').innerHTML=Object.entries({mae:metric.mae,bias:metric.bias,zncc:metric.zncc,mean_pp:'14 点 % ↓',iris_pp:'虹膜 % ↓'}).map(([k,label])=>line(label,k,data.stages.map(s=>k in metric?report.means[s][k]:report.paired_detections?report.detector[s][k]:null))).join('');
+ $('coverage').textContent='三组均检出点位的机位数为 '+report.paired_detections+' / '+report.frames+'。';
+}
+function draw(){
+ view=Math.max(0,data.views.findIndex(r=>slug(r)===location.hash.slice(1)));
+ const r=data.views[view];
+ choose('views',data.views.map(x=>slug(x).replace('-',' · ')),view,i=>location.hash=slug(data.views[i]));
+ $('frames').replaceChildren(...['ref',...data.stages].map(s=>panel(r,s)));
+ const id=data.cases[r.pose], region=id.pooled.total;
+ $('caption').textContent=r.pose+' / '+r.key+'　原 V15.2 图像已复现。下方深度按 5 个留出折合并，画面取固定的第 2 折。';
+ const keys=[['total','六区'],...Object.entries(data.labels)];
+ $('depth').innerHTML=keys.map(([key,label])=>{
+   const old=id.previous.pooled[key].v15, now=id.pooled[key];
+   return line(label,'depth',[old.mean,now.control.mean,now.xyz.mean]);
+ }).join('');
+ $('geometry').textContent='已登记的 '+r.pose.slice(4,7)+' · '+region.shared.toLocaleString()+' 条留出射线 · 深度绝对差均值（毫米）';
+ renderMetrics();
+}
+$('zoom').onclick=()=>$('zoom').setAttribute('aria-pressed',document.body.classList.toggle('zoom'));
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.metaKey||e.ctrlKey||!['ArrowRight','ArrowLeft'].includes(e.key))return;
+ e.preventDefault();
+ location.hash=slug(data.views[(view+(e.key==='ArrowRight'?1:-1)+data.views.length)%data.views.length]);
+});
+onhashchange=draw;
+draw();
+</script>
+</html>

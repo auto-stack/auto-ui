@@ -132,7 +132,7 @@ impl ProjectedLightingEnv {
             return;
         }
         let camera_to_world = self.camera_to_world();
-        for &(index, local) in &self.view_space {
+        for &(index, local, _) in &self.view_space {
             self.frame.batches[index].items[0].model = camera_to_world * local;
         }
     }
@@ -291,7 +291,7 @@ impl ProjectedLightingEnv {
         self.frame.eye_pos = self.camera.eye;
         self.frame.camera_vp = Some(self.view_proj);
         if hide_view_space {
-            for &(index, _) in &self.view_space {
+            for &(index, _, _) in &self.view_space {
                 if let Some(item) = self.frame.batches[index].items.first_mut() {
                     item.model = Mat4::ZERO;
                 }

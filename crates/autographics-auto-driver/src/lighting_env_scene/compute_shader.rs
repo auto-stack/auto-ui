@@ -434,7 +434,9 @@ impl LightingEnvSession {
         )?;
         let mut compute_shader = ComputeShaderState::from_compiled(compiled, profile.component)?;
         compute_shader.synchronize(&mut candidate, 0.0, 0.0, self.pixels)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         runtime.frame(None, &Default::default()).map_err(|e| e.to_string())?;
         compute_shader.refresh_gpu_status(runtime, self.surface)?;
         self.current = candidate;
@@ -494,7 +496,9 @@ impl LightingEnvSession {
             };
             candidate.advance_camera(&self.current, input, seconds)?;
             compute_shader.synchronize(&mut candidate, elapsed, seconds, self.pixels)?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, elapsed,
+            )?;
             Ok((candidate, uploads))
         };
         let (mut candidate, uploads) = match &profile.events {

@@ -397,7 +397,9 @@ impl LightingEnvSession {
             self.project_root.as_deref(),
         )?;
         gs.synchronize(&mut candidate, 0.0, 0.0, self.pixels)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         runtime
             .frame(None, &Default::default())
             .map_err(|e| e.to_string())?;
@@ -458,7 +460,9 @@ impl LightingEnvSession {
             };
             candidate.advance_camera(&self.current, input, seconds)?;
             gs.synchronize(&mut candidate, elapsed, seconds, self.pixels)?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, elapsed,
+            )?;
             Ok((candidate, uploads))
         };
         let (candidate, uploads) = match &profile.events {

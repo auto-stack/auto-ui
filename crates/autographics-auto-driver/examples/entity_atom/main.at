@@ -1,0 +1,56 @@
+node WindStation {
+    view-3d {
+        camera3d cam {
+            eye: (0.68, 1.69, 4.1)
+            target: (0.0, 0.76, 0.0)
+            fov: 29.0
+        }
+        hemisphereLight fill {
+            sky_color: (0.68, 0.77, 1.0)
+            ground_color: (0.29, 0.24, 0.18)
+            energy: 0.65
+        }
+        directionalLight sun {
+            direction: (-0.65, 0.74, 0.46)
+            color: (1.0, 0.86, 0.62)
+            energy: 2.2
+        }
+        pointLight rim {
+            position: (1.0, 1.6, -0.8)
+            color: (0.3, 0.74, 1.0)
+            energy: 4.3
+            distance: 4.0
+            decay: 2.0
+        }
+        envLight studio {
+            kind: "studio"
+            intensity: 0.84
+        }
+        postfx3d post {
+            tonemapping: "aces"
+            exposure: 1.0
+            bloom_enabled: true
+            bloom_threshold: 0.88
+            bloom_strength: 0.36
+            bloom_radius: 0.48
+        }
+        primitive3d deck {
+            kind: "box"
+            width: 12.0
+            height: 0.14
+            depth: 5.0
+            position: (0.0, -0.07, 0.0)
+            color: (0.016, 0.043, 0.06)
+            metallic: 0.36
+            roughness: 0.42
+        }
+        primitive3d west {
+            kind: "box"
+            width: 0.45
+            height: 0.35
+            depth: 0.45
+            position: (-0.81, 0.0, 0.0)
+            color: (0.82, 0.33, 0.04)
+        }
+    }
+}

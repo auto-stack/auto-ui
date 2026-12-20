@@ -1,0 +1,11 @@
+{
+  "version":"15.9",
+  "f1":{
+    "skin":{"seed":159001,"detail":0.18,"mottle":0.18,"warm":0.16,"bounce":0.039,"oil":0.38,"beard":0.0},
+    "hair":{"lift":0.52,"root":0.94,"falloff":5.9,"tint":1.51,"ripple":0.44,"sheen":0.24,"shadow":0.02}
+  },
+  "m1":{
+    "skin":{"seed":159002,"detail":0.63,"mottle":0.37,"warm":0.28,"bounce":0.014,"oil":0.49,"beard":0.42},
+    "hair":{"lift":0.47,"root":0.945,"falloff":6.25,"tint":0.46,"ripple":0.44,"sheen":0.315,"shadow":0.46}
+  }
+}

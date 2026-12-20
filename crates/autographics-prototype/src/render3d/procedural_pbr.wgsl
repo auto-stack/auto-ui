@@ -1,12 +1,11 @@
 struct BakeUniform {
     params: vec4<f32>,    // x=preset_id, y=seed, z=bump_strength, w=wear
-    tint_size: vec4<f32>, // xyz=tint, w=texel_size
-    extra: vec4<f32>,     // x=size_px, yzw=0
+    tint_size: vec4<f32>, // xyz=tint, w=global texel size
+    extra: vec4<f32>,     // x=full edge, yz=tile origin including halo, w=halo width
 };
 
 @group(0) @binding(0) var<uniform> bake: BakeUniform;
 @group(0) @binding(1) var height_tex: texture_2d<f32>;
-@group(0) @binding(2) var tile_sampler: sampler;
 
 struct FsOut {
     @builtin(position) clip: vec4<f32>,
@@ -104,7 +103,9 @@ struct BakeFragOut {
 
 @fragment
 fn fs_bake_surface(in: FsOut) -> BakeFragOut {
-    let uv = fract(in.uv);
+    // Fragment coordinates are local pixel centers. Wrap the outer halo to the
+    // opposite side of the full material, never to the opposite side of a tile.
+    let uv = fract((in.clip.xy + bake.extra.yz) * bake.tint_size.w);
     let preset = u32(bake.params.x + 0.5);
     let seed = bake.params.y;
     let wear = clamp(bake.params.w, 0.0, 1.0);
@@ -278,15 +279,20 @@ fn fs_bake_surface(in: FsOut) -> BakeFragOut {
 
 @fragment
 fn fs_height_to_normal(in: FsOut) -> @location(0) vec4<f32> {
-    let ts = bake.tint_size.w;
-    let tl = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(-ts, -ts)).r;
-    let t = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(0.0, -ts)).r;
-    let tr = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(ts, -ts)).r;
-    let l = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(-ts, 0.0)).r;
-    let r = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(ts, 0.0)).r;
-    let bl = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(-ts, ts)).r;
-    let b = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(0.0, ts)).r;
-    let br = textureSample(height_tex, tile_sampler, in.uv + vec2<f32>(ts, ts)).r;
+    // Exact Sobel taps. A full texture wraps at its edge. A retained tile pixel
+    // reads only interior/halo neighbours, and the halo itself is discarded.
+    let p = vec2<i32>(in.clip.xy);
+    let edge = vec2<i32>(textureDimensions(height_tex, 0));
+    let lo = (p + edge - vec2<i32>(1)) % edge;
+    let hi = (p + vec2<i32>(1)) % edge;
+    let tl = textureLoad(height_tex, lo, 0).r;
+    let t = textureLoad(height_tex, vec2<i32>(p.x, lo.y), 0).r;
+    let tr = textureLoad(height_tex, vec2<i32>(hi.x, lo.y), 0).r;
+    let l = textureLoad(height_tex, vec2<i32>(lo.x, p.y), 0).r;
+    let r = textureLoad(height_tex, vec2<i32>(hi.x, p.y), 0).r;
+    let bl = textureLoad(height_tex, vec2<i32>(lo.x, hi.y), 0).r;
+    let b = textureLoad(height_tex, vec2<i32>(p.x, hi.y), 0).r;
+    let br = textureLoad(height_tex, hi, 0).r;
 
     let dx = (tr + 2.0 * r + br) - (tl + 2.0 * l + bl);
     let dy = (bl + 2.0 * b + br) - (tl + 2.0 * t + tr);

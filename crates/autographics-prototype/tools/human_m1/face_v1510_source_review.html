@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 15.10 · 三机位实拍复评</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142d31;--paper:#f7f7f2;--green:#066c5a;--line:#d7dfda;--muted:#486267;--orange:#9d411d}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1570px;margin:auto;padding:24px clamp(12px,2.5vw,46px)}
+header,.bar,.row,nav,figcaption{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header,.bar,figcaption{justify-content:space-between}
+header small{font-weight:bold;color:var(--green);letter-spacing:.18em}
+h1,h2,figure,p{margin:0}
+h1{font-size:clamp(25px,2.3vw,36px);font-weight:750;letter-spacing:-.03em}
+h2{font-size:17px}
+a{color:var(--green);text-decoration:none}
+button,select{font:inherit;border-radius:7px;background:#fff;color:var(--ink);padding:6px 11px;border:1px solid #cbd6d2;cursor:pointer}
+button:hover,select:hover{background:#e7efea}
+button[aria-pressed="true"],#play{background:var(--ink);color:white;border-color:var(--ink)}
+#picker{margin:16px 0 10px}
+#film,.charts{display:grid;gap:11px}
+#film{grid-template-columns:repeat(3,minmax(0,1fr))}
+figure{background:#111717;overflow:hidden;border-radius:10px}
+figcaption{color:white;padding:8px 13px;font-weight:600;font-size:14px}
+figcaption span{font-weight:400;white-space:nowrap}
+figure a{display:block;position:relative;aspect-ratio:1/.95;overflow:hidden;color:white}
+img{display:block;position:absolute}
+nav{margin:12px 0 8px}
+input{min-width:120px;flex:1;accent-color:var(--green)}
+#when{min-width:152px;font-weight:700}
+#events{gap:6px}
+#events button{font-size:14px;padding:5px 10px}
+#events span{opacity:.72;margin-right:8px;font-size:12px}
+#where{margin:8px 0 14px;overflow-wrap:anywhere}
+p,small,footer,summary{font-size:13px;color:var(--muted)}
+#note{color:var(--orange)}
+.charts{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:14px}
+section{border:1px solid var(--line);border-radius:10px;background:white;padding:14px 18px}
+svg{width:100%;display:block;cursor:crosshair;touch-action:none}
+.legend{display:flex;flex-wrap:wrap;column-gap:18px;row-gap:4px;margin-top:5px;}
+.legend b{font-weight:500;font-size:14px}
+.legend b:before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;background:currentColor;border-radius:50%}
+summary{cursor:pointer}
+footer{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+@media(max-width:820px){.charts{grid-template-columns:1fr}figcaption{padding:5px;font-size:12px;gap:0}#film{gap:5px}section{padding:11px}button,select,#events button{font-size:13px;padding:5px 7px}
+main{padding:12px}nav,.row{gap:4px}#when{min-width:135px;font-size:13px}#events{gap:4px}}
+</style>
+<main>
+<header>
+<div><small>AGE　/　15.10　/　MULTIFACE</small><h1>三机位实拍复评</h1></div>
+<nav><a href="../index.html">角色复评 ↗</a>　<a href="report.json">来源记录 ↗</a>　<a href="curves.json">曲线数据 ↗</a></nav>
+</header>
+<div id="picker" class="bar"><div class="row" id="clips"></div><div class="row">
+<select id="zoom" aria-label="局部放大"><option value="0">面部</option><option value="1">眼部</option><option value="2">口部</option><option value="3">完整原片</option></select>
+<select id="speed" aria-label="慢放速度"><option value="2">每秒 2 帧</option><option selected value="4">每秒 4 帧</option><option value="8">每秒 8 帧</option></select>
+</div></div>
+<div id="film"></div>
+<nav><button id="play">慢放</button><button id="prev" aria-label="上一帧">←</button>
+<input type="range" min="1" max="16" value="1" id="slider" aria-label="同步原帧">
+<button id="next" aria-label="下一帧">→</button><output id="when"></output></nav>
+<div id="events" class="row"></div>
+<div id="where"><p id="summary"></p><p id="note"></p></div>
+<div class="charts">
+<section id="eye"></section><section id="mouth"></section>
+</div>
+<details><summary>查看取样方法与局限</summary>
+<p>以原始标定将同帧跟踪表面上的固定点投回原片。双眼各采约 22 × 20 毫米，嘴唇中央约 34 × 20 毫米。每机位各自比较所选帧和参照帧的局部灰度，亮度与对比度归一化后，取 1 减相关系数。两眼等权平均。数值越低，表示该区域越像所选参照。头部运动、遮挡和追踪偏差均可影响曲线。</p>
+<p>网格点距取眼睑或唇部上下两对顶点的平均欧氏距离。该值包含组织厚度与跟踪偏差，无法判定物理接触。亮度曲线不估计视线角度。片段和事件由跟踪变化及正面影像人工筛选，必要时点击原片查验。页面慢放与实际采集时长无关。</p>
+</details>
+<footer>Multiface · C. Wuu 等，Reality Labs Research，2022　/　<a href="https://github.com/facebookresearch/multiface">项目来源</a>　/　<a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>　/　本地非商业研究。原片仅按视窗裁切，曲线来自原始影像与跟踪数据，与 AGE 角色重建分开。</footer>
+</main>
+<script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id)
+const colors=['#036b57','#275baa','#a84722'],names=['正面','斜面','高机位']
+let current='speech_a',i=5,timer=null
+const pad=n=>String(n).padStart(2,'0')
+const stop=()=>{clearInterval(timer);timer=null;$('play').textContent='慢放'}
+function pick(key){
+ stop();current=key
+ const a=data.clips[key]
+ i=(key.startsWith('speech')?a.mouth:a.eye)-1
+ $('events').replaceChildren()
+ for(const [pos,label] of a.events){
+  const b=document.createElement('button')
+  b.dataset.frame=pos;b.innerHTML='<span>'+pad(pos)+'</span>'+label
+  b.onclick=()=>show(pos-1);$('events').append(b)
+ }
+ for(const b of $('clips').children)b.setAttribute('aria-pressed',b.dataset.key===key)
+ $('summary').textContent='受试者 '+a.subject+'　/　'+a.action+'　/　连续发布帧 '+a.tags[0]+' – '+a.tags.at(-1)+'，原始编号步长 3。点击图片查看完整原片。'
+ $('note').textContent=key==='smile_c'?'源片正面右侧脸颊出画，眼区取样保持在原片内。':''
+ draw(i)
+}
+function picture(camera,j,a){
+ const v=a.views[camera],url=v.files[i],z=+$('zoom').value
+ const f=document.createElement('figure'),cap=document.createElement('figcaption'),link=document.createElement('a'),img=document.createElement('img')
+ cap.style.backgroundColor=colors[j];cap.textContent=names[j]+' '+camera
+ const t=document.createElement('span')
+ t.textContent=(j?a.angles[j].toFixed(1)+'° · ':'')+a.tags[i]
+ cap.append(t);img.src=url;img.alt=names[j]+' '+a.tags[i];link.href=url;link.target='_blank'
+ const [x,y,w,h]=z===3?[-(2048/.95-1334)/2,0,2048/.95,2048]:v.boxes[i][z]
+ img.style.width=100*1334/w+'%';img.style.left=-100*x/w+'%';img.style.top=-100*y/h+'%'
+ link.append(img);f.append(cap,link);return f
+}
+function plot(field,label,a){
+ const title=$(field),rows=data.cams.map(c=>a.views[c][field]),ref=a[field]-1
+ const top=Math.max(.01,...rows.flat())*1.08
+ const x=n=>42+n*36,y=v=>128-114*v/top
+ let line=''
+ for(const q of [0,.5,1]){
+  const val=top*q
+  line+='<line x1="42" x2="582" y1="'+y(val)+'" y2="'+y(val)+'" stroke="#d6e1dd"/><text x="34" y="'+(y(val)+4)+'" font-size="12" fill="#536762" text-anchor="end">'+val.toFixed(2)+'</text>'
+ }
+ for(const n of [0,3,7,11,15])line+='<text x="'+x(n)+'" y="146" text-anchor="middle" fill="#536762" font-size="12">'+(n+1)+'</text>'
+ line+='<rect x="'+(x(ref)-6)+'" width="12" y="10" height="120" fill="#e9eeea"/><path d="M'+x(i)+' 8V131" stroke="#49635e" stroke-dasharray="4 2"/>'
+ let key=''
+ rows.forEach((points,j)=>{
+  line+='<polyline fill="none" stroke="'+colors[j]+'" stroke-width="2.1" points="'+points.map((v,n)=>x(n)+','+y(v)).join(' ')+'"/><circle cx="'+x(i)+'" cy="'+y(points[i])+'" r="4.4" fill="'+colors[j]+'" stroke="white"/>'
+  key+='<b style="color:'+colors[j]+'">'+names[j]+' '+points[i].toFixed(3)+'</b>'
+ })
+ title.innerHTML='<div class="bar"><h2>'+label+'影像差异</h2><small>本帧网格点距 '+a.mesh[field][i].toFixed(2)+' mm</small></div><div class="legend">'+key+'</div><svg viewBox="0 0 606 156" role="img" aria-label="'+label+'影像差异">'+line+'</svg><p>以第 '+(ref+1)+' 帧为参照，曲线越低代表越相似。</p>'
+ title.querySelector('svg').onpointerdown=e=>{
+  const b=e.currentTarget.getBoundingClientRect()
+  show(Math.min(15,Math.max(0,Math.round(((e.clientX-b.left)*606/b.width-42)/36))))
+ }
+}
+function draw(index){
+ i=(index+16)%16
+ const a=data.clips[current]
+ $('film').replaceChildren(...data.cams.map((c,j)=>picture(c,j,a)))
+ $('slider').value=i+1
+ $('when').textContent=pad(i+1)+' / 16　原帧 '+a.tags[i]
+ for(const b of $('events').children)b.setAttribute('aria-pressed',+b.dataset.frame===i+1)
+ plot('eye','眼部',a);plot('mouth','口部',a)
+}
+function show(n){stop();draw(n)}
+for(const [id,a] of Object.entries(data.clips)){
+ const b=document.createElement('button');b.dataset.key=id;b.textContent=a.label
+ b.onclick=()=>pick(id);$('clips').append(b)
+}
+$('play').onclick=()=>{if(timer!==null)return stop();$('play').textContent='暂停';timer=setInterval(()=>draw(i+1),1000/+$('speed').value)}
+$('speed').onchange=()=>{if(timer!==null){stop();$('play').click()}}
+$('slider').oninput=()=>show(+$('slider').value-1)
+$('prev').onclick=()=>show(i-1);$('next').onclick=()=>show(i+1)
+$('zoom').onchange=()=>draw(i)
+document.onkeydown=e=>{if(e.target.matches('select,input')||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();show(i+(e.key==='ArrowLeft'?-1:1))}
+pick(current)
+</script>
+</html>

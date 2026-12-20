@@ -1,0 +1,99 @@
+---
+plan_id: PLAN-261
+status: executing
+feature_name: M3 W3 B06 桌面输入与文件服务（独立窗与 RQHost）
+author: [Antigravity]
+created_at: 2026-12-17
+updated_at: 2026-12-17
+plan_revision: 2
+supersedes_spec_components:
+  - docs/specs/runtime/rq-execution-input-and-host-services.md
+  - docs/specs/runtime/linux-av-session.md
+new_spec_components: []
+touched_goals: []
+affects: [auto-ui-runtime]
+current_step: 5
+total_steps: 7
+---
+
+# [PLAN-261] M3 W3 B06 · 桌面输入与文件服务
+
+## 0. 变更摘要
+
+打通并验证 M3 W3 B06（桌面输入与文件服务）：在 `independent` 本地独立窗口与 `rqhost` 独立渲染宿主双路径上，补齐并核验 Wayland 纯图形会话下的 UTF-8/中文剪贴板、中文 IME 预编辑/取消/提交、焦点切换不串写（blur 时清理组合态且未聚焦窗停用 IME 请求）、文件拖放（hover/drop/cancel 协议与组件分发）、键盘组合快捷键（`Ctrl+A/C/V/X`）以及真实文件打开/保存/取消对话框语义。
+
+## 1. 目标
+
+- **Wayland 剪贴板可用**：零新增 crate / 零改动 `Cargo.lock`（`wl-clipboard-rs` 不在离线锁包中），利用已锁定的 `iced::clipboard`（`iced_winit` → `window_clipboard 0.5.1` → `clipboard_wayland 0.2.2` → `smithay-clipboard 0.7.3`）加 `ControlMsg::{ClipboardWrite(19), ClipboardSync(20)}` 宿主剪贴板代理与客户端缓存，使无 `DISPLAY` 的 Aunix COSMIC/Wayland 会话下 `independent` 与 `rqhost` 双路径均可真实读写系统剪贴板。
+- **IME 与焦点隔离**：修复 `rqhost` 与 `headless` 中失焦时组合态残留与 `RqIme` 未按窗口焦点门控的问题；确认 `ImePreedit` 刷新组合画面、`ImeCancelled` 丢弃未提交拼音、`ImeCommit` 提交真实 UTF-8 中文，且从窗 A 切换到窗 B 不将 A 的未提交组合串或新输入误投给另一窗口。
+- **快捷键与拖放（independent + rqhost）**：修复 `rqhost::live_inputs_from_keyboard` 遗漏 `Ctrl+<alpha>` 等修饰组合键的问题；在 `InputMsg` 追加只增不改义的拖放事件（tags `12..=14`: `FileHovered`、`FileDropped`、`FilesHoveredLeft`），打通 `Component` / `devtools::TickWrap` / `AceNodeDesktopWindow`（`independent`）与 `rqhost` + `HeadlessFrameSource`（`rq`）的双路径拖放与取消。
+- **文件对话框（open/save/cancel）**：核实 `host_adapters::dialog`（`rfd` / `ashpd` portal）与 `FileSession` 在打开真实文件、保存写入与取消时不修改正文内容、且返回真实路径（不以截图冒充）。
+- **验证边界**：在 Windows 完成相关单测/集成回归；在 Windows 交叉构建 `x86_64-unknown-linux-gnu` ELF 并在专用 Aunix Linux VM（`visus@192.168.29.131`）实跑 Linux 自动化测试及真实 COSMIC/Wayland 会话（如有活动图形会话则实机交互验证，否则诚实报告并等待登录图形桌面）。
+
+## 2. 架构方案
+
+1. **Wayland Clipboard（零新依赖宿主代理）**：
+   - `ui/clipboard.rs`：保留 `arboard = "3"` 不动；新增主机剪贴板代理状态（`enable_host_clipboard_proxy`、`sync_host_clipboard`、`take_pending_host_clipboard_writes`），无头/纯 Wayland 远端客户端下回退到宿主同步缓存与出站写队列。
+   - `desktop_protocol/message.rs` & `endpoint.rs`：`ControlMsg` 追加只增不改义 `ClipboardWrite { wid, text }` (`19`) 与 `ClipboardSync { wid, text }` (`20`)；`HostAction::ClipboardWrite` 对接线协议。
+   - `devtools.rs`：在独立窗（`run_app_window`）Linux 聚焦与 Tick 时通过 `iced::clipboard::{read, write}` 同步剪贴板。
+   - `desktop_protocol/rqhost.rs` & `client_entry.rs`：`RqDaemon` 新增 `last_clipboard` 与 `RqEvent::ClipboardWrite`，聚焦时 `iced::clipboard::read()` 广播 `ClipboardSync` 到客户端；写操作通过 `iced::clipboard::write` 下发 Wayland 剪贴板；远端 `FrameMode::Commands` 客户端开启宿主代理。
+2. **Protocol & Input Routing**：
+   - `desktop_protocol/message.rs`：`InputMsg` 追加 `FileHovered { wid, path }` (`12`)、`FileDropped { wid, path }` (`13`)、`FilesHoveredLeft { wid }` (`14`)；`editor_frame.rs` 等匹配臂同步更新，现有 tag `1..=11` 与未知 tag 拒绝边界保持不变。
+   - `ui/component.rs` + `devtools.rs` + `ace_node_desktop.rs`：`Component` 新增默认返回 `false` 的 `on_file_hovered`/`on_file_dropped`/`on_files_hovered_left`，`TickWrap` 订阅并分发 `iced::window::Event::{FileHovered, FileDropped, FilesHoveredLeft}`。
+   - `desktop_protocol/rqhost.rs`：
+     - `live_inputs_from_keyboard` 在 Ctrl/Alt/Logo 按下 ASCII 字母/数字键时产出 `LiveInput::KeyPressed/KeyReleased { key: vk, modifiers }`，使 `Ctrl+A/C/V/X` 等快捷操作过线。
+     - `RqClient` 追踪 `focused: bool`；`WindowFocus { window, focused: false }` 先发 `InputMsg::ImeCancelled { wid }` 再发 `ControlMsg::Focus { wid, focused: false }`，且 Linux `rq_view` 仅当 `client.focused` 为真时向 `RqIme` 传递 `Some(ime_req)`。
+     - `rq_subscription` + `rq_update` 按发生窗口 `window_id` 精确路由 `FileHovered` / `FileDropped` / `FilesHoveredLeft`。
+   - `desktop_protocol/headless.rs`：`HeadlessFrameSource::on_control(Focus)` 移除重复派发 `component.on(m)` 的双倍调用、在失焦时先喂 `InputMethod::Closed` 再喂 `Unfocused` 并推进 `rev`；`on_input` 在 `ImePreedit`/`ImeCancelled` 时推进 `rev`，并支持 `FileHovered`/`FileDropped`/`FilesHoveredLeft` 分发（同步更新 `HeadlessSurface::update_with_clipboard` 供确定性快捷剪贴板验证）。
+
+## 3. 规范增量（SD-01）
+
+- 更新 `docs/specs/runtime/rq-execution-input-and-host-services.md`：补充 `InputMsg` tags `12..=14`（文件拖放与撤离）、`ControlMsg` tags `19..=20`（`ClipboardWrite`/`ClipboardSync` 宿主代理）、`Ctrl+<alnum>` 快捷键过线、`WindowFocus` 失焦取消 IME 隔离语义及 Linux 纯 Wayland `iced::clipboard` 能力与实测边界。
+- 更新 `docs/specs/runtime/linux-av-session.md`：记录独立窗与受检 AV 会话的文件拖放及中文输入/文件服务接缝边界。
+
+## 4. 测试设计（V-01..V-04）
+
+| 用例 | 输入与入口 | 可区分预期结果 |
+|---|---|---|
+| V-01 | 双窗 `RqDaemon` + `HeadlessSurface`，中文 `ImePreedit` → `ImeCancelled`、`ImeCommit`、"未提交" 切焦点至 B 再输入 "世界" | 取消后原文不变；提交后模型与 `DisplayList` 含 `"你好"`（CJK 字体重排）；切焦点时 A 收 `ImeCancelled` + `Unfocused`，`"未提交"` 与 `"世界"` 均不污染 A，B 收 `"世界"` |
+| V-02 | `live_inputs_from_keyboard` + 线协议 `Ctrl+A/C/V` + UTF-8 中文串 + `OsClipboard` 探针 | `Ctrl+A/C/V/X` 产出正确 VK 与 `CTRL` 修饰位；两输入控件间复制粘贴 `"中文剪贴板测试"` 字节级一致 |
+| V-03 | 双窗 `RqDaemon` + 独立 `Component`，真实 UTF-8 中文临时文件 `FileHovered` → `FilesHoveredLeft` 取消，再 `FileDropped` | 取消后 hover 清除且正文不变；drop 后 A 收到真实路径并读回 `"拖放文件正文：第一行\n第二行"`，B 内容保持 `"B-初始"` 不串扰 |
+| V-04 | `DialogHostProvider` / `FileSession`（打开真文件 / 取消打开 / 保存真文件 / 取消保存）+ `host_adapters::dialog` | 打开返回真实路径并读取内容；取消返回 `""` 且不改原缓冲；保存写盘回读一致，取消保存不写文件 |
+
+## 5. 执行步骤
+
+- [x] T-01 · work · 建工作树与暂存区，核对 `arboard` / `InputMsg` / `rqhost` / `headless` / `devtools` 基线。
+- [x] T-02 · work · 完成零新依赖 `iced::clipboard` + `ControlMsg::{ClipboardWrite, ClipboardSync}` 宿主剪贴板代理，以及 `InputMsg` 拖放扩展与所有匹配端更新。
+- [x] T-03 · work · 实现 `Component`/`devtools`/`ace_node_desktop` 独立窗拖放，以及 `rqhost`/`headless` 快捷键、焦点/IME 隔离、拖放路由与预编辑重绘修复。
+- [x] T-04 · work · 编写并跑通 Windows 全量新增及回归测试（`plan261_desktop_input_and_file_services`、`rqhost`、`message`、`headless::tests`、`dialog`、`clipboard`、`linux_rq_clients`、`plan250_linux_av_window`）。
+- [ ] T-05 · work · 交叉构建 `x86_64-unknown-linux-gnu` 测试与运行件并在 Aunix VM（`visus@192.168.29.131`）执行（自动化 ELF 已通过，实机 COSMIC/Wayland 交互验证待会话登录）。
+- [ ] T-06 · review · 独立复核 diff、测试发现与实际结果、零告警、格式化、遗漏与 SD-01 规范增量。
+- [ ] T-07 · merge · 冻结复核并合入 `master`，更新 `rq-execution-input-and-host-services.md` 与 `linux-av-session.md`，清理 `.wt/ui-261` 与 `plan-artifacts/plan-261/`，归档计划并同步 `v06-m3-delivery-roadmap.md`。
+
+## 6. 验证记录与复审门禁
+
+- 2026-12-17 · stage: execute-start | base: `auto-ui` `master@9953f4b1` | worktree: `D:/autostack/.wt/ui-261/auto-ui` (`plan-261-dev`) | staging: `D:/autostack/plan-artifacts/plan-261/auto-ui/`。
+- **编译器告警核查（Windows）**：`cargo check --offline --manifest-path D:/autostack/.wt/ui-261/auto-ui/Cargo.toml -p auto-ui-runtime --features ace-bridge --tests --message-format=json`（exit `0`），本次修改/新增的 11 个文件 `MATCHED_WARNINGS=0`。
+- **Windows 自动化验证（`.wt/ui-261/auto-ui`）**：
+  - `cargo test --offline ... --features ace-bridge --test plan261_desktop_input_and_file_services -- --test-threads=1` → **4 passed; 0 failed (`0.49s`)**（exit `0`）。
+  - `cargo test --offline ... --features ace-bridge --test linux_rq_clients -- --test-threads=1` → **3 passed; 0 failed (`0.08s`)**（exit `0`）。
+  - `cargo run --offline ... --features ace-bridge --example ace_node_desktop_window -- --prep-only`（无 `ACE_NODE_DESKTOP_PREPARED_RUSTC`）→ exit `0`；随后设 `$env:ACE_NODE_DESKTOP_PREPARED_RUSTC=(& rustc --version)` 跑 `plan250_linux_av_window` → **3 passed; 0 failed (`6.42s`)**（exit `0`；首次未 `--prep-only` 前为 1 passed / 2 failed，prep 后复验全绿）。
+  - `--lib ui::desktop_protocol::rqhost` → **10 passed; 0 failed (`1.15s`)**（exit `0`）。
+  - `--lib ui::desktop_protocol::message` → **19 passed; 0 failed (`0.00s`)**（exit `0`）。
+  - `--lib host_adapters::dialog` → **3 passed; 0 failed (`0.00s`)**（exit `0`）。
+  - `--lib ui::clipboard` → **14 passed; 0 failed (`0.09s`)**（exit `0`）。
+  - `--lib ui::desktop_protocol::headless::tests` → **7 passed; 0 failed (`0.07s`)**（exit `0`）。
+  - `--lib ui::desktop_protocol::headless::p063_clipboard_tests` → **1 passed; 0 failed (`0.14s`)**（exit `0`）。
+  - 注：`--lib ui::desktop_protocol::headless` 全子模块运行（55 passed, 4 failed, exit `101`）中 4 个视觉/Wire 旧金样断言（`rq_cells_t05_six_cell_matrix`、`rq_probe_t05_capability_rows`、`p073_t04_resource_reorder_reference_late_and_close_identity`、`rq_cells_t05_wire_producers_through_two_hosts`）与 PLAN-261 无关，未修改相关模块。
+- **Linux `x86_64-unknown-linux-gnu` Zig 交叉构建产物（`D:/autostack/plan-artifacts/plan-261/auto-ui/target-linux`）**：
+  - `plan261_desktop_input_and_file_services-7ded86e298e1e6ef`（size `219820680`，sha256 `ef82b081c473dcf109a536f17b8d91b84d67716ff2d70b18d9338f6b310fdb18`）
+  - `linux_rq_clients-de5d383a40e93d59`（size `218511320`，sha256 `d4687d5e07432eb24011cdeaaaa2f8d20d81529d37375f9905bf1f81df035d58`）
+  - `auto_ui_runtime-24b8be005cb0800e`（lib test，size `443937840`，sha256 `10f83bbfa7736c7a0be7e2a035d22300c18ede1969167c1baf0d52f6fae18a10`）
+- **Aunix VM（`visus@192.168.29.131`）Linux 自动化验证与环境核查**：
+  - `ldd`（配合 `NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib`）：`libssl.so.3`、`libcrypto.so.3`、`libm.so.6`、`libc.so.6` 全部解析，零缺失动态库。
+  - 环境探针：`fc-list :lang=zh` 命中 `Noto Sans CJK SC/TC/HK/JP/KR`；`which fcitx5` = `/run/current-system/sw/bin/fcitx5`。
+  - `env -u DISPLAY XDG_RUNTIME_DIR=/run/user/1000 LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib /home/visus/plan-artifacts/plan-261/plan261_desktop_input_and_file_services --test-threads=1` → **4 passed; 0 failed (`2.17s`)**（`P261_EXIT=0`）。
+  - `env -u DISPLAY XDG_RUNTIME_DIR=/run/user/1000 LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib /home/visus/plan-artifacts/plan-261/linux_rq_clients --test-threads=1` → **4 passed; 0 failed (`0.12s`)**（`LRC_EXIT=0`）。
+- **Decision Gate（待图形会话登录）**：
+  - `ls -la /run/user/1000/` 仅见 `bus` / `pipewire-0` / `autoos-rq` 等目录，**无 `wayland-*` socket**；`loginctl list-sessions` 显示 Session 1 为 `cosmic-greeter`（`tty1`），`systemctl --user is-active xdg-desktop-portal` 为 `inactive`。
+  - 依红线不绕过 `greetd` / 不探测 `/run/user/998`，当前在此暂停 merge 与归档，等待用户或 VM 会话登录 `visus` 到 COSMIC 桌面后再执行实机 Wayland 交互验收或裁定下一步。

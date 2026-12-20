@@ -1,0 +1,17 @@
+{
+  "version":14,
+  "source":"https://www.sofaconventions.org/data/database/hutubs/",
+  "doi":"https://doi.org/10.14279/depositonce-8487",
+  "license":"CC BY 4.0",
+  "documentation":"cb52311e463236bd37890d19dbbbf2dda222b135425d569684dfed07ce2571a4",
+  "v13_actors":"00ee9eac037ee9f1691c0562513fa96202dbafa2fee33f3e4302606bbadd0000",
+  "renderer":"d0b269e525ede7933579634e355f5627d926f5628fd2ebfba30fe7b831b8ac23",
+  "test":[6,8,9,10,11,12,16,19,20,21,22,23,29,30,31,32],
+  "roster":"First 16 distinct published HUTUBS heads in SOFA index order after PP2-5 (V6). No simulators PP1/96 or duplicate PP88 of PP22. No replacements.",
+  "units":"Source PLY metres x1000; permute XYZ to YZX then translate to most anterior vertex, as in V6. No scaling to AGE, symmetric fit or pose change.",
+  "quality":"Require 101 sections, 95% regional coverage, nasal edge median under 3 mm, anterior extremum in central head window and 2 mm prominence over bridge, below tip and both cheeks. Reject invalid topology or mismatched header. Abort on unavailable files or fewer than 12 valid subjects. Keep failed subject diagnostics. No score-driven exclusions.",
+  "primary":"Paired mean of both 45 degree support MAEs within subject. Report all other axes and depth, plus pitch sensitivity. No pooling with AST.",
+  "seed":122614,
+  "draws":10000,
+  "angle_degrees":{"front":0,"plus45":45,"minus45":-45,"profile":90}
+}

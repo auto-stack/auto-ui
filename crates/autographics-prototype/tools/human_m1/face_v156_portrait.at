@@ -1,0 +1,5 @@
+{
+  "version":"15.6",
+  "f1":{"pigment":1.05,"diffuse":0.060,"sebum":0.012,"scatter":0.0},
+  "m1":{"pigment":1.19,"diffuse":0.087,"sebum":0.018,"scatter":0.0}
+}

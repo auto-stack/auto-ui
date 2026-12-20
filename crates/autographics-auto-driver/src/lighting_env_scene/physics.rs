@@ -33,7 +33,7 @@ type Dispatch<'a> = dyn FnOnce(&InteractionEventSession, &ExecLimits) -> Result<
 pub(super) struct VisualRow {
     poses: Vec<Mat4>,
     pub(super) parts: Vec<(usize, Mat4)>,
-    instanced: bool,
+    pub(super) instanced: bool,
 }
 
 impl VisualRow {
@@ -605,7 +605,9 @@ impl LightingEnvSession {
             &mut candidate,
         )?;
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, self.elapsed,
+        )?;
         self.current = candidate;
         self.generation = generation;
         self.mesh_uploads += uploads;
@@ -759,7 +761,9 @@ impl LightingEnvSession {
         )?;
         let physics =
             PhysicsScene::from_projected(compiled, interaction.component, &mut projected)?;
-        let uploads = publish(runtime, self.surface, &projected)?;
+        let uploads = publish(
+            runtime, self.surface, &projected, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         self.current = projected;
         self.physics = Some(physics);
         self.interaction = Some(interaction);
@@ -801,7 +805,7 @@ impl LightingEnvSession {
         let limits = ExecLimits::default();
         let eye_y_offset = self.camera_eye_y_offset;
         let fov_override = self.camera_fov_override;
-        let dynamic_poses = &self.dynamic_poses;
+        let dynamic_poses = &self.poses.world;
         let physical = self
             .physics
             .as_mut()
@@ -854,7 +858,7 @@ impl LightingEnvSession {
                     )
                     .map(PhysicsProjection::Replace)
                 },
-                |candidate, _world| {
+                |candidate, world| {
                     candidate.advance_camera_with_overrides(
                         &self.current,
                         camera,
@@ -863,7 +867,12 @@ impl LightingEnvSession {
                         fov_override,
                     )?;
                     super::LightingEnvSession::apply_pose_map(dynamic_poses, candidate);
-                    publish(runtime, self.surface, candidate)
+                    let elapsed = world.map_or(self.elapsed + seconds, |w| {
+                        (w.tick() as f64 * f64::from(w.fixed_dt())) as f32
+                    });
+                    publish(
+                        runtime, self.surface, candidate, &mut self.entity_layer, &self.poses, elapsed,
+                    )
                 },
             )
         };

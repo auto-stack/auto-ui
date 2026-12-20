@@ -1,0 +1,5 @@
+{
+  "version":"15.3",
+  "f1":{"roll":0.35,"lateral":0.33,"return_mm":0.52,"compress":0.18,"seat":0.91,"inner_mm":0.455,"follow":0.075,"setback_mm":0.19},
+  "m1":{"roll":0.49,"lateral":0.0,"return_mm":0.0,"compress":0.18,"seat":0.91,"inner_mm":0.455,"follow":0.09,"setback_mm":0.32}
+}

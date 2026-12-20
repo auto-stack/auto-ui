@@ -1,0 +1,9 @@
+{
+  "player": "scout",
+  "dock": "charger",
+  "cells": ["ion_west","ion_north","ion_east"],
+  "bounds": [4.65,2.95],
+  "speed": 2.8,
+  "time_limit": 30,
+  "radius": 0.74
+}

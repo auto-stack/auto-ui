@@ -23,7 +23,7 @@ pub const MAX_DIR_LIGHTS: usize = 4;
 pub const MAX_POINT_LIGHTS: usize = 16;
 pub const MAX_SPOT_LIGHTS: usize = 8;
 const INSTANCE_LIT_STRIDE_BYTES: usize = 128; // Mat4 (64) + color (16) + pbr (16) + emissive (16) + uv_params (16)
-const UNIFORM_BYTES: u64 = 1808;
+const UNIFORM_BYTES: u64 = 1824;
 const SKY_UNIFORM_BYTES: u64 = 144;
 const SHADOW_MAP_SIZE: u32 = 2048;
 
@@ -463,9 +463,9 @@ impl MaterialImage {
         rgba: Vec<u8>,
         srgb: bool,
     ) -> Result<Self, LightingEnvError> {
-        if width == 0 || height == 0 || width > 2048 || height > 2048 {
+        if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err(LightingEnvError::Invalid(
-                "material texture dimensions must be in 1..=2048",
+                "material texture dimensions must be in 1..=4096",
             ));
         }
         let expected = (width as usize)
@@ -664,6 +664,13 @@ pub struct InstancedLitBatch {
     pub double_sided: bool,
     pub alpha_mask: bool,
     view_space: bool,
+    wet_surface: bool,
+    skin_scatter: bool,
+    skin_closeup: bool,
+    eye_optics: bool,
+    dermis: bool,
+    cornea_v2: bool,
+    character_surface: u32,
     billboards: bool,
     deformation: Option<DeformDraw>,
 }
@@ -688,6 +695,13 @@ impl InstancedLitBatch {
             double_sided: false,
             alpha_mask: false,
             view_space: false,
+            wet_surface: false,
+            skin_scatter: false,
+            skin_closeup: false,
+            eye_optics: false,
+            dermis: false,
+            cornea_v2: false,
+            character_surface: 0,
             billboards: false,
             deformation: None,
         })
@@ -724,6 +738,49 @@ impl InstancedLitBatch {
         self
     }
 
+    /// Interpret ORM alpha as a mask for wrapped diffuse lighting.
+    pub fn with_skin_scatter(mut self, enabled: bool) -> Self {
+        self.skin_scatter = enabled;
+        self
+    }
+    /// Dielectric skin on any UV chart. ORM blue is thinness, alpha is
+    /// coverage. Use a standard tangent-space normal map for surface detail.
+    pub fn with_skin_closeup(mut self, enabled: bool) -> Self {
+        self.skin_closeup = enabled;
+        self.eye_optics &= enabled;
+        self.dermis &= enabled;
+        self.cornea_v2 &= enabled;
+        self
+    }
+    /// Opt in to the V10 eye chart on a dielectric close-up skin.
+    pub fn with_eye_optics(mut self, enabled: bool) -> Self {
+        self.eye_optics = enabled && self.skin_closeup;
+        self.cornea_v2 &= self.eye_optics;
+        self
+    }
+    /// Select the regional dermal response only on close-up skin texels.
+    pub fn with_dermis(mut self, enabled: bool) -> Self {
+        self.dermis = enabled && self.skin_closeup;
+        self.cornea_v2 &= self.dermis;
+        self
+    }
+    /// Use the V12 eye island's packed optical controls on a close-up dermis.
+    pub fn with_cornea_v2(mut self, enabled: bool) -> Self {
+        self.cornea_v2 = enabled && self.eye_optics && self.dermis;
+        self
+    }
+    /// Enable only for meshes that carry the AGE portrait UV layout.
+    pub fn with_character_surface(mut self, complexion: bool, groom: bool) -> Self {
+        self.character_surface = (u32::from(complexion) << 13) | (u32::from(groom) << 14);
+        self
+    }
+    /// Receive the frame's horizontal reflection. Mark only coplanar ground batches.
+    /// The roughness map controls the distribution of shallow puddles.
+    pub fn with_wet_surface(mut self) -> Self {
+        self.wet_surface = true;
+        self
+    }
+
     pub fn with_view_space(mut self, view_space: bool) -> Self {
         self.view_space = view_space;
         self
@@ -736,6 +793,15 @@ impl InstancedLitBatch {
     pub fn with_deformation(mut self, deformation: DeformDraw) -> Self {
         self.deformation = Some(deformation);
         self
+    }
+
+    /// Update an animated batch without cloning the instance array or material.
+    pub fn set_deformation(&mut self, deformation: DeformDraw) {
+        self.deformation = Some(deformation);
+    }
+
+    pub fn deformation(&self) -> Option<&DeformDraw> {
+        self.deformation.as_ref()
     }
 }
 
@@ -765,6 +831,10 @@ pub struct LightingEnvFrame {
     pub pmrem_ibl: bool,
     pub world_weathering: f32,
     pub view_vp: Option<Mat4>,
+    wet_plane: Option<[f32; 3]>,
+    clouds: [f32; 2],
+    shadow_size: u32,
+    shaft_strength: f32,
 }
 
 impl LightingEnvFrame {
@@ -824,7 +894,55 @@ impl LightingEnvFrame {
             pmrem_ibl: false,
             world_weathering: 0.0,
             view_vp: None,
+            wet_plane: None,
+            clouds: [0.0; 2],
+            shadow_size: SHADOW_MAP_SIZE,
+            shaft_strength: 0.0,
         })
+    }
+
+    /// Size of the depth map for the first directional light. Limited by
+    /// max_texture_dimension_2d on the active adapter.
+    pub fn with_shadow_size(mut self, size: u32) -> Result<Self, LightingEnvError> {
+        if !size.is_power_of_two() || !(512..=4096).contains(&size) {
+            return Err(LightingEnvError::Invalid("shadow map size must be a power of two in [512, 4096]"));
+        }
+        self.shadow_size = size;
+        Ok(self)
+    }
+
+    /// Opt into 24 shadow samples per world fragment along the view ray.
+    /// Requires fog and a shadow-casting directional light.
+    pub fn with_light_shafts(mut self, strength: f32) -> Result<Self, LightingEnvError> {
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(LightingEnvError::Invalid("light shaft strength must be in [0, 1]"));
+        }
+        self.shaft_strength = strength;
+        Ok(self)
+    }
+
+    /// Set the cloud coverage and animation clock for both sky passes.
+    pub fn set_clouds(&mut self, coverage: f32, seconds: f32) -> Result<(), LightingEnvError> {
+        if !seconds.is_finite() || !(0.0..=1.0).contains(&coverage) {
+            return Err(LightingEnvError::Invalid("clouds require finite time and coverage in [0, 1]"));
+        }
+        self.clouds = [coverage, seconds];
+        Ok(())
+    }
+
+    /// Render opaque lit geometry and the sky from a reflected camera at half
+    /// resolution. View models, particles and transparent objects are excluded.
+    pub fn with_wet_plane(mut self, y: f32, strength: f32, seconds: f32) -> Result<Self, LightingEnvError> {
+        self.set_wet_plane(y, strength, seconds)?;
+        Ok(self)
+    }
+
+    pub fn set_wet_plane(&mut self, y: f32, strength: f32, seconds: f32) -> Result<(), LightingEnvError> {
+        if !y.is_finite() || !seconds.is_finite() || !(0.0..=1.0).contains(&strength) {
+            return Err(LightingEnvError::Invalid("wet plane requires finite height/time and strength in [0, 1]"));
+        }
+        self.wet_plane = (strength > 0.0).then_some([y, strength, seconds]);
+        Ok(())
     }
 
     pub fn with_view_vp(mut self, view_vp: Option<Mat4>) -> Self {
@@ -935,7 +1053,18 @@ fn checked_batch_total<'a>(batches: impl Iterator<Item = &'a InstancedLitBatch>)
     Ok(geometry + particles)
 }
 
+struct ReflectionTarget {
+    size: [u32; 2],
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    uniform: wgpu::Buffer,
+    sky_uniform: wgpu::Buffer,
+    sky_bg: wgpu::BindGroup,
+    scene_bg: wgpu::BindGroup,
+}
+
 pub(super) struct LightingEnvGpu {
+    reflection: Option<ReflectionTarget>,
     present_format: wgpu::TextureFormat,
     pipelines: [wgpu::RenderPipeline; 4],
     sky_pipeline: wgpu::RenderPipeline,
@@ -1149,6 +1278,7 @@ impl LightingEnvGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                tex_bgl_entry(12),
             ],
         });
         let shadow_pass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1322,6 +1452,7 @@ impl LightingEnvGpu {
             &dummy_ibl_cube_view,
             &dummy_ibl_lut_view,
             &ibl_sampler,
+            &dummy_ibl_lut_view,
         );
         let shadow_pass_bg = make_shadow_pass_bg(
             device,
@@ -1571,6 +1702,7 @@ impl LightingEnvGpu {
             ibl_gpu: None,
             cached_ibl: None,
             ibl_bound: false,
+            reflection: None,
         })
     }
 
@@ -1607,7 +1739,17 @@ impl LightingEnvGpu {
             ibl_irr,
             ibl_lut,
             ibl_samp,
+            self.reflection.as_ref().map_or(&self.dummy_ibl_lut_view, |r| &r.color),
         );
+        if let Some(r) = &mut self.reflection {
+            // The reflected pass cannot sample its own attachment.
+            r.scene_bg = make_scene_bg(
+                device, &self.scene_layout, &r.uniform, &self.instance_buf, &self.skinning,
+                &self.clustered_lights_buf, &self.cluster_grid_buf,
+                self.shadow_view.as_ref().unwrap_or(&self.dummy_shadow_view),
+                &self.shadow_sampler, ibl_pref, ibl_irr, ibl_lut, ibl_samp, &self.dummy_ibl_lut_view,
+            );
+        }
         self.shadow_pass_bg = make_shadow_pass_bg(
             device,
             &self.shadow_pass_layout,
@@ -1617,17 +1759,58 @@ impl LightingEnvGpu {
         );
     }
 
-    fn ensure_shadow_resources(&mut self, device: &wgpu::Device) -> Result<bool, LightingEnvError> {
-        if self.shadow_pipelines.is_some() && self.shadow_view.is_some() {
+    fn resize_reflection(&mut self, device: &wgpu::Device, size: Option<[u32; 2]>) -> bool {
+        if self.reflection.as_ref().map(|r| r.size) == size {
+            return false;
+        }
+        self.reflection = size.map(|[width, height]| {
+            let view = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("AGE planar reflection"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: &[],
+            }).create_view(&Default::default());
+            let buffer = |size| device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("AGE mirror camera"),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let sky_uniform = buffer(SKY_UNIFORM_BYTES);
+            let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("AGE reflected sky"),
+                layout: &self.sky_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: sky_uniform.as_entire_binding() }],
+            });
+            ReflectionTarget {
+                size: [width, height],
+                color: view(HDR_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING),
+                depth: view(wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::empty()),
+                uniform: buffer(UNIFORM_BYTES),
+                sky_uniform,
+                sky_bg,
+                scene_bg: self.bind_group.clone(), // replaced in rebuild_scene_bg
+            }
+        });
+        true
+    }
+
+    fn ensure_shadow_resources(&mut self, device: &wgpu::Device, size: u32) -> Result<bool, LightingEnvError> {
+        let current = self.shadow_tex.as_ref().is_some_and(|t| t.width() == size);
+        if self.shadow_pipelines.is_some() && current {
             return Ok(false);
         }
         let mut bg_dirty = false;
-        if self.shadow_view.is_none() {
+        if !current {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("agp3d dir shadow map"),
                 size: wgpu::Extent3d {
-                    width: SHADOW_MAP_SIZE,
-                    height: SHADOW_MAP_SIZE,
+                    width: size,
+                    height: size,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -1750,6 +1933,9 @@ impl LightingEnvGpu {
             + maps_bytes
             + pf_bytes
             + ibl_bytes
+            + self.reflection.as_ref().map_or(0, |r| {
+                u64::from(r.size[0]) * u64::from(r.size[1]) * 12 + UNIFORM_BYTES + SKY_UNIFORM_BYTES
+            })
     }
 
     fn ensure_maps_pipeline(
@@ -1983,7 +2169,11 @@ impl LightingEnvGpu {
         let alb_v = upload_slot(&maps.albedo, "agp3d pbr albedo", MipKind::SrgbColor);
         let nrm_v = upload_slot(&maps.normal, "agp3d pbr normal", MipKind::NormalTangent);
         let rgh_v = upload_slot(&maps.roughness, "agp3d pbr roughness", MipKind::LinearData);
-        let met_v = upload_slot(&maps.metallic, "agp3d pbr metallic", MipKind::LinearData);
+        // Packed ORM is shared by both slots, including the full mip chain.
+        let met_v = match (&maps.roughness, &maps.metallic) {
+            (Some(r), Some(m)) if r.sha256 == m.sha256 => rgh_v.clone(),
+            _ => upload_slot(&maps.metallic, "agp3d pbr metallic", MipKind::LinearData),
+        };
         let ems_v = upload_slot(&maps.emissive, "agp3d pbr emissive", MipKind::SrgbColor);
 
         let bg = make_maps_bg(
@@ -2107,8 +2297,9 @@ impl LightingEnvGpu {
             self.instance_capacity = next_cap;
         }
         let want_shadow = frame.directional_shadow.is_some() && !frame.directionals.is_empty();
+        let shadow_size = frame.shadow_size.min(device.limits().max_texture_dimension_2d);
         let shadow_bg_dirty = if want_shadow {
-            self.ensure_shadow_resources(device)?
+            self.ensure_shadow_resources(device, shadow_size)?
         } else {
             false
         };
@@ -2150,25 +2341,47 @@ impl LightingEnvGpu {
             Mat4::IDENTITY
         };
         let shadow_params = match (frame.directional_shadow, want_shadow) {
-            (Some(sh), true) => [sh.strength, sh.bias, 1.0 / SHADOW_MAP_SIZE as f32, frame.stylized_cel_rim],
-            _ => [0.0, 0.001, 1.0 / SHADOW_MAP_SIZE as f32, frame.stylized_cel_rim],
+            (Some(sh), true) => [sh.strength, sh.bias, 1.0 / shadow_size as f32, frame.stylized_cel_rim],
+            _ => [0.0, 0.001, 1.0 / shadow_size as f32, frame.stylized_cel_rim],
         };
 
-        if resize_instances || skin_buffers_changed || cluster_buffers_changed || shadow_bg_dirty || ibl_bg_dirty {
+        let wet = frame.wet_plane.filter(|p| frame.eye_pos.y > p[0]
+            && frame.batches.iter().any(|b| b.wet_surface && !b.view_space));
+        let mirror_dirty = self.resize_reflection(device, wet.map(|_| [width.div_ceil(2), height.div_ceil(2)]));
+        if resize_instances || skin_buffers_changed || cluster_buffers_changed || shadow_bg_dirty || ibl_bg_dirty || mirror_dirty {
             self.rebuild_scene_bg(device);
         }
 
-        let uniform_bytes = pack_scene_uniform(active_vp, frame, &shadow_vp, shadow_params);
+        let uniform_bytes = pack_scene_uniform(active_vp, frame.eye_pos, frame, &shadow_vp, shadow_params, wet, false);
         queue.write_buffer(&self.uniform_buf, 0, &uniform_bytes);
         uploads.record(uniform_bytes.len() as u64);
+        if let (Some(r), Some([y, _, _])) = (&self.reflection, wet) {
+            // Flip clip X to preserve triangle winding. The receiver undoes
+            // this flip when sampling, so pitched and rolled cameras work too.
+            let mirror = Mat4::from_translation(Vec3::Y * (2.0 * y)) * Mat4::from_scale(Vec3::new(1., -1., 1.));
+            let vp = Mat4::from_scale(Vec3::new(-1., 1., 1.)) * *active_vp * mirror;
+            let eye = mirror.transform_point3(frame.eye_pos);
+            let data = pack_scene_uniform(&vp, eye, frame, &shadow_vp, shadow_params, wet, true);
+            queue.write_buffer(&r.uniform, 0, &data);
+            uploads.record(UNIFORM_BYTES);
+            if let Some(sky) = &frame.sky {
+                queue.write_buffer(&r.sky_uniform, 0, &pack_sky_uniform(&vp, eye, sky, frame));
+                uploads.record(SKY_UNIFORM_BYTES);
+            }
+        }
 
         if let Some(sky) = &frame.sky {
-            let sky_bytes = pack_sky_uniform(active_vp, frame.eye_pos, sky, frame.fog.as_ref());
+            let sky_bytes = pack_sky_uniform(active_vp, frame.eye_pos, sky, frame);
             queue.write_buffer(&self.sky_uniform_buf, 0, &sky_bytes);
             uploads.record(sky_bytes.len() as u64);
         }
 
-        let use_w13 = frame.postfx.is_some()
+        // A forced UV upload has a 48-byte vertex stride even when its material
+        // is temporarily absent (e.g. a visibility pass). The legacy untextured
+        // pipeline reads 40-byte vertices and cannot draw that layout.
+        let use_w13 = resolved_meshes.iter().any(|m| m.has_uv && m.texture_bind_group.is_none())
+            || frame.postfx.is_some()
+            || wet.is_some()
             || want_shadow
             || frame.stylized_cel_rim > 0.0
             || frame.view_vp.is_some()
@@ -2264,7 +2477,7 @@ impl LightingEnvGpu {
         // W1-3 path: material maps + back-to-front transparent sorting + HDR/Bloom/ToneMapping
         let effective_postfx = frame
             .postfx
-            .or_else(|| (!frame.transmission_batches.is_empty()).then(PostFxDef::passthrough));
+            .or_else(|| (wet.is_some() || !frame.transmission_batches.is_empty()).then(PostFxDef::passthrough));
         let hdr = effective_postfx.is_some();
         if hdr {
             if self.postfx.is_none() {
@@ -2320,7 +2533,14 @@ impl LightingEnvGpu {
 
             let flags = batch.maps.flags(effective_blend)
                 | if batch.alpha_mask { 256 } else { 0 }
-                | if batch.view_space { 512 } else { 0 };
+                | if batch.view_space { 512 } else { 0 }
+                | if batch.wet_surface { 2048 } else { 0 }
+                | if batch.skin_scatter { 4096 } else { 0 }
+                | if batch.skin_closeup { 32768 } else { 0 }
+                | if batch.eye_optics { 65536 } else { 0 }
+                | if batch.dermis { 131072 } else { 0 }
+                | if batch.cornea_v2 { 262144 } else { 0 }
+                | batch.character_surface;
             if !batch.transparent && !effective_blend.is_blended() {
                 let first = next_first;
                 let count = batch.items.len() as u32;
@@ -2515,19 +2735,25 @@ impl LightingEnvGpu {
             }
         }
         let has_view_space = frame.batches.iter().any(|batch| batch.view_space);
-        for is_view_pass in [false, true] {
+        for (reflected, is_view_pass) in [(true, false), (false, false), (false, true)] {
+            let mirror = self.reflection.as_ref().filter(|_| reflected);
+            if reflected && mirror.is_none() {
+                continue;
+            }
             if is_view_pass && !has_view_space {
                 break;
             }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(if is_view_pass {
+                    label: Some(if reflected {
+                        "agp3d planar reflection"
+                    } else if is_view_pass {
                         "agp3d camera-space pass"
                     } else {
                         "agp3d lighting env w13 pass"
                     }),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: scene_target_view,
+                        view: mirror.map_or(scene_target_view, |r| &r.color),
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -2545,7 +2771,7 @@ impl LightingEnvGpu {
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth_view,
+                        view: mirror.map_or(depth_view, |r| &r.depth),
                         depth_ops: Some(wgpu::Operations {
                             load: if is_view_pass {
                                 wgpu::LoadOp::Load
@@ -2562,11 +2788,11 @@ impl LightingEnvGpu {
                 if is_view_pass {
                     pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 0.02);
                 }
-                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(0, mirror.map_or(&self.bind_group, |r| &r.scene_bg), &[]);
                 pass.set_bind_group(1, &self.empty_bg, &[]);
 
                 for (b_idx, first, count) in opaque_draws.iter().copied() {
-                    if frame.batches[b_idx].view_space != is_view_pass {
+                    if frame.batches[b_idx].view_space != is_view_pass || (reflected && frame.batches[b_idx].wet_surface) {
                         continue;
                     }
                     let (ref bg_key, blend, ds, has_uv) = map_keys[b_idx];
@@ -2585,7 +2811,7 @@ impl LightingEnvGpu {
                     }
                 }
 
-                if !is_view_pass {
+                if !is_view_pass && !reflected {
                     for &c_idx in &custom_opaque {
                         if self.custom_materials.draw(&mut pass, &frame.custom_batches[c_idx].id, custom_meshes[c_idx]) {
                             draw_calls += 1;
@@ -2600,13 +2826,15 @@ impl LightingEnvGpu {
                         &self.sky_pipeline
                     };
                     pass.set_pipeline(sky_pipe);
-                    pass.set_bind_group(0, &self.sky_bind_group, &[]);
+                    pass.set_bind_group(0, mirror.map_or(&self.sky_bind_group, |r| &r.sky_bg), &[]);
                     pass.draw(0..3, 0..1);
                     draw_calls += 1;
-                    // Re-bind scene group 0 & empty group 1 before transparent pass
-                    pass.set_bind_group(0, &self.bind_group, &[]);
-                    pass.set_bind_group(1, &self.empty_bg, &[]);
+                    if !reflected {
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(1, &self.empty_bg, &[]);
+                    }
                 }
+                if reflected { continue; }
 
                 if is_view_pass
                     || (frame.compute_particles.is_empty()
@@ -2976,13 +3204,16 @@ fn push_u32s(out: &mut Vec<u8>, words: &[u32; 4]) {
 
 fn pack_scene_uniform(
     vp: &Mat4,
+    eye: Vec3,
     frame: &LightingEnvFrame,
     shadow_vp: &Mat4,
     shadow_params: [f32; 4],
+    wet: Option<[f32; 3]>,
+    reflected: bool,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(UNIFORM_BYTES as usize);
     push_f32s(&mut out, &vp.to_cols_array());
-    push_f32s(&mut out, &[frame.eye_pos.x, frame.eye_pos.y, frame.eye_pos.z, 1.0]);
+    push_f32s(&mut out, &[eye.x, eye.y, eye.z, 1.0]);
     push_u32s(
         &mut out,
         &[
@@ -3029,7 +3260,7 @@ fn pack_scene_uniform(
 
     if let Some(f) = &frame.fog {
         push_f32s(&mut out, &[f.color[0], f.color[1], f.color[2], f.mode as u32 as f32]);
-        push_f32s(&mut out, &[f.param_a, f.param_b, f.density, 0.0]);
+        push_f32s(&mut out, &[f.param_a, f.param_b, f.density, frame.shaft_strength]);
     } else {
         push_f32s(&mut out, &[0.0; 8]);
     }
@@ -3091,15 +3322,17 @@ fn pack_scene_uniform(
     push_f32s(&mut out, &shadow_vp.to_cols_array());
     push_f32s(&mut out, &shadow_params);
     push_f32s(&mut out, &frame.view_vp.unwrap_or(*vp).to_cols_array());
+    let [y, strength, time] = wet.unwrap_or_default();
+    push_f32s(&mut out, &[y, strength, time, if reflected { 1.0 } else { 0.0 }]);
     debug_assert_eq!(out.len(), UNIFORM_BYTES as usize);
     out
 }
 
-fn pack_sky_uniform(vp: &Mat4, eye_pos: Vec3, sky: &SkyDef, fog: Option<&FogDef>) -> Vec<u8> {
+fn pack_sky_uniform(vp: &Mat4, eye_pos: Vec3, sky: &SkyDef, frame: &LightingEnvFrame) -> Vec<u8> {
     let mut out = Vec::with_capacity(SKY_UNIFORM_BYTES as usize);
     let inv_vp = vp.inverse();
     push_f32s(&mut out, &inv_vp.to_cols_array());
-    push_f32s(&mut out, &[eye_pos.x, eye_pos.y, eye_pos.z, 1.0]);
+    push_f32s(&mut out, &[eye_pos.x, eye_pos.y, eye_pos.z, frame.clouds[1]]);
     push_f32s(
         &mut out,
         &[
@@ -3113,11 +3346,12 @@ fn pack_sky_uniform(vp: &Mat4, eye_pos: Vec3, sky: &SkyDef, fog: Option<&FogDef>
         &mut out,
         &[sky.rayleigh, sky.mie_coefficient, sky.mie_directional_g, sky.exposure],
     );
-    if let Some(f) = fog {
+    if let Some(f) = frame.fog.as_ref() {
         push_f32s(&mut out, &[f.color[0], f.color[1], f.color[2], f.mode as u32 as f32]);
-        push_f32s(&mut out, &[f.param_a, f.param_b, f.density, 0.0]);
+        push_f32s(&mut out, &[f.param_a, f.param_b, f.density, frame.clouds[0]]);
     } else {
-        push_f32s(&mut out, &[0.0; 8]);
+        push_f32s(&mut out, &[0.0; 7]);
+        push_f32s(&mut out, &[frame.clouds[0]]);
     }
     debug_assert_eq!(out.len(), SKY_UNIFORM_BYTES as usize);
     out
@@ -3138,6 +3372,7 @@ fn make_scene_bg(
     ibl_irradiance_view: &wgpu::TextureView,
     ibl_brdf_lut_view: &wgpu::TextureView,
     ibl_sampler: &wgpu::Sampler,
+    reflection_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("agp3d lighting env bg"),
@@ -3190,6 +3425,10 @@ fn make_scene_bg(
             wgpu::BindGroupEntry {
                 binding: 11,
                 resource: wgpu::BindingResource::Sampler(ibl_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(reflection_view),
             },
         ],
     })

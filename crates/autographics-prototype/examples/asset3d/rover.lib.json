@@ -1,0 +1,224 @@
+{
+  "meshes": {
+    "r_block": {"kind":"bevel","radius":0.09},
+    "r_shell": {"kind":"bevel","radius":0.245,"segments":4},
+    "r_tube": {"kind":"tube","inner":0.4,"segments":32},
+    "r_band": {"kind":"tube","inner":0.455,"segments":40},
+    "r_drum": {"kind":"cylinder","segments":28},
+    "r_bolt": {"kind":"cylinder","segments":6},
+    "r_ball": {"kind":"sphere"},
+    "r_case": {"kind":"lathe","segments":32,"profile":[[0.32,-0.5],[0.41,-0.41],[0.49,0.15],[0.5,0.33],[0.455,0.46],[0.39,0.5]]},
+    "r_sleeve": {"kind":"lathe","profile":[[0.37,-0.5],[0.43,-0.445],[0.48,0.24],[0.5,0.31],[0.5,0.397],[0.41,0.5]]}
+  },
+  "materials": {
+    "r_sun": {"preset":"painted_plaster","size":256,"seed":7,"wear":0.055,"color":[1.57,0.88,0.06],"metallic":0.18,"roughness":0.56,"bump":0.36},
+    "r_pearl": {"color":[0.78,0.74,0.605],"metallic":0.15,"roughness":0.36},
+    "r_amber": {"color":[0.98,0.19,0.008],"metallic":0.21,"roughness":0.37},
+    "r_silver": {"color":[0.61,0.66,0.68],"metallic":0.73,"roughness":0.32},
+    "r_iron": {"preset":"rust_metal","size":256,"seed":11,"wear":0.065,"color":[0.67,0.73,0.82],"metallic":0.9,"roughness":0.9,"bump":0.55},
+    "r_ink": {"color":[0.048,0.083,0.108],"metallic":0.34,"roughness":0.37},
+    "r_rubber": {"color":[0.012,0.019,0.023],"metallic":0.13,"roughness":0.66},
+    "r_glass": {"color":[0.002,0.016,0.028],"metallic":0.76,"roughness":0.18},
+    "r_sea": {"color":[0.012,0.39,0.46],"metallic":0.31,"roughness":0.27,"emission":[0,0.2,0.21]},
+    "r_cyan": {"color":[0.01,0.5,0.55],"metallic":0.15,"roughness":0.24,"emission":[0.055,2.1,3.1]},
+    "r_glint": {"color":[0.8,0.93,1],"metallic":0.05,"roughness":0.13,"emission":[1,1.65,2]},
+    "r_led": {"color":[1,0.2,0.012],"metallic":0.14,"roughness":0.2,"emission":[2.8,0.44,0.018]}
+  },
+  "rigs": {
+    "r_rig": {
+      "bones": [
+        {"name":"r_base","offset":[0,1,0]},
+        {"name":"r_body","parent":"r_base","offset":[0,0.42,0]},
+        {"name":"r_head","parent":"r_body","offset":[0,0.6,0]},
+        {"name":"r_iris","parent":"r_head","offset":[-0.065,0.11,0.302]},
+        {"name":"r_l_hip","parent":"r_base","offset":[-0.254,0,0],"rotation":[-10,0,0]},
+        {"name":"r_l_knee","parent":"r_l_hip","offset":[0,-0.4,0],"rotation":[20,0,0]},
+        {"name":"r_l_foot","parent":"r_l_knee","offset":[0,-0.4,0],"rotation":[-10,0,0]},
+        {"name":"r_l_arm","parent":"r_body","offset":[-0.677,0.218,0],"rotation":[-6,0,-9]},
+        {"name":"r_l_hand","parent":"r_l_arm","offset":[0,-0.37,0],"rotation":[-14,0,0]},
+        {"name":"r_r_hip","parent":"r_base","offset":[0.254,0,0],"rotation":[-10,0,0]},
+        {"name":"r_r_knee","parent":"r_r_hip","offset":[0,-0.4,0],"rotation":[20,0,0]},
+        {"name":"r_r_foot","parent":"r_r_knee","offset":[0,-0.4,0],"rotation":[-10,0,0]},
+        {"name":"r_r_arm","parent":"r_body","offset":[0.677,0.218,0],"rotation":[-6,0,9]},
+        {"name":"r_r_hand","parent":"r_r_arm","offset":[0,-0.37,0],"rotation":[-14,0,0]}
+      ],
+      "clips": {
+        "scan": {"duration":4,"tracks":[
+          {"bone":"r_body","axis":[0,1,0],"amplitude":7},
+          {"bone":"r_head","axis":[0,1,0],"amplitude":27},
+          {"bone":"r_head","axis":[1,0,0],"amplitude":-8,"cycles":2,"phase":56},
+          {"bone":"r_iris","axis":[0,0,1],"kind":"spin","cycles":-1},
+          {"bone":"r_l_arm","axis":[1,0,0],"amplitude":-36},
+          {"bone":"r_l_hand","axis":[1,0,0],"amplitude":-29},
+          {"bone":"r_r_arm","axis":[1,0,0],"amplitude":12},
+          {"bone":"r_r_hand","axis":[1,0,0],"amplitude":-14}
+        ]},
+        "walk": {"duration":1.16,"tracks":[
+          {"bone":"r_base","kind":"translate_keys","axis":[0,1,0],"keys":[[0,-0.026],[0.145,-0.0066],[0.29,0],[0.435,-0.0066],[0.58,-0.026],[0.725,-0.0066],[0.87,0],[1.015,-0.0066],[1.16,-0.026]]},
+          {"bone":"r_body","axis":[0,1,0],"amplitude":-6,"cycles":1,"phase":90},
+          {"bone":"r_head","axis":[0,1,0],"amplitude":7,"cycles":1,"phase":90},
+          {"bone":"r_head","axis":[1,0,0],"amplitude":3,"cycles":2},
+          {"bone":"r_l_hip","kind":"keyframes","axis":[1,0,0],"keys":[[0,-15],[0.29,0],[0.58,15],[0.87,-20],[1.16,-15]]},
+          {"bone":"r_l_knee","kind":"keyframes","axis":[1,0,0],"keys":[[0,0],[0.29,0],[0.58,0],[0.87,40],[1.16,0]]},
+          {"bone":"r_l_foot","kind":"keyframes","axis":[1,0,0],"keys":[[0,15],[0.29,0],[0.58,-15],[0.87,-20],[1.16,15]]},
+          {"bone":"r_l_arm","axis":[1,0,0],"amplitude":22,"cycles":1,"phase":90},
+          {"bone":"r_l_hand","axis":[1,0,0],"amplitude":-8},
+          {"bone":"r_r_hip","kind":"keyframes","axis":[1,0,0],"keys":[[0,15],[0.29,-20],[0.58,-15],[0.87,0],[1.16,15]]},
+          {"bone":"r_r_knee","kind":"keyframes","axis":[1,0,0],"keys":[[0,0],[0.29,40],[0.58,0],[0.87,0],[1.16,0]]},
+          {"bone":"r_r_foot","kind":"keyframes","axis":[1,0,0],"keys":[[0,-15],[0.29,-20],[0.58,15],[0.87,0],[1.16,-15]]},
+          {"bone":"r_r_arm","axis":[1,0,0],"amplitude":-22,"cycles":1,"phase":90},
+          {"bone":"r_r_hand","axis":[1,0,0],"amplitude":8}
+        ]}
+      }
+    }
+  },
+  "modules": {
+    "r_head": {"parts":[
+      {"mesh":"r_drum","material":"r_rubber","position":[0,-0.126,0],"scale":[0.36,0.16,0.36]},
+      {"mesh":"r_tube","material":"r_silver","position":[0,-0.12,0],"scale":[0.385,0.048,0.385]},
+      {"mesh":"r_shell","material":"r_pearl","position":[0,0.11,-0.03],"scale":[0.919,0.486,0.582]},
+      {"mesh":"r_shell","material":"r_ink","position":[0,0.107,0.135],"scale":[0.88,0.45,0.321]},
+      {"mesh":"r_shell","material":"r_rubber","position":[0.005,0.1,0.266],"scale":[0.793,0.38,0.074]},
+      {"mesh":"r_shell","material":"r_sun","position":[0,0.294,-0.015],"scale":[0.987,0.187,0.692]},
+      {"mesh":"r_block","material":"r_amber","position":[0,0.224,-0.026],"scale":[0.98,0.032,0.674]},
+      {"mesh":"r_block","material":"r_ink","position":[-0.19,0.388,-0.07],"scale":[0.038,0.009,0.211],"rotation":[0,12,0],"repeat":{"count":6,"step":[0.072,0,0]}},
+      {"mesh":"r_drum","material":"r_iron","position":[-0.45,0.096,-0.042],"scale":[0.316,0.091,0.316],"rotation":[0,0,90],"repeat":{"count":2,"step":[0.9,0,0]}},
+      {"mesh":"r_tube","material":"r_sun","position":[-0.504,0.096,-0.042],"scale":[0.261,0.054,0.261],"rotation":[0,0,90],"repeat":{"count":2,"step":[1.008,0,0]}},
+      {"mesh":"r_bolt","material":"r_silver","position":[-0.513,0.096,-0.042],"scale":[0.15,0.069,0.15],"rotation":[0,0,90],"repeat":{"count":2,"step":[1.026,0,0]}},
+      {"mesh":"r_drum","material":"r_ink","position":[0.34,0.414,-0.16],"scale":[0.077,0.084,0.077]},
+      {"mesh":"r_drum","material":"r_silver","position":[0.34,0.464,-0.16],"scale":[0.025,0.16,0.025]},
+      {"mesh":"r_ball","material":"r_led","position":[0.34,0.556,-0.16],"scale":[0.066,0.067,0.066]},
+      {"mesh":"r_drum","material":"r_silver","position":[0.241,0.119,0.309],"scale":[0.118,0.023,0.118],"rotation":[90,0,0]},
+      {"mesh":"r_drum","material":"r_glass","position":[0.241,0.119,0.325],"scale":[0.087,0.022,0.087],"rotation":[90,0,0]},
+      {"mesh":"r_ball","material":"r_cyan","position":[0.241,0.119,0.337],"scale":[0.055,0.055,0.019]},
+      {"mesh":"r_block","material":"r_sea","position":[0.202,0.012,0.307],"scale":[0.019,0.042,0.011],"repeat":{"count":4,"step":[0.027,0,0]}},
+      {"mesh":"r_bolt","material":"r_silver","position":[-0.329,0.101,0.302],"scale":[0.037,0.018,0.037],"rotation":[90,0,0],"repeat":{"count":2,"step":[0,-0.089,0]}},
+      {"mesh":"r_block","material":"r_iron","position":[-0.175,0.079,-0.322],"scale":[0.03,0.131,0.013],"repeat":{"count":6,"step":[0.07,0,0]}},
+      {"mesh":"r_block","material":"r_ink","position":[0.193,0.297,0.33],"scale":[0.137,0.015,0.009]},
+      {"mesh":"r_block","material":"r_ink","position":[0.234,0.257,0.33],"scale":[0.016,0.086,0.009],"rotation":[0,0,-24]},
+      {"mesh":"r_block","material":"r_ink","position":[0.084,0.28,0.33],"scale":[0.012,0.061,0.011],"repeat":{"count":2,"step":[0.021,0,0]}}
+    ]},
+    "r_iris": {"parts":[
+      {"mesh":"r_drum","material":"r_iron","position":[0,0,0.012],"scale":[0.437,0.065,0.437],"rotation":[90,0,0]},
+      {"mesh":"r_tube","material":"r_silver","position":[0,0,0.057],"scale":[0.391,0.045,0.391],"rotation":[90,0,0]},
+      {"mesh":"r_drum","material":"r_ink","position":[0,0,0.073],"scale":[0.344,0.067,0.344],"rotation":[90,0,0]},
+      {"mesh":"r_tube","material":"r_sea","position":[0,0,0.109],"scale":[0.314,0.012,0.314],"rotation":[90,0,0]},
+      {"mesh":"r_band","material":"r_cyan","position":[0,0,0.115],"scale":[0.312,0.011,0.312],"rotation":[90,0,0]},
+      {"mesh":"r_ball","material":"r_glass","position":[0,0,0.11],"scale":[0.268,0.268,0.076]},
+      {"mesh":"r_tube","material":"r_cyan","position":[0,0,0.145],"scale":[0.153,0.014,0.153],"rotation":[90,0,0]},
+      {"mesh":"r_ball","material":"r_sea","position":[0,0,0.15],"scale":[0.092,0.092,0.018]},
+      {"mesh":"r_ball","material":"r_glint","position":[0.062,0.068,0.141],"scale":[0.046,0.021,0.009],"rotation":[0,0,-42]},
+      {"mesh":"r_block","material":"r_amber","position":[0.006,0.182,0.081],"scale":[0.051,0.029,0.009]},
+      {"mesh":"r_block","material":"r_rubber","position":[-0.179,0,0.082],"scale":[0.016,0.035,0.011],"repeat":{"count":2,"step":[0.358,0,0]}}
+    ]},
+    "r_battery": {"parts":[
+      {"mesh":"r_sleeve","material":"r_ink","scale":[0.259,0.696,0.259]},
+      {"mesh":"r_drum","material":"r_amber","position":[0,0.021,0],"scale":[0.265,0.438,0.265]},
+      {"mesh":"r_drum","material":"r_iron","position":[0,-0.222,0],"scale":[0.279,0.071,0.279],"repeat":{"count":2,"step":[0,0.47,0]}},
+      {"mesh":"r_drum","material":"r_silver","position":[0,0.344,0],"scale":[0.153,0.045,0.153]},
+      {"mesh":"r_block","material":"r_rubber","position":[0,0.024,-0.13],"scale":[0.07,0.316,0.023]},
+      {"mesh":"r_block","material":"r_cyan","position":[0,-0.096,-0.147],"scale":[0.044,0.022,0.009],"repeat":{"count":6,"step":[0,0.046,0]}}
+    ]},
+    "r_body": {"parts":[
+      {"mesh":"r_case","material":"r_sun","scale":[1.03,0.74,0.735]},
+      {"mesh":"r_drum","material":"r_iron","position":[0,-0.38,0],"scale":[0.58,0.16,0.52]},
+      {"mesh":"r_tube","material":"r_silver","position":[0,-0.359,0],"scale":[0.68,0.035,0.51]},
+      {"mesh":"r_drum","material":"r_ink","position":[0,0.214,0],"scale":[0.22,1.29,0.238],"rotation":[0,0,90]},
+      {"mesh":"r_shell","material":"r_pearl","position":[0,0.047,0.243],"scale":[0.724,0.465,0.265]},
+      {"mesh":"r_block","material":"r_ink","position":[0.002,0.078,0.375],"scale":[0.474,0.16,0.024]},
+      {"mesh":"r_block","material":"r_sea","position":[-0.186,0.077,0.39],"scale":[0.021,0.085,0.013],"rotation":[0,0,-17],"repeat":{"count":6,"step":[0.037,0,0]}},
+      {"mesh":"r_block","material":"r_cyan","position":[0.14,0.096,0.391],"scale":[0.126,0.019,0.013]},
+      {"mesh":"r_block","material":"r_led","position":[0.167,0.045,0.391],"scale":[0.075,0.014,0.013]},
+      {"mesh":"r_bolt","material":"r_iron","position":[-0.292,0.077,0.372],"scale":[0.047,0.023,0.047],"rotation":[90,0,0],"repeat":{"count":2,"step":[0.584,0,0]}},
+      {"mesh":"r_block","material":"r_iron","position":[-0.14,-0.089,0.374],"scale":[0.025,0.065,0.015],"repeat":{"count":8,"step":[0.04,0,0]}},
+      {"mesh":"r_block","material":"r_ink","position":[0,0.03,-0.339],"scale":[0.744,0.5,0.165]},
+      {"module":"r_battery","position":[-0.207,0.04,-0.446],"repeat":{"count":2,"step":[0.414,0,0]}},
+      {"mesh":"r_drum","material":"r_iron","position":[-0.201,0.435,-0.47],"scale":[0.042,0.17,0.042],"repeat":{"count":2,"step":[0.402,0,0]}},
+      {"mesh":"r_block","material":"r_rubber","position":[0,0.513,-0.47],"scale":[0.441,0.055,0.053]},
+      {"mesh":"r_block","material":"r_amber","position":[0,0.513,-0.47],"scale":[0.285,0.061,0.059]},
+      {"mesh":"r_block","material":"r_ink","position":[0,-0.057,-0.557],"scale":[0.189,0.333,0.065]},
+      {"mesh":"r_block","material":"r_silver","position":[0,-0.179,-0.594],"scale":[0.142,0.018,0.012],"repeat":{"count":6,"step":[0,0.047,0]}}
+    ]},
+    "r_pelvis": {"parts":[
+      {"mesh":"r_shell","material":"r_ink","position":[0,-0.032,0],"scale":[0.73,0.31,0.48]},
+      {"mesh":"r_shell","material":"r_sun","position":[0,-0.014,0.172],"scale":[0.517,0.228,0.201]},
+      {"mesh":"r_block","material":"r_amber","position":[0,-0.044,0.271],"scale":[0.255,0.03,0.013]},
+      {"mesh":"r_bolt","material":"r_silver","position":[-0.16,0.012,0.271],"scale":[0.047,0.019,0.047],"rotation":[90,0,0],"repeat":{"count":2,"step":[0.32,0,0]}}
+    ]},
+    "r_joint": {"parts":[
+      {"mesh":"r_drum","material":"r_rubber","scale":[0.243,0.305,0.243],"rotation":[0,0,90]},
+      {"mesh":"r_tube","material":"r_silver","position":[-0.149,0,0],"scale":[0.216,0.053,0.216],"rotation":[0,0,90],"repeat":{"count":2,"step":[0.298,0,0]}},
+      {"mesh":"r_bolt","material":"r_iron","position":[-0.166,0,0],"scale":[0.12,0.055,0.12],"rotation":[0,0,90],"repeat":{"count":2,"step":[0.332,0,0]}},
+      {"mesh":"r_bolt","material":"r_amber","position":[-0.193,0,0],"scale":[0.066,0.014,0.066],"rotation":[0,0,90],"repeat":{"count":2,"step":[0.386,0,0]}}
+    ]},
+    "r_arm": {"parts":[
+      {"mesh":"r_ball","material":"r_ink","scale":[0.366,0.335,0.366]},
+      {"mesh":"r_shell","material":"r_sun","position":[0,0.079,0],"scale":[0.416,0.296,0.411]},
+      {"mesh":"r_tube","material":"r_iron","position":[-0.2,0.057,0],"scale":[0.192,0.049,0.192],"rotation":[0,0,90],"repeat":{"count":2,"step":[0.4,0,0]}},
+      {"mesh":"r_bolt","material":"r_silver","position":[-0.211,0.057,0],"scale":[0.109,0.055,0.109],"rotation":[0,0,90],"repeat":{"count":2,"step":[0.422,0,0]}},
+      {"mesh":"r_block","material":"r_ink","position":[-0.067,0.08,0.206],"scale":[0.025,0.109,0.008],"rotation":[0,0,26],"repeat":{"count":4,"step":[0.045,0,0]}},
+      {"mesh":"r_drum","material":"r_silver","position":[0,-0.211,0],"scale":[0.181,0.285,0.181]},
+      {"mesh":"r_tube","material":"r_rubber","position":[0,-0.16,0],"scale":[0.212,0.03,0.212],"repeat":{"count":3,"step":[0,-0.044,0]}},
+      {"mesh":"r_block","material":"r_amber","position":[0,0.212,0],"scale":[0.118,0.037,0.355]}
+    ]},
+    "r_finger": {"parts":[
+      {"mesh":"r_block","material":"r_iron","position":[0,-0.042,0.103],"scale":[0.071,0.15,0.058],"rotation":[-12,0,0]},
+      {"mesh":"r_block","material":"r_rubber","position":[0,-0.142,0.09],"scale":[0.057,0.087,0.044],"rotation":[33,0,0]},
+      {"mesh":"r_bolt","material":"r_silver","position":[0,-0.092,0.114],"scale":[0.046,0.081,0.046],"rotation":[0,0,90]}
+    ]},
+    "r_hand": {"parts":[
+      {"module":"r_joint","scale":[0.79,0.79,0.79]},
+      {"mesh":"r_sleeve","material":"r_pearl","position":[0,-0.205,0],"scale":[0.295,0.32,0.292]},
+      {"mesh":"r_drum","material":"r_iron","position":[0,-0.353,0],"scale":[0.247,0.081,0.247]},
+      {"mesh":"r_drum","material":"r_sun","position":[0,-0.34,0],"scale":[0.268,0.052,0.268]},
+      {"mesh":"r_block","material":"r_rubber","position":[0,-0.198,0.133],"scale":[0.084,0.19,0.026],"rotation":[4,0,0]},
+      {"mesh":"r_block","material":"r_cyan","position":[0,-0.179,0.149],"scale":[0.04,0.021,0.01],"rotation":[4,0,0],"repeat":{"count":2,"step":[0,-0.036,-0.0025]}},
+      {"mesh":"r_ball","material":"r_ink","position":[0,-0.409,0],"scale":[0.236,0.151,0.249]},
+      {"module":"r_finger","position":[0,-0.424,0],"repeat":{"count":3,"turn":120}}
+    ]},
+    "r_hip": {"parts":[
+      {"mesh":"r_ball","material":"r_ink","scale":[0.32,0.31,0.31]},
+      {"mesh":"r_sleeve","material":"r_iron","position":[0,-0.202,0],"scale":[0.281,0.33,0.298]},
+      {"mesh":"r_shell","material":"r_pearl","position":[0,-0.202,0.072],"scale":[0.306,0.257,0.227]},
+      {"mesh":"r_block","material":"r_silver","position":[0,-0.19,0.185],"scale":[0.143,0.062,0.011]},
+      {"mesh":"r_drum","material":"r_silver","position":[0,-0.343,0],"scale":[0.156,0.111,0.156]}
+    ]},
+    "r_knee": {"parts":[
+      {"module":"r_joint"},
+      {"mesh":"r_shell","material":"r_sun","position":[0,-0.032,0.086],"scale":[0.289,0.207,0.198]},
+      {"mesh":"r_block","material":"r_amber","position":[0,-0.039,0.187],"scale":[0.148,0.029,0.014]},
+      {"mesh":"r_sleeve","material":"r_ink","position":[0,-0.207,0],"scale":[0.27,0.34,0.284]},
+      {"mesh":"r_drum","material":"r_silver","position":[-0.118,-0.24,-0.061],"scale":[0.063,0.308,0.063],"repeat":{"count":2,"step":[0.236,0,0]}},
+      {"mesh":"r_shell","material":"r_sun","position":[0,-0.217,0.087],"scale":[0.245,0.236,0.149]},
+      {"mesh":"r_block","material":"r_ink","position":[-0.046,-0.227,0.164],"scale":[0.018,0.126,0.01],"rotation":[0,0,-13],"repeat":{"count":3,"step":[0.046,0,0]}},
+      {"mesh":"r_drum","material":"r_iron","position":[0,-0.347,0],"scale":[0.223,0.12,0.223]},
+      {"mesh":"r_tube","material":"r_silver","position":[0,-0.335,0],"scale":[0.225,0.026,0.225]}
+    ]},
+    "r_foot": {"parts":[
+      {"module":"r_joint","scale":[0.8,0.8,0.8]},
+      {"mesh":"r_shell","material":"r_rubber","position":[0,-0.159,0.058],"scale":[0.391,0.094,0.596]},
+      {"mesh":"r_block","material":"r_ink","position":[0,-0.198,0.257],"scale":[0.356,0.028,0.056],"repeat":{"count":6,"step":[0,0,-0.084]}},
+      {"mesh":"r_shell","material":"r_pearl","position":[0,-0.111,0.047],"scale":[0.385,0.147,0.551]},
+      {"mesh":"r_shell","material":"r_sun","position":[0,-0.078,0.197],"scale":[0.353,0.11,0.265],"rotation":[12,0,0]},
+      {"mesh":"r_block","material":"r_iron","position":[0,-0.027,0.19],"scale":[0.157,0.02,0.028],"rotation":[12,0,0],"repeat":{"count":2,"step":[0,-0.0085,0.04]}},
+      {"mesh":"r_block","material":"r_amber","position":[0,-0.105,-0.227],"scale":[0.184,0.027,0.021]},
+      {"mesh":"r_block","material":"r_ink","position":[-0.1,-0.138,0.323],"scale":[0.03,0.027,0.013],"repeat":{"count":5,"step":[0.05,0,0]}}
+    ]},
+    "rover": {"rig":"r_rig","clip":"scan","parts":[
+      {"module":"r_pelvis","bone":"r_base"},
+      {"module":"r_body","bone":"r_body"},
+      {"module":"r_head","bone":"r_head"},
+      {"module":"r_iris","bone":"r_iris"},
+      {"module":"r_arm","bone":"r_l_arm"},
+      {"module":"r_hand","bone":"r_l_hand"},
+      {"module":"r_hip","bone":"r_l_hip"},
+      {"module":"r_knee","bone":"r_l_knee"},
+      {"module":"r_foot","bone":"r_l_foot"},
+      {"module":"r_arm","bone":"r_r_arm"},
+      {"module":"r_hand","bone":"r_r_hand"},
+      {"module":"r_hip","bone":"r_r_hip"},
+      {"module":"r_knee","bone":"r_r_knee"},
+      {"module":"r_foot","bone":"r_r_foot"}
+    ]}
+  }
+}

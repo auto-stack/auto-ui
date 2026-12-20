@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AGE V15.1 · 真人外观复评</title>
+<style>
+:root{color-scheme:dark;--ink:#edf2f5;--sub:#aec0cb;--rule:#344552;--sheet:#1a2631;--mint:#84e3d0}
+*{box-sizing:border-box}
+body{margin:0;background:#101820;color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1580px;margin:auto;padding:22px clamp(14px,3vw,42px) 52px}
+a{color:#9ad4ff;text-underline-offset:4px}
+header,.bar,nav,figcaption,.line,.switch,.heading{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,.bar,figcaption,.heading{justify-content:space-between}
+header{padding-bottom:12px;color:var(--mint);letter-spacing:.08em;font-weight:600}
+header a{letter-spacing:normal;font-weight:400}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(24px,3vw,34px);font-weight:640;letter-spacing:.02em}
+h2{font-size:18px;font-weight:600}
+p,small,footer{color:var(--sub)}p{margin:5px 0}
+nav{gap:6px}
+nav a,button{font:inherit;font-weight:500;line-height:1.4;color:var(--ink);background:var(--sheet);border:1px solid var(--rule);padding:7px 12px;border-radius:6px;cursor:pointer;text-decoration:none}
+nav a[aria-current],button[aria-pressed=true]{background:#19403e;color:#cdfff7;border-color:var(--mint)}
+nav a:hover,button:hover{border-color:var(--sub)}
+.bar{margin:15px 0}
+.frames{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+figure{background:var(--sheet);border-radius:8px;overflow:hidden}
+figcaption{padding:9px 13px;font-size:16px;font-weight:600}
+figure:first-child figcaption{color:var(--mint)}
+small{font-size:12px;font-weight:400}
+.clip,.frame{position:relative;overflow:hidden;aspect-ratio:6/7}
+.frame i{display:block;position:absolute;background-size:100% 100%;background-repeat:no-repeat}
+.zoom .frame{transform:scale(2);transform-origin:var(--x,50%) var(--y,55%)}
+.zoom .clip{cursor:crosshair}
+.line{margin:12px 0 19px;font-size:14px;gap:4px 20px}
+.line b{color:var(--ink)}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:clamp(14px,3vw,44px);align-items:start}
+.heading{margin:0 0 8px}
+.switch{gap:5px}
+.switch button{font-size:14px;padding:5px 10px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:14px}
+td,th{padding:6px 9px;border-bottom:1px solid var(--rule)}
+th{font-weight:500;color:var(--sub)}
+th:first-child{text-align:left}
+tbody tr:last-child>*{font-weight:600;color:var(--mint)}
+td span,p span.mae,p span.bias,p span.zncc{display:none}
+[data-mode=mae] .mae,[data-mode=bias] .bias,[data-mode=zncc] .zncc{display:inline}
+article p{font-size:14px;margin:12px 0}
+footer{font-size:14px;border-top:1px solid var(--rule);margin-top:20px;padding-top:12px}
+@media(max-width:880px){
+ .frames{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .metrics{grid-template-columns:1fr}
+}
+@media(max-width:540px){
+ main{padding-top:12px}.frames{gap:7px}nav a,button{padding:6px 8px;font-size:14px}
+ figcaption{font-size:14px;padding:7px 8px;gap:4px}small{font-size:10px}
+ table{font-size:13px}td,th{padding:6px 4px}
+}
+</style>
+<body data-mode="mae">
+<main>
+<header><span>AGE HUMAN　 /　 V15.1</span><a href="report.json">查看原始测量数据 ↗</a></header>
+<h1>真人外观复评</h1>
+<p>用 V14 引擎重拍 V10 的两张人脸。右侧三组共享棚灯、镜头与中性姿态。实拍现场光照未知。</p>
+<div class="bar">
+  <nav aria-label="选择人物和机位">@@links@@</nav>
+  <button id="zoom" type="button" aria-pressed="false" title="放大后在照片或渲染图内移动指针">联动放大 2×</button>
+</div>
+@@sections@@
+<div id="tools">
+  <div class="heading"><h2>六机位汇总</h2>
+    <div class="switch" role="group" aria-label="选择测量指标">
+      <button data-metric="mae" aria-pressed="true">灰度误差</button>
+      <button data-metric="bias" aria-pressed="false">明暗偏差</button>
+      <button data-metric="zncc" aria-pressed="false">局部相关</button>
+    </div>
+  </div>
+  @@summary@@
+  <p aria-live="polite">
+    <span class="mae">灰度误差取原照与渲染之间的平均绝对差，范围为 0 至 255。灰模整体更亮，即使误差更低，也不能据此认定材质更逼真。</span>
+    <span class="bias">明暗偏差按 AGE 灰度减去原照灰度计算。负值表示渲染偏暗。曝光、投影和光照都会影响这个数值。</span>
+    <span class="zncc">局部相关取 7 毫米方窗内零均值归一化互相关的中位数，步长为 3 毫米。越接近 1，局部明暗变化越一致。低对比区域的相关值会受噪声影响。</span>
+  </p>
+  <p>点击机位或用左右键切换。选中联动放大后，可在任意一图内移动指针，对照四图的相同位置。</p>
+</div>
+<footer>
+  <p>灰模保留无发网格和法线，去掉顶点色与材质贴图。所有 AGE 图像按 1152 × 1152 输出，采用 2× 超采样。
+  原图与实机均沿用 V10 标定窗口。交并比反映 AGE 渲染与独立投影的一致性，无法衡量人物相似度。</p>
+  <p>沿用 V8 扫描坐标系，在 1 毫米网格上按原相机投影取样，按 2 毫米分区估计遮挡。六区先等权平均，再按机位等权。
+  两张脸分别有 4 个、2 个已观察机位。081 的 A11 未通过先前标定检查，继续排除。发型只用于造型对照，定量窗口未覆盖完整发型。</p>
+  <p>本机研究 · 原照和扫描来自 Digital Reality Lab 的 <a href="@@source@@">HSRD-100</a>，
+  采用 <a href="@@license@@">CC BY 4.0</a>。本页仅引用本地原照，在登记的人脸模型上做刚性配准与材质对照。</p>
+</footer>
+</main>
+<script>
+const links = [...document.querySelectorAll('nav a')];
+const sections = [...document.querySelectorAll('section')];
+const tools = document.querySelector('#tools');
+let current = 0;
+function selectView(){
+  current = Math.max(0,links.findIndex(a=>a.hash===location.hash));
+  links.forEach((a,i)=>i===current ? a.setAttribute('aria-current','page') : a.removeAttribute('aria-current'));
+  sections.forEach((s,i)=>s.hidden=i!==current);
+  sections[current].querySelector('article').append(tools);
+  window.scrollTo(0,0);
+}
+addEventListener('hashchange',selectView);
+selectView();
+addEventListener('keydown',e=>{
+  if(e.altKey || e.ctrlKey || e.metaKey || !['ArrowLeft','ArrowRight'].includes(e.key))return;
+  e.preventDefault();
+  const next=(current+(e.key==='ArrowRight'?1:-1)+links.length)%links.length;
+  location.hash=links[next].hash;
+});
+const zoom = document.querySelector('#zoom');
+zoom.onclick=()=>zoom.setAttribute('aria-pressed',String(document.body.classList.toggle('zoom')));
+for(const clip of document.querySelectorAll('.clip')){
+  clip.addEventListener('pointermove',e=>{
+    if(!document.body.classList.contains('zoom'))return;
+    const b=clip.getBoundingClientRect();
+    document.body.style.setProperty('--x',(e.clientX-b.left)/b.width*100+'%');
+    document.body.style.setProperty('--y',(e.clientY-b.top)/b.height*100+'%');
+  });
+}
+const buttons=[...document.querySelectorAll('[data-metric]')];
+for(const b of buttons)b.onclick=()=>{
+  document.body.dataset.mode=b.dataset.metric;
+  buttons.forEach(n=>n.setAttribute('aria-pressed',String(n===b)));
+};
+</script>
+</body>
+</html>

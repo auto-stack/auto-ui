@@ -217,6 +217,12 @@ impl ApplicationHandler for Window2dApp {
                                 }
                                 return;
                             }
+                            if event.repeat && matches!(code, KeyCode::KeyJ | KeyCode::KeyZ
+                                | KeyCode::KeyX | KeyCode::KeyG | KeyCode::KeyE | KeyCode::Space
+                                | KeyCode::F5 | KeyCode::F9)
+                            {
+                                return;
+                            }
                             if code == KeyCode::Escape {
                                 if self.session.ui_tree.is_none() {
                                     event_loop.exit();
@@ -233,6 +239,8 @@ impl ApplicationHandler for Window2dApp {
                                 {
                                     self.session.fishing.hook_bite();
                                 }
+                                // A reel press must not enter the jump input buffer.
+                                return;
                             } else if code == KeyCode::KeyE || code == KeyCode::Space {
                                 if self.session.has_auto_scripts() {
                                     let _ = self.session.trigger_script_interact(None);
@@ -244,12 +252,18 @@ impl ApplicationHandler for Window2dApp {
                                 self.session.ui_focus_move([1, 0]);
                             } else if let Some(act) = match code {
                                 KeyCode::KeyM => Some("key_m"),
+                                KeyCode::KeyJ => Some("key_j"),
+                                KeyCode::KeyZ => Some("trade_use"),
+                                KeyCode::F5 => Some("save_game"),
+                                KeyCode::F9 => Some("load_game"),
                                 KeyCode::KeyO => Some("key_settings"),
                                 KeyCode::KeyR => Some("key_r"),
                                 KeyCode::KeyC => Some("key_c"),
                                 KeyCode::KeyF => Some("key_f"),
                                 KeyCode::KeyN => Some("key_n"),
                                 KeyCode::KeyT => Some("key_t"),
+                                KeyCode::KeyV => Some("key_v"),
+                                KeyCode::KeyH => Some("key_h"),
                                 KeyCode::KeyG => Some("key_fish"),
                                 KeyCode::KeyX => Some("key_attack"),
                                 KeyCode::KeyL => Some("key_descend"),

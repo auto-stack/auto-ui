@@ -3523,12 +3523,7 @@ pub fn on_signal(ctx str) str {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn test_p10_atmosphere_water_ripples_interactive_foliage_occlusion_and_audio2() {
-    let dir = std::env::temp_dir().join(format!("age_w2d_p10_suite_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("scripts")).unwrap();
-
+fn write_p10_meadow(dir: &Path) {
     let mut atlas_rgba = vec![0u8; 32 * 32 * 4];
     for py in 0..32u32 {
         for px in 0..32u32 {
@@ -3537,7 +3532,9 @@ fn test_p10_atmosphere_water_ripples_interactive_foliage_occlusion_and_audio2() 
             atlas_rgba[idx] = if is_canopy { 48 } else { 96 };
             atlas_rgba[idx + 1] = if is_canopy { 172 } else { 196 };
             atlas_rgba[idx + 2] = if is_canopy { 72 } else { 112 };
-            atlas_rgba[idx + 3] = 255;
+            // The canopy has a central opening with the same RGB as its opaque edges.
+            let opening = (21..27).contains(&px) && (8..24).contains(&py);
+            atlas_rgba[idx + 3] = if opening { 0 } else { 255 };
         }
     }
     let png = agp::assets::encode_png_rgba(32, 32, &atlas_rgba).unwrap();
@@ -3571,6 +3568,132 @@ fn test_p10_atmosphere_water_ripples_interactive_foliage_occlusion_and_audio2() 
         .unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn environment_zone_brush_round_trip_and_wind_on_gpu() {
+    let dir = std::env::temp_dir().join(format!("age_meadow_zones_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    write_p10_meadow(&dir);
+    let project = serde_json::json!({
+        "schema": "age.game2d/2", "title": "Orchard", "tilemap": "map.json",
+        "initial_map": "outside", "viewport": [320,192],
+        "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+        "player": {"spawn": [8.0, 2.0], "atlas": "a", "rect": [0,0,16,16],
+                   "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+        "environment": {"wind": {"strength": 0.0}, "shadow": {"mode": "blob"}},
+        "zones": {
+            "outside": {"tilemap":"map.json", "environment":{
+                "wind":{"strength":0.18, "speed":2.2},
+                "foliage":[{"min":[1,1], "max":[6,5], "species":"wildflower"},
+                           {"min":[2,2], "max":[4,4], "erase":true}]
+            }},
+            "inside": {"tilemap":"map.json","indoor":true}
+        }
+    });
+    fs::write(dir.join("project.json"),serde_json::to_vec(&project).unwrap()).unwrap();
+    let mut s = Window2dSession::load(&dir).unwrap();
+    let camera = [0.0,0.0,10.0,6.0];
+    s.set_environment_preview_camera(camera);
+    let original = s.meadow_layers(None).0;
+    assert!(original.len() > 50 && original.iter().all(|t| t.uv_rect[1] == 0.25));
+    let gpu = GpuDevice::new().unwrap();
+    let target = OffscreenTarget::new(&gpu,320,192).unwrap();
+    let frame = |s: &mut Window2dSession, time| {
+        s.elapsed_sec = time;
+        s.render_to_view(&gpu, target.format, target.view()).unwrap();
+        capture_png(&gpu, &target).unwrap().0
+    };
+    assert_ne!(frame(&mut s, 0.0),frame(&mut s, 0.7));
+    s.environment.wind.strength = 0.0;
+    assert_eq!(frame(&mut s, 0.0),frame(&mut s, 0.7));
+    // Local overrides must affect the same preview without rebuilding the roots.
+    s.environment.wind.regions.push(WindRegion2d {
+        min: [0.0, 0.0], max: [7.0, 6.0], angle: 165.0, strength: 0.3, feather: 0.4,
+    });
+    assert_ne!(frame(&mut s, 0.0), frame(&mut s, 0.7));
+    s.environment.wind.regions[0].min = [7.0, 0.0];
+    s.environment.wind.regions[0].max = [9.0, 6.0];
+    assert_eq!(frame(&mut s, 0.0), frame(&mut s, 0.7));
+    s.switch_zone("inside", None).unwrap();
+    assert!(s.meadow_layers(None).0.is_empty());
+    assert_eq!(s.environment.shadow.mode,ShadowMode2d::Blob);
+    s.switch_zone("outside", None).unwrap();
+    s.set_environment_preview_camera(camera);
+    assert_eq!(s.meadow_layers(None).0, original);
+    s.viewport = [48,27];
+    let overview = s.meadow_layers(None).0;
+    assert!(!overview.is_empty() && overview.len() < original.len());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_p10_sun_shadow_uses_sprite_alpha_and_stays_below_props() {
+    let dir = std::env::temp_dir().join(format!("age_w2d_p10_shadow_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    write_p10_meadow(&dir);
+    let project = serde_json::json!({
+        "schema": "age.game2d/2",
+        "title": "Shadow silhouette",
+        "tilemap": "map.json",
+        "viewport": [320, 192],
+        "camera": {"left": 0.0, "top": 0.0, "width": 10.0, "height": 6.0},
+        "player": {"spawn": [8.0, 2.0], "atlas": "a", "rect": [0, 0, 16, 16],
+                   "size": [1.0, 1.0], "radius": 0.25, "speed": 4.0, "jump_impulse": 9.0},
+        "sun_shadow_dir": [0.25, 0.5],
+        "props": [
+            {"id": "canopy", "atlas": "a", "rect": [16, 0, 16, 32],
+             "world_pos": [4.0, 2.0], "size": [4.0, 4.0], "foot_y": 4.0, "cast_sun_shadow": true},
+            {"id": "marker", "atlas": "a", "rect": [16, 0, 4, 4],
+             "world_pos": [5.75, 5.0], "size": [0.5, 0.5], "foot_y": 5.25}
+        ]
+    });
+    fs::write(dir.join("project.json"), serde_json::to_vec(&project).unwrap()).unwrap();
+    let gpu = GpuDevice::new().expect("GpuDevice");
+    let mut session = Window2dSession::load(&dir).unwrap();
+    let target = OffscreenTarget::new(&gpu, 320, 192).unwrap();
+    session.render_to_view(&gpu, target.format, target.view()).unwrap();
+    let (_, frame) = capture_png(&gpu, &target).unwrap();
+    let sample = |x: f32, y: f32| frame.get_pixel((x * 32.0) as u32, (y * 32.0) as u32).0;
+
+    // Halfway up the canopy, the shadow is offset by (+0.5, +1) from the foot.
+    let ground = sample(8.5, 5.0);
+    let shadow = sample(3.25, 5.0);
+    assert!(
+        ground[1].saturating_sub(shadow[1]) > 5,
+        "expected a darker projected edge, got {shadow:?} against {ground:?}"
+    );
+    assert_eq!(sample(4.5, 5.0), ground, "the opening should transmit light");
+    let canopy = sample(3.0, 2.0);
+    assert_ne!(canopy, ground);
+    assert_eq!(sample(5.75, 5.0), canopy, "the shadow should pass under the marker");
+    // A custom, sun-following prop should lose its projection at midnight
+    // even when the scene uses a fixed sun angle and the dusk tint is on.
+    session.set_environment_preview_camera([0.0, 0.0, 10.0, 6.0]);
+    session.set_dusk(true);
+    session.clock.minutes_of_day = 0;
+    session.props[0].shadow = Some(Shadow2d {
+        mode: ShadowMode2d::Projected, angle: -90.0, follow_sun: true, ..Shadow2d::default()
+    });
+    let preview = |s: &mut Window2dSession| {
+        s.render_to_view(&gpu, target.format, target.view()).unwrap();
+        capture_png(&gpu, &target).unwrap().0
+    };
+    let night = preview(&mut session);
+    session.props[0].shadow = None;
+    session.props[0].cast_sun_shadow = false;
+    assert_eq!(night, preview(&mut session));
+    session.props[0].cast_sun_shadow = true;
+    assert_ne!(night, preview(&mut session));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_p10_atmosphere_water_ripples_interactive_foliage_occlusion_and_audio2() {
+    let dir = std::env::temp_dir().join(format!("age_w2d_p10_suite_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    write_p10_meadow(&dir);
     fs::write(
         dir.join("scripts/p10.at"),
         r#"
@@ -3731,7 +3854,7 @@ fn on_ready(ctx str) str {
     assert!(rep.bgm_duck_gain < 0.9, "expected bgm ducking active, got {}", rep.bgm_duck_gain);
     assert!(rep.randomized_sfx_played >= 1);
     assert!(rep.surface_sfx_played >= 1);
-    assert!(rep.vector_primitives_drawn >= 1, "expected cast_sun_shadow polygon");
+    assert_eq!(rep.vector_primitives_drawn, 0, "shadows must not overlay the scene as polygons");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -4699,6 +4822,18 @@ fn p274_smart_farm_interact_state_machine_and_terrain_guard() {
     .unwrap();
 
     let mut session = Window2dSession::load(&dir).unwrap();
+    // Only grass can carry a patch. Roots in front of the player's boots
+    // draw separately, and hoeing this cell removes both layers immediately.
+    let mut patch = scatter_foliage_grid([0.0; 2], [3.0, 1.0], 4, 77, 0.14);
+    for (tuft, pos) in patch.iter_mut().zip([[0.5, 0.4], [0.5, 0.6], [1.5, 0.6], [2.5, 0.6]]) {
+        tuft.pos = pos;
+    }
+    session.zone_foliage.insert(session.current_map.clone(), patch);
+    session.rebuild_meadow();
+    let (back, front) = session.meadow_layers(Some([0.5, 0.5]));
+    assert_eq!((back.len(), front.len()), (1, 1));
+    assert_eq!(back[0].pos, [0.5, 0.4]);
+    assert_eq!(front[0].pos, [0.5, 0.6]);
     // 1. Stone & water blocked
     assert_eq!(session.farm_interact_at(1, 0), "blocked");
     assert_eq!(session.farm_interact_at(2, 0), "blocked");
@@ -4718,6 +4853,7 @@ fn p274_smart_farm_interact_state_machine_and_terrain_guard() {
     assert_eq!(session.farm_plots.len(), 1);
     assert!(!session.farm_plots[0].watered);
     assert_eq!(session.map.get_tile(0, 0, 0).unwrap().tile_id, 4);
+    assert_eq!(session.meadow_layers(None), (vec![], vec![]));
 
     // 4. Empty dry plot -> planted (stays dry!)
     assert_eq!(session.farm_interact_at(0, 0), "planted");
@@ -4819,11 +4955,16 @@ fn plan276_per_zone_water_regions_switch_and_isolation() {
     assert_eq!(session.postfx_cfg.water_regions[0].min, [1.0, 0.0]);
     assert_eq!(session.postfx_cfg.water_regions[1].max, [2.0, 8.0]);
 
-    // Seed a ripple & cooldown to verify zone switch clears them.
+    // World-space feedback is local to the zone where it originated.
+    session.i18n.load_json("en", r#"{"literal.已浇水":"Watered"}"#).unwrap();
+    session.i18n.set_locale("en").unwrap();
+    session.spawn_floating_text("已浇水", [1.0; 4]);
+    assert_eq!(session.floating_texts.last().unwrap().text, "Watered");
     session.water_ripples.push([1.5, 1.5, 0.1, 0.5]);
     session.water_ripple_cooldown = 0.25;
 
     session.switch_zone("zone_b", None).unwrap();
+    assert!(session.floating_texts.is_empty());
     assert_eq!(session.postfx_cfg.water_regions.len(), 1);
     assert_eq!(session.postfx_cfg.water_regions[0].min, [4.0, 2.0]);
     assert!(session.water_ripples.is_empty());

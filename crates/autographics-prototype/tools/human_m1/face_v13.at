@@ -1,0 +1,23 @@
+{
+  "version":13,
+  "age13_sha256":"d0b269e525ede7933579634e355f5627d926f5628fd2ebfba30fe7b831b8ac23",
+  "stage_sha256":"76f841571256ca062e32c361c6c6f7a6dcabeb44280317907a182974635ded13",
+  "actors":{
+    "f1":{
+      "bare":"255193955879254e126e8511230168290f933437b965429d13cf3085ac9b0616",
+      "styled":"07a3317d74656ade0bd3d54e69f3cc7cda3585eded8bf6ddc0576c9df0d329f6",
+      "rig":"79dba6604165f3bb5278e88714370e1bc2daeda2bb902ce099a6bb14b01bce9b",
+      "measurement":"1cb229897506090ed22380958411af361313404c6db216a36f6202ee4d5de8ae",
+      "renders":"2d2ec8e9fc1cc5487ce8a1123ebabadb821f46e27fd4b1f270f20093dd3d234e"
+    },
+    "m1":{
+      "bare":"0f8dbfbcaec19ea2d6859359453ceb3e56d580df5b08e043ae3682e170dd1ec6",
+      "styled":"38768d0df4e2d9d5746a85df8da570faa7adeaa2a110965c9e3aa23605ecc484",
+      "rig":"bf89bbe88fac28dee8976eebb781713c7420d3174a0365fe433fe879f29ecee2",
+      "measurement":"f58ae86912acdafcba04f4f7ae82da53cd5c58a455ee1a93357f566481c17215",
+      "renders":"a113a3d0d77fda1e1e80364e77bdff933c9f24e5032910dc439fffd7692807ad"
+    }
+  },
+  "plate":"4839f82cccb5a15b6bdda6f49e894b68904fb443b478aeffb086d711d8c33557",
+  "prior_config":"bfbabe67c49cea00fdf2867d1fb5eb237af73dd7ea20787d07a92ec2ab3d6532"
+}

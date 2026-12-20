@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AGE 3D world v1",
+  "description": "Entity graph for procedural recipes and glTF 2.0 models. Validate dependencies, names, graph cycles and aggregate budgets with age-asset validate.",
+  "type": "object", "additionalProperties": false,
+  "required": ["version", "entities"],
+  "properties": {
+    "version": {"const": 1},
+    "seed": {"$ref": "#/$defs/u32"},
+    "width": {"type":"integer","minimum":64,"maximum":4096,"default":1280},
+    "height": {"type":"integer","minimum":64,"maximum":4096,"default":720},
+    "libraries": {
+      "description": "Sibling material-only libraries",
+      "type": "array", "uniqueItems": true, "maxItems": 16,
+      "items": {"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.(at|atom|json5?)$"}
+    },
+    "materials": {"$ref": "#/$defs/materials"},
+    "entities": {
+      "type": "array", "minItems": 1, "maxItems": 2048, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/entity"}
+    },
+    "shots": {
+      "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/shot"},
+      "prefixItems": [{"$ref": "#/$defs/shot", "properties": {"motion": {"const": false}}}]
+    },
+    "environment": {"$ref": "#/$defs/environment"},
+    "quality": {"$ref": "#/$defs/quality"}
+  },
+  "$defs": {
+    "af9Base": {
+      "type": "string", "minLength": 1, "maxLength": 260,
+      "description": "Project-relative .glb or standalone .af9 required only for a hash-bound AF9 delta.",
+      "pattern": "\\.(glb|af9)$", "not": {"pattern": "^/|//|[:\\\\]|(^|/)\\.{1,2}(/|$)"}
+    },
+    "modelLod": {
+      "type": "object", "additionalProperties": false, "required": ["source","distance"],
+      "description": "Load a compatible reduced mesh and share the main asset's animation, rig, materials and textures. Switch by world distance to the entity-local center.",
+      "properties": {
+        "source": {"type":"string","minLength":1,"maxLength":260,
+          "pattern":"\\.(glb|gltf|af9|agemotion)$","not":{"pattern":"^/|//|[:\\\\]|(^|/)\\.{1,2}(/|$)"}},
+        "base": {"$ref":"#/$defs/af9Base"},
+        "distance": {"type":"number","exclusiveMinimum":0,"maximum":10000},
+        "hysteresis": {"type":"number","minimum":0,"maximum":0.25,"default":0.08},
+        "center": {"$ref":"#/$defs/local3","default":[0,0,0]}
+      },
+      "dependentSchemas": {"base":{"properties":{"source":{"pattern":"\\.af9$"}}}}
+    },
+    "asset": {
+      "type": "object", "additionalProperties": false, "required": ["source"],
+      "properties": {
+        "source": {
+          "type": "string", "minLength": 1, "maxLength": 260,
+          "description": "Project-relative file using / separators. A .agemotion source also loads the matching .glb beside it.",
+          "not": {"pattern": "^/|//|[:\\\\]|(^|/)\\.{1,2}(/|$)"}
+        },
+        "type": {"enum": ["model", "procedural"]},
+        "base": {"$ref":"#/$defs/af9Base"},
+        "lod": {"$ref":"#/$defs/modelLod"},
+        "seed": {"$ref": "#/$defs/u32"}
+      },
+      "dependentSchemas": {"base":{"properties":{"source":{"pattern":"\\.af9$"}}}},
+      "oneOf": [
+        {"properties": {"source": {"pattern": "\\.age3d\\.(at|atom|json5?)$"}, "type": {"const": "procedural"}, "lod":false, "base":false}},
+        {"properties": {"source": {"pattern": "\\.(glb|gltf|af9|agemotion)$"}, "type": {"const": "model"}, "seed": false}}
+      ]
+    },
+    "socket": {
+      "type": "object", "additionalProperties": false, "required": ["entity"],
+      "properties": {
+        "entity": {"$ref": "#/$defs/id"},
+        "bone": {"type": "string", "minLength": 1, "description": "Unique bone or imported node on the referenced entity"}
+      }
+    },
+    "retarget": {
+      "type": "object", "additionalProperties": false, "required": ["source", "bones"],
+      "properties": {
+        "source": {"$ref": "#/$defs/id"},
+        "weight": {"$ref": "#/$defs/fraction", "default": 1},
+        "bones": {
+          "description": "Target joint name to source joint name, relative rotations only",
+          "type": "object", "minProperties": 1, "propertyNames": {"minLength": 1},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "entity": {
+      "type": "object", "additionalProperties": false, "required": ["id", "asset"],
+      "if": {"properties": {"asset": {"properties": {"source": {"pattern": "\\.(glb|gltf|af9|agemotion)$"}}}}},
+      "then": {"properties": {"rig": false}},
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "asset": {"$ref": "#/$defs/asset"},
+        "position": {"$ref": "#/$defs/local3", "default": [0,0,0]},
+        "rotation": {"$ref": "#/$defs/local3", "description": "XYZ degrees", "default": [0,0,0]},
+        "scale": {"$ref": "#/$defs/vec3", "items": {"minimum": 0.00001, "maximum": 10000}, "default": [1,1,1]},
+        "tint": {"$ref": "#/$defs/rgb", "default": [1,1,1]},
+        "clip": {"type": "string", "description": "Animation name or an empty string for bind pose"},
+        "rig": {"$ref": "#/$defs/id", "description": "Primary skeleton in a procedural recipe"},
+        "phase": {"type": "number", "minimum": 0, "maximum": 86400, "default": 0, "description": "Start offset in seconds"},
+        "speed": {"type": "number", "minimum": 0, "maximum": 100, "default": 1},
+        "attach": {"$ref": "#/$defs/socket"},
+        "retarget": {"$ref": "#/$defs/retarget"},
+        "joint_rotations": {"type":"object","description":"Local XYZ rotation offsets in degrees after animation and retargeting.",
+          "additionalProperties":{"$ref":"#/$defs/local3","items":{"minimum":-360,"maximum":360}}},
+        "material": {"$ref": "#/$defs/id"},
+        "keep_color_maps": {"type":"boolean", "default":false, "description":"On affected slots retain original base color, emissive, alpha mode and UVs. Use the replacement normal and ORM."},
+        "overrides": {"type": "object", "description": "Source material name to world material ID", "additionalProperties": {"$ref": "#/$defs/id"}}
+      }
+    },
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "vec3": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+    "local": {"type": "number", "minimum": -100000, "maximum": 100000},
+    "local3": {"$ref": "#/$defs/vec3", "items": {"$ref": "#/$defs/local"}},
+    "rgb": {"$ref": "#/$defs/vec3", "items": {"minimum": 0, "maximum": 4}},
+    "lightColor": {"$ref": "#/$defs/vec3", "items": {"minimum": 0, "maximum": 8}},
+    "map": {"type": "object", "maxProperties": 128, "propertyNames": {"$ref": "#/$defs/id"}},
+    "materials": {"$ref": "#/$defs/map", "additionalProperties": {"$ref": "#/$defs/material"}},
+    "material": {
+      "type": "object", "additionalProperties": false,
+      "not": {"required": ["uv", "triplanar"], "properties": {"triplanar": {"exclusiveMinimum": 0}}},
+      "dependentRequired": {
+        "size": ["preset"], "seed": ["preset"], "tint": ["preset"], "bump": ["preset"], "wear": ["preset"]
+      },
+      "properties": {
+        "color": {"$ref": "#/$defs/rgb"},
+        "emission": {"$ref": "#/$defs/vec3", "items": {"minimum": 0, "maximum": 32}},
+        "metallic": {"$ref": "#/$defs/fraction"},
+        "roughness": {"type": "number", "minimum": 0.04, "maximum": 1},
+        "normal_scale": {"type": "number", "minimum": 0, "maximum": 4},
+        "uv": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 64}},
+        "triplanar": {"type": "number", "minimum": 0, "maximum": 16},
+        "wet": {"type": "boolean"},
+        "preset": {"enum": [
+          "sandstone_brick", "painted_plaster", "weathered_concrete", "asphalt_wet", "corrugated_steel",
+          "wood_crate", "gunmetal_phosphate", "tactical_polymer", "kevlar_fabric", "rust_metal"
+        ]},
+        "size": {"enum": [64, 128, 256, 512, 1024, 2048, 4096], "default": 256},
+        "bump": {"type": "number", "minimum": 0, "maximum": 8},
+        "wear": {"$ref": "#/$defs/fraction"},
+        "tint": {"$ref": "#/$defs/rgb"},
+        "seed": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "shot": {
+      "type": "object", "additionalProperties": false, "required": ["name", "eye", "target"],
+      "properties": {
+        "subjects": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}, "description": "Entities that must be visible in this shot"},
+        "name": {"$ref": "#/$defs/id"}, "eye": {"$ref": "#/$defs/vec3"}, "target": {"$ref": "#/$defs/vec3"},
+        "time": {"type": "number", "minimum": 0, "maximum": 86400, "default": 0},
+        "fov": {"type": "number", "minimum": 10, "maximum": 120, "default": 48},
+        "motion": {"type": "boolean", "description": "Compare with previous shot using same camera at another time"}
+      }
+    },
+    "environment": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "sun": {"$ref": "#/$defs/vec3", "not": {"const": [0, 0, 0]}}, "sun_color": {"$ref": "#/$defs/lightColor"},
+        "sun_energy": {"type": "number", "minimum": 0, "maximum": 8},
+        "fog": {"$ref": "#/$defs/lightColor"}, "density": {"type": "number", "minimum": 0, "maximum": 2},
+        "clouds": {"$ref": "#/$defs/fraction"},
+        "exposure": {"type": "number", "minimum": 0.05, "maximum": 8},
+        "shadow_size": {"enum": [512, 1024, 2048, 4096]},
+        "shadow_radius": {"type": "number", "minimum": 0.5, "maximum": 32},
+        "shadow_center": {"$ref": "#/$defs/vec3"},
+        "wet_y": {"type": "number"}, "wet_strength": {"$ref": "#/$defs/fraction"},
+        "lights": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/light"}}
+      }
+    },
+    "light": {
+      "type": "object", "additionalProperties": false, "required": ["position", "color", "energy", "distance"],
+      "properties": {
+        "position": {"$ref": "#/$defs/vec3"}, "color": {"$ref": "#/$defs/lightColor"},
+        "energy": {"type": "number", "minimum": 0, "maximum": 100},
+        "distance": {"type": "number", "minimum": 0}
+      }
+    },
+    "quality": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "max_black_fraction": {"$ref": "#/$defs/fraction", "default": 0.97},
+        "max_clipped_fraction": {"$ref": "#/$defs/fraction", "default": 0.35},
+        "min_edge_fraction": {"$ref": "#/$defs/fraction", "default": 0.002},
+        "max_baseline_mae": {"$ref": "#/$defs/fraction", "default": 0.04},
+        "min_motion_fraction": {"$ref": "#/$defs/fraction", "default": 0.001}
+      }
+    }
+  }
+}

@@ -880,6 +880,7 @@ pub(super) type RawImages = (Vec<ImageRef>, Vec<Arc<[u8]>>, BTreeMap<String, Arc
 pub(super) fn image_inputs(
     plan: &Plan,
     bytes: &[u8],
+    hd: bool,
     mut external: impl FnMut(&str) -> Result<Arc<[u8]>, String>,
 ) -> Result<RawImages, String> {
     let g = gltf::Gltf::from_slice(bytes).map_err(|e| format!("invalid: glTF {e}"))?;
@@ -929,7 +930,7 @@ pub(super) fn image_inputs(
             return Err("resource limit: image raw".into());
         }
         let h = if plan.scene_asset {
-            agp::assets::preflight_image(&b)?
+            agp::assets::png::preflight_scene_image(&b, hd)?
         } else {
             agp::assets::preflight_png(&b)?
         };
@@ -1131,7 +1132,7 @@ fn decode(
 ) -> Result<Arc<Asset>, String> {
     let start = std::time::Instant::now();
     let plan = inspect(&bytes, animated)?;
-    let (refs, raws, dependencies) = image_inputs(&plan, &bytes, external)?;
+    let (refs, raws, dependencies) = image_inputs(&plan, &bytes, false, external)?;
     let root_sha = sha(&bytes);
     let id = closure_id(&root_sha, bytes.len(), &refs, animated);
     if let Some(old) = existing.get(&format!("closure:{id}")) {

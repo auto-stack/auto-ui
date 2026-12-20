@@ -1,0 +1,146 @@
+// 中继站。坐标以米为单位，Y 轴向上，面向 +Z。
+world {
+    version: 1
+    width: 1440
+    height: 900
+    seed: 907
+
+    // 东侧机器人的涂层。保留原模型贴图上的电量图标和面屏细节。
+    material(mint) {
+        preset: painted_plaster
+        size: 512
+        color: [0.26, 1.01, 1.42]
+        bump: 0.78
+        roughness: 0.86
+        metallic: 0.29
+        wear: 0.42
+    }
+
+    entity(platform) {
+        asset: "assets/deck.age3d.json"
+        position: [0, 0, 0]
+    }
+    entity(scout) {
+        asset: "assets/scout.age3d.at"
+        position: [0, 0.03, 1.73]
+        clip: idle
+        rotation: [0, 0, 0]
+    }
+
+    // 提灯位置相对手骨计算，机器人挥手时灯会随手移动。
+    entity(charger) {
+        asset: "assets/charger.glb"
+        position: [-3.56, 0.02, -1.86]
+        clip: idle
+        rotation: [0, 26, 0]
+    }
+    entity(signal) {
+        asset: "assets/lamp.age3d.at"
+        position: [0, 0, 0.05]
+        attach: {"entity": "charger", "bone": "hand"}
+    }
+
+    // 两台机器人共享网格。东侧机器人错开待机时间，只跟随三个指定关节。
+    entity(echo) {
+        asset: "assets/charger.glb"
+        position: [3.5, 0.02, -1.87]
+        rotation: [0, -29, 0]
+        clip: idle
+        phase: 1.2
+        retarget: {
+            "source": "charger",
+            "bones": {"arm": "arm", "forearm": "forearm", "hand": "hand"},
+            "weight": 0.84
+        }
+        overrides: {"charger Finish": "mint"}
+        keep_color_maps: true
+    }
+
+    // 西、北、东三组晶体。每个晶体与对应底座的 X、Z 坐标一致。
+    entity(ion_west) {
+        asset: "assets/crystal.gltf"
+        position: [-3.46, 0.29, 1.37]
+        scale: [1.38, 1.38, 1.38]
+    }
+    entity(socket_west) {
+        asset: "assets/pad.age3d.json"
+        position: [-3.46, 0, 1.37]
+    }
+    entity(ion_north) {
+        asset: "assets/crystal.gltf"
+        position: [0, 0.29, -2.19]
+        scale: [1.38, 1.38, 1.38]
+    }
+    entity(socket_north) {
+        asset: "assets/pad.age3d.json"
+        position: [0, 0, -2.19]
+    }
+    entity(ion_east) {
+        asset: "assets/crystal.gltf"
+        position: [3.49, 0.29, 1.42]
+        scale: [1.38, 1.38, 1.38]
+    }
+    entity(socket_east) {
+        asset: "assets/pad.age3d.json"
+        position: [3.49, 0, 1.42]
+    }
+
+    environment: {
+        "sun": [-0.52, 0.83, 0.52],
+        "sun_color": [1, 0.87, 0.69],
+        "sun_energy": 2.48,
+        "shadow_size": 2048,
+        "shadow_radius": 9,
+        "exposure": 1.16,
+        "density": 0.019,
+        "fog": [0.19, 0.32, 0.48],
+        "lights": [
+            {"position": [0, 3, -3], "color": [0.11, 0.81, 1], "energy": 25, "distance": 8},
+            {"position": [-3, 2, 1], "color": [1, 0.43, 0.13], "energy": 6, "distance": 5},
+            {"position": [3.45, 1.56, 1.38], "color": [0.09, 0.71, 1], "energy": 4, "distance": 4}
+        ]
+    }
+
+    // 头两个镜头共用机位，只改变时间，方便检查动作帧差。
+    shot(deck) {
+        eye: [0, 8.53, 9.48]
+        target: [0, 0.25, 0]
+        fov: 41
+        subjects: ["charger", "scout", "echo", "ion_east"]
+    }
+    shot(activity) {
+        eye: [0, 8.53, 9.48]
+        target: [0, 0.25, 0]
+        fov: 41
+        time: 0.91
+        motion: true
+    }
+    shot(socket) {
+        eye: [-1.74, 1.16, 1.51]
+        target: [-3.41, 0.84, -1.87]
+        fov: 34
+        time: 1.02
+        subjects: ["charger", "signal"]
+    }
+    shot(scout) {
+        eye: [1.81, 1.07, 4.43]
+        target: [0.1, 0.53, 1.8]
+        fov: 31
+        time: 0.45
+        subjects: ["scout"]
+    }
+    shot(cell) {
+        eye: [4.81, 1.67, 3.45]
+        target: [3.5, 0.5, 1.42]
+        fov: 34
+        time: 0.65
+        subjects: ["ion_east", "socket_east"]
+    }
+    shot(refit) {
+        eye: [1.49, 1.39, 1.49]
+        target: [3.41, 0.87, -1.9]
+        fov: 32
+        time: 0.35
+        subjects: ["echo"]
+    }
+}

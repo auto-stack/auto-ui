@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>同人重建复评 · AGE 15.1</title>
+<style>
+:root{--bg:#f6f5f0;--ink:#192e32;--muted:#516563;--edge:#cad0c8;--accent:#006958;--soft:#dfece5;--warn:#9f481b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1780px;margin:auto;padding:18px clamp(12px,3.2vw,60px) 44px}
+header,nav,.row,.tools,.group,.meta,figcaption,.status{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.row,header,.tools,.meta,figcaption{justify-content:space-between}
+header{border-bottom:1px solid var(--edge);padding-bottom:14px;font-size:13px}
+nav{gap:18px}
+a{color:var(--accent);text-underline-offset:4px}
+.logo{font-weight:850;letter-spacing:.16em}
+.logo span{margin-left:12px;font-weight:500;color:var(--accent)}
+h1{font-size:clamp(24px,2vw,35px);line-height:1.25;margin:0;letter-spacing:.01em}
+h2{font-size:19px;margin:0 0 10px}
+h3{font-size:16px;margin:13px 0 5px}
+p{margin:5px 0;color:var(--muted)}
+.row{padding:19px 0 15px}
+.group{gap:4px}
+button{background:none;color:var(--ink);border:1px solid transparent;font:inherit;font-size:14px;cursor:pointer;padding:6px 12px;border-radius:5px}
+button:focus-visible,a:focus-visible{outline:3px solid #d5833c;outline-offset:2px}
+button:hover{background:#fff}
+button[aria-pressed=true]{background:var(--ink);color:white}
+#cameras button{border-color:var(--edge);font-size:13px;padding:6px 10px}
+#cameras button[aria-pressed=true]{background:var(--accent);border-color:var(--accent)}
+.tools{background:#e7eae3;padding:6px 10px;border-radius:7px;margin-bottom:12px}
+.tools label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:9px}
+input{width:120px;accent-color:var(--accent)}
+#frames{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+figure{margin:0;border-radius:7px;overflow:hidden;background:#203236}
+figcaption{padding:9px 12px;color:white;font-size:14px;gap:2px}
+figcaption small{font-size:11px;color:#c5d9d9}
+figure:last-child{background:var(--accent)}
+.clip{width:100%;position:relative;overflow:hidden;aspect-ratio:6/7;background:#393f46;cursor:zoom-in;touch-action:pan-y}
+.clip div{position:absolute;inset:0}
+.clip img{position:absolute;pointer-events:none;max-width:none;user-select:none}
+.meta{font-size:13px;color:var(--muted);padding:11px 0 15px;border-bottom:1px solid var(--edge)}
+.status{gap:16px}
+.meta strong{color:var(--ink)}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:clamp(20px,3.6vw,62px);margin-top:18px}
+article{min-width:0}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+td,th{padding:6px 8px;border-bottom:1px solid var(--edge)}
+th{font-size:13px;background:#e8ece6;font-weight:500}
+th:first-child,td:first-child{text-align:left}
+.sum{background:var(--soft);color:var(--accent);font-weight:700}
+.bad{color:var(--warn);font-weight:bold}
+.note,footer,details{font-size:13px;color:var(--muted)}
+.note{margin:10px 0 0}
+details{border-top:1px solid var(--edge);padding-top:14px;margin-top:18px}
+summary{font-weight:600;cursor:pointer;color:var(--accent)}
+footer{padding-top:20px}
+@media(max-width:1000px){.columns{grid-template-columns:1fr}#frames{grid-template-columns:1fr 1fr}button{padding:5px 9px}}
+@media(max-width:580px){main{padding-top:10px}.logo span{margin-left:4px}nav{gap:12px}.row{gap:14px}figcaption{padding:6px 7px;font-size:12px}figcaption small{display:none}#frames{gap:5px}.group{gap:2px}button,#cameras button{padding:5px 7px;font-size:12px}td,th{font-size:12px;padding:5px 3px}.tools{padding:5px}.status{gap:7px}.meta{font-size:12px}.columns{gap:22px}input{width:90px}}
+</style>
+<main>
+<header><div class="logo">AGE HUMAN <span>FACE / 15.1</span></div><nav><a id="prior" href="appearance/index.html">V10 造型对照</a><a href="depth.json">几何记录</a><a href="cameras.json">实机记录</a></nav></header>
+<div class="row"><h1>真人中性脸重建</h1><div class="group" id="cameras" aria-label="人物和机位"></div></div>
+<div class="tools"><div class="group" id="modes" aria-label="对照组"></div>
+<div class="group"><label>同步放大 <input type="range" min="1" max="4" step=".25" value="1" id="zoom"><output id="factor">1×</output></label><button id="reset">复位</button></div></div>
+<div id="frames"></div>
+<div class="meta"><div id="status" class="status"></div><span>左右键换机位 · 点击局部同步放大，双击复位</span></div>
+<div class="columns">
+<article><h2 id="depthTitle"></h2><table><thead><tr><th>区域</th><th>V14 底座</th><th>粗拟合</th><th>V10 同人</th><th>V15.1</th></tr></thead><tbody id="depth"></tbody></table><p class="note" id="pool"></p></article>
+<article><h2 id="photoTitle"></h2><table><thead><tr><th>无发彩色</th><th>亮度误差 ↓</th><th>亮度偏差</th><th>局部相关 ↑</th><th>虹膜 ↓</th></tr></thead><tbody id="photo"></tbody></table>
+<p class="note">前两列为 8 位灰度级，负偏差表示渲染偏暗。局部相关按 7 毫米窗口比较明暗结构。虹膜为检测中心距离占实拍脸宽的百分比。拍摄光照未经标定，以上指标均不能单独判断身份相似度。</p>
+<p id="limits" class="note"></p></article>
+</div>
+<details><summary>查看固定坐标、相对鼻尖和斜向误差</summary><div class="columns">
+<article><table><thead><tr><th>毫米</th><th>V10 固定</th><th>新固定</th><th>V10 相对</th><th>新相对</th></tr></thead><tbody id="support"></tbody></table></article>
+<article><p>测量采用 V9 冻结配准。鼻尖取中央 ±8 毫米留出点里最向前的点。45° 项使用正面深度样本逐行取斜向最外点，未测到被遮挡的侧面。此处的眶、颊沿用 V14 小窗，与左上区域统计范围不同。</p></article>
+</div></details>
+<footer>HSRD-100 · <a href="https://huggingface.co/datasets/digitalrealitylab/HSRD-100">Digital Reality Lab</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · 本机研究复评。实拍为本地原件，扫描灰模来自 V14。AGE 画面由同一版本原生渲染，未做图像配准或后期调色。两位为已知样本，不代表新身份表现。</footer>
+</main>
+<script>
+const data=@@DATA@@;
+const $=id=>document.getElementById(id);
+const names={ref:'实拍',scan:'扫描灰模',v14:'V14 底座',v10:'V10 同人',v14clay:'V14 底座',v10clay:'V10 同人',fitclay:'V15.1 重建',fit:'只改几何',tone:'加入肤色',final:'V15.1 眼神与肤色'};
+const modes={'同人对照':['ref','v10','fit','final'],'灰模对照':['scan','v14clay','v10clay','fitclay'],'底座与拟合':['ref','v14','fit','final'],'肤色与视线':['ref','fit','tone','final']};
+const zones={eye:'眼周',nose:'鼻部',mouth:'口唇',cheek:'面颊',chin:'下巴',forehead:'前额',total:'六区合计'};
+let at=0,mode=0,point=[.5,.5];
+const slug=r=>r.pose.slice(4,7)+'-'+r.key;
+const table=(id,lines)=>$(id).innerHTML=lines.map(([name,values,total])=>'<tr class="'+(total?'sum':'')+'"><td>'+name+'</td>'+values.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
+const f=(v,n=3)=>v==null?'—':v.toFixed(n);
+const set=(id,labels,current,act)=>$(id).replaceChildren(...labels.map((label,i)=>{const b=document.createElement('button');b.textContent=label;b.setAttribute('aria-pressed',i===current);b.onclick=()=>act(i);return b}));
+function scale(){
+ const mag=+$('zoom').value;$('factor').textContent=mag+'×';
+ for(const el of document.querySelectorAll('.clip div')){
+  const d=point.map(p=>100*Math.max(1-mag,Math.min(0,.5-mag*p)));
+  el.style.transformOrigin='top left'; el.style.transform='translate('+d[0]+'%,'+d[1]+'%) scale('+mag+')';
+ }
+}
+function reset(){point=[.5,.5];$('zoom').value=1;scale()}
+function panel(r,stage){
+ const photo=stage==='ref',scan=stage==='scan',old=stage.startsWith('v10');
+ const src=photo?r.photo:scan?'../face-v14-lab/calibration/'+r.pose+'/'+r.key+'/clay.png':old?'appearance/'+r.pose+'/'+(stage==='v10'?'bare':'clay')+'/'+r.key+'.png':'camera/'+r.pose+'/'+stage+'/'+r.key+'.png';
+ const fig=document.createElement('figure'),label=photo?'HSRD-100':scan?'LOD0':stage.endsWith('clay')?'AGE · 灰模':'AGE · 无发';
+ const start=photo?r.origin:r.start,size=photo?r.image_size:[1152,1152],wh=photo?r.window:r.end.map((v,i)=>v-start[i]);
+ fig.innerHTML='<figcaption>'+names[stage]+'<small>'+label+'</small></figcaption><div class="clip"><div><img alt="'+names[stage]+'"></div></div>';
+ const img=fig.querySelector('img');img.src=src;
+ img.style.cssText='left:'+(-100*start[0]/wh[0])+'%;top:'+(-100*start[1]/wh[1])+'%;width:'+(100*size[0]/wh[0])+'%;height:'+(100*size[1]/wh[1])+'%';
+ const clip=fig.querySelector('.clip');
+ clip.onclick=e=>{let b=img.parentElement.getBoundingClientRect();point=[(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height];if(+$('zoom').value===1)$('zoom').value=2.5;scale()};
+ clip.ondblclick=reset;
+ return fig;
+}
+function draw(){
+ const r=data.views[at],c=data.faces[r.pose],paired=c.paired,p=paired.depth.total,look=data.look[r.pose];
+ set('cameras',data.views.map(x=>slug(x).replace('-',' · ')),at,i=>{at=i;reset();draw()});
+ set('modes',Object.keys(modes),mode,i=>{mode=i;draw()});
+ $('frames').replaceChildren(...Object.values(modes)[mode].map(s=>panel(r,s)));scale();
+ $('prior').href='appearance/index.html#'+r.pose+'-'+r.key;
+ $('status').innerHTML='<strong>'+r.pose+' · '+r.key+'</strong><span>深度误差 '+f(p.v10.mean)+' → '+f(p.v15.mean)+' mm</span><span>中性静帧 · 2× SSAA</span>';
+ $('depthTitle').textContent=r.pose.slice(4,7)+'  ·  留出深度误差（毫米）';
+ table('depth',Object.entries(zones).map(([id,name])=>[name,['v14','coarse','v10','v15'].map(k=>f(paired.depth[id][k].mean)),id==='total']));
+ const total=c.pooled.total;
+ $('pool').textContent='上表使用同一组 '+p.shared+' 条留出射线。轮换 5 组后共 '+total.shared+' 条，粗拟合 '+f(total.coarse.mean)+' → 二次拟合 '+f(total.v15.mean)+' mm。V10 仅与原留出组可比。';
+ $('photoTitle').textContent=r.key+'  ·  本机位与实拍的差距';
+ table('photo',['v14','v10','fit','tone','final'].map(k=>{
+  let a=r.means[k];const b=r.means.v10;
+  return [names[k],[f(a.mae,2),f(a.bias,2),k==='final'&&a.zncc<b.zncc?'<span class="bad">'+f(a.zncc)+'</span>':f(a.zncc),r.detector[k].ok?f(r.detector[k].iris_pp,2)+'%':'缺测'],k==='final'];
+ }));
+ const pts=k=>r.detector[k].ok?f(r.detector[k].mean_pp,2)+'%':'缺测';
+ $('limits').textContent='V10 → V15.1 的 14 点误差占脸宽 '+pts('v10')+' → '+pts('final')+'。底座 '+c.actor.toUpperCase()+' 仅作为起点。身份与外观参数合计 '+((paired.bytes+look.bytes)/1024).toFixed(1)+' KiB，另需共享模型与材质。';
+ table('support',Object.entries({orbit:'眼眶',cheek:'颊部',plus45:'+45°',minus45:'−45°'}).map(([id,name])=>[name,['absolute','relative_to_tip'].flatMap(t=>['v10','v15'].map(k=>f(paired.geometry.models[k][id][t]?.mae_mm)))]));
+ history.replaceState(null,'','#'+slug(r)+'/'+mode);
+}
+function fromURL(){
+ const [id,m]=location.hash.slice(1).split('/');at=Math.max(0,data.views.findIndex(r=>slug(r)===id));mode=Object.keys(modes)[+m]?+m:0;reset();draw();
+}
+$('reset').onclick=reset;$('zoom').oninput=scale;
+onhashchange=fromURL;
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||!['ArrowLeft','ArrowRight'].includes(e.key))return;at=(at+data.views.length+(e.key==='ArrowLeft'?-1:1))%data.views.length;reset();draw()});
+fromURL();
+</script>
+</html>

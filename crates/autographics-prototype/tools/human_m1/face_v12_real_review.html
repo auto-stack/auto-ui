@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE V12 · 真人中性面形复核</title>
+<style>
+:root { color-scheme:dark;--base:#101820;--sheet:#19242f;--text:#edf2f5;--sub:#acbfca;--rule:#334453;--old:#ffbb8a;--new:#68daca }
+*{box-sizing:border-box}body{font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;background:var(--base);color:var(--text);margin:0}
+main{max-width:1280px;padding:26px clamp(14px,3vw,36px) 48px;margin:auto}
+h1,h2,p,figure{margin:0}h1{font-size:clamp(24px,3vw,34px);font-weight:630;letter-spacing:.02em}
+h2{font-size:19px;font-weight:600;margin:24px 0 8px}p,small,label{color:var(--sub)}
+small{font-size:13px}a{color:#9ad4ff;text-underline-offset:4px}
+.bar,.legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar{margin:16px 0 12px}
+select,button{font:inherit;color:var(--text);background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;cursor:pointer}
+button[aria-pressed=true]{background:#214746;border-color:var(--new);color:#cdfff7}
+.review{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+figure{background:var(--sheet);border-radius:9px;overflow:hidden}
+figcaption{padding:7px 12px;font-weight:600}img{width:100%;display:block;aspect-ratio:1;background:#334452}
+.old{color:var(--old)}.new{color:var(--new)}.badge{color:var(--new);font:600 12px/2.2 monospace;letter-spacing:.15em}
+.sheet,details{background:var(--sheet);border:1px solid var(--rule);border-radius:9px;padding:16px;margin-top:12px}
+.sheet h2{margin-top:0}.legend{gap:18px}.legend span{font-size:14px}.chart{width:100%;margin-top:8px;display:block}
+.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{border-bottom:1px solid var(--rule);padding:7px 10px}th{color:var(--sub);font-size:13px;font-weight:500}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--base)}tr[data-current=true] td{background:#203d42}
+summary{cursor:pointer}li{margin:.3em 0}footer{margin-top:24px;line-height:2}
+@media(max-width:760px){.review{gap:4px}figcaption{font-size:12px;padding:6px}button,select{padding:5px 8px}main{padding-top:16px}.bar{gap:6px}.sheet{padding:10px}.chart{min-width:650px}}
+</style>
+<main>
+<div class="badge">AGE / 12 &nbsp; · &nbsp; AST-FACE &nbsp; / &nbsp; AU0</div>
+<h1>真人中性面形复核</h1>
+<p>16 名独立留出者与两名虚拟角色。每张图都由 AGE 渲染，统一灰模、灯光和机位。真人与角色身份不同。</p>
+<nav class="bar" aria-label="实机视图">
+<label>角色 <select id="actor"><option value="f1">F1</option><option value="m1">M1</option></select></label>
+<label>留出样本 <select id="subject"></select></label>
+<button data-view="front">正面</button>
+<button data-view="plus45">+45°</button>
+<button data-view="minus45">−45°</button>
+<button data-view="profile">90°</button>
+</nav>
+<div class="review">
+<figure><figcaption class="old" id="old"></figcaption><a target="_blank"><img alt="V11 无发灰模"></a></figure>
+<figure><figcaption id="real"></figcaption><a target="_blank"><img alt="留出者标准化面扫灰模"></a></figure>
+<figure><figcaption class="new" id="new"></figcaption><a target="_blank"><img alt="V12 无发灰模"></a></figure>
+</div>
+<small>点击查看 704 × 704 原图。统一裁剪面部前方区域，外围切口、眼内和嘴内结构不作为外观依据。</small>
+
+<section class="sheet">
+<h2 id="caption"></h2>
+<div class="legend"><span style="color:#b2c7db">■ 真人 P10–P90</span><span>┄ 真人中位数</span><span class="old">━ V11</span><span class="new">━ V12</span><label id="sidebox">正面截面 <select id="side"><option value="front_neg">负 X 侧</option><option value="front_pos">正 X 侧</option></select></label></div>
+<div class="table"><svg class="chart" id="plot" viewBox="0 0 1030 232" role="img" aria-label="按面部高度排列的截面投影曲线"></svg></div>
+<p id="summary"></p>
+<small>横轴是相对鼻尖的高度，从下颏到眉上。纵轴是截面的投影极值，单位为名义毫米。曲线由三角形求交得到，和上方的透视截图分开计算。</small>
+</section>
+
+<h2>与留出组的距离</h2>
+<p>每人先在相同高度或射线上求平均绝对差，再对 16 人等权平均。变化为 V12 减 V11，负值表示差距缩小。真人互差取 120 对不同身份的均值。</p>
+<div class="table">
+<table><thead><tr><th>测量项</th><th>有效 / 总计</th><th>真人互差</th><th class="old">V11</th><th class="new">V12</th><th>变化</th><th>带内占比 V11 → V12</th><th>带外均差 V11 → V12</th></tr></thead><tbody id="results"></tbody></table>
+</div>
+<small>带内占比按各高度或射线分别计算，带外均差在带内记零。P10–P90 描述该小样本的离散程度，无法定义正常人的界限。</small>
+<details>
+<summary>逐人对照与俯仰敏感性</summary>
+<p id="tilt"></p>
+<div class="table"><table><thead><tr><th>当前测量项</th><th class="old">V11</th><th class="new">V12</th><th>变化</th></tr></thead><tbody id="individual"></tbody></table></div>
+</details>
+<details open>
+<summary>测量边界与可复现性</summary>
+<ul>
+<li>两名角色都以默认无发网格为准，所有人以各自预先定义的鼻尖为原点，保留原坐标方向。没有按留出者拟合相机、表情、尺度或性别。</li>
+<li>每个三角形沿高度与水平面求交，保留鼻尖后 48 个名义毫米以内的面段。正面记录该面段的左右宽度分量，±45° 记录远侧暴露轮廓，90° 取最前深度。正面数值受深度截断影响。</li>
+<li>眼周、颊部与颏部另算固定区域内的正面可见深度。公开层的网格已做拓扑标准化，无法验证真实眼神、精确睑缘接触或头发细节。姿态、比例和标准化差异都会反映在误差中。</li>
+<li>训练参考仅来自 V6 已用的 40 名训练者。先锁定 16 名新身份与量法，再锁定四份角色文件，最后读取留出网格计算形态。跨身份误差无法衡量同人还原精度。</li>
+</ul>
+<p>本地研究复核使用 Yaopu Zhao 等的 <a href="https://www.nature.com/articles/s41597-026-07098-2">AST-Face 论文</a>及 <a href="https://osf.io/xk4f6/">OSF 公开数据</a>。未获取受控照片、纹理或原始扫描。请勿分发本目录。</p>
+</details>
+<footer><a href="SOURCES.md">来源和复现</a>　<a href="lock.json">评测锁</a>　<a href="actors.json">角色锁</a>　<a href="results.json">数值结果</a>　<a href="frames.json">AGE 截图记录</a></footer>
+</main>
+<script>
+const data = __REPORT__;
+const $ = id => document.getElementById(id);
+const names = {front_neg:'正面 · 负 X 侧',front_pos:'正面 · 正 X 侧',plus45:'+45° 轮廓',minus45:'−45° 轮廓',profile:'90° 轮廓',orbit:'眼周深度',cheek:'颊部深度',chin:'颏部深度'};
+const f = v => v.toFixed(2), signed = v => (v>0?'+':'')+f(v), pct = v => Math.round(100*v)+'%';
+let view='plus45';
+const indexLabel = i => String(i+1).padStart(2,'0')+' / 16';
+data.subjects.forEach((k,i)=>$('subject').add(new Option(indexLabel(i),k)));
+function draw(metric,actor){
+ const d=data.measures[metric], [lo,med,hi]=d.bands;
+ const old=d.curves['v11/'+actor], now=d.curves['v12/'+actor];
+ const low=5*Math.floor(Math.min(...lo,...old,...now)/5), high=5*Math.ceil(Math.max(...hi,...old,...now)/5);
+ const X=x=>43+(x-data.rows[0])*960/100, Y=y=>196-172*(y-low)/(high-low);
+ const points=values=>values.map((v,i)=>X(data.rows[i])+','+Y(v));
+ const txt=(x,y,s,anchor='middle')=>'<text x="'+x+'" y="'+y+'" fill="#b6c6d1" font-size="13" text-anchor="'+anchor+'">'+s+'</text>';
+ const line=(x,y,u,v)=>'<path d="M'+x+' '+y+'L'+u+' '+v+'" stroke="#384b5b" />';
+ const path=(a,color,dash='')=>'<polyline points="'+points(a).join(' ')+'" fill="none" stroke="'+color+'" stroke-width="2.5" stroke-dasharray="'+dash+'"/>';
+ let html='';
+ for(let y=low; y<=high; y+=(high-low>40?10:5))html+=txt(33,Y(y)+5,y,'end')+line(43,Y(y),1003,Y(y));
+ for(let x=-50; x<=40; x+=10)html+=txt(X(x),218,x)+line(X(x),24,X(x),196);
+ html+='<polygon points="'+points(lo).concat(points(hi).reverse()).join(' ')+'" fill="#a8bfd6" opacity=".25"/>';
+ $('plot').innerHTML=html+path(med,'#e9f1fa','5 4')+path(old,'#ffbb8a')+path(now,'#68daca');
+}
+function refresh(){
+ const actor=$('actor').value, ref=$('subject').value, title=actor.toUpperCase();
+ const a='v11/'+actor,b='v12/'+actor,k=view==='front'?$('side').value:view;
+ $('old').textContent=title+' · V11'; $('new').textContent=title+' · V12';
+ $('real').textContent='真人灰模 · '+indexLabel($('subject').selectedIndex);
+ $('sidebox').hidden=view!=='front';
+ document.querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',el.dataset.view===view));
+ document.querySelectorAll('figure img').forEach((el,i)=>el.parentElement.href=el.src='renders/'+[a,ref,b][i]+'/'+view+'.png');
+ $('caption').textContent=title+'　'+names[k]+'与组内分布';
+ const values=data.measures[k].items;
+ $('summary').textContent='相对真人中位数的平均绝对差为 '+f(values[a].median_mae)+' → '+f(values[b].median_mae)+'。相对留出组的平均绝对差为 '+f(values[a].mae)+' → '+f(values[b].mae)+'。';
+ const pitch=key=>[-3,0,3].map(deg=>f(values[key+(deg?'/'+deg:'')].mae)).join(' / ');
+ $('tilt').textContent=names[k]+'，单独将角色绕鼻尖俯仰 −3°、0°、+3° 后，V11 误差依次为 '+pitch(a)+'，V12 为 '+pitch(b)+'。';
+ const row=(cells,current)=>'<tr data-current="'+current+'"><td>'+cells.join('</td><td>')+'</td></tr>';
+ $('results').innerHTML=Object.keys(names).map(n=>{
+  const d=data.measures[n], x=d.items[a], y=d.items[b];
+  return row([names[n],d.common+' / '+d.requested,f(d.real_pair_mae),f(x.mae),f(y.mae),signed(y.mae-x.mae),pct(x.within)+' → '+pct(y.within),f(x.excess)+' → '+f(y.excess)],k===n);
+ }).join('');
+ $('individual').innerHTML=data.subjects.map((id,i)=>{
+  const x=values[a].per_subject[i], y=values[b].per_subject[i];
+  return row([indexLabel(i),f(x),f(y),signed(y-x)],ref===id);
+ }).join('');
+ draw(k,actor);
+}
+document.querySelectorAll('button').forEach(el=>el.onclick=()=>{view=el.dataset.view;refresh()});
+document.querySelectorAll('select').forEach(el=>el.onchange=refresh);
+refresh();
+</script>
+</html>

@@ -1,0 +1,48 @@
+node TideGauges {
+    view-3d {
+        camera3d cam {
+            eye: (0.75, 1.64, 4.4)
+            target: (0.0, 0.74, 0.0)
+            fov: 29.0
+        }
+        hemisphereLight hemi {
+            sky_color: (0.65, 0.79, 1.0)
+            ground_color: (0.28, 0.26, 0.22)
+            energy: 0.78
+        }
+        directionalLight sun {
+            direction: (-0.48, 0.8, 0.6)
+            color: (1.0, 0.91, 0.8)
+            energy: 2.0
+        }
+        envLight studio {
+            kind: "studio"
+            intensity: 0.8
+        }
+        postfx3d post {
+            tonemapping: "aces"
+            exposure: 1.0
+            bloom_enabled: true
+            bloom_threshold: 0.9
+            bloom_strength: 0.27
+            bloom_radius: 0.48
+        }
+        primitive3d dock {
+            kind: "box"
+            width: 6.5
+            height: 0.14
+            depth: 3.1
+            position: (0.0, -0.07, 0.0)
+            color: (0.014, 0.055, 0.078)
+            roughness: 0.43
+        }
+        primitive3d west {
+            kind: "box"
+            width: 0.45
+            height: 0.35
+            depth: 0.45
+            position: (-1.12, 0.0, 0.0)
+            color: (0.82, 0.33, 0.04)
+        }
+    }
+}

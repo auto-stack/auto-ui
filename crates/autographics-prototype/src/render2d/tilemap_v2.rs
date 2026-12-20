@@ -755,6 +755,7 @@ pub struct TileMapV2Renderer {
     pipeline: SpritePipeline,
     store: SpriteStore,
     atlas_sizes: HashMap<String, [u32; 2]>,
+    tile_skin: Option<(String, String)>,
     chunk_cache: BTreeMap<(usize, (i32, i32)), CachedChunk>,
     pub rebuilt_chunks: u64,
     pub total_quads_drawn: usize,
@@ -772,6 +773,7 @@ impl TileMapV2Renderer {
             pipeline,
             store: SpriteStore::default(),
             atlas_sizes: HashMap::new(),
+            tile_skin: None,
             chunk_cache: BTreeMap::new(),
             rebuilt_chunks: 0,
             total_quads_drawn: 0,
@@ -780,6 +782,24 @@ impl TileMapV2Renderer {
 
     pub fn store(&self) -> &SpriteStore {
         &self.store
+    }
+
+    /// Swap a tileset's artwork without changing map cells, collision data or
+    /// entity textures. Source and replacement share the same tile layout.
+    pub fn set_tile_skin(&mut self, skin: Option<(&str, &str)>) -> Result<(), String> {
+        if self.tile_skin.as_ref().map(|(a, b)| (a.as_str(), b.as_str())) == skin {
+            return Ok(());
+        }
+        if let Some((source, target)) = skin {
+            if !self.atlas_sizes.contains_key(source)
+                || self.atlas_sizes.get(source) != self.atlas_sizes.get(target)
+            {
+                return Err(format!("incompatible or missing tile atlases: {source}, {target}"));
+            }
+        }
+        self.tile_skin = skin.map(|(a, b)| (a.to_owned(), b.to_owned()));
+        self.chunk_cache.clear();
+        Ok(())
     }
 
     pub fn atlas_sizes(&self) -> &HashMap<String, [u32; 2]> {
@@ -882,6 +902,10 @@ impl TileMapV2Renderer {
                 else {
                     continue;
                 };
+                let atlas_id = match &self.tile_skin {
+                    Some((source, target)) if source == atlas_id => target.as_str(),
+                    _ => atlas_id,
+                };
                 let Some(&[aw, ah]) = self.atlas_sizes.get(atlas_id) else {
                     return Err(format!("tileset atlas {atlas_id:?} not registered on GPU"));
                 };
@@ -890,6 +914,13 @@ impl TileMapV2Renderer {
                     .flatten();
                 let flip_h = cell.flip_x ^ alt.is_some_and(|a| a.flip_h);
                 let mut uv = frame_uv(rect, aw, ah, flip_h)?;
+                // At fractional zoom a pixel centre can land exactly on a tile
+                // boundary. Keep nearest sampling inside this atlas frame.
+                for axis in 0..2 {
+                    let inset = (uv[axis + 2] - uv[axis]).signum() * 0.01 / [aw, ah][axis] as f32;
+                    uv[axis] += inset;
+                    uv[axis + 2] -= inset;
+                }
                 if alt.is_some_and(|a| a.flip_v) {
                     uv = [uv[0], uv[3], uv[2], uv[1]];
                 }
@@ -946,6 +977,22 @@ impl TileMapV2Renderer {
         cam: &TileMapV2Camera,
         elapsed_sec: f32,
         entities: &[TileMapV2Entity],
+    ) -> Result<(), String> {
+        self.sync_and_render_with_ground(gpu, view, map, cam, elapsed_sec, entities, None)
+    }
+
+    /// Draw ground effects after terrain/overlays and before the first sorted
+    /// sprite. With no effects the entire map still goes through one batch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_and_render_with_ground(
+        &mut self,
+        gpu: &GpuDevice,
+        view: &wgpu::TextureView,
+        map: &mut TileMapV2,
+        cam: &TileMapV2Camera,
+        elapsed_sec: f32,
+        entities: &[TileMapV2Entity],
+        ground: Option<&mut dyn FnMut(&SpriteStore) -> Result<(), String>>,
     ) -> Result<(), String> {
         // 1. Rebuild only chunks dirtied by TileMapV2 mutations.
         let dirty = map.take_dirty_chunks();
@@ -1044,10 +1091,11 @@ impl TileMapV2Renderer {
 
         let mut cmds = Vec::new();
         let mut y_sort_items: Vec<(f32, SpriteCmd)> = Vec::new();
-        let mut y_sort_emitted = false;
+        let mut ground_end = None;
 
         let mut flush_ysort = |cmds: &mut Vec<SpriteCmd>, y_sort_items: &mut Vec<(f32, SpriteCmd)>| {
-            if !y_sort_emitted {
+            if ground_end.is_none() {
+                ground_end = Some(cmds.len());
                 for ent in entities {
                     if let Some(&[aw, ah]) = self.atlas_sizes.get(&ent.atlas) {
                         if let Ok(uv) = frame_uv(ent.rect, aw, ah, ent.flip_x) {
@@ -1068,7 +1116,6 @@ impl TileMapV2Renderer {
                 for (_, cmd) in y_sort_items.drain(..) {
                     cmds.push(cmd);
                 }
-                y_sort_emitted = true;
             }
         };
 
@@ -1103,9 +1150,19 @@ impl TileMapV2Renderer {
         flush_ysort(&mut cmds, &mut y_sort_items);
 
         self.total_quads_drawn = cmds.len();
-        self.pipeline
-            .render_with(gpu.device(), gpu.queue(), view, &cmds, &self.store)
-            .map_err(|e| format!("tilemap_v2 render_with: {e}"))
+        let draw = |batch: &[SpriteCmd]| {
+            self.pipeline
+                .render_with(gpu.device(), gpu.queue(), view, batch, &self.store)
+                .map_err(|e| format!("tilemap_v2 render_with: {e}"))
+        };
+        if let Some(draw_ground) = ground {
+            let (terrain, actors) = cmds.split_at(ground_end.unwrap_or(cmds.len()));
+            draw(terrain)?;
+            draw_ground(&self.store)?;
+            draw(actors)
+        } else {
+            draw(&cmds)
+        }
     }
 }
 

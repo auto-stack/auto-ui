@@ -1,6 +1,7 @@
 //! Offscreen & window rendering pipeline for [Window2dSession].
 
 use super::*;
+use agp::renderer::sprite::SpriteStore;
 
 impl Window2dSession {
     pub fn render_to_view(
@@ -32,26 +33,103 @@ impl Window2dSession {
             view
         };
 
-        let ents = self.build_entities();
         let mut renderer = self.renderer.take().map(Ok).unwrap_or_else(|| {
             let mut r = TileMapV2Renderer::new(gpu, format, DEFAULT_TILEMAP_V2_CAPACITY)?;
+            if self.ui_tree.as_ref().is_some_and(|t| t.skin.is_some()) {
+                r.register_atlas_image(gpu, "__ui_solid", &ImageData {
+                    width: 4, height: 4, rgba: vec![255;64], source_sha256: sha256_hex(&[255;64]),
+                })?;
+            }
             for (atlas_id, img) in &self.atlas_images {
                 r.register_atlas_image(gpu, atlas_id, img)?;
             }
             r.register_tileset_atlases_from_source(gpu, self.asset_source.as_ref(), self.map.tileset())?;
             Ok::<TileMapV2Renderer, String>(r)
         })?;
+        let cam_rect = [self.cam.left, self.cam.top, self.cam.width, self.cam.height];
+        renderer.set_tile_skin(self.tile_skin())?;
+        let ppos_opt = self.active_player_pos();
+        let player = ppos_opt
+            .filter(|_| self.paper_doll.is_none())
+            .map(|p| self.player_sprite(p));
+        let shadows = self.ground_shadows(&renderer, player.as_ref())?;
+        let ents = self.build_entities(player);
+        let (grass_back, grass_front) = self.meadow_layers(ppos_opt);
+        if !shadows.is_empty() && self.fx_pipeline.is_none() {
+            self.fx_pipeline =
+                Some(SpriteFxPipeline::new(gpu, format).map_err(|e| format!("SpriteFxPipeline: {e}"))?);
+        }
+        if self.multimesh_pipeline.is_none()
+            && (!grass_back.is_empty()
+                || !grass_front.is_empty()
+                || !self.multimesh_instances.is_empty())
+        {
+            self.multimesh_pipeline = Some(
+                MultiMesh2dPipeline::new(gpu, format)
+                    .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?,
+            );
+        }
+        let trampler = ppos_opt.map(|[x, y]| {
+            let pressure = (1.0 - self.player_elev.z / 0.45).clamp(0.0, 1.0);
+            [x, y, 0.9, 0.32 * pressure]
+        });
+        if let Some(mm) = &mut self.multimesh_pipeline {
+            mm.meadow_tone = match (self.living_world && self.environment.seasonal, self.clock.season) {
+                (true, Season::Autumn) => [0.72, 0.],
+                (true, Season::Winter) => [0.6, 0.92],
+                _ => [0.; 2],
+            };
+        }
+        let mut weather_wind;
+        let wind = if self.living_world && matches!(self.clock.weather, Weather::Breeze | Weather::Rain) {
+            weather_wind = self.environment.wind.clone();
+            weather_wind.strength *= 1.65;
+            weather_wind.gust = (weather_wind.gust + 0.18).min(1.);
+            &weather_wind
+        } else {
+            &self.environment.wind
+        };
+        let draw_grass = |instances: &[MultiMesh2dInstance]| {
+            let Some(mm) = &self.multimesh_pipeline else {
+                return Ok(0);
+            };
+            mm.render_meadow(gpu, world_view, cam_rect, self.elapsed_sec,
+                wind, instances, &[])
+                .map_err(|e| format!("meadow: {e}"))
+        };
+        let mut grass_drawn = 0;
+        let mut ground = |store: &SpriteStore| {
+            grass_drawn = draw_grass(&grass_back)?;
+            if let Some(fx) = self.fx_pipeline.as_ref().filter(|_| !shadows.is_empty()) {
+                fx.set_ortho_camera_with(
+                    gpu.queue(),
+                    self.cam.left,
+                    self.cam.left + self.cam.width,
+                    self.cam.top + self.cam.height,
+                    self.cam.top,
+                    self.elapsed_sec,
+                );
+                fx.render_with(gpu.device(), gpu.queue(), world_view, &shadows, store)
+                    .map_err(|e| format!("ground shadows: {e}"))?;
+            }
+            Ok(())
+        };
         let before = renderer.rebuilt_chunks;
-        let res = renderer.sync_and_render(
+        let res = renderer.sync_and_render_with_ground(
             gpu,
             world_view,
             &mut self.map,
             &self.cam,
             self.elapsed_sec,
             &ents,
+            if shadows.is_empty() && grass_back.is_empty() {
+                None
+            } else {
+                Some(&mut ground)
+            },
         );
         let delta = renderer.rebuilt_chunks - before;
-        let mut drawn = renderer.total_quads_drawn;
+        let mut drawn = renderer.total_quads_drawn + shadows.len();
         if let Err(e) = res {
             self.renderer = Some(renderer);
             self.postfx_pass = postfx_opt;
@@ -67,14 +145,6 @@ impl Window2dSession {
             .iter()
             .map(|(k, v)| (k.clone(), *v))
             .collect();
-        let cam_rect = [
-            self.cam.left,
-            self.cam.top,
-            self.cam.width,
-            self.cam.height,
-        ];
-
-        let ppos_opt = self.active_player_pos();
         self.occluded_props_count = if let Some(ppos) = ppos_opt {
             self.props
                 .iter()
@@ -143,21 +213,17 @@ impl Window2dSession {
                 self.paper_doll_layers_drawn = doll_cmds.len();
                 fx_cmds.extend(doll_cmds);
             } else if self.player_hit_flash.is_some() {
-                if let Some(&dims) = atlas_sizes.get(&self.player_doc.atlas) {
-                    let uv = frame_uv(self.player_doc.rect, dims[0], dims[1], false)?;
+                let body = self.player_sprite(ppos);
+                if let Some(&dims) = atlas_sizes.get(&body.atlas) {
+                    let uv = frame_uv(body.rect, dims[0], dims[1], body.flip_x)?;
                     fx_cmds.push(SpriteFxCmd {
-                        center: [
-                            ppos[0],
-                            ppos[1]
-                                - self.player_doc.size[1] * 0.45
-                                - self.player_elev.z * self.map.projection().elev_scale,
-                        ],
-                        size: self.player_doc.size,
+                        center: body.world_pos,
+                        size: body.size,
                         pivot: [0.5, 0.5],
                         rotation: 0.0,
                         uv,
                         color: [1.0; 4],
-                        texture: self.player_doc.atlas.clone(),
+                        texture: body.atlas,
                         blend_mode: SpriteBlendMode::Alpha,
                         effect,
                     });
@@ -189,15 +255,28 @@ impl Window2dSession {
                         if frame == 0 { [64, 0, 64, 64] } else { [0, 0, 64, 64] }
                     }
                 };
-                if let Ok(uv) = frame_uv(rect, dims[0], dims[1], false) {
+                let art = self.animal_icons.get(&animal.def_id);
+                let (texture, rect, image_dims) = art.and_then(|ic| {
+                    Some((ic.atlas.as_str(),ic.rect,*atlas_sizes.get(&ic.atlas)?))
+                }).unwrap_or(("pasture_festival",rect,dims));
+                if let Ok(uv) = frame_uv(rect, image_dims[0], image_dims[1], false) {
+                    let side = if art.is_some() && matches!(animal.species, AnimalSpecies::Cow) {1.55} else {1.05};
+                    if art.is_some() {
+                        let mut foot = SpriteFxCmd::simple(
+                            [animal.pos[0], animal.pos[1]+0.1], [0.68*side,0.18*side], uv,
+                            [0.015,0.010,0.032,0.41], texture,
+                        );
+                        foot.effect = SpriteEffect::BlobShadow;
+                        fx_cmds.push(foot);
+                    }
                     fx_cmds.push(SpriteFxCmd {
-                        center: [animal.pos[0], animal.pos[1] - 0.35 - bob],
-                        size: [1.05, 1.05],
+                        center: [animal.pos[0], animal.pos[1] - side/3.0 - bob],
+                        size: [side, side],
                         pivot: [0.5, 0.5],
                         rotation: 0.0,
                         uv,
                         color: [1.0; 4],
-                        texture: "pasture_festival".into(),
+                        texture: texture.into(),
                         blend_mode: SpriteBlendMode::Alpha,
                         effect: SpriteEffect::None,
                     });
@@ -425,40 +504,17 @@ impl Window2dSession {
             drawn += fx_cmds.len();
         }
 
-        // MultiMesh2d instanced foliage / props in 1 draw call (with frustum cull + player trampling)
-        if !self.multimesh_instances.is_empty() {
-            let mm = if let Some(p) = self.multimesh_pipeline.take() {
-                p
-            } else {
-                MultiMesh2dPipeline::new(gpu, format)
-                    .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?
-            };
-            let tramplers: Vec<[f32; 4]> = self
-                .active_player_pos()
-                .map(|p| vec![[p[0], p[1], 1.15, 0.42]])
-                .unwrap_or_default();
-            let mm_drawn = mm
-                .render_interactive(
-                    gpu,
-                    world_view,
-                    cam_rect,
-                    self.elapsed_sec,
-                    self.multimesh_wind[0],
-                    self.multimesh_wind[1].max(0.1),
-                    &self.multimesh_instances,
-                    Some(renderer.store()),
-                    self.multimesh_atlas.as_deref(),
-                    &tramplers,
-                )
-                .map_err(|e| format!("MultiMesh2dPipeline::render_interactive: {e}"))?;
-            self.multimesh_drawn = mm_drawn;
-            self.foliage_culled_drawn = mm_drawn;
-            self.multimesh_pipeline = Some(mm);
-            drawn += mm_drawn;
-        } else {
-            self.multimesh_drawn = 0;
-            self.foliage_culled_drawn = 0;
+        grass_drawn += draw_grass(&grass_front)?;
+        if let Some(mm) = &self.multimesh_pipeline {
+            grass_drawn += mm.render_interactive(
+                gpu, world_view, cam_rect, self.elapsed_sec, self.multimesh_wind[0],
+                self.multimesh_wind[1].max(0.1), &self.multimesh_instances, Some(renderer.store()),
+                self.multimesh_atlas.as_deref(), trampler.as_slice(),
+            ).map_err(|e| format!("multimesh: {e}"))?;
         }
+        self.multimesh_drawn = grass_drawn;
+        self.foliage_culled_drawn = grass_drawn;
+        drawn += grass_drawn;
 
         // CanvasGroup2d flattened subtree pass (uniform alpha without overlap seams)
         if !self.canvas_group_props.is_empty() {
@@ -831,25 +887,6 @@ impl Window2dSession {
                 });
             }
         }
-        for prop in &self.props {
-            if prop.cast_sun_shadow {
-                let hw = prop.size[0] * 0.42;
-                let by = prop.foot_y;
-                let sh_x = self.sun_shadow_dir[0] * prop.size[1];
-                let sh_y = self.sun_shadow_dir[1] * prop.size[1];
-                draw_polys.push(Polygon2d {
-                    points: vec![
-                        [prop.world_pos[0] - hw, by],
-                        [prop.world_pos[0] + hw, by],
-                        [prop.world_pos[0] + hw + sh_x, by + sh_y],
-                        [prop.world_pos[0] - hw + sh_x, by + sh_y],
-                    ],
-                    fill_color: [0.06, 0.08, 0.14, 0.32],
-                    outline_width: 0.0,
-                    outline_color: [0.0; 4],
-                });
-            }
-        }
         if self.platformer_body.is_some()
             || !self.solid_boxes.is_empty()
             || !self.one_way_platforms.is_empty()
@@ -1162,23 +1199,40 @@ impl Window2dSession {
                 outline_color: [0.45, 0.78, 0.96, 0.95],
             });
         }
-        if self.current_map == "farm" && !self.crop_defs.is_empty() {
+        if !self.environment_preview && self.current_map == "farm" && !self.crop_defs.is_empty() {
             let [ftx, fty] = self.facing_tile();
             let x0 = ftx as f32;
             let y0 = fty as f32;
-            draw_lines.push(Line2d {
-                points: vec![[x0, y0], [x0 + 1.0, y0], [x0 + 1.0, y0 + 1.0], [x0, y0 + 1.0]],
-                width: 0.06,
-                color_start: [0.98, 0.85, 0.25, 0.88],
-                color_end: [0.98, 0.85, 0.25, 0.88],
-                closed: true,
-            });
+            if self.ui_tree.as_ref().is_some_and(|t| t.skin.is_some()) {
+                for (x,y,dx,dy) in [(0.,0.,1.,1.),(1.,0.,-1.,1.),(0.,1.,1.,-1.),(1.,1.,-1.,-1.)] {
+                    let (x,y) = (x0+x+dx*0.05,y0+y+dy*0.05);
+                    for (width,color) in [(0.085,[0.08,0.040,0.014,0.72]),(0.046,[1.,0.85,0.27,0.98])] {
+                        draw_lines.push(Line2d {
+                            points:vec![[x+dx*0.23,y],[x,y],[x,y+dy*0.23]],width,
+                            color_start:color,color_end:color,closed:false,
+                        });
+                    }
+                }
+            } else {
+                draw_lines.push(Line2d {
+                    points: vec![[x0, y0], [x0 + 1.0, y0], [x0 + 1.0, y0 + 1.0], [x0, y0 + 1.0]],
+                    width: 0.06,
+                    color_start: [0.98, 0.85, 0.25, 0.88],
+                    color_end: [0.98, 0.85, 0.25, 0.88],
+                    closed: true,
+                });
+            }
         }
         let is_indoor = self
             .zone_docs
             .get(&self.current_map)
             .is_some_and(|z| z.indoor);
-        if !is_indoor && matches!(self.clock.weather, Weather::Rain | Weather::Snow) {
+        if self.living_world {
+            self.draw_accents(&mut draw_lines);
+            if !is_indoor {
+                self.draw_atmosphere(&mut draw_lines, &mut draw_polys);
+            }
+        } else if !is_indoor && matches!(self.clock.weather, Weather::Rain | Weather::Snow) {
             let is_rain = self.clock.weather == Weather::Rain;
             let count = if is_rain { 48 } else { 32 };
             for i in 0..count {
@@ -1256,7 +1310,9 @@ impl Window2dSession {
                 });
             }
         }
-        for arc in &self.slash_arcs {
+        self.draw_trade_fx(&mut draw_lines, &mut draw_polys);
+        let tool_swing = self.trade_pose().is_some_and(|(job, ..)| job == "combat");
+        for arc in self.slash_arcs.iter().filter(|_| !tool_swing) {
             let fade = (1.0 - arc.age / arc.max_age.max(1e-3)).clamp(0.0, 1.0);
             let pts = arc.to_polygon_points(8);
             if pts.len() >= 3 {
@@ -1418,7 +1474,7 @@ impl Window2dSession {
         // Final PostFX composite (WaterReflection + Ripples + Bloom + Fog + Vignette + Grading)
         if need_scene_rt {
             if let Some(p) = postfx_opt.as_ref() {
-                let cfg = if self.postfx_cfg.enabled {
+                let mut cfg = if self.postfx_cfg.enabled {
                     self.postfx_cfg.clone()
                 } else {
                     PostFx2dConfig {
@@ -1431,11 +1487,21 @@ impl Window2dSession {
                         ..Default::default()
                     }
                 };
+                if is_indoor || self.is_dusk || matches!(self.clock.weather, Weather::Rain | Weather::Snow) {
+                    cfg.canopy_light = 0.;
+                }
+                if self.living_world && !is_indoor {
+                    self.outdoor_grade(&mut cfg);
+                }
                 p.composite_with_ripples(gpu, view, cam_rect, self.elapsed_sec, &cfg, &self.water_ripples)
                     .map_err(|e| format!("PostFx2dPass::composite_with_ripples: {e}"))?;
             }
         }
         self.postfx_pass = postfx_opt;
+
+        if self.environment_preview {
+            return Ok((delta, drawn));
+        }
 
         // Crisp NinePatchRect UI overlays rendered on top after PostFX
         if !self.nine_patches.is_empty() {
@@ -1554,6 +1620,8 @@ impl Window2dSession {
 
         let mut overlay_sprites: Vec<UiSpriteDraw> = Vec::new();
         let mut overlay_texts = Vec::new();
+        let ui_modal = self.ui_tree.as_ref().is_some_and(|t| t.active_modal().is_some());
+        let skinned = self.ui_tree.as_ref().is_some_and(|t| t.skin.is_some());
         let mut ui_text_color = [0.96, 0.95, 0.92, 1.0];
         if let Some(tree) = &self.ui_tree {
             ui_text_color = tree.theme.text_color;
@@ -1595,6 +1663,7 @@ impl Window2dSession {
                     t.pos[1] = oy + t.pos[1] * sy;
                     t.max_w *= sx;
                     t.line_h *= sy;
+                    if skinned { t.font_scale *= sx.min(sy); }
                     if let Some(c) = &mut t.clip_rect {
                         *c = [ox + c[0] * sx, oy + c[1] * sy, c[2] * sx, c[3] * sy];
                     }
@@ -1604,7 +1673,7 @@ impl Window2dSession {
             overlay_sprites = sprites;
             overlay_texts = texts;
         }
-        if self.fishing.phase != FishingPhase::Idle {
+        if !ui_modal && self.fishing.phase != FishingPhase::Idle {
             let bx = vw - 92.0;
             let by = vh * 0.22;
             let bw = 28.0;
@@ -1616,9 +1685,9 @@ impl Window2dSession {
                     [bx + bw + 20.0, by + bh + 8.0],
                     [bx - 8.0, by + bh + 8.0],
                 ],
-                fill_color: [0.06, 0.10, 0.18, 0.92],
+                fill_color: [0.017, 0.112, 0.098, 0.96],
                 outline_width: 2.0,
-                outline_color: [0.45, 0.78, 0.96, 0.95],
+                outline_color: [0.96, 0.68, 0.25, 0.96],
             });
             overlay_polys.push(Polygon2d {
                 points: vec![[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]],
@@ -1626,9 +1695,9 @@ impl Window2dSession {
                 outline_width: 1.0,
                 outline_color: [0.30, 0.55, 0.80, 0.85],
             });
-            let half_h = (self.fishing.bar_height * 0.5).clamp(0.06, 0.35);
-            let bar_top = (1.0 - (self.fishing.bar_pos + half_h)).clamp(0.0, 1.0);
-            let bar_bot = (1.0 - (self.fishing.bar_pos - half_h)).clamp(0.0, 1.0);
+            // FishingMiniGame measures bar_pos from the bottom edge, not its centre.
+            let bar_top = (1.0 - self.fishing.bar_pos - self.fishing.bar_height).clamp(0.0, 1.0);
+            let bar_bot = (1.0 - self.fishing.bar_pos).clamp(0.0, 1.0);
             overlay_polys.push(Polygon2d {
                 points: vec![
                     [bx + 2.0, by + bar_top * bh],
@@ -1644,10 +1713,15 @@ impl Window2dSession {
             let fx = bx + bw * 0.5;
             overlay_polys.push(Polygon2d {
                 points: vec![
-                    [fx, fy - 7.0],
-                    [fx + 8.0, fy],
-                    [fx, fy + 7.0],
-                    [fx - 8.0, fy],
+                    [fx - 11., fy],
+                    [fx - 5., fy - 5.],
+                    [fx + 1., fy - 5.],
+                    [fx + 5., fy - 1.],
+                    [fx + 10., fy - 5.],
+                    [fx + 10., fy + 5.],
+                    [fx + 5., fy + 1.],
+                    [fx + 1., fy + 5.],
+                    [fx - 5., fy + 5.],
                 ],
                 fill_color: [0.98, 0.84, 0.24, 0.98],
                 outline_width: 1.5,
@@ -1686,10 +1760,17 @@ impl Window2dSession {
         }
 
         if let Some(cfg) = &self.minimap_cfg {
-            if cfg.enabled {
+            if cfg.enabled && cfg.illustrated {
+                self.minimap_rendered = false;
+                if !ui_modal && self.fishing.phase == FishingPhase::Idle {
+                    let (visible, waypoints) = self.illustrated_minimap(cfg, stretch, &mut overlay_polys);
+                    self.minimap_rendered = visible;
+                    self.quest_dag_waypoints_rendered += waypoints;
+                }
+            } else if cfg.enabled {
                 self.minimap_rendered = true;
-                let mw = cfg.anchor_px[2].clamp(96.0, vw * 0.35);
-                let mh = cfg.anchor_px[3].clamp(72.0, vh * 0.35);
+                let mw = cfg.anchor_px[2].max(96.0).min(vw * 0.35);
+                let mh = cfg.anchor_px[3].max(72.0).min(vh * 0.35);
                 let mx = if cfg.anchor_px[0] + mw <= vw - 4.0 {
                     cfg.anchor_px[0].max(4.0)
                 } else {
@@ -1832,15 +1913,15 @@ impl Window2dSession {
         } else {
             self.minimap_rendered = false;
         }
-        if !self.dialogue_runner.finished && self.dialogue_runner.current_node_id.is_some() {
+        if !ui_modal && !self.dialogue_runner.finished && self.dialogue_runner.current_node_id.is_some() {
             let bw = (vw - 220.0).clamp(420.0, 920.0);
             let bx = (vw - bw) * 0.5;
-            let by = vh - 196.0;
+            let by = if skinned { vh - 140.0 - 106.0*stretch.scale[1] } else {vh - 196.0};
             let bh = 110.0;
-            let badge = self.dialogue_runner.active_emotion.badge_color();
+            let badge = if skinned { [0.98,0.65,0.21,1.] } else { self.dialogue_runner.active_emotion.badge_color() };
             overlay_polys.push(Polygon2d {
                 points: vec![[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]],
-                fill_color: [0.06, 0.08, 0.14, 0.93],
+                fill_color: if skinned {[0.008,0.053,0.047,0.96]} else {[0.06, 0.08, 0.14, 0.93]},
                 outline_width: 2.0,
                 outline_color: badge,
             });
@@ -1855,22 +1936,33 @@ impl Window2dSession {
                 outline_width: 1.5,
                 outline_color: badge,
             });
+            if skinned {
+                let key = format!("portrait.{}", self.dialogue_runner.active_speaker);
+                if let Some((atlas,rect)) = self.npc_portraits.get(&self.i18n.tr(&key)) {
+                    overlay_sprites.push(UiSpriteDraw {
+                        atlas: atlas.clone(), rect: *rect, node_id:"__speaker".into(),
+                        dst_px:[bx+8.,by+14.,74.,82.], color:[1.;4],clip_rect:None,
+                    });
+                }
+            }
             let choice_hint = self
                 .dialogue_runner
                 .active_choices
                 .iter()
                 .take(2)
                 .enumerate()
-                .map(|(i, (_, c))| format!("[{}] {}", i + 1, c.label))
+                .map(|(i, (_, c))| format!("[{}] {}", i + 1, self.expand_ui_template(&c.label)))
                 .collect::<Vec<_>>()
                 .join("   ");
             overlay_texts.push(agp::gameplay2d::UiTextDraw {
                 node_id: "__dlg_graph_hdr".into(),
-                bbcode: format!(
+                bbcode: if skinned {
+                    format!("[b][color=#FFD889]{}[/color][/b]",self.expand_ui_template(&self.dialogue_runner.active_speaker))
+                } else { format!(
                     "[b][color=#FFD166]{}[/color][/b]  [{}]",
                     self.dialogue_runner.active_speaker,
                     self.dialogue_runner.active_emotion.label()
-                ),
+                ) },
                 pos: [bx + 90.0, by + 12.0],
                 max_w: bw - 106.0,
                 line_h: 22.0,
@@ -1883,7 +1975,7 @@ impl Window2dSession {
                 bbcode: if choice_hint.is_empty() {
                     self.dialogue_runner.active_text.clone()
                 } else {
-                    format!("{}\n[color=#8CE8FF]{}[/color]", self.dialogue_runner.active_text, choice_hint)
+                    format!("{}\n[color=#8CE8FF]{}[/color]", self.expand_ui_template(&self.dialogue_runner.active_text), choice_hint)
                 },
                 pos: [bx + 90.0, by + 40.0],
                 max_w: bw - 106.0,
@@ -2136,11 +2228,14 @@ impl Window2dSession {
             };
             let mut all_quads = Vec::new();
             let style = RichTextRenderStyle::default();
+            let clean = RichTextRenderStyle {outline_px:0.,shadow_offset:[0.,0.],..Default::default()};
+            let light = RichTextRenderStyle {outline_px:0.,shadow_offset:[0.,1.2],..Default::default()};
             for td in &overlay_texts {
                 let expanded = self.expand_ui_template(&td.bbcode);
+                if expanded.is_empty() { continue; }
                 let spans = parse_bbcode(&expanded, ui_text_color, 180.0);
                 let sc = td.font_scale.clamp(0.4, 3.0);
-                let tl = layout_rich_text(
+                let mut tl = layout_rich_text(
                     &spans,
                     td.pos,
                     td.max_w / sc,
@@ -2148,10 +2243,38 @@ impl Window2dSession {
                     self.elapsed_sec,
                     |ch| dyn_txt.measure_char(ch),
                 );
+                use agp::gameplay2d::TextAlign2d;
+                if !matches!(td.align, TextAlign2d::Left) {
+                    let fraction = if td.align == TextAlign2d::Right {1.} else {0.5};
+                    let mut line = tl.glyphs.as_mut_slice();
+                    while let Some(first) = line.first() {
+                        let n = line.iter().take_while(|g| (g.y-first.y).abs()<td.line_h/sc*0.5).count().max(1);
+                        let (row, rest) = line.split_at_mut(n);
+                        let last = &row[n-1];
+                        let dx = (td.max_w/sc - (last.x + last.advance - td.pos[0])).max(0.) * fraction;
+                        for glyph in row {glyph.x += dx;}
+                        line = rest;
+                    }
+                }
+                if skinned {
+                    // BBCode hex colors are authored in sRGB. The glyph shader
+                    // expects linear ink on the sRGB output attachment.
+                    for glyph in &mut tl.glyphs {
+                        for channel in &mut glyph.color[..3] {
+                            *channel = if *channel <= 0.04045 { *channel / 12.92 }
+                                else { ((*channel + 0.055) / 1.055).powf(2.4) };
+                        }
+                    }
+                }
+                let text_style = if !skinned || (td.line_h / sc <= 18.1 && !td.node_id.starts_with("__")) {
+                    &style
+                } else if tl.glyphs.first().is_some_and(|g| g.color[0]+g.color[1]+g.color[2] < 1.6) {
+                    &clean
+                } else { &light };
                 all_quads.extend(dyn_txt.build_rich_quads_scaled(
                     gpu,
                     &tl,
-                    &style,
+                    text_style,
                     td.pos,
                     sc,
                     td.clip_rect,
@@ -2164,19 +2287,31 @@ impl Window2dSession {
             } else {
                 [0.0, 0.0, vw, vh]
             };
-            for ft in &self.floating_texts {
+            let mut notices = Vec::<[f32; 4]>::new();
+            for ft in self.floating_texts.iter().rev().filter(|_| !ui_modal) {
                 let sx = rx + ((ft.pos[0] - self.cam.left) / self.cam.width.max(0.01)) * rw;
                 let sy = ry + ((ft.pos[1] - self.cam.top) / self.cam.height.max(0.01)) * rh;
                 let spans = parse_bbcode(&ft.text, ft.color, 180.0);
-                let tl = layout_rich_text(
-                    &spans,
-                    [sx - 40.0, sy],
-                    180.0,
-                    24.0,
-                    self.elapsed_sec,
-                    |ch| dyn_txt.measure_char(ch),
-                );
-                all_quads.extend(dyn_txt.build_rich_quads(gpu, &tl, &style));
+                if skinned {
+                    let scale = stretch.scale[0].clamp(0.7,1.8)*0.78;
+                    let tl = layout_rich_text(&spans, [0.,0.], 360., 25., self.elapsed_sec,
+                        |ch|dyn_txt.measure_char(ch));
+                    let w = tl.glyphs.iter().map(|g|g.x+g.advance).fold(0.,f32::max)*scale;
+                    let h = tl.total_height*scale + 4.;
+                    let x = (sx-w*0.5).clamp(rx+6., (rx+rw-w-6.).max(rx+6.));
+                    let mut y = sy;
+                    for _ in 0..notices.len() {
+                        let Some(r) = notices.iter().find(|r| x<r[2] && x+w>r[0] && y<r[3] && y+h>r[1]) else {break};
+                        y = r[1]-h;
+                    }
+                    notices.push([x,y,x+w,y+h]);
+                    let mut q = dyn_txt.build_rich_quads_scaled(gpu,&tl,&style,[0.,0.],scale,None);
+                    for glyph in &mut q {glyph.dst[0]+=x; glyph.dst[1]+=y;}
+                    all_quads.extend(q);
+                } else {
+                    let tl = layout_rich_text(&spans, [sx-40.,sy], 180.,24.,self.elapsed_sec,|ch|dyn_txt.measure_char(ch));
+                    all_quads.extend(dyn_txt.build_rich_quads(gpu,&tl,&style));
+                }
             }
             if !all_quads.is_empty() {
                 dyn_txt.set_ortho_camera(gpu, 0.0, vw, vh, 0.0);

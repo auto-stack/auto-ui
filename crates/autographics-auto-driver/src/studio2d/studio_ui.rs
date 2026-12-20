@@ -33,6 +33,7 @@ fn dark_input_style(_theme: &Theme, status: text_input::Status) -> text_input::S
 use serde::{Deserialize, Serialize};
 
 use super::debug_profiler::DebugOverlayFlags;
+use super::environment_editor::{EnvironmentMsg, EnvironmentPanel};
 use super::node_graph::NodeGraphDomain;
 use super::scene_editor::Gizmo2dMode;
 use super::viewport_editors::KeyframeEasing;
@@ -60,6 +61,7 @@ pub enum StudioViewMode {
     ScriptIde,
     RigAction,
     ItemDb,
+    Environment,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,7 @@ pub struct TimelineTrackUiRow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StudioUiMsg {
+    Environment(EnvironmentMsg),
     SelectTab(StudioUiTab),
     SetViewMode(StudioViewMode),
     SetTool(StudioToolMode),
@@ -221,6 +224,7 @@ pub enum StudioUiMsg {
 /// Declarative Studio 8.0 Four-Pane Docked IDE state rendered via `IcedSurface`.
 #[derive(Clone, Debug)]
 pub struct Studio2dUi {
+    pub environment: EnvironmentPanel,
     pub tab: StudioUiTab,
     pub view_mode: StudioViewMode,
     pub tool: StudioToolMode,
@@ -379,6 +383,7 @@ pub struct Studio2dUi {
 impl Default for Studio2dUi {
     fn default() -> Self {
         Self {
+            environment: EnvironmentPanel::default(),
             tab: StudioUiTab::Scene2d,
             view_mode: StudioViewMode::Scene2d,
             tool: StudioToolMode::SelectGizmo,
@@ -665,6 +670,9 @@ impl SurfaceUi for Studio2dUi {
     type Message = StudioUiMsg;
 
     fn view(&self) -> SurfaceElement<'_, Self::Message> {
+        if self.view_mode == StudioViewMode::Environment {
+            return super::environment_panel::view(self);
+        }
         let fg = Color::from_rgb(0.92, 0.95, 0.99);
         let accent = Color::from_rgb(1.0, 0.84, 0.42);
         let muted = Color::from_rgb(0.68, 0.78, 0.88);
@@ -698,6 +706,7 @@ impl SurfaceUi for Studio2dUi {
         .align_y(Alignment::Center);
 
         let top_row2 = row![
+            button(text("Environment").size(10)).on_press(StudioUiMsg::SetViewMode(StudioViewMode::Environment)),
             button(text("Select[V]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::SelectGizmo)),
             button(text("Paint[B]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::PaintTile)),
             button(text("Erase[X]").size(10)).on_press(StudioUiMsg::SetTool(StudioToolMode::EraseTile)),
@@ -1918,7 +1927,7 @@ impl SurfaceUi for Studio2dUi {
                     StudioViewMode::NodeGraph => self.tab = StudioUiTab::NodeGraph,
                     StudioViewMode::ScriptIde => self.tab = StudioUiTab::ScriptIde,
                     StudioViewMode::ItemDb => self.tab = StudioUiTab::Items,
-                    StudioViewMode::Scene2d | StudioViewMode::RigAction => {
+                    StudioViewMode::Scene2d | StudioViewMode::RigAction | StudioViewMode::Environment => {
                         if matches!(self.tab, StudioUiTab::NodeGraph | StudioUiTab::ScriptIde) {
                             self.tab = StudioUiTab::Scene2d;
                         }

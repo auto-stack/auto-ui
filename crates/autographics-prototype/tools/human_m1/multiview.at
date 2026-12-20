@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "plates": [
+    {
+      "file":"adult-face.png", "sha256":"4839f82cccb5a15b6bdda6f49e894b68904fb443b478aeffb086d711d8c33557",
+      "rows":["f1","m1"], "y":[0,495,1024], "x":[0,514,1026,1536],
+      "views":["face","oblique","profile"]
+    },
+    {
+      "file":"adult-body.png", "sha256":"f11e899adf86bf7e2fbdb3debcf9adcfe2a21aa111f65d7049736f9f45f3bc27",
+      "rows":["f1","m1"], "y":[0,476,1024], "x":[130,451,776,1033,1420],
+      "views":["front",null,"side","back"]
+    },
+    {
+      "file":"middle.png", "sha256":"939bbaaa2ae1b8af3807fff1121aeee4ef946f8b384db74130ee572cf926a324",
+      "rows":["f2","m2"], "y":[0,500,1024], "x":[0,336,636,928,1164,1282,1536],
+      "views":["face","oblique","profile","front","side","back"]
+    },
+    {
+      "file":"children.png", "sha256":"a3811fa9a612335cf72698920e0c8183c1713340ec1e00b60c3588c47960e3e5",
+      "rows":["c1","c2"], "y":[0,501,1024], "x":[0,345,650,929,1141,1282,1536],
+      "views":["face","oblique","profile","front","side","back"]
+    },
+    {
+      "file":"seniors.png", "sha256":"8d19f86a9231b06295e76184960f41c105dcb35cc4eef54e9fe5348a651f2df1",
+      "rows":["s1","s2"], "y":[0,500,1024], "x":[0,335,616,901,1136,1284,1536],
+      "views":["face","oblique","profile","front","side","back"]
+    }
+  ]
+}

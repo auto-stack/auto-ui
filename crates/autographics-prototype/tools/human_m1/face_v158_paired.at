@@ -1,0 +1,215 @@
+{
+  "version": "15.8",
+  "source": "https://github.com/facebookresearch/multiface",
+  "take": "m--20171024--0000--002757580--GHS",
+  "archive_root": "https://fb-baas-f32eacb9-8abb-11eb-b2b8-4857dd089e15.s3.amazonaws.com/MugsyDataRelease/v0.0/identities/002757580/",
+  "license": "https://creativecommons.org/licenses/by-nc/4.0/",
+  "list": {
+    "member": "m--20171024--0000--002757580--GHS/frame_list.txt",
+    "archive": "metadata.tar",
+    "start": 0,
+    "bytes": 342061,
+    "sha256": "99cd06b47d6f327bde2cff34585c362ee745a570a06df9df431137cbcdaeb818",
+    "name": "frame_list.txt"
+  },
+  "krt": {
+    "member": "m--20171024--0000--002757580--GHS/KRT",
+    "archive": "metadata.tar",
+    "start": 343040,
+    "bytes": 8375,
+    "sha256": "645efaebcfd896a23d351ec39b02519704e2763896659b2766e1ec198aa31722",
+    "name": "KRT"
+  },
+  "records": {
+    "E003": {
+      "frame": "001344",
+      "expression": "E003_Neutral_Eyes_Closed",
+      "surface": {
+        "member": "m--20171024--0000--002757580--GHS/tracked_mesh/E003_Neutral_Eyes_Closed/001344.obj",
+        "archive": "tracked_mesh--E003_Neutral_Eyes_Closed.tar",
+        "start": 7665152,
+        "bytes": 1371541,
+        "sha256": "d44f3c08c5e6f8f4b52bdfa890c55640bd4b431b69a0489f33c94a772c119011",
+        "name": "E003-001344.obj"
+      },
+      "photos": {
+        "400029": {
+          "member": "m--20171024--0000--002757580--GHS/images/E003_Neutral_Eyes_Closed/400029/001344.png",
+          "archive": "images--E003_Neutral_Eyes_Closed_cam400029.tar",
+          "start": 512,
+          "bytes": 3261860,
+          "sha256": "3f933ed9833070079f9b3c5a1debe169d569e11fa4688a35e27a09bb794a176a",
+          "name": "E003-400029-001344.png"
+        },
+        "400019": {
+          "member": "m--20171024--0000--002757580--GHS/images/E003_Neutral_Eyes_Closed/400019/001344.png",
+          "archive": "images--E003_Neutral_Eyes_Closed_cam400019.tar",
+          "start": 512,
+          "bytes": 2734648,
+          "sha256": "e56ee55953b1b606df123e2acbacc97601cfe20bc2f98fd1fd02c27bf2c34c62",
+          "name": "E003-400019-001344.png"
+        },
+        "400026": {
+          "member": "m--20171024--0000--002757580--GHS/images/E003_Neutral_Eyes_Closed/400026/001344.png",
+          "archive": "images--E003_Neutral_Eyes_Closed_cam400026.tar",
+          "start": 512,
+          "bytes": 3283510,
+          "sha256": "48d5f44998628c117fff6a1b6713df9a45517a1f35b51813c505299291359ef9",
+          "name": "E003-400026-001344.png"
+        }
+      }
+    },
+    "E004": {
+      "frame": "002085",
+      "expression": "E004_Relaxed_Mouth_Open",
+      "surface": {
+        "member": "m--20171024--0000--002757580--GHS/tracked_mesh/E004_Relaxed_Mouth_Open/002085.obj",
+        "archive": "tracked_mesh--E004_Relaxed_Mouth_Open.tar",
+        "start": 107918336,
+        "bytes": 1371602,
+        "sha256": "bae6779302472c3554fd51752a8729dfc4bc6bf799f9c5dca6f72cd15d0b9a83",
+        "name": "E004-002085.obj"
+      },
+      "photos": {
+        "400029": {
+          "member": "m--20171024--0000--002757580--GHS/images/E004_Relaxed_Mouth_Open/400029/002085.png",
+          "archive": "images--E004_Relaxed_Mouth_Open_cam400029.tar",
+          "start": 512,
+          "bytes": 3264463,
+          "sha256": "0f49c61a7f4961f846368d65736a15830e19faae7e35f3984b920f756d2a6166",
+          "name": "E004-400029-002085.png"
+        },
+        "400019": {
+          "member": "m--20171024--0000--002757580--GHS/images/E004_Relaxed_Mouth_Open/400019/002085.png",
+          "archive": "images--E004_Relaxed_Mouth_Open_cam400019.tar",
+          "start": 512,
+          "bytes": 2731044,
+          "sha256": "fad2cbad688e0fdd58362f3edc226f4e0280eee0e4d1609adb052d5eedbabb03",
+          "name": "E004-400019-002085.png"
+        },
+        "400026": {
+          "member": "m--20171024--0000--002757580--GHS/images/E004_Relaxed_Mouth_Open/400026/002085.png",
+          "archive": "images--E004_Relaxed_Mouth_Open_cam400026.tar",
+          "start": 512,
+          "bytes": 3285406,
+          "sha256": "478815b1c1c19a636d4d8731c50b4c0ca81781eebb6f204abac094981a166a70",
+          "name": "E004-400026-002085.png"
+        }
+      }
+    },
+    "E006": {
+      "frame": "004401",
+      "expression": "E006_Jaw_Drop_Brows_Up",
+      "surface": {
+        "member": "m--20171024--0000--002757580--GHS/tracked_mesh/E006_Jaw_Drop_Brows_Up/004401.obj",
+        "archive": "tracked_mesh--E006_Jaw_Drop_Brows_Up.tar",
+        "start": 39017984,
+        "bytes": 1371294,
+        "sha256": "80945633525c60c4df3f81992c92eb000518d680941c35bfdba9d7ae41e0cf34",
+        "name": "E006-004401.obj"
+      },
+      "photos": {
+        "400029": {
+          "member": "m--20171024--0000--002757580--GHS/images/E006_Jaw_Drop_Brows_Up/400029/004401.png",
+          "archive": "images--E006_Jaw_Drop_Brows_Up_cam400029.tar",
+          "start": 512,
+          "bytes": 3275073,
+          "sha256": "aac7af0057b097d9df324976ba00617bbd66bc7074444db70c68fa11f486eaf2",
+          "name": "E006-400029-004401.png"
+        },
+        "400019": {
+          "member": "m--20171024--0000--002757580--GHS/images/E006_Jaw_Drop_Brows_Up/400019/004401.png",
+          "archive": "images--E006_Jaw_Drop_Brows_Up_cam400019.tar",
+          "start": 512,
+          "bytes": 2721803,
+          "sha256": "b12a1102e3a8f98f7fbb9c4a91e3da70e50c9cf2a87ad37e21e20ad6e15013c3",
+          "name": "E006-400019-004401.png"
+        },
+        "400026": {
+          "member": "m--20171024--0000--002757580--GHS/images/E006_Jaw_Drop_Brows_Up/400026/004401.png",
+          "archive": "images--E006_Jaw_Drop_Brows_Up_cam400026.tar",
+          "start": 512,
+          "bytes": 3251465,
+          "sha256": "b37847fac1d2b0157f46f77924d9cb0d0fce946173bb6c602b68214b4a472f18",
+          "name": "E006-400026-004401.png"
+        }
+      }
+    },
+    "E009": {
+      "frame": "006223",
+      "expression": "E009_Smile_Mouth_Open",
+      "surface": {
+        "member": "m--20171024--0000--002757580--GHS/tracked_mesh/E009_Smile_Mouth_Open/006223.obj",
+        "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+        "start": 13513728,
+        "bytes": 1371734,
+        "sha256": "28336089d22a69092bc8b6ea6fb094b35372357b22935c56e749e1e4f491a469",
+        "name": "E009-006223.obj"
+      },
+      "photos": {
+        "400029": {
+          "member": "m--20171024--0000--002757580--GHS/images/E009_Smile_Mouth_Open/400029/006223.png",
+          "archive": "images--E009_Smile_Mouth_Open_cam400029.tar",
+          "start": 512,
+          "bytes": 3261404,
+          "sha256": "5ffa4f268f6d4a9f34a52268f36e7ee96e6f4034962ea59de54b3371f1f4f747",
+          "name": "E009-400029-006223.png"
+        },
+        "400019": {
+          "member": "m--20171024--0000--002757580--GHS/images/E009_Smile_Mouth_Open/400019/006223.png",
+          "archive": "images--E009_Smile_Mouth_Open_cam400019.tar",
+          "start": 512,
+          "bytes": 2708724,
+          "sha256": "9cd3a154237047699d90bbb1f6736bb60980343848d66bebe36bbe6c3a6eb659",
+          "name": "E009-400019-006223.png"
+        },
+        "400026": {
+          "member": "m--20171024--0000--002757580--GHS/images/E009_Smile_Mouth_Open/400026/006223.png",
+          "archive": "images--E009_Smile_Mouth_Open_cam400026.tar",
+          "start": 512,
+          "bytes": 3233175,
+          "sha256": "38e20ee5255327e0deb1e7f15c147f8edcf03cd59e03690706a34be38da406a6",
+          "name": "E009-400026-006223.png"
+        }
+      }
+    },
+    "E010": {
+      "frame": "007451",
+      "expression": "E010_Smile_Stretched",
+      "surface": {
+        "member": "m--20171024--0000--002757580--GHS/tracked_mesh/E010_Smile_Stretched/007451.obj",
+        "archive": "tracked_mesh--E010_Smile_Stretched.tar",
+        "start": 94887424,
+        "bytes": 1370900,
+        "sha256": "65149af8ed116a0e6a478e5bef855f4a5ffdba6353eae00f3dfa9c75a12b50c1",
+        "name": "E010-007451.obj"
+      },
+      "photos": {
+        "400029": {
+          "member": "m--20171024--0000--002757580--GHS/images/E010_Smile_Stretched/400029/007451.png",
+          "archive": "images--E010_Smile_Stretched_cam400029.tar",
+          "start": 512,
+          "bytes": 3267771,
+          "sha256": "7ea05ff5cdaab297d2fa23f40399b10d145b2b9873e421cf4714c2f0887c0cc0",
+          "name": "E010-400029-007451.png"
+        },
+        "400019": {
+          "member": "m--20171024--0000--002757580--GHS/images/E010_Smile_Stretched/400019/007451.png",
+          "archive": "images--E010_Smile_Stretched_cam400019.tar",
+          "start": 512,
+          "bytes": 2718360,
+          "sha256": "a2f230054243bb1b0d1e975bd312a6cd521caadefc760ef6d1c63ad26f959221",
+          "name": "E010-400019-007451.png"
+        },
+        "400026": {
+          "member": "m--20171024--0000--002757580--GHS/images/E010_Smile_Stretched/400026/007451.png",
+          "archive": "images--E010_Smile_Stretched_cam400026.tar",
+          "start": 512,
+          "bytes": 3234031,
+          "sha256": "af4f6a00f98779a93324486bdbed4cf9e4999ed3ca988713b82d4509bea394a0",
+          "name": "E010-400026-007451.png"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE V13 · 同头换发实机对照</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f6f5;color:#193731;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;margin:auto;width:94%;max-width:1820px;font-variant-numeric:tabular-nums}
+nav,header,section,figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}header{padding:13px 0;border-bottom:1px solid #ccd7d6}header strong{letter-spacing:.15em;color:#00695d}a{color:#00695d;text-decoration:none}
+h1{font-size:26px;margin:14px 0 4px}h2{font-size:18px;margin-top:20px}p{color:#49605e;margin:6px 0 12px}nav{justify-content:flex-start}
+button{font:inherit;color:inherit;border-radius:5px;border:1px solid #b5c9c3;padding:4px 11px;background:none;cursor:pointer}button[aria-pressed=true]{background:#00695d;color:white;border-color:#00695d}
+main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}figure{margin:0;border-radius:6px;overflow:hidden;background:#344749}figcaption{color:white;padding:6px 10px}figure:nth-child(3){background:#00695d}figcaption a{color:#f2f8f6;font-size:13px}
+figure div{overflow:hidden}img{width:100%;display:block;transform-origin:var(--focus);cursor:zoom-in}.zoom img{transform:scale(2.25);cursor:zoom-out}
+aside{display:grid;grid-template-columns:1.12fr 1fr;gap:4%}table{border-collapse:collapse;width:100%;text-align:right;font-size:14px}th,td{padding:6px;border-bottom:1px solid #cad9d5}th{text-align:inherit}th:first-child,td:first-child{text-align:left}tbody tr:nth-child(2){background:#e4efea;color:#00695d}
+@media(max-width:1000px){main{grid-template-columns:repeat(2,minmax(0,1fr))}aside{display:block}h1{font-size:22px}}@media(max-width:540px){body{font-size:13px}table{font-size:12px}th,td{padding:4px 1px}button{padding:4px 6px}figcaption a{display:none}}
+</style>
+<header><strong>AGE HUMAN　 /　13</strong><nav><a href="../skin/index.html">皮肤换光 ↗</a><a href="measurements.json">实测数据 ↗</a><a href="../index.html">最终角色对照 ↗</a></nav></header>
+<section><h1>同一张脸，单独比较发型</h1><nav id="actor"></nav></section>
+<p>固定 V12 头模、皮肤、灯光、相机和 AGE 版本，分别加载两代发型。表格和各视角均使用实机原帧。这里未应用 V13 的面形和眼睑更新。</p>
+<section><nav id="view"></nav><button id="zoom" aria-pressed="false">联动放大</button></section>
+<main></main>
+<aside>
+<div><h2>耳际、发缝及三角面开销</h2><table><thead><tr><th>发型</th><th>分缝 / px</th><th>耳上间距 / px</th><th>耳廓变色 / px</th><th>新增三角面</th></tr></thead><tbody></tbody></table><p id="range"></p></div>
+<div><h2>读图方法</h2><p>正面全头图的分缝深度取发缝中央最先露肤的位置与两侧发际线中位数的纵向距离。对侧面全头图，在耳顶上方 33 列中逐列找出发根稠密区下缘。取它到耳顶的距离中位数。相对无发图 R 降低超过 45 的样本在 5 × 5 邻域中占比至少 60% 时计入。耳廓变色统计耳顶向下 40 × 94 像素窗内 R 降低超过 30 的像素。</p>
+<p>这些屏幕读数只描述覆盖变化，受照明、发色、稠密度和阈值影响。V13 沿耳廓重新收拢发片，再增加渐细发束和沿后缘弯曲的碎发。切到背侧可检查分束接缝，近看仍能看到卡片边缘和细发锯齿。</p></div></aside>
+<script>
+const data=__DATA__,el=s=>document.querySelector(s),views=['portrait','turn','side','front','left','profile','opposite','rear'],actors=['f1','m1'],layers=['bare','styled','full','medium'],labels=['V12 裸头','V12 发型','V13 高清','V13 中档'];
+const pills=(selector,list,active,fn)=>el(selector).replaceChildren(...list.map((v,i)=>{let b=document.createElement('button');b.textContent=v;b.setAttribute('aria-pressed',active===i);b.onclick=()=>fn(i);return b}));
+function render(){
+ let [id,cam]=location.hash.slice(1).split('/'),k=actors.includes(id)?id:'f1',shot=views.includes(cam)?cam:'side',d=data[k];
+ pills('#actor',['F1','M1'],actors.indexOf(k),i=>location.hash=actors[i]+'/'+shot);
+ pills('#view',['正面全头','斜面全头','侧面全头','正面特写','斜面特写','侧面特写','另一侧 90°','后侧 123°'],views.indexOf(shot),i=>location.hash=k+'/'+views[i]);
+ el('main').style.setProperty('--focus',['side','profile'].includes(shot)?'54% 48%':'50% 26%');
+ el('main').innerHTML=layers.map((mode,i)=>{const src=k+'/'+mode+'/frames/'+shot+'.png';return '<figure><figcaption>'+labels[i]+'<a href="'+src+'" target="_blank">原帧 ↗</a></figcaption><div><img alt="'+labels[i]+'" src="'+src+'"></div></figure>'}).join('');
+ el('tbody').innerHTML=layers.slice(1).map((mode,i)=>{let a=d[mode],row=[labels[i+1],a.part_px[1].toFixed(1),a.ear.gap_px[1],a.ear.ear_pixels,a.mesh?a.mesh.triangles.toLocaleString('en-US'):'—'];return '<tr><td>'+row.join('</td><td>')+'</td></tr>'}).join('');
+ el('#range').textContent='以 x = '+d.part_x+' 为中心取 73 列。R > 120 且 R − B > 16 记为露肤。将 R 阈值换为 110、120、130 时，V13 高清分缝深度依次为 '+d.full.part_px.join('、')+' px。耳顶位置 ('+d.full.ear.x+', '+d.full.ear.y+')。将耳上颜色差阈值换为 30、45、60 时，V13 高清间距为 '+d.full.ear.gap_px.join('、')+' px。';
+}
+el('#zoom').onclick=()=>el('#zoom').setAttribute('aria-pressed',el('main').classList.toggle('zoom'));el('main').onclick=e=>{if(e.target.tagName==='IMG')el('#zoom').click()};onhashchange=render;render()
+</script></html>

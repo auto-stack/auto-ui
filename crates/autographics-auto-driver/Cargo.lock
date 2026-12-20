@@ -105,6 +105,7 @@ name = "ace-core"
 version = "0.1.0"
 dependencies = [
  "ace-foreign-contract",
+ "ace-source-ast",
  "ace-syntax-grammar",
  "ace-syntax-runtime",
  "anyhow",
@@ -173,6 +174,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "ace-source-ast"
+version = "0.1.0"
 
 [[package]]
 name = "ace-source-cte"
@@ -281,6 +286,9 @@ dependencies = [
 name = "agp"
 version = "0.1.0"
 dependencies = [
+ "auto-atom",
+ "auto-val",
+ "flate2",
  "fontdue",
  "glam 0.34.3",
  "gltf",

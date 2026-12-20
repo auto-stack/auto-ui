@@ -1,0 +1,5 @@
+{
+  "version": 11,
+  "f1": {"seed": 11028, "part": 0.074, "volume": 0.91, "hairline_mm": 1.8, "bun_mm": 29.0, "tint": [0.037,0.026,0.021]},
+  "m1": {"seed": 11081, "part": 0.314, "volume": 0.94, "hairline_mm": 0.8, "bun_mm": 0.0, "tint": [0.032,0.023,0.019]}
+}

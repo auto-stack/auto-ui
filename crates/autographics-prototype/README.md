@@ -22,6 +22,82 @@ integration (real Auto source entry, production AutoUI/nesting/RQHost, Forge
 & distribution) is **pending** — see
 [`research/integration-handoff.md`](research/integration-handoff.md).
 
+## Unified 3D entities
+
+Use [static Auto / Atom](examples/asset3d/ATOM.md) for new worlds and recipes.
+The `.age3d.at` loader uses `auto-atom` and `auto-val` from the sibling
+`auto-lang` checkout. Prebuilt executables need no external Auto installation.
+See [a native Auto project](../autographics-auto-driver/examples/entity_atom/README.md)
+and [an Atom world with mixed assets](examples/relay/relay.age3d.at).
+
+[Relay Dock](examples/relay/README.md) is a playable example of the [world format](examples/asset3d/WORLD.md).
+An entity can reference an AGE recipe, a GLB, or a glTF with local buffers and textures.
+Use the same `WorldInstance` API to control transforms, play clips, crossfade, resolve
+sockets, and share a lit frame. See the [native Auto project](../autographics-auto-driver/examples/entity_world/README.md)
+for binding the same manifest to existing `main.at` nodes in the 3D window.
+
+```powershell
+cargo run --locked --release --bin age-asset -- play examples/relay
+cargo run --locked --release --bin age-asset -- check examples/relay/entities.age3d.json target/relay-review
+cargo test --locked --release -j 1 --test asset3d_world -- --test-threads=1
+```
+
+## Procedural 3D assets
+
+For work on the character system, see the [Human 2.0 design](../../docs/design/autographics/age-human-2-design.md)
+and [milestone status](../../docs/design/autographics/age-human-2-roadmap.md).
+Human 2.0 is a proposal. Author playable assets with the current guides below.
+
+[Human v1](examples/asset3d/HUMAN.md) adds articulated hands, procedural heads,
+fitted workwear and foot IK. [Motion libraries](examples/asset3d/MOTION_LIBRARY.md)
+share one mesh across multiple imported Blender actions.
+
+The [character workflow](examples/asset3d/CHARACTER.md) includes a six-character
+Atom scene, equipment binding, GLB diagnostics, motion reduction and a Blender comparison.
+
+The [AGE asset guide](examples/asset3d/README.md) and [AI authoring guide](examples/asset3d/AI.md)
+describe the [v1 recipe schema](src/asset3d/recipe.schema.json). From this independent workspace,
+build the native viewer and run the CPU and GPU checks with these commands.
+
+```powershell
+cargo build --locked --release -j 1 --bin age-asset
+cargo run --locked --release --bin age-asset -- validate examples/asset3d/station.age3d.json
+cargo run --locked --release --bin age-asset -- view examples/asset3d/station.age3d.json
+cargo run --locked --release --bin age-asset -- check examples/asset3d/station.age3d.json target/station-check
+cargo test --locked --release -j 1 --lib asset3d
+cargo test --locked --release -j 1 --test asset3d -- --test-threads=1
+cargo test --locked --release -j 1 --test asset3d_skin
+cargo test --locked --release -j 1 --test plan221_procedural_pbr v_baker_4096_tiled_readback -- --ignored
+```
+
+Games can skip the CLI and use the same [runtime](src/asset3d/render.rs).
+`CompiledScene::from_slice` loads packed bytes without accessing the filesystem.
+Prepare the scene once and reuse its instance for all frames.
+
+```rust
+use agp::asset3d::{CompiledScene, SceneInstance};
+use agp::renderer::device::GpuDevice;
+use agp::render3d::MeshStore;
+
+fn prepare(bytes: &[u8], gpu: &GpuDevice, store: &mut MeshStore)
+    -> Result<SceneInstance, String>
+{
+    let compiled = CompiledScene::from_slice(bytes)?;
+    compiled.instantiate(gpu, store)
+}
+```
+
+See [automatic rigging and PBR export](examples/asset3d/RIGGING.md) for templates,
+GLB conversion and GPU texture baking. For each tick call `instance.animate(seconds)?`
+to update rigid attachments and four-influence skin palettes.
+Use `instance.set_clip("r_rig", Some("walk"))?` for an override and
+`instance.set_clip("r_rig", None)?` to restore authored clips.
+`instance.frame()` exposes an AGE lighting frame and its instanced batches.
+To use the recipe camera directly, call `instance.update(&shot, [width, height], seconds)?`
+and submit the returned view-projection matrix, the same store and the frame to
+`MeshPipeline::render_lighting_env`. The standalone viewer uses
+`compiled.renderer(&gpu, format)?` to manage these resources.
+
 ## Repository position
 
 Standalone workspace: `experimental/autographics-prototype/` carries its own

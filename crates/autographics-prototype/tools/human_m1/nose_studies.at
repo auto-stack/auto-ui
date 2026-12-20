@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "source": "Three synthetic adult 1536x1024 plates. Frontal landmarks are hand-annotated tile pixels. Side and lower contours are automatic.",
+  "a": {"actor":"f1", "label":"小巧圆鼻尖", "outer":[156, 376], "sill_y":350, "column_y":356, "tip_span":[205,321]},
+  "b": {"actor":"m1", "label":"宽厚鼻翼", "outer":[100,428], "sill_y":350, "column_y":342, "tip_span":[170,351]},
+  "c": {"actor":"m1", "label":"高凸下垂鼻尖", "outer":[133,391], "sill_y":350, "column_y":386, "tip_span":[190,330]}
+}

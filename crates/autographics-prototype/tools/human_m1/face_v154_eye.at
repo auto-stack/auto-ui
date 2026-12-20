@@ -1,0 +1,23 @@
+{
+  "version": "15.4",
+  "f1": {
+    "seed": 325,
+    "iris_gain": 2.88,
+    "iris_variation": 0.16,
+    "tear_roughness": 0.174,
+    "edge_roughness": 0.202,
+    "sclera_gain": 2.06,
+    "limbus_gain": 1.32,
+    "shadow_relief": 0.61
+  },
+  "m1": {
+    "seed": 623,
+    "iris_gain": 2.71,
+    "iris_variation": 0.17,
+    "tear_roughness": 0.174,
+    "edge_roughness": 0.202,
+    "sclera_gain": 2.03,
+    "limbus_gain": 1.32,
+    "shadow_relief": 0.61
+  }
+}

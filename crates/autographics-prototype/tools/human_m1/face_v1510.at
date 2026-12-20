@@ -1,0 +1,17 @@
+{
+  "version": "15.10",
+  "regression": "9c475c6071010b8c47a7d80c8047f58886de63d6ae067d3c516dbbde7f9db99b",
+  "regions": "7b224f2ebad8c507253055a2bb0921de22ea79cde41cdc51f9ecac89a21bc176",
+  "contour": "9aedb2d7e69f1f502a3e344d1e19dfa49cc919ca66fbce0aa36367345094042a",
+  "scores": "01d69a5f86f1de27263f8397ad7e9a4bb09b5eb3cab5dc04c80042ef5a7ffa15",
+  "review": "8bde8c91308b4e4ab9010df53252b22166c3434bc7e8ae94a1c3fa260530ebe8",
+  "aperture": "7af19b1770a9952e7029c4d72f5244e40af5fd2cd1e476961ba9fc5851c42ec8",
+  "f1": {
+    "styled": "fb9feedff2dcfb50ac804b8106ac2fdcf088578601eaf1a5f59a0b5422220df1",
+    "bare": "e5a8cd8247ff46b757c1d34dfa04b2293bb7d5867e8e7e59c7462db3ac992b7d"
+  },
+  "m1": {
+    "styled": "77683d631ff29026bffff17115383403ff26ed6daf41a8526f670d27558525ee",
+    "bare": "e2fd91bc0c6b0d6013c7725fadc99f296d95e79c5b1f0e6f0fc7e6cf25fa2468"
+  }
+}

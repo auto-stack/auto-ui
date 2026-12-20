@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE 15.9 · 同步连续表情验证</title>
+<style>
+:root{--ink:#192b31;--muted:#52666d;--edge:#d5dfdb;--blue:#275594;--green:#00664d;--ochre:#a15323;--soft:#f0f4f2}
+*{box-sizing:border-box}body{margin:0;background:#f7f8f5;color:var(--ink);font:15px/1.56 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1690px;margin:0 auto;padding:24px 2.4vw 36px}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,2.4vw,36px);letter-spacing:-.035em}h2{font-size:19px}
+small,p,footer{color:var(--muted);font-size:13px}
+header,.row,.bar,.choices,nav,figcaption{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.bar,figcaption{justify-content:space-between}
+header{margin-bottom:14px}
+.brand{color:var(--green);font-size:12px;font-weight:650;letter-spacing:.18em}
+a{color:var(--green);text-decoration:none}a:hover{text-decoration:underline}
+button,select{color:inherit;background:#fff;border:1px solid var(--edge);border-radius:6px;padding:6px 11px;font:inherit;cursor:pointer}
+button:hover{background:#e6efec}button[aria-pressed=true],#play{background:var(--ink);color:white;border-color:var(--ink)}
+:focus-visible{outline:3px solid #bf7839;outline-offset:2px}
+#film{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0}
+figure{border-radius:9px;overflow:hidden;margin:0;background:#303a42}
+figcaption{color:white;font-size:14px;padding:9px 12px;font-weight:600;background:#334852}
+figcaption span{font-size:12px;font-weight:450;opacity:.92}
+.ref figcaption{background:#625441}.joint figcaption{background:var(--green)}.prior figcaption{background:var(--blue)}
+figure a{display:block;aspect-ratio:1;position:relative;overflow:hidden;color:white}
+img{max-width:none;position:absolute;height:auto}
+#scrub{flex:1;accent-color:var(--green);min-width:150px}
+#when{min-width:180px;font-weight:600}
+nav{margin-bottom:9px}
+.cards{display:grid;grid-template-columns:1.16fr 1fr;gap:14px;margin-top:15px}
+section{border:1px solid var(--edge);background:white;border-radius:10px;min-width:0;padding:15px 18px}
+.dot:before{content:'';display:inline-block;width:9px;height:9px;border-radius:100%;background:currentColor;margin-right:6px}
+.priorInk{color:var(--blue)}.jointInk,.good{color:var(--green)}.worse{color:var(--ochre)}
+#plot{width:100%;height:165px;display:block;cursor:crosshair;touch-action:none}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+th,td{padding:6px;text-align:right;border-bottom:1px solid #e1e9e5}
+th:first-child,td:first-child{text-align:left;padding-left:0}th{font-size:13px;color:var(--muted);font-weight:550}
+section p{margin:8px 0}footer{margin-top:18px}#warning{color:var(--ochre)}
+@media(max-width:1090px){#film{grid-template-columns:repeat(2,minmax(0,1fr))}.cards{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:630px){main{padding:14px 10px}#film{gap:5px}figcaption{font-size:12px;padding:6px;gap:3px}figcaption span{font-size:11px}section{padding:12px}button,select{padding:5px 7px;font-size:13px}#scrub{min-width:115px}.choices{gap:5px}table{font-size:12px}th{font-size:12px}}
+</style>
+<main>
+<header><div><div class="brand">AGE　/　15.9　/　MULTIFACE</div><h1>同步连续表情验证</h1></div>
+<div class="row"><a href="../index.html">角色复评 ↗</a><a href="report.json">逐帧数据 ↗</a></div></header>
+<div class="bar"><div class="choices" id="people"></div>
+<div class="choices" id="cameras"></div>
+<select id="zoom" aria-label="画面范围"><option value="head">头部</option><option value="all">完整投影</option><option value="eye">眼睑</option><option value="mouth">口周</option></select>
+</div>
+<div id="film"></div>
+<nav><button id="play">慢放</button><button id="prev" aria-label="上一帧">←</button>
+<input type="range" id="scrub" min="0" max="15" value="0" aria-label="同步帧"><button id="next" aria-label="下一帧">→</button><output id="when"></output></nav>
+<p id="summary"></p><p>点击原图可查看完整文件。三组灰模采用同一机位标定和棚灯，跟踪网格来自原始数据。慢放每秒切换 4 个发布帧，仅供检查，不推算采集时长。</p>
+<div class="cards">
+<section>
+<div class="bar"><h2>三维运动误差</h2><select id="area" aria-label="测量区域"><option value="face">全脸</option><option value="eye">眼周</option><option value="mouth">口周</option><option value="chin">下颌</option></select></div>
+<div class="row"><span class="dot priorInk">V15.8 逐帧</span><span class="dot jointInk">V15.9 联合</span><small>名义 mm · 越小越好</small></div>
+<svg id="plot" viewBox="0 0 610 165" preserveAspectRatio="none" role="img" aria-label="所选区域每帧留出点误差曲线"></svg>
+<div class="scroll" id="metric"></div><p id="split"></p>
+</section>
+<section>
+<div class="bar"><h2>投影与原片的差距</h2><small>占原片脸宽百分比</small></div>
+<p>由首帧正面登记 14 个点。平均值剔除每台相机首帧，按检测成功的帧计算。投影残差还包含相机、跟踪与图像检测误差。</p>
+<div class="scroll" id="projection"></div>
+<p id="warning"></p>
+<h2>分人留出结果</h2>
+<div class="scroll" id="subjects"></div>
+<p>每行使用其余两人的 E009 片段作为动作先验。表内三维值是留出顶点误差，照片值为两机位均值。各人选窗有意覆盖活动较大的片段。</p>
+</section>
+</div>
+<footer>Multiface · C. Wuu 等，Reality Labs Research，2022　 /　 <a href="https://github.com/facebookresearch/multiface">项目来源</a>　 /　 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>　 /　 本地非商业研究。加工包括刚性登记、表情驱动、投影与 AGE 渲染。三位参与者用于方法评估，与 F1、M1 分开。</footer>
+</main>
+<script>
+const report=@@DATA@@
+const $=id=>document.getElementById(id)
+let key=report.order[0],camera=report.cameras[0],i=0,timer=null
+const names={ref:'实拍原片',prior:'V15.8 · 逐帧',joint:'V15.9 · 联合',measured:'跟踪曲面'}
+const region={face:'全脸',eye:'眼周',mouth:'口周',chin:'下颌'}
+const fmt=n=>Number.isFinite(n)?n.toFixed(3):'—'
+function cmp(n,b){return '<span class="'+(n>b?'worse':'good')+'">'+fmt(n)+'</span>'}
+function table(id,headers,rows){
+ $(id).innerHTML='<table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function buttons(id,keys,attr,title,cb){
+ for(const [j,k] of keys.entries()){
+  const btn=document.createElement('button')
+  btn.dataset[attr]=k;btn.textContent=title(k,j);btn.onclick=()=>{stop();cb(k);draw(i)}
+  $(id).append(btn)
+ }
+}
+function panel(mode,a,v,row){
+ const fig=document.createElement('figure'),cap=document.createElement('figcaption'),span=document.createElement('span')
+ fig.className=mode;cap.textContent=names[mode];span.textContent=row.time+' ↗';cap.append(span)
+ const photo=mode==='ref',url=photo?'../'+row.path:key+'/'+camera+'/'+mode+'/studio/p'+row.time+'.png'
+ const link=document.createElement('a'),img=document.createElement('img')
+ link.href=url;link.target='_blank';img.src=url;img.alt='参与者 '+key+' '+names[mode]+' '+row.time
+ const [s,cy]={head:[1.27,.5],all:[1,.5],eye:[2.22,.39],mouth:[2.36,.68]}[$('zoom').value]
+ const [cx,py]=v.principal,size=report.window
+ img.style.width=100*s*(photo?1334/size:1)+'%'
+ img.style.left=100*(.5+s*(photo?-cx/size:-.5))+'%'
+ img.style.top=100*(.5+s*((photo ? .5-py/size:0)-cy))+'%'
+ link.append(img);fig.append(cap,link);return fig
+}
+function graph(a){
+ const label=$('area').value,p=a.stats.prior[label].per_frame,j=a.stats.joint[label].per_frame
+ const max=Math.max(...p,...j)*1.13
+ const x=n=>45+550*n/(p.length-1),y=n=>141-128*n/max
+ let body=''
+ for(const f of [0,.5,1]){
+  body+='<path d="M45 '+y(f*max)+'H595" stroke="#dce3df" fill="none"/>'
+  body+='<text x="38" y="'+(y(f*max)+4)+'" fill="#4f626c" text-anchor="end" font-size="12">'+(max*f).toFixed(2)+'</text>'
+ }
+ for(const k of [0,5,10,15])body+='<text x="'+x(k)+'" y="159" fill="#4f626c" text-anchor="middle" font-size="12">'+(1+k)+'</text>'
+ body+='<path d="M'+x(i)+' 8 V141" stroke="#859291" stroke-dasharray="4 2"/>'
+ for(const [arr,c] of [[p,'#275594'],[j,'#00664d']]){
+  body+='<polyline fill="none" stroke="'+c+'" stroke-width="2.4" points="'+arr.map((v,n)=>x(n)+','+y(v)).join(' ')+'"/>'
+  body+='<circle cx="'+x(i)+'" cy="'+y(arr[i])+'" r="4.5" fill="'+c+'" stroke="white"/>'
+ }
+ $('plot').innerHTML=body
+ table('metric',['区域','留出点','本帧 15.8','本帧 15.9','均值 15.8','均值 15.9'],Object.entries(region).map(([n,l])=>{
+   const p=a.stats.prior[n],j=a.stats.joint[n]
+   return [l,a.held[n],fmt(p.per_frame[i]),cmp(j.per_frame[i],p.per_frame[i]),fmt(p.mae),cmp(j.mae,p.mae)]
+ }))
+}
+function draw(index){
+ const a=report.actors[key],v=a.cameras[camera]
+ i=(index+a.tags.length)%a.tags.length
+ const row=v.photographs[i]
+ $('film').replaceChildren(...Object.keys(names).map(mode=>panel(mode,a,v,row)))
+ $('scrub').value=i;$('when').textContent=(i+1)+' / '+a.tags.length+'　原帧 '+row.time
+ for(const b of document.querySelectorAll('[data-person]'))b.setAttribute('aria-pressed',b.dataset.person===key)
+ for(const b of document.querySelectorAll('[data-cam]'))b.setAttribute('aria-pressed',b.dataset.cam===camera)
+ $('summary').textContent='E009 · 露齿微笑　/　编号 '+key+'　/　相机 '+camera+'　/　'+a.tags[0]+' – '+a.tags.at(-1)+'　/　连续发布帧，源编号步长 3。'
+ $('split').textContent='同人 E001 睁眼中性头用于登记。使用 '+a.controls+' 个控制点与 '+a.stable+' 个额头点。排除控制点 3 mm 邻域，动作先验秩为 '+a.rank+'。'
+ $('warning').textContent=i===0?'首帧用作对齐参照，未计入均值。':!row.detected?'当前帧未检测到完整点位，未计入照片统计。':'当前机位有效目标帧 '+v.count+' / 15。'
+ graph(a)
+ table('projection',['方法','本帧全脸','本帧眼周','本帧口唇','全脸均值'],['prior','joint','measured'].map(m=>[names[m],...['total','eye','lip'].map(n=>fmt(row.points[m]?.[n])),fmt(v.summary[m])]))
+ table('subjects',['参与者','3D 15.8','3D 15.9','原片 15.8','原片 15.9'],report.order.map(k=>{
+   const q=report.actors[k],p=q.stats.prior.face.mae,j=q.stats.joint.face.mae
+   const mean=m=>Object.values(q.cameras).reduce((s,a)=>s+a.summary[m],0)/report.cameras.length
+   return [k,fmt(p),cmp(j,p),fmt(mean('prior')),cmp(mean('joint'),mean('prior'))]
+ }))
+}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='慢放'}
+function show(n){stop();draw(n)}
+$('play').onclick=()=>{if(timer!==null)stop();else{timer=setInterval(()=>draw(i+1),250);$('play').textContent='暂停'}}
+$('prev').onclick=()=>show(i-1);$('next').onclick=()=>show(i+1)
+$('scrub').oninput=()=>show(+$('scrub').value)
+$('zoom').onchange=$('area').onchange=()=>draw(i)
+$('plot').onpointerdown=e=>{const box=$('plot').getBoundingClientRect();show(Math.min(15,Math.max(0,Math.round(15*((e.clientX-box.left)*610/box.width-45)/550))))}
+document.onkeydown=e=>{if(e.target.matches('select,input')||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();show(i+(e.key==='ArrowLeft'?-1:1))}
+buttons('people',report.order,'person',(k,j)=>'受试者 '+(j+1),k=>key=k)
+buttons('cameras',report.cameras,'cam',(c,j)=>(j?'斜面 ':'正面 ')+c,c=>camera=c)
+draw(0)
+</script></html>

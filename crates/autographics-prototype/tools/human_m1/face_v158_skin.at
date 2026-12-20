@@ -1,0 +1,5 @@
+{
+  "version": "15.8",
+  "f1":{"seed":158001,"pigment":0.33,"pores":0.36,"vellus":0.03,"gloss":0.43,"warmth":0.54},
+  "m1":{"seed":158002,"pigment":0.67,"pores":0.82,"vellus":0.39,"gloss":0.67,"warmth":0.42}
+}

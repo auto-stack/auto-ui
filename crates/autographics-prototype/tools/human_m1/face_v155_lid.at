@@ -1,0 +1,11 @@
+{
+  "version": "15.5",
+  "f1": {
+    "arch_mm": 0.43, "lateral_mm": 0.79, "medial_mm": 0.47,
+    "lower_mm": 0.13, "fold_mm": 0.23, "roll_mm": 0.39, "trough_mm": 0.18
+  },
+  "m1": {
+    "arch_mm": 0.38, "lateral_mm": 0.73, "medial_mm": 0.48,
+    "lower_mm": 0.09, "fold_mm": 0.22, "roll_mm": 0.44, "trough_mm": 0.21
+  }
+}

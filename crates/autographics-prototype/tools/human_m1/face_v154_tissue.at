@@ -1,0 +1,23 @@
+{
+  "version": "15.4",
+  "sigma_mm": 2.15,
+  "max_depth_mm": 1.15,
+  "f1": {
+    "source": "fd5cf5483b581e8d165f768f46f8714e82e7c71f85009bf48a1b359eec0159a1",
+    "alar_mm": 0.49,
+    "trough_mm": 0.63,
+    "malar_mm": 0.38,
+    "fold_mm": 0.21,
+    "buccal_mm": 0.029,
+    "corner_mm": 0.20
+  },
+  "m1": {
+    "source": "1f2b976aa7839c693fd1f4c9c517c29eaefe54dadc9598ae21d836a56f39bf84",
+    "alar_mm": 0.55,
+    "trough_mm": 0.51,
+    "malar_mm": 0.32,
+    "fold_mm": 0.30,
+    "buccal_mm": 0.085,
+    "corner_mm": 0.22
+  }
+}

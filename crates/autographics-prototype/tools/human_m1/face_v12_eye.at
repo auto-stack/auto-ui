@@ -1,0 +1,5 @@
+{
+  "version": 12,
+  "f1": {"pupil_mm":1.96, "depth_mm":0.08, "focus_mm":1300, "elevation_deg":3.74, "medial_mm":0.65, "lateral_mm":0.70, "upper_mm":0.37, "lower_mm":0.43, "corner_mm":0.38, "fold_mm":0.15, "compress":0.17, "lash_mm":4.5},
+  "m1": {"pupil_mm":1.90, "depth_mm":0.15, "focus_mm":1300, "elevation_deg":3.09, "medial_mm":0.65, "lateral_mm":0.72, "upper_mm":0.46, "lower_mm":0.51, "corner_mm":0.38, "fold_mm":0.11, "compress":0.35, "lash_mm":3.8}
+}

@@ -1,0 +1,32 @@
+{
+  "version": 10,
+  "dataset": "AST-Face, OSF xk4f6 anonymous non-textured standardized meshes v1",
+  "source": "https://osf.io/download/ym24q/",
+  "paper": "https://www.nature.com/articles/s41597-026-07098-2",
+  "archive_bytes": 1468196926,
+  "directory_sha256": "0e864d30a03c026a7cd8471cc5ca5b9f9ac0e79cb24b031e8f5e06b620423e16",
+  "topology_i32_sha256": "10297ec16d9600ab9dbc73793087e6695291a657fd9d95d83fac7fdc19b7cd27",
+  "split": "Order by SHA256 of ASCII AGE/AST/V10/1/ followed by AST id. First 12 V6 training IDs, first 8 remaining after excluding V5 ast001-004 and all 48 V6 IDs. No substitutions.",
+  "train": ["ast005","ast048","ast032","ast006","ast071","ast039","ast092","ast096","ast045","ast079","ast012","ast023"],
+  "blind": ["ast041","ast010","ast013","ast060","ast087","ast053","ast069","ast082"],
+  "expressions": ["au0","au12","au27","au43"],
+  "units": "Nominal model mm (100 units per raw coordinate), no per-case scaling.",
+  "registration": "V6 training mean and forehead rigid alignment. Keep separate identities. No expression data for neutral fitting.",
+  "neutral": {
+    "method": "Fit both V8 AGE bases with V9 cubic fields from sparse registered anchors plus the visible AU0 depth. Fixed V9 8 mm holdout, no selection by error.",
+    "actors": ["f1","m1"],
+    "metric": "Absolute depth difference on shared withheld lattice rays, pooled by rays within each person/actor, then equal-weight mean.",
+    "min_coverage": 0.98,
+    "max_mae": 1.35,
+    "max_fraction_of_base": 0.65
+  },
+  "motion": {
+    "method": "Per-expression mean and PCA of displacements with area weighting. Condition on fixed sparse guides. Exclude guide neighborhoods, rigid anchors and nonfacial rows from evaluation.",
+    "rank": 5,
+    "ridge": 0.5,
+    "guide_exclusion_mm": 3,
+    "metric": "RMS Euclidean displacement error on unseen vertices weighted by neutral template area, then equal-weight mean across eight held-out identities.",
+    "required_actions_better_than_mean": 2,
+    "max_fraction_of_rest_each_action": 0.75
+  }
+}

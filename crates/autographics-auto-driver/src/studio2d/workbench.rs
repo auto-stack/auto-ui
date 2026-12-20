@@ -21,6 +21,7 @@ use iced_wgpu::wgpu;
 
 use super::node_graph::PortDirection;
 use super::scene_editor::Gizmo2dMode;
+use super::environment_editor::{EnvironmentMsg, EnvironmentTool};
 use super::session::Studio2dSession;
 use super::studio_ui::{StudioToolMode, StudioUiTab, StudioViewMode};
 use super::viewport_editors::{EditablePolygon2d, PolygonLayerKind};
@@ -174,6 +175,14 @@ impl Studio2dWorkbench {
     }
 
     pub fn active_camera_rect(&self, session: &Studio2dSession) -> [f32; 4] {
+        if session.ui.view_mode == StudioViewMode::Environment {
+            if let Some(editor) = &session.environment_editor {
+                let [x, y, w, h] = editor.camera;
+                let [_, _, cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
+                let height = w * ch as f32 / cw as f32;
+                return [x, y + (h - height) * 0.5, w, height];
+            }
+        }
         let zoom = session.scene_editor.viewport_zoom.max(0.1);
         let pan = session.scene_editor.viewport_pan;
         let base_w = session.camera[2].max(1.0);
@@ -183,6 +192,11 @@ impl Studio2dWorkbench {
         let cx = session.camera[0] + base_w * 0.5 + pan[0];
         let cy = session.camera[1] + base_h * 0.5 + pan[1];
         [cx - w * 0.5, cy - h * 0.5, w, h]
+    }
+
+    fn environment_pixel(&self, session: &Studio2dSession) -> f32 {
+        let [_, _, w, _] = self.effective_dock().center_rect_px(self.width, self.height);
+        self.active_camera_rect(session)[2] / w as f32
     }
 
     fn effective_dock(&self) -> DockRects {
@@ -275,8 +289,15 @@ impl Studio2dWorkbench {
                 let [_, _, cw, ch] = self.effective_dock().center_rect_px(self.width, self.height);
                 let dx_w = (x - prev[0]) / (cw as f32).max(1.0) * cam[2];
                 let dy_w = (y - prev[1]) / (ch as f32).max(1.0) * cam[3];
-                session.scene_editor.viewport_pan[0] -= dx_w;
-                session.scene_editor.viewport_pan[1] -= dy_w;
+                if session.ui.view_mode == StudioViewMode::Environment {
+                    if let Some(editor) = &mut session.environment_editor {
+                        editor.camera[0] -= dx_w;
+                        editor.camera[1] -= dy_w;
+                    }
+                } else {
+                    session.scene_editor.viewport_pan[0] -= dx_w;
+                    session.scene_editor.viewport_pan[1] -= dy_w;
+                }
             }
             self.last_pan_px = Some([x, y]);
             return;
@@ -284,6 +305,10 @@ impl Studio2dWorkbench {
 
         if self.left_down {
             if let Some(wp) = self.canvas_px_to_world(session, [x, y]) {
+                if session.ui.view_mode == StudioViewMode::Environment {
+                    session.environment_pointer(wp, false, self.environment_pixel(session));
+                    return;
+                }
                 match session.ui.tool {
                     StudioToolMode::SelectGizmo => {
                         let _ = session.scene_editor.update_gizmo_drag(wp);
@@ -351,6 +376,10 @@ impl Studio2dWorkbench {
 
         if left {
             self.left_down = pressed;
+            if !pressed && session.ui.view_mode == StudioViewMode::Environment {
+                // Finish the gesture even if the pointer left the canvas.
+                session.end_environment_drag();
+            }
             if !pressed && self.active_splitter.is_some() {
                 self.active_splitter = None;
                 return;
@@ -442,6 +471,12 @@ impl Studio2dWorkbench {
                 return;
             };
             session.ui.cursor_world = wp;
+            if session.ui.view_mode == StudioViewMode::Environment {
+                if pressed {
+                    session.environment_pointer(wp, true, self.environment_pixel(session));
+                }
+                return;
+            }
             match session.ui.tool {
                 StudioToolMode::SelectGizmo => {
                     if pressed {
@@ -532,6 +567,16 @@ impl Studio2dWorkbench {
             return;
         }
         let factor = (1.0 + delta_y * 0.12).clamp(0.5, 2.0);
+        if session.ui.view_mode == StudioViewMode::Environment {
+            let [x, y, w, h] = self.active_camera_rect(session);
+            if let Some([px, py]) = self.canvas_px_to_world(session, self.cursor_px) {
+                if let Some(editor) = &mut session.environment_editor {
+                    let k = (w / factor).clamp(1.0, 250.0) / w;
+                    editor.camera = [px + (x-px)*k, py + (y-py)*k, w*k, h*k];
+                }
+            }
+            return;
+        }
         if session.ui.view_mode == StudioViewMode::ScriptIde {
             return;
         }
@@ -617,6 +662,37 @@ impl Studio2dWorkbench {
     }
 
     pub fn on_key_pressed(&mut self, session: &mut Studio2dSession, key: &str, ctrl: bool) {
+        if session.ui.view_mode == StudioViewMode::Environment {
+            // Don't change tools or history underneath a captured drag.
+            if self.left_down {
+                if key == "Escape" && !self.iced_pointer_captured && self.active_splitter.is_none() {
+                    self.left_down = false;
+                    session.cancel_environment_drag();
+                }
+                return;
+            }
+            let action = match (key, ctrl) {
+                ("KeyZ", true) => EnvironmentMsg::Undo,
+                ("KeyY", true) => EnvironmentMsg::Redo,
+                ("KeyS", true) => EnvironmentMsg::Save,
+                ("KeyW", false) => EnvironmentMsg::Tool(EnvironmentTool::Wind),
+                ("KeyP", false) => EnvironmentMsg::Tool(EnvironmentTool::Prop),
+                ("KeyG", false) => EnvironmentMsg::Guides(!session.ui.environment.guides),
+                ("KeyN", false) if session.ui.environment.tool == EnvironmentTool::Wind => EnvironmentMsg::DrawRegion(true),
+                ("Delete", false) => EnvironmentMsg::DeleteRegion,
+                ("Escape", _) if session.ui.environment.drawing => EnvironmentMsg::DrawRegion(false),
+                ("KeyB", false) => EnvironmentMsg::Erase(false),
+                ("KeyX", false) => EnvironmentMsg::Erase(true),
+                ("Space", false) => EnvironmentMsg::Animate(!session.ui.environment.animate),
+                ("Escape", _) => {
+                    session.ui.view_mode = StudioViewMode::Scene2d;
+                    return;
+                }
+                _ => return,
+            };
+            if let Err(e) = session.environment_msg(action) {session.ui.status_line = e;}
+            return;
+        }
         if ctrl {
             match key {
                 "KeyZ" => {
@@ -730,7 +806,7 @@ impl Studio2dWorkbench {
             surf.frame(&mut session.ui, &events, cursor)
         };
         for m in msgs {
-            let _ = session.apply_ui_msg_side_effects(m);
+            if let Err(e) = session.apply_ui_msg_side_effects(m) { session.ui.status_line = e; }
         }
         if !matches!(session.ui.tool, StudioToolMode::SelectGizmo) {
             session.sync_ui();
@@ -987,6 +1063,32 @@ impl Studio2dWorkbench {
                     }
                 }
             }
+        } else if session.ui.view_mode == StudioViewMode::Environment {
+            let editor = session.environment_editor.as_mut().ok_or("Environment preview not ready")?;
+            let game = &mut editor.preview;
+            let canvas = self.canvas_target.as_ref().expect("canvas_target");
+            let panel = &session.ui.environment;
+            let now = std::time::Instant::now();
+            if panel.animate {
+                let dt = now.duration_since(editor.tick).as_secs_f32().min(0.1);
+                game.elapsed_sec += dt;
+                game.step_foliage(dt);
+            }
+            editor.tick = now;
+            game.viewport = [canvas.width, canvas.height];
+            game.clock.minutes_of_day = (panel.hour * 60.0).round() as u32;
+            game.set_dusk(!(6.0..18.0).contains(&panel.hour));
+            game.set_environment_preview_camera(cam_rect);
+            game.render_to_view(gpu, OffscreenTarget::FORMAT, canvas.view())?;
+
+            super::environment_gizmos::draw(
+                panel,
+                self.canvas_px_to_world(session, self.cursor_px),
+                cam_rect,
+                cam_rect[2] / canvas.width as f32,
+                &mut lines,
+                &mut polys,
+            );
         } else {
             let atlas_count = session.ts_editor.tileset.atlases().len();
             if self.tilemap_renderer.is_none() || self.registered_atlas_count != atlas_count {

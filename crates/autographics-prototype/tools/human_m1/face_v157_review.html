@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 人像实验室 · V15.7</title>
+<style>
+:root{--ink:#17252e;--muted:#54636a;--line:#d5dcd9;--paper:#f6f7f4;--teal:#076957;--risk:#984321;--white:#fff}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink)}
+main{margin:auto;width:min(96%,1660px);padding:24px 12px 54px}
+a{color:var(--teal);text-decoration:none}a:hover{text-decoration:underline}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,2.4vw,36px);letter-spacing:-.03em;line-height:1.3;margin-top:5px}
+h2{font-size:20px}small,.hint{color:var(--muted);font-size:13px}
+.brand{font:600 12px/1.25 system-ui;color:var(--teal);letter-spacing:.16em}
+.row,header,nav,.tools,.pair,footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+header,.tools,.pair{justify-content:space-between}nav{margin:22px 0 12px;border-bottom:1px solid var(--line);gap:4px}
+button,select{font:inherit;color:inherit;cursor:pointer;background:transparent;border:1px solid transparent;border-radius:6px;padding:6px 12px}
+nav button{color:var(--muted);border-radius:0;border-bottom:3px solid transparent;padding:8px 14px}
+nav button[aria-pressed=true]{color:var(--teal);font-weight:650;border-color:transparent transparent var(--teal)}
+#people{background:#e6ebe7;border-radius:8px;gap:2px;padding:4px}
+#people button[aria-pressed=true]{background:var(--ink);color:white}
+button:hover{background:#dce6e0}select,.btn{border-color:var(--line);background:white}label{display:flex;align-items:center;gap:8px;font-size:14px}
+:focus-visible{outline:3px solid #d78a49;outline-offset:2px}
+#photos,.cards,.panels{display:grid;gap:9px;margin-top:16px;align-items:start}
+#photos{grid-template-columns:repeat(var(--columns),minmax(0,1fr))}
+figure{margin:0;border-radius:8px;overflow:hidden;background:#3c454e}
+figcaption{background:#31434b;color:white;display:flex;align-items:center;justify-content:space-between;padding:9px 13px;font-weight:550;font-size:14px}
+figure.ref figcaption{background:#605445}figure.new figcaption{background:var(--teal)}figcaption span{font-size:12px;font-weight:400;opacity:.9}
+.photo{position:relative;display:block;aspect-ratio:1;overflow:hidden}img{position:absolute;display:block;max-width:none}
+#caption{margin:10px 1px 16px;font-size:14px;color:var(--muted)}
+.cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+article,section{background:white;padding:17px 20px;border:1px solid var(--line);border-radius:10px}
+article strong{font-size:clamp(21px,2vw,30px);display:block;font-variant-numeric:tabular-nums}
+.panels{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch}
+section p{margin:9px 0 0;font-size:14px;color:var(--muted)}.scroll{overflow:auto;margin:9px 0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{font-size:14px;text-align:right;white-space:nowrap;padding:7px 9px;border-bottom:1px solid #e6ebe8}
+td:first-child,th:first-child{text-align:left;padding-left:0}th{font-size:13px;font-weight:500;color:var(--muted)}
+.good{color:var(--teal)}.bad{color:var(--risk)}.notice{padding:12px 16px;border-left:3px solid #c06c38;background:#fff3e7;margin-top:14px;color:#763a21}
+footer{margin:20px 0 8px;gap:17px}
+@media(max-width:1120px){#photos{grid-template-columns:repeat(2,minmax(0,1fr))}.panels{grid-template-columns:minmax(0,1fr)}.cards{gap:7px}article{padding:12px}nav button{padding:6px 8px}}
+@media(max-width:740px){main{width:100%;padding:14px 10px}header{gap:15px}#photos,.cards{grid-template-columns:minmax(0,1fr)}#photos{max-width:510px;margin:12px auto}section{padding:13px}article strong{font-size:22px}nav{margin:10px 0}nav button{font-size:14px}footer{gap:10px}}
+</style>
+<main>
+<header><div><div class="brand">AGE　 /　 HUMAN LAB　 /　 15.7</div><h1>下颌、嘴角与视线</h1></div>
+<div class="row"><a href="paired/index.html">同人实拍 · 六机位光照复核 ↗</a><div id="people" class="row"><button data-k="f1">F1　女</button><button data-k="m1">M1　男</button></div></div></header>
+<nav id="tabs"></nav>
+<div class="tools"><div class="row"><label>画面<select id="view"></select></label><label>局部<select id="zoom"><option value="full">完整画面</option><option value="eye">双眼</option><option value="mouth">嘴角</option><option value="jaw">下颌</option><option value="hair">发际线</option></select></label></div>
+<div class="row"><button class="btn" id="reverse">反转顺序</button><a id="source" target="_blank">参考原图 ↗</a></div></div>
+<div id="photos"></div><p id="caption"></p>
+<div class="cards" id="cards"></div>
+<div class="notice" id="notice"></div>
+<div class="panels">
+<section><div class="pair"><h2>从面片到动画头模</h2><a href="regions.json">逐区域数据 ↗</a></div>
+<p>同一批射线的平均绝对深度差，单位为模型名义毫米。表情栏比较从中性到微笑的深度变化。最后一行追踪同一批可见顶点的三维动作。</p>
+<div class="scroll" id="shape"></div>
+<p id="motion"></p></section>
+<section><div class="pair"><h2>与四格参考的差距</h2><a href="scores.json">逐格数据 ↗</a></div>
+<p>正面、斜面、左光和右光等权。参考亮度范围为 0 至 255。表中为平均绝对差，眼部高光按正面测量。绿色表示差距缩小，橙色表示扩大。</p>
+<div class="scroll" id="photo"></div>
+<p>三张正面图各取 28 块低频明暗，拟合 AGE 灯光强度，斜面沿用正面布光。AI 图缺少实测相机、照明与身份标定。</p></section>
+<section><div class="pair"><h2>眼神与闭合</h2><a href="eye/report.json">眼部检查 ↗</a></div>
+<div class="scroll" id="eyes"></div><p id="eyeNote"></p></section>
+<section><div class="pair"><h2>同人扫描与实拍</h2><a href="paired/index.html">查看照片 ↗</a></div>
+<p>另两位历史受试者，保留 V15.6 中性网格、材质和相机。用 4 个机位拟合等效灯光，以下 6 个机位全部留出。</p><div class="scroll" id="pair"></div>
+<p>误差越低越好，明暗相关性越高越好。新灯下虹膜定位误差扩大，额头相关性下降。没有同步的动态面扫和实拍。</p></section>
+</div>
+<footer><a id="recipe">个人配方</a><a id="head">完整头模</a><a id="bare">无发头模</a><a id="guard">保护版头模</a><a id="lamp">灯光参数</a><a href="regression.json">48 人扫描回归</a><a href="contour.json">灰模轮廓</a><a href="review.json">审核记录</a></footer>
+<p class="hint">AGE 离屏实机　 /　 NVIDIA GeForce RTX 4060 Ti　 /　 Vulkan　 /　 1024²　 /　 2× SSAA　 /　 仅供本地研究复评</p>
+</main>
+<script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id)
+let k='f1',tab='ref',reverse=false
+const tabs={ref:'写实参考',same:'同材质同灯',jaw:'无发下颌',smile:'嘴角迁移',guard:'轮廓保护',eye:'视线与光学',lamp:'光照分离',naked:'无发新灯'}
+const fronts={front:'棚灯正面',match:'棚灯斜面',left:'正面左光',right:'正面右光'}
+const neutral={...fronts,profile:'正侧面',angle60:'斜面 60°',grazing:'掠射光',open:'张嘴',blink:'闭眼',gaze:'侧视',up:'向上看',down:'向下看'}
+const few={front:'正面',angle35:'斜面 35°',profile:'侧面',smile:'微笑',open:'张嘴',blink:'闭眼'}
+function views(){
+ const controls={ref:fronts,same:neutral,jaw:neutral,smile:{smile:'微笑',front:'中性'},guard:few,eye:neutral,lamp:fronts,naked:{...fronts,profile:'侧面',smile:'微笑',blink:'闭眼'}}
+ const old=$('view').value
+ $('view').replaceChildren(...Object.entries(controls[tab]).map(([n,label])=>new Option(label,n)))
+ if(old in controls[tab])$('view').value=old
+ if(tab==='smile')$('view').value='smile'
+}
+function table(id,head,rows){
+ $(id).innerHTML='<table><thead><tr>'+head.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(n=>'<td>'+n+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function f(x,n=3){return x.toFixed(n)}
+function cmp(x,b,n=3){return '<span class="'+(Math.abs(x-b)<1e-6?'':x<b?'good':'bad')+'">'+f(x,n)+'</span>'}
+function stats(a){
+ const r=a.regions,u=a.vectors.models,g=a.scores.scores,e=a.eye
+ const cards=[['下巴中央 · 深度差',r.chin.old.rest,r.chin.dense.rest,'464 条固定射线　/　名义 mm'],['嘴角 · 三维动作误差',u.old.error,u.dense.error,a.vectors.vertices+' 个可见顶点　/　名义 mm'],['无发轮廓 · 三视角',a.contour.v156,a.contour.v157,'灰模参考　/　占头高百分比']]
+ $('cards').innerHTML=cards.map(([n,x,y,s])=>'<article><small>'+n+'</small><strong>'+f(x)+' → '+cmp(y,x)+'</strong><small>'+s+'</small></article>').join('')
+ $('notice').textContent='个人拟合版更贴近统计面片，旧扫描回归有 '+data.failures.bare+' / 60 项超限。固定下巴后仍有 '+data.failures.bounded+' 项超限。轮廓保护版通过全部检查，保留 V15.6 下巴。两版均待人工复评。'
+ const modes=['old','bare','dense','guard']
+ table('shape',['部位','V15.6','稀疏','稠密','保护版'],[['下颌两侧','jaw','rest'],['嘴角中性','corner','rest'],['嘴角微笑','corner','peak'],['嘴角变化','corner','motion'],['下巴中性','chin','rest'],['口周微笑','mouth','peak'],['嘴角三维']].map(([name,region,item])=>{
+   const val=n=>region?r[region][n][item]:u[n].error
+   return [name,...modes.map(m=>cmp(val(m),val('old')))]
+ }))
+ $('motion').textContent='稀疏方案的嘴角深度误差更小，但三维动作有退步。个人拟合版采用稠密方案。统计面片参与拟合，数据只表示迁移损失。'
+ table('photo',['部位','V15.6','同材质','新眼球','新灯光'],[['面颊亮度','cheek','mean'],['面颊细节','cheek','detail'],['眼周亮度','orbit','mean'],['眼周细节','orbit','detail'],['发顶亮度','hair','mean'],['高光位置']].map(([name,part,metric])=>{
+  const val=n=>part?g[n][part][metric]:a.scores.views.front[n].glint_error
+  return [name,...['prior','matched','styled','relit'].map(m=>cmp(val(m),val('prior'),2))]
+ }))
+ table('eyes',['59 个时刻 · mm','V15.6','V15.7'],[['双眼最大分离','shell_max_separation_mm'],['静止分离','shell_rest_separation_mm'],['深度间隔均方根','gap_z_rms_mm']].map(([name,p])=>[name,f(e.before[p],5),f(e.after[p],5)]))
+ $('eyeNote').textContent='使用共同注视目标与美术视轴偏移。闭眼正面、35°、60° 切换角膜响应，亮点差异像素为 '+['blink','blink35','blink60'].map(n=>e.visibility[n].pixels_ge2).join(' / ')+'。内部仍有眼球与皮肤相交。'
+ table('pair',['指标','原灯','调曝光','新灯光'],[['亮度误差','mae'],['亮度偏差','bias'],['明暗相关性','zncc']].map(([label,key])=>[label,...['xyz','gain','relit'].map(m=>f(data.paired[m][key]))]))
+}
+function draw(){
+ const a=data.actors[k],v=$('view').value,zoom=$('zoom').value
+ const dir='actors/'+k+'/',old='../face-v15-6-lab/actors/'+k+'/',ref='../face-v15-4-lab/refs/'+k+'.png'
+ const light=['left','right','grazing'].includes(v)?v:'studio',file=light!=='studio'?'front':v==='match'?'angle'+a.yaw:v
+ const path=(mode,fit=false)=>({old:old+'skin',prior:old+'color'}[mode]||dir+mode)+'/'+(fit?'fit_':'')+light+'/'+file+'.png'
+ const image=(label,mode,fit=false)=>[label,path(mode,fit)]
+ const cases={
+ ref:[[['AI 写实参考',ref,Object.keys(fronts).indexOf(v)],image('V15.6', 'prior'),image('V15.7 · 原灯','styled'),image('V15.7 · 拟合灯光','styled',true)],'两代 AGE 使用原相机和同一曝光。末栏仅改灯光。斜面为 '+a.yaw+'°，该格没有参与灯光拟合。'],
+ same:[[image('V15.6','prior'),image('V15.7 · 同图集','matched'),image('V15.7 · 加眼球光学','styled')],'原灯光、曝光、发型、肤色均固定。中间只换几何和视线，最右只换角膜光学参数。'],
+ jaw:[[image('V15.6 · 无发','old'),image('V15.7 · 下颌与口周','jaw'),image('V15.7 · 加视线','neutral')],'同一张原始材质图集。用正侧面检查下巴前移，斜面检查颌缘和唇下转折。'],
+ smile:[[image('V15.6 · 无发','old'),image('仅改静态下颌','jaw'),image('稀疏嘴角','smile'),image('稠密嘴角与新眼神','dense')],'下颌版本保留端点随底座的自然移动。后两栏分别增加控制点与稠密修正，最后一栏另有眼球更新。查看嘴角局部可对照露齿与嘴角抬升。'],
+ guard:[[image('V15.6 · 无发','old'),image('保护轮廓 · 原材质','guard'),image('个人拟合 · 新眼球','dense')],'保护版保留中央下巴，个人版向统计面片前移。两者都用稠密微笑。配方分别保存，未替换游戏默认角色。'],
+ eye:[[image('V15.6 · 无发','old'),image('双眼共用注视目标','neutral'),image('更新虹膜与眼白','bare')],'眼部几何只调整眼球与注视目标，不改睑缘。中、右两组几何和相机一致。'],
+ lamp:[[image('V15.7 · 原灯','styled'),image('V15.7 · 拟合灯光','styled',true),['AI 写实参考',ref,Object.keys(fronts).indexOf(v)]],'同一份 GLB，仅切换灯光。M1 发顶亮度和 F1 眼周亮度仍有偏差。'],
+ naked:[[image('V15.6 · 无发','old'),image('V15.7 · 原灯',v==='smile'?'dense':'bare'),image('V15.7 · 拟合灯光',v==='smile'?'dense':'bare',true)],'无发造型。后两栏材质、表情和相机一致。微笑展示稠密迁移后的实机画面。']
+ }
+ let [group,note]=cases[tab]
+ if(reverse)group.reverse()
+ $('photos').style.setProperty('--columns',group.length)
+ $('photos').replaceChildren(...group.map(([label,url,cell],i)=>{
+  const fig=document.createElement('figure'),cap=document.createElement('figcaption')
+  const link=document.createElement('a'),img=document.createElement('img'),num=document.createElement('span')
+  const sheet=cell!==undefined,side=v==='profile',angle=v==='match'||v==='angle35'||v==='angle60'
+  fig.className=sheet?'ref':url.includes('15-6-lab')?'':'new'
+  cap.textContent=label;num.textContent=k.toUpperCase()+'　↗';cap.append(num)
+  link.target='_blank';link.className='photo';link.href=url;img.src=url;img.alt=k.toUpperCase()+' '+label
+  const [scale,x,y]={full:[1,.5,.5],eye:[2.38,side ? .30:angle ? .4:.5,sheet ? .46:.49],mouth:[2.66,side ? .26:angle ? .35:.5,sheet ? .72:.75],jaw:[1.9,side ? .35:angle ? .39:.5,.79],hair:[1.82,.5,.25]}[zoom]
+  const offset=(c,j)=>100*(Math.min(0,Math.max(1-scale,.5-c*scale))-j*scale)+'%'
+  img.style.width=100*scale*(sheet?2:1)+'%'
+  img.style.left=offset(x,sheet?cell%2:0);img.style.top=offset(y,sheet?Math.floor(cell/2):0)
+  link.append(img);fig.append(cap,link);return fig
+ }))
+ $('caption').textContent=k.toUpperCase()+'　/　'+note+' 点击画面查看原图。'
+ $('source').href=ref;$('lamp').href='illumination/'+k+'/lights.at'
+ $('recipe').href=dir+'dense.at';$('head').href=dir+'hero/'+k+'.glb';$('bare').href=dir+'dense/'+k+'.glb';$('guard').href=dir+'guard/'+k+'.glb'
+ for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-pressed',b.dataset.tab===tab)
+ for(const b of document.querySelectorAll('[data-k]'))b.setAttribute('aria-pressed',b.dataset.k===k)
+ stats(a)
+}
+for(const [n,label] of Object.entries(tabs)){
+ const b=document.createElement('button');b.dataset.tab=n;b.textContent=label
+ b.onclick=()=>{tab=n;reverse=false;views();draw()};$('tabs').append(b)
+}
+for(const b of document.querySelectorAll('[data-k]'))b.onclick=()=>{k=b.dataset.k;draw()}
+$('view').oninput=$('zoom').oninput=draw
+$('reverse').onclick=()=>{reverse=!reverse;draw()}
+views();draw()
+</script></html>

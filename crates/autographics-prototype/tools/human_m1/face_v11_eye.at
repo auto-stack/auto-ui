@@ -1,0 +1,5 @@
+{
+  "version": 11,
+  "f1": {"pupil_mm":2.04, "setback_mm":0.085, "widen_mm":0.16, "brow_lift_mm":0.80, "crease_mm":0.112, "lower_roll_mm":0.220},
+  "m1": {"pupil_mm":1.97, "setback_mm":0.105, "widen_mm":0.56, "brow_lift_mm":0.27, "crease_mm":0.097, "lower_roll_mm":0.155}
+}

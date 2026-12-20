@@ -1,0 +1,19 @@
+{
+  "version": "15.7",
+  "gate": "09126e0c6087090500cba9cf61f0431be454f661247196e78de09e8c1daa46e9",
+  "contour": "23c3e0bb92e636df50f847d7d6783e652a5c590138a55ac9927c417c012f0805",
+  "regions": "2803f74b2b8315f0a94ff731bcf9c532ba9ca7a94127c2d9f5e87e750cf54f94",
+  "scores": "2d15f5a4f8ce89b93d9771f06820f9e0d2aa321dc1655601c8f4a5f193aad9f1",
+  "f1": {
+    "skin":"71dfa94ecfd8ebbd0d7fdd7c3a0ac1056f21070be5c706835ec84ef91ad5b737",
+    "color":"ce7cdc737c12c233f162eab49fa5521eea8181e02d27cb280b6920f9e6d73ff5",
+    "surface":"d9ee518281db86a43543434c43e6ce27f01b574664e43a0a76d631555b021f63",
+    "chin":0.78,"jaw":0.51,"mouth":0.27,"lift":3.15,"width":1.12,"inset":0.7
+  },
+  "m1": {
+    "skin":"bc53037a3f53e9d7273cca4526b6a55f7228ee78635065210b322a5cdb073279",
+    "color":"8b226b69794a7e3ea5d50ba43f4ee5604af5263fc7c96583ca716269042135ee",
+    "surface":"be51c728c4a009e5fc0dfc05f1f5e1dd8e16a02e7424c4142c90239560a4fdaf",
+    "chin":0.69,"jaw":0.48,"mouth":0.28,"lift":1.55,"width":-0.84,"inset":2.3
+  }
+}

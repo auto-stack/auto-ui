@@ -421,6 +421,9 @@ dependencies = [
 name = "agp"
 version = "0.1.0"
 dependencies = [
+ "auto-atom",
+ "auto-val",
+ "flate2",
  "fontdue",
  "glam 0.34.3",
  "gltf",

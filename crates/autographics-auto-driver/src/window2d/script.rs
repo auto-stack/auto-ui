@@ -113,6 +113,8 @@ impl Window2dSession {
                 }
                 Game2dAction::AdvanceClock { minutes } => {
                     self.clock.advance_minutes(*minutes);
+                    self.day = self.clock.day;
+                    self.season = self.clock.season.label().into();
                     for m in &mut self.machines {
                         m.tick_minutes(*minutes);
                     }
@@ -124,9 +126,7 @@ impl Window2dSession {
                 }
                 Game2dAction::StepNpcs { steps, dt } => {
                     for _ in 0..*steps {
-                        for npc in &mut self.npcs {
-                            npc.step_schedule(&self.clock, &self.nav_grids, *dt);
-                        }
+                        self.step_villagers(*dt);
                     }
                 }
                 Game2dAction::PickupItem {
@@ -179,6 +179,8 @@ impl Window2dSession {
                     }
                     self.gold += self.shipping_bin.settle_shipping_bin(&self.item_registry);
                     let slept = self.clock.sleep_to_next_day(*weather_seed);
+                    self.day = self.clock.day;
+                    self.season = self.clock.season.label().into();
                     for m in &mut self.machines {
                         m.tick_minutes(slept);
                     }
@@ -204,7 +206,7 @@ impl Window2dSession {
                             .collect(),
                     };
                     let save_path = resolve_safe_relative(out_dir, save_file)?;
-                    save_atomic(&save_path, &payload)?;
+                    agp::gameplay2d::world_sim::save_atomic_extended(&save_path, &payload, self.trade_save_data()?)?;
                 }
                 Game2dAction::VerifySave { save_file } => {
                     if !is_safe_relative(save_file) {
@@ -255,11 +257,15 @@ impl Window2dSession {
                 Game2dAction::CheckWarp => {
                     if let Some(ppos) = self.physics.body_pos(self.player_body) {
                         if let Some(w) = check_warp(&self.warps, &self.current_map, ppos).cloned() {
-                            self.current_map = w.to_map;
-                            self.physics.set_body_pos(self.player_body, w.target_pos)?;
-                            if self.camera_fx_enabled {
-                                self.camera2d.snap_to(w.target_pos);
-                                self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+                            if self.zone_maps.contains_key(&w.to_map) {
+                                self.switch_zone(&w.to_map, Some(w.target_pos))?;
+                            } else {
+                                self.current_map = w.to_map;
+                                self.physics.set_body_pos(self.player_body, w.target_pos)?;
+                                if self.camera_fx_enabled {
+                                    self.camera2d.snap_to(w.target_pos);
+                                    self.cam = self.camera2d.to_tilemap_camera(self.cam.clear_color);
+                                }
                             }
                         }
                     }
@@ -493,6 +499,9 @@ impl Window2dSession {
                 }
                 Game2dAction::SetLocale { locale, text_key } => {
                     self.i18n.set_locale(locale)?;
+                    self.refresh_trades();
+                    self.sync_inventory_slots();
+                    self.sync_vitals_ui();
                     let k = text_key
                         .clone()
                         .or_else(|| self.rich_text_key.clone());
@@ -723,6 +732,9 @@ impl Window2dSession {
                     };
                     self.script_call_results.insert(func.clone(), res);
                 }
+                Game2dAction::PreviewTrade { key, tier, direction, time } => {
+                    self.preview_trade(key, *tier, *direction, *time)?;
+                }
                 Game2dAction::UiFocusMove { dir } => {
                     self.ui_focus_move(*dir);
                 }
@@ -805,6 +817,7 @@ impl Window2dSession {
                 Game2dAction::SelectHotbar { slot } => {
                     self.select_hotbar(*slot);
                 }
+                Game2dAction::SetSeason { season } => self.set_season(*season),
                 Game2dAction::StepWeather { weather } => {
                     self.set_weather(*weather);
                 }

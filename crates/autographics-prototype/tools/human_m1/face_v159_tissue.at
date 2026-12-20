@@ -1,0 +1,5 @@
+{
+  "version":"15.9",
+  "f1":{"seat_mm":1.18,"lower_ratio":0.55,"hinge_deg":1.85,"cushion":0.72,"spread":0.80,"fold":0.74,"cheek":0.85,"squint":0.68},
+  "m1":{"seat_mm":0.49,"lower_ratio":0.73,"hinge_deg":2.12,"cushion":0.53,"spread":0.65,"fold":0.93,"cheek":0.93,"squint":0.82}
+}

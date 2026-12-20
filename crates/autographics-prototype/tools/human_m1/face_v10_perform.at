@@ -1,0 +1,8 @@
+{
+  "version": 10,
+  "events": [
+    {"action":"au12", "intensity":1.0, "controls":"training_median"},
+    {"action":"au27", "intensity":1.0, "controls":"training_median"},
+    {"action":"au43", "intensity":1.0, "controls":"training_median"}
+  ]
+}

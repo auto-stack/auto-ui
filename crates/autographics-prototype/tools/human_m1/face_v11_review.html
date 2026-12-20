@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE Human 11 · 双人面部复评</title>
+<style>
+*{box-sizing:border-box}html{background:#f6f5f1;color:#172d35;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;--green:#006c5d}
+body{margin:auto;max-width:1500px;padding:0 3.3% 40px}header,nav,.line,.tabs,.tools,figcaption,.choices{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,.line,.tools,figcaption{justify-content:space-between}header{padding:16px 0;border-bottom:1px solid #c6d0ca;font-size:14px}
+.logo{font-weight:800;letter-spacing:.17em}.logo span{margin-left:16px;color:var(--green);font:600 14px monospace;letter-spacing:.16em}
+a{color:var(--green);text-underline-offset:4px}nav{gap:21px}nav a,figcaption a{text-decoration:none}nav a:after,figcaption a:after{content:" ↗"}
+.line{margin:15px 0 11px}h1,h2,p{margin:0}h1{font-size:clamp(25px,2.1vw,35px);line-height:1.4}h2{font-size:20px;margin-bottom:9px}
+button,select{font:inherit;font-size:14px;color:inherit;cursor:pointer;border-radius:6px;padding:6px 12px;background:transparent;border:1px solid transparent}
+button:hover,select:hover{background:#dbe8e2}button[aria-pressed=true]{color:white;background:var(--green)}.tabs,.choices{gap:3px}
+.choices button{background:#fff;border-color:#ccd7d3}.choices button[aria-pressed=true]{background:#19343e;border-color:#19343e}
+.tools{padding:5px 7px;background:#e6ebe7;border-radius:8px;margin-bottom:12px}select{background:#fff;padding-right:25px;border-color:#c8d4cc}
+#panes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+figure{margin:0;background:#373e44;border-radius:8px;overflow:hidden}figcaption{font-size:14px;background:#263a43;color:white;padding:8px 14px}
+figcaption a{font-size:12px;color:white}figure:last-child figcaption{background:var(--green)}
+.crop{display:block;overflow:hidden;position:relative;aspect-ratio:1;cursor:zoom-in}.crop>img{position:absolute;top:0;left:0;width:100%;height:auto}
+#panes.photo .crop{aspect-ratio:4/3}#panes.video{display:block;text-align:center;background:#121b23;border-radius:8px}video{max-height:78vh;max-width:100%;vertical-align:top}
+#caption,small,footer{color:#485d62;font-size:14px}#caption{margin:8px 0 17px}
+article{border-top:1px solid #c6d0ca;padding:17px 0;display:grid;grid-template-columns:1.45fr 1fr;gap:28px}section{min-width:0}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td,th{padding:6px 9px;border-bottom:1px solid #cdd9d4}th{background:#e4ebe6}td:first-child,th:first-child{text-align:left}
+td.up{color:#a1421d}td.down,.num{color:var(--green);font-weight:650}small{display:block;margin:9px 0;line-height:1.65;font-size:13px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:9px}.num{font:650 23px/1.6 "Segoe UI",sans-serif;display:block}
+footer{border-top:1px solid #c6d0ca;padding:12px 0}#zoom[aria-pressed=true]{background:#25434b}p{line-height:1.72}
+@media(max-width:1040px){article{grid-template-columns:1fr}#panes{gap:7px}nav{gap:12px}figcaption{font-size:13px;padding:7px}}
+@media(max-width:720px){#panes{grid-template-columns:repeat(3,82vw);overflow-x:auto;scroll-snap-type:x mandatory}figure{scroll-snap-align:center}.tabs button,button,select{font-size:13px;padding:5px 8px}header{font-size:13px}nav{gap:10px}article{gap:17px}.num{font-size:20px}}
+</style>
+<header><div class="logo">AGE HUMAN<span>FACE / 11</span></div><nav><a href="movie/age-v11-motion.mp4">播放对照视频</a><a href="eye/study/index.html">眼部详测</a><a href="runtime/index.html">双档复评</a><a href="../AGE-Face-11-local.zip">本机工程包</a></nav></header>
+<div class="line"><h1>成年角色面部复评</h1><div class="choices" id="who"></div></div>
+<div class="tools"><div class="tabs" id="modes"></div><div class="tabs"><select aria-label="查看镜头" id="view"></select><button id="zoom">局部放大</button></div></div>
+<div id="panes"></div><p id="caption"></p>
+<article><section><h2>与参考图的比例差距</h2><div class="scroll" id="scores"></div>
+<small>数值越小越接近参考。正面与斜面按颊宽归一，侧面按头高归一，单位为百分点。发型影响头顶轮廓，侧面评分只用无发版。橙色表示比本行 V10 退步。</small>
+<p id="angle"></p></section>
+<section><h2>口唇与眼睑</h2><div class="metrics" id="metrics"></div>
+<small>唇缝使用 128 × 24 固定像素窗。高亮数只描述局部反光，不能证明闭合。睑缘在每眼中央 57 个位置测量。</small>
+<p id="width"></p><small>完整角色 59 个采样时刻未检出口腔穿插或皮肤自交。眼球和附件仍有交叠，发丝边缘仍可见锯齿。</small></section></article>
+<footer>AGE · Vulkan · RTX 4060 Ti · 2× SSAA　/　左右键换镜头，点击画面联动放大，手机横滑看三列。<br>
+<a href="comparison.json">原始测量</a>　<a href="angles/report.json">斜面角度复查</a>　<a href="width.json">颊宽复算</a>　<a id="touch">接触检查</a>　<a href="evidence.json">证据清单</a></footer>
+<script>
+const data=__STUDY__, $=s=>document.getElementById(s);
+const main={front:'正面',left:'斜面 45°',profile:'侧面'},expression={smile:'微笑',open:'张口',blink:'眨眼',gaze:'横向注视',up:'上视',down:'下视',round_o:'O 圆唇',wide_i:'I 展唇',closed_m:'M 闭唇'};
+const pages={
+ styled:['成片',main],bare:['无发',main],geometry:['同材质',{...main,...expression}],
+ angle:['斜面复查',{'30':'30°','25':'25°','35':'35°','40':'40°','45':'45°'}],
+ hair:['发型',{portrait:'正面',turn:'斜面 36°',side:'侧面'}],
+ eye:['眼睛',{eye:'正视',oblique:'斜视',aim:'偏转',closed:'闭眼'}],
+ mouth:['唇颏',{front:'正面',left:'斜面',profile:'侧面',open:'张口',smile:'微笑'}],
+ skin:['皮肤',{left:'左前光',right:'右前光',grazing:'掠射光'}],
+ move:['动作',expression],extra:['独立唇控',{corner_left:'角色左嘴角',corner_right:'角色右嘴角',upper_lip_raise:'上唇上提',lower_lip_drop:'下唇下拉'}],
+ studio:['棚拍',{front:'正面',three_quarter:'斜面',smile:'微笑',eye:'眼周特写',mouth:'口唇特写',detail:'面部特写'}],movie:['实机视频',{play:'同步对照'}]};
+const names={f1:'F1　成年女性',m1:'M1　成年男性'};
+let [k,m,v]=location.hash.slice(1).split('/'), zoom=false;
+if(!Object.hasOwn(names,k))k='f1';if(!Object.hasOwn(pages,m))m='styled';
+function buttons(id,labels,val,change){
+ const c=$(id);c.replaceChildren();for(const [key,l] of Object.entries(labels)){
+ const b=document.createElement('button');b.textContent=l;b.dataset.value=key;b.setAttribute('aria-pressed',String(key===val));b.onclick=()=>change(key);c.append(b)}}
+function panel(label,src,box=[0,0,1024,1024]){
+ const f=document.createElement('figure'), cap=document.createElement('figcaption'), title=document.createElement('b'),a=document.createElement('a');
+ title.textContent=label;a.href=src;a.target='_blank';a.rel='noopener';a.textContent='原帧';cap.append(title,a);
+ const div=document.createElement('div');div.className='crop';div.onclick=toggle;
+ const im=new Image();im.alt=label;let [x,y,w,h]=box;
+ if(zoom){x+=.25*w;y+=(['mouth','extra'].includes(m) ? .32 : .25)*h;w/=2;h/=2}
+ im.onload=()=>{im.style.width=100*im.naturalWidth/w+'%';im.style.left=-100*x/w+'%';im.style.top=-100*y/h+'%'};
+ im.src=src;div.append(im);f.append(cap,div);$('panes').append(f)}
+function toggle(){zoom=!zoom;draw()}
+function metrics(row){
+ const q=row.projection,num=n=>n.toFixed(3),cell=(n,ref)=>'<td class="'+(n>ref?'up':'down')+'">'+num(n)+'</td>';
+ let s='<table><tr><th>视角</th><th>V10 无发</th><th>仅换几何</th><th>V11 无发</th><th>V10 带发</th><th>V11 带发</th></tr>';
+ function line(title,get){
+ const [a,b,c,d,e]=['old','geometry','bare','styled10','styled'].map(get);
+ s+='<tr><td>'+title+'</td><td>'+num(a)+'</td>'+cell(b,a)+cell(c,a)+(d==null?'<td>—</td><td>—</td>':'<td>'+num(d)+'</td>'+cell(e,d))+'</tr>'}
+ for(const name in main)line(main[name],g=>q[g][name]?.mae_pp);
+ const r=row.angle;line('复查 '+r.common_angle+'°',g=>r.modes[g][r.common_angle].mae_pp);
+ $('scores').innerHTML=s+'</table>';
+ $('angle').textContent='复查机位仅依据 V10 无发版与参考图的估计朝向，从五个角度选出。'+k.toUpperCase()+' 的参考图估计偏航 '+r.reference_yaw.toFixed(1)+'°，原斜面 V10 为 '+q.old.left.yaw.toFixed(1)+'°。复查结果单列。';
+ const gap=Math.max(...Object.values(row.gap).flat());
+ $('metrics').innerHTML='<div><span class="num">'+row.seam.old.bright+' → '+row.seam.bare.bright+'</span>唇缝低彩度亮点 · 像素</div><div><span class="num">'+num(gap)+' mm</span>V11 闭眼中央最大间距</div>';
+ const z=row.width.left.styled;
+ $('width').textContent='45° 下，V11 无发与带发的实测颊宽为 '+z.bare_width.toFixed(1)+' 和 '+z.own_width.toFixed(1)+' 像素。用无发宽度复算带发图，误差从 '+num(q.styled.left.mae_pp)+' 变为 '+num(z.mae_pp)+'。';
+ $('touch').href='actors/'+k+'/contacts.json';
+}
+function draw(){
+ const row=data.cast[k],opts=pages[m][1];
+ if(!Object.hasOwn(opts,v))v=m==='angle'?'30':Object.keys(opts)[0];
+ buttons('who',names,k,x=>{k=x;draw()});buttons('modes',Object.fromEntries(Object.entries(pages).map(([id,q])=>[id,q[0]])),m,x=>{m=x;zoom=false;draw()});
+ const select=$('view');select.replaceChildren(...Object.entries(opts).map(([id,label])=>new Option(label,id)));select.value=v;
+ const p=$('panes');p.className='';p.replaceChildren();$('zoom').hidden=select.hidden=m==='movie';$('zoom').textContent=zoom?'还原画面':'局部放大';$('zoom').setAttribute('aria-pressed',String(zoom));
+ const img=(label,mode,frame=v,box)=>panel(label,'actors/'+k+'/'+mode+'/frames/'+frame+'.png',box);
+ function ref(name){const [x,y,u,t]=row.box[name],n=Math.min(u-x,t-y);
+ panel('AI 参考 · '+k.toUpperCase(),data.plate,[(x+u-n)/2,(y+t-n)/2,n,n])}
+ let note='';
+ if(m==='styled'||m==='bare'){
+ const bald=m==='bare';ref(v);img('V10 · '+(bald?'无发':'带发'),bald?'old':'styled10');img('V11 · '+(bald?'无发':'带发'),bald?'bare':'styled');
+ note='参考为未标定的成人合成图。两版 AGE 用同一灯光、镜头与动画时刻。'+(bald?'可在「同材质」中单看几何变化。':'发型由程序生成，参考图没有发型目标。');
+ }else if(m==='geometry'){
+ if(main[v])ref(v);else img('V10 · 中性','old','front');
+ img('V10 · 原几何','old');img('V11 · 沿用 V10 材质','geometry');
+ note='两张实机帧均无发。保持 V10 贴图、UV、顶点色、材质开关、镜头与灯光一致，只替换顶点位置、法线与对应形变。';
+ }else if(m==='angle'){
+ ref('left');for(const [tag,id] of [['V10','old'],['V11','bare']])panel(tag+' · 无发 '+v+'°','angles/'+k+'/'+id+'/frames/angle'+v+'.png');
+ const a=row.angle.modes;note='两版共用 '+v+'° 机位。无发误差 '+a.old[v].mae_pp.toFixed(3)+' → '+a.bare[v].mae_pp.toFixed(3)+'，带发误差 '+a.styled10[v].mae_pp.toFixed(3)+' → '+a.styled[v].mae_pp.toFixed(3)+'。数值以颊宽百分点计。';
+ }else if(m==='hair'){
+ img('V10 · 原造型','styled10');img('V11 · 旧发型','groom10');img('V11 · 新发型','styled');note='中、右两列使用同一张脸。比较发缝、鬓角和后脑轮廓，宽机位不计入比例评分。';
+ }else if(m==='eye'){
+ for(const [label,id] of [['V10','old'],['V11 · 仅换眼部几何','geometry'],['V11 · 最终无发','bare']])panel(label,'eye/study/'+k+'/'+id+'/frames/'+v+'.png');
+ note='专用眼部机位。完整的平面虹膜与角膜折射对照见「眼部详测」。亮度变化不能证明与真人相似。';
+ }else if(m==='mouth'){
+ const box=v==='profile'?[180,542,455,455]:v==='left'?[143,545,456,456]:[283,548,455,455];
+ img('V10 · 无发','old',v,box);img('V11 · 原材质','geometry',v,box);img('V11 · 唇颏','bare',v,box);
+ note='同位置裁窗，检查上下唇接触、前牙可见范围与下巴曲线。';
+ }else if(m==='skin'){
+ p.className='photo';for(const [label,id] of [['V10 · 无发','old'],['V11 · 未加新皮肤','features'],['V11 · 新皮肤','bare']])panel(label,'actors/'+k+'/'+id+'/sun_'+v+'/'+v+'.png',[0,0,1024,768]);
+ note='中、右两列保持眼唇形状和材质输入，只换肤色、微表面和皮肤光照响应。固定面颊区域平均 RGB 差为 '+row.lights[v].skin.cheek.toFixed(3)+' / 255。';
+ }else if(m==='move'){
+ img('V10 · '+opts[v],'styled10');img('V11 · 无发','bare');img('V11 · '+opts[v],'styled');note='同机位、同一时间采样。微笑、张口和视线没有同人表情参考，主要检查动作与接触。';
+ }else if(m==='extra'){
+ img('V11 · 中性','styled','front');img('V11 · '+opts[v],'styled');img('唇部局部','styled',v,[338,619,348,348]);note='四个新形变各自独立。左右按角色自身方向命名，V10 没有对应通道。';
+ }else if(m==='studio'){
+ for(const [label,id] of [['V10 · 棚拍','styled10'],['V11 · 棚拍','styled']])panel(label,'studio/'+k+'/'+id+'/frames/'+v+'.png');
+ panel(v==='front'?'V11 · 补充斜面':'V11 · 正面基准','studio/'+k+'/styled/frames/'+(v==='front'?'three_quarter':'front')+'.png');
+ note='左、中两版使用相同的第二套棚灯。右侧是 V11 补充视角。这组不参与标准机位评分。';
+ }else{
+ p.className='video';const video=document.createElement('video');video.src=data.movie;video.controls=true;video.playsInline=true;video.muted=true;p.append(video);
+ note='上排 F1，下排 M1。左侧 V10，右侧 V11。前 8.1 秒同步播放，随后 V10 保持中性，V11 依次展示四个新增动作。';
+ }
+ $('caption').textContent=note;metrics(row);history.replaceState(null,'','#'+[k,m,v].join('/'));
+}
+$('zoom').onclick=toggle;$('view').onchange=e=>{v=e.target.value;draw()};
+onkeydown=e=>{if(e.target.tagName==='SELECT'||e.target.tagName==='VIDEO')return;
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){const ks=Object.keys(pages[m][1]);v=ks[(ks.indexOf(v)+ks.length+(e.key==='ArrowLeft'?-1:1))%ks.length];draw()}};
+draw();
+</script></html>

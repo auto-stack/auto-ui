@@ -1,0 +1,46 @@
+{
+  "version": 7,
+  "defaults": {
+    "smile": 0.8,
+    "clearance": 0,
+    "dense": 0.66,
+    "measured": 0.48,
+    "skin": 0.83
+  },
+  "controls": {
+    "f1": {
+      "drop": 0.78,
+      "lip": -0.42,
+      "channel": -0.81
+    },
+    "m1": {
+      "drop": 0.66,
+      "lip": -0.13,
+      "channel": 0.06
+    },
+    "a": {
+      "drop": 0.79,
+      "lip": 0.05,
+      "channel": -0.16
+    },
+    "b": {
+      "drop": 0.53,
+      "lip": 0.3,
+      "channel": 0.3
+    },
+    "c": {
+      "drop": 0.74,
+      "lip": -0.72,
+      "channel": 0.37
+    }
+  },
+  "gates": {
+    "nose_mean": 0.075,
+    "nose_single": 0.19,
+    "ratio_mean": 0.35,
+    "profile": 0.2,
+    "upper_lip": 0.6,
+    "philtrum": 0.55,
+    "lip_line": 0.78
+  }
+}

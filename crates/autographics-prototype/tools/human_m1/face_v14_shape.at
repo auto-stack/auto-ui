@@ -1,0 +1,7 @@
+{
+  "version":14,
+  "controls":["tip","bridge","socket","malar","cheek","jaw","chin","mouth","jaw_width","temple_width"],
+  "bounds_mm":[0.85,2.10,1.50,1.55,2.35,2.1,2.5,1.25,1.35,1.05],
+  "f1":{"base":"v13","block_mm":1.50,"fraction":0.60,"width_mm":[0.30,0.70],"ridge":0.28},
+  "m1":{"base":"equal","block_mm":-0.65,"fraction":0.56,"width_mm":[0.18,1.0],"ridge":0.28}
+}

@@ -1,0 +1,18 @@
+{
+  "version": "15.3",
+  "axes": ["temple", "malar", "cheek", "ramus", "chin_span", "brow", "bridge", "tip", "cheek_depth", "jaw_depth", "mouth", "chin"],
+  "limits_mm": [2.35, 1.75, 1.35, 3.0, 1.85, 1.65, 2.50, 0.90, 1.0, 1.0, 1.35, 1.50],
+  "prior_mm": [0, 0, 0, 0, 0, 0, 0, 0.73, -0.72, -0.4, 0, 0],
+  "regularization": [0.10, 0.10, 0.18, 0.075, 0.09, 0.13, 0.12, 1.30, 0.60, 0.40, 0.14, 0.13],
+  "max_shift_mm": 4.95,
+  "f1": {
+    "bare": "c5c0fb921223e9114d658eb2428223c1fe254f21d80a8ee774c7c510311d7433",
+    "styled": "ad0aaf89cbc50f11ec83a4021cdf5422e4f347f60db984fe1c5f1faba39cd84c",
+    "reference": "64eb3fbf272775728a2eea2be9e30eed3558198d6e7335447b2a7e35dd5683e9"
+  },
+  "m1": {
+    "bare": "8fd714385957ba43f2c0344d150252b6a8867fe7ecfc13cc0e46f36d1553c270",
+    "styled": "4b257a53480a384001d6715e66ea34df7cdd677b89d43f7afe9d22d8204388a9",
+    "reference": "29b25eecc13f85c95732c2dbd2a8cefe4bfecc28d6a6bb59c1aa2cf85816fe62"
+  }
+}

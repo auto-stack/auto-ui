@@ -1,0 +1,17 @@
+{
+  "version": 10,
+  "population": "AST-Face public anonymous standardized meshes. Only expression confirmation.",
+  "selection": "Positions 9-14 among remaining ordered subjects after V5/V6 exclusions. Same SHA256 salt AGE/AST/V10/1/ as first study. Six new subjects, no replacement or fit-dependent exclusion.",
+  "test": ["ast037","ast085","ast044","ast098","ast016","ast026"],
+  "original_lock": "60b8b38d69cf1dd3c4e11478fe72e349c2d3d23e7b42a9c414b46c0954a8813b",
+  "original_report": "3f14994311be1c90b77fd5ee2d6d3e47ed3b62f412cd786aef74e752cab2aeb2",
+  "exploratory_json": "d34e1426b34dc48c0be8474bf914763d67a84f14ff3558856c563e3d730b3e9f",
+  "exploratory_code": "3b8aa5e615cb8e9e91d95b10fc283001c84f8cca187d4cf96e5db9e55641b645",
+  "method": "Use frozen Matérn 3/2 kernel residual inference on original neutral chart and 13 guides. Same 13021-vertex area-weighted RMS, subjects equally weighted. No tuning. Keep original PCA results.",
+  "settings": {
+    "au12":{"length":40,"ridge":0.03,"prior":1.0},
+    "au27":{"length":40,"ridge":0.03,"prior":1.0},
+    "au43":{"length":40,"ridge":0.30,"prior":0.5}
+  },
+  "gate": {"max_fraction_of_rest_each_action":0.75,"required_actions_better_than_mean":2}
+}

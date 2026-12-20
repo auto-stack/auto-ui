@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGE Human · V9 数字人复评</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f4;color:#142d34;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main{margin:auto;max-width:1720px;padding:0 3.1% 40px}
+a{color:#006958;text-decoration:none}a:hover{text-decoration:underline}header,nav,.row,.tools,.pick,figcaption,aside{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row,.tools,figcaption{justify-content:space-between}header{border-bottom:1px solid #c5d3d0;padding:14px 0}.brand{letter-spacing:2.5px;font-weight:750}.version{color:#007165;border-left:1px solid #aabbba;margin-left:12px;padding-left:12px;font-size:12px}
+nav{gap:24px;font-size:14px}h1{font-size:28px;font-weight:700;margin:16px 0 12px;letter-spacing:1px}h2{font-size:19px;margin:0 0 10px}
+button{font:inherit;cursor:pointer;color:#173944;background:transparent;border:1px solid #cbd6d2;border-radius:5px;padding:6px 13px}
+button[aria-pressed=true]{color:white;background:#00695c;border-color:#00695c}button:hover{border-color:#008670}.tools{background:#e6eeeb;border-radius:7px;padding:6px 9px;font-size:14px}.tools button{border-color:transparent;padding:6px 12px}.tools .pick{gap:3px}
+#panels{margin-top:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+figure{background:#293237;border-radius:7px;color:white;margin:0;overflow:hidden}figure:last-child{background:#075c52}figcaption{font-size:14px;padding:8px 14px}figcaption a{color:#e1efed;font-size:12px}.frame{overflow:hidden;cursor:zoom-in}
+img{width:100%;display:block;transition:transform .2s}.zoom img{transform:scale(2.05);transform-origin:var(--origin,50% 62%)}.zoom .frame{cursor:zoom-out}
+#note,small,p,footer{color:#4b636b;font-size:14px}#note{margin:12px 0 18px;min-height:22px}
+.totals{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;padding:14px 0;border-block:1px solid #cbd7d1}.totals strong{display:block;font-size:22px;color:#00685c}.totals small{display:block;font-size:13px}
+.detail{display:grid;grid-template-columns:1.1fr 1fr;gap:32px;margin-top:21px}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:right}td,th{padding:7px 10px;border-bottom:1px solid #d6dfdd}td:first-child,th:first-child{text-align:left}th{font-size:13px;background:#e4ede8;font-weight:600}
+tr:last-child td{font-weight:bold}td:nth-child(3){color:#00695c;font-weight:600}aside{gap:18px;font-size:13px}footer{font-size:12px;border-top:1px solid #cbd7d1;padding-top:13px;margin-top:18px}
+@media(max-width:880px){nav{gap:12px}.detail{grid-template-columns:1fr}#panels{gap:5px}figcaption{padding:5px 7px;font-size:12px}.totals strong{font-size:17px}.pick{gap:5px}button{font-size:13px}}
+@media(max-width:610px){.tools{margin-top:10px}.totals{grid-template-columns:1fr;gap:8px}.totals strong{display:inline-block;margin-right:10px}#panels{grid-template-columns:1fr}th,td{padding:5px 3px;font-size:12px}h1{font-size:23px}.detail{gap:14px}}
+</style>
+<main>
+<header><div class="brand">AGE HUMAN<span class="version">FACE / 09</span></div>
+<nav><a href="camera/index.html">实拍与扫描 ↗</a><a href="camera-native/index.html">保形复检 ↗</a><a href="surface/whole.html">五组合成角色 ↗</a><a href="size/native/index.html">体积与分级 ↗</a></nav></header>
+<div class="row"><h1>同一人物的整脸拟合</h1><div class="pick" id="actors"></div></div>
+<div class="tools"><div class="pick" id="views"></div><div class="pick"><button id="lip">核对唇形</button><button id="zoom">放大 2×</button></div></div>
+<section id="panels"></section><p id="note"></p>
+<div class="totals" id="totals"></div>
+<div class="detail"><section><h2>留出区域的深度差</h2><table>
+<thead><tr><th>毫米</th><th>V8 母模</th><th>拟合版</th><th>通用唇形</th><th>保形版</th></tr></thead>
+<tbody id="depth"></tbody></table>
+<p>在六个区域中保留约 1/5 的空间块，以同一正面射线上的深度差计算平均绝对误差。合计按 1,498 条射线加权。仅测量中性姿态。</p></section>
+<section><h2>标定照片上的 14 点距离</h2>
+<table><thead><tr><th>脸宽百分点</th><th>V8 母模</th><th>拟合版</th><th>通用唇形</th><th>保形版</th></tr></thead><tbody id="camera"></tbody></table>
+<p id="desc"></p>
+<aside><a href="camera/index.html">拟合初检</a><a href="camera-final/index.html">通用唇形复检</a><a href="camera-native/index.html">保形复检</a><a href="measures.json">全部数据</a></aside>
+<p>仅拟合版在查看留出结果前冻结。保形版沿用了已观察的相机，属于探索性复检。彩色材质从拟合照片估算，缺少受控光照下的反射率测量。角色不含发型。</p>
+<aside><a href="size/index.html">共享基网</a><a href="size/surface.html">五组模型分级</a><a href="lights/lighting.json">换光记录</a><a href="review.json">复核清单</a></aside></section></div>
+<footer>仅供本机复评 · 采集数据 <a href="https://huggingface.co/datasets/digitalrealitylab/HSRD-100">HSRD-100 · Digital Reality Lab</a>，按 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> 配准、测量与变形。原照片及真人派生资产留在本地研究区。</footer>
+</main>
+<script>
+const data=__RESULTS__, el=id=>document.getElementById(id);
+const actors={f1:'028 · F1 底座',m1:'081 · M1 底座'}, views={front:'正面',left:'斜面',profile:'侧面',smile:'微笑',open:'张口',blink:'眨眼',light:'三向换光',maps:'光学贴图'};
+const labels={eye:'眼周',forehead:'前额',cheek:'面颊',nose:'鼻部',mouth:'口部',chin:'下巴',total:'全区'};
+let key='f1',view='front',lip=false,zoom=false;
+function go(k,v){location.hash=k+'/'+v}
+for(const [id,opts] of [['actors',actors],['views',views]]){
+ for(const [v,label] of Object.entries(opts)){
+ const b=document.createElement('button'); b.textContent=label;b.dataset.value=v;
+ b.onclick=()=>id==='actors'?go(v,view):go(key,v);el(id).append(b);
+ }}
+function row(label,vals){return '<tr><td>'+label+'</td>'+vals.map(x=>'<td>'+x.toFixed(3)+'</td>').join('')+'</tr>'}
+function scale(){
+ el('panels').classList.toggle('zoom',zoom);el('zoom').setAttribute('aria-pressed',zoom);
+ el('zoom').textContent=zoom?'恢复全脸':'放大 2×';
+ const y=view==='blink'?'50%':view==='light'||view==='maps'?'42%':lip||view==='smile'||view==='open'?'73%':'60%';
+ el('panels').style.setProperty('--origin',(view==='profile'?'31% ': '50% ')+y)
+}
+function render(){
+ const [k,v]=location.hash.slice(1).split('/'); key=Object.hasOwn(data,k)?k:'f1';view=Object.hasOwn(views,v)?v:'front';
+ const r=data[key],p=r.pose,lights=['light','maps'].includes(view);
+ for(const b of document.querySelectorAll('[data-value]'))b.setAttribute('aria-pressed',[view,key].includes(b.dataset.value));
+ el('lip').hidden=lights;el('lip').setAttribute('aria-pressed',lip);
+ const pics=lights?['left','right','grazing'].map((l,i)=>[['左侧光','右侧光','掠射光'][i]+(view==='light'?' · V9 光学':' · V8 光学'),'lights/'+p+'/'+(view==='light'?'native':'control')+'/'+l+'/'+l+'.png']):
+ (lip?['fit','look','native']:['v8','fit','native']).map(n=>[({v8:'V8 · '+key.toUpperCase()+' 母模',fit:'V9 · 身份拟合',look:'V9 · 通用唇形',native:'V9 · 保形与肤色'})[n],(n==='v8'?'../face-v8-review/whole/after/'+key:n+'/'+p+'/frames')+'/'+view+'.png']);
+ el('panels').replaceChildren();
+ for(const [label,url] of pics){
+ const f=document.createElement('figure');f.innerHTML='<figcaption><b>'+label+'</b><a href="'+url+'" target="_blank">原始帧 ↗</a></figcaption><div class="frame"><img src="'+url+'" alt="'+label+'"></div>';
+ f.lastChild.onclick=()=>{zoom=!zoom;scale()};el('panels').append(f)
+ }
+ el('note').textContent=lights?'两组使用完全相同的保形网格、颜色和灯位。切换「三向换光」与「光学贴图」查看 V9 和 V8 光学层的差异。':
+ lip?'中图叠加了通用角色的唇形调整。右图只增加口周环线，保留本人嘴角位置。':
+ ['smile','open','blink'].includes(view)?'同一时间点的 AGE 实机动画。真人只有中性数据，动作在此只作接触和观感检查。':
+ '三个模型共用 AGE 相机与灯光。实拍照片与对应扫描请打开「实拍与扫描」。点图联动放大，左右键换视角。';
+ const val=r.depth.total;
+ el('totals').innerHTML=[[val.v8.toFixed(2)+' → '+val.fit.toFixed(2)+' mm','留出空间块 · 母模至拟合版'],[r.distances[0].toFixed(2)+' → '+r.distances[1].toFixed(2)+' %','照片关键点 · 占脸宽比例'],[(r.sizes.full/1e6).toFixed(2)+' / '+(r.sizes.lod/1e6).toFixed(2)+' MB','保形版独立压缩 · 高清 / 中档']].map(([x,l])=>'<div><strong>'+x+'</strong><small>'+l+'</small></div>').join('');
+ el('depth').innerHTML=Object.entries(labels).map(([n,t])=>row(t,['v8','fit','look','native'].map(u=>r.depth[n][u]))).join('');
+ el('camera').innerHTML=row(r.views+' 个机位',r.distances);
+ el('desc').textContent='同一人的实拍与扫描灰模也有 '+r.scan.toFixed(3)+' 个百分点的差异。检测器、姿态和材质都会影响这些数字。';
+ scale();
+}
+el('zoom').onclick=()=>{zoom=!zoom;scale()};el('lip').onclick=()=>{lip=!lip;render()};
+onhashchange=render;onkeydown=e=>{const a=Object.keys(views);if(['ArrowLeft','ArrowRight'].includes(e.key))go(key,a[(a.indexOf(view)+(e.key==='ArrowLeft'?-1:1)+a.length)%a.length]);if(e.key==='Escape'){zoom=false;scale()}};render()
+</script></html>

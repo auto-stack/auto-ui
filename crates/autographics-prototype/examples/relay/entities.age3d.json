@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "width": 1440,
+  "height": 900,
+  "seed": 907,
+  "materials": {
+    "mint": {"preset":"painted_plaster","size":512,"color":[0.26,1.01,1.42],"bump":0.78,"roughness":0.86,"metallic":0.29,"wear":0.42}
+  },
+  "entities": [
+    {"id":"platform","asset":{"source":"assets/deck.age3d.json"},"position":[0,0,0]},
+    {"id":"scout","asset":{"source":"assets/scout.age3d.json"},"position":[0,0.03,1.73],"clip":"idle","rotation":[0,0,0]},
+    {"id":"charger","asset":{"source":"assets/charger.glb"},"position":[-3.56,0.02,-1.86],"clip":"idle","rotation":[0,26,0]},
+    {"id":"signal","asset":{"source":"assets/lamp.age3d.json"},"position":[0,0,0.05],"attach":{"entity":"charger","bone":"hand"}},
+    {"id":"echo","asset":{"source":"assets/charger.glb"},"position":[3.5,0.02,-1.87],"rotation":[0,-29,0],"clip":"idle","phase":1.2,"retarget":{"source":"charger","bones":{"arm":"arm","forearm":"forearm","hand":"hand"},"weight":0.84},"overrides":{"charger Finish":"mint"},"keep_color_maps":true},
+    {"id":"ion_west","asset":{"source":"assets/crystal.gltf"},"position":[-3.46,0.29,1.37],"scale":[1.38,1.38,1.38]},
+    {"id":"socket_west","asset":{"source":"assets/pad.age3d.json"},"position":[-3.46,0,1.37]},
+    {"id":"ion_north","asset":{"source":"assets/crystal.gltf"},"position":[0,0.29,-2.19],"scale":[1.38,1.38,1.38]},
+    {"id":"socket_north","asset":{"source":"assets/pad.age3d.json"},"position":[0,0,-2.19]},
+    {"id":"ion_east","asset":{"source":"assets/crystal.gltf"},"position":[3.49,0.29,1.42],"scale":[1.38,1.38,1.38]},
+    {"id":"socket_east","asset":{"source":"assets/pad.age3d.json"},"position":[3.49,0,1.42]}
+  ],
+  "environment": {
+    "sun": [-0.52,0.83,0.52],
+    "sun_color": [1,0.87,0.69],
+    "sun_energy": 2.48,
+    "shadow_size": 2048,
+    "shadow_radius": 9,
+    "exposure": 1.16,
+    "density": 0.019,
+    "fog": [0.19,0.32,0.48],
+    "lights": [{"position":[0,3,-3],"color":[0.11,0.81,1],"energy":25,"distance":8},{"position":[-3,2,1],"color":[1,0.43,0.13],"energy":6,"distance":5},{"position":[3.45,1.56,1.38],"color":[0.09,0.71,1],"energy":4,"distance":4}]
+  },
+  "shots": [
+    {"name":"deck","eye":[0,8.53,9.48],"target":[0,0.25,0],"fov":41,"subjects":["charger","scout","echo","ion_east"]},
+    {"name":"activity","eye":[0,8.53,9.48],"target":[0,0.25,0],"fov":41,"time":0.91,"motion":true},
+    {"name":"socket","eye":[-1.74,1.16,1.51],"target":[-3.41,0.84,-1.87],"fov":34,"time":1.02,"subjects":["charger","signal"]},
+    {"name":"scout","eye":[1.81,1.07,4.43],"target":[0.1,0.53,1.8],"fov":31,"time":0.45,"subjects":["scout"]},
+    {"name":"cell","eye":[4.81,1.67,3.45],"target":[3.5,0.5,1.42],"fov":34,"time":0.65,"subjects":["ion_east","socket_east"]},
+    {"name":"refit","eye":[1.49,1.39,1.49],"target":[3.41,0.87,-1.9],"fov":32,"time":0.35,"subjects":["echo"]}
+  ]
+}

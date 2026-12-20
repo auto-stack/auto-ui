@@ -1,0 +1,11 @@
+{
+  "version": "15.3",
+  "f1": {
+    "seed": 1227, "part": 0.083, "volume": 0.94, "hairline_mm": 1.8, "bun_mm": 30.0,
+    "tint": [0.043, 0.030, 0.023], "sweep_mm": 12.0, "root_mm": 5.6, "strand_mm": 39.0, "wave_mm": 2.3
+  },
+  "m1": {
+    "seed": 1281, "part": 0.298, "volume": 0.95, "hairline_mm": 0.8, "bun_mm": 0.0,
+    "tint": [0.036, 0.026, 0.019], "sweep_mm": 22.0, "root_mm": 5.5, "strand_mm": 20.0, "wave_mm": 2.7
+  }
+}

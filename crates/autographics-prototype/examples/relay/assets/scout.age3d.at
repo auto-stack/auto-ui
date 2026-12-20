@@ -1,0 +1,44 @@
+recipe {
+    version: 1
+
+    // 从静态四足网格拟合骨架。待机动作的一个周期内，尾巴摆两次，头摆一次。
+    mesh(dog) {
+        kind: figure
+        plan: quadruped
+    }
+    material(pelt) {
+        color: [1.02, 1, 1]
+        roughness: 0.53
+    }
+    rig(body) {
+        template: quadruped
+        fit: dog
+        clips: {
+            "idle": {
+                "duration": 2,
+                "tracks": [
+                    {"bone": "tail", "axis": [0, 1, 0], "amplitude": 24, "cycles": 2},
+                    {"bone": "head", "axis": [0, 1, 0], "amplitude": 8}
+                ]
+            }
+        }
+    }
+    module(dog) {
+        rig: body
+        clip: idle
+        part {
+            mesh: dog
+            material: pelt
+            skin: auto
+        }
+    }
+    root {
+        module: dog
+    }
+
+    // 单独预览巡检犬时使用，场景中的机位由世界文件定义。
+    shot(asset) {
+        eye: [1.4, 1.4, 3.4]
+        target: [0, 0.75, 0]
+    }
+}

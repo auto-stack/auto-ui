@@ -1,0 +1,13 @@
+{
+  "version":"15.4",
+  "f1":{
+    "seed":1227, "part":0.044, "volume":0.965, "hairline_mm":1.5, "bun_mm":26.0,
+    "tint":[0.043,0.030,0.023], "sweep_mm":10.0, "root_mm":4.8, "strand_mm":29.0, "wave_mm":2.8,
+    "spread_mm":1.65, "waver_mm":1.73, "taper_mm":14.6, "arc_mm":3.5, "sheen":0.52
+  },
+  "m1":{
+    "seed":1281, "part":0.287, "volume":0.94, "hairline_mm":0.9, "bun_mm":0.0,
+    "tint":[0.036,0.026,0.019], "sweep_mm":21.0, "root_mm":4.7, "strand_mm":20.0, "wave_mm":2.94,
+    "spread_mm":1.65, "waver_mm":2.15, "taper_mm":20.2, "arc_mm":3.2, "sheen":0.60
+  }
+}

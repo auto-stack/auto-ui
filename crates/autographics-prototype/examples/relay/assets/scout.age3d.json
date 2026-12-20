@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "shots": [
+    {"name":"asset","eye":[1.4,1.4,3.4],"target":[0,0.75,0]}
+  ],
+  "meshes": {
+    "dog": {"kind":"figure","plan":"quadruped"}
+  },
+  "materials": {
+    "pelt": {"color":[1.02,1,1],"roughness":0.53}
+  },
+  "rigs": {
+    "body": {"template":"quadruped","fit":"dog","clips":{"idle":{"duration":2,"tracks":[{"bone":"tail","axis":[0,1,0],"amplitude":24,"cycles":2},{"bone":"head","axis":[0,1,0],"amplitude":8}]}}}
+  },
+  "modules": {
+    "dog": {"rig":"body","clip":"idle","parts":[{"mesh":"dog","material":"pelt","skin":"auto"}]}
+  },
+  "root": [
+    {"module":"dog"}
+  ]
+}

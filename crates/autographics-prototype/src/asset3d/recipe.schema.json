@@ -1,0 +1,515 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AGE 3D asset recipe v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["version", "root", "shots"],
+  "properties": {
+    "version": {"const": 1},
+    "seed": {"$ref": "#/$defs/u32"},
+    "libraries": {"type": "array", "maxItems": 16, "items": {
+      "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.(at|atom|json5?)$"
+    }},
+    "width": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 1280},
+    "height": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 720},
+    "meshes": {"$ref": "#/$defs/meshes"},
+    "materials": {"$ref": "#/$defs/materials"},
+    "modules": {"$ref": "#/$defs/modules"},
+    "rigs": {"$ref": "#/$defs/rigs"},
+    "root": {"type": "array", "minItems": 1, "maxItems": 65536, "items": {"$ref": "#/$defs/node", "properties": {"bone": false, "skin": false}}},
+    "shots": {
+      "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/shot"},
+      "prefixItems": [{"$ref": "#/$defs/shot", "properties": {"motion": {"const": false}}}]
+    },
+    "environment": {"$ref": "#/$defs/environment"},
+    "quality": {"$ref": "#/$defs/quality"}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "vec3": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+    "local": {"type": "number", "minimum": -100000, "maximum": 100000},
+    "local3": {"$ref": "#/$defs/vec3", "items": {"$ref": "#/$defs/local"}},
+    "rgb": {"$ref": "#/$defs/vec3", "items": {"minimum": 0, "maximum": 4}},
+    "lightColor": {"$ref": "#/$defs/vec3", "items": {"minimum": 0, "maximum": 8}},
+    "segments": {"type": "integer", "minimum": 3, "maximum": 64, "default": 24},
+    "map": {"type": "object", "maxProperties": 128, "propertyNames": {"$ref": "#/$defs/id"}},
+    "meshes": {"$ref": "#/$defs/map", "additionalProperties": {"$ref": "#/$defs/geometry"}},
+    "materials": {"$ref": "#/$defs/map", "additionalProperties": {"$ref": "#/$defs/material"}},
+    "modules": {"$ref": "#/$defs/map", "additionalProperties": {"$ref": "#/$defs/module"}},
+    "rigs": {"$ref": "#/$defs/map", "additionalProperties": {"$ref": "#/$defs/rig"}},
+    "library": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "meshes": {"$ref": "#/$defs/meshes"},
+        "materials": {"$ref": "#/$defs/materials"},
+        "modules": {"$ref": "#/$defs/modules"},
+        "rigs": {"$ref": "#/$defs/rigs"}
+      }
+    },
+    "plan": {"enum": ["human", "humanoid", "quadruped", "vehicle"]},
+    "humanBody":{"type":"object","additionalProperties":false,"properties":{
+      "height":{"type":"number","minimum":1.52,"maximum":2.08,"default":1.8},
+      "shoulders":{"type":"number","minimum":0.86,"maximum":1.16,"default":1},
+      "arm_length":{"type":"number","minimum":0.87,"maximum":1.14,"default":1},
+      "waist":{"type":"number","minimum":0.84,"maximum":1.2,"default":1},
+      "depth":{"type":"number","minimum":0.85,"maximum":1.18,"default":1},
+      "leg_fraction":{"type":"number","minimum":0.47,"maximum":0.56,"default":0.52}
+    }},
+    "linearColor":{"$ref":"#/$defs/vec3","items":{"minimum":0,"maximum":1}},
+    "humanFace":{"type":"object","additionalProperties":false,"properties":{
+      "width":{"type":"number","minimum":0.9,"maximum":1.12,"default":1},
+      "jaw":{"type":"number","minimum":0.75,"maximum":1.25,"default":1},
+      "nose":{"type":"number","minimum":0.65,"maximum":1.35,"default":1},
+      "eye_spacing":{"type":"number","minimum":0.056,"maximum":0.071,"default":0.064},
+      "hair":{"enum":["sweep","crop","shaved"],"default":"sweep"},
+      "smile":{"type":"number","minimum":-1,"maximum":1,"default":0.2},
+      "brow":{"type":"number","minimum":-1,"maximum":1,"default":0},
+      "blink":{"$ref":"#/$defs/fraction"},
+      "skin":{"$ref":"#/$defs/linearColor"},"hair_color":{"$ref":"#/$defs/linearColor"},"iris":{"$ref":"#/$defs/linearColor"}
+    }},
+    "humanAnatomy": {"type": "object", "additionalProperties": false, "properties": {
+      "muscle": {"$ref": "#/$defs/fraction", "default": 0.58},
+      "body_fat": {"$ref": "#/$defs/fraction", "default": 0.28},
+      "chest": {"type": "number", "minimum": 0.82, "maximum": 1.22, "default": 1},
+      "arms": {"type": "number", "minimum": 0.82, "maximum": 1.22, "default": 1},
+      "legs": {"type": "number", "minimum": 0.82, "maximum": 1.22, "default": 1},
+      "definition": {"$ref": "#/$defs/fraction", "default": 0.75},
+      "correctives": {"$ref": "#/$defs/fraction", "default": 1}
+    }},
+    "humanPortrait": {"type": "object", "additionalProperties": false, "properties": {
+      "lip_fullness": {"type": "number", "minimum": 0.65, "maximum": 1.35, "default": 1},
+      "mouth_width": {"type": "number", "minimum": 0.88, "maximum": 1.12, "default": 1},
+      "cheekbones": {"type": "number", "minimum": 0.6, "maximum": 1.4, "default": 1},
+      "chin": {"type": "number", "minimum": 0.7, "maximum": 1.3, "default": 1},
+      "nostril_width": {"type": "number", "minimum": 0.8, "maximum": 1.2, "default": 1}
+    }},
+    "humanFacialPose": {"type": "object", "additionalProperties": false, "properties": {
+      "jaw_open": {"$ref": "#/$defs/fraction", "default": 0},
+      "pucker": {"$ref": "#/$defs/fraction", "default": 0},
+      "frown": {"$ref": "#/$defs/fraction", "default": 0},
+      "squint": {"$ref": "#/$defs/fraction", "default": 0},
+      "sneer": {"$ref": "#/$defs/fraction", "default": 0},
+      "cheek_puff": {"$ref": "#/$defs/fraction", "default": 0},
+      "blink_left": {"$ref": "#/$defs/fraction", "default": 0},
+      "blink_right": {"$ref": "#/$defs/fraction", "default": 0},
+      "brow_down": {"$ref": "#/$defs/fraction", "default": 0}
+    }},
+    "humanPerformance": {"type": "object", "additionalProperties": false, "properties": {
+      "rest": {"$ref": "#/$defs/humanFacialPose"},
+      "peak": {"$ref": "#/$defs/humanFacialPose"},
+      "period": {"type": "number", "minimum": 0.5, "maximum": 30, "default": 2},
+      "phase": {"$ref": "#/$defs/fraction", "default": 0}
+    }},
+    "humanWind": {"$ref":"#/$defs/vec3","items":{"minimum":-16,"maximum":16}},
+    "humanCloth": {"type":"object","additionalProperties":false,"properties":{
+      "width":{"type":"number","minimum":0.50,"maximum":0.94},
+      "length":{"type":"number","minimum":0.36,"maximum":0.82},
+      "color":{"$ref":"#/$defs/linearColor"},
+      "lining":{"$ref":"#/$defs/linearColor"},
+      "trim":{"$ref":"#/$defs/linearColor"},
+      "stiffness":{"$ref":"#/$defs/fraction"},
+      "damping":{"$ref":"#/$defs/fraction"},
+      "gravity":{"type":"number","minimum":0,"maximum":24},
+      "wind":{"$ref":"#/$defs/humanWind"}
+    }},
+    "humanDynamics": {"type":"object","additionalProperties":false,"properties":{
+      "wind":{"$ref":"#/$defs/humanWind"},
+      "stiffness":{"$ref":"#/$defs/fraction"},
+      "damping":{"$ref":"#/$defs/fraction"}
+    }},
+    "humanIdentity":{"type":"object","required":["seed"],"additionalProperties":false,"properties":{
+      "seed":{"$ref":"#/$defs/u32"},
+      "body":{"$ref":"#/$defs/fraction","default":1},
+      "face":{"$ref":"#/$defs/fraction","default":1},
+      "pigment":{"$ref":"#/$defs/fraction","default":1}
+    }},
+    "humanShapes":{"type":"object","additionalProperties":false,"properties":{
+      "athletic":{"$ref":"#/$defs/fraction"},"stocky":{"$ref":"#/$defs/fraction"},
+      "slender":{"$ref":"#/$defs/fraction"},"curvy":{"$ref":"#/$defs/fraction"},
+      "broad":{"$ref":"#/$defs/fraction"}
+    }},
+    "humanFeatures":{"type":"object","additionalProperties":false,"properties":{
+      "cheeks":{"type":"number","minimum":-1,"maximum":1},
+      "chin":{"type":"number","minimum":-1,"maximum":1},
+      "nose_width":{"type":"number","minimum":-1,"maximum":1},
+      "bridge":{"type":"number","minimum":-1,"maximum":1},
+      "brow_ridge":{"type":"number","minimum":-1,"maximum":1},
+      "jaw_angle":{"type":"number","minimum":-1,"maximum":1}
+    }},
+    "humanGarment":{"type":"object","additionalProperties":false,"properties":{
+      "style":{"enum":["jacket","vest"],"default":"vest"},
+      "ease":{"type":"number","minimum":0.003,"maximum":0.024,"default":0.011},
+      "thickness":{"type":"number","minimum":0.001,"maximum":0.008,"default":0.004},
+      "hem":{"type":"number","minimum":0.93,"maximum":1.075,"default":0.982},
+      "color":{"$ref":"#/$defs/linearColor"},"yoke":{"$ref":"#/$defs/linearColor"},"trim":{"$ref":"#/$defs/linearColor"}
+    }},
+    "humanBaseMesh": {"type":"object","required":["kind"],"additionalProperties":false,"properties":{
+      "kind":{"const":"hm08"},
+      "subdivide":{"type":"boolean","default":false},
+      "blend":{"$ref":"#/$defs/fraction"},
+      "stature":{"type":"number","minimum":0.88,"maximum":1.12},
+      "shoulders":{"type":"number","minimum":0.82,"maximum":1.18},
+      "pelvis":{"type":"number","minimum":0.82,"maximum":1.18},
+      "mass":{"type":"number","minimum":-1,"maximum":1},
+      "tone":{"type":"number","minimum":-1,"maximum":1},
+      "face_width":{"type":"number","minimum":0.88,"maximum":1.12},
+      "jaw":{"type":"number","minimum":0.82,"maximum":1.18},
+      "nose":{"type":"number","minimum":0.75,"maximum":1.25}
+    }},
+    "humanActionUnits":{"type":"object","additionalProperties":false,"properties":{
+      "au1": {"$ref":"#/$defs/fraction"},
+      "au1_left": {"$ref":"#/$defs/fraction"},
+      "au1_right": {"$ref":"#/$defs/fraction"},
+      "au2": {"$ref":"#/$defs/fraction"},
+      "au2_left": {"$ref":"#/$defs/fraction"},
+      "au2_right": {"$ref":"#/$defs/fraction"},
+      "au4": {"$ref":"#/$defs/fraction"},
+      "au6": {"$ref":"#/$defs/fraction"},
+      "au7": {"$ref":"#/$defs/fraction"},
+      "au9": {"$ref":"#/$defs/fraction"},
+      "au10": {"$ref":"#/$defs/fraction"},
+      "au12": {"$ref":"#/$defs/fraction"},
+      "au12_left": {"$ref":"#/$defs/fraction"},
+      "au12_right": {"$ref":"#/$defs/fraction"},
+      "au15": {"$ref":"#/$defs/fraction"},
+      "au16": {"$ref":"#/$defs/fraction"},
+      "au18": {"$ref":"#/$defs/fraction"},
+      "au20": {"$ref":"#/$defs/fraction"},
+      "au22": {"$ref":"#/$defs/fraction"},
+      "au23": {"$ref":"#/$defs/fraction"},
+      "au24": {"$ref":"#/$defs/fraction"},
+      "au25": {"$ref":"#/$defs/fraction"},
+      "au26": {"$ref":"#/$defs/fraction"},
+      "au27": {"$ref":"#/$defs/fraction"},
+      "au28": {"$ref":"#/$defs/fraction"},
+      "au43": {"$ref":"#/$defs/fraction"},
+      "au45": {"$ref":"#/$defs/fraction"},
+      "au46_left": {"$ref":"#/$defs/fraction"},
+      "au46_right": {"$ref":"#/$defs/fraction"}
+    }},
+    "humanEmotion":{"type":"object","additionalProperties":false,"properties":{
+      "joy": {"$ref":"#/$defs/fraction"},
+      "sadness": {"$ref":"#/$defs/fraction"},
+      "anger": {"$ref":"#/$defs/fraction"},
+      "surprise": {"$ref":"#/$defs/fraction"},
+      "fear": {"$ref":"#/$defs/fraction"},
+      "disgust": {"$ref":"#/$defs/fraction"}
+    }},
+    "humanCue":{"type":"object","required":["time","viseme"],"additionalProperties":false,"properties":{
+      "time":{"type":"number","minimum":0,"maximum":600},
+      "viseme":{"enum":["sil","pp","ff","th","dd","kk","ch","ss","nn","rr","aa","e","ih","oh","ou"]},
+      "strength":{"$ref":"#/$defs/fraction","default":1}
+    }},
+    "humanAction":{"type":"object","additionalProperties":false,
+      "if":{"required":["looping"],"properties":{"looping":{"const":true}}},
+      "then":{"required":["visemes"],"properties":{"visemes":{"contains":{"properties":{"time":{"exclusiveMinimum":0}}}}}},
+      "properties":{
+      "au":{"$ref":"#/$defs/humanActionUnits"},
+      "emotion":{"$ref":"#/$defs/humanEmotion"},
+      "visemes":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/humanCue"}},
+      "looping":{"type":"boolean","default":false},
+      "gain":{"$ref":"#/$defs/fraction","default":1}
+    }},
+    "humanGroom": {"type": "object", "additionalProperties": false, "properties": {
+      "seed": {"$ref": "#/$defs/u32", "default": 23},
+      "density": {"type": "number", "minimum": 0.25, "maximum": 1, "default": 0.8},
+      "volume": {"type": "number", "minimum": 0.45, "maximum": 1.75, "default": 1},
+      "flyaways": {"$ref": "#/$defs/fraction", "default": 0.45},
+      "brows": {"type": "number", "minimum": 0, "maximum": 1.5, "default": 1},
+      "lashes": {"type": "number", "minimum": 0, "maximum": 1.5, "default": 1}
+    }},
+    "humanComplexion": {"type": "object", "additionalProperties": false, "properties": {
+      "diffusion": {"$ref": "#/$defs/fraction", "default": 0.78},
+      "transmission": {"$ref": "#/$defs/fraction", "default": 0.68},
+      "cornea": {"$ref": "#/$defs/fraction", "default": 0.92},
+      "moisture": {"$ref": "#/$defs/fraction", "default": 0.64},
+      "iris_detail": {"$ref": "#/$defs/fraction", "default": 0.9}
+    }},
+    "humanWardrobe": {"type": "object", "additionalProperties": false, "properties": {
+      "top": {"enum": ["field", "transit", "parka"]},
+      "pants": {"enum": ["cargo", "work", "straight"]},
+      "shoes": {"enum": ["boots", "trail"]},
+      "top_color": {"$ref": "#/$defs/linearColor"},
+      "yoke_color": {"$ref": "#/$defs/linearColor"},
+      "accent_color": {"$ref": "#/$defs/linearColor"},
+      "pants_color": {"$ref": "#/$defs/linearColor"},
+      "shoes_color": {"$ref": "#/$defs/linearColor"}
+    }},
+    "humanSkinDetail": {"type": "object", "additionalProperties": false, "properties": {
+      "size": {"enum": [512, 1024, 2048, 4096]},
+      "seed": {"$ref": "#/$defs/u32"},
+      "pores": {"$ref": "#/$defs/fraction"},
+      "freckles": {"$ref": "#/$defs/fraction"},
+      "blush": {"$ref": "#/$defs/fraction"},
+      "roughness": {"$ref": "#/$defs/fraction"},
+      "scatter": {"$ref": "#/$defs/fraction"}
+    }},
+    "humanExpressions": {"type": "object", "additionalProperties": false, "properties": {
+      "blink_period": {"type": "number", "minimum": 0.5, "maximum": 30},
+      "blink_duration": {"type": "number", "minimum": 0.06, "maximum": 0.45},
+      "smile": {"$ref": "#/$defs/fraction"},
+      "brow": {"$ref": "#/$defs/fraction"},
+      "period": {"type": "number", "minimum": 0.5, "maximum": 30},
+      "phase": {"$ref": "#/$defs/fraction"}
+    }},
+    "humanLod": {"type": "object", "additionalProperties": false, "properties": {
+      "distances": {"type": "array", "minItems": 2, "maxItems": 2,
+        "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000}},
+      "ratios": {"type": "array", "minItems": 2, "maxItems": 2,
+        "items": {"type": "number", "minimum": 0.05, "exclusiveMaximum": 1}},
+      "hysteresis": {"type": "number", "minimum": 0, "maximum": 0.25}
+    }},
+    "geometry": {
+      "description": "Y up. Figures use metres and face +Z. Other primitives are in a unit cube. Plane faces +Y. Capsule height 1, diameter 0.5.",
+      "type": "object", "required": ["kind"],
+      "oneOf": [
+        {"additionalProperties": false, "required": ["plan"], "properties": {"kind": {"const": "figure"}, "plan": {"$ref": "#/$defs/plan"}}},
+        {"additionalProperties": false, "dependentRequired": {"dynamics":["groom"],"shapes":["base_mesh"],"identity":["base_mesh"],"features":["base_mesh"],"garment":["base_mesh"]},
+         "allOf":[
+           {"if":{"required":["native_face"],"properties":{"native_face":{"const":true}}},
+            "then":{"required":["base_mesh"],"not":{"required":["portrait"]}},
+            "else":{"dependentRequired":{"performance":["portrait"],"action":["portrait"]},
+                    "not":{"allOf":[{"anyOf":[{"required":["identity"]},{"required":["features"]}]},{"anyOf":[{"required":["portrait"]},{"required":["expressions"]}]}]}}}
+         ],
+         "not":{"required":["dynamics","face"],"properties":{"face":{"required":["hair"],"properties":{"hair":{"const":"shaved"}}}}},
+         "properties": {
+          "kind": {"const": "human"}, "body": {"$ref": "#/$defs/humanBody"},
+          "action":{"$ref":"#/$defs/humanAction"},
+          "base_mesh":{"$ref":"#/$defs/humanBaseMesh"},
+          "identity":{"$ref":"#/$defs/humanIdentity"},
+          "features":{"$ref":"#/$defs/humanFeatures"},
+          "shapes":{"$ref":"#/$defs/humanShapes"},
+          "garment":{"$ref":"#/$defs/humanGarment"},
+          "native_face":{"type":"boolean","default":false},
+          "cloth":{"$ref":"#/$defs/humanCloth"},
+          "dynamics":{"$ref":"#/$defs/humanDynamics"},
+          "anatomy": {"$ref": "#/$defs/humanAnatomy"},
+          "portrait": {"$ref": "#/$defs/humanPortrait"},
+          "performance": {"$ref": "#/$defs/humanPerformance"},
+          "groom": {"$ref": "#/$defs/humanGroom"},
+          "complexion": {"$ref": "#/$defs/humanComplexion"},
+          "outfit": {"enum": ["field", "transit"], "default": "field"}, "face": {"$ref": "#/$defs/humanFace"},
+          "wardrobe": {"$ref": "#/$defs/humanWardrobe"}, "skin_detail": {"$ref": "#/$defs/humanSkinDetail"},
+          "expressions": {"$ref": "#/$defs/humanExpressions"}, "lod": {"$ref": "#/$defs/humanLod"}
+        }},
+        {"additionalProperties": false, "properties": {
+          "kind": {"const": "technician"},
+          "outfit": {"enum": ["survey", "rescue"], "default": "survey"},
+          "body": {"type": "object", "additionalProperties": false, "properties": {
+            "height": {"type": "number", "minimum": 1.5, "maximum": 2.1, "default": 1.8},
+            "shoulders": {"type": "number", "minimum": 0.85, "maximum": 1.15, "default": 1},
+            "arm_length": {"type": "number", "minimum": 0.85, "maximum": 1.15, "default": 1},
+            "leg_fraction": {"type": "number", "minimum": 0.46, "maximum": 0.55, "default": 0.51},
+            "depth": {"type": "number", "minimum": 0.85, "maximum": 1.2, "default": 1}
+          }}
+        }},
+        {"additionalProperties": false, "properties": {"kind": {"enum": ["box", "plane"]}}},
+        {"additionalProperties": false, "properties": {
+          "kind": {"enum": ["cylinder", "sphere", "cone", "capsule"]}, "segments": {"$ref": "#/$defs/segments"}
+        }},
+        {"additionalProperties": false, "properties": {
+          "kind": {"const": "bevel"},
+          "radius": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 0.5, "default": 0.08},
+          "segments": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2}
+        }},
+        {"additionalProperties": false, "properties": {
+          "kind": {"const": "tube"}, "segments": {"$ref": "#/$defs/segments"},
+          "inner": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 0.5, "default": 0.36}
+        }},
+        {"additionalProperties": false, "properties": {
+          "kind": {"const": "torus"}, "segments": {"$ref": "#/$defs/segments"},
+          "tube": {"type": "number", "minimum": 0.00001, "maximum": 0.24999, "default": 0.12}
+        }},
+        {"additionalProperties": false, "required": ["profile"], "properties": {
+          "kind": {"const": "lathe"}, "segments": {"$ref": "#/$defs/segments"},
+          "caps": {"type": "boolean", "default": true},
+          "profile": {
+            "description": "Pairs [radius, y], increasing y by at least 0.00001. Only endpoints may have radius 0.",
+            "type": "array", "minItems": 2, "maxItems": 64, "uniqueItems": true,
+            "items": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [
+              {"anyOf": [{"const": 0}, {"type": "number", "minimum": 0.00001, "maximum": 0.5}]},
+              {"type": "number", "minimum": -0.5, "maximum": 0.5}
+            ]},
+            "contains": {"prefixItems": [{"exclusiveMinimum": 0}]}
+          }
+        }}
+      ]
+    },
+    "material": {
+      "type": "object", "additionalProperties": false,
+      "not": {"required": ["uv", "triplanar"], "properties": {"triplanar": {"exclusiveMinimum": 0}}},
+      "dependentRequired": {
+        "size": ["preset"], "seed": ["preset"], "tint": ["preset"], "bump": ["preset"], "wear": ["preset"]
+      },
+      "properties": {
+        "color": {"$ref": "#/$defs/rgb"},
+        "emission": {"$ref": "#/$defs/vec3", "items": {"minimum": 0, "maximum": 32}},
+        "metallic": {"$ref": "#/$defs/fraction"},
+        "roughness": {"type": "number", "minimum": 0.04, "maximum": 1},
+        "normal_scale": {"type": "number", "minimum": 0, "maximum": 4},
+        "uv": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 64}},
+        "triplanar": {"type": "number", "minimum": 0, "maximum": 16},
+        "wet": {"type": "boolean"},
+        "preset": {"enum": [
+          "sandstone_brick", "painted_plaster", "weathered_concrete", "asphalt_wet", "corrugated_steel",
+          "wood_crate", "gunmetal_phosphate", "tactical_polymer", "kevlar_fabric", "rust_metal"
+        ]},
+        "size": {"enum": [64, 128, 256, 512, 1024, 2048, 4096], "default": 256},
+        "bump": {"type": "number", "minimum": 0, "maximum": 8},
+        "wear": {"$ref": "#/$defs/fraction"},
+        "tint": {"$ref": "#/$defs/rgb"},
+        "seed": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "module": {
+      "type": "object", "additionalProperties": false, "required": ["parts"],
+      "dependentRequired": {"clip": ["rig"]},
+      "if": {"not": {"required": ["rig"]}},
+      "then": {"properties": {"parts": {"items": {"properties": {"bone": false, "skin": false}}}}},
+      "properties": {
+        "rig": {"$ref": "#/$defs/id"}, "clip": {"$ref": "#/$defs/rigName"},
+        "parts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/node"}}
+      }
+    },
+    "node": {
+      "type": "object", "additionalProperties": false,
+      "oneOf": [
+        {"required": ["mesh", "material"], "properties": {
+          "module": false, "clip": false, "phase": {"const": 0}, "repeat": {"properties": {"phase": {"const": 0}}}
+        }},
+        {"required": ["module"], "properties": {"mesh": false, "material": false, "skin": false}}
+      ],
+      "not": {"required": ["skin", "bone"]},
+      "properties": {
+        "skin": {"enum": ["auto", "smooth", "rigid", "geodesic", "voxel_geodesic"]},
+        "mesh": {"$ref": "#/$defs/id"}, "material": {"$ref": "#/$defs/id"},
+        "module": {"$ref": "#/$defs/id"}, "clip": {"$ref": "#/$defs/rigName"}, "bone": {"$ref": "#/$defs/rigName"},
+        "position": {"$ref": "#/$defs/local3"},
+        "rotation": {"$ref": "#/$defs/local3", "description": "XYZ degrees"},
+        "scale": {"$ref": "#/$defs/vec3", "items": {"exclusiveMinimum": 0, "maximum": 10000}},
+        "phase": {"$ref": "#/$defs/local", "description": "Seconds, module nodes only"},
+        "repeat": {"$ref": "#/$defs/repeat"}
+      }
+    },
+    "repeat": {
+      "type": "object", "additionalProperties": false, "required": ["count"],
+      "properties": {
+        "count": {"type": "integer", "minimum": 1, "maximum": 16384},
+        "step": {"$ref": "#/$defs/local3"},
+        "turn": {"$ref": "#/$defs/local", "description": "Y rotation per copy in degrees"},
+        "jitter": {"$ref": "#/$defs/local3", "items": {"minimum": 0}},
+        "yaw": {"$ref": "#/$defs/local", "minimum": 0, "description": "Random yaw in degrees"},
+        "phase": {"$ref": "#/$defs/local", "description": "Seconds per copy, module nodes only"}
+      }
+    },
+    "rigName": {
+      "type": "string", "minLength": 1, "maxLength": 128,
+      "not": {"pattern": "^\\s|\\s$|[\\u0000-\\u001f\\u007f-\\u009f]"}
+    },
+    "rigNumber": {"type": "number", "minimum": -1000000, "maximum": 1000000},
+    "rig": {
+      "type": "object", "additionalProperties": false,
+      "oneOf": [
+        {"required": ["bones"], "properties": {"template": false, "fit": false, "landmarks": false}},
+        {"required": ["template", "fit"], "properties": {"bones": false}}
+      ],
+      "properties": {
+        "template": {"$ref": "#/$defs/plan"},
+        "fit": {"$ref": "#/$defs/id", "description": "Rest mesh ID in rig coordinates"},
+        "landmarks": {"type": "object", "propertyNames": {"$ref": "#/$defs/rigName"}, "additionalProperties": {"$ref": "#/$defs/vec3"}},
+        "bones": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/bone"}},
+        "clips": {"type": "object", "maxProperties": 64, "propertyNames": {"$ref": "#/$defs/rigName"}, "additionalProperties": {"$ref": "#/$defs/clip"}}
+      }
+    },
+    "bone": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/rigName"},
+        "parent": {"$ref": "#/$defs/rigName", "description": "An earlier bone in this rig"},
+        "offset": {"$ref": "#/$defs/vec3", "items": {"$ref": "#/$defs/rigNumber"}},
+        "rotation": {"$ref": "#/$defs/vec3", "items": {"$ref": "#/$defs/rigNumber"}, "description": "XYZ degrees"}
+      }
+    },
+    "clip": {
+      "type": "object", "additionalProperties": false, "required": ["duration", "tracks"],
+      "properties": {
+        "duration": {"type": "number", "exclusiveMinimum": 0},
+        "foot_ik":{"type":"object","additionalProperties":false,"properties":{
+          "stride":{"type":"number","minimum":0,"maximum":1.2},"lift":{"type":"number","minimum":0,"maximum":0.35},
+          "ground":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-0.4,"maximum":0.4}}
+        }},
+        "loop": {"type": "boolean", "default": true},
+        "tracks": {"type": "array", "maxItems": 512, "items": {"$ref": "#/$defs/track"}}
+      }
+    },
+    "track": {
+      "description": "Translation is only valid on root bones. Track phase is in degrees.",
+      "type": "object", "additionalProperties": false, "required": ["bone", "axis"],
+      "properties": {
+        "bone": {"$ref": "#/$defs/rigName"},
+        "axis": {"$ref": "#/$defs/vec3", "not": {"const": [0, 0, 0]}},
+        "kind": {"enum": ["swing", "translate", "spin", "keyframes", "translate_keys"], "default": "swing"},
+        "amplitude": {"$ref": "#/$defs/rigNumber"},
+        "cycles": {"$ref": "#/$defs/rigNumber"},
+        "phase": {"$ref": "#/$defs/rigNumber"},
+        "keys": {
+          "description": "Increasing [seconds, value] pairs within this clip. Up to 16384 keys per rig.",
+          "type": "array", "minItems": 2, "maxItems": 512, "uniqueItems": true,
+          "items": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [
+            {"type": "number", "minimum": 0}, {"$ref": "#/$defs/rigNumber"}
+          ]}
+        }
+      },
+      "oneOf": [
+        {"required": ["amplitude"], "properties": {"kind": {"enum": ["swing", "translate"]}, "keys": false}},
+        {"required": ["kind"], "properties": {"kind": {"const": "spin"}, "amplitude": false, "keys": false}},
+        {"required": ["kind", "keys"], "properties": {
+          "kind": {"enum": ["keyframes", "translate_keys"]}, "amplitude": false, "cycles": false, "phase": false
+        }}
+      ]
+    },
+    "shot": {
+      "type": "object", "additionalProperties": false, "required": ["name", "eye", "target"],
+      "properties": {
+        "name": {"$ref": "#/$defs/id"}, "eye": {"$ref": "#/$defs/vec3"}, "target": {"$ref": "#/$defs/vec3"},
+        "time": {"type": "number", "minimum": 0, "maximum": 86400, "default": 0},
+        "fov": {"type": "number", "minimum": 10, "maximum": 120, "default": 48},
+        "motion": {"type": "boolean", "description": "Compare with previous shot using same camera at another time"}
+      }
+    },
+    "environment": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "sun": {"$ref": "#/$defs/vec3", "not": {"const": [0, 0, 0]}}, "sun_color": {"$ref": "#/$defs/lightColor"},
+        "sun_energy": {"type": "number", "minimum": 0, "maximum": 8},
+        "fog": {"$ref": "#/$defs/lightColor"}, "density": {"type": "number", "minimum": 0, "maximum": 2},
+        "clouds": {"$ref": "#/$defs/fraction"},
+        "exposure": {"type": "number", "minimum": 0.05, "maximum": 8},
+        "shadow_size": {"enum": [512, 1024, 2048, 4096]},
+        "shadow_radius": {"type": "number", "minimum": 0.5, "maximum": 32},
+        "shadow_center": {"$ref": "#/$defs/vec3"},
+        "wet_y": {"type": "number"}, "wet_strength": {"$ref": "#/$defs/fraction"},
+        "lights": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/light"}}
+      }
+    },
+    "light": {
+      "type": "object", "additionalProperties": false, "required": ["position", "color", "energy", "distance"],
+      "properties": {
+        "position": {"$ref": "#/$defs/vec3"}, "color": {"$ref": "#/$defs/lightColor"},
+        "energy": {"type": "number", "minimum": 0, "maximum": 100},
+        "distance": {"type": "number", "minimum": 0}
+      }
+    },
+    "quality": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "max_black_fraction": {"$ref": "#/$defs/fraction", "default": 0.97},
+        "max_clipped_fraction": {"$ref": "#/$defs/fraction", "default": 0.35},
+        "min_edge_fraction": {"$ref": "#/$defs/fraction", "default": 0.002},
+        "max_baseline_mae": {"$ref": "#/$defs/fraction", "default": 0.04},
+        "min_motion_fraction": {"$ref": "#/$defs/fraction", "default": 0.001}
+      }
+    }
+  }
+}

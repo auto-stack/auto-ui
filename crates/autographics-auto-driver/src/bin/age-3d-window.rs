@@ -41,6 +41,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+#[path = "age_3d_window/actor_view.rs"]
+mod actor_view;
 #[path = "age_3d_window/action.rs"]
 mod action;
 #[path = "age_3d_window/audio.rs"]
@@ -356,6 +358,13 @@ enum ActiveSession {
 }
 
 impl ActiveSession {
+    fn entity_count(&self) -> usize {
+        match self {
+            Self::Lighting(scene) => scene.entity_count(),
+            Self::Procedural(_) => 0,
+        }
+    }
+
     fn surface(&self) -> SurfaceId {
         match self {
             Self::Lighting(s) => s.surface(),
@@ -508,7 +517,9 @@ struct HudState {
     ship_x: f32,
     steer_dir: i8,
     backend: &'static str,
+    actor_labels: Option<(&'static str, &'static str)>,
     interaction_controls: Option<&'static str>,
+    entity_count: usize,
 }
 
 impl HudState {
@@ -538,7 +549,9 @@ impl HudState {
             ship_x: 0.0,
             steer_dir: 0,
             backend,
+            actor_labels: None,
             interaction_controls: None,
+            entity_count: 0,
         };
         if game_mode {
             s.toast = Some(("ASTEROID TUNNEL RUNNER - HOLD [LEFT]/[RIGHT] TO STEER".to_owned(), 2.4));
@@ -841,6 +854,9 @@ impl SurfaceUi for HudState {
     type Message = String;
 
     fn view(&self) -> SurfaceElement<'_, String> {
+        if let Some(labels) = self.actor_labels {
+            return actor_view::overlay(labels);
+        }
         if let GameHudKind::Garage(garage) = &self.kind {
             return garage.view_garage(self.fps_smooth, self.toast.as_ref());
         }
@@ -949,7 +965,11 @@ impl SurfaceUi for HudState {
             container(
                 row![
                     text("AGE 3D LIVE WINDOW").size(15).color(cyan),
-                    text(format!("{:.0} FPS ({})", self.fps_smooth, self.backend))
+                    text(if self.entity_count > 0 {
+                        format!("{} entities ({})", self.entity_count, self.backend)
+                    } else {
+                        format!("{:.0} FPS ({})", self.fps_smooth, self.backend)
+                    })
                         .size(14)
                         .color(slate),
                 ]
@@ -1031,6 +1051,8 @@ impl SurfaceUi for HudState {
             controls
         } else if self.game_mode {
             "[HOLD LEFT / A] Steer Left   |   [HOLD RIGHT / D] Steer Right   |   [SPACE / SHIFT] Shield   |   [P] Pause   |   [R] Restart   |   [ESC] Quit"
+        } else if self.entity_count > 0 {
+            "[R] Restart   |   [ESC] Quit"
         } else {
             "[LEFT / A] Left   |   [RIGHT / D] Right   |   [SPACE] Shield   |   [H] Hit   |   [R] Restart   |   [ESC] Quit"
         };
@@ -1071,6 +1093,7 @@ impl SurfaceUi for HudState {
 }
 
 struct WindowHost {
+    viewer: Option<actor_view::Viewer>,
     base_title: String,
     title: String,
     initial_logical: [u32; 2],
@@ -1685,7 +1708,12 @@ impl WindowHost {
         let is_garage = self.hud.is_garage();
         let fps_locked = self.hud.fps().is_some_and(|f| f.victory || f.defeated);
         let mut fps_moving = false;
-        let result = if scene.has_physics() {
+        let result = if let Some(viewer) = &mut self.viewer {
+            let result = viewer.update(dt, pointer.input, &pointer.held, scene);
+            self.hud.actor_labels = Some(viewer.label());
+            pointer.cursor_moved = false;
+            result.and_then(|_| scene.step_camera(&mut self.runtime, dt, CameraControlInput::default()))
+        } else if scene.has_physics() {
             let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
             let scalar = |pressed| f32::from(u8::from(pressed));
             let forward = if is_fps {
@@ -2084,7 +2112,7 @@ impl WindowHost {
             return;
         }
         if code == KeyCode::KeyR || (self.hud.game_mode && code == KeyCode::Enter && self.hud.status == PlayStatus::GameOver) {
-            if self.session.send(&mut self.runtime, "Restart").is_ok() {
+            if self.session.send(&mut self.runtime, "Restart").is_ok() || self.session.entity_count() > 0 {
                 let _ = self.session.reset_elapsed(&mut self.runtime);
                 self.release_steering();
                 self.physics_accum = 0.0;
@@ -2655,7 +2683,7 @@ impl ApplicationHandler for WindowHost {
                         }
                     }
                 }
-                if !did_fps_fire {
+                if !did_fps_fire && self.viewer.is_none() {
                     self.pick_pointer(if pressed { PointerPhase3d::Down } else { PointerPhase3d::Up });
                 }
             }
@@ -3823,6 +3851,21 @@ impl ApplicationHandler for WindowHost {
                         }
                     }
                     if let Some(pointer) = &mut self.interaction {
+                        if let Some(viewer) = &mut self.viewer {
+                            if event.state == ElementState::Pressed {
+                                if code == KeyCode::Escape {
+                                    event_loop.exit();
+                                    return;
+                                }
+                                pointer.held.insert(code);
+                                if !event.repeat {
+                                    viewer.press(code);
+                                }
+                            } else {
+                                pointer.held.remove(&code);
+                            }
+                            return;
+                        }
                         if code == KeyCode::Escape && pointer.input.pointer_locked {
                             self.release_pointer();
                             if self.hud.is_fps() {
@@ -4047,7 +4090,11 @@ fn load_modules(project: &Path) -> Result<Vec<(String, String)>, String> {
     for entry in entries {
         let entry = entry.map_err(|error| format!("{}: {error}", project.display()))?;
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("at") {
+        // Asset data is loaded by World, never compiled as an Auto script module.
+        if path.is_file()
+            && path.extension().and_then(|ext| ext.to_str()) == Some("at")
+            && !path.file_name().and_then(|name| name.to_str()).is_some_and(agp::asset3d::atom::is_recipe)
+        {
             paths.push(path);
         }
     }
@@ -4823,7 +4870,65 @@ fn mount_session(
     mount_session_with_overrides(cfg, &cfg.project, overrides, runtime)
 }
 
+/// Stage-local manifests shadow shared manifests regardless of file format.
+/// A format change in one directory must never silently select stale data.
+fn entity_manifest(project: &Path, manifest_root: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let shared = manifest_root.or_else(|| {
+        if project.ends_with("src") { project.parent() } else { None }
+    });
+    for root in std::iter::once(project).chain(shared.filter(|root| *root != project)) {
+        let root = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+        let mut found = Vec::new();
+        for ext in agp::asset3d::atom::EXTENSIONS {
+            let name = format!("entities.age3d.{ext}");
+            let path = root.join(&name);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => found.push(name),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        }
+        let name = match found.as_slice() {
+            [] => continue,
+            [single] => single,
+            _ => return Err(format!(
+                "{}: conflicting entity manifests ({}). Keep only one in this directory.",
+                root.display(), found.join(", "),
+            )),
+        };
+        let path = root.join(name);
+        let resolved = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        let parent = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+        if !resolved.is_file() || !resolved.starts_with(parent) {
+            return Err(format!("expected a project-local entity manifest: {}", path.display()));
+        }
+        return Ok(Some(path));
+    }
+    Ok(None)
+}
+
 fn mount_session_with_overrides(
+    cfg: &LaunchConfig,
+    project: &Path,
+    overrides: std::collections::BTreeMap<String, String>,
+    runtime: &mut SurfaceRuntime,
+) -> Result<(ActiveSession, TempDirGuard), String> {
+    let sidecar = entity_manifest(project, cfg.manifest_root.as_deref())?;
+    let (mut session, guard) = mount_base_session(cfg, project, overrides, runtime)?;
+    if let Some(sidecar) = sidecar {
+        let attached = match &mut session {
+            ActiveSession::Lighting(scene) => scene.attach_entity_world(runtime, &sidecar),
+            ActiveSession::Procedural(_) => Err("entity assets require a lighting-enabled profile".into()),
+        };
+        if let Err(error) = attached {
+            session.close(runtime)?;
+            return Err(format!("{}: {error}", sidecar.display()));
+        }
+    }
+    Ok((session, guard))
+}
+
+fn mount_base_session(
     cfg: &LaunchConfig,
     project: &Path,
     overrides: std::collections::BTreeMap<String, String>,
@@ -5704,6 +5809,7 @@ fn run_smoke(
 
     let (w, h) = (cfg.width, cfg.height);
     let mut hud = HudState::new(build_hud_kind(cfg, &RecordsStore::default()), session.backend());
+    hud.entity_count = session.entity_count();
     if cfg.smoke_garage && !hud.is_garage() {
         return Err("--smoke-garage requires garage mode".into());
     }
@@ -5724,6 +5830,7 @@ fn run_smoke(
 
     let supports_smooth_steer =
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
+    let mut smoke_viewer = actor_view::Viewer::open(&cfg.project)?;
     let mut smoke_audio: Option<SceneAudio> = None;
     let dt = 1.0f32 / 60.0;
     let loop_start = Instant::now();
@@ -5738,7 +5845,13 @@ fn run_smoke(
         || (cfg.smoke_museum_autopilot && hud.is_museum());
     for f in 0..frames {
         executed_frames = f + 1;
-        if cfg.smoke_museum_autopilot && hud.is_museum() {
+        if let Some(viewer) = &mut smoke_viewer {
+            if let ActiveSession::Lighting(scene) = &mut session {
+                viewer.smoke_step(f, dt, scene)?;
+                hud.actor_labels = Some(viewer.label());
+                scene.step_camera(&mut runtime, dt, CameraControlInput::default())?;
+            }
+        } else if cfg.smoke_museum_autopilot && hud.is_museum() {
             if let ActiveSession::Lighting(scene) = &mut session {
                 let cam = scene.camera().clone();
                 let mut pending_toast = None;
@@ -6216,6 +6329,9 @@ fn run_smoke(
         "hud_active": true,
         "sha256": sha256,
     });
+    if hud.entity_count > 0 {
+        report["asset_entities"] = hud.entity_count.into();
+    }
     if let Some(garage) = hud.garage() {
         report["flow_state"] = garage.flow.as_str().into();
         if let Some(car) = garage.selected_car() {
@@ -6365,6 +6481,7 @@ fn run() -> Result<(), String> {
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let records = RecordsStore::load(cfg.manifest_root.as_deref().unwrap_or(&cfg.project));
     let mut hud = HudState::new(build_hud_kind(&cfg, &records), session.backend());
+    hud.entity_count = session.entity_count();
     apply_rally_handling(&mut session, &hud);
     apply_fps_aaa_visuals(&mut session, &hud);
     apply_garage_visuals(&mut session, &hud);
@@ -6399,6 +6516,7 @@ fn run() -> Result<(), String> {
     let mut cfg = cfg;
     cfg.audio = None;
     let mut host = WindowHost {
+        viewer: actor_view::Viewer::open(&cfg.project)?,
         base_title,
         title,
         initial_logical,
@@ -6443,6 +6561,83 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
+
+    #[test]
+    fn entity_manifest_search_is_directory_first_and_rejects_conflicting_formats() {
+        let root = temp_module_dir("entity_formats");
+        fs::create_dir(&root).unwrap();
+        let _guard = TempDirGuard(Some(PrebuiltSource::TempPrepare(root.clone())));
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        assert_eq!(entity_manifest(&src, Some(&root)).unwrap(), None);
+
+        let shared = root.join("entities.age3d.json5");
+        fs::write(&shared, "{}").unwrap();
+        assert_eq!(entity_manifest(&src, None).unwrap(), Some(shared.clone()));
+        assert_eq!(entity_manifest(&src, Some(&root)).unwrap(), Some(shared));
+
+        let local = src.join("entities.age3d.json");
+        fs::write(&local, "{}").unwrap();
+        fs::write(root.join("entities.age3d.atom"), "{}").unwrap();
+        assert_eq!(entity_manifest(&src, Some(&root)).unwrap(), Some(local));
+        let conflict = entity_manifest(&root, None).unwrap_err();
+        assert!(conflict.contains("entities.age3d.json5") && conflict.contains("entities.age3d.atom"));
+
+        let atom = src.join("entities.age3d.atom");
+        fs::write(&atom, "{}").unwrap();
+        let conflict = entity_manifest(&src, Some(&root)).unwrap_err();
+        assert!(conflict.contains("conflicting entity manifests"));
+        assert!(conflict.contains("entities.age3d.json") && conflict.contains("entities.age3d.atom"));
+        let stage = root.join("stage");
+        fs::create_dir(&stage).unwrap();
+        let stage_atom = stage.join("entities.age3d.atom");
+        fs::write(&stage_atom, "{}").unwrap();
+        assert_eq!(entity_manifest(&stage, Some(&root)).unwrap(), Some(stage_atom));
+
+        let local_at = stage.join("entities.age3d.at");
+        fs::write(&local_at, "world {}").unwrap();
+        let conflict = entity_manifest(&stage, None).unwrap_err();
+        assert!(conflict.contains("entities.age3d.at, entities.age3d.atom"));
+    }
+
+    #[test]
+    fn entity_manifest_data_is_not_an_auto_script_module() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/entity_atom");
+        let modules = load_modules(&project).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "main");
+        let sidecar = entity_manifest(&project, None).unwrap().unwrap();
+        assert_eq!(sidecar, project.join("entities.age3d.at"));
+        let world = agp::asset3d::world::World::load(&sidecar).unwrap();
+        assert_eq!(world.stats().entities, 2);
+        assert_eq!(world.stats().unique_assets, 1);
+    }
+
+    #[test]
+    fn entity_manifest_atom_alias_and_json5_use_the_world_loader() {
+        let root = temp_module_dir("entity_aliases");
+        fs::create_dir(&root).unwrap();
+        let _guard = TempDirGuard(Some(PrebuiltSource::TempPrepare(root.clone())));
+        let atom = include_str!("../../examples/entity_atom/entities.age3d.at");
+        let json5 = r#"{
+            // Both descriptions share the same source.
+            version: 1,
+            entities: [
+                {id: "west", asset: {source: "vane.age3d.at"}},
+                {id: "east", asset: {source: "vane.age3d.at"}},
+            ],
+        }"#;
+        for (ext, text) in [("atom", atom), ("json5", json5)] {
+            let dir = root.join(ext);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(format!("entities.age3d.{ext}")), text).unwrap();
+            fs::write(dir.join("vane.age3d.at"), include_str!("../../examples/entity_atom/vane.age3d.at")).unwrap();
+            let sidecar = entity_manifest(&dir, None).unwrap().unwrap();
+            let world = agp::asset3d::world::World::load(&sidecar).unwrap();
+            assert_eq!(world.stats().entities, 2);
+            assert_eq!(world.stats().unique_assets, 1);
+        }
+    }
 
     #[test]
     fn fps_locked_cursor_fallback_and_warp_suppression_work() {

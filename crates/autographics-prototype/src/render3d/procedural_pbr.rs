@@ -8,6 +8,16 @@ use crate::renderer::error::RendererError;
 
 use super::lighting_env::{LightingEnvError, MaterialImage, MaterialMaps};
 
+const MAX_SIZE: u32 = 4096;
+const TILE_SIZE: u32 = 1024;
+
+fn rgba_storage(bytes: usize) -> Result<Vec<u8>, LightingEnvError> {
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(bytes)
+        .map_err(|_| LightingEnvError::Budget("insufficient memory for PBR map"))?;
+    Ok(rgba)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProceduralMaterialPreset {
     SandstoneBrick = 0,
@@ -61,6 +71,7 @@ impl ProceduralMaterialPreset {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProceduralPbrSpec {
     pub preset: ProceduralMaterialPreset,
+    /// Square texture edge in pixels, a power of two from 64 through 4096.
     pub size: u32,
     pub seed: f32,
     pub bump_strength: f32,
@@ -88,9 +99,9 @@ impl ProceduralPbrSpec {
         wear: f32,
         tint: [f32; 3],
     ) -> Result<Self, LightingEnvError> {
-        if !(64..=1024).contains(&size) || !size.is_power_of_two() {
+        if !(64..=MAX_SIZE).contains(&size) || !size.is_power_of_two() {
             return Err(LightingEnvError::Invalid(
-                "procedural PBR size must be a power of two in 64..=1024",
+                "procedural PBR size must be a power of two in 64..=4096",
             ));
         }
         if ![seed, bump_strength, wear]
@@ -127,7 +138,6 @@ pub struct ProceduralPbrBaker {
     surface_pipeline: wgpu::RenderPipeline,
     normal_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
     uniform_buf: wgpu::Buffer,
     dummy_height_view: wgpu::TextureView,
 }
@@ -144,14 +154,6 @@ impl ProceduralPbrBaker {
             size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("agp3d procedural_pbr repeat"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
         });
         let dummy_height_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("agp3d procedural_pbr dummy height"),
@@ -191,12 +193,6 @@ impl ProceduralPbrBaker {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -278,68 +274,131 @@ impl ProceduralPbrBaker {
             surface_pipeline,
             normal_pipeline,
             layout,
-            sampler,
             uniform_buf,
             dummy_height_view,
         })
     }
 
-    /// Bake seamless Albedo (`srgb: true`), Normal, packed ORM (`roughness` in `.g`,
-    /// `metallic` in `.b`), and standalone linear AO (`r = g = b = ao`) `MaterialImage`s.
+    /// Also expand the packed red channel into a standalone linear grayscale AO image.
     pub fn bake_with_ao(
         &self,
         gpu: &GpuDevice,
         spec: &ProceduralPbrSpec,
     ) -> Result<(MaterialMaps, MaterialImage), LightingEnvError> {
-        let device = gpu.device();
-        let queue = gpu.queue();
-        let size = spec.size;
+        let maps = self.bake(gpu, spec)?;
+        let orm = maps
+            .roughness
+            .as_ref()
+            .expect("bake always produces packed ORM");
+        let mut ao_rgba = rgba_storage(orm.rgba.len())?;
+        for px in orm.rgba.chunks_exact(4) {
+            ao_rgba.extend_from_slice(&[px[0], px[0], px[0], 255]);
+        }
+        let ao = MaterialImage::admit(orm.width, orm.height, ao_rgba, false)?;
+        Ok((maps, ao))
+    }
 
-        let make_tex = |label: &str| {
+    /// Bake sRGB albedo, tangent-space normal and packed linear ORM (R = AO,
+    /// G = roughness, B = metallic). The GPU results are read back synchronously.
+    pub fn bake(
+        &self,
+        gpu: &GpuDevice,
+        spec: &ProceduralPbrSpec,
+    ) -> Result<MaterialMaps, LightingEnvError> {
+        // The spec has public fields, so check edits before allocating GPU resources.
+        ProceduralPbrSpec::admit(
+            spec.preset,
+            spec.size,
+            spec.seed,
+            spec.bump_strength,
+            spec.wear,
+            spec.tint,
+        )?;
+        let tile = if spec.size > 2048 {
+            TILE_SIZE
+        } else {
+            spec.size
+        };
+        self.bake_tiles(gpu, spec, tile)
+    }
+
+    fn bake_tiles(
+        &self,
+        gpu: &GpuDevice,
+        spec: &ProceduralPbrSpec,
+        tile: u32,
+    ) -> Result<MaterialMaps, LightingEnvError> {
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let size = spec.size;
+        debug_assert_eq!(size % tile, 0);
+        debug_assert_eq!((tile * 4) % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+        let halo = u32::from(tile < size);
+        let edge = tile + 2 * halo;
+        let tile_bytes = u64::from(tile).pow(2) * 4;
+        let limits = device.limits();
+        // Check the final texture too: the host must be able to upload the maps.
+        if size.max(edge) > limits.max_texture_dimension_2d {
+            return Err(LightingEnvError::Budget(
+                "PBR size exceeds device texture limit",
+            ));
+        }
+        if tile_bytes * 3 > limits.max_buffer_size {
+            return Err(LightingEnvError::Budget(
+                "PBR readback exceeds device buffer limit",
+            ));
+        }
+
+        // Three RGBA8 outputs. No full-sized intermediate per channel at 4K.
+        let bytes = (size * size * 4) as usize;
+        let mut images = [
+            rgba_storage(bytes)?,
+            rgba_storage(bytes)?,
+            rgba_storage(bytes)?,
+        ];
+        for image in &mut images {
+            image.resize(bytes, 0);
+        }
+        device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let make_tex = |label: &str, usage| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
+                    width: edge,
+                    height: edge,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
                 view_formats: &[],
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             (tex, view)
         };
-
-        let (albedo_tex, albedo_view) = make_tex("agp3d bake albedo");
-        let (orm_tex, orm_view) = make_tex("agp3d bake orm");
-        let (_height_tex, height_view) = make_tex("agp3d bake height");
-        let (normal_tex, normal_view) = make_tex("agp3d bake normal");
-
-        let words: [f32; 12] = [
-            spec.preset.id() as f32,
-            spec.seed,
-            spec.bump_strength,
-            spec.wear,
-            spec.tint[0],
-            spec.tint[1],
-            spec.tint[2],
-            1.0 / (size as f32),
-            size as f32,
-            0.0,
-            0.0,
-            0.0,
-        ];
-        let mut ubytes = [0u8; 48];
-        for (i, w) in words.iter().enumerate() {
-            ubytes[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        let (albedo_tex, albedo_view) =
+            make_tex("agp3d bake albedo", wgpu::TextureUsages::COPY_SRC);
+        let (orm_tex, orm_view) = make_tex("agp3d bake orm", wgpu::TextureUsages::COPY_SRC);
+        let (_height_tex, height_view) =
+            make_tex("agp3d bake height", wgpu::TextureUsages::TEXTURE_BINDING);
+        let (normal_tex, normal_view) =
+            make_tex("agp3d bake normal", wgpu::TextureUsages::COPY_SRC);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agp3d bake readback"),
+            size: tile_bytes * 3,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let validation = crate::renderer::pipeline::pop_error_scope_blocking(device);
+        let memory = crate::renderer::pipeline::pop_error_scope_blocking(device);
+        if memory.is_some() {
+            return Err(LightingEnvError::Budget("insufficient memory for PBR tile"));
         }
-        queue.write_buffer(&self.uniform_buf, 0, &ubytes);
+        if let Some(message) = validation {
+            return Err(LightingEnvError::Shader(message));
+        }
 
         let make_bg = |hview: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -354,36 +413,16 @@ impl ProceduralPbrBaker {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(hview),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
                 ],
             })
         };
-
-        let unpadded = size * 4;
-        let padded = (unpadded + 255) & !255;
-        let buf_size = u64::from(padded) * u64::from(size);
-        let make_staging = |label: &str| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: buf_size,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let albedo_buf = make_staging("agp3d bake read albedo");
-        let orm_buf = make_staging("agp3d bake read orm");
-        let normal_buf = make_staging("agp3d bake read normal");
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("agp3d procedural_pbr encoder"),
-        });
-
-        let surf_bg = make_bg(&self.dummy_height_view);
-        {
-            let color_attach = |view| {
+        let surface_bg = make_bg(&self.dummy_height_view);
+        let normal_bg = make_bg(&height_view);
+        let encode_tile = || {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("agp3d procedural_pbr encoder"),
+            });
+            let color = |view| {
                 Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -394,122 +433,147 @@ impl ProceduralPbrBaker {
                     },
                 })
             };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("agp3d bake surface mrt"),
-                color_attachments: &[
-                    color_attach(&albedo_view),
-                    color_attach(&orm_view),
-                    color_attach(&height_view),
-                ],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.surface_pipeline);
-            pass.set_bind_group(0, &surf_bg, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        let norm_bg = make_bg(&height_view);
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("agp3d bake normal"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &normal_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.normal_pipeline);
-            pass.set_bind_group(0, &norm_bg, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        let copy_tex = |encoder: &mut wgpu::CommandEncoder, tex: &wgpu::Texture, buf: &wgpu::Buffer| {
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    texture: tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: buf,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(padded),
-                        rows_per_image: Some(size),
-                    },
-                },
-                wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 1,
-                },
-            );
-        };
-        copy_tex(&mut encoder, &albedo_tex, &albedo_buf);
-        copy_tex(&mut encoder, &orm_tex, &orm_buf);
-        copy_tex(&mut encoder, &normal_tex, &normal_buf);
-        queue.submit([encoder.finish()]);
-
-        albedo_buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        orm_buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        normal_buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-
-        let extract_rgba = |buf: &wgpu::Buffer| {
-            let mapped = buf.slice(..).get_mapped_range();
-            let mut raw = Vec::with_capacity((unpadded * size) as usize);
-            for y in 0..size {
-                let start = (y * padded) as usize;
-                raw.extend_from_slice(&mapped[start..start + (unpadded as usize)]);
+            let surface = [color(&albedo_view), color(&orm_view), color(&height_view)];
+            let normal = [color(&normal_view)];
+            for (label, attachments, pipeline, bg) in [
+                (
+                    "agp3d bake surface mrt",
+                    &surface[..],
+                    &self.surface_pipeline,
+                    &surface_bg,
+                ),
+                (
+                    "agp3d bake normal",
+                    &normal[..],
+                    &self.normal_pipeline,
+                    &normal_bg,
+                ),
+            ] {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: attachments,
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
             }
-            drop(mapped);
-            buf.unmap();
-            raw
+            for (i, tex) in [&albedo_tex, &normal_tex, &orm_tex].into_iter().enumerate() {
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: halo,
+                            y: halo,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: tile_bytes * i as u64,
+                            bytes_per_row: Some(tile * 4),
+                            rows_per_image: Some(tile),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: tile,
+                        height: tile,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            encoder.finish()
         };
 
-        let albedo_rgba = extract_rgba(&albedo_buf);
-        let orm_rgba = extract_rgba(&orm_buf);
-        let normal_rgba = extract_rgba(&normal_buf);
-
-        let mut ao_rgba = Vec::with_capacity(orm_rgba.len());
-        for px in orm_rgba.chunks_exact(4) {
-            ao_rgba.extend_from_slice(&[px[0], px[0], px[0], 255]);
+        // 4K uses 16 tiles, one set of four 1026² render targets and one 12 MiB
+        // readback buffer. Only the interior 1024² samples of each tile survive.
+        for y in (0..size).step_by(tile as usize) {
+            for x in (0..size).step_by(tile as usize) {
+                let words = [
+                    spec.preset.id() as f32,
+                    spec.seed,
+                    spec.bump_strength,
+                    spec.wear,
+                    spec.tint[0],
+                    spec.tint[1],
+                    spec.tint[2],
+                    1.0 / size as f32,
+                    size as f32,
+                    x as f32 - halo as f32,
+                    y as f32 - halo as f32,
+                    halo as f32,
+                ];
+                let mut uniform = [0u8; 48];
+                for (dst, value) in uniform.chunks_exact_mut(4).zip(words) {
+                    dst.copy_from_slice(&value.to_le_bytes());
+                }
+                queue.write_buffer(&self.uniform_buf, 0, &uniform);
+                queue.submit([encode_tile()]);
+                let (tx, rx) = std::sync::mpsc::channel();
+                staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .map_err(|e| LightingEnvError::Shader(format!("PBR readback poll: {e}")))?;
+                rx.try_recv()
+                    .map_err(|_| LightingEnvError::Shader("PBR map callback missing".into()))?
+                    .map_err(|e| LightingEnvError::Shader(format!("PBR readback map: {e}")))?;
+                let mapped = staging.slice(..).get_mapped_range();
+                for (out, src) in images
+                    .iter_mut()
+                    .zip(mapped.chunks_exact(tile_bytes as usize))
+                {
+                    for (j, row) in src.chunks_exact(tile as usize * 4).enumerate() {
+                        let start = ((y as usize + j) * size as usize + x as usize) * 4;
+                        out[start..start + row.len()].copy_from_slice(row);
+                    }
+                }
+                drop(mapped);
+                staging.unmap();
+            }
         }
+        let [albedo_rgba, normal_rgba, orm_rgba] = images;
 
         let albedo = MaterialImage::admit(size, size, albedo_rgba, true)?;
         let normal = MaterialImage::admit(size, size, normal_rgba, false)?;
-        let roughness = MaterialImage::admit(size, size, orm_rgba.clone(), false)?;
-        let metallic = MaterialImage::admit(size, size, orm_rgba, false)?;
-        let ao = MaterialImage::admit(size, size, ao_rgba, false)?;
+        let orm = MaterialImage::admit(size, size, orm_rgba, false)?;
 
-        Ok((
-            MaterialMaps {
-                albedo: Some(albedo),
-                normal: Some(normal),
-                roughness: Some(roughness),
-                metallic: Some(metallic),
-                emissive: None,
-                ao_in_roughness_r: true,
-            },
-            ao,
-        ))
+        // Both slots share one Arc-backed CPU pixel buffer and one hash calculation.
+        Ok(MaterialMaps {
+            albedo: Some(albedo),
+            normal: Some(normal),
+            roughness: Some(orm.clone()),
+            metallic: Some(orm),
+            emissive: None,
+            ao_in_roughness_r: true,
+        })
     }
+}
 
-    pub fn bake(
-        &self,
-        gpu: &GpuDevice,
-        spec: &ProceduralPbrSpec,
-    ) -> Result<MaterialMaps, LightingEnvError> {
-        Ok(self.bake_with_ao(gpu, spec)?.0)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_bake_matches_full_image_including_wrapped_sobel_edges() {
+        let gpu = GpuDevice::new().expect("headless GPU adapter available");
+        let baker = ProceduralPbrBaker::new(gpu.device()).unwrap();
+        let mut spec = ProceduralPbrSpec::preset(ProceduralMaterialPreset::WeatheredConcrete);
+        spec.size = 256;
+        let full = baker.bake(&gpu, &spec).unwrap();
+        let tiled = baker.bake_tiles(&gpu, &spec, 64).unwrap();
+        for (a, b) in [
+            (full.albedo, tiled.albedo),
+            (full.normal, tiled.normal),
+            (full.roughness, tiled.roughness),
+        ] {
+            assert_eq!(a.unwrap().sha256, b.unwrap().sha256);
+        }
     }
 }

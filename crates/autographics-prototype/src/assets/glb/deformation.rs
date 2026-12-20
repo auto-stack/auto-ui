@@ -9,8 +9,8 @@ use gltf::accessor::{DataType, Dimensions};
 use super::AssetError;
 
 pub const MAX_SKIN_JOINTS: usize = 128;
-pub const MAX_MORPH_TARGETS: usize = 8;
-const MAX_DEFORM_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_MORPH_TARGETS: usize = 28;
+const MAX_DEFORM_BYTES: usize = 96 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skin {
@@ -146,7 +146,7 @@ impl DeformAsset {
                 if targets > MAX_MORPH_TARGETS || target_count.is_some_and(|count| count != targets)
                 {
                     return Err(invalid(
-                        "mesh primitives must share a Morph Target count at most 8",
+                        "mesh primitives must share a Morph Target count at most 28",
                     ));
                 }
                 target_count = Some(targets);
@@ -384,7 +384,7 @@ fn charge(retained: &mut usize, count: usize, element_bytes: usize) -> Result<()
         .checked_mul(element_bytes)
         .and_then(|bytes| retained.checked_add(bytes))
         .filter(|bytes| *bytes <= MAX_DEFORM_BYTES)
-        .ok_or_else(|| invalid("deformation payload exceeds the 64 MiB budget"))?;
+        .ok_or_else(|| invalid("deformation payload exceeds the 96 MiB budget"))?;
     Ok(())
 }
 

@@ -1,0 +1,55 @@
+{
+  "version":1, "seed":334, "width":1600, "height":900,
+  "meshes":{
+    "model": {"kind":"figure","plan":"humanoid"},
+    "slab": {"kind":"box"},
+    "base": {"kind":"cylinder","segments":64},
+    "rim": {"kind":"tube","inner":0.496,"segments":64}
+  },
+  "materials":{
+    "finish": {"preset":"kevlar_fabric","size":4096,"tint":[4,3.5,2.9],"color":[1.96,1.96,1.96],"roughness":0.63,"uv":[5,5],"normal_scale":0.37,"bump":0.89},
+    "studio": {"color":[0.013,0.027,0.041],"metallic":0.28,"roughness":0.61},
+    "guide": {"color":[0.03,0.53,0.5],"emission":[0.04,1.6,1.84],"roughness":0.24},
+    "wall": {"color":[0.016,0.041,0.068],"roughness":0.84,"metallic":0.17},
+    "edge": {"color":[0.065,0.108,0.132],"roughness":0.41,"metallic":0.68},
+    "sunset": {"preset":"kevlar_fabric","size":4096,"tint":[4,3.5,2.9],"color":[2.1,1.34,1.04],"roughness":0.63,"uv":[5,5],"normal_scale":0.37,"bump":0.89},
+    "sea": {"preset":"kevlar_fabric","size":4096,"tint":[4,3.5,2.9],"color":[0.99,1.95,2.39],"roughness":0.63,"uv":[5,5],"normal_scale":0.37,"bump":0.89}
+  },
+  "rigs":{
+    "actor": {"template":"humanoid","fit":"model"}
+  },
+  "modules":{
+    "player": {"rig":"actor","clip":"walk","parts":[{"mesh":"model","material":"finish","skin":"auto"}]},
+    "mark": {"parts":[{"mesh":"slab","material":"edge","position":[0,0.002,1.015],"scale":[0.011,0.003,0.047]}]},
+    "sunset": {"rig":"actor","clip":"walk","parts":[{"mesh":"model","material":"sunset","skin":"auto"}]},
+    "sea": {"rig":"actor","clip":"walk","parts":[{"mesh":"model","material":"sea","skin":"auto"}]}
+  },
+  "root":[
+    {"module":"player","position":[0.09,0,0.41],"phase":0.07},
+    {"module":"sunset","position":[-0.91,0,-0.28],"rotation":[0,-18,0],"phase":0.42},
+    {"module":"sea","position":[0.77,0,-0.51],"rotation":[0,25,0],"phase":0.86},
+    {"mesh":"slab","material":"studio","position":[0,-0.196,0],"scale":[22,0.2,22]},
+    {"mesh":"slab","material":"wall","position":[-0.9171,3,-2.7512],"scale":[30,11,0.14],"rotation":[0,18.435,0]},
+    {"mesh":"slab","material":"edge","position":[-0.8839,0.072,-2.6516],"scale":[30,0.33,0.09],"rotation":[0,18.435,0]},
+    {"mesh":"slab","material":"guide","position":[-0.8665,0.21,-2.5994],"scale":[30,0.012,0.021],"rotation":[0,18.435,0]},
+    {"mesh":"base","material":"edge","position":[0,-0.05,0],"scale":[3.374,0.1,3.374]},
+    {"mesh":"rim","material":"guide","position":[0,0.001,0],"scale":[3.241,0.002,3.241]},
+    {"mesh":"rim","material":"edge","position":[0,0.001,0],"scale":[3.093,0.002,3.093]},
+    {"module":"mark","repeat":{"count":48,"turn":7.5},"scale":[1.48,1,1.48]}
+  ],
+  "environment":{
+    "sun": [-0.42,0.86,0.66],
+    "sun_energy": 2.45,
+    "sun_color": [1,0.93,0.8],
+    "exposure": 1.14,
+    "density": 0,
+    "shadow_center": [0,0.91,0],
+    "shadow_radius": 5.6,
+    "lights": [{"position":[1.22,2.1,-2.09],"color":[0.12,0.64,1],"energy":18,"distance":4.4},{"position":[-0.9234,1.65,1.3092],"color":[1,0.65,0.31],"energy":4.2,"distance":4},{"position":[-1.5495,0.51,-1.9606],"color":[0.08,0.75,1],"energy":1.95,"distance":2.84}]
+  },
+  "shots":[
+    {"name":"crew","eye":[1.02,1.18,3.64],"target":[0,0.91,0.05],"fov":35},
+    {"name":"stride","eye":[1.02,1.18,3.64],"target":[0,0.91,0.05],"fov":35,"time":0.27,"motion":true},
+    {"name":"weave","eye":[0.46,1.49,1.58],"target":[0.1,1.43,0.46],"fov":41,"time":0.33}
+  ]
+}

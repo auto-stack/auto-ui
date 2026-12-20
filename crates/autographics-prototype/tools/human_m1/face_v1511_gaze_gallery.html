@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE 15.11 · 同靶位眼神对照</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172f32;--muted:#526568;--green:#036956;--blue:#24599d;--line:#d6dfda}
+body{margin:0;background:#f7f7f2;color:var(--ink);font:15px/1.54 "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1570px;margin:auto;padding:24px clamp(12px,2.4vw,38px)}
+header,.bar,.row,figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header,.bar,figcaption{justify-content:space-between}
+header small{letter-spacing:.18em;font-weight:700;color:var(--green)}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(24px,2.4vw,35px);letter-spacing:-.03em}
+h2{font-size:17px}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline}
+button,select{font:inherit;background:white;cursor:pointer;border:1px solid #cbd6d2;border-radius:7px;padding:6px 11px;color:var(--ink)}
+button:hover,select:hover{background:#ebf3f0}
+button[aria-pressed="true"]{color:white;background:var(--ink);border-color:var(--ink)}
+nav{margin:14px 0 11px}
+#angle{font-weight:700;font-size:17px}
+.board,.actors,.lower{display:grid;gap:12px}
+.board{grid-template-columns:1fr 2.09fr}
+.actors{grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}
+.lower{grid-template-columns:1fr 2.09fr;margin-top:12px}
+section,aside{background:white;border:1px solid var(--line);border-radius:10px;min-width:0;padding:14px 17px}
+aside{display:flex;flex-direction:column;justify-content:space-between;gap:9px}
+figure{border-radius:10px;overflow:hidden}
+figcaption{padding:7px 13px;color:white;font-weight:600;background:var(--ink);font-size:14px}
+figcaption span{font-weight:400}
+figure a{position:relative;display:block;aspect-ratio:2.75;overflow:hidden;background:#182626;color:white}
+body.full figure a{aspect-ratio:1}
+img{display:block;position:absolute}
+.prior figcaption{background:var(--blue)}
+.joint figcaption{background:var(--green)}
+p,small,footer{font-size:13px;color:var(--muted)}
+#sample{margin-bottom:11px}
+#matrix{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:8px 0}
+#matrix button{font-size:12px;padding:6px 1px;border:1px solid #dde4df;background:#f4f6f4}
+#matrix button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green);font-weight:bold}
+#matrix button:hover{background:#e1efea;color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0}
+th,td{text-align:right;padding:5px 3px;border-bottom:1px solid #e3eae5}
+th{color:var(--muted);font-weight:500}
+th:first-child,td:first-child{text-align:left}
+tr.prior td:first-child{color:var(--blue);font-weight:700}
+tr.joint td:first-child{color:var(--green);font-weight:700}
+footer{padding-top:9px;border-top:1px solid var(--line);margin-top:15px}
+#reference p{margin-top:7px}
+#disclaimer{color:#8d421b}
+details{color:var(--muted);font-size:13px}
+summary{cursor:pointer}
+@media(max-width:1140px){.board,.lower{grid-template-columns:1fr}.actors{gap:8px}
+#reference{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start}figcaption{gap:4px}section,aside{padding:11px}}
+@media(max-width:620px){main{padding:12px}#reference,.actors{grid-template-columns:1fr}header small{letter-spacing:.03em}figcaption{padding:5px 8px;font-size:13px}.row{gap:5px}button,select{font-size:13px;padding:5px 8px}table{font-size:12px}th,td{padding:5px 1px}#results{overflow:auto}#matrix{gap:3px}}
+</style>
+<main>
+<header><div><small>AGE　/　15.11　/　EYE DIRECTION</small><h1>同靶位眼神对照</h1></div>
+<div class="row"><a href="../index.html">角色复评 ↗</a>　<a href="index.html">真人标定 ↗</a>　<a href="../aim/report.json">逐靶记录 ↗</a></div></header>
+<nav class="bar"><div class="row"><button id="prev" aria-label="上一靶位">←</button><button id="next" aria-label="下一靶位">→</button>
+<button id="center">正视</button><button id="play">逐靶切换</button><output id="angle"></output></div>
+<div class="row"><select id="who" aria-label="更换实拍参考"></select><button data-crop="0">眼部</button><button data-crop="1">面部</button></div></nav>
+<div class="board">
+<div id="reference"><div id="sample"></div>
+<section><div class="bar"><h2>选择指定靶位</h2><small>向右为正 H　向上为正 V</small></div>
+<div id="matrix"></div>
+<p>每格为水平角和垂直角，单位为度。可用方向键切换 21 张静态实拍。</p>
+</section></div>
+<div class="actors" id="gallery"></div>
+</div>
+<div class="lower">
+<aside><div><h2>跨人驱动</h2><p id="disclaimer">实拍受试者与 F1、M1 身份不同。更换照片只影响左侧参考。</p></div>
+<div id="control"></div>
+<p>两个角色分别接收 11 人同靶位的平均指令。V15.10 使用旧角度规则的复现值，V15.11 使用每人一张正视照校准后的预测。中心靶是校准点。</p></aside>
+<section id="results"><div class="bar"><h2>控制、光轴与画面</h2><small>数值按 H / V 排列，误差为相对指定靶点的射线夹角</small></div>
+<div id="readback"></div>
+<p>光轴角从角色模型读回，以各自静息方向为零点。图像回推使用实机截图，受角色造型、眼睑遮挡和真人模型适用范围影响。两条测量路径分开报告。</p>
+</section></div>
+<footer><p>点击图片检查原片。所有眼部窗口按各自的眼角距离确定，角色同组使用固定窗口。逐靶切换仅供检查，画面来自各自独立的目标采样。</p>
+<p><a href="https://ceal.cs.columbia.edu/columbiagaze/">Columbia Gaze Data Set</a> · B. A. Smith, Q. Yin, S. K. Feiner, S. K. Nayar. <a href="https://doi.org/10.1145/2501988.2501994">Gaze Locking: Passive Eye Contact Detection for Human–Object Interaction</a>. ACM UIST 2013.　仅限本地非商业研究。</p></footer>
+</main>
+<script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id)
+const pair=p=>p.map(x=>x.toFixed(1)+'°').join(' / ')
+const roles=['f1','m1'],modes=['prior','joint'],labels={prior:'V15.10',joint:'V15.11'}
+let who=data.held[0],index=5,crop=0,timer=null
+function table(titles,rows){
+ return '<table><thead><tr>'+titles.map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr class="'+r[0]+'">'+r.slice(1).map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function image(label,tag,mode,path,rects){
+ const f=document.createElement('figure'),cap=document.createElement('figcaption'),img=document.createElement('img'),link=document.createElement('a'),s=document.createElement('span')
+ f.className=mode;cap.textContent=label;s.textContent=tag+' ↗';cap.append(s)
+ link.href=path;link.target='_blank';img.src=path;img.alt=label+' · '+tag
+ const [size,x,y]=rects[crop]
+ img.style.width=size+'%';img.style.left=x+'%';img.style.top=y+'%'
+ link.append(img);f.append(cap,link);return f
+}
+function draw(i){
+ index=(i+21)%21
+ const {h,v}=data.poses[index],source=data.photos[who][index]
+ $('angle').textContent='H '+h+'°　V '+v+'°'
+ for(const b of $('matrix').children)b.setAttribute('aria-pressed',+b.dataset.index===index)
+ for(const b of document.querySelectorAll('[data-crop]'))b.setAttribute('aria-pressed',+b.dataset.crop===crop)
+ document.body.classList.toggle('full',crop===1)
+ const sample=image('实拍 · '+who,'H '+h+'°　V '+v+'°','real',source.path,source.rects)
+ $('sample').replaceChildren(sample)
+ const frames=[],scores=[]
+ for(const k of roles)for(const m of modes){
+  const set=data.actors[k][m],r=set.rows[index]
+  const name=k.toUpperCase()+' · '+labels[m]
+  frames.push(image(name,'指令 '+pair(r.requested),m,r.path,set.rects))
+  scores.push([m,name,pair(r.actual),r.errors.actual.toFixed(2)+'°',pair(r.measured),r.errors.measured.toFixed(2)+'°'])
+ }
+ $('gallery').replaceChildren(...frames)
+ $('control').innerHTML=table(['指令来源','所选受试者','11 人平均'],modes.map(m=>[m,labels[m],pair(source[m]),pair(data.poses[index][m])]))
+ $('readback').innerHTML=table(['角色与版本','光轴角','光轴误差','图像回推角','回推误差'],scores)
+}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='逐靶切换'}
+function jump(i){stop();draw(i)}
+for(const person of data.held)$('who').add(new Option('实拍 '+person,person))
+data.poses.forEach((pose,i)=>{
+ const b=document.createElement('button')
+ b.textContent=pose.h+', '+pose.v;b.dataset.index=i
+ b.setAttribute('aria-label','水平 '+pose.h+' 度，垂直 '+pose.v+' 度');b.onclick=()=>jump(i)
+ $('matrix').append(b)
+})
+$('who').onchange=()=>{who=$('who').value;jump(index)}
+for(const b of document.querySelectorAll('[data-crop]'))b.onclick=()=>{crop=+b.dataset.crop;draw(index)}
+$('prev').onclick=()=>jump(index-1);$('next').onclick=()=>jump(index+1);$('center').onclick=()=>jump(10)
+$('play').onclick=()=>{if(timer!==null)return stop();$('play').textContent='暂停';timer=setInterval(()=>draw(index+1),1300)}
+document.onkeydown=e=>{
+ if(e.target.matches('select'))return
+ const dirs={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}
+ if(!(e.key in dirs))return
+ e.preventDefault();jump(index+dirs[e.key])
+}
+draw(index)
+</script>
+</html>

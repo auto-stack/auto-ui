@@ -1,0 +1,51 @@
+{
+  "version": "15.5",
+  "f1": {
+    "seed": 1227,
+    "part": 0.059,
+    "volume": 0.965,
+    "hairline_mm": 1.5,
+    "bun_mm": 26,
+    "tint": [
+      0.039,
+      0.027,
+      0.021
+    ],
+    "sweep_mm": 10,
+    "root_mm": 4.8,
+    "strand_mm": 37,
+    "wave_mm": 2.26,
+    "spread_mm": 1.94,
+    "waver_mm": 1.73,
+    "taper_mm": 14.6,
+    "arc_mm": 3.3,
+    "sheen": 0.52,
+    "crest_mm": 2.35,
+    "rim_mm": 4.15,
+    "fade": 0.61
+  },
+  "m1": {
+    "seed": 1281,
+    "part": 0.28,
+    "volume": 0.94,
+    "hairline_mm": 0.9,
+    "bun_mm": 0,
+    "tint": [
+      0.031,
+      0.022,
+      0.017
+    ],
+    "sweep_mm": 21,
+    "root_mm": 4.7,
+    "strand_mm": 20,
+    "wave_mm": 3.7,
+    "spread_mm": 2.1,
+    "waver_mm": 2.15,
+    "taper_mm": 27.6,
+    "arc_mm": 3.2,
+    "sheen": 0.6,
+    "crest_mm": 6.74,
+    "rim_mm": 5.6,
+    "fade": 0.57
+  }
+}

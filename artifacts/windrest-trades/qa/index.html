@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>风栖手记 · 百工篇</title>
+<style>
+:root{color-scheme:dark;--ink:#f3f4e6;--muted:#afc3b5;--leaf:#91d5b6;--gold:#f9cb7a;--edge:#324e48;--paper:#132c28}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 8% 0,#204038,transparent 50%),#0a1c19;color:var(--ink);font:15px/1.45 "Microsoft YaHei UI","PingFang SC",sans-serif;min-height:100vh}
+[hidden]{display:none!important}
+header,main,footer{width:min(96%,1550px);margin:auto}
+header,footer,.row,.tools,.modes,.controls,figcaption,.brand{display:flex;align-items:center;gap:12px}
+header,footer,.row{justify-content:space-between;flex-wrap:wrap}
+header{padding:20px 0;border-bottom:1px solid var(--edge)}
+.brand svg{color:#f3c983;width:48px;height:48px}
+.brand strong{letter-spacing:.18em;font:600 clamp(19px,2.25vw,26px) KaiTi,STKaiti,serif}
+.brand small,.mono{display:block;letter-spacing:.15em;color:var(--muted);font:600 10px/1.8 Consolas,monospace}
+.brand small{color:var(--gold)}
+button,select,a{color:inherit;cursor:pointer;text-decoration:none;font:inherit;border:1px solid transparent;border-radius:8px;padding:8px 14px;min-height:40px;background:none;transition:color .12s,background .12s}
+button:hover,a:hover,select:hover{background:#27453d}
+button[aria-pressed=true],button.selected{color:var(--gold);border-color:#8a764e;background:#3a3b29}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+select{border-color:var(--edge);background:#14312c}
+button:disabled{cursor:default;opacity:.5}
+#groups{display:flex;gap:6px;color:#c5dbd0}
+#groups button[aria-pressed=true]{background:#31584c;border-color:#457562;color:#edfff4}
+#topics{display:flex;gap:8px;overflow:auto;padding:16px 2px 12px;white-space:nowrap;scrollbar-width:thin}
+#topics button{flex:1;min-width:100px;border:1px solid var(--edge);background:var(--paper);font-size:16px}
+#topics button[aria-pressed=true]{border-color:var(--gold);color:#172620;background:var(--gold);font-weight:650}
+#topics span{font-size:11px;font-family:monospace;opacity:.7;margin-right:9px}
+h1{display:inline-block;font-size:clamp(24px,3vw,35px);letter-spacing:.08em;font-weight:600;margin:0 12px 0 0}
+.place{color:var(--leaf);font-size:14px}
+.tools{gap:8px;flex-wrap:wrap}
+.modes{border:1px solid var(--edge);border-radius:9px;gap:1px;overflow:hidden}
+.modes button{padding:7px 11px;min-height:36px;font-size:14px}
+#zoom{border-color:var(--edge);color:var(--leaf);min-height:38px;font-size:14px}
+#zoom[aria-pressed=true]{color:var(--gold)}
+#viewer{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:12px 0 18px}
+#viewer.single{grid-template-columns:1fr;max-width:min(100%,max(720px,101vh));margin-inline:auto}
+figure{margin:0;min-width:0;overflow:hidden;border-radius:12px;border:1px solid #3e6056;background:var(--paper)}
+figcaption{justify-content:space-between;min-height:40px;padding:0 12px;color:var(--leaf);font-size:14px}
+figcaption b{font-weight:500}
+#b figcaption{color:var(--gold)}
+figcaption a{font-size:13px;min-height:auto;color:var(--muted);padding:4px}
+.frame{aspect-ratio:16/9;overflow:hidden;background:#10221e}
+img{display:block;width:100%;height:100%;transform-origin:0 0;object-fit:contain}
+#viewer.close img{transform:translate(var(--x),var(--y)) scale(2);image-rendering:pixelated}
+.controls{background:#152f2a;border-radius:12px;padding:12px;gap:10px;border:1px solid var(--edge)}
+.controls button{padding:8px 12px;min-width:44px;font-size:16px}
+#play{background:var(--leaf);color:#0d2520;font-weight:600;min-width:88px}
+#play:hover{background:#b1e7cf}
+#scrub{min-width:0;flex:1;accent-color:var(--gold);cursor:ew-resize}
+output{font:16px Consolas,monospace;white-space:nowrap}
+footer{color:var(--muted);font-size:13px;padding:18px 0}
+#message{padding:50px 0;color:var(--gold)}
+kbd{display:inline-block;padding:0 5px;border-radius:4px;border:1px solid var(--edge);margin-inline:2px}
+@media(max-width:820px){
+ header,main,footer{width:94%}
+ header{padding:12px 0;gap:8px}
+ .brand svg{width:36px;height:36px}
+ #groups{gap:0}
+ #groups button{min-height:36px;padding:5px 12px}
+ #topics{padding:10px 2px;gap:6px}
+ #topics button{min-width:86px;font-size:14px;padding:6px 9px}
+ #viewer{gap:10px}
+ figcaption{min-height:32px;font-size:13px}
+ .controls{gap:5px;padding:9px}
+ .controls button{min-width:35px;padding:6px}
+ #play{min-width:64px}
+ .controls select{padding:5px}
+ footer span:last-child{display:none}
+}
+@media(max-width:680px){
+ #viewer{grid-template-columns:1fr}
+ #groups,#groups button{flex:1}
+ #groups{min-width:292px}
+ .row{gap:6px}
+ .modes button,#zoom{font-size:13px;padding:6px 10px}
+ .controls{position:sticky;bottom:5px;flex-wrap:wrap;z-index:1}
+ #scrub{order:-1;min-width:95%;margin:0}
+ output{margin-left:auto;font-size:14px}
+ #viewer{margin-bottom:10px}
+}
+</style>
+<header>
+ <div class="brand">
+  <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true">
+   <path d="M3 39h42M6 34h36M5 23q12-1 19-14 7 13 19 14l-4 3H9zM13 26v8m22-8v8m-14 0v-6h6v6"/>
+   <path d="M10 16l2-6 6-2-2 6zm21-7 8-3 4 3-8 3z" fill="currentColor" stroke-width="1.2"/>
+  </svg>
+  <div><small>WINDREST HAVEN</small><strong>风栖手记 · 百工篇</strong></div>
+ </div>
+ <nav id="groups" aria-label="图鉴分类"></nav>
+</header>
+<main>
+ <div id="message" role="status">正在翻开手记…</div>
+ <section id="app" hidden>
+  <nav id="topics" aria-label="本章内容"></nav>
+  <div class="row">
+   <div><h1></h1><span class="place"></span></div>
+   <div class="tools">
+    <div class="modes" role="group" aria-label="对比模式">
+     <button data-mode="both">同步对比</button>
+     <button data-mode="base">升级前</button>
+     <button data-mode="new">升级后</button>
+    </div>
+    <button id="zoom" aria-pressed="false">人物特写</button>
+   </div>
+  </div>
+  <div id="viewer">
+   <figure id="a"><figcaption><b></b><a target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img alt=""></div></figure>
+   <figure id="b"><figcaption><b></b><a target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img alt=""></div></figure>
+  </div>
+  <div class="controls" role="group" aria-label="播放控制">
+   <button id="play"></button>
+   <button id="prev" title="上一帧" aria-label="上一帧">◀</button>
+   <button id="next" title="下一帧" aria-label="下一帧">▶</button>
+   <input id="scrub" type="range" min="0" value="0" aria-label="逐帧浏览">
+   <output id="counter"></output>
+   <select id="speed" aria-label="回放速度">
+    <option value="2">2 帧/秒</option><option value="4">4 帧/秒</option>
+    <option value="8" selected>8 帧/秒</option><option value="12">12 帧/秒</option><option value="16">16 帧/秒</option>
+   </select>
+  </div>
+ </section>
+</main>
+<footer><span id="note"></span><span><kbd>空格</kbd> 播放或暂停　<kbd>←</kbd><kbd>→</kbd> 逐帧查看</span></footer>
+<script>
+"use strict";
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+const setName=new URLSearchParams(location.search).get('set')||'installed';
+const pad=n=>String(n).padStart(2,'0');
+let chapter, step=0, timer=null, mode='both', zoom=false, prefetch=[];
+const paired=()=>chapter.improved.length>0, path=file=>setName+'/'+file;
+function warn(msg){$('#message').hidden=false;$('#message').textContent=msg;}
+function button(name,value,click,number){
+ const b=document.createElement('button');
+ b.dataset.id=value;
+ if(number){const n=document.createElement('span');n.textContent=pad(number);b.appendChild(n)}
+ b.append(name);b.onclick=click;return b;
+}
+function press(selector,active){for(const b of all(selector))b.setAttribute('aria-pressed',active(b)?'true':'false')}
+function display(){
+ const single=!paired()||mode!=='both';
+ $('#a').hidden=paired()&&mode==='new';
+ $('#b').hidden=!paired()||mode==='base';
+ $('#viewer').classList.toggle('single',single);
+ $('#viewer').classList.toggle('close',paired()&&zoom);
+ $('#zoom').setAttribute('aria-pressed',String(zoom));
+ press('.modes button',b=>b.dataset.mode===mode);
+ draw();
+}
+function draw(){
+ $('#scrub').value=step;
+ $('#counter').textContent=pad(step+1)+' / '+pad(chapter.frames.length);
+ for(const [i,id] of ['#a','#b'].entries()){
+  if($(id).hidden)continue;
+  const url=path((i?chapter.improved:chapter.frames)[step]);
+  const img=$(id+' img');
+  img.alt=chapter.name+' · '+$(id+' b').textContent+' · '+(step+1);
+  img.src=url;
+  $(id+' a').href=url;
+ }
+}
+function play(run){
+ clearInterval(timer);timer=null;
+ if(run&&chapter.frames.length>1)timer=setInterval(()=>{
+   step=(step+1)%chapter.frames.length;draw();
+ },paired()?1000/Number($('#speed').value):3500);
+ $('#play').textContent=timer?'Ⅱ 暂停':'▷ 播放';
+ $('#play').setAttribute('aria-pressed',String(Boolean(timer)));
+}
+function seek(to){play(false);step=(to+chapter.frames.length)%chapter.frames.length;draw()}
+function choose(c){
+ chapter=c;step=0;
+ press('#topics button',b=>b.dataset.id===c.key);
+ $('h1').textContent=c.name;$('.place').textContent=c.place;
+ $('.tools').hidden=!paired();
+ $('.controls').hidden=c.frames.length===1;
+ $('#speed').hidden=!paired();
+ $('#scrub').max=c.frames.length-1;
+ const t=c.tools||[];
+ $('#a b').textContent=paired()?'升级前'+(t.length?' · '+t[0]:''):c.group+' · '+c.name;
+ $('#b b').textContent='升级后'+(t.length?' · '+t[1]:'');
+ $('#note').textContent='游戏实录　·　1280 × 720　·　'+(REEL.locale==='en'?'English':'简体中文')+(c.key==='fishing'?'　·　收线阶段为间隔取帧':'');
+ for(let i=0;i<2;i++){
+  const img=$(i?'#b img':'#a img');
+  const [x,y]=c.focus?.[i]||[50,41];
+  const offset=v=>Math.max(-100,Math.min(0,50-2*v))+'%';
+  img.style.setProperty('--x',offset(x));img.style.setProperty('--y',offset(y));
+ }
+ prefetch=c.frames.concat(c.improved).map(f=>{const img=new Image();img.src=path(f);return img});
+ display();play(paired()&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+function group(name){
+ press('#groups button',b=>b.dataset.id===name);
+ const subset=REEL.chapters.filter(c=>c.group===name);
+ $('#topics').replaceChildren(...subset.map((c,i)=>button(c.name,c.key,()=>choose(c),i+1)));
+ $('#topics').scrollLeft=0;
+ choose(subset[0]);
+}
+function boot(){
+ const groups=['百工','乡亲','风物','手札'];
+ $('#groups').replaceChildren(...groups.map(name=>button(name,name,()=>group(name))));
+ for(const b of all('.modes button'))b.onclick=()=>{mode=b.dataset.mode;display()};
+ $('#zoom').onclick=()=>{zoom=!zoom;display()};
+ $('#play').onclick=()=>play(!timer);
+ $('#prev').onclick=()=>seek(step-1);
+ $('#next').onclick=()=>seek(step+1);
+ $('#scrub').oninput=e=>seek(Number(e.target.value));
+ $('#speed').onchange=()=>play(true);
+ document.addEventListener('keydown',e=>{
+  if(['INPUT','SELECT'].includes(e.target.tagName)||$('.controls').hidden)return;
+  if(e.key==='ArrowLeft')seek(step-1);
+  else if(e.key==='ArrowRight')seek(step+1);
+  else if(e.code==='Space'&&e.target.tagName!=='BUTTON')play(!timer);
+  else return;
+  e.preventDefault();
+ });
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)play(false)});
+ $('#message').hidden=true;$('#app').hidden=false;group('百工');
+}
+if(/^[a-zA-Z0-9_-]+$/.test(setName)){
+ const script=document.createElement('script');
+ script.src=path('manifest.js');script.onload=boot;script.onerror=()=>warn('没有找到这套回放。请将截图文件夹和手记保存在一起。');
+ document.head.appendChild(script);
+}else warn('回放名称无效。');
+</script>
+</html>

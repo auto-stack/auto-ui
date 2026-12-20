@@ -1,0 +1,1449 @@
+{
+  "version": "15.9",
+  "source": "https://github.com/facebookresearch/multiface",
+  "license": "https://creativecommons.org/licenses/by-nc/4.0/",
+  "archive_root": "https://fb-baas-f32eacb9-8abb-11eb-b2b8-4857dd089e15.s3.amazonaws.com/MugsyDataRelease/v0.0/identities/",
+  "expression": "E009_Smile_Mouth_Open",
+  "cameras": [
+    "400029",
+    "400019"
+  ],
+  "step": 3,
+  "subjects": {
+    "002643814": {
+      "records": {
+        "003184": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003184.obj",
+            "start": 12863488,
+            "name": "003184.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1279987,
+            "sha256": "dd0e83e46e7f447c38fff181d709d2bec1d354ec1b0549aa1e7c8c88fd517cf9"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003184.png",
+              "start": 5789145088,
+              "name": "003184-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3347541,
+              "sha256": "099230e8b0c456998c095c356787f59bebbb69fdca90cedb0374eb647daefc08"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003184.png",
+              "start": 1697056768,
+              "name": "003184-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2708541,
+              "sha256": "7f31e95c6b60d9ccc62df0a77b787a098a2fd6bb881054e20f4117f4a5076310"
+            }
+          }
+        },
+        "003187": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003187.obj",
+            "start": 32143872,
+            "name": "003187.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1279971,
+            "sha256": "591a228f5e77df9dea785e3a49273c9d4183f7b43d4a157ed924fac5490af8ec"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003187.png",
+              "start": 5665312768,
+              "name": "003187-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3345438,
+              "sha256": "81925af453ec4f6caccdb31d1838f41057c36e54f80ed6ef08806d5928a84c42"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003187.png",
+              "start": 1596831744,
+              "name": "003187-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2707386,
+              "sha256": "2e38a72c20d9f8ed35a760838d7bb51427feeb994e668c0efa9b7f996cbe6851"
+            }
+          }
+        },
+        "003190": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003190.obj",
+            "start": 33513984,
+            "name": "003190.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280044,
+            "sha256": "7e2951d76751329eaf040b0f66c524d03cb0ed8203735e8f286871ee5b8c361e"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003190.png",
+              "start": 5678697984,
+              "name": "003190-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3345272,
+              "sha256": "f6660410a6c8a26aff91afaaf2e7fbe9bf94bd84c5584c3114128aa27f445276"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003190.png",
+              "start": 1607664128,
+              "name": "003190-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2708459,
+              "sha256": "18795698d36686816a9dd2c3c2985045f47430609b197629eaf1095c72bbdd69"
+            }
+          }
+        },
+        "003193": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003193.obj",
+            "start": 90112,
+            "name": "003193.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1279968,
+            "sha256": "9067be28f1500e73b0943ea5584631571b7fc6d27bfef375594022a98df82518"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003193.png",
+              "start": 5688734208,
+              "name": "003193-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3342336,
+              "sha256": "a243d4a5aa50f35659d6a87ebe94bfd5de91c84cf91950366dd43c253a7abdbb"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003193.png",
+              "start": 1615787520,
+              "name": "003193-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2705527,
+              "sha256": "66b9a21c989483de42346d34505befe333ba32672f16e1d61f00c72d5ff52da6"
+            }
+          }
+        },
+        "003196": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003196.obj",
+            "start": 58930688,
+            "name": "003196.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280137,
+            "sha256": "08b9b09b515c2df3d658b45cad93b64def59adf068531d889c4fc4acf6e3303b"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003196.png",
+              "start": 5722203136,
+              "name": "003196-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3343848,
+              "sha256": "12614c8c112d48580ebc03fd9906c20b7c2fc029940d38d2b8c78dd6640b908f"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003196.png",
+              "start": 1642872320,
+              "name": "003196-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2705664,
+              "sha256": "1dd36652de81025d3abfe323b2601c92c9923fd72cee0f0d7fb0bb0af5eb76b5"
+            }
+          }
+        },
+        "003199": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003199.obj",
+            "start": 52435968,
+            "name": "003199.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1279992,
+            "sha256": "87b0c8e71affafd32a4cc166a817bc53dcaefd474250b6f5e12a5b15d88a6322"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003199.png",
+              "start": 5785800704,
+              "name": "003199-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3343384,
+              "sha256": "24b34b98ba2ba4ab85e222592b83c5e4e930449e4d490e51cc5eab527a89342f"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003199.png",
+              "start": 1694350848,
+              "name": "003199-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2705197,
+              "sha256": "24365e398ae6e39ef33018d51f12149f5637f4461994cf185494f0c6d89d059e"
+            }
+          }
+        },
+        "003202": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003202.obj",
+            "start": 53716480,
+            "name": "003202.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280027,
+            "sha256": "15c03eb60e5f5925eb914b480041c3fbbe47be04670351c92f6a8ca82c715a55"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003202.png",
+              "start": 5775763968,
+              "name": "003202-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3342382,
+              "sha256": "aa14d32f3be191e4fcbc95b977415c0def389e2bb89032c90c32379df8e72777"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003202.png",
+              "start": 1686226432,
+              "name": "003202-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2703672,
+              "sha256": "6748ecc3c8611d166f291ef8e4d19ccb56dc66935cd8663214c2faff803a96fb"
+            }
+          }
+        },
+        "003205": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003205.obj",
+            "start": 61669888,
+            "name": "003205.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280043,
+            "sha256": "623a999ce06b9c54b33c4226387a85bcaad5da7dc6b06a6197130578d63f7fb4"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003205.png",
+              "start": 5692077056,
+              "name": "003205-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3343809,
+              "sha256": "f836408df806dbaaa537ecced90d1928728aa8390eafe53b187bc13128fa1624"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003205.png",
+              "start": 1618493952,
+              "name": "003205-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2705543,
+              "sha256": "6ebb4a23080804ae6f3318ec96156e78b6993998d2114c644fe479cec9f8e09e"
+            }
+          }
+        },
+        "003208": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003208.obj",
+            "start": 48326144,
+            "name": "003208.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280019,
+            "sha256": "7d997ad6371761edcbf93db38febfe66fc1482241fffc59bbdfaabdb99c06681"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003208.png",
+              "start": 5728896000,
+              "name": "003208-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3346148,
+              "sha256": "dd6dde1a8f12db103fda2db1ea65080648a2241b71a4e389b9255fd51bca56d2"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003208.png",
+              "start": 1648288768,
+              "name": "003208-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2709205,
+              "sha256": "4d81ef0050838cfcdc6565e4d8638f154741c07d924da3aecefc84249ac39889"
+            }
+          }
+        },
+        "003211": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003211.obj",
+            "start": 23563776,
+            "name": "003211.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280081,
+            "sha256": "4ca78415ea37606259ba2069f96c6b3fff2403dbd35a3b5ff2d6495cc9390e5d"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003211.png",
+              "start": 5772417024,
+              "name": "003211-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3346399,
+              "sha256": "cedab945ba3c5e13b132dfdd468fffdf0bbb5358d48ddf65c9c077207b237a5d"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003211.png",
+              "start": 1683514880,
+              "name": "003211-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2710624,
+              "sha256": "2b2aff6bfb007801f259f7b82d61860d2604d5691df361ce8790eea718a285dc"
+            }
+          }
+        },
+        "003214": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003214.obj",
+            "start": 47044096,
+            "name": "003214.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280018,
+            "sha256": "191c06b55ebf0bcce0ef731a500dddb350c229ed83d07c414589a1b1efb9ae02"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003214.png",
+              "start": 5651925504,
+              "name": "003214-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3347072,
+              "sha256": "b1ee70f9f2331a5f08ec446506ca09eb24a394f1c2e9e376cb8e659ac892ea15"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003214.png",
+              "start": 1585995776,
+              "name": "003214-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2710933,
+              "sha256": "ac588745e93712d45fe595433163ab70290a8742c48f7dc5211c2fd055289020"
+            }
+          }
+        },
+        "003217": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003217.obj",
+            "start": 7117824,
+            "name": "003217.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280043,
+            "sha256": "accb04609749a0f6b6139b911b3f66dd24e828d10a7ba2e7cfb5c68691ae3d20"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003217.png",
+              "start": 5779107328,
+              "name": "003217-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3347932,
+              "sha256": "b7cebfd09dc9908017fc1702f494aa7007b862856ce3a9b040171f3812790d49"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003217.png",
+              "start": 1688930816,
+              "name": "003217-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2711685,
+              "sha256": "df70dc83141e4c41f25951055ec048707e0a57913eebcca5fe77395670a6e7c5"
+            }
+          }
+        },
+        "003220": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003220.obj",
+            "start": 40192512,
+            "name": "003220.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280027,
+            "sha256": "d126443a7812211693a4cc52273c4ad17ec7a18d986d93a69634bbc36bda23ac"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003220.png",
+              "start": 5745633792,
+              "name": "003220-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3349523,
+              "sha256": "39c30fabec45c49880213f4d1ec6e343d73b7225d21a7d330aac646e74c554cc"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003220.png",
+              "start": 1661836800,
+              "name": "003220-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2713837,
+              "sha256": "5d37621b5fb8a0e12fb614785b3db60976204d1a43299c53ec46f25d051af41b"
+            }
+          }
+        },
+        "003223": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003223.obj",
+            "start": 26481152,
+            "name": "003223.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1280022,
+            "sha256": "2b0087e2bc606018d63fdf5c9ea313f462a77812965ee490d3955f44e5d70307"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003223.png",
+              "start": 5638532096,
+              "name": "003223-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3347273,
+              "sha256": "3fd1a84d7cd8004b23369abde3bdc02808cb75c6a5d7c46221f5177b4d5a38ac"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003223.png",
+              "start": 1575157760,
+              "name": "003223-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2711757,
+              "sha256": "1338b9a340740fca5d25638ed28599aaa98c451db47b16fe7a849bb060669f0e"
+            }
+          }
+        },
+        "003226": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003226.obj",
+            "start": 14144000,
+            "name": "003226.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1279907,
+            "sha256": "bd7c7fd793d54082b6e3716e6cc11b483c17af4797a7a72f7656c1f8dff36f32"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003226.png",
+              "start": 5759029760,
+              "name": "003226-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3343001,
+              "sha256": "54eabe833684aeb8511dfc179e50bf8ddbea4af44e60dffc47421d8d9f0c1b0e"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003226.png",
+              "start": 1672680448,
+              "name": "003226-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2706986,
+              "sha256": "52c3a9ffa465266a55bc73891e480b89eb6d58214f24e8e5cbb5d2ea1bf2037e"
+            }
+          }
+        },
+        "003229": {
+          "surface": {
+            "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E009_Smile_Mouth_Open/003229.obj",
+            "start": 11582976,
+            "name": "003229.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1279969,
+            "sha256": "51295543953009b4ce6e0c7b37e85b4bba3df290ac7847a7ed652fb651641de2"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400029/003229.png",
+              "start": 5685390848,
+              "name": "003229-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3342448,
+              "sha256": "78078c1c48268fbb8b340cc605622a3b62697bc38c0306dd7b61ca77bb256377"
+            },
+            "400019": {
+              "member": "m--20180426--0000--002643814--GHS/images/E009_Smile_Mouth_Open/400019/003229.png",
+              "start": 1613081088,
+              "name": "003229-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2705554,
+              "sha256": "f5337273128a63c86cd179dfc13d562dcf14cad98e30d7c334d3e0cff6ddf768"
+            }
+          }
+        }
+      },
+      "list": {
+        "member": "m--20180426--0000--002643814--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 415203,
+        "sha256": "c4820f57a56cf77489176351ecaabcd97a5cbe6405dcee5477d25959fea75cac"
+      },
+      "take": "m--20180426--0000--002643814--GHS",
+      "krt": {
+        "member": "m--20180426--0000--002643814--GHS/KRT",
+        "start": 415744,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 8590,
+        "sha256": "f43d288ef8aa8779fa5bd3aced75ffdb47187642283b45c9adf1c0a53f61111c"
+      },
+      "neutral": {
+        "member": "m--20180426--0000--002643814--GHS/tracked_mesh/E001_Neutral_Eyes_Open/000114.obj",
+        "start": 512,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1279751,
+        "sha256": "2382d42cb9e4a91e8e63bcb55d29ebbf3dc907b3cfbb8f6853bb1921efb56a64"
+      },
+      "released": 46
+    },
+    "002914589": {
+      "records": {
+        "046007": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046007.obj",
+            "start": 2825216,
+            "name": "046007.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278848,
+            "sha256": "7d91629517ce4c00d8eb12044ac660a7d8bd1503fac7b1334d068542a35aaa25"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046007.png",
+              "start": 4088193536,
+              "name": "046007-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2458011,
+              "sha256": "969a5e5b3ba441bff9bc98b529f87d0d08ae2d646d4699aec5e3ab9938271bbf"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046007.png",
+              "start": 1110754304,
+              "name": "046007-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2068967,
+              "sha256": "a926c78ee89cdb0508f7eecb238dc70d9c40a3f4d7364ffaf16dff1d0e894fda"
+            }
+          }
+        },
+        "046010": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046010.obj",
+            "start": 52206080,
+            "name": "046010.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278862,
+            "sha256": "6a8045d75ee6d5206d308cce0986a827f4f792353855eca81e6c003a7f321ad9"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046010.png",
+              "start": 4085735424,
+              "name": "046010-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2457234,
+              "sha256": "b99f8f66533bf4aa09a8bc25f4e2f961fd03c9496727d426bb54c6f7babe4a8f"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046010.png",
+              "start": 1108684800,
+              "name": "046010-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2068503,
+              "sha256": "d68bf45839b31ec2f90d29f01d3180fb9d09d84843b9d307dd3317cd38993f76"
+            }
+          }
+        },
+        "046013": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046013.obj",
+            "start": 60155904,
+            "name": "046013.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278676,
+            "sha256": "e95191baa21bd8133fdd5174e158e6035e06d63ed13fdf4cd74f79eb5e24920b"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046013.png",
+              "start": 4034152960,
+              "name": "046013-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2459172,
+              "sha256": "b076a4d295a827b2a49826ecb94a31040dc792eccfe763fbebe490bef793bc34"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046013.png",
+              "start": 1065280512,
+              "name": "046013-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2068264,
+              "sha256": "353de08accea676c90440ef398976117aab9dca5ab89f328eccb2430f8e79f24"
+            }
+          }
+        },
+        "046016": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046016.obj",
+            "start": 16069120,
+            "name": "046016.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278851,
+            "sha256": "562bb2e98a3197994a9cb811abe8489fb14f8df5038043dbf2e587022cfe2303"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046016.png",
+              "start": 4068538368,
+              "name": "046016-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2458206,
+              "sha256": "9435834a558a078e03df012f7747ce2b8838d13ea7f770d74b0102e389559f95"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046016.png",
+              "start": 1094215168,
+              "name": "046016-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2070095,
+              "sha256": "3fbcf203cbfbdfa09affe570221aa48c2a7f4bd990e8431b8f2f72660956022f"
+            }
+          }
+        },
+        "046019": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046019.obj",
+            "start": 49557504,
+            "name": "046019.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278703,
+            "sha256": "cc16652a4da8c833bd3643206ea59fc65884d37bb79ff5dfe0c0e753dc6fb9a0"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046019.png",
+              "start": 4056256000,
+              "name": "046019-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2458708,
+              "sha256": "384fb2a5959a7c8df41da854b9f3401ce1d548fde0d45edbea2607a95fc58dd3"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046019.png",
+              "start": 1083883520,
+              "name": "046019-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2069045,
+              "sha256": "a152a8313b269d4140a477cdbc09b38e397b35bd8f6e1dfc097c24dd06896462"
+            }
+          }
+        },
+        "046022": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046022.obj",
+            "start": 40329216,
+            "name": "046022.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278869,
+            "sha256": "430692e84d98cf0a6d5fd214d18c350bbc3840d1d6c92c72d84d4cfc91074eab"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046022.png",
+              "start": 4070997504,
+              "name": "046022-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2457748,
+              "sha256": "0d9bc942ec7cfd83bb6b593656767d15fe99c2b4ef45b24786bc9a759ec6a487"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046022.png",
+              "start": 1096286208,
+              "name": "046022-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2068778,
+              "sha256": "f4ddbbad83b5c986dbbea397b88792ac4356f2398519a9ab855e69d6fd1f1d41"
+            }
+          }
+        },
+        "046025": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046025.obj",
+            "start": 39049728,
+            "name": "046025.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278736,
+            "sha256": "87a31eb156dbcf681c26ebb96a5fbfadc8f08732314778f466fb493c88f324aa"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046025.png",
+              "start": 4093105664,
+              "name": "046025-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2456478,
+              "sha256": "8dd6b6f8b6fcb8a8b88ca85bd22b9f5f173244fa17bf3fcef10b550b0fc7f679"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046025.png",
+              "start": 1114889728,
+              "name": "046025-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2067902,
+              "sha256": "534698b940aa3e47db9d8415f8579fa41df8f480389dfe98d7b746c3dc7b1f59"
+            }
+          }
+        },
+        "046028": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046028.obj",
+            "start": 50926592,
+            "name": "046028.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278774,
+            "sha256": "f6b0bdf0c5c4a93e1b26a9d26c652523df00af7be9a858811875b289e5bcddd8"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046028.png",
+              "start": 4007148032,
+              "name": "046028-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2456979,
+              "sha256": "72583570c89f702ef1f8bdb01670e38faab74035d07c13e04a1c42e27ad3f811"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046028.png",
+              "start": 1042559488,
+              "name": "046028-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2067417,
+              "sha256": "6647c7ed680a81131147b97ce2253c3090b352e4c9ae4035762b18b2ba7cd450"
+            }
+          }
+        },
+        "046031": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046031.obj",
+            "start": 25923584,
+            "name": "046031.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278736,
+            "sha256": "a683f9f3ed502a4f73bf7df5205437bb6cac186315d1a3715a9e44c9143a2416"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046031.png",
+              "start": 4078367232,
+              "name": "046031-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2455013,
+              "sha256": "56825674e621d14abd650f25b997c38bd1cb3d14fc860469a597939c1f771255"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046031.png",
+              "start": 1102482944,
+              "name": "046031-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2066536,
+              "sha256": "e1ec25aeea98f0fe400acbde164f1e09ab449be974f3869e13c2ae23dcb9892a"
+            }
+          }
+        },
+        "046034": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046034.obj",
+            "start": 48278016,
+            "name": "046034.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278596,
+            "sha256": "ed17257dbae9fb4ff65771543b8e919b40553c14cbe0c1b578142e3b0bf1f333"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046034.png",
+              "start": 4066082816,
+              "name": "046034-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2454940,
+              "sha256": "3f660ae80edf094a0759afbd8ed78bee39cbe24c576285ef177280966a6e7676"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046034.png",
+              "start": 1092148224,
+              "name": "046034-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2066032,
+              "sha256": "15153557116bdd92040fea48a10e6bf7d249a38abd80afdd85219b8285d85c80"
+            }
+          }
+        },
+        "046037": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046037.obj",
+            "start": 1280000,
+            "name": "046037.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278664,
+            "sha256": "1e1608c103bbe1c2e20ca74639ca46e6d4f8faf0def2cdd9ac1c94e1f2b72153"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046037.png",
+              "start": 4098018816,
+              "name": "046037-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2452876,
+              "sha256": "4020ec13f115e3c08e097ba96da53a795fcbc88b44051b6c67092ebf4b440e4f"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046037.png",
+              "start": 1119024640,
+              "name": "046037-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2065041,
+              "sha256": "680cc1f262ddcbfcbc011778aea6ec3bd180137e843b02210d6e0d880667fea7"
+            }
+          }
+        },
+        "046040": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046040.obj",
+            "start": 5652992,
+            "name": "046040.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278706,
+            "sha256": "6543a69bc105bf994b03f0c7f1ddf66b2b4cb5d0d68490685c4043ceffd73c01"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046040.png",
+              "start": 4031698944,
+              "name": "046040-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2453234,
+              "sha256": "4b8a58b5f3eb20f1b30acc8e1b654361296e13960f2c3f4ddb305610408e398a"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046040.png",
+              "start": 1063214592,
+              "name": "046040-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2064915,
+              "sha256": "f8a36f1d86833a1e331aa64d292abb6e128d51ca2f88af50f525b7a3a4fe54e5"
+            }
+          }
+        },
+        "046043": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046043.obj",
+            "start": 41608704,
+            "name": "046043.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278648,
+            "sha256": "5593257d4c660e0989750caaa458050b9812370f081ed9bbd1457dc156a6803e"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046043.png",
+              "start": 4036613120,
+              "name": "046043-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2453059,
+              "sha256": "60c3430b903e4dc1bebdf624288bb660b428509f58495f1018af9a45a7cb61cb"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046043.png",
+              "start": 1067349504,
+              "name": "046043-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2064531,
+              "sha256": "cced1940a022bd29b3db5544defdda65bf10d3539313e4fbee142d010b0c84e1"
+            }
+          }
+        },
+        "046046": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046046.obj",
+            "start": 20537856,
+            "name": "046046.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278624,
+            "sha256": "a3b75da2b4221b7a9c5bef2623d9ecfc296d0e0cd03d2ef0a2e8d28be524f05f"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046046.png",
+              "start": 4041521664,
+              "name": "046046-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2453319,
+              "sha256": "48cf48a4a2d6d49f6d0ea039997ca1c9e6c464a065b7746a29c2cca13779e694"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046046.png",
+              "start": 1071479808,
+              "name": "046046-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2065066,
+              "sha256": "7677f1c6f1c1e6c6c483171b7f0268e5d5cd7b8a78f1ff5aabb1ff00edd78817"
+            }
+          }
+        },
+        "046049": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046049.obj",
+            "start": 56225792,
+            "name": "046049.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278530,
+            "sha256": "fffedee5b7a13179929b56015333698552594ad070e40b397c6a40c127e40f23"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046049.png",
+              "start": 4019421696,
+              "name": "046049-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2454420,
+              "sha256": "d85b8c6075f3edc23ee3c60b5adbed96fabf47f00d33f01eac0fcadeb9d55f55"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046049.png",
+              "start": 1052889600,
+              "name": "046049-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2066260,
+              "sha256": "652d507b245b03dacbf107c0f173a1597f5b2588e8754dd081f6a2cc41e6e4f3"
+            }
+          }
+        },
+        "046052": {
+          "surface": {
+            "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E009_Smile_Mouth_Open/046052.obj",
+            "start": 36219904,
+            "name": "046052.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1278688,
+            "sha256": "5f4c8434738bbdd5da53ca245d3b9ab9f8cb09ca96b31329a88341496afdf04e"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400029/046052.png",
+              "start": 4090652160,
+              "name": "046052-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2452649,
+              "sha256": "1b82a9a22e3102e922c0eb92cd69465e81fdc3a2d6b83d74c9e892dcd0e4458a"
+            },
+            "400019": {
+              "member": "m--20181017--0000--002914589--GHS/images/E009_Smile_Mouth_Open/400019/046052.png",
+              "start": 1112823808,
+              "name": "046052-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2065266,
+              "sha256": "bfcdb0ef09b460338d21fcfb26ea6ac725389b522ae17e1df337763ce7b079e5"
+            }
+          }
+        }
+      },
+      "list": {
+        "member": "m--20181017--0000--002914589--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 414242,
+        "sha256": "08bb601188b2a357daeff824c0d350e929f76228747e7c01ae42a30d2c006f4e"
+      },
+      "take": "m--20181017--0000--002914589--GHS",
+      "krt": {
+        "member": "m--20181017--0000--002914589--GHS/KRT",
+        "start": 415232,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 7300,
+        "sha256": "e5d82c4a2081a3fa7075d706da6a58d62efe7699b7d6010fba57f907f676c95e"
+      },
+      "neutral": {
+        "member": "m--20181017--0000--002914589--GHS/tracked_mesh/E001_Neutral_Eyes_Open/043633.obj",
+        "start": 89088,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1278249,
+        "sha256": "b5eb0859afb74a9176b4ab9b898e655685f2fbdb9318b63d4dc1f54ecd9bc9f1"
+      },
+      "released": 48
+    },
+    "6674443": {
+      "records": {
+        "003029": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003029.obj",
+            "start": 1637376,
+            "name": "003029.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370369,
+            "sha256": "35e6606461469ed887dcff9e9e985f6f153ad7ed3e8b18b8170ff52504c088cf"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003029.png",
+              "start": 5240838656,
+              "name": "003029-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3235749,
+              "sha256": "9bc096d214d5159c1520ee52418156f97935260ed257541c5c0a693848f088ba"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003029.png",
+              "start": 1437530624,
+              "name": "003029-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2435638,
+              "sha256": "b05bc00eca311d365fa9d47938ca50d36e35ffebeb933014a11013270a884821"
+            }
+          }
+        },
+        "003032": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003032.obj",
+            "start": 3098112,
+            "name": "003032.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370164,
+            "sha256": "6a6aa369707886b0a26f1270697a526f4034bb1293b37e30cef176d3dffc9d50"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003032.png",
+              "start": 5208478720,
+              "name": "003032-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3236306,
+              "sha256": "400619e05da9e1521af009555a9d30bef131fe2313c06ebfe381fdef61e4017e"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003032.png",
+              "start": 1413132288,
+              "name": "003032-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2435762,
+              "sha256": "24e3f32609fa05094cd30b788172a1726a8bc3a77556531d556fba253a6205ec"
+            }
+          }
+        },
+        "003035": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003035.obj",
+            "start": 27752448,
+            "name": "003035.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370225,
+            "sha256": "9d48998560315441e4119d73539d45167e59162a868e9005cf263ae45391d386"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003035.png",
+              "start": 5198781440,
+              "name": "003035-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3231559,
+              "sha256": "8896aa0404380bd1adca9932aeda1134562264ad401f226359b197d14329ec72"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003035.png",
+              "start": 1405826560,
+              "name": "003035-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2433271,
+              "sha256": "04d1b2386668f165674c710fd9de5e7f3c14e1ef1d923a7034149908a7583497"
+            }
+          }
+        },
+        "003038": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003038.obj",
+            "start": 19071488,
+            "name": "003038.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370283,
+            "sha256": "5976a4a103c5c09d2ce9f71602ca22e7bc85ed5171953f229345069087e5532d"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003038.png",
+              "start": 5124332032,
+              "name": "003038-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3232021,
+              "sha256": "83e889d86d0af717269847a8e23d76d260474c42dea8730d30eee4e78e9513b9"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003038.png",
+              "start": 1349697536,
+              "name": "003038-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2432771,
+              "sha256": "a751fdbafa8e857e2d561276323cc0ecf6b8aa317fae0e967bee79220c73c1c9"
+            }
+          }
+        },
+        "003041": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003041.obj",
+            "start": 42182144,
+            "name": "003041.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370406,
+            "sha256": "b0a843ca2dbdaa8d566fb483a65f8d248ab3400528710531516775a7f52f3e7d"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003041.png",
+              "start": 5244075008,
+              "name": "003041-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3232069,
+              "sha256": "049750fa6e78f6adb235b858c0589e5c2713a2fa296623bb8cb82532e717698f"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003041.png",
+              "start": 1439967232,
+              "name": "003041-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2434117,
+              "sha256": "3cd6e825c866de607d8458eb3ffe7d6bbd1187eb9c0596754c0e696068480077"
+            }
+          }
+        },
+        "003044": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003044.obj",
+            "start": 13320192,
+            "name": "003044.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370421,
+            "sha256": "5ade83142c4fc8e51705c8fcf384daa38eb48ea3a2bc2e0d2e9984bbc37a85f8"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003044.png",
+              "start": 5202013696,
+              "name": "003044-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3228256,
+              "sha256": "8e54e34e58406d6f9cb0bd33bedb99b5970b1fa9dfed70d9e55963410b1a6391"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003044.png",
+              "start": 1408260608,
+              "name": "003044-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2432205,
+              "sha256": "c32091c0ac642695908597a114fac0e323075ed5dcb6e1414d23ba7e12e71fea"
+            }
+          }
+        },
+        "003047": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003047.obj",
+            "start": 55062528,
+            "name": "003047.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370370,
+            "sha256": "34aa74cb5a910fcb94a055feb140a23b986f7853f34ed9af6fbf19f654bb091c"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003047.png",
+              "start": 5179352064,
+              "name": "003047-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3230320,
+              "sha256": "36b1b2987a6cc34cb4f52a872dc40d9d666a6495013be4ae5196866aea6cec96"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003047.png",
+              "start": 1391172096,
+              "name": "003047-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2429931,
+              "sha256": "815f2c5d6236c529d17f851f037d2d7a518348e8fa14fe6b75123fa934eaa8cf"
+            }
+          }
+        },
+        "003050": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003050.obj",
+            "start": 26381312,
+            "name": "003050.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370353,
+            "sha256": "fff17eb115bdc38c8a8ab8c02139b2bb1f52723bd1ca3b2a9a7095ce817ba65b"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003050.png",
+              "start": 5153460736,
+              "name": "003050-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3230759,
+              "sha256": "5a3cbdd996a9f997cfcd498ae15a5f99480bcce79c8aa89092198a5c1d92a7a6"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003050.png",
+              "start": 1371646976,
+              "name": "003050-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2431700,
+              "sha256": "a7568e42900a7f4a369631c0d96d285084d553e5bf7000482e0f46c472616416"
+            }
+          }
+        },
+        "003053": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003053.obj",
+            "start": 59621376,
+            "name": "003053.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370224,
+            "sha256": "4cf731f11c3cdb66da1fc76e50b53d4060b97b8e31e449c002468a8ecae91545"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003053.png",
+              "start": 5234379264,
+              "name": "003053-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3224742,
+              "sha256": "5bfc3d2f7bb784b7912dadefd2c7a54ef31324e0257ec1e77769fe043adb7b3e"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003053.png",
+              "start": 1432659968,
+              "name": "003053-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2430829,
+              "sha256": "313f693309e5b34dc3dab596fac1ec21c1a97492abf0796383dc24a633c4b3fe"
+            }
+          }
+        },
+        "003056": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003056.obj",
+            "start": 30494720,
+            "name": "003056.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370340,
+            "sha256": "f27693c882818a0b575ee15052898ad015ece617bcd4710882e74804c17e7992"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003056.png",
+              "start": 5169645056,
+              "name": "003056-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3229334,
+              "sha256": "3b517be9bca2c7e64b74ef75df955d19b089b7fc34bfa20b4678df1f600c3000"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003056.png",
+              "start": 1383857152,
+              "name": "003056-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2433163,
+              "sha256": "fa6fe3c8e932dbce30064699d63d7d35f75324983391c2947c2f1712238cb747"
+            }
+          }
+        },
+        "003059": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003059.obj",
+            "start": 31867904,
+            "name": "003059.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370232,
+            "sha256": "64f73e72cd96f2763ce74da10e302f4c5a34afaaafbe3b8ca4182869b86669a4"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003059.png",
+              "start": 5231145472,
+              "name": "003059-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3232789,
+              "sha256": "6fa257c5b2cd684936b733833fb91183a7d862c3c8b73a7a23ca0ac74b2f132d"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003059.png",
+              "start": 1430223872,
+              "name": "003059-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2435341,
+              "sha256": "4ded55ed4c75ece10b79bb0b2f770bc8a8af5c6396ff6131ecd65178e45c33c1"
+            }
+          }
+        },
+        "003062": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003062.obj",
+            "start": 45012992,
+            "name": "003062.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370017,
+            "sha256": "307b233857a4f3f48763a1ea868fe3c7d9362e26da76dd0c85859361c75cd13f"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003062.png",
+              "start": 5114620416,
+              "name": "003062-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3230786,
+              "sha256": "671931998549c3efeb871fb6d5a671968cc8821e98af7f65154c99e9f40764a0"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003062.png",
+              "start": 1342379008,
+              "name": "003062-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2435992,
+              "sha256": "3ea3e0742e8b2116c7046b29a4367780528760a48744359da4bc8f4038dc7418"
+            }
+          }
+        },
+        "003065": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003065.obj",
+            "start": 50945024,
+            "name": "003065.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370392,
+            "sha256": "3a7e4acb6078cafca139d3450ce5a8a809f1f391f641569233cae34be0c7d1a0"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003065.png",
+              "start": 5218193920,
+              "name": "003065-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3233426,
+              "sha256": "1f069613386fa67e3c0743f15a1589d5d0048a786cb42ec4eae5e8003c736ca4"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003065.png",
+              "start": 1420452864,
+              "name": "003065-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2436147,
+              "sha256": "3347c9e0baa93e4b9782eb32ce890482db4991577c34f553a638323b437ae375"
+            }
+          }
+        },
+        "003068": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003068.obj",
+            "start": 65822208,
+            "name": "003068.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370358,
+            "sha256": "58c7e16e7883f0aec74e619ecf173d1b408f09cabdbef3839ddefc2ba09ba419"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003068.png",
+              "start": 5205242880,
+              "name": "003068-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3235306,
+              "sha256": "77da1e400b2b2f646c340974bd4937ec0bb5b115071017fcc9e748b07a6f0876"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003068.png",
+              "start": 1410693632,
+              "name": "003068-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2438030,
+              "sha256": "90749dbde7320ec009a9e3de1213b822788c73f3df91a873974e7cc94bd952c7"
+            }
+          }
+        },
+        "003071": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003071.obj",
+            "start": 64003072,
+            "name": "003071.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370369,
+            "sha256": "6daaa994e79179e943289c47e04f0245e172019b17e9e61858f636961b52061e"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003071.png",
+              "start": 5237604864,
+              "name": "003071-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3233212,
+              "sha256": "00cc3395aa9d3a9dc5e82f4c848c275b5d1b798c22c7e9bf7615878cbd5a0bc5"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003071.png",
+              "start": 1435091456,
+              "name": "003071-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2438252,
+              "sha256": "9082ed46d63122b4c70e9e7838eafa09312b4a2e64de0e218001a07973150c8d"
+            }
+          }
+        },
+        "003074": {
+          "surface": {
+            "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E009_Smile_Mouth_Open/003074.obj",
+            "start": 46650368,
+            "name": "003074.obj",
+            "archive": "tracked_mesh--E009_Smile_Mouth_Open.tar",
+            "bytes": 1370390,
+            "sha256": "94f3981d8ee2c4cbb05b7fd85e744055c38943958f6c7a6373a311aa117ca676"
+          },
+          "photos": {
+            "400029": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400029/003074.png",
+              "start": 5137274880,
+              "name": "003074-400029.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 3236738,
+              "sha256": "5f286c157730367c851a3aa3282b777820af1dd246941302f76adc1bc08c68db"
+            },
+            "400019": {
+              "member": "m--20180226--0000--6674443--GHS/images/E009_Smile_Mouth_Open/400019/003074.png",
+              "start": 1359453696,
+              "name": "003074-400019.png",
+              "archive": "images--E009_Smile_Mouth_Open.tar",
+              "bytes": 2441549,
+              "sha256": "e9d15be92bdb519c8e91693d8cfb04360b79fba1a666943a4626e471df8c3f0b"
+            }
+          }
+        }
+      },
+      "list": {
+        "member": "m--20180226--0000--6674443--GHS/frame_list.txt",
+        "start": 0,
+        "name": "frame_list.txt",
+        "archive": "metadata.tar",
+        "bytes": 510181,
+        "sha256": "a1caed810c9196a61a5087a455b3948a1c82f17b939c15dc1f8d9a7dee35d3db"
+      },
+      "take": "m--20180226--0000--6674443--GHS",
+      "krt": {
+        "member": "m--20180226--0000--6674443--GHS/KRT",
+        "start": 510976,
+        "name": "KRT",
+        "archive": "metadata.tar",
+        "bytes": 8378,
+        "sha256": "3b271d09f761ea0e565ca8a127c84a5811106e1d4c4ca5c77338a2233d220304"
+      },
+      "neutral": {
+        "member": "m--20180226--0000--6674443--GHS/tracked_mesh/E001_Neutral_Eyes_Open/000283.obj",
+        "start": 512,
+        "name": "neutral.obj",
+        "archive": "tracked_mesh--E001_Neutral_Eyes_Open.tar",
+        "bytes": 1370297,
+        "sha256": "b854813611d25ad576f9ec913a91400eb23d5ee3ce0e3ef9733a6156c13b4a96"
+      },
+      "released": 46
+    }
+  },
+  "topology": "8e013a8e9419b3294d57aade6d6e80e88334966405e5f63654b3bee467218ac0"
+}

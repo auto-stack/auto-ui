@@ -1,5 +1,15 @@
 # Auto source → AutoGraphics (PLAN-833)
 
+[Static Atom assets](examples/entity_atom/README.md) can live alongside `main.at`.
+Use `entities.age3d.at` for the world and `*.age3d.at` for reusable recipes.
+See the [Atom syntax and conversion guide](../autographics-prototype/examples/asset3d/ATOM.md).
+
+For the 3D lighting host see the [Atom project](examples/entity_atom/README.md) and
+[mixed assets with main.at](examples/entity_world/README.md).
+The optional [entity manifest](../autographics-prototype/examples/asset3d/WORLD.md) maps
+named visuals to AGE recipes or glTF assets. The [AI authoring guide](../autographics-prototype/examples/asset3d/AI.md)
+covers material layering, clip control, attachment checks and packaging.
+
 Experimental Windows x64, one native window, keyboard/mouse. Real `.at` is compiled once per instance by pinned `auto-lang-core`, driven through public CPU slices, and decoded into renderer-neutral data. No Rust game driver advances Auto mode.
 
 ## Prepare and run

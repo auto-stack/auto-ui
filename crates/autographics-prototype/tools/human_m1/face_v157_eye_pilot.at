@@ -1,0 +1,80 @@
+{
+  "direct": {
+    "version": "15.7",
+    "f1": {
+      "fixation": {
+        "distance_mm": 1308.12,
+        "height_mm": -1.0788,
+        "speech": 0.24,
+        "voluntary": 1.095,
+        "lift_deg": 0
+      },
+      "optics": {
+        "iris_gain": 1.18,
+        "iris_variation": 0.21,
+        "sclera_gain": 1.53,
+        "shadow_relief": 0.27,
+        "limbus_gain": 1.03,
+        "tear_roughness": 0.155,
+        "edge_roughness": 0.19
+      }
+    },
+    "m1": {
+      "fixation": {
+        "distance_mm": 1313.72,
+        "height_mm": -4.0836,
+        "speech": 0.18,
+        "voluntary": 1.12,
+        "lift_deg": 0
+      },
+      "optics": {
+        "iris_gain": 2.14,
+        "iris_variation": 0.2,
+        "sclera_gain": 2.18,
+        "shadow_relief": 0.7,
+        "limbus_gain": 1.14,
+        "tear_roughness": 0.159,
+        "edge_roughness": 0.185
+      }
+    }
+  },
+  "final": {
+    "version": "15.7",
+    "f1": {
+      "fixation": {
+        "distance_mm": 1308.12,
+        "height_mm": -1.0788,
+        "speech": 0.24,
+        "voluntary": 1.015,
+        "lift_deg": 2.35
+      },
+      "optics": {
+        "iris_gain": 1.42,
+        "iris_variation": 0.21,
+        "sclera_gain": 1.61,
+        "shadow_relief": 0.27,
+        "limbus_gain": 1.03,
+        "tear_roughness": 0.18,
+        "edge_roughness": 0.225
+      }
+    },
+    "m1": {
+      "fixation": {
+        "distance_mm": 1313.72,
+        "height_mm": -4.0836,
+        "speech": 0.18,
+        "voluntary": 1.015,
+        "lift_deg": 2.4
+      },
+      "optics": {
+        "iris_gain": 2.38,
+        "iris_variation": 0.2,
+        "sclera_gain": 1.97,
+        "shadow_relief": 0.7,
+        "limbus_gain": 1.14,
+        "tear_roughness": 0.18,
+        "edge_roughness": 0.225
+      }
+    }
+  }
+}

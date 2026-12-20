@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE · 15.8 发丝微移</title>
+<style>
+:root{color-scheme:light;--ink:#162d31;--muted:#496364;--green:#006957;--rust:#94421c;--line:#d3dfda}
+*{box-sizing:border-box}body{background:#f4f6f2;color:var(--ink);margin:auto;width:min(96%,1548px);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{padding:3vh 8px}h1,h2,p{margin:0}h1{font-size:clamp(24px,2.4vw,37px)}h2{font-size:20px;margin:20px 0 9px}
+small{font-weight:650;color:var(--green);letter-spacing:.16em}a{color:var(--green);text-decoration:none}
+.row,header,nav,figcaption{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,figcaption{justify-content:space-between}nav{margin:12px 0}
+button{background:white;border:1px solid var(--line);font:inherit;color:inherit;cursor:pointer;padding:6px 13px;border-radius:6px}
+button:hover{background:#e1ebe5}button[aria-pressed=true]{background:var(--green);color:white}
+input{flex:1;min-width:170px;accent-color:var(--green)}output{min-width:170px;font-variant-numeric:tabular-nums}
+#frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:1480px;margin:14px 0}
+figure{margin:0;border-radius:8px;background:#3b4249;overflow:hidden}figcaption{background:#2c4048;color:white;padding:7px 13px;font-size:14px}figure:nth-child(even) figcaption{background:var(--green)}
+.photo{display:block;position:relative;overflow:hidden}img{position:absolute}
+p{font-size:14px;color:var(--muted);margin-top:12px}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;background:white;border-radius:8px}
+td,th{white-space:nowrap;padding:8px 12px;border-bottom:1px solid var(--line);text-align:right}
+th{font-size:13px;color:var(--muted)}th:first-child,td:first-child{text-align:left}.good{color:var(--green)}.bad{color:var(--rust)}
+@media(max-width:740px){main{padding:13px 5px}nav{gap:4px}button{padding:5px 8px;font-size:14px}#frames{grid-template-columns:minmax(0,1fr);gap:7px}}
+</style>
+<main>
+<header><div><small>AGE　/　15.8　/　HAIR</small><h1>发丝微移复核</h1></div>
+<div class="row"><a href="report.json" target="_blank">实测记录 ↗</a><button data-k="f1">F1　女</button><button data-k="m1">M1　男</button></div></header>
+<nav id="areas"></nav>
+<div class="row"><button id="toggle">往返播放</button><button id="prev" title="上一帧">←</button>
+<input id="phase" type="range" min="0" max="12" value="6" step="1" aria-label="相机采样相位">
+<button id="next" title="下一帧">→</button><output id="step"></output></div>
+<div id="frames"></div>
+<p>同一时刻的 V15.7 和 V15.8 完整头模。上两幅为原生采样，下两幅为 2× 超采样。画面按固定检测区域裁取并在浏览器放大，点击查看未裁切的 AGE 原图。方向键逐帧查看。</p>
+<h2>微移前后的明暗波动</h2>
+<div class="scroll"><table><thead><tr><th>区域</th><th>V15.7 波动</th><th>V15.8 波动</th><th>变化</th><th>V15.7 细节量</th><th>V15.8 细节量</th></tr></thead><tbody id="results"></tbody></table></div>
+<p>相机沿画面平面平移，每步 0.25 像素，共 13 个位置。逐帧计算原生与超采样亮度残差的变化，均方根越低越稳定。细节量是中央帧在两级高斯差分后的亮度标准差，供排查过度模糊。两版均固定表情与发型，此项只测采样稳定性，不测头发动力学。</p>
+</main>
+<script>
+const data=@@DATA@@
+const areas={edge:'发际线',part:'分缝',taper:'鬓角',ear:'耳际'}
+const $=id=>document.getElementById(id)
+let k='f1',area='edge',i=6,interval=null,dir=1
+function table(){
+ $('results').innerHTML=Object.entries(areas).map(([n,label])=>{
+  const a=data[k].baseline[n],b=data[k].styled[n],d=b.rmse-a.rmse
+  return '<tr><td>'+label+'</td><td>'+a.rmse.toFixed(3)+'</td><td>'+b.rmse.toFixed(3)+'</td><td class="'+(d>0?'bad':'good')+'">'+(d>0?'+':'')+d.toFixed(3)+'</td><td>'+a.fine_sd.toFixed(3)+'</td><td>'+b.fine_sd.toFixed(3)+'</td></tr>'
+ }).join('')
+ for(const b of document.querySelectorAll('[data-k]'))b.setAttribute('aria-pressed',b.dataset.k===k)
+ for(const b of document.querySelectorAll('[data-area]'))b.setAttribute('aria-pressed',b.dataset.area===area)
+}
+function draw(n){
+ i=Math.max(0,Math.min(12,n));$('phase').value=i
+ $('step').textContent=(i+1)+' / 13　'+((i-6)*.25).toFixed(2)+' px'
+ const angle=['edge','part'].includes(area)?'front':'side'
+ const [l,t,r,b]=data[k].styled[area].box
+ const w=r-l+48,h=b-t+48
+ const figures=[]
+ for(const sampling of ['native','aa'])for(const stage of ['baseline','styled']){
+  const figure=document.createElement('figure'),label=document.createElement('figcaption'),a=document.createElement('a'),img=document.createElement('img')
+  label.textContent=(stage==='baseline'?'V15.7':'V15.8')+'　/　'+(sampling==='native'?'原生':'2× SSAA')+'　/　'+areas[area]
+  a.className='photo';a.target='_blank';a.href=[k,stage,sampling,angle+'_'+String(i).padStart(2,'0')+'.png'].join('/')
+  a.style.aspectRatio=w+'/'+h;img.alt=label.textContent;img.src=a.href;img.style.width=102400/w+'%';img.style.left=(24-l)*100/w+'%';img.style.top=(24-t)*100/h+'%'
+  a.append(img);figure.append(label,a);figures.push(figure)
+ }
+ $('frames').replaceChildren(...figures)
+}
+function stop(){clearInterval(interval);interval=null;$('toggle').textContent='往返播放'}
+function seek(n){stop();draw(n)}
+for(const [key,name] of Object.entries(areas)){
+ const b=document.createElement('button');b.dataset.area=key;b.textContent=name
+ b.onclick=()=>{area=key;table();seek(i)};$('areas').append(b)
+}
+for(const b of document.querySelectorAll('[data-k]'))b.onclick=()=>{k=b.dataset.k;table();seek(i)}
+$('toggle').onclick=()=>{
+ if(interval!==null)return stop()
+ $('toggle').textContent='暂停'
+ interval=setInterval(()=>{if(i===0)dir=1;if(i===12)dir=-1;draw(i+dir)},280)
+}
+$('phase').oninput=()=>seek(+$('phase').value)
+$('prev').onclick=()=>seek(i-1);$('next').onclick=()=>seek(i+1)
+document.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();seek(i+(e.key==='ArrowLeft'?-1:1))}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+table();draw(i)
+</script>
+</html>

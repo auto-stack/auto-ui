@@ -4,6 +4,10 @@
 
 pub mod ai_anim;
 pub mod debug_profiler;
+pub mod environment_editor;
+mod environment_gizmos;
+mod environment_panel;
+mod environment_store;
 pub mod node_graph;
 pub mod packager;
 pub mod postprocess;
@@ -1057,12 +1061,9 @@ pub fn on_ready(ctx str) str {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn studio6_foliage_scatter_atmosphere_preview_and_audio_mixer() {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("age_studio6_p10_{stamp}"));
-        fs::create_dir_all(&dir).unwrap();
-        let (rel, _) = write_test_atlas(&dir);
+    fn write_meadow_project(dir: &std::path::Path) {
+        fs::create_dir_all(dir).unwrap();
+        let (rel, _) = write_test_atlas(dir);
         fs::write(
             dir.join("tileset.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -1103,6 +1104,199 @@ pub fn on_ready(ctx str) str {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn studio_environment_paint_erase_preview_and_safe_save() {
+        use crate::window2d::{FoliageSpecies2d, ShadowMode2d, Window2dSession};
+        use environment_editor::EnvironmentMsg::*;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_environment_{stamp}"));
+        write_meadow_project(&dir);
+        let mut session = Studio2dSession::new(&dir).unwrap();
+        let gpu = GpuDevice::new().unwrap();
+        let actions: Vec<Studio2dAction> = serde_json::from_value(serde_json::json!([
+            {"op":"open_project"},
+            {"op":"edit_environment", "time":0.5, "hour":9.0},
+            {"op":"capture_workbench","label":"before","width":1280,"height":760},
+            {"op":"workbench_drag","start_px":[580,330],"end_px":[800,330]},
+            {"op":"foliage_stroke","patch":{"species":"reed","min":[2,1],"max":[4,3],"seed":14}},
+            {"op":"capture_workbench","label":"after","width":1280,"height":760}
+        ])).unwrap();
+        let out = dir.join("out");
+        session.run_script(&gpu, &actions, &out).unwrap();
+        assert_ne!(fs::read(out.join("before.png")).unwrap(), fs::read(out.join("after.png")).unwrap());
+        let count = session.ui.environment.config.foliage.len();
+        assert!(count >= 3);
+        session.environment_msg(Undo).unwrap();
+        session.environment_msg(Undo).unwrap();
+        assert!(session.ui.environment.config.foliage.is_empty());
+        session.environment_msg(Redo).unwrap();
+        session.environment_msg(Redo).unwrap();
+        for operation in [Mode(ShadowMode2d::Blob), Follow(true), WindAngle(128.0), Erase(true)] {
+            session.apply_ui_msg(StudioUiMsg::Environment(operation)).unwrap();
+        }
+        session.paint_environment([3.0, 2.0], true);
+        session.environment_msg(Undo).unwrap();
+        assert_eq!(session.ui.environment.config.foliage.len(), count);
+        session.environment_msg(Redo).unwrap();
+        session.environment_msg(Save).unwrap();
+        let cfg = Window2dSession::load(&dir).unwrap().environment;
+        assert_eq!(cfg.foliage[count-1].species, FoliageSpecies2d::Reed);
+        assert!(cfg.foliage[count].erase);
+        assert_eq!(cfg.shadow.mode, ShadowMode2d::Blob);
+        assert!(cfg.shadow.follow_sun);
+        assert_eq!(cfg.wind.angle, 128.0);
+
+        let path = dir.join("project.json");
+        let external = fs::read_to_string(&path).unwrap() + "\n";
+        fs::write(&path, &external).unwrap();
+        session.environment_msg(Strength(0.24)).unwrap();
+        assert!(session.environment_msg(Save).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_root_environment_save_refreshes_inherited_wind_and_cancels_drag() {
+        use environment_editor::EnvironmentMsg::*;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_root_environment_{stamp}"));
+        write_meadow_project(&dir);
+        let path = dir.join("project.json");
+        let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc["zones"] = serde_json::json!({"town":{"tilemap":"map.json"}});
+        fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let mut s = Studio2dSession::new(&dir).unwrap();
+        s.open_project().unwrap();
+        s.edit_environment(None, None, None, None, None).unwrap();
+        let mut wb = Studio2dWorkbench::new();
+        wb.on_key_pressed(&mut s, "KeyW", false);
+        wb.on_key_pressed(&mut s, "KeyN", false);
+        wb.on_cursor_moved(&mut s, 400., 260.);
+        wb.on_mouse_button(&mut s, true, false, true);
+        wb.on_cursor_moved(&mut s, 700., 420.);
+        assert!(s.ui.environment.dirty);
+        wb.on_key_pressed(&mut s, "Escape", false);
+        wb.on_cursor_moved(&mut s, 735., 410.);
+        wb.on_mouse_button(&mut s, true, false, false);
+        assert_eq!(s.ui.view_mode, StudioViewMode::Environment);
+        assert!(s.ui.environment.config.wind.regions.is_empty());
+        assert!(!s.ui.environment.dirty);
+        for msg in [Strength(0.42), Zone("town".into()), Save] {
+            s.environment_msg(msg).unwrap();
+        }
+        assert_eq!(s.ui.environment.config.wind.strength, 0.42);
+        s.environment_msg(Zone("main".into())).unwrap();
+        assert_eq!(s.ui.environment.config.wind.strength, 0.42);
+        assert!(!s.ui.environment.dirty);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_wind_gestures_and_shadow_overrides_round_trip_across_maps() {
+        use crate::window2d::{ShadowMode2d, Window2dSession};
+        use environment_editor::{EnvironmentMsg::*, EnvironmentTool, ShadowSource};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_local_environment_{stamp}"));
+        write_meadow_project(&dir);
+        let path = dir.join("project.json");
+        let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let prop = serde_json::json!({"id":"tree","atlas":"main","rect":[0,0,16,16],
+            "world_pos":[4.0,2.5],"size":[1.0,2.0],"foot_y":3.5,"cast_sun_shadow":true});
+        doc["zones"] = serde_json::json!({
+            "main":{"tilemap":"map.json","props":[prop]},
+            "town":{"tilemap":"map.json","props":[prop]}
+        });
+        fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let mut s = Studio2dSession::new(&dir).unwrap();
+        s.open_project().unwrap();
+        s.edit_environment(None, None, None, Some(1.0), Some(9.0)).unwrap();
+        let mut wb = Studio2dWorkbench::new();
+        wb.on_key_pressed(&mut s, "KeyW", false);
+        wb.on_key_pressed(&mut s, "KeyN", false);
+        let mut drag = |s: &mut Studio2dSession, a: [f32; 2], b: [f32; 2]| {
+            wb.on_cursor_moved(s, a[0], a[1]);
+            wb.on_mouse_button(s, true, false, true);
+            wb.on_cursor_moved(s, (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
+            wb.on_cursor_moved(s, b[0], b[1]);
+            wb.on_mouse_button(s, true, false, false);
+        };
+        drag(&mut s, [800., 470.], [400., 190.]);
+        let first = s.ui.environment.config.wind.regions[0].clone();
+        assert!(first.max[0] > first.min[0] && first.max[1] > first.min[1]);
+        drag(&mut s, [500., 300.], [550., 330.]);
+        let moved = s.ui.environment.config.wind.regions[0].clone();
+        assert!(moved.min[0] > first.min[0] && moved.max[1] > first.max[1]);
+        drag(&mut s, [450., 220.], [380., 160.]);
+        let resized = &s.ui.environment.config.wind.regions[0];
+        assert_eq!(resized.max, moved.max);
+        assert!(resized.min[0] < moved.min[0]);
+        s.environment_msg(Undo).unwrap();
+        assert_eq!(s.ui.environment.config.wind.regions, [moved.clone()]);
+        s.environment_msg(Redo).unwrap();
+        for msg in [RegionAngle(74.), RegionAngle(175.), EndSlider, Undo] {
+            s.environment_msg(msg).unwrap();
+        }
+        assert_eq!(s.ui.environment.config.wind.regions[0].angle, first.angle);
+        for msg in [Redo, RegionStrength(0.45), Feather(0.3), DeleteRegion, Undo] {
+            s.environment_msg(msg).unwrap();
+        }
+        s.environment_msg(DrawRegion(true)).unwrap();
+        drag(&mut s, [450., 240.], [710., 420.]);
+        s.environment_msg(RaiseRegion(false)).unwrap();
+        assert_eq!(s.ui.environment.region, Some(0));
+        s.environment_msg(DeleteRegion).unwrap();
+        assert!(s.ui.environment.config.foliage.is_empty());
+        let edited = s.ui.environment.config.clone();
+        assert_eq!(edited.wind.regions.len(), 1);
+        assert_eq!(edited.wind.regions[0].angle, 175.);
+        assert_eq!(s.environment_editor.as_ref().unwrap().preview.environment, edited);
+
+        wb.on_key_pressed(&mut s, "KeyP", false);
+        wb.on_cursor_moved(&mut s, 624., 324.);
+        wb.on_mouse_button(&mut s, true, false, true);
+        wb.on_mouse_button(&mut s, true, false, false);
+        assert_eq!(s.ui.environment.tool, EnvironmentTool::Prop);
+        assert_eq!(s.ui.environment.prop, Some(0));
+        assert!(s.environment_msg(Length(2.)).is_err());
+        for msg in [Source(ShadowSource::Custom), Mode(ShadowMode2d::Projected),
+                    Follow(true), Length(1.25), Opacity(0.8), Softness(1.5)] {
+            s.environment_msg(msg).unwrap();
+        }
+        let shadow = s.ui.environment.props[0].shadow.unwrap();
+        assert_eq!(s.ui.environment.config.shadow, edited.shadow);
+        assert_eq!(s.environment_editor.as_ref().unwrap().preview.props[0].shadow, Some(shadow));
+        s.environment_msg(Zone("town".into())).unwrap();
+        assert!(s.ui.environment.prop.is_none() && s.ui.environment.region.is_none());
+        assert!(!s.ui.environment.can_undo);
+        assert!(s.ui.environment.props[0].shadow.is_none());
+        for msg in [SelectProp(0), Source(ShadowSource::Off), Zone("main".into()), Save] {
+            s.environment_msg(msg).unwrap();
+        }
+        assert!(!s.ui.environment.dirty);
+        let mut game = Window2dSession::load(&dir).unwrap();
+        assert_eq!(game.environment, edited);
+        assert_eq!(game.props[0].shadow, Some(shadow));
+        game.switch_zone("town", None).unwrap();
+        assert_eq!(ShadowSource::of(&game.props[0]), ShadowSource::Off);
+        assert!(game.zone_docs["town"].environment.is_none());
+        for msg in [SelectProp(0), Source(ShadowSource::Scene), Undo] {
+            s.environment_msg(msg).unwrap();
+        }
+        assert!(!s.ui.environment.dirty);
+        for msg in [Redo, Save] { s.environment_msg(msg).unwrap(); }
+        let game = Window2dSession::load(&dir).unwrap();
+        assert_eq!(ShadowSource::of(&game.props[0]), ShadowSource::Scene);
+        assert_eq!(game.environment, edited);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio6_foliage_scatter_atmosphere_preview_and_audio_mixer() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("age_studio6_p10_{stamp}"));
+        write_meadow_project(&dir);
 
         let gpu = GpuDevice::new().expect("GpuDevice");
         let mut sess = Studio2dSession::new(&dir).unwrap();

@@ -1,0 +1,23 @@
+{
+  "version": "15.11",
+  "ridge": 12,
+  "radius_mm": 5,
+  "max_delta_mm": 6,
+  "time_penalty": 0.45,
+  "lips": [
+    14.5,
+    35,
+    3.4,
+    14.1
+  ],
+  "orbit": [
+    14,
+    20,
+    6,
+    13
+  ],
+  "max_open_mm": {
+    "f1": 14,
+    "m1": 14
+  }
+}

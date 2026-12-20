@@ -17,6 +17,10 @@ use crate::renderer::{
 pub const DEFAULT_SPRITE_FX_CAPACITY: usize = 8192;
 const INSTANCE_STRIDE_BYTES: usize = 96; // 6 x vec4<f32>
 
+fn default_shadow_softness() -> f32 {
+    1.0
+}
+
 /// Blending equation applied per [`SpriteFxCmd`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +59,17 @@ pub enum SpriteEffect {
         frequency: f32,
         speed: f32,
     },
+    /// Project sprite opacity onto the ground, using world displacement per unit height.
+    SunShadow {
+        direction: [f32; 2],
+        foot_y: f32,
+        #[serde(default = "default_shadow_softness")]
+        softness: f32,
+    },
+    /// A short, feathered contact shadow sampled from the sprite's bottom edge.
+    ContactShadow,
+    /// A texture-independent oval, sized and tinted by the draw command.
+    BlobShadow,
 }
 
 /// Rich 2D sprite draw command with pivot rotation, blending mode, and shader FX.
@@ -152,15 +167,23 @@ struct VertexOutput {
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VertexOutput {
     let s = sprites[ii];
-    let corner = vec2<f32>(
+    var corner = vec2<f32>(
         f32((vi << 1u) & 2u),
         f32(vi & 2u),
     ) * 0.5;
     let pivot = s.xform.xy;
+    let kind = i32(s.fx_params.x + 0.5);
+    // Leave room outside the frame for the penumbra. Samples beyond the
+    // frame are transparent, including when frames touch on the atlas.
+    if kind == 5 {
+        let pad = 0.02 * s.fx_color.y * vec2<f32>(1.0 + 1.65 * abs(s.fx_color.x), 1.65);
+        corner = corner * (vec2<f32>(1.0) + 2.0 * pad) - pad;
+    } else if kind == 6 {
+        corner.x = corner.x * 1.24 - 0.12;
+    }
     var local = (corner - pivot) * s.center_size.zw;
 
     // Kind 3 = WindSway (p0=amplitude, p1=frequency, p2=phase)
-    let kind = i32(s.fx_params.x + 0.5);
     if kind == 3 {
         let sway = sin(uniforms.params.x * s.fx_params.y + s.fx_params.z)
             * s.fx_params.x * 0.0 + sin(uniforms.params.x * s.fx_params.z + s.fx_params.w) * s.fx_params.y;
@@ -177,7 +200,17 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         local.x * c - local.y * sn,
         local.x * sn + local.y * c,
     );
-    let world = vec3<f32>(s.center_size.xy + rot_local, 0.0);
+    var world = vec3<f32>(s.center_size.xy + rot_local, 0.0);
+    if kind == 5 {
+        let foot = s.fx_params.w;
+        world = vec3<f32>(vec2<f32>(world.x, foot) + (foot - world.y) * s.fx_params.yz, 0.0);
+        // A purely sideways ray would collapse the quad to a single line.
+        // Tilt its width axis slightly near the horizon to retain a footprint.
+        let dir = s.fx_params.yz;
+        let side = 1.0 - smoothstep(0.0, 0.32, abs(dir.y) / max(length(dir), 0.0001));
+        let facing = select(-1.0, 1.0, dir.y >= 0.0);
+        world.y -= rot_local.x * 0.24 * side * sign(dir.x) * facing;
+    }
 
     var out: VertexOutput;
     out.position = uniforms.camera * vec4<f32>(world, 1.0);
@@ -193,9 +226,67 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return out;
 }
 
+fn frame_alpha(rect: vec4<f32>, p: vec2<f32>) -> f32 {
+    if any(p < vec2<f32>(0.0)) || any(p >= vec2<f32>(1.0)) {
+        return 0.0;
+    }
+    // Flipped UVs start at the frame's exclusive upper bound. Always
+    // sample within the first and last texel centres, including p == 0.
+    let half_px = 0.5 / vec2<f32>(textureDimensions(sprite_texture));
+    let uv = clamp(mix(rect.xy, rect.zw, p), min(rect.xy, rect.zw) + half_px,
+                   max(rect.xy, rect.zw) - half_px);
+    return textureSampleLevel(sprite_texture, sprite_sampler, uv, 0.0).a;
+}
+
+fn sun_mask(rect: vec4<f32>, p: vec2<f32>, shear: f32, softness: f32) -> f32 {
+    // A tent filter in the projected plane. Counter the shear so an
+    // increase in softness doesn't turn the tree crown into diagonal streaks.
+    let height = clamp(1.0 - p.y, 0.0, 1.0);
+    let falloff = mix(1.0, 0.72, height);
+    if softness <= 0.0 {
+        return frame_alpha(rect, p) * falloff;
+    }
+    let radius = mix(0.0025, 0.010, height) * softness;
+    var sum = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let dy = f32(y) * radius * 1.65;
+            let offset = vec2<f32>(f32(x) * radius + dy * shear, dy);
+            let weight = f32((3 - abs(x)) * (3 - abs(y)));
+            sum += weight * frame_alpha(rect, p + offset);
+        }
+    }
+    return sum / 81.0 * falloff;
+}
+
+fn contact_mask(rect: vec4<f32>, p: vec2<f32>) -> f32 {
+    // Sample the footprint instead of assuming the trunk is as wide as the crown.
+    var sum = 0.0;
+    for (var i = -6; i <= 6; i++) {
+        let u = p.x + f32(i) * 0.02;
+        let a = frame_alpha(rect, vec2<f32>(u, 0.985));
+        let b = frame_alpha(rect, vec2<f32>(u, 0.945));
+        sum += f32(7 - abs(i)) * max(a, b);
+    }
+    let d = abs(p.y * 2.0 - 1.0);
+    return sum / 49.0 * (1.0 - smoothstep(0.0, 1.0, d));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let kind = i32(in.fx_params.x + 0.5);
+    if kind == 5 {
+        let a = sun_mask(in.uv_rect, in.local_uv, in.fx_color.x, in.fx_color.y);
+        return vec4<f32>(in.color.rgb, in.color.a * a);
+    }
+    if kind == 6 {
+        let a = contact_mask(in.uv_rect, in.local_uv);
+        return vec4<f32>(in.color.rgb, in.color.a * a);
+    }
+    if kind == 7 {
+        let d = length(in.local_uv * 2.0 - vec2<f32>(1.0));
+        return vec4<f32>(in.color.rgb, in.color.a * (1.0 - smoothstep(0.28, 1.0, d)));
+    }
     let u_min = min(in.uv_rect.x, in.uv_rect.z);
     let u_max = max(in.uv_rect.x, in.uv_rect.z);
     let v_min = min(in.uv_rect.y, in.uv_rect.w);
@@ -527,6 +618,12 @@ impl SpriteFxPipeline {
                     frequency,
                     speed,
                 } => ([4.0, amplitude, frequency, speed], [0.0; 4]),
+                SpriteEffect::SunShadow { direction: [dx, dy], foot_y, softness } => (
+                    [5.0, dx, dy, foot_y],
+                    [dx * cmd.size[1] / cmd.size[0].max(0.001), softness.clamp(0.0, 3.0), 0.0, 0.0],
+                ),
+                SpriteEffect::ContactShadow => ([6.0, 0.0, 0.0, 0.0], [0.0; 4]),
+                SpriteEffect::BlobShadow => ([7.0, 0.0, 0.0, 0.0], [0.0; 4]),
             };
             let floats = [
                 cmd.center[0],

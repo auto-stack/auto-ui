@@ -587,7 +587,7 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
             }
             ["select_bag", slot] => {
                 if let Ok(s) = slot.trim().parse::<usize>() {
-                    cmds.push(HostScriptCmd::SelectBagSlot { slot: s.min(26) });
+                    cmds.push(HostScriptCmd::SelectBagSlot { slot: s });
                 }
             }
             ["eat_item"] | ["use_item"] => {
@@ -1670,6 +1670,8 @@ fn parse_fair_category(raw: &str) -> Option<FairCategory> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct QuickSaveSnapshot {
+    #[serde(default)]
+    trades: trades::Progress,
     zone: String,
     day: u32,
     season: String,
@@ -1765,6 +1767,9 @@ impl Window2dSession {
             out.push_str(&format!("inv_{id}={qty};"));
         }
         for (k, v) in &self.script_kv {
+            if self.trades.is_some() && k.starts_with("trade.") {
+                continue;
+            }
             out.push_str(&format!("kv.{k}={v};"));
         }
         out.push_str(&format!("locale={};", self.i18n.active_locale));
@@ -2339,6 +2344,7 @@ impl Window2dSession {
                         material_params: [[0.0; 4]; 4],
                         occlusion_fade: false,
                         cast_sun_shadow: false,
+                        shadow: None,
                     });
                 }
                 HostScriptCmd::SetTile {
@@ -2369,7 +2375,11 @@ impl Window2dSession {
                     let _ = self.audio_engine.play_sfx(id, 0.85, 1.0);
                 }
                 HostScriptCmd::UiSetText { id, text } => {
-                    let expanded = self.expand_ui_template(text);
+                    let expanded = if display_strings::compact(&self.i18n) {
+                        text.clone()
+                    } else {
+                        self.expand_ui_template(text)
+                    };
                     if let Some(tree) = self.ui_tree.as_mut() {
                         let _ = tree.set_text(id, expanded);
                     }
@@ -2543,7 +2553,9 @@ impl Window2dSession {
                     self.set_dusk(*enabled);
                 }
                 HostScriptCmd::SetSeason { season } => {
-                    self.season = season.clone();
+                    if let Some(value) = world_art::parse_season(season) {
+                        self.set_season(value);
+                    }
                 }
                 HostScriptCmd::AddStamina { delta } => {
                     self.modify_stamina(*delta);
@@ -2555,7 +2567,7 @@ impl Window2dSession {
                     self.sync_vitals_ui();
                 }
                 HostScriptCmd::SelectBagSlot { slot } => {
-                    self.selected_bag_slot = (*slot).min(26);
+                    self.selected_bag_slot = (*slot).min(self.backpack.slots.len().saturating_sub(1));
                     self.sync_inventory_slots();
                 }
                 HostScriptCmd::EatItem { target } => {
@@ -2573,7 +2585,7 @@ impl Window2dSession {
                     }
                 }
                 HostScriptCmd::BagToHotbar => {
-                    let src = self.selected_bag_slot.min(26);
+                    let src = self.selected_bag_slot;
                     let dst = self.hotbar_slot.min(8);
                     if src != dst && self.backpack.slots.len() > src && self.backpack.slots.len() > dst {
                         self.backpack.swap_slots(src, dst);
@@ -2583,7 +2595,7 @@ impl Window2dSession {
                     }
                 }
                 HostScriptCmd::ShipSelected => {
-                    let idx = self.selected_bag_slot.min(26);
+                    let idx = self.selected_bag_slot;
                     if let Some(Some(st)) = self.backpack.slots.get(idx).cloned() {
                         if self.shipping_bin.add_item(&st.item_id, 1, st.quality, &self.item_registry) == 0 {
                             if let Some(Some(cur)) = self.backpack.slots.get_mut(idx) {
@@ -2594,12 +2606,15 @@ impl Window2dSession {
                                 }
                             }
                             self.sync_inventory_slots();
-                            self.spawn_floating_text(format!("已出货 1x {}", st.item_id), [1.0, 0.85, 0.35, 1.0]);
+                            let label = display_strings::value(&self.i18n, "notice.shipped", "已出货");
+                            let name = self.display_item_name(&st.item_id);
+                            self.spawn_floating_text(format!("{label} 1× {name}"), [1.0, 0.85, 0.35, 1.0]);
                         }
                     }
                 }
                 HostScriptCmd::SaveSlot { slot } => {
                     let snap = QuickSaveSnapshot {
+                        trades: self.trade_state.clone(),
                         zone: self.current_map.clone(),
                         day: self.day,
                         season: self.season.clone(),
@@ -2642,7 +2657,7 @@ impl Window2dSession {
                             npc_friendship: self.friendship_book.points_map(),
                             npc_positions: self.npcs.iter().map(|n| (n.id.clone(), n.pos)).collect(),
                         };
-                        if save_atomic(&p, &payload).is_ok() {
+                        if agp::gameplay2d::world_sim::save_atomic_extended(&p, &payload, self.trade_save_data()?).is_ok() {
                             self.disk_save_path = Some(p.to_string_lossy().into_owned());
                         }
                         let s3_name = if safe_name.is_empty() {
@@ -2669,7 +2684,9 @@ impl Window2dSession {
                             format!("{safe_name}.save.json")
                         };
                         let p = dir.join(fname);
-                        if let Ok(payload) = load_verified(&p) {
+                        if let Ok(saved) = agp::gameplay2d::world_sim::load_verified_extended(&p) {
+                            self.load_trade_data(&saved.extensions)?;
+                            let payload = saved.payload;
                             let _ = self.switch_zone(&payload.current_map, Some(payload.player_pos));
                             self.clock = payload.clock;
                             self.day = self.clock.day;
@@ -2700,9 +2717,13 @@ impl Window2dSession {
                             if !loaded_from_disk {
                                 let _ = self.switch_zone(&snap.zone, None);
                                 self.day = snap.day;
-                                self.season = snap.season;
+                                self.clock.day = snap.day;
+                                if let Some(season) = world_art::parse_season(&snap.season) {
+                                    self.set_season(season);
+                                }
                                 self.gold = snap.gold;
                                 self.backpack = snap.backpack;
+                                self.trade_state = snap.trades;
                                 self.save_verified = true;
                                 if let Some(s3) = snap.script3_state {
                                     self.script3_state = s3;
@@ -2721,11 +2742,17 @@ impl Window2dSession {
                             self.last_fair_rank = snap.last_fair_rank;
                         }
                     }
+                    self.sync_vitals_ui();
                     self.sync_inventory_slots();
                 }
                 HostScriptCmd::FarmInteract => {
                     let [fx, fy] = self.facing_tile();
-                    let _ = self.farm_interact_at(fx, fy);
+                    let outcome = self.farm_interact_at(fx, fy);
+                    if let Some(clip) = self.world_art.interactions.get(outcome) {
+                        if let Some(graph) = &mut self.anim_graph {
+                            graph.set_state(clip, Some("idle".into()));
+                        }
+                    }
                     self.sync_vitals_ui();
                     self.sync_inventory_slots();
                 }
@@ -2740,7 +2767,11 @@ impl Window2dSession {
                 HostScriptCmd::FarmPlant { crop_id } => {
                     let [fx, fy] = self.facing_tile();
                     if self.farm_plant_at(fx, fy, crop_id) {
-                        self.spawn_floating_text(format!("Planted {crop_id}"), [0.58, 0.92, 0.56, 1.0]);
+                        let label = display_strings::value(&self.i18n, "notice.planted", "Planted");
+                        let name = self.crop_defs.get(crop_id)
+                            .map(|crop| self.display_item_name(&crop.harvest_item))
+                            .unwrap_or(crop_id.as_str());
+                        self.spawn_floating_text(format!("{label} {name}"), [0.58, 0.92, 0.56, 1.0]);
                     }
                 }
                 HostScriptCmd::FarmWater => {
@@ -2765,7 +2796,9 @@ impl Window2dSession {
                             &self.item_registry,
                         );
                         self.sync_inventory_slots();
-                        self.spawn_floating_text(format!("Shipped {have}x {item}"), [1.0, 0.85, 0.35, 1.0]);
+                        let label = display_strings::value(&self.i18n, "notice.shipped", "Shipped");
+                        let name = self.display_item_name(item);
+                        self.spawn_floating_text(format!("{label} {have}× {name}"), [1.0, 0.85, 0.35, 1.0]);
                     }
                 }
                 HostScriptCmd::SelectHotbar { slot } => {
@@ -2785,7 +2818,9 @@ impl Window2dSession {
                 }
                 HostScriptCmd::PlayActionAnim { clip, dur } => {
                     let _ = dur;
-                    if let Some(g) = &mut self.anim_graph {
+                    if clip == "action_attack" && self.trade_clip("combat").is_some() {
+                        self.play_trade("combat", self.facing_dir);
+                    } else if let Some(g) = &mut self.anim_graph {
                         g.set_state(clip, Some("idle".into()));
                     }
                 }
@@ -2846,8 +2881,13 @@ impl Window2dSession {
                         self.sync_inventory_slots();
                     }
                     if let Ok(res) = self.friendship_book.give_gift(npc_id, item_id) {
+                        let name = self.friendship_book.npcs.get(npc_id)
+                            .map(|npc| npc.display_name.as_str())
+                            .unwrap_or(npc_id.as_str());
+                        let name = display_strings::source(&self.i18n, name);
+                        let hearts = display_strings::value(&self.i18n, "notice.hearts", "Hearts");
                         self.spawn_floating_text(
-                            format!("{} +{} Hearts:{}", res.npc_id, res.delta_points, res.hearts),
+                            format!("{name} {:+}  ·  {hearts} {}", res.delta_points, res.hearts),
                             [1.0, 0.56, 0.72, 1.0],
                         );
                         let _ = self.audio_engine.play_sfx("sfx_gift", 0.9, 1.0);
@@ -2867,7 +2907,7 @@ impl Window2dSession {
                             self.shop_transactions += 1;
                             self.sync_inventory_slots();
                             self.spawn_floating_text(
-                                format!("-{cost}g +{count} {item_id}"),
+                                format!("-{cost}g  +{count} {}", self.display_item_name(item_id)),
                                 [1.0, 0.85, 0.35, 1.0],
                             );
                         }
@@ -2892,7 +2932,7 @@ impl Window2dSession {
                         self.shop_transactions += 1;
                         self.sync_inventory_slots();
                         self.spawn_floating_text(
-                            format!("+{gain}g Sold {have}x {item_id}"),
+                            format!("+{gain}g  -{have} {}", self.display_item_name(item_id)),
                             [0.45, 0.96, 0.56, 1.0],
                         );
                     }
@@ -2915,6 +2955,9 @@ impl Window2dSession {
                     let ppos = self.active_player_pos().unwrap_or([0.0, 0.0]);
                     let bob = [ppos[0], ppos[1] + 1.4];
                     self.fishing.cast(bob, self.day as u64 * 13 + 7, fish_id.clone());
+                    if self.trade_clip("fishing").is_some() {
+                        self.fishing.bar_height = [0.28, 0.40, 0.48, 0.56][self.trade_tier("fishing")];
+                    }
                     let _ = self.audio_engine.play_sfx("sfx_fish_cast", 0.85, 1.0);
                 }
                 HostScriptCmd::FishReel { hold } => {
@@ -3339,7 +3382,10 @@ impl Window2dSession {
                     self.spatial_sfx_played += 1;
                 }
                 HostScriptCmd::SetLocale { locale } => {
-                    let _ = self.i18n.set_locale(locale.clone());
+                    if self.i18n.set_locale(locale.clone()).is_ok() {
+                        self.sync_inventory_slots();
+                        self.sync_vitals_ui();
+                    }
                 }
                 HostScriptCmd::WaterRipple { x, y, strength } => {
                     if self.water_ripples.len() >= 16 {
@@ -3357,7 +3403,13 @@ impl Window2dSession {
                 } => {
                     let added =
                         scatter_foliage_grid([*min_x, *min_y], [*max_x, *max_y], *count, *seed, 0.14);
-                    self.multimesh_instances.extend(added);
+                    if self.multimesh_atlas.is_some() {
+                        self.multimesh_instances.extend(added);
+                    } else {
+                        let patch = self.zone_foliage.entry(self.current_map.clone()).or_default();
+                        patch.extend(added);
+                        self.rebuild_meadow();
+                    }
                 }
                 HostScriptCmd::PostfxGrade { lut, fog_density } => {
                     self.postfx_cfg.enabled = true;
@@ -3789,7 +3841,7 @@ impl Window2dSession {
         }
     }
 
-    fn sync_dialogue_ui(&mut self) {
+    pub(super) fn sync_dialogue_ui(&mut self) {
         let Some(ds) = self.active_dialogue.clone() else {
             return;
         };
@@ -3801,6 +3853,11 @@ impl Window2dSession {
         if let Some(tree) = self.ui_tree.as_mut() {
             if let Some(dn) = node_opt {
                 let _ = tree.set_visible("panel_dialogue", true);
+                if self.trades.is_some() {
+                    tree.set_visible("b_dlg_gift", ds.npc_id == "elder_li");
+                    tree.set_visible("b_dlg_rice", ds.npc_id == "merchant_su");
+                    tree.set_visible("b_dlg_1", choices.len() > 1);
+                }
                 let _ = tree.set_text("dlg_speaker", format!("[b][color=#FFD166]{}[/color][/b]", dn.speaker));
                 let _ = tree.set_text("dlg_text", dn.text);
                 let _ = tree.set_text("b_dlg_0", c0);

@@ -1,0 +1,11 @@
+{
+  "version":"15.7",
+  "f1":{
+    "fixation":{"distance_mm":1308.12,"height_mm":-1.0788,"speech":0.24,"voluntary":0.963,"lift_deg":3.69},
+    "optics":{"iris_gain":1.03,"iris_variation":0.21,"sclera_gain":1.84,"shadow_relief":0.39,"limbus_gain":1.03,"tear_roughness":0.151,"edge_roughness":0.198}
+  },
+  "m1":{
+    "fixation":{"distance_mm":1313.72,"height_mm":-4.0836,"speech":0.18,"voluntary":0.963,"lift_deg":3.83},
+    "optics":{"iris_gain":1.73,"iris_variation":0.20,"sclera_gain":2.21,"shadow_relief":0.64,"limbus_gain":1.40,"tear_roughness":0.151,"edge_roughness":0.198}
+  }
+}

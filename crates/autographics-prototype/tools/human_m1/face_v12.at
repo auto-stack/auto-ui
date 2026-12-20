@@ -1,0 +1,39 @@
+{
+  "version":12,
+  "plate_sha256":"4839f82cccb5a15b6bdda6f49e894b68904fb443b478aeffb086d711d8c33557",
+  "renderer_sha256":"a9501df4eee1bd3489801236ba04588654299ab89a2e1dfd0efe5d7179440165",
+  "stage_sha256":"76f841571256ca062e32c361c6c6f7a6dcabeb44280317907a182974635ded13",
+  "annotation":"Manual pixels in the original gray plate. Y limits run from crown to chin. Eye centres constrain yaw only on the old asset.",
+  "actors":{
+    "f1":{
+      "bare":"11008d3ed6d7d3cf3677173b094891a0a2cc55f763588257675c4581dc5a04b6",
+      "styled":"5161b197eb78b1745f937eae7d1c3c5c4ffda765d65a6de803b2a0a03db71b5d",
+      "rig":"874f20dfbb0f66b2199b9e4176bcdd1a484d5683441b6d613505e07923b99bb2",
+      "fields":{
+        "front":{"box":[0,0,514,495],"extent":[6,337],"eyes":[235,330]},
+        "oblique":{"box":[514,0,1026,495],"extent":[5,336],"eyes":[661,742]},
+        "profile":{"box":[1026,0,1536,495],"extent":[13,335],"eyes":[]}
+      }
+    },
+    "m1":{
+      "bare":"06228651f5525a83468f2301cee079b6f6aa6dd82f161150c7fa3477c0d24002",
+      "styled":"cfb60fc6641fe38c700078c258eca95c244a2684aa0fc12e852c85a6117b142e",
+      "rig":"e2b80118203376541fa3c0ce286390a5afd158ab77994b8a0c1851cb4da558d1",
+      "fields":{
+        "front":{"box":[0,495,514,1024],"extent":[501,839],"eyes":[243,337]},
+        "oblique":{"box":[514,495,1026,1024],"extent":[498,839],"eyes":[665,746]},
+        "profile":{"box":[1026,495,1536,1024],"extent":[499,839],"eyes":[]}
+      }
+    }
+  },
+  "bands":{
+    "front":{"jaw":[0.737,0.842]},
+    "oblique":{"orbit":[0.435,0.555],"cheek":[0.56,0.705],"jaw":[0.715,0.920]},
+    "profile":{"brow":[0.407,0.515],"nose":[0.52,0.725],"lips":[0.730,0.865],"chin":[0.87,0.967]}
+  },
+  "pose_deg":[20,45],
+  "review_angles":[0,25,30,35,40,45,60,90],
+  "mask_min_iou":0.995,
+  "age12_sha256":"d0b269e525ede7933579634e355f5627d926f5628fd2ebfba30fe7b831b8ac23",
+  "fit_policy":"Fit estimated oblique and front jaw. Guard aggregate error of the legacy 45 against regression. Keep profile out of optimization. Global frame uses V11 crown centre and chin, with no per-variant adjustment."
+}

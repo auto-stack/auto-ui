@@ -70,6 +70,8 @@ use super::viewport_editors::{
     TimelineEditor2d,
 };
 use super::workbench::Studio2dWorkbench;
+use super::environment_editor::{EnvironmentEditor, EnvironmentMsg};
+use crate::window2d::{Environment2d, FoliagePatch2d};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -350,6 +352,15 @@ pub enum Studio2dAction {
         scene_file: String,
     },
     OpenProject,
+    EditEnvironment {
+        zone: Option<String>,
+        environment: Option<Environment2d>,
+        camera: Option<[f32; 4]>,
+        time: Option<f32>,
+        hour: Option<f32>,
+    },
+    FoliageStroke { patch: FoliagePatch2d },
+    SaveEnvironment,
     CaptureWorkbench {
         label: String,
         #[serde(default = "default_wb_w")]
@@ -1086,6 +1097,7 @@ pub struct Studio2dReport {
 }
 
 pub struct Studio2dSession {
+    pub(super) environment_editor: Option<EnvironmentEditor>,
     pub work_dir: PathBuf,
     pub ts_editor: TileSetEditor,
     pub map_editor: TileMapEditor,
@@ -1172,6 +1184,7 @@ impl Studio2dSession {
         let tab_manager = DocumentTabManager::init_with_editor("main", "Main Scene", None, &scene_editor);
         Ok(Self {
             work_dir: work_dir.to_path_buf(),
+            environment_editor: None,
             ts_editor,
             map_editor,
             sprite_editor,
@@ -1629,6 +1642,10 @@ impl Studio2dSession {
         self.ui.action_root_motion_pos = rig_sample.root_motion_pos;
         self.ui.action_vfx_ids = rig_sample.active_vfx_ids;
         self.ui.validation_issues = issues.len();
+        if self.ui.view_mode == StudioViewMode::Environment {
+            // Keep environment save conflicts and tool feedback visible.
+            return;
+        }
         if !issues.is_empty() {
             self.ui.status_line = issues.join("; ");
         } else if self.ui.status_line == "Ready" {
@@ -1794,6 +1811,11 @@ impl Studio2dSession {
         self.autotile_preview_cells.clear();
         self.hot_reload_watcher = Some(HotReloadWatcher::with_project_root(&self.work_dir));
         self.ui.project_title = doc.title.clone();
+        self.environment_editor = None;
+        self.ui.environment = Default::default();
+        if self.ui.view_mode == StudioViewMode::Environment {
+            self.ui.view_mode = StudioViewMode::Scene2d;
+        }
         self.ui.status_line = format!("Loaded {}", doc.title);
         self.sync_ui();
         Ok(())
@@ -1809,6 +1831,16 @@ impl Studio2dSession {
     /// Executes side effects for a [`StudioUiMsg`] already applied by [`IcedSurface::frame`].
     pub fn apply_ui_msg_side_effects(&mut self, msg: StudioUiMsg) -> Result<(), String> {
         match msg {
+            StudioUiMsg::Environment(m) => return self.environment_msg(m),
+            StudioUiMsg::SetViewMode(StudioViewMode::Environment) => {
+                if let Err(e) = self.edit_environment(None, None, None, None, None) {
+                    self.ui.view_mode = StudioViewMode::Scene2d;
+                    return Err(e);
+                }
+            }
+            StudioUiMsg::Save if self.ui.view_mode == StudioViewMode::Environment => {
+                return self.environment_msg(EnvironmentMsg::Save);
+            }
             StudioUiMsg::Undo => {
                 if self.history_log.cursor() > 0 {
                     let target = self.history_log.cursor() - 1;
@@ -4253,6 +4285,16 @@ impl Studio2dSession {
                         wb.invalidate_atlases();
                     }
                 }
+                Studio2dAction::EditEnvironment { zone, environment, camera, time, hour } => {
+                    self.edit_environment(zone.as_deref(), environment.clone(), *camera, *time, *hour)?;
+                }
+                Studio2dAction::FoliageStroke { patch } => {
+                    self.add_patch(patch.clone())?;
+                }
+                Studio2dAction::SaveEnvironment => {
+                    self.environment_msg(EnvironmentMsg::Save)?;
+                    saved_files.push("project.json".into());
+                }
                 Studio2dAction::CaptureWorkbench {
                     label,
                     width,
@@ -4619,6 +4661,9 @@ impl Studio2dSession {
                     self.last_economy_sim = Some(rep);
                 }
                 Studio2dAction::SetViewMode { mode } => {
+                    if *mode == StudioViewMode::Environment {
+                        self.edit_environment(None, None, None, None, None)?;
+                    }
                     self.ui.view_mode = *mode;
                     if *mode == StudioViewMode::NodeGraph {
                         self.ui.tab = StudioUiTab::NodeGraph;

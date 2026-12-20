@@ -1,0 +1,22 @@
+{
+  "version": 4,
+  "optics": {"seed":814325, "detail":0.52, "strength":1.0, "transmission":0.93},
+  "settings": {
+    "f1": {"crease":0.72,"brace":0.4,"sill":0.46,"medial":0.31,"lateral":0.54,"lobule":0.72,"dome":0.23,"oblique":0.17,"pitch":-0.25,"rise":0.1,"soften":0.61},
+    "m1": {"crease":0.74,"brace":0.42,"sill":0.51,"medial":0.32,"lateral":0.66,"lobule":0.77,"dome":0.31,"oblique":0.32,"pitch":-0.21,"rise":0.07,"soften":0.65},
+    "a": {"crease":0.61,"brace":0.42,"sill":0.60,"medial":-0.18,"lateral":0.14,"lobule":0.61,"dome":0.16,"oblique":0.23,"taper":0.40,"pitch":-0.28,"rise":-0.16,"soften":0.85,"hook":-0.36,"spacing":0.14,"length":-0.30},
+    "b": {"crease":0.94,"brace":0.60,"sill":0.81,"medial":-0.15,"lateral":0.24,"lobule":1.2,"dome":0.74,"flare":0.65,"oblique":0.24,"taper":0.13,"pitch":-0.11,"rise":0.1,"soften":0.75,"hook":-0.32},
+    "c": {"crease":0.53,"brace":0.45,"sill":0.22,"medial":0.46,"lateral":0.32,"lobule":0.62,"dome":0.14,"flare":0.30,"oblique":0.23,"taper":0.15,"pitch":-0.47,"floor":0.65,"rise":0.12,"soften":1.0,"hook":0.78,"length":-0.12,"ridge":0.13}
+  },
+  "probes": [
+    {"rise":0.16,"taper":-0.14,"lateral":0.15,"spacing":0.12,"keel":0.10},
+    {"rise":-0.13,"taper":0.12,"pitch":0.18,"aperture":-0.02,"oblique":0.15},
+    {"pitch":-0.22,"taper":0.10,"floor":0.22,"spacing":-0.12,"rise":0.2,"oblique":-0.21},
+    {"sill":-0.29,"lobule":0.21,"dome":0.17,"hook":-0.24,"lateral":-0.31,"medial":0.24},
+    {"spacing":0.15,"oblique":-0.12,"aperture":0.027,"floor":-0.27,"pitch":0.1},
+    {"length":-0.24,"ridge":0.17,"hook":0.17,"keel":-0.19,"dome":-0.11},
+    {"medial":-0.25,"dome":-0.12,"hook":-0.16,"length":0.26,"crease":-0.15,"sill":-0.1},
+    {"taper":-0.17,"oblique":0.31,"floor":0.19,"lateral":0.21,"rise":-0.08,"pitch":-0.10}
+  ],
+  "refine": [0.8,1.0,0.7,0.55]
+}

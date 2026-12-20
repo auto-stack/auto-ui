@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE Human · 面部表现复评 10</title>
+<style>
+*{box-sizing:border-box}body{--ink:#152f35;--sea:#00665a;background:#f5f6f2;color:var(--ink);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;margin:0}
+main{max-width:1520px;padding:0 3.5% 40px;margin:auto}header,nav,.row,.bar,.cap,.btns{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row,.bar,.cap{justify-content:space-between}header{padding:14px 0;border-bottom:1px solid #c0d0cb;font-size:14px}
+.logo{font-weight:800;letter-spacing:.16em}.logo span{color:var(--sea);font:600 13px monospace;letter-spacing:.14em;margin-left:14px}
+a{color:var(--sea);text-underline-offset:4px;text-decoration-thickness:1px}nav a,.cap a{text-decoration:none}nav a:after,.cap a:after{content:" ↗"}
+nav{gap:19px}.row{margin:16px 0 11px}h1{font-size:clamp(24px,2.1vw,35px);letter-spacing:.025em;margin:0}h2{font-size:21px;margin:0 0 9px}
+button{font:inherit;font-size:14px;cursor:pointer;color:inherit;background:transparent;border:0;border-radius:5px;padding:6px 11px}
+button:hover{background:#d6e5e1}button[aria-pressed=true]{background:var(--sea);color:white}.btns{gap:4px}
+#people button{border:1px solid #cbd7d4;background:white}#people button[aria-pressed=true]{background:var(--ink);border-color:var(--ink)}
+.bar{background:#e5ede9;padding:6px 9px;border-radius:7px;margin-bottom:11px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+figure{margin:0;background:#353e45;border-radius:8px;overflow:hidden}.cap{padding:7px 13px;background:#233940;color:white;font-size:14px}.cap a{color:white;font-size:12px}
+figure:last-child .cap{background:var(--sea)}.frame{display:block;position:relative;aspect-ratio:1;overflow:hidden;cursor:zoom-in}
+.frame img{width:100%;display:block;position:absolute;top:0;left:0;height:auto}.photo .frame{aspect-ratio:4/3}.eyes .frame{aspect-ratio:1.52}
+#caption{font-size:14px;color:#495e61;min-height:24px;margin:8px 0 18px}article{border-top:1px solid #c1d0ca;padding-top:17px;display:grid;grid-template-columns:1.35fr 1fr;gap:28px}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;font-size:14px}td,th{text-align:right;padding:7px 9px;border-bottom:1px solid #d4dedb}td:first-child,th:first-child{text-align:left}
+th{background:#e5ede9}tr.active{background:#edf1e9;font-weight:650}.scroll{overflow-x:auto}.up{color:#9c4220}.ok{color:#00695b}
+p{margin:6px 0 10px}small{display:block;color:#526568;font-size:13px;margin:10px 0}.stat{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-top:13px}.stat b{font-size:22px;color:var(--sea);display:block}
+footer{padding:13px 0;margin-top:18px;border-top:1px solid #c1d0ca;color:#4b6363;font-size:13px}
+@media(max-width:1060px){.grid{gap:6px}article{grid-template-columns:1fr}.cap{padding:7px 9px}.btns{gap:3px}nav{gap:12px}}
+@media(max-width:740px){.grid{grid-template-columns:repeat(3,82vw);overflow-x:auto;scroll-snap-type:x mandatory;gap:9px}.grid figure{scroll-snap-align:center}#people button,button{font-size:13px;padding:6px 8px}header{font-size:13px}.row{margin:11px 0}article{gap:18px}nav{gap:11px}.stat b{font-size:20px}}
+</style>
+<main>
+<header><div class="logo">AGE HUMAN<span>FACE / 10</span></div><nav><a href="blind/index.html">新身份与表情</a><a href="camera/index.html">实拍与面扫</a><a href="runtime/index.html">压缩与分级</a><a href="evidence.json">核验记录</a></nav></header>
+<div class="row"><h1>面部表现复评</h1><div class="btns" id="people"></div></div>
+<div class="bar"><div class="btns" id="modes"></div><button id="zoom">局部放大　2×</button></div>
+<div class="grid" id="images"></div><p id="caption"></p>
+<article><section><h2 id="tableTitle"></h2><div id="scores" class="scroll"></div><small id="note"></small></section>
+<section><h2>从扫描到角色动作</h2><p>第一轮 8 个新身份的牵嘴角重建未达标。调整插值后，用另外 6 个身份复验，18 组中有 17 组优于平均动作。查看<a href="blind/index.html#confirm/ast037/au12/front">逐人扫描复验</a>。</p>
+<div class="stat"><div><b id="smile"></b>牵嘴角 · 角色标记点差</div><div><b id="open"></b>张口 · 角色标记点差</div></div>
+<small>数值为当前角色 V9 → V10 与首轮 8 人位移的平均距离，单位为名义毫米。人物不同，仅反映动作幅度的接近程度。扫描复验另有 13 个同帧控制点，不能直接比较。</small>
+<p id="contact"></p></section></article>
+<footer>本机研究复评　·　Vulkan / RTX 4060 Ti　·　2× SSAA　·　按左右键切换，点击图像同步放大，点击原图链接可查看完整分辨率。<br>
+<a href="comparison.json">测量明细</a>　<a href="replay.json">逐帧重拍</a>　<a href="lights/lighting.json">材质测试</a>　<a href="blind/SOURCES.md">数据说明</a></footer></main>
+<script>
+const d=__REVIEW__, el=id=>document.getElementById(id);
+const keys=['f1','m1','a','b','c','028','081'], neutral=['front','left','profile'], views={front:'正面',left:'斜面',profile:'侧面',smile:'微笑',open:'张口',blink:'闭眼',style:'发型全貌',gaze:'眼神',speech:'口型',lens:'角膜折射',light:'换光'};
+let who='f1',mode='front',magnify=false;
+function options(labels){return labels.filter(x=>!['lens','light'].includes(x)||['f1','m1'].includes(who))}
+function tabs(id,items,active,label,change){
+ const host=el(id);host.replaceChildren();for(const name of items){
+ const b=document.createElement('button');b.textContent=label(name);b.dataset.value=name;b.setAttribute('aria-pressed',String(name===active));b.onclick=()=>change(name);host.append(b)}}
+function zoomImage(im,box){const [x,y,w,h]=box;
+ const draw=()=>{im.style.width=100*im.naturalWidth/w+'%';im.style.left=-100*x/w+'%';im.style.top=-100*y/h+'%'};im.onload=draw;if(im.complete&&im.naturalWidth)draw()}
+function card(title,url,rect=null){
+ const fig=document.createElement('figure');const cap=document.createElement('div');cap.className='cap';
+ const text=document.createElement('b');text.textContent=title;const a=document.createElement('a');a.href=url;a.textContent='原图';a.target='_blank';a.rel='noopener';cap.append(text,a);
+ const frame=document.createElement('div');frame.className='frame';frame.onclick=toggle;
+ const im=document.createElement('img');im.alt=title;im.src=url;
+ if(rect||magnify){let [x,y,w,h]=rect||[0,0,1024,1024];if(magnify){x+=w*.25;y+=h*(mode==='open'||mode==='smile'?.42:.25);w*=.5;h*=.5}zoomImage(im,[x,y,w,h])}
+ frame.append(im);fig.append(cap,frame);el('images').append(fig)
+}
+function toggle(){magnify=!magnify;draw()}
+el('zoom').onclick=toggle;
+function showTable(row){
+ const txt=n=>n.toFixed(3);let h='';
+ if(row.real){
+ el('tableTitle').textContent='六机位彩色复测 · 两人合计';
+ h='<tr><th>测量区域</th><th>V9</th><th>V10</th><th>变化</th></tr>';
+ for(const [k,name] of Object.entries({eye:'眼角',nose:'鼻部',mouth:'口唇',chin:'下巴',all:'全部 14 点'})){
+ const [a,b]=['v9','v10'].map(t=>k==='all'?d.camera[t].mean_pp:d.camera[t].regions_pp[k]);
+ h+='<tr><td>'+name+'</td><td>'+txt(a)+'</td><td>'+txt(b)+'</td><td class="'+(a<b?'up':'ok')+'">'+(b>a?'+':'')+txt(b-a)+'</td></tr>'}
+ el('note').innerHTML='原照脸宽百分点，越低越好。沿用已观察机位。<a href="camera/index.html">查看同人照片、扫描与每台相机</a>。'
+ }else{
+ el('tableTitle').textContent='对照成人参考 · 投影比例误差';
+ const v=neutral.includes(mode)?mode:'front';
+ h='<tr><th>'+views[v]+'</th><th>V9 灰模</th><th>V10 无发</th>'+(v==='profile'?'':'<th>V10 带发</th>')+'</tr>';
+ for(const k of keys.slice(0,5)){const r=d.cases[k].matched[v];
+ h+='<tr class="'+(who===k?'active':'')+'"><td>'+d.cases[k].label+'</td><td>'+txt(r.before.mae_pp)+'</td><td>'+txt(r.after.mae_pp)+'</td>'+(r.styled?'<td class="'+(r.styled.mae_pp>r.before.mae_pp?'up':'ok')+'">'+txt(r.styled.mae_pp)+'</td>':'')+'</tr>'}
+ el('note').innerHTML=(v==='profile'?'轮廓后缩量占头高的百分点。发型改变头高，仅测无发版。':'特征比例占颊宽的百分点，越低越好。肤色、头发和视角会影响检测。')+' A、B、C 仅共用成人底座参考。'+('abc'.split('').includes(who)?' <a href="../face-v8-review/studies/'+who+'.png">看鼻型专图</a>':'')
+ }
+ el('scores').innerHTML='<table>'+h+'</table>';
+ for(const [id,au] of [['smile','au12'],['open','au27']]){const s=row.motion[au];el(id).textContent=s.mean_mm_v9.toFixed(2)+' → '+s.mean_mm_v10.toFixed(2)}
+ const gap=Object.values(row.gap).flat();el('contact').innerHTML='闭眼中央睑缘间距 '+txt(Math.min(...gap))+'–'+txt(Math.max(...gap))+' mm。口腔 43 帧采样无穿插，眼球、眉睫与眼周仍有交叠。 <a href="actors/'+who+'/contact.json">接触记录</a>'
+}
+function draw(){
+ const item=d.cases[who], valid=options(Object.keys(views));if(!valid.includes(mode))mode='front';
+ tabs('people',keys,who,k=>d.cases[k].label,k=>{who=k;draw()});
+ tabs('modes',valid,mode,k=>views[k],k=>{mode=k;draw()});
+ el('zoom').textContent=magnify?'还原画面　1×':'局部放大　2×';
+ const grid=el('images');grid.replaceChildren();grid.className='grid';
+ const shot=(label,n,box=null)=>card(label,'actors/'+who+'/frames/'+n+'.png',box);
+ let note='';
+ if(mode==='style'){
+ for(const [label,n] of [['正面','portrait'],['斜面 · 36°','turn'],['侧面','side']])shot(label,n);
+ note='宽机位用于检查发际线、鬓角和后脑轮廓。发型随头骨运动，近看仍有分片感。'
+ }else if(mode==='gaze'){
+ for(const [label,n] of [['下视','down'],['横向注视','gaze'],['上视','up']])shot(label,n,[250,260,524,524]);
+ note='眼球绕各自球心转动，上下视时眼睑跟随。转向之间使用线性形变插值。'
+ }else if(mode==='speech'){
+ for(const [label,n] of [['M · 闭唇','closed_m'],['O · 圆唇','round_o'],['I · 展唇','wide_i']])shot(label,n,[276,504,472,472]);
+ note='同一段无声口型序列的三个目标。包含上下前牙、下牙龈缘和独立舌位。尚未接入语音对齐。'
+ }else if(mode==='lens'){
+ grid.classList.add('eyes');
+ for(const [label,n,box] of [['平面控制 · 45°','flat',[224,411,304,200]],['角膜折射 · 45°','bare',[224,411,304,200]],['角膜折射 · 下视','bare',[304,411,304,200]]]){
+ const last=label.includes('下视');card(label,n+'/'+who+'/frames/'+(last?'down':'left')+'.png',box)}
+ note='左、中两张仅切换虹膜折射，同一机位有 '+d.optics[who].left.changed+' 个像素的通道差大于 1 级。此项验证着色器生效，未测量真实折射误差。'
+ }else if(mode==='light'){
+ grid.classList.add('photo');
+ for(const [label,n] of [['左前光','left'],['右前光','right'],['掠射光','grazing']])card(label,'lights/'+who+'/v10/'+n+'/'+n+'.png',[0,0,1024,768]);
+ note='固定几何、肤色与机位，改变主光方向。另见下方材质测试中的旧光学图对照。'
+ }else{
+ const rest=neutral.includes(mode);
+ if(!item.real&&rest){
+ const [x,y,u,v]=d.box[item.actor][mode],size=Math.min(u-x,v-y);
+ card('AI 参考 · '+item.actor.toUpperCase()+(item.actor!==who?' 底座':''),d.plate,[(u+x-size)/2,(y+v-size)/2,size,size])
+ }else if(!item.real){
+ shot('V10 · 中性基准','front')
+ }else{
+ shot('V10 · 宽机位','turn')
+ }
+ card('V9 · '+views[mode],item.prior+'/'+mode+'.png');shot('V10 · '+views[mode],mode);
+ note=item.real?'中、右两张使用一致的标准机位。左侧为造型预览。原始照片与同机位对照请查看实拍与面扫。':rest?'参考来自未标定的成人 AI 图集。中、右两张为相同机位与灯光下的 AGE 原帧。':'中、右两张使用同一动画时刻，暂无对应身份的表情照片。';
+ }
+ el('caption').textContent=note;showTable(item);
+ history.replaceState(null,'','#'+who+'/'+mode);
+}
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+ const list=options(Object.keys(views));mode=list[(list.indexOf(mode)+(e.key==='ArrowRight'?1:list.length-1))%list.length];draw()}});
+const [first,next]=location.hash.slice(1).split('/');if(keys.includes(first))who=first;if(Object.hasOwn(views,next))mode=next;draw();
+</script></html>

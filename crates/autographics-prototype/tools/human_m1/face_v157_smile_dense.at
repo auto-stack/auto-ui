@@ -1,0 +1,23 @@
+{
+  "version": "15.7",
+  "shell": {
+    "f1": "d9ee518281db86a43543434c43e6ce27f01b574664e43a0a76d631555b021f63",
+    "m1": "be51c728c4a009e5fc0dfc05f1f5e1dd8e16a02e7424c4142c90239560a4fdaf"
+  },
+  "f1": {
+    "guide": 0.88,
+    "velocity": 0.7,
+    "sigma": 2.85,
+    "depth": 0.95,
+    "taper": 0.24,
+    "falloff": 3.5
+  },
+  "m1": {
+    "guide": 0.9,
+    "velocity": 0.7,
+    "sigma": 2.85,
+    "depth": 0.98,
+    "taper": 0.29,
+    "falloff": 3.8
+  }
+}

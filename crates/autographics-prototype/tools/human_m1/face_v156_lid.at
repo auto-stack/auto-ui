@@ -1,0 +1,5 @@
+{
+  "version":"15.6",
+  "f1":{"seat_mm":0.30,"slope_mm":0.33,"narrow_mm":0.31,"taper":0.24,"roll_mm":0.15,"seal":0.39,"tracking":0.065},
+  "m1":{"seat_mm":0.35,"slope_mm":0.26,"narrow_mm":0.29,"taper":0.23,"roll_mm":0.13,"seal":0.0,"tracking":0.056}
+}

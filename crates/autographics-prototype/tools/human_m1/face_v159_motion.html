@@ -1,0 +1,61 @@
+<!doctype html><html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE · 表情同步回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#121b22;color:#ecf0f1;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(96%,1650px);margin:auto;padding:4vh 0}
+a{color:#9fe4ce;text-decoration:none}header,.controls,.row,figcaption{display:flex;align-items:center;flex-wrap:wrap;gap:9px}header,figcaption{justify-content:space-between}
+small{letter-spacing:.14em;color:#81d1b7}h1{font-size:clamp(23px,3vw,36px);margin:4px 0}
+button,select{font:inherit;padding:6px 12px;cursor:pointer;border-radius:6px;border:1px solid #506168;color:white;background:#25323a}
+button[aria-pressed=true],#play{background:#99dbc4;color:#142820;border-color:transparent}
+#frames{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:20px 0}
+figure{margin:0;border-radius:9px;overflow:hidden;background:#3e474d}figcaption{padding:9px 12px;background:#293942;font-size:14px}
+figure:last-child figcaption{background:#075f53}figure a{display:block;overflow:hidden;aspect-ratio:1}
+img{width:100%;display:block}
+#time{flex:1;min-width:160px;accent-color:#8ce0bd}output{font-variant-numeric:tabular-nums;min-width:164px}
+p{color:#bdcbd1;font-size:14px}#stops{margin:15px 0}
+@media(max-width:1040px){#frames{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:550px){#frames{gap:5px}figcaption{font-size:12px;padding:5px}button,select{padding:5px 8px}}
+</style>
+<main><header><div><small>AGE　/　15.9　/　MOTION</small><h1>表情同步回放</h1></div>
+<div class="row"><a href="../index.html">返回静帧复评 ↗</a><button data-k="f1">F1　女</button><button data-k="m1">M1　男</button>
+<select id="area" aria-label="放大区域"><option value="face">全脸</option><option value="eyes">双眼</option><option value="mouth">嘴角</option></select></div></header>
+<div id="frames"></div>
+<div class="controls"><button id="play">慢放</button><button id="prev" aria-label="上一帧">←</button>
+<input id="time" type="range" min="0" max="17" step="1" value="9" aria-label="表情帧">
+<button id="next" aria-label="下一帧">→</button><output id="label"></output></div>
+<div id="stops" class="row"></div>
+<p>四栏共用 AGE 的相机、片段和采样时刻。第二栏沿用旧发和原图集，第三栏更新发型，第四栏更新肤质。鼠标拖动或用方向键逐帧查看，点击画面打开 1024² 原图。</p>
+<p>每人 18 个非等距时刻。慢放按原时间间隔的三倍播放，循环处回到张嘴帧。各帧均为引擎直接渲染。<a href="report.json">原始记录 ↗</a></p></main>
+<script>
+const times=@@TIMES@@,modes={prior:'V15.8 · 原灯',matched:'V15.9 · 旧发同材质',fiber:'V15.9 · 新发',styled:'V15.9 · 新发与肤质'}
+const $=id=>document.getElementById(id)
+let k='f1',frame=9,timer=null
+function draw(n){
+ frame=(n+times.length)%times.length
+ $('time').value=frame
+ $('label').textContent=(frame+1)+' / 18　'+times[frame].toFixed(3)+' s'
+ for(const b of document.querySelectorAll('[data-k]'))b.setAttribute('aria-pressed',b.dataset.k===k)
+ $('frames').replaceChildren(...Object.entries(modes).map(([m,title])=>{
+  const fig=document.createElement('figure'),c=document.createElement('figcaption'),a=document.createElement('a'),img=document.createElement('img')
+  c.textContent=title
+  a.target='_blank';a.href=k+'/'+m+'/motion/p'+frame+'.png';img.src=a.href;img.alt=k+' '+title
+  const area=$('area').value
+  if(area!=='face'){img.style.transformOrigin='50% '+(area==='mouth'?'93%':'49%');img.style.transform='scale('+(area==='eyes'?1.93:2.6)+')'}
+  a.append(img);fig.append(c,a);return fig
+ }))
+}
+function stop(){clearTimeout(timer);timer=null;$('play').textContent='慢放'}
+function show(i){stop();draw(i)}
+function tick(){draw(frame+1);timer=setTimeout(tick,frame===17?900:3000*(times[frame+1]-times[frame]))}
+$('play').onclick=()=>{if(timer!==null)stop();else{$('play').textContent='暂停';tick()}}
+$('time').oninput=()=>show(+$('time').value)
+$('prev').onclick=()=>show(frame-1);$('next').onclick=()=>show(frame+1)
+$('area').onchange=()=>draw(frame)
+for(const btn of document.querySelectorAll('[data-k]'))btn.onclick=()=>{k=btn.dataset.k;show(frame)}
+for(const [i,n] of [[0,'张嘴'],[3,'闭眼'],[5,'睁眼'],[9,'微笑'],[11,'回落'],[13,'中性'],[17,'侧视']]){
+ const btn=document.createElement('button');btn.textContent=n;btn.onclick=()=>show(i);$('stops').append(btn)
+}
+document.onkeydown=e=>{if(e.target.tagName==='SELECT'||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();show(frame+(e.key==='ArrowLeft'?-1:1))}
+draw(frame)
+</script></html>

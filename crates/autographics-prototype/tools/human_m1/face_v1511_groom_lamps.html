@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGE · 15.11　四灯位局部对照</title>
+<style>
+:root{color-scheme:light;--ink:#152f36;--muted:#52656a;--green:#006956;--paper:#f5f6f0;--stroke:#d9e1dc}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--ink);margin:auto;width:min(96%,1570px);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{padding:3vh 8px}h1,h2,p{margin:0}h1{font-size:clamp(23px,2.3vw,34px)}h2{margin:18px 0 8px;font-size:19px}
+small{font-weight:650;color:var(--green);letter-spacing:.16em}a{color:var(--green);text-decoration:none}
+header,nav,figcaption,.group{display:flex;gap:8px;align-items:center;flex-wrap:wrap}nav{margin:14px 0}
+header,nav,figcaption{justify-content:space-between}button{background:white;border:1px solid var(--stroke);font:inherit;color:inherit;cursor:pointer;padding:6px 13px;border-radius:6px}
+button:hover{background:#e1ebe5}button[aria-pressed=true]{background:var(--green);color:white}
+#frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+figure{margin:0;border-radius:8px;overflow:hidden}figcaption{background:#2c4048;color:white;padding:7px 13px;font-size:14px}
+figure:last-child figcaption{background:var(--green)}
+.photo{display:block;position:relative;overflow:hidden;background:#3b4249}img{position:absolute}
+p{font-size:14px;color:var(--muted);margin-top:12px}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;background:white}
+td,th{white-space:nowrap;padding:8px 12px;border-bottom:1px solid var(--stroke);text-align:right}
+th{font-size:13px;color:var(--muted)}th:first-child,td:first-child{text-align:left}tr[aria-selected=true]{background:#ddede6}
+@media(max-width:740px){main{padding:13px 5px}nav,.group{gap:5px}button{padding:5px 8px;font-size:14px}#frames{grid-template-columns:minmax(0,1fr);gap:7px}}
+</style>
+<main>
+<header><div><small>AGE　/　15.11　/　LIGHT</small><h1>四灯位局部对照</h1></div>
+<div class="group"><a href="index.html">发丝微移 ↗</a>　<a href="optics.json">测量记录 ↗</a></div></header>
+<nav><div class="group" id="actor"></div><div class="group" id="lamps"></div><div class="group" id="areas"></div></nav>
+<div id="frames"></div>
+<p>同一角色、同一机位和同一灯光下的中性完整头模。浏览器按同一矩形放大显示。点击任一图查看 1024 × 1024 原图。</p>
+<h2 id="heading"></h2>
+<div class="scroll"><table><thead id="labels"></thead><tbody id="results"></tbody></table></div>
+<p id="note"></p><p>表中每个单元格依次给出 V15.10 和 V15.11 的实测值。截图采用显示编码亮度，灯位变化会改变数值。请结合细节和不同光照下的外观判断。</p>
+</main>
+<script>
+const data=@@DATA@@
+const $=id=>document.getElementById(id)
+const actors={f1:'F1　女',m1:'M1　男'}
+const lamps={studio:'棚灯',left:'左侧',right:'右侧',grazing:'掠射'}
+const areas={crown:'发顶',eye:'眼睛',skin:'面颊'}
+const configs={
+ crown:{box:[224,38,800,304],labels:['平均亮度','P95','P99','亮区占比'],values:d=>[d.crown.mean,d.crown.p95,d.crown.p99,d.crown.above80_pct],
+ note:'发顶取 x 318–705、y 115–213 的固定矩形。P95 与 P99 分别为亮度的第 95 和 99 百分位。亮区占比指亮度达到 80 的像素百分比，仅用于这组灯光下的暗发高光对照。'},
+ eye:{box:[302,395,722,553],labels:['虹膜中位数','眼白中位数','两区反差','虹膜 P99'],values:d=>[d.iris.median,d.sclera.median,d.contrast,d.iris.p99],
+ note:'根据眼球 UV 选取虹膜与眼白近似区域，排除被眼睑遮挡和靠近轮廓的像素。两区反差采用眼白与虹膜亮度中位数之差。测量不能用于估算注视精度。'},
+ skin:{box:[227,481,797,749],labels:['面颊中位数','面颊细节量','鼻梁高光差','鼻颊过渡 P95'],values:d=>[d.skin.cheek.median,d.skin.cheek.fine_sd,d.skin.bridge.highlight,d.skin.nose_cheek.step_p95],
+ note:'面颊采用双侧固定区域，细节量取两级高斯差分的亮度标准差。鼻梁高光差取 P99 与中位数之差，鼻颊过渡取相隔 5 像素的亮度剖面变化绝对值的第 95 百分位。'}
+}
+let k='m1',lamp='studio',area='crown'
+function draw(){
+ const cfg=configs[area]
+ for(const b of document.querySelectorAll('button'))b.setAttribute('aria-pressed',[k,lamp,area].includes(b.value))
+ $('heading').textContent=actors[k]+'　/　'+areas[area]
+ $('note').textContent=cfg.note
+ $('labels').innerHTML='<tr><th>灯位</th>'+cfg.labels.map(t=>'<th>'+t+'</th>').join('')+'</tr>'
+ $('results').innerHTML=Object.entries(lamps).map(([n,label])=>{
+  const [a,b]=['prior','styled'].map(s=>cfg.values(data.actors[k][s].lamps[n]))
+  const val=(v,i)=>v.toFixed(2)+(area==='crown'&&i===3?'%':'')
+  return '<tr aria-selected="'+(n===lamp)+'"><td>'+label+'</td>'+a.map((v,i)=>'<td>'+val(v,i)+' → '+val(b[i],i)+'</td>').join('')+'</tr>'
+ }).join('')
+ const [l,t,r,b]=cfg.box,w=r-l,h=b-t
+ $('frames').replaceChildren(...['V15.10','V15.11'].map((s,i)=>{
+  const f=document.createElement('figure'),g=document.createElement('figcaption'),a=document.createElement('a'),img=document.createElement('img')
+  g.textContent=s+'　/　'+lamps[lamp]+'　/　'+areas[area]
+  a.className='photo';a.target='_blank';a.href=(i?'../':'../../face-v15-10-lab/')+'actors/'+k+'/styled/'+lamp+'/front.png'
+  a.style.aspectRatio=w+'/'+h;img.alt=g.textContent;img.src=a.href;img.style.width=102400/w+'%';img.style.left=-l*100/w+'%';img.style.top=-t*100/h+'%'
+  a.append(img);f.append(g,a);return f
+ }))
+}
+for(const [id,options,change] of [['actor',actors,v=>k=v],['lamps',lamps,v=>lamp=v],['areas',areas,v=>area=v]]){
+ for(const [name,label] of Object.entries(options)){
+  const b=document.createElement('button');b.textContent=label;b.value=name;b.onclick=()=>{change(name);draw()};$(id).append(b)
+ }
+}
+draw()
+</script>
+</html>

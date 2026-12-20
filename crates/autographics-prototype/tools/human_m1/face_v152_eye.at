@@ -1,0 +1,5 @@
+{
+  "version": "15.2",
+  "f1": {"iris_gain": 2.16, "cornea_roughness": 0.157, "shadow_relief": 0.46, "sclera_gain": 1.54},
+  "m1": {"iris_gain": 2.04, "cornea_roughness": 0.157, "shadow_relief": 0.46, "sclera_gain": 1.54}
+}

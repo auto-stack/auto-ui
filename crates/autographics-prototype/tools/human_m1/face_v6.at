@@ -1,0 +1,27 @@
+{
+  "version":6,
+  "fit": {
+    "f1":{"length":2.35,"projection":-1.53,"recess":1.46,"fullness":0.81},
+    "m1":{"length":1.88,"projection":-0.24,"recess":0.03},
+    "a":{"length":1.65,"projection":0.72,"recess":0.60,"fullness":1.22},
+    "b":{"length":0.88,"projection":1.93,"recess":-1.08,"fullness":1.32},
+    "c":{"length":1.10,"projection":0.21,"recess":-0.91}
+  },
+  "probes":[
+    {"projection":0.56,"recess":-0.46},
+    {"projection":-0.57,"recess":0.57},
+    {"recess":0.71,"length":0.38,"fullness":0.14},
+    {"recess":-0.43,"length":0.69,"projection":-0.11,"column":-0.17},
+    {"length":-0.64,"projection":0.33,"wing":0.23},
+    {"length":0.33,"projection":-0.17,"wing":-0.28,"fold":-0.16},
+    {"column":-0.18,"cupid":-0.19,"length":0.48,"projection":0.54,"recess":0.19},
+    {"length":0.32,"wing":-0.37,"fullness":-0.23,"recess":-0.33}
+  ],
+  "controls":{
+    "f1":{"width":0.98,"length":1.14,"projection":0.78,"column":0.58,"cupid":1.02,"bow":1.12,"fullness":1.16,"lower":0.81,"wing":0.44,"fold":0.66,"malar":1.12,"lift":1.15,"purse":0.93,"contrast":0.99,"detail":0.57},
+    "m1":{"width":0.75,"length":0.47,"projection":0.42,"column":0.47,"cupid":0.87,"bow":0.90,"fullness":0.87,"lower":0.82,"wing":0.59,"fold":0.92,"malar":1.21,"lift":1.04,"purse":0.97,"contrast":0.92,"detail":0.68},
+    "a":{"width":0.61,"length":0.88,"projection":0.54,"column":0.39,"cupid":0.72,"bow":0.76,"fullness":1.10,"lower":0.79,"wing":0.40,"fold":0.58,"malar":1.18,"lift":1.10,"purse":0.93,"contrast":0.87,"detail":0.53},
+    "b":{"width":1.52,"length":0.43,"projection":0.90,"column":0.61,"cupid":1.05,"bow":1.05,"fullness":1.41,"lower":1.05,"wing":1.45,"fold":1.19,"malar":1.58,"lift":1.23,"purse":0.87,"contrast":0.94,"detail":0.81},
+    "c":{"width":1.14,"length":0.14,"projection":0.04,"column":0.66,"cupid":1.09,"bow":0.94,"fullness":0.95,"lower":0.84,"wing":0.67,"fold":1.18,"malar":1.04,"lift":1.10,"purse":1.05,"contrast":1.00,"detail":0.72}
+  }
+}

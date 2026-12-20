@@ -302,11 +302,12 @@ fn plan177_gltf_skin_morph_payload_is_checked_and_normalized() {
     assert!(error.contains("skin joints must be in [1, 128]"), "{error}");
     let mut over_morphs = document.clone();
     let target = document["meshes"][0]["primitives"][0]["targets"][0].clone();
-    over_morphs["meshes"][0]["primitives"][0]["targets"] = json!(vec![target; 9]);
+    let max_targets = agp::assets::glb::MAX_MORPH_TARGETS;
+    over_morphs["meshes"][0]["primitives"][0]["targets"] = json!(vec![target; max_targets+1]);
     let error = DeformAsset::from_glb(&pack_glb(&over_morphs, &bin))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("Morph Target count at most 8"), "{error}");
+    assert!(error.contains(&format!("Morph Target count at most {max_targets}")), "{error}");
 }
 
 #[test]

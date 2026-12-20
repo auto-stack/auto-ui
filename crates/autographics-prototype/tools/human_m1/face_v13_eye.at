@@ -1,0 +1,5 @@
+{
+ "version":13,
+ "f1":{"focus_mm":1300,"pupil_mm":2.08,"elevation_deg":3.37,"compression":0.84,"settle_mm":0.52,"smile_mm":0.42,"track":0.045},
+ "m1":{"focus_mm":1300,"pupil_mm":1.99,"elevation_deg":3.18,"compression":0.90,"settle_mm":0.37,"smile_mm":0.48,"track":0.05}
+}

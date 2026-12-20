@@ -31,7 +31,7 @@ use super::{
     extract_model_maps, join, project_interaction, project_material_maps, publish, AgeSession,
     InteractionProfile, LightingEnvSession, PreparedLightingEnv, ProjectedLightingEnv, SceneAsset,
 };
-use crate::authoring::assets::{MAX_GEOMETRY, MAX_RAW_TOTAL, MAX_SCENE_ASSETS};
+use crate::authoring::assets::{MAX_SKINNED_GEOMETRY, MAX_RAW_TOTAL, MAX_SCENE_ASSETS};
 
 type Dispatch<'a> = dyn FnOnce(&InteractionEventSession, &ExecLimits) -> Result<(), String> + 'a;
 
@@ -225,8 +225,8 @@ impl EffectsScene {
                         }
                         if identities.len() + projected.scene_assets.len() > MAX_SCENE_ASSETS
                             || retained[0] > MAX_RAW_TOTAL
-                            || retained[1] > MAX_GEOMETRY
-                            || retained[2] > MAX_GEOMETRY
+                            || retained[1] > MAX_SKINNED_GEOMETRY
+                            || retained[2] > MAX_SKINNED_GEOMETRY
                         {
                             return Err(
                                 "deformation.model: mounted asset union exceeds budget".into()
@@ -296,7 +296,10 @@ impl EffectsScene {
             .effect_projection
             .as_ref()
             .ok_or("effects.scene: missing projected state")?;
+        let start = projected.effect_batch_start.unwrap_or(projected.frame.batches.len());
+        projected.deform_visuals.clear();
         for row in &description.model_rows {
+            let first = start + batches.len();
             let state = self
                 .models
                 .get(&row.name)
@@ -386,10 +389,8 @@ impl EffectsScene {
                     batches.push(batch);
                 }
             }
+            projected.deform_visuals.insert(row.name.clone(), (first..start + batches.len(), author));
         }
-        let start = projected
-            .effect_batch_start
-            .unwrap_or(projected.frame.batches.len());
         projected
             .frame
             .replace_batch_suffix(start, batches)
@@ -784,7 +785,9 @@ impl LightingEnvSession {
             Some(&self.current),
         )?;
         let effects = EffectsScene::from_projected(&mut candidate, self.project_root.as_deref())?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         self.current = candidate;
         self.interaction = Some(profile);
         self.effects = Some(effects);
@@ -860,7 +863,9 @@ impl LightingEnvSession {
             };
             effects.synchronize(&mut candidate)?;
             candidate.advance_camera(&self.current, input, seconds)?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, elapsed,
+            )?;
             Ok((candidate, uploads))
         };
         let (candidate, uploads) = match &profile.events {

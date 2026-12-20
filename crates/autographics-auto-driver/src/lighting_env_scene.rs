@@ -52,6 +52,7 @@ mod gaussian_splat;
 mod large_scene;
 mod physics;
 mod effects;
+mod entities;
 mod racing;
 mod wave2;
 mod wave3;
@@ -104,7 +105,8 @@ struct ProjectedLightingEnv {
     physics_camera_target: Option<(String, Vec3, bool)>,
     physics_camera_attached: bool,
     physics_camera_heading: Option<(f32, f32)>,
-    view_space: Vec<(usize, Mat4)>,
+    view_space: Vec<(usize, Mat4, String)>,
+    deform_visuals: BTreeMap<String, (std::ops::Range<usize>, Mat4)>,
     triplanar_eligible: Vec<usize>,
     effect_projection: Option<EffectsProjection>,
     effect_batch_start: Option<usize>,
@@ -193,8 +195,8 @@ pub struct LightingEnvSession {
     gaussian_splat: Option<GaussianSplatState>,
     wave2: Option<wave2::SessionState>,
     wave3: Option<Wave3State>,
-    dynamic_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
-    view_space_poses: BTreeMap<String, (Vec3, Quat, Vec3)>,
+    poses: entities::PoseState,
+    entity_layer: Option<entities::EntityLayer>,
     follow_target_override: Option<Vec3>,
     night_factor: f32,
     camera_fov_override: Option<f32>,
@@ -216,7 +218,6 @@ pub struct LightingEnvSession {
     postfx_override: Option<PostFxDef>,
     dynamic_point_lights: Vec<PointLightDef>,
     surface_decals: Vec<SurfaceDecal>,
-    hide_view_space: bool,
     vehicle_handling: Option<agp::physics3d::VehicleHandling>,
 }
 
@@ -642,8 +643,8 @@ impl PreparedLightingEnv {
             gaussian_splat: None,
             wave2,
             wave3: None,
-            dynamic_poses: BTreeMap::new(),
-            view_space_poses: BTreeMap::new(),
+            poses: entities::PoseState::default(),
+            entity_layer: None,
             follow_target_override: None,
             night_factor: 0.0,
             camera_fov_override: None,
@@ -665,7 +666,6 @@ impl PreparedLightingEnv {
             postfx_override: None,
             dynamic_point_lights: Vec::new(),
             surface_decals: Vec::new(),
-            hide_view_space: false,
             vehicle_handling: None,
         })
     }
@@ -673,21 +673,21 @@ impl PreparedLightingEnv {
 
 impl LightingEnvSession {
     pub fn set_node_pose(&mut self, node: &str, pos: Vec3, rot: Quat, scale: Vec3) {
-        self.dynamic_poses
+        self.poses.world
             .insert(node.to_owned(), (pos, rot, scale));
     }
 
     pub fn clear_node_poses(&mut self) {
-        self.dynamic_poses.clear();
+        self.poses.world.clear();
     }
 
     pub fn set_view_space_pose(&mut self, node: &str, pos: Vec3, rot: Quat, scale: Vec3) {
-        self.view_space_poses
+        self.poses.view
             .insert(node.to_owned(), (pos, rot, scale));
     }
 
     pub fn clear_view_space_poses(&mut self) {
-        self.view_space_poses.clear();
+        self.poses.view.clear();
     }
 
     pub fn set_follow_target(&mut self, target: Option<Vec3>) {
@@ -783,6 +783,13 @@ impl LightingEnvSession {
         looping: bool,
         reset_time: bool,
     ) -> bool {
+        if self.has_entity(name) {
+            // The actor viewer requests the same transition each frame. World
+            // playback takes a duration, so only start it once per clip change.
+            let target = blend_to.or(clip).unwrap_or("");
+            let fade = if blend_to.is_some() { 0.18 } else { 0.0 };
+            return self.request_entity_clip(name, target, fade, reset_time);
+        }
         self.effects
             .as_mut()
             .is_some_and(|e| e.set_actor_clip(name, clip, blend_to, blend_weight, looping, reset_time))
@@ -816,7 +823,7 @@ impl LightingEnvSession {
     }
 
     pub fn set_hide_view_space(&mut self, hide: bool) {
-        self.hide_view_space = hide;
+        self.poses.hide_view = hide;
     }
 
     pub fn set_camera_view_fov_override(&mut self, fov_deg: Option<f32>) {
@@ -842,8 +849,8 @@ impl LightingEnvSession {
     }
 
     pub fn reset_tactical_overrides(&mut self) {
-        self.dynamic_poses.clear();
-        self.view_space_poses.clear();
+        self.poses.world.clear();
+        self.poses.view.clear();
         self.camera_fov_override = None;
         self.camera_view_fov_override = None;
         self.camera_eye_y_offset = 0.0;
@@ -852,7 +859,7 @@ impl LightingEnvSession {
         self.camera_third_person_dist = None;
         self.camera_third_person_offset = Vec3::ZERO;
         self.camera_pose_override = None;
-        self.hide_view_space = false;
+        self.poses.hide_view = false;
     }
 
     pub fn raycast_voxel(
@@ -1283,7 +1290,7 @@ impl LightingEnvSession {
     }
 
     pub fn current_frame(&self) -> &LightingEnvFrame {
-        &self.current.frame
+        self.entity_layer.as_ref().map_or(&self.current.frame, |layer| &layer.presented)
     }
 
     pub fn stats(&self, runtime: &SurfaceRuntime) -> Option<Render3dStats> {
@@ -1359,7 +1366,9 @@ impl LightingEnvSession {
                         .map_err(ac_error)
                 })
                 .map_err(|error| error.to_string())?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, self.elapsed,
+            )?;
             self.current = candidate;
             self.mesh_uploads += uploads;
             self.generation = next;
@@ -1383,7 +1392,9 @@ impl LightingEnvSession {
                 default_eye,
                 default_vp,
             )?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, self.elapsed,
+            )?;
             self.a2r = Some(candidate_guest);
             self.a2r_messages.push(message.to_owned());
             self.current = candidate;
@@ -1470,7 +1481,9 @@ impl LightingEnvSession {
                         .map_err(ac_error)
                 })
                 .map_err(|error| error.to_string())?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, next_elapsed,
+            )?;
             self.current = candidate;
             self.elapsed = next_elapsed;
             self.mesh_uploads += uploads;
@@ -1497,7 +1510,9 @@ impl LightingEnvSession {
                 default_eye,
                 default_vp,
             )?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, next_elapsed,
+            )?;
             self.a2r = Some(candidate_guest);
             self.a2r_messages
                 .extend(messages.iter().map(|s| (*s).to_owned()));
@@ -1535,7 +1550,9 @@ impl LightingEnvSession {
                 ).map_err(|e| vec![e])?;
                 candidate.advance_camera(&self.current, CameraControlInput::default(), seconds)
                     .map_err(|e| vec![e])?;
-                let uploads = publish(runtime, self.surface, &candidate).map_err(|e| vec![e])?;
+                let uploads = publish(
+                    runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, next_elapsed,
+                ).map_err(|e| vec![e])?;
                 Ok((candidate, uploads))
             })
             .map_err(join)?;
@@ -1583,11 +1600,15 @@ impl LightingEnvSession {
         let limits = ExecLimits::default();
         let (candidate, uploads) = events.transaction(&limits, || {
             dispatch(events, &limits)?;
-            let mut candidate = self.project_for(
-                (next_elapsed > 0.0).then_some(next_elapsed), self.pixels, self.default_vp,
+            let mut candidate = project_interaction(
+                profile, self.session.compiled(), (next_elapsed > 0.0).then_some(next_elapsed),
+                self.project_root.as_deref(), self.pixels, self.default_eye, self.default_vp,
+                Some(&self.current),
             )?;
             candidate.advance_camera(&self.current, CameraControlInput::default(), seconds)?;
-            let uploads = publish(runtime, self.surface, &candidate)?;
+            let uploads = publish(
+                runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, next_elapsed,
+            )?;
             Ok((candidate, uploads))
         })?;
         self.current = candidate;
@@ -1652,7 +1673,9 @@ impl LightingEnvSession {
         runtime
             .resize_surface(self.surface, pixels)
             .map_err(|error| error.to_string())?;
-        let uploads = match publish(runtime, self.surface, &candidate) {
+        let uploads = match publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, self.elapsed,
+        ) {
             Ok(uploads) => uploads,
             Err(error) => {
                 runtime.resize_surface(self.surface, self.pixels)
@@ -1670,6 +1693,9 @@ impl LightingEnvSession {
 
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        if let Some(layer) = &mut self.entity_layer {
+            layer.reset()?;
+        }
         self.reset_tactical_overrides();
         if self.wave3.is_some() {
             return self.reset_wave3(runtime);
@@ -1698,7 +1724,9 @@ impl LightingEnvSession {
         let next = self.next_generation(runtime)?;
         let mut candidate = self.project_for(None, self.pixels, self.default_vp)?;
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, 0.0,
+        )?;
         self.current = candidate;
         self.elapsed = 0.0;
         self.mesh_uploads += uploads;
@@ -1798,7 +1826,7 @@ impl LightingEnvSession {
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
         }
-        if seconds == 0.0 && input == CameraControlInput::default() {
+        if seconds == 0.0 && input == CameraControlInput::default() && self.entity_layer.is_none() {
             return Ok(());
         }
         let next_elapsed = self.elapsed + seconds;
@@ -1811,7 +1839,9 @@ impl LightingEnvSession {
             self.project_for((next_elapsed > 0.0).then_some(next_elapsed), self.pixels, self.default_vp)?
         };
         candidate.advance_camera(&self.current, input, seconds)?;
-        let uploads = publish(runtime, self.surface, &candidate)?;
+        let uploads = publish(
+            runtime, self.surface, &candidate, &mut self.entity_layer, &self.poses, next_elapsed,
+        )?;
         self.current = candidate;
         self.elapsed = next_elapsed;
         self.mesh_uploads += uploads;
@@ -1893,7 +1923,14 @@ impl LightingEnvSession {
             return Err("lighting-env.stale-candidate: owner or generation changed".into());
         }
         let next = self.next_generation(runtime)?;
-        let uploads = publish(runtime, self.surface, &candidate.projected)?;
+        let publish_time = if candidate.physics.is_some() || candidate.effects.is_some() {
+            0.0
+        } else {
+            self.elapsed
+        };
+        let uploads = publish(
+            runtime, self.surface, &candidate.projected, &mut self.entity_layer, &self.poses, publish_time,
+        )?;
         self.session
             .commit_modules(candidate.modules, candidate.entry, candidate.compiled)
             .map_err(join)?;
@@ -1933,6 +1970,7 @@ impl LightingEnvSession {
             self.a2r_messages.clear();
         }
         self.current.models.clear();
+        self.entity_layer = None;
         self.current.scene_assets.clear();
         self.current.primitive_cache.clear();
         self.current.texture_cache.clear();
@@ -2377,8 +2415,8 @@ fn build_projected(
                 Vec3::from_array(prim.position),
             );
             if prim.view_space {
-                view_space.push((batches.len(), matrix));
-            } else if record_physics {
+                view_space.push((batches.len(), matrix, prim.name.clone()));
+            } else {
                 physics_visuals.insert(prim.name.clone(), VisualRow::single(matrix, vec![(batches.len(), Mat4::IDENTITY)]));
             }
             let item = InstancedLitItem::admit(
@@ -2746,6 +2784,7 @@ fn build_projected(
         physics_camera_attached: false,
         physics_camera_heading: None,
         view_space,
+        deform_visuals: BTreeMap::new(),
         triplanar_eligible,
         effect_projection,
         effect_batch_start: None,
@@ -2854,6 +2893,9 @@ fn publish(
     runtime: &mut SurfaceRuntime,
     surface: SurfaceId,
     candidate: &ProjectedLightingEnv,
+    entities: &mut Option<entities::EntityLayer>,
+    poses: &entities::PoseState,
+    elapsed: f32,
 ) -> Result<u64, String> {
     runtime
         .with_scene3d_mut(surface, |scene, gpu| {
@@ -2873,11 +2915,18 @@ fn publish(
                 }
             }
             let after_rewrites = next_store.uploads.snapshot().buffer_rewrites;
-            next_store.retain_models(|sha| active_shas.contains(sha));
-            scene
-                .mesh
-                .set_lighting_env_frame(gpu, Some(candidate.frame.clone()))
-                .map_err(|error| error.to_string())?;
+            if let Some(layer) = entities {
+                let frame = layer.compose(candidate, poses, elapsed)?;
+                layer.keep_meshes(&mut active_shas);
+                next_store.retain_models(|sha| active_shas.contains(sha));
+                scene.mesh.set_lighting_env_frame(gpu, Some(frame.clone()))
+                    .map_err(|error| error.to_string())?;
+                layer.presented = frame;
+            } else {
+                next_store.retain_models(|sha| active_shas.contains(sha));
+                scene.mesh.set_lighting_env_frame(gpu, Some(candidate.frame.clone()))
+                    .map_err(|error| error.to_string())?;
+            }
             scene.view_proj = candidate.view_proj;
             scene.store = next_store;
             Ok::<_, String>((after_rewrites.saturating_sub(before_rewrites) / 2) as u64)

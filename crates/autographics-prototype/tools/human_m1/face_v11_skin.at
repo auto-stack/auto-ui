@@ -1,0 +1,5 @@
+{
+  "version": 11,
+  "f1": {"seed": 11271, "reflectance_y": 0.392, "flush": 0.64, "stubble": 0.0, "freckles": 0.27, "relief": 0.45},
+  "m1": {"seed": 11509, "reflectance_y": 0.318, "flush": 0.52, "stubble": 0.38, "freckles": 0.17, "relief": 0.52}
+}

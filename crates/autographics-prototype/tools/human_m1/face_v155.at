@@ -1,0 +1,58 @@
+{
+  "version": "15.5",
+  "basis": "6e9afe1645f9ee983e5cdbc3b954caec76127a6602998d043f4cec6a524c732c",
+  "f1": {
+    "bare": "d48f92c04ca3fda06dd1a6a2e7f11acb4f47fb5b8feba38050744ea60974ce4a",
+    "styled": "132967b1aa8fc8f5db149bbc7fe35239a7a62301aeea04c35f0a60d3ffc9ec69",
+    "identity": 0.84,
+    "coarse": 0.1062,
+    "fold": 0.3776,
+    "scan": 0.3894,
+    "mix": 0.36,
+    "cheek": 0,
+    "orbit": -0.42,
+    "coefficients": null,
+    "local": true
+  },
+  "m1": {
+    "bare": "c8b7ab20548993f24177e375c606aa3050e9f910f95ec53d9690cc959e2303d2",
+    "styled": "2d712a2b8024c0006041d6aa7d18125929cb893cef877febbc96d694fe7643f2",
+    "identity": 0.9,
+    "coarse": 0.072,
+    "fold": 0.256,
+    "scan": 0.264,
+    "mix": 0.65,
+    "cheek": 0,
+    "orbit": -0.31,
+    "coefficients": null,
+    "local": true
+  },
+  "wide": {
+    "f1": {
+      "bare": "d48f92c04ca3fda06dd1a6a2e7f11acb4f47fb5b8feba38050744ea60974ce4a",
+      "styled": "132967b1aa8fc8f5db149bbc7fe35239a7a62301aeea04c35f0a60d3ffc9ec69",
+      "identity": 0.84,
+      "coarse": 0.25,
+      "fold": 0.63,
+      "scan": 0.48,
+      "mix": 0.36,
+      "cheek": 0,
+      "orbit": 0,
+      "coefficients": null,
+      "local": false
+    },
+    "m1": {
+      "bare": "c8b7ab20548993f24177e375c606aa3050e9f910f95ec53d9690cc959e2303d2",
+      "styled": "2d712a2b8024c0006041d6aa7d18125929cb893cef877febbc96d694fe7643f2",
+      "identity": 0.9,
+      "coarse": 0.24,
+      "fold": 0.58,
+      "scan": 0.55,
+      "mix": 0.65,
+      "cheek": 0,
+      "orbit": 0,
+      "coefficients": null,
+      "local": false
+    }
+  }
+}

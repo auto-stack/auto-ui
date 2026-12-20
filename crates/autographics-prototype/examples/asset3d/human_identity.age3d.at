@@ -1,0 +1,112 @@
+// AGE · 同一原生 HM08 人物的身份、服装和对白
+recipe {
+    version: 1
+    width: 1080
+    height: 900
+    mesh(guide) {
+        kind: human
+        base_mesh: {kind: "hm08", subdivide: true}
+        identity: {seed: 628, body: 0.48, face: 0.83, pigment: 0.55}
+        shapes: {athletic: 0.54, slender: 0.18}
+        features: {cheeks: 0.4, chin: -0.24, nose_width: -0.18}
+        native_face: true
+        face: {hair: "crop", skin: [0.50,0.236,0.139], hair_color: [0.054,0.022,0.014], iris: [0.085,0.25,0.21], smile: 0}
+        skin_detail: {size: 2048, seed: 419, freckles: 0.42, pores: 0.55, blush: 0.50}
+        complexion: {diffusion: 0.8, moisture: 0.53, transmission: 0.65}
+        groom: {seed: 233, density: 0.96, volume: 1.11, flyaways: 0.2, lashes: 0.52}
+        wardrobe: {top_color: [0.04,0.15,0.19], yoke_color: [0.023,0.042,0.066], accent_color: [0.89,0.46,0.11], pants_color: [0.038,0.06,0.089]}
+        garment: {style: "jacket", ease: 0.010, thickness: 0.0035, hem: 0.954, color: [0.07,0.23,0.31], yoke: [0.014,0.038,0.082], trim: [0.90,0.67,0.23]}
+        anatomy: {correctives: 0.78}
+        expressions: {blink_period: 3, blink_duration: 0.22, smile: 0, brow: 0}
+        action: {
+            looping: true
+            visemes: [
+                {time: 0, viseme: "sil"},
+                {time: 0.25, viseme: "pp"},
+                {time: 0.5, viseme: "aa", strength: 0.84},
+                {time: 0.75, viseme: "e"},
+                {time: 1, viseme: "ou"},
+                {time: 1.25, viseme: "sil"},
+                {time: 2, viseme: "sil"}
+            ]
+        }
+    }
+    material(fabric) {
+        roughness: 0.73
+    }
+    rig(guide) {
+        template: human
+        fit: guide
+    }
+    module(guide) {
+        rig: guide
+        clip: idle
+        part {
+            mesh: guide
+            material: fabric
+            skin: auto
+        }
+    }
+    root {
+        module: guide
+    }
+    environment {
+        sun: [-0.48,0.57,0.76]
+        sun_color: [1,0.89,0.82]
+        sun_energy: 1.47
+        exposure: 1.02
+        density: 0
+        shadow_center: [0,1.2,0]
+        shadow_radius: 2
+        lights: [
+            {position: [0.8,2.4,-1.03],color: [0.34,0.72,1],energy: 6.2,distance: 3.5},
+            {position: [-0.63,2.03,0.84],color: [1,0.87,0.77],energy: 1.15,distance: 2.5},
+            {position: [1.05,1.4,0.66],color: [0.48,0.76,1],energy: 1,distance: 2.5}
+        ]
+    }
+    shot(rest) {
+        eye: [0.128,1.71,0.57]
+        target: [0,1.655,0.018]
+        fov: 37
+        time: 0
+    }
+    shot(vowel) {
+        eye: [0.128,1.71,0.57]
+        target: [0,1.655,0.018]
+        fov: 37
+        time: 0.5
+        motion: true
+    }
+    shot(round) {
+        eye: [0.128,1.71,0.57]
+        target: [0,1.655,0.018]
+        fov: 37
+        time: 1
+        motion: true
+    }
+    shot(blink) {
+        eye: [0.128,1.71,0.57]
+        target: [0,1.655,0.018]
+        fov: 37
+        time: 1.5
+        motion: true
+    }
+    shot(profile) {
+        eye: [-0.47,1.725,0.27]
+        target: [0,1.659,0.015]
+        fov: 37
+        time: 0.5
+    }
+    shot(jacket) {
+        eye: [0.54,1.383,1.645]
+        target: [0,1.31,0]
+        fov: 36
+        time: 0.05
+    }
+    shot(full) {
+        eye: [0.58,1.04,3.15]
+        target: [0,0.935,0]
+        fov: 37
+        time: 0.1
+    }
+}
