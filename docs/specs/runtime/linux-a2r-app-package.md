@@ -78,8 +78,9 @@ Spark ARM64 开发包继续使用独立的目标与发行状态。
 作为已归档 `UI-266`（X4）的 fix-forward 沉淀（`auto-ui` 合入 `c1eb2d36`）：
 
 - **双发射器与 `Auto` 回退合同**：`emit-aunix-a2r-app emit` 与 `build_aunix_a2r_package.py` / `build_aunix_batch.py` 支持 `--emitter <auto|checked-a2r|rust-ui>`（默认 `auto`）及 `--json-out <path>`（防止 `rust_ui` 进度日志污染 stdout JSON）。
-  - `checked-a2r` 路径完全保留（`002-counter` 与 `plan251_service_counter` 字节级一致），显式 `--emitter checked-a2r` 对多单元 `store` 应用仍拒绝且不回退。
-  - `auto` 仅在受检发射返回 `source.age.component-unsupported` 或 `source.unsupported` 时回退到纯内存 `rust_ui` 发射器（`emit_rust_ui_linux_crate_for_target`），不改写源工程目录，保持纯 Wayland 特性集，且将 `src/back` 纳入 `collect_canonical_source_manifest`。
+  - `checked-a2r` 路径完全保留（`002-counter` 与 `plan251_service_counter` 字节级一致），显式 `--emitter checked-a2r` 对多单元 `store`、未解析组件包或缺少 ACE handler 等不支持应用始终拒绝且绝不静默回退到 `rust-ui`。
+  - `auto` 仅在受检发射返回 `should_auto_fallback_to_rust_ui`（`crates/auto-ui-tools/src/a2r_linux_pkg.rs`）涵盖的四类原因时回退到纯内存 `rust_ui` 发射器（`emit_rust_ui_linux_crate_for_target`）：`source.age.component-unsupported`、`source.unsupported`、`source.age.component-package-unresolved` 及 `a2r.emit: button ... references missing ACE handler`。不改写源工程目录，且将 `src/back` 纳入 `collect_canonical_source_manifest`（后端变更直接刷新 `source_sha256` 与 `a2r_lib_rs_sha256`）。
+  - **证据分层（UI-285，SD-02）**：发射（`emit` rc=0）、离线检查（`cargo check --offline`）、离线链接与 ELF64 AArch64 核验（`cargo build --locked --offline` + `readelf -h` + `sha256sum`）、离窗 API 运行探针（V-02）以及产品独立窗/RQ 真窗和后台服务部署（如 Explorer `AUTO_GET_DAEMON`、Config `libautoterm_engine.so`）须分别记录，前者不得替代后者。
 - **Linux `RenderBase::Rq` 失败关闭**：`crates/auto-ui-tools/src/rust_ui.rs` 以 `#[cfg(not(target_os = "linux"))]` 保护 `ensure_rqhost_ready()`，确保预编译 Linux 包在缺少独立 `rqhost` 时以 `rc=1` 失败关闭（`No such file or directory`），绝不自递归孵化。
 - **共享 `target-dir` 防陈旧二进制守卫**：`cargo_build_linux_bin()` 在 `cargo build` 前删除顶层 `target_dir/<triple>/release/<bin_name>` 并 `touch src/main.rs`（保留 `deps/`），防止同名生成包复用陈旧产物。
 - **真实验证口径**：
