@@ -22,7 +22,7 @@ touched_goals: []
 
 **退回 T-02，暂缓合入。** AC-01 的目标选择与导出检查存在三个可复现反例。AC-02 通过，AC-03 的产品路径已有成功复演，首次 PDF 超时仍需查明。AC-04 未通过，AC-05 留给合入负责人。保留 T-00、01，共 2/5。
 
-我是独立于实施者的复核上下文，在 `C:/Users/zhaop/.codex/worktrees/reader-216/auto-ui` 对上述干净提交复核。最后 Rust 提交为 `95c35d560eb527725dc3261adf12ff6760aedcb8`，随后仅测试、合同与报告。该复核文件单独提交。共享[计划](../plans/216-reader-ace-vue-routes-and-document-surface.md)在主检出另有未提交记录，未改其 §9 或状态。复核时主检出计划 SHA-256 为 `9f086cedc12808559cc547d4ee13eb037322b749766f26b3a593909c4f329fbc`。两份计划取 §0 起至 §9 前，换行统一 LF，勾选还原为空，按 UTF-8 算 SHA-256 都是 `1e84c16ecf6da9829e386f8a2fff87f2439ed7e6b5f499250c4e0e03f22810bb`。本次接受[实施核验](../reports/216-reader-ace-verification.md)作为 T-02 送审材料。
+我是独立于实施者的复核上下文，在 `C:/Users/zhaop/.codex/worktrees/reader-216/auto-ui` 对上述干净提交复核。最后 Rust 提交为 `95c35d560eb527725dc3261adf12ff6760aedcb8`，随后仅测试、合同与报告。该复核文件单独提交。共享[计划](../plans/archived/216-reader-ace-vue-routes-and-document-surface.md)在主检出另有未提交记录，未改其 §9 或状态。复核时主检出计划 SHA-256 为 `9f086cedc12808559cc547d4ee13eb037322b749766f26b3a593909c4f329fbc`。两份计划取 §0 起至 §9 前，换行统一 LF，勾选还原为空，按 UTF-8 算 SHA-256 都是 `1e84c16ecf6da9829e386f8a2fff87f2439ed7e6b5f499250c4e0e03f22810bb`。本次接受[实施核验](../reports/216-reader-ace-verification.md)作为 T-02 送审材料。
 
 ## 退回原因和复现
 

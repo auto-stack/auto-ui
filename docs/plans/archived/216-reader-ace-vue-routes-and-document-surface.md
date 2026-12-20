@@ -1,12 +1,14 @@
 ---
 plan_id: PLAN-216
-status: reviewed
+status: archived
+delivered_commit: fcaead4fa69628553b1dabcb1c2585ddbf0563c8
+delivered_at: 2026-12-20
 feature_name: reader-ace-vue-routes-and-document-surface
 author: [codex]
 created_at: 2026-12-13
 updated_at: 2026-12-20
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 5
 depends_on: []
 affects: [auto-ui, auto-reader]
@@ -35,7 +37,7 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 
 ## 4. 需求分析与背景调查
 
-源自 [Reader 执行顺序](../../../auto-reader/docs/design/06-reader-notes-execution-sequence.md)、[路线](../../../auto-reader/docs/roadmap-v0.6.md) 和 [READER-012 §9](../../../auto-reader/docs/plans/012-pdf-product-reading-and-page-locators.md)。用户要求补齐 012 前置。核对 [PLAN-124](archived/124-autoui-u03-routes-and-outlet.md)、[路由合同](../specs/runtime/ace-route-page-loading.md)、[包组件合同](../specs/runtime/ace-package-widgets.md)。原 124 夹具含故意损坏页。D-1153-04 记录过设置页现象，原生异步能力无法证明 Web 端口可用。
+源自 [Reader 执行顺序](../../../../auto-reader/docs/design/06-reader-notes-execution-sequence.md)、[路线](../../../../auto-reader/docs/roadmap-v0.6.md) 和 [READER-012 §9](../../../../auto-reader/docs/plans/012-pdf-product-reading-and-page-locators.md)。用户要求补齐 012 前置。核对 [PLAN-124](124-autoui-u03-routes-and-outlet.md)、[路由合同](../../specs/runtime/ace-route-page-loading.md)、[包组件合同](../../specs/runtime/ace-package-widgets.md)。原 124 夹具含故意损坏页。D-1153-04 记录过设置页现象，原生异步能力无法证明 Web 端口可用。
 
 起草检出 AutoUI 02722d4189c498ca80a258e0b8105086037bb475。Reader d3f9d579ff632b04fd7ef2974759bb348b45b3dc 的 src/front/app.at 引入 BooksStore。三个 pages/*.at 的 use.web 引用 ports/*.at。engine_host.web.at 经 engine_host.ts 导出 mountProductEngine，file_host.web.at 转发文件函数，picker_mode.web.at 有本地实现。隔离生成的前 3 页均为 source.use-rs.syntax，设置页报 BooksStore has no checked widget consumer。原工具指纹与路径见 §9，需重建核对。主检出另有设计稿，勿混入。
 
@@ -81,7 +83,7 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 - [x] T-01 work，依赖 T-00。修复路由页实际依赖闭包和 Store 作用域，补 V2 与 SD-01，验 AC-02。
 - [x] T-02 work，依赖 T-00、01 及已确认的接口。接通受检端口与资源，补 V1、V3 和 SD-02，复跑 V2，验 AC-01～03。
 - [x] T-03 review，依赖 T-02。冻结实施写入，独立复演 V1～3 并绑定提交，验 AC-04。
-- [ ] T-04 merge，依赖 T-03 通过。交付、归档、核对合同和消费回执，验 AC-05。
+- [x] T-04 merge，依赖 T-03 通过。交付、归档、核对合同和消费回执，验 AC-05。
 
 ## 9. 复审记录
 
@@ -91,7 +93,7 @@ Windows、Rust dev/test、auto-ui-tools 的 ace-vue、auto-ui-runtime 的包编�
 
 工作树与分支见 §8，基线 7eaa00c2。依赖为同级 git archive 的 AutoLang aced76190406ae5f4eaa9315837efdbaf908065f、AutoWeb 9d263973a289f36bfa5b4588db818fd4b1ad1055 和 AutoDown 84f67df7be8546eaece576146506f46a5fa128b2，取材分别 24.926、0.408、3.066 s。只跑定向用例，无统一队列等待。目录 D:/autostack/plan-artifacts/plan-216/。Reader 只读消费提交 d3f9d579ff632b04fd7ef2974759bb348b45b3dc，复制 pac.at、src、vendor 和同级 Notes 组件。浏览器离线依赖 pnpm install --offline --ignore-scripts --config.node-linker=hoisted，17.118 s。
 
-**T-00。** cargo build --offline --locked -j 4 -p auto-ui-tools --bin auto-ui-tool --features ace-vue，518.380 s。工具 9110d5812cf7919b31c3cae64b6c99c25936eece10fc5ad935ef5b717a4e5f8e。case.py 通过 gen-vue 生成普通三页成功 0.9869 s；Store 显式与别名的设置页均失败 0.6349、0.8074 s；孤立 Store 正确拒绝 0.1838 s；本地函数、转发 TS、缺实现均误报 use.web，0.4524、0.4699、0.4386 s。首次完整生成准备 50 s 超时，独立重做 149.396 s 退出 0，四页均为 §4 所述错误。V1 最小实参、负控与接口责任见 [AutoLang PLAN-1350 §9](../../../auto-lang/docs/plans/1350-checked-vue-web-function-bindings.md)。受检组件路径只识别已登记的挂起操作。绑定 ES 导出及 Promise 返回需要可复用的受检接口，不能用 VM 空函数替代。
+**T-00。** cargo build --offline --locked -j 4 -p auto-ui-tools --bin auto-ui-tool --features ace-vue，518.380 s。工具 9110d5812cf7919b31c3cae64b6c99c25936eece10fc5ad935ef5b717a4e5f8e。case.py 通过 gen-vue 生成普通三页成功 0.9869 s；Store 显式与别名的设置页均失败 0.6349、0.8074 s；孤立 Store 正确拒绝 0.1838 s；本地函数、转发 TS、缺实现均误报 use.web，0.4524、0.4699、0.4386 s。首次完整生成准备 50 s 超时，独立重做 149.396 s 退出 0，四页均为 §4 所述错误。V1 最小实参、负控与接口责任见 [AutoLang PLAN-1350 §9](../../../../auto-lang/docs/plans/archive/1350-checked-vue-web-function-bindings.md)。受检组件路径只识别已登记的挂起操作。绑定 ES 导出及 Promise 返回需要可复用的受检接口，不能用 VM 空函数替代。
 
 **T-01、V2、AC-02。** 7922a19a03e4df71257c4a16964bc0b5e3c3aa1e 按壳已绑定的独立 Store 模块及投影后的导入保留消费者，设置页不再带无关 Store。显式、别名恢复，孤立仍拒绝，0.6539、0.6293、0.1541 s。受检 VueProject 复核 17.165 s 暴露字符串 Init 错误，再用完整 widget 转移后 37.728 s 产出 settings.vue。浏览器宿主接存储前改字号仅当前页可见，刷新验证失败。接通后最小三页 Vite 打包 2.416 s，static3.py 真实按钮计数 0→1→2，进入设置改大字号并返回仍为 2，设置页刷新仍为 large，1.763895 s。此前开发服务器和隔离冷启动超时 56.003、9.712、40.049 s，切预构建静态发布件实测。首轮准备 59.914 s，124 与新增测试 3+2 通过，18.914 s。后续准备 43.683 s，三项 1.81 s。一次并发链接磁盘空间不足 33.768 s，改 -j 1 和系统临时目录，5.991 s 成功，3+3 通过 20.674 s。
 
@@ -147,12 +149,20 @@ git show 74e6140e9:docs/reviews/216-reader-ace-vue-routes-and-document-surface.m
 
 ### 2026-12-20 · r1 · 独立复核通过 · 4/5
 
-[实施核验](../reports/216-reader-ace-verification.md) 和 [最终复核](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 对应受审提交 `ad71c991c1493037c4040545760c4a3cb197f003`，签收提交 `7cf10af70944346c046b09791ffb3cbac0b7c607`。R1～R3 的端口反例和 R5 的 Reader 复演已通过。R4 先通过两例，另一次预检以 75 拒绝，恢复后其余四例通过。六个正式场景含清理耗时 1.461 至 2.227 s，均确认真实调用、离页释放、返回重绑和正常退出。前次失败和过载拒绝原样保留。AC-01～04 通过，AC-05 尚需核实合入树和真实消费。
+[实施核验](../../reports/216-reader-ace-verification.md) 和 [最终复核](../../reviews/216-reader-ace-vue-routes-and-document-surface.md) 对应受审提交 `ad71c991c1493037c4040545760c4a3cb197f003`，签收提交 `7cf10af70944346c046b09791ffb3cbac0b7c607`。R1～R3 的端口反例和 R5 的 Reader 复演已通过。R4 先通过两例，另一次预检以 75 拒绝，恢复后其余四例通过。六个正式场景含清理耗时 1.461 至 2.227 s，均确认真实调用、离页释放、返回重绑和正常退出。前次失败和过载拒绝原样保留。AC-01～04 通过，AC-05 尚需核实合入树和真实消费。
 
-规范清单按审查回执补列 [AutoDown 选区合同](../specs/ui/autodown-reading.md)，对应真实文章与卡片选区，配合 SD-01、SD-02 交付。Reader 的 PDF、双端和 Notes 业务仍由 Reader 验收。
+规范清单按审查回执补列 [AutoDown 选区合同](../../specs/ui/autodown-reading.md)，对应真实文章与卡片选区，配合 SD-01、SD-02 交付。Reader 的 PDF、双端和 Notes 业务仍由 Reader 验收。
+
+### 2026-12-20 · r1 · T-04 本地交付与归档 · 5/5
+
+- 受审代码在 `c6efaccf0` 上重放，`94fe5f566` 的树与合成预演一致。主干窗口主题及打开前验证均保留。补充复核为 `51c2ece97`，独立签收 `319c81ca4`。最终两条提交只更新复核和交付报告。
+- `git merge --ff-only` 已将本地 master 从 `c6efaccf0` 推进到 `fcaead4fa69628553b1dabcb1c2585ddbf0563c8`。三个规范的 Git 文件与受审内容逐一相同，摘要与复建命令见 [T-04 报告](../../reports/216-reader-ace-verification.md)。合入前后 55 个既有未提交文件内容与 5280 个未跟踪文件的路径清单一致。未推送。
+- 工具采用原锁和 AutoLang `1dfc38494c9fbc8087a56a4410f9ed5400b8b4e9`，dev 准备 824.334 s。tools 与 runtime 两组定向准备 68.863、428.132 s。实跑拓扑 4、1072 恢复 1、原 124 路由 3、216 端口 7 和 runtime 8 项，合计 23/23。原图库 12.157 s 为既有用例。新增测试保留全部失败、预检退出及正常退出记录。
+- 真实 Reader 输入固定在 `7368fb17`。新工具重建四页，24 份 Vue 源码相同，开发件只差 13 处源路径。桌面 EPUB 原文、默认关闭 PDF 负控和 Web PDF 上传、关闭与偏好恢复均通过。独立复核者在合成版本重验 document 1.596 s、book 1.456 s、PDF 5.812 s。AC-05 已完成，新工具 SHA-256 `1559f541fe05c16d6d8813e55b73cdcb28a0e1b7651adc4f061fc236ebec201a` 与输入交给 READER-012。后续开关策略、双端和 Notes 验收由 Reader 承接。
+- 专用工作树与留存登记待归档后核验。
 
 ## 10. 待澄清事项
 
 12 月 13 日的核查结论保留如下。AutoLang PLAN-1350 的受检调用接口已由 T-02 消费。解除 T-02 余下部分需要三件事：AutoLang 修正非具名记录字段的文本叶脱糖（详情页）；AutoUI 为受检渲染器的 `scroll-pane` 接上控制器语义，或由 PLAN 另行安排；Reader 提供与消费 d3f9d57 匹配的后端，并确认 `import-upload` 的响应形态。Reader 的解除条件仍是获得可重建提交并复验真实路由，不取决于计划编号。
 
-六个浏览器用例均已完成独立复核。T-04 需核对合入树、可重建工具、依赖版本和 Reader 消费结果。
+上述早期事项已由具名记录、滚动控制器及同版本服务复演解除。AutoLang 017 及更高版本的锁文件更新不在本次交付范围。

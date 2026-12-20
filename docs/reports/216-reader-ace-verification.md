@@ -1,6 +1,8 @@
 # PLAN-216 实施核验与 Reader 消费回执
 
-2026-12-20，工作分支 `codex/reader-216`。[计划与验收标准](../plans/216-reader-ace-vue-routes-and-document-surface.md) 与 [独立复核](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 保留历次执行结果。当前交付版本、依赖和 Reader 命令见末节，早期记录按当时进度保留。
+本地 master 已交付 `fcaead4fa69628553b1dabcb1c2585ddbf0563c8`，PLAN-216 r1 归档 5/5。
+
+2026-12-20，工作分支 `codex/reader-216`。[计划与验收标准](../plans/archived/216-reader-ace-vue-routes-and-document-surface.md) 与 [独立复核](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 保留历次执行结果。当前交付版本、依赖和 Reader 命令见末节，早期记录按当时进度保留。
 
 ## 复建环境与身份
 
