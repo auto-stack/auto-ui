@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.sync_api import sync_playwright
+from plan216_web_port_browser import available_memory, full_chromium, host_cpu, require_capacity
 
 
 def verify_pdf_reopen(args, work):
@@ -60,6 +61,7 @@ def verify_pdf_reopen(args, work):
 
 
 def verify_reader(args, work):
+    initial_cpu = host_cpu()
     sys.path.insert(0, str(args.reader / "tests/product"))
     from verify_pdf_product import product, routes
     from gen_product_corpus import build_beta, write_epub
@@ -71,6 +73,14 @@ def verify_reader(args, work):
     args.assets = json.loads(manifest.read_bytes())
     if not args.assets or any(sha(args.ui / k) != v for k, v in args.assets.items()):
         raise RuntimeError("PREP_STALE: Vue static site")
+    # Keep Reader's product harness and its launch arguments. Resolve the
+    # same pinned browser for every format before starting a service.
+    if args.chrome is None:
+        with sync_playwright() as pw:
+            args.chrome = full_chromium(pw, None)
+    else:
+        args.chrome = full_chromium(None, args.chrome)
+    require_capacity(initial_cpu, host_cpu(), available_memory())
     args.errors = []
     if args.case == "pdf-reopen":
         verify_pdf_reopen(args, work)
@@ -162,7 +172,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--manifest-sha256", required=True)
-    parser.add_argument("--chrome", type=Path)
+    parser.add_argument("--chrome", type=Path, help="full Playwright Chromium 1248 executable")
     cli = parser.parse_args()
     start = time.perf_counter()
     try:
