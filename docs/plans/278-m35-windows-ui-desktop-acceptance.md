@@ -295,6 +295,8 @@ W4 总账（auto-lang [PLAN-1401](../../../auto-lang/docs/plans/1401-m35-windows
 
 W4 不代签外仓结果，也不以 Windows 语言侧结果抵扣本案。
 
+**W4 真窗对照 · 2026-12-21（不代签 UI-278）。** 用户授权后 W4 在 DPI 216（225%，非本计划申请的 168、96 两档）代跑了 T-03 八动作序列与 T-04 双实例，工具仍是探针树的 `744d31d1…`，不是本计划的 `5d5fdced…`，只作对照。结果：A、B、恢复 A 的分发均为 8 条且顺序一致，状态与九帧左上角色同 UI-275 原生轮；双实例甲乙交替、关甲留乙、重开甲为 0 全部成立。两项请本计划在正式时段判定：其一，同一驱动下鼠标点击有整轮不被接收的首次红（恢复 A 三轮中两轮 6 次点击分发为 0、无悬停态，按键正常），投递的鼠标消息和 `SetCursorPos` 加 `mouse_event` 注入未被接收，只有同步 `SendMessageTimeout` 有效且并非每轮有效，原因未定位；其二，首轮投递 `WM_CLOSE` 未生效，窗口存活至持有期以 rc 1 结束，其后各轮正常。完整记录、各轮 `watch.jsonl` 摘要与九帧留存见 [1401](../../../auto-lang/docs/plans/1401-m35-windows-milestone-signoff.md)“W3a 真窗对照 · 2026-12-21”。
+
 ### 2026-12-21 · stage: new · PLAN-278 · revision: 4 · outcome: pass（仅分工修订） · next: work（T-02）
 
 用户确认两台主机、四种系统与架构组合。原计划 r3 文本 SHA-256 为 `3a54668316976afaff4b41281b63aac98e784d718a7815f5a8deb0dd1cde37e9`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
