@@ -229,19 +229,33 @@ fn collect_route_store_bindings(
         let Ok(text) = std::fs::read_to_string(at_path) else {
             continue;
         };
-        let mut file_stores: Vec<String> = Vec::new();
+        let mut file_stores: Vec<(String, String)> = Vec::new();
         let mut widget_names: Vec<String> = Vec::new();
         for line in text.lines() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix("use ") {
                 // use <path>: <Sym1>, <Sym2>
-                let Some((_, syms)) = rest.split_once(':') else {
+                let Some((path_part, syms)) = rest.split_once(':') else {
                     continue;
                 };
+                let alias = path_part
+                    .trim()
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 for sym in syms.split(',') {
                     let sym = sym.trim();
-                    if store_by_name.contains_key(sym) && !file_stores.iter().any(|s| s == sym) {
-                        file_stores.push(sym.to_string());
+                    if store_by_name.contains_key(sym)
+                        && !file_stores.iter().any(|(_, s)| s == sym)
+                    {
+                        let field_alias = if file_stores.is_empty() {
+                            "store".to_string()
+                        } else {
+                            alias.clone()
+                        };
+                        file_stores.push((field_alias, sym.to_string()));
                     }
                 }
             } else if let Some(rest) = t.strip_prefix("widget ") {
@@ -254,9 +268,12 @@ fn collect_route_store_bindings(
                 }
             }
         }
-        let canonical = file_stores.first().cloned();
+        let canonical = file_stores.first().map(|(_, s)| s.clone());
         let has_init = text.contains("Init ->") || text.contains("Init->");
         for w in widget_names {
+            auto_ui_compiler::ui_gen::rust::WIDGET_STORES.with(|m| {
+                m.borrow_mut().insert(w.clone(), file_stores.clone());
+            });
             if let Some(canon) = &canonical {
                 auto_ui_compiler::ui_gen::rust::WIDGET_CANONICAL_STORE.with(|m| {
                     m.borrow_mut().insert(w.clone(), canon.clone());
@@ -554,6 +571,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     // which starved `compile_at_file`'s store registration + struct/enum
     // generation — producing 86 "no field `store`" / "cannot find type
     // `StoreMsg`" errors on incremental regen of store-composable apps.
+    auto_ui_compiler::ui_gen::rust::RustGenerator::clear_project_caches();
     let all_stores = collect_store_decls(&at_files);
     if !all_stores.is_empty() {
         println!(
@@ -840,6 +858,7 @@ pub(crate) fn compile_rust_ui_app(
     };
 
     // Plan 374 Task 2-3: Pre-scan all .at files to collect StoreDecls.
+    auto_ui_compiler::ui_gen::rust::RustGenerator::clear_project_caches();
     let all_stores = collect_store_decls(&at_files);
     if !all_stores.is_empty() {
         println!(
@@ -1276,8 +1295,8 @@ fn compile_at_file(
         }
     }
     if imported_stores.is_empty() {
-        for store in stores {
-            generator.register_store("store", store.name.as_str());
+        if stores.len() == 1 {
+            generator.register_store("store", stores[0].name.as_str());
         }
     } else {
         for (idx, (alias, name)) in imported_stores.iter().enumerate() {
@@ -4990,6 +5009,7 @@ pub fn generate_shell_pack_lib_sources(pack_dir: &Path) -> AutoResult<(String, S
         .iter()
         .map(|(_, _, f)| pack_dir.join(f))
         .collect();
+    auto_ui_compiler::ui_gen::rust::RustGenerator::clear_project_caches();
     let all_stores = collect_store_decls(&at_files);
     let component_fields = collect_component_state_fields(&at_files);
     let component_semantics = collect_component_semantics(&at_files);

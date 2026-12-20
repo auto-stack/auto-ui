@@ -91,6 +91,7 @@ struct ChildCallSite {
     node_address: usize,
     in_loop: bool,
     constructor_args: String,
+    key_expr: Option<String>,
     callbacks: std::collections::BTreeMap<String, String>,
 }
 
@@ -332,6 +333,11 @@ thread_local! {
     pub static WIDGET_CANONICAL_STORE: std::cell::RefCell<
         std::collections::HashMap<String, String>,
     > = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// PLAN-284：组件名 → 本文件全部导入的 store `(字段别名, store 型名)`。
+    /// 有键且为空 vec 表示多 store 工程中该文件未导入任何 store，不得回落注入。
+    pub static WIDGET_STORES: std::cell::RefCell<
+        std::collections::HashMap<String, Vec<(String, String)>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
     /// PLAN-052：组件名 → 是否声明 Init 处理器（路由页切页重放 Init 门）。
     pub static WIDGET_HAS_INIT: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
@@ -495,6 +501,25 @@ impl RustGenerator {
         STORE_NAMES.with(|sn| sn.borrow_mut().clear());
     }
 
+    /// PLAN-284：跨工程重编译前清空全部线程局部表，避免上一个工程的 store/widget
+    /// 声明串扰到下一个工程（V-01 跨工程隔离）。
+    pub fn clear_project_caches() {
+        ROOT_STATE_FIELDS.with(|x| x.borrow_mut().clear());
+        STORE_NAMES.with(|x| x.borrow_mut().clear());
+        STORE_COMPUTED_NAMES.with(|x| x.borrow_mut().clear());
+        STORE_MSG_PAYLOADS.with(|x| x.borrow_mut().clear());
+        STORE_FIELD_TYPES.with(|x| x.borrow_mut().clear());
+        STORE_RECORD_SHAPES.with(|x| x.borrow_mut().clear());
+        STORE_LIST_ELEM_SHAPES.with(|x| x.borrow_mut().clear());
+        WIDGET_CANONICAL_STORE.with(|x| x.borrow_mut().clear());
+        WIDGET_STORES.with(|x| x.borrow_mut().clear());
+        WIDGET_HAS_INIT.with(|x| x.borrow_mut().clear());
+        STORE_VARIANTS.with(|x| x.borrow_mut().clear());
+        CHILD_PROP_RUST_TYPES.with(|x| x.borrow_mut().clear());
+        CHILD_MSG_TYPES.with(|x| x.borrow_mut().clear());
+        WIDGET_PROP_ORDERS.with(|x| x.borrow_mut().clear());
+    }
+
     /// PLAN-052：`store` 规范别名对应的 store 型名（无则取排序首项）。
     fn canonical_store_name(&self) -> Option<String> {
         STORE_NAMES.with(|sn| {
@@ -508,19 +533,74 @@ impl RustGenerator {
         })
     }
 
-    /// PLAN-052：子件（路由页）canonical store 在父 App 中的别名字段。
-    fn child_store_alias(&self, child: &str) -> String {
-        let store = WIDGET_CANONICAL_STORE.with(|m| m.borrow().get(child).cloned());
-        let Some(store) = store else {
-            return "store".to_string();
+    /// PLAN-284：子件与父级之间需要同步的 `(child_field_alias, parent_field_alias)` 列表。
+    /// 优先按 `WIDGET_STORES` 精确配对；若该文件显式登记为空（多 store 工程无 store 组件），
+    /// 返回空表，绝不盲目回落 `self.store`。
+    fn child_store_sync_pairs(&self, child: &str) -> Vec<(String, String)> {
+        let find_parent = |store_ty: &str| -> Option<String> {
+            STORE_NAMES.with(|sn| {
+                sn.borrow()
+                    .iter()
+                    .find(|(_, s)| s.as_str() == store_ty)
+                    .map(|(a, _)| a.clone())
+            })
         };
-        STORE_NAMES.with(|sn| {
+        let explicit = WIDGET_STORES.with(|m| m.borrow().get(child).cloned());
+        if let Some(stores) = explicit {
+            let mut pairs = Vec::new();
+            for (child_alias, store_ty) in stores {
+                if let Some(parent_alias) = find_parent(&store_ty) {
+                    pairs.push((child_alias, parent_alias));
+                }
+            }
+            return pairs;
+        }
+        let canon = WIDGET_CANONICAL_STORE.with(|m| m.borrow().get(child).cloned());
+        match canon {
+            Some(store_ty) => find_parent(&store_ty)
+                .map(|pa| vec![("store".to_string(), pa)])
+                .unwrap_or_default(),
+            None => STORE_NAMES.with(|sn| {
+                let sn = sn.borrow();
+                if sn.len() == 1 {
+                    sn.keys()
+                        .next()
+                        .map(|a| vec![("store".to_string(), a.clone())])
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            }),
+        }
+    }
+
+    /// PLAN-284：为当前组件持有的子组件（不仅限路由根）补齐其所需的父级 store 别名字段。
+    fn ensure_child_store_aliases(&mut self, widget: &AuraWidget) {
+        let is_store_itself = STORE_NAMES.with(|sn| {
             sn.borrow()
-                .iter()
-                .find(|(_, s)| s.as_str() == store)
-                .map(|(a, _)| a.clone())
-                .unwrap_or_else(|| "store".to_string())
-        })
+                .values()
+                .any(|s| s.as_str() == widget.name)
+        });
+        if is_store_itself {
+            return;
+        }
+        let children = self.child_components.clone();
+        for child in children {
+            let explicit = WIDGET_STORES.with(|m| m.borrow().get(&child).cloned());
+            if let Some(stores) = explicit {
+                for (_, store_ty) in stores {
+                    if store_ty != widget.name {
+                        self.ensure_store_alias(&store_ty);
+                    }
+                }
+            } else if let Some(canon) =
+                WIDGET_CANONICAL_STORE.with(|m| m.borrow().get(&child).cloned())
+            {
+                if canon != widget.name {
+                    self.ensure_store_alias(&canon);
+                }
+            }
+        }
     }
 
     /// PLAN-052：store 是否声明某消息变体。
@@ -1901,6 +1981,7 @@ fn collect_local_elems(
         }
 
         // Reserve names after explicit and inferred parent messages are complete.
+        self.ensure_child_store_aliases(widget);
         self.assign_repeated_child_names();
         // Message enum (includes wrapper variants for child components + Init lifecycle)
         if !self.message_variants.is_empty() || !self.child_components.is_empty() {
@@ -1969,7 +2050,11 @@ fn collect_local_elems(
                     .unwrap_or_else(|| format!("{}Msg", child_name))
             });
             let message = site.map_or(child_name, |site| site.message.as_str());
-            code.push_str(&format!("    {}({}),\n", message, child_msg));
+            if self.is_keyed_persistent_child(child_name, site) {
+                code.push_str(&format!("    {}(u64, {}),\n", message, child_msg));
+            } else {
+                code.push_str(&format!("    {}({}),\n", message, child_msg));
+            }
         }
 
         // PLAN-052：路由导航变体（多路由根与页面件共用——页面件把它折成
@@ -2051,7 +2136,11 @@ fn collect_local_elems(
                 let field = Self::child_instance_field(child_name, site);
                 if !own_fields.contains(&field) {
                     code.push_str(&format!("    pub {}: {},\n", field, child_name));
-                    own_fields.insert(field);
+                    own_fields.insert(field.clone());
+                }
+                if self.is_keyed_persistent_child(child_name, site) {
+                    code.push_str(&format!("    pub __key_{}: String,\n", field));
+                    code.push_str(&format!("    pub __gen_{}: u64,\n", field));
                 }
             } else {
                 // Loop child: hoist scalar state fields (legacy behavior).
@@ -2158,22 +2247,38 @@ fn collect_local_elems(
             })
             .collect();
         let has_props = !non_msg_props.is_empty();
-        if has_props {
-            let params: Vec<String> = non_msg_props
-                .iter()
-                .map(|p| {
-                    let ty = self
-                        .prop_types
-                        .get(&p.name)
-                        .cloned()
-                        .unwrap_or_else(|| self.prop_rust_type(*p));
-                    format!("{}: {}", p.name, ty)
-                })
-                .collect();
+        let is_store_itself = STORE_NAMES.with(|sn| {
+            sn.borrow()
+                .values()
+                .any(|s| s.as_str() == widget.name)
+        });
+        let has_keyed_persistent = self
+            .child_instances()
+            .any(|(name, site)| self.is_keyed_persistent_child(name, site));
+        let params_sig: String = non_msg_props
+            .iter()
+            .map(|p| {
+                let ty = self
+                    .prop_types
+                    .get(&p.name)
+                    .cloned()
+                    .unwrap_or_else(|| self.prop_rust_type(*p));
+                format!("{}: {}", p.name, ty)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let param_names: String = non_msg_props
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !is_store_itself {
             code.push_str(&format!(
-                "    pub fn new({}) -> Self {{\n",
-                params.join(", ")
+                "    #[allow(dead_code)]\n    pub fn __new_uninit({}) -> Self {{\n",
+                params_sig
             ));
+        } else if has_props {
+            code.push_str(&format!("    pub fn new({}) -> Self {{\n", params_sig));
         } else {
             code.push_str("    pub fn new() -> Self {\n");
         }
@@ -2187,7 +2292,7 @@ fn collect_local_elems(
         let has_persistent_child = self
             .child_instances()
             .any(|(name, site)| self.is_persistent_child(name, site));
-        let force_self = sync_init || has_persistent_child;
+        let force_self = is_store_itself && (sync_init || has_persistent_child);
         if force_self {
             let _msg_name = self.current_msg_name();
             code.push_str("        let mut __self = Self {\n");
@@ -2274,6 +2379,10 @@ fn collect_local_elems(
                             field, child_name
                         ));
                     }
+                    if self.is_keyed_persistent_child(child_name, site) {
+                        code.push_str(&format!("            __key_{}: String::new(),\n", field));
+                        code.push_str(&format!("            __gen_{}: 0,\n", field));
+                    }
                 } else if let Some(child_fields) = self.component_state_fields.get(child_name) {
                     for (f, ty) in child_fields {
                         if own_names.contains(f) {
@@ -2359,36 +2468,123 @@ fn collect_local_elems(
             code.push_str("            __nav_request: None,\n");
         }
 
-        // Plan 371 L3: close struct literal. If force_self (sync_init or
-        // persistent children), use __self pattern and add post-construct code.
-        if force_self {
+        if !is_store_itself {
+            code.push_str("        }\n");
+            code.push_str("    }\n");
+            code.push_str("    #[allow(dead_code)]\n");
+            code.push_str("    pub fn __init_after_sync(&mut self) {\n");
+            let msg_name = self.current_msg_name();
+            if sync_init {
+                code.push_str(&format!("        self.on({}::Init);\n", msg_name));
+            }
+            for (child_name, site) in self.child_instances() {
+                if self.is_persistent_child(child_name, site)
+                    && !self.is_keyed_persistent_child(child_name, site)
+                {
+                    let field = Self::child_instance_field(child_name, site);
+                    let constructor_args = site.map_or("", |site| site.constructor_args.as_str());
+                    let stmt = format!("self.{} = {}::new({});", field, child_name, constructor_args);
+                    if let Some(collection) = first_indexed_collection(constructor_args) {
+                        code.push_str(&format!(
+                            "        if !{}.is_empty() {{\n            {}\n        }}\n",
+                            collection, stmt
+                        ));
+                    } else {
+                        code.push_str(&format!("        {}\n", stmt));
+                    }
+                }
+            }
+            if has_keyed_persistent {
+                code.push_str("        self.__sync_keyed_children();\n");
+            }
+            if self.router_root {
+                let first = match &self.outlet_route {
+                    OutletRoute::Multi(routes) => routes
+                        .first()
+                        .map(|r| r.path.clone())
+                        .unwrap_or_else(|| "/".to_string()),
+                    _ => "/".to_string(),
+                };
+                code.push_str(&format!("        self.__apply_route({:?});\n", first));
+            }
+            code.push_str("    }\n");
+            if has_keyed_persistent {
+                code.push_str("    fn __sync_keyed_children(&mut self) {\n");
+                for (child_name, site) in self.child_instances() {
+                    if !self.is_keyed_persistent_child(child_name, site) {
+                        continue;
+                    }
+                    let Some(site) = site else { continue };
+                    let Some(key_expr) = site.key_expr.as_deref() else {
+                        continue;
+                    };
+                    let field = Self::child_instance_field(child_name, Some(site));
+                    let constructor_args = site.constructor_args.as_str();
+                    let pairs = self.child_store_sync_pairs(child_name);
+                    code.push_str(&format!("        let __next_key = {};\n", key_expr));
+                    code.push_str(&format!("        if __next_key != self.__key_{} {{\n", field));
+                    let mut init_body = String::new();
+                    init_body.push_str(&format!("self.__key_{} = __next_key;\n", field));
+                    init_body.push_str(&format!(
+                        "self.__gen_{} = self.__gen_{}.wrapping_add(1);\n",
+                        field, field
+                    ));
+                    init_body.push_str(&format!(
+                        "let mut __fresh = {}::__new_uninit({});\n",
+                        child_name, constructor_args
+                    ));
+                    for (child_alias, parent_alias) in &pairs {
+                        init_body.push_str(&format!(
+                            "__fresh.{} = self.{}.clone();\n",
+                            child_alias, parent_alias
+                        ));
+                    }
+                    init_body.push_str("__fresh.__init_after_sync();\n");
+                    for (child_alias, parent_alias) in &pairs {
+                        init_body.push_str(&format!(
+                            "self.{} = __fresh.{}.clone();\n",
+                            parent_alias, child_alias
+                        ));
+                    }
+                    init_body.push_str(&format!("self.{} = __fresh;\n", field));
+                    if let Some(collection) = first_indexed_collection(constructor_args) {
+                        code.push_str(&format!("            if !{}.is_empty() {{\n", collection));
+                        for line in init_body.lines() {
+                            code.push_str(&format!("                {}\n", line));
+                        }
+                        code.push_str("            }\n");
+                    } else {
+                        for line in init_body.lines() {
+                            code.push_str(&format!("            {}\n", line));
+                        }
+                    }
+                    code.push_str("        }\n");
+                }
+                code.push_str("    }\n");
+            }
+            if has_props {
+                code.push_str(&format!("    pub fn new({}) -> Self {{\n", params_sig));
+                code.push_str(&format!(
+                    "        let mut __self = Self::__new_uninit({});\n",
+                    param_names
+                ));
+            } else {
+                code.push_str("    pub fn new() -> Self {\n");
+                code.push_str("        let mut __self = Self::__new_uninit();\n");
+            }
+            code.push_str("        __self.__init_after_sync();\n");
+            code.push_str("        __self\n");
+            code.push_str("    }\n");
+        } else if force_self {
             let msg_name = self.current_msg_name();
             code.push_str(&format!("        }};\n"));
-            // Run Init FIRST so data (e.g. store.notes from list_notes()) is
-            // loaded before persistent children are re-constructed with that
-            // data. Doing the re-construction before Init reads an empty store
-            // (e.g. EditorPanel::new(store.notes[0]) index-out-of-bounds),
-            // which panics in split/async-load modes where list_notes() yields
-            // instead of returning synchronously. Init handlers that only touch
-            // the store (not child components) are safe to run first.
             if sync_init {
                 code.push_str(&format!("        __self.on({}::Init);\n", msg_name));
             }
-            // L3: re-construct persistent children with real props (now that
-            // Init has populated any data they depend on).
-            //
-            // Guard: if a constructor arg indexes a collection (e.g.
-            // `__self.store.notes[idx]`), wrap the re-construction in an
-            // `if !<collection>.is_empty() { ... }` guard. In split/async-load
-            // modes list_notes() yields instead of returning synchronously, so
-            // the collection is still empty right after Init returns — indexing
-            // it would panic. The guard leaves the child at its Default() until
-            // the view layer re-syncs it with loaded data.
             for (child_name, site) in self.child_instances() {
                 if self.is_persistent_child(child_name, site) {
                     let field = Self::child_instance_field(child_name, site);
                     let constructor_args = site.map_or("", |site| site.constructor_args.as_str());
-                    // Replace self. with __self. in constructor args (we're in __self context).
                     let args = constructor_args.replace("self.", "__self.");
                     let stmt = format!("__self.{} = {}::new({});", field, child_name, args);
                     if let Some(collection) = first_indexed_collection(&args) {
@@ -2402,8 +2598,6 @@ fn collect_local_elems(
                 }
             }
             if self.router_root {
-                // PLAN-052：初始路由（首条 routes 声明路径）——页面件
-                // Init 在此拿到路由参数（App Init 已先行）。
                 let first = match &self.outlet_route {
                     OutletRoute::Multi(routes) => routes
                         .first()
@@ -2414,11 +2608,11 @@ fn collect_local_elems(
                 code.push_str(&format!("        __self.__apply_route({:?});\n", first));
             }
             code.push_str("        __self\n");
+            code.push_str("    }\n");
         } else {
             code.push_str("        }\n");
+            code.push_str("    }\n");
         }
-
-        code.push_str("    }\n");
         code.push_str("}\n");
 
         // Default impl — always generated. For widgets with props, use placeholder
@@ -2752,11 +2946,13 @@ fn collect_local_elems(
         let is_store_itself =
             STORE_NAMES.with(|sn| sn.borrow().values().any(|s| s.as_str() == _widget.name));
         if !is_store_itself {
-            STORE_NAMES.with(|sn| {
-                if !sn.borrow().is_empty() && !scalars.iter().any(|(n, _)| n == "store") {
-                    recurse_fields.push("store".to_string());
+            let mut aliases: Vec<String> = STORE_NAMES.with(|sn| sn.borrow().keys().cloned().collect());
+            aliases.sort();
+            for alias in aliases {
+                if !scalars.iter().any(|(n, _)| n == &alias) && !recurse_fields.contains(&alias) {
+                    recurse_fields.push(alias);
                 }
-            });
+            }
         }
         // Child components stored as struct fields (type matches a known
         // component — registered store or a child_components entry).
@@ -2815,13 +3011,12 @@ fn collect_local_elems(
     /// 路由态/参数表 + 目标页参数与 store 同步 + 重放页 Init。
     fn generate_apply_route_method(&self) -> String {
         let widget = self.current_widget.clone().unwrap_or_default();
-        let has_store = STORE_NAMES.with(|sn| !sn.borrow().is_empty());
         let mut arms = String::new();
         if let OutletRoute::Multi(routes) = &self.outlet_route {
             for r in routes {
                 let child = route_child_name(r);
                 let field = Self::child_field_name(&child);
-                let alias = self.child_store_alias(&child);
+                let pairs = self.child_store_sync_pairs(&child);
                 let msg_ty = CHILD_MSG_TYPES.with(|m| m.borrow().get(&child).cloned())
                     .unwrap_or_else(|| format!("{}Msg", child));
                 let has_init = WIDGET_HAS_INIT.with(|s| s.borrow().contains(&child));
@@ -2829,10 +3024,10 @@ fn collect_local_elems(
                     "            self.{}.__route_params = self.__route_params.clone();\n",
                     field
                 );
-                if has_store {
+                for (child_alias, parent_alias) in &pairs {
                     body.push_str(&format!(
-                        "            self.{}.store = self.{}.clone();\n",
-                        field, alias
+                        "            self.{}.{} = self.{}.clone();\n",
+                        field, child_alias, parent_alias
                     ));
                 }
                 if msg_ty != "()" && has_init {
@@ -3262,45 +3457,41 @@ fn collect_local_elems(
             // Add handler forwarding for child component message wrappers.
             for (child_name, site) in self.child_instances() {
                 let persistent = self.is_persistent_child(child_name, site);
+                let keyed = self.is_keyed_persistent_child(child_name, site);
                 let field_name = Self::child_instance_field(child_name, site);
                 let sync_fields = self.find_sync_fields_for_child(widget, child_name);
                 let message = site.map_or(child_name, |site| site.message.as_str());
 
-                code.push_str(&format!(
-                    "            {}::{}(inner) => {{\n",
-                    msg_name, message
-                ));
+                if keyed {
+                    code.push_str(&format!(
+                        "            {}::{}(__msg_gen, inner) => {{\n",
+                        msg_name, message
+                    ));
+                    code.push_str(&format!(
+                        "                if __msg_gen == self.__gen_{} {{\n",
+                        field_name
+                    ));
+                } else {
+                    code.push_str(&format!(
+                        "            {}::{}(inner) => {{\n",
+                        msg_name, message
+                    ));
+                }
 
                 if persistent {
-                    // Plan 371 L3: persistent child — operate directly on the field.
-                    // The child's on() may mutate its cloned store (e.g. NavTree's
-                    // SelectPinned sets store.active_folder). Sync store back so the
-                    // parent sees the change. Private state (editing etc.) persists
-                    // in the field and needs no sync.
-                    // PLAN-052：路由页的 store 归属可能是非规范兄弟 store——
-                    // 先把父侧对应别名字段灌入子件，再转发，再回写。
-                    let has_store = STORE_NAMES.with(|sn| !sn.borrow().is_empty());
-                    let store_alias = self.child_store_alias(child_name);
-                    if has_store {
+                    let store_pairs = self.child_store_sync_pairs(child_name);
+                    for (child_alias, parent_alias) in &store_pairs {
                         code.push_str(&format!(
-                            "                self.{}.store = self.{}.clone();\n",
-                            field_name, store_alias
+                            "                self.{}.{} = self.{}.clone();\n",
+                            field_name, child_alias, parent_alias
                         ));
                     }
                     code.push_str(&format!("                self.{}.on(inner);\n", field_name));
-                    // Sync store back if the child has one.
-                    if has_store {
-                        if store_alias == "store" {
-                            code.push_str(&format!(
-                                "                self.store = self.{}.store.clone();\n",
-                                field_name
-                            ));
-                        } else {
-                            code.push_str(&format!(
-                                "                self.{} = self.{}.store.clone();\n",
-                                store_alias, field_name
-                            ));
-                        }
+                    for (child_alias, parent_alias) in &store_pairs {
+                        code.push_str(&format!(
+                            "                self.{} = self.{}.{}.clone();\n",
+                            parent_alias, field_name, child_alias
+                        ));
                     }
                     // PLAN-052：路由页导航请求 → 根路由态。
                     if self.router_root {
@@ -3392,6 +3583,9 @@ fn collect_local_elems(
                     }
                     code.push_str("                        _ => {},\n                    }\n                }\n");
                 }
+                if self.is_keyed_persistent_child(child_name, site) {
+                    code.push_str("                }\n");
+                }
                 code.push_str("            }\n");
             }
 
@@ -3411,6 +3605,18 @@ fn collect_local_elems(
             }
 
             code.push_str("        }\n");
+        }
+
+        let is_store_itself = STORE_NAMES.with(|sn| {
+            sn.borrow()
+                .values()
+                .any(|s| s.as_str() == widget.name)
+        });
+        let has_keyed_persistent = self
+            .child_instances()
+            .any(|(name, site)| self.is_keyed_persistent_child(name, site));
+        if !is_store_itself && has_keyed_persistent {
+            code.push_str("        self.__sync_keyed_children();\n");
         }
 
         code.push_str("    }\n");
@@ -4349,6 +4555,9 @@ fn collect_local_elems(
                                         .get(field.as_str())
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.value_loop_vars.contains(obase.as_str())
+                                        || self.value_prop_names.contains(obase.as_str())
+                                        || self.value_locals.contains(obase.as_str())
                                     {
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
@@ -4371,12 +4580,15 @@ fn collect_local_elems(
                         }
                         auto_ui_dialect::ir::Iter::Indexed(_idx, name) => {
                             if let auto_ui_dialect::ir::Expr::Dot(obj, field) = &for_stmt.range {
-                                if let auto_ui_dialect::ir::Expr::Ident(_) = obj.as_ref() {
+                                if let auto_ui_dialect::ir::Expr::Ident(obase) = obj.as_ref() {
                                     if self
                                         .state_types
                                         .get(field.as_str())
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.value_loop_vars.contains(obase.as_str())
+                                        || self.value_prop_names.contains(obase.as_str())
+                                        || self.value_locals.contains(obase.as_str())
                                     {
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
@@ -4660,7 +4872,17 @@ fn collect_local_elems(
                     } else {
                         self.build_sorted_constructor_args_for_element(props, tag)
                     };
-                    self.register_child_call_site(tag, node, in_loop, args);
+                    let key_expr = if in_loop || self.component_keeps_key_prop(tag) {
+                        None
+                    } else {
+                        props.get("key").and_then(|v| match v {
+                            crate::aura::AuraPropValue::Expr(expr) => {
+                                Some(self.format_child_key_expr(expr))
+                            }
+                            _ => None,
+                        })
+                    };
+                    self.register_child_call_site(tag, node, in_loop, args, key_expr);
                 }
                 for child in children {
                     self.scan_child_components_inner(child, in_loop);
@@ -4693,7 +4915,15 @@ fn collect_local_elems(
                 } else {
                     self.build_sorted_constructor_args_for_component(props, name)
                 };
-                self.register_child_call_site(name, node, in_loop, args);
+                let key_expr = if in_loop || self.component_keeps_key_prop(name) {
+                    None
+                } else {
+                    props
+                        .iter()
+                        .find(|(k, _)| k == "key")
+                        .map(|(_, expr)| self.format_child_key_expr(expr))
+                };
+                self.register_child_call_site(name, node, in_loop, args, key_expr);
             }
             AuraNode::MemoBlock { body, .. } | AuraNode::Link { children: body, .. } => {
                 for child in body {
@@ -4704,7 +4934,24 @@ fn collect_local_elems(
         }
     }
 
-    fn register_child_call_site(&mut self, name: &str, node: &AuraNode, in_loop: bool, constructor_args: String) {
+    fn format_child_key_expr(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
+        match expr {
+            auto_ui_dialect::ir::Expr::Str(s) => format!("{:?}.to_string()", s.as_str()),
+            other => {
+                let rendered = self.ast_expr_to_rust(other);
+                format!("format!(\"{{}}\", {})", rendered)
+            }
+        }
+    }
+
+    fn register_child_call_site(
+        &mut self,
+        name: &str,
+        node: &AuraNode,
+        in_loop: bool,
+        constructor_args: String,
+        key_expr: Option<String>,
+    ) {
         if !self.child_components.iter().any(|component| component == name) {
             self.child_components.push(name.to_string());
         }
@@ -4715,6 +4962,7 @@ fn collect_local_elems(
             node_address: node as *const AuraNode as usize,
             in_loop,
             constructor_args,
+            key_expr,
             callbacks: Self::child_callback_bindings(node, name),
         });
     }
@@ -7609,11 +7857,49 @@ fn collect_local_elems(
                                     }
                                     _ => format!("{:?}", object),
                                 };
-                                self.value_field_access(&obj_str, field.as_str())
+                                let obj_is_value = matches!(
+                                    object.as_ref(),
+                                    auto_ui_dialect::ir::Expr::Ident(name)
+                                        if self.value_loop_vars.contains(name.strip_prefix('.').unwrap_or(name.as_str()))
+                                            || self.needs_index_access(name.strip_prefix('.').unwrap_or(name.as_str()))
+                                );
+                                if obj_is_value {
+                                    format!(
+                                        "auto_host_runtime::a2r_std::json::truthy(&({}[\"{}\"]))",
+                                        obj_str,
+                                        field.as_str()
+                                    )
+                                } else {
+                                    self.value_field_access(&obj_str, field.as_str())
+                                }
                             }
                             // PLAN-035 T-11：一般表达式（如 `.__wm_dashboard
                             // == "1"` 比较）走既有 a2r 表达式渲染器——此前
                             // 未知形态静默 false（勾选态恒错的根因）。
+                            AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Index(obj, idx)) => {
+                                let idx_expr = self.ast_expr_to_rust_with_value_params(idx, &[]);
+                                let base_expr = match obj.as_ref() {
+                                    auto_ui_dialect::ir::Expr::Dot(base, field) => {
+                                        if let auto_ui_dialect::ir::Expr::Ident(name) = base.as_ref() {
+                                            let resolved = name.strip_prefix('.').unwrap_or(name.as_str());
+                                            if self.value_loop_vars.contains(resolved)
+                                                || self.needs_index_access(resolved)
+                                            {
+                                                format!("{}[\"{}\"]", resolved, field)
+                                            } else {
+                                                self.ast_expr_to_rust_with_value_params(obj, &[])
+                                            }
+                                        } else {
+                                            self.ast_expr_to_rust_with_value_params(obj, &[])
+                                        }
+                                    }
+                                    _ => self.ast_expr_to_rust_with_value_params(obj, &[]),
+                                };
+                                format!(
+                                    "usize::try_from({}).ok().and_then(|__i| ({}).get(__i)).is_some_and(auto_host_runtime::a2r_std::json::truthy)",
+                                    idx_expr, base_expr
+                                )
+                            }
                             AuraPropValue::Expr(other) => {
                                 self.ast_expr_to_rust_with_value_params(other, &[])
                             }
@@ -7807,11 +8093,24 @@ fn collect_local_elems(
                         };
                         builder = format!("{builder}.on_choose({closure})");
                     }
+                    let mut select_style: Option<String> = None;
                     for (key, value) in props_sorted.clone() {
                         if matches!(key.as_str(), "options" | "selected" | "value") {
                             continue;
                         }
+                        if matches!(key.as_str(), "style" | "class") {
+                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = value {
+                                select_style = Some(s.to_string());
+                            }
+                            continue;
+                        }
                         builder = self.add_prop_to_builder(&builder, tag, key, value);
+                    }
+                    if let Some(st) = select_style {
+                        return format!(
+                            "View::col().style({:?}).child({}).build()",
+                            st, builder
+                        );
                     }
                     // View::select 直返 View（链式 self）——无 .build()。
                     return builder;
@@ -8964,12 +9263,14 @@ fn collect_local_elems(
                     for r in &routes {
                         let child = route_child_name(r);
                         let field = Self::child_field_name(&child);
-                        let alias = self.child_store_alias(&child);
-                        let store_sync = if has_store {
-                            format!("__c.store = self.{}.clone(); ", alias)
-                        } else {
-                            String::new()
-                        };
+                        let pairs = self.child_store_sync_pairs(&child);
+                        let mut store_sync = String::new();
+                        for (child_alias, parent_alias) in &pairs {
+                            store_sync.push_str(&format!(
+                                "__c.{} = self.{}.clone(); ",
+                                child_alias, parent_alias
+                            ));
+                        }
                         arms.push_str(&format!(
                             "    {pat:?} => {{ let mut __c = self.{field}.clone(); \
                              __c.__route_params = self.__route_params.clone(); \
@@ -9996,9 +10297,14 @@ fn collect_local_elems(
         // ——组件 new 签名按声明序，字母序调用 = 参数错位株。
         let mut constructor_args: Vec<String> = Vec::new();
         let keep_style = self.component_keeps_style_prop(tag);
+        let keep_key = self.component_keeps_key_prop(tag);
         let mut sorted_keys: Vec<&String> = props
             .keys()
-            .filter(|k| !Self::child_callback_prop(tag, k) && ((keep_style && *k == "style") || (*k != "style" && *k != "class")))
+            .filter(|k| {
+                !Self::child_callback_prop(tag, k)
+                    && ((keep_style && *k == "style") || (*k != "style" && *k != "class"))
+                    && (keep_key || *k != "key")
+            })
             .collect();
         self.sort_prop_keys_by_decl_order(&mut sorted_keys, tag);
         for key in sorted_keys {
@@ -10018,45 +10324,59 @@ fn collect_local_elems(
         // private state (editing/edit_title etc.); props (note/store) are refreshed.
         if self.is_persistent_child(tag, site) {
             let field = Self::child_instance_field(tag, site);
-            // Collect prop sync assignments for the cloned instance.
-            // PLAN-039 T-14：声明序（同构造参数口径；字母序 = 重复/错位
-            // 同步株——court_badge specified more than once 家族）。
             let mut prop_keys: Vec<&String> = props
                 .keys()
-                .filter(|k| *k != "style" && *k != "class" && !Self::child_callback_prop(tag, k))
+                .filter(|k| {
+                    *k != "style"
+                        && *k != "class"
+                        && (keep_key || *k != "key")
+                        && !Self::child_callback_prop(tag, k)
+                })
                 .collect();
             self.sort_prop_keys_by_decl_order(&mut prop_keys, tag);
             let mut sync_code = String::new();
             for key in &prop_keys {
                 if let crate::aura::AuraPropValue::Expr(expr) = &props[*key] {
                     let prop_val = self.arg_to_rust(expr);
-                    // PLAN-052：持久子件同步同报 Value 桶 → typed 集合转换。
                     let prop_val = self.coerce_value_to_typed_prop(tag, key, &prop_val);
                     sync_code.push_str(&format!("__c.{} = {}; ", key, prop_val));
                 }
             }
-            // Store sync: persistent children may need the parent's store.
-            let has_store = STORE_NAMES.with(|sn| !sn.borrow().is_empty());
-            if has_store {
-                sync_code.push_str(&format!("__c.store = self.store.clone(); "));
+            let store_pairs = self.child_store_sync_pairs(tag);
+            let mut store_sync_in = String::new();
+            for (child_alias, parent_alias) in &store_pairs {
+                store_sync_in.push_str(&format!(
+                    "__c.{} = self.{}.clone(); ",
+                    child_alias, parent_alias
+                ));
             }
-            if sync_code.is_empty() {
+            if let Some(key_expr) = site.and_then(|s| s.key_expr.as_deref()) {
+                let mut fresh_sync = String::new();
+                for (child_alias, parent_alias) in &store_pairs {
+                    fresh_sync.push_str(&format!(
+                        "__fresh.{} = self.{}.clone(); ",
+                        child_alias, parent_alias
+                    ));
+                }
                 format!(
-                    "self.{}.view().map_msg(|m| {}::{}(m))",
-                    field, msg_name, message
+                    "{{ let __cur_key = {key_expr}; let (__gen, mut __c) = if __cur_key == self.__key_{field} {{ (self.__gen_{field}, self.{field}.clone()) }} else {{ let mut __fresh = {tag}::__new_uninit({args_str}); {fresh_sync}__fresh.__init_after_sync(); (self.__gen_{field}.wrapping_add(1), __fresh) }}; {sync_code}{store_sync_in}__c.view().map_msg(move |m| {msg_name}::{message}(__gen, m)) }}"
                 )
             } else {
-                format!(
-                    "{{ let mut __c = self.{}.clone(); {}__c.view().map_msg(|m| {}::{}(m)) }}",
-                    field, sync_code, msg_name, message
-                )
+                sync_code.push_str(&store_sync_in);
+                if sync_code.is_empty() {
+                    format!(
+                        "self.{}.view().map_msg(|m| {}::{}(m))",
+                        field, msg_name, message
+                    )
+                } else {
+                    format!(
+                        "{{ let mut __c = self.{}.clone(); {}__c.view().map_msg(|m| {}::{}(m)) }}",
+                        field, sync_code, msg_name, message
+                    )
+                }
             }
         } else {
             // Loop child (or legacy): temp-construct, sync fields, view, drop.
-            // PLAN-052：父态同步面与子件状态交集——子件状态表在档时只
-            // 同步子件确有字段（database FileTree→TreeIcon 循环内子件
-            // 株：父 ftSelected 盲同步 → __treeicon.ftSelected E0609；
-            // 子件状态表缺档沿旧全量面）。
             let child_fields_known: Option<std::collections::HashSet<String>> = self
                 .component_state_fields
                 .get(tag)
@@ -10080,10 +10400,6 @@ fn collect_local_elems(
                 })
                 .cloned()
                 .collect();
-            let has_store = STORE_NAMES.with(|sn| !sn.borrow().is_empty());
-            if has_store && !sync_fields.iter().any(|f| f == "store") {
-                sync_fields.push("store".to_string());
-            }
             if let Some(child_fields) = self.component_state_fields.get(tag) {
                 for (f, _ty) in child_fields {
                     if !sync_fields.iter().any(|e| e == f) {
@@ -10091,8 +10407,9 @@ fn collect_local_elems(
                     }
                 }
             }
+            let store_pairs = self.child_store_sync_pairs(tag);
 
-            if sync_fields.is_empty() {
+            if sync_fields.is_empty() && store_pairs.is_empty() {
                 format!(
                     "{}::new({}).view().map_msg(|m| {}::{}(m))",
                     tag, args_str, msg_name, message
@@ -10110,6 +10427,14 @@ fn collect_local_elems(
                         tag.to_lowercase(),
                         field,
                         field
+                    ));
+                }
+                for (child_alias, parent_alias) in &store_pairs {
+                    code.push_str(&format!(
+                        "__{}.{} = self.{}.clone(); ",
+                        tag.to_lowercase(),
+                        child_alias,
+                        parent_alias
                     ));
                 }
                 code.push_str(&format!(
@@ -10459,6 +10784,16 @@ fn collect_local_elems(
         })
     }
 
+    /// PLAN-284：调用位 `key:` 默认作为实例身份而不传给构造/字段同步；
+    /// 仅当组件自身显式声明 `key` prop 时保留。
+    fn component_keeps_key_prop(&self, component: &str) -> bool {
+        WIDGET_PROP_ORDERS.with(|po| {
+            po.borrow()
+                .get(component)
+                .map_or(false, |order| order.iter().any(|p| p == "key"))
+        })
+    }
+
     /// PLAN-039 T-14（组件传型）：Element 形态（HashMap props）的键按
     /// 声明序排——未注册组件回落字母序（确定性保持）。
     fn sort_prop_keys_by_decl_order(&self, keys: &mut Vec<&String>, component: &str) {
@@ -10513,9 +10848,14 @@ fn collect_local_elems(
         widget_name: &str,
     ) -> String {
         let keep_style = self.component_keeps_style_prop(widget_name);
+        let keep_key = self.component_keeps_key_prop(widget_name);
         let mut keys: Vec<&String> = props
             .keys()
-            .filter(|k| !Self::child_callback_prop(widget_name, k) && ((keep_style && *k == "style") || (*k != "style" && *k != "class")))
+            .filter(|k| {
+                !Self::child_callback_prop(widget_name, k)
+                    && ((keep_style && *k == "style") || (*k != "style" && *k != "class"))
+                    && (keep_key || *k != "key")
+            })
             .collect();
         self.sort_prop_keys_by_decl_order(&mut keys, widget_name);
         keys.iter()
@@ -10540,7 +10880,11 @@ fn collect_local_elems(
         props: &[(String, auto_ui_dialect::ir::Expr)],
         widget_name: &str,
     ) -> String {
-        let entries: Vec<&(String, auto_ui_dialect::ir::Expr)> = props.iter().filter(|(key, _)| !Self::child_callback_prop(widget_name, key)).collect();
+        let keep_key = self.component_keeps_key_prop(widget_name);
+        let entries: Vec<&(String, auto_ui_dialect::ir::Expr)> = props
+            .iter()
+            .filter(|(key, _)| !Self::child_callback_prop(widget_name, key) && (keep_key || key != "key"))
+            .collect();
         // PLAN-039 T-14：声明序（未注册回落字母序）。
         let ordered = self.order_component_props_by_decl(entries, widget_name);
         ordered
@@ -11187,10 +11531,21 @@ fn collect_local_elems(
                                             field_name,
                                             Some(shape),
                                         ),
-                                        None => format!(
-                                            "auto_host_runtime::a2r_std::json::truthy(&({}[\"{}\"]))",
-                                            output_var_name, field_name
-                                        ),
+                                        None => {
+                                            if result[field_end..].starts_with(".len()") {
+                                                output.truncate(output.len() - var_name.len());
+                                                output.push_str(&format!(
+                                                    "({}[\"{}\"].as_array().map(|a| a.len()).unwrap_or(0))",
+                                                    output_var_name, field_name
+                                                ));
+                                                i = field_end + ".len()".len();
+                                                continue;
+                                            }
+                                            format!(
+                                                "auto_host_runtime::a2r_std::json::truthy(&({}[\"{}\"]))",
+                                                output_var_name, field_name
+                                            )
+                                        }
                                     }
                                 };
                             // Remove the already-pushed var name and replace with bracket access
@@ -11724,16 +12079,16 @@ fn collect_local_elems(
     /// Plan 371 L3: Check if a child component is a single-instance (not in a
     /// for-loop) and thus eligible to be a persistent struct field.
     fn is_persistent_child(&self, child_name: &str, site: Option<&ChildCallSite>) -> bool {
-        // PLAN-039 T-14（组件传型）：持久字段名撞 props/state 字段时不升
-        // 持久——CardFace 的 prop `court_badge: str` 与子组件 CourtBadge
-        // 的持久字段名同形，撞名后 `self.court_badge` 是 String 而组件
-        // 访问（.badge/.store/.view()）全断（8 错连锁株）；降临时实例
-        // （view 每次构造，语义等价——状态本就不持有）。
         let field = Self::child_instance_field(child_name, site);
         if self.prop_names.contains(&field) || self.state_types.contains_key(&field) {
             return false;
         }
         !site.is_some_and(|site| site.in_loop)
+    }
+
+    fn is_keyed_persistent_child(&self, child_name: &str, site: Option<&ChildCallSite>) -> bool {
+        self.is_persistent_child(child_name, site)
+            && site.is_some_and(|site| site.key_expr.is_some())
     }
 
     fn child_instance_field(name: &str, site: Option<&ChildCallSite>) -> String {
@@ -12511,6 +12866,19 @@ fn collect_local_elems(
             }
             _ => param,
         };
+        // PLAN-284：事件实参里的 `if cond { a } else { b }` 形态不能按点号直切；
+        // 先改写条件内的 Value 字段/索引访问，再按目标载荷型为字符串分支补 `.to_string()`。
+        let payload_ty = self
+            .message_variants
+            .iter()
+            .find(|v| v.name == variant_name)
+            .and_then(|v| v.payload.get(arg_index).or_else(|| v.payload.first()))
+            .map(|t| self.auto_type_to_rust(t));
+        if param.starts_with("if ") {
+            if let Some(rewritten) = self.rewrite_if_event_arg(param, payload_ty.as_deref()) {
+                return rewritten;
+            }
+        }
         // Check for patterns like "varname.field" or "varname.field.subfield"
         let parts: Vec<&str> = param.split('.').collect();
         if parts.len() >= 2 {
@@ -12587,6 +12955,7 @@ fn collect_local_elems(
         }
         if !param.starts_with('"')
             && !param.contains('[')
+            && !param.contains(' ')
             && param
                 .chars()
                 .next()
@@ -12600,6 +12969,101 @@ fn collect_local_elems(
             return format!("{}.clone()", param);
         }
         param.to_string()
+    }
+
+    /// PLAN-284：重写事件参数中的 `if <cond> { <then> } else { <else> }`。
+    fn rewrite_if_event_arg(&self, param: &str, payload_ty: Option<&str>) -> Option<String> {
+        let rest = param.strip_prefix("if ")?;
+        let open_then = rest.find('{')?;
+        let cond_raw = rest[..open_then].trim();
+        let after_then = &rest[open_then + 1..];
+        let close_then = after_then.find('}')?;
+        let then_raw = after_then[..close_then].trim();
+        let after_else_kw = after_then[close_then + 1..].trim().strip_prefix("else")?.trim();
+        let after_else = after_else_kw.strip_prefix('{')?;
+        let close_else = after_else.rfind('}')?;
+        let else_raw = after_else[..close_else].trim();
+
+        let rewrite_cond = |cond: &str| -> String {
+            let rewrite_atom = |atom: &str, is_str_cmp: bool| -> String {
+                if let Some((lhs, idx_rest)) = atom.split_once('[') {
+                    if let Some(idx_str) = idx_rest.strip_suffix(']') {
+                        let parts: Vec<&str> = lhs.split('.').collect();
+                        if parts.len() >= 2
+                            && (self.value_loop_vars.contains(parts[0])
+                                || self.needs_index_access(parts[0]))
+                        {
+                            let field = parts[1..].join(".");
+                            let get_expr = format!(
+                                "usize::try_from({}).ok().and_then(|__i| {}[\"{}\"].get(__i))",
+                                idx_str.trim(),
+                                parts[0],
+                                field
+                            );
+                            return if is_str_cmp {
+                                format!(
+                                    "{}.and_then(|v| v.as_str()).unwrap_or_default()",
+                                    get_expr
+                                )
+                            } else {
+                                format!(
+                                    "{}.is_some_and(auto_host_runtime::a2r_std::json::truthy)",
+                                    get_expr
+                                )
+                            };
+                        }
+                    }
+                }
+                let parts: Vec<&str> = atom.split('.').collect();
+                if parts.len() >= 2
+                    && (self.value_loop_vars.contains(parts[0])
+                        || self.needs_index_access(parts[0]))
+                {
+                    let field = parts[1..].join(".");
+                    if is_str_cmp {
+                        format!("{}[\"{}\"].as_str().unwrap_or_default()", parts[0], field)
+                    } else {
+                        format!(
+                            "auto_host_runtime::a2r_std::json::truthy(&{}[\"{}\"])",
+                            parts[0], field
+                        )
+                    }
+                } else {
+                    atom.to_string()
+                }
+            };
+            for op in [" == ", " != "] {
+                if let Some((l, r)) = cond.split_once(op) {
+                    let lt = l.trim();
+                    let rt = r.trim();
+                    let str_cmp = rt.starts_with('"') || lt.starts_with('"');
+                    return format!(
+                        "{}{}{}",
+                        rewrite_atom(lt, str_cmp),
+                        op,
+                        rewrite_atom(rt, str_cmp)
+                    );
+                }
+            }
+            rewrite_atom(cond.trim(), false)
+        };
+        let rewrite_branch = |branch: &str| -> String {
+            if payload_ty == Some("String")
+                && branch.starts_with('"')
+                && branch.ends_with('"')
+                && !branch.contains(".to_string()")
+            {
+                format!("{}.to_string()", branch)
+            } else {
+                branch.to_string()
+            }
+        };
+        Some(format!(
+            "if {} {{ {} }} else {{ {} }}",
+            rewrite_cond(cond_raw),
+            rewrite_branch(then_raw),
+            rewrite_branch(else_raw)
+        ))
     }
 
     /// Extract variant name from pattern (e.g., "Msg::Inc" or ".Inc" -> "Inc")
@@ -13447,13 +13911,33 @@ fn collect_local_elems(
                         // If body mutates loop var (value_loop_var), use iter_mut()
                         let iter_name = name.as_str();
                         let collection = self.ast_expr_to_rust(&for_stmt.range);
-                        let needs_mut = self.value_loop_vars.contains(iter_name);
-                        let iter_method = if needs_mut { "iter_mut" } else { "iter" };
-                        let mut_prefix = if needs_mut { "mut " } else { "" };
-                        format!(
-                            "for {}{} in {}.{}() {{ {} }}",
-                            mut_prefix, iter_name, collection, iter_method, body_str
-                        )
+                        let is_nested_value_field = matches!(
+                            &for_stmt.range,
+                            auto_ui_dialect::ir::Expr::Dot(obj, _)
+                                if matches!(obj.as_ref(), auto_ui_dialect::ir::Expr::Ident(n)
+                                    if self.value_loop_vars.contains(n.as_str())
+                                        || self.value_prop_names.contains(n.as_str()))
+                        );
+                        if collection.contains("json::parse(") {
+                            format!(
+                                "for {} in ({}).as_array().into_iter().flatten() {{ {} }}",
+                                iter_name, collection, body_str
+                            )
+                        } else if is_nested_value_field {
+                            let chain = self.value_bracket_chain(&for_stmt.range);
+                            format!(
+                                "for {} in ({}).as_array().into_iter().flatten() {{ {} }}",
+                                iter_name, chain, body_str
+                            )
+                        } else {
+                            let needs_mut = self.value_loop_vars.contains(iter_name);
+                            let iter_method = if needs_mut { "iter_mut" } else { "iter" };
+                            let mut_prefix = if needs_mut { "mut " } else { "" };
+                            format!(
+                                "for {}{} in {}.{}() {{ {} }}",
+                                mut_prefix, iter_name, collection, iter_method, body_str
+                            )
+                        }
                     }
                     auto_ui_dialect::ir::Iter::Cond => {
                         // for i >= 0 { ... } → while i >= 0 { ... }
@@ -13977,10 +14461,20 @@ fn collect_local_elems(
             // 串/数歧义留给 T-14 类型格落格后再收；str() 三态全安全
             // （int → to_string、String → to_string 皆合法）。
             return match method {
-                "str" => Some(format!("({}).to_string()", self.ast_expr_to_rust(obj))),
-                "slice" | "lower" | "upper" | "trim" | "replace" | "contains" | "starts_with"
-                | "ends_with" => {
+                "str" | "to_str" => Some(format!("({}).to_string()", self.ast_expr_to_rust(obj))),
+                "slice" | "lower" | "to_lower" | "upper" | "to_upper" | "trim" | "replace"
+                | "contains" | "starts_with" | "ends_with" => {
                     self.try_string_method_call(obj, method, call, /*force_string=*/ true)
+                }
+                "is_null"
+                    if self.expr_is_value_typed(obj)
+                        || matches!(obj, auto_ui_dialect::ir::Expr::Dot(base, _)
+                            if matches!(base.as_ref(), auto_ui_dialect::ir::Expr::Ident(n)
+                                if self.value_loop_vars.contains(n.as_str())
+                                    || self.value_prop_names.contains(n.as_str())
+                                    || self.value_locals.contains(n.as_str()))) =>
+                {
+                    Some(format!("({}).is_null()", self.value_bracket_chain(obj)))
                 }
                 // PLAN-710 D-8（T-00 普查残余）：to_int——串解析整形
                 // （失败 0，与 __at_num 宽松收敛同纪律）。
@@ -14066,6 +14560,17 @@ fn collect_local_elems(
                         self.ast_expr_to_rust(obj), a, b
                     ))
                 }
+                "value" => {
+                    let (a, b) = self.two_i32_args(call)?;
+                    Some(format!(
+                        "__at_slice_v(&({}), {}, {})",
+                        self.ast_expr_to_rust(obj), a, b
+                    ))
+                }
+                _ => None,
+            },
+            "is_null" => match kind {
+                "value" => Some(format!("({}).is_null()", self.value_bracket_chain(obj))),
                 _ => None,
             },
             // PLAN-710 D-8（T-00 普查残余——`.diff_buf_ia.to_int()` 株，
@@ -14078,16 +14583,16 @@ fn collect_local_elems(
                 "value" => Some(format!("__at_num(&({}))", self.ast_expr_to_rust(obj))),
                 _ => None,
             },
-            "str" => match kind {
+            "str" | "to_str" => match kind {
                 "value" => Some(format!("__at_str(&({}))", self.ast_expr_to_rust(obj))),
                 "int" | "string" => Some(format!("({}).to_string()", self.ast_expr_to_rust(obj))),
                 _ => None,
             },
-            "lower" => match kind {
+            "lower" | "to_lower" => match kind {
                 "value" => Some(format!("__at_lower(&({}))", self.ast_expr_to_rust(obj))),
                 _ => self.try_string_method_call(obj, method, call, true),
             },
-            "upper" => match kind {
+            "upper" | "to_upper" => match kind {
                 "value" => Some(format!("__at_upper(&({}))", self.ast_expr_to_rust(obj))),
                 _ => self.try_string_method_call(obj, method, call, true),
             },
@@ -14100,7 +14605,15 @@ fn collect_local_elems(
                 _ => self.try_string_method_call(obj, method, call, true),
             },
             "contains" | "starts_with" | "ends_with" => {
-                self.try_string_method_call(obj, method, call, false)
+                if kind == "value" {
+                    let arg = call.args.args.first().map(|a| self.ast_expr_to_rust(&a.get_expr()))?;
+                    Some(format!(
+                        "__at_str(&({})).{}(&({}))",
+                        self.ast_expr_to_rust(obj), method, arg
+                    ))
+                } else {
+                    self.try_string_method_call(obj, method, call, false)
+                }
             }
             "split" | "find" => self.try_string_method_call(obj, method, call, false),
             // PLAN-039 T-14（E-D3 第二轨）：Value 集合的 pop——Option<
@@ -14177,8 +14690,8 @@ fn collect_local_elems(
             .map(|a| self.ast_expr_to_rust(&a.get_expr()))
             .collect();
         Some(match method {
-            "lower" => format!("({}).to_lowercase()", obj_str),
-            "upper" => format!("({}).to_uppercase()", obj_str),
+            "lower" | "to_lower" => format!("({}).to_lowercase()", obj_str),
+            "upper" | "to_upper" => format!("({}).to_uppercase()", obj_str),
             "trim" => format!("({}).trim().to_string()", obj_str),
             "replace" if args.len() >= 2 => {
                 format!("({}).replace(&{}, &{})", obj_str, args[0], args[1])
@@ -14745,8 +15258,17 @@ fn collect_local_elems(
                     ".as_str().unwrap_or_default().to_string()",
                 );
                 changed = true;
+            } else if r.contains(".as_i64().unwrap_or(0) as i32") && strish_value_field(right) {
+                r = r.replace(
+                    ".as_i64().unwrap_or(0) as i32",
+                    ".as_str().unwrap_or_default().to_string()",
+                );
+                changed = true;
             } else if r.ends_with("as i32)") || num_state(right) {
                 r = format!("{}.to_string()", r);
+                changed = true;
+            } else if matches!(right, Expr::Ident(n) if self.value_loop_vars.contains(n.as_str())) {
+                r = format!("__at_str(&({}))", r);
                 changed = true;
             }
         } else if r_stringy && !l_stringy {
@@ -14757,9 +15279,6 @@ fn collect_local_elems(
                 );
                 changed = true;
             } else if l.contains(".as_i64().unwrap_or(0) as i32") && strish_value_field(left) {
-                // PLAN-052：串形 id/name/text 字段被启发式投影成 int 后与
-                // String 载荷比较——按串侧收口（chat `c.id == id` 株；
-                // as_i64 兜底会拍成 0，串字段应走 as_str）。
                 l = l.replace(
                     ".as_i64().unwrap_or(0) as i32",
                     ".as_str().unwrap_or_default().to_string()",
@@ -14768,7 +15287,18 @@ fn collect_local_elems(
             } else if l.ends_with("as i32)") || num_state(left) {
                 l = format!("{}.to_string()", l);
                 changed = true;
+            } else if matches!(left, Expr::Ident(n) if self.value_loop_vars.contains(n.as_str())) {
+                l = format!("__at_str(&({}))", l);
+                changed = true;
             }
+        } else if matches!(right, Expr::Bool(_)) && l.contains(".as_str().unwrap_or_default()") {
+            let chain = self.value_bracket_chain(left);
+            l = format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))");
+            changed = true;
+        } else if matches!(left, Expr::Bool(_)) && r.contains(".as_str().unwrap_or_default()") {
+            let chain = self.value_bracket_chain(right);
+            r = format!("auto_host_runtime::a2r_std::json::truthy(&({chain}))");
+            changed = true;
         }
         // PLAN-052：引用循环变量（&T）参与数值比较——显式解引用
         // （E0277 &i32 vs i32 株：typed 循环变量经 .iter() 绑定）。
@@ -14822,6 +15352,19 @@ fn collect_local_elems(
                             .map_or(false, |ty| ty == "String");
                     }
                 }
+                if let Expr::Dot(inner_obj, inner_field) = obj.as_ref() {
+                    if let Expr::Ident(root_name) = inner_obj.as_ref() {
+                        let root_s = root_name.as_str();
+                        let store_alias = inner_field.as_str();
+                        if (root_s == "self" || root_s.starts_with('.'))
+                            && STORE_NAMES.with(|sn| sn.borrow().contains_key(store_alias))
+                        {
+                            return self
+                                .store_field_rust_type(field.as_str())
+                                .map_or(false, |ty| ty == "String");
+                        }
+                    }
+                }
                 // Generic dot access: check the object chain
                 self.ast_expr_is_string(obj)
             }
@@ -14842,7 +15385,7 @@ fn collect_local_elems(
                 Expr::Dot(receiver, method) => {
                     let method = method.as_str();
                     (method == "encode" && matches!(receiver.as_ref(), Expr::Ident(name) if name.as_str() == "json"))
-                        || (matches!(method, "substr" | "sub" | "trim" | "slice" | "lower" | "upper" | "replace")
+                        || (matches!(method, "substr" | "sub" | "trim" | "slice" | "lower" | "to_lower" | "upper" | "to_upper" | "replace")
                             && self.builtin_receiver_kind(receiver) == "string")
                 }
                 _ => false,
@@ -15738,7 +16281,11 @@ fn collect_local_elems(
                         if typed_non_value {
                             return if eq { "false".to_string() } else { "true".to_string() };
                         }
-                        let e = self.ast_expr_to_rust(other);
+                        let e = if self.expr_is_value_typed(other) {
+                            self.value_bracket_chain(other)
+                        } else {
+                            self.ast_expr_to_rust(other)
+                        };
                         return if eq {
                             format!("({}).is_null()", e)
                         } else {
@@ -16060,8 +16607,18 @@ fn collect_local_elems(
                             value = format!("{}.clone()", value);
                         }
                         if let Some(kind) = self.declared_locals.get(ln) {
+                            let rhs_is_bool_call = matches!(
+                                right.as_ref(),
+                                Expr::Call(c) if matches!(
+                                    c.name.as_ref(),
+                                    Expr::Dot(_, m) if matches!(
+                                        m.as_str(),
+                                        "contains" | "starts_with" | "ends_with" | "is_null"
+                                    )
+                                )
+                            );
                             let rhs_is_value =
-                                self.expr_is_value_typed(right) || value.contains("[\"");
+                                !rhs_is_bool_call && (self.expr_is_value_typed(right) || value.contains("[\""));
                             if rhs_is_value && !value.contains("__at_num")
                                 // PLAN-710 G-A：NullCoalesce 投影发射形自带
                                 // 具体型（i32/String/bool/Vec——a2r_std::json
@@ -16983,7 +17540,12 @@ fn collect_local_elems(
                 }
                 // Vec<Value> requires usize index — cast non-literal indexes to usize
                 // since handler vars are typically i32 from findIndex or loop counters
-                let index_cast = if index_str.parse::<usize>().is_ok() {
+                let index_cast = if self.ast_expr_is_string(index)
+                    || index_str.contains(".as_str()")
+                    || index_str.starts_with('"')
+                {
+                    format!("({}).as_str()", index_str)
+                } else if index_str.parse::<usize>().is_ok() {
                     index_str // literal usize, no cast needed
                 } else {
                     // Plan 407: parenthesize the expression so `as usize` binds
