@@ -270,6 +270,8 @@ T-02 关闭。W4 早验回交记录桌面当时锁屏、取不到前台，真窗
 | `cargo test --locked --offline -p auto-man-install --test nix_adapter -- --test-threads=1` | 8 通过 / 0 失败 / 0 忽略 | 0.57s，整条 2.323s | 1.64s |
 
 与三笔修复直接对应的用例均通过：`queued_writes_recover_from_persisted_intent_without_replay`、`queued_writes_fail_closed_if_identity_changes_after_submit`、`failed_journal_write_never_replays_a_committed_change`、`nix_interrupted_update_requires_more_than_an_installed_package`、`nix_queue_is_bound_to_the_original_empty_profile`。`nix_adapter` 用替身 argv，不证明真实 Nix。F03 未闭前不签 install 三键。
+**W3a-278-F04 · auto-os 主线锁同样未跟随语言默认前端**　22:16 机器空闲后，在 auto-os `bfd7054` 主检出运行 `cargo metadata --locked --offline`，rc 101，0.388s。解锁差异 16 行，与 F03 相同的 `ace-frontend-autoparser`、`ace-source-ast`，此时 UI 为 `2a7575f93`、Lang `d5bb6758f`。补丁存 `r02/os-host/lock-drift.patch`，锁已还原为 `ddd550a6…`，未改 auto-os。桌面的 `ui-desktop`（`host/desktop`）因此在当前主线上无法按 `--locked` 构建，T-03、T-06 的真窗与产品实测除桌面时段外还受此阻塞，需 auto-os 更新锁。
+
 **占用补充**　22:10 的 F03 解锁探测与 W2 1400 的 `ace-abi` conformance（22:10:49 起）重叠，`cargo tree` 只读元数据，未编译。
 
 **下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占且解锁的桌面时段执行 T-03、04、06。
