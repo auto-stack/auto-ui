@@ -1,6 +1,6 @@
 # PLAN-216 实施核验与 Reader 消费回执
 
-2026-12-20，工作分支 `codex/reader-216`。[计划与验收标准](../plans/216-reader-ace-vue-routes-and-document-surface.md) 保持 executing。下列记录是实施复验，T-03 独立复审、T-04 合入与归档仍待执行。主检出的既有计划回执由持有者保留。
+2026-12-20，工作分支 `codex/reader-216`。[计划与验收标准](../plans/216-reader-ace-vue-routes-and-document-surface.md) 与 [独立复核](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 保留历次执行结果。当前交付版本、依赖和 Reader 命令见末节，早期记录按当时进度保留。
 
 ## 复建环境与身份
 
@@ -281,3 +281,81 @@ python -B -u crates/auto-ui-tools/tests/plan216_web_port_browser.py $static --ch
 - `preflight-controls.log` 中饱和 CPU、低可用内存、普通资源和边界四项模拟输入按预期分别返回 75、75、0、0，独立进程 0.366 s。03:11:54 对预检执行只拒绝的入口核对，配置旧 shell 以免意外启动浏览器。实测全机 CPU 89.1%、仅余 683,384,832 字节，在检查可执行文件之前即返回 75，进程 1.408 s，见 `refused-guard.log`。此次未执行页面断言。
 
 沿用上节六项输入和同一命令，在其他构建不占满本机的时段逐项复查，必须包含正常关闭与清理。保留单例十秒、页面三秒和原有断言。当前未取得最终预检版本的六项通过证据，不能签收 AC-04。
+
+## 2026-12-20 T-04 合成版本与复建
+
+本节是交付核对。文中的旧版通过、失败和阻塞记录保留原时点的结论。实施工具源码为 `94fe5f56634c79bb8cb0881ba301b846bbce9d90`，此后仅更新测试脚本和文档。交付前复核头 `51c2ece97d368f71e3bc6bee1d2f11ed509966a9`。见 [独立复核](../reviews/216-reader-ace-vue-routes-and-document-surface.md) 末节。
+
+### 变基与合同
+
+- 受审实施头 `ad71c991c`，最终复审记录 `7cf10af70`，原链保存在本地 `refs/plan-recovery/216-reviewed-r1`。相对于 `0a006fd3a` 的计划提交变基至主干 `c6efaccf0`。重放 39 个非合并提交，保留主干窗口主题和窗口开启前的验证输入校验。`git range-diff` 第 18、19、22 项只有上下文变化。重放完成时的树 `01cd737ca8c9fbbaf844fe482d4aedb5e6411525` 与变基前 `git merge-tree` 预演精确相同。39 个文件中 35 个与原审完全相同，另四个重合路径是 `ace_node_desktop.rs`、`ui/mod.rs`、`bin/auto_ui_tool.rs`、`tool_ops.rs`。
+- 保留主检出原有两条 12 月 13 日及首次过载的执行记录。验收条款 §0～8 规范化摘要保持 `1e84c16ecf6da9829e386f8a2fff87f2439ed7e6b5f499250c4e0e03f22810bb`。三份正式合同均与受审文件一致。核对 Git 规范内容的 SHA-256 如下。
+
+| 合同 | SHA-256 |
+| --- | --- |
+| [路由页](../specs/runtime/ace-route-page-loading.md) | `0beaa94799c2c3aaf695310c96342fca9117bb78c3663345c93b7b89f76f122a` |
+| [包组件](../specs/runtime/ace-package-widgets.md) | `84039c5a97f11a11ec246a45ac33310b71f030d6bf4a4fe2d59a70ddf9348f4f` |
+| [AutoDown 选区](../specs/ui/autodown-reading.md) | `9af3903153b86c38836a2e51179fb57b5a0fb66970b43bf190436bfae0035359` |
+
+### 精确依赖与工具
+
+在单独的 C 盘目录以 `git archive` 平铺四个同级检出。AutoUI 使用上述源码头，AutoWeb 和 AutoDown 使用本报告开头两个固定版本。AutoLang 固定 `1dfc38494c9fbc8087a56a4410f9ed5400b8b4e9`。原受审依赖 `d9230278ae` 缺少主干 UI980 使用的进程内接口，准备 62.097 s 报 E0425。`6de0a9ac6a` 已引入新的本地包 `ace-source-ast`，与仓库原锁冲突，1.451 s 失败。只在隔离副本通过离线元数据定位差异，恢复 Git 原锁，选择上游引入新包前的正式提交。未修改主检出 Cargo.lock，不保证其他浮动依赖组合能用相同锁复建。
+
+本次使用 rustc 1.98.0 (88d9e12ae 2026-08-18)。工具准备 824.334 s，沿用 dev/test，单任务离线构建，存在既有 Rust 警告。工具 `tool-94fe5f566.exe` SHA-256 为 `1559f541fe05c16d6d8813e55b73cdcb28a0e1b7651adc4f061fc236ebec201a`，仓库原锁为 `af65e4d8f71a549c0afe112db88eb345ac0b3ea06702ff13a69a6b58ccec5f14`。新工具按 [主干 UI980 边界](../specs/runtime/linux-av-session.md) 注册进程内提供者，身份随二进制固定。`--prepare-rq-provider` 不产生磁盘库。验证预制 AV 时仍需显式提供非空 `ACE_NODE_DESKTOP_PREPARED_RUSTC`，本次使用上述实际编译器标识。该条件不能独立验证编译器身份。Linux 指定目录另有 `ensure_ui980_provider_at` 合同。
+
+```powershell
+$stack = 'C:/Users/zhaop/.codex/ui216-land'
+$d = 'C:/Users/zhaop/.codex/worktrees/reader-216/plan-216-artifacts/landing'
+$env:AUTO_LANG_ROOT = "$stack/auto-lang"
+$env:AUTO_WEB_ROOT = "$stack/auto-web"
+$env:AUTO_UI_ACE_VUE = '1'
+$env:RUSTC_WRAPPER = ''
+$env:CARGO_TARGET_DIR = "$d/target"
+Set-Location "$stack/auto-ui"
+cargo build --offline --locked -j 1 -p auto-ui-tools --bin auto-ui-tool --features ace-vue
+cargo test --offline --locked -j 1 -p auto-ui-tools --lib --features ace-vue --test plan124_ace_vue_routes --test plan216_ace_vue_ports --test plan1072_vue_error_recovery --no-run
+cargo test --offline --locked -j 1 -p auto-ui-runtime --lib --features ace-bridge,doc-surface --no-run
+```
+
+### 定向复核
+
+两个 test 准备进程分别 68.863 和 428.132 s。使用输出的测试程序先 `--list`，再逐项 `--exact <name> --nocapture --test-threads=1`，实跑 23 项全部通过。详见 `$d/test-{tools,runtime}/summary.log`。各用例墙钟含清理和进程退出，未拆出单独清理时间。机器同时有其他仓编译任务，本次只做定向复核，未运行统一全仓回归。
+
+| 模块 | 实跑 / 发现 | 发现秒 | 用例合计秒 | 单例最长秒 |
+| --- | ---: | ---: | ---: | ---: |
+| 工具拓扑和清理 | 4 / 277 | 0.602 | 0.718 | 0.372 |
+| 原 1072 诊断恢复 | 1 / 1 | 0.234 | 2.875 | 2.875 |
+| 原 124 路由 | 3 / 3 | 1.486 | 13.751 | 12.157，原样图库用例 |
+| 216 受检端口与路由 | 7 / 7 | 0.257 | 9.896 | 2.899 |
+| 运行库选择、滚动、信号、缓存和 Web 端口 | 8 / 1568 | 0.926 | 0.675 | 0.133 |
+
+- V1 以新工具重建 12 份正反例共 8.879 s，六个正常输入单独打包共 12.795 s。54 份静态文件与独立复审通过的六例逐字节相同，沿用其全部浏览器证据。独立复审者另做 12 项生成对照。
+- V3 文档、书籍分别生成 0.775、0.695 s。静态准备 1.902、13.668 s。书籍曾因缺 lowlight 和错误的 Vite 所在目录先后失败 1.452、0.088 s，复制既有 PLAN-087 离线消费依赖 29.983 s 后使用已固定的 Vite。输出 9 和 63 份静态资源与原审相同。
+- 原 shell 下文档首次导航超时，56.890 s；书籍读到内容但退出超时，43.325 s，均计失败。`cbc9c9e29` 复用前述完整 Chromium、容量预检及静态服务，保留内容与 2000 ms 等待条件，明确检查完整退出十秒上限。文档通过 3.999 s，书籍先行过载 1.247 s 退出 75，后于独立窗口 1.676 s 通过。运行日志 `full-document.log`、`full2-book.log`。
+
+### Reader 复验与交接
+
+新工具消费原 `joint3`，对照 Reader `7368fb17b7c446729b068daeeea1358b75add642`。302 项输入差异仅本报告前文列出的四份 PDF 宿主资源，运行服务仍从固定 Reader 的 `src/assets/engine-assets` 提供它们。新生成 232.955 s，Vue 的 24 份源文件与旧版全同。前端最初缺少项目级 lowlight，准备失败 12.123 s。恢复该项目离线依赖 8.853 s 后打包 17.559 s，产生 67 份文件，与原 69 份开发件有九项差异，保留作模式对照。随后按原开发入口显式设置 `NODE_ENV=development`，继续使用同一 `prepare_reader_ui.mjs` 和 Vite 5.4.21。准备 24.401 s，输出 69 个文件。逐一校验清单，64 个相同，另五个仅 Vue `__file` 字段包含不同本地目录，计 13 处。只在内存比对这些路径，测试使用原始输出。
+
+- Reader PDF 原入口先遇到旧 shell 完成业务后关闭超时 63.928 s，再遇到完整浏览器首次导航超时 62.314 s，均失败。`51c2ece97` 将完整 Chromium 1248 身份和主机容量检查前置，不改 Reader 产品脚本、页面等待、端口和业务断言。显式传入旧 shell 0.552 s 即拒绝。使用实际新站点复验导入、四页、PDF 画布和关闭、偏好重载，6.662 s 通过。代理退出时记录连接重置 10054，浏览器正常退出并完成清理。
+- AV 桌面以新工具、全新缓存运行 `plan216_reader_desktop.py prepare`，默认关闭 PDF 时上传明确拒绝，导入真实 EPUB 并编译具体路由，总计 109.859 s。固定 50 份输入，路由清单 SHA-256 为 `b0067ffc59c3a8d7b82bb215c34c8b81c34f746d591c1d1619f8dcbfbb40734b`。`verify` 新进程以四个预制包命中，三次路由切换无错误。WebView2 目标 3.670 s、原文 3.889 s，整项含清理 6.328 s。退出后 Reader 仍有对应 EPUB 会话记录。两秒显示目标未达到，保留为 Reader 性能边界。
+- 本轮重建后的 Web 站点抽验 PDF 主入口。EPUB 两次打开、PDF 重开、TXT 与 MD 沿用同源受审产品的原始证据。AutoUI 的验收不代表后来 Reader 产品的新默认开关、Notes 业务或双端验收已完成。Reader 另以相同工具身份核查实际交付版本。
+
+以下从含最终测试脚本的 AutoUI 检出复验，先承接上文的 `$d` 和环境变量，输出目录须为新目录。前端准备使用 `node "$reader/tests/product/prepare_reader_ui.mjs" "$d/projects/joint3/gen/front/vue" "$d/ui-joint3-dev" "$d/projects/node_modules"`，已有准备件时直接验证。独立日志见 `$d/reviewed-full-pdf.log`、`$d/av-verify.log`、`$d/av-verify/evidence.json` 和 `$d/times.log`。
+
+```powershell
+$tool = "$d/tool-94fe5f566.exe"
+$toolSha = '1559f541fe05c16d6d8813e55b73cdcb28a0e1b7651adc4f061fc236ebec201a'
+$reader = "$d/projects/reader-7368"
+$bin = 'D:/autostack/plan-artifacts/plan-012/reader-check/target/debug/joint3-9a71a673-back.exe'
+$binarySha = 'f93a1adfbffbea9f76a85366cce430dfe4ed69f93b9cadcdb2993335f63573bb'
+$webSha = 'a44256256f72eb0d56bb25d54efd9cf7b509d05e4661c0443880fd5d3aaa1c69'
+$chrome = "$env:LOCALAPPDATA/ms-playwright/chromium-1248/chrome-win64/chrome.exe"
+python -B -u crates/auto-ui-tools/tests/plan216_reader_browser.py pdf --reader $reader --chrome $chrome --binary $bin --sha256 $binarySha --ui "$d/ui-joint3-dev" --manifest-sha256 $webSha --out-dir "$d/replay-pdf"
+$env:ACE_NODE_DESKTOP_ROOT = "$d/isolated-provider"
+$env:ACE_NODE_DESKTOP_PREPARED_RUSTC = 'rustc 1.98.0 (88d9e12ae 2026-08-18)'
+$routes = 'b0067ffc59c3a8d7b82bb215c34c8b81c34f746d591c1d1619f8dcbfbb40734b'
+python -B -u crates/auto-ui-tools/tests/plan216_reader_desktop.py verify --reader $reader --fixture "$d/av-epub" --tool $tool --tool-sha $toolSha --binary $bin --binary-sha $binarySha --routes-sha $routes --out "$d/replay-epub"
+```
+
+补充签收为 `319c81ca48a60276dd1c223e0dba715a833036d5`。独立文档 1.596 s、AutoDown 1.456 s、Reader PDF 5.812 s 均通过，另保留 PDF 预检过载 0.641 s 退出 75。脚本变更未修改应用、依赖包和断言。合入和归档身份见计划 §9。
