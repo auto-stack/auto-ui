@@ -4,6 +4,19 @@
 
 [UI-263 · X11 开发与 Wayland 发行配置](archive/263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。已归档，Spark X11 与 Aunix Wayland 分别实测，UI-261 的独立路由问题单列。B06 的原 Aunix 验收不变。
 
+### 优先补齐 Explorer 和 Config 的 A2R 编译能力
+
+2026-12-20 · 四案均为草案，尚未执行。[UI-282](../reports/plan-282.md) 已能发射两款应用，遗留问题出现在生成工程的编译阶段。[S5b](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s5b) 的应用运行验收另计。
+
+| 顺序 | 计划 | 可核验的交付 |
+|---|---|---|
+| 首批并行 | [UI-283 · 控件与键盘](283-m35-spark-a2r-controls-and-keyboard.md) | 合法属性生效、焦点与按键分派正确、未知输入继续拒绝 |
+| 首批并行 | [语言仓 1413 · 文件、环境与类型](../../../auto-lang/docs/plans/1413-m35-spark-a2r-app-backend-stdlib.md) | 后端原样生成并执行，核对目录、预览、写入与拒绝行为 |
+| 接 UI-283 | [UI-284 · Store、实例和值](284-m35-spark-a2r-store-and-value-binding.md) | 多 Store 读写、实例 key 和跨组件类型可执行验证 |
+| 最终联合验证 | [UI-285 · API 等待与双应用构建](285-m35-spark-a2r-api-and-app-builds.md) | 采用前述实现，核查真实 API，Explorer 与 Config 分别完成离线检查和 ARM64 链接，Launcher 保持通过 |
+
+UI 三案共用生成器，依次修改。UI-285 可提前只读核对 Config 的终端提供方及 API 来源。
+
 ### D 路线 · 普通 UI 默认在 Spark 开发
 
 [UI-167 · Rust 组件程序化滚动](167-rust-component-programmatic-scroll.md) r2 由 Spark 主办，Windows 核 AutoPub G-01，Aunix 在共享宿主受影响时验 Wayland。与 UI-275 分开取证，真窗错峰。
