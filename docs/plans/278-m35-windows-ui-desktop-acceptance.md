@@ -254,6 +254,7 @@ W4 总账（auto-lang [PLAN-1401](../../../auto-lang/docs/plans/1401-m35-windows
 - 首败，待本案出修复提交：**UI 锁与语言冻结候选不配。** 语言候选 `17dfb1871f0c8c01dc70bd04340778cf7fd51466`（经 `6a85db0f` 默认启用 autoparser 前端）新增依赖 `ace-frontend-autoparser`。UI `e5df977921` 的锁 `af65e4d8…` 与主线 `597beb688` 的锁 `e708e6a6…` 在配 auto-lang `17dfb1871f`、auto-down `48cd962f`、auto-web `10db1317` 时，`--locked --offline` 全部拒绝（tree、test、build 五条命令 rc=101，零执行）。W4 在一次性探针树对 `e5df977921` 执行 `cargo metadata --offline`，差异仅新增 `ace-frontend-autoparser`、`ace-source-ast` 两个包及一条依赖边，补丁 14 行，锁变为 `2a91291a610fe776d1cc606305a0a75d5837a2bc9e7809438dc5ce479acfb67d`。请 auto-ui 在采用的 UI 提交上提交这条锁更新，并给出最终的 UI 候选提交；W4 用“`e5df977921` 加该锁差异”做的结果只算冻结前早验。
 - `OS102-APP-LINKS` 现状：auto-os `5b82222d` 与主线 `bfd7054` 上 `verify-app-links.py --metadata-only` 仍以 rc=1 拒绝 auto-get 的 SSH 子模块 URL。29 个入口、无重复 ID、28 产品加 1 个本仓 syslog 与 T-01 一致。
 - AutoMan：W4 早验沿用 UI-275 的 `debug/auto.exe`（SHA-256 `3ac2c8cd22161fa16f19c4d4bb163c2e758dae2a7172247b2043fd895e8626e4`，auto-man `80527ac4` 构建）。auto-man 主线 `90e75da` 相差 5 个安装服务类非文档文件，未重编，冻结时请确认应采用的 AutoMan 提交与二进制摘要。
+- **W4 早验回交（2026-12-20，冻结前，不代签）**：探针树“`e5df977921` 加锁差异、auto-lang `17dfb1871f`”上 p022 栈点击 5/5，plan275 发现 1、执行 1、通过 1（A 与恢复 A `0→1→2→1→0`，B `0→2→3→2→0`，重开 0），auto-ui-tool SHA-256 `744d31d17ddeb4e4f533d28c6c5815dd5b81b47848c6070fbf2b27df9fd63a80`。真窗受阻：桌面锁屏（前台为 LockApp.exe），窗口可出现（DPI 168、客户区 840×1190）但取不到前台焦点，T-03、T-04 零执行。详见 [W4 §9](../../../auto-lang/docs/plans/1401-m35-windows-milestone-signoff.md)。
 - 首败、修复提交与同版重放。
 - 回退入口与上一可用版本。
 
