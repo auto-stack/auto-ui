@@ -260,6 +260,8 @@ T-02 关闭。W4 早验回交记录桌面当时锁屏、取不到前台，真窗
 - install 三键适用性：`8f951147`、`e5925e5c`、`664b9adc` 改 `auto-man-install/src/service.rs` 的无平台门控共享代码（锁下重验写入意图、升级无凭据判为未提交、目的地不符转 Interrupted），Windows 同样编译生效，**适用**。自带的 `tests/core.rs`、`tests/nix_adapter.rs` 是 Windows 可无头执行的入口，受 F03 阻塞，待 auto-man 更新锁后重跑。
 - C01 入口：29 个入口按 OS pin 读原件，25 个在本机兄弟 clone 命中。ACE 类应用在树内无任何 Windows 可执行或安装件，Windows 入口只能是桌面宿主经 auto-ui-tool 启动。auto-scape 声明 `desktop_exe: target/debug/auto-scape.exe` 并带 `scripts/build-auto-os.ps1`；036、037、038 三款游戏声明 `rust-workspace/target/debug/*.exe`，树内无对应构建脚本。015-notes、018-book-reader、auto-get 的 `pac.at` 声明启动前 daemon 依赖。auto-musk、jade-edit、jade-garden、039-syslog 未在本次脚本命中，沿用 T-01 的单独核对。实际启动、菜单进程对应与回退演练仍待桌面时段。
 
+**W4 补充（22:15）**　同类锁缺失不止 auto-man：auto-os 主线 `bfd7054`（`host/desktop`）与 auto-web `10db13179a` 配语言候选时 `--locked` 同样 rc 101，锁内均无 `ace-frontend-autoparser` / `ace-source-ast`。auto-web 是 UI 与 OS 的依赖 pin，更新会牵动 pin，须由责任仓提交。详见 [W4 §9](../../../auto-lang/docs/plans/1401-m35-windows-milestone-signoff.md)。
+
 **占用补充**　22:10 的 F03 解锁探测与 W2 1400 的 `ace-abi` conformance（22:10:49 起）重叠，`cargo tree` 只读元数据，未编译。
 
 **下一步**　向 W4 报 UI 候选 `0662677bd`。申请原生 168 与 96 DPI 两个独占且解锁的桌面时段执行 T-03、04、06。
