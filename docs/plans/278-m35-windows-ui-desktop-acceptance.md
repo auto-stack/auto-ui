@@ -378,6 +378,20 @@ T-03、T-04、T-06 保持未勾。真窗部分需要同时满足：缩放为 168
 
 用户 2026-12-21 批准放宽：远程桌面下缩放不可调，真窗在会话实际缩放 125%（窗口 DPI 120）跑通即可。只改 §0 的签收前提与 plan_revision，用例、步骤和 AC 不变；168、96 两档记为覆盖缺口，不代签。桌面仍须独占且解锁。
 
+### 2026-12-21 · work · r07 · B08-W 与 B09-W 修复复验（关闭 DEBT-022）
+
+候选：`auto-term@053feba14dd2f04425b32aaeb61ee0ceafacad10`（`053feba`）、`auto-ui@46ff3192e2421b25250e6602a53aee9ca64f2122`（`46ff3192e`）、`auto-os@2fc0c89`、`auto-web@41f490c`、`auto-lang@c58c34ae07`。两处产品修复在独立工作树组 `D:/autostack/.wt/fix-m35-blockers` 完成并经 fast-forward 合入主线后，在主检出复验通过；临时材料区日志摘要留存见下，原日志已按合并收尾规则删除。
+
+- **`B08-W` · 通过（`auto-term@053feba`）**：根因是 Windows 下 `PtySession::spawn_in` 分离 `"autoterm-reader"` 线程，`Engine::drop` 执行 `ClosePseudoConsole` 后随即 `FreeLibrary` 卸载 `autoterm_core.dll`，被唤醒的读线程执行已卸载代码触发 `0xC0000005`。修复仅改 `crates/autoterm-core/src/pty.rs`（`+32/-20`）：保留 Linux `poll(master_fd)` 既有顺序，在 Windows 下于 `writer`/`master` 释放后执行 `reader.join()`，并在 `stopping` 置位后退出背压等待、丢弃尾字节以防 `ClosePseudoConsole` 死锁。
+  - 新构建 `target/debug/autoterm_core.dll`：`1455104` 字节，SHA-256 `62d5061257ccbfd424c310f82dbe0f4874f3361ea95b03c63db364636eed8580`（build rc 0，`7.27s`，`pty.rs` 零新增告警）。
+  - `main` 主检出连续 2 轮（加修复专树 3 轮，共 5 轮）`cargo test --locked --offline -p autoterm-engine-ffi-tests --test engine_ffi_integration -- --test-threads=1`：主检出 **`7/7 PASS`（`6.71s`、rc 0）** 与 **`7/7 PASS`（`7.31s`、rc 0）**；专树 **`7/7 PASS` × 3（`7.18s` / `7.18s` / `6.68s`、rc 0）**，零 `0xC0000005`（专树日志 `auto-term-verify.log` SHA-256 `c440499cbf16c6dd4469eb80aa22fb66829c9fe38abd1a7a0aca5b86734dd24d`）。
+  - 同包回归（`main` 主检出）：`autoterm-core --lib` **`6/6 PASS`（`0.00s`、rc 0）**、`--test ash_integration` **`8/8 PASS`（`0.00s`、rc 0）**、`--test pty_lifecycle` **`1/1 PASS`（`0.05s`、rc 0）**。如实保留无关既有失败项：`ctrl_event::interrupt_falls_back_on_helper_failure`（专树运行 `2/3`、`1` 忽略；该测预期 `0x03` 字节回退不中断 `timeout`，与本案 `pty.rs` 读线程回收改动无关，未改测试预期）。
+- **`B09-W` · 通过（`auto-ui@46ff3192e`，关闭 `DEBT-022`）**：根因是 `NodeDesktopBridge::script_settled()` 与 `evidence()` 直接聚合进程全局 `HOST` 中所有会话（含前序已关闭会话）的 `consumed_events`，导致 `an_ordinary_pointer_click_does_not_settle_a_refused_scripted_click` 误读 `script_settled() == true` 并在持有 `BRIDGE` `RwLock` 时 panic，进而中毒后续用例。修复仅改 `crates/auto-ui-runtime/src/ui/{ace_node_desktop.rs, ace_route_desktop.rs}`（`+76/-1`）：为 `NodeDesktopBridge` / `DesktopRoutes` 增加 `owned_sessions: Vec<i32>` 归属追踪，将 `script_settled()` 与 `evidence()` 限定到 `self.owns_session(s.id)`，并在 `install_bridge()` 中恢复/清除 `RwLock` poison（未以串行化、拆断言或标 ignored 替代）。
+  - `master` 主检出：`ace_node_desktop_window --prep-only` rc 0（`rustc 1.98.0 (88d9e12ae 2026-08-18)`）；`plan116_av_package_media` 连续 2 轮 **`6/6 PASS`（`3.44s`、rc 0）** 与 **`6/6 PASS`（`2.54s`、rc 0）**（单轮均 < 4s、每例 < 10s）；`plan286_scale_media_lifecycle` **`4/4 PASS`（`0.58s`、rc 0）**。修复专树亦完成 `plan116` × 2（`3.30s` / `2.47s`）、`plan286` `4/4`、`plan275` `1/1` 与 `ace_node_desktop` 已备 `10/10`（专树日志 `auto-ui-verify.log` SHA-256 `c7f70b559f7f225943d8156e485a2eb497444c9a8da4e6d27edaeae47cf446da`）。
+- **`auto-os@2fc0c89`（`F04`）与 `auto-web@41f490c`（`F05`）复核**：`auto-web` 主检出 `cargo tree --locked --offline --depth 0` rc 0、`cargo check --locked --offline --workspace` rc 0（`46.84s`；锁 SHA-256 `60ecc7e0852c1e8f0fd8ae4c85bee73bca800a6b72d52c441a53e968cd55bd75`）；`auto-os` 主检出 `cargo tree --locked --offline --depth 0` rc 0（锁 SHA-256 `e2d0d8979d85d99002f5579f2d4ed2ddc0b80c0583298ca1a0313e9e1297c64c`）。此前专树内重复生成的 `auto-web` 锁差异与 `41f490c` 逐字节一致，未重复提交。
+- **清理收尾**：临时工作树组 `D:/autostack/.wt/fix-m35-blockers` 6 个工作树均经 `wt-guard.ps1` 核验 `clean` 后移除，4 条临时分支与空组目录删除；临时材料区 `D:/autostack/plan-artifacts/fix-m35-blockers` 按 2026-10-31 规则随合入删除。
+- **仍开放项**：T-03、T-04、T-06、T-07、T-08、T-09（待独占且解锁桌面时段，按 r5 放宽 125% / DPI 120 即可，168/96 记覆盖缺口）、T-05（`OS102-APP-LINKS`）、`B07-W` 8 窗口用例（待 `Man-009` 与桌面）。
+
 ## 10. 待澄清事项
 
 Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。
