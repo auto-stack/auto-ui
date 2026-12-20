@@ -109,3 +109,6 @@ SD-01 · 沿用 `docs/specs/runtime/rq-continuous-media.md`，本案验证既有
 2026-12-20 · stage: review · r2 · outcome: pass · `review_scope: final`。独立评审（只读子代理，独立上下文）对 `5610381b` 变基前的 `561038b1` 出具 [plan-286.md](../../reviews/plan-286.md)，`PASS`，6 条次要/琐碎发现（F1 计数更正已并入上文；F2 `GlyphInstance` 注释称物理坐标而生产端发逻辑坐标；F3 探针 `backend` 为请求值，硬件归属以载入库佐证；F4 设备坐标负控落在曲面之外；F5 时间戳断言为恒真；F6 评审复跑一格时会话转为锁屏，窗口 4 秒后自行关闭）。5 项开放缺口按本案“保持待验”规则接受。next: merge。
 
 2026-12-20 · stage: merge · r2 · outcome: landed → archived。`master` 在开工后新增 Plan 030 编译器修复 `bc918b21`、`2533efae`，分支变基后 `git range-diff` 四个提交逐一等价：`f1773881`、`e04aabc0`、`4f98eb08`、`5b22f275`。`git merge --ff-only` 落地，`auto-ui` `master` = `5b22f275`。变基后重跑合并闸门（`plan-artifacts/plan-286/auto-ui/spark/r01/merge/`，`m1`～`m6` 均 `rc=0`）：计划原文命令 0/0 与 1/1；修正命令 2/0；新增用例默认特性 3/3（0.288s/0.014s/0.101s），`mpv-widget` 下 4+11+15；探针 `linux-x11` 构建通过。SD-01 无规范变更。交付见 [报告](../../reports/plan-286.md)。清理收据见本节末。
+
+2026-12-20 · stage: merge · r2 · outcome: cleaned。归档提交 `66e1844b`，`auto-lang` 排期与路线图 `094222159`。专树组 `~/.codex/worktrees/ui-286`（`auto-ui` 34972 文件、`auto-lang` 14991、`auto-web` 96、`auto-down` 1376）在四树洁净、零链接、分支为 `master` 祖先后移除，分支 `codex/ui-286` 删除。材料 `plan-artifacts/plan-286/auto-ui/`（149 文件，7.5 MB）在摘要并入本节、报告与评审后删除，已登记到 `plan-artifacts/.retention/policy.json`。无命名保留项。上述 5 项开放缺口随归档转交后续责任方。
+
