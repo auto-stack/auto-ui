@@ -171,7 +171,10 @@ impl FrameSource for EditorFrameSource {
     fn on_input(&mut self, input: &InputMsg) {
         let editor_input = match input {
             // PLAN-060：Action 由 surface.on_input 消费，助手层忽略。
-            InputMsg::Action { .. } => return,
+            InputMsg::Action { .. }
+            | InputMsg::FileHovered { .. }
+            | InputMsg::FileDropped { .. }
+            | InputMsg::FilesHoveredLeft { .. } => return,
             InputMsg::KeyPressed { key, modifiers, .. } => EditorInput::KeyPressed {
                 key: EditorKey::Other(key.to_string()),
                 text: None,

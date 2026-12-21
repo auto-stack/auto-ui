@@ -2269,6 +2269,12 @@ pub enum InputMsg {
         name: String,
         arg: Option<String>,
     },
+    /// File drag-over event (wire tag 12, append-only).
+    FileHovered { wid: u64, path: String },
+    /// File drop commit event (wire tag 13, append-only).
+    FileDropped { wid: u64, path: String },
+    /// Drag left window without dropping (wire tag 14, append-only).
+    FilesHoveredLeft { wid: u64 },
 }
 
 impl InputMsg {
@@ -2284,7 +2290,10 @@ impl InputMsg {
             | Self::ImePreedit { wid, .. }
             | Self::ImeCommit { wid, .. }
             | Self::ImeCancelled { wid }
-            | Self::Action { wid, .. } => *wid,
+            | Self::Action { wid, .. }
+            | Self::FileHovered { wid, .. }
+            | Self::FileDropped { wid, .. }
+            | Self::FilesHoveredLeft { wid } => *wid,
         }
     }
 
@@ -2394,6 +2403,20 @@ impl InputMsg {
                     None => put_bool(out, false),
                 }
             }
+            Self::FileHovered { wid, path } => {
+                put_u8(out, 12);
+                put_u64(out, *wid);
+                put_string(out, path);
+            }
+            Self::FileDropped { wid, path } => {
+                put_u8(out, 13);
+                put_u64(out, *wid);
+                put_string(out, path);
+            }
+            Self::FilesHoveredLeft { wid } => {
+                put_u8(out, 14);
+                put_u64(out, *wid);
+            }
         }
     }
 
@@ -2488,6 +2511,17 @@ impl InputMsg {
                 let arg = if r.bool()? { Some(r.string()?) } else { None };
                 Self::Action { wid, name, arg }
             }
+            12 => {
+                let wid = r.u64()?;
+                let path = r.string()?;
+                Self::FileHovered { wid, path }
+            }
+            13 => {
+                let wid = r.u64()?;
+                let path = r.string()?;
+                Self::FileDropped { wid, path }
+            }
+            14 => Self::FilesHoveredLeft { wid: r.u64()? },
             tag => return Err(CodecError::UnknownTag(tag)),
         })
     }
@@ -2574,6 +2608,10 @@ pub enum ControlMsg {
         status: String,
         reason: String,
     },
+    /// app->host (PLAN-261, append-only tag 19): commit clipboard text to OS host clipboard.
+    ClipboardWrite { wid: u64, text: String },
+    /// host->app (PLAN-261, append-only tag 20): synchronize OS host clipboard text into client cache.
+    ClipboardSync { wid: u64, text: String },
 }
 
 /// `ControlMsg::ImeRequest` 的 Enabled 载荷（PLAN-690 T-02）。
@@ -2602,7 +2640,9 @@ impl ControlMsg {
             | Self::L2AttachRequest { wid }
             | Self::StateSnapshot { wid, .. }
             | Self::ImeRequest { wid, .. }
-            | Self::SetCursor { wid, .. } => *wid,
+            | Self::SetCursor { wid, .. }
+            | Self::ClipboardWrite { wid, .. }
+            | Self::ClipboardSync { wid, .. } => *wid,
             // v1.11 壳投影族 + PLAN-053 主题策略族：连接级寻址（非窗口）
             // ——0 哨兵。
             Self::ShellProjectionPush { .. }
@@ -2629,7 +2669,9 @@ impl ControlMsg {
             | Self::L2AttachRequest { wid: w }
             | Self::StateSnapshot { wid: w, .. }
             | Self::ImeRequest { wid: w, .. }
-            | Self::SetCursor { wid: w, .. } => *w = wid,
+            | Self::SetCursor { wid: w, .. }
+            | Self::ClipboardWrite { wid: w, .. }
+            | Self::ClipboardSync { wid: w, .. } => *w = wid,
             Self::ShellProjectionPush { .. }
             | Self::ShellClockTick { .. }
             | Self::ShellCursorMove { .. }
@@ -2743,6 +2785,16 @@ impl ControlMsg {
                 put_string(out, status);
                 put_string(out, reason);
             }
+            Self::ClipboardWrite { wid, text } => {
+                put_u8(out, 19);
+                put_u64(out, *wid);
+                put_string(out, text);
+            }
+            Self::ClipboardSync { wid, text } => {
+                put_u8(out, 20);
+                put_u64(out, *wid);
+                put_string(out, text);
+            }
         }
     }
 
@@ -2826,6 +2878,14 @@ impl ControlMsg {
                 revision: r.u64()?,
                 status: r.string()?,
                 reason: r.string()?,
+            },
+            19 => Self::ClipboardWrite {
+                wid: r.u64()?,
+                text: r.string()?,
+            },
+            20 => Self::ClipboardSync {
+                wid: r.u64()?,
+                text: r.string()?,
             },
             tag => return Err(CodecError::UnknownTag(tag)),
         })
@@ -3639,6 +3699,15 @@ mod tests {
                 text: "你好".into(),
             },
             InputMsg::ImeCancelled { wid: 3 },
+            InputMsg::FileHovered {
+                wid: 3,
+                path: "/tmp/拖放测试/文档.md".into(),
+            },
+            InputMsg::FileDropped {
+                wid: 3,
+                path: "/tmp/拖放测试/文档.md".into(),
+            },
+            InputMsg::FilesHoveredLeft { wid: 3 },
         ];
         for m in msgs {
             let msg = ProtocolMsg::Input(m);
@@ -3690,6 +3759,14 @@ mod tests {
                 enabled: None,
             },
             ControlMsg::SetCursor { wid: 3, kind: 2 },
+            ControlMsg::ClipboardWrite {
+                wid: 3,
+                text: "剪贴板写入".into(),
+            },
+            ControlMsg::ClipboardSync {
+                wid: 3,
+                text: "剪贴板同步".into(),
+            },
         ];
         for m in msgs {
             assert_eq!(m.wid(), 3, "wid 提取器");

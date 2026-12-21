@@ -198,6 +198,8 @@ where
         FrameMode::Commands if opts.remote => {
             // PLAN-683（remote 模式）：native 轨同享 headless 宿主
             //（HeadlessFrameSource 泛型于 Component——a2r 编译组件同臂）。
+            // PLAN-261: route handler-side clipboard calls through the active host proxy.
+            crate::ui::clipboard::enable_host_clipboard_proxy();
             let source =
                 super::headless::HeadlessFrameSource::new(component, opts.width, opts.height);
             let config = ClientConfig {

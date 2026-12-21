@@ -94,6 +94,23 @@ pub fn named_key_vk(name: &iced::keyboard::key::Named) -> Option<u32> {
     })
 }
 
+pub fn ascii_alnum_vk(key: &iced::keyboard::Key) -> Option<u32> {
+    let iced::keyboard::Key::Character(ch) = key else {
+        return None;
+    };
+    let mut chars = ch.chars();
+    let (Some(first), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    if first.is_ascii_alphabetic() {
+        Some(first.to_ascii_uppercase() as u32)
+    } else if first.is_ascii_digit() {
+        Some(first as u32)
+    } else {
+        None
+    }
+}
+
 pub fn live_inputs_from_keyboard(kb: &iced::keyboard::Event) -> Vec<LiveInput> {
     match kb {
         iced::keyboard::Event::KeyPressed { key, text, modifiers, .. } => match key {
@@ -102,25 +119,31 @@ pub fn live_inputs_from_keyboard(kb: &iced::keyboard::Event) -> Vec<LiveInput> {
                 .unwrap_or_default(),
             // Character text discards Ctrl/Shift. Preserve the physical
             // shortcut on the existing key lane, without a duplicate CharTyped.
-            iced::keyboard::Key::Character(c)
-                if modifiers.control() && !modifiers.alt() && c.len() == 1 && c.as_bytes()[0].is_ascii_alphabetic() =>
-            {
-                vec![LiveInput::KeyPressed {
-                    key: u32::from(c.as_bytes()[0].to_ascii_uppercase()),
-                    modifiers: wire_modifiers(modifiers),
-                }]
+            iced::keyboard::Key::Character(_) => {
+                if modifiers.control() || modifiers.alt() || modifiers.logo() {
+                    ascii_alnum_vk(key)
+                        .map(|key| vec![LiveInput::KeyPressed { key, modifiers: wire_modifiers(modifiers) }])
+                        .unwrap_or_default()
+                } else {
+                    text.as_ref()
+                        .filter(|t| !t.is_empty())
+                        .map(|t| vec![LiveInput::Chars { text: t.to_string() }])
+                        .unwrap_or_default()
+                }
             }
-            iced::keyboard::Key::Character(_) => text
-                .as_ref()
-                .filter(|t| !t.is_empty())
-                .map(|t| vec![LiveInput::Chars { text: t.to_string() }])
-                .unwrap_or_default(),
             _ => Vec::new(),
         },
         iced::keyboard::Event::KeyReleased { key, modifiers, .. } => match key {
             iced::keyboard::Key::Named(name) => named_key_vk(name)
                 .map(|key| vec![LiveInput::KeyReleased { key, modifiers: wire_modifiers(modifiers) }])
                 .unwrap_or_default(),
+            iced::keyboard::Key::Character(_)
+                if modifiers.control() || modifiers.alt() || modifiers.logo() =>
+            {
+                ascii_alnum_vk(key)
+                    .map(|key| vec![LiveInput::KeyReleased { key, modifiers: wire_modifiers(modifiers) }])
+                    .unwrap_or_default()
+            }
             _ => Vec::new(),
         },
         _ => Vec::new(),
@@ -571,6 +594,8 @@ pub struct RqClient {
     pub scale: f64,
     /// PLAN-690 T-06：上一观测拍的帧计数（fps 分母——与 mem 行同拍）。
     pub last_perf_frames: u64,
+    /// Whether this client's OS window currently holds focus (PLAN-261 / B06).
+    pub focused: bool,
     /// Content changes only, independent of transport frame credits.
     pub(crate) visual_revision: u64,
 }
@@ -633,6 +658,8 @@ pub enum RqEvent {
     ImeRequest { enabled: Option<ImeReq> },
     /// PLAN-690 T-05：App 光标形状下行（view mouse_area 消费）。
     SetCursor { kind: u8 },
+    /// Client requested writing UTF-8 text to the host OS clipboard (PLAN-261 / B06).
+    ClipboardWrite { text: String },
 }
 
 /// 帧版本观测（P031-R2 e2e 断言锚点）：revision 前进 = 客户端内容
@@ -1022,6 +1049,9 @@ fn apply_actions(
             HostAction::SetCursor { kind, .. } => {
                 events.push(RqEvent::SetCursor { kind });
             }
+            HostAction::ClipboardWrite { text, .. } => {
+                events.push(RqEvent::ClipboardWrite { text });
+            }
             HostAction::ObserveUp { .. } => {
                 // 观测上行：v1 不消费（桌面 MCP 代理线归桌面）。
             }
@@ -1062,6 +1092,7 @@ pub fn adopt_one_with_capabilities(
         ime_applied: None,
         scale: 1.0,
         last_perf_frames: 0,
+        focused: true,
         visual_revision: 0,
     };
     client.inner.endpoint.set_supported(capabilities.clone());
@@ -1295,6 +1326,23 @@ pub enum RqMessage {
         window: iced::window::Id,
         focused: bool,
     },
+    /// OS clipboard read completed on window focus; sync down to client (PLAN-261).
+    ClipboardSynced {
+        window: iced::window::Id,
+        text: Option<String>,
+    },
+    /// Drag hover started/updated with an OS file path (PLAN-261).
+    FileHovered {
+        window: iced::window::Id,
+        path: String,
+    },
+    /// Dragged file dropped on this window (PLAN-261).
+    FileDropped {
+        window: iced::window::Id,
+        path: String,
+    },
+    /// Drag left this window without dropping (PLAN-261).
+    FilesHoveredLeft { window: iced::window::Id },
 }
 
 /// daemon 状态：客户端表（窗注册表即 `client.window`）+ serve 柄。
@@ -1305,6 +1353,8 @@ pub struct RqDaemon {
     pub wellknown: String,
     pub ids: RqIds,
     pub clients: Vec<RqClient>,
+    /// Last clipboard text written by any adopted client or read from OS host (PLAN-261).
+    pub last_clipboard: Option<String>,
     /// 曾开过窗（末窗退出门——boot 零窗待命不退）。
     had_window: bool,
     /// 开窗级联序（多窗不叠死）。
@@ -1524,6 +1574,21 @@ fn pump_one_client(
                     eprintln!("[rqhost] cursor `{}` -> kind {kind}", client.app_name);
                 }
             }
+            RqEvent::ClipboardWrite { text } => {
+                state.last_clipboard = Some(text.clone());
+                tasks.push(iced::clipboard::write(text.clone()));
+                for client in &mut state.clients {
+                    if let Some(wid) = client.inner.wid.map(|w| w.0) {
+                        let _ = client
+                            .inner
+                            .end
+                            .send(&ProtocolMsg::Control(ControlMsg::ClipboardSync {
+                                wid,
+                                text: text.clone(),
+                            }));
+                    }
+                }
+            }
         }
     }
     // 首帧观测行（e2e 断言锚点：帧已到宿主并合成）。
@@ -1562,12 +1627,18 @@ pub(crate) fn daemon_for_test(serve: std::sync::Arc<RqServe>, wellknown: String)
         wellknown,
         ids: RqIds::default(),
         clients: Vec::new(),
+        last_clipboard: None,
         had_window: false,
         opened: 0,
         last_cursor: std::collections::BTreeMap::new(),
         last_modifiers: 0,
         mem_ticks: 0,
     }
+}
+
+#[doc(hidden)]
+pub fn new_daemon_for_test(serve: std::sync::Arc<RqServe>, wellknown: String) -> RqDaemon {
+    daemon_for_test(serve, wellknown)
 }
 
 /// 测试助手：给已采纳的客户端挂测试窗（p683/p690 同款簿记；rq_wire
@@ -1577,6 +1648,26 @@ pub(crate) fn attach_window_for_test(state: &mut RqDaemon, idx: usize) -> iced::
     state.clients[idx].window = Some(win);
     state.had_window = true;
     win
+}
+
+#[doc(hidden)]
+pub fn attach_test_window(state: &mut RqDaemon, idx: usize) -> iced::window::Id {
+    attach_window_for_test(state, idx)
+}
+
+#[doc(hidden)]
+pub fn step_daemon_for_test(state: &mut RqDaemon, msg: RqMessage) {
+    let _ = rq_update(state, msg);
+}
+
+#[doc(hidden)]
+pub fn focused_ime_for_test(state: &RqDaemon, window: iced::window::Id) -> Option<ImeReq> {
+    state
+        .clients
+        .iter()
+        .find(|c| c.window == Some(window))
+        .filter(|c| c.focused)
+        .and_then(|c| c.ime_applied.clone())
 }
 
 pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMessage> {
@@ -1713,9 +1804,65 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
         }
         // PLAN-063 T-03（G-05）：焦点进出下发（ControlMsg::Focus 首个
         // 生产者——客户端 iced focus/blur 沿与 direct 同律）。
+        // Unfocus clears any pending IME composition immediately so preedit
+        // cannot leak into another window after focus switches (PLAN-261).
         RqMessage::WindowFocus { window, focused } => {
+            let cached_clip = state.last_clipboard.clone();
             if let Some(client) = state.client_of(window) {
+                client.focused = focused;
+                if !focused {
+                    client.forward_input(|wid| InputMsg::ImeCancelled { wid });
+                }
                 client.forward_focus(focused);
+                if focused {
+                    if let (Some(wid), Some(text)) = (client.inner.wid.map(|w| w.0), cached_clip) {
+                        let _ = client.inner.end.send(&ProtocolMsg::Control(
+                            ControlMsg::ClipboardSync { wid, text },
+                        ));
+                    }
+                }
+            }
+            let mut tasks = vec![pump_window(state, window)];
+            if focused {
+                tasks.push(
+                    iced::clipboard::read()
+                        .map(move |text| RqMessage::ClipboardSynced { window, text }),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+                iced_runtime::window::Action::RedrawAll,
+            )));
+            iced::Task::batch(tasks)
+        }
+        RqMessage::ClipboardSynced { window, text } => {
+            if let Some(text) = text {
+                state.last_clipboard = Some(text.clone());
+                if let Some(client) = state.client_of(window) {
+                    if let Some(wid) = client.inner.wid.map(|w| w.0) {
+                        let _ = client.inner.end.send(&ProtocolMsg::Control(
+                            ControlMsg::ClipboardSync { wid, text },
+                        ));
+                    }
+                }
+            }
+            iced::Task::none()
+        }
+        RqMessage::FileHovered { window, path } => {
+            if let Some(client) = state.client_of(window) {
+                client.forward_input(|wid| InputMsg::FileHovered { wid, path });
+            }
+            pump_window(state, window)
+        }
+        RqMessage::FileDropped { window, path } => {
+            if let Some(client) = state.client_of(window) {
+                client.forward_input(|wid| InputMsg::FileDropped { wid, path });
+            }
+            pump_window(state, window)
+        }
+        RqMessage::FilesHoveredLeft { window } => {
+            if let Some(client) = state.client_of(window) {
+                client.forward_input(|wid| InputMsg::FilesHoveredLeft { wid });
             }
             pump_window(state, window)
         }
@@ -1832,7 +1979,11 @@ fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMe
         .into();
     #[cfg(target_os = "linux")]
     {
-        let ime = rqhost_ime::RqIme(client.and_then(|c| c.ime_applied.clone()));
+        let ime = rqhost_ime::RqIme(
+            client
+                .filter(|c| c.focused)
+                .and_then(|c| c.ime_applied.clone()),
+        );
         iced::widget::stack([content, iced::Element::new(ime)]).into()
     }
     #[cfg(not(target_os = "linux"))]
@@ -1929,6 +2080,21 @@ fn rq_subscription(state: &RqDaemon) -> iced::Subscription<RqMessage> {
                     button,
                 })
             }
+            iced::Event::Window(iced::window::Event::FileHovered(path)) => {
+                Some(RqMessage::FileHovered {
+                    window: window_id,
+                    path: path.to_string_lossy().into_owned(),
+                })
+            }
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(RqMessage::FileDropped {
+                    window: window_id,
+                    path: path.to_string_lossy().into_owned(),
+                })
+            }
+            iced::Event::Window(iced::window::Event::FilesHoveredLeft) => {
+                Some(RqMessage::FilesHoveredLeft { window: window_id })
+            }
             _ => None,
         }),
     ])
@@ -1968,6 +2134,7 @@ pub fn run_daemon(wellknown: &str) -> Result<(), String> {
         wellknown: wellknown.to_string(),
         ids: RqIds::default(),
         clients: Vec::new(),
+        last_clipboard: None,
         had_window: false,
         opened: 0,
         last_cursor: BTreeMap::new(),

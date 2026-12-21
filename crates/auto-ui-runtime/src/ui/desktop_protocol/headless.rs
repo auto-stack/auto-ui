@@ -78,6 +78,35 @@ impl iced::advanced::clipboard::Clipboard for OsClipboard {
     }
 }
 
+/// Per-surface clipboard adapter for headless / remote RQ clients (PLAN-261):
+/// reads host-synced cache first (falling back to OS bridge), and queues writes
+/// out via `ControlMsg::ClipboardWrite` so pure-Wayland / headless processes never
+/// depend on X11 `arboard`.
+struct HeadlessClipboard<'a> {
+    cache: &'a mut Option<String>,
+    pending_writes: &'a mut Vec<String>,
+}
+
+impl iced::advanced::clipboard::Clipboard for HeadlessClipboard<'_> {
+    fn read(&self, kind: iced::advanced::clipboard::Kind) -> Option<String> {
+        match kind {
+            iced::advanced::clipboard::Kind::Standard => self
+                .cache
+                .clone()
+                .or_else(crate::ui::clipboard::clipboard_get),
+            iced::advanced::clipboard::Kind::Primary => None,
+        }
+    }
+
+    fn write(&mut self, kind: iced::advanced::clipboard::Kind, contents: String) {
+        if kind == iced::advanced::clipboard::Kind::Standard {
+            *self.cache = Some(contents.clone());
+            self.pending_writes.push(contents.clone());
+            crate::ui::clipboard::sync_host_clipboard(contents);
+        }
+    }
+}
+
 #[cfg(test)]
 mod p063_clipboard_tests {
     use super::*;
@@ -156,6 +185,9 @@ pub struct HeadlessSurface<C: Component> {
     /// 内容——上行 Preedit 事件 → App iced 态 → 原样上报的环测断言口；
     /// wire ImeRequest v1 不携带组合串本体）。
     preedit_reported: Option<String>,
+    /// Per-surface clipboard cache & outbound writes synced with RQHost (PLAN-261).
+    clipboard_cache: Option<String>,
+    pending_clipboard_writes: Vec<String>,
     /// PLAN-062 T-03：位图/矢量资源身份与驻留缓存（跨帧存活，P-02）。
     resources: ResourceCache,
     /// PLAN-062 T-02：文本以 glyph run 过线（Host 不重排）。默认关 = 字符串
@@ -483,6 +515,8 @@ where
             last_cursor_kind: 0,
             pending_controls: Vec::new(),
             preedit_reported: None,
+            clipboard_cache: None,
+            pending_clipboard_writes: Vec::new(),
             resources: ResourceCache::default(),
             glyph_runs: false,
             shadow_patches: false,
@@ -650,9 +684,10 @@ where
         // RedrawRequested 先行（iced_test snapshot 同款驱动）——部分 widget
         // 首帧状态推进依赖一次 redraw 事件。
         let mut messages = Vec::new();
-        // PLAN-063 T-03：widget 剪贴板面接 OS 桥（此前 Null——远程轨
-        // Ctrl+C/V 静默失效）。
-        let mut clipboard = OsClipboard;
+        let mut clipboard = HeadlessClipboard {
+            cache: &mut self.clipboard_cache,
+            pending_writes: &mut self.pending_clipboard_writes,
+        };
         let (state, _) = ui.update(
             &[iced::Event::Window(iced::window::Event::RedrawRequested(
                 iced::time::Instant::now(),
@@ -689,6 +724,26 @@ where
 
     /// 远程事件注入（T-02 事件回路径主入口；T-00 首帧 spike 仅渲染）。
     pub fn update(&mut self, events: &[iced::Event]) -> Vec<C::Msg> {
+        let mut cache = self.clipboard_cache.take();
+        let mut writes = std::mem::take(&mut self.pending_clipboard_writes);
+        let msgs = {
+            let mut clipboard = HeadlessClipboard {
+                cache: &mut cache,
+                pending_writes: &mut writes,
+            };
+            self.update_with_clipboard(events, &mut clipboard)
+        };
+        self.clipboard_cache = cache;
+        self.pending_clipboard_writes.extend(writes);
+        msgs
+    }
+
+    /// Inject events using an explicit clipboard backend (also used by deterministic tests).
+    pub fn update_with_clipboard(
+        &mut self,
+        events: &[iced::Event],
+        clipboard: &mut dyn iced::advanced::clipboard::Clipboard,
+    ) -> Vec<C::Msg> {
         let element = match self.iced_view {
             Some(build) => build(&self.component),
             None => {
@@ -712,14 +767,11 @@ where
         );
         let mut messages = Vec::new();
         if !events.is_empty() {
-            // PLAN-063 T-03：事件路径同接 OS 桥剪贴板（与 drive_and_draw
-            // 同面——Ctrl+V 粘贴在 KeyPressed 事件轮内读 OS 剪贴板）。
-            let mut clipboard = OsClipboard;
             let (_, statuses) = ui.update(
                 events,
                 self.cursor,
                 &mut renderer,
-                &mut clipboard,
+                clipboard,
                 &mut messages,
             );
             // Match the standalone keyboard subscription. A focused widget owns
@@ -821,10 +873,29 @@ where
         }
     }
 
-    /// PLAN-690：App 派生窗口控制下行批读走（ImeRequest/SetCursor——
+    /// Sync host OS clipboard text into this headless surface (PLAN-261).
+    pub fn sync_clipboard(&mut self, text: String) {
+        self.clipboard_cache = Some(text);
+    }
+
+    /// Read the per-surface clipboard cache (test inspection helper).
+    pub fn cached_clipboard(&self) -> Option<&str> {
+        self.clipboard_cache.as_deref()
+    }
+
+    /// PLAN-690：App 派生窗口控制下行批读走（ImeRequest/SetCursor/ClipboardWrite——
     /// 泵在产帧后消费并上行 `ProtocolMsg::Control`）。
     pub fn drain_window_controls(&mut self) -> Vec<ControlMsg> {
-        std::mem::take(&mut self.pending_controls)
+        let mut out = std::mem::take(&mut self.pending_controls);
+        for text in std::mem::take(&mut self.pending_clipboard_writes) {
+            out.push(ControlMsg::ClipboardWrite { wid: 0, text });
+        }
+        if crate::ui::clipboard::is_host_clipboard_proxy_enabled() {
+            for text in crate::ui::clipboard::take_pending_host_clipboard_writes() {
+                out.push(ControlMsg::ClipboardWrite { wid: 0, text });
+            }
+        }
+        out
     }
 
     /// PLAN-690 T-03：最近一帧 text_input 上报的组合串（环测断言口，
@@ -1402,6 +1473,15 @@ pub(crate) fn input_to_iced_events(
         InputMsg::ImeCancelled { .. } => vec![iced::Event::InputMethod(
             iced::advanced::input_method::Event::Closed,
         )],
+        InputMsg::FileHovered { path, .. } => vec![iced::Event::Window(
+            iced::window::Event::FileHovered(std::path::PathBuf::from(path)),
+        )],
+        InputMsg::FileDropped { path, .. } => vec![iced::Event::Window(
+            iced::window::Event::FileDropped(std::path::PathBuf::from(path)),
+        )],
+        InputMsg::FilesHoveredLeft { .. } => {
+            vec![iced::Event::Window(iced::window::Event::FilesHoveredLeft)]
+        }
     }
 }
 
@@ -1596,11 +1676,37 @@ where
     fn on_input(&mut self, input: &crate::ui::desktop_protocol::message::InputMsg) {
         // Native remote clients use this generic source, while VM clients may
         // use McpHeadlessSource. Actions have no iced event representation.
-        if let super::message::InputMsg::Action { name, arg, .. } = input {
-            if self.surface.component.dispatch_named(name, arg.as_deref()) {
-                self.rev += 1;
+        match input {
+            super::message::InputMsg::Action { name, arg, .. } => {
+                if self.surface.component.dispatch_named(name, arg.as_deref()) {
+                    self.rev += 1;
+                }
+                return;
             }
-            return;
+            super::message::InputMsg::FileHovered { path, .. } => {
+                if self
+                    .surface
+                    .component
+                    .on_file_hovered(std::path::Path::new(path))
+                {
+                    self.rev += 1;
+                }
+            }
+            super::message::InputMsg::FileDropped { path, .. } => {
+                if self
+                    .surface
+                    .component
+                    .on_file_dropped(std::path::Path::new(path))
+                {
+                    self.rev += 1;
+                }
+            }
+            super::message::InputMsg::FilesHoveredLeft { .. } => {
+                if self.surface.component.on_files_hovered_left() {
+                    self.rev += 1;
+                }
+            }
+            _ => {}
         }
         // 光标位同步（hover 态渲染依赖——iced Cursor::Available）。
         // PLAN-694：press/release 同步（携带 x,y——任何位置性输入都蕴含
@@ -1622,8 +1728,14 @@ where
         let messages = self.surface.update(&events);
         #[cfg(debug_assertions)]
         plan060_diag(input, &messages);
-        // 消息产出 = 组件状态可能变化 → revision 前进（泵对账产帧）。
-        if !messages.is_empty() {
+        // 消息产出或 IME preedit/cancel（组合串视觉态变更）→ revision 前进（泵对账产帧）。
+        if !messages.is_empty()
+            || matches!(
+                input,
+                super::message::InputMsg::ImePreedit { .. }
+                    | super::message::InputMsg::ImeCancelled { .. }
+            )
+        {
             self.rev += 1;
         }
     }
@@ -1634,22 +1746,24 @@ where
                 self.rev += 1;
             }
         }
+        if let ControlMsg::ClipboardSync { text, .. } = control {
+            self.surface.sync_clipboard(text.clone());
+            crate::ui::clipboard::sync_host_clipboard(text.clone());
+        }
         // PLAN-063 T-03（G-05）：焦点沿——ControlMsg::Focus → iced 窗
         // 焦点事件（direct winit 同律；客户端 focus/blur widget 态）。
         if let ControlMsg::Focus { focused, .. } = control {
-            let ev = iced::window::Event::Focused;
-            let ev = if *focused {
-                ev
+            let mut evs = Vec::new();
+            if !*focused {
+                evs.push(iced::Event::InputMethod(
+                    iced::advanced::input_method::Event::Closed,
+                ));
+                evs.push(iced::Event::Window(iced::window::Event::Unfocused));
             } else {
-                iced::window::Event::Unfocused
-            };
-            let msgs = self.surface.update(&[iced::Event::Window(ev)]);
-            if !msgs.is_empty() {
-                self.rev += 1;
-                for m in msgs {
-                    self.surface.component.on(m);
-                }
+                evs.push(iced::Event::Window(iced::window::Event::Focused));
             }
+            let _msgs = self.surface.update(&evs);
+            self.rev += 1;
         }
     }
 

@@ -783,6 +783,18 @@ where
                 iced::Event::Window(iced::window::Event::Opened { .. }) => {
                     Some(TickWrapMsg::WindowOpened(_window_id))
                 }
+                iced::Event::Window(iced::window::Event::Focused) => {
+                    Some(TickWrapMsg::WindowFocused)
+                }
+                iced::Event::Window(iced::window::Event::FileHovered(path)) => {
+                    Some(TickWrapMsg::FileHovered(path))
+                }
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                    Some(TickWrapMsg::FileDropped(path))
+                }
+                iced::Event::Window(iced::window::Event::FilesHoveredLeft) => {
+                    Some(TickWrapMsg::FilesHoveredLeft)
+                }
                 iced::Event::Window(iced::window::Event::Resized(size)) => {
                     Some(TickWrapMsg::<C::Msg>::WindowResized(
                         size.width,
@@ -838,6 +850,18 @@ where
             #[cfg(windows)]
             iced::Event::Window(iced::window::Event::Opened { .. }) => {
                 Some(TickWrapMsg::WindowOpened(_window_id))
+            }
+            iced::Event::Window(iced::window::Event::Focused) => {
+                Some(TickWrapMsg::WindowFocused)
+            }
+            iced::Event::Window(iced::window::Event::FileHovered(path)) => {
+                Some(TickWrapMsg::FileHovered(path))
+            }
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(TickWrapMsg::FileDropped(path))
+            }
+            iced::Event::Window(iced::window::Event::FilesHoveredLeft) => {
+                Some(TickWrapMsg::FilesHoveredLeft)
             }
             iced::Event::Window(iced::window::Event::Resized(size)) => Some(
                 TickWrapMsg::<C::Msg>::WindowResized(size.width, size.height),
@@ -918,6 +942,11 @@ enum TickWrapMsg<M: Clone + Debug> {
     Key(String),
     #[cfg(windows)]
     WindowOpened(iced::window::Id),
+    WindowFocused,
+    ClipboardSynced(Option<String>),
+    FileHovered(std::path::PathBuf),
+    FileDropped(std::path::PathBuf),
+    FilesHoveredLeft,
     /// PLAN-022 T-03 窗口尺寸面(逻辑 px):iced Resized 事件直通。普通
     /// run_app 路径不走 dynamic_view_impl 的尺寸同步——theme thread_local
     /// 停在默认 1024×768,mux_window_width/height(020 T-00b D7 面)读到
@@ -1202,8 +1231,38 @@ where
 
     fn update(&mut self, msg: TickWrapMsg<C::Msg>) -> iced::Task<TickWrapMsg<C::Msg>> {
         let mut mcp_task = iced::Task::none();
+        let mut extra_tasks: Vec<iced::Task<TickWrapMsg<C::Msg>>> = Vec::new();
         match msg {
             TickWrapMsg::Inner(m) => self.inner.on(m),
+            TickWrapMsg::WindowFocused => {
+                #[cfg(target_os = "linux")]
+                extra_tasks.push(iced::clipboard::read().map(TickWrapMsg::ClipboardSynced));
+            }
+            TickWrapMsg::ClipboardSynced(Some(text)) => {
+                crate::ui::clipboard::sync_host_clipboard(text);
+            }
+            TickWrapMsg::ClipboardSynced(None) => {}
+            TickWrapMsg::FileHovered(path) => {
+                if self.inner.on_file_hovered(&path) {
+                    extra_tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+                        iced_runtime::window::Action::RedrawAll,
+                    )));
+                }
+            }
+            TickWrapMsg::FileDropped(path) => {
+                if self.inner.on_file_dropped(&path) {
+                    extra_tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+                        iced_runtime::window::Action::RedrawAll,
+                    )));
+                }
+            }
+            TickWrapMsg::FilesHoveredLeft => {
+                if self.inner.on_files_hovered_left() {
+                    extra_tasks.push(iced_runtime::task::effect(iced_runtime::Action::Window(
+                        iced_runtime::window::Action::RedrawAll,
+                    )));
+                }
+            }
             #[cfg(windows)]
             TickWrapMsg::WindowOpened(window) => {
                 #[cfg(feature = "ace-bridge")]
@@ -1251,6 +1310,9 @@ where
                 }
                 if let Some(m) = self.inner.tick_msg() {
                     self.inner.on(m);
+                }
+                for text in crate::ui::clipboard::take_pending_host_clipboard_writes() {
+                    extra_tasks.push(iced::clipboard::write(text));
                 }
                 mcp_task = self.drain_mcp();
             }
@@ -1309,7 +1371,8 @@ where
                 return iced::Task::batch([mcp_task, focus, viewport, super::native_accessibility::publish_typed(window)]);
             }
         }
-        iced::Task::batch([mcp_task, focus, viewport])
+        extra_tasks.extend([mcp_task, focus, viewport]);
+        iced::Task::batch(extra_tasks)
     }
 }
 

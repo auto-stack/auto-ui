@@ -85,6 +85,21 @@ pub trait Component: Sized + Debug {
         false
     }
 
+    /// Notify component when an OS file drag hovers over the window (PLAN-261 / B06).
+    fn on_file_hovered(&mut self, _path: &std::path::Path) -> bool {
+        false
+    }
+
+    /// Notify component when dragged files are dropped on the window (PLAN-261 / B06).
+    fn on_file_dropped(&mut self, _path: &std::path::Path) -> bool {
+        false
+    }
+
+    /// Notify component when a file drag leaves the window without dropping (PLAN-261 / B06).
+    fn on_files_hovered_left(&mut self) -> bool {
+        false
+    }
+
     fn supports_mcp_fixture(&self) -> bool {
         false
     }

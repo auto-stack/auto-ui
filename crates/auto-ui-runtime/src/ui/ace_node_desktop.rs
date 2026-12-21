@@ -8526,6 +8526,20 @@ pub struct AceNodeDesktopWindow;
 impl Component for AceNodeDesktopWindow {
     type Msg = NodeDesktopMsg;
 
+    fn on_file_hovered(&mut self, path: &std::path::Path) -> bool {
+        let value = path.to_string_lossy();
+        self.dispatch_named("FileHovered", Some(&value))
+    }
+
+    fn on_file_dropped(&mut self, path: &std::path::Path) -> bool {
+        let value = path.to_string_lossy();
+        self.dispatch_named("FileDropped", Some(&value))
+    }
+
+    fn on_files_hovered_left(&mut self) -> bool {
+        self.dispatch_named("FilesHoveredLeft", None)
+    }
+
     fn take_focus_request(&mut self) -> Option<crate::ui::component::FocusRequest> {
         let page = with_bridge(|bridge| {
             bridge

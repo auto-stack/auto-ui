@@ -958,6 +958,8 @@ pub enum HostAction {
     /// app→host 光标形状下行（PLAN-690 T-05）：daemon view 态应用
     ///（mouse_area interaction，跨平台；0 default / 1 pointer / 2 text）。
     SetCursor { wid: u64, kind: u8 },
+    /// app->host OS clipboard write request (PLAN-261 / B06).
+    ClipboardWrite { wid: u64, text: String },
     /// 观测上行转发（MCP 代理的最小落点）。
     ObserveUp { msg: ObserveMsg },
 }
@@ -1272,7 +1274,9 @@ impl HostEndpoint {
             (
                 HostState::Active,
                 ProtocolMsg::Control(
-                    control @ (ControlMsg::ImeRequest { .. } | ControlMsg::SetCursor { .. }),
+                    control @ (ControlMsg::ImeRequest { .. }
+                    | ControlMsg::SetCursor { .. }
+                    | ControlMsg::ClipboardWrite { .. }),
                 ),
             ) => match control {
                 ControlMsg::ImeRequest { wid, enabled } => {
@@ -1281,7 +1285,10 @@ impl HostEndpoint {
                 ControlMsg::SetCursor { wid, kind } => {
                     Ok(vec![HostAction::SetCursor { wid, kind }])
                 }
-                _ => unreachable!("上方模式已限定两变体"),
+                ControlMsg::ClipboardWrite { wid, text } => {
+                    Ok(vec![HostAction::ClipboardWrite { wid, text }])
+                }
+                _ => unreachable!("上方模式已限定三变体"),
             },
             (
                 HostState::Active,
@@ -1450,6 +1457,8 @@ fn msg_name(msg: &ProtocolMsg) -> &'static str {
             ControlMsg::SetCursor { .. } => "Control::SetCursor",
             ControlMsg::ThemePolicyPush { .. } => "Control::ThemePolicyPush",
             ControlMsg::ThemePolicyResult { .. } => "Control::ThemePolicyResult",
+            ControlMsg::ClipboardWrite { .. } => "Control::ClipboardWrite",
+            ControlMsg::ClipboardSync { .. } => "Control::ClipboardSync",
         },
         ProtocolMsg::Observe(m) => match m {
             ObserveMsg::Attach { .. } => "Observe::Attach",

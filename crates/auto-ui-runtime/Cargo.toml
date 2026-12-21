@@ -498,3 +498,7 @@ required-features = ["ace-bridge"]
 [[test]]
 name = "plan275_component_iteration"
 required-features = ["ace-bridge", "ui-iced"]
+
+[[test]]
+name = "plan261_desktop_input_and_file_services"
+required-features = ["ace-bridge"]
