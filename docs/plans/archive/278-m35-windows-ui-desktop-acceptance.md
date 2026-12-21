@@ -5,13 +5,13 @@ feature_name: M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windo
 author: [Codex]
 created_at: 2026-12-19
 updated_at: 2026-12-21
-plan_revision: 7
+plan_revision: 8
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui-runtime, auto-ui-tools, auto-os]
-current_step: 9
-total_steps: 9
+current_step: 10
+total_steps: 10
 ---
 
 # [PLAN-278] M3.5 W3a · AutoUI、桌面、应用入口与安装恢复的 Windows 验收
@@ -151,6 +151,7 @@ T-05 按批核产品与公共 CLI，T-06 核桌面控制和回收，T-07 复核�
 - [x] T-07 · work · 接 T-06 和最终候选，复核 UI、工具与产品差额，补失效覆盖和变异反控，交 W4。V-07，AC-04。 同时交 M3.5-W 的来源键、复用依据和未闭项。r7 修订收窄：不新增覆盖与变异反控，只核各证据对应的候选与当前主线的差额并重验受影响项。r10 交接表见 §9。
 - [x] T-08 · review · 接所有 work 项。独立复核 AC-01～04、V-01～07，抽查一次真实原始结果和一项变异拒绝，核来源、遗漏、警告及规范影响。记录提交和结论。AC-05。**经用户 2026-12-21 豁免，未执行独立复核。**此项不计为已复审，AC-05 无证据。
 - [x] T-09 · merge · 接独立复审通过。核冻结后差额并重跑受影响项，写 §9、更新路线和归档链接，登记接收范围。按本仓守卫核本案材料与工作树清理，未闭项不得冒签。AC-06。r11：差额已在 r10 核对，报告、计划索引、设计文档与债务台账链接已更新，工作树与材料区已清理。
+- [x] T-10 · fix · 归档后追加（用户 2026-12-21 指示在本会话内完全解决桌面显示问题）。修复 `DEBT-023`：外壳入口落到 `auto-ui-tool`，桌面宿主补图标格子布局与具名诊断；Windows 真窗出现图标与任务栏；同步两处规范。r13：`auto-ui@7f88ea671`。
 
 ## 9. 复审记录
 
@@ -493,6 +494,37 @@ T-06 范围依据 r6 修订。基线：auto-os `676f09543f`（r04 之后仅脚�
 | 桌面启动 `fresh-1` / `seeded-1` | 各 10 次采样全响应，客户区无内容 | 无 | 回归复现 | 约 41s / 40s | 无残留 | 约 81s |
 | 桌面启动 `child-1`（接出子进程 stderr） | 8 次采样全响应，无子进程 | 无 | 外壳未启动 | 约 34s | 无残留 | 约 34s |
 | 桌面启动 `withbin-1`（设 `AUTO_BIN`） | 10 次采样全响应，子进程即退 | 无 | 入口已不存在 | 约 41s | 无残留 | 约 41s |
+
+### 2026-12-21 · stage: work · PLAN-278 · revision: 8 · outcome: pass · T-10 fix · 10/10
+
+归档后追加阶段。用户 2026-12-21 指示：在本会话内完全解决桌面显示问题，可加新阶段。本案因此重新打开为修订 8，新增 T-10；`DEBT-023` 关闭。其余结论不变。
+
+### 2026-12-21 · work · r13 · T-10：修复桌面外壳，图标与任务栏恢复显示（10:14～11:00）
+
+**结果：Windows 真窗上 AutoOS 桌面的图标网格与任务栏恢复显示。** 提交 `auto-ui@7f88ea671`（分支 `plan-278-dev`，变基到 `0b39e5c39c` 后快进合入 `master`，未推送），只改 auto-ui：`Cargo.lock` +1 行，`crates/auto-ui-tools`（`Cargo.toml`、`run_vm.rs`、`bin/auto_ui_tool.rs`），`crates/auto-ui-runtime`（`desktop_host.rs`、`desktop_protocol/shell_client.rs`）。auto-os 与 auto-man 未改代码。材料区 `D:/autostack/plan-artifacts/plan-278/auto-ui/r13/`。
+
+- **方案**：不把入口加回 auto-man（那会推翻 `80527ac` 去掉 auto-ui 依赖的决定）。外壳客户端与编译壳包都在 auto-ui 工作区，入口落到 `auto-ui-tool` 的内部模式 `--internal-desktop-shell --autodesk-broker=<pipe>`，自被删的 `cmd_autodesk` 移植；桌面宿主改调它，定位与应用派发同规则（`AUTO_UI_TOOL_BIN`，否则宿主同目录的 `auto-ui-tool`）。
+- **第三处根因（修复中发现）**：入口接通后任务栏出现，图标仍空。追踪（`AUTO030_TRACE`）显示子进程应用了 16 个图标的投影，但桌面面发回 0 个绘制操作。编译的 `desktop.at` 渲染 `__desktop_cells`，格子须由宿主分配，而 PLAN-1319 之后的宿主从不填充。已从旧解释轨宿主移植 `desktop_icon_cells` 等（位置表、列主序填空、占位补齐），图标来源改回存储的自定义列表减隐藏项（原先取注册表前 16 个，与设计不符），并响应 `refresh_desktop_icons`。
+- **诊断不再静默**：找不到工具、启动失败、子进程提前退出三种情况宿主 stderr 均有具名日志。首败证据保留：修复前 `notool-1` 显示新诊断；`fixed-1`、`fixed-2` 为只修入口时任务栏有、图标空。
+- **单测**：新增 5 项（工具定位、位置表解析、格子分配、壁纸布局键、亮度），`desktop_host::` 与 `shell_client::` 共 15/15，0.00s。测试抓到一个真问题：亮度计算的 `u16` 中间量在亮色壁纸上溢出，已改 `u32`。
+- **回归**：运行时完整库测试 1084 通过、6 失败、3 忽略，62.25s。6 项失败均与本案无关：3 项远程队列无头测试在未改动的主线（`0b39e5c39c`）上同样失败；另 3 项终端测试为并发敏感，单独运行在主线与修复版上均通过。
+- **规范同步**：`auto-lang/docs/design/autoui/desktop-protocol-v1.md` 两处、`auto-man/docs/specs/cli/structure-closure.md` 一处，外壳入口改记为 `auto-ui-tool --internal-desktop-shell`。
+- **首败（未复现）**：`final-default`（复制两个可执行文件到同目录后的首次启动）外壳正常接入，但抓帧失败、窗口 15 秒内未响应 `WM_CLOSE`，被脚本结束，rc 1。其后的 5 次默认布局运行全部正常关闭。原因未定位，保留。
+
+| 测试模块 / 实际范围 | 结果与执行/排除数 | 准备构建 | 发现 | 测试 | 清理 | 总墙钟 |
+|---|---|---|---|---|---|---|
+| `auto-ui-tool` 构建（变基后） | rc 0 | 17.07s | 无 | 无 | 无 | 17.1s |
+| `os-desktop` 构建（变基后，auto-os `187b3d1bc3`） | rc 0 | 12.82s | 无 | 无 | 无 | 12.8s |
+| 单测 `desktop_host::` + `shell_client::`（变基后） | 15/15 | 142.42s（测试profile 重编） | 亮度溢出 | 0.00s | 无 | 约 143s |
+| 运行时完整库测试 | 1084 通过 / 6 失败（均非本案）/ 3 忽略 | 已备 | 无 | 62.25s | 无 | 约 80s |
+| 主线对照（6 项失败单独重跑） | 3 失败 / 3 通过 | 约 150s | 无 | 78.37s | 无 | 约 160s |
+| 真窗：默认布局，不设环境变量 | `rebased-default`、`rebased-fresh`、`final-default-fresh-1/2`、`final-default-seeded` 通过 5/5 | 无 | 图标与任务栏显示 | 约 18s/轮 | 无残留 | 约 90s |
+| 真窗：`AUTO_UI_TOOL_BIN` | `final-env` 通过 1/1 | 无 | 同上 | 约 22s | 无残留 | 约 22s |
+| 真窗：不设工具路径 | `notool-1` 具名诊断 1/1 | 无 | 诊断生效 | 约 20s | 无残留 | 约 20s |
+| 真窗：只修入口 | `fixed-1`、`fixed-2` 图标仍空，2 轮 | 无 | 第三处根因 | 约 70s | 无残留 | 约 70s |
+| 真窗：首败 | `final-default` 未正常关闭 1 轮 | 无 | 未复现 | 约 40s | 结束 1 个本案进程 | 约 40s |
+
+T-10 完成，10/10。`DEBT-023` 关闭。
 
 ## 10. 待澄清事项
 

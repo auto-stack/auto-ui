@@ -16,7 +16,7 @@
 | 最终联合验证 | [UI-285 · API 等待与双应用构建](archive/285-m35-spark-a2r-api-and-app-builds.md) | 已归档（`8d42e2d4`），Explorer/Config 原样离线检查与 ARM64 ELF64 链接均为 0 错误（`auto == rust-ui`），Launcher 保持 0 错误，见[交付报告](../reports/plan-285.md) |
 | Wave 4 | [UI-286 · 图形、缩放与媒体设备](archive/286-m3-graphics-media-devices.md) | 已归档（`5b22f275`）；Spark 补验已收口真实 `libmpv` 解码（11/11 + 15/15）、嵌套 Weston 纯 Wayland 两档缩放、2× 中文字形物理栅格化、`mpv-native` 单特性编译与 `wgpu` 适配器观测，仅余 Windows / Aunix V-04 与宿主合成指针命中，见[交付报告](../reports/plan-286.md#7-spark-补验与缺陷收口2026-12-20) |
 
-[UI-286 · B09](archive/286-m3-graphics-media-devices.md) 已归档。[UI-261 · B06](261-m3-desktop-input-and-file-services.md) 在 Aunix/x86-64 验输入、缩放及真实指针命中，[OS-102 · W3b](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 核设备、Wayland 实窗与回退。[UI-278 · W3a](archive/278-m35-windows-ui-desktop-acceptance.md) 接 Windows 的 6 个媒体用例、4 个 Term FFI 用例与公开入口，已归档（交接项 `B09-W`、`B08-W` 已关闭，独立复审经用户豁免）。详见[分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff)。
+[UI-286 · B09](archive/286-m3-graphics-media-devices.md) 已归档。[UI-261 · B06](261-m3-desktop-input-and-file-services.md) 在 Aunix/x86-64 验输入、缩放及真实指针命中，[OS-102 · W3b](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 核设备、Wayland 实窗与回退。[UI-278 · W3a](archive/278-m35-windows-ui-desktop-acceptance.md) 接 Windows 的 6 个媒体用例、4 个 Term FFI 用例与公开入口，已归档（交接项 `B09-W`、`B08-W` 已关闭，独立复审经用户豁免；追加 T-10 修复桌面外壳，图标与任务栏恢复显示）。详见[分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff)。
 
 ### D 路线 · 普通 UI 默认在 Spark 开发
 
@@ -43,7 +43,7 @@
 | [UI-272 · S2b](archive/272-m35-spark-av-window-and-rqhost.md) | 受检 AV 独立窗与独立 RQHost | 已归档，独立窗口与 RQHost 已实测，交 UI-271 复用 |
 | [UI-271 · S2c](archive/271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | 已归档，独立窗口与 RQ 实测通过，交 UI-275 和 S2d 复用 |
 | [UI-277 · S2d](archive/277-m35-spark-counter-four-modes.md) | [Counter 四格与恢复](../guides/spark-counter-matrix.md) | 已归档，Spark X11 12 项主观察、4 组双开、2 组失联重开通过。[报告与验收边界](../reports/plan-277.md) |
-| [UI-278 · W3a](archive/278-m35-windows-ui-desktop-acceptance.md) | [Windows 原生界面、桌面与安装验收](../reports/plan-278.md) | 已归档，独立复审经用户豁免。125% 真窗八动作 3/3、双实例与重开通过，桌面宿主启动 3/3，入口校验通过；175%、100% 未测，桌面内容未判定。[报告与验收边界](../reports/plan-278.md) |
+| [UI-278 · W3a](archive/278-m35-windows-ui-desktop-acceptance.md) | [Windows 原生界面、桌面与安装验收](../reports/plan-278.md) | 已归档，独立复审经用户豁免。125% 真窗八动作 3/3、双实例与重开通过，入口校验通过；追加 T-10 修复桌面无图标无任务栏（`DEBT-023` 已关闭，`7f88ea671`）；175%、100% 未测。[报告与验收边界](../reports/plan-278.md) |
 
 ## 联合 M3（Linux 平台与运行入口）
 
