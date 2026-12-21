@@ -50,3 +50,12 @@
 - **`prepare_ui980_target.rs` 跨宿主修复**：原调用 `describe_rust_provider(UI980_PROVIDER_SOURCE, ...)` 仅在 Windows 宿主偶然命中 `F0_TARGET`；在 Linux ARM64 宿主改用 `ace_abi::rust_provider::host_rust_target()` 构造 `host_source` 调用 `describe_rust_provider`，同时保留 `--target` 生成的 `target_source` 用于 `provider_digest`、`src/lib.rs` 与 `rustc --target` 交叉编译。
 - **`scripts/prepare_autoui_linux.py` X1+X2 离线模式**：新增 `--toolchain`、`--target-dir`、`--man-target-dir`、`--host-target-dir`、`--man-root`、`--expected-man-rev` 及 `prepare_tools_bundle(...) -> dict`；非 Windows 强制要求 `--toolchain` 与 `--sdk-sha256`，宿主 `prepare_ui980_target` 经 `_clean_host_env()` 隔离交叉变量并传 X1 `zig-ld` 作为 `--linker`；兄弟 `auto-man` 强用 `--locked`；`verify_ui980_bundle()` 核 `libf0_text_provider.so`（ELF64 x86-64）、`libf0_text_provider.a`（337 个 x86-64 ELF 成员）与 `f0-build-stamp.txt` 的 `rustc` 身份。
 - **当前运行边界**：`ace_node_desktop::ensure_ui980_provider()` 在主干直接注册进程内零 `rustc` 的 `inproc://ui980_native`；`auto`（`--no-default-features --features core`）不含 `auto-lang-ace-host`，Aunix 受检 AV 桌面实测由 `auto-ui-tool run-vm .`（及 `AUTO_UI_AV_WINDOW=rq` + `auto-ui-tool rqhost`）完成（`missing_wayland_session` `rc=101`，`rq` 首帧与 `HostLost` EOF `7ms` `app_rc=0`）。
+
+## 6. COSMIC/Wayland 中文输入、剪贴板、文件对话框与拖放接缝（PLAN-261 / B06，2026-12-21）
+
+- **实机验证范围（Aunix 26.05 x86-64 / `wayland-1` / COSMIC 150% & 100%）**：
+  - `fcitx5` 中文 IME 预编辑、取消与提交（`你好` / `你好士大夫考虑`）及单窗双输入焦点隔离（`input_b="世界"` 未串写 `input_a`）实测通过。
+  - 纯 Wayland（无 `DISPLAY`）剪贴板代理：`clipboard_set("中文剪贴板B06")` → `clipboard_get()` 字节一致读回通过。
+  - `rfd` / `xdg-desktop-portal` 文件对话框：打开取消保原值、打开读取 UTF-8 中文样本（41B）、保存取消不落盘、保存写盘（6B `你好`）全部通过。
+  - 双档缩放真实指针命中（`B09-A` 交接）：`150%` `wgpu/llvmpipe`（`clicks=3`, `redraws=2034`）与 `100%` `tiny-skia`（`clicks=3`, `redraws=731`）实测通过。
+  - 文件拖放（hover/leave/drop）与双窗 `RqDaemon` 失焦取消 IME 在 live `wayland-1` 下由 `plan261_desktop_input_and_file_services`（`4/4`）与 `linux_rq_clients`（`4/4`）验证；`independent` 与 `rq` 共享 `InputMsg` `12..=14` 路由契约。

@@ -182,3 +182,9 @@ broker）的输入与服务桥、帧调度合同。来源：PLAN-063（r4）的�
 
 - 先关一窗，客户报告 Closed，另一窗仍可继续计数。末窗关闭时核宿主末窗日志和返回 0，客户端因 EOF 报 HostLost 也符合 §7。
 - 本案宿主被 SIGTERM 终止时，核宿主信号退出、无末窗日志、两客户均 HostLost、无本地回退、旧监听消失及新一代绑定。旧共享段在重启时清除。新客户首帧 0，点击加号后变为 1。单凭客户返回 0 或单独的 HostLost 不能区分以上路径。
+
+## 10. Wayland 剪贴板代理、IME 焦点隔离与文件拖放（PLAN-261 / B06，2026-12-21）
+
+- **零新依赖 Wayland 剪贴板宿主代理（`ui/clipboard.rs` + `ControlMsg` `19..=20`）**：保持 `arboard = "3"` 与 `Cargo.lock` 不变；在纯 Wayland/无头客户端下通过 `enable_host_clipboard_proxy()` / `sync_host_clipboard()` / `take_pending_host_clipboard_writes()` 配合只增不改义 `ControlMsg::{ClipboardWrite(19), ClipboardSync(20)}` 由 `iced::clipboard::{read, write}` 代理系统剪贴板；同时保留 Linux X11 `OWNER` 选区保活语义。
+- **文件拖放扩展（`InputMsg` `12..=14`）**：`InputMsg` 追加 `FileHovered(12)`、`FileDropped(13)`、`FilesHoveredLeft(14)`；`Component` 提供默认返回 `false` 的 `on_file_hovered`/`on_file_dropped`/`on_files_hovered_left`，`devtools::TickWrap`（`independent`）与 `rqhost` + `HeadlessFrameSource`（`rq`）按发生窗口 `window_id` 精确路由。
+- **快捷键与焦点/IME 隔离**：`rqhost::live_inputs_from_keyboard` 在 `Ctrl/Alt/Logo + <alnum>` 时产出 `LiveInput::KeyPressed/KeyReleased`（无重复 `CharTyped`）；`WindowFocus { focused: false }` 先发 `InputMsg::ImeCancelled` 再发 `ControlMsg::Focus { focused: false }`，且 Linux `rq_view` 仅在 `client.focused` 为真时向 `RqIme` 传递 `Some(ime_req)`；`HeadlessFrameSource` 失焦先喂 `InputMethod::Closed` 再喂 `Unfocused` 并推进 `rev`。
