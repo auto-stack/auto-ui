@@ -11,7 +11,7 @@ use super::{expression, literal, CountingTexts, Renderer, WidgetView};
 use crate::ui::style::{SizeValue, StyleClass};
 use crate::ui::{Style, View};
 
-pub(super) fn resolve_icon_src(raw_name: &str) -> String {
+pub(in crate::ui::ace_node_desktop) fn resolve_icon_src(raw_name: &str) -> String {
     let trimmed = raw_name.trim();
     if trimmed.starts_with("iconfile:")
         || trimmed.starts_with("hicon:")

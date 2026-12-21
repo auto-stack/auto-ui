@@ -265,7 +265,7 @@ impl FrameView<'_> {
                     let mut content = Vec::new();
                     if !action.icon.is_empty() {
                         content.push(View::Image {
-                            src: format!("lucide:{}", action.icon),
+                            src: super::widgets::resources::resolve_icon_src(&action.icon),
                             style: Style::parse("w-4 h-4").ok(),
                         });
                     }
@@ -680,7 +680,7 @@ impl FrameView<'_> {
             if label.is_none() {
                 if let Some(icon) = prop(element, "icon") {
                     icon_children.push(View::Image {
-                        src: format!("lucide:{icon}"),
+                        src: super::widgets::resources::resolve_icon_src(icon),
                         style: Style::parse("w-4 h-4").ok(),
                     });
                 }
@@ -844,7 +844,9 @@ impl FrameView<'_> {
                 };
             }
             "icon" => View::Image {
-                src: format!("lucide:{}", prop(element, "name").unwrap_or_default()),
+                src: super::widgets::resources::resolve_icon_src(
+                    prop(element, "name").unwrap_or_default(),
+                ),
                 style,
             },
             "image" => {

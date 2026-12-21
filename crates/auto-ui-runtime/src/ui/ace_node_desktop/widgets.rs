@@ -24,7 +24,7 @@ pub(super) use media::contains_media;
 mod navigation_menu;
 pub(super) use media::map_media_origin;
 mod pointer;
-mod resources;
+pub(super) mod resources;
 pub(super) use resources::{public_assets, PublicImages};
 mod svg;
 
