@@ -43,7 +43,7 @@
 | [UI-272 · S2b](archive/272-m35-spark-av-window-and-rqhost.md) | 受检 AV 独立窗与独立 RQHost | 已归档，独立窗口与 RQHost 已实测，交 UI-271 复用 |
 | [UI-271 · S2c](archive/271-m35-spark-a2r-native-package.md) | ARM64 A2R 整包与开发启动 | 已归档，独立窗口与 RQ 实测通过，交 UI-275 和 S2d 复用 |
 | [UI-277 · S2d](archive/277-m35-spark-counter-four-modes.md) | [Counter 四格与恢复](../guides/spark-counter-matrix.md) | 已归档，Spark X11 12 项主观察、4 组双开、2 组失联重开通过。[报告与验收边界](../reports/plan-277.md) |
-| [UI-278 · W3a](archive/278-m35-windows-ui-desktop-acceptance.md) | [Windows 原生界面、桌面与安装验收](../reports/plan-278.md) | 已归档，独立复审经用户豁免。125% 真窗八动作 3/3、双实例与重开通过，入口校验通过；追加 T-10 修复桌面无图标无任务栏（`DEBT-023` 已关闭，`7f88ea671`）；175%、100% 未测。[报告与验收边界](../reports/plan-278.md) |
+| [UI-278 · W3a](archive/278-m35-windows-ui-desktop-acceptance.md) | [Windows 原生界面、桌面与安装验收](../reports/plan-278.md) | 已归档，独立复审经用户豁免。125% 真窗八动作 3/3、双实例与重开通过，入口校验通过；追加 T-10 修复桌面无图标无任务栏（`DEBT-023` 已关闭，`7f88ea671`）；追加 T-11 修复任务栏排版与点击、图标、壁纸、双击与小组件卡片（`c79e5a52f`，175% 真窗；`DEBT-024`、`DEBT-025` 开放）；100% 未测。[报告与验收边界](../reports/plan-278.md) |
 
 ## 联合 M3（Linux 平台与运行入口）
 

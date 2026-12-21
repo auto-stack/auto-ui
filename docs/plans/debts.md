@@ -342,3 +342,18 @@ AutoUI Vue 生成维护者。用同一生成器在 AutoOS 4b9448dd 与 5a0adffd 
 - **关闭条件**：桌面外壳有可用的启动入口（在 `auto-man` 恢复，或改由 `ui-desktop` / `auto-ui-tool` 自带，并同步两处规范）；Windows 上启动 `ui-desktop.exe` 后真实窗口出现图标与任务栏；外壳找不到二进制、子进程启动失败或提前退出时宿主在启动日志中给出具名诊断。责任方为 `auto-ui-runtime` 的桌面宿主与 `auto-os` 桌面，`auto-man` 需确认入口归属。
 - **修复**（`auto-ui@7f88ea671`，只改 auto-ui，auto-man 与 auto-os 未改代码）：外壳入口落到 `auto-ui-tool` 的内部模式 `--internal-desktop-shell --autodesk-broker=<pipe>`（`crates/auto-ui-tools/src/run_vm.rs` 的 `run_desktop_shell`，装配五个编译壳面并运行外壳客户端，自被删的 `cmd_autodesk` 移植），auto-man 不再介入。桌面宿主改调该工具，定位规则与应用派发一致（`AUTO_UI_TOOL_BIN`，否则宿主同目录的 `auto-ui-tool`）；找不到工具、启动失败、子进程提前退出三种情况均在宿主 stderr 给出具名诊断。宿主按存储构建图标面（`shell.desktop.icons` 减隐藏项、位置表、列主序填空、占位补齐），并响应 `refresh_desktop_icons` 与运行集合变化。两处规范已同步：`auto-lang/docs/design/autoui/desktop-protocol-v1.md`、`auto-man/docs/specs/cli/structure-closure.md`。
 - **关闭验证**：Windows x64、远程桌面 125%。变基后重建 `auto-ui-tool.exe`（`2be78e5c…`）与 `ui-desktop.exe`（`fc4bcff3…`）。产品默认布局（两个可执行文件同目录，不设环境变量）下 `rebased-default`、`rebased-fresh` 与 `final-default-fresh-1/2`、`final-default-seeded` 均出现图标网格与任务栏，外壳子进程全程存活，`WM_CLOSE` 后 rc 0，无残留；设 `AUTO_UI_TOOL_BIN` 的 `final-env` 同样通过；不设工具路径时启动日志给出 `[session] shell outproc not started: no auto-ui-tool.exe beside this executable … and AUTO_UI_TOOL_BIN unset`。单测 `desktop_host::` 与 `shell_client::` 15/15（含新增 5 项：工具定位、位置表解析、格子分配、壁纸布局键、亮度）；运行时完整库测试 1084 通过、6 失败，其中 3 项在未改动的主线上同样失败，另 3 项为并发敏感、单独运行在主线与修复版上均通过。证据见 PLAN-278 §9 r13。
+
+## DEBT-024 AutoOS 桌面小组件没有真实内容：迷你会话宿主已退役
+
+- **来源**为 [PLAN-278](archive/278-m35-windows-ui-desktop-acceptance.md) r14～r16 的实测，2026-12-21，Windows x64，远程桌面 175%（窗口 DPI 168）。点任务栏的仪表盘按钮，面板打开但里面没有任何卡片。
+- **状态**：**开放**。2026-12-17（PLAN-1316）起受影响。
+- **根因**：旧的仪表盘小组件由宿主把各应用的迷你视图（`view mini`）孵化成无窗会话后画进卡片；这套迷你会话宿主随 PLAN-1316 退役，编译版 `dashboard.at` 面只画外框与页签，`RebuildFaces` 只数卡片个数，不画内容。
+- **临时处置**（`auto-ui@c79e5a52f`）：桌面宿主在面板外框上画卡片——图标、名称、运行状态，点击打开（或提到前台）对应应用。声明迷你视图的四个应用（时钟、系统监控、音乐播放器、待办）各一张。
+- **关闭条件**：仪表盘卡片内显示应用自己的迷你视图并随应用状态更新；责任方为 `auto-ui-runtime` 的桌面宿主与 `auto-os` 桌面，需要先决定迷你视图在 ACE/AACE 下的承载方式。
+
+## DEBT-025 AutoOS 通知中心恒为空，铃铛高亮在面板自行关闭后不复位
+
+- **来源**为 [PLAN-278](archive/278-m35-windows-ui-desktop-acceptance.md) r16 的实测，2026-12-21。点铃铛打开通知面板，显示“暂无通知”；点面板的关闭或按 Esc 后面板消失，任务栏铃铛仍保持高亮，直到再点一次铃铛。
+- **状态**：**开放**。
+- **根因**：编译版桌面宿主没有通知列表，`notes_toggle` 时推给通知面的快照各列表为空；通知面的关闭与 Esc 只改自己的可见状态，不向宿主发总线记录，宿主的可见标志与按钮高亮因此失配。
+- **关闭条件**：应用发来的通知进入通知中心并可清除；面板以任何方式关闭后铃铛高亮复位。责任方为 `auto-ui-runtime` 的桌面宿主。
