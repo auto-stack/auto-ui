@@ -15167,7 +15167,7 @@ fn collect_local_elems(
                 "sub" => {
                     let (a, b) = self.two_i32_args(call)?;
                     Some(format!(
-                        "{{ let __s = ({}).max(0) as usize; let __e = ({}).max(0) as usize; ({}).chars().skip(__s).take(__e.saturating_sub(__s)).collect::<String>() }}",
+                        "({{ let __s = ({}).max(0) as usize; let __e = ({}).max(0) as usize; ({}).chars().skip(__s).take(__e.saturating_sub(__s)).collect::<String>() }})",
                         a, b, self.ast_expr_to_rust(obj)
                     ))
                 }
@@ -15268,7 +15268,7 @@ fn collect_local_elems(
                         raw_obj
                     };
                     Some(format!(
-                        "{{ let __s = ({}).max(0) as usize; let __e = ({}).max(0) as usize; ({}).chars().skip(__s).take(__e.saturating_sub(__s)).collect::<String>() }}",
+                        "({{ let __s = ({}).max(0) as usize; let __e = ({}).max(0) as usize; ({}).chars().skip(__s).take(__e.saturating_sub(__s)).collect::<String>() }})",
                         a, b, str_obj
                     ))
                 }
@@ -23632,8 +23632,8 @@ widget Demo {
 "#,
         );
         assert!(
-            code.contains("saturating_sub(__s)"),
-            "str.sub(start, end) must use half-open slice:\n{code}"
+            code.contains("({ let __s =") && code.contains("saturating_sub(__s)"),
+            "str.sub(start, end) must emit parenthesized half-open slice:\n{code}"
         );
         assert!(
             code.contains(".chars().skip(((1) as i32).max(0) as usize).take(((2) as i32).max(0) as usize)"),
