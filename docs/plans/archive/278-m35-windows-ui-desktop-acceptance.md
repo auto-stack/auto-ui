@@ -471,6 +471,13 @@ T-06 范围依据 r6 修订。基线：auto-os `676f09543f`（r04 之后仅脚�
 
 本案不交付代码，不改任何 Design 或 Spec 的现行契约；`docs/design/autoui/m3-linux-runtime-and-delivery.md` 只更新指向本计划的链接。差额已在 r10 对当前各仓主线核对。接收范围与未闭项见 r10 的交 W4 表，结论与验证数字见[报告](../../reports/plan-278.md)。r10 之后各仓主线再无影响本案证据的提交（auto-ui 仅本案文档）。
 
+### 2026-12-21 · stage: merge · r7 · cleaned · pass（T-08 为豁免） · 9/9
+
+- **归档**：`c3cfb0157` 与 `c09155ceb`，计划移入 `docs/plans/archive/`，`status: archived`，文内相对链接按新位置改写并逐个核对存在；报告 `docs/reports/plan-278.md`；计划索引 `docs/plans/README.md` 加行并更新叙述；`docs/design/autoui/m3-linux-runtime-and-delivery.md` 与 `docs/plans/debts.md` 的指向改为归档位置。归档文件在本条之前的 Git blob `c5ea34166a0a99d7a13f799cb25b41d252721b23`，SHA-256 `6ae8d0409f335228ae304cd64e4d590f60520b9924edadace8be98bd848987ec`。
+- **工作树**：`D:/autostack/.wt/ui-278/auto-ui` 清空，`plan-278-dev` 无未落主线的提交且为主线祖先，`wt-guard.ps1` 两次为 clean，已移除工作树与分支。
+- **材料区**：`D:/autostack/plan-artifacts/plan-278`（1177 个文件，约 269MB，无重解析点）已删除。原始证据（各轮日志、`watch.jsonl`、`run.json`、帧图、驱动脚本）1175 个文件打成具名留存包 `D:/autostack/plan-artifacts/.retention/receipts/plan-278-evidence.zip`，5267818 字节，SHA-256 `1e83f669f569f12494916e037501c27a0361c9e957e0006f4a10db686555f360`。持有原因：桌面启动后客户区无图标与任务栏是否为预期尚待 auto-os 与 W4 判断，且 T-08 豁免后若补做复审需要原始结果。关闭条件：auto-os 或 W4 记录该判断，或 AACE 重验取代本案证据，届时删除该包。两个已被取代的旧产物备份（`ui-desktop.exe.before.bak`、`auto-ui-tool.exe.before.bak`）未保留。回执 `receipts/plan-278-scope-cleanup.json`；登记表 `policy.json` 只改 `plan-278` 一条，换行格式保持原样，改前副本 `receipts/policy.json.bak-20261221-plan-278`。
+- **未动的遗留**：`D:/autostack/.wt/ui-278/` 下的 `auto-lang`、`auto-web`、`auto-down` 是其他仓库钉在旧修订上的分离头工作树，未登记在本案名下，归属未核实，未移除，组目录因此保留。
+
 ## 10. 待澄清事项
 
 Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。
