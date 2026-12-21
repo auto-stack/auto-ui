@@ -95,6 +95,42 @@ struct ChildCallSite {
     callbacks: std::collections::BTreeMap<String, String>,
 }
 
+/// True iff `expr` ends with a cast to `i32`/`i64` at its outermost level
+/// (e.g. `(x as i32)`, `(__at_idx(...) as i32)`, `foo as i64`). An expression
+/// such as `__at_idx(&(a), (i) as i64)` only contains a cast in its index
+/// argument and must NOT be treated as already-numeric (Plan 030 regression:
+/// the old `ends_with(" as i64)")` guard matched the argument's closing paren).
+fn is_outer_int_cast(expr: &str) -> bool {
+    let mut s = expr.trim();
+    loop {
+        if !(s.starts_with('(') && s.ends_with(')')) {
+            break;
+        }
+        // Strip one balanced outer paren layer only when the opening paren
+        // closes at the very end of the expression.
+        let mut depth = 0i32;
+        let mut closes_at_end = false;
+        for (idx, ch) in s.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closes_at_end = idx + 1 == s.len();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closes_at_end {
+            break;
+        }
+        s = s[1..s.len() - 1].trim();
+    }
+    s.ends_with(" as i32") || s.ends_with(" as i64")
+}
+
 /// Rust (Iced) code generator
 pub struct RustGenerator {
     /// Current widget name
@@ -13955,8 +13991,7 @@ fn collect_local_elems(
                                         | auto_ui_dialect::ir::Type::I64
                                 ) && !value.contains(".as_i64()")
                                     && !value.contains("__at_num(")
-                                    && !value.ends_with(" as i32)")
-                                    && !value.ends_with(" as i64)")
+                                    && !is_outer_int_cast(&value)
                                 {
                                     if value.contains(".as_str().unwrap_or_default().to_string()") {
                                         return format!(
@@ -17689,8 +17724,7 @@ fn collect_local_elems(
                     && left_str.trim().starts_with("__at_idx(")
                     && !left_str.contains("__at_num(")
                     && !left_str.contains("__at_str(")
-                    && !left_str.ends_with(" as i32)")
-                    && !left_str.ends_with(" as i64)")
+                    && !is_outer_int_cast(&left_str)
                 {
                     format!("__at_num(&({}))", left_str)
                 } else {
@@ -17700,8 +17734,7 @@ fn collect_local_elems(
                     && right_str.trim().starts_with("__at_idx(")
                     && !right_str.contains("__at_num(")
                     && !right_str.contains("__at_str(")
-                    && !right_str.ends_with(" as i32)")
-                    && !right_str.ends_with(" as i64)")
+                    && !is_outer_int_cast(&right_str)
                 {
                     format!("__at_num(&({}))", right_str)
                 } else {
@@ -24141,6 +24174,40 @@ widget Demo {
         assert!(
             !code.contains("__at_num(&((__at_idx("),
             "already-cast i32/i64 __at_idx must not be wrapped in __at_num:\n{code}"
+        );
+    }
+
+    #[test]
+    fn dynamic_list_index_arith_wraps_in_at_num_despite_arg_cast() {
+        // Explorer: `bytes = bytes + .d_size[i]` over a dynamic List produces
+        // `__at_idx(&(self.d_size), (i) as i64)`. The index-argument cast is
+        // not an expression-level cast; it MUST still be wrapped in __at_num.
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    model {
+        var d_size = []
+        var d_total int = 0
+        var bytes int = 0
+    }
+    msg { Tick }
+    view { col { text "t" } }
+    on {
+        .Tick -> {
+            var i int = 0
+            while i < .d_total {
+                bytes = bytes + .d_size[i]
+                i = i + 1
+            }
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains("__at_num(&(__at_idx(&(self.d_size), (i) as i64)))"),
+            "dynamic list arithmetic must wrap __at_idx arg-cast form in __at_num:
+{code}"
         );
     }
 
