@@ -123,7 +123,7 @@ T-05 按批核产品与公共 CLI，T-06 核桌面控制和回收，T-07 复核�
 | D05-W | [Man-007 · D05](../../../../auto-man/docs/plans/archived/007-install-app-and-featurepack.md) | Man-008 用 WinGet 核独立与嵌入入口、身份拒绝、同一任务、关闭重开、失败与恢复。UI-278 核 Windows 宿主与焦点，另列 WinGet 外部结果。 |
 | B08-W | [Term-030 · B08](../../../../auto-term/docs/plans/archived/030-m3-shared-linux-pty.md) | Windows 同版 autoterm_core.dll 实跑 engine_ffi_integration.rs 的 4 个 cfg(windows) 用例，核 cmd、timeout 和清退。 |
 | B09-W | [UI-286 · B09](286-m3-graphics-media-devices.md) | Windows 用 ace-bridge 实跑 plan116_av_package_media 六例，验设备、缩放与媒体，核真实渲染后端、解码、首帧、暂停、重开和释放。 |
-| S5b-W | [OS-105 · S5b](../../../../auto-os/docs/plans/105-m35-spark-apps-acceptance.md) | 按 OS-105 的 29 入口、28 产品及采用差异，逐批核 Windows 适用入口、交互、错误与恢复。两条 Jade 分列。 |
+| S5b-W | [OS-105 · S5b](../../../../auto-os/docs/plans/archive/105-m35-spark-apps-acceptance.md) | 按 OS-105 的 29 入口、28 产品及采用差异，逐批核 Windows 适用入口、交互、错误与恢复。两条 Jade 分列。 |
 
 记录来源提交、工具和包、系统/架构、预期、实际、失败重放及负责人。移交时状态为待核，已有同版证据核实后可复用。原始分母、排除依据和未执行项单列。缺件、零执行、其他架构通过均不能抵扣。
 
