@@ -478,6 +478,22 @@ T-06 范围依据 r6 修订。基线：auto-os `676f09543f`（r04 之后仅脚�
 - **材料区**：`D:/autostack/plan-artifacts/plan-278`（1177 个文件，约 269MB，无重解析点）已删除。原始证据（各轮日志、`watch.jsonl`、`run.json`、帧图、驱动脚本）1175 个文件打成具名留存包 `D:/autostack/plan-artifacts/.retention/receipts/plan-278-evidence.zip`，5267818 字节，SHA-256 `1e83f669f569f12494916e037501c27a0361c9e957e0006f4a10db686555f360`。持有原因：桌面启动后客户区无图标与任务栏是否为预期尚待 auto-os 与 W4 判断，且 T-08 豁免后若补做复审需要原始结果。关闭条件：auto-os 或 W4 记录该判断，或 AACE 重验取代本案证据，届时删除该包。两个已被取代的旧产物备份（`ui-desktop.exe.before.bak`、`auto-ui-tool.exe.before.bak`）未保留。回执 `receipts/plan-278-scope-cleanup.json`；登记表 `policy.json` 只改 `plan-278` 一条，换行格式保持原样，改前副本 `receipts/policy.json.bak-20261221-plan-278`。
 - **同组其余工作树（用户随后指示清理干净）**：`D:/autostack/.wt/ui-278/` 下的 `auto-lang`（`17dfb1871f`）、`auto-web`（`10db13179a`）、`auto-down`（`48cd962fbd`）是其他仓库的分离头工作树，未登记在本案名下。清理前逐个核对：三者均无未提交改动、无未跟踪文件、`wt-guard.ps1` 为 clean；auto-web、auto-down 的提交已是各自主线祖先；auto-lang 钉住的提交不在任何分支上（主线后来被改写），其独占可达的 4 个提交在 master 上均有同标题的改写后对应提交（`17dfb1871f→d5f6a06a4b`、`2bea72b10a→0b6f1ea622`、`5c9ce2ab25→7078365560`、`14dbc71568→25b79285a9`）。随后从各自仓库移除三个工作树，组目录 `D:/autostack/.wt/ui-278` 已删除。
 
+### 2026-12-21 · work · r12 · 桌面空白区重验：判定为回归，登记 `DEBT-023`（10:02～10:12）
+
+用户要求对“桌面启动后无图标与任务栏”再验一遍，仍无图标则按回归处理。**结论：是回归，不是预期行为**，已登记到[债务台账](../debts.md)的 `DEBT-023`。
+
+- **复现**：auto-os `a8c289998a`（源码自 r09 未变），取当前 `auto-ui` 运行时重建 `ui-desktop.exe`（`cargo build --locked --offline -p os-desktop`，rc 0，18.74s，产物 SHA-256 `cbb9243c3a3ee5c380925acc64dbe727ff6e45daa3f11155c27f7bcfd632f6fc`）。三次启动均出现窗口、持续响应、`WM_CLOSE` 后 rc 0，`PrintWindow` 帧仍只有壁纸 `0b1120` 一种颜色：全新存储（`fresh-1`，首启默认 11 个图标）、真实存储的副本（`seeded-1`，26 个图标带位置表）、真实存储副本加子进程 stderr（`child-1`）。r09 的隔离方式由此排除。
+- **定位**：外壳是宿主以子进程 `auto run --autodesk-shell` 启动的，三次运行期间宿主没有任何子进程。`resolve_auto_binary` 只认 `AUTO_BIN` 或 `ui-desktop.exe` 向上四层目录内的 `auto.exe`，找不到时静默返回。设 `AUTO_BIN` 指向 `auto-man/target/debug/auto.exe` 再启动（`withbin-1`，`AUTO_OUTPROC_STDERR=1`），子进程被拉起但立即以 `No pac.at file found in .` 退出。auto-man `80527ac`（2026-12-17）删除了 `crates/auto/src/cmd_autodesk.rs`，`--autodesk-shell` 的处理随之消失；全工作区 `.rs` 扫描只剩调用方、协议文件与一处放行名单，没有实现。设计文档与 CLI 规范仍把它记为外壳入口。
+- **更正 r09 的一处疏漏**：r09 的启动脚本把 `AUTO_VM_STORAGE_FILE` 写成相对路径，宿主按自己的当前目录解析，在 auto-os 仓根留下了 `run-1/`、`run-2/`、`run-3/` 三个目录（各含一份 208 字节的存储文件）。r12 开工时已删除，auto-os 工作区恢复为仅有他人原有的未跟踪项。r12 的脚本改用绝对路径，并用 `AUTO_OUTPROC_STDERR` 接出子进程 stderr、逐次记录子进程。
+- **对本案结论的影响**：r09 的 T-06“桌面能启动”仍成立（窗口、响应、退出均正常），但它不覆盖外壳内容；桌面外壳自 2026-12-17 起不可用这一点由 `DEBT-023` 跟踪，责任方为 `auto-ui-runtime` 桌面宿主与 `auto-os` 桌面，`auto-man` 需确认入口归属。
+
+| 测试模块 / 实际范围 | 结果与执行/排除数 | 准备构建 | 发现 | 测试 | 清理 | 总墙钟 |
+|---|---|---|---|---|---|---|
+| `ui-desktop.exe` 重建（auto-os `a8c289998a`） | rc 0 | 18.74s | 无 | 无 | 无 | 18.7s |
+| 桌面启动 `fresh-1` / `seeded-1` | 各 10 次采样全响应，客户区无内容 | 无 | 回归复现 | 约 41s / 40s | 无残留 | 约 81s |
+| 桌面启动 `child-1`（接出子进程 stderr） | 8 次采样全响应，无子进程 | 无 | 外壳未启动 | 约 34s | 无残留 | 约 34s |
+| 桌面启动 `withbin-1`（设 `AUTO_BIN`） | 10 次采样全响应，子进程即退 | 无 | 入口已不存在 | 约 41s | 无残留 | 约 41s |
+
 ## 10. 待澄清事项
 
 Windows 真实窗口、DPI 或必要服务不可用时先做无头和产品清单核对，保留缺口并预约窗口。产品不支持某模式须给既有规范或已批准范围依据。新发现缺陷交实际 owner，不能以重新定义场景消除。
