@@ -22,7 +22,8 @@ use iced::widget::{container, Stack};
 use iced::{Alignment, Element, Event, Length, Size, Task};
 
 use crate::ui::app_registry::{
-    aggregate_scan, host_extra_roots, manifest_daemon_lookup_in_root, AppRegistryEntry, ScanOptions,
+    aggregate_scan, badge_color_for, host_extra_roots, manifest_daemon_lookup_in_root,
+    AppRegistryEntry, ScanOptions,
 };
 use crate::ui::desktop_config::{
     ensure_desktop_icons_seeded, load as load_desktop_config, DesktopConfig,
@@ -46,7 +47,8 @@ use crate::ui::session::{
     ACE_DISPATCH_ERROR_PREFIX,
 };
 use crate::ui::shell_projection::{
-    DesktopIconEntry, DesktopSurfaceSnapshot, DockPin, ShellProjection, ShellWin, ShellWorkspace,
+    DesktopCellEntry, DesktopIconEntry, DesktopSurfaceSnapshot, DockPin, ShellProjection, ShellWin,
+    ShellWorkspace,
 };
 use crate::ui::theme_policy;
 use crate::AppResult;
@@ -84,6 +86,8 @@ pub(crate) enum DesktopBusCmd {
     DashboardToggle,
     NotesToggle,
     Shutdown,
+    /// The shell changed the desktop icon list or layout and asks for a re-push.
+    RefreshDesktopIcons,
     Other,
 }
 
@@ -111,6 +115,7 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         }
         (Some("dashboard_toggle"), _) => DesktopBusCmd::DashboardToggle,
         (Some("notes_toggle"), _) => DesktopBusCmd::NotesToggle,
+        (Some("refresh_desktop_icons"), _) => DesktopBusCmd::RefreshDesktopIcons,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
         _ => DesktopBusCmd::Other,
     }
@@ -140,25 +145,61 @@ fn daemon_env_key(name: &str) -> String {
     format!("{upper}_DAEMON")
 }
 
-fn resolve_auto_binary() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AUTO_BIN") {
-        let path = PathBuf::from(p);
+/// Env naming the UI tool binary; the ACE launcher of the desktop host reads the
+/// same variable for app dispatch, so the shell and the apps share one lookup.
+const TOOL_ENV: &str = "AUTO_UI_TOOL_BIN";
+
+fn tool_bin_name() -> &'static str {
+    if cfg!(windows) {
+        "auto-ui-tool.exe"
+    } else {
+        "auto-ui-tool"
+    }
+}
+
+/// Locate the UI tool for a given env override and executable directory
+/// (PLAN-278 / DEBT-023). `None` carries the reason for the startup log.
+///
+/// The compiled shell-pack outproc shell is an internal mode of `auto-ui-tool`
+/// (`--internal-desktop-shell`). The former `auto run --autodesk-shell` entry
+/// was removed with AutoMan 80527ac, so the shell no longer goes through AutoMan.
+/// Lookup order matches app dispatch: a non-empty `AUTO_UI_TOOL_BIN` that names
+/// an existing file, else the tool beside this executable (the candidate layout
+/// ships `ui-desktop` and `auto-ui-tool` in one directory). No walk upwards and
+/// no implicit checkout fallback: a miss is a named miss.
+fn shell_tool_in(env_override: Option<&str>, exe_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(raw) = env_override.map(str::trim).filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(raw);
         if path.is_file() {
-            return Some(path);
+            return Ok(path);
         }
+        return Err(format!(
+            "{} names no existing file ({}) — desktop shell (icons, bar) is disabled",
+            TOOL_ENV,
+            path.display()
+        ));
     }
-    let exe = std::env::current_exe().ok()?;
-    let bin_name = if cfg!(windows) { "auto.exe" } else { "auto" };
-    let mut dir = exe.parent();
-    for _ in 0..4 {
-        let Some(d) = dir else { break };
-        let candidate = d.join(bin_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        dir = d.parent();
+    let bin_name = tool_bin_name();
+    let candidate = exe_dir.join(bin_name);
+    if candidate.is_file() {
+        return Ok(candidate);
     }
-    None
+    Err(format!(
+        "no {} beside this executable ({}) and {} unset — desktop shell (icons, bar) is disabled; build `auto-ui-tool` and set {} or place it beside the desktop host",
+        bin_name,
+        exe_dir.display(),
+        TOOL_ENV,
+        TOOL_ENV
+    ))
+}
+
+fn resolve_shell_tool() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| format!("current_exe has no parent directory: {}", exe.display()))?
+        .to_path_buf();
+    shell_tool_in(std::env::var(TOOL_ENV).ok().as_deref(), &dir)
 }
 
 fn probe_loopback_health(port: u16) -> Option<String> {
@@ -222,12 +263,15 @@ impl ShellConn {
     }
 
     fn send_projection_push(&mut self, face: u8, payload: Vec<u8>) {
-        let _ = self
+        let result = self
             .end
             .send(&ProtocolMsg::Control(ControlMsg::ShellProjectionPush {
                 face,
                 payload,
             }));
+        if std::env::var("AUTO030_TRACE").is_ok() {
+            eprintln!("[p030-host] projection push face={face} result={result:?}");
+        }
     }
 
     fn push_clock(&mut self, time: &str, date: &str) {
@@ -502,6 +546,16 @@ impl DesktopHostState {
                     return iced::exit();
                 }
 
+                // 0. A shell child that died leaves a desktop without icons or
+                //    bar; say so once instead of failing silently (DEBT-023).
+                let shell_exited = self.shell_child.as_mut().and_then(shell_child_exit);
+                if let Some(status) = shell_exited {
+                    eprintln!(
+                            "[session] shell outproc exited early ({status}) — desktop shell (icons, bar) is gone; rerun with AUTO_OUTPROC_STDERR=1 to see its stderr"
+                        );
+                    self.shell_child = None;
+                }
+
                 // 1. Accept outproc compiled shell when broker hands it over.
                 while let Ok(inc) = self.broker_rx.try_recv() {
                     if inc.adopt {
@@ -631,40 +685,77 @@ impl DesktopHostState {
             last_proj_fp: None,
             last_clock_min: None,
         });
-        self.push_initial_desktop_surface();
+        self.push_desktop_surface();
         self.sync_shell_projection(true);
+        if std::env::var("AUTO030_TRACE").is_ok() {
+            eprintln!(
+                "[p030-host] shell routes bg={BG_WID} chrome={CHROME_WID} routes={}",
+                self.shell.as_ref().map_or(0, |c| c.wid_to_surface.len())
+            );
+        }
     }
 
-    fn push_initial_desktop_surface(&mut self) {
-        let icons: Vec<DesktopIconEntry> = self
-            .registry
-            .iter()
-            .filter(|e| e.desktop_visible)
-            .take(16)
-            .map(|e| DesktopIconEntry {
-                id: e.id.clone(),
-                icon: e.icon.clone(),
-                label: e.title_zh.clone().unwrap_or_else(|| e.title.clone()),
-                src: "custom".to_string(),
-                color: String::new(),
-            })
-            .collect();
-        let snap = DesktopSurfaceSnapshot {
-            icons,
-            bg: if self.config.dark_theme {
-                "#0b1120".to_string()
-            } else {
-                "#e2e8f0".to_string()
-            },
-            label_dark: self.config.dark_theme,
-            running_csv: self.running_csv(),
-            fp: "init".to_string(),
-            ..Default::default()
-        };
+    /// Build and push the desktop icon surface (attach, icon-list refresh and
+    /// running-set changes all come through here).
+    fn push_desktop_surface(&mut self) {
+        let snap = self.desktop_surface_snapshot();
         let mut buf = Vec::new();
         snap.wire_encode(&mut buf);
         if let Some(conn) = self.shell.as_mut() {
             conn.send_projection_push(shell_face::DESKTOP_SURFACE, buf);
+        }
+    }
+
+    /// Desktop face payload (DEBT-023 follow-up): icons are the storage list
+    /// `shell.desktop.icons` minus `shell.desktop.hidden`, resolved against the
+    /// registry, and the host assigns every icon a grid cell — the compiled
+    /// `desktop.at` renders `__desktop_cells`, not `__desktop_icons`. Ported
+    /// from the retired interpreted desktop host (`build_desktop_surface_snapshot`
+    /// and `desktop_icon_cells`).
+    fn desktop_surface_snapshot(&self) -> DesktopSurfaceSnapshot {
+        let hidden = load_desktop_id_list("shell.desktop.hidden");
+        let order = load_desktop_id_list("shell.desktop.icons");
+        let entry = |id: &str| self.registry.iter().find(|e| e.id == id);
+        let icons: Vec<DesktopIconEntry> = order
+            .iter()
+            .filter(|id| !hidden.contains(id))
+            .map(|id| DesktopIconEntry {
+                id: id.clone(),
+                icon: entry(id)
+                    .map(|e| e.icon.clone())
+                    .unwrap_or_else(|| "app-window".to_string()),
+                label: entry(id)
+                    .map(|e| e.display_title().to_string())
+                    .unwrap_or_else(|| id.clone()),
+                src: "custom".to_string(),
+                color: badge_color_for(id).to_string(),
+            })
+            .collect();
+        let wallpaper = self.config.wallpaper_path.as_str();
+        let layout_key = wallpaper_layout_key_for(wallpaper);
+        let positions = load_desktop_positions_for(layout_key.as_deref());
+        // Rows follow the viewport height above the shell band (80 px per row).
+        let rows = (((self.viewport.height - SHELL_BAND_H) / 80.0).floor() as usize).clamp(4, 24);
+        let (cells, cell_ids, cell_cs, cell_rs) =
+            desktop_icon_cells(&order, &hidden, &self.registry, &positions, rows);
+        let running_csv = self.running_csv();
+        let bg = if wallpaper.starts_with('#') {
+            format!("bg-[{wallpaper}]")
+        } else {
+            String::new()
+        };
+        DesktopSurfaceSnapshot {
+            icons,
+            cells,
+            cell_ids,
+            cell_cs,
+            cell_rs,
+            bg,
+            label_dark: wallpaper_luma_dark(wallpaper).unwrap_or(self.config.dark_theme),
+            hidden: hidden.join(","),
+            running_csv: running_csv.clone(),
+            events: Vec::new(),
+            fp: running_csv,
         }
     }
 
@@ -733,6 +824,9 @@ impl DesktopHostState {
                     if let Some(conn) = self.shell.as_mut() {
                         conn.dashboard_visible = !conn.dashboard_visible;
                     }
+                }
+                DesktopBusCmd::RefreshDesktopIcons => {
+                    self.push_desktop_surface();
                 }
                 DesktopBusCmd::NotesToggle => {
                     if let Some(conn) = self.shell.as_mut() {
@@ -837,6 +931,9 @@ impl DesktopHostState {
         let Some(conn) = self.shell.as_mut() else {
             return;
         };
+        // The desktop face carries `__wm_running` too (launching badge), so a
+        // changed running set re-pushes it with the shell projection.
+        let mut repush_desktop = force;
         if force || conn.last_proj_fp.as_deref() != Some(&fp) {
             conn.last_proj_fp = Some(fp.clone());
             let proj = ShellProjection {
@@ -867,12 +964,16 @@ impl DesktopHostState {
             let mut buf = Vec::new();
             proj.wire_encode(&mut buf);
             conn.send_projection_push(shell_face::SHELL, buf);
+            repush_desktop = true;
         }
         if conn.last_clock_min != Some(min_bucket) {
             conn.last_clock_min = Some(min_bucket);
             let hh = (min_bucket / 60) % 24;
             let mm = min_bucket % 60;
             conn.push_clock(&format!("{hh:02}:{mm:02}"), "Desktop");
+        }
+        if repush_desktop {
+            self.push_desktop_surface();
         }
     }
 
@@ -1107,12 +1208,187 @@ impl DesktopHostState {
     }
 }
 
+/// Desktop id list from storage (`"a,b,c"`; blank segments dropped, missing
+/// key = empty list).
+fn load_desktop_id_list(key: &str) -> Vec<String> {
+    auto_host_runtime::host_runtime::storage::storage_host_read(key)
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `shell.desktop.positions` csv, `"id=c:r,id=c:r"` (append-written by the
+/// shell, so a later segment for the same id wins).
+fn parse_positions_csv(raw: &str) -> Vec<(String, (usize, usize))> {
+    let mut out: Vec<(String, (usize, usize))> = Vec::new();
+    for seg in raw.split(',') {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let Some((id, pos)) = seg.split_once('=') else {
+            continue;
+        };
+        let Some((c, r)) = pos.split_once(':') else {
+            continue;
+        };
+        if let (Ok(c), Ok(r)) = (c.trim().parse::<usize>(), r.trim().parse::<usize>()) {
+            out.retain(|(existing, _)| existing != id.trim());
+            out.push((id.trim().to_string(), (c, r)));
+        }
+    }
+    out
+}
+
+/// Positions for a wallpaper layout key, falling back to the default sheet.
+fn load_desktop_positions_for(key: Option<&str>) -> Vec<(String, (usize, usize))> {
+    let read = |k: &str| auto_host_runtime::host_runtime::storage::storage_host_read(k);
+    parse_positions_csv(
+        &key.and_then(read)
+            .or_else(|| read("shell.desktop.positions"))
+            .unwrap_or_default(),
+    )
+}
+
+/// Layout key for an image wallpaper (normalised path, FNV-1a 64). Solid
+/// colours and built-ins have no layout context and use the default sheet.
+fn wallpaper_layout_key_for(wallpaper: &str) -> Option<String> {
+    if wallpaper.is_empty() || wallpaper.starts_with('#') || wallpaper.starts_with("builtin:") {
+        return None;
+    }
+    let norm: String = wallpaper
+        .trim()
+        .chars()
+        .map(|c| {
+            if c == '\\' {
+                '/'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in norm.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(format!("shell.desktop.positions.wp/{hash:016x}"))
+}
+
+/// Rec.601 luma of a `#rrggbb` wallpaper (dark below 128; u32 intermediates,
+/// bright channels overflow u16); `None` otherwise.
+fn wallpaper_luma_dark(wallpaper: &str) -> Option<bool> {
+    let hex = wallpaper.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let (r, g, b) = (
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    );
+    let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+    Some(luma < 128)
+}
+
+/// Grid assignment for the desktop icons (8 columns). Positioned icons keep
+/// their `(c, r)`; the rest fill the first free slot column by column; the
+/// result is emitted row by row with spacers for empty slots. Returns the
+/// cells plus the parallel id / column / row lists the shell reads by index.
+fn desktop_icon_cells(
+    order: &[String],
+    hidden: &[String],
+    registry: &[AppRegistryEntry],
+    positions: &[(String, (usize, usize))],
+    rows: usize,
+) -> (Vec<DesktopCellEntry>, Vec<String>, Vec<String>, Vec<String>) {
+    const COLS: usize = 8;
+    let visible: Vec<&String> = order.iter().filter(|id| !hidden.contains(id)).collect();
+    let mut placed: Vec<(usize, usize, &String)> = Vec::new();
+    let mut free: Vec<&String> = Vec::new();
+    for id in &visible {
+        match positions.iter().rev().find(|(pid, _)| pid == *id) {
+            Some((_, (c, r))) => placed.push((*c, *r, id)),
+            None => free.push(id),
+        }
+    }
+    let rows = rows.max((visible.len() + COLS - 1) / COLS).max(1);
+    let mut taken: BTreeSet<usize> = placed.iter().map(|&(c, r, _)| r * COLS + c).collect();
+    for id in &free {
+        let mut k = 0usize;
+        loop {
+            let (c, r) = (k / rows, k % rows);
+            let linear = r * COLS + c;
+            if !taken.contains(&linear) {
+                taken.insert(linear);
+                placed.push((c, r, id));
+                break;
+            }
+            k += 1;
+        }
+    }
+    placed.sort_by_key(|&(c, r, _)| (r, c));
+    let mut cells = Vec::new();
+    let mut ids = Vec::new();
+    let mut cs = Vec::new();
+    let mut rs = Vec::new();
+    let mut cursor = 0usize;
+    for (c, r, id) in placed {
+        let linear = r * COLS + c;
+        let reg = registry.iter().find(|e| e.id == *id);
+        let icon = reg
+            .map(|e| e.icon.clone())
+            .unwrap_or_else(|| "app-window".to_string());
+        while cursor < linear {
+            cells.push(DesktopCellEntry {
+                spacer: true,
+                c: cursor % COLS,
+                r: cursor / COLS,
+                ..Default::default()
+            });
+            ids.push(String::new());
+            cs.push((cursor % COLS).to_string());
+            rs.push((cursor / COLS).to_string());
+            cursor += 1;
+        }
+        cells.push(DesktopCellEntry {
+            spacer: false,
+            id: id.clone(),
+            full: icon.starts_with("iconfile:"),
+            icon,
+            label: reg
+                .map(|e| e.display_title().to_string())
+                .unwrap_or_else(|| id.clone()),
+            src: "custom".to_string(),
+            color: badge_color_for(id).to_string(),
+            c,
+            r,
+        });
+        ids.push(id.clone());
+        cs.push(c.to_string());
+        rs.push(r.to_string());
+        cursor = linear + 1;
+    }
+    (cells, ids, cs, rs)
+}
+
+/// Spawn the desktop shell child. Every way this can fail leaves a named line
+/// on the host's stderr; a desktop without its shell shows no icons or bar.
 fn spawn_compiled_shell_child(broker_pipe: &str, viewport: Size) -> Option<Child> {
-    let exe = resolve_auto_binary()?;
+    let exe = match resolve_shell_tool() {
+        Ok(path) => path,
+        Err(reason) => {
+            eprintln!("[session] shell outproc not started: {reason}");
+            return None;
+        }
+    };
     let mut cmd = Command::new(&exe);
     cmd.args([
-        "run",
-        "--autodesk-shell",
+        "--internal-desktop-shell",
         &format!("--autodesk-broker={broker_pipe}"),
     ]);
     cmd.env(
@@ -1138,12 +1414,28 @@ fn spawn_compiled_shell_child(broker_pipe: &str, viewport: Size) -> Option<Child
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     match cmd.spawn() {
-        Ok(child) => Some(child),
+        Ok(child) => {
+            eprintln!(
+                "[session] shell outproc started pid={} exe={}",
+                child.id(),
+                exe.display()
+            );
+            Some(child)
+        }
         Err(err) => {
-            eprintln!("[session] shell outproc spawn failed: {err}");
+            eprintln!(
+                "[session] shell outproc spawn failed ({}): {err} — desktop shell (icons, bar) is disabled",
+                exe.display()
+            );
             None
         }
     }
+}
+
+/// Detect a shell child that exits while the desktop keeps running (DEBT-023:
+/// this used to be invisible — the child's stderr is discarded by default).
+fn shell_child_exit(child: &mut Child) -> Option<std::process::ExitStatus> {
+    child.try_wait().ok().flatten()
 }
 
 fn desktop_subscription(_state: &DesktopHostState) -> iced::Subscription<DesktopHostMsg> {
@@ -1302,6 +1594,153 @@ pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
 
 #[cfg(test)]
 mod tests {
+    fn reg(id: &str, icon: &str) -> AppRegistryEntry {
+        AppRegistryEntry {
+            id: id.to_string(),
+            icon: icon.to_string(),
+            title: format!("{id} title"),
+            title_zh: None,
+            name: None,
+            category: String::new(),
+            entry: PathBuf::new(),
+            render: String::new(),
+            daemon: None,
+            desktop_exe: None,
+            desktop_render: None,
+            back_root: None,
+            fit: false,
+            desktop_visible: true,
+            opens: Vec::new(),
+            media_root: None,
+            photo_root: None,
+            back_entry: None,
+        }
+    }
+
+    /// Position csv: blank segments and malformed entries are skipped, and a
+    /// later segment for the same id wins (the shell appends on drop).
+    #[test]
+    fn positions_csv_last_wins_and_skips_noise() {
+        let p = parse_positions_csv("a=0:0, b=1:2,,x, c=3, d=:4, a=2:1,");
+        assert_eq!(
+            p,
+            vec![("b".to_string(), (1, 2)), ("a".to_string(), (2, 1))]
+        );
+    }
+
+    /// Grid: positioned icons keep their cell, the rest fill column by column,
+    /// hidden ids are dropped, and the row-major output pads gaps with spacers.
+    #[test]
+    fn desktop_icon_cells_places_free_ids_column_major() {
+        let order: Vec<String> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let hidden = vec!["d".to_string()];
+        let registry = vec![reg("a", "lucide:x"), reg("c", "iconfile:c.png")];
+        let positions = vec![("b".to_string(), (2usize, 0usize))];
+        // rows = 2, 8 columns: free ids a, c, e take (0,0), (0,1), (1,0); b is
+        // pinned at (2,0). Row-major output: a, e, b, five spacers, c.
+        let (cells, ids, cs, rs) = desktop_icon_cells(&order, &hidden, &registry, &positions, 2);
+        let solid: Vec<(&str, usize, usize)> = cells
+            .iter()
+            .filter(|c| !c.spacer)
+            .map(|c| (c.id.as_str(), c.c, c.r))
+            .collect();
+        assert_eq!(
+            solid,
+            vec![("a", 0, 0), ("e", 1, 0), ("b", 2, 0), ("c", 0, 1)]
+        );
+        assert_eq!(ids, vec!["a", "e", "b", "", "", "", "", "", "c"]);
+        assert_eq!(cs, vec!["0", "1", "2", "3", "4", "5", "6", "7", "0"]);
+        assert_eq!(rs, vec!["0", "0", "0", "0", "0", "0", "0", "0", "1"]);
+        assert_eq!(cells.iter().filter(|c| c.spacer).count(), 5);
+        let c = cells.iter().find(|c| c.id == "c").unwrap();
+        assert!(c.full, "iconfile renders as a full tile");
+        assert_eq!(c.label, "c title", "label is the registry display title");
+        assert_eq!(
+            cells[1].label, "e",
+            "unknown registry entry falls back to the id"
+        );
+        assert_eq!(cells[1].icon, "app-window");
+    }
+
+    /// Layout keys only exist for image wallpapers; colours and built-ins use
+    /// the default sheet. The key is path-separator and case insensitive.
+    #[test]
+    fn wallpaper_layout_key_only_for_images() {
+        assert!(wallpaper_layout_key_for("").is_none());
+        assert!(wallpaper_layout_key_for("#0b1120").is_none());
+        assert!(wallpaper_layout_key_for("builtin:aurora").is_none());
+        assert_eq!(
+            wallpaper_layout_key_for(r"C:\Wall\A.JPG"),
+            wallpaper_layout_key_for("c:/wall/a.jpg")
+        );
+        assert!(wallpaper_layout_key_for(r"C:\Wall\B.JPG")
+            .unwrap()
+            .starts_with("shell.desktop.positions.wp/"));
+    }
+
+    #[test]
+    fn wallpaper_luma_dark_reads_hex_only() {
+        assert_eq!(wallpaper_luma_dark("#000000"), Some(true));
+        assert_eq!(wallpaper_luma_dark("#e2e8f0"), Some(false));
+        assert_eq!(wallpaper_luma_dark("#0b1120"), Some(true));
+        assert_eq!(wallpaper_luma_dark("builtin:x"), None);
+        assert_eq!(wallpaper_luma_dark("#abc"), None);
+    }
+
+    /// DEBT-023: the shell tool lookup mirrors app dispatch — env override
+    /// wins, a stale override is a named miss (never a silent fallback), an
+    /// empty override counts as unset, and otherwise the tool must sit beside
+    /// the host executable.
+    #[test]
+    fn shell_tool_in_follows_env_then_beside_host() {
+        let dir = std::env::temp_dir().join(format!(
+            "ui278-shell-tool-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin_name = tool_bin_name();
+
+        // Nothing beside the host and no override: named miss.
+        let miss = shell_tool_in(None, &dir).unwrap_err();
+        assert!(
+            miss.contains(bin_name) && miss.contains("AUTO_UI_TOOL_BIN"),
+            "{miss}"
+        );
+
+        // Tool beside the host is found.
+        let beside = dir.join(bin_name);
+        std::fs::write(&beside, b"").unwrap();
+        assert_eq!(shell_tool_in(None, &dir).unwrap(), beside);
+
+        // An empty or blank override counts as unset.
+        assert_eq!(shell_tool_in(Some(""), &dir).unwrap(), beside);
+        assert_eq!(shell_tool_in(Some("  "), &dir).unwrap(), beside);
+
+        // An override naming another existing file wins.
+        let other = dir.join("other-tool");
+        std::fs::write(&other, b"").unwrap();
+        assert_eq!(
+            shell_tool_in(Some(other.to_str().unwrap()), &dir).unwrap(),
+            other
+        );
+
+        // An override naming a missing file is a named miss, not a fallback.
+        let missing = dir.join("missing-tool");
+        let err = shell_tool_in(Some(missing.to_str().unwrap()), &dir).unwrap_err();
+        assert!(
+            err.contains("AUTO_UI_TOOL_BIN") && err.contains("missing-tool"),
+            "{err}"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::*;
 
     #[test]

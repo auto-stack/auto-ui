@@ -84,6 +84,18 @@ fn main() {
         [flag, entry] if flag == "--internal-vm-exec-ace" => {
             std::process::exit(run_internal_vm_session_ace(entry));
         }
+        // PLAN-278（DEBT-023）：桌面外壳 outproc 客户端——仅由桌面宿主 spawn 消费，
+        // 不进 --help。参数形如 `--autodesk-broker=<pipe>`。
+        [flag, broker] if flag == "--internal-desktop-shell" => {
+            let pipe = broker
+                .strip_prefix("--autodesk-broker=")
+                .unwrap_or(broker);
+            if let Err(err) = auto_ui_tools::run_vm::run_desktop_shell(pipe) {
+                eprintln!("[desktop-shell] {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         // PLAN-133 T-01/T-02：受管 VM HTTP 后端臂——桌面启动器（`DesktopBackends`）
         // 为显式 `back_process: "managed"` 的 App 起的独立子进程。与 AutoMan
         // `auto service --server vm` 同一服务入口（service 模式，Ready 翻转带

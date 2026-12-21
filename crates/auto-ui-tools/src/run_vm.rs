@@ -44,6 +44,58 @@ pub fn run_entry_file(path: &str) -> auto_diagnostics::error::AutoResult<String>
     ))
 }
 
+/// PLAN-278（DEBT-023）：桌面外壳的 outproc 客户端入口（`--internal-desktop-shell
+/// --autodesk-broker=<pipe>`）。装配编译壳包的五个面并接入 broker 管道；
+/// 几何取自 `AUTO_SHELL_GEOM`（由桌面宿主在 spawn 时设置）。
+///
+/// 入口原在 AutoMan `auto run --autodesk-shell`（`cmd_autodesk.rs`），随 AutoMan
+/// 80527ac 移除对 auto-ui 的依赖而消失；外壳客户端与编译壳包都在 auto-ui
+/// 工作区，故入口落到本工具，AutoMan 不再介入。
+pub fn run_desktop_shell(broker_pipe: &str) -> Result<(), String> {
+    use auto_ui_runtime::ui::desktop_protocol::message::shell_face;
+    let interpreted = std::env::var_os("AUTO_SHELL_PACK")
+        .map(|p| std::path::Path::new(&p).is_dir())
+        .unwrap_or(false);
+    if interpreted {
+        return Err(
+            "ace.ui/vm-retired: interpreted `AUTO_SHELL_PACK` shell entry is retired; use compiled shell-pack"
+                .to_string(),
+        );
+    }
+    auto_ui_runtime::ui::desktop_protocol::shell_client::run_shell_outproc_with(
+        broker_pipe,
+        |g| {
+            let mut faces = Vec::new();
+            for (id, face_id, w, h) in [
+                ("shell", shell_face::SHELL, g.viewport_w, g.band_h),
+                (
+                    "desktop",
+                    shell_face::DESKTOP_SURFACE,
+                    g.viewport_w,
+                    g.viewport_h,
+                ),
+                ("switcher", shell_face::SWITCHER, g.viewport_w, g.viewport_h),
+                (
+                    "notification_center",
+                    shell_face::NOTIFICATION_CENTER,
+                    g.viewport_w,
+                    g.viewport_h,
+                ),
+                ("dashboard", shell_face::DASHBOARD, g.viewport_w, g.viewport_h),
+            ] {
+                let face = shell_pack::mount_face(id, w, h)
+                    .ok_or_else(|| format!("编译壳面（{id}）装载失败（覆盖门拒收）"))?;
+                faces.push((face_id, face));
+            }
+            Ok(
+                auto_ui_runtime::ui::desktop_protocol::shell_client::ShellFaces::from_faces(
+                    g, faces,
+                ),
+            )
+        },
+    )
+}
+
 /// PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口（`--internal-vm-exec-ace`）。
 ///
 /// 与 [`run_entry_file`] 的差异清单（以此为准，增删须同步）：

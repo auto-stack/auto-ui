@@ -321,6 +321,9 @@ impl ShellFaces {
                 let Ok(snap) = DesktopSurfaceSnapshot::wire_decode(&mut r) else {
                     return false;
                 };
+                if std::env::var("AUTO030_TRACE").is_ok() && self.projector_mut(face).is_none() {
+                    eprintln!("[p030-child] desktop proj dropped: no projector for face {face}");
+                }
                 // 召唤事件（宿主写状态不触发 handler——随快照显式携带，
                 // 027 语义）。
                 let events = snap.events.clone();
@@ -328,6 +331,15 @@ impl ShellFaces {
                     return false;
                 };
                 p.apply_writes(snap.interpreted_writes());
+                if std::env::var("AUTO030_TRACE").is_ok() {
+                    eprintln!(
+                        "[p030-child] applied desktop proj: icons={} cells={} hidden={:?} running={:?}",
+                        snap.icons.len(),
+                        snap.cells.len(),
+                        snap.hidden,
+                        snap.running_csv
+                    );
+                }
                 for e in &events {
                     p.dispatch_event(shell_event_name(e));
                 }
