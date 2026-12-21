@@ -18537,6 +18537,16 @@ fn collect_local_elems(
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Expr::Dot(..) => {
+                // Keep dynamic JSON values untyped when copying fields between
+                // Value objects so field-name heuristics (e.g. `id` -> i32) do
+                // not clobber string IDs like "autoterm" into 0.
+                if let Some(raw) = self.raw_json_read(expr) {
+                    raw
+                } else {
+                    self.ast_expr_to_rust(expr)
+                }
+            }
             _ => self.ast_expr_to_rust(expr),
         }
     }
@@ -24196,6 +24206,69 @@ widget Demo {
             let out = gen.normalize_condition_compares(cond);
             assert!(!out.is_empty(), "empty output for {cond}");
         }
+    }
+
+    #[test]
+    fn json_object_literal_preserves_dynamic_value_field_types() {
+        let src = r#"
+widget ModulesMini {
+    model {
+        var standalone = []
+        var view_standalone = []
+        var groups = []
+        var view_groups = []
+    }
+    msg {
+        Rebuild
+    }
+    on {
+        .Rebuild -> {
+            var vs = []
+            for sm in .standalone {
+                vs.push({ id: sm.id, name: sm.name })
+            }
+            .view_standalone = vs
+            var vg = []
+            for g in .groups {
+                var members = []
+                for m in g.members {
+                    members.push({ id: m.id, name: m.name })
+                }
+                vg.push({ id: g.id, members: members })
+            }
+            .view_groups = vg
+        }
+    }
+    view {
+        col {}
+    }
+}
+"#;
+        let ast = crate::parse_ui(src).expect("parse ModulesMini");
+        let mut gen = RustGenerator::new();
+        let mut code = String::new();
+        for stmt in ast.domain_stmts() {
+            if let auto_ui_dialect::UiStmt::WidgetDecl(decl) = stmt {
+                let widget = crate::aura::extract::extract_widget_from_decl(decl)
+                    .unwrap_or_else(|e| panic!("extract: {e:?}"));
+                code = gen.generate(&widget).expect("generate");
+            }
+        }
+        assert!(
+            !code.contains("sm[\"id\"].as_i64()"),
+            "sm.id must keep raw JSON value instead of i32 coercion:\n{code}"
+        );
+        assert!(
+            !code.contains("m[\"id\"].as_i64()"),
+            "m.id must keep raw JSON value instead of i32 coercion:\n{code}"
+        );
+        assert!(
+            !code.contains("g[\"id\"].as_i64()"),
+            "g.id must keep raw JSON value instead of i32 coercion:\n{code}"
+        );
+        assert!(code.contains("\"id\": sm[\"id\"]"), "missing raw sm[\"id\"]:\n{code}");
+        assert!(code.contains("\"id\": m[\"id\"]"), "missing raw m[\"id\"]:\n{code}");
+        assert!(code.contains("\"id\": g[\"id\"]"), "missing raw g[\"id\"]:\n{code}");
     }
 
     #[test]
