@@ -67,7 +67,9 @@ pub fn run_desktop_shell(broker_pipe: &str) -> Result<(), String> {
         |g| {
             let mut faces = Vec::new();
             for (id, face_id, w, h) in [
-                ("shell", shell_face::SHELL, g.viewport_w, g.band_h),
+                // The bar face is the full viewport: the bar sits at its bottom and
+                // its popovers open upwards inside it (the host resizes it too).
+                ("shell", shell_face::SHELL, g.viewport_w, g.viewport_h),
                 (
                     "desktop",
                     shell_face::DESKTOP_SURFACE,

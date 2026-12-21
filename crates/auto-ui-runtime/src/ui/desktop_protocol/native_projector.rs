@@ -61,6 +61,8 @@ const SLIDER_KNOB: f32 = 12.0;
 /// popover 面板几何（PLAN-029 T-04 D3）：内容可用宽（a2r 缺省 w-72 ≈
 /// 288px 同刻度）/ 锚-面板间距 / 视口边距。
 const POP_W: f32 = 288.0;
+/// on_double_click 时序窗（系统双击间隔缺省 500ms 同值；位移容差 4px）。
+const DOUBLE_CLICK_MS: u64 = 500;
 const POP_GAP: f32 = 6.0;
 const POP_MARGIN: f32 = 8.0;
 /// Modal scrim 半透明全屏层（RGB 0 + alpha 120）。
@@ -135,6 +137,10 @@ enum HitEntry<M: Clone + std::fmt::Debug> {
         index: usize,
         on_select: TabsSelectCallback<M>,
     },
+    /// MouseArea `on_double_click` 物化消息：与同区 `on_click` 同矩形、
+    /// 先于它登记。常规左键扫描跳过本项；二次按下落在同区时由时序臂
+    /// 派发它取代本次单击（桌面图标「双击打开」的消费面）。
+    Double { rect: WRect, msg: M },
 }
 
 impl<M: Clone + std::fmt::Debug> HitEntry<M> {
@@ -149,7 +155,8 @@ impl<M: Clone + std::fmt::Debug> HitEntry<M> {
             | HitEntry::SelectOption { rect, .. }
             | HitEntry::Scroll { rect, .. }
             | HitEntry::PopoverDismiss { rect, .. }
-            | HitEntry::TabSelect { rect, .. } => rect,
+            | HitEntry::TabSelect { rect, .. }
+            | HitEntry::Double { rect, .. } => rect,
         }
     }
 }
@@ -194,7 +201,8 @@ impl<M: Clone + std::fmt::Debug> HitEntry<M> {
             | HitEntry::SelectOption { rect, .. }
             | HitEntry::Scroll { rect, .. }
             | HitEntry::PopoverDismiss { rect, .. }
-            | HitEntry::TabSelect { rect, .. } => rect,
+            | HitEntry::TabSelect { rect, .. }
+            | HitEntry::Double { rect, .. } => rect,
         }
     }
 
@@ -212,7 +220,8 @@ impl<M: Clone + std::fmt::Debug> HitEntry<M> {
             | HitEntry::SelectOption { rect, .. }
             | HitEntry::Scroll { rect, .. }
             | HitEntry::PopoverDismiss { rect, .. }
-            | HitEntry::TabSelect { rect, .. } => move_rect(rect, dx, dy),
+            | HitEntry::TabSelect { rect, .. }
+            | HitEntry::Double { rect, .. } => move_rect(rect, dx, dy),
         }
         self
     }
@@ -411,6 +420,8 @@ pub struct RqProjector<C: Component> {
     pointer: (f32, f32),
     /// 最近右键落点（PLAN-029 T-04：PopoverPlacement::Pointer 面板原点）。
     last_right_click: (f32, f32),
+    /// 最近左键按下（坐标 + 时刻——on_double_click 时序臂）。
+    last_left_press: Option<(f32, f32, Instant)>,
     /// 渲染期遭遇的未覆盖 kind（动态分支防线——显式留痕面，测试/e2e 断言口）。
     uncovered_seen: Vec<String>,
     /// PLAN-034 T-05（D4：canvas=位图快照过线）：canvas 臂产出的待上传
@@ -445,6 +456,7 @@ impl<C: Component> RqProjector<C> {
             right_hits: Vec::new(),
             pointer: (0.0, 0.0),
             last_right_click: (0.0, 0.0),
+            last_left_press: None,
             uncovered_seen: Vec::new(),
             pending_bitmaps: Vec::new(),
             canvas_scene_sig: Vec::new(),
@@ -571,6 +583,7 @@ impl<C: Component> FrameSource for RqProjector<C> {
         let mut ctx = NativeCtx {
             ops: Vec::new(),
             hits: Vec::new(),
+            hflow_item: false,
             uncovered: Vec::new(),
             input_slots: 0,
             focused_input: self.focused_input,
@@ -588,15 +601,48 @@ impl<C: Component> FrameSource for RqProjector<C> {
             canvas_scene_sig: std::mem::take(&mut self.canvas_scene_sig),
         };
         let root_style = NodeStyle::default();
-        let _ = layout_view_block(
+        let avail_w = (self.width - MARGIN * 2.0).max(0.0);
+        let laid = layout_view_block(
             &mut ctx,
             std::slice::from_ref(&view),
             MARGIN,
             MARGIN,
-            (self.width - MARGIN * 2.0).max(0.0),
+            avail_w,
             Dir::Vertical,
             &root_style,
         );
+        // flex-col-reverse 根 + 满高声明（任务栏贴底的任务栏面）：首遍量出
+        // 内容高，撤产物后从底边重排——栏位于最终位置，它向上展开的弹层
+        // （关机确认、工作区）按真实锚点定几何。
+        let root_node = node_style_of_view(&view);
+        let fills_h = matches!(
+            root_node.box_layout.height,
+            Some(crate::ui::style::SizeValue::Screen | crate::ui::style::SizeValue::Full)
+        );
+        if root_node.col_reverse && fills_h {
+            let avail_h = (self.height - MARGIN * 2.0).max(0.0);
+            let dy = (avail_h - laid.size.1).max(0.0);
+            if dy > 0.0 {
+                ctx.ops.clear();
+                ctx.hits.clear();
+                ctx.right_hits.clear();
+                ctx.overlays.clear();
+                ctx.popover_overlays.clear();
+                ctx.pending_bitmaps.clear();
+                ctx.input_slots = 0;
+                ctx.select_slots = 0;
+                ctx.canvas_slots = 0;
+                layout_view_block(
+                    &mut ctx,
+                    std::slice::from_ref(&view),
+                    MARGIN,
+                    MARGIN + dy,
+                    avail_w,
+                    Dir::Vertical,
+                    &root_style,
+                );
+            }
+        }
         // PLAN-678 T-02：根缺省居中（放置平移——布局期测量零改动）。delta
         // 按**主块 ops 实测包围盒**对中（非 Laid.size：items-center 等内
         // 部居中的视觉 bbox 窄于报告尺寸，实测 bbox 使已居中内容 delta=0，
@@ -984,12 +1030,45 @@ impl<C: Component> RqProjector<C> {
             }
             return;
         }
-        let hit = self
-            .hits
-            .iter()
-            .rev()
-            .find(|e| rect_contains(e.rect(), x, y))
-            .cloned();
+        let is_plain = |e: &HitEntry<C::Msg>| {
+            !matches!(e, HitEntry::Double { .. }) && rect_contains(e.rect(), x, y)
+        };
+        let hit = self.hits.iter().rev().find(|e| is_plain(e)).cloned();
+        // on_double_click：二次按下落在同一区域（≤ DOUBLE_CLICK_MS、位移
+        // ≤ 4px）→ 双击消息取代本次单击。
+        let now = Instant::now();
+        let double = self.last_left_press.as_ref().is_some_and(|(px, py, at)| {
+            now.duration_since(*at) <= std::time::Duration::from_millis(DOUBLE_CLICK_MS)
+                && (px - x).abs() <= 4.0
+                && (py - y).abs() <= 4.0
+        });
+        self.last_left_press = Some((x, y, now));
+        let double_msg = if double {
+            let top = self.hits.iter().rposition(is_plain);
+            let area = self.hits.iter().rposition(|e| match e {
+                HitEntry::Double { rect, .. } => rect_contains(rect, x, y),
+                _ => false,
+            });
+            // The area is the hit target when nothing of a child widget is on
+            // top of it: either no plain hit at all, or only the area's own
+            // click entry (registered right after its Double entry).
+            let area_on_top = match (top, area) {
+                (None, Some(_)) => true,
+                (Some(t), Some(a)) => t == a + 1,
+                _ => false,
+            };
+            match area.filter(|_| area_on_top).map(|a| &self.hits[a]) {
+                Some(HitEntry::Double { msg, .. }) => Some(msg.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(msg) = double_msg {
+            self.component.on(msg);
+            self.rev += 1;
+            return;
+        }
         // PLAN-063 诊断（AUTO_PLAN060_DIAG 门）：左键派发实况——命中数/
         // 命中区/表规模（outproc 点击族根因取证，t2/stress/t3）。
         if std::env::var_os("AUTO_PLAN060_DIAG").is_some() {
@@ -1013,6 +1092,8 @@ impl<C: Component> RqProjector<C> {
             );
         }
         match hit {
+            // Registered entries only; the timing arm above dispatches them.
+            Some(HitEntry::Double { .. }) => {}
             Some(HitEntry::Msg { msg, .. }) => {
                 self.component.on(msg);
                 self.rev += 1;
@@ -1337,6 +1418,8 @@ struct Laid {
 struct NativeCtx<M: Clone + std::fmt::Debug> {
     ops: Vec<DrawOp>,
     hits: Vec<HitEntry<M>>,
+    /// 正在排布的节点是横向行的直接子级（居中行在此取内容宽）。
+    hflow_item: bool,
     uncovered: Vec<String>,
     /// Input/Textarea 槽位计数（登记序 = 确定性树序——D1-A 聚焦身份）。
     input_slots: usize,
@@ -1431,6 +1514,7 @@ fn detached_ctx<M: Clone + std::fmt::Debug>(ctx: &NativeCtx<M>) -> NativeCtx<M> 
     NativeCtx {
         ops: Vec::new(),
         hits: Vec::new(),
+        hflow_item: false,
         uncovered: Vec::new(),
         pending_bitmaps: Vec::new(),
         canvas_slots: ctx.canvas_slots,
@@ -1639,7 +1723,10 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
                 } else {
                     x
                 };
+                let outer = ctx.hflow_item;
+                ctx.hflow_item = false;
                 let laid = layout_view_node(ctx, view, child_x, y + cursor + my, inner_w);
+                ctx.hflow_item = outer;
                 if parent.center_children {
                     child_widths.push(laid.size.0);
                 }
@@ -1647,7 +1734,10 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
                 cross_max = cross_max.max(laid.size.0);
             }
             Dir::Horizontal => {
+                let outer = ctx.hflow_item;
+                ctx.hflow_item = true;
                 let laid = layout_view_node(ctx, view, x + cursor, y + my, w);
+                ctx.hflow_item = outer;
                 h_meta.push((laid.size.0, style.flex.unwrap_or(0.0)));
                 cursor += laid.size.0;
                 cross_max = cross_max.max(my + laid.size.1);
@@ -1708,8 +1798,17 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             let my = style.margin_y();
             let (natural, flex) = h_meta[mi];
             mi += 1;
-            let inner = if flex > 0.0 { share * flex } else { natural };
+            // 非伸缩子级给足剩余宽（不以首轮自然宽为上限——带内边距的列
+            // 按自然宽重排会把文字挤成折行，任务栏时钟实机在案）。
+            let inner = if flex > 0.0 {
+                share * flex
+            } else {
+                (w - cursor2).max(0.0)
+            };
+            let outer = ctx.hflow_item;
+            ctx.hflow_item = true;
             let laid = layout_view_node(ctx, view, x + cursor2, y + my, inner);
+            ctx.hflow_item = outer;
             cursor2 += laid.size.0;
             cross2 = cross2.max(my + laid.size.1);
         }
@@ -1725,7 +1824,17 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
         let used = cursor;
         ctx.ops.truncate(ops_mark);
         ctx.hits.truncate(hits_mark);
-        let slack = (w - used).max(0.0) / 2.0;
+        // 作为横向行的子级、且未声明满宽/定宽的居中行 = 收缩到内容宽
+        // （CSS shrink-to-fit；否则整行可用宽被它占去，右侧兄弟全被推出
+        // 画面——任务栏铃铛行实机在案）。列流内的居中行维持满宽。
+        let shrink = ctx.hflow_item
+            && parent.fixed_w().is_none()
+            && !matches!(
+                parent.box_layout.width,
+                Some(crate::ui::style::SizeValue::Screen | crate::ui::style::SizeValue::Full)
+            );
+        let inner_w = if shrink { used } else { w };
+        let slack = if shrink { 0.0 } else { (w - used).max(0.0) / 2.0 };
         let mut cursor = slack;
         let mut cross_max = 0.0f32;
         let mut first = true;
@@ -1739,12 +1848,15 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             }
             first = false;
             let my = style.margin_y();
-            let laid = layout_view_node(ctx, view, x + cursor, y + my, w);
+            let outer = ctx.hflow_item;
+            ctx.hflow_item = true;
+            let laid = layout_view_node(ctx, view, x + cursor, y + my, inner_w);
+            ctx.hflow_item = outer;
             cursor += laid.size.0;
             cross_max = cross_max.max(my + laid.size.1);
         }
-        let size = (w.max(cursor - slack), cross_max);
-        place_absolute_children(ctx, &absolute_children, x, y, w, size.1);
+        let size = (if shrink { used } else { w.max(cursor - slack) }, cross_max);
+        place_absolute_children(ctx, &absolute_children, x, y, inner_w, size.1);
         return Laid { size };
     }
     if dir == Dir::Vertical && parent.center_children && !child_widths.is_empty() {
@@ -1772,7 +1884,10 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             let natural_w = child_widths[wi];
             wi += 1;
             let child_x = x + (w - natural_w).max(0.0) / 2.0;
+            let outer = ctx.hflow_item;
+            ctx.hflow_item = false;
             let laid = layout_view_node(ctx, view, child_x, y + cursor + my, inner_w);
+            ctx.hflow_item = outer;
             cursor += my + laid.size.1 + style.box_layout.margin_bottom.unwrap_or(0.0);
             cross_max = cross_max.max(laid.size.0);
         }
@@ -2497,6 +2612,7 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
             let mut tmp = NativeCtx {
                 ops: Vec::new(),
                 hits: Vec::new(),
+                hflow_item: false,
                 uncovered: Vec::new(),
                 pending_bitmaps: Vec::new(),
                 canvas_slots: ctx.canvas_slots,
@@ -2618,30 +2734,38 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
         // PLAN-029 T-06：MouseArea 透传 + 命中项——area 命中先 push、
         // content 子树后 push（rev 序 content 项优先，空白落 area——iced
         // mouse_area 冒泡语义的命中序等价）；contextmenu → 右键表。
-        // on_enter/on_exit/on_move/on_release/on_double_click = hover/时序
-        // 语义 not-yet（投影器无 hover 态，I3 随注——shell ×13 全
-        // click/contextmenu 族不受影响）。
+        // on_enter/on_exit/on_move/on_release = hover/时序语义 not-yet（投影器
+        // 无 hover 态，I3 随注）；on_double_click 登记为 `HitEntry::Double`，
+        // 派发在 `pointer_down_left` 的时序臂。
         View::MouseArea {
             content,
             on_click,
             on_context_menu,
+            on_double_click,
             logical_extent,
             ..
         } => {
-            let (ew, eh) = logical_extent.unwrap_or((avail_w.min(120.0), 24.0));
-            let rect = WRect::new(x, y, ew, eh);
-            // area 命中先 push（rev 序 content 项优先胜——空白落 area）。
-            if let Some(msg) = on_click {
-                ctx.hits.push(HitEntry::Msg {
-                    rect,
-                    msg: msg.clone(),
-                });
-            }
-            if let Some(msg) = on_context_menu {
-                ctx.right_hits.push((rect, msg.clone()));
-            }
+            // 先量内容再登记命中：命中区 = 区域的实际占位（声明尺寸或内容
+            // 尺寸）。此前按量内容前的占位（≤120×24）登记，桌面图标只有
+            // 顶部 24 px 可点。
+            let hits_mark = ctx.hits.len();
+            let right_mark = ctx.right_hits.len();
             let laid = layout_view_node(ctx, content, x, y, avail_w);
             let (ew, eh) = logical_extent.unwrap_or(laid.size);
+            let rect = WRect::new(x, y, ew, eh);
+            // area 命中插在 content 项之前（rev 序 content 项优先胜——空白
+            // 落 area）：Double 在前、click 紧随。
+            let mut at = hits_mark;
+            if let Some(msg) = on_double_click {
+                ctx.hits.insert(at, HitEntry::Double { rect, msg: msg.clone() });
+                at += 1;
+            }
+            if let Some(msg) = on_click {
+                ctx.hits.insert(at, HitEntry::Msg { rect, msg: msg.clone() });
+            }
+            if let Some(msg) = on_context_menu {
+                ctx.right_hits.insert(right_mark, (rect, msg.clone()));
+            }
             Laid { size: (ew, eh) }
         }
         // PLAN-032 T-03（D2）：tabs kind 臂——标签托盘（等宽按钮态 Quad/
@@ -3019,9 +3143,12 @@ fn layout_view_container<M: Clone + std::fmt::Debug>(
         style.box_layout.width,
         Some(crate::ui::style::SizeValue::Full)
     );
+    // 作为横向行的伸缩子级（flex-1/flex-auto）= 取行分给它的份额
+    // （avail_w 即份额；内容宽恒 0 的空占位否则永不伸展）。
+    let flex_item = style.flex.is_some() && ctx.hflow_item;
     let outer_w = match style.fixed_w().or_else(|| legacy_width.map(f32::from)) {
         Some(fw) => fw,
-        None if fills_w => avail_w.max(0.0),
+        None if fills_w || flex_item => avail_w.max(0.0),
         None => (laid.size.0 + pad.0 + pad.2).max(0.0),
     };
     let outer_h = match style.fixed_h().or_else(|| legacy_height.map(f32::from)) {
@@ -3379,11 +3506,15 @@ fn apply_style_class(class: &StyleClass, s: &mut NodeStyle) {
         StyleClass::Flex
         | StyleClass::FlexRow
         | StyleClass::FlexCol
-        | StyleClass::FlexColReverse
         | StyleClass::Block
         | StyleClass::Inline
         | StyleClass::InlineBlock
         | StyleClass::InlineFlex => s.hidden = false,
+        // flex-col-reverse：主块自底向上（render_frame 根臂贴底消费）。
+        StyleClass::FlexColReverse => {
+            s.hidden = false;
+            s.col_reverse = true;
+        }
         // PLAN-032 T-02（D5）：self-center = 交叉轴自对齐——块流单列 =
         // 父宽居中（layout_view_block 子级 center_children 通道既有，
         // 真渲非降级；012 步进值/单位标签）。
@@ -6025,6 +6156,227 @@ mod tests {
     enum PopMsg {
         Go,
         Dismiss,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum DblMsg {
+        Click,
+        Double,
+    }
+
+    /// MouseArea 同区 on_click + on_double_click：首按 = 单击，时限内
+    /// 二次按下 = 双击消息取代单击（桌面图标「双击打开」）。
+    #[derive(Debug)]
+    struct DblHost {
+        clicks: usize,
+        doubles: usize,
+    }
+
+    impl Component for DblHost {
+        type Msg = DblMsg;
+        fn on(&mut self, msg: Self::Msg) {
+            match msg {
+                DblMsg::Click => self.clicks += 1,
+                DblMsg::Double => self.doubles += 1,
+            }
+        }
+        fn view(&self) -> View<Self::Msg> {
+            View::col()
+                .child(View::MouseArea {
+                    content: Box::new(View::col().style("w-40 h-20").build()),
+                    on_enter: None,
+                    on_exit: None,
+                    on_double_click: Some(DblMsg::Double),
+                    on_click: Some(DblMsg::Click),
+                    on_context_menu: None,
+                    on_release: None,
+                    on_move: None,
+                    logical_extent: Some((160.0, 80.0)),
+                    style: None,
+                })
+                .build()
+        }
+    }
+
+    #[test]
+    fn mouse_area_double_click_replaces_second_click() {
+        let mut p = proj_center_off(
+            DblHost {
+                clicks: 0,
+                doubles: 0,
+            },
+            480.0,
+            320.0,
+        );
+        p.ensure_covered().expect("双击载体 Covered");
+        let _ = p.render_frame();
+        let press = |p: &mut RqProjector<DblHost>, x: f32, y: f32| {
+            p.on_input(&InputMsg::PointerPressed {
+                wid: 1,
+                button: MouseButton::Left,
+                x,
+                y,
+                modifiers: 0,
+            });
+        };
+        // The area sits at the top-left of the centred root; find it from the
+        // frame ops instead of hard-coding a coordinate.
+        let area = p
+            .hit_rects()
+            .first()
+            .copied()
+            .expect("area hit rect");
+        let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+        press(&mut p, cx, cy);
+        assert_eq!((p.component().clicks, p.component().doubles), (1, 0), "首按 = 单击");
+        press(&mut p, cx, cy);
+        assert_eq!((p.component().clicks, p.component().doubles), (1, 1), "二按 = 双击取代单击");
+        // A press elsewhere is a single click again.
+        press(&mut p, 470.0, 310.0);
+        assert_eq!(p.component().clicks, 1, "区外不派发");
+        press(&mut p, cx, cy);
+        assert_eq!((p.component().clicks, p.component().doubles), (2, 1), "区外重入 = 单击");
+    }
+
+    /// Bar-shaped host: a full-width centred row holding a button, a flex
+    /// spacer, a small centred row (the bell) and a trailing button.
+    #[derive(Debug)]
+    struct HflowHost {
+        reverse: bool,
+    }
+
+    impl Component for HflowHost {
+        type Msg = ();
+        fn on(&mut self, _msg: ()) {}
+        fn view(&self) -> View<Self::Msg> {
+            let bar = View::row()
+                .style("h-14 w-full flex items-center gap-2")
+                .child(View::button("a")
+                            .style("h-11 w-11 px-0")
+                            .on_click(|_| ())
+                            .build())
+                .child(View::container(View::Empty).style("flex-1 h-8").build())
+                .child(
+                    View::row()
+                        .style("items-center gap-0")
+                        .child(View::button("b")
+                            .style("h-11 w-11 px-0")
+                            .on_click(|_| ())
+                            .build())
+                        .build(),
+                )
+                .child(View::button("c")
+                            .style("h-11 w-11 px-0")
+                            .on_click(|_| ())
+                            .build())
+                .build();
+            if self.reverse {
+                let panel = View::col()
+                    .style("w-40")
+                    .child(View::text("panel-body"))
+                    .build();
+                let bar = View::row()
+                    .style("h-14 w-full flex items-center gap-2")
+                    .child(View::text("bar-left"))
+                    .child(View::Popover {
+                        anchor: PopoverAnchor::Widget(Box::new(
+                            View::button("c")
+                                .style("h-11 w-11 px-0")
+                                .on_click(|_| ())
+                                .build(),
+                        )),
+                        content: Box::new(panel),
+                        placement: PopoverPlacement::Top,
+                        open: true,
+                        on_dismiss: None,
+                    })
+                    .build();
+                View::col()
+                    .style("w-full h-full flex-col-reverse")
+                    .child(bar)
+                    .child(View::container(View::Empty).style("w-full h-full").build())
+                    .build()
+            } else {
+                View::col().style("w-full h-full").child(bar).build()
+            }
+        }
+    }
+
+    /// A centred row that is itself an item of a horizontal row shrinks to its
+    /// content: the bar's bell row used to take the whole bar width and push
+    /// every button after it off-screen.
+    #[test]
+    fn centred_row_shrinks_inside_horizontal_row() {
+        let mut p = proj_center_off(HflowHost { reverse: false }, 600.0, 400.0);
+        p.ensure_covered().expect("横流行载体 Covered");
+        let frame = p.render_frame();
+        let mut xs: Vec<f32> = Vec::new();
+        for op in &frame.ops {
+            if let DrawOp::Text { x, .. } | DrawOp::TextStyled { x, .. } = op {
+                xs.push(*x);
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(xs.len(), 3, "三个按钮标签: {xs:?}");
+        assert!(xs[2] - xs[1] < 60.0, "铃铛行应收缩到内容宽: {xs:?}");
+        assert!(xs[1] > 400.0, "伸缩占位仍把右侧推到行尾: {xs:?}");
+    }
+
+    /// A `flex-col-reverse` root with a filling height pins its content to the
+    /// bottom of the viewport, hit entries included.
+    #[test]
+    fn col_reverse_root_pins_content_to_bottom() {
+        let mut p = proj_center_off(HflowHost { reverse: true }, 600.0, 400.0);
+        p.ensure_covered().expect("贴底载体 Covered");
+        let frame = p.render_frame();
+        let bar_bottom = frame
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Quad { rect, .. } | DrawOp::QuadR { rect, .. } => Some(rect.y + rect.h),
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+        // The bar (h-14 = 56) centres its 44 px buttons, so the lowest button
+        // bottom sits 6 px above the bar's own bottom edge.
+        assert!(
+            (bar_bottom - (400.0 - MARGIN - 6.0)).abs() <= 2.0,
+            "任务栏应贴视口底部（下边距 {MARGIN}），实得按钮底缘 {bar_bottom}"
+        );
+        let hits_bottom = p
+            .hit_rects()
+            .iter()
+            .map(|r| r.y + r.h)
+            .fold(0.0f32, f32::max);
+        assert!(
+            (hits_bottom - bar_bottom).abs() < 60.0,
+            "命中区随帧一起下移: hits_bottom={hits_bottom} bar_bottom={bar_bottom}"
+        );
+        // A popover anchored on the bar opens upwards, inside the viewport.
+        let panel_top = frame
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                DrawOp::Text { y, text, .. } | DrawOp::TextStyled { y, text, .. }
+                    if text == "panel-body" =>
+                {
+                    Some(*y)
+                }
+                _ => None,
+            })
+            .expect("panel text drawn");
+        let bar_top = frame
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::QuadR { rect, .. } => Some(rect.y),
+                _ => None,
+            })
+            .fold(f32::MAX, f32::min);
+        assert!(
+            panel_top < bar_top && panel_top >= 0.0,
+            "弹层应在任务栏上方且不出视口: panel_top={panel_top} bar_top={bar_top}"
+        );
     }
 
     /// popover 载体：锚（Widget=按钮 / Point=坐标）+ 面板（文本 + 按钮）；

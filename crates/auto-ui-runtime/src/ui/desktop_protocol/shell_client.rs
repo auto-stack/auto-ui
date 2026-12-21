@@ -116,6 +116,8 @@ pub trait ShellSurface {
     fn clear_state_str(&mut self, key: &str);
     /// 输入路由（坐标已由宿主平移为面局部系）。
     fn on_input(&mut self, input: &InputMsg);
+    /// 视口变更（宿主 `Resize` 下行——面按新尺寸重排；缺省不动）。
+    fn resize(&mut self, _width: f32, _height: f32) {}
     /// 渲染一面（queue 臂 DrawList）。
     fn render_frame(&mut self) -> Option<crate::ui::desktop_protocol::message::DrawList>;
     fn revision(&self) -> u64;
@@ -207,6 +209,17 @@ impl<C: crate::ui::component::Component + ShellStateAccess> ShellSurface for Fac
 
     fn on_input(&mut self, input: &InputMsg) {
         self.inner.on_input(input);
+    }
+
+    fn resize(&mut self, width: f32, height: f32) {
+        super::endpoint::FrameSource::on_control(
+            &mut self.inner,
+            &crate::ui::desktop_protocol::message::ControlMsg::Resize {
+                wid: 0,
+                width,
+                height,
+            },
+        );
     }
 
     fn render_frame(&mut self) -> Option<crate::ui::desktop_protocol::message::DrawList> {
@@ -716,8 +729,16 @@ impl ShellPump {
                         .send(&ProtocolMsg::Control(ControlMsg::ExitRequest { wid }));
                     return Ok(());
                 }
-                ProtocolMsg::Control(ControlMsg::Resize { .. }) => {
-                    // v1：壳表面尺寸 boot 定档（视口变更随 respawn 生效）。
+                ProtocolMsg::Control(ControlMsg::Resize { wid, width, height }) => {
+                    // 面按宿主视口重排（attachment 与窗口 Resize 同一路径；
+                    // 此前面尺寸只在 boot 定档，窗口比启动尺寸小时右缘出界）。
+                    if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+                        if let Some(&(_, face)) = self.routes.get(&wid) {
+                            if let Some(p) = self.faces.projector_mut(face) {
+                                p.resize(width, height);
+                            }
+                        }
+                    }
                 }
                 ProtocolMsg::Control(_) => {}
                 ProtocolMsg::Input(input) => {
@@ -803,10 +824,12 @@ fn shell_surfaces(geometry: &ShellGeometry) -> Vec<SurfaceDecl> {
             width: geometry.viewport_w,
             height: geometry.viewport_h,
         },
+        // chrome 面 = 全视口（任务栏贴底，弹层向上展开——声明成 band 高
+        // 会把弹层裁出画面）。
         SurfaceDecl {
             role: surface_role::CHROME,
             width: geometry.viewport_w,
-            height: geometry.band_h,
+            height: geometry.viewport_h,
         },
         // PLAN-036 T-04：overlay 两面全屏声明（OVERLAY 档——面区分按
         // 声明序 0=switcher 1=notification_center，Welcome 路由同序约定）。

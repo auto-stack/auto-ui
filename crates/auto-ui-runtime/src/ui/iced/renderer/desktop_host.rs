@@ -25,6 +25,7 @@ use crate::ui::app_registry::{
     aggregate_scan, badge_color_for, host_extra_roots, manifest_daemon_lookup_in_root,
     AppRegistryEntry, ScanOptions,
 };
+use crate::ui::iced::icon_file;
 use crate::ui::desktop_config::{
     ensure_desktop_icons_seeded, load as load_desktop_config, DesktopConfig,
 };
@@ -47,8 +48,8 @@ use crate::ui::session::{
     ACE_DISPATCH_ERROR_PREFIX,
 };
 use crate::ui::shell_projection::{
-    DesktopCellEntry, DesktopIconEntry, DesktopSurfaceSnapshot, DockPin, ShellProjection, ShellWin,
-    ShellWorkspace,
+    DashboardFace, DashboardSnapshot, DesktopCellEntry, DesktopIconEntry, DesktopSurfaceSnapshot,
+    DockPin, NotesSnapshot, ShellEvent, ShellProjection, ShellWin, ShellWorkspace,
 };
 use crate::ui::theme_policy;
 use crate::AppResult;
@@ -59,6 +60,11 @@ const CHROME_WID: u64 = 2;
 const SWITCHER_WID: u64 = 3;
 const NOTES_WID: u64 = 4;
 const DASHBOARD_WID: u64 = 5;
+/// Where the dashboard face sits on the viewport (720×204 panel centred, 40 px
+/// down).
+fn dashboard_rect() -> WRect {
+    WRect::new(0.0, 40.0, 720.0, 204.0)
+}
 
 #[derive(Debug, Clone)]
 pub(super) enum DesktopHostMsg {
@@ -84,10 +90,18 @@ pub(crate) enum DesktopBusCmd {
     DockPin(String),
     DockUnpin(String),
     DashboardToggle,
+    /// The dashboard's own close control (`dashboard_close`).
+    DashboardClose,
     NotesToggle,
     Shutdown,
     /// The shell changed the desktop icon list or layout and asks for a re-push.
     RefreshDesktopIcons,
+    /// Bar launcher button (`summon\tlauncher`).
+    SummonLauncher,
+    /// Bar layout buttons (`layout_toggle\t<kind>`).
+    LayoutToggle(String),
+    /// Bar settings button / desktop menu (`open_settings`).
+    OpenSettings,
     Other,
 }
 
@@ -114,9 +128,15 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             DesktopBusCmd::DockUnpin(id.to_string())
         }
         (Some("dashboard_toggle"), _) => DesktopBusCmd::DashboardToggle,
+        (Some("dashboard_close"), _) => DesktopBusCmd::DashboardClose,
         (Some("notes_toggle"), _) => DesktopBusCmd::NotesToggle,
         (Some("refresh_desktop_icons"), _) => DesktopBusCmd::RefreshDesktopIcons,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
+        (Some("summon"), Some("launcher")) => DesktopBusCmd::SummonLauncher,
+        (Some("layout_toggle"), Some(kind)) if !kind.is_empty() => {
+            DesktopBusCmd::LayoutToggle(kind.to_string())
+        }
+        (Some("open_settings"), _) => DesktopBusCmd::OpenSettings,
         _ => DesktopBusCmd::Other,
     }
 }
@@ -262,6 +282,36 @@ impl ShellConn {
         self.surfaces.front(*surf)
     }
 
+    /// Size of face `wid` for a `vw`×`vh` viewport: the desktop, bar and
+    /// overlay faces are the full viewport, the dashboard keeps its panel.
+    fn face_size(wid: u64, vw: f32, vh: f32) -> (f32, f32) {
+        if wid == DASHBOARD_WID {
+            (dashboard_rect().w, dashboard_rect().h)
+        } else {
+            (vw, vh)
+        }
+    }
+
+    /// Bring every face to the viewport size (attach and window resize): the
+    /// child lays its faces out for the size it was started with, so a smaller
+    /// window left the bar's right end off-screen.
+    fn resize_all(&mut self, vw: f32, vh: f32) {
+        let routes: Vec<(u64, u64)> = self
+            .wid_to_surface
+            .iter()
+            .map(|(wid, (surf, _))| (*wid, *surf))
+            .collect();
+        for (wid, surf) in routes {
+            let (w, h) = Self::face_size(wid, vw, vh);
+            self.surfaces.resize(surf, w, h);
+            let _ = self.end.send(&ProtocolMsg::Control(ControlMsg::Resize {
+                wid,
+                width: w,
+                height: h,
+            }));
+        }
+    }
+
     fn send_projection_push(&mut self, face: u8, payload: Vec<u8>) {
         let result = self
             .end
@@ -321,6 +371,13 @@ pub(crate) struct DesktopHostState {
     reaping_children: Vec<Child>,
     exited_records: Vec<AceAppRecord>,
     dock_pinned: Vec<String>,
+    /// Window layout the bar's layout buttons selected (reflected by the bar).
+    layout: String,
+    /// Dashboard (widget) cards: the registry apps that declare a mini view,
+    /// resolved once at boot (status is filled in when the cards are drawn).
+    widgets: Vec<DashboardFace>,
+    /// Wallpaper image shown under the desktop face (`None` = solid colour).
+    wallpaper: Option<String>,
     // Broker + compiled outproc shell state
     broker_pipe: String,
     broker_stop: Arc<AtomicBool>,
@@ -344,8 +401,38 @@ impl DesktopHostState {
         let apps_dir = resolve_apps_dir(&opts);
         let manifest_root = resolve_manifest_root(&apps_dir);
         let extra = host_extra_roots();
-        let registry = aggregate_scan(&apps_dir, &extra, &ScanOptions::default());
+        let mut registry = aggregate_scan(&apps_dir, &extra, &ScanOptions::default());
         let visible_count = registry.iter().filter(|e| e.desktop_visible).count();
+        // Desktop icons and dock pins as bitmap assets: `assets/icons/mapping.json`
+        // rewrites the icon of the ids it lists to `iconfile:<stem>`, and the
+        // renderer resolves that under the same root. Absent root = lucide glyphs.
+        if let Some(root) = icon_file::icon_root() {
+            icon_file::apply_icon_mapping(&mut registry, &root);
+            std::env::set_var("AUTO_OS_ICON_ROOT", &root);
+        }
+        let widgets: Vec<DashboardFace> = registry
+            .iter()
+            .filter(|e| e.desktop_visible)
+            .filter(|e| app_declares_mini(&e.entry))
+            .map(|e| DashboardFace {
+                id: e.id.clone(),
+                title: e.display_title().to_string(),
+                icon: e.icon.clone(),
+                status: String::new(),
+                span: "2".to_string(),
+                tab: if e.category == "system" {
+                    "system"
+                } else {
+                    "main"
+                }
+                .to_string(),
+            })
+            .collect();
+        eprintln!("[session] dashboard widgets: {}", widgets.len());
+        let wallpaper = resolve_wallpaper(&config, &manifest_root);
+        if let Some(path) = wallpaper.as_deref() {
+            eprintln!("[session] wallpaper: {path}");
+        }
         crate::syslog!(
             crate::ui::syslog::SyslogLevel::Info,
             "host",
@@ -405,6 +492,9 @@ impl DesktopHostState {
             reaping_children: Vec::new(),
             exited_records: Vec::new(),
             dock_pinned,
+            layout: String::new(),
+            widgets,
+            wallpaper,
             broker_pipe,
             broker_stop: stop,
             broker_rx: rx,
@@ -462,10 +552,16 @@ impl DesktopHostState {
                 };
             }
             DesktopHostMsg::Resized(w, h) => {
+                eprintln!("[session] resize event {w}x{h}");
                 if w >= 100.0 && h >= 100.0 {
+                    let changed = (self.viewport.width - w).abs() > 0.5
+                        || (self.viewport.height - h).abs() > 0.5;
                     self.viewport = Size::new(w, h);
                     for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
                         window.fit(self.viewport);
+                    }
+                    if changed {
+                        self.resize_shell();
                     }
                     return self
                         .window_id
@@ -475,7 +571,10 @@ impl DesktopHostState {
                         .unwrap_or_else(Task::none);
                 }
             }
-            DesktopHostMsg::Scale(scale) => self.scale = scale,
+            DesktopHostMsg::Scale(scale) => {
+                eprintln!("[session] window scale factor {scale}");
+                self.scale = scale;
+            }
             DesktopHostMsg::Modifiers(modifiers) => self.modifiers = modifiers,
             DesktopHostMsg::Focus(active) => {
                 if !active {
@@ -490,46 +589,49 @@ impl DesktopHostState {
                 if self.pointer(None) {
                     return Task::none();
                 }
-                let (wid, lx, ly) = self.hit_surface(x, y);
-                if let Some(conn) = self.shell.as_mut() {
-                    let _ = conn.end.send(&ProtocolMsg::Input(InputMsg::PointerMoved {
-                        wid,
-                        x: lx,
-                        y: ly,
-                    }));
-                }
+                self.send_pointer(
+                    |wid, x, y| InputMsg::PointerMoved { wid, x, y },
+                    x,
+                    y,
+                );
             }
             DesktopHostMsg::PointerPressed(button) => {
                 if self.pointer(Some((button, true))) {
                     return Task::none();
                 }
-                let (wid, lx, ly) = self.hit_surface(self.cursor.0, self.cursor.1);
-                if let Some(conn) = self.shell.as_mut() {
-                    let _ = conn.end.send(&ProtocolMsg::Input(InputMsg::PointerPressed {
+                if matches!(button, MouseButton::Left) {
+                    if let Some(id) = self.dashboard_card_at(self.cursor.0, self.cursor.1) {
+                        self.launch_or_activate(&id);
+                        return Task::none();
+                    }
+                }
+                self.send_pointer(
+                    |wid, x, y| InputMsg::PointerPressed {
                         wid,
                         button,
-                        x: lx,
-                        y: ly,
+                        x,
+                        y,
                         modifiers: 0,
-                    }));
-                }
+                    },
+                    self.cursor.0,
+                    self.cursor.1,
+                );
             }
             DesktopHostMsg::PointerReleased(button) => {
                 if self.pointer(Some((button, false))) {
                     return Task::none();
                 }
-                let (wid, lx, ly) = self.hit_surface(self.cursor.0, self.cursor.1);
-                if let Some(conn) = self.shell.as_mut() {
-                    let _ = conn
-                        .end
-                        .send(&ProtocolMsg::Input(InputMsg::PointerReleased {
-                            wid,
-                            button,
-                            x: lx,
-                            y: ly,
-                            modifiers: 0,
-                        }));
-                }
+                self.send_pointer(
+                    |wid, x, y| InputMsg::PointerReleased {
+                        wid,
+                        button,
+                        x,
+                        y,
+                        modifiers: 0,
+                    },
+                    self.cursor.0,
+                    self.cursor.1,
+                );
             }
             DesktopHostMsg::CloseRequested => {
                 self.shutting_down = true;
@@ -603,13 +705,51 @@ impl DesktopHostState {
         Task::none()
     }
 
-    fn hit_surface(&self, x: f32, y: f32) -> (u64, f32, f32) {
-        let chrome_top = (self.viewport.height - SHELL_BAND_H).max(0.0);
-        if y >= chrome_top {
-            (CHROME_WID, x, y - chrome_top)
-        } else {
-            (BG_WID, x, y)
+    /// Where a pointer event goes, front face first. The bar face covers the
+    /// whole viewport (bar plus the popovers it opens upwards), so it sees
+    /// every event before the desktop face; a visible notes or dashboard face
+    /// is in front of it. Coordinates are viewport coordinates for every face.
+    fn shell_routes(&self, x: f32, y: f32) -> Vec<(u64, f32, f32)> {
+        let mut front = Vec::new();
+        if let Some(conn) = &self.shell {
+            if conn.notes_visible {
+                front.push(NOTES_WID);
+            }
+            if conn.dashboard_visible {
+                let r = dashboard_rect();
+                let left = ((self.viewport.width - r.w) * 0.5).max(0.0);
+                if x >= left && x <= left + r.w && y >= r.y && y <= r.y + r.h {
+                    front.push(DASHBOARD_WID);
+                }
+            }
         }
+        front.push(CHROME_WID);
+        if y < (self.viewport.height - SHELL_BAND_H).max(0.0) {
+            front.push(BG_WID);
+        }
+        front.into_iter().map(|wid| (wid, x, y)).collect()
+    }
+
+    /// Send a pointer event to the shell faces under the cursor.
+    fn send_pointer(&mut self, event: impl Fn(u64, f32, f32) -> InputMsg, x: f32, y: f32) {
+        let routes = self.shell_routes(x, y);
+        if let Some(conn) = self.shell.as_mut() {
+            for (wid, lx, ly) in routes {
+                let _ = conn.end.send(&ProtocolMsg::Input(event(wid, lx, ly)));
+            }
+        }
+    }
+
+    /// Faces follow the viewport (window resize): surface sizes, the child's
+    /// layout, and the desktop grid whose row count depends on the height.
+    fn resize_shell(&mut self) {
+        let (vw, vh) = (self.viewport.width, self.viewport.height);
+        if let Some(conn) = self.shell.as_mut() {
+            conn.resize_all(vw, vh);
+        }
+        eprintln!("[session] shell faces resized to {vw}x{vh}");
+        self.push_desktop_surface();
+        self.sync_shell_projection(true);
     }
 
     fn attach_shell_incubation(&mut self, mut inc: Incubation) {
@@ -629,20 +769,24 @@ impl DesktopHostState {
         let mut overlay_count = 0usize;
         for decl in surfaces.into_iter().skip(1) {
             let (wid, face, w, h, rect) = if decl.role == surface_role::CHROME {
+                // The bar face is the full viewport: the bar sits at its
+                // bottom and its popovers (shutdown confirmation, workspaces,
+                // dock menus) open upwards inside it.
                 (
                     CHROME_WID,
                     shell_face::SHELL,
                     vw,
-                    SHELL_BAND_H,
-                    WRect::new(0.0, (vh - SHELL_BAND_H).max(0.0), vw, SHELL_BAND_H),
+                    vh,
+                    WRect::new(0.0, 0.0, vw, vh),
                 )
             } else if decl.role == surface_role::DASHBOARD {
+                let r = dashboard_rect();
                 (
                     DASHBOARD_WID,
                     shell_face::DASHBOARD,
-                    720.0,
-                    204.0,
-                    WRect::new(((vw - 720.0) * 0.5).max(0.0), 40.0, 720.0, 204.0),
+                    r.w,
+                    r.h,
+                    WRect::new(((vw - r.w) * 0.5).max(0.0), r.y, r.w, r.h),
                 )
             } else {
                 overlay_count += 1;
@@ -685,6 +829,10 @@ impl DesktopHostState {
             last_proj_fp: None,
             last_clock_min: None,
         });
+        if let Some(conn) = self.shell.as_mut() {
+            conn.resize_all(vw, vh);
+        }
+        eprintln!("[session] shell attached at viewport {vw}x{vh}");
         self.push_desktop_surface();
         self.sync_shell_projection(true);
         if std::env::var("AUTO030_TRACE").is_ok() {
@@ -692,6 +840,182 @@ impl DesktopHostState {
                 "[p030-host] shell routes bg={BG_WID} chrome={CHROME_WID} routes={}",
                 self.shell.as_ref().map_or(0, |c| c.wid_to_surface.len())
             );
+        }
+    }
+
+    /// Start the first registry app whose id is one of `ids` (or ends with
+    /// `-<ids[0]>`), or raise it when already running; says so when none is
+    /// registered instead of failing silently.
+    fn launch_named(&mut self, ids: &[&str], what: &str) {
+        let suffix = format!("-{}", ids[0]);
+        let found = self
+            .registry
+            .iter()
+            .find(|e| ids.contains(&e.id.as_str()) || e.id.ends_with(&suffix))
+            .map(|e| e.id.clone());
+        match found {
+            Some(id) => {
+                self.launch_or_activate(&id);
+            }
+            None => eprintln!("[session] {what} not started: no app {ids:?} in the registry"),
+        }
+    }
+
+    /// Show or hide the dashboard: the face gets a fresh card list with the
+    /// new visibility, and the bar button follows it.
+    fn set_dashboard_visible(&mut self, visible: bool) {
+        if let Some(conn) = self.shell.as_mut() {
+            conn.dashboard_visible = visible;
+            conn.last_proj_fp = None;
+        }
+        self.push_dashboard_surface();
+    }
+
+    /// Notification-centre content. The host keeps no notification list yet,
+    /// so the face gets an empty list and its "nothing here" state.
+    fn push_notes_surface(&mut self) {
+        let visible = self.shell.as_ref().map_or(false, |c| c.notes_visible);
+        let snap = NotesSnapshot {
+            hosted: true,
+            visible,
+            panel_max_h: (self.viewport.height - SHELL_BAND_H - 48.0).max(160.0) as u32,
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        snap.wire_encode(&mut buf);
+        if let Some(conn) = self.shell.as_mut() {
+            conn.send_projection_push(shell_face::NOTIFICATION_CENTER, buf);
+        }
+    }
+
+    /// Dashboard (desktop widgets) content: one card per registry app that
+    /// declares a mini view. The mini-session host is retired, so a card shows
+    /// the app's state (running or placeholder) and opens the app on click.
+    fn dashboard_faces(&self) -> Vec<DashboardFace> {
+        self.widgets
+            .iter()
+            .map(|w| DashboardFace {
+                status: if self.spawned.iter().any(|s| s.record.app == w.id) {
+                    "running"
+                } else {
+                    "placeholder"
+                }
+                .to_string(),
+                ..w.clone()
+            })
+            .collect()
+    }
+
+    /// The dashboard cards' rectangles for this viewport: id + placement.
+    /// Shared by the drawing and the host's own pointer routing.
+    fn dashboard_card_rects(&self) -> Vec<(String, WRect)> {
+        let r = dashboard_rect();
+        let pad = 12.0;
+        let gap = 8.0;
+        let n = self.widgets.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let card_w = ((r.w - 2.0 * pad - gap * n.saturating_sub(1) as f32) / n as f32).min(168.0);
+        let row_w = card_w * n as f32 + gap * n.saturating_sub(1) as f32;
+        let left = ((self.viewport.width - r.w) * 0.5).max(0.0) + pad;
+        self.widgets
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                (
+                    w.id.clone(),
+                    WRect::new(
+                        left + i as f32 * (card_w + gap),
+                        r.y + pad,
+                        card_w,
+                        r.h - 2.0 * pad,
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// The widget under a viewport point when the dashboard is showing.
+    fn dashboard_card_at(&self, x: f32, y: f32) -> Option<String> {
+        if !conn_dashboard_visible(self) {
+            return None;
+        }
+        self.dashboard_card_rects()
+            .into_iter()
+            .find(|(_, r)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+            .map(|(id, _)| id)
+    }
+
+    /// The dashboard's cards, drawn by the host over the shell's panel frame:
+    /// icon, title and state. Clicks are routed by the host's pointer handler
+    /// ([`Self::dashboard_card_at`]) and start (or raise) the app.
+    fn dashboard_cards(&self) -> Element<'static, DesktopHostMsg> {
+        let dark = self.config.dark_theme;
+        let gap = 8.0;
+        let pad = 12.0;
+        let n = self.widgets.len().max(1);
+        let r = dashboard_rect();
+        let card_w = ((r.w - 2.0 * pad - gap * n.saturating_sub(1) as f32) / n as f32).min(168.0);
+        let mut row: iced::widget::Row<DesktopHostMsg> = iced::widget::Row::new().spacing(gap);
+        for face in self.dashboard_faces() {
+            let mut col: iced::widget::Column<DesktopHostMsg> =
+                iced::widget::Column::new().spacing(6.0).align_x(Alignment::Center);
+            if let Some(handle) = icon_file::load_sized(&face.icon, dark, 40.0) {
+                col = col.push(
+                    iced::widget::image(handle)
+                        .width(Length::Fixed(40.0))
+                        .height(Length::Fixed(40.0)),
+                );
+            }
+            col = col.push(iced::widget::text(face.title.clone()).size(13));
+            col = col.push(
+                iced::widget::text(if face.status == "running" {
+                    "运行中"
+                } else {
+                    "点击打开"
+                })
+                .size(11),
+            );
+            let card = container(col)
+                .style(|_: &iced::Theme| container::Style {
+                    background: Some(iced::Color::from_rgba8(30, 41, 59, 0.8).into()),
+                    border: iced::border::rounded(10.0),
+                    ..Default::default()
+                })
+                .width(Length::Fixed(card_w))
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(iced::alignment::Vertical::Center)
+                .padding(8);
+            row = row.push(card);
+        }
+        container(row)
+            .width(Length::Fill)
+            .height(Length::Fixed(r.h))
+            .padding(pad)
+            .align_x(Alignment::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
+    }
+
+    fn push_dashboard_surface(&mut self) {
+        let visible = self.shell.as_ref().map_or(false, |c| c.dashboard_visible);
+        let faces = self.dashboard_faces();
+        let snap = DashboardSnapshot {
+            hosted: true,
+            visible,
+            panel_w: dashboard_rect().w as u32,
+            panel_h: dashboard_rect().h as u32,
+            panel_top: dashboard_rect().y as u32,
+            faces,
+            // The face builds its card rows on this event, after the lists.
+            events: vec![ShellEvent::RebuildFaces],
+        };
+        let mut buf = Vec::new();
+        snap.wire_encode(&mut buf);
+        if let Some(conn) = self.shell.as_mut() {
+            conn.send_projection_push(shell_face::DASHBOARD, buf);
         }
     }
 
@@ -820,10 +1144,12 @@ impl DesktopHostState {
                 DesktopBusCmd::DockUnpin(id) => {
                     self.dock_pinned.retain(|x| x != &id);
                 }
+                DesktopBusCmd::DashboardClose => {
+                    self.set_dashboard_visible(false);
+                }
                 DesktopBusCmd::DashboardToggle => {
-                    if let Some(conn) = self.shell.as_mut() {
-                        conn.dashboard_visible = !conn.dashboard_visible;
-                    }
+                    let visible = !conn_dashboard_visible(self);
+                    self.set_dashboard_visible(visible);
                 }
                 DesktopBusCmd::RefreshDesktopIcons => {
                     self.push_desktop_surface();
@@ -832,6 +1158,24 @@ impl DesktopHostState {
                     if let Some(conn) = self.shell.as_mut() {
                         conn.notes_visible = !conn.notes_visible;
                     }
+                    self.push_notes_surface();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                }
+                DesktopBusCmd::SummonLauncher => {
+                    self.launch_named(&["launcher", "028-launcher"], "launcher");
+                }
+                DesktopBusCmd::LayoutToggle(kind) => {
+                    if self.layout != kind {
+                        self.layout = kind;
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                    }
+                }
+                DesktopBusCmd::OpenSettings => {
+                    self.launch_named(&["os-config", "auto-os-config-front"], "settings");
                 }
                 DesktopBusCmd::Shutdown => {
                     should_shutdown = true;
@@ -915,18 +1259,20 @@ impl DesktopHostState {
             })
             .collect();
         let fp = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             wins.len(),
             running_csv,
             focused_app,
-            dock_pinned_csv
+            dock_pinned_csv,
+            self.layout,
+            conn_dashboard_visible(self),
+            conn_notes_visible(self)
         );
 
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let min_bucket = secs / 60;
+        // The bar clock shows local time; it is re-pushed when the minute changes.
+        let now = chrono::Local::now();
+        let (time, date) = (now.format("%H:%M").to_string(), now.format("%m/%d").to_string());
+        let min_bucket = (now.timestamp().max(0) / 60) as u64;
 
         let Some(conn) = self.shell.as_mut() else {
             return;
@@ -947,7 +1293,7 @@ impl DesktopHostState {
                 }],
                 mru: Vec::new(),
                 notes: Vec::new(),
-                meta: "free\t".to_string(),
+                meta: "free	".to_string(),
                 running_csv,
                 focused_app,
                 notes_unread: 0,
@@ -958,7 +1304,11 @@ impl DesktopHostState {
                 settings_open: false,
                 showdesk: false,
                 dashboard_visible: conn.dashboard_visible,
-                layout: "free".to_string(),
+                layout: if self.layout.is_empty() {
+                    "free".to_string()
+                } else {
+                    self.layout.clone()
+                },
                 fp,
             };
             let mut buf = Vec::new();
@@ -968,9 +1318,7 @@ impl DesktopHostState {
         }
         if conn.last_clock_min != Some(min_bucket) {
             conn.last_clock_min = Some(min_bucket);
-            let hh = (min_bucket / 60) % 24;
-            let mm = min_bucket % 60;
-            conn.push_clock(&format!("{hh:02}:{mm:02}"), "Desktop");
+            conn.push_clock(&time, &date);
         }
         if repush_desktop {
             self.push_desktop_surface();
@@ -1244,6 +1592,97 @@ fn parse_positions_csv(raw: &str) -> Vec<(String, (usize, usize))> {
     out
 }
 
+fn conn_dashboard_visible(state: &DesktopHostState) -> bool {
+    state.shell.as_ref().map_or(false, |c| c.dashboard_visible)
+}
+
+fn conn_notes_visible(state: &DesktopHostState) -> bool {
+    state.shell.as_ref().map_or(false, |c| c.notes_visible)
+}
+
+/// A shell face's draw list without its background fill (the wallpaper or the
+/// layers beneath show through).
+fn shell_layer(list: &DrawList, drop_clear: bool) -> DrawList {
+    let mut list = list.clone();
+    if drop_clear {
+        list.clear = None;
+    }
+    list
+}
+
+/// Wallpaper shown under the desktop icons: the configured path when it is an
+/// image file, else the per-theme default of the stella-os wallpaper directory
+/// (dark `purple.png`, light `songyu.png`), else the AutoOS basalt-tide
+/// asset. A configured colour (`#hex`) or nothing at all means no image.
+fn resolve_wallpaper(cfg: &DesktopConfig, manifest_root: &Path) -> Option<String> {
+    let configured = cfg.wallpaper_path.trim();
+    if !configured.is_empty()
+        && !configured.starts_with('#')
+        && !configured.starts_with("builtin:")
+        && Path::new(configured).is_file()
+    {
+        return Some(configured.to_string());
+    }
+    let dir = if cfg.wallpapers_dir.trim().is_empty() {
+        Path::new(r"D:\Down\stella-os\wallpapers")
+    } else {
+        Path::new(cfg.wallpapers_dir.trim())
+    };
+    let theme_default = dir.join(if cfg.dark_theme {
+        "purple.png"
+    } else {
+        "songyu.png"
+    });
+    std::iter::once(theme_default)
+        .chain(std::iter::once(
+            manifest_root
+                .join("assets")
+                .join("aunix")
+                .join("basalt-tide-wallpaper-v1.png"),
+        ))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+    /// Whether the app behind a registry entry declares a mini (widget) view.
+/// The entry is the app source (`<app>/src/front/app.at`) or, for a package
+/// manifest, the source beside it (`src/front/app.at`, else any `.at` under
+/// `src/` up to three levels deep).
+fn app_declares_mini(entry: &Path) -> bool {
+    let has_mini = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map(|src| src.contains("view mini"))
+            .unwrap_or(false)
+    };
+    if has_mini(entry) {
+        return true;
+    }
+    let Some(src_root) = entry.parent().map(|p| p.join("src")) else {
+        return false;
+    };
+    let front = src_root.join("front").join("app.at");
+    if front.is_file() {
+        return has_mini(&front);
+    }
+    fn scan(dir: &Path, depth: u32, has_mini: &dyn Fn(&Path) -> bool) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth > 0 && scan(&path, depth - 1, has_mini) {
+                    return true;
+                }
+            } else if path.extension().is_some_and(|e| e == "at") && has_mini(&path) {
+                return true;
+            }
+        }
+        false
+    }
+    scan(&src_root, 3, &has_mini)
+}
+
 /// Positions for a wallpaper layout key, falling back to the default sheet.
 fn load_desktop_positions_for(key: Option<&str>) -> Vec<(String, (usize, usize))> {
     let read = |k: &str| auto_host_runtime::host_runtime::storage::storage_host_read(k);
@@ -1510,41 +1949,54 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
 
     let mut layers: Vec<Element<'a, DesktopHostMsg>> = vec![backdrop];
 
+    if let Some(path) = state.wallpaper.as_deref() {
+        layers.push(
+            iced::widget::image(iced::widget::image::Handle::from_path(path))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(iced::ContentFit::Cover)
+                .into(),
+        );
+    }
+    let over_image = state.wallpaper.is_some();
     if let Some(conn) = &state.shell {
         if let Some(bg_list) = conn.face_drawlist(BG_WID) {
-            layers.push(drawlist_element(bg_list));
+            layers.push(drawlist_element(&shell_layer(bg_list, over_image)));
         }
     }
     state.window_layers(&mut layers);
     if let Some(conn) = &state.shell {
         if let Some(chrome_list) = conn.face_drawlist(CHROME_WID) {
-            let chrome = container(
-                container(drawlist_element(chrome_list))
-                    .width(Length::Fill)
-                    .height(Length::Fixed(SHELL_BAND_H)),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(iced::alignment::Vertical::Bottom);
-            layers.push(chrome.into());
+            // Full viewport, above the windows: the bar and the popovers it
+            // opens upwards. No clear — it would cover everything beneath.
+            layers.push(drawlist_element(&shell_layer(chrome_list, true)));
         }
         if conn.dashboard_visible {
             if let Some(dash_list) = conn.face_drawlist(DASHBOARD_WID) {
-                let dash = container(
-                    container(drawlist_element(dash_list))
-                        .width(Length::Fixed(720.0))
-                        .height(Length::Fixed(204.0)),
-                )
+                let r = dashboard_rect();
+                let cards = state.dashboard_cards();
+                let panel: Element<'a, DesktopHostMsg> = Stack::with_children(vec![
+                    drawlist_element(&shell_layer(dash_list, true)),
+                    cards,
+                ])
                 .width(Length::Fill)
                 .height(Length::Fill)
+                .into();
+                let dash = container(
+                    container(panel)
+                        .width(Length::Fixed(r.w))
+                        .height(Length::Fixed(r.h)),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(r.y + r.h))
                 .align_x(Alignment::Center)
-                .align_y(iced::alignment::Vertical::Top);
+                .align_y(iced::alignment::Vertical::Bottom);
                 layers.push(dash.into());
             }
         }
         if conn.notes_visible {
             if let Some(notes_list) = conn.face_drawlist(NOTES_WID) {
-                layers.push(drawlist_element(notes_list));
+                layers.push(drawlist_element(&shell_layer(notes_list, true)));
             }
         }
     }
@@ -1615,6 +2067,42 @@ mod tests {
             photo_root: None,
             back_entry: None,
         }
+    }
+
+    /// Dashboard cards tile the panel row with equal width and stay inside
+    /// the panel; while the dashboard is hidden nothing is under the pointer.
+    #[test]
+    fn dashboard_cards_tile_the_panel_and_hit_only_when_visible() {
+        let mut state = DesktopHostState::boot(DesktopOptions::default());
+        state.widgets = ["a", "b", "c"]
+            .iter()
+            .map(|id| DashboardFace {
+                id: id.to_string(),
+                title: id.to_string(),
+                icon: String::new(),
+                status: String::new(),
+                span: "2".to_string(),
+                tab: "main".to_string(),
+            })
+            .collect();
+        let rects = state.dashboard_card_rects();
+        assert_eq!(rects.len(), 3);
+        let panel = dashboard_rect();
+        let left = ((state.viewport.width - panel.w) * 0.5).max(0.0) + 12.0;
+        let r0 = rects[0].1;
+        assert!((r0.x - left).abs() < 0.5 && (r0.w - 168.0).abs() < 0.5, "{r0:?}");
+        assert!((rects[1].1.x - (r0.x + r0.w + 8.0)).abs() < 0.5, "{:?}", rects[1].1);
+        assert!(
+            rects
+                .iter()
+                .all(|(_, r)| r.y >= panel.y && r.y + r.h <= panel.y + panel.h)
+        );
+        let (cx, cy) = (rects[1].1.x + 10.0, rects[1].1.y + 10.0);
+        assert_eq!(
+            state.dashboard_card_at(cx, cy),
+            None,
+            "dashboard hidden (no shell attached): no card under the pointer"
+        );
     }
 
     /// Position csv: blank segments and malformed entries are skipped, and a
@@ -1767,6 +2255,22 @@ mod tests {
         );
         assert_eq!(parse_desktop_bus_cmd("shutdown"), DesktopBusCmd::Shutdown);
         assert_eq!(parse_desktop_bus_cmd("unknown"), DesktopBusCmd::Other);
+        assert_eq!(
+            parse_desktop_bus_cmd("summon\tlauncher"),
+            DesktopBusCmd::SummonLauncher
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("layout_toggle\tgrid"),
+            DesktopBusCmd::LayoutToggle("grid".to_string())
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("open_settings"),
+            DesktopBusCmd::OpenSettings
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("dashboard_close"),
+            DesktopBusCmd::DashboardClose
+        );
     }
 
     #[test]
