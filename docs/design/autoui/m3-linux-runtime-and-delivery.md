@@ -117,7 +117,7 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 | IME、剪贴板、拖放、字体/DPI、对话框、系统托盘及通知 | 按功能端提供真实输入和平台事件，分别记录不适用项 | 按实现职责实测，普通兼容性分别交 W3a/b。Win32 接口由 Windows 主办，Wayland 协议与 NixOS 集成由 Aunix 承接 |
 | 包、安装与恢复 | Spark 验 ARM64 开发包及交叉制备 | 按 X 和 OS 原清单在 x86-64 验装载与恢复。Windows 安装另验 |
 
-从 M3 到 M13，普通案完成 Spark 本机验证、反控和可重建交接即可独立复审归档，无需逐案交叉构建、来宾 SSH 或 Windows 同步。M3.5 的 [W3a](../../plans/278-m35-windows-ui-desktop-acceptance.md) 与 [W3b](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 本机与 Aunix x64。M4 起分别并入 Mx-W 和 Mx-A。已知回归和平台专属实现由原责任方解决。
+从 M3 到 M13，普通案完成 Spark 本机验证、反控和可重建交接即可独立复审归档，无需逐案交叉构建、来宾 SSH 或 Windows 同步。M3.5 的 [W3a](../../plans/archive/278-m35-windows-ui-desktop-acceptance.md) 与 [W3b](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 本机与 Aunix x64。M4 起分别并入 Mx-W 和 Mx-A。已知回归和平台专属实现由原责任方解决。
 
 <a id="local-wayland"></a>
 
