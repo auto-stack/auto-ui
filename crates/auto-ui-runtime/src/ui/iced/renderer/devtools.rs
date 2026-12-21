@@ -816,6 +816,8 @@ where
             size: seed,
             level: startup_window_level(),
             position: startup_window_position().unwrap_or_default(),
+            decorations: startup_window_decorations(),
+            transparent: startup_window_transparent(),
             #[cfg(windows)]
             visible: !C::native_accessibility_enabled(),
             ..Default::default()
@@ -827,6 +829,14 @@ where
         .default_font(INTER_FONT)
         .title(title_fn::<C>(t))
         .theme(move |_: &TickWrap<C>| theme.clone())
+        .style(|_, theme| iced::theme::Style {
+            background_color: if startup_window_transparent() {
+                iced::Color::TRANSPARENT
+            } else {
+                theme.palette().background
+            },
+            text_color: theme.palette().text,
+        })
         .run()
         .map_err(|e| e.into());
     }
@@ -880,6 +890,8 @@ where
         size: seed,
         level: startup_window_level(),
         position: startup_window_position().unwrap_or_default(),
+        decorations: startup_window_decorations(),
+        transparent: startup_window_transparent(),
         #[cfg(windows)]
         visible: !C::native_accessibility_enabled(),
         ..Default::default()
@@ -892,6 +904,14 @@ where
     // 拼出的默认标题。
     .title(title_fn::<C>(window_title("Auto UI".to_owned())))
     .theme(move |_: &TickWrap<C>| theme.clone())
+    .style(|_, theme| iced::theme::Style {
+        background_color: if startup_window_transparent() {
+            iced::Color::TRANSPARENT
+        } else {
+            theme.palette().background
+        },
+        text_color: theme.palette().text,
+    })
     .run()
     .map_err(|e| e.into())
 }
@@ -2678,11 +2698,21 @@ where
         size: initial_fit_size.unwrap_or_else(startup_window_size),
         level: startup_window_level(),
         position: startup_window_position().unwrap_or_default(),
+        decorations: startup_window_decorations(),
+        transparent: startup_window_transparent(),
         ..Default::default()
     })
     // Plan 411: pac window/title envs(AUTO_VM_WINDOW/AUTO_VM_TITLE)对
     // rust 轨同语义生效(VM 轨同款读取面);DevTools 面板不受影响。
     .title(|_: &DevToolsWrapper<C>| window_title(String::from("Auto Lang - Iced")))
+    .style(|_, theme| iced::theme::Style {
+        background_color: if startup_window_transparent() {
+            iced::Color::TRANSPARENT
+        } else {
+            theme.palette().background
+        },
+        text_color: theme.palette().text,
+    })
     .font(INTER_FONT_REGULAR)
     .font(INTER_FONT_MEDIUM)
     .font(INTER_FONT_SEMIBOLD)

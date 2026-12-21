@@ -5585,7 +5585,11 @@ fn collect_local_elems(
         } else {
             base_expr
         };
-        let mut builder = format!("View::col().style({}.as_str())", class_expr);
+        let mut builder = if tag == "sidebar_menu_button" {
+            format!("View::row().style({}.as_str())", class_expr)
+        } else {
+            format!("View::col().style({}.as_str())", class_expr)
+        };
         for c in children {
             let child_code = self.generate_view_tree(c);
             builder = format!("{}.child({})", builder, child_code);
@@ -23607,6 +23611,32 @@ widget Demo {
             "multi-node conditional inside button must use horizontal row:\n{code}"
         );
         assert!(code.contains("eye-off"), "else branch icon missing:\n{code}");
+    }
+
+    #[test]
+    fn sidebar_menu_button_uses_row_layout() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Go }
+    view {
+        sidebar_menu {
+            sidebar_menu_item {
+                sidebar_menu_button (active: true) {
+                    onclick: .Go
+                    icon (name: "home", size: 15) {}
+                    text "主目录" { style: "text-sm" }
+                }
+            }
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains("View::row().style(") && code.contains("lucide:home"),
+            "sidebar_menu_button must emit View::row() for horizontal icon+label:\n{code}"
+        );
     }
 
     #[test]

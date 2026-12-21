@@ -11,6 +11,20 @@ use super::{expression, literal, CountingTexts, Renderer, WidgetView};
 use crate::ui::style::{SizeValue, StyleClass};
 use crate::ui::{Style, View};
 
+pub(super) fn resolve_icon_src(raw_name: &str) -> String {
+    let trimmed = raw_name.trim();
+    if trimmed.starts_with("iconfile:")
+        || trimmed.starts_with("hicon:")
+        || trimmed.starts_with("lucide:")
+    {
+        trimmed.to_string()
+    } else if trimmed.is_empty() {
+        "lucide:circle".to_string()
+    } else {
+        format!("lucide:{trimmed}")
+    }
+}
+
 pub(in crate::ui) fn public_assets(source: &Path) -> Option<PathBuf> {
     let front = source
         .ancestors()
@@ -147,10 +161,14 @@ impl Renderer<'_> {
                 .classes
                 .push(StyleClass::Height(SizeValue::Pixels(size)));
         }
-        let name = literal(element, "name").unwrap_or("circle");
-        let name = name.strip_prefix("lucide:").unwrap_or(name);
+        let dynamic_name = expression(element, "name").and_then(|expr| self.display(expr));
+        let raw_name = dynamic_name
+            .as_deref()
+            .or_else(|| literal(element, "name"))
+            .unwrap_or("circle");
+        let src = resolve_icon_src(raw_name);
         View::Image {
-            src: format!("lucide:{name}"),
+            src,
             style: Some(style),
         }
     }
@@ -290,5 +308,14 @@ mod tests {
             [View::Image { src: invalid, .. }, View::Image { src: valid, .. }]
                 if invalid == &format!("lucide:{}", private.display()) && valid == "lucide:circle"
         ));
+    }
+
+    #[test]
+    fn resolve_icon_src_preserves_iconfile_hicon_lucide_prefixes() {
+        assert_eq!(resolve_icon_src("iconfile:file-manager"), "iconfile:file-manager");
+        assert_eq!(resolve_icon_src("hicon:slot0"), "hicon:slot0");
+        assert_eq!(resolve_icon_src("lucide:folder"), "lucide:folder");
+        assert_eq!(resolve_icon_src("folder"), "lucide:folder");
+        assert_eq!(resolve_icon_src("  "), "lucide:circle");
     }
 }

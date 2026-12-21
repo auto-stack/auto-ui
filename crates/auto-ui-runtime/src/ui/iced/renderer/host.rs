@@ -78,10 +78,34 @@ pub fn startup_window_fit() -> bool {
 /// surface,遮挡不影响帧管线,仅最小化受制)。默认 Normal(独立运行形态
 /// 不变)。
 pub fn startup_window_level() -> iced::window::Level {
+    if std::env::var("AUTO_OS_SURFACE").as_deref() == Ok("028-launcher") {
+        return iced::window::Level::AlwaysOnTop;
+    }
     match std::env::var("AUTO_VM_WINDOW_LEVEL").as_deref() {
         Ok("bottom") | Ok("Bottom") | Ok("BOTTOM") => iced::window::Level::AlwaysOnBottom,
+        Ok("top") | Ok("Top") | Ok("TOP") => iced::window::Level::AlwaysOnTop,
         _ => iced::window::Level::Normal,
     }
+}
+
+pub fn startup_window_decorations() -> bool {
+    if std::env::var("AUTO_OS_SURFACE").as_deref() == Ok("028-launcher") {
+        return false;
+    }
+    !matches!(
+        std::env::var("AUTO_VM_DECORATIONS").as_deref(),
+        Ok("0") | Ok("false") | Ok("FALSE") | Ok("False")
+    )
+}
+
+pub fn startup_window_transparent() -> bool {
+    if std::env::var("AUTO_OS_SURFACE").as_deref() == Ok("028-launcher") {
+        return true;
+    }
+    matches!(
+        std::env::var("AUTO_VM_TRANSPARENT").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE") | Ok("True")
+    )
 }
 
 /// PLAN-102（auto-musk canvas 内嵌）：boot 期窗口隐藏位。`AUTO_VM_HIDDEN=1`
@@ -303,5 +327,48 @@ pub fn run_desktop_with_options(opts: DesktopOptions) -> AppResult<String> {
 pub fn run_desktop_fullscreen(mut opts: DesktopOptions) -> AppResult<String> {
     opts.fullscreen = true;
     run_desktop_with_options(opts)
+}
+
+#[cfg(test)]
+mod startup_window_tests {
+    use super::*;
+
+    #[test]
+    fn startup_window_launcher_surface_is_frameless_transparent_topmost() {
+        let prev_surface = std::env::var_os("AUTO_OS_SURFACE");
+        let prev_level = std::env::var_os("AUTO_VM_WINDOW_LEVEL");
+        let prev_dec = std::env::var_os("AUTO_VM_DECORATIONS");
+        let prev_trans = std::env::var_os("AUTO_VM_TRANSPARENT");
+
+        std::env::set_var("AUTO_OS_SURFACE", "028-launcher");
+        std::env::remove_var("AUTO_VM_WINDOW_LEVEL");
+        std::env::remove_var("AUTO_VM_DECORATIONS");
+        std::env::remove_var("AUTO_VM_TRANSPARENT");
+        assert_eq!(startup_window_level(), iced::window::Level::AlwaysOnTop);
+        assert!(!startup_window_decorations());
+        assert!(startup_window_transparent());
+
+        std::env::remove_var("AUTO_OS_SURFACE");
+        assert_eq!(startup_window_level(), iced::window::Level::Normal);
+        assert!(startup_window_decorations());
+        assert!(!startup_window_transparent());
+
+        match prev_surface {
+            Some(v) => std::env::set_var("AUTO_OS_SURFACE", v),
+            None => std::env::remove_var("AUTO_OS_SURFACE"),
+        }
+        match prev_level {
+            Some(v) => std::env::set_var("AUTO_VM_WINDOW_LEVEL", v),
+            None => std::env::remove_var("AUTO_VM_WINDOW_LEVEL"),
+        }
+        match prev_dec {
+            Some(v) => std::env::set_var("AUTO_VM_DECORATIONS", v),
+            None => std::env::remove_var("AUTO_VM_DECORATIONS"),
+        }
+        match prev_trans {
+            Some(v) => std::env::set_var("AUTO_VM_TRANSPARENT", v),
+            None => std::env::remove_var("AUTO_VM_TRANSPARENT"),
+        }
+    }
 }
 
