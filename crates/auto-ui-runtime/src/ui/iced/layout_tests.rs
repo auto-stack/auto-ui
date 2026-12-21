@@ -2566,18 +2566,62 @@ on_scroll: None,
         "h-full 形态 pill 必须可见（实测 {w}x{h}）"
     );
 
-    // 缺陷形态（无高度类）钉住渲染器缺口：aside 无高度来源时，style_widgets
-    // 的 min-height 回退把 `min-h-0` 映射为 `Length::Fixed(0.0)`，iced 0.14
-    // flex 对 Fixed(0) 子件**不产出布局节点**——整棵 aside 子树从布局树消失
-    // （find/operate 均不可见；Fixed(0.001) 起节点才在）。原「0×0 但可 find」
-    // 哨兵与「Row 交叉轴无 stretch」前提均已不成立（去 min-h-0 时 pills 有
-    // 正尺寸）；渲染器若补 CSS 语义（min-height 0 不折 Fixed(0)），本断言
-    // 应翻转为正尺寸可见——KNOWN-DEBT P625-T04。
+    // min-h-0 不再被映射为 Length::Fixed(0.0)（CSS 语义：min-height: 0 仅
+    // 取消下限，不把容器压成 0 高）。无显式高度类的 aside 仍应正尺寸可见。
     let mut ui = simulator(root_with(aside_with("")).into_iced());
+    let (x, y, w, h) = bounds_of(&mut ui, "全部");
+    eprintln!("[p625][no-height] pill 全部 bounds=({x},{y},{w},{h})");
     assert!(
-        ui.find("全部").is_err(),
-        "无高度类形态：min-h-0→Fixed(0) 子树被布局树丢弃（渲染器缺口哨兵）"
+        w > 0.0 && h > 0.0,
+        "无高度类形态：min-h-0 不得将侧栏压塌至 0（实测 {w}x{h}）"
     );
+}
+
+#[test]
+fn min_h_0_shrink_0_sidebar_provider_keeps_height() {
+    let view = View::<()>::Row {
+        children: vec![
+            View::Column {
+                children: vec![View::Column {
+                    children: vec![View::Text {
+                        content: "快速访问".to_string(),
+                        style: Style::parse("text-xs").ok(),
+                        selectable: false,
+                    }],
+                    spacing: 0,
+                    padding: 0,
+                    style: Style::parse("w-56 h-full flex flex-col overflow-hidden").ok(),
+                    onclick: None,
+                    on_right_click: None,
+                }],
+                spacing: 0,
+                padding: 0,
+                style: Style::parse("min-h-0 w-auto shrink-0").ok(),
+                onclick: None,
+                on_right_click: None,
+            },
+            View::Column {
+                children: vec![View::Text {
+                    content: "内容区".to_string(),
+                    style: Style::parse("text-xs").ok(),
+                    selectable: false,
+                }],
+                spacing: 0,
+                padding: 0,
+                style: Style::parse("flex-1 min-h-0").ok(),
+                onclick: None,
+                on_right_click: None,
+            },
+        ],
+        spacing: 0,
+        padding: 0,
+        style: Style::parse("w-full h-full flex").ok(),
+        onclick: None,
+        on_right_click: None,
+    };
+    let mut ui = simulator(view.into_iced());
+    let (_x, _y, w, h) = bounds_of(&mut ui, "快速访问");
+    assert!(w > 0.0 && h > 0.0, "sidebar_provider min-h-0 塌陷: {w}x{h}");
 }
 
 /// PLAN-021 T-05 回归钉(线 B 根修):iced 0.14 mouse_area layout 直通子件,

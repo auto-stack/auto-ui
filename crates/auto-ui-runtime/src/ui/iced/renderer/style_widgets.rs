@@ -903,7 +903,7 @@ fn apply_column_style<M: Clone + Debug + 'static>(
         if !needs_v_align {
             if let Some(ref h) = is.height {
                 col = col.height(iced_length(h));
-            } else if let Some(mh) = is.min_height {
+            } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
                 // min-h-screen (marker 9999.0) → Fill; other px values → Fixed
                 if mh >= 9999.0 {
                     col = col.height(iced::Length::Fill);
@@ -1060,7 +1060,7 @@ fn apply_column_style<M: Clone + Debug + 'static>(
                             cont = cont.height(iced::Length::Fill);
                         } else if let Some(ref h) = is.height {
                             cont = cont.height(iced_length(h));
-                        } else if let Some(mh) = is.min_height {
+                        } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
                             cont = cont.height(iced::Length::Fixed(mh));
                         }
                         if let Some(mw) = is.max_width {
@@ -1119,7 +1119,7 @@ fn apply_column_style<M: Clone + Debug + 'static>(
                 cont = cont.height(iced::Length::Fill);
             } else if let Some(ref h) = is.height {
                 cont = cont.height(iced_length(h));
-            } else if let Some(mh) = is.min_height {
+            } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
                 cont = cont.height(iced::Length::Fixed(mh));
             }
         }
@@ -1273,7 +1273,7 @@ fn apply_row_style<M: Clone + Debug + 'static>(
         }
         if let Some(ref h) = is.height {
             r = r.height(iced_length(h));
-        } else if let Some(mh) = is.min_height {
+        } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
             if mh >= 9999.0 {
                 r = r.height(iced::Length::Fill);
             } else {
@@ -1319,7 +1319,7 @@ fn apply_row_style<M: Clone + Debug + 'static>(
                 cont = cont.height(iced::Length::Fill);
             } else if let Some(ref h) = is.height {
                 cont = cont.height(iced_length(h));
-            } else if let Some(mh) = is.min_height {
+            } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
                 cont = cont.height(iced::Length::Fixed(mh));
             }
         }
@@ -1353,7 +1353,7 @@ fn apply_row_style<M: Clone + Debug + 'static>(
                 cont = cont.height(iced::Length::Fill);
             } else if let Some(ref h) = is.height {
                 cont = cont.height(iced_length(h));
-            } else if let Some(mh) = is.min_height {
+            } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
                 cont = cont.height(iced::Length::Fixed(mh));
             }
         }
@@ -1512,7 +1512,7 @@ fn apply_container_style<M: Clone + Debug + 'static>(
                 if w > 0 {
                     cont = cont.width(iced::Length::Fixed(w as f32));
                 }
-            } else if let Some(mw) = is.min_width {
+            } else if let Some(mw) = is.min_width.filter(|&v| v > 0.0) {
                 // PLAN-051 P2-④: min-w 消费（语义近似=Fixed 下限——内容更宽
                 // 时 iced 不再撑大,自滚/截断场景正确;登记）。沿 Column 臂
                 // 1524 同款：min-h-screen 哨兵(9999.0) → Fill。
@@ -1531,7 +1531,7 @@ fn apply_container_style<M: Clone + Debug + 'static>(
                         if h > 0 {
                             cont = cont.height(iced::Length::Fixed(h as f32));
                         }
-                    } else if let Some(mh) = is.min_height {
+                    } else if let Some(mh) = is.min_height.filter(|&v| v > 0.0) {
                         // PLAN-051 P2-④: min-h 消费——musk input-compose 的
                         // min-h-20 此前被丢 → 输入框容器高度塌 0。
                         cont = cont.height(if mh >= 9999.0 {

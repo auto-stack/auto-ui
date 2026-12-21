@@ -5391,6 +5391,85 @@ fn collect_local_elems(
         format!("format!(\"{}\", {})", fmt, parts.join(", "))
     }
 
+    /// Returns true if a button's children contain non-text visual content
+    /// (icons, components, etc.) that must be emitted via `.child(...)` so
+    /// `ViewBuilder` populates `View::Button.content` instead of folding to text.
+    fn button_has_rich_children(children: &[AuraNode]) -> bool {
+        children.iter().any(|child| match child {
+            AuraNode::Element { tag, children, .. } => {
+                if tag == "text" || tag == "col" || tag == "row" || tag == "column" {
+                    Self::button_has_rich_children(children)
+                } else {
+                    true
+                }
+            }
+            AuraNode::Conditional {
+                then_body,
+                else_body,
+                ..
+            } => {
+                Self::button_has_rich_children(then_body)
+                    || else_body
+                        .as_deref()
+                        .is_some_and(Self::button_has_rich_children)
+            }
+            AuraNode::ForLoop { body, .. } | AuraNode::MemoBlock { body, .. } => {
+                Self::button_has_rich_children(body)
+            }
+            AuraNode::Component { .. } => true,
+            _ => false,
+        })
+    }
+
+    /// Generate a button content child, keeping multi-node conditional branches
+    /// horizontal (`View::row().style("items-center gap-1")`) instead of `col()`.
+    fn generate_button_child(&mut self, node: &AuraNode) -> String {
+        if let AuraNode::Conditional {
+            condition,
+            then_body,
+            else_body,
+            ..
+        } = node
+        {
+            let rust_condition = self.convert_condition(condition);
+            let wrap_branch = |code: Vec<String>| -> String {
+                if code.len() == 1 {
+                    code[0].clone()
+                } else {
+                    let mut b = "View::row().style(\"items-center gap-1\")".to_string();
+                    for v in &code {
+                        b = format!("{}.child({})", b, v);
+                    }
+                    format!("{}.build()", b)
+                }
+            };
+            let then_code: Vec<String> = then_body
+                .iter()
+                .map(|c| self.generate_button_child(c))
+                .collect();
+            if let Some(else_nodes) = else_body {
+                let else_code: Vec<String> = else_nodes
+                    .iter()
+                    .map(|c| self.generate_button_child(c))
+                    .collect();
+                format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    rust_condition,
+                    wrap_branch(then_code),
+                    wrap_branch(else_code)
+                )
+            } else {
+                format!(
+                    "if {} {{ {} }} else {{ View::Empty }}",
+                    rust_condition,
+                    wrap_branch(then_code)
+                )
+            }
+        } else {
+            self.generate_view_tree(node)
+        }
+    }
+
     /// Recursive helper for `collect_button_label`: push a Rust String
     /// expression for each text-bearing node into `parts`.
     fn collect_text_parts(&self, node: &AuraNode, parts: &mut Vec<String>) {
@@ -9224,11 +9303,10 @@ fn collect_local_elems(
                     );
                     Self::wrap_col_focus_keys(built, &col_key_bindings)
                 } else if tag == "button" {
-                    // Button with children. The View::Button model only has a
-                    // `label` (no children field), so `.child()` calls are
-                    // silently dropped at build time and the button renders
-                    // empty. Fold the button's text children into a single
-                    // composite label so the content is visible.
+                    // Button with children. Keep `collect_button_label` as the
+                    // accessibility/snapshot label, and emit `.child(...)` when
+                    // the children carry rich nodes (icon, component, etc.) so
+                    // `ViewBuilder::build` populates `View::Button.content`.
                     let label_expr = self.collect_button_label(children);
                     let mut builder = format!("View::button({})", label_expr);
                     for (key, value) in props_sorted.clone() {
@@ -9236,6 +9314,12 @@ fn collect_local_elems(
                             continue;
                         }
                         builder = self.add_prop_to_builder(&builder, tag, key, value);
+                    }
+                    if Self::button_has_rich_children(children) {
+                        for child in children {
+                            let child_code = self.generate_button_child(child);
+                            builder = format!("{}.child({})", builder, child_code);
+                        }
                     }
                     for (event, handler) in events_sorted.clone() {
                         builder = self.add_event_to_builder(&builder, tag, event, handler);
@@ -15073,11 +15157,18 @@ fn collect_local_elems(
                         self.ast_expr_to_rust(obj)
                     ))
                 }
-                "substr" | "sub" => {
+                "substr" => {
                     let (a, b) = self.two_i32_args(call)?;
                     Some(format!(
                         "({}).chars().skip(({}).max(0) as usize).take(({}).max(0) as usize).collect::<String>()",
                         self.ast_expr_to_rust(obj), a, b
+                    ))
+                }
+                "sub" => {
+                    let (a, b) = self.two_i32_args(call)?;
+                    Some(format!(
+                        "{{ let __s = ({}).max(0) as usize; let __e = ({}).max(0) as usize; ({}).chars().skip(__s).take(__e.saturating_sub(__s)).collect::<String>() }}",
+                        a, b, self.ast_expr_to_rust(obj)
                     ))
                 }
                 _ => None,
@@ -15138,9 +15229,9 @@ fn collect_local_elems(
                 }
                 _ => None,
             },
-            // PLAN-052：`sub` = substr 别名（database db_store
-            // `id.sub(2, id.len())` 族——VM 串窗语义同源）。
-            "substr" | "sub" => match kind {
+            // `substr(from, len)` takes start+length; `sub(start, end)` follows
+            // Auto VM / a2r_std half-open `[start..end)` semantics.
+            "substr" => match kind {
                 "string" => {
                     let (a, b) = self.two_i32_args(call)?;
                     let raw_obj = self.ast_expr_to_rust(obj);
@@ -15154,6 +15245,31 @@ fn collect_local_elems(
                     Some(format!(
                         "({}).chars().skip(({}).max(0) as usize).take(({}).max(0) as usize).collect::<String>()",
                         str_obj, a, b
+                    ))
+                }
+                "value" => {
+                    let (a, b) = self.two_i32_args(call)?;
+                    Some(format!(
+                        "__at_slice_v(&({}), {}, {})",
+                        self.ast_expr_to_rust(obj), a, b
+                    ))
+                }
+                _ => None,
+            },
+            "sub" => match kind {
+                "string" => {
+                    let (a, b) = self.two_i32_args(call)?;
+                    let raw_obj = self.ast_expr_to_rust(obj);
+                    let is_val_obj = matches!(obj, auto_ui_dialect::ir::Expr::Ident(n)
+                        if self.value_locals.contains(n.as_str()));
+                    let str_obj = if is_val_obj && !raw_obj.contains("__at_str(") {
+                        format!("__at_str(&({raw_obj}))")
+                    } else {
+                        raw_obj
+                    };
+                    Some(format!(
+                        "{{ let __s = ({}).max(0) as usize; let __e = ({}).max(0) as usize; ({}).chars().skip(__s).take(__e.saturating_sub(__s)).collect::<String>() }}",
+                        a, b, str_obj
                     ))
                 }
                 "value" => {
@@ -23435,6 +23551,93 @@ widget Demo {
         assert!(
             !code.contains("not in the recognized vocabulary"),
             "ondblclick 不得落拒绝门:\n{code}"
+        );
+    }
+
+    #[test]
+    fn button_icon_child_emits_content() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Back }
+    view {
+        col {
+            button (variant: "ghost") {
+                onclick: .Back
+                style: "h-8 w-8"
+                icon (name: "arrow-left", size: 16) {}
+            }
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains(".child(View::image_styled(\"lucide:arrow-left\""),
+            "icon-only button must emit .child(View::image_styled(\"lucide:arrow-left\", ...)):\n{code}"
+        );
+    }
+
+    #[test]
+    fn button_conditional_icon_text_keeps_row() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Toggle }
+    model { var active bool = false }
+    view {
+        col {
+            button (title: "切换") {
+                onclick: .Toggle
+                if .active {
+                    icon (name: "eye", size: 12) {}
+                    text "开" { style: "text-xs" }
+                } else {
+                    icon (name: "eye-off", size: 12) {}
+                    text "关" { style: "text-xs" }
+                }
+            }
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains(".child(if self.active { View::row().style(\"items-center gap-1\")"),
+            "multi-node conditional inside button must use horizontal row:\n{code}"
+        );
+        assert!(code.contains("eye-off"), "else branch icon missing:\n{code}");
+    }
+
+    #[test]
+    fn str_sub_uses_half_open_range_while_substr_uses_len() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Run }
+    model {
+        var s str = "hello"
+        var a str = ""
+        var b str = ""
+    }
+    view { button "run" { onclick: .Run } }
+    on {
+        .Run -> {
+            let p str = .s
+            .a = p.sub(1, 2)
+            .b = p.substr(1, 2)
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains("saturating_sub(__s)"),
+            "str.sub(start, end) must use half-open slice:\n{code}"
+        );
+        assert!(
+            code.contains(".chars().skip(((1) as i32).max(0) as usize).take(((2) as i32).max(0) as usize)"),
+            "str.substr(from, len) must preserve length semantics:\n{code}"
         );
     }
 

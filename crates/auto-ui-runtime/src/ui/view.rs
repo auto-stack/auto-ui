@@ -2112,6 +2112,20 @@ impl<M: Clone + Debug> ViewBuilder<M> {
                         label.push_str(&title);
                     }
                 }
+                let content = if self.children.is_empty() {
+                    None
+                } else if self.children.len() == 1 {
+                    Some(Box::new(self.children.into_iter().next().unwrap()))
+                } else {
+                    Some(Box::new(View::Row {
+                        children: self.children,
+                        spacing: 4,
+                        padding: 0,
+                        style: Style::parse("items-center justify-center").ok(),
+                        onclick: None,
+                        on_right_click: None,
+                    }))
+                };
                 View::Button {
                     disabled: self.button_disabled,
                     keyboard: None,
@@ -2121,7 +2135,7 @@ impl<M: Clone + Debug> ViewBuilder<M> {
                         .unwrap_or_else(|| panic!("button requires onclick")),
                     on_right_click: self.button_on_right_click,
                     style: self.style,
-                    content: None,
+                    content,
                 }
             }
             ViewBuilderKind::Grid => View::Grid {
