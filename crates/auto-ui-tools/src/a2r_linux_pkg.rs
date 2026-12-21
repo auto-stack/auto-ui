@@ -2260,7 +2260,9 @@ pub fn emit_rust_ui_linux_crate_for_target(
         .map_err(|e| format!("write Cargo.toml: {e}"))?;
 
     // Sidecar injection adds module declarations and Cargo dependencies.
-    let sidecar = source.sidecar_spec(project_dir);
+    // External A2R crates live outside `<project>/rust-workspace/<member>`, so
+    // rewrite relative `path = "..."` sidecar deps to absolute paths first.
+    let sidecar = resolve_sidecar_relative_paths(&source.sidecar_spec(project_dir), project_dir);
     if !sidecar.is_empty() {
         auto_api_gen::sidecar::apply_sidecar_to_crate(&sidecar, project_dir, out_crate_dir)
             .map_err(|e| format!("a2r.rust-ui: apply sidecar: {e}"))?;
@@ -2364,10 +2366,91 @@ pub fn emit_a2r_linux_crate_with_emitter(
     }
 }
 
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp);
+                }
+            }
+            _ => out.push(comp),
+        }
+    }
+    out
+}
+
+fn format_cargo_abs_path(path: &Path) -> String {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy().replace('\\', "/");
+    s.strip_prefix("//?/").unwrap_or(&s).to_string()
+}
+
+fn rewrite_inline_toml_path(value: &str, project_dir: &Path) -> String {
+    let trimmed = value.trim();
+    if !trimmed.starts_with('{') {
+        return value.to_string();
+    }
+    let Some(key_idx) = trimmed.find("path") else {
+        return value.to_string();
+    };
+    let after_key = &trimmed[key_idx + 4..];
+    let after_ws = after_key.trim_start();
+    let Some(after_eq) = after_ws.strip_prefix('=') else {
+        return value.to_string();
+    };
+    let after_eq_ws = after_eq.trim_start();
+    let quote = after_eq_ws.chars().next();
+    if quote != Some('"') && quote != Some('\'') {
+        return value.to_string();
+    }
+    let q = quote.unwrap();
+    let inner = &after_eq_ws[q.len_utf8()..];
+    let Some(end_q) = inner.find(q) else {
+        return value.to_string();
+    };
+    let raw_rel = &inner[..end_q];
+    if Path::new(raw_rel).is_absolute() {
+        return value.to_string();
+    }
+    // `pac.at` rust_sidecar path deps are authored relative to
+    // `<project>/rust-workspace/<member>`, falling back to `<project>`.
+    let candidates = [
+        normalize_lexical_path(&project_dir.join("rust-workspace").join("_").join(raw_rel)),
+        normalize_lexical_path(&project_dir.join(raw_rel)),
+    ];
+    let Some(found) = candidates.iter().find(|p| p.is_dir()) else {
+        return value.to_string();
+    };
+    let abs = format_cargo_abs_path(found);
+    let prefix_len = trimmed.len() - after_eq_ws.len();
+    let rest = &inner[end_q + q.len_utf8()..];
+    format!("{}\"{}\"{}", &trimmed[..prefix_len], abs, rest)
+}
+
+fn resolve_sidecar_relative_paths(
+    spec: &auto_api_gen::sidecar::SidecarSpec,
+    project_dir: &Path,
+) -> auto_api_gen::sidecar::SidecarSpec {
+    auto_api_gen::sidecar::SidecarSpec {
+        modules: spec.modules.clone(),
+        deps: spec
+            .deps
+            .iter()
+            .map(|(name, ver)| (name.clone(), rewrite_inline_toml_path(ver, project_dir)))
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{collect_front_at_files, should_auto_fallback_to_rust_ui};
+    use super::{
+        collect_front_at_files, resolve_sidecar_relative_paths, should_auto_fallback_to_rust_ui,
+    };
     use std::fs;
+    use std::path::PathBuf;
 
     #[test]
     fn collect_front_at_files_skips_package_manifests() {
@@ -2413,5 +2496,39 @@ mod tests {
         assert!(!should_auto_fallback_to_rust_ui(
             "a2r.emit: button `Save` has invalid label"
         ));
+    }
+
+    #[test]
+    fn resolve_sidecar_relative_paths_rewrites_workspace_relative_dep() {
+        let base = std::env::temp_dir().join(format!(
+            "a2r-sidecar-path-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let project = base.join("app");
+        let crate_dir = base.join("crates").join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&crate_dir).unwrap();
+
+        let spec = auto_api_gen::sidecar::SidecarSpec {
+            modules: vec![("term".to_string(), PathBuf::from("term.rs"))],
+            deps: vec![
+                ("libloading".to_string(), "0.8".to_string()),
+                (
+                    "demo".to_string(),
+                    "{ path = \"../../../crates/demo\", package = \"demo\" }".to_string(),
+                ),
+            ],
+        };
+        let resolved = resolve_sidecar_relative_paths(&spec, &project);
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(resolved.deps[0].1, "0.8");
+        assert!(
+            resolved.deps[1].1.contains("/crates/demo\"") && !resolved.deps[1].1.contains(".."),
+            "unexpected resolved dep: {}",
+            resolved.deps[1].1
+        );
+        assert!(resolved.deps[1].1.contains("package = \"demo\""));
     }
 }

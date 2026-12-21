@@ -333,9 +333,36 @@ def _parse_cargo_lock_packages(lock_path: Path) -> dict[tuple[str, str], str]:
     return pkgs
 
 
-def _audit_lockfile_diff(ws_lock: Path, gen_lock: Path, app_id: str) -> dict:
-    """Ensure offline relock only added `autonix-<app_id>` / `a2r_biz` without changing existing deps."""
+def _extract_local_path_dep_names(crate_toml: Path | None) -> set[str]:
+    """Extract inline local `path = "..."` dependency names declared in emitted Cargo.toml."""
+    if crate_toml is None or not crate_toml.is_file():
+        return set()
+    names: set[str] = set()
+    in_deps = False
+    for raw in crate_toml.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_deps = line == "[dependencies]"
+            continue
+        if not in_deps or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        if "{" in val and re.search(r'\bpath\s*=\s*["\']', val):
+            names.add(key.strip().strip('"').strip("'"))
+    return names
+
+
+def _audit_lockfile_diff(
+    ws_lock: Path,
+    gen_lock: Path,
+    app_id: str,
+    crate_toml: Path | None = None,
+) -> dict:
+    """Ensure offline relock only added `autonix-<app_id>` / `a2r_biz` / declared local path deps."""
     allowed_added = {f"autonix-{app_id}", "a2r_biz"}
+    local_path_deps = _extract_local_path_dep_names(crate_toml)
     ws_pkgs = _parse_cargo_lock_packages(ws_lock)
     gen_pkgs = _parse_cargo_lock_packages(gen_lock)
 
@@ -353,7 +380,8 @@ def _audit_lockfile_diff(ws_lock: Path, gen_lock: Path, app_id: str) -> dict:
 
     for n, gen_entries in sorted(gen_by_name.items()):
         if n not in ws_by_name:
-            if n not in allowed_added:
+            is_allowed_local = n in local_path_deps and all(src == "" for _, src in gen_entries)
+            if n not in allowed_added and not is_allowed_local:
                 unexpected_added.append(f"{n}:{sorted(gen_entries)}")
             else:
                 added_packages.append(n)
@@ -417,7 +445,12 @@ def cargo_build_linux_bin(
     _relock_generated_crate_offline(crate_dir, env)
     lock_audit = None
     if ws_lock is not None and app_id is not None:
-        lock_audit = _audit_lockfile_diff(ws_lock, crate_dir / "Cargo.lock", app_id)
+        lock_audit = _audit_lockfile_diff(
+            ws_lock,
+            crate_dir / "Cargo.lock",
+            app_id,
+            crate_toml=crate_dir / "Cargo.toml",
+        )
     # Guard against stale top-level binary reuse when distinct generated crates
     # share the same package/bin name and --target-dir (deps/ cache stays intact).
     stale_bin = target_dir / TARGET / "release" / bin_name
