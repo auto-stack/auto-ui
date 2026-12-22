@@ -2610,7 +2610,15 @@ fn try_transpile_builtin_call(
                         // （消费方 auto-edit `json.to_value(tree(...))` 恒等后把
                         // 串赋给 tree_nodes 致 flatten_tree 崩、渲染树毒化实测）。
                         // Http.get_json 等已解析对象场景维持恒等（PLAN-617 配方）。
-                        let is_api_call = match a.get_expr() {
+                        // PLAN-041: `.wait` wraps the API call in Expr::Await;
+                        // peel it before checking so `json.to_value(api(...).wait)`
+                        // still emits JSON.parse (api fn returns a wire JSON string).
+                        let arg_expr = a.get_expr();
+                        let inner_expr = match &arg_expr {
+                            Expr::Await { expr, .. } => expr.as_ref(),
+                            other => other,
+                        };
+                        let is_api_call = match inner_expr {
                             Expr::Call(call) => {
                                 let fn_name = match call.name.as_ref() {
                                     Expr::Ident(id) => id.as_str(),
