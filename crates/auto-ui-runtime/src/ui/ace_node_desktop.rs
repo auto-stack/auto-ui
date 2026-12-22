@@ -793,10 +793,21 @@ fn host() -> &'static RwLock<NodeDesktopHost> {
     HOST.get_or_init(|| RwLock::new(NodeDesktopHost::new()))
 }
 
+thread_local! {
+    static CURRENT_SESSION_TLS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn current_session_id_of(h: &NodeDesktopHost) -> Option<i32> {
+    CURRENT_SESSION_TLS
+        .get()
+        .filter(|&id| h.sessions.iter().any(|session| session.id == id && !session.closed))
+        .or(h.current)
+}
+
 /// 当前 session 的只读快照（窗口 view 消费）。
 pub fn current_session<R>(f: impl FnOnce(&HostSession) -> R) -> Option<R> {
     let h = host().read().ok()?;
-    let id = h.current?;
+    let id = current_session_id_of(&h)?;
     h.sessions.iter().find(|s| s.id == id).map(f)
 }
 
@@ -804,6 +815,7 @@ fn select_host_session(id: i32) {
     let mut host = host().write().unwrap();
     if host.get(id).is_some_and(|session| !session.closed) {
         host.current = Some(id);
+        CURRENT_SESSION_TLS.set(Some(id));
     }
 }
 
@@ -1153,7 +1165,7 @@ fn push_script_editor_change(id: i32, instance: usize, target: usize) {
 /// 编辑器 `on_change`、脚本步 `edit` 同一条队列事件；目标取帧里 `oninput` 的
 /// 受检事件编号。
 pub fn push_editor_change(instance: usize, target: usize) {
-    let current = host().read().ok().and_then(|host| host.current);
+    let current = host().read().ok().and_then(|host| current_session_id_of(&host));
     if let Some(id) = current {
         push_script_editor_change(id, instance, target);
     }
@@ -1360,7 +1372,8 @@ pub fn push_event(instance: usize, target: usize) {
 
 fn queue_current_event(instance: usize, target: usize, scripted: bool) {
     if let Ok(mut h) = host().write() {
-        let routed = h.current.is_some_and(|id| {
+        let cur_id = current_session_id_of(&h);
+        let routed = cur_id.is_some_and(|id| {
             h.get(id).is_some_and(|s| {
                 if s.closed {
                     false
@@ -1473,6 +1486,7 @@ unsafe extern "C" fn hook_open(op: *const u8, op_len: i32, instances: i32, _rese
     h.next_generation += 1;
     h.sessions.push(HostSession::new(id, generation, n));
     h.current = Some(id);
+    CURRENT_SESSION_TLS.set(Some(id));
     id
 }
 
@@ -1496,12 +1510,12 @@ fn unpack(a: i32) -> Result<(usize, usize), i32> {
 }
 
 /// 当前 session 槽（热路径/文本/str 车道共用；句柄语义=当前活动 session）。
-fn current_or_refuse(h: &mut NodeDesktopHost) -> Result<(), i32> {
-    let current = h.current;
+fn current_or_refuse(h: &mut NodeDesktopHost) -> Result<i32, i32> {
+    let current = current_session_id_of(h);
     match current {
         Some(id) => {
             if h.get(id).is_some_and(|s| !s.closed) {
-                Ok(())
+                Ok(id)
             } else {
                 if let Some(s) = h.get(id) {
                     s.stale_rejected += 1;
@@ -1528,10 +1542,10 @@ unsafe extern "C" fn hook_apply_text(
         Err(code) => return code,
     };
     let mut h = host().write().unwrap();
-    if let Err(code) = current_or_refuse(&mut h) {
-        return code;
-    }
-    let id = h.current.unwrap();
+    let id = match current_or_refuse(&mut h) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
@@ -1568,10 +1582,10 @@ unsafe extern "C" fn hook_apply_int(
         Err(code) => return code,
     };
     let mut h = host().write().unwrap();
-    if let Err(code) = current_or_refuse(&mut h) {
-        return code;
-    }
-    let id = h.current.unwrap();
+    let id = match current_or_refuse(&mut h) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
@@ -1603,10 +1617,10 @@ unsafe extern "C" fn hook_apply_bool(
         Err(code) => return code,
     };
     let mut h = host().write().unwrap();
-    if let Err(code) = current_or_refuse(&mut h) {
-        return code;
-    }
-    let id = h.current.unwrap();
+    let id = match current_or_refuse(&mut h) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
@@ -1640,10 +1654,10 @@ unsafe extern "C" fn hook_apply_str(
         Err(code) => return code,
     };
     let mut h = host().write().unwrap();
-    if let Err(code) = current_or_refuse(&mut h) {
-        return code;
-    }
-    let id = h.current.unwrap();
+    let id = match current_or_refuse(&mut h) {
+        Ok(id) => id,
+        Err(code) => return code,
+    };
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
@@ -1720,6 +1734,9 @@ fn close_host_session(session: i32) -> i32 {
     if h.current == Some(session) {
         h.current = None;
         h.stale_targets.push(session);
+    }
+    if CURRENT_SESSION_TLS.get() == Some(session) {
+        CURRENT_SESSION_TLS.set(None);
     }
     ui980_status::OK
 }
@@ -5558,6 +5575,9 @@ impl NodeDesktopBridge {
     }
 
     fn apply_initial_snapshot(&self) -> Result<(), String> {
+        if let Some(session) = self.session {
+            select_host_session(session);
+        }
         // 文本叶（AV 真值）逐实例逐叶提交（view 即载荷，显式句柄）。
         for i in 0..self.instances {
             for leaf in 0..self.text_leaf_count {
@@ -5943,6 +5963,7 @@ impl NodeDesktopBridge {
         let Some(session) = self.session else {
             return StepOutcome::Idle;
         };
+        select_host_session(session);
         if self.has_checked_package_view() {
             return self.step_package_lane(session);
         }
@@ -6498,6 +6519,9 @@ impl NodeDesktopBridge {
         msg: &str,
         args: &[AceStateValue],
     ) -> StepOutcome {
+        if let Some(session) = self.session {
+            select_host_session(session);
+        }
         if !self.can_dispatch_to_current_lane() {
             return StepOutcome::LaneError("typed event refused: no current display lane".into());
         }
@@ -6951,7 +6975,7 @@ impl NodeDesktopBridge {
             .read()
             .ok()
             .and_then(|h| {
-                h.current.and_then(|id| {
+                current_session_id_of(&h).and_then(|id| {
                     h.sessions
                         .iter()
                         .find(|s| s.id == id)
@@ -8549,7 +8573,7 @@ impl Component for AceNodeDesktopWindow {
         })
         .flatten();
         let mut host = host().write().ok()?;
-        let current = host.current;
+        let current = current_session_id_of(&host);
         page.into_iter().chain(current).find_map(|session| {
             let front = host.get(session)?;
             if front.closed {
@@ -8889,7 +8913,7 @@ impl Component for AceNodeDesktopWindow {
     fn state_snapshot(&self) -> std::collections::HashMap<String, auto_val::Value> {
         let mut out = std::collections::HashMap::new();
         if let Ok(h) = host().read() {
-            if let Some(session_id) = h.current {
+            if let Some(session_id) = current_session_id_of(&h) {
                 if let Some(s) = h.sessions.iter().find(|s| s.id == session_id && !s.closed) {
                     out.insert(
                         "__ace_applies".to_string(),
@@ -9039,7 +9063,7 @@ fn widget_keyboard_session() -> Option<i32> {
     })
     .flatten();
     let host = host().read().ok()?;
-    let session = page.or(host.current)?;
+    let session = page.or(current_session_id_of(&host))?;
     host.sessions
         .iter()
         .any(|entry| entry.id == session && !entry.closed && entry.widget_tree.is_some())
@@ -10858,3 +10882,59 @@ store CounterStore {
 mod surface_client;
 pub use surface_client::accept_surface_receipt;
 pub use surface_client::accept_surface_snapshot;
+
+
+#[cfg(test)]
+mod ui980_tls_isolation_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_apply_hooks_write_to_calling_threads_session() {
+        let threads = 4;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let id = unsafe {
+                        hook_open(b"open".as_ptr(), 4, 1, 0)
+                    };
+                    assert!(id > 0);
+                    assert_eq!(CURRENT_SESSION_TLS.get(), Some(id));
+                    {
+                        let mut h = host().write().unwrap();
+                        let s = h.sessions.iter_mut().find(|s| s.id == id).unwrap();
+                        s.texts = vec![vec![String::new(); 2]; 1];
+                        s.states = vec![vec![("count".to_string(), "0".to_string())]; 1];
+                    }
+                    barrier.wait();
+
+                    for iter in 0..64 {
+                        let value = ((t + 1) * 10_000 + iter) as i32;
+                        let rc = unsafe { hook_apply_int(b"apply-int".as_ptr(), b"apply-int".len() as i32, 0, value) };
+                        assert_eq!(rc, ui980_status::OK, "thread {t} iter {iter} apply refused");
+                        std::thread::yield_now();
+                    }
+
+                    let expected = format!("{}", (t + 1) * 10_000 + 63);
+                    let actual = {
+                        let h = host().read().unwrap();
+                        h.sessions
+                            .iter()
+                            .find(|s| s.id == id)
+                            .unwrap()
+                            .states[0][0]
+                            .1
+                            .clone()
+                    };
+                    assert_eq!(actual, expected, "session {id} was overwritten by another thread");
+                    assert_eq!(close_host_session(id), ui980_status::OK);
+                    assert_eq!(CURRENT_SESSION_TLS.get(), None);
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    }
+}
