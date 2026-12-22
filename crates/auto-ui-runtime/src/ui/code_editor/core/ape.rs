@@ -5950,10 +5950,10 @@ while True:
         let grammars_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../auto-parser/grammars");
 
-        // 1. Pack real `tsmini` with `embed_apg: true` (emits `editor.parser/v1` + legacy JSON projections).
-        let ts_pkg = tmp.path().join("tsmini.apepkg");
+        // 1. Pack real `typescript` with `embed_apg: true` (emits `editor.parser/v1` + legacy JSON projections).
+        let ts_pkg = tmp.path().join("typescript.apepkg");
         auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
-            grammar_dir: &grammars_root.join("tsmini"),
+            grammar_dir: &grammars_root.join("typescript"),
             out_path: Some(&ts_pkg),
             id: None,
             version: None,
@@ -5966,12 +5966,12 @@ while True:
             embed_apg: true,
             profile: None,
         })
-        .expect("pack tsmini with editor.parser/v1");
+        .expect("pack typescript with editor.parser/v1");
 
-        // 2. Pack real `pymini` with `embed_apg: false` to verify legacy JSON fallback.
-        let py_legacy_pkg = tmp.path().join("pymini-legacy.apepkg");
+        // 2. Pack real `python` with `embed_apg: false` to verify legacy JSON fallback.
+        let py_legacy_pkg = tmp.path().join("python-legacy.apepkg");
         auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
-            grammar_dir: &grammars_root.join("pymini"),
+            grammar_dir: &grammars_root.join("python"),
             out_path: Some(&py_legacy_pkg),
             id: None,
             version: None,
@@ -5984,7 +5984,7 @@ while True:
             embed_apg: false,
             profile: None,
         })
-        .expect("pack pymini legacy");
+        .expect("pack python legacy");
 
         let cat = store.apply(0, Command::Install(&ts_pkg)).unwrap();
         let cat = store
@@ -6216,9 +6216,9 @@ while True:
 
         let grammars_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../auto-parser/grammars");
-        let ts_pkg = tmp.path().join("tsmini.apepkg");
+        let ts_pkg = tmp.path().join("typescript.apepkg");
         auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
-            grammar_dir: &grammars_root.join("tsmini"),
+            grammar_dir: &grammars_root.join("typescript"),
             out_path: Some(&ts_pkg),
             id: None,
             version: None,
@@ -6231,7 +6231,7 @@ while True:
             embed_apg: true,
             profile: None,
         })
-        .expect("pack tsmini with symbols.sym1");
+        .expect("pack typescript with symbols.sym1");
         let cat = store.apply(0, Command::Install(&ts_pkg)).unwrap();
         let plugin_id = cat
             .select_contribution(auto_ape::EDITOR_PARSER_POINT, ".ts")
@@ -6581,6 +6581,463 @@ while True:
             crate::ui::code_editor::core::ape_parser::live_workspace_index_count(),
             0,
             "retired WorkspaceSymbolIndex must be evicted on uninstall"
+        );
+    }
+
+    #[cfg(windows)]
+    fn process_rss_mb() -> f64 {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut core::ffi::c_void,
+                ppsmem_counters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+        unsafe {
+            let mut pmc: ProcessMemoryCounters = core::mem::zeroed();
+            pmc.cb = core::mem::size_of::<ProcessMemoryCounters>() as u32;
+            if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
+                pmc.WorkingSetSize as f64 / (1024.0 * 1024.0)
+            } else {
+                0.0
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn process_rss_mb() -> f64 {
+        0.0
+    }
+
+    fn find_0based_line_col(text: &str, needle: &str) -> (usize, usize) {
+        let idx = text.rfind(needle).expect("needle present in source");
+        let before = &text[..idx];
+        let line = before.bytes().filter(|&b| b == b'\n').count();
+        let col = before.rsplit('\n').next().unwrap_or(before).len();
+        (line, col)
+    }
+
+    #[test]
+    fn plan1435_mainstream_7_pack_matrix_hot_reload_benchmark_and_gc() {
+        struct LangMatrixSpec {
+            name: &'static str,
+            ext: &'static str,
+            lib_src: &'static str,
+            main_src: &'static str,
+            broken_src: &'static str,
+            def_ident: &'static str,
+        }
+
+        const SPECS: &[LangMatrixSpec] = &[
+            LangMatrixSpec {
+                name: "python",
+                ext: ".py",
+                lib_src: "# Adds one to input.\ndef add_one(x: int) -> int:\n    return x + 1\n\nclass Box:\n    def get(self) -> int:\n        return 1\n",
+                main_src: "from lib import add_one\n\ndef main() -> int:\n    return add_one(41)\n",
+                broken_src: "def broken( :\n    return\n",
+                def_ident: "add_one",
+            },
+            LangMatrixSpec {
+                name: "c",
+                ext: ".c",
+                lib_src: "// Adds one to input.\nint add_one(int x) {\n    if (x > 0) {\n        return x + 1;\n    }\n    return 1;\n}\n",
+                main_src: "#include \"lib.h\"\nint main(void) {\n    return add_one(41);\n}\n",
+                broken_src: "int broken( { return ; }\n",
+                def_ident: "add_one",
+            },
+            LangMatrixSpec {
+                name: "shell",
+                ext: ".sh",
+                lib_src: "# Adds one.\nadd_one() {\n    if [ \"$1\" == \"ok\" ]; then\n        echo \"ok\"\n    fi\n    return 0\n}\n",
+                main_src: "source \"./lib.sh\"\nmain() {\n    add_one\n}\n",
+                broken_src: "if [ \"$x\" == \"1\" ; then\n",
+                def_ident: "add_one",
+            },
+            LangMatrixSpec {
+                name: "typescript",
+                ext: ".ts",
+                lib_src: "// Adds one to input.\nexport function add_one(x: number): number {\n    return x + 1;\n}\n\nexport class Box {\n    get(): number {\n        return 1;\n    }\n}\n",
+                main_src: "import { add_one } from \"./lib\";\nexport function main(): number {\n    return add_one(41);\n}\n",
+                broken_src: "export function broken( { return ; }\n",
+                def_ident: "add_one",
+            },
+            LangMatrixSpec {
+                name: "lua",
+                ext: ".lua",
+                lib_src: "-- Adds one.\nfunction add_one(x)\n    if x > 0 then\n        return x + 1\n    end\n    return 1\nend\n",
+                main_src: "local h = require(\"lib\")\nfunction main()\n    return add_one(41)\nend\n",
+                broken_src: "function broken( return\n",
+                def_ident: "add_one",
+            },
+            LangMatrixSpec {
+                name: "go",
+                ext: ".go",
+                lib_src: "package demo\n// Adds one.\nfunc add_one(x int) int {\n    if x > 0 {\n        return x + 1\n    }\n    return 1\n}\n",
+                main_src: "package demo\nfunc main() int {\n    return add_one(41)\n}\n",
+                broken_src: "func broken( { return }\n",
+                def_ident: "add_one",
+            },
+            LangMatrixSpec {
+                name: "rust",
+                ext: ".rs",
+                lib_src: "// Adds one.\npub fn add_one(x: usize) -> usize {\n    if x > 0 {\n        return x + 1;\n    }\n    1\n}\n",
+                main_src: "use crate::lib;\npub fn main() -> usize {\n    add_one(41)\n}\n",
+                broken_src: "pub fn broken( { return ; }\n",
+                def_ident: "add_one",
+            },
+        ];
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store_root = tmp.path().join("ape-store-1435");
+        let store = PackageStore::for_host(&store_root, "autoedit").unwrap();
+        let grammars_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../auto-parser/grammars");
+
+        // 1. Pack & install all 7 mainstream packs simultaneously into ONE PackageStore (zero suffix conflict).
+        let mut cat = store.catalog().unwrap();
+        let mut plugin_ids: std::collections::BTreeMap<&'static str, String> =
+            std::collections::BTreeMap::new();
+        for spec in SPECS {
+            let pkg_path = tmp.path().join(format!("{}.apepkg", spec.name));
+            auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+                grammar_dir: &grammars_root.join(spec.name),
+                out_path: Some(&pkg_path),
+                id: None,
+                version: None,
+                language: None,
+                suffixes: None,
+                host: Some("autoedit"),
+                host_api: None,
+                publisher: None,
+                sign_key: None,
+                embed_apg: true,
+                profile: None,
+            })
+            .unwrap_or_else(|e| panic!("pack {} failed: {e}", spec.name));
+            cat = store
+                .apply(cat.revision(), Command::Install(&pkg_path))
+                .unwrap_or_else(|e| panic!("install {} failed: {e}", spec.name));
+            let pid = cat
+                .select_contribution(auto_ape::EDITOR_PARSER_POINT, spec.ext)
+                .unwrap()
+                .unwrap_or_else(|| panic!("no editor.parser/v1 contribution for {}", spec.ext))
+                .0
+                .id()
+                .to_string();
+            plugin_ids.insert(spec.name, pid);
+        }
+
+        // 2. End-to-end syntax, folds, symbols, cross-file nav, hover, and error diagnostics for all 7 languages.
+        let mut fs = FontSystem::new();
+        let lsp_mgr = Mutex::new(auto_ape::LspSessionManager::new());
+        for spec in SPECS {
+            let ws_dir = tmp.path().join(format!("ws-{}", spec.name));
+            std::fs::create_dir_all(&ws_dir).unwrap();
+            let lib_name = format!("lib{}", spec.ext);
+            let main_name = format!("main{}", spec.ext);
+            let lib_path = ws_dir.join(&lib_name);
+            let main_path = ws_dir.join(&main_name);
+            std::fs::write(&lib_path, spec.lib_src).unwrap();
+            std::fs::write(&main_path, spec.main_src).unwrap();
+
+            let lib_key = format!("p1435-{}-lib", spec.name);
+            let main_key = format!("p1435-{}-main", spec.name);
+            let lang_tag = format!("ape:{}", spec.ext);
+            let lib_ed = CodeEditorCore::new(
+                &lib_key,
+                crate::ui::code_editor::core::CodeEditorConfig {
+                    lang: lang_tag.clone(),
+                    ..Default::default()
+                },
+                &mut fs,
+            );
+            lib_ed.set_text(spec.lib_src, &mut fs);
+            let main_ed = CodeEditorCore::new(
+                &main_key,
+                crate::ui::code_editor::core::CodeEditorConfig {
+                    lang: lang_tag,
+                    ..Default::default()
+                },
+                &mut fs,
+            );
+            main_ed.set_text(spec.main_src, &mut fs);
+
+            let syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+                &store, &cat, &lib_ed, &lib_key, 0, 20, "",
+            ))
+            .unwrap();
+            assert_eq!(syn["ok"], true, "{} syntax failed: {syn}", spec.name);
+            assert_eq!(syn["source"], "apg_cst", "{} syntax source: {syn}", spec.name);
+            assert!(!syn["tokens"].as_array().unwrap().is_empty(), "{} empty tokens", spec.name);
+
+            let fld: serde_json::Value =
+                serde_json::from_str(&run_ape_folding_with_core(&store, &cat, &lib_ed, &lib_key, 0, 20))
+                    .unwrap();
+            assert_eq!(fld["ok"], true, "{} fold failed: {fld}", spec.name);
+            assert_eq!(fld["source"], "apg_cst", "{} fold source: {fld}", spec.name);
+            assert!(!fld["ranges"].as_array().unwrap().is_empty(), "{} empty folds", spec.name);
+
+            let sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+                &store,
+                &cat,
+                &lsp_mgr,
+                &lib_ed,
+                &lib_key,
+                lib_path.to_str().unwrap(),
+                &ws_dir,
+                Some(&["auto"]),
+            ))
+            .unwrap();
+            assert_eq!(sym["ok"], true, "{} symbols failed: {sym}", spec.name);
+            assert_eq!(sym["source"], "tier_a", "{} symbols source: {sym}", spec.name);
+            assert!(!sym["symbols"].as_array().unwrap().is_empty(), "{} empty symbols", spec.name);
+
+            let (line, col) = find_0based_line_col(spec.main_src, spec.def_ident);
+            let lib_suffix = format!("/{lib_name}");
+            for mode in ["definition", "references", "hover"] {
+                let nav: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+                    &store,
+                    &cat,
+                    &lsp_mgr,
+                    &main_ed,
+                    &main_key,
+                    main_path.to_str().unwrap(),
+                    mode,
+                    line,
+                    col,
+                    &ws_dir,
+                    Some(&["auto"]),
+                ))
+                .unwrap();
+                assert_eq!(nav["ok"], true, "{} {mode} failed: {nav}", spec.name);
+                assert_eq!(nav["source"], "tier_a", "{} {mode} source: {nav}", spec.name);
+                if mode == "hover" {
+                    assert!(
+                        nav["hover"]["signature"].as_str().unwrap_or("").contains(spec.def_ident),
+                        "{} hover missing {}: {nav}",
+                        spec.name,
+                        spec.def_ident
+                    );
+                } else {
+                    let locs = nav["locations"].as_array().unwrap();
+                    assert!(
+                        locs.iter().any(|l| l["uri"].as_str().unwrap_or("").ends_with(&lib_suffix)),
+                        "{} {mode} missing {lib_suffix}: {nav}",
+                        spec.name
+                    );
+                }
+            }
+
+            // Broken syntax produces diagnostics.
+            lib_ed.set_text(spec.broken_src, &mut fs);
+            let _ = run_ape_syntax_viewport_with_core(&store, &cat, &lib_ed, &lib_key, 0, 10, "");
+            let diags: serde_json::Value = serde_json::from_str(&lib_ed.ape_diagnostics_json()).unwrap();
+            assert!(!diags.as_array().unwrap().is_empty(), "{} broken input had no diagnostics", spec.name);
+        }
+
+        // 3. 100KB+ local edit p95 + working-set RSS benchmark (python, c, rust).
+        fn gen_py(n: usize) -> String {
+            (0..n)
+                .map(|i| {
+                    format!(
+                        "def func_{i:04}(x: int) -> int:\n    total = x + {i}\n    if total > 10:\n        return total\n    return 0\n\n"
+                    )
+                })
+                .collect()
+        }
+        fn gen_c(n: usize) -> String {
+            (0..n)
+                .map(|i| {
+                    format!(
+                        "int func_{i:04}(int x) {{\n    int total = x + {i};\n    if (total > 10) {{\n        return total;\n    }}\n    return 0;\n}}\n\n"
+                    )
+                })
+                .collect()
+        }
+        fn gen_rs(n: usize) -> String {
+            (0..n)
+                .map(|i| {
+                    format!(
+                        "pub fn func_{i:04}(x: usize) -> usize {{\n    let total = x + {i};\n    if total > 10 {{\n        return total;\n    }}\n    0\n}}\n\n"
+                    )
+                })
+                .collect()
+        }
+        let bench_cases: [(&str, &str, fn(usize) -> String, &str); 3] = [
+            ("python", ".py", gen_py, "return 0"),
+            ("c", ".c", gen_c, "return 0;"),
+            ("rust", ".rs", gen_rs, "    0\n"),
+        ];
+        for (lang, ext, gen, needle) in bench_cases {
+            let mut count = 800usize;
+            let mut doc = gen(count);
+            while doc.len() < 105_000 {
+                count += 100;
+                doc = gen(count);
+            }
+            let key = format!("p1435-bench-{lang}");
+            let ed = CodeEditorCore::new(
+                &key,
+                crate::ui::code_editor::core::CodeEditorConfig {
+                    lang: format!("ape:{ext}"),
+                    ..Default::default()
+                },
+                &mut fs,
+            );
+            ed.set_text(&doc, &mut fs);
+            let warm: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+                &store, &cat, &ed, &key, 0, 40, "",
+            ))
+            .unwrap();
+            assert_eq!(warm["source"], "apg_cst");
+
+            let edit_pos = doc.find(needle).unwrap();
+            let mut parse_times_ms = Vec::with_capacity(20);
+            let mut layout_times_ms = Vec::with_capacity(20);
+            for step in 0..20usize {
+                let repl = match lang {
+                    "python" => format!("return {}", step % 9),
+                    "c" => format!("return {};", step % 9),
+                    _ => format!("    {}\n", step % 9),
+                };
+                doc.replace_range(edit_pos..edit_pos + needle.len(), &repl);
+                // Keep needle length constant across iterations.
+                assert_eq!(repl.len(), needle.len());
+                let t_layout = std::time::Instant::now();
+                ed.set_text(&doc, &mut fs);
+                layout_times_ms.push(t_layout.elapsed().as_secs_f64() * 1000.0);
+                let t_parse = std::time::Instant::now();
+                let res: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+                    &store, &cat, &ed, &key, 0, 40, "",
+                ))
+                .unwrap();
+                parse_times_ms.push(t_parse.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(res["ok"], true);
+                assert_eq!(res["source"], "apg_cst");
+            }
+            assert!(
+                crate::ui::code_editor::core::ape_parser::verify_buffer_parser_eq_fresh(&key),
+                "{lang} incremental CST diverged from fresh after 20 edits"
+            );
+            parse_times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            layout_times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let p50 = parse_times_ms[parse_times_ms.len() / 2];
+            let p95 = parse_times_ms[((parse_times_ms.len() as f64 * 0.95).ceil() as usize).min(parse_times_ms.len()) - 1];
+            let l_p95 = layout_times_ms[((layout_times_ms.len() as f64 * 0.95).ceil() as usize).min(layout_times_ms.len()) - 1];
+            let rss_mb = process_rss_mb();
+            println!(
+                "[PLAN-1435 BENCH] lang={lang} bytes={} parse_p50_ms={p50:.2} parse_p95_ms={p95:.2} layout_p95_ms={l_p95:.2} rss_mb={rss_mb:.2}",
+                doc.len()
+            );
+            let budget_ms = if cfg!(debug_assertions) { 500.0 } else { 30.0 };
+            assert!(p95 < budget_ms, "{lang} parse_p95 {p95:.2}ms exceeded {budget_ms:.0}ms budget");
+        }
+
+        // 4. Hot-reload Python v0.1.0 -> v0.2.0.
+        let py_v2 = tmp.path().join("python-v2.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("python"),
+            out_path: Some(&py_v2),
+            id: None,
+            version: Some("0.2.0"),
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: true,
+            profile: None,
+        })
+        .unwrap();
+        let prev_rev = cat.revision();
+        cat = store.apply(prev_rev, Command::Update(&py_v2)).unwrap();
+        assert!(cat.revision() > prev_rev);
+        let py_hot_key = "p1435-py-hot";
+        let py_hot_ed = CodeEditorCore::new(
+            py_hot_key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.py".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        py_hot_ed.set_text("def hot() -> int:\n    return 2\n", &mut fs);
+        let py_hot_syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &py_hot_ed, py_hot_key, 0, 10, "",
+        ))
+        .unwrap();
+        assert_eq!(py_hot_syn["source"], "apg_cst");
+
+        // 5. Tamper rejection: 1-byte flip in v0.3.0 archive payload must be rejected while v0.2.0 stays active.
+        let py_v3 = tmp.path().join("python-v3-tampered.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("python"),
+            out_path: Some(&py_v3),
+            id: None,
+            version: Some("0.3.0"),
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: true,
+            profile: None,
+        })
+        .unwrap();
+        let mut tampered_bytes = std::fs::read(&py_v3).unwrap();
+        let flip_idx = tampered_bytes.len() / 2;
+        tampered_bytes[flip_idx] ^= 0xFF;
+        std::fs::write(&py_v3, &tampered_bytes).unwrap();
+        assert!(
+            store.apply(cat.revision(), Command::Update(&py_v3)).is_err(),
+            "tampered v0.3.0 update must be rejected"
+        );
+        let py_after_tamper: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &py_hot_ed, py_hot_key, 0, 10, "",
+        ))
+        .unwrap();
+        assert_eq!(py_after_tamper["source"], "apg_cst");
+
+        // 6. Revoke Rust & evict retired artifacts.
+        let rust_id = plugin_ids.get("rust").unwrap().clone();
+        cat = store.apply(cat.revision(), Command::Revoke(&rust_id)).unwrap();
+        crate::ui::code_editor::core::ape_parser::evict_retired_artifacts(&cat);
+        assert!(cat.select_contribution(auto_ape::EDITOR_PARSER_POINT, ".rs").is_err());
+
+        // 7. Uninstall all 7 plugins & assert zero leaked artifacts and workspace indices.
+        for pid in plugin_ids.values() {
+            if cat.active_version(pid).is_some() {
+                cat = store.apply(cat.revision(), Command::Uninstall(pid)).unwrap();
+            }
+        }
+        crate::ui::code_editor::core::ape_parser::evict_retired_artifacts(&cat);
+        assert_eq!(
+            crate::ui::code_editor::core::ape_parser::live_artifact_count(),
+            0,
+            "all APG artifacts must be evicted after uninstalling all 7 packs"
+        );
+        assert_eq!(
+            crate::ui::code_editor::core::ape_parser::live_workspace_index_count(),
+            0,
+            "all WorkspaceSymbolIndex entries must be evicted after uninstalling all 7 packs"
         );
     }
 }

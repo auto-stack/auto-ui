@@ -742,10 +742,14 @@ impl BufferParserState {
     pub(crate) fn extract_syntax_diagnostics(&self) -> Vec<DiagnosticItem> {
         let parser = self.session.parser();
         let tree = &parser.output().tree;
+        if !tree.has_errors() && parser.output().lex_diags.is_empty() {
+            return Vec::new();
+        }
         let text = &self.last_text;
         let len = text.len();
         let mut diags = Vec::new();
         let mut stack = vec![tree.root];
+        let mut kids = Vec::new();
         while let Some(id) = stack.pop() {
             if diags.len() >= MAX_DIAGNOSTICS {
                 break;
@@ -787,8 +791,10 @@ impl BufferParserState {
                 });
                 continue;
             }
-            for &child in tree.children(id).iter().rev() {
-                stack.push(child);
+            kids.clear();
+            tree.for_each_child(id, |c, _| kids.push(c));
+            for c in kids.drain(..).rev() {
+                stack.push(c);
             }
         }
         diags
