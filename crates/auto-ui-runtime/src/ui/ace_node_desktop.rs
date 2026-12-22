@@ -1225,6 +1225,39 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
                 PackageEventInput::EditorChange,
             );
         }
+        NodeDesktopMsg::PackageEditorText {
+            session,
+            instance,
+            revision,
+            target,
+            text_key,
+        } => {
+            let text = crate::ui::autodown_editor::autodown_editor_text(&text_key)
+                .unwrap_or_default();
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::EditorText(text),
+            );
+        }
+        NodeDesktopMsg::PackageEditorLink {
+            session,
+            instance,
+            revision,
+            target,
+            target_name,
+            anchor,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::EditorLink { target: target_name, anchor },
+            );
+        }
         NodeDesktopMsg::PackagePointer {
             session,
             instance,
@@ -8451,6 +8484,24 @@ pub enum NodeDesktopMsg {
         revision: u64,
         target: usize,
     },
+    /// PLAN-041: `autodown_editor` content change; text is read from the
+    /// editor registry by `text_key` when the event is queued.
+    PackageEditorText {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+        text_key: String,
+    },
+    /// PLAN-041: `autodown_editor` `on "open-wiki-link"` activation.
+    PackageEditorLink {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+        target_name: String,
+        anchor: String,
+    },
     /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
     MenubarAction {
         session: i32,
@@ -8730,6 +8781,8 @@ impl Component for AceNodeDesktopWindow {
             }
             message @ (NodeDesktopMsg::PackageClick { .. }
             | NodeDesktopMsg::PackageEditorChange { .. }
+            | NodeDesktopMsg::PackageEditorText { .. }
+            | NodeDesktopMsg::PackageEditorLink { .. }
             | NodeDesktopMsg::PackagePointer { .. }
             | NodeDesktopMsg::PackageHit { .. }
             | NodeDesktopMsg::PackagePen { .. }

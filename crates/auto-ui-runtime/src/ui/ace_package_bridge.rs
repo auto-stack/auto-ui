@@ -55,6 +55,11 @@ pub(crate) enum PackageEventInput {
     /// PLAN-120（T-15）：受检编辑器内容变化。`oninput` 的 AGE 语义是"内容
     /// 变了"，处理器经 `code_editor_text(key)` 读注册表——不带文本载荷。
     EditorChange,
+    /// PLAN-041: `autodown_editor` content change with the emitted text read
+    /// from the editor registry at event time.
+    EditorText(String),
+    /// PLAN-041: `on "open-wiki-link"` from `autodown_editor` (target, anchor).
+    EditorLink { target: String, anchor: String },
     Text(String),
     Pointer { x: f32, y: f32 },
     /// PLAN-118：canvas 笔事件（onpenstart/move/end，携带逻辑坐标）。
@@ -133,6 +138,24 @@ impl PackageEventInput {
             // its authored call args (like tab index `i`) and no text payload.
             Self::EditorChange if action.editor_change && action.input_value.is_none() => {
                 action.source.args.iter().map(AceStateValue::from).collect()
+            }
+            Self::EditorText(text) if action.editor_change => {
+                let mut args: Vec<_> = action.source.args.iter().map(AceStateValue::from).collect();
+                if let Some(position) = action.input_value {
+                    if position == args.len() {
+                        args.push(AceStateValue::Str(text));
+                    } else if let Some(slot) = args.get_mut(position) {
+                        *slot = AceStateValue::Str(text);
+                    } else {
+                        return Err(refused());
+                    }
+                } else if args.is_empty() {
+                    args.push(AceStateValue::Str(text));
+                }
+                args
+            }
+            Self::EditorLink { target, anchor } => {
+                vec![AceStateValue::Str(target), AceStateValue::Str(anchor)]
             }
             Self::ImageSurface(ImageSurfaceCarry::Wheel { delta_y, .. }) if delta_y.is_finite() => {
                 vec![AceStateValue::F32(delta_y)]

@@ -455,6 +455,13 @@ impl FrameView<'_> {
         if matches!(element.tag.as_str(), "code_editor" | "code-editor") {
             return self.code_editor(element, path, style);
         }
+        // PLAN-041: checked `autodown_editor` projection. Content is the
+        // evaluated `content` prop; `oninput` delivers the emitted document
+        // text (EditorText); `on "open-wiki-link"` delivers target/anchor.
+        #[cfg(feature = "autodown")]
+        if matches!(element.tag.as_str(), "autodown_editor" | "autodown-editor") {
+            return self.autodown_editor(element, path, style);
+        }
         #[cfg(feature = "autodown")]
         if element.tag == "autodown" {
             return self.autodown(element, path, style);
@@ -1316,6 +1323,63 @@ impl FrameView<'_> {
     }
 
     /// PLAN-120（T-15）：受检帧里的代码编辑器（见 `element()` 的分支）。
+    #[cfg(feature = "autodown")]
+    fn autodown_editor(
+        &self,
+        element: &WidgetElement,
+        path: &[usize],
+        style: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
+        let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+        let key = element
+            .identity_key()
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ace-autodown-{session}-{instance}-{path:?}"));
+        let value = prop(element, "content")
+            .or_else(|| prop(element, "value"))
+            .unwrap_or_default()
+            .to_owned();
+        let is_final = prop(element, "final") != Some("false")
+            && prop(element, "streaming") != Some("true");
+        let control = self.frame.control(path);
+        let on_change = control
+            .and_then(|control| control.input)
+            .map(|target| {
+                let key = key.clone();
+                NodeDesktopMsg::PackageEditorText {
+                    session,
+                    instance,
+                    revision,
+                    target,
+                    text_key: key,
+                }
+            });
+        let on_link = control.and_then(|control| control.link).map(|target| {
+            crate::ui::view::LinkCallback::new(move |metrics: crate::ui::view::WikiLinkMetrics| {
+                NodeDesktopMsg::PackageEditorLink {
+                    session,
+                    instance,
+                    revision,
+                    target,
+                    target_name: metrics.target,
+                    anchor: metrics.anchor,
+                }
+            })
+        });
+        let view = View::AutodownEditor {
+            key,
+            value,
+            is_final,
+            on_change,
+            on_focus: None,
+            on_link,
+            placeholder: prop(element, "placeholder").map(str::to_owned),
+            style,
+        };
+        self.focusable(view, path, None)
+    }
+
     fn code_editor(
         &self,
         element: &WidgetElement,

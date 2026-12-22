@@ -143,6 +143,8 @@ pub(crate) struct PackageControl {
     /// PLAN-120：这个 `oninput` 属于受检编辑器（内容变化），不是文本控件的
     /// 键入——只有它接受 `EditorChange`。
     pub editor_change: bool,
+    /// PLAN-041: `on "open-wiki-link"` event target for `autodown_editor`.
+    pub link: Option<usize>,
     editor_focus: Option<String>,
     pub submit: Option<usize>,
     pub on_focus: bool,
@@ -405,7 +407,7 @@ impl PackageFrame {
                         action.source.key.eq_ignore_ascii_case("oninput")
                             || action.source.key.eq_ignore_ascii_case("onbookselect")
                     }
-                    PackageEventInput::EditorChange => {
+                    PackageEventInput::EditorChange | PackageEventInput::EditorText(_) => {
                         action.editor_change
                             && action.source.key.eq_ignore_ascii_case("oninput")
                     }
@@ -418,6 +420,10 @@ impl PackageFrame {
                     }
                     PackageEventInput::Hit(_) => {
                         action.source.key.eq_ignore_ascii_case("onhit")
+                    }
+                    PackageEventInput::EditorLink { .. } => {
+                        let key = action.source.key.to_ascii_lowercase();
+                        key == "on:open-wiki-link" || key == "onopenwikilink"
                     }
                     PackageEventInput::Activation => {
                         let key = action.source.key.to_ascii_lowercase();
@@ -973,9 +979,13 @@ impl ViewBindings<'_> {
                     if matches!(
                         element.tag.as_str(),
                         "input" | "textarea" | "code_editor" | "code-editor" | "terminal"
+                            | "autodown_editor" | "autodown-editor"
                     ) && name == "oninput" =>
                 {
-                    let editor = matches!(element.tag.as_str(), "code_editor" | "code-editor");
+                    let editor = matches!(
+                        element.tag.as_str(),
+                        "code_editor" | "code-editor" | "autodown_editor" | "autodown-editor"
+                    );
                     let pane = (element.tag == "terminal").then(|| property(element, "key")).flatten();
                     let target = self.editor_action(event, true, pane)?;
                     self.actions[target].editor_change = editor;
@@ -1005,6 +1015,11 @@ impl ViewBindings<'_> {
                         self.bind_queued_action(target, &event.key, None);
                     }
                     control.double_click = Some(target);
+                }
+                Some("on:open-wiki-link") | Some("onopenwikilink")
+                    if matches!(element.tag.as_str(), "autodown_editor" | "autodown-editor") =>
+                {
+                    control.link = Some(self.action(event, false)?);
                 }
                 Some("onmenu") if element.tag == "terminal" => {
                     control.terminal_menu = Some(self.action(event, false)?);
@@ -1053,6 +1068,7 @@ impl ViewBindings<'_> {
         }
         if control.focus.is_some() || control.context_menu.is_some() || control.double_click.is_some()
             || control.input.is_some() || control.submit.is_some() || control.terminal_menu.is_some()
+            || control.link.is_some()
         {
             self.controls.insert(path.to_vec(), control);
         }
