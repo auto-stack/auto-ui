@@ -3072,6 +3072,11 @@ impl VueGenerator {
                         walk_stmt(stmt, api_fns, used);
                     }
                 }
+                // PLAN-041: `.wait` wraps the awaited expression in
+                // Expr::Await. Without this arm an API call written as
+                // `fn(...).wait` emits `await await fn(...)` yet registers no
+                // `@/lib/api` import (TS2304 on every such call).
+                Expr::Await { expr, .. } => walk_expr(expr, api_fns, used),
                 _ => {}
             }
         }
