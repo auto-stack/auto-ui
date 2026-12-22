@@ -6270,6 +6270,145 @@ mod tests {
         })
     }
 
+    /// PLAN-042：富文本内核与源码控件用**真实光标**选中同一段原文。这段
+    /// 原文在文件里的字节位置只有引擎 source map 知道——规范化块文本里的
+    /// 偏移不是原文坐标。两个转换点：
+    ///
+    /// - 源码控件 `(line, char_col)`：行号 + `unitOffsetOfByte(行文本,
+    ///   字节偏移 − 行首字节)`（Rust 目标上即标量序号；控件内部
+    ///   `Cursor.index` 是行内字节，选区读出面 `EditorRange` 也是字节）。
+    /// - 富文本内核 `SelAnchor.offset`：规范化块文本的 UTF-8 字节，与原文
+    ///   之间没有算术关系——只能按「块内同序 + 同 label/target」与引擎
+    ///   片段对应，不得拿它反推原文位置。
+    #[test]
+    fn plan042_real_cursors_select_the_same_source_fragment() {
+        use autodown_core::source_map::{
+            byteLengthOf, parseSourceMap, sliceBytes, unitOffsetOfByte,
+        };
+        use crate::ui::code_editor::core::{
+            code_editor, code_editor_dispose, code_editor_selection, ensure_font_system_call,
+            CodeEditorConfig, EditorInput, EditorKey, EditorPosition,
+        };
+
+        // BOM-free twin of the plan's fixture: YAML head, CRLF, CJK and emoji
+        // before TWO same-name links; the second one is the target.
+        let src = "---\r\ntitle: 中文😀\r\n---\r\n\r\n前文 😀 [同名](https://one.example/x) 中间 [同名](https://two.example/y) 与 [[首页]]。\r\n";
+        let doc = parseSourceMap(src, "ad");
+        assert!(doc.locatable, "{:?}", doc.errors);
+        let links: Vec<_> = doc
+            .segments
+            .iter()
+            .filter(|s| matches!(s.kind.as_str(), "md_link" | "wiki_link"))
+            .collect();
+        assert_eq!(links.len(), 3, "two markdown links and one wiki link");
+        let second = links[1];
+        assert_eq!(second.kind, "md_link");
+        assert_eq!(second.target, "https://two.example/y");
+
+        // the engine's range IS the construct in the original text
+        let frag = sliceBytes(src, second.start, second.end);
+        assert_eq!(frag, "[同名](https://two.example/y)");
+        assert_eq!(&src[second.start as usize..second.end as usize], frag);
+
+        // rich-text core: its real buffers carry the same links, in order
+        let c = core_for("p042-cursors", src);
+        let (bi, lo, hi) = {
+            let blocks = c.blocks.lock().unwrap();
+            let mut found = None;
+            for (bi, b) in blocks.iter().enumerate() {
+                let mut n = 0;
+                for iv in b.intervals.iter().filter(|iv| iv.style.link) {
+                    n += 1;
+                    if n == 2 {
+                        found = Some((bi, iv.lo, iv.hi));
+                    }
+                }
+            }
+            found.expect("the paragraph holds two styled markdown links")
+        };
+        // a real selection in the block's editor, read back through the live
+        // selection accessor
+        assert!(c.focus_text_range(bi, lo, hi));
+        let (a, z) = c.text_selection().expect("live selection");
+        assert_eq!((a.block, a.offset, z.block, z.offset), (bi, lo, bi, hi));
+        let label = {
+            let blocks = c.blocks.lock().unwrap();
+            SendEdit::of(&blocks[bi]).text()[a.offset..z.offset].to_string()
+        };
+        assert_eq!(label, "同名");
+        // …and that label is exactly what the source fragment holds in its brackets
+        let src_label = &frag[1..frag.find("](").unwrap()];
+        assert_eq!(src_label, label);
+
+        // source control: the engine's byte offsets become (line, char_col)
+        // through the one conversion point, then REAL Shift+Right keys select
+        // the fragment
+        ensure_font_system_call();
+        let mut fs = FontSystem::new();
+        let key = "plan-042-source";
+        // the source control's own key namespace (not this editor's storage_key)
+        let src_core = code_editor(
+            &crate::ui::code_editor::core::storage_key(key),
+            &CodeEditorConfig::default(),
+        );
+        src_core.set_text(src, &mut fs);
+
+        let rows: Vec<&str> = src.split('\n').collect();
+        let mut row_start = 0i64;
+        let mut where_ = None;
+        for (i, row) in rows.iter().enumerate() {
+            let width = byteLengthOf(row) + 1; // the row and its "\n"
+            if second.start >= row_start && second.start < row_start + width {
+                where_ = Some((i, *row, row_start));
+            }
+            row_start += width;
+        }
+        let (line, row, row_byte) = where_.expect("the row holding the link");
+        assert_eq!(line, 4, "row index (0-based) after the three YAML rows and the blank row");
+        let col = |off: i64| unitOffsetOfByte(row, off - row_byte) as usize;
+        src_core.set_cursor_position(line, col(second.start));
+        assert_eq!(src_core.cursor_info(), (line, col(second.start), 0));
+
+        let shift = EditorModifiers {
+            shift: true,
+            ..EditorModifiers::none()
+        };
+        // a widget hands the control its focus before any key reaches it
+        src_core.handle_input(&mut fs, EditorInput::FocusGained, &mut NullClipboard);
+        for _ in 0..frag.chars().count() {
+            src_core.handle_input(
+                &mut fs,
+                EditorInput::KeyPressed {
+                    key: EditorKey::Right,
+                    text: None,
+                    modifiers: shift,
+                },
+                &mut NullClipboard,
+            );
+        }
+        let sel = code_editor_selection(key).expect("a selection in the source control");
+        // EditorRange is (line, byte offset in the line): the same bytes the
+        // engine named, without any normalization
+        assert_eq!(
+            sel.start,
+            EditorPosition {
+                line,
+                byte: (second.start - row_byte) as usize
+            }
+        );
+        assert_eq!(
+            sel.end,
+            EditorPosition {
+                line,
+                byte: (second.end - row_byte) as usize
+            }
+        );
+        let picked = String::from_utf8_lossy(&row.as_bytes()[sel.start.byte..sel.end.byte]).to_string();
+        assert_eq!(picked, frag, "the source control selected the engine's fragment");
+        assert_eq!(src_core.cursor_info().2, frag.len(), "selection size in bytes");
+        code_editor_dispose(key);
+    }
+
     /// PLAN-057 回声守卫：逐键连发时，被后续按键超越的旧自回显晚到
     /// sync_external 不得整树 rebuild（清焦点 → 连打丢键）。曾 emit 过的
     /// 值按回声处理：焦点保全，后续键继续入核。
