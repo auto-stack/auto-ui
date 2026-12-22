@@ -67,6 +67,46 @@ contexts:
       scope: keyword.operator.toml
 "#;
 
+/// AutoDown `.ad` grammar: publication anchors, citations, footnotes, inline
+/// palette qualifiers, math and directives in addition to basic block marks.
+const AUTODOWN_SYNTAX_YAML: &str = r#"
+%YAML 1.2
+---
+name: AutoDown
+file_extensions: [ad]
+scope: source.autodown
+contexts:
+  main:
+    - match: '^\s*#{1,6}(?=\s)'
+      scope: punctuation.definition.heading.autodown
+    - match: '\$[A-Za-z_][A-Za-z0-9_]*(?=\()'
+      scope: support.function.autodown
+    - match: '\{(?:fg|bg)=(?:red|green|blue|yellow|pink)(?:\s+(?:fg|bg)=(?:red|green|blue|yellow|pink))?\}'
+      scope: entity.other.attribute-name.autodown
+    - match: '==[^=\n]+=='
+      scope: markup.highlight.autodown
+    - match: '\$[^$\n]+\$'
+      scope: string.other.math.autodown
+    - match: '\(@[A-Za-z0-9_:-]+\)'
+      scope: constant.other.citation.autodown
+    - match: '\[\^[A-Za-z0-9_-]+\]'
+      scope: constant.other.footnote.autodown
+    - match: '\[\[[^\]\n]+\]\]'
+      scope: markup.underline.link.autodown
+    - match: '\^[A-Za-z0-9_-]+'
+      scope: entity.name.label.autodown
+    - match: '^\s*(?:title|authors?|abstract|lang|date)\s*:'
+      scope: entity.name.tag.autodown
+    - match: '^\s*(?:[-+*]|\d+\.)\s+'
+      scope: markup.list.autodown
+    - match: '^\s*>\s?'
+      scope: markup.quote.autodown
+    - match: '`[^`\n]+`'
+      scope: markup.raw.inline.autodown
+    - match: '\*\*[^*\n]+\*\*'
+      scope: markup.bold.autodown
+"#;
+
 /// Map a DSL `lang` token to a syntect file extension.
 pub fn lang_to_extension(lang: &str) -> Option<&'static str> {
     if super::ape::suffix(lang).is_some() {
@@ -74,6 +114,7 @@ pub fn lang_to_extension(lang: &str) -> Option<&'static str> {
     }
     let ext = match lang.to_ascii_lowercase().as_str() {
         "auto" | "at" | "autolang" => "at",
+        "autodown" | "ad" => "ad",
         "rust" | "rs" => "rs",
         "python" | "py" => "py",
         "javascript" | "js" => "js",
@@ -170,7 +211,7 @@ fn build_syntax_system() -> SyntaxSystem {
     // 统一强制在场，iced 0.14 钉 cosmic-text 0.15——外部契约，摘除另档）。
     let syntax_set = {
         let mut builder = syntect::parsing::SyntaxSet::load_defaults_newlines().into_builder();
-        for def in [AUTO_SYNTAX_YAML, TOML_SYNTAX_YAML] {
+        for def in [AUTO_SYNTAX_YAML, TOML_SYNTAX_YAML, AUTODOWN_SYNTAX_YAML] {
             if let Ok(parsed) = syntect::parsing::SyntaxDefinition::load_from_str(def, false, None)
             {
                 builder.add(parsed);
@@ -461,6 +502,30 @@ mod tests {
             "AutoLang .at syntax must be registered"
         );
         assert!(system.syntax_set.find_syntax_by_extension("rs").is_some());
+    }
+
+    #[test]
+    fn autodown_syntax_distinguishes_palette_math_and_anchor() {
+        assert_eq!(lang_to_extension("autodown"), Some("ad"));
+        assert_eq!(lang_to_extension("AD"), Some("ad"));
+        let syntax = syntax_system()
+            .syntax_set
+            .find_syntax_by_extension("ad")
+            .expect("AutoDown .ad syntax registered");
+        assert_eq!(syntax.name, "AutoDown");
+        let sample = "正文 $x_1$ 与 ==文字=={fg=red bg=yellow} 以及 $callout(tip) 和 [^weather] 与 ^sec-end 完";
+        let segs = highlight_segments("autodown", sample, false, "indigo");
+        let joined: String = segs.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(joined, sample, "segments must concatenate to source");
+        for needle in ["sec-end", "fg=red", "x_1", "callout", "weather"] {
+            let hit = segs.iter().find(|(s, _)| s.contains(needle));
+            assert!(hit.is_some_and(|(_, c)| c.is_some()), "expected colored token {needle}: {segs:?}");
+        }
+        let md = highlight_segments("markdown", sample, false, "indigo");
+        let md_anchor = md.iter().find(|(s, _)| s.contains("sec-end"));
+        assert!(md_anchor.is_none_or(|(_, c)| c.is_none()), "markdown control must not color block anchor like AutoDown: {md:?}");
+        let md_qualifier = md.iter().find(|(s, _)| s.contains("fg=red"));
+        assert!(md_qualifier.is_none_or(|(_, c)| c.is_none()), "markdown control must not color palette qualifier: {md:?}");
     }
 
     #[test]
