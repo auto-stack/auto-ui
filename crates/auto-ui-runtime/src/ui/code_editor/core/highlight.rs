@@ -93,7 +93,7 @@ contexts:
       scope: constant.other.footnote.autodown
     - match: '\[\[[^\]\n]+\]\]'
       scope: string.unquoted.link.autodown
-    - match: '^[A-Za-z0-9_-]+'
+    - match: '\x5e[A-Za-z0-9_-]+'
       scope: constant.other.anchor.autodown
     - match: '^\s*(?:title|authors?|abstract|lang|date)\s*:'
       scope: variable.other.frontmatter-key.autodown
