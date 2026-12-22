@@ -280,10 +280,31 @@ fn run_gen_vue(dir: Option<&str>) -> Result<(), String> {
 }
 
 /// Legacy `.at` backend HTTP proxy command — retired in PLAN-1316.
-fn run_serve_back(api: &str, _port: Option<u16>) -> Result<(), String> {
-    Err(format!(
-        "ace.backend/vm-retired: `auto-ui-tool serve-back` ({api}) legacy AutoVM back_proxy path was retired by PLAN-1316; use a2r Rust backend (`auto-web`)"
-    ))
+fn run_serve_back(api: &str, port: Option<u16>) -> Result<(), String> {
+    // PLAN-041: serve-back now starts the a2r-generated Rust axum backend
+    // (same start_api_server path as `auto run -r vue`), not the retired VM
+    // back_proxy. `api` is `<project>/src/back/api.at`.
+    let api_path = std::path::Path::new(api);
+    let project = api_path
+        .parent()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("back"))
+        .and_then(|p| p.parent())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("src"))
+        .and_then(|p| p.parent())
+        .ok_or_else(|| format!("serve-back: expected <project>/src/back/api.at, got {api}"))?;
+    if let Some(port) = port {
+        std::env::set_var("AUTO_HTTP_PORT", port.to_string());
+    }
+    let mut child = auto_ui_tools::rust_ui::start_api_server(project)?
+        .ok_or_else(|| "serve-back: backend was not started".to_string())?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("serve-back: wait failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("serve-back: backend exited with {status}"))
+    }
 }
 
 /// 内部 VM 会话执行臂：stdin 上的行 `q` 请求会话退出（真实交互通道，
