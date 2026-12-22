@@ -82,9 +82,9 @@ contexts:
     - match: '\$[A-Za-z_][A-Za-z0-9_]*(?=\()'
       scope: support.function.autodown
     - match: '\{(?:fg|bg)=(?:red|green|blue|yellow|pink)(?:\s+(?:fg|bg)=(?:red|green|blue|yellow|pink))?\}'
-      scope: entity.other.attribute-name.autodown
+      scope: constant.other.palette.autodown
     - match: '==[^=\n]+=='
-      scope: markup.highlight.autodown
+      scope: string.other.highlight.autodown
     - match: '\$[^$\n]+\$'
       scope: string.other.math.autodown
     - match: '\(@[A-Za-z0-9_:-]+\)'
@@ -92,19 +92,19 @@ contexts:
     - match: '\[\^[A-Za-z0-9_-]+\]'
       scope: constant.other.footnote.autodown
     - match: '\[\[[^\]\n]+\]\]'
-      scope: markup.underline.link.autodown
+      scope: string.unquoted.link.autodown
     - match: '\^[A-Za-z0-9_-]+'
-      scope: entity.name.label.autodown
+      scope: variable.other.anchor.autodown
     - match: '^\s*(?:title|authors?|abstract|lang|date)\s*:'
-      scope: entity.name.tag.autodown
+      scope: variable.other.frontmatter-key.autodown
     - match: '^\s*(?:[-+*]|\d+\.)\s+'
-      scope: markup.list.autodown
+      scope: punctuation.definition.list.autodown
     - match: '^\s*>\s?'
-      scope: markup.quote.autodown
+      scope: punctuation.definition.quote.autodown
     - match: '`[^`\n]+`'
-      scope: markup.raw.inline.autodown
+      scope: string.other.code.autodown
     - match: '\*\*[^*\n]+\*\*'
-      scope: markup.bold.autodown
+      scope: keyword.other.bold.autodown
 "#;
 
 /// Map a DSL `lang` token to a syntect file extension.
