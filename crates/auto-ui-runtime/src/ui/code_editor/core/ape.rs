@@ -2599,11 +2599,39 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
         }
     }
 
-    // Tier 0/1: APG incremental CST nested outline (`editor.parser/v1`) before flat JSON fallback.
+    // Tier 1 (`tier_a` via SYM1) -> Tier 0 (`apg_cst` via OUT1) before flat JSON fallback.
     if text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
         if let Some((plugin_id, generation, bundle)) =
             super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
         {
+            if bundle.symbols.is_some() {
+                if let Some((symbols, outline)) = super::ape_parser::tier_a_sync_and_symbols(
+                    key,
+                    &core.ape_parser_meta,
+                    store,
+                    catalog,
+                    &plugin_id,
+                    generation,
+                    rev,
+                    &uri,
+                    workspace_root,
+                    &text,
+                    Arc::clone(&bundle),
+                ) {
+                    return serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "file_path": file_path,
+                        "plugin_id": plugin_id,
+                        "generation": generation,
+                        "source": "tier_a",
+                        "symbols": symbols,
+                        "outline": outline,
+                        "err": "",
+                    })
+                    .to_string();
+                }
+            }
             if bundle.outline.is_some() {
                 if let Some(Some((symbols, outline))) = super::ape_parser::with_buffer_parser(
                     key,
@@ -2687,7 +2715,7 @@ pub(crate) fn run_ape_lsp_navigate_with_core(
     workspace_root: &Path,
     allowed_commands: Option<&[&str]>,
 ) -> String {
-    if mode != "definition" && mode != "references" {
+    if mode != "definition" && mode != "references" && mode != "hover" {
         return serde_json::json!({
             "ok": false,
             "key": key,
@@ -2702,65 +2730,92 @@ pub(crate) fn run_ape_lsp_navigate_with_core(
     let lang = core.config().lang;
     let text = core.text();
     let (uri, _, _) = editor_doc_uri(file_path, key, &lang);
-    let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
-        store,
-        catalog,
-        lsp_sessions,
-        &lang,
-        workspace_root,
-        allowed_commands,
-    ) else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "mode": mode,
-            "locations": [],
-            "err": "no active language.lsp/v1 session",
-        })
-        .to_string();
-    };
-    let mut mgr = lsp_sessions.lock().unwrap();
-    if let Err(e) = mgr.sync_document(&session_key, &uri, &lsp_lang, rev as i64, &text) {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "mode": mode,
-            "locations": [],
-            "err": e.to_string(),
-        })
-        .to_string();
+    if mode != "hover" {
+        if let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
+            store,
+            catalog,
+            lsp_sessions,
+            &lang,
+            workspace_root,
+            allowed_commands,
+        ) {
+            let mut mgr = lsp_sessions.lock().unwrap();
+            if mgr
+                .sync_document(&session_key, &uri, &lsp_lang, rev as i64, &text)
+                .is_ok()
+            {
+                let pos = auto_ape::LspPosition {
+                    line: line as u32,
+                    character: col as u32,
+                };
+                let res = match mgr.get_mut(&session_key) {
+                    Some(proc) if mode == "definition" => proc.definition(&uri, pos),
+                    Some(proc) => proc.references(&uri, pos, true),
+                    None => Err(auto_ape::Error::Resource("lsp session missing".into())),
+                };
+                if let Ok(locations) = res {
+                    return serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "file_path": file_path,
+                        "mode": mode,
+                        "source": "lsp",
+                        "locations": locations,
+                        "err": "",
+                    })
+                    .to_string();
+                }
+            }
+        }
     }
-    let pos = auto_ape::LspPosition {
-        line: line as u32,
-        character: col as u32,
-    };
-    let res = match mgr.get_mut(&session_key) {
-        Some(proc) if mode == "definition" => proc.definition(&uri, pos),
-        Some(proc) => proc.references(&uri, pos, true),
-        None => Err(auto_ape::Error::Resource("lsp session missing".into())),
-    };
-    match res {
-        Ok(locations) => serde_json::json!({
-            "ok": true,
-            "key": key,
-            "file_path": file_path,
-            "mode": mode,
-            "locations": locations,
-            "err": "",
-        })
-        .to_string(),
-        Err(e) => serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "mode": mode,
-            "locations": [],
-            "err": e.to_string(),
-        })
-        .to_string(),
+
+    // Tier 1 default main track / fallback: in-process WorkspaceSymbolIndex (`SYM1`).
+    if text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+        if let Some((plugin_id, generation, bundle)) =
+            super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
+        {
+            if bundle.symbols.is_some() {
+                if let Some((locations, hover)) = super::ape_parser::tier_a_navigate(
+                    key,
+                    &core.ape_parser_meta,
+                    store,
+                    catalog,
+                    &plugin_id,
+                    generation,
+                    rev,
+                    &uri,
+                    workspace_root,
+                    &text,
+                    bundle,
+                    mode,
+                    line,
+                    col,
+                ) {
+                    return serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "file_path": file_path,
+                        "mode": mode,
+                        "source": "tier_a",
+                        "locations": locations,
+                        "hover": hover,
+                        "err": "",
+                    })
+                    .to_string();
+                }
+            }
+        }
     }
+
+    serde_json::json!({
+        "ok": false,
+        "key": key,
+        "file_path": file_path,
+        "mode": mode,
+        "locations": [],
+        "err": "no active language.lsp/v1 session or tier_a symbols",
+    })
+    .to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2847,6 +2902,31 @@ pub(crate) fn run_ape_doc_event_with_core(
     file_path: &str,
     workspace_root: &Path,
 ) -> String {
+    run_ape_doc_event_with_store(
+        None,
+        catalog,
+        lsp_sessions,
+        doc_events,
+        core,
+        key,
+        kind_raw,
+        file_path,
+        workspace_root,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_ape_doc_event_with_store(
+    store: Option<&PackageStore>,
+    catalog: &Catalog,
+    lsp_sessions: &Mutex<auto_ape::LspSessionManager>,
+    doc_events: &Mutex<auto_ape::DocumentEventDispatcher>,
+    core: &CodeEditorCore,
+    key: &str,
+    kind_raw: &str,
+    file_path: &str,
+    workspace_root: &Path,
+) -> String {
     let Ok(kind) = auto_ape::DocumentEventKind::parse(kind_raw) else {
         return serde_json::json!({
             "ok": false,
@@ -2856,6 +2936,7 @@ pub(crate) fn run_ape_doc_event_with_core(
             "revision": 0,
             "dispatched_plugins": [],
             "lsp_notified": false,
+            "tier_a_synced": false,
             "stale_skipped": false,
             "debounced": false,
             "err": format!("unknown document event kind: {kind_raw}"),
@@ -2878,7 +2959,22 @@ pub(crate) fn run_ape_doc_event_with_core(
         },
     );
     let mut lsp_notified = false;
+    let mut tier_a_synced = false;
     if !outcome.stale_skipped && !outcome.debounced {
+        if let Some(st) = store {
+            tier_a_synced = super::ape_parser::tier_a_on_doc_event(
+                st,
+                catalog,
+                key,
+                &core.ape_parser_meta,
+                kind,
+                &uri,
+                workspace_root,
+                &lang,
+                rev,
+                &text,
+            );
+        }
         if let Some((pkg, _, _)) =
             select_editor_view_package(catalog, auto_ape::LANG_LSP_POINT, &lang)
         {
@@ -2911,6 +3007,7 @@ pub(crate) fn run_ape_doc_event_with_core(
         "revision": rev,
         "dispatched_plugins": outcome.dispatched_plugins,
         "lsp_notified": lsp_notified,
+        "tier_a_synced": tier_a_synced,
         "stale_skipped": outcome.stale_skipped,
         "debounced": outcome.debounced,
         "err": "",
@@ -3096,7 +3193,8 @@ pub(super) fn ape_doc_event_json(key: &str, kind: &str, file_path: &str) -> Stri
         .catalog()
         .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
     let ws = std::env::current_dir().unwrap_or_else(|_| h.root.clone());
-    run_ape_doc_event_with_core(
+    run_ape_doc_event_with_store(
+        Some(&h.store),
         &catalog,
         &h.lsp_sessions,
         &h.doc_events,
@@ -5959,7 +6057,7 @@ while True:
         ))
         .unwrap();
         assert_eq!(sym["ok"], true, "symbols failed: {sym}");
-        assert_eq!(sym["source"], "apg_cst");
+        assert_eq!(sym["source"], "tier_a");
         let syms = sym["symbols"].as_array().unwrap();
         let greeter = syms
             .iter()
@@ -6062,6 +6160,20 @@ while True:
             has_json_child_token,
             "expected INJ1 json number/string token inside fenced block: {ad_syn}"
         );
+        // `autodown` has outline.at without symbols.at, so it stays on Tier 0 `apg_cst`.
+        let ad_sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+            &store,
+            &cat,
+            &lsp_mgr,
+            &ad_ed,
+            ad_key,
+            "demo.ad",
+            tmp.path(),
+            Some(&["auto"]),
+        ))
+        .unwrap();
+        assert_eq!(ad_sym["ok"], true, "autodown symbols failed: {ad_sym}");
+        assert_eq!(ad_sym["source"], "apg_cst");
 
         // Uninstall & evict retired artifacts cleans cache entries for `tsmini`.
         let before_count = crate::ui::code_editor::core::ape_parser::live_artifact_count();
@@ -6083,6 +6195,392 @@ while True:
         assert!(
             !crate::ui::code_editor::core::ape_parser::has_buffer_parser(key),
             "retired thread-local BufferParserState must be dropped"
+        );
+    }
+
+    #[test]
+    fn plan1434_tier_a_workspace_symbols_cross_file_nav_hover_and_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store_root = tmp.path().join("ape-store");
+        let store = PackageStore::for_host(&store_root, "autoedit").unwrap();
+        let ws_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let lib_path = ws_dir.join("lib.ts");
+        let main_path = ws_dir.join("main.ts");
+        let lib_v1 = "// Adds one to input.\nfunction helper(x: number): number {\n    return x + 1;\n}\n\nclass Greeter {\n    greet(name: string): string {\n        return name;\n    }\n}\n";
+        let lib_v2_body = "// Adds one to input.\nfunction helper(x: number): number {\n    let local = x + 2;\n    return local * 3;\n}\n\nclass Greeter {\n    greet(name: string): string {\n        return name;\n    }\n}\n";
+        let lib_v3_sig = "// Adds one to input.\nfunction helper(x: number, y: number): number {\n    return x + y;\n}\n\nclass Greeter {\n    greet(name: string): string {\n        return name;\n    }\n}\n";
+        let main_src = "function main(): number {\n    return helper(42);\n}\n";
+        std::fs::write(&lib_path, lib_v1).unwrap();
+        std::fs::write(&main_path, main_src).unwrap();
+
+        let grammars_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../auto-parser/grammars");
+        let ts_pkg = tmp.path().join("tsmini.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("tsmini"),
+            out_path: Some(&ts_pkg),
+            id: None,
+            version: None,
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: true,
+            profile: None,
+        })
+        .expect("pack tsmini with symbols.sym1");
+        let cat = store.apply(0, Command::Install(&ts_pkg)).unwrap();
+        let plugin_id = cat
+            .select_contribution(auto_ape::EDITOR_PARSER_POINT, ".ts")
+            .unwrap()
+            .unwrap()
+            .0
+            .id()
+            .to_string();
+
+        let mut fs = FontSystem::new();
+        let lib_key = "plan1434-lib";
+        let lib_ed = CodeEditorCore::new(
+            lib_key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.ts".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        lib_ed.set_text(lib_v1, &mut fs);
+
+        let main_key = "plan1434-main";
+        let main_ed = CodeEditorCore::new(
+            main_key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.ts".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        main_ed.set_text(main_src, &mut fs);
+
+        let lsp_mgr = Mutex::new(auto_ape::LspSessionManager::new());
+        let doc_events = Mutex::new(auto_ape::DocumentEventDispatcher::new());
+
+        // 1. Nested symbols via `tier_a` (no external LSP installed).
+        let lib_sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+            &store,
+            &cat,
+            &lsp_mgr,
+            &lib_ed,
+            lib_key,
+            lib_path.to_str().unwrap(),
+            &ws_dir,
+            Some(&["auto"]),
+        ))
+        .unwrap();
+        assert_eq!(lib_sym["ok"], true);
+        assert_eq!(lib_sym["source"], "tier_a");
+        let greeter = lib_sym["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "Greeter")
+            .expect("Greeter class present");
+        assert!(greeter["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "greet"));
+
+        // 2. Cross-file definition jump from `helper` call in main.ts (0-based line 1, col 11).
+        let def_res: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+            &store,
+            &cat,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            "definition",
+            1,
+            11,
+            &ws_dir,
+            Some(&["auto"]),
+        ))
+        .unwrap();
+        assert_eq!(def_res["ok"], true, "definition failed: {def_res}");
+        assert_eq!(def_res["source"], "tier_a");
+        let def_locs = def_res["locations"].as_array().unwrap();
+        assert!(
+            def_locs.iter().any(|l| {
+                l["uri"].as_str().unwrap_or("").ends_with("/lib.ts")
+                    && l["range"]["start"]["line"] == 1
+            }),
+            "expected jump to lib.ts line 1: {def_res}"
+        );
+        assert!(
+            def_res["hover"]["signature"]
+                .as_str()
+                .unwrap_or("")
+                .contains("helper"),
+            "expected hover signature for helper: {def_res}"
+        );
+
+        // 3. Cross-file references span both lib.ts and main.ts.
+        let ref_res: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+            &store,
+            &cat,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            "references",
+            1,
+            11,
+            &ws_dir,
+            Some(&["auto"]),
+        ))
+        .unwrap();
+        assert_eq!(ref_res["ok"], true);
+        assert_eq!(ref_res["source"], "tier_a");
+        let ref_locs = ref_res["locations"].as_array().unwrap();
+        assert!(ref_locs
+            .iter()
+            .any(|l| l["uri"].as_str().unwrap_or("").ends_with("/lib.ts")));
+        assert!(ref_locs
+            .iter()
+            .any(|l| l["uri"].as_str().unwrap_or("").ends_with("/main.ts")));
+
+        // 4. Lightweight hover mode.
+        let hover_res: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+            &store,
+            &cat,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            "hover",
+            1,
+            11,
+            &ws_dir,
+            Some(&["auto"]),
+        ))
+        .unwrap();
+        assert_eq!(hover_res["ok"], true);
+        assert_eq!(hover_res["source"], "tier_a");
+        assert_eq!(
+            hover_res["hover"]["doc_summary"].as_str(),
+            Some("Adds one to input.")
+        );
+
+        // 5. Cold body edit keeps `cross_file_rebuilds` unchanged; signature edit increments it.
+        let rebuilds_before =
+            crate::ui::code_editor::core::ape_parser::workspace_index_cross_file_rebuilds(
+                &ws_dir, &plugin_id,
+            )
+            .expect("workspace index live");
+        lib_ed.set_text(lib_v2_body, &mut fs);
+        let ev_body: serde_json::Value = serde_json::from_str(&run_ape_doc_event_with_store(
+            Some(&store),
+            &cat,
+            &lsp_mgr,
+            &doc_events,
+            &lib_ed,
+            lib_key,
+            "did_save",
+            lib_path.to_str().unwrap(),
+            &ws_dir,
+        ))
+        .unwrap();
+        assert_eq!(ev_body["ok"], true);
+        assert_eq!(ev_body["tier_a_synced"], true);
+        let rebuilds_after_body =
+            crate::ui::code_editor::core::ape_parser::workspace_index_cross_file_rebuilds(
+                &ws_dir, &plugin_id,
+            )
+            .unwrap();
+        assert_eq!(
+            rebuilds_after_body, rebuilds_before,
+            "cold body edit must not rebuild cross-file index"
+        );
+
+        lib_ed.set_text(lib_v3_sig, &mut fs);
+        let ev_sig: serde_json::Value = serde_json::from_str(&run_ape_doc_event_with_store(
+            Some(&store),
+            &cat,
+            &lsp_mgr,
+            &doc_events,
+            &lib_ed,
+            lib_key,
+            "did_save",
+            lib_path.to_str().unwrap(),
+            &ws_dir,
+        ))
+        .unwrap();
+        assert_eq!(ev_sig["ok"], true);
+        assert_eq!(ev_sig["tier_a_synced"], true);
+        let rebuilds_after_sig =
+            crate::ui::code_editor::core::ape_parser::workspace_index_cross_file_rebuilds(
+                &ws_dir, &plugin_id,
+            )
+            .unwrap();
+        assert!(
+            rebuilds_after_sig > rebuilds_before,
+            "signature change must increment cross_file_rebuilds"
+        );
+
+        // 5b. Explicit external LSP overrides to source == "lsp"; revoking it falls back cleanly to "tier_a".
+        let mock_py = ws_dir.join("mock_lsp_1434.py");
+        std::fs::write(
+            &mock_py,
+            r#"import json, sys
+
+def read_msg():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        s = line.decode("utf-8").strip()
+        if not s:
+            break
+        if ":" in s:
+            k, v = s.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    n = int(headers.get("content-length", "0"))
+    body = sys.stdin.buffer.read(n)
+    return json.loads(body.decode("utf-8"))
+
+def send_msg(obj):
+    raw = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw)
+    sys.stdout.buffer.flush()
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        send_msg({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"documentSymbolProvider": True}}})
+    elif method == "textDocument/documentSymbol":
+        send_msg({"jsonrpc": "2.0", "id": mid, "result": [{"name": "lsp_override", "kind": 12, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 1}}, "selectionRange": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}}]})
+    elif method == "textDocument/definition":
+        send_msg({"jsonrpc": "2.0", "id": mid, "result": [{"uri": msg["params"]["textDocument"]["uri"], "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}}]})
+"#,
+        )
+        .unwrap();
+        let lsp_dir = tmp.path().join("lsp_pkg_1434");
+        std::fs::create_dir_all(&lsp_dir).unwrap();
+        let spec = auto_ape::LspServerSpec {
+            id: "acme.ts-lsp".into(),
+            language: "tsmini".into(),
+            command: "python".into(),
+            args: vec!["-u".into(), "mock_lsp_1434.py".into()],
+            binary_sha256: None,
+            initialization_options: None,
+        };
+        std::fs::write(lsp_dir.join("lsp.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        let lsp_pac = lsp_dir.join("pac.at");
+        std::fs::write(
+            &lsp_pac,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.ts-lsp"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["process.lsp"]
+  contributes: [{ id: "lsp", point: "language.lsp/v1", language: "tsmini", suffixes: [".ts"], payload: "resource", file: "lsp.json" }]
+}"#,
+        )
+        .unwrap();
+        let lsp_apkg = tmp.path().join("acme.ts-lsp.apepkg");
+        auto_ape::store::pack_apepkg(&lsp_pac, &lsp_dir, &lsp_apkg).unwrap();
+        let cat_lsp = store
+            .apply_with(cat.revision(), Command::Install(&lsp_apkg), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+
+        let lsp_sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+            &store,
+            &cat_lsp,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            &ws_dir,
+            Some(&["python"]),
+        ))
+        .unwrap();
+        assert_eq!(lsp_sym["ok"], true, "mock lsp symbols failed: {lsp_sym}");
+        assert_eq!(lsp_sym["source"], "lsp");
+
+        let lsp_def: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+            &store,
+            &cat_lsp,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            "definition",
+            1,
+            11,
+            &ws_dir,
+            Some(&["python"]),
+        ))
+        .unwrap();
+        assert_eq!(lsp_def["ok"], true, "mock lsp definition failed: {lsp_def}");
+        assert_eq!(lsp_def["source"], "lsp");
+
+        // Revoke & reap external LSP -> automatic fallback back to Tier A.
+        let cat_rev = store
+            .apply(cat_lsp.revision(), Command::Revoke("acme.ts-lsp"))
+            .unwrap();
+        lsp_mgr.lock().unwrap().reconcile_catalog(&cat_rev);
+
+        let fb_sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+            &store,
+            &cat_rev,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            &ws_dir,
+            Some(&["python"]),
+        ))
+        .unwrap();
+        assert_eq!(fb_sym["ok"], true);
+        assert_eq!(fb_sym["source"], "tier_a");
+
+        let fb_def: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+            &store,
+            &cat_rev,
+            &lsp_mgr,
+            &main_ed,
+            main_key,
+            main_path.to_str().unwrap(),
+            "definition",
+            1,
+            11,
+            &ws_dir,
+            Some(&["python"]),
+        ))
+        .unwrap();
+        assert_eq!(fb_def["ok"], true);
+        assert_eq!(fb_def["source"], "tier_a");
+
+        // 6. Uninstall & evict drops workspace index cleanly.
+        assert!(crate::ui::code_editor::core::ape_parser::live_workspace_index_count() >= 1);
+        let cat_un = store
+            .apply(cat_rev.revision(), Command::Uninstall(&plugin_id))
+            .unwrap();
+        crate::ui::code_editor::core::ape_parser::evict_retired_artifacts(&cat_un);
+        assert_eq!(
+            crate::ui::code_editor::core::ape_parser::live_workspace_index_count(),
+            0,
+            "retired WorkspaceSymbolIndex must be evicted on uninstall"
         );
     }
 }

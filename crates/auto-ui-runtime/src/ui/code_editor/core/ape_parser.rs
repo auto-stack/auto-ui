@@ -1,4 +1,5 @@
-//! PLAN-1433 / Wave VII-A: Per-buffer incremental APG (`editor.parser/v1`) runtime bridge.
+//! PLAN-1433 / PLAN-1434 (Wave VII-A / VII-B): Per-buffer incremental APG (`editor.parser/v1`)
+//! runtime bridge and bounded in-process Tier A `WorkspaceSymbolIndex`.
 //!
 //! Pure Layer-A module: depends only on `auto-ape` and `auto-parser-core`
 //! (zero `ace-core` HIR / `ace-lowering` / `auto-parser-dialect` dependencies).
@@ -6,23 +7,26 @@
 //! Note: `ParserSession` / `InjectionSession` contain `Rc` internally
 //! (`PageStore`/`Page`/`CstBlock`), so live per-buffer sessions live in a
 //! `thread_local!` map keyed by editor key while `CodeEditorCore` holds only
-//! `Send + Sync` metadata (`ParserMeta`).
+//! `Send + Sync` metadata (`ParserMeta`). `WorkspaceSymbolIndex` is `Send + Sync`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use auto_ape::{
-    Catalog, Category, Contribution, DiagnosticItem, DiagnosticSeverity, FoldingKind,
-    FoldingRange, LspDocumentSymbol, LspPosition, LspRange, OutlineItem, Package, PackageStore,
-    Token, EDITOR_PARSER_POINT, MAX_DIAGNOSTICS, MAX_OUTLINE_ITEMS, MAX_OUTLINE_TITLE_BYTES,
-    MAX_TOKENS,
+    Catalog, Category, Contribution, DiagnosticItem, DiagnosticSeverity, DocumentEventKind,
+    FoldingKind, FoldingRange, LspDocumentSymbol, LspLocation, LspPosition, LspRange, OutlineItem,
+    Package, PackageStore, Token, EDITOR_PARSER_POINT, MAX_DIAGNOSTICS, MAX_OUTLINE_ITEMS,
+    MAX_OUTLINE_TITLE_BYTES, MAX_TOKENS,
 };
 use auto_parser_core::{
-    fold_session, highlight_injected_session, highlight_session, outline_tree_session,
-    safe_kind_name, ApgArtifact, FoldKind, FoldProgram, HighlightKind, HighlightProgram,
-    IncrementalStats, InjectionProgram, InjectionSession, LanguageRegistry, LineRange,
-    OutlineKind, OutlineNode, OutlineProgram, ParserSession, TextEditSpec, FLAG_ERROR,
+    extract_file_symbols, fold_session, highlight_injected_session, highlight_session,
+    outline_tree_session, safe_kind_name, ApgArtifact, FoldKind, FoldProgram, HighlightKind,
+    HighlightProgram, HoverSummary, IncrementalStats, InjectionProgram, InjectionSession,
+    LanguageRegistry, LineRange, NavLocation, OutlineKind, OutlineNode, OutlineProgram,
+    ParserSession, SymbolEntry, SymbolProgram, TextEditSpec, WorkspaceSymbolIndex, FLAG_ERROR,
     FLAG_MISSING,
 };
 
@@ -36,6 +40,29 @@ struct ArtifactCacheKey {
     grammar_sha256: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WorkspaceIndexKey {
+    workspace_root: String,
+    plugin_id: String,
+    generation: u64,
+}
+
+struct WorkspaceIndexState {
+    index: WorkspaceSymbolIndex,
+    scanned_once: bool,
+    open_uris: HashSet<String>,
+}
+
+impl Default for WorkspaceIndexState {
+    fn default() -> Self {
+        Self {
+            index: WorkspaceSymbolIndex::default(),
+            scanned_once: false,
+            open_uris: HashSet::new(),
+        }
+    }
+}
+
 /// Decoded APG artifact + lazily decoded query programs, shared across buffers of the same generation.
 pub(crate) struct CachedApgBundle {
     pub(crate) artifact: Arc<ApgArtifact>,
@@ -43,6 +70,8 @@ pub(crate) struct CachedApgBundle {
     pub(crate) folds: Option<FoldProgram>,
     pub(crate) outline: Option<OutlineProgram>,
     pub(crate) injections: Option<InjectionProgram>,
+    pub(crate) symbols: Option<SymbolProgram>,
+    pub(crate) suffixes: Vec<String>,
 }
 
 /// `Send + Sync` metadata mirrored on `CodeEditorCore` for cross-thread catalog eviction & inspection.
@@ -90,8 +119,21 @@ fn global_apg_cache() -> &'static Mutex<ApgArtifactCache> {
     CACHE.get_or_init(|| Mutex::new(ApgArtifactCache::default()))
 }
 
+fn global_workspace_indexes() -> &'static Mutex<HashMap<WorkspaceIndexKey, WorkspaceIndexState>> {
+    static INDEXES: OnceLock<Mutex<HashMap<WorkspaceIndexKey, WorkspaceIndexState>>> =
+        OnceLock::new();
+    INDEXES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 thread_local! {
     static BUFFER_PARSERS: RefCell<HashMap<String, BufferParserState>> = RefCell::new(HashMap::new());
+}
+
+fn normalize_ws_key(root: &Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 pub(crate) fn evict_retired_artifacts(catalog: &Catalog) {
@@ -100,6 +142,9 @@ pub(crate) fn evict_retired_artifacts(catalog: &Catalog) {
         .entries
         .retain(|key, _| catalog.is_active(key.generation));
     drop(cache);
+    let mut indexes = global_workspace_indexes().lock().unwrap();
+    indexes.retain(|key, _| catalog.is_active(key.generation));
+    drop(indexes);
     BUFFER_PARSERS.with(|map| {
         map.borrow_mut()
             .retain(|_, st| !st.discard_if_retired(catalog));
@@ -109,6 +154,23 @@ pub(crate) fn evict_retired_artifacts(catalog: &Catalog) {
 #[cfg(test)]
 pub(crate) fn live_artifact_count() -> usize {
     global_apg_cache().lock().unwrap().entries.len()
+}
+
+#[cfg(test)]
+pub(crate) fn live_workspace_index_count() -> usize {
+    global_workspace_indexes().lock().unwrap().len()
+}
+
+#[cfg(test)]
+pub(crate) fn workspace_index_cross_file_rebuilds(
+    workspace_root: &Path,
+    plugin_id: &str,
+) -> Option<u64> {
+    let ws = normalize_ws_key(workspace_root);
+    let map = global_workspace_indexes().lock().unwrap();
+    map.iter()
+        .find(|(k, _)| k.workspace_root == ws && k.plugin_id == plugin_id)
+        .map(|(_, st)| st.index.stats().cross_file_rebuilds)
 }
 
 #[cfg(test)]
@@ -159,12 +221,19 @@ fn load_or_get_apg_bundle_for_entry(
     let folds = artifact.decode_folds().ok().flatten();
     let outline = artifact.decode_outline().ok().flatten();
     let injections = artifact.decode_injections().ok().flatten();
+    let symbols = match bundle_bytes.symbols.as_deref() {
+        Some(sym_bytes) => SymbolProgram::decode_canonical(sym_bytes, &artifact.program).ok(),
+        None => artifact.decode_symbols().ok().flatten(),
+    };
+    let suffixes = contrib.suffixes.clone();
     let cached = Arc::new(CachedApgBundle {
         artifact: Arc::new(artifact),
         highlights,
         folds,
         outline,
         injections,
+        symbols,
+        suffixes,
     });
     let mut cache = global_apg_cache().lock().unwrap();
     let entry = cache
@@ -267,7 +336,6 @@ pub(crate) fn with_buffer_parser<R>(
     let has_injections = bundle.injections.is_some();
     BUFFER_PARSERS.with(|map| {
         let mut map = map.borrow_mut();
-        // Drop any stale entries left on this thread from earlier catalog revisions.
         map.retain(|_, st| !st.discard_if_retired(catalog));
         let entry = map.get_mut(key);
         let updated = match entry {
@@ -342,6 +410,204 @@ pub(crate) fn with_buffer_parser<R>(
         }
         Some(f(state))
     })
+}
+
+/// Sync the live buffer parser, extract its Tier A `FileSymbolTable`, update `WorkspaceSymbolIndex`,
+/// and return nested LSP `DocumentSymbol`s plus flat `OutlineItem`s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tier_a_sync_and_symbols(
+    key: &str,
+    meta_slot: &Mutex<Option<ParserMeta>>,
+    store: &PackageStore,
+    catalog: &Catalog,
+    plugin_id: &str,
+    generation: u64,
+    revision: u64,
+    uri: &str,
+    workspace_root: &Path,
+    current_text: &str,
+    bundle: Arc<CachedApgBundle>,
+) -> Option<(Vec<LspDocumentSymbol>, Vec<OutlineItem>)> {
+    let text_len = current_text.len();
+    let table = with_buffer_parser(
+        key,
+        meta_slot,
+        store,
+        catalog,
+        plugin_id,
+        generation,
+        revision,
+        current_text,
+        bundle,
+        |state| {
+            let sym_prog = state.bundle.symbols.as_ref()?;
+            extract_file_symbols(uri, state.session.parser(), sym_prog).ok()
+        },
+    )??;
+
+    let symbols: Vec<LspDocumentSymbol> = table.symbols.iter().map(symbol_entry_to_lsp).collect();
+    let outline = flatten_symbol_entries_to_outline(&table.symbols, current_text);
+
+    let ws_key = WorkspaceIndexKey {
+        workspace_root: normalize_ws_key(workspace_root),
+        plugin_id: plugin_id.to_string(),
+        generation,
+    };
+    let mut map = global_workspace_indexes().lock().unwrap();
+    map.retain(|k, _| catalog.is_active(k.generation));
+    let ws = map.entry(ws_key).or_default();
+    ws.open_uris.insert(uri.to_string());
+    let _ = ws.index.upsert_file_table(table, text_len);
+    Some((symbols, outline))
+}
+
+/// Sync the active buffer, lazily scan `workspace_root` once, and serve Tier A `definition`,
+/// `references`, or `hover`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tier_a_navigate(
+    key: &str,
+    meta_slot: &Mutex<Option<ParserMeta>>,
+    store: &PackageStore,
+    catalog: &Catalog,
+    plugin_id: &str,
+    generation: u64,
+    revision: u64,
+    uri: &str,
+    workspace_root: &Path,
+    current_text: &str,
+    bundle: Arc<CachedApgBundle>,
+    mode: &str,
+    line_0: usize,
+    col_0: usize,
+) -> Option<(Vec<LspLocation>, Option<HoverSummary>)> {
+    let text_len = current_text.len();
+    let bundle_for_scan = Arc::clone(&bundle);
+    let table = with_buffer_parser(
+        key,
+        meta_slot,
+        store,
+        catalog,
+        plugin_id,
+        generation,
+        revision,
+        current_text,
+        bundle,
+        |state| {
+            let sym_prog = state.bundle.symbols.as_ref()?;
+            extract_file_symbols(uri, state.session.parser(), sym_prog).ok()
+        },
+    )??;
+
+    let sym_prog = bundle_for_scan.symbols.as_ref()?;
+    let ws_key = WorkspaceIndexKey {
+        workspace_root: normalize_ws_key(workspace_root),
+        plugin_id: plugin_id.to_string(),
+        generation,
+    };
+    let mut map = global_workspace_indexes().lock().unwrap();
+    map.retain(|k, _| catalog.is_active(k.generation));
+    let ws = map.entry(ws_key).or_default();
+    ws.open_uris.insert(uri.to_string());
+    let _ = ws.index.upsert_file_table(table, text_len);
+    if !ws.scanned_once {
+        ws.scanned_once = true;
+        let _ = ws.index.scan_workspace_dir(
+            workspace_root,
+            &bundle_for_scan.suffixes,
+            &bundle_for_scan.artifact.program,
+            sym_prog,
+            &ws.open_uris,
+            &AtomicBool::new(false),
+        );
+    }
+
+    let line_1 = line_0 as u64 + 1;
+    let col_1 = col_0 as u64 + 1;
+    let hover = ws.index.hover_at(uri, line_1, col_1);
+    let locations: Vec<NavLocation> = match mode {
+        "definition" => ws.index.find_definitions(uri, line_1, col_1),
+        "references" => ws.index.find_references(uri, line_1, col_1, true),
+        "hover" => hover
+            .as_ref()
+            .map(|h| {
+                vec![NavLocation {
+                    uri: h.uri.clone(),
+                    line: h.line,
+                    col: h.col,
+                    end_line: h.line,
+                    end_col: h.col.saturating_add(h.name.len() as u64),
+                }]
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let lsp_locs = locations.into_iter().map(nav_to_lsp_location).collect();
+    Some((lsp_locs, hover))
+}
+
+/// Update `WorkspaceSymbolIndex` in response to document lifecycle events (`DidOpen`/`DidChange`/`DidSave`/`DidClose`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tier_a_on_doc_event(
+    store: &PackageStore,
+    catalog: &Catalog,
+    key: &str,
+    meta_slot: &Mutex<Option<ParserMeta>>,
+    kind: DocumentEventKind,
+    uri: &str,
+    workspace_root: &Path,
+    lang: &str,
+    revision: u64,
+    text: &str,
+) -> bool {
+    if text.len() > MAX_APG_INCREMENTAL_BYTES {
+        return false;
+    }
+    let Some((plugin_id, generation, bundle)) = load_or_get_apg_bundle(store, catalog, lang) else {
+        return false;
+    };
+    if bundle.symbols.is_none() {
+        return false;
+    }
+    let ws_key = WorkspaceIndexKey {
+        workspace_root: normalize_ws_key(workspace_root),
+        plugin_id: plugin_id.clone(),
+        generation,
+    };
+    match kind {
+        DocumentEventKind::DidOpen | DocumentEventKind::DidChange | DocumentEventKind::DidSave => {
+            tier_a_sync_and_symbols(
+                key,
+                meta_slot,
+                store,
+                catalog,
+                &plugin_id,
+                generation,
+                revision,
+                uri,
+                workspace_root,
+                text,
+                bundle,
+            )
+            .is_some()
+        }
+        DocumentEventKind::DidClose => {
+            let mut map = global_workspace_indexes().lock().unwrap();
+            if let Some(ws) = map.get_mut(&ws_key) {
+                ws.open_uris.remove(uri);
+                // If closed virtual buffer has no backing file on disk, drop it from the index.
+                let backed_on_disk = uri
+                    .strip_prefix("file:///")
+                    .map(|p| Path::new(p).is_file())
+                    .unwrap_or(false);
+                if !backed_on_disk {
+                    ws.index.remove_file(uri);
+                }
+                true
+            } else {
+                false
+            }
+        }
+    }
 }
 
 /// Per-buffer incremental CST state bound to a specific `(plugin_id, generation, revision)`.
@@ -519,7 +785,6 @@ impl BufferParserState {
                     code: Some(code.to_string()),
                     message,
                 });
-                // Avoid flooding with descendant tokens of an already-reported error subtree.
                 continue;
             }
             for &child in tree.children(id).iter().rev() {
@@ -528,6 +793,99 @@ impl BufferParserState {
         }
         diags
     }
+}
+
+fn nav_to_lsp_location(loc: NavLocation) -> LspLocation {
+    LspLocation {
+        uri: loc.uri,
+        range: LspRange {
+            start: LspPosition {
+                line: loc.line.saturating_sub(1) as u32,
+                character: loc.col.saturating_sub(1) as u32,
+            },
+            end: LspPosition {
+                line: loc.end_line.saturating_sub(1) as u32,
+                character: loc.end_col.saturating_sub(1) as u32,
+            },
+        },
+    }
+}
+
+fn symbol_entry_to_lsp(sym: &SymbolEntry) -> LspDocumentSymbol {
+    let range = LspRange {
+        start: LspPosition {
+            line: sym.line.saturating_sub(1) as u32,
+            character: sym.col.saturating_sub(1) as u32,
+        },
+        end: LspPosition {
+            line: sym.end_line.saturating_sub(1) as u32,
+            character: sym.end_col.saturating_sub(1) as u32,
+        },
+    };
+    let selection_range = LspRange {
+        start: LspPosition {
+            line: sym.name_line.saturating_sub(1) as u32,
+            character: sym.name_col.saturating_sub(1) as u32,
+        },
+        end: LspPosition {
+            line: sym.name_end_line.saturating_sub(1) as u32,
+            character: sym.name_end_col.saturating_sub(1) as u32,
+        },
+    };
+    LspDocumentSymbol {
+        name: sym.name.clone(),
+        detail: sym.params.clone(),
+        kind: sym.kind.to_lsp_kind(),
+        range,
+        selection_range,
+        children: sym.children.iter().map(symbol_entry_to_lsp).collect(),
+    }
+}
+
+fn flatten_symbol_entries_to_outline(symbols: &[SymbolEntry], text: &str) -> Vec<OutlineItem> {
+    let mut items = Vec::new();
+    let mut prev_start: Option<usize> = None;
+    fn walk(
+        entries: &[SymbolEntry],
+        depth: u8,
+        text: &str,
+        items: &mut Vec<OutlineItem>,
+        prev_start: &mut Option<usize>,
+    ) {
+        for sym in entries {
+            if items.len() >= MAX_OUTLINE_ITEMS {
+                break;
+            }
+            let start = (sym.start as usize).min(text.len());
+            let end = (sym.end as usize).min(text.len());
+            if start < end
+                && text.is_char_boundary(start)
+                && text.is_char_boundary(end)
+                && prev_start.is_none_or(|p| start > p)
+            {
+                let mut title = sym.name.trim().to_string();
+                if !title.is_empty() {
+                    if title.len() > MAX_OUTLINE_TITLE_BYTES {
+                        let mut cut = MAX_OUTLINE_TITLE_BYTES;
+                        while cut > 0 && !title.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        title.truncate(cut);
+                    }
+                    items.push(OutlineItem {
+                        title,
+                        level: depth.clamp(1, 6),
+                        start,
+                        end,
+                    });
+                    *prev_start = Some(start);
+                }
+            }
+            walk(&sym.children, depth.saturating_add(1), text, items, prev_start);
+        }
+    }
+    walk(symbols, 1, text, &mut items, &mut prev_start);
+    items
 }
 
 fn project_viewport_tokens(
@@ -637,8 +995,6 @@ fn map_highlight_kind(kind: HighlightKind) -> Option<Category> {
 }
 
 fn map_outline_kind_to_lsp(kind: OutlineKind) -> u32 {
-    // LSP SymbolKind numeric codes: File=1, Module=2, Class=5, Method=6, Property=7,
-    // Field=8, Enum=10, Interface=11, Function=12, Variable=13, Struct=23.
     match kind {
         OutlineKind::Module | OutlineKind::Section | OutlineKind::Table => 2,
         OutlineKind::Class => 5,
