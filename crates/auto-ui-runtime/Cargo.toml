@@ -103,6 +103,8 @@ auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
 # ui::code_editor::core::ape is compiled even without the ui-iced profile.
 auto-ape = { path = "../../../auto-lang/crates/auto-ape" }
+# PLAN-1433 / Wave VII-A: pure Layer-A APG incremental CST runtime for editor.parser/v1.
+auto-parser-core = { path = "../../../auto-parser/crates/auto-parser-core" }
 # PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
 # 既有摘要算法；registry 依赖已在本 workspace 图内，无新增传递闭包）。
 sha2 = "0.10"

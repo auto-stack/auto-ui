@@ -1266,6 +1266,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-parser-core"
+version = "0.1.0"
+dependencies = [
+ "ace-syntax-grammar",
+ "ace-syntax-runtime",
+ "auto-ape",
+ "auto-atom",
+ "auto-val",
+ "blake3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "auto-project-model"
 version = "0.1.0"
 dependencies = [
@@ -1390,6 +1405,7 @@ dependencies = [
  "auto-host-runtime",
  "auto-lang-ace-host",
  "auto-media-core",
+ "auto-parser-core",
  "auto-project-model",
  "auto-terminal-core",
  "auto-text-core",

@@ -13,6 +13,7 @@
 
 pub mod fold;
 pub mod ape;
+pub(crate) mod ape_parser;
 pub mod highlight;
 pub mod render;
 // Plan 673 T-04: self-implemented lightweight rope (document source of
@@ -383,6 +384,7 @@ pub struct CodeEditorCore {
     ape: Mutex<ape::EditorHighlight>,
     ape_outline: Mutex<ape::EditorOutline>,
     ape_diagnostics: Mutex<ape::EditorDiagnostics>,
+    ape_parser_meta: Mutex<Option<ape_parser::ParserMeta>>,
     /// Plan 673 T-05: the rope is the DOCUMENT SOURCE OF TRUTH (design §3.1):
     /// O(1) summaries (bytes/chars/lines), O(log n) point↔offset conversion,
     /// and COW snapshots for background readers. The cosmic Buffer below is
@@ -649,6 +651,7 @@ impl CodeEditorCore {
             ape: Mutex::new(ape::EditorHighlight::default()),
             ape_outline: Mutex::new(ape::EditorOutline::default()),
             ape_diagnostics: Mutex::new(ape::EditorDiagnostics::default()),
+            ape_parser_meta: Mutex::new(None),
             delta_queue: Mutex::new(Vec::new()),
             doc: Mutex::new(rope::Rope::new()),
             paged: Mutex::new(None),

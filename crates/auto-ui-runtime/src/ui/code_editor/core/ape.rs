@@ -2117,7 +2117,7 @@ pub(super) fn ape_task_cancel_json(run_id: &str) -> String {
     run_ape_task_cancel_with_tasks(&h.tasks, run_id)
 }
 
-fn select_editor_view_package(
+pub(super) fn select_editor_view_package(
     catalog: &Catalog,
     point: &str,
     lang: &str,
@@ -2196,6 +2196,47 @@ pub(crate) fn run_ape_syntax_viewport_with_core(
 ) -> String {
     let (revision, lang, clamped_start, _total_lines, text) =
         core.viewport_slice(start_line, end_line);
+    let full_text = core.text();
+    if full_text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+        if let Some((plugin_id, generation, bundle)) =
+            super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
+        {
+            if bundle.highlights.is_some() {
+                if let Some((diags, Some(tokens))) = super::ape_parser::with_buffer_parser(
+                    key,
+                    &core.ape_parser_meta,
+                    store,
+                    catalog,
+                    &plugin_id,
+                    generation,
+                    revision,
+                    &full_text,
+                    bundle,
+                    |state| {
+                        (
+                            state.extract_syntax_diagnostics(),
+                            state.highlight_viewport(clamped_start, end_line, &text),
+                        )
+                    },
+                ) {
+                    let _ = core.set_ape_diagnostics(generation, diags);
+                    return serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "plugin_id": plugin_id,
+                        "generation": generation,
+                        "revision": revision,
+                        "start_line": clamped_start,
+                        "source": "apg_cst",
+                        "tokens": tokens,
+                        "next_state": "",
+                        "err": "",
+                    })
+                    .to_string();
+                }
+            }
+        }
+    }
     let Some((pkg, contrib, generation)) =
         select_editor_view_package(catalog, auto_ape::SYNTAX_V2_POINT, &lang)
     else {
@@ -2245,6 +2286,47 @@ pub(crate) fn run_ape_folding_with_core(
 ) -> String {
     let (revision, lang, clamped_start, total_lines, text) =
         core.viewport_slice(start_line, end_line);
+    let full_text = core.text();
+    if full_text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+        if let Some((plugin_id, generation, bundle)) =
+            super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
+        {
+            if bundle.folds.is_some() {
+                if let Some(Some(ranges)) = super::ape_parser::with_buffer_parser(
+                    key,
+                    &core.ape_parser_meta,
+                    store,
+                    catalog,
+                    &plugin_id,
+                    generation,
+                    revision,
+                    &full_text,
+                    bundle,
+                    |state| state.extract_folds(),
+                ) {
+                    let fold_regions: Vec<crate::ui::code_editor::core::fold::FoldRegion> = ranges
+                        .iter()
+                        .map(|r| crate::ui::code_editor::core::fold::FoldRegion {
+                            opener: r.start_line,
+                            end: r.end_line,
+                        })
+                        .collect();
+                    core.set_ape_fold_regions(generation, revision, fold_regions);
+                    return serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "plugin_id": plugin_id,
+                        "generation": generation,
+                        "revision": revision,
+                        "source": "apg_cst",
+                        "ranges": ranges,
+                        "err": "",
+                    })
+                    .to_string();
+                }
+            }
+        }
+    }
     let Some((pkg, contrib, generation)) =
         select_editor_view_package(catalog, auto_ape::FOLDING_POINT, &lang)
     else {
@@ -2507,6 +2589,41 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
                         "key": key,
                         "file_path": file_path,
                         "source": "lsp",
+                        "symbols": symbols,
+                        "outline": outline,
+                        "err": "",
+                    })
+                    .to_string();
+                }
+            }
+        }
+    }
+
+    // Tier 0/1: APG incremental CST nested outline (`editor.parser/v1`) before flat JSON fallback.
+    if text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+        if let Some((plugin_id, generation, bundle)) =
+            super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
+        {
+            if bundle.outline.is_some() {
+                if let Some(Some((symbols, outline))) = super::ape_parser::with_buffer_parser(
+                    key,
+                    &core.ape_parser_meta,
+                    store,
+                    catalog,
+                    &plugin_id,
+                    generation,
+                    rev,
+                    &text,
+                    bundle,
+                    |state| state.extract_outline(),
+                ) {
+                    return serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "file_path": file_path,
+                        "plugin_id": plugin_id,
+                        "generation": generation,
+                        "source": "apg_cst",
                         "symbols": symbols,
                         "outline": outline,
                         "err": "",
@@ -3013,7 +3130,20 @@ fn publish_catalog_update(
     for editor in super::CODE_EDITORS.lock().unwrap().values() {
         editor.ape.lock().unwrap().discard_retired(new);
         editor.ape_outline.lock().unwrap().discard_retired(new);
+        let retired = {
+            let mut slot = editor.ape_parser_meta.lock().unwrap();
+            if slot.as_ref().is_some_and(|st| st.is_retired(new)) {
+                *slot = None;
+                true
+            } else {
+                false
+            }
+        };
+        if retired {
+            editor.ape_diagnostics.lock().unwrap().clear();
+        }
     }
+    super::ape_parser::evict_retired_artifacts(new);
 }
 
 fn host() -> Option<&'static Host> {
@@ -5712,5 +5842,247 @@ while True:
                 }
             }
         }
+    }
+
+    #[test]
+    fn plan1433_editor_parser_v1_incremental_cst_diagnostics_and_gc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store_root = tmp.path().join("ape-store");
+        let store = PackageStore::for_host(&store_root, "autoedit").unwrap();
+        let grammars_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../auto-parser/grammars");
+
+        // 1. Pack real `tsmini` with `embed_apg: true` (emits `editor.parser/v1` + legacy JSON projections).
+        let ts_pkg = tmp.path().join("tsmini.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("tsmini"),
+            out_path: Some(&ts_pkg),
+            id: None,
+            version: None,
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: true,
+            profile: None,
+        })
+        .expect("pack tsmini with editor.parser/v1");
+
+        // 2. Pack real `pymini` with `embed_apg: false` to verify legacy JSON fallback.
+        let py_legacy_pkg = tmp.path().join("pymini-legacy.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("pymini"),
+            out_path: Some(&py_legacy_pkg),
+            id: None,
+            version: None,
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: false,
+            profile: None,
+        })
+        .expect("pack pymini legacy");
+
+        let cat = store.apply(0, Command::Install(&ts_pkg)).unwrap();
+        let cat = store
+            .apply(cat.revision(), Command::Install(&py_legacy_pkg))
+            .unwrap();
+
+        let mut fs = FontSystem::new();
+        let key = "plan1433-tsmini";
+        let ed = CodeEditorCore::new(
+            key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.ts".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        let src_v1 = "class Greeter {\n    greet(name: string): string {\n        return name;\n    }\n}\n\nfunction main(): number {\n    return 42;\n}\n";
+        ed.set_text(src_v1, &mut fs);
+
+        // First viewport highlight uses `apg_cst`.
+        let syn1: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &ed, key, 0, 20, "",
+        ))
+        .unwrap();
+        assert_eq!(syn1["ok"], true, "tsmini syntax v1 failed: {syn1}");
+        assert_eq!(syn1["source"], "apg_cst");
+        assert!(!syn1["tokens"].as_array().unwrap().is_empty());
+
+        // Incremental edit reuses BufferParserState and populates `last_stats`.
+        let src_v2 = "class Greeter {\n    greet(name: string): string {\n        return name;\n    }\n}\n\nfunction main(): number {\n    return 99;\n}\n";
+        ed.set_text(src_v2, &mut fs);
+        let syn2: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &ed, key, 0, 20, "",
+        ))
+        .unwrap();
+        assert_eq!(syn2["ok"], true);
+        assert_eq!(syn2["source"], "apg_cst");
+        {
+            let slot = ed.ape_parser_meta.lock().unwrap();
+            let st = slot.as_ref().expect("buffer parser state retained");
+            assert!(
+                st.last_stats.is_some(),
+                "expected incremental edit stats after set_text"
+            );
+        }
+        assert!(
+            crate::ui::code_editor::core::ape_parser::verify_buffer_parser_eq_fresh(key),
+            "incremental CST must match fresh parse after edit"
+        );
+
+        // Folding via `apg_cst`.
+        let fld: serde_json::Value =
+            serde_json::from_str(&run_ape_folding_with_core(&store, &cat, &ed, key, 0, 20))
+                .unwrap();
+        assert_eq!(fld["ok"], true, "folding failed: {fld}");
+        assert_eq!(fld["source"], "apg_cst");
+        assert!(!fld["ranges"].as_array().unwrap().is_empty());
+
+        // Nested CST outline (`class -> method`) via `apg_cst`.
+        let lsp_mgr = Mutex::new(auto_ape::LspSessionManager::new());
+        let sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+            &store,
+            &cat,
+            &lsp_mgr,
+            &ed,
+            key,
+            "sample.ts",
+            tmp.path(),
+            Some(&["auto"]),
+        ))
+        .unwrap();
+        assert_eq!(sym["ok"], true, "symbols failed: {sym}");
+        assert_eq!(sym["source"], "apg_cst");
+        let syms = sym["symbols"].as_array().unwrap();
+        let greeter = syms
+            .iter()
+            .find(|s| s["name"] == "Greeter")
+            .expect("Greeter symbol present");
+        assert!(
+            !greeter["children"].as_array().unwrap().is_empty(),
+            "expected nested method child inside Greeter: {greeter}"
+        );
+
+        // Syntax error input emits ERROR/MISSING diagnostics.
+        ed.set_text("function broken( {\n    return ;\n", &mut fs);
+        let _ = run_ape_syntax_viewport_with_core(&store, &cat, &ed, key, 0, 10, "");
+        let diags: serde_json::Value = serde_json::from_str(&ed.ape_diagnostics_json()).unwrap();
+        assert!(
+            !diags.as_array().unwrap().is_empty(),
+            "expected syntax diagnostics for broken tsmini input: {diags}"
+        );
+
+        // Legacy `pymini` pack (`embed_apg: false`) falls back cleanly to JSON projections.
+        let py_key = "plan1433-py-legacy";
+        let py_ed = CodeEditorCore::new(
+            py_key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.py".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        py_ed.set_text("def hello():\n    return 1\n", &mut fs);
+        let py_syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &py_ed, py_key, 0, 10, "",
+        ))
+        .unwrap();
+        assert_eq!(py_syn["ok"], true, "legacy pymini fallback failed: {py_syn}");
+        assert!(py_syn.get("source").is_none());
+
+        // INJ1 end-to-end: pack `autodown` + `json` with `embed_apg: true` and verify fenced JSON highlighting.
+        let ad_pkg = tmp.path().join("autodown.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("autodown"),
+            out_path: Some(&ad_pkg),
+            id: None,
+            version: None,
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: true,
+            profile: None,
+        })
+        .expect("pack autodown with editor.parser/v1");
+        let json_pkg = tmp.path().join("json.apepkg");
+        auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+            grammar_dir: &grammars_root.join("json"),
+            out_path: Some(&json_pkg),
+            id: None,
+            version: None,
+            language: None,
+            suffixes: None,
+            host: Some("autoedit"),
+            host_api: None,
+            publisher: None,
+            sign_key: None,
+            embed_apg: true,
+            profile: None,
+        })
+        .expect("pack json with editor.parser/v1");
+        let cat = store.apply(cat.revision(), Command::Install(&ad_pkg)).unwrap();
+        let cat = store.apply(cat.revision(), Command::Install(&json_pkg)).unwrap();
+
+        let ad_key = "plan1433-autodown-inj";
+        let ad_ed = CodeEditorCore::new(
+            ad_key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.ad".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        let ad_src = "# Demo\n\n```json\n{\"ok\": 42}\n```\n";
+        ad_ed.set_text(ad_src, &mut fs);
+        let ad_syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &ad_ed, ad_key, 0, 10, "",
+        ))
+        .unwrap();
+        assert_eq!(ad_syn["ok"], true, "autodown injection syntax failed: {ad_syn}");
+        assert_eq!(ad_syn["source"], "apg_cst");
+        let fence_start = ad_src.find("{\"ok\": 42}").unwrap();
+        let fence_end = fence_start + "{\"ok\": 42}".len();
+        let has_json_child_token = ad_syn["tokens"].as_array().unwrap().iter().any(|t| {
+            let s = t["start"].as_u64().unwrap() as usize;
+            let e = t["end"].as_u64().unwrap() as usize;
+            let cat_name = t["category"].as_str().unwrap_or("");
+            s >= fence_start && e <= fence_end && (cat_name == "number" || cat_name == "string")
+        });
+        assert!(
+            has_json_child_token,
+            "expected INJ1 json number/string token inside fenced block: {ad_syn}"
+        );
+
+        // Uninstall & evict retired artifacts cleans cache entries for `tsmini`.
+        let before_count = crate::ui::code_editor::core::ape_parser::live_artifact_count();
+        assert!(before_count >= 1);
+        let cat_un = store.apply(cat.revision(), Command::Uninstall(
+            cat.select_contribution(auto_ape::EDITOR_PARSER_POINT, ".ts")
+                .unwrap()
+                .unwrap()
+                .0
+                .id(),
+        ))
+        .unwrap();
+        crate::ui::code_editor::core::ape_parser::evict_retired_artifacts(&cat_un);
+        let mut slot = ed.ape_parser_meta.lock().unwrap();
+        if slot.as_ref().is_some_and(|st| st.is_retired(&cat_un)) {
+            *slot = None;
+        }
+        assert!(slot.is_none(), "retired parser meta must be dropped");
+        assert!(
+            !crate::ui::code_editor::core::ape_parser::has_buffer_parser(key),
+            "retired thread-local BufferParserState must be dropped"
+        );
     }
 }
