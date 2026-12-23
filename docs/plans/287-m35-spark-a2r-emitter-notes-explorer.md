@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-287
-status: executing
+status: execution_done
 feature_name: "M3.5 Spark A2R rust-ui 发射器与运行时缺口修复（Notes 与 Explorer）"
 author: [Antigravity]
 created_at: 2026-12-23
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler, auto-ui/tools, auto-ui/runtime]
-current_step: 0
+current_step: 4
 total_steps: 5
 ---
 
@@ -63,16 +63,22 @@ Spark Linux/aarch64，Rust（`RUSTC_WRAPPER=""`），`auto-ui-tools`（`--featur
 
 - SD-01 · 修改 `docs/specs/runtime/native-codegen-semantics.md`：记录 `front_dir` 存在 `app.at` 时排除次级 `widget App` 探针文件、`json.stringify` 降层语义、容器 `onfocus` 绑定及本案修正的借用/动态 JSON 数值降层规则。关联 AC-01、AC-02。
 
-## 6. 测试设计
+## 6. 测试设计与验证凭据
 
-全部待执行（`RUSTC_WRAPPER=""`，产物集中于 `plan-artifacts/plan-287/`）。
+`RUSTC_WRAPPER=""`，产物集中于 `plan-artifacts/plan-287/`：
 
-- **V-01（阻断解除与基线复现）**：在 `.wt/ui-287/auto-ui` 运行 `cargo test -p auto-ui-runtime --lib -- surface_client clipboard file_drop file_hover autodown_editor` 确认 `auto-parser` 同步后编译通过；构建 `emit-aunix-a2r-app --features linux-x11` 并对 `auto-notes`、`auto-explorer@origin/main`、`auto-explorer@33bdf18296` 复现基线报错清单。
-- **V-02（新增快速单测）**：`auto-ui-compiler` 与 `auto-ui-tools` 新增单测（每例 <10s，无嵌套 Cargo/rustc），覆盖次级 `widget App` 过滤、`json.stringify`、`col(onfocus: ...)`、动态 JSON 数值比较/传参/绑定、`&String == String`、`&str` 默认值、输入框 `on_change`。
-- **V-03（5 应用发射与构建矩阵）**：
-  - `notes`、`explorer (origin/main)`：`emit --emitter auto` → `cargo check --offline` → `cargo build --locked --offline` → `readelf -h` → `sha256sum`（要求 0 错误）。
-  - `explorer (33bdf18296)`、`launcher`、`config`、`term`：`emit --emitter auto` → `cargo check --offline`（要求 0 错误、零回归）。
-- **V-04（受影响单测集）**：`cargo test --offline -p auto-ui-compiler --lib` 与 `cargo test --offline -p auto-ui-tools --test plan285_native_api` 及新增 PLAN-287 单测。
+- **V-01（阻断解除与基线复现）**：已通过。同步 `auto-parser/main@e7a09b4ecd` 后，`cargo test --offline -p auto-ui-runtime --lib -- surface_client clipboard file_drop file_hover autodown_editor` 16/16 passed（`0.09s`）；`emit-aunix-a2r-app --features linux-x11` 在基线复现：`notes` 5 错误、`explorer-base` 4 错误、`explorer-origin` 35 个初始错误（清理探针/语法类错误后共暴露额外 65 个错误）。
+- **V-02（新增快速单测）**：已通过。
+  - `auto-ui-tools`: `plan287_collect_front_entry_files_excludes_secondary_app`、`plan287_rewrite_route_a_json_list_binding_and_module_fn_vec_value`、`test_collect_at_files_skips_pac` — 3/3 passed（`0.03s`）。
+  - `auto-ui-compiler`: 新增 `plan287_json_stringify_onfocus_codepoint_and_input_onenter`、`plan287_text_styled_formats_numeric_value_field`、`plan287_ref_loop_var_nested_api_field_and_let_str_clone`。
+- **V-03（6 目标发射与构建矩阵）**：已通过。
+  - `notes`（`4e3d47e302`，`--emitter auto` → `rust-ui`）：基线 5 错误 → **0 错误**，`cargo build --locked --offline --bin autonix-notes` 通过，ARM64 `ELF64` / `DYN` / `AArch64`（`main.rs` `594183b171c9417c0d00c9f9b03ecef74cd246dd7caa533e638a7664d3c92573`、`Cargo.lock` `67a96d25113e4eb9d94409f17397a1727732267ada0acef962cf854f0e883e19`、`autonix-notes` `cbd71569911d84a3cc387d4387990322fd9a8fd32bd630c48019d0c25153ada1`）。
+  - `explorer-origin`（`origin/main@6d99e2f13a`，`--emitter auto` → `rust-ui`）：基线 35（+65）错误 → **0 错误**，`cargo build --locked --offline --bin autonix-explorer` 通过，ARM64 `ELF64` / `DYN` / `AArch64`（`main.rs` `b310a20f1f8bb8c980545a5487020a676db0d119469d5d24f827fb55ee9c1276`、`Cargo.lock` `b9b858c7e6727d4f24ee9563d5f8358cbb67392905e7109a3d30224cf652872a`、`autonix-explorer` `9ffd00bd2946fab511fda42349034c35d8915d9e5910ea14a2bb2b442b6de4f0`）。
+  - `explorer-base`（`33bdf18296`，`--emitter auto` → `rust-ui`）：基线 4 错误 → **0 错误**。
+  - `config`（`ebdc161c34`，`--emitter auto` → `rust-ui`）：**0 错误**。
+  - `launcher`（`ca9de3b285`，`--emitter rust-ui`）：**0 错误**（注：`--emitter auto` 在 `checked-a2r` 阶段提前报既有的 `verify.ownership-required`：`l1`，未进入 `should_auto_fallback_to_rust_ui`）。
+  - `term`（`80aabc1835`，`--emitter rust-ui`）：**0 错误**（注：`--emitter auto` 在 `checked-a2r` 阶段提前报既有的 `source.age.structure`：`app.at:39` `var tab_ids List<int> = []`，与 OS-110 采用 `--emitter rust-ui` 封装一致）。
+- **V-04（受影响单测集）**：已通过。`cargo test --offline -p auto-ui-compiler --lib` 1,217 passed / 0 failed / 2 ignored（`1.33s`）；`cargo test --offline -p auto-ui-tools --test plan285_native_api` 5/5 passed（`0.19s`）。
 
 ## 7. 验收标准
 
@@ -86,15 +92,16 @@ Spark Linux/aarch64，Rust（`RUSTC_WRAPPER=""`），`auto-ui-tools`（`--featur
 
 工作树：`/home/zpm/autostack/.wt/ui-287/auto-ui`（分支 `plan-287-dev`，Plan 529 同组平铺 `auto-lang`/`auto-parser`/`auto-web`/`auto-down` 只读 sibling worktree）。
 
-- [ ] T-01 · work · 解除 `auto-ui-runtime` 编译阻断，构建 `emit-aunix-a2r-app` 并在 Notes 与 Explorer 只读快照上复现基线报错清单。V-01，AC-01/02。
-- [ ] T-02 · work · 在 `rust_ui.rs` / `rust.rs` 修复次级 `widget App` 排除、`json.stringify` 降层与容器 `col` `onfocus` 支持。V-02/03，AC-02。
-- [ ] T-03 · work · 逐项修复 Notes 与 Explorer 复现的剩余借用/类型/动态 JSON/输入事件 `rustc` 错误，并更新 SD-01 规范增量。V-02/03，AC-01/02。
-- [ ] T-04 · work · 补齐快速单测，跑通 `auto-ui-compiler`/`auto-ui-tools`/`auto-ui-runtime` 受影响测试与 5 款首发应用 A2R 发射/检查/链接矩阵。V-02/03/04，AC-01/02/03。
+- [x] T-01 · work · 解除 `auto-ui-runtime` 编译阻断，构建 `emit-aunix-a2r-app` 并在 Notes 与 Explorer 只读快照上复现基线报错清单。V-01，AC-01/02。
+- [x] T-02 · work · 在 `rust_ui.rs` / `rust.rs` 修复次级 `widget App` 排除、`json.stringify` 降层与容器 `col` `onfocus` 支持。V-02/03，AC-02。
+- [x] T-03 · work · 逐项修复 Notes 与 Explorer 复现的剩余借用/类型/动态 JSON/输入事件 `rustc` 错误，并更新 SD-01 规范增量。V-02/03，AC-01/02。
+- [x] T-04 · work · 补齐快速单测，跑通 `auto-ui-compiler`/`auto-ui-tools`/`auto-ui-runtime` 受影响测试与 5 款首发应用 A2R 发射/检查/链接矩阵。V-02/03/04，AC-01/02/03。
 - [ ] T-05 · review/merge · 独立复审与合入交接（本轮仅完成至 `execution_done`，不跳过复审直接归档）。AC-04/05。
 
 ## 9. 复审记录
 
 2026-12-23 · stage: new · PLAN-287 r1 · outcome: pass · next: work（用户已授权创建计划并执行修复）。基线 `auto-ui/master@ab6284461d`、`auto-parser/main@e7a09b4ecd`。
+2026-12-23 · stage: work · PLAN-287 r1 · outcome: pass · next: review · 提交 `plan-287-dev@a7e5fd1a179290f1dcc0c41fcf2bc19eb0f1dda8`（工作树 `/home/zpm/autostack/.wt/ui-287/auto-ui`，已更新 SD-01 `docs/specs/runtime/native-codegen-semantics.md`）。T-01..T-04 全部通过：`notes` / `explorer-origin` / `explorer-base` / `config` 在 `--emitter auto`（回落 `rust-ui`）下 0 错误，前两者完成 ARM64 ELF64 离线构建；`launcher` / `term` 在 `--emitter rust-ui` 下 0 错误（`--emitter auto` 提前止步于既有 `checked-a2r` 诊断，未扩面修改 `should_auto_fallback_to_rust_ui`）。保留 `.wt/ui-287/` 供独立 `/auto-plan:review`。
 
 ## 10. 待澄清事项
 
