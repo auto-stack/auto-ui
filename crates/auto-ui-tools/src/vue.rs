@@ -475,6 +475,10 @@ fn sync_code_editor_shell(output_path: &Path, usage: &VueDependencyUsage) -> Res
         .join("components")
         .join("CodeEditor.vue");
     if usage.code_editor {
+        sync_generated_file(
+            &output_path.join("src").join("lib").join("sourceEol.ts"),
+            &generate_source_eol_lib(),
+        )?;
         if !path.exists() {
             std::fs::create_dir_all(path.parent().unwrap())
                 .map_err(|e| format!("Failed to create components dir: {}", e))?;
@@ -509,8 +513,23 @@ fn sync_code_editor_shell(output_path: &Path, usage: &VueDependencyUsage) -> Res
             std::fs::remove_file(&path)
                 .map_err(|e| format!("Failed to remove unused CodeEditor.vue: {}", e))?;
         }
+        // PLAN-043: the line-ending table is the shell's companion; unused, it
+        // would still be type-checked against the (then absent) codemirror deps.
+        let _ = std::fs::remove_file(output_path.join("src").join("lib").join("sourceEol.ts"));
     }
     Ok(())
+}
+
+/// Write a generator-owned file when its content differs (creating parents).
+fn sync_generated_file(path: &Path, content: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
+    }
+    std::fs::write(path, content).map_err(|e| format!("Failed to write {}: {}", path.display(), e))
 }
 
 /// PLAN-677 T-05: editorBridge —— code_editor_* vm 内建的 vue 侧路由层。
@@ -1722,19 +1741,26 @@ fn generate_code_editor_component() -> String {
     r#"<script setup lang="ts">
 // Plan 421: props 消费 + oncursor/oncontextmenu 事件契约(vue 端实现)。
 // vi 模式降级:本组件接受 :vi 但不实现(见上方 auto-man 注释),iced 端不受影响。
-import { computed, onBeforeUnmount, shallowRef, useAttrs, watch } from 'vue'
-import { Codemirror } from 'vue-codemirror'
+// PLAN-043 (jade): the shell owns its EditorView directly. vue-codemirror's
+// wrapper re-dispatched a full replace whenever `doc.toString()` differed from
+// `modelValue` — which is every frame for a CRLF document — and CodeMirror
+// itself stores lines joined with "\n". The exact line endings live in a table
+// beside the document (../lib/sourceEol): untouched lines keep theirs, new
+// lines inherit the adjacent one, and a re-pushed unchanged value is a no-op.
+import { computed, onBeforeUnmount, onMounted, shallowRef, useAttrs, watch } from 'vue'
 import { EditorView, keymap } from '@codemirror/view'
 import { StreamLanguage, foldGutter, foldKeymap, foldService } from '@codemirror/language'
-import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister } from '../lib/editorBridge'
+import { basicSetup } from 'codemirror'
 import { SearchQuery, setSearchQuery, search as searchPanel } from '@codemirror/search'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { rust } from '@codemirror/lang-rust'
 import { python } from '@codemirror/lang-python'
 import { javascript } from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
 import { json } from '@codemirror/lang-json'
+import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister } from '../lib/editorBridge'
+import { SourceText, newlineCommand } from '../lib/sourceEol'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -1781,7 +1807,21 @@ const autoLang = StreamLanguage.define({
   },
 })
 
-const extensions = computed(() => {
+// PLAN-043: everything that can change without touching the document goes
+// in a compartment, so a reconfigure keeps the history and the caret.
+const look = new Compartment()
+const language = new Compartment()
+const container = shallowRef<HTMLDivElement>()
+const view = shallowRef<EditorView | null>(null)
+
+// The exact text beside the CodeMirror document (PLAN-043): which value the
+// host pushed last, which text this shell emitted last, and every line's own
+// ending. See ../lib/sourceEol.
+let source = new SourceText(props.modelValue)
+// True while this shell applies a host value itself (nothing is emitted for it).
+let applyingExternal = false
+
+const languageExtension = (): Extension => {
   const langs: Record<string, () => Extension> = {
     rust: rust,
     rs: rust,
@@ -1798,11 +1838,12 @@ const extensions = computed(() => {
     auto: () => autoLang,
     at: () => autoLang,
   }
-  const ext: Extension[] = []
   const langFn = langs[props.lang.toLowerCase()]
-  if (langFn) {
-    ext.push(langFn())
-  }
+  return langFn ? langFn() : []
+}
+
+const lookExtensions = (): Extension => {
+  const ext: Extension[] = []
   if (props.wrap) {
     ext.push(EditorView.lineWrapping)
   }
@@ -1828,63 +1869,50 @@ const extensions = computed(() => {
   if (props.fontSize && props.fontSize > 0) {
     ext.push(EditorView.theme({ '&': { fontSize: `${props.fontSize}px` } }))
   }
-  // PLAN-677 T-02: 主题走工程 shadcn CSS 变量(html.dark 级联)——
-  // gutter/编辑区/当前行与页面同一令牌源,行号不再是浅色主题的孤立块;
-  // 浅色工程消费同一变量自动跟随,不硬编码第二套调色板。
-  ext.push(EditorView.theme({
-    '&': { backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' },
-    '& .cm-gutters': { backgroundColor: 'hsl(var(--muted))', color: 'hsl(var(--muted-foreground))', border: 'none', borderRight: '1px solid hsl(var(--border))' },
-    '& .cm-activeLine': { backgroundColor: 'hsl(var(--accent))' },
-    '& .cm-activeLineGutter': { backgroundColor: 'hsl(var(--accent))', color: 'hsl(var(--foreground))' },
-    // PLAN-677 T-08 (r2): 选中层——默认选中底是浅色主题的亮白块,与深色
-    // 背景刺眼冲突(用户 r2 实测)。改为前景令牌低透明度:比背景稍亮的
-    // 半透明层,双主题自适应(浅色主题下=比背景略暗,同为微差层)。
-    // focused 全链选择器(cm-editor.cm-focused>scroller>selectionLayer)
-    // 与 CM baseTheme 默认规则特异性打平并靠注入序取胜,故再加
-    // .cm-editor 类反超,杜绝亮白回潮。
-    '& .cm-selectionBackground': { backgroundColor: 'hsl(var(--foreground) / 0.14)' },
-    '&.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { backgroundColor: 'hsl(var(--foreground) / 0.14)' },
-    '& .cm-cursor, & .cm-dropCursor': { borderLeftColor: 'hsl(var(--foreground))' },
-  }))
-  // PLAN-677 T-02: 折叠 gutter + 快捷键(对齐 iced 端 Plan 428 折叠;
-  // @codemirror/language 既有依赖,零新增 npm 包)。StreamLanguage 词法
-  // 无语法折叠区间,补按缩进的 foldService——块内行缩进大于块首行即
-  // 可折(与 iced 端 fn 块折叠观感对齐;AutoLang/缩进语言通用)。
-  ext.push(foldService.of((state, start, end) => {
-    const startLine = state.doc.lineAt(start)
-    const startIndent = (/^\s*/.exec(startLine.text) ?? [''])[0].length
-    let last = -1
-    for (let pos = start; pos < end; ) {
-      const l = state.doc.lineAt(pos)
-      if (l.number > startLine.number && l.text.trim().length > 0) {
-        const ind = (/^\s*/.exec(l.text) ?? [''])[0].length
-        if (ind <= startIndent) break
-        last = l.to
-      }
-      pos = l.to + 1
-    }
-    return last > start ? { from: start, to: last } : null
-  }))
-  ext.push(foldGutter())
-  ext.push(keymap.of(foldKeymap))
-  // Plan 421 P1: 搜索面板(basicSetup 只带 searchKeymap,不带面板本体);
-  // Ctrl+F 打开面板,查询词来自 search prop(见下方 watch → setSearchQuery,
-  // 正则、全量 live-highlight,对齐 iced 端 search 语义)。
-  ext.push(searchPanel({ top: true }))
-  // Plan 421 P2: oncursor — updateListener selectionSet 触发,rAF 节流。
-  if (resolvedEditorKey.value) {
-    ext.push(...apeExtensions(resolvedEditorKey.value, { lang: props.lang }))
-  }
-  ext.push(EditorView.updateListener.of((update) => {
-    if (update.docChanged && resolvedEditorKey.value) apeOnDocChange(resolvedEditorKey.value, update.view)
-    if (update.selectionSet) emitCursor(update.view)
-  }))
+  ext.push(EditorState.tabSize.of(Math.max(1, props.tabSize || 4)))
   return ext
+}
+
+// PLAN-677 T-02: 主题走工程 shadcn CSS 变量(html.dark 级联)——
+// gutter/编辑区/当前行与页面同一令牌源,行号不再是浅色主题的孤立块;
+// 浅色工程消费同一变量自动跟随,不硬编码第二套调色板。
+const shellTheme = EditorView.theme({
+  '&': { backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' },
+  '& .cm-gutters': { backgroundColor: 'hsl(var(--muted))', color: 'hsl(var(--muted-foreground))', border: 'none', borderRight: '1px solid hsl(var(--border))' },
+  '& .cm-activeLine': { backgroundColor: 'hsl(var(--accent))' },
+  '& .cm-activeLineGutter': { backgroundColor: 'hsl(var(--accent))', color: 'hsl(var(--foreground))' },
+  // PLAN-677 T-08 (r2): 选中层——默认选中底是浅色主题的亮白块,与深色
+  // 背景刺眼冲突(用户 r2 实测)。改为前景令牌低透明度:比背景稍亮的
+  // 半透明层,双主题自适应(浅色主题下=比背景略暗,同为微差层)。
+  // focused 全链选择器(cm-editor.cm-focused>scroller>selectionLayer)
+  // 与 CM baseTheme 默认规则特异性打平并靠注入序取胜,故再加
+  // .cm-editor 类反超,杜绝亮白回潮。
+  '& .cm-selectionBackground': { backgroundColor: 'hsl(var(--foreground) / 0.14)' },
+  '&.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { backgroundColor: 'hsl(var(--foreground) / 0.14)' },
+  '& .cm-cursor, & .cm-dropCursor': { borderLeftColor: 'hsl(var(--foreground))' },
 })
 
-// vue-codemirror @ready 载荷:{ view, state, container }。
-const view = shallowRef<EditorView | null>(null)
+// PLAN-677 T-02: 折叠 gutter + 快捷键(对齐 iced 端 Plan 428 折叠;
+// @codemirror/language 既有依赖,零新增 npm 包)。StreamLanguage 词法
+// 无语法折叠区间,补按缩进的 foldService——块内行缩进大于块首行即
+// 可折(与 iced 端 fn 块折叠观感对齐;AutoLang/缩进语言通用)。
+const indentFolding = foldService.of((state, start, end) => {
+  const startLine = state.doc.lineAt(start)
+  const startIndent = (/^\s*/.exec(startLine.text) ?? [''])[0].length
+  let last = -1
+  for (let pos = start; pos < end; ) {
+    const l = state.doc.lineAt(pos)
+    if (l.number > startLine.number && l.text.trim().length > 0) {
+      const ind = (/^\s*/.exec(l.text) ?? [''])[0].length
+      if (ind <= startIndent) break
+      last = l.to
+    }
+    pos = l.to + 1
+  }
+  return last > start ? { from: start, to: last } : null
+})
 
+// Plan 421 P2: oncursor — updateListener selectionSet 触发,rAF 节流。
 let cursorRaf = 0
 const emitCursor = (v: EditorView) => {
   if (cursorRaf) return
@@ -1897,18 +1925,75 @@ const emitCursor = (v: EditorView) => {
   })
 }
 
-const on_ready = (payload: { view: EditorView }) => {
-  view.value = payload.view
-  // PLAN-677 T-05: 以 DSL editor key 注册到桥（code_editor_* 内建路由）。
-  if (resolvedEditorKey.value) registerEditor(resolvedEditorKey.value, payload.view)
+// Enter: the shell's own command (see ../lib/sourceEol `newlineCommand`).
+// A keymap earlier in the list wins over basicSetup's Enter.
+const enterKey = keymap.of([{ key: 'Enter', run: newlineCommand }])
+
+const stateExtensions = (): Extension[] => [
+  enterKey,
+  basicSetup,
+  language.of(languageExtension()),
+  look.of(lookExtensions()),
+  shellTheme,
+  indentFolding,
+  foldGutter(),
+  keymap.of(foldKeymap),
+  // Plan 421 P1: 搜索面板(basicSetup 只带 searchKeymap,不带面板本体);
+  // Ctrl+F 打开面板,查询词来自 search prop(见下方 watch → setSearchQuery,
+  // 正则、全量 live-highlight,对齐 iced 端 search 语义)。
+  searchPanel({ top: true }),
+  EditorView.updateListener.of((update) => {
+    if (update.docChanged) {
+      const text = source.apply(update.changes, update.startState.doc)
+      if (!applyingExternal) {
+        if (!props.readonly) emit('update:modelValue', text)
+      }
+      if (resolvedEditorKey.value) apeOnDocChange(resolvedEditorKey.value, update.view)
+    }
+    if (update.selectionSet) emitCursor(update.view)
+  }),
+]
+
+onMounted(() => {
+  const parent = container.value
+  if (!parent) return
+  const extensions: Extension[] = [...stateExtensions()]
+  // PLAN-677 T-05: APE 扩展按 DSL editor key 挂载(code_editor_* 内建路由)。
+  if (resolvedEditorKey.value) {
+    extensions.push(...apeExtensions(resolvedEditorKey.value, { lang: props.lang }))
+  }
+  const state = EditorState.create({ doc: source.doc, extensions })
+  const editor = new EditorView({ state, parent })
+  view.value = editor
+  if (resolvedEditorKey.value) registerEditor(resolvedEditorKey.value, editor)
   // 初始光标位置(状态栏类 UI 直接可用)。
-  emitCursor(payload.view)
+  emitCursor(editor)
   if (props.search) applySearch(props.search)
-}
-onBeforeUnmount(() => {
-  if (resolvedEditorKey.value) apeUnregister(resolvedEditorKey.value)
-  if (resolvedEditorKey.value && view.value) unregisterEditor(resolvedEditorKey.value, view.value)
 })
+
+// PLAN-043: the decision lives in SourceText.external (see ../lib/sourceEol):
+// only a NEW host value that is not the text just emitted replaces the
+// document, and the replacement is not an undo step.
+const applyExternal = (value: string) => {
+  const doc = source.external(value)
+  const editor = view.value
+  if (doc === null || !editor) return
+  applyingExternal = true
+  try {
+    editor.dispatch({
+      changes: { from: 0, to: editor.state.doc.length, insert: doc },
+      annotations: Transaction.addToHistory.of(false),
+    })
+  } finally {
+    applyingExternal = false
+  }
+}
+
+watch(() => props.modelValue, (value) => applyExternal(value ?? ''))
+watch(() => [props.readonly, props.wrap, props.lineNumbers, props.highlightCurrentLine, props.fontSize, props.tabSize],
+  () => { view.value?.dispatch({ effects: look.reconfigure(lookExtensions()) }) })
+watch(() => props.lang,
+  () => { view.value?.dispatch({ effects: language.reconfigure(languageExtension()) }) })
 
 // Plan 421 P1: search prop(正则)→ setSearchQuery,全量 live-highlight
 // 所有匹配(iced 端 418 §8.8 的 live-highlight 语义)。
@@ -1922,32 +2007,221 @@ const applySearch = (pattern: string) => {
 }
 watch(() => props.search, (p) => applySearch(p || ''))
 
-const on_change = (value: string) => {
-  emit('update:modelValue', value)
-}
-
 // Plan 421 P2: oncontextmenu — 原生 contextmenu 透传坐标(1-based client 坐标)。
 // preventDefault 绑定原生事件,供 DSL `oncontextmenu.prevent` 修饰符调用。
 const on_contextmenu = (e: MouseEvent) => {
   emit('contextmenu', { x: e.clientX, y: e.clientY, preventDefault: () => e.preventDefault() })
 }
+
+onBeforeUnmount(() => {
+  if (resolvedEditorKey.value) apeUnregister(resolvedEditorKey.value)
+  if (resolvedEditorKey.value && view.value) unregisterEditor(resolvedEditorKey.value, view.value)
+  if (cursorRaf) {
+    cancelAnimationFrame(cursorRaf)
+    cursorRaf = 0
+  }
+  view.value?.destroy()
+  view.value = null
+})
 </script>
 
 <template>
   <div
+    ref="container"
     class="code-editor-shell w-full h-full min-h-16 rounded-md border overflow-hidden"
     @contextmenu="on_contextmenu"
-  >
-    <Codemirror
-      :model-value="modelValue"
-      :extensions="extensions"
-      :tab-size="tabSize"
-      :style="{ height: '100%' }"
-      @update:model-value="on_change"
-      @ready="on_ready"
-    />
-  </div>
+  ></div>
 </template>
+"#
+    .to_string()
+}
+
+/// PLAN-043 (jade): the line-ending table beside the CodeMirror document —
+/// the exact text of a source file with its own line endings. Emitted next to
+/// [`generate_code_editor_component`] whenever the shell is in use; pure
+/// functions over `@codemirror/state`, so the table can be checked without a
+/// DOM.
+fn generate_source_eol_lib() -> String {
+    r#"// sourceEol.ts — generated with CodeEditor.vue by auto-ui-tools. PLAN-043 (jade).
+//
+// CodeMirror keeps its document as lines joined with "\n", so a CRLF file
+// that round-trips through `doc.toString()` comes back with every line
+// ending rewritten. The shell keeps the exact line ending of every line next
+// to the editor and maps each transaction's changes onto that table: lines a
+// transaction does not touch keep their ending, and a line a transaction
+// creates inherits the ending of the line it was created from.
+//
+// Pure functions over @codemirror/state types only — no DOM, no Vue.
+import type { ChangeSet, EditorState, Text, Transaction } from '@codemirror/state'
+
+export interface RawLine {
+  text: string
+  /** The line's own terminator: "\n", "\r\n", "\r", or "" after the last line. */
+  eol: string
+}
+
+/** Split exact text into lines with their terminators (CodeMirror's line breaks). */
+export function splitRaw(text: string): RawLine[] {
+  const out: RawLine[] = []
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 10) {
+      out.push({ text: text.slice(start, i), eol: '\n' })
+      start = i + 1
+    } else if (c === 13) {
+      if (text.charCodeAt(i + 1) === 10) {
+        out.push({ text: text.slice(start, i), eol: '\r\n' })
+        i++
+      } else {
+        out.push({ text: text.slice(start, i), eol: '\r' })
+      }
+      start = i + 1
+    }
+  }
+  out.push({ text: text.slice(start), eol: '' })
+  return out
+}
+
+/** The exact text of a line table. */
+export function joinRaw(lines: RawLine[]): string {
+  let out = ''
+  for (const line of lines) out += line.text + line.eol
+  return out
+}
+
+/** The same lines as CodeMirror sees them. */
+export function lfDoc(lines: RawLine[]): string {
+  let out = ''
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) out += '\n'
+    out += lines[i].text
+  }
+  return out
+}
+
+/** The ending a new line takes from line `a`: its own, else the line above's, else "\n". */
+export function inheritedEnding(lines: RawLine[], a: number): string {
+  return lines[a]?.eol || (a > 0 ? lines[a - 1]?.eol : '') || '\n'
+}
+
+/**
+ * Map a transaction's changes onto a line table. `oldDoc` is the document the
+ * positions of `changes` refer to (the transaction's `startState.doc`).
+ *
+ * For every change the lines from the one containing `fromA` to the one
+ * containing `toA` are replaced by the inserted text's lines: the first
+ * keeps what preceded the change, the last keeps what followed it and the
+ * ending of the line the change ended in; every line created in between
+ * inherits the ending of the line the change started in.
+ */
+export function applyChanges(lines: RawLine[], changes: ChangeSet, oldDoc: Text): RawLine[] {
+  const out: RawLine[] = []
+  let next = 0
+  changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    const first = oldDoc.lineAt(fromA)
+    const last = oldDoc.lineAt(toA)
+    const a = first.number - 1
+    const b = last.number - 1
+    const prefix = lines[a].text.slice(0, fromA - first.from)
+    const suffix = lines[b].text.slice(toA - last.from)
+    while (next < a) out.push(lines[next++])
+    const parts = inserted.toString().split('\n')
+    const inherit = inheritedEnding(lines, a)
+    for (let j = 0; j < parts.length; j++) {
+      let text = parts[j]
+      let eol = inherit
+      if (j === 0) text = prefix + text
+      if (j === parts.length - 1) {
+        text += suffix
+        eol = lines[b].eol
+      }
+      out.push({ text, eol })
+    }
+    next = b + 1
+  })
+  while (next < lines.length) out.push(lines[next++])
+  return out
+}
+
+/**
+ * The exact source text beside a CodeMirror document, with the shell's two
+ * rules for what may change it:
+ *
+ *  - `apply` — a transaction's changes are mapped onto the line table and the
+ *    exact text becomes the last emitted text;
+ *  - `external` — a value pushed by the host is applied only when it is a NEW
+ *    host value AND no edit of this control is still unacknowledged. While the
+ *    host has not yet echoed the latest emitted text, every other value is an
+ *    older picture of the document (a render that started before the handler
+ *    answered) and is ignored: typed text, caret and history stay. Returns the
+ *    document to dispatch, or null for "nothing to do".
+ */
+export class SourceText {
+  private lines: RawLine[]
+  private lastEmitted: string | null = null
+  private lastExternal: string
+  /** An edit was emitted and the host has not pushed that text back yet. */
+  private unacknowledged = false
+
+  constructor(text: string) {
+    this.lines = splitRaw(text)
+    this.lastExternal = text
+  }
+
+  /** The exact text (every line with its own ending). */
+  get text(): string {
+    return joinRaw(this.lines)
+  }
+
+  /** The same text as CodeMirror sees it. */
+  get doc(): string {
+    return lfDoc(this.lines)
+  }
+
+  /** Record a transaction that changed the document; returns the exact text. */
+  apply(changes: ChangeSet, oldDoc: Text): string {
+    this.lines = applyChanges(this.lines, changes, oldDoc)
+    this.lastEmitted = joinRaw(this.lines)
+    this.unacknowledged = true
+    return this.lastEmitted
+  }
+
+  /** A value the host pushed (see the class comment). */
+  external(value: string): string | null {
+    if (value === this.lastExternal) return null
+    if (this.unacknowledged && value !== this.lastEmitted) return null
+    this.lastExternal = value
+    if (value === this.lastEmitted) {
+      this.unacknowledged = false
+      return null
+    }
+    if (value === this.text) return null
+    this.lines = splitRaw(value)
+    return this.doc
+  }
+}
+
+/**
+ * Enter, as the shell binds it: a new line with the current line's leading
+ * spaces/tabs. CodeMirror's own insertNewlineAndIndent takes `\s*` for the
+ * indent, and a file's byte-order mark (U+FEFF) matches `\s` — Enter at the
+ * end of a BOM line would indent the new line with a BOM. Only " " and "\t"
+ * are indentation here.
+ */
+export function newlineCommand(target: { state: EditorState; dispatch: (tr: Transaction) => void }): boolean {
+  const { state } = target
+  const sel = state.selection.main
+  const line = state.doc.lineAt(sel.head)
+  const indent = /^[ \t]*/.exec(line.text)?.[0] ?? ''
+  const insert = state.lineBreak + indent
+  target.dispatch(state.update({
+    changes: { from: sel.from, to: sel.to, insert },
+    selection: { anchor: sel.from + insert.length },
+    scrollIntoView: true,
+  }))
+  return true
+}
 "#
     .to_string()
 }

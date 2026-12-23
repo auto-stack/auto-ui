@@ -350,6 +350,7 @@ element code_editor {
         { name: "vi", type: "one_of:true,false", default: "false", description: "Vi mode (iced only; the vue CodeMirror shell ignores :vi)" }
         { name: "search", type: "one_of:regex", description: "Live regex highlight + jump (search-as-you-type)" }
         { name: "tab_width", type: "int", default: "4", description: "Tab width in columns" }
+        { name: "readonly", type: "one_of:true,false", default: "false", description: "Read-only viewer (bool or expression): input refused, navigation, selection and copy kept" }
     ]
     allows_children: true
     description: "P1 extracted from production tables; props TBD"

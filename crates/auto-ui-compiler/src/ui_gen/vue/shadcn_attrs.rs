@@ -1018,12 +1018,24 @@ impl VueGenerator {
             // === CodeEditor (Plan 413) ===
             "code_editor" => {
                 // v-model for value (content: preferred, mirrors textarea).
+                // PLAN-043 (jade): when the element binds an update handler
+                // (`oninput` / `onupdate` …), the value is ONE-WAY — the handler
+                // is the only write path. A v-model beside it would also write a
+                // state field behind the handler's back, and a computed target
+                // is not writable at all.
+                let handled = events.keys().any(|k| {
+                    let k = k.to_ascii_lowercase();
+                    matches!(
+                        k.as_str(),
+                        "oninput" | "onupdate" | "on:update" | "onupdatemodelvalue" | "on:update:modelvalue"
+                    )
+                });
                 if let Some(value) = props.get("content").or_else(|| props.get("value")) {
                     if let Some(model) = self
                         .extract_state_ref(value)
                         .or_else(|| self.extract_state_index_ref(value))
                     {
-                        if self.prop_names.iter().any(|p| p == &model) {
+                        if handled || self.prop_names.iter().any(|p| p == &model) {
                             attrs.push(format!(":modelValue=\"{}\"", model));
                         } else {
                             attrs.push(format!("v-model=\"{}\"", model));
@@ -1036,6 +1048,20 @@ impl VueGenerator {
                         // 保护；Vue 属性值先做实体解码再编译表达式）。
                         let js = Self::escape_js_string(lit).replace('"', "&quot;");
                         attrs.push(format!(":model-value=\"'{}'\"", js));
+                    } else if let AuraPropValue::Expr(expr) = value {
+                        // PLAN-043 (jade): a derived value (a computed, a member
+                        // of a store object, …) is a ONE-WAY model value. It used
+                        // to be dropped silently and the editor mounted empty; a
+                        // v-model here would also write the store field behind
+                        // the handler's back.
+                        match self.expr_to_vue_bound_value(expr) {
+                            Ok(bound) => attrs.push(format!(":model-value=\"{}\"", bound)),
+                            Err(e) => self.warn(
+                                "R013",
+                                crate::ui_gen::validators::Severity::Warning,
+                                format!("model-value on `{}`: {}; binding not emitted", tag, e),
+                            ),
+                        }
                     }
                 }
                 // Static config props.
@@ -1068,7 +1094,27 @@ impl VueGenerator {
                 );
                 // PLAN-089(musk T-09): readonly viewer → CodeEditor.vue 的
                 // Codemirror editable/readOnly 扩展（壳同计划补位）。
-                bool_attr(&mut attrs, "readonly", "readonly", false, props);
+                // PLAN-043 (jade): `readonly` may be an expression (a store
+                // field — an undecodable or read-only document); it used to
+                // be reduced to a literal `false` whenever it was not a
+                // literal bool.
+                match props.get("readonly").or_else(|| props.get("read_only")) {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => {
+                        attrs.push(format!(":readonly=\"{}\"", b));
+                    }
+                    Some(AuraPropValue::Expr(expr)) => match self.expr_to_vue_bound_value(expr) {
+                        Ok(bound) => attrs.push(format!(":readonly=\"{}\"", bound)),
+                        Err(e) => {
+                            attrs.push(":readonly=\"false\"".to_owned());
+                            self.warn(
+                                "R013",
+                                crate::ui_gen::validators::Severity::Warning,
+                                format!("readonly on `{}`: {}; directive not emitted", tag, e),
+                            );
+                        }
+                    },
+                    _ => attrs.push(":readonly=\"false\"".to_owned()),
+                }
                 if let Some(value) = props.get("tab_width") {
                     if let Some(n) = self.extract_int_value(value) {
                         attrs.push(format!(":tab-width=\"{}\"", n));
