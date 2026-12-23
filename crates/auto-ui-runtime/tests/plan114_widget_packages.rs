@@ -4893,3 +4893,93 @@ fn plan1445_checkbox_onchange_and_unkeyed_double_click_bind_queued_actions() {
         if msg == "Open" && states.contains(&("opened".into(), "0".into()))));
     bridge.close_session().unwrap();
 }
+
+#[test]
+fn plan1445_keydown_and_dblclick_survive_single_frame_tick_revision_bump() {
+    use auto_ui_runtime::ui::ace_node_desktop::{
+        current_session, host_session_stats, AceNodeDesktopWindow, NodeDesktopMsg, StepOutcome,
+    };
+    use auto_ui_runtime::ui::Component;
+
+    ui980::require_prepared();
+    let source = r#"widget ListTickRace {
+    msg { Tick, NavDown, Click, Open, Toggle }
+    model {
+        var ticks int = 0
+        var selected int = 0
+        var clicks int = 0
+        var opened int = 0
+        var show_list bool = true
+    }
+    on {
+        .Tick -> { .ticks = .ticks + 1 }
+        .NavDown -> { .selected = .selected + 1 }
+        .Click -> { .clicks = .clicks + 1 }
+        .Open -> { .opened = .opened + 1 }
+        .Toggle -> { .show_list = !.show_list }
+    }
+    view {
+        col {
+            if .show_list {
+                col (onkeydown.down: .NavDown) {
+                    mouse-area (onclick: .Click, ondblclick: .Open) {
+                        text "Row" {}
+                    }
+                }
+            }
+            button (text: "Toggle", onclick: .Toggle) {}
+        }
+    }
+}"#;
+    let mut bridge = NodeDesktopBridge::load_package(vec![unit("app", "app", source)], "app::app", 1).unwrap();
+    let session = bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+
+    let snapshot = || {
+        current_session(|front| {
+            let frame = front.package_frame(0).unwrap();
+            let target = |name| frame.actions().iter().position(|action| action.source.message == name);
+            (frame.revision, target("NavDown"), target("Click"), target("Open"))
+        })
+        .unwrap()
+    };
+
+    // 1. onkeydown.down captured at rev R must survive a single Tick bump to R+1.
+    let (rev0, nav0, click0, open0) = snapshot();
+    let (nav0, click0, open0) = (nav0.unwrap(), click0.unwrap(), open0.unwrap());
+    assert!(matches!(bridge.dispatch_typed(0, "Tick", &[]), StepOutcome::Dispatched { msg, .. } if msg == "Tick"));
+    let (rev1, _, _, _) = snapshot();
+    assert_eq!(rev1, rev0 + 1);
+
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: rev0, target: nav0 });
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { msg, states, .. }
+        if msg == "NavDown" && states.contains(&("selected".into(), "1".into()))));
+
+    // 2. ondblclick captured at rev1 must survive a single Tick bump to rev2.
+    let (rev_pre, _, _, open_pre) = snapshot();
+    let open_pre = open_pre.unwrap();
+    assert!(matches!(bridge.dispatch_typed(0, "Tick", &[]), StepOutcome::Dispatched { msg, .. } if msg == "Tick"));
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: rev_pre, target: open_pre });
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { msg, states, .. }
+        if msg == "Open" && states.contains(&("opened".into(), "1".into()))));
+
+    // 3. Plain onclick captured at an old revision MUST still be rejected.
+    let rejected_before = host_session_stats(session).unwrap().stale_rejected;
+    let (rev_click, _, click_pre, _) = snapshot();
+    let click_pre = click_pre.unwrap();
+    assert!(matches!(bridge.dispatch_typed(0, "Tick", &[]), StepOutcome::Dispatched { msg, .. } if msg == "Tick"));
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: rev_click, target: click_pre });
+    assert!(matches!(bridge.step(), StepOutcome::Idle));
+    assert_eq!(host_session_stats(session).unwrap().stale_rejected, rejected_before + 1);
+    let _ = click0;
+
+    // 4. onkeydown.down captured before the control is removed MUST be rejected.
+    let (rev_rm, nav_rm, _, _) = snapshot();
+    let nav_rm = nav_rm.unwrap();
+    assert!(matches!(bridge.dispatch_typed(0, "Toggle", &[]), StepOutcome::Dispatched { msg, .. } if msg == "Toggle"));
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: rev_rm, target: nav_rm });
+    assert!(matches!(bridge.step(), StepOutcome::Idle));
+    assert_eq!(host_session_stats(session).unwrap().stale_rejected, rejected_before + 2);
+
+    bridge.close_session().unwrap();
+}

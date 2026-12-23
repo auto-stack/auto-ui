@@ -1038,7 +1038,9 @@ impl ViewBindings<'_> {
                     if let Some(key) = parts.find(|key| matches!(*key,
                         "left" | "right" | "up" | "down" | "home" | "end" | "enter" | "space" | "escape"))
                     {
-                        control.keys.push((key.to_owned(), self.action(event, false)?));
+                        let target = self.action(event, false)?;
+                        self.bind_queued_action(target, &event.key, None);
+                        control.keys.push((key.to_owned(), target));
                     }
                 }
                 _ => {}
