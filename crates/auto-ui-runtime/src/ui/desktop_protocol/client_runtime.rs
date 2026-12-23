@@ -644,8 +644,14 @@ impl<S: FrameSource> ClientPump<S> {
         // PLAN-034（D3）：位图上传排水在产帧前（管道 FIFO——宿主先
         // BitmapReady 入缓存，后合成引用帧）。
         self.drain_bitmap_uploads();
-        if advanced || (allow_pending_retry && self.frame_pending) {
-            self.push_frame();
+        let pending_retry = allow_pending_retry && self.frame_pending;
+        if pending_retry {
+            self.push_frame_inner(false);
+        } else if advanced {
+            // PLAN-1445: skip sending byte-for-byte identical v2 DisplayLists on
+            // idle periodic ticks (e.g. Explorer's 100ms tick_count) so rqhost
+            // stays idle and responsive.
+            self.push_frame_inner(true);
         }
         // PLAN-033 T-03③（D3）：timer 拍的 handler 可能写 `__desktop_cmd`
         // ——周期拍后读走上行。
@@ -830,6 +836,7 @@ impl<S: FrameSource> ClientPump<S> {
                 }
                 // Active 首帧：让宿主握手后立刻有内容可合成。
                 if app.state == AppState::Active {
+                    app.clear_v2_dedup();
                     self.push_frame();
                 }
                 None
@@ -847,6 +854,7 @@ impl<S: FrameSource> ClientPump<S> {
                     return self.on_disconnect();
                 }
                 if app.state == AppState::Active {
+                    app.clear_v2_dedup();
                     self.input_dirty = false;
                     self.push_frame();
                 }
@@ -869,6 +877,7 @@ impl<S: FrameSource> ClientPump<S> {
                 }
                 // 快照已应用：状态跳变 → 产帧同步宿主。
                 if app.state == AppState::Active {
+                    app.clear_v2_dedup();
                     self.input_dirty = false;
                     self.push_frame();
                 }
@@ -903,6 +912,9 @@ impl<S: FrameSource> ClientPump<S> {
                             .map(|a| a.state == AppState::Active)
                             .unwrap_or(false);
                         if active {
+                            if let Some(app) = self.endpoint.as_mut() {
+                                app.clear_v2_dedup();
+                            }
                             self.input_dirty = false;
                             self.push_frame();
                         }
@@ -961,6 +973,10 @@ impl<S: FrameSource> ClientPump<S> {
     ///（v1 合法变体，宿主 ComposeFrame 臂现成）——大帧降档不丢帧，
     /// 桌面 broker / rqhost 共享路径同益。
     fn push_frame(&mut self) {
+        self.push_frame_inner(false);
+    }
+
+    fn push_frame_inner(&mut self, skip_if_unchanged: bool) {
         if self.waiting_frame.is_some() || !self.bitmap_batch.is_empty() {
             self.frame_pending = true;
             return;
@@ -977,9 +993,13 @@ impl<S: FrameSource> ClientPump<S> {
         //（FrameReadyV2 / FrameReady）。
         self.frame_pending = false;
         let frame = if self.v2 {
-            match app.produce_frame_shared_v2(shm, None) {
-                Ok(f) => Some(f),
-                Err(super::endpoint::ProtocolError::Shm(_)) => app.produce_frame_v2(None).ok(),
+            match app.produce_frame_shared_v2_opt(shm, None, skip_if_unchanged) {
+                Ok(f) => f,
+                Err(super::endpoint::ProtocolError::Shm(_)) => {
+                    app.produce_frame_v2_opt(None, skip_if_unchanged)
+                        .ok()
+                        .flatten()
+                }
                 Err(super::endpoint::ProtocolError::Backpressure { .. }) => {
                     // PLAN-062 T-04：槽未归还 → 保留待发状态，下一拍重试（不丢帧、
                     // 不覆盖在途槽）。
@@ -1492,5 +1512,91 @@ pub(crate) mod tests {
         assert!(!pump.input_dirty);
         assert_eq!(src.renders, 1, "must not render after EOF");
         assert!(host.drain_all().is_empty(), "must not send frames after EOF");
+    }
+
+    #[test]
+    fn idle_poll_tick_with_identical_v2_frame_skips_send() {
+        use crate::ui::desktop_protocol::message::{DisplayList, DisplayOp, Fill, Rgba8, WRect};
+
+        struct TickSource {
+            rev: u64,
+            color_b: u8,
+            next_tick_changes_visual: bool,
+        }
+        impl FrameSource for TickSource {
+            fn revision(&self) -> u64 {
+                self.rev
+            }
+            fn render_frame(&mut self) -> DrawList {
+                DrawList::default()
+            }
+            fn render_frame_v2(&mut self) -> DisplayList {
+                DisplayList {
+                    ops: vec![DisplayOp::Quad {
+                        rect: WRect::new(0.0, 0.0, 10.0, 10.0),
+                        fill: Fill::Color(Rgba8 {
+                            r: 10,
+                            g: 20,
+                            b: self.color_b,
+                            a: 255,
+                        }),
+                        radius: [0.0; 4],
+                        border: None,
+                        shadow: None,
+                    }],
+                    ..DisplayList::default()
+                }
+            }
+            fn on_input(&mut self, _input: &InputMsg) {}
+            fn on_control(&mut self, _control: &ControlMsg) {}
+            fn poll_tick(&mut self) {
+                self.rev += 1;
+                if self.next_tick_changes_visual {
+                    self.color_b = self.color_b.wrapping_add(1);
+                    self.next_tick_changes_visual = false;
+                }
+            }
+        }
+
+        let src = TickSource {
+            rev: 0,
+            color_b: 30,
+            next_tick_changes_visual: false,
+        };
+        let (mut pump, host, _shm) = activate_pump(src, "v2-dedup");
+        pump.set_v2(true);
+        pump.endpoint.as_mut().unwrap().clear_v2_dedup();
+
+        // (a) First v2 tick frame sends immediately.
+        assert!(pump.step().is_none());
+        let first = host.pop().expect("first v2 frame");
+        let (first_fid, first_slot) = match first {
+            ProtocolMsg::Frame(FrameMsg::FrameReadyShared { frame_id, slot, .. }) => (frame_id, slot),
+            other => panic!("expected FrameReadyShared, got {other:?}"),
+        };
+        host.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 1,
+            frame_id: first_fid,
+            slot: first_slot,
+        }));
+
+        // (b) Idle poll_tick advances revision with identical DisplayList -> zero frames sent.
+        assert!(pump.step().is_none());
+        assert!(
+            host.pop().is_none(),
+            "identical idle v2 tick frame must not be sent"
+        );
+        assert_eq!(pump.frames_in_flight(), 1, "only the initial pre-v2 frame remains in flight");
+
+        // (c) poll_tick with changed DisplayList -> sends immediately.
+        pump.endpoint.as_mut().unwrap().session.next_tick_changes_visual = true;
+        assert!(pump.step().is_none());
+        assert!(
+            matches!(
+                host.pop(),
+                Some(ProtocolMsg::Frame(FrameMsg::FrameReadyShared { .. }))
+            ),
+            "changed v2 tick frame must be sent immediately"
+        );
     }
 }

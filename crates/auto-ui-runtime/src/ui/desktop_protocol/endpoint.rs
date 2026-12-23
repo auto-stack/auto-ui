@@ -267,6 +267,9 @@ pub struct AppEndpoint<S: FrameSource> {
     /// PLAN-062（AC-03）：位图上传的会话内单调 generation（协商
     /// `resource/generation/1` 时随帧过线；旧宿主不产该 tag）。
     bitmap_generation: u64,
+    /// PLAN-1445: last acknowledged/sent v2 DisplayList payload for deduplicating
+    /// visually identical idle `poll_tick` frames (e.g. Explorer's 100ms tick_count).
+    last_v2_payload: Option<super::message::DisplayList>,
 }
 
 impl<S: FrameSource> AppEndpoint<S> {
@@ -300,7 +303,14 @@ impl<S: FrameSource> AppEndpoint<S> {
             bm_in_flight: std::collections::BTreeSet::new(),
             bm_used_slots: std::collections::BTreeSet::new(),
             bitmap_generation: 0,
+            last_v2_payload: None,
         }
+    }
+
+    /// PLAN-1445: force the next v2 frame to be sent even if visually identical
+    /// (called on BufferAlloc, Resize, StateSnapshot, and ThemePolicyPush).
+    pub fn clear_v2_dedup(&mut self) {
+        self.last_v2_payload = None;
     }
 
     /// 注册自带字体（413 §7.2；随 Hello 上传）。
@@ -468,6 +478,16 @@ impl<S: FrameSource> AppEndpoint<S> {
         &mut self,
         damage: Option<WRect>,
     ) -> Result<ProtocolMsg, ProtocolError> {
+        self.produce_frame_v2_opt(damage, false)?
+            .ok_or(ProtocolError::NotActive)
+    }
+
+    /// PLAN-1445: optional deduplication variant of [`Self::produce_frame_v2`].
+    pub fn produce_frame_v2_opt(
+        &mut self,
+        damage: Option<WRect>,
+        skip_if_unchanged: bool,
+    ) -> Result<Option<ProtocolMsg>, ProtocolError> {
         if self.state != AppState::Active {
             return Err(ProtocolError::NotActive);
         }
@@ -478,16 +498,23 @@ impl<S: FrameSource> AppEndpoint<S> {
             self.return_frame_slot(slot);
             return Err(ProtocolError::Backpressure { resource: "upload" });
         }
+        if skip_if_unchanged && self.last_v2_payload.as_ref() == Some(&payload) {
+            self.return_frame_slot(slot);
+            return Ok(None);
+        }
+        self.last_v2_payload = Some(payload.clone());
         self.next_frame_id += 1;
         super::message::rf_textdump("prod", &payload);
-        Ok(ProtocolMsg::Frame(super::message::FrameMsg::FrameReadyV2 {
-            wid: self.wid.expect("Active 即有 wid"),
-            frame_id: self.next_frame_id,
-            slot,
-            damage,
-            revision: self.session.revision(),
-            payload,
-        }))
+        Ok(Some(ProtocolMsg::Frame(
+            super::message::FrameMsg::FrameReadyV2 {
+                wid: self.wid.expect("Active 即有 wid"),
+                frame_id: self.next_frame_id,
+                slot,
+                damage,
+                revision: self.session.revision(),
+                payload,
+            },
+        )))
     }
 
     /// 产一帧 v2 走共享内存变体（PLAN-683 remote 模式）：v2 载荷写
@@ -498,6 +525,17 @@ impl<S: FrameSource> AppEndpoint<S> {
         shm: &super::shm::SharedFrameBuffer,
         damage: Option<WRect>,
     ) -> Result<ProtocolMsg, ProtocolError> {
+        self.produce_frame_shared_v2_opt(shm, damage, false)?
+            .ok_or(ProtocolError::NotActive)
+    }
+
+    /// PLAN-1445: optional deduplication variant of [`Self::produce_frame_shared_v2`].
+    pub fn produce_frame_shared_v2_opt(
+        &mut self,
+        shm: &super::shm::SharedFrameBuffer,
+        damage: Option<WRect>,
+        skip_if_unchanged: bool,
+    ) -> Result<Option<ProtocolMsg>, ProtocolError> {
         if self.state != AppState::Active {
             return Err(ProtocolError::NotActive);
         }
@@ -508,6 +546,10 @@ impl<S: FrameSource> AppEndpoint<S> {
             self.return_frame_slot(slot);
             return Err(ProtocolError::Backpressure { resource: "upload" });
         }
+        if skip_if_unchanged && self.last_v2_payload.as_ref() == Some(&payload) {
+            self.return_frame_slot(slot);
+            return Ok(None);
+        }
         self.next_frame_id += 1;
         let mut encoded = Vec::new();
         payload.encode(&mut encoded);
@@ -515,8 +557,9 @@ impl<S: FrameSource> AppEndpoint<S> {
             self.return_frame_slot(slot);
             return Err(ProtocolError::Shm(error));
         }
+        self.last_v2_payload = Some(payload);
         let len = encoded.len() as u32;
-        Ok(ProtocolMsg::Frame(
+        Ok(Some(ProtocolMsg::Frame(
             super::message::FrameMsg::FrameReadyShared {
                 wid: self.wid.expect("Active 即有 wid"),
                 frame_id: self.next_frame_id,
@@ -525,7 +568,7 @@ impl<S: FrameSource> AppEndpoint<S> {
                 revision: self.session.revision(),
                 len,
             },
-        ))
+        )))
     }
 
     /// PLAN-034 T-05（D3）：位图上传产信——RGBA 写位图段 `slot` 槽
