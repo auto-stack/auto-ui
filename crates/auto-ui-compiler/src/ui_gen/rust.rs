@@ -3318,11 +3318,19 @@ fn collect_local_elems(
                 self.loop_var_collections.clear();
                 self.coalesce_receivers.clear();
                 self.local_api_types.clear();
+                self.active_str_list_locals.borrow_mut().clear();
+                self.active_value_locals.borrow_mut().clear();
+                self.active_ref_loop_vars.borrow_mut().clear();
+                self.active_loop_var_collections.borrow_mut().clear();
                 self.scan_payload_locals(payload);
                 let body = self.generate_handler_body(payload);
                 self.value_locals = saved_value_locals;
                 self.value_loop_vars = saved_value_loop_vars;
                 self.active_value_loop_vars.borrow_mut().clear();
+                self.active_str_list_locals.borrow_mut().clear();
+                self.active_value_locals.borrow_mut().clear();
+                self.active_ref_loop_vars.borrow_mut().clear();
+                self.active_loop_var_collections.borrow_mut().clear();
                 self.array_locals = saved_array_locals;
                 self.local_record_shapes = saved_record_shapes;
                 self.array_element_shapes = saved_array_shapes;
@@ -3628,11 +3636,19 @@ fn collect_local_elems(
                 self.coalesce_receivers.clear();
                 self.local_api_types.clear();
                 self.declared_locals.clear();
+                self.active_str_list_locals.borrow_mut().clear();
+                self.active_value_locals.borrow_mut().clear();
+                self.active_ref_loop_vars.borrow_mut().clear();
+                self.active_loop_var_collections.borrow_mut().clear();
                 self.scan_payload_locals(&lc.payload);
                 let body = self.generate_handler_body(&lc.payload);
                 self.value_locals = saved_value_locals;
                 self.value_loop_vars = saved_value_loop_vars;
                 self.active_value_loop_vars.borrow_mut().clear();
+                self.active_str_list_locals.borrow_mut().clear();
+                self.active_value_locals.borrow_mut().clear();
+                self.active_ref_loop_vars.borrow_mut().clear();
+                self.active_loop_var_collections.borrow_mut().clear();
                 self.array_locals = saved_array_locals;
                 self.local_record_shapes = saved_record_shapes;
                 self.array_element_shapes = saved_array_shapes;
@@ -13796,6 +13812,10 @@ fn collect_local_elems(
     /// PLAN-039 T-12：pub 化——auto-man 侧 store 文件级自由 fn（kanban
     /// `fn esc` 株）的函数体翻译复用此链（join/postprocess 全含）。
     pub fn generate_handler_body(&self, payload: &LogicPayload) -> String {
+        self.active_str_list_locals.borrow_mut().clear();
+        self.active_value_locals.borrow_mut().clear();
+        self.active_ref_loop_vars.borrow_mut().clear();
+        self.active_loop_var_collections.borrow_mut().clear();
         let raw = match payload {
             LogicPayload::AstStmts(stmts) => {
                 // handler 臂块 = 语句位置:块尾恒补 `;`(PLAN-634 T-03)。
@@ -13821,6 +13841,10 @@ fn collect_local_elems(
         fix_contains_string_pattern_for_ui(&mut body);
         // PLAN-036 T-02：String 局部收 Value 元素赋值降串（face_apps src）。
         fix_string_local_value_element_assign(&mut body);
+        self.active_str_list_locals.borrow_mut().clear();
+        self.active_value_locals.borrow_mut().clear();
+        self.active_ref_loop_vars.borrow_mut().clear();
+        self.active_loop_var_collections.borrow_mut().clear();
         body
     }
 
@@ -14154,6 +14178,8 @@ fn collect_local_elems(
                             let dot_base_index =
                                 matches!(target.as_ref(), auto_ui_dialect::ir::Expr::Dot(..));
                             if state_vec || local_index_rhs || dot_base_index {
+                                self.active_str_list_locals.borrow_mut().remove(name);
+                                self.active_value_locals.borrow_mut().remove(name);
                                 if matches!(
                                     store.ty,
                                     auto_ui_dialect::ir::Type::Int
@@ -14271,6 +14297,7 @@ fn collect_local_elems(
                         {
                             value = format!("{}.clone()", value);
                         }
+                        self.active_value_locals.borrow_mut().remove(name);
                         if value.contains("::a2r_std::str::str_split(") {
                             self.active_str_list_locals
                                 .borrow_mut()
@@ -14372,6 +14399,10 @@ fn collect_local_elems(
                                     self.active_value_locals
                                         .borrow_mut()
                                         .insert(name.to_string());
+                                    self.active_str_list_locals.borrow_mut().remove(name);
+                                } else {
+                                    self.active_value_locals.borrow_mut().remove(name);
+                                    self.active_str_list_locals.borrow_mut().remove(name);
                                 }
                                 let rhs = if coerced == value {
                                     format!("{}.clone()", value)
@@ -14531,14 +14562,23 @@ fn collect_local_elems(
                             format!("self.{} = {}", resolved, value)
                         } else {
                             // Otherwise it's a local var in handler context
+                            if matches!(store.ty, auto_ui_dialect::ir::Type::Unknown)
+                                && self.expr_is_value_typed(&store.expr)
+                            {
+                                self.active_value_locals
+                                    .borrow_mut()
+                                    .insert(name.to_string());
+                            } else {
+                                self.active_value_locals.borrow_mut().remove(name);
+                            }
                             if value.contains("::a2r_std::str::str_split(") {
-                            self.active_str_list_locals
-                                .borrow_mut()
-                                .insert(name.to_string());
-                        } else {
-                            self.active_str_list_locals.borrow_mut().remove(name);
-                        }
-                        format!("let {} = {}", name, value)
+                                self.active_str_list_locals
+                                    .borrow_mut()
+                                    .insert(name.to_string());
+                            } else {
+                                self.active_str_list_locals.borrow_mut().remove(name);
+                            }
+                            format!("let {} = {}", name, value)
                         }
                     }
                 }
@@ -18069,9 +18109,10 @@ fn collect_local_elems(
                     if l_val || r_val {
                         let already_int = |s: &str| {
                             let t = s.trim();
-                            t.contains(".as_i64().unwrap_or(0) as i32")
-                                || t.ends_with(") as i32")
-                                || (!t.starts_with("__at_idx(") && t.ends_with("as i32)"))
+                            !t.starts_with("__at_idx(")
+                                && (t.contains(".as_i64().unwrap_or(0) as i32")
+                                    || t.ends_with(") as i32")
+                                    || t.ends_with("as i32)"))
                         };
                         let l = if l_val && !already_int(&left_str) {
                             format!("__at_num(&({}))", left_str)
@@ -18534,7 +18575,11 @@ fn collect_local_elems(
                                 }
                                 Some("bool")
                                     if a.contains("__at_idx(")
-                                        || self.value_locals.contains(a.trim_end_matches(".clone()")) =>
+                                        || self.value_locals.contains(a.trim_end_matches(".clone()"))
+                                        || self
+                                            .active_value_locals
+                                            .borrow()
+                                            .contains(a.trim_end_matches(".clone()")) =>
                                 {
                                     format!(
                                         "auto_host_runtime::a2r_std::json::truthy(&({}))",
@@ -18875,7 +18920,21 @@ fn collect_local_elems(
                         .iter()
                         .filter_map(|s| {
                             if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
-                                Some(self.ast_expr_to_rust(e))
+                                let r = self.ast_expr_to_rust(e);
+                                let clone_state = r.starts_with("self.")
+                                    && !r.contains('(')
+                                    && !r.contains('[')
+                                    && !r.contains(".clone()")
+                                    && self
+                                        .state_types
+                                        .get(&r["self.".len()..])
+                                        .map_or(false, |t| {
+                                            !matches!(
+                                                t.as_str(),
+                                                "i32" | "i64" | "u32" | "u64" | "f32" | "f64" | "bool"
+                                            )
+                                        });
+                                Some(if clone_state { format!("{r}.clone()") } else { r })
                             } else {
                                 None
                             }
@@ -25113,6 +25172,8 @@ widget NoteTags {
             .out = can_v
             let q str = if .match_case { .search_q } else { .search_q.lower() }
             .out = q
+            let q2 str = if !.match_case { .search_q.lower() } else { .search_q }
+            .out = q2
             for e in .all_folders {
                 if e == .active_tag {
                     .out = e
@@ -25130,12 +25191,60 @@ widget NoteTags {
             "let str = local_str must clone for VM value semantics:\n{code}"
         );
         assert!(
-            code.contains("self.search_q.clone()"),
-            "if-expr branch returning non-Copy state String must clone:\n{code}"
+            code.contains("if self.match_case { self.search_q.clone() } else {"),
+            "if-expr then branch returning non-Copy state String must clone:\n{code}"
+        );
+        assert!(
+            code.contains("else { self.search_q.clone() }"),
+            "if-expr else branch returning non-Copy state String must clone:\n{code}"
         );
         assert!(
             code.contains("(e.as_str()) == (self.active_tag.as_str())"),
             "handler ref loop var `e` compared with String state must use .as_str():\n{code}"
+        );
+    }
+
+    #[test]
+    fn plan287_per_arm_isolation_active_value_and_str_list_locals() {
+        let code = gen_first_widget(
+            r#"
+widget ArmIsolation {
+    model {
+        var arr = []
+        var items = []
+        var out str = ""
+    }
+    on {
+        .Arm1(raw) -> {
+            var flag = .arr[0]
+            let items = raw.split(",")
+            .out = items[0]
+        }
+        .Arm2 -> {
+            let flag = 1 == 1
+            if flag {
+                .out = "ok"
+            }
+            .out = .items[0]
+        }
+    }
+    msg { Arm1(str), Arm2 }
+    view { text .out }
+}
+"#,
+        );
+        let arm2 = code
+            .split("ArmIsolationMsg::Arm2 =>")
+            .nth(1)
+            .expect("Arm2 must be emitted");
+        assert!(
+            !arm2.contains("json::truthy(&(flag))"),
+            "active_value_locals must not leak across handler arms:\n{arm2}"
+        );
+        assert!(
+            arm2.contains("__at_str(&(__at_idx(&(self.items), (0) as i64)))")
+                || arm2.contains("as_str()"),
+            "active_str_list_locals must not leak into Arm2 Value-vec state indexing:\n{arm2}"
         );
     }
 }

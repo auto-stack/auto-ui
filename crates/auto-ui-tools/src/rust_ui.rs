@@ -1849,11 +1849,58 @@ fn post_process_route_a_rs(src: &str) -> String {
 /// PLAN-287: Rewrite `let <name>: List = auto_host_runtime::a2r_std::json::parse(...);`
 /// to `let <name>: Vec<serde_json::Value> = ... .as_array().cloned().unwrap_or_default();`
 /// and unwrap string JSON elements when interpolated into `format!("{}{}", "", <name>[...])`.
+/// Scoped per function boundary so sibling functions reusing a variable name are untouched.
+fn find_matching_bracket_close_paren(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth: usize = 1;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return if bytes.get(i + 1) == Some(&b')') {
+                        Some(i)
+                    } else {
+                        None
+                    };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn rewrite_route_a_json_list_binding(src: &str) -> String {
     let mut list_vars: Vec<String> = Vec::new();
     let mut out = Vec::new();
     for line in src.lines() {
         let trimmed = line.trim_start();
+        if trimmed.starts_with("pub fn ")
+            || trimmed.starts_with("fn ")
+            || trimmed.starts_with("pub async fn ")
+            || trimmed.starts_with("async fn ")
+        {
+            list_vars.clear();
+        }
         if let Some(rest) = trimmed
             .strip_prefix("let mut ")
             .or_else(|| trimmed.strip_prefix("let "))
@@ -1871,7 +1918,9 @@ fn rewrite_route_a_json_list_binding(src: &str) -> String {
                     } else {
                         "let "
                     };
-                    list_vars.push(var_name.to_string());
+                    if !list_vars.iter().any(|v| v == var_name) {
+                        list_vars.push(var_name.to_string());
+                    }
                     out.push(format!(
                         "{indent}{kw}{var_name}: Vec<serde_json::Value> = ({rhs}).as_array().cloned().unwrap_or_default();"
                     ));
@@ -1888,7 +1937,7 @@ fn rewrite_route_a_json_list_binding(src: &str) -> String {
                 while let Some(pos) = rest.find(&needle_prefix) {
                     rebuilt.push_str(&rest[..pos]);
                     let after_open = &rest[pos + needle_prefix.len()..];
-                    if let Some(end_bracket) = after_open.find("])") {
+                    if let Some(end_bracket) = find_matching_bracket_close_paren(after_open) {
                         let idx_expr = &after_open[..end_bracket];
                         rebuilt.push_str(&format!(
                             "({v}[{idx_expr}].as_str().map(str::to_owned).unwrap_or_else(|| {v}[{idx_expr}].to_string()))"
@@ -5400,44 +5449,100 @@ fn is_secondary_app_file(path: &Path, primary_app: &Path) -> bool {
 }
 
 fn has_top_level_widget_app(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    let mut in_line_comment = false;
     let mut in_block_comment = false;
-    for raw_line in src.lines() {
-        let line = if in_block_comment {
-            if let Some(end) = raw_line.find("*/") {
-                in_block_comment = false;
-                &raw_line[end + 2..]
-            } else {
-                continue;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut brace_depth: usize = 0;
+    let mut line_has_code = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+                line_has_code = false;
             }
-        } else {
-            raw_line
-        };
-        let stripped = line.trim_start();
-        if stripped.starts_with("//") {
+            i += 1;
             continue;
         }
-        if let Some(start) = stripped.find("/*") {
-            if !stripped[start + 2..].contains("*/") {
-                in_block_comment = true;
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                if b == b'\n' {
+                    line_has_code = false;
+                }
+                i += 1;
             }
-            if stripped[..start].trim().is_empty() {
-                continue;
-            }
+            continue;
         }
-        // Only match unindented top-level `widget App` declarations.
-        if line.len() == stripped.len() {
-            if let Some(rest) = stripped.strip_prefix("widget ") {
-                if let Some(after_name) = rest.trim_start().strip_prefix("App") {
-                    if after_name.is_empty()
-                        || after_name.starts_with('{')
-                        || after_name.starts_with('(')
-                        || after_name.starts_with(char::is_whitespace)
-                    {
-                        return true;
-                    }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            if b == b'\n' {
+                line_has_code = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'\n' {
+            line_has_code = false;
+            i += 1;
+            continue;
+        }
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            line_has_code = true;
+            i += 1;
+            continue;
+        }
+        if brace_depth == 0 && !line_has_code && bytes[i..].starts_with(b"widget") {
+            let mut j = i + b"widget".len();
+            let ws_start = j;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if j > ws_start && bytes[j..].starts_with(b"App") {
+                let after = bytes.get(j + b"App".len()).copied();
+                if matches!(
+                    after,
+                    None | Some(b'{') | Some(b'(') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
+                ) {
+                    return true;
                 }
             }
         }
+        if b == b'{' {
+            brace_depth += 1;
+        } else if b == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+        }
+        line_has_code = true;
+        i += 1;
     }
     false
 }
@@ -12401,15 +12506,49 @@ pub fn create_work(title str) Work {
     }
 
     #[test]
+    fn plan287_has_top_level_widget_app_lexer_edges() {
+        assert!(has_top_level_widget_app(
+            "let glob = \"dir/*\"\nwidget App { view { text \"x\" } }\n"
+        ));
+        assert!(has_top_level_widget_app(
+            "/* probe */ widget App { view { text \"x\" } }\n"
+        ));
+        assert!(!has_top_level_widget_app(
+            "let doc = \"hello\nwidget App {\n}\n\"\n"
+        ));
+        assert!(!has_top_level_widget_app("/*\nwidget App {\n}\n*/\n"));
+        assert!(!has_top_level_widget_app(
+            "widget AppHeader { view { text \"x\" } }\n"
+        ));
+        assert!(!has_top_level_widget_app(
+            "widget Outer {\n    widget App { view { text \"nested\" } }\n}\n"
+        ));
+    }
+
+    #[test]
     fn plan287_rewrite_route_a_json_list_binding_and_module_fn_vec_value() {
-        let src = r#"    let names_arr: List = auto_host_runtime::a2r_std::json::parse(&raw);
-    let pp: String = format!("{}{}", dir_pre, format!("{}{}", "", names_arr[(c) as usize]));"#;
+        let src = r#"pub fn f1(raw: String, idx: Vec<usize>) -> String {
+    let names: List = auto_host_runtime::a2r_std::json::parse(&raw);
+    format!("{}{}", "", names[f(idx[0])])
+}
+pub fn f2(names: Vec<String>) -> String {
+    format!("{}{}", "", names[0])
+}
+"#;
         let out = rewrite_route_a_json_list_binding(src);
         assert!(
-            out.contains("let names_arr: Vec<serde_json::Value> = (auto_host_runtime::a2r_std::json::parse(&raw)).as_array().cloned().unwrap_or_default();"),
+            out.contains("let names: Vec<serde_json::Value> = (auto_host_runtime::a2r_std::json::parse(&raw)).as_array().cloned().unwrap_or_default();"),
             "{out}"
         );
-        assert!(out.contains("names_arr[(c) as usize].as_str()"), "{out}");
+        assert!(
+            out.contains("(names[f(idx[0])].as_str().map(str::to_owned).unwrap_or_else(|| names[f(idx[0])].to_string()))"),
+            "nested brackets must stay balanced:\n{out}"
+        );
+        let f2_part = out.split("pub fn f2").nth(1).unwrap();
+        assert!(
+            f2_part.contains("format!(\"{}{}\", \"\", names[0])") && !f2_part.contains(".as_str()"),
+            "list_vars must not leak across function boundaries:\n{f2_part}"
+        );
 
         let ast = auto_ui_compiler::parse_ui(
             r#"pub fn batch_err_fields(kind str) List {
