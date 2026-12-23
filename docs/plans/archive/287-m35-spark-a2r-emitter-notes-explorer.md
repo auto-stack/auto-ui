@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-287
-status: reviewed
+status: archived
 feature_name: "M3.5 Spark A2R rust-ui 发射器与运行时缺口修复（Notes 与 Explorer）"
 author: [Antigravity]
 created_at: 2026-12-23
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler, auto-ui/tools, auto-ui/runtime]
-current_step: 4
+current_step: 5
 total_steps: 5
 ---
 
@@ -97,14 +97,15 @@ Spark Linux/aarch64，Rust（`RUSTC_WRAPPER=""`），`auto-ui-tools`（`--featur
 - [x] T-02 · work · 在 `rust_ui.rs` / `rust.rs` 修复次级 `widget App` 排除、`json.stringify` 降层与容器 `col` `onfocus` 支持。V-02/03，AC-02。
 - [x] T-03 · work · 逐项修复 Notes 与 Explorer 复现的剩余借用/类型/动态 JSON/输入事件 `rustc` 错误，并更新 SD-01 规范增量。V-02/03，AC-01/02。
 - [x] T-04 · work · 补齐快速单测，跑通 `auto-ui-compiler`/`auto-ui-tools`/`auto-ui-runtime` 受影响测试与 5 款首发应用 A2R 发射/检查/链接矩阵。V-02/03/04，AC-01/02/03。
-- [ ] T-05 · review/merge · 独立复审与合入交接（本轮仅完成至 `execution_done`，不跳过复审直接归档）。AC-04/05。
+- [x] T-05 · review/merge · 独立复审 r2 `PASS` 与快进合入归档。AC-04/05。
 
 ## 9. 复审记录
 
 2026-12-23 · stage: new · PLAN-287 r1 · outcome: pass · next: work（用户已授权创建计划并执行修复）。基线 `auto-ui/master@ab6284461d`、`auto-parser/main@e7a09b4ecd`。
 2026-12-23 · stage: work · PLAN-287 r1 · outcome: pass · next: review · 提交 `plan-287-dev@a7e5fd1a179290f1dcc0c41fcf2bc19eb0f1dda8`（工作树 `/home/zpm/autostack/.wt/ui-287/auto-ui`，已更新 SD-01 `docs/specs/runtime/native-codegen-semantics.md`）。T-01..T-04 全部通过：`notes` / `explorer-origin` / `explorer-base` / `config` 在 `--emitter auto`（回落 `rust-ui`）下 0 错误，前两者完成 ARM64 ELF64 离线构建；`launcher` / `term` 在 `--emitter rust-ui` 下 0 错误（`--emitter auto` 提前止步于既有 `checked-a2r` 诊断，未扩面修改 `should_auto_fallback_to_rust_ui`）。保留 `.wt/ui-287/` 供独立 `/auto-plan:review`。
-2026-12-23 · stage: review · PLAN-287 r1 · outcome: needs_fix · next: work · 审查提交 `a7e5fd1a`，阻断项 `B-01`（`active_str_list_locals`/`active_value_locals` 跨臂泄漏）、`B-02`（`has_top_level_widget_app` 未忽略字符串与块注释边界）、`B-03`（`rewrite_route_a_json_list_binding` 跨函数泄漏与嵌套 `])`），详见 [plan-287.md](../reviews/plan-287.md)。
-2026-12-23 · stage: review · PLAN-287 r2 · outcome: pass · next: merge · 复审绑定 `33a85b2b54421597d1c7f9deee2106d29f63bf65`（变基等价 `3a709ab1279c86ad2e7642734e776c7f409873bb`），`B-01..B-03` 与 `N-01`/`N-02`/`N-04` 及 SD-01 对齐全部关闭；落盘 ARM64 ELF64 与 `checked-a2r` 负控复核通过，AC-01..AC-04 全部 PASS，详见 [plan-287.md](../reviews/plan-287.md)。
+2026-12-23 · stage: review · PLAN-287 r1 · outcome: needs_fix · next: work · 审查提交 `a7e5fd1a`，阻断项 `B-01`（`active_str_list_locals`/`active_value_locals` 跨臂泄漏）、`B-02`（`has_top_level_widget_app` 未忽略字符串与块注释边界）、`B-03`（`rewrite_route_a_json_list_binding` 跨函数泄漏与嵌套 `])`），详见 [plan-287.md](../../reviews/plan-287.md)。
+2026-12-23 · stage: review · PLAN-287 r2 · outcome: pass · next: merge · 复审绑定 `33a85b2b54421597d1c7f9deee2106d29f63bf65`（变基等价 `3a709ab1279c86ad2e7642734e776c7f409873bb`），`B-01..B-03` 与 `N-01`/`N-02`/`N-04` 及 SD-01 对齐全部关闭；落盘 ARM64 ELF64 与 `checked-a2r` 负控复核通过，AC-01..AC-04 全部 PASS，详见 [plan-287.md](../../reviews/plan-287.md)。
+2026-12-23 · stage: merge · PLAN-287 r1 · checkpoints: prepared, landed, canonical_verified, archived · 合入提交 `master@27feab575accf05ace2ee1c7f6b5463db27d6e01`（快进合入；`git range-diff` 等价 `a7e5fd1a=93e20a50`、`33a85b2b=3a709ab1`）；SD-01 SHA-256 `c9f49f1769f35713c504210131e6816f3a198734049f23fb12b79222cc574a3a`（`specs.json` 未触动）；变基后门禁单测：`auto-ui-compiler --lib` 1,218/0（`1.32s`，wall `7.89s`）、`auto-ui-tools --lib` 4/0（`0.03s`，wall `22.62s`）、`plan285_native_api` 5/0（`0.19s`，wall `18.66s`）、`auto-ui-runtime --lib --test-threads=1` 16/0（`0.14s`，wall `0.55s`；并行时剪贴板竞争 15/1）。报告见 [plan-287.md](../../reports/plan-287.md)。
 
 ## 10. 待澄清事项
 
