@@ -2932,7 +2932,7 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
             let h = style.fixed_h().unwrap_or(240.0).max(1.0);
             let rect = WRect::new(x, y, w, h);
             let list = ce::with_font_system(|fs| {
-                crate::ui::code_editor::core::render::render(core, fs, w, h, None)
+                crate::ui::code_editor::core::render::render(&core, fs, w, h, None)
             });
             let frame = super::editor_frame::lower_editor_frame(&list);
             for op in &frame.ops {

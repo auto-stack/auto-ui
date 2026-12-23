@@ -9,6 +9,7 @@
 // original implementation.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use iced::advanced::graphics::text::Renderer as RawTextRenderer;
 use iced::advanced::image::Renderer as ImageRenderer;
@@ -66,7 +67,7 @@ impl EditorClipboard for IcedClipboard<'_> {
 /// callbacks read payloads through `code_editor_text(key)` /
 /// `code_editor_cursor(key)`.
 pub struct CodeEditor<'a, M> {
-    core: &'static CodeEditorCore,
+    core: Arc<CodeEditorCore>,
     on_change: Option<Box<dyn Fn() -> M + 'a>>,
     on_cursor: Option<Box<dyn Fn() -> M + 'a>>,
     on_context_menu: Option<Box<dyn Fn(Option<(f32, f32)>) -> M + 'a>>,
@@ -133,8 +134,8 @@ impl<'a, M: Clone> CodeEditor<'a, M> {
     }
 
     /// The editor state (for programmatic access from app code).
-    pub fn core(&self) -> &'static CodeEditorCore {
-        self.core
+    pub fn core(&self) -> &CodeEditorCore {
+        &self.core
     }
 
     fn publish(&self, out: &CoreOutput, shell: &mut Shell<'_, M>, origin: Point) {
@@ -504,7 +505,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
                 self.core.sync_external_scroll(fs, hosted_offset);
             }
             let list = crate::ui::code_editor::core::render::render(
-                self.core,
+                &self.core,
                 fs,
                 bounds.width,
                 visible_h,

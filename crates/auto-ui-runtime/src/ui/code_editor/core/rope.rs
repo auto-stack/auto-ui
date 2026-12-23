@@ -4,4 +4,7 @@
 // (`crate::ui::code_editor::core::rope::*`) with UNCHANGED type identity —
 // `rope::Rope` here IS `auto_text_core::Rope`. The editor kernel and the
 // diff engine consume the same single implementation through this facade.
-pub use auto_text_core::rope::{PageConfig, PageState, PageStore, Rope, RopeSnapshot};
+pub use auto_text_core::rope::{
+    DiskStamp, EolMode, PageConfig, PageState, PageStore, Rope, RopeSnapshot, WriteCondition,
+    WriteError, WriteErrorKind, WriteOptions, WriteOutcome,
+};
