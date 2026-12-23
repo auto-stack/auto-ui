@@ -2,8 +2,9 @@
 //! packages atomically, and verify read-only package roots against ReleaseIdentity.
 
 use auto_ui_tools::a2r_linux_pkg::{
-    emit_a2r_linux_crate_with_emitter, finalize_package_atomic_for_target,
-    verify_package_dir_for_target, BuildRecord, LinuxAppEmitter, PackageTarget, ReleaseIdentity,
+    emit_a2r_linux_crate_with_emitter_and_libs, finalize_package_atomic_for_target_with_libs,
+    parse_and_hash_native_lib, verify_package_dir_for_target, BuildRecord, LinuxAppEmitter,
+    PackageTarget, ReleaseIdentity,
 };
 use std::path::PathBuf;
 use std::process::Command;
@@ -29,6 +30,7 @@ fn run_emit(args: &[String]) -> Result<(), String> {
     let mut out_crate: Option<PathBuf> = None;
     let mut workspace: Option<PathBuf> = None;
     let mut services: Vec<String> = Vec::new();
+    let mut native_lib_specs: Vec<String> = Vec::new();
     let mut target = PackageTarget::AunixX86_64;
     let mut emitter = LinuxAppEmitter::Auto;
     let mut json_out: Option<PathBuf> = None;
@@ -40,6 +42,7 @@ fn run_emit(args: &[String]) -> Result<(), String> {
             "--out-crate" => out_crate = Some(PathBuf::from(next_arg(args, &mut i, "--out-crate")?)),
             "--workspace" => workspace = Some(PathBuf::from(next_arg(args, &mut i, "--workspace")?)),
             "--service" => services.push(next_arg(args, &mut i, "--service")?),
+            "--native-lib" => native_lib_specs.push(next_arg(args, &mut i, "--native-lib")?),
             "--package-target" => {
                 target = PackageTarget::parse(&next_arg(args, &mut i, "--package-target")?)?
             }
@@ -56,7 +59,13 @@ fn run_emit(args: &[String]) -> Result<(), String> {
     let out_crate = out_crate.ok_or("emit: --out-crate is required")?;
     let workspace = workspace.unwrap_or_else(default_workspace_root);
 
-    let (record, used_emitter) = emit_a2r_linux_crate_with_emitter(
+    let mut native_libs = Vec::new();
+    for spec in &native_lib_specs {
+        let (entry, _) = parse_and_hash_native_lib(spec, target)?;
+        native_libs.push(entry);
+    }
+
+    let (record, used_emitter) = emit_a2r_linux_crate_with_emitter_and_libs(
         &project,
         &app_id,
         &out_crate,
@@ -64,6 +73,7 @@ fn run_emit(args: &[String]) -> Result<(), String> {
         &workspace,
         target,
         emitter,
+        &native_libs,
     )?;
     let payload = serde_json::to_string_pretty(&serde_json::json!({
         "app_id": record.app_id,
@@ -99,6 +109,7 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
     let mut release_out: Option<PathBuf> = None;
     let mut target_dir: Option<PathBuf> = None;
     let mut inject_fail: Option<String> = None;
+    let mut native_lib_specs: Vec<String> = Vec::new();
     let mut target = PackageTarget::AunixX86_64;
     let mut i = 0;
     while i < args.len() {
@@ -115,6 +126,7 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
             "--target-dir" => {
                 target_dir = Some(PathBuf::from(next_arg(args, &mut i, "--target-dir")?))
             }
+            "--native-lib" => native_lib_specs.push(next_arg(args, &mut i, "--native-lib")?),
             "--inject-fail" => inject_fail = Some(next_arg(args, &mut i, "--inject-fail")?),
             "--package-target" => {
                 target = PackageTarget::parse(&next_arg(args, &mut i, "--package-target")?)?
@@ -135,7 +147,12 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
     let build_record: BuildRecord = serde_json::from_slice(&record_bytes)
         .map_err(|e| format!("parse {}: {e}", build_record_path.display()))?;
 
-    let (manifest, release) = finalize_package_atomic_for_target(
+    let mut native_libs = Vec::new();
+    for spec in &native_lib_specs {
+        native_libs.push(parse_and_hash_native_lib(spec, target)?);
+    }
+
+    let (manifest, release) = finalize_package_atomic_for_target_with_libs(
         &staging,
         &target_dir,
         &release_out,
@@ -144,6 +161,7 @@ fn run_finalize(args: &[String]) -> Result<(), String> {
         &build_record,
         inject_fail.as_deref(),
         target,
+        &native_libs,
     )?;
 
     println!(
@@ -281,6 +299,13 @@ fn run_launch_dev(args: &[String]) -> Result<(), String> {
 
     let mut cmd = Command::new(&entry_path);
     cmd.arg("--render-mode").arg(&render_mode);
+    if !manifest.native_libs.is_empty() && std::env::var_os("AUTOTERM_ENGINE_DLL").is_some() {
+        return Err(
+            "launch-dev: AUTOTERM_ENGINE_DLL override is forbidden for packages with pinned native_libs"
+                .to_string(),
+        );
+    }
+    cmd.env_remove("AUTOTERM_ENGINE_DLL");
     if let Some(script) = trace_script {
         cmd.arg("--trace-script").arg(script);
     }

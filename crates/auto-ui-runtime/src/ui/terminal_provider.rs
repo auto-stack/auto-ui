@@ -44,6 +44,10 @@ pub struct TerminalUiProvider {
 
 impl TerminalUiProvider {
     pub fn new(service: Arc<EngineService>) -> Self {
+        #[cfg(target_os = "linux")]
+        auto_terminal_core::install_package_sidecar_verifier(
+            crate::linux_package::verify_packaged_autoterm_core,
+        );
         Self {
             service,
             palettes_synced: OnceLock::new(),
@@ -397,8 +401,8 @@ impl TerminalHostProvider for TerminalUiProvider {
         Vec::new()
     }
 
-    fn config_spawn_cwd(&self, _profile: &str) -> String {
-        String::new()
+    fn config_spawn_cwd(&self, profile: &str) -> String {
+        auto_terminal_core::resolve_spawn_cwd(profile)
     }
 
     fn owns_handle(&self, handle: i64) -> bool {
@@ -445,6 +449,10 @@ pub(crate) fn app_window_px_for_test() -> (f32, f32) {
 /// Install the UI adapter as the process-default terminal provider (only when
 /// the slot is empty — explicit registration wins, 779 discipline).
 pub fn install_process_default() {
+    #[cfg(target_os = "linux")]
+    auto_terminal_core::install_package_sidecar_verifier(
+        crate::linux_package::verify_packaged_autoterm_core,
+    );
     auto_host_runtime::host_runtime::host_capabilities::set_process_default_terminal_host_provider_if_absent(
         Arc::new(TerminalUiProvider::new(auto_terminal_core::shared())),
     );

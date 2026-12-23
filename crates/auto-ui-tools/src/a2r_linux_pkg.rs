@@ -133,6 +133,10 @@ pub struct CanonicalSourceManifest {
     pub entries: Vec<SourceManifestEntry>,
 }
 
+pub use auto_ui_runtime::linux_package::{
+    validate_safe_native_lib_rel_path, NativeLibEntry,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PackageManifest {
     pub schema: String,
@@ -145,6 +149,8 @@ pub struct PackageManifest {
     pub services: Vec<String>,
     pub source_sha256: String,
     pub elf_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_libs: Vec<NativeLibEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,6 +165,8 @@ pub struct ReleaseIdentity {
     pub abi: String,
     pub render_modes: Vec<String>,
     pub services: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_libs: Vec<NativeLibEntry>,
     pub signature_status: String,
 }
 
@@ -195,6 +203,49 @@ pub struct BuildRecord {
     pub cells: Vec<CellTraceEntry>,
     pub text_count: usize,
     pub shortcuts: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_libs: Vec<NativeLibEntry>,
+}
+
+/// Inspect and hash a `--native-lib <rel>=<src>` argument for `target`.
+pub fn parse_and_hash_native_lib(
+    spec: &str,
+    target: PackageTarget,
+) -> Result<(NativeLibEntry, PathBuf), String> {
+    let (rel_raw, src_raw) = spec.split_once('=').ok_or_else(|| {
+        format!("package.native_lib: invalid `--native-lib` spec `{spec}` (expected `<rel_path>=<src_path>`)")
+    })?;
+    let rel_path = validate_safe_native_lib_rel_path(rel_raw)?;
+    let _ = rel_path;
+    let src_path = PathBuf::from(src_raw);
+    let meta = fs::symlink_metadata(&src_path).map_err(|e| {
+        format!(
+            "package.native_lib: missing or unreadable `{}` ({e})",
+            src_path.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "package.native_lib: `{}` must be a regular non-symlink file",
+            src_path.display()
+        ));
+    }
+    crate::rust_ui::verify_shared_library_for(&src_path, target.image_format()).map_err(|e| {
+        format!(
+            "package.native_lib: ELF check failed for {}: {e}",
+            src_path.display()
+        )
+    })?;
+    let sha256 = sha256_file(&src_path)?;
+    Ok((
+        NativeLibEntry {
+            path: rel_raw.to_string(),
+            arch: target.arch().to_string(),
+            abi: target.abi().to_string(),
+            sha256,
+        },
+        src_path,
+    ))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -553,6 +604,66 @@ pub fn verify_package_dir_for_target(
 
     verify_desktop_entry(pkg_root, &manifest)?;
 
+    // Verify every declared native sidecar library before consulting release identity.
+    let mut seen_native_libs = BTreeSet::new();
+    for lib in &manifest.native_libs {
+        let rel_lib = validate_safe_native_lib_rel_path(&lib.path)?;
+        if !seen_native_libs.insert(lib.path.as_str()) {
+            return Err(format!(
+                "package.manifest: duplicate native_lib `{}`",
+                lib.path
+            ));
+        }
+        if lib.arch != expected_arch || lib.abi != expected_abi {
+            return Err(format!(
+                "package.manifest: native_lib `{}` arch/abi `{}/{}` != expected `{expected_arch}/{expected_abi}`",
+                lib.path, lib.arch, lib.abi
+            ));
+        }
+        if !is_lower_hex64(&lib.sha256) {
+            return Err(format!(
+                "package.manifest: native_lib `{}` has invalid sha256 `{}`",
+                lib.path, lib.sha256
+            ));
+        }
+        let lib_path = pkg_root.join(&rel_lib);
+        let lib_meta = fs::symlink_metadata(&lib_path).map_err(|e| {
+            format!(
+                "package.manifest: missing native_lib `{}` ({e})",
+                lib_path.display()
+            )
+        })?;
+        if lib_meta.file_type().is_symlink() || !lib_meta.is_file() {
+            return Err(format!(
+                "package.manifest: native_lib `{}` must be a regular non-symlink file",
+                lib_path.display()
+            ));
+        }
+        let canon_lib = fs::canonicalize(&lib_path)
+            .map_err(|e| format!("canonicalize {}: {e}", lib_path.display()))?;
+        if !canon_lib.starts_with(&canon_root.join("lib")) {
+            return Err(format!(
+                "package.manifest: native_lib `{}` escapes package lib/",
+                lib_path.display()
+            ));
+        }
+        crate::rust_ui::verify_shared_library_for(&canon_lib, target.image_format()).map_err(
+            |e| {
+                format!(
+                    "package.manifest: native_lib ELF check failed for {}: {e}",
+                    lib.path
+                )
+            },
+        )?;
+        let actual_lib_sha = sha256_file(&canon_lib)?;
+        if actual_lib_sha != lib.sha256 {
+            return Err(format!(
+                "package.manifest: native_lib `{}` sha256 mismatch (declared {}, actual {actual_lib_sha})",
+                lib.path, lib.sha256
+            ));
+        }
+    }
+
     if let Some(rel) = expected {
         if rel.schema != RELEASE_IDENTITY_SCHEMA {
             return Err(format!(
@@ -603,6 +714,7 @@ pub fn verify_package_dir_for_target(
             || manifest.abi != rel.abi
             || manifest.render_modes != rel.render_modes
             || manifest.services != rel.services
+            || manifest.native_libs != rel.native_libs
         {
             return Err("package.release: package metadata diverges from approved release".to_string());
         }
@@ -634,6 +746,17 @@ pub fn stage_package_dir_for_target(
     elf_path: &Path,
     build_record: &BuildRecord,
     target: PackageTarget,
+) -> Result<(PackageManifest, ReleaseIdentity), String> {
+    stage_package_dir_for_target_with_libs(staging_dir, app_id, elf_path, build_record, target, &[])
+}
+
+pub fn stage_package_dir_for_target_with_libs(
+    staging_dir: &Path,
+    app_id: &str,
+    elf_path: &Path,
+    build_record: &BuildRecord,
+    target: PackageTarget,
+    native_lib_specs: &[(NativeLibEntry, PathBuf)],
 ) -> Result<(PackageManifest, ReleaseIdentity), String> {
     validate_app_id(app_id)?;
     if build_record.app_id != app_id {
@@ -689,19 +812,57 @@ pub fn stage_package_dir_for_target(
     fs::write(apps_dir.join(format!("{bin_name}.desktop")), desktop_content)
         .map_err(|e| format!("write desktop entry: {e}"))?;
 
-    let mut manifest_map = serde_json::json!({
-        "schema": PACKAGE_MANIFEST_SCHEMA,
-        "app_id": app_id,
-        "engine": PACKAGE_ENGINE_A2R,
-        "entry": format!("bin/{bin_name}"),
-        "arch": target.arch(),
-        "abi": target.abi(),
-        "render_modes": ["independent", "rq"],
-        "services": build_record.services,
-        "source_sha256": build_record.source_sha256,
-        "elf_sha256": elf_sha256,
-    });
-    let manifest: PackageManifest = serde_json::from_value(manifest_map.take()).unwrap();
+    let mut native_libs: Vec<NativeLibEntry> = Vec::new();
+    let mut seen_rel = BTreeSet::new();
+    for (entry, src_path) in native_lib_specs {
+        let rel = validate_safe_native_lib_rel_path(&entry.path)?;
+        if !seen_rel.insert(entry.path.as_str()) {
+            return Err(format!(
+                "package.stage: duplicate native_lib `{}`",
+                entry.path
+            ));
+        }
+        let dst = staging_dir.join(&rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        fs::copy(src_path, &dst)
+            .map_err(|e| format!("copy native_lib {} -> {}: {e}", src_path.display(), dst.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o555));
+        }
+        let actual_sha = sha256_file(&dst)?;
+        if actual_sha != entry.sha256 {
+            return Err(format!(
+                "package.stage: native_lib `{}` changed during staging (expected {}, actual {actual_sha})",
+                entry.path, entry.sha256
+            ));
+        }
+        native_libs.push(entry.clone());
+    }
+    if !build_record.native_libs.is_empty() && build_record.native_libs != native_libs {
+        return Err(format!(
+            "package.stage: staged native_libs {:?} do not match build_record native_libs {:?}",
+            native_libs, build_record.native_libs
+        ));
+    }
+
+    let manifest = PackageManifest {
+        schema: PACKAGE_MANIFEST_SCHEMA.to_string(),
+        app_id: app_id.to_string(),
+        engine: PACKAGE_ENGINE_A2R.to_string(),
+        entry: format!("bin/{bin_name}"),
+        arch: target.arch().to_string(),
+        abi: target.abi().to_string(),
+        render_modes: vec!["independent".to_string(), "rq".to_string()],
+        services: build_record.services.clone(),
+        source_sha256: build_record.source_sha256.clone(),
+        elf_sha256,
+        native_libs,
+    };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
     fs::write(staging_dir.join("package-manifest.json"), &manifest_bytes)
@@ -719,6 +880,7 @@ pub fn stage_package_dir_for_target(
         abi: manifest.abi.clone(),
         render_modes: manifest.render_modes.clone(),
         services: manifest.services.clone(),
+        native_libs: manifest.native_libs.clone(),
         signature_status: target.release_signature_status().to_string(),
     };
 
@@ -842,8 +1004,39 @@ pub fn finalize_package_atomic_for_target(
     inject_fail: Option<&str>,
     target: PackageTarget,
 ) -> Result<(PackageManifest, ReleaseIdentity), String> {
-    let (manifest, release) =
-        stage_package_dir_for_target(staging_dir, app_id, elf_path, build_record, target)?;
+    finalize_package_atomic_for_target_with_libs(
+        staging_dir,
+        target_dir,
+        release_out,
+        app_id,
+        elf_path,
+        build_record,
+        inject_fail,
+        target,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn finalize_package_atomic_for_target_with_libs(
+    staging_dir: &Path,
+    target_dir: &Path,
+    release_out: &Path,
+    app_id: &str,
+    elf_path: &Path,
+    build_record: &BuildRecord,
+    inject_fail: Option<&str>,
+    target: PackageTarget,
+    native_lib_specs: &[(NativeLibEntry, PathBuf)],
+) -> Result<(PackageManifest, ReleaseIdentity), String> {
+    let (manifest, release) = stage_package_dir_for_target_with_libs(
+        staging_dir,
+        app_id,
+        elf_path,
+        build_record,
+        target,
+        native_lib_specs,
+    )?;
 
     if inject_fail == Some("verify") {
         return Err(format!(
@@ -1979,6 +2172,7 @@ fn run_trace_script(spec_csv: &str) -> Result<(), String> {{
 }}
 
 fn main() -> auto_ui_runtime::ui::AppResult<()> {{
+    auto_ui_runtime::linux_package::register_packaged_app(AUTO_LINUX_NATIVE_LIBS);
     auto_ui_runtime::install_ui_host_capabilities();
     let args: Vec<String> = std::env::args().collect();
 {env_inits}
@@ -2150,6 +2344,7 @@ fn main() -> auto_ui_runtime::ui::AppResult<()> {{
         cells,
         text_count: text_symbols.len(),
         shortcuts: compiled.view_plan.shortcuts,
+        native_libs: Vec::new(),
     };
     let rec_json =
         serde_json::to_string_pretty(&record).map_err(|e| format!("serialize build-record: {e}"))?;
@@ -2294,6 +2489,7 @@ pub fn emit_rust_ui_linux_crate_for_target(
         cells: Vec::new(),
         text_count: 0,
         shortcuts: Vec::new(),
+        native_libs: Vec::new(),
     };
     let rec_json =
         serde_json::to_string_pretty(&record).map_err(|e| format!("serialize build-record: {e}"))?;
@@ -2319,7 +2515,30 @@ pub fn emit_a2r_linux_crate_with_emitter(
     target: PackageTarget,
     emitter: LinuxAppEmitter,
 ) -> Result<(BuildRecord, LinuxAppEmitter), String> {
-    match emitter {
+    emit_a2r_linux_crate_with_emitter_and_libs(
+        project_dir,
+        app_id,
+        out_crate_dir,
+        services,
+        workspace_root,
+        target,
+        emitter,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_a2r_linux_crate_with_emitter_and_libs(
+    project_dir: &Path,
+    app_id: &str,
+    out_crate_dir: &Path,
+    services: &[String],
+    workspace_root: &Path,
+    target: PackageTarget,
+    emitter: LinuxAppEmitter,
+    native_libs: &[NativeLibEntry],
+) -> Result<(BuildRecord, LinuxAppEmitter), String> {
+    let (mut record, used_emitter) = match emitter {
         LinuxAppEmitter::CheckedA2r => emit_checked_a2r_linux_crate_for_target(
             project_dir,
             app_id,
@@ -2363,7 +2582,43 @@ pub fn emit_a2r_linux_crate_with_emitter(
             }
             Err(err) => Err(err),
         },
+    }?;
+    // Always register packaged mode and any compile-time pinned native sidecar
+    // digests at startup of emitted Linux A2R crates (both checked-a2r and rust-ui).
+    let main_rs = out_crate_dir.join("src").join("main.rs");
+    if main_rs.is_file() {
+        let mut src = fs::read_to_string(&main_rs)
+            .map_err(|e| format!("read {}: {e}", main_rs.display()))?;
+        let mut entries = String::new();
+        for lib in native_libs {
+            entries.push_str(&format!("    ({:?}, {:?}),\n", lib.path, lib.sha256));
+        }
+        src.push_str(&format!(
+            "\n/// PLAN-1445 compile-time pinned native sidecar digests (independent of on-disk manifest).\n\
+             const AUTO_LINUX_NATIVE_LIBS: &[(&str, &str)] = &[\n{entries}];\n"
+        ));
+        if !src.contains("register_packaged_app(AUTO_LINUX_NATIVE_LIBS)") {
+            let needle = "fn main()";
+            if let Some(fn_pos) = src.find(needle) {
+                if let Some(brace_rel) = src[fn_pos..].find('{') {
+                    let insert_at = fn_pos + brace_rel + 1;
+                    src.insert_str(
+                        insert_at,
+                        "\n    auto_ui_runtime::linux_package::register_packaged_app(AUTO_LINUX_NATIVE_LIBS);",
+                    );
+                }
+            }
+        }
+        fs::write(&main_rs, src)
+            .map_err(|e| format!("write {}: {e}", main_rs.display()))?;
+        record.a2r_lib_rs_sha256 = sha256_file(&main_rs)?;
     }
+    record.native_libs = native_libs.to_vec();
+    let rec_json = serde_json::to_string_pretty(&record)
+        .map_err(|e| format!("serialize build-record: {e}"))?;
+    fs::write(out_crate_dir.join("build-record.json"), rec_json)
+        .map_err(|e| format!("write build-record.json: {e}"))?;
+    Ok((record, used_emitter))
 }
 
 fn normalize_lexical_path(path: &Path) -> PathBuf {
@@ -2447,7 +2702,10 @@ fn resolve_sidecar_relative_paths(
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_front_at_files, resolve_sidecar_relative_paths, should_auto_fallback_to_rust_ui,
+        collect_front_at_files, parse_and_hash_native_lib, resolve_sidecar_relative_paths,
+        should_auto_fallback_to_rust_ui, stage_package_dir_for_target,
+        stage_package_dir_for_target_with_libs, verify_package_dir_for_target, BuildRecord,
+        PackageTarget, PACKAGE_ENGINE_A2R,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -2530,5 +2788,145 @@ mod tests {
             resolved.deps[1].1
         );
         assert!(resolved.deps[1].1.contains("package = \"demo\""));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_lib_binding_stages_verifies_and_rejects_tampering() {
+        let base = std::env::temp_dir().join(format!(
+            "plan1445-a2r-pkg-lib-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // Build minimal synthetic ELF64 AArch64 PIE executable and ET_DYN shared lib headers.
+        let mut fake_exe = vec![0u8; 256];
+        fake_exe[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        fake_exe[4] = 2; // ELFCLASS64
+        fake_exe[5] = 1; // ELFDATA2LSB
+        fake_exe[6] = 1; // EV_CURRENT
+        fake_exe[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        fake_exe[18..20].copy_from_slice(&0x00b7u16.to_le_bytes()); // EM_AARCH64
+        fake_exe[24..32].copy_from_slice(&0x1000u64.to_le_bytes()); // e_entry != 0
+        fake_exe[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+        fake_exe[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize = 56
+        fake_exe[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum = 2
+        // phdr 0: PT_LOAD (1)
+        fake_exe[64..68].copy_from_slice(&1u32.to_le_bytes());
+        // phdr 1: PT_INTERP (3)
+        fake_exe[120..124].copy_from_slice(&3u32.to_le_bytes());
+
+        let mut fake_so = vec![0u8; 128];
+        fake_so[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        fake_so[4] = 2;
+        fake_so[5] = 1;
+        fake_so[6] = 1;
+        fake_so[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        fake_so[18..20].copy_from_slice(&0x00b7u16.to_le_bytes()); // EM_AARCH64
+        fake_so[120..127].copy_from_slice(b"lib-v01");
+
+        let mut old_so = fake_so.clone();
+        old_so[120..127].copy_from_slice(b"lib-v00");
+
+        let mut x64_so = fake_so.clone();
+        x64_so[18..20].copy_from_slice(&0x003eu16.to_le_bytes()); // EM_X86_64
+
+        let exe_path = base.join("autonix-term");
+        let so_path = base.join("libautoterm_core.so");
+        let old_so_path = base.join("old.so");
+        let x64_so_path = base.join("x64.so");
+        fs::write(&exe_path, &fake_exe).unwrap();
+        fs::write(&so_path, &fake_so).unwrap();
+        fs::write(&old_so_path, &old_so).unwrap();
+        fs::write(&x64_so_path, &x64_so).unwrap();
+
+        let (lib_entry, lib_src) = parse_and_hash_native_lib(
+            &format!("lib/libautoterm_core.so={}", so_path.display()),
+            PackageTarget::SparkArm64Dev,
+        )
+        .unwrap();
+        // Wrong-arch shared library must be rejected.
+        assert!(parse_and_hash_native_lib(
+            &format!("lib/libautoterm_core.so={}", x64_so_path.display()),
+            PackageTarget::SparkArm64Dev,
+        )
+        .is_err());
+
+        let record = BuildRecord {
+            schema: "auto.build-record/1".to_string(),
+            app_id: "term".to_string(),
+            engine: PACKAGE_ENGINE_A2R.to_string(),
+            arch: PackageTarget::SparkArm64Dev.arch().to_string(),
+            abi: PackageTarget::SparkArm64Dev.abi().to_string(),
+            services: Vec::new(),
+            source_sha256: "a".repeat(64),
+            source_manifest: Vec::new(),
+            a2r_lib_rs_sha256: "b".repeat(64),
+            producer_tool: "test".to_string(),
+            handlers: Vec::new(),
+            cells: Vec::new(),
+            text_count: 0,
+            shortcuts: Vec::new(),
+            native_libs: vec![lib_entry.clone()],
+        };
+
+        let staging = base.join("staging");
+        let (manifest, release) = stage_package_dir_for_target_with_libs(
+            &staging,
+            "term",
+            &exe_path,
+            &record,
+            PackageTarget::SparkArm64Dev,
+            &[(lib_entry.clone(), lib_src)],
+        )
+        .unwrap();
+        assert_eq!(manifest.native_libs, vec![lib_entry.clone()]);
+        assert_eq!(release.native_libs, vec![lib_entry]);
+
+        // Good package verifies.
+        verify_package_dir_for_target(&staging, Some(&release), PackageTarget::SparkArm64Dev)
+            .unwrap();
+
+        // Replace with valid same-arch old library -> verify MUST reject.
+        let installed_so = staging.join("lib/libautoterm_core.so");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&installed_so, fs::Permissions::from_mode(0o644));
+        }
+        fs::write(&installed_so, &old_so).unwrap();
+        let err = verify_package_dir_for_target(&staging, Some(&release), PackageTarget::SparkArm64Dev)
+            .unwrap_err();
+        assert!(err.contains("sha256 mismatch"), "{err}");
+
+        // Delete library -> verify MUST reject.
+        fs::remove_file(&installed_so).unwrap();
+        let err = verify_package_dir_for_target(&staging, Some(&release), PackageTarget::SparkArm64Dev)
+            .unwrap_err();
+        assert!(err.contains("missing native_lib"), "{err}");
+
+        // Restore library -> verify passes again.
+        fs::write(&installed_so, &fake_so).unwrap();
+        verify_package_dir_for_target(&staging, Some(&release), PackageTarget::SparkArm64Dev)
+            .unwrap();
+
+        // Non-sidecar package compatibility: empty native_libs still verifies cleanly.
+        let plain_staging = base.join("plain");
+        let mut plain_rec = record;
+        plain_rec.native_libs.clear();
+        let (pm, pr) = stage_package_dir_for_target(
+            &plain_staging,
+            "term",
+            &exe_path,
+            &plain_rec,
+            PackageTarget::SparkArm64Dev,
+        )
+        .unwrap();
+        assert!(pm.native_libs.is_empty());
+        verify_package_dir_for_target(&plain_staging, Some(&pr), PackageTarget::SparkArm64Dev)
+            .unwrap();
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

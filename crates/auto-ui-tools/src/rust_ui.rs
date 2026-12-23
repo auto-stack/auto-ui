@@ -9646,6 +9646,54 @@ fn inspect_elf64_aarch64_executable(path: &Path) -> AutoResult<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn inspect_elf64_shared_object(path: &Path, expected_machine: u16) -> AutoResult<()> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot open shared object {}: {e}", path.display()))?;
+    let mut header = [0u8; 64];
+    file.read_exact(&mut header)
+        .map_err(|e| format!("cannot read ELF64 header {}: {e}", path.display()))?;
+    let e_type = u16::from_le_bytes([header[16], header[17]]);
+    let e_machine = u16::from_le_bytes([header[18], header[19]]);
+    if !header.starts_with(&[0x7f, b'E', b'L', b'F'])
+        || header[4] != 2
+        || header[5] != 1
+        || header[6] != 1
+        || e_type != 3
+        || e_machine != expected_machine
+    {
+        return Err(format!(
+            "native lib {} is not a valid ELF64 ET_DYN shared object for machine {expected_machine:#x} (type={e_type}, machine={e_machine:#x})",
+            path.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_shared_library_for(
+    path: &Path,
+    format: PublishableImageFormat,
+) -> AutoResult<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let machine = match format {
+            PublishableImageFormat::ElfAarch64 => 0x00b7,
+            PublishableImageFormat::ElfX86_64 => 0x003e,
+            PublishableImageFormat::HostNative => {
+                if cfg!(target_arch = "aarch64") { 0x00b7 } else { 0x003e }
+            }
+        };
+        inspect_elf64_shared_object(path, machine)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, format);
+        Ok(())
+    }
+}
+
 pub(crate) fn verify_publishable_image_for(
     path: &Path,
     format: PublishableImageFormat,
