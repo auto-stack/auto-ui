@@ -38,6 +38,40 @@ impl From<CodecError> for TransportError {
     }
 }
 
+/// Process-wide sequence counter and notifier for inbound transport activity.
+/// Allows event-driven hosts (`rqhost`) to sleep when idle instead of polling
+/// at 66 Hz while avoiding lost wakeups between check and wait.
+static ACTIVITY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ACTIVITY_NOTIFY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+fn activity_notify() -> &'static tokio::sync::Notify {
+    ACTIVITY_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+pub(crate) fn transport_activity_seq() -> u64 {
+    ACTIVITY_SEQ.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn notify_transport_activity() {
+    ACTIVITY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);
+    activity_notify().notify_waiters();
+}
+
+pub(crate) async fn wait_transport_activity(
+    last_seen: u64,
+    fallback: std::time::Duration,
+) -> u64 {
+    let notified = activity_notify().notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    let now = transport_activity_seq();
+    if now != last_seen {
+        return now;
+    }
+    let _ = tokio::time::timeout(fallback, notified).await;
+    transport_activity_seq()
+}
+
 /// 一条通道的两端同语义面（loopback 与命名管道共用）。
 pub trait Transport {
     /// 编码并完整写出（命名管道实现为阻塞写）。
@@ -324,10 +358,17 @@ mod pipe {
                             res = half.read(&mut buf) => match res {
                                 Ok(0) => break,
                                 Ok(n) => {
-                                    let mut inbox = inbox_reader.lock().unwrap();
-                                    let Inbox { acc, frames, .. } = &mut *inbox;
-                                    acc.extend_from_slice(&buf[..n]);
-                                    drain_frames(acc, frames);
+                                    let grew = {
+                                        let mut inbox = inbox_reader.lock().unwrap();
+                                        let before = inbox.frames.len();
+                                        let Inbox { acc, frames, .. } = &mut *inbox;
+                                        acc.extend_from_slice(&buf[..n]);
+                                        drain_frames(acc, frames);
+                                        frames.len() > before
+                                    };
+                                    if grew {
+                                        super::notify_transport_activity();
+                                    }
                                 }
                                 Err(_) => break, // 管道破裂 = 对端关闭
                             },
@@ -336,6 +377,7 @@ mod pipe {
                     }
                 });
                 inbox_reader.lock().unwrap().eof = true;
+                super::notify_transport_activity();
             });
             Self {
                 inbox,
@@ -630,16 +672,24 @@ mod uds {
                 match half.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let mut inbox = inbox_reader.lock().unwrap();
-                        let Inbox { acc, frames, .. } = &mut *inbox;
-                        acc.extend_from_slice(&buf[..n]);
-                        drain_frames(acc, frames);
+                        let grew = {
+                            let mut inbox = inbox_reader.lock().unwrap();
+                            let before = inbox.frames.len();
+                            let Inbox { acc, frames, .. } = &mut *inbox;
+                            acc.extend_from_slice(&buf[..n]);
+                            drain_frames(acc, frames);
+                            frames.len() > before
+                        };
+                        if grew {
+                            super::notify_transport_activity();
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
             inbox_reader.lock().unwrap().eof = true;
+            super::notify_transport_activity();
         });
         Ok(Box::new(UdsEnd {
             inbox,
@@ -1279,6 +1329,39 @@ mod tests {
             // 正确 token 仍可连（拒收不伤监听）。
             let _client = ws::connect(&listener.url("t1-right"), 3000).expect("正确 token 可连");
             let _server = accept_once(&mut listener);
+        }
+
+        #[test]
+        fn transport_activity_wait_wakes_promptly() {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("tokio rt");
+            let before = transport_activity_seq();
+            let t0 = std::time::Instant::now();
+            let notifier = std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                notify_transport_activity();
+            });
+            let after = rt.block_on(wait_transport_activity(
+                before,
+                std::time::Duration::from_millis(2000),
+            ));
+            notifier.join().expect("join notifier");
+            assert_ne!(after, before, "activity sequence should advance");
+            assert!(
+                t0.elapsed() < std::time::Duration::from_millis(500),
+                "wait_transport_activity took {:?}, expected prompt wakeup",
+                t0.elapsed()
+            );
+            // Already-advanced sequence returns immediately without waiting fallback.
+            let t1 = std::time::Instant::now();
+            let immediate = rt.block_on(wait_transport_activity(
+                before,
+                std::time::Duration::from_millis(2000),
+            ));
+            assert!(immediate >= after, "expected seq >= {after}, got {immediate}");
+            assert!(t1.elapsed() < std::time::Duration::from_millis(100));
         }
     }
 }

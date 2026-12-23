@@ -527,7 +527,8 @@ impl RqServe {
                                 .name("rqhost-adopt-wait".into())
                                 .spawn(move || match adoption.listener.wait_connect() {
                                     Ok(end) => {
-                                        pending.lock().unwrap().push((adoption.app_name, end))
+                                        pending.lock().unwrap().push((adoption.app_name, end));
+                                        super::transport::notify_transport_activity();
                                     }
                                     Err(e) => eprintln!(
                                         "[rqhost] adoption {} 未转连: {e:?}",
@@ -1365,10 +1366,9 @@ pub struct RqDaemon {
     /// PLAN-063 T-03（G-03）：最近修饰键态（ModifiersChanged 臂维护；
     /// 指针事件 modifiers 字节的事实源——此前恒 0）。
     last_modifiers: u8,
-    /// PLAN-034 T-03（D5 自观测面）：Tick 计数——每 ~300 拍（≈4.5s）
-    /// 自采样一行内存观测（轻量形态，不接 mem_guard 冻结语义：daemon
-    /// 是共享宿主，冻结语义不适用）。
-    mem_ticks: u64,
+    /// PLAN-034 T-03（D5 自观测面）：wall-clock timer for ~4.5s mem/perf
+    /// sampling (avoids 66 Hz idle polling).
+    last_perf_at: std::time::Instant,
 }
 
 impl RqDaemon {
@@ -1632,7 +1632,7 @@ pub(crate) fn daemon_for_test(serve: std::sync::Arc<RqServe>, wellknown: String)
         opened: 0,
         last_cursor: std::collections::BTreeMap::new(),
         last_modifiers: 0,
-        mem_ticks: 0,
+        last_perf_at: std::time::Instant::now(),
     }
 }
 
@@ -1674,10 +1674,12 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
     match msg {
         RqMessage::Tick => {
             let mut tasks = Vec::new();
-            // PLAN-034 T-03（D5）：daemon 自观测——每 ~300 拍（≈4.5s）
-            // 一行 private/working_set（e2e 断言与运维口径；节流防刷）。
-            state.mem_ticks += 1;
-            if state.mem_ticks % 300 == 0 {
+            // PLAN-034 T-03（D5）：daemon 自观测——每 ~4.5s 一行 private/working_set
+            // （wall-clock 节流，兼容事件驱动唤醒）。
+            let perf_elapsed = state.last_perf_at.elapsed();
+            if perf_elapsed >= std::time::Duration::from_millis(4500) {
+                state.last_perf_at = std::time::Instant::now();
+                let secs = perf_elapsed.as_secs_f64().max(0.001);
                 if let Ok(s) = super::stage3::sample_process_memory(std::process::id()) {
                     eprintln!(
                         "[rqhost] mem private={}KB working_set={}KB",
@@ -1703,7 +1705,7 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
                         eprintln!(
                             "[rqhost] perf `{}` fps={:.1} frame_bytes={} ops={} texts={}",
                             client.app_name,
-                            delta as f64 / 4.5,
+                            delta as f64 / secs,
                             buf.len(),
                             v2.ops.len(),
                             text_ops
@@ -2000,14 +2002,21 @@ fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMe
 /// 动画/异步产帧的排水节拍，与既有预算同律的具名 fallback）；零客户端
 /// = 待命档 250ms（采纳巡逻，空闲近零开销）。iced `Every(duration)` 以
 /// 时长哈希为订阅 id——档位切换即重建定时器，确定性生效。
-fn rq_subscription(state: &RqDaemon) -> iced::Subscription<RqMessage> {
+fn rq_subscription(_state: &RqDaemon) -> iced::Subscription<RqMessage> {
     use {
         live_input_from_input_method, live_input_from_wheel, live_inputs_from_keyboard,
     };
-    let active = state.clients.iter().any(|c| c.window.is_some());
-    let interval_ms: u64 = if active { 15 } else { 250 };
     iced::Subscription::batch(vec![
-        iced::time::every(std::time::Duration::from_millis(interval_ms)).map(|_| RqMessage::Tick),
+        iced::Subscription::run_with(0u64, |_| {
+            futures::stream::unfold(super::transport::transport_activity_seq(), |last_seen| async move {
+                let next = super::transport::wait_transport_activity(
+                    last_seen,
+                    std::time::Duration::from_millis(4500),
+                )
+                .await;
+                Some((RqMessage::Tick, next))
+            })
+        }),
         iced::event::listen_with(|e, status, window_id| match e {
             iced::Event::Window(iced::window::Event::Resized(size)) => {
                 Some(RqMessage::WindowResized {
@@ -2139,7 +2148,7 @@ pub fn run_daemon(wellknown: &str) -> Result<(), String> {
         opened: 0,
         last_cursor: BTreeMap::new(),
         last_modifiers: 0,
-        mem_ticks: 0,
+        last_perf_at: std::time::Instant::now(),
     };
     // boot 闭包 Fn 约束——RefCell 一次性提取（renderer.rs run_session 同型）。
     let init = std::cell::RefCell::new(Some(state));
