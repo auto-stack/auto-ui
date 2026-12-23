@@ -832,7 +832,14 @@ impl ViewBindings<'_> {
                 self.media.insert(path.clone(), MediaBindings { source, targets: bindings, generation: 0 });
             }
         }
-        if let Some(event) = element.events.iter().find(|event| event.key.eq_ignore_ascii_case(event_key)) {
+        let is_toggle_tag = matches!(element.tag.as_str(), "checkbox" | "switch" | "radio");
+        if let Some(event) = element.events.iter().find(|event| {
+            event.key.eq_ignore_ascii_case(event_key)
+                || (event_key == "onclick"
+                    && is_toggle_tag
+                    && (event.key.eq_ignore_ascii_case("onchange")
+                        || event.key.eq_ignore_ascii_case("ontoggle")))
+        }) {
             let target = self.action(event, disabled)?;
             if !disabled && event_key == "onclick" {
                 self.bind_queued_action(target, event_key, None);
@@ -1011,9 +1018,7 @@ impl ViewBindings<'_> {
                 Some("oncontextmenu") => control.context_menu = Some(self.action(event, false)?),
                 Some("ondblclick") if !self.image_surfaces.contains_key(path) => {
                     let target = self.action(event, false)?;
-                    if self.outline.iter().any(|(_, key, _)| key.is_some()) {
-                        self.bind_queued_action(target, &event.key, None);
-                    }
+                    self.bind_queued_action(target, &event.key, None);
                     control.double_click = Some(target);
                 }
                 Some("on:open-wiki-link") | Some("onopenwikilink")

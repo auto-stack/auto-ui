@@ -4828,3 +4828,68 @@ fn checked_file_mutation_commits_only_a_live_authorized_event() {
     assert_eq!(std::fs::read_to_string(&protected).unwrap(), "after committed write");
     desktop.close_session().unwrap();
 }
+
+#[test]
+fn plan1445_checkbox_onchange_and_unkeyed_double_click_bind_queued_actions() {
+    use auto_ui_runtime::ui::ace_node_desktop::{current_session, AceNodeDesktopWindow, NodeDesktopMsg, StepOutcome};
+    use auto_ui_runtime::ui::Component;
+
+    ui980::require_prepared();
+    let source = r#"widget ExplorerRowLike {
+    msg { Toggle, DisabledToggle, Select, Open(int) }
+    model {
+        var checked bool = false
+        var selected bool = false
+        var opened int = -1
+    }
+    on {
+        .Toggle -> { .checked = !.checked }
+        .DisabledToggle -> { .checked = true }
+        .Select -> { .selected = true }
+        .Open(id int) -> { .opened = id }
+    }
+    view {
+        col {
+            checkbox (checked: .checked, onchange: .Toggle) {}
+            checkbox (checked: false, disabled: true, onchange: .DisabledToggle) {}
+            mouse-area (onclick: .Select, ondblclick: .Open(0)) {
+                text "Row 0" {}
+            }
+        }
+    }
+}"#;
+    let mut bridge = NodeDesktopBridge::load_package(vec![unit("app", "app", source)], "app::app", 1).unwrap();
+    let session = bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+
+    let (toggle_target, disabled_target, select_target, open_target, rev) = current_session(|front| {
+        let frame = front.package_frame(0).unwrap();
+        let target = |name| frame.actions().iter().position(|action| action.source.message == name);
+        (target("Toggle"), target("DisabledToggle"), target("Select"), target("Open"), frame.revision)
+    }).unwrap();
+
+    let toggle_target = toggle_target.expect("enabled checkbox onchange must bind frame.click");
+    let disabled_target = disabled_target.expect("disabled checkbox onchange action entry exists");
+    let select_target = select_target.expect("mouse-area onclick must bind frame.click");
+    let open_target = open_target.expect("unkeyed mouse-area ondblclick must bind control.double_click");
+
+    // Disabled checkbox onchange must be refused without changing state.
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: rev, target: disabled_target });
+    assert!(matches!(bridge.step(), StepOutcome::Idle));
+
+    // Enabled checkbox onchange dispatches Toggle.
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: rev, target: toggle_target });
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { msg, states, .. }
+        if msg == "Toggle" && states.contains(&("checked".into(), "true".into()))));
+
+    // Queue Select then unkeyed Open(0) at the same stale revision: Open(0) must still
+    // resolve via queued_action across the revision bump triggered by Select.
+    let after_rev = current_session(|front| front.package_frame(0).unwrap().revision).unwrap();
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: after_rev, target: select_target });
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: after_rev, target: open_target });
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { msg, states, .. }
+        if msg == "Select" && states.contains(&("selected".into(), "true".into()))));
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { msg, states, .. }
+        if msg == "Open" && states.contains(&("opened".into(), "0".into()))));
+    bridge.close_session().unwrap();
+}
