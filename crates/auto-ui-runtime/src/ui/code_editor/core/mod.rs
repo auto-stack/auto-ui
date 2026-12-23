@@ -748,10 +748,11 @@ impl CodeEditorCore {
 
     // ── text access ──────────────────────────────────────────────────────
 
-    /// Full text (lines joined with `\n`; buffer lines never contain their
-    /// line endings). Reads the ROPE — the document source of truth (T-05):
-    /// O(n), same as the previous buffer join, but no editor lock and the
-    /// save/readout path benefits from the rope's contiguous leaves.
+    /// Full text of the document. Reads the ROPE — the document source of
+    /// truth (T-05): O(n), same as the previous buffer join, but no editor
+    /// lock and the save/readout path benefits from the rope's contiguous
+    /// leaves. Line endings are exactly those of the loaded or typed text
+    /// (PLAN-043).
     /// PLAN-703 供⑤: frozen rope snapshot for the diff engine — the
     /// snapshot-isolation reader face (background diff tasks hold this
     /// while the editor keeps mutating; zero lock contention).
@@ -773,17 +774,19 @@ impl CodeEditorCore {
         self.doc.lock().unwrap().to_string()
     }
 
-    /// Full text read from the cosmic BUFFER view (lines joined with `\n`).
+    /// Full text read from the cosmic BUFFER view, each line followed by its
+    /// own line ending (a CRLF file stays CRLF; the last line carries none).
     /// T-05: only the mutation funnels read this — it is the post-edit state
     /// the interval derivation diffs against the pre-edit rope snapshot.
     /// Everyone else goes through `text()` (rope).
     fn buffer_text(&self) -> String {
         self.editor_lock().with_buffer(|b| {
-            b.lines
-                .iter()
-                .map(|l| l.text())
-                .collect::<Vec<_>>()
-                .join("\n")
+            let mut out = String::new();
+            for l in b.lines.iter() {
+                out.push_str(l.text());
+                out.push_str(l.ending().as_str());
+            }
+            out
         })
     }
 
@@ -1825,6 +1828,107 @@ impl CodeEditorCore {
         }
     }
 
+    /// PLAN-043: the line ending a new line inherits — the current line's
+    /// own ending; on the last line (no ending) the previous line's; with no
+    /// sample at all LF.
+    fn adjacent_ending(&self) -> String {
+        let editor = self.editor_lock();
+        Self::adjacent_ending_of(&*editor)
+    }
+
+    fn adjacent_ending_of(editor: &ViEditor<'static, 'static>) -> String {
+        let line_i = editor.cursor().line;
+        editor.with_buffer(|b| {
+            let ending = |i: usize| {
+                b.lines
+                    .get(i)
+                    .map(|l| l.ending())
+                    .unwrap_or(cosmic_text::LineEnding::None)
+            };
+            let own = ending(line_i);
+            if own != cosmic_text::LineEnding::None {
+                return own.as_str().to_owned();
+            }
+            if line_i > 0 {
+                let previous = ending(line_i - 1);
+                if previous != cosmic_text::LineEnding::None {
+                    return previous.as_str().to_owned();
+                }
+            }
+            "\n".to_owned()
+        })
+    }
+
+    /// PLAN-043: split the line at the caret with [`Self::adjacent_ending`]
+    /// and keep cosmic-text's auto-indent prefix (the current line's leading
+    /// whitespace). The selection delete and the insert are one change
+    /// group, so one undo restores the bytes.
+    fn insert_newline(&self) {
+        let mut editor = self.editor_lock();
+        editor.start_change();
+        editor.delete_selection();
+        let indent = editor.with_buffer(|b| {
+            b.lines
+                .get(editor.cursor().line)
+                .map(|l| l.text())
+                .unwrap_or("")
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .collect::<String>()
+        });
+        let mut inserted = Self::adjacent_ending_of(&*editor);
+        inserted.push_str(&indent);
+        let at = editor.cursor();
+        let cursor = editor.insert_at(at, &inserted, None);
+        editor.set_cursor(cursor);
+        let _ = editor.finish_change();
+    }
+
+    /// PLAN-043: a pasted block takes the adjacent line ending (its new
+    /// lines inherit it); text without a line break is inserted as typed.
+    fn normalize_pasted(&self, text: &str) -> String {
+        if !text.contains(['\n', '\r']) {
+            return text.to_owned();
+        }
+        let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+        let target = self.adjacent_ending();
+        if target == "\n" {
+            lf
+        } else {
+            lf.replace('\n', &target)
+        }
+    }
+
+    /// PLAN-043: the selection with each line's real ending (cosmic-text's
+    /// `copy_selection` joins a multi-line selection with "\n").
+    fn selection_text_exact(editor: &ViEditor<'static, 'static>) -> Option<String> {
+        let (start, end) = editor.selection_bounds()?;
+        editor.with_buffer(|b| {
+            let line_text =
+                |i: usize| b.lines.get(i).map(|l| l.text()).unwrap_or("");
+            let ending = |i: usize| {
+                b.lines
+                    .get(i)
+                    .map(|l| l.ending())
+                    .unwrap_or(cosmic_text::LineEnding::None)
+                    .as_str()
+            };
+            let mut out = String::new();
+            if start.line == end.line {
+                out.push_str(&line_text(start.line)[start.index..end.index]);
+                return Some(out);
+            }
+            out.push_str(&line_text(start.line)[start.index..]);
+            out.push_str(ending(start.line));
+            for i in start.line + 1..end.line {
+                out.push_str(line_text(i));
+                out.push_str(ending(i));
+            }
+            out.push_str(&line_text(end.line)[..end.index]);
+            Some(out)
+        })
+    }
+
     fn handle_key_inner(
         &self,
         font_system: &mut FontSystem,
@@ -1841,14 +1945,14 @@ impl CodeEditorCore {
             if let EditorKey::Char(c) = &key {
                 let out = match c {
                     'c' | 'C' => {
-                        if let Some(selection) = self.editor_lock().copy_selection() {
+                        if let Some(selection) = Self::selection_text_exact(&*self.editor_lock()) {
                             clipboard.write(&selection);
                         }
                         CoreOutput::default()
                     }
                     'x' | 'X' => {
                         let mut editor = self.editor_lock();
-                        if let Some(selection) = editor.copy_selection() {
+                        if let Some(selection) = Self::selection_text_exact(&*editor) {
                             clipboard.write(&selection);
                             editor.action(font_system, Action::Backspace);
                             drop(editor);
@@ -1864,7 +1968,15 @@ impl CodeEditorCore {
                     }
                     'v' | 'V' => {
                         if let Some(contents) = clipboard.read() {
-                            self.editor_lock().insert_string(&contents, None);
+                            let contents = self.normalize_pasted(&contents);
+                            // PLAN-043: one change group, so one undo reverts
+                            // the paste (the bare insert_string left it off the
+                            // history stack).
+                            let mut editor = self.editor_lock();
+                            editor.start_change();
+                            editor.insert_string(&contents, None);
+                            let _ = editor.finish_change();
+                            drop(editor);
                             self.bump_after_edit();
                             CoreOutput {
                                 text_changed: true,
@@ -1939,7 +2051,6 @@ impl CodeEditorCore {
         }
 
         let action = match key {
-            EditorKey::Enter => Action::Enter,
             EditorKey::Escape => Action::Escape,
             EditorKey::Tab => {
                 if modifiers.control() || modifiers.alt() {
@@ -1973,6 +2084,17 @@ impl CodeEditorCore {
             | EditorKey::End
             | EditorKey::PageUp
             | EditorKey::PageDown => return CoreOutput::default(),
+            // PLAN-043: Enter splits the line with the adjacent line ending
+            // (a CRLF file stays CRLF) instead of cosmic-text's "\n".
+            EditorKey::Enter => {
+                self.insert_newline();
+                return CoreOutput {
+                    text_changed: true,
+                    cursor_changed: true,
+                    ..CoreOutput::default()
+                }
+                .captured();
+            }
             EditorKey::Char(_) | EditorKey::Other(_) => {
                 // Plain text input only without chord modifiers (matches
                 // upstream text_editor and cosmic-edit).
@@ -2546,7 +2668,7 @@ impl CodeEditorCore {
     }
 
     fn do_copy(&self) {
-        if let Some(selection) = self.editor_lock().copy_selection() {
+        if let Some(selection) = Self::selection_text_exact(&*self.editor_lock()) {
             crate::ui::clipboard::clipboard_set(&selection);
         }
     }
@@ -2554,7 +2676,7 @@ impl CodeEditorCore {
     fn do_cut(&self, font_system: &mut FontSystem) {
         let old = self.edit_baseline();
         let mut editor = self.editor_lock();
-        if let Some(selection) = editor.copy_selection() {
+        if let Some(selection) = Self::selection_text_exact(&*editor) {
             crate::ui::clipboard::clipboard_set(&selection);
             editor.action(font_system, Action::Backspace);
             drop(editor);
@@ -3270,6 +3392,228 @@ mod tests {
         assert_eq!(code_editor_selection(key), None);
         code_editor_dispose(key);
         assert!(!code_editor_set_range_highlight(key, None));
+    }
+
+    // ── PLAN-043 (jade): source editing keeps every byte it did not touch ──
+
+    fn plan043_core(key: &str, text: &str, fs: &mut FontSystem) -> CodeEditorCore {
+        let core = CodeEditorCore::new(key, CodeEditorConfig::default(), fs);
+        core.set_focused(true);
+        core.set_text(text, fs);
+        core
+    }
+
+    fn plan043_press(key: EditorKey, text: Option<&str>, m: EditorModifiers) -> EditorInput {
+        EditorInput::KeyPressed {
+            key,
+            text: text.map(|t| t.to_owned()),
+            modifiers: m,
+        }
+    }
+
+    /// Every directed source shape (042 fixture forms), with the line a
+    /// "type X at the first heading" edit targets (`None` = empty document).
+    fn plan043_samples() -> Vec<(&'static str, &'static str, Option<usize>, usize)> {
+        vec![
+            ("empty", "", None, 0),
+            ("lf", "# 标题\n正文\n", Some(0), 0),
+            ("bom-yaml-crlf", "\u{FEFF}---\r\ntitle: a\r\n---\r\n# 标题\r\n正文\r\n", Some(3), 0),
+            ("mixed", "a\r\n# b\nc\r\n", Some(1), 0),
+            ("cjk-emoji", "# 中文😀 标题\n第二行 🎉\n", Some(0), 0),
+            ("no-final-newline", "x\n# y", Some(1), 0),
+            ("indented-heading", "  - item\n    # not a heading\n", Some(1), 4),
+        ]
+    }
+
+    #[test]
+    fn plan043_native_local_edit_and_undo_change_only_the_typed_byte() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        for (name, source, heading, col) in plan043_samples() {
+            let core = plan043_core(&format!("test-plan043-edit-{name}"), source, &mut fs);
+            assert_eq!(core.text(), source, "{name}: load is byte-exact");
+            // Place the caret where the edit goes (a real Home / Ctrl+Home
+            // key would do the same in the window).
+            match heading {
+                Some(line) => core.set_cursor_position(line, col),
+                None => core.set_cursor_position(0, 0),
+            }
+            let (line, column, _) = core.cursor_info();
+            let out = core.handle_input(
+                &mut fs,
+                plan043_press(EditorKey::Char('X'), Some("X"), none_mods()),
+                &mut clip,
+            );
+            assert!(out.text_changed && out.captured, "{name}: the key is an edit");
+            let expected = match heading {
+                Some(l) => {
+                    let mut lines: Vec<String> =
+                        source.split('\n').map(|l| l.to_owned()).collect();
+                    lines[l].insert_str(col, "X");
+                    lines.join("\n")
+                }
+                None => "X".to_owned(),
+            };
+            assert_eq!(core.text(), expected, "{name}: only the typed byte is added");
+            let (line_after, column_after, _) = core.cursor_info();
+            assert_eq!((line_after, column_after), (line, column + 1), "{name}: caret moved one column");
+            let out = core.handle_input(
+                &mut fs,
+                plan043_press(EditorKey::Char('z'), None, ctrl_mods()),
+                &mut clip,
+            );
+            assert!(out.text_changed, "{name}: undo is a text change");
+            assert_eq!(core.text(), source, "{name}: one undo restores every byte");
+            assert_eq!(
+                core.cursor_info(),
+                (line, column, 0),
+                "{name}: undo restores the caret"
+            );
+            let out = core.handle_input(
+                &mut fs,
+                plan043_press(EditorKey::Char('y'), None, ctrl_mods()),
+                &mut clip,
+            );
+            assert!(out.text_changed, "{name}: redo is a text change");
+            assert_eq!(core.text(), expected, "{name}: redo restores the edit");
+        }
+    }
+
+    #[test]
+    fn plan043_native_enter_inherits_the_adjacent_line_ending() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        // (name, source, caret line, expected after Enter)
+        let cases = [
+            ("crlf", "a\r\nb\r\n", 0, "a\r\n\r\nb\r\n"),
+            ("lf", "a\nb\n", 0, "a\n\nb\n"),
+            ("crlf-last-line-without-eol", "a\r\nb", 1, "a\r\nb\r\n"),
+            ("empty", "", 0, "\n"),
+            ("lf-after-crlf-line", "a\r\nb\n", 1, "a\r\nb\n\n"),
+            ("cr-only", "a\rb\r", 0, "a\r\rb\r"),
+        ];
+        for (name, source, line, expected) in cases {
+            let core = plan043_core(&format!("test-plan043-enter-{name}"), source, &mut fs);
+            core.set_cursor_position(line, usize::MAX);
+            core.handle_input(&mut fs, plan043_press(EditorKey::End, None, none_mods()), &mut clip);
+            core.handle_input(&mut fs, plan043_press(EditorKey::Enter, None, none_mods()), &mut clip);
+            assert_eq!(core.text(), expected, "{name}: the new line takes the adjacent ending");
+            assert_eq!(core.cursor_info().0, line + 1, "{name}: caret on the new line");
+            core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+            assert_eq!(core.text(), source, "{name}: one undo restores the bytes");
+            core.handle_input(&mut fs, plan043_press(EditorKey::Char('y'), None, ctrl_mods()), &mut clip);
+            assert_eq!(core.text(), expected, "{name}: redo restores the new line");
+        }
+        // Enter over a selection is one undo step as well.
+        let core = plan043_core("test-plan043-enter-selection", "a\r\nb\r\n", &mut fs);
+        core.set_cursor_position(0, 1);
+        core.handle_input(&mut fs, EditorInput::ModifiersChanged(shift_mods()), &mut clip);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Down, None, shift_mods()), &mut clip);
+        assert!(core.cursor_info().2 > 0, "the selection spans the break");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Enter, None, none_mods()), &mut clip);
+        assert_eq!(core.text(), "a\r\n\r\n", "Enter replaced the selection with a CRLF break");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "a\r\nb\r\n", "one undo restores the selection edit");
+    }
+
+    #[test]
+    fn plan043_native_copy_and_paste_carry_real_line_endings() {
+        let mut fs = FontSystem::new();
+        let mut clip = Plan043Clipboard(None);
+        let core = plan043_core("test-plan043-copy", "one\r\ntwo\r\nthree\r\n", &mut fs);
+        core.set_cursor_position(0, 0);
+        core.handle_input(&mut fs, EditorInput::ModifiersChanged(shift_mods()), &mut clip);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Down, None, shift_mods()), &mut clip);
+        core.handle_input(&mut fs, plan043_press(EditorKey::End, None, shift_mods()), &mut clip);
+        core.handle_input(&mut fs, EditorInput::ModifiersChanged(none_mods()), &mut clip);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('c'), None, ctrl_mods()), &mut clip);
+        assert_eq!(clip.read().as_deref(), Some("one\r\ntwo"), "copy keeps CRLF");
+        // An LF block pasted into a CRLF document takes the adjacent ending.
+        let mut clip = Plan043Clipboard(Some("x\ny".to_owned()));
+        core.set_cursor_position(2, 5);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('v'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "one\r\ntwo\r\nthreex\r\ny\r\n", "pasted lines inherit CRLF");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "one\r\ntwo\r\nthree\r\n", "undo restores the paste");
+        // Cut then paste back is byte-neutral.
+        core.set_cursor_position(1, 0);
+        core.handle_input(&mut fs, EditorInput::ModifiersChanged(shift_mods()), &mut clip);
+        core.handle_input(&mut fs, plan043_press(EditorKey::End, None, shift_mods()), &mut clip);
+        core.handle_input(&mut fs, EditorInput::ModifiersChanged(none_mods()), &mut clip);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('x'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "one\r\n\r\nthree\r\n", "cut removes the line text");
+        assert_eq!(clip.read().as_deref(), Some("two"), "cut copied the line text");
+        clip.read();
+        let mut clip = Plan043Clipboard(Some("two".to_owned()));
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('v'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "one\r\ntwo\r\nthree\r\n", "paste back restores the bytes");
+    }
+
+    struct Plan043Clipboard(Option<String>);
+
+    impl EditorClipboard for Plan043Clipboard {
+        fn read(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+        fn write(&mut self, text: &str) {
+            self.0 = Some(text.to_owned());
+        }
+    }
+
+    #[test]
+    fn plan043_native_same_value_repush_keeps_caret_and_history() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        let core = plan043_core("test-plan043-repush", "a\r\n# b\r\nc\r\n", &mut fs);
+        core.set_cursor_position(1, 2);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('X'), Some("X"), none_mods()), &mut clip);
+        assert_eq!(core.text(), "a\r\n# Xb\r\nc\r\n");
+        let before = core.cursor_info();
+        let revision = core.revision();
+        // What a view rebuild does on every frame while the bound value
+        // has not changed: nothing may move and the history must survive.
+        core.set_text("a\r\n# Xb\r\nc\r\n", &mut fs);
+        assert_eq!(core.revision(), revision, "an unchanged re-push does not rewrite");
+        assert_eq!(core.cursor_info(), before, "an unchanged re-push keeps the caret");
+        // And after the source control is shown again following a preview.
+        core.set_focused(false);
+        core.set_focused(true);
+        assert_eq!(core.cursor_info(), before, "re-focus keeps the caret");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "a\r\n# b\r\nc\r\n", "undo still reaches the pre-edit bytes");
+    }
+
+    #[test]
+    fn plan043_native_readonly_leaves_the_loaded_bytes_alone() {
+        let mut fs = FontSystem::new();
+        let source = "\u{FEFF}---\r\ntitle: a\r\n---\r\n# 标题\r\n正文\r\n";
+        let config = CodeEditorConfig {
+            readonly: true,
+            ..CodeEditorConfig::default()
+        };
+        let core = CodeEditorCore::new("test-plan043-readonly", config, &mut fs);
+        core.set_focused(true);
+        core.set_text(source, &mut fs);
+        let mut clip = Plan043Clipboard(Some("x\ny\n".to_owned()));
+        let revision = core.revision();
+        core.set_cursor_position(3, 0);
+        let mut out = core.handle_input(&mut fs, plan043_press(EditorKey::Char('X'), Some("X"), none_mods()), &mut clip);
+        assert!(!out.text_changed, "readonly: typing does not change the text");
+        out = core.handle_input(&mut fs, plan043_press(EditorKey::Enter, None, none_mods()), &mut clip);
+        assert!(!out.text_changed, "readonly: Enter does not change the text");
+        out = core.handle_input(&mut fs, plan043_press(EditorKey::Char('v'), None, ctrl_mods()), &mut clip);
+        assert!(!out.text_changed, "readonly: paste does not change the text");
+        out = core.handle_input(&mut fs, EditorInput::ImeCommit("中文".to_owned()), &mut clip);
+        assert!(!out.text_changed, "readonly: IME commit does not change the text");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Right, None, none_mods()), &mut clip);
+        assert_eq!(core.text(), source, "readonly: the bytes are the loaded bytes");
+        assert_eq!(core.revision(), revision, "readonly: no edit revision");
+        assert_eq!(core.cursor_info().1, 1, "readonly: the caret still moves");
+        // Flipping readonly off is what a writable document gets.
+        core.apply_config(&CodeEditorConfig::default(), &mut fs);
+        core.set_cursor_position(3, 0);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('X'), Some("X"), none_mods()), &mut clip);
+        assert!(core.text().starts_with("\u{FEFF}---\r\ntitle: a\r\n---\r\nX"), "writable: typing edits");
     }
 
     #[test]

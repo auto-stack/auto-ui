@@ -1242,6 +1242,22 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
                 PackageEventInput::EditorText(text),
             );
         }
+        NodeDesktopMsg::PackageSourceText {
+            session,
+            instance,
+            revision,
+            target,
+            text_key,
+        } => {
+            let text = crate::ui::code_editor::code_editor_text(&text_key).unwrap_or_default();
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::EditorText(text),
+            );
+        }
         NodeDesktopMsg::PackageEditorLink {
             session,
             instance,
@@ -8492,6 +8508,15 @@ pub enum NodeDesktopMsg {
         target: usize,
         text_key: String,
     },
+    /// PLAN-043 (jade): `code_editor` content change; the text is read from
+    /// the code editor registry by `text_key` when the event is queued.
+    PackageSourceText {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+        text_key: String,
+    },
     /// PLAN-041: `autodown_editor` `on "open-wiki-link"` activation.
     PackageEditorLink {
         session: i32,
@@ -8669,7 +8694,7 @@ impl Component for AceNodeDesktopWindow {
         .or_else(|| {
             with_bridge(|bridge| {
                 let session = bridge.session?;
-                let message = bridge.shortcuts.get(key)?.clone();
+                let message = lookup_shortcut(&bridge.shortcuts, key)?.clone();
                 // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
                 bridge
                     .action_enabled(&message)
@@ -8785,6 +8810,7 @@ impl Component for AceNodeDesktopWindow {
             message @ (NodeDesktopMsg::PackageClick { .. }
             | NodeDesktopMsg::PackageEditorChange { .. }
             | NodeDesktopMsg::PackageEditorText { .. }
+            | NodeDesktopMsg::PackageSourceText { .. }
             | NodeDesktopMsg::PackageEditorLink { .. }
             | NodeDesktopMsg::PackagePointer { .. }
             | NodeDesktopMsg::PackageHit { .. }

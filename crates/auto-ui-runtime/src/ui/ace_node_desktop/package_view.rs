@@ -349,6 +349,14 @@ impl FrameView<'_> {
         if style.as_ref().is_some_and(Style::is_hidden) {
             return View::empty();
         }
+        // PLAN-043 (jade): `show: <expr>` false → not displayed, state kept.
+        // The Vue generator emits `v-show` for the same declaration; here the
+        // widget is simply not built this frame — keyed state (editor cores,
+        // histories, carets) lives in the registries and survives.
+
+        if prop(element, "show") == Some("false") {
+            return View::empty();
+        }
         if element.tag == "outlet" {
             return outlet.cloned().unwrap_or_else(View::empty);
         }
@@ -1396,7 +1404,13 @@ impl FrameView<'_> {
             .unwrap_or_default()
             .to_owned();
         let lang = prop(element, "lang").unwrap_or("none").to_owned();
-        let readonly = matches!(prop(element, "readonly"), Some("true") | Some("True") | Some("1"));
+        // PLAN-043 (jade): `readonly` follows the element on every frame —
+        // an undecodable file or a read-only document must refuse input while
+        // navigation, selection and copy stay available.
+        let readonly = matches!(
+            prop(element, "readonly").or_else(|| prop(element, "read_only")),
+            Some("true") | Some("True") | Some("1")
+        );
         // PLAN-120（T-15）：把元素正文在首建时写进注册表——视图 `value` 只在
         // 渲染回写时同步，而 041 的保存（`code_editor_text`）可能早于那次回写。
         // 建/种子都幂等：`code_editor` 对已存在键只跑 apply_config，
@@ -1421,11 +1435,15 @@ impl FrameView<'_> {
         }
         let control = self.frame.control(path);
         if let Some(target) = control.and_then(|control| control.input) {
-            editor = editor.on_change(NodeDesktopMsg::PackageEditorChange {
+            // PLAN-043 (jade): the handler receives the whole text with its
+            // real line endings (read from the editor registry when queued),
+            // so a source buffer never goes through a normalized copy.
+            editor = editor.on_change(NodeDesktopMsg::PackageSourceText {
                 session,
                 instance,
                 revision,
                 target,
+                text_key: key.clone(),
             });
         }
         if let Some(target) = control.and_then(|control| control.cursor) {
