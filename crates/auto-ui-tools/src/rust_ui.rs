@@ -541,10 +541,10 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     // PLAN-681 T-05（F2 bps 依赖解析面）：widget 补集进编译集 + fn 模块
     // 内嵌（resolve_bps_dependencies 头注）。
     let (bps_widget_files, bps_fn_code) = {
-        let front = collect_at_files(&front_dir).unwrap_or_default();
+        let front = collect_front_entry_files(&front_dir).unwrap_or_default();
         resolve_bps_dependencies(project_dir, &front, src_)
     };
-    let mut at_files = collect_at_files(&front_dir)?;
+    let mut at_files = collect_front_entry_files(&front_dir)?;
     at_files.extend(bps_widget_files);
     crate::util::validate_ui_files(&at_files)?;
     if at_files.is_empty() {
@@ -829,10 +829,10 @@ pub(crate) fn compile_rust_ui_app(
     // PLAN-681 T-05（F2 bps 依赖解析面）：widget 补集进编译集 + fn 模块
     // 内嵌（resolve_bps_dependencies 头注）。
     let (bps_widget_files, bps_fn_code) = {
-        let front = collect_at_files(&front_dir)?;
+        let front = collect_front_entry_files(&front_dir)?;
         resolve_bps_dependencies(project_dir, &front, src_)
     };
-    let mut at_files = collect_at_files(&front_dir)?;
+    let mut at_files = collect_front_entry_files(&front_dir)?;
     at_files.extend(bps_widget_files);
     crate::util::validate_ui_files(&at_files)?;
     if at_files.is_empty() {
@@ -1842,7 +1842,70 @@ fn post_process_route_a_rs(src: &str) -> String {
     }
     let joined = lines.join("\n");
     let dyn_fixed = rewrite_route_a_dynamic_field_access(&joined);
-    rewrite_route_a_borrow_str_args(&dyn_fixed)
+    let json_list_fixed = rewrite_route_a_json_list_binding(&dyn_fixed);
+    rewrite_route_a_borrow_str_args(&json_list_fixed)
+}
+
+/// PLAN-287: Rewrite `let <name>: List = auto_host_runtime::a2r_std::json::parse(...);`
+/// to `let <name>: Vec<serde_json::Value> = ... .as_array().cloned().unwrap_or_default();`
+/// and unwrap string JSON elements when interpolated into `format!("{}{}", "", <name>[...])`.
+fn rewrite_route_a_json_list_binding(src: &str) -> String {
+    let mut list_vars: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix("let mut ")
+            .or_else(|| trimmed.strip_prefix("let "))
+        {
+            if let Some((var_part, rhs_part)) = rest.split_once(": List = ") {
+                let var_name = var_part.trim();
+                let rhs = rhs_part.trim().trim_end_matches(';');
+                if rhs.starts_with("auto_host_runtime::a2r_std::json::parse(")
+                    && !var_name.is_empty()
+                    && var_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    let indent = &line[..line.len() - trimmed.len()];
+                    let kw = if trimmed.starts_with("let mut ") {
+                        "let mut "
+                    } else {
+                        "let "
+                    };
+                    list_vars.push(var_name.to_string());
+                    out.push(format!(
+                        "{indent}{kw}{var_name}: Vec<serde_json::Value> = ({rhs}).as_array().cloned().unwrap_or_default();"
+                    ));
+                    continue;
+                }
+            }
+        }
+        let mut s = line.to_string();
+        for v in &list_vars {
+            let needle_prefix = format!("format!(\"{{}}{{}}\", \"\", {v}[");
+            if s.contains(&needle_prefix) {
+                let mut rebuilt = String::with_capacity(s.len() + 64);
+                let mut rest = s.as_str();
+                while let Some(pos) = rest.find(&needle_prefix) {
+                    rebuilt.push_str(&rest[..pos]);
+                    let after_open = &rest[pos + needle_prefix.len()..];
+                    if let Some(end_bracket) = after_open.find("])") {
+                        let idx_expr = &after_open[..end_bracket];
+                        rebuilt.push_str(&format!(
+                            "({v}[{idx_expr}].as_str().map(str::to_owned).unwrap_or_else(|| {v}[{idx_expr}].to_string()))"
+                        ));
+                        rest = &after_open[end_bracket + 2..];
+                    } else {
+                        rebuilt.push_str(&needle_prefix);
+                        rest = after_open;
+                    }
+                }
+                rebuilt.push_str(rest);
+                s = rebuilt;
+            }
+        }
+        out.push(s);
+    }
+    out.join("\n")
 }
 
 fn rewrite_route_a_override_kw(line: &str) -> String {
@@ -5308,6 +5371,75 @@ fn resolve_bps_dependencies(
     }
 
     (widget_files, fn_code)
+}
+
+fn collect_front_entry_files(dir: &Path) -> AutoResult<Vec<PathBuf>> {
+    let files = collect_at_files(dir)?;
+    let primary_app = dir.join("app.at");
+    if !primary_app.is_file() {
+        return Ok(files);
+    }
+    Ok(files
+        .into_iter()
+        .filter(|path| !is_secondary_app_file(path, &primary_app))
+        .collect())
+}
+
+/// PLAN-287: When a project has `src/front/app.at`, exclude standalone probe
+/// files in `src/front/` that also declare a top-level `widget App` (e.g.
+/// `plan013_pure_probe.at`, `plan013_batch_probe.at`) so they do not redefine
+/// `App`/`AppMsg` inside the main application crate.
+fn is_secondary_app_file(path: &Path, primary_app: &Path) -> bool {
+    if path == primary_app {
+        return false;
+    }
+    let Ok(src) = fs::read_to_string(path) else {
+        return false;
+    };
+    has_top_level_widget_app(&src)
+}
+
+fn has_top_level_widget_app(src: &str) -> bool {
+    let mut in_block_comment = false;
+    for raw_line in src.lines() {
+        let line = if in_block_comment {
+            if let Some(end) = raw_line.find("*/") {
+                in_block_comment = false;
+                &raw_line[end + 2..]
+            } else {
+                continue;
+            }
+        } else {
+            raw_line
+        };
+        let stripped = line.trim_start();
+        if stripped.starts_with("//") {
+            continue;
+        }
+        if let Some(start) = stripped.find("/*") {
+            if !stripped[start + 2..].contains("*/") {
+                in_block_comment = true;
+            }
+            if stripped[..start].trim().is_empty() {
+                continue;
+            }
+        }
+        // Only match unindented top-level `widget App` declarations.
+        if line.len() == stripped.len() {
+            if let Some(rest) = stripped.strip_prefix("widget ") {
+                if let Some(after_name) = rest.trim_start().strip_prefix("App") {
+                    if after_name.is_empty()
+                        || after_name.starts_with('{')
+                        || after_name.starts_with('(')
+                        || after_name.starts_with(char::is_whitespace)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn collect_at_files(dir: &Path) -> AutoResult<Vec<PathBuf>> {
@@ -9093,7 +9225,7 @@ fn front_input_hashes(
         inputs.insert(rel, hash);
     };
     record(&project_dir.join("pac.at"));
-    if let Ok(files) = collect_at_files(&front_dir_for(project_dir, source)) {
+    if let Ok(files) = collect_front_entry_files(&front_dir_for(project_dir, source)) {
         for file in files {
             record(&file);
         }
@@ -10102,8 +10234,10 @@ fn generate_module_fn_rust(
             *body_stmts.last_mut().unwrap() = Stmt::Return(Box::new(e));
         }
     }
+    generator.set_returns_value_vec(ret.trim() == "-> Vec<serde_json::Value>");
     let mut body = generator
         .generate_handler_body(&auto_ui_compiler::aura::LogicPayload::AstStmts(body_stmts));
+    generator.set_returns_value_vec(false);
     let mut final_ret = ret;
     if fn_decl.name.as_str() == "download_cards" && final_ret == " -> Vec<serde_json::Value>" {
         final_ret = " -> Vec<FpTaskView>".to_string();
@@ -12222,6 +12356,84 @@ pub fn create_work(title str) Work {
         assert!(!names.contains(&"pac.at".to_string()));
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn plan287_collect_front_entry_files_excludes_secondary_app() {
+        let dir = std::env::temp_dir().join("auto_test_plan287_front_entry");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("components")).unwrap();
+        fs::write(dir.join("app.at"), "widget App {\n    view { text \"main\" }\n}\n").unwrap();
+        fs::write(
+            dir.join("plan013_pure_probe.at"),
+            "// probe\nwidget App {\n    view { text \"probe\" }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("components").join("helper.at"),
+            "widget Helper {\n    view { text \"ok\" }\n}\n",
+        )
+        .unwrap();
+        let files = collect_front_entry_files(&dir).unwrap();
+        let rels: Vec<String> = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert!(rels.contains(&"app.at".to_string()), "{rels:?}");
+        assert!(rels.contains(&"components/helper.at".to_string()), "{rels:?}");
+        assert!(!rels.contains(&"plan013_pure_probe.at".to_string()), "{rels:?}");
+
+        // Single-file project without app.at keeps its sole widget App file.
+        let solo = std::env::temp_dir().join("auto_test_plan287_solo_entry");
+        let _ = fs::remove_dir_all(&solo);
+        fs::create_dir_all(&solo).unwrap();
+        fs::write(solo.join("probe.at"), "widget App {\n    view { text \"solo\" }\n}\n").unwrap();
+        let solo_files = collect_front_entry_files(&solo).unwrap();
+        assert_eq!(solo_files.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&solo);
+    }
+
+    #[test]
+    fn plan287_rewrite_route_a_json_list_binding_and_module_fn_vec_value() {
+        let src = r#"    let names_arr: List = auto_host_runtime::a2r_std::json::parse(&raw);
+    let pp: String = format!("{}{}", dir_pre, format!("{}{}", "", names_arr[(c) as usize]));"#;
+        let out = rewrite_route_a_json_list_binding(src);
+        assert!(
+            out.contains("let names_arr: Vec<serde_json::Value> = (auto_host_runtime::a2r_std::json::parse(&raw)).as_array().cloned().unwrap_or_default();"),
+            "{out}"
+        );
+        assert!(out.contains("names_arr[(c) as usize].as_str()"), "{out}");
+
+        let ast = auto_ui_compiler::parse_ui(
+            r#"pub fn batch_err_fields(kind str) List {
+    if kind == "denied" {
+        return ["denied", "title", "detail"]
+    }
+    return ["read", "other", "msg"]
+}
+"#,
+        )
+        .unwrap();
+        let fn_decl = ast
+            .core_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::ir::Stmt::Fn(f) => Some(f.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let mut gen = auto_ui_compiler::ui_gen::rust::RustGenerator::new();
+        let emitted = generate_module_fn_rust(&mut gen, &fn_decl);
+        assert!(
+            emitted.contains("return vec![serde_json::json!(\"denied\"), serde_json::json!(\"title\"), serde_json::json!(\"detail\")]"),
+            "{emitted}"
+        );
     }
 
     // --- Plan 388 W1: API client migrated from ureq to reqwest::blocking + TLS ---

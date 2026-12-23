@@ -207,6 +207,19 @@ pub struct RustGenerator {
     /// PLAN-052：按引用绑定的循环变量（for/map over .iter() → &T）——
     /// 索引强转/数值 payload 需显式解引用（E0606/E0308 &T 株）。
     ref_loop_vars: std::collections::HashSet<String>,
+    /// PLAN-287: Scoped active handler ref-loop variables (`for x in coll.iter()`),
+    /// pushed/popped strictly around `Stmt::For` body emission.
+    active_ref_loop_vars: std::cell::RefCell<Vec<String>>,
+    /// PLAN-287: Scoped active handler `loop_var -> coll_path` mappings so
+    /// nested `for` bodies preserve API struct field types (e.g. `n.folder`).
+    active_loop_var_collections: std::cell::RefCell<Vec<(String, String)>>,
+    /// PLAN-287: Scoped handler locals holding `Vec<String>` (e.g. `str.split`).
+    active_str_list_locals: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// PLAN-287: Scoped handler locals holding `serde_json::Value` elements.
+    active_value_locals: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// PLAN-287: True while emitting a standalone module `fn` whose return type
+    /// is `Vec<serde_json::Value>`, so returned array literals wrap elements in `serde_json::json!(...)`.
+    current_fn_returns_value_vec: std::cell::Cell<bool>,
     /// PLAN-052：值返回 handler 表（变体名 → 返回型）——表达式位自
     /// 消息发送（calendar `.FmtDate(...)` 株）经 `__call_X` 型化辅助
     /// 方法供给真值；on() 臂同委托。形参名/型在发射点惰性解析
@@ -511,6 +524,11 @@ impl RustGenerator {
             active_value_loop_vars: std::cell::RefCell::new(Vec::new()),
             local_api_types: std::collections::HashMap::new(),
             ref_loop_vars: std::collections::HashSet::new(),
+            active_ref_loop_vars: std::cell::RefCell::new(Vec::new()),
+            active_loop_var_collections: std::cell::RefCell::new(Vec::new()),
+            active_str_list_locals: std::cell::RefCell::new(std::collections::HashSet::new()),
+            active_value_locals: std::cell::RefCell::new(std::collections::HashSet::new()),
+            current_fn_returns_value_vec: std::cell::Cell::new(false),
             value_returning: std::collections::HashMap::new(),
             handler_int_list_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
             rust_typed_bindings: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -1576,6 +1594,11 @@ fn collect_local_elems(
         self.active_value_loop_vars.borrow_mut().clear();
         self.local_api_types.clear();
         self.ref_loop_vars.clear();
+        self.active_ref_loop_vars.borrow_mut().clear();
+        self.active_loop_var_collections.borrow_mut().clear();
+        self.active_str_list_locals.borrow_mut().clear();
+        self.active_value_locals.borrow_mut().clear();
+        self.current_fn_returns_value_vec.set(false);
         // PLAN-052：value_returning 不在此清——generate() 入口先于
         // generate_rust 的 reset() 收集；由 collect_value_returning
         // 自清理（per-widget 隔离）。
@@ -1603,6 +1626,11 @@ fn collect_local_elems(
     /// Value 格（calendar `offset`/`prev_dim` 被包 `__at_num(&i32)` 株）。
     pub fn reset_for_module_fn(&mut self) {
         self.reset();
+    }
+
+    /// PLAN-287: Configure whether the current module `fn` returns `Vec<serde_json::Value>`.
+    pub fn set_returns_value_vec(&self, returns_value_vec: bool) {
+        self.current_fn_returns_value_vec.set(returns_value_vec);
     }
 
     /// Convert a string containing `${.field}` markers to a Rust `format!()` call
@@ -3330,7 +3358,11 @@ fn collect_local_elems(
                     ));
                 }
                 if is_tick_guarded {
-                    code.push_str("                if self.running == \"true\" {\n");
+                    if self.state_types.get("running").map(|t| t == "bool").unwrap_or(false) {
+                        code.push_str("                if self.running {\n");
+                    } else {
+                        code.push_str("                if self.running == \"true\" {\n");
+                    }
                 }
 
                 // PLAN-052：无载荷变体但 handler 模式声明了形参（blog
@@ -4241,6 +4273,17 @@ fn collect_local_elems(
                     if API_TYPED_FNS.with(|m| m.borrow().contains(n)) {
                         return "other";
                     }
+                    if let Some(sig) = self.bare_fn_sig(n) {
+                        if sig.ret_rust_type.starts_with("Vec<") {
+                            return "arr";
+                        }
+                        match sig.ret_rust_type.as_str() {
+                            "i32" | "i64" | "u32" | "u64" | "f32" | "f64" => return "int",
+                            "String" => return "str",
+                            "bool" => return "bool",
+                            _ => {}
+                        }
+                    }
                     if let Some(ret) = self.api_fn_ret_type(n) {
                         match ret.as_str() {
                             "i32" | "i64" | "u32" | "u64" | "f32" | "f64" => return "int",
@@ -4270,6 +4313,7 @@ fn collect_local_elems(
                     }
                     match m.as_str() {
                         "len" | "str" => return "int",
+                        "split" => return "other",
                         "slice" | "lower" | "upper" | "trim" | "replace" | "to_string"
                         | "to_lowercase" | "to_uppercase" => return "str",
                         _ => {}
@@ -7085,10 +7129,11 @@ fn collect_local_elems(
                                 }
                             }
                             "onenter" | "onEnter" | "onsubmit" | "onSubmit" => {
-                                let variant = self.extract_variant_name(&handler.handler);
-                                let msg_name = self.current_msg_name();
-                                builder =
-                                    format!("{}.on_submit({}::{})", builder, msg_name, variant);
+                                let msg_expr = self.handler_to_rust_direct_msg(
+                                    &handler.handler,
+                                    &handler.params,
+                                );
+                                builder = format!("{}.on_submit({})", builder, msg_expr);
                             }
                             _ => {}
                         }
@@ -9103,7 +9148,12 @@ fn collect_local_elems(
                     if let Some(ref text) = text_rust_expr {
                         // Plan 407 R2: wrap self. references in format! to avoid
                         // moving String fields out of self in the immutable view().
-                        let text = if text.starts_with("self.") {
+                        // PLAN-287: also format non-string expressions (e.g. numeric
+                        // Value field accesses like `cat.count`) because
+                        // `View::text_styled` requires `Into<String>`.
+                        let is_string_lit = text.starts_with('"')
+                            && (text.ends_with('"') || text.ends_with(".to_string()"));
+                        let text = if !is_string_lit && !text.starts_with("format!(") {
                             format!("format!(\"{{}}\", {})", text)
                         } else {
                             text.clone()
@@ -9272,9 +9322,21 @@ fn collect_local_elems(
                 } else {
                     Vec::new()
                 };
+                let col_on_focus: Option<String> = if matches!(tag.as_str(), "col" | "div") {
+                    events_sorted.iter().find_map(|(ev, h)| {
+                        if matches!(ev.as_str(), "onfocus" | "onFocus" | "on_focus") {
+                            Some(self.handler_to_rust_direct_msg(&h.handler, &h.params))
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
                 let skip_col_keydown = |ev: &str| -> bool {
                     matches!(tag.as_str(), "col" | "div")
-                        && Self::normalize_col_keydown_key(ev).is_some()
+                        && (Self::normalize_col_keydown_key(ev).is_some()
+                            || matches!(ev, "onfocus" | "onFocus" | "on_focus"))
                 };
 
                 if children.is_empty() {
@@ -9305,7 +9367,7 @@ fn collect_local_elems(
                             if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" }),
                         dbl_event,
                     );
-                    Self::wrap_col_focus_keys(built, &col_key_bindings)
+                    Self::wrap_col_focus_keys(built, &col_key_bindings, col_on_focus.as_deref())
                 } else if tag == "button" {
                     // Button with children. Keep `collect_button_label` as the
                     // accessibility/snapshot label, and emit `.child(...)` when
@@ -9403,7 +9465,7 @@ fn collect_local_elems(
                             if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" }),
                         dbl_event,
                     );
-                    Self::wrap_col_focus_keys(built, &col_key_bindings)
+                    Self::wrap_col_focus_keys(built, &col_key_bindings, col_on_focus.as_deref())
                 }
             }
 
@@ -12979,8 +13041,12 @@ fn collect_local_elems(
         Some(out)
     }
 
-    fn wrap_col_focus_keys(built: String, bindings: &[(String, String)]) -> String {
-        if bindings.is_empty() {
+    fn wrap_col_focus_keys(
+        built: String,
+        bindings: &[(String, String)],
+        on_focus: Option<&str>,
+    ) -> String {
+        if bindings.is_empty() && on_focus.is_none() {
             return built;
         }
         let mut hash: u64 = 0xcbf29ce484222325;
@@ -12990,13 +13056,23 @@ fn collect_local_elems(
                 hash = hash.wrapping_mul(0x100000001b3);
             }
         }
+        if let Some(f) = on_focus {
+            for b in b"focus:".iter().chain(f.as_bytes()).chain(std::iter::once(&b';')) {
+                hash ^= *b as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
         let pairs: Vec<String> = bindings
             .iter()
             .map(|(k, m)| format!("(\"{k}\".to_string(), {m})"))
             .collect();
+        let on_focus_expr = match on_focus {
+            Some(msg) => format!("Some({msg})"),
+            None => "None".to_string(),
+        };
         format!(
             "View::FocusTarget {{ id: \"col_keys_{hash:016x}\".to_string(), activation: None, \
-             keys: vec![{}], on_focus: None, on_blur: None, child: Box::new({built}) }}",
+             keys: vec![{}], on_focus: {on_focus_expr}, on_blur: None, child: Box::new({built}) }}",
             pairs.join(", ")
         )
     }
@@ -13983,7 +14059,12 @@ fn collect_local_elems(
         }
 
         // Fix 6: tg != t where tg is &Value and t is String → compare via as_str
-        result = result.replace("tg != t", "tg.as_str().unwrap_or_default() != t.as_str()");
+        // PLAN-287: only rewrite when `tg` is actually a Value loop variable,
+        // never on typed `Vec<String>` loops where `tg: &String` returns `&str`
+        // from `.as_str()` (not `Option<&str>`).
+        if self.value_loop_vars.contains("tg") {
+            result = result.replace("tg != t", "tg.as_str().unwrap_or_default() != t.as_str()");
+        }
 
         result
     }
@@ -14118,6 +14199,15 @@ fn collect_local_elems(
                                 {
                                     return format!("let mut {} = __at_str(&({}))", name, value);
                                 }
+                                if matches!(store.ty, auto_ui_dialect::ir::Type::Bool)
+                                    && is_val_vec_elem
+                                    && !value.contains("json::truthy(")
+                                {
+                                    return format!(
+                                        "let mut {} = auto_host_runtime::a2r_std::json::truthy(&({}))",
+                                        name, value
+                                    );
+                                }
                                 return format!("let mut {} = {}.clone()", name, value);
                             }
                         }
@@ -14154,8 +14244,39 @@ fn collect_local_elems(
                             && !value.starts_with('"')
                             && !value.contains(".clone()")
                             && !value.contains('(');
+                        if matches!(
+                            store.ty,
+                            auto_ui_dialect::ir::Type::List(_)
+                                | auto_ui_dialect::ir::Type::Array(_)
+                                | auto_ui_dialect::ir::Type::RuntimeArray(_)
+                        ) && value.contains("json::parse(")
+                            && !value.contains(".as_array()")
+                        {
+                            value = format!("({value}).as_array().cloned().unwrap_or_default()");
+                        }
                         if rhs_state_non_copy {
                             value = format!("{}.clone()", value);
+                        } else if matches!(
+                            store.ty,
+                            auto_ui_dialect::ir::Type::StrFixed(_)
+                                | auto_ui_dialect::ir::Type::StrOwned
+                                | auto_ui_dialect::ir::Type::StrSlice
+                                | auto_ui_dialect::ir::Type::CStrLit
+                        ) && !value.is_empty()
+                            && !value.starts_with("self.")
+                            && !value.contains('(')
+                            && !value.contains('[')
+                            && !value.contains(".clone()")
+                            && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            value = format!("{}.clone()", value);
+                        }
+                        if value.contains("::a2r_std::str::str_split(") {
+                            self.active_str_list_locals
+                                .borrow_mut()
+                                .insert(name.to_string());
+                        } else {
+                            self.active_str_list_locals.borrow_mut().remove(name);
                         }
                         format!("let {} = {}", name, value)
                     }
@@ -14245,6 +14366,13 @@ fn collect_local_elems(
                             if state_vec || local_index_rhs || dot_base_index {
                                 // 强转形态自带所有权（as_str→to_string 拷贝）；
                                 // 未强转维持 clone（&mut 借用语义，Plan 407）。
+                                if matches!(store.ty, auto_ui_dialect::ir::Type::Unknown)
+                                    && self.expr_is_value_typed(&store.expr)
+                                {
+                                    self.active_value_locals
+                                        .borrow_mut()
+                                        .insert(name.to_string());
+                                }
                                 let rhs = if coerced == value {
                                     format!("{}.clone()", value)
                                 } else {
@@ -14319,6 +14447,15 @@ fn collect_local_elems(
                                     value
                                 );
                             }
+                            if self
+                                .state_types
+                                .get(resolved)
+                                .map_or(false, |t| t.starts_with("Vec<"))
+                                && value.contains("json::parse(")
+                                && !value.contains(".as_array()")
+                            {
+                                value = format!("({value}).as_array().cloned().unwrap_or_default()");
+                            }
                             format!("self.{} = {}", resolved, value)
                         } else {
                             // PLAN-026 T-03 配套: 登记 handler 局部
@@ -14382,10 +14519,26 @@ fn collect_local_elems(
                             {
                                 value = format!("{}.to_string()", value);
                             }
+                            if self
+                                .state_types
+                                .get(resolved)
+                                .map_or(false, |t| t.starts_with("Vec<"))
+                                && value.contains("json::parse(")
+                                && !value.contains(".as_array()")
+                            {
+                                value = format!("({value}).as_array().cloned().unwrap_or_default()");
+                            }
                             format!("self.{} = {}", resolved, value)
                         } else {
                             // Otherwise it's a local var in handler context
-                            format!("let {} = {}", name, value)
+                            if value.contains("::a2r_std::str::str_split(") {
+                            self.active_str_list_locals
+                                .borrow_mut()
+                                .insert(name.to_string());
+                        } else {
+                            self.active_str_list_locals.borrow_mut().remove(name);
+                        }
+                        format!("let {} = {}", name, value)
                         }
                     }
                 }
@@ -14460,8 +14613,48 @@ fn collect_local_elems(
                     }
                     _ => None,
                 };
+                // PLAN-287: handler `for x in coll.iter()` binds `x` by reference.
+                // Track `x` in `ref_loop_vars` for the loop body so `==`/`!=`
+                // against `String`/`&str` normalizes via `.as_str()`.
+                let pushed_ref_var: Option<String> = match &for_stmt.iter {
+                    auto_ui_dialect::ir::Iter::Named(name)
+                    | auto_ui_dialect::ir::Iter::Indexed(_, name) => {
+                        let vn = name.as_str().to_string();
+                        self.active_ref_loop_vars.borrow_mut().push(vn.clone());
+                        Some(vn)
+                    }
+                    _ => None,
+                };
+                let pushed_coll: Option<String> = match (&for_stmt.iter, &for_stmt.range) {
+                    (
+                        auto_ui_dialect::ir::Iter::Named(name)
+                        | auto_ui_dialect::ir::Iter::Indexed(_, name),
+                        auto_ui_dialect::ir::Expr::Dot(obj, field),
+                    ) => {
+                        if let auto_ui_dialect::ir::Expr::Ident(obase) = obj.as_ref() {
+                            let coll_path = match obase.as_str() {
+                                "." | "self" => field.as_str().to_string(),
+                                b => format!("{}.{}", b, field.as_str()),
+                            };
+                            let vn = name.as_str().to_string();
+                            self.active_loop_var_collections
+                                .borrow_mut()
+                                .push((vn.clone(), coll_path));
+                            Some(vn)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
                 // 循环体 = 语句位置:块尾恒补 `;`(join_stmt_block 统一规则)。
                 let body_str = self.join_stmt_block(&for_stmt.body.stmts, "; ");
+                if pushed_coll.is_some() {
+                    self.active_loop_var_collections.borrow_mut().pop();
+                }
+                if pushed_ref_var.is_some() {
+                    self.active_ref_loop_vars.borrow_mut().pop();
+                }
                 let mut_for_val = pushed_val_var.is_some();
                 if pushed_val_var.is_some() {
                     self.active_value_loop_vars.borrow_mut().pop();
@@ -14548,6 +14741,24 @@ fn collect_local_elems(
                 if matches!(expr.as_ref(), auto_ui_dialect::ir::Expr::Nil) {
                     "return".to_string()
                 } else {
+                    if self.current_fn_returns_value_vec.get() {
+                        if let auto_ui_dialect::ir::Expr::Array(elems) = expr.as_ref() {
+                            if !elems.is_empty() {
+                                let items: Vec<String> = elems
+                                    .iter()
+                                    .map(|el| {
+                                        let raw = self.ast_expr_to_rust_no_to_string(el);
+                                        if raw.trim_start().starts_with("serde_json::json!(") {
+                                            raw
+                                        } else {
+                                            format!("serde_json::json!({raw})")
+                                        }
+                                    })
+                                    .collect();
+                                return format!("return vec![{}]", items.join(", "));
+                            }
+                        }
+                    }
                     // PLAN-052：Vec 元素索引返回值补 clone（String 元素
                     // move 出借位 E0507 株；Copy 型 clone 冗余但合法）。
                     let e = self.ast_expr_to_rust(expr);
@@ -14712,6 +14923,9 @@ fn collect_local_elems(
         // Vec<Value> 元素：Index(target, _)
         if let Expr::Index(target, _) = expr {
             if let Some(coll) = self.resolve_expr_name(target) {
+                if self.active_str_list_locals.borrow().contains(&coll) {
+                    return false;
+                }
                 if self
                     .state_types
                     .get(&coll)
@@ -15078,6 +15292,13 @@ fn collect_local_elems(
                         .unwrap_or_else(|| self.ast_expr_to_rust_no_to_string(&value));
                     return Some(format!("auto_host_runtime::a2r_std::json::encode(&({value}))"));
                 }
+                "stringify" if call.args.args.len() == 1 => {
+                    let value = call.args.args.first()?.get_expr();
+                    let value = self
+                        .raw_json_read(&value)
+                        .unwrap_or_else(|| self.ast_expr_to_rust_no_to_string(&value));
+                    return Some(format!("serde_json::to_string(&({value})).unwrap_or_default()"));
+                }
                 "to_value" => {
                     return Some(format!(
                         "auto_host_runtime::a2r_std::json::parse(&(({})).to_string())",
@@ -15168,6 +15389,9 @@ fn collect_local_elems(
                         self.ast_expr_to_rust(obj), a, b
                     ))
                 }
+                "to_codepoint" => {
+                    return Some(format!("({})", self.ast_expr_to_rust(obj)));
+                }
                 "sub" => {
                     let (a, b) = self.two_i32_args(call)?;
                     Some(format!(
@@ -15220,6 +15444,9 @@ fn collect_local_elems(
             // len 同纪律）。char_at → 字符码 int（越界 0）；substr → 字符
             // 窗拷贝（负参钳 0）。Value 接收者不在认知面（拒绝门纪律落
             // 默认路径）。
+            "to_codepoint" if kind == "int" => {
+                Some(format!("({})", self.ast_expr_to_rust(obj)))
+            }
             "char_at" => match kind {
                 "string" | "int" => {
                     let a = match call.args.args.first() {
@@ -15473,6 +15700,7 @@ fn collect_local_elems(
             || field == "adjacent"
             || field == "bytes_written"
             || field == "total_bytes"
+            || field == "total"
             || field == "version"
         {
             // Plan 407: parenthesize so callers can safely append .to_string() etc.
@@ -15670,7 +15898,9 @@ fn collect_local_elems(
                     Some("bool") | Some("str") => s.to_string(),
                     Some("int") => format!("({s}) > 0"),
                     _ => {
-                        if self.value_locals.contains(s) {
+                        if self.value_locals.contains(s)
+                            || self.active_value_locals.borrow().contains(s)
+                        {
                             format!("auto_host_runtime::a2r_std::json::truthy(&({s}))")
                         } else {
                             s.to_string()
@@ -15943,7 +16173,16 @@ fn collect_local_elems(
                     Expr::Ident(base) => self
                         .loop_var_collections
                         .get(base.as_str())
-                        .and_then(|c| self.api_elem_type_of(c))
+                        .cloned()
+                        .or_else(|| {
+                            self.active_loop_var_collections
+                                .borrow()
+                                .iter()
+                                .rev()
+                                .find(|(v, _)| v == base.as_str())
+                                .map(|(_, c)| c.clone())
+                        })
+                        .and_then(|c| self.api_elem_type_of(&c))
                         .filter(|elem| {
                             API_TYPE_NAMES.with(|s| s.borrow().contains(elem.as_str()))
                         })
@@ -15992,6 +16231,35 @@ fn collect_local_elems(
         if r_typed_str && l_stringy {
             let op_str = if matches!(op, Op::Eq) { "==" } else { "!=" };
             return Some(format!("{} {} ({}.as_str())", l, op_str, r));
+        }
+        // PLAN-287: `&String` loop variables (non-Value `ref_loop_vars`) compared
+        // with `String`/`&str` must compare via `.as_str()` to avoid E0277.
+        let is_non_value_ref_loop_var = |e: &Expr| -> bool {
+            matches!(e, Expr::Ident(n)
+                if (self.ref_loop_vars.contains(n.as_str())
+                    || self.active_ref_loop_vars.borrow().iter().any(|v| v == n.as_str()))
+                    && !self.value_loop_vars.contains(n.as_str())
+                    && !self.active_value_loop_vars.borrow().iter().any(|v| v == n.as_str()))
+        };
+        if (r_typed_str || r_stringy) && is_non_value_ref_loop_var(left) {
+            let lc = if l.contains(".as_str()") { l.clone() } else { format!("({l}.as_str())") };
+            let rc = if r.contains(".as_str()") || r.starts_with('"') {
+                r.clone()
+            } else {
+                format!("({r}.as_str())")
+            };
+            let op_str = if matches!(op, Op::Eq) { "==" } else { "!=" };
+            return Some(format!("{lc} {op_str} {rc}"));
+        }
+        if (l_typed_str || l_stringy) && is_non_value_ref_loop_var(right) {
+            let lc = if l.contains(".as_str()") || l.starts_with('"') {
+                l.clone()
+            } else {
+                format!("({l}.as_str())")
+            };
+            let rc = if r.contains(".as_str()") { r.clone() } else { format!("({r}.as_str())") };
+            let op_str = if matches!(op, Op::Eq) { "==" } else { "!=" };
+            return Some(format!("{lc} {op_str} {rc}"));
         }
         let num_state = |e: &Expr| -> bool {
             self.resolve_expr_name(e)
@@ -16157,12 +16425,12 @@ fn collect_local_elems(
             }
             Expr::Call(call) => match call.name.as_ref() {
                 Expr::Ident(name) => {
-                    name.as_str() == "json.encode"
+                    matches!(name.as_str(), "json.encode" | "json.stringify")
                         || self.bare_fn_sig(name.as_str()).is_some_and(|sig| sig.ret_rust_type == "String")
                 }
                 Expr::Dot(receiver, method) => {
                     let method = method.as_str();
-                    (method == "encode" && matches!(receiver.as_ref(), Expr::Ident(name) if name.as_str() == "json"))
+                    (matches!(method, "encode" | "stringify") && matches!(receiver.as_ref(), Expr::Ident(name) if name.as_str() == "json"))
                         || (matches!(method, "substr" | "sub" | "trim" | "slice" | "lower" | "to_lower" | "upper" | "to_upper" | "replace")
                             && self.builtin_receiver_kind(receiver) == "string")
                 }
@@ -17510,7 +17778,12 @@ fn collect_local_elems(
                             }
                             let has_str_accessor =
                                 value.contains(".as_str().unwrap_or_default().to_string()");
-                            if ty == "String"
+                            if ty.starts_with("Vec<")
+                                && value.contains("json::parse(")
+                                && !value.contains(".as_array()")
+                            {
+                                value = format!("({value}).as_array().cloned().unwrap_or_default()");
+                            } else if ty == "String"
                                 && matches!(right.as_ref(), Expr::Ident(..) | Expr::Dot(..) | Expr::Index(..))
                                 && (self.expr_is_value_typed(right) || value.contains("[\"")) {
                                 // JSON field-name guesses (notably `id`) cannot
@@ -17794,12 +18067,18 @@ fn collect_local_elems(
                     let l_val = self.expr_is_value_typed(left);
                     let r_val = self.expr_is_value_typed(right);
                     if l_val || r_val {
-                        let l = if l_val {
+                        let already_int = |s: &str| {
+                            let t = s.trim();
+                            t.contains(".as_i64().unwrap_or(0) as i32")
+                                || t.ends_with(") as i32")
+                                || (!t.starts_with("__at_idx(") && t.ends_with("as i32)"))
+                        };
+                        let l = if l_val && !already_int(&left_str) {
                             format!("__at_num(&({}))", left_str)
                         } else {
                             left_str
                         };
-                        let r = if r_val {
+                        let r = if r_val && !already_int(&right_str) {
                             format!("__at_num(&({}))", right_str)
                         } else {
                             right_str
@@ -18253,6 +18532,15 @@ fn collect_local_elems(
                                 {
                                     format!("__at_num(&({}))", a.trim_end_matches(".clone()"))
                                 }
+                                Some("bool")
+                                    if a.contains("__at_idx(")
+                                        || self.value_locals.contains(a.trim_end_matches(".clone()")) =>
+                                {
+                                    format!(
+                                        "auto_host_runtime::a2r_std::json::truthy(&({}))",
+                                        a.trim_end_matches(".clone()")
+                                    )
+                                }
                                 Some("list") if a.contains("[\"") && a.ends_with(".clone()") => {
                                     format!("{}.as_array().cloned().unwrap_or_default()", a)
                                 }
@@ -18557,7 +18845,21 @@ fn collect_local_elems(
                         .iter()
                         .filter_map(|s| {
                             if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
-                                Some(self.ast_expr_to_rust(e))
+                                let r = self.ast_expr_to_rust(e);
+                                let clone_state = r.starts_with("self.")
+                                    && !r.contains('(')
+                                    && !r.contains('[')
+                                    && !r.contains(".clone()")
+                                    && self
+                                        .state_types
+                                        .get(&r["self.".len()..])
+                                        .map_or(false, |t| {
+                                            !matches!(
+                                                t.as_str(),
+                                                "i32" | "i64" | "u32" | "u64" | "f32" | "f64" | "bool"
+                                            )
+                                        });
+                                Some(if clone_state { format!("{r}.clone()") } else { r })
                             } else {
                                 None
                             }
@@ -24662,6 +24964,178 @@ widget LauncherMini {
         assert!(
             !code.contains("line.split(\"\\t\".to_string())"),
             "HostSnapshot line.split must not emit raw str::split(String):\n{code}"
+        );
+    }
+
+    #[test]
+    fn plan287_json_stringify_onfocus_codepoint_and_input_onenter() {
+        let code = gen_first_widget(
+            r#"
+widget Plan287Demo {
+    msg {
+        FocusLeft,
+        Go(str),
+        Run(str),
+        Tick,
+    }
+    model {
+        var running bool = false
+        var out str = ""
+        var code_pt int = 0
+        var addr str = ""
+        var draft_tags []str = []
+    }
+    on {
+        .FocusLeft -> {}
+        .Go(side) -> { .out = side }
+        .Tick -> { .out = "tick" }
+        .Run(spec) -> {
+            let parts = spec.split(";")
+            let first str = "" + parts[0]
+            .out = json.stringify({ first: first, ok: true })
+            .code_pt = first.char_at(0).to_codepoint()
+            let chunk = json.parse("{}")
+            if chunk.total >= 0 {
+                .out = chunk.text
+            }
+            let xs List = json.parse("[]")
+            .code_pt = xs.len()
+            var t str = "a"
+            for tg in .draft_tags {
+                if tg != t {
+                    .out = tg
+                }
+            }
+        }
+    }
+    view {
+        col (onfocus: .FocusLeft, onkeydown.up: .Tick) {
+            input {
+                value: .addr
+                onenter: .Go("L")
+            }
+            text .out {}
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains("serde_json::to_string(&("),
+            "json.stringify must lower via serde_json::to_string:\n{code}"
+        );
+        assert!(
+            !code.contains("json.stringify("),
+            "no raw json.stringify may survive:\n{code}"
+        );
+        assert!(
+            code.contains("on_focus: Some(Plan287DemoMsg::FocusLeft)"),
+            "col onfocus must bind View::FocusTarget.on_focus:\n{code}"
+        );
+        assert!(
+            !code.contains(".to_codepoint()"),
+            "char_at().to_codepoint() must elide redundant .to_codepoint():\n{code}"
+        );
+        assert!(
+            code.contains(".on_submit(Plan287DemoMsg::Go(\"L\".to_string()))"),
+            "input onenter must preserve parameterized payload:\n{code}"
+        );
+        assert!(
+            code.contains("if self.running {"),
+            "bool running Tick guard must emit `if self.running {{`:\n{code}"
+        );
+        assert!(
+            !code.contains("chunk[\"total\"].as_str()"),
+            "chunk.total must lower as numeric i32:\n{code}"
+        );
+        assert!(
+            !code.contains("__at_num(&((chunk[\"total\"]"),
+            "chunk.total cast must not be double-wrapped in __at_num:\n{code}"
+        );
+        assert!(
+            code.contains(".as_array().cloned().unwrap_or_default()"),
+            "let xs List = json.parse(...) must unwrap as Vec<Value>:\n{code}"
+        );
+        assert!(
+            !code.contains("tg.as_str().unwrap_or_default()"),
+            "Vec<String> loop var `tg` must not call .as_str().unwrap_or_default():\n{code}"
+        );
+        assert!(
+            code.contains("(tg.as_str()) != (t.as_str())") || code.contains("tg.as_str() != t.as_str()"),
+            "Vec<String> ref loop var `tg` must compare via .as_str():\n{code}"
+        );
+        assert!(
+            !code.contains("__at_str(&(__at_idx(&(parts)"),
+            "str.split local `parts` must not wrap element in __at_str:\n{code}"
+        );
+    }
+
+    #[test]
+    fn plan287_text_styled_formats_numeric_value_field() {
+        let code = gen_first_widget(
+            r#"
+widget CatRow {
+    model {
+        var rows = []
+    }
+    view {
+        col {
+            for cat in .rows {
+                text cat.count { style: "text-xs" }
+            }
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains("View::text_styled(format!(\"{}\","),
+            "View::text_styled must format numeric Value field:\n{code}"
+        );
+    }
+
+    #[test]
+    fn plan287_ref_loop_var_nested_api_field_and_let_str_clone() {
+        let code = gen_first_widget(
+            r#"
+widget NoteTags {
+    model {
+        var all_folders []str = []
+        var active_tag str = ""
+        var match_case bool = false
+        var search_q str = ""
+        var out str = ""
+    }
+    on {
+        .Run(raw) -> {
+            let can str = raw
+            let can_v str = can
+            .out = can_v
+            let q str = if .match_case { .search_q } else { .search_q.lower() }
+            .out = q
+            for e in .all_folders {
+                if e == .active_tag {
+                    .out = e
+                }
+            }
+        }
+    }
+    msg { Run(str) }
+    view { text .out }
+}
+"#,
+        );
+        assert!(
+            code.contains("let can_v = can.clone();"),
+            "let str = local_str must clone for VM value semantics:\n{code}"
+        );
+        assert!(
+            code.contains("self.search_q.clone()"),
+            "if-expr branch returning non-Copy state String must clone:\n{code}"
+        );
+        assert!(
+            code.contains("(e.as_str()) == (self.active_tag.as_str())"),
+            "handler ref loop var `e` compared with String state must use .as_str():\n{code}"
         );
     }
 }
