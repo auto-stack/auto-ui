@@ -3347,8 +3347,9 @@ fn collect_local_elems(
                     }
                 }
                 // Tick handler: guard with running check if "running" field exists
-                let is_tick_guarded =
-                    variant_name == "Tick" && self.state_types.contains_key("running");
+                let is_tick_guarded = variant_name == "Tick"
+                    && self.state_types.contains_key("running")
+                    && !self.state_types.contains_key("booted");
                 if has_payload {
                     // Plan 346: use the source parameter name (e.g., `i` from
                     // `.SelectNote(i)`) as the match binding, not a hardcoded `id`.
@@ -25427,6 +25428,39 @@ widget Plan287Demo {
         assert!(
             !code.contains("__at_str(&(__at_idx(&(parts)"),
             "str.split local `parts` must not wrap element in __at_str:\n{code}"
+        );
+    }
+
+    #[test]
+    fn plan1445_tick_not_guarded_when_widget_has_booted_lifecycle() {
+        let code = gen_first_widget(
+            r#"
+widget ExplorerLike {
+    model {
+        var booted bool = false
+        var running bool = false
+        var tick_count int = 0
+    }
+    msg {
+        Tick
+    }
+    on {
+        .Tick -> {
+            .tick_count = .tick_count + 1
+            if !.booted && .tick_count > 3 {
+                .booted = true
+            }
+        }
+    }
+    view {
+        text .tick_count {}
+    }
+}
+"#,
+        );
+        assert!(
+            !code.contains("if self.running {"),
+            "widget with `booted` lifecycle must not guard Tick behind `if self.running`:\n{code}"
         );
     }
 
