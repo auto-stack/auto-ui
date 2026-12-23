@@ -14,6 +14,7 @@
 pub mod fold;
 pub mod ape;
 pub(crate) mod ape_parser;
+pub mod m5;
 pub mod highlight;
 pub mod render;
 // Plan 673 T-04: self-implemented lightweight rope (document source of
@@ -2577,7 +2578,10 @@ impl CodeEditorCore {
 // ---------------------------------------------------------------------------
 
 lazy_static::lazy_static! {
-    static ref CODE_EDITORS: Mutex<HashMap<String, &'static CodeEditorCore>> =
+    /// Global editor registry. PLAN-034: entries are `Arc` so explicitly
+    /// closed managed documents can actually be released (no leaked
+    /// `&'static` allocation); unmanaged consumers keep the legacy LRU cap.
+    static ref CODE_EDITORS: Mutex<HashMap<String, Arc<CodeEditorCore>>> =
         Mutex::new(HashMap::new());
 }
 
@@ -2614,22 +2618,26 @@ fn lru_tick() -> u64 {
     TICK.fetch_add(1, Ordering::Relaxed)
 }
 
-pub fn code_editor(key: &str, config: &CodeEditorConfig) -> &'static CodeEditorCore {
+pub fn code_editor(key: &str, config: &CodeEditorConfig) -> Arc<CodeEditorCore> {
     let mut map = CODE_EDITORS.lock().unwrap();
     if let Some(core) = map.get(key) {
-        let core: &'static CodeEditorCore = core;
+        let core = core.clone();
         core.last_used.store(lru_tick(), Ordering::Relaxed);
         with_font_system(|fs| core.apply_config(config, fs));
         return core;
     }
-    // LRU sweep: drop the stalest entries beyond the capacity.
-    if map.len() >= CODE_EDITOR_LRU_CAP {
-        let mut stamped: Vec<(u64, String)> = map
-            .iter()
-            .map(|(k, core)| (core.last_used.load(Ordering::Relaxed), k.clone()))
-            .collect();
+    // LRU sweep: only unmanaged entries participate. Explicitly opened
+    // documents are pinned by the managed registration and never evicted
+    // by view churn; unmanaged consumers keep the 32-entry bound.
+    let mut stamped: Vec<(u64, String)> = map
+        .iter()
+        .filter(|(k, _)| !m5::is_managed_key(k))
+        .map(|(k, core)| (core.last_used.load(Ordering::Relaxed), k.clone()))
+        .collect();
+    let unmanaged_len = stamped.len();
+    if unmanaged_len >= CODE_EDITOR_LRU_CAP {
         stamped.sort_unstable();
-        let excess = map.len() + 1 - CODE_EDITOR_LRU_CAP;
+        let excess = unmanaged_len + 1 - CODE_EDITOR_LRU_CAP;
         for (_, k) in stamped.into_iter().take(excess) {
             if let Some(core) = map.remove(&k) {
                 *core.ape.lock().unwrap() = ape::EditorHighlight::default();
@@ -2637,19 +2645,20 @@ pub fn code_editor(key: &str, config: &CodeEditorConfig) -> &'static CodeEditorC
             }
         }
     }
-    let core: &'static CodeEditorCore =
-        with_font_system(|fs| Box::leak(Box::new(CodeEditorCore::new(key, config.clone(), fs))));
+    let core: Arc<CodeEditorCore> =
+        Arc::new(with_font_system(|fs| CodeEditorCore::new(key, config.clone(), fs)));
     core.last_used.store(lru_tick(), Ordering::Relaxed);
-    map.insert(key.to_owned(), core);
+    map.insert(key.to_owned(), core.clone());
     core
 }
 
 /// Explicitly dispose an editor (route-change cleanup, §5.4).
 pub fn code_editor_dispose(key: &str) {
     let key = normalize_payload_key(key);
+    m5::clear_meta(&key);
     let mut map = CODE_EDITORS.lock().unwrap();
-    // The core itself stays leaked (safe); dropping the map entry releases
-    // the registry slot and lets the key be reused fresh.
+    // Dropping the map entry releases the registry slot; the last Arc drops
+    // the core once no view/snapshot still holds it.
     if let Some(core) = map.remove(&key) {
         *core.ape.lock().unwrap() = ape::EditorHighlight::default();
         core.set_range_highlight(None);
@@ -3246,10 +3255,10 @@ mod tests {
         let rev = core.revision();
         assert!(!code_editor_set_range_highlight(key, Some(invalid)));
         assert!(code_editor_set_range_highlight(key, Some(marked)));
-        let marked_draw = render::render(core, &mut fs, 640.0, 320.0, None);
+        let marked_draw = render::render(&core, &mut fs, 640.0, 320.0, None);
         assert_eq!(marked_draw.search_matches.len(), 1);
         core.set_search("abc");
-        let both_draw = render::render(core, &mut fs, 640.0, 320.0, None);
+        let both_draw = render::render(&core, &mut fs, 640.0, 320.0, None);
         assert_eq!(both_draw.search_matches.len(), 3);
         assert_eq!(code_editor_selection(key), Some(selected));
         assert_eq!(core.revision(), rev);
@@ -3257,7 +3266,7 @@ mod tests {
 
         core.set_text("更改", &mut fs);
         core.set_search("");
-        assert!(render::render(core, &mut fs, 640.0, 320.0, None).search_matches.is_empty());
+        assert!(render::render(&core, &mut fs, 640.0, 320.0, None).search_matches.is_empty());
         assert_eq!(code_editor_selection(key), None);
         code_editor_dispose(key);
         assert!(!code_editor_set_range_highlight(key, None));
@@ -3559,9 +3568,9 @@ fn add(a int, b int) int {
         let core = code_editor(&key, &config);
         core.set_text("fn a() {\n    body\n}\nplain\n", &mut FontSystem::new());
 
-        let l1 = with_font_system(|fs| render::render(core, fs, 400.0, 200.0, None));
+        let l1 = with_font_system(|fs| render::render(&core, fs, 400.0, 200.0, None));
         let hidden1 = l1.fold_hidden;
-        let l2 = with_font_system(|fs| render::render(core, fs, 400.0, 200.0, None));
+        let l2 = with_font_system(|fs| render::render(&core, fs, 400.0, 200.0, None));
         assert_eq!(l1.fold_hidden, l2.fold_hidden);
         assert_eq!(hidden1, l2.fold_hidden);
         // 折叠态一致性经 fresh_fold_map（同缓存源）。
@@ -4612,10 +4621,10 @@ let beta = alpha + 2;
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
         let t1 = std::time::Instant::now();
-        let list = with_font_system(|fs| render::render(core, fs, 800.0, 600.0, None));
+        let list = with_font_system(|fs| render::render(&core, fs, 800.0, 600.0, None));
         let rendered = t1.elapsed();
         let t2 = std::time::Instant::now();
-        with_font_system(|fs| render::render(core, fs, 800.0, 600.0, None));
+        with_font_system(|fs| render::render(&core, fs, 800.0, 600.0, None));
         let rendered2 = t2.elapsed();
         assert!(!list.text_runs.is_empty());
         assert!(list.gutter.is_some());

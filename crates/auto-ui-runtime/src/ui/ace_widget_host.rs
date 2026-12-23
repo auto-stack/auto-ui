@@ -452,6 +452,101 @@ impl WidgetHostProvider for UiWidgetHostProvider {
             Err(HostError::Io("code_editor_save: the `code-editor` feature is disabled".into()))
         }
     }
+    fn editor_document_open(&mut self, key: &str, meta_json: &str) -> Result<bool, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::document_open(&sk, meta_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, meta_json);
+            Err(HostError::Io("code_editor_document_open: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_document_close(&mut self, key: &str) -> Result<bool, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::document_close(&sk))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = key;
+            Err(HostError::Io("code_editor_document_close: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_document_load(&mut self, key: &str, request_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::document_load(&sk, request_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, request_json);
+            Err(HostError::Io("code_editor_document_load: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_document_save(&mut self, key: &str, request_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::document_save(&sk, request_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, request_json);
+            Err(HostError::Io("code_editor_document_save: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_document_state(&mut self, key: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::document_state(&sk))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = key;
+            Err(HostError::Io("code_editor_document_state: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_disk_stamp(&mut self, path: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::m5_ops::disk_stamp(path))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = path;
+            Err(HostError::Io("code_editor_disk_stamp: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_apply_edits(&mut self, key: &str, request_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::apply_edits(&sk, request_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, request_json);
+            Err(HostError::Io("code_editor_apply_edits: the `code-editor` feature is disabled".into()))
+        }
+    }
+    fn editor_draft(&mut self, key: &str, request_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::m5_ops::draft(&sk, request_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, request_json);
+            Err(HostError::Io("code_editor_draft: the `code-editor` feature is disabled".into()))
+        }
+    }
 
     fn editor_set_cursor(&mut self, key: &str, line: i32, col: i32) -> Result<bool, HostError> {
         #[cfg(feature = "code-editor")]
