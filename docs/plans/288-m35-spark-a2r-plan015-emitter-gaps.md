@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-288
-status: execution_done
+status: reviewed
 feature_name: "M3.5 Spark A2R rust-ui 发射器 PLAN-015 缺口修复"
 author: [Antigravity]
 created_at: 2026-12-23
@@ -59,17 +59,17 @@ Spark Linux/aarch64，Rust（`RUSTC_WRAPPER=""`），`auto-ui-compiler`、`auto-
 
 `RUSTC_WRAPPER=""`，产物集中于 `plan-artifacts/plan-288/`：
 
-- **V-01（新增快速单测）**：已通过（提交 `347d74ad24ea9e8fcfe62188d46f9bb5daa987b1`）。
-  - `plan288_large_object_literal_uses_serde_json_map`（20 键走 `Map::with_capacity(20)`，2 键保持 `json!({`）
-  - `plan288_array_local_asn_unwraps_value_index_and_empty_array_return`（含 `sorted_idxs.push(1)` 保持 `vec![]`、`cs = build_crumbs("a")` 不误包 `.as_array()`、`helper_vec(1)` 负控与 `return [0, []]` 定型断言）
-  - `plan288_for_loop_iter_mut_only_when_body_mutates`（只读 `for subd in dl` 发 `.iter()`，变异 `todo.done = true` 保持 `.iter_mut()`）
-- **V-02（受影响单测集与工具重建）**：已通过。
-  - `auto-ui-compiler --lib`：**1,221 passed / 0 failed / 2 ignored**（`1.54s`，wall `10.15s`）
-  - `auto-ui-tools --lib -- plan287 test_collect_at_files_skips_pac`：**4 passed / 0 failed**（`0.03s`，wall `23.90s`）
-  - `auto-ui-tools --test plan285_native_api`：**5 passed / 0 failed**（`0.12s`，wall `17.71s`）
-  - `emit-aunix-a2r-app --features linux-x11`：构建通过（`18.13s`，wall `18.22s`，`ui_gen/rust.rs` 零新增告警）
-- **V-03（干净 `git archive` 快照 5 应用矩阵 + `explorer-synced` ARM64 链接 + `checked-a2r` 负控，`verify-r3`）**：已通过。
-  - `explorer-synced`（`samples/auto-explorer` @ `02d8886`，`--emitter auto` → `rust-ui`）：`emit_rc=0`、`check_rc=0 total_errors=0`、`route_a_inactive=0`、`compile_error=0`、`build_rc=0`、`ELF64 / DYN / AArch64`（`main.rs` `a95517ec566d78d8599115617703df59f38c2a5c1b7d627de088e52e22878bff`、`Cargo.lock` `b9b858c7e6727d4f24ee9563d5f8358cbb67392905e7109a3d30224cf652872a`、`autonix-explorer` `ccdade80bc6e7bd2cf7965c368815412f79559bc84ed697f2e2917ffd7b62a31`，二进制保留落盘供独立复审）。
+- **V-01（新增快速单测）**：已通过（r2 修复提交 `f041006ab4c1d456c0d39eabbb6dbc347fb03c47` / 变基等价 `deec23e3da9e5d4fdcadfa9355bf8f1f76da04cb`）。
+  - `plan288_large_object_literal_uses_serde_json_map`（20 键 `serde_json::Value::Object({ ... })` + 嵌套 `>16` 键与 `StrKey`，2 键保持 `json!({`）
+  - `plan288_array_local_asn_unwraps_value_index_and_empty_array_return`（含 `sorted_idxs.push(1)` 保持 `vec![]`、PLAN-052 未 `.push` 的 `var m = []` Value 联合负控、`cs = build_crumbs("a")` 不误包 `.as_array()`、`helper_vec(1)` 负控与 `return [0, []]` 定型断言）
+  - `plan288_for_loop_iter_mut_only_when_body_mutates`（只读 `for subd in dl` 发 `.iter()`，变异 `todo.done = true` 及 `is` 分支变异均保持 `.iter_mut()`）
+- **V-02（受影响单测集与工具重建，r2 实测）**：已通过。
+  - `auto-ui-compiler --lib`：**1,221 passed / 0 failed / 2 ignored**（`1.27s`，wall `8.14s`）
+  - `auto-ui-tools --lib -- plan287 test_collect_at_files_skips_pac`：**4 passed / 0 failed**（`0.03s`，wall `30.32s`）
+  - `auto-ui-tools --test plan285_native_api`：**5 passed / 0 failed**（`0.19s`，wall `19.03s`）
+  - `emit-aunix-a2r-app --features linux-x11`：构建通过（`22.95s`，wall `23.03s`，`ui_gen/rust.rs` 零新增告警）
+- **V-03（干净 `git archive` 快照 5 应用矩阵 + `explorer-synced` ARM64 链接 + `checked-a2r` 负控，`verify-r4`）**：已通过。
+  - `explorer-synced`（`samples/auto-explorer` @ `02d8886`，`--emitter auto` → `rust-ui`）：`emit_rc=0`、`check_rc=0 total_errors=0`、`route_a_inactive=0`、`compile_error=0`、`build_rc=0`、`ELF64 / DYN / AArch64`（`main.rs` `fbeb85afabeb8096f916509b2e1b71b2aec1c53fbc8141797e27ac18c7bbbce9`、`Cargo.lock` `b9b858c7e6727d4f24ee9563d5f8358cbb67392905e7109a3d30224cf652872a`、`autonix-explorer` `052c4eea0170c7e728ad757a97ab799e0f98b4817ac9f0f0fb5989b9fc2b3f72`）。
   - `notes`（`samples/auto-notes` @ `4e3d47e302`，`--emitter auto`）：`emit_rc=0`、`check_rc=0 total_errors=0`、`route_a_inactive=0`、`compile_error=0`。
   - `config`（`/home/zpm/autostack/auto-os-config/auto`，`--emitter auto`）：`emit_rc=0`、`check_rc=0 total_errors=0`、`route_a_inactive=0`、`compile_error=0`。
   - `launcher`（`/home/zpm/autostack/auto-launcher`，`--emitter rust-ui`）：`emit_rc=0`、`check_rc=0 total_errors=0`、`route_a_inactive=0`、`compile_error=0`。
@@ -97,3 +97,5 @@ Spark Linux/aarch64，Rust（`RUSTC_WRAPPER=""`），`auto-ui-compiler`、`auto-
 
 2026-12-23 · stage: new · PLAN-288 r1 · outcome: pass · next: work（用户授权执行）。基线 `auto-ui/master@4875b804`、`auto-explorer@02d8886b3f`。
 2026-12-23 · stage: work · PLAN-288 r1 · outcome: pass · next: review · 提交 `plan-288-dev@347d74ad24ea9e8fcfe62188d46f9bb5daa987b1`（工作树 `/home/zpm/autostack/.wt/ui-288/auto-ui`，已更新 SD-01）。T-01..T-03 全部通过：`explorer-synced@02d8886` 0 错误并落盘 ARM64 ELF64（`ccdade80...`），`notes`/`config`/`launcher`/`term@80aabc1` 全 0 错误，`checked-a2r` 负控 `rc=1`。保留 `.wt/ui-288/` 与 `verify-r3` 供独立 `/auto-plan:review`。
+2026-12-23 · stage: review · PLAN-288 r1 · outcome: needs_fix · next: work · 审查提交 `347d74ad`，阻断项 `B-01`（大对象裸块无法嵌套进 `json!` 且丢失 `StrKey`/`BoolKey`）、`B-02`（`Op::Asn` 局部 `array_locals` 缺少 `!value_locals` 破坏 PLAN-052）、`B-03`（`stmts_mutate_var`/`collect_pushed_locals` 漏 `Stmt::Is`/`Expr::If`/`Expr::Block`），详见 [plan-288.md](../reviews/plan-288.md)。
+2026-12-23 · stage: review · PLAN-288 r2 · outcome: pass · next: merge · 复审绑定 `f041006ab4c1d456c0d39eabbb6dbc347fb03c47`（变基等价 `deec23e3da9e5d4fdcadfa9355bf8f1f76da04cb`），`B-01..B-03`、注释整理与 SD-01 全部关闭；落盘 `verify-r4` ARM64 ELF64（`052c4eea...`）与 `checked-a2r` 负控复核通过，AC-01..AC-04 全 PASS，详见 [plan-288.md](../reviews/plan-288.md)。
