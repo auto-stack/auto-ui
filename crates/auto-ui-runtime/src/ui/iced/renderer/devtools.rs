@@ -1009,48 +1009,170 @@ pub(crate) fn component_shortcut_key(
 ) -> Option<String> {
     use iced::keyboard::{key::Named, Key};
 
-    // Keep the PLAN-1118 Ctrl-letter names and the authored Ctrl+Space binding.
-    // The component resolves names against its bindings after the subscription.
-    if modifiers.control() && !modifiers.alt() && !modifiers.logo() {
-        if matches!(key, Key::Named(Named::Space)) {
-            return Some("Ctrl+ ".to_owned());
-        }
-        if let Key::Character(character) = &key {
-            let mut chars = character.chars();
-            if let (Some(first), None) = (chars.next(), chars.next()) {
-                if first.is_ascii_alphabetic() {
-                    let name = format!("Ctrl+{}", first.to_ascii_uppercase());
-                    return Some(name);
-                }
+    if modifiers.logo() {
+        return None;
+    }
+
+    let ctrl = modifiers.control();
+    let alt = modifiers.alt();
+    let shift = modifiers.shift();
+
+    // Preserve the authored PLAN-1118 Ctrl+Space and plain Space/Tab names.
+    if ctrl && !alt && !shift && matches!(key, Key::Named(Named::Space)) {
+        return Some("Ctrl+ ".to_owned());
+    }
+
+    let mut prefix = String::new();
+    if ctrl {
+        prefix.push_str("Ctrl+");
+    }
+    if alt {
+        prefix.push_str("Alt+");
+    }
+    if shift {
+        prefix.push_str("Shift+");
+    }
+
+    match key {
+        Key::Named(named) => {
+            let base = match named {
+                Named::Tab => "Tab",
+                Named::Enter => "Enter",
+                Named::Escape => "Escape",
+                Named::Backspace => "Backspace",
+                Named::Delete => "Delete",
+                Named::Space if !ctrl && !alt && !shift => " ",
+                Named::Space => "Space",
+                Named::ArrowLeft => "ArrowLeft",
+                Named::ArrowRight => "ArrowRight",
+                Named::ArrowUp => "ArrowUp",
+                Named::ArrowDown => "ArrowDown",
+                Named::Home => "Home",
+                Named::End => "End",
+                Named::PageUp => "PageUp",
+                Named::PageDown => "PageDown",
+                Named::F1 => "F1",
+                Named::F2 => "F2",
+                Named::F3 => "F3",
+                Named::F4 => "F4",
+                Named::F5 => "F5",
+                Named::F6 => "F6",
+                Named::F7 => "F7",
+                Named::F8 => "F8",
+                Named::F9 => "F9",
+                Named::F10 => "F10",
+                Named::F11 => "F11",
+                Named::F12 => "F12",
+                _ => return None,
+            };
+            if prefix.is_empty() {
+                Some(base.to_owned())
+            } else {
+                prefix.push_str(base);
+                Some(prefix)
             }
         }
-        return None;
-    }
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
-        return None;
-    }
-    let key = match key {
-        Key::Named(key) => key,
-        Key::Character(character) if character.chars().count() == 1 => {
-            return Some(character.to_string());
+        Key::Character(character) => {
+            let mut chars = character.chars();
+            let (Some(first), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
+            if !ctrl && !alt {
+                return Some(character.to_string());
+            }
+            if first.is_ascii_alphabetic() {
+                prefix.push(first.to_ascii_uppercase());
+                return Some(prefix);
+            }
+            if first.is_ascii_digit() {
+                prefix.push(first);
+                return Some(prefix);
+            }
+            let base = match first {
+                '=' | '+' => '=',
+                '-' | '_' => '-',
+                ',' => ',',
+                '\\' => '\\',
+                '/' => '/',
+                _ => return None,
+            };
+            let mut mod_prefix = String::new();
+            if ctrl {
+                mod_prefix.push_str("Ctrl+");
+            }
+            if alt {
+                mod_prefix.push_str("Alt+");
+            }
+            mod_prefix.push(base);
+            Some(mod_prefix)
         }
-        _ => return None,
-    };
-    let name = match key {
-        Named::Tab if modifiers.shift() => "Shift+Tab",
-        Named::Tab => "Tab",
-        Named::Enter => "Enter",
-        Named::Escape => "Escape",
-        Named::Space => " ",
-        Named::ArrowLeft => "ArrowLeft",
-        Named::ArrowRight => "ArrowRight",
-        Named::ArrowUp => "ArrowUp",
-        Named::ArrowDown => "ArrowDown",
-        Named::Home => "Home",
-        Named::End => "End",
-        _ => return None,
-    };
-    Some(name.to_owned())
+        _ => None,
+    }
+}
+
+/// Global browser-level shortcuts that text inputs never consume and therefore
+/// should still fire when `iced::event::Status::Captured`.
+/// Components that do not bind a shortcut simply return `None` from `key_message`.
+pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
+    if matches!(
+        shortcut,
+        "F1" | "F2"
+            | "F3"
+            | "F4"
+            | "F5"
+            | "F6"
+            | "F7"
+            | "F8"
+            | "F9"
+            | "F10"
+            | "F11"
+            | "F12"
+            | "Shift+Escape"
+            | "Ctrl+Tab"
+            | "Ctrl+Shift+Tab"
+            | "Ctrl+PageUp"
+            | "Ctrl+PageDown"
+            | "Ctrl+Shift+PageUp"
+            | "Ctrl+Shift+PageDown"
+            | "Alt+ArrowLeft"
+            | "Alt+ArrowRight"
+            | "Alt+Home"
+            | "Alt+D"
+            | "Ctrl+T"
+            | "Ctrl+Shift+T"
+            | "Ctrl+W"
+            | "Ctrl+N"
+            | "Ctrl+Shift+N"
+            | "Ctrl+L"
+            | "Ctrl+H"
+            | "Ctrl+J"
+            | "Ctrl+D"
+            | "Ctrl+F"
+            | "Ctrl+R"
+            | "Ctrl+Shift+R"
+            | "Ctrl+P"
+            | "Ctrl+K"
+            | "Ctrl+Shift+A"
+            | "Ctrl+,"
+            | "Ctrl+\\"
+            | "Ctrl+Shift+B"
+            | "Ctrl+Shift+I"
+            | "Ctrl+="
+            | "Ctrl+-"
+            | "Ctrl+0"
+            | "Ctrl+1"
+            | "Ctrl+2"
+            | "Ctrl+3"
+            | "Ctrl+4"
+            | "Ctrl+5"
+            | "Ctrl+6"
+            | "Ctrl+7"
+            | "Ctrl+8"
+            | "Ctrl+9"
+    ) {
+        return true;
+    }
+    shortcut.starts_with("Ctrl+F") && shortcut.len() >= 7 && shortcut[6..].chars().all(|c| c.is_ascii_digit())
 }
 
 #[test]
@@ -1071,6 +1193,99 @@ fn p122_component_subscription_preserves_ctrl_space() {
         component_shortcut_key(Key::Character("d".into()), Modifiers::CTRL).as_deref(),
         Some("Ctrl+D"),
     );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::Tab), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+Tab"),
+    );
+    assert_eq!(
+        component_shortcut_key(
+            Key::Named(Named::Tab),
+            Modifiers::CTRL | Modifiers::SHIFT
+        )
+        .as_deref(),
+        Some("Ctrl+Shift+Tab"),
+    );
+    assert_eq!(
+        component_shortcut_key(
+            Key::Character("t".into()),
+            Modifiers::CTRL | Modifiers::SHIFT
+        )
+        .as_deref(),
+        Some("Ctrl+Shift+T"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("1".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+1"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("9".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+9"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("=".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+="),
+    );
+    assert_eq!(
+        component_shortcut_key(
+            Key::Character("+".into()),
+            Modifiers::CTRL | Modifiers::SHIFT
+        )
+        .as_deref(),
+        Some("Ctrl+="),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("-".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+-"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character(",".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+,"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("\\".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+\\"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::ArrowLeft), Modifiers::ALT).as_deref(),
+        Some("Alt+ArrowLeft"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("d".into()), Modifiers::ALT).as_deref(),
+        Some("Alt+D"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F5), Modifiers::empty()).as_deref(),
+        Some("F5"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F5), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+F5"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F6), Modifiers::empty()).as_deref(),
+        Some("F6"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F11), Modifiers::empty()).as_deref(),
+        Some("F11"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F12), Modifiers::empty()).as_deref(),
+        Some("F12"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::Escape), Modifiers::SHIFT).as_deref(),
+        Some("Shift+Escape"),
+    );
+    assert!(is_global_shortcut_when_captured("Ctrl+Tab"));
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+A"));
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+Tab"));
+    assert!(is_global_shortcut_when_captured("Ctrl+F4"));
+    assert!(is_global_shortcut_when_captured("F5"));
+    assert!(!is_global_shortcut_when_captured("Ctrl+C"));
+    assert!(!is_global_shortcut_when_captured("Ctrl+V"));
+    assert!(!is_global_shortcut_when_captured("Escape"));
+    assert!(!is_global_shortcut_when_captured("Tab"));
 }
 
 impl<C: Component + 'static> TickWrap<C>
@@ -1107,15 +1322,16 @@ where
             return iced::Subscription::none();
         }
         iced::event::listen_with(|event, status, _window_id| {
-            if status == iced::event::Status::Captured {
-                return None;
-            }
             let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) =
                 event
             else {
                 return None;
             };
-            component_shortcut_key(key, modifiers).map(TickWrapMsg::Key)
+            let shortcut = component_shortcut_key(key, modifiers)?;
+            if status == iced::event::Status::Captured && !is_global_shortcut_when_captured(&shortcut) {
+                return None;
+            }
+            Some(TickWrapMsg::Key(shortcut))
         })
     }
 
