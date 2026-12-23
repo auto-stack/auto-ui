@@ -56,3 +56,14 @@ debug = "line-tables-only"
 # 时只丢文件:行（panic 位置本已编译进二进制）。
 [profile.dev.package."*"]
 debug = false
+
+# PLAN-1445: software rasterization (`rqhost` default `tiny-skia` at 2560x1600)
+# runs ~50x faster with NEON/inlining enabled; keeps Cargo.lock untouched.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.iced_tiny_skia]
+opt-level = 3
