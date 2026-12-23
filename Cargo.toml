@@ -67,3 +67,6 @@ opt-level = 3
 
 [profile.dev.package.iced_tiny_skia]
 opt-level = 3
+
+[profile.dev.package.ace-syntax-runtime]
+opt-level = 3
