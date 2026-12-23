@@ -1172,7 +1172,7 @@ impl FrameView<'_> {
         let close = View::row()
             .child(View::button_styled("✕", toggle.clone(), "ml-auto h-7 w-7 px-0 py-0 rounded-md border border-border text-sm"))
             .build();
-        let mut panel = vec![close];
+        let mut panel = if tag == "popover" { Vec::new() } else { vec![close] };
         panel.extend(items);
         panel.extend(close_button);
         let panel = match placement {
@@ -1188,12 +1188,17 @@ impl FrameView<'_> {
             // 共用默认行（PLAN-136），宽度沿用同一上限。
             _ => {
                 if let Some(explicit) = explicit {
-                    return View::col().spacing(16).with_style(explicit).children(panel).build();
+                    let mut col = View::col().with_style(explicit).children(panel);
+                    if tag != "popover" {
+                        col = col.spacing(16);
+                    }
+                    col.build()
+                } else {
+                    let chrome = auto_ui_compiler::style::base_defaults::tag_default(tag)
+                        .map(|classes| format!("w-full max-w-md {classes}"))
+                        .unwrap_or_else(|| "w-full max-w-md rounded-lg border bg-background p-6 shadow-lg".to_owned());
+                    View::col().spacing(16).style(&chrome).children(panel).build()
                 }
-                let chrome = auto_ui_compiler::style::base_defaults::tag_default(tag)
-                    .map(|classes| format!("w-full max-w-md {classes}"))
-                    .unwrap_or_else(|| "w-full max-w-md rounded-lg border bg-background p-6 shadow-lg".to_owned());
-                View::col().spacing(16).style(&chrome).children(panel).build()
             }
         };
         let open = sheet_is_open(self.session, self.instance, &key)
@@ -2489,7 +2494,13 @@ mod plan136_gap_tags_tests {
         let styled = el("popover", &[("open", "true"), ("style", "rounded-full bg-card p-2")], None, vec![
             WidgetViewItem::Element(el("popover-content", &[], None, vec![WidgetViewItem::Text("Body".into())])),
         ]);
-        let panel = format!("{:?}", render(styled));
+        let rendered = render(styled);
+        let View::Column { children, .. } = &rendered else { panic!("frame column") };
+        let [View::Popover { open, content, .. }] = children.as_slice() else {
+            panic!("explicitly styled popover must stay an anchored overlay: {children:?}");
+        };
+        assert!(open);
+        let panel = format!("{content:?}");
         assert!(panel.contains("RoundedFull") && panel.contains("BackgroundColor(Surface)") && panel.contains("Padding(Fixed(2))"), "{panel}");
         assert!(!panel.contains("ShadowMd"), "the shared row's shadow must not survive an explicit style: {panel}");
     }

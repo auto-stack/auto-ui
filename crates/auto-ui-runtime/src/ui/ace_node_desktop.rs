@@ -445,7 +445,7 @@ pub struct HostSession {
     widget_instances: Vec<widgets::State>,
     widget_values: Vec<Arc<[(String, AceStateValue)]>>,
     package_frames: Vec<Arc<PackageFrame>>,
-    previous_package_frames: Vec<Option<Arc<PackageFrame>>>,
+    recent_package_frames: Vec<VecDeque<Arc<PackageFrame>>>,
     package_images: Option<Arc<package_images::PackageImages>>,
     focus_epoch: Arc<AtomicU64>,
     focus_request: Option<crate::ui::component::FocusRequest>,
@@ -542,7 +542,7 @@ impl HostSession {
             widget_instances: Vec::new(),
             widget_values: Vec::new(),
             package_frames: Vec::new(),
-            previous_package_frames: Vec::new(),
+            recent_package_frames: Vec::new(),
             package_images: None,
             focus_epoch: Arc::new(AtomicU64::new(0)),
             focus_request: None,
@@ -965,6 +965,18 @@ fn queue_package_event(
     queue_checked_package_event(id, instance, Some((revision, target)), None, input, origin)
 }
 
+fn is_rq_session() -> bool {
+    std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_some()
+        || std::env::var("AUTO_UI_AV_WINDOW")
+            .is_ok_and(|value| value.trim().eq_ignore_ascii_case("rq"))
+}
+
+fn allows_revision_revalidation(action_key: &str, rq_session: bool) -> bool {
+    action_key == "ondblclick"
+        || action_key.starts_with("onkeydown.")
+        || (rq_session && action_key == "onclick")
+}
+
 fn queue_checked_package_event(
     id: i32,
     instance: usize,
@@ -986,16 +998,15 @@ fn queue_checked_package_event(
                         target
                     } else {
                         // A background Tick or focus handler may advance the frame
-                        // revision by one while FocusTarget/MouseArea still carries
-                        // the previous revision's target. Revalidate only checked
-                        // ondblclick / onkeydown.* actions against the same control.
+                        // revision while FocusTarget/MouseArea/RqProjector still
+                        // carries a recent revision's target. Revalidate only checked
+                        // ondblclick / onkeydown.* (and onclick in RQ mode).
                         let prev = session
-                            .previous_package_frames
+                            .recent_package_frames
                             .get(instance)
-                            .and_then(Option::as_deref)
-                            .filter(|prev| prev.revision == revision)?;
+                            .and_then(|frames| frames.iter().rev().find(|prev| prev.revision == revision))?;
                         let action_key = prev.actions().get(target)?.source.key.to_ascii_lowercase();
-                        if action_key != "ondblclick" && !action_key.starts_with("onkeydown.") {
+                        if !allows_revision_revalidation(&action_key, is_rq_session()) {
                             return None;
                         }
                         let queued = prev.queued_action(target)?;
@@ -1012,7 +1023,7 @@ fn queue_checked_package_event(
             let action = frame.queued_action(target).filter(|_| {
                 origin == PackageEventOrigin::AwaitedScript
                     || session.package_workers_pending[instance]
-                    || std::env::var_os("AUTO_OS_RQ_ENDPOINT").is_some()
+                    || is_rq_session()
                     || !frame.actions()[target]
                         .source
                         .key
@@ -1799,7 +1810,7 @@ fn close_host_session(session: i32) -> i32 {
     }
     s.widget_values.clear();
     s.package_frames.clear();
-    s.previous_package_frames.clear();
+    s.recent_package_frames.clear();
     s.package_images = None;
     s.publish_focus(None);
     s.package_events.clear();
@@ -5548,7 +5559,7 @@ impl NodeDesktopBridge {
                             .map(|target| package_view::focus_id(session, instance, target))
                     });
                 s.package_frames = frames;
-                s.previous_package_frames = vec![None; s.package_frames.len()];
+                s.recent_package_frames = vec![VecDeque::new(); s.package_frames.len()];
                 if !s.package_frames.is_empty() {
                     s.package_images = Some(Arc::new(package_images::PackageImages::new(
                         self.public_assets.clone(),
@@ -6572,13 +6583,17 @@ impl NodeDesktopBridge {
                     self.route_requests
                         .extend(frame.navigation_requests.iter().map(route_navigation));
                 }
-                if front.previous_package_frames.len() < front.package_frames.len() {
+                if front.recent_package_frames.len() < front.package_frames.len() {
                     front
-                        .previous_package_frames
-                        .resize(front.package_frames.len(), None);
+                        .recent_package_frames
+                        .resize_with(front.package_frames.len(), VecDeque::new);
                 }
                 let previous = std::mem::replace(&mut front.package_frames[instance], frame);
-                front.previous_package_frames[instance] = Some(previous);
+                let history = &mut front.recent_package_frames[instance];
+                history.push_back(previous);
+                while history.len() > 4 {
+                    history.pop_front();
+                }
                 if focus.is_some() || !same_editor {
                     front.publish_focus(focus);
                 }
@@ -11090,5 +11105,17 @@ mod ui980_tls_isolation_tests {
         for handle in handles {
             handle.join().unwrap();
         }
+    }
+
+    #[test]
+    fn plan1445_allows_revision_revalidation_gates_onclick_to_rq_sessions() {
+        assert!(allows_revision_revalidation("ondblclick", false));
+        assert!(allows_revision_revalidation("onkeydown.down", false));
+        assert!(!allows_revision_revalidation("onclick", false));
+
+        assert!(allows_revision_revalidation("ondblclick", true));
+        assert!(allows_revision_revalidation("onkeydown.down", true));
+        assert!(allows_revision_revalidation("onclick", true));
+        assert!(!allows_revision_revalidation("oninput", true));
     }
 }
