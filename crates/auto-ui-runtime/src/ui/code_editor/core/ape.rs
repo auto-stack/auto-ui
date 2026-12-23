@@ -2129,6 +2129,21 @@ pub(super) fn select_editor_view_package(
             return Some(((*pkg).clone(), contrib.clone(), *gen));
         }
     }
+    let basename = lang
+        .strip_prefix("ape:")
+        .unwrap_or(lang)
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(lang)
+        .to_ascii_lowercase();
+    if basename == "dockerfile" || basename.starts_with("dockerfile.") {
+        if let Some((pkg, contrib, gen)) = entries
+            .iter()
+            .find(|(_, c, _)| c.language.as_deref() == Some("dockerfile"))
+        {
+            return Some(((*pkg).clone(), contrib.clone(), *gen));
+        }
+    }
     if let Some((pkg, contrib, gen)) = entries
         .iter()
         .find(|(_, c, _)| c.language.as_deref() == Some(lang))
@@ -5881,7 +5896,7 @@ while True:
                 (".html", "page.html", "<html>\n  <style>\nbody { color: #111; }\n  </style>\n  <script>\nfunction go() {\n  return 1;\n}\n  </script>\n</html>\n", true, true, false),
                 (".css", "site.css", "/* theme */\nbody {\n  color: #111827;\n}\n", true, true, false),
                 (".toml", "cfg.toml", "[server]\nhost = \"127.0.0.1\"\n[server.tls]\nenabled = true\n", true, false, true),
-                (".md", "doc.md", "# Title 1\nUse `code` here\n## Section\n### Detail\n", true, false, true),
+                (".ad", "doc.ad", "# Title 1\nUse `code` here\n## Section\n### Detail\n", true, false, true),
                 (".json", "big.json", large_json.as_str(), true, true, false),
             ];
 
@@ -7038,6 +7053,295 @@ while True:
             crate::ui::code_editor::core::ape_parser::live_workspace_index_count(),
             0,
             "all WorkspaceSymbolIndex entries must be evicted after uninstalling all 7 packs"
+        );
+    }
+
+    #[test]
+    fn plan026_wave8_packs_and_markdown_fenced_injection_e2e() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grammars_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../auto-parser/grammars");
+        if !grammars_root.join("markdown").is_dir() {
+            panic!(
+                "missing auto-parser/grammars/markdown at {}",
+                grammars_root.display()
+            );
+        }
+
+        let store_root = tmp.path().join("wave8-store");
+        let store = PackageStore::for_host(&store_root, "autoedit").unwrap();
+        let mut cat = store.catalog().unwrap();
+        let mut plugin_ids: Vec<String> = Vec::new();
+        let pack_langs = [
+            "markdown",
+            "cpp",
+            "java",
+            "dockerfile",
+            "python",
+            "rust",
+            "typescript",
+            "go",
+            "shell",
+            "json",
+            "sql",
+            "yaml",
+        ];
+        for lang in pack_langs {
+            let pkg_path = tmp.path().join(format!("{lang}.apepkg"));
+            let summary = auto_parser_core::pack_grammar_dir(&auto_parser_core::PackOptions {
+                grammar_dir: &grammars_root.join(lang),
+                out_path: Some(&pkg_path),
+                id: None,
+                version: None,
+                language: None,
+                suffixes: None,
+                host: Some("autoedit"),
+                host_api: None,
+                publisher: None,
+                sign_key: None,
+                embed_apg: true,
+                profile: None,
+            })
+            .unwrap_or_else(|e| panic!("pack {lang} failed: {e}"));
+            cat = store.apply(cat.revision(), Command::Install(&pkg_path)).unwrap();
+            plugin_ids.push(summary.id);
+        }
+
+        let mut fs = crate::ui::code_editor::core::FontSystem::new();
+        let lsp_mgr = Arc::new(Mutex::new(auto_ape::LspSessionManager::new()));
+
+        // 1. Verify cpp, java, and extensionless Dockerfile syntax/fold/outline/Tier A nav/eq_fresh.
+        struct Wave8Spec {
+            name: &'static str,
+            lib_lang_hint: &'static str,
+            main_lang_hint: &'static str,
+            lib_file: &'static str,
+            lib_src: &'static str,
+            main_file: &'static str,
+            main_src: &'static str,
+            def_ident: &'static str,
+            edit_needle: &'static str,
+            edit_repl: &'static str,
+        }
+        let specs = [
+            Wave8Spec {
+                name: "cpp",
+                lib_lang_hint: "ape:.cpp",
+                main_lang_hint: "ape:.cpp",
+                lib_file: "helper.cpp",
+                lib_src: "namespace demo {\nint add_one(int x) {\n    return x + 1;\n}\n}\n",
+                main_file: "main.cpp",
+                main_src: "#include \"helper.hpp\"\nint main() {\n    return add_one(41);\n}\n",
+                def_ident: "add_one",
+                edit_needle: "x + 1",
+                edit_repl: "x + 2",
+            },
+            Wave8Spec {
+                name: "java",
+                lib_lang_hint: "ape:.java",
+                main_lang_hint: "ape:.java",
+                lib_file: "Helper.java",
+                lib_src: "public class Helper {\n    public int addOne(int x) {\n        return x + 1;\n    }\n}\n",
+                main_file: "Main.java",
+                main_src: "public class Main {\n    public int run() {\n        return addOne(41);\n    }\n}\n",
+                def_ident: "addOne",
+                edit_needle: "x + 1",
+                edit_repl: "x + 2",
+            },
+            Wave8Spec {
+                name: "dockerfile",
+                lib_lang_hint: "ape:Dockerfile",
+                main_lang_hint: "ape:Dockerfile.prod",
+                lib_file: "Dockerfile",
+                lib_src: "FROM alpine:3.20 AS builder\nARG APP_VER=1\nENV MODE=prod\nWORKDIR /app\n",
+                main_file: "Dockerfile.prod",
+                main_src: "FROM alpine:3.20 AS prod\nCOPY --from=builder /app /app\nRUN echo $APP_VER\n",
+                def_ident: "builder",
+                edit_needle: "MODE=prod",
+                edit_repl: "MODE=stage",
+            },
+        ];
+        for spec in specs {
+            let ws_dir = tmp.path().join(format!("ws-{}", spec.name));
+            std::fs::create_dir_all(&ws_dir).unwrap();
+            let lib_path = ws_dir.join(spec.lib_file);
+            let main_path = ws_dir.join(spec.main_file);
+            std::fs::write(&lib_path, spec.lib_src).unwrap();
+            std::fs::write(&main_path, spec.main_src).unwrap();
+
+            let lib_key = format!("p026-{}-lib", spec.name);
+            let main_key = format!("p026-{}-main", spec.name);
+            let lib_ed = CodeEditorCore::new(
+                &lib_key,
+                crate::ui::code_editor::core::CodeEditorConfig {
+                    lang: spec.lib_lang_hint.into(),
+                    ..Default::default()
+                },
+                &mut fs,
+            );
+            let main_ed = CodeEditorCore::new(
+                &main_key,
+                crate::ui::code_editor::core::CodeEditorConfig {
+                    lang: spec.main_lang_hint.into(),
+                    ..Default::default()
+                },
+                &mut fs,
+            );
+            lib_ed.set_text(spec.lib_src, &mut fs);
+            main_ed.set_text(spec.main_src, &mut fs);
+
+            let syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+                &store, &cat, &lib_ed, &lib_key, 0, 50, "",
+            ))
+            .unwrap();
+            assert_eq!(syn["ok"], true, "{} syn failed: {syn}", spec.name);
+            assert_eq!(syn["source"], "apg_cst", "{} syn source: {syn}", spec.name);
+
+            let fld: serde_json::Value = serde_json::from_str(&run_ape_folding_with_core(
+                &store, &cat, &lib_ed, &lib_key, 0, 50,
+            ))
+            .unwrap();
+            assert_eq!(fld["ok"], true, "{} fold failed: {fld}", spec.name);
+
+            let sym: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+                &store,
+                &cat,
+                &lsp_mgr,
+                &lib_ed,
+                &lib_key,
+                lib_path.to_str().unwrap(),
+                &ws_dir,
+                Some(&["auto"]),
+            ))
+            .unwrap();
+            assert_eq!(sym["ok"], true, "{} sym failed: {sym}", spec.name);
+            assert_eq!(sym["source"], "tier_a", "{} sym source: {sym}", spec.name);
+
+            let (line, col) = find_0based_line_col(spec.main_src, spec.def_ident);
+            let nav: serde_json::Value = serde_json::from_str(&run_ape_lsp_navigate_with_core(
+                &store,
+                &cat,
+                &lsp_mgr,
+                &main_ed,
+                &main_key,
+                main_path.to_str().unwrap(),
+                "definition",
+                line,
+                col,
+                &ws_dir,
+                Some(&["auto"]),
+            ))
+            .unwrap();
+            assert_eq!(nav["ok"], true, "{} def failed: {nav}", spec.name);
+            assert_eq!(nav["source"], "tier_a", "{} def source: {nav}", spec.name);
+            let expected_suffix = format!("/{}", spec.lib_file);
+            assert!(
+                nav["locations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l["uri"].as_str().unwrap_or("").ends_with(&expected_suffix)),
+                "{} def missing {expected_suffix}: {nav}",
+                spec.name
+            );
+
+            // Live edit stays eq_fresh.
+            let edited = spec.lib_src.replace(spec.edit_needle, spec.edit_repl);
+            lib_ed.set_text(&edited, &mut fs);
+            let syn2: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+                &store, &cat, &lib_ed, &lib_key, 0, 50, "",
+            ))
+            .unwrap();
+            assert_eq!(syn2["source"], "apg_cst");
+            assert!(
+                crate::ui::code_editor::core::ape_parser::verify_buffer_parser_eq_fresh(&lib_key),
+                "{} incremental CST diverged after live edit",
+                spec.name
+            );
+        }
+
+        // 2. Verify `.md` multi-language fenced INJ1 joint highlighting + live edit.
+        let md_key = "p026-markdown-inj";
+        let md_ed = CodeEditorCore::new(
+            md_key,
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "ape:.md".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        let md_src = concat!(
+            "# Guide\n\n",
+            "```py\ndef hi() -> int:\n    return 1\n```\n\n",
+            "```c++\nint add(int a) { return a; }\n```\n\n",
+            "```rs\npub fn ok() -> bool { true }\n```\n\n",
+            "```java\npublic class App { int v() { return 7; } }\n```\n\n",
+            "```bash\nfn() { echo \"hi\"; }\n```\n\n",
+            "```ts\nexport function f(): number { return 2; }\n```\n\n",
+            "~~~docker\nFROM alpine:3.20 AS run\nENV X=1\n~~~\n\n",
+            "```json\n{\"ok\": 42}\n```\n",
+        );
+        md_ed.set_text(md_src, &mut fs);
+        let md_syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &md_ed, md_key, 0, 60, "",
+        ))
+        .unwrap();
+        assert_eq!(md_syn["ok"], true, "markdown syn failed: {md_syn}");
+        assert_eq!(md_syn["source"], "apg_cst");
+        let tokens = md_syn["tokens"].as_array().unwrap();
+        for (snippet, expected_cat) in [
+            ("def hi()", "keyword"),
+            ("int add", "type"),
+            ("pub fn", "keyword"),
+            ("public class", "keyword"),
+            ("\"hi\"", "string"),
+            ("export function", "keyword"),
+            ("FROM alpine", "keyword"),
+            ("42", "number"),
+        ] {
+            let start = md_src.find(snippet).unwrap();
+            let end = start + snippet.len();
+            assert!(
+                tokens.iter().any(|t| {
+                    let ts = t["start"].as_u64().unwrap() as usize;
+                    let te = t["end"].as_u64().unwrap() as usize;
+                    let cat_name = t["category"].as_str().unwrap_or("");
+                    ts >= start && te <= end && cat_name == expected_cat
+                }),
+                "expected `{expected_cat}` token inside `{snippet}` fence: {md_syn}"
+            );
+        }
+
+        // Edit inside python fence and verify joint highlighting stays valid.
+        let md_edited = md_src.replace("return 1", "return 99");
+        md_ed.set_text(&md_edited, &mut fs);
+        let md_syn2: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat, &md_ed, md_key, 0, 60, "",
+        ))
+        .unwrap();
+        assert_eq!(md_syn2["ok"], true);
+        assert_eq!(md_syn2["source"], "apg_cst");
+        assert!(
+            crate::ui::code_editor::core::ape_parser::verify_buffer_parser_eq_fresh(md_key),
+            "markdown incremental CST diverged after fence edit"
+        );
+
+        // 3. Uninstall all Wave VIII test plugins and verify zero leaked caches/indices.
+        for pid in &plugin_ids {
+            if cat.active_version(pid).is_some() {
+                cat = store.apply(cat.revision(), Command::Uninstall(pid)).unwrap();
+            }
+        }
+        crate::ui::code_editor::core::ape_parser::evict_retired_artifacts(&cat);
+        assert_eq!(
+            crate::ui::code_editor::core::ape_parser::live_artifact_count(),
+            0,
+            "all APG artifacts must be evicted after uninstalling Wave VIII packs"
+        );
+        assert_eq!(
+            crate::ui::code_editor::core::ape_parser::live_workspace_index_count(),
+            0,
+            "all WorkspaceSymbolIndex entries must be evicted after uninstalling Wave VIII packs"
         );
     }
 }
