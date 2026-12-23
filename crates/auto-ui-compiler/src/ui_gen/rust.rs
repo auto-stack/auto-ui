@@ -4135,6 +4135,168 @@ fn collect_local_elems(
         }
     }
 
+    /// PLAN-288: Collect local identifiers on which `.push(...)` is invoked so
+    /// untyped `var xs = []` locals that are pushed as `Vec<Value>` (and later
+    /// reassigned from a `Value` index like `xs = pk_res[1]`) stay out of the
+    /// `value_locals` union (keeping `let mut xs = vec![];` instead of
+    /// `serde_json::Value::Null`). Non-pushed `var m = []` locals keep PLAN-052
+    /// Value-union behavior.
+    /// PLAN-288: Return true when `stmts` mutate `var` (field/index/direct
+    /// assignment or mutating collection method), so `Stmt::For` only emits
+    /// `.iter_mut()` when required (read-only loops over immutable `let`
+    /// collections use `.iter()` and avoid `E0596`).
+    fn stmts_mutate_var(stmts: &[auto_ui_dialect::ir::Stmt], var: &str) -> bool {
+        use auto_ui_dialect::ir::{Arg, Expr, Op, Stmt};
+        fn root_ident(expr: &Expr) -> Option<&str> {
+            match expr {
+                Expr::Ident(n) => Some(n.as_str().trim_start_matches('.')),
+                Expr::Dot(obj, _) | Expr::Index(obj, _) => root_ident(obj),
+                _ => None,
+            }
+        }
+        fn expr_mutates(expr: &Expr, var: &str) -> bool {
+            match expr {
+                Expr::Bina(lhs, op, rhs) => {
+                    if matches!(
+                        op,
+                        Op::Asn | Op::AddEq | Op::SubEq | Op::MulEq | Op::DivEq
+                    ) && root_ident(lhs) == Some(var)
+                    {
+                        return true;
+                    }
+                    expr_mutates(lhs, var) || expr_mutates(rhs, var)
+                }
+                Expr::Call(call) => {
+                    if let Expr::Dot(obj, m) = call.name.as_ref() {
+                        if matches!(
+                            m.as_str(),
+                            "push" | "pop" | "clear" | "remove" | "insert" | "sort"
+                        ) && root_ident(obj) == Some(var)
+                        {
+                            return true;
+                        }
+                        if expr_mutates(obj, var) {
+                            return true;
+                        }
+                    }
+                    call.args.args.iter().any(|a| match a {
+                        Arg::Pos(e) | Arg::Pair(_, e) => expr_mutates(e, var),
+                        Arg::Name(_) => false,
+                    })
+                }
+                Expr::Block(b) => RustGenerator::stmts_mutate_var(&b.stmts, var),
+                _ => false,
+            }
+        }
+        for stmt in stmts {
+            match stmt {
+                Stmt::Expr(e) => {
+                    if expr_mutates(e, var) {
+                        return true;
+                    }
+                }
+                Stmt::Return(e) => {
+                    if expr_mutates(e.as_ref(), var) {
+                        return true;
+                    }
+                }
+                Stmt::Store(s) => {
+                    if expr_mutates(&s.expr, var) {
+                        return true;
+                    }
+                }
+                Stmt::If(i) => {
+                    for b in &i.branches {
+                        if expr_mutates(&b.cond, var)
+                            || Self::stmts_mutate_var(&b.body.stmts, var)
+                        {
+                            return true;
+                        }
+                    }
+                    if let Some(e) = &i.else_ {
+                        if Self::stmts_mutate_var(&e.stmts, var) {
+                            return true;
+                        }
+                    }
+                }
+                Stmt::For(f) => {
+                    if expr_mutates(&f.range, var) || Self::stmts_mutate_var(&f.body.stmts, var) {
+                        return true;
+                    }
+                }
+                Stmt::Block(b) => {
+                    if Self::stmts_mutate_var(&b.stmts, var) {
+                        return true;
+                    }
+                }
+                Stmt::Try(t) => {
+                    if Self::stmts_mutate_var(&t.body.stmts, var)
+                        || Self::stmts_mutate_var(&t.catch_body.stmts, var)
+                        || t.finally_body
+                            .as_ref()
+                            .map_or(false, |fb| Self::stmts_mutate_var(&fb.stmts, var))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn collect_pushed_locals(
+        stmts: &[auto_ui_dialect::ir::Stmt],
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        use auto_ui_dialect::ir::{Expr, Stmt};
+        fn visit_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
+            if let Expr::Call(call) = e {
+                if let Expr::Dot(obj, m) = call.name.as_ref() {
+                    if m.as_str() == "push" {
+                        if let Expr::Ident(n) = obj.as_ref() {
+                            let s = n.as_str();
+                            if !s.starts_with('.') {
+                                out.insert(s.to_string());
+                            }
+                        }
+                    }
+                    visit_expr(obj, out);
+                }
+                for arg in &call.args.args {
+                    match arg {
+                        auto_ui_dialect::ir::Arg::Pos(ae)
+                        | auto_ui_dialect::ir::Arg::Pair(_, ae) => visit_expr(ae, out),
+                        auto_ui_dialect::ir::Arg::Name(_) => {}
+                    }
+                }
+            }
+        }
+        for stmt in stmts {
+            match stmt {
+                Stmt::Expr(e) => visit_expr(e, out),
+                Stmt::If(i) => {
+                    for b in &i.branches {
+                        Self::collect_pushed_locals(&b.body.stmts, out);
+                    }
+                    if let Some(e) = &i.else_ {
+                        Self::collect_pushed_locals(&e.stmts, out);
+                    }
+                }
+                Stmt::For(f) => Self::collect_pushed_locals(&f.body.stmts, out),
+                Stmt::Block(b) => Self::collect_pushed_locals(&b.stmts, out),
+                Stmt::Try(t) => {
+                    Self::collect_pushed_locals(&t.body.stmts, out);
+                    Self::collect_pushed_locals(&t.catch_body.stmts, out);
+                    if let Some(fb) = &t.finally_body {
+                        Self::collect_pushed_locals(&fb.stmts, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn collect_assign_kinds(
         &self,
         stmts: &[auto_ui_dialect::ir::Stmt],
@@ -4384,6 +4546,8 @@ fn collect_local_elems(
         // "other"，下一个 fn 才因状态残留侥幸命中——collect_ids 先于
         // flatten_tree 发射的 E0609 时序株）。
         Self::collect_dynamic_list_decls(stmts, &mut self.array_locals);
+        let mut pushed_locals = std::collections::HashSet::new();
+        Self::collect_pushed_locals(stmts, &mut pushed_locals);
         self.collect_assign_kinds(stmts, &mut assign_kinds, &declared);
         // PLAN-710 D-6 时序注：单遍收格先行——declared_locals 先落格，
         // 联合格插入的显式声明名排除才有判据（`var e str = "lf"` +
@@ -4391,7 +4555,10 @@ fn collect_local_elems(
         // 错包裹 e 株由此切断；赋值点按声明型强转归 declared_locals 面）。
         self.scan_stmts_no_union(stmts);
         for (name, kinds) in &assign_kinds {
-            if kinds.contains(&"value") && !self.declared_locals.contains_key(name) {
+            if kinds.contains(&"value")
+                && !self.declared_locals.contains_key(name)
+                && !(self.array_locals.contains(name) && pushed_locals.contains(name))
+            {
                 self.value_locals.insert(name.clone());
             }
         }
@@ -14726,7 +14893,8 @@ fn collect_local_elems(
                                 iter_name, chain, body_str
                             )
                         } else {
-                            let needs_mut = mut_for_val || self.value_loop_vars.contains(iter_name);
+                            let needs_mut = (mut_for_val || self.value_loop_vars.contains(iter_name))
+                                && Self::stmts_mutate_var(&for_stmt.body.stmts, iter_name);
                             let iter_method = if needs_mut { "iter_mut" } else { "iter" };
                             let mut_prefix = if needs_mut { "mut " } else { "" };
                             format!(
@@ -14786,12 +14954,23 @@ fn collect_local_elems(
                             if !elems.is_empty() {
                                 let items: Vec<String> = elems
                                     .iter()
-                                    .map(|el| {
-                                        let raw = self.ast_expr_to_rust_no_to_string(el);
-                                        if raw.trim_start().starts_with("serde_json::json!(") {
-                                            raw
-                                        } else {
-                                            format!("serde_json::json!({raw})")
+                                    .map(|el| match el {
+                                        auto_ui_dialect::ir::Expr::Array(inner)
+                                            if inner.is_empty() =>
+                                        {
+                                            "serde_json::Value::Array(Vec::new())".to_string()
+                                        }
+                                        auto_ui_dialect::ir::Expr::Array(_) => format!(
+                                            "serde_json::json!({})",
+                                            self.ast_expr_to_json_value(el)
+                                        ),
+                                        _ => {
+                                            let raw = self.ast_expr_to_rust_no_to_string(el);
+                                            if raw.trim_start().starts_with("serde_json::json!(") {
+                                                raw
+                                            } else {
+                                                format!("serde_json::json!({raw})")
+                                            }
                                         }
                                     })
                                     .collect();
@@ -17819,7 +17998,10 @@ fn collect_local_elems(
                             let has_str_accessor =
                                 value.contains(".as_str().unwrap_or_default().to_string()");
                             if ty.starts_with("Vec<")
-                                && value.contains("json::parse(")
+                                && (value.contains("json::parse(")
+                                    || (ty == "Vec<serde_json::Value>"
+                                        && matches!(right.as_ref(), Expr::Index(..))
+                                        && self.expr_is_value_typed(right)))
                                 && !value.contains(".as_array()")
                             {
                                 value = format!("({value}).as_array().cloned().unwrap_or_default()");
@@ -17872,15 +18054,37 @@ fn collect_local_elems(
                                 if let Expr::Array(elems) = right.as_ref() {
                                     let items: Vec<String> = elems
                                         .iter()
-                                        .map(|e| {
-                                            format!(
+                                        .map(|e| match e {
+                                            Expr::Array(inner) if inner.is_empty() => {
+                                                "serde_json::Value::Array(Vec::new())".to_string()
+                                            }
+                                            Expr::Array(_) => format!(
+                                                "serde_json::json!({})",
+                                                self.ast_expr_to_json_value(e)
+                                            ),
+                                            _ => format!(
                                                 "serde_json::json!({})",
                                                 self.ast_expr_to_rust_no_to_string(e)
-                                            )
+                                            ),
                                         })
                                         .collect();
                                     value = format!("vec![{}]", items.join(", "));
                                 }
+                            }
+                        } else if let Expr::Ident(n) = left.as_ref() {
+                            let ln = n.as_str();
+                            if !ln.starts_with('.')
+                                && !self.state_types.contains_key(ln)
+                                && self.array_locals.contains(ln)
+                                && !self.active_str_list_locals.borrow().contains(ln)
+                                && self.declared_locals.get(ln).map(String::as_str)
+                                    != Some("str_list")
+                                && (value.contains("json::parse(")
+                                    || (matches!(right.as_ref(), Expr::Index(..))
+                                        && self.expr_is_value_typed(right)))
+                                && !value.contains(".as_array()")
+                            {
+                                value = format!("({value}).as_array().cloned().unwrap_or_default()");
                             }
                         }
                     }
@@ -18733,24 +18937,7 @@ fn collect_local_elems(
                     }
                 }
             }
-            Expr::Object(pairs) => {
-                let fields: Vec<String> = pairs
-                    .iter()
-                    .map(|p| {
-                        let key_str = match &p.key {
-                            auto_ui_dialect::ir::Key::NamedKey(name) => {
-                                format!("\"{}\"", name.as_str())
-                            }
-                            auto_ui_dialect::ir::Key::IntKey(i) => i.to_string(),
-                            auto_ui_dialect::ir::Key::BoolKey(b) => b.to_string(),
-                            auto_ui_dialect::ir::Key::StrKey(s) => format!("\"{}\"", s),
-                        };
-                        let value = self.ast_expr_to_json_value(&p.value);
-                        format!("{}: {}", key_str, value)
-                    })
-                    .collect();
-                format!("serde_json::json!({{{}}})", fields.join(", "))
-            }
+            Expr::Object(pairs) => self.emit_json_object_expr(pairs, true),
             Expr::Array(elems) => {
                 let elems_str: Vec<String> = elems
                     .iter()
@@ -18981,6 +19168,63 @@ fn collect_local_elems(
     }
 
     /// Generate a json!()-compatible value expression (strings without .to_string())
+    /// Emit a JSON object literal. Objects with `>16` entries use a
+    /// `serde_json::Map` block so macro recursion depth stays O(1) and never
+    /// hits rustc's default `#![recursion_limit = "128"]`.
+    fn emit_json_object_expr(
+        &self,
+        pairs: &[auto_ui_dialect::ir::Pair],
+        include_all_key_kinds: bool,
+    ) -> String {
+        if pairs.len() > 16 {
+            let mut stmts = Vec::with_capacity(pairs.len() + 2);
+            stmts.push(format!(
+                "let mut __m = serde_json::Map::with_capacity({});",
+                pairs.len()
+            ));
+            for p in pairs {
+                let key_expr = match &p.key {
+                    auto_ui_dialect::ir::Key::NamedKey(name) => {
+                        format!("{:?}.to_string()", name.as_str())
+                    }
+                    auto_ui_dialect::ir::Key::IntKey(i) => format!("\"{}\".to_string()", i),
+                    auto_ui_dialect::ir::Key::BoolKey(b) if include_all_key_kinds => {
+                        format!("\"{}\".to_string()", b)
+                    }
+                    auto_ui_dialect::ir::Key::StrKey(s) if include_all_key_kinds => {
+                        format!("{:?}.to_string()", s)
+                    }
+                    _ => "String::new()".to_string(),
+                };
+                let value = self.ast_expr_to_json_value(&p.value);
+                stmts.push(format!("__m.insert({}, serde_json::json!({}));", key_expr, value));
+            }
+            stmts.push("serde_json::Value::Object(__m)".to_string());
+            return format!("{{ {} }}", stmts.join(" "));
+        }
+        let fields: Vec<String> = pairs
+            .iter()
+            .map(|p| {
+                let key_str = match &p.key {
+                    auto_ui_dialect::ir::Key::NamedKey(name) => {
+                        format!("\"{}\"", name.as_str())
+                    }
+                    auto_ui_dialect::ir::Key::IntKey(i) => i.to_string(),
+                    auto_ui_dialect::ir::Key::BoolKey(b) if include_all_key_kinds => {
+                        b.to_string()
+                    }
+                    auto_ui_dialect::ir::Key::StrKey(s) if include_all_key_kinds => {
+                        format!("\"{}\"", s)
+                    }
+                    _ => String::new(),
+                };
+                let value = self.ast_expr_to_json_value(&p.value);
+                format!("{}: {}", key_str, value)
+            })
+            .collect();
+        format!("serde_json::json!({{{}}})", fields.join(", "))
+    }
+
     fn ast_expr_to_json_value(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
         use auto_ui_dialect::ir::Expr;
         match expr {
@@ -19022,23 +19266,7 @@ fn collect_local_elems(
                     }
                 }
             }
-            Expr::Object(pairs) => {
-                let fields: Vec<String> = pairs
-                    .iter()
-                    .map(|p| {
-                        let key_str = match &p.key {
-                            auto_ui_dialect::ir::Key::NamedKey(name) => {
-                                format!("\"{}\"", name.as_str())
-                            }
-                            auto_ui_dialect::ir::Key::IntKey(i) => i.to_string(),
-                            _ => String::new(),
-                        };
-                        let value = self.ast_expr_to_json_value(&p.value);
-                        format!("{}: {}", key_str, value)
-                    })
-                    .collect();
-                format!("serde_json::json!({{{}}})", fields.join(", "))
-            }
+            Expr::Object(pairs) => self.emit_json_object_expr(pairs, false),
             // PLAN-681 T-05（N2 配套）：json! 体内的数组值 → `[...]` 体形
             // 而非 `vec![...]`——空数组 `vec![]` 的元素型不可推（to_value
             // 序列化 E0282,tree_nodes 初始式 `children: []` 株）；json!
@@ -25245,6 +25473,159 @@ widget ArmIsolation {
             arm2.contains("__at_str(&(__at_idx(&(self.items), (0) as i64)))")
                 || arm2.contains("as_str()"),
             "active_str_list_locals must not leak into Arm2 Value-vec state indexing:\n{arm2}"
+        );
+    }
+
+    #[test]
+    fn plan288_large_object_literal_uses_serde_json_map() {
+        let pairs_20 = (0..20)
+            .map(|i| format!("k{i}: .out"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let src = format!(
+            r#"
+widget LargeJsonObj {{
+    model {{
+        var out str = ""
+        var small_s str = ""
+        var large_s str = ""
+    }}
+    on {{
+        .Run -> {{
+            .small_s = json.stringify({{ a: .out, b: "x" }})
+            .large_s = json.stringify({{ {pairs_20} }})
+        }}
+    }}
+    msg {{ Run }}
+    view {{ text .out }}
+}}
+"#
+        );
+        let code = gen_first_widget(&src);
+        assert!(
+            code.contains("serde_json::json!({\"a\": self.out, \"b\": \"x\"})"),
+            "small objects (<=16 keys) must stay on serde_json::json!: \n{code}"
+        );
+        assert!(
+            code.contains("serde_json::Map::with_capacity(20)")
+                && code.contains("serde_json::Value::Object(__m)"),
+            "large objects (>16 keys) must lower via serde_json::Map to avoid recursion limit:\n{code}"
+        );
+        assert!(
+            !code.contains("serde_json::json!({\"k0\""),
+            "large object must not emit serde_json::json!({{...}}):\n{code}"
+        );
+    }
+
+    #[test]
+    fn plan288_array_local_asn_unwraps_value_index_and_empty_array_return() {
+        let code = gen_first_widget(
+            r#"
+widget ArrayAsn {
+    model {
+        var pk_res = []
+        var sorted_state = []
+    }
+    on {
+        .Run -> {
+            var sorted_idxs = []
+            sorted_idxs.push(1)
+            sorted_idxs = .pk_res[1]
+            .sorted_state = .pk_res[1]
+            let cs = build_crumbs("a")
+            .sorted_state = cs
+            sorted_idxs = helper_vec(1)
+        }
+    }
+    msg { Run }
+    view { text "ok" }
+}
+"#,
+        );
+        assert!(
+            code.contains("let mut sorted_idxs = vec![];"),
+            "pushed array_locals must initialize as vec![], not Value::Null:\n{code}"
+        );
+        assert!(
+            code.contains("sorted_idxs = (__at_idx(&(self.pk_res), (1) as i64)).as_array().cloned().unwrap_or_default()"),
+            "array_locals assigned a Value index must unwrap .as_array():\n{code}"
+        );
+        assert!(
+            code.contains("self.sorted_state = (__at_idx(&(self.pk_res), (1) as i64)).as_array().cloned().unwrap_or_default()"),
+            "Vec<Value> state field assigned a Value index must unwrap .as_array():\n{code}"
+        );
+        assert!(
+            !code.contains("(cs).as_array()"),
+            "array_locals Ident cs assigned to Vec<Value> state field must not wrap .as_array():\n{code}"
+        );
+        assert!(
+            code.contains("sorted_idxs = helper_vec(1);"),
+            "non-Value call assigned to array_locals must not wrap .as_array():\n{code}"
+        );
+
+        let ast = crate::parse_ui(
+            r#"pub fn packed_dir_size_sort() List {
+    return [0, []]
+}
+"#,
+        )
+        .unwrap();
+        let fn_body = ast
+            .core_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::ir::Stmt::Fn(f) => Some(f.body.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let mut gen = RustGenerator::new();
+        gen.set_returns_value_vec(true);
+        let emitted = gen.generate_handler_body(&LogicPayload::AstStmts(fn_body.stmts));
+        assert!(
+            emitted.contains("return vec![serde_json::json!(0), serde_json::Value::Array(Vec::new())]"),
+            "empty nested [] in Vec<Value> return must type explicitly:\n{emitted}"
+        );
+        assert!(
+            !emitted.contains("serde_json::json!(vec![])"),
+            "must not emit ambiguous serde_json::json!(vec![]):\n{emitted}"
+        );
+    }
+
+    #[test]
+    fn plan288_for_loop_iter_mut_only_when_body_mutates() {
+        let code = gen_first_widget(
+            r#"
+widget IterMutCheck {
+    model {
+        var pk_res = []
+        var out str = ""
+    }
+    on {
+        .Run -> {
+            let dl List = p15_split("a,b", ",")
+            for subd in dl {
+                .out = "" + subd
+            }
+            for todo in .pk_res {
+                todo.done = true
+            }
+        }
+    }
+    msg { Run }
+    view { text .out }
+}
+"#,
+        );
+        assert!(
+            code.contains("for subd in dl.iter()"),
+            "read-only Value loop over immutable let must use .iter():\n{code}"
+        );
+        assert!(
+            !code.contains("dl.iter_mut()"),
+            "read-only Value loop must not emit .iter_mut():\n{code}"
+        );
+        assert!(
+            code.contains("for mut todo in self.pk_res.iter_mut()"),
+            "mutating Value loop must keep .iter_mut():\n{code}"
         );
     }
 }

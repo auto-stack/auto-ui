@@ -120,4 +120,11 @@ character-offset compatibility adapter is retired with the updated SDK.
 - **容器 `onfocus`、输入提交与 `Tick` 守卫**：`col`/`div` 的 `onfocus`/`onFocus`/`on_focus` 接入 `View::FocusTarget.on_focus`（可独立存在或与 `onkeydown` 共用同一 `FocusTarget`）；`input` 的 `onenter`/`onsubmit` 走 `handler_to_rust_direct_msg` 以保留带参消息载荷；`.to_codepoint()` 在 `int`/unknown 接收者类型上做恒等降层（覆盖 `char_at(...).to_codepoint()`）；`Tick` 仅在 `running` 声明为 `bool` 时生成 `if self.running {`。
 - **引用循环、作用域隔离与值语义**：`Stmt::For` 按作用域追踪 `active_ref_loop_vars` 与 `active_loop_var_collections`（`RefCell`），`normalize_eq_neq_compare` 为 `&String` 引用循环变量与嵌套 API 结构字段补 `.as_str()`；`tg != t` 改写仅在 `tg` 属 `value_loop_vars` 时生效；`active_str_list_locals`、`active_value_locals`、`active_ref_loop_vars` 与 `active_loop_var_collections` 在 `widget.handlers` 臂、`widget.lifecycle` 臂及 `generate_handler_body` 入口/出口均清空隔离，并在局部重绑定时移除陈旧登记；`StoreKind::Let` 裸 `str` 标识符与 `Expr::If` `then_body`/`else_body` 对非 `Copy` 的 `self.<field>` 对称补 `.clone()`。
 
+### 原生 A2R 大对象映射、数组局部解包与空数组返回（UI-288，SD-01）
+
+- **大对象字面量（`>16` 键）**：`emit_json_object_expr` 对键数 `≤16` 的 `Expr::Object` 保持 `serde_json::json!({...})`；键数 `>16` 时改发 `{ let mut __m = serde_json::Map::with_capacity(n); __m.insert(<key>, serde_json::json!(<val>)); ... serde_json::Value::Object(__m) }`（宏展开深度为 O(1)），避免触发 `rustc` 默认 `#![recursion_limit = "128"]`。
+- **`Op::Asn` 动态数组解包与 `array_locals` 联合保护**：`collect_pushed_locals` 收集调用过 `.push(...)` 的局部数组变量，使其即使后续被赋值为 `Value` 索引（如 `sorted_idxs = pk_res[1]`）也不并入 `value_locals`（保持 `let mut xs = vec![];` 初始式，同时保留 PLAN-052 未调用 `.push` 的 `var m = []` Value 联合）；目标为 `Vec<serde_json::Value>` 状态字段或未标记 `str_list` 的局部 `array_locals` 时，仅在 RHS 含 `json::parse(` 或为 `Value` 索引表达式（`Expr::Index` 且 `expr_is_value_typed`）且尚未含 `.as_array()` 时补 `.as_array().cloned().unwrap_or_default()`，避免误包返回 `Vec` 的函数结果局部（如 `cs = build_crumbs(...)`）。
+- **`Vec<serde_json::Value>` 字面量空子数组定型**：在 `Stmt::Return`（`current_fn_returns_value_vec` 为真）与 `Op::Asn`（`ty == "Vec<serde_json::Value>"`）中，空子数组 `[]` 显式发射为 `serde_json::Value::Array(Vec::new())`，非空子数组走 `serde_json::json!(<ast_expr_to_json_value>)`，消除 `serde_json::json!(vec![])` 的 `E0282`。
+- **`Stmt::For` 按需 `.iter_mut()`**：对 `Value` 集合循环，仅当 `stmts_mutate_var` 在循环体内检测到对循环变量的赋值（直接/字段/索引）或集合变异方法（`push`/`pop`/`clear`/`remove`/`insert`/`sort`）时发射 `.iter_mut()`；只读循环发射 `.iter()`，避免对不可变 `let` 集合（如 `let dl List = p15_split(...)`）触发 `E0596`。
+
 
