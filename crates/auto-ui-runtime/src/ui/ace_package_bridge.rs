@@ -1293,7 +1293,7 @@ impl PackageStateEngine {
             }
             Ok::<_, String>(reply)
         };
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "linux")) {
             *trial = prepare(file_open::UNAVAILABLE)?;
             return Ok(());
         }

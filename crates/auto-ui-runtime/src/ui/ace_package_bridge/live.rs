@@ -842,7 +842,7 @@ impl LivePackage {
                     }
                     Ok(frame)
                 });
-                if !cfg!(windows) {
+                if !cfg!(any(windows, target_os = "linux")) {
                     return Ok(prepare(file_open::UNAVAILABLE)?.commit());
                 }
                 let opened = prepare(file_open::OPENED)?;

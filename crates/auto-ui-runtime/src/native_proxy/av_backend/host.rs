@@ -184,6 +184,7 @@ const OPERATIONS: &[Operation] = &[
     ("fs.remove_dir", "remove_dir", "path str", "bool"),
     ("fs.remove_dir_all", "remove_dir_all", "path str", "bool"),
     ("fs.delete", "delete", "path str", "int"),
+    ("fs.open_default", "fs_open_default", "path str", "int"),
     ("sys.cpu_usage", "sys_cpu_usage", "", "float"),
     ("sys.cpu_count", "sys_cpu_count", "", "int"),
     ("sys.cpu_brand", "sys_cpu_brand", "", "str"),
@@ -893,6 +894,7 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "remove_dir" => json!(fs::remove_dir(text("path")?)),
         "remove_dir_all" => json!(std::fs::remove_dir_all(text("path")?).is_ok()),
         "delete" => json!(fs::delete(text("path")?)),
+        "fs_open_default" => json!(open_default_file(text("path")?)),
         "sys_cpu_usage" => json!(sys::cpu_usage()),
         "sys_cpu_count" => json!(sys::cpu_count()),
         "sys_cpu_brand" => json!(sys::cpu_brand()),
@@ -966,6 +968,89 @@ fn http_reply(response: http::Response) -> Value {
     })
 }
 
+/// Restricted desktop file opener for checked AV backends (PLAN-1445).
+/// Never exposes generic command execution or shell interpolation.
+/// Returns: 0=requested, 1=invalid/missing/non-regular/symlink target,
+///          2=opener unavailable/failed to spawn, 3=no desktop display.
+pub(crate) fn open_default_file(path: &str) -> i32 {
+    if path.is_empty() || path.contains('\0') {
+        return 1;
+    }
+    let raw = Path::new(path);
+    let Ok(meta) = std::fs::symlink_metadata(raw) else {
+        return 1;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return 1;
+    }
+    let Ok(canonical) = std::fs::canonicalize(raw) else {
+        return 1;
+    };
+    let Ok(cmeta) = std::fs::symlink_metadata(&canonical) else {
+        return 1;
+    };
+    if cmeta.file_type().is_symlink() || !cmeta.is_file() {
+        return 1;
+    }
+    open_default_canonical(&canonical)
+}
+
+#[cfg(target_os = "linux")]
+fn open_default_canonical(canonical: &Path) -> i32 {
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if !has_display {
+        return 3;
+    }
+    match std::process::Command::new("xdg-open").arg(canonical).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            0
+        }
+        Err(_) => 2,
+    }
+}
+
+#[cfg(windows)]
+fn open_default_canonical(canonical: &Path) -> i32 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let mut path_str = canonical.to_string_lossy().into_owned();
+    if let Some(unc) = path_str.strip_prefix(r"\\?\UNC\") {
+        path_str = format!(r"\\{unc}");
+    } else if let Some(dos) = path_str.strip_prefix(r"\\?\") {
+        if dos.as_bytes().get(1) == Some(&b':') {
+            path_str = dos.to_owned();
+        }
+    }
+    let mut wide: Vec<u16> = std::ffi::OsStr::new(&path_str).encode_wide().collect();
+    if wide.contains(&0) {
+        return 1;
+    }
+    wide.push(0);
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize > 32 { 0 } else { 2 }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn open_default_canonical(_canonical: &Path) -> i32 {
+    2
+}
+
 fn canonical_file_path(path: &str) -> String {
     let Ok(path) = Path::new(path).canonicalize() else {
         return String::new();
@@ -998,5 +1083,89 @@ fn walk(root: &Path, paths: &mut Vec<String>) {
                 directories.push(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod open_default_tests {
+    use super::open_default_file;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn open_default_rejects_invalid_missing_dir_and_symlink() {
+        let base = std::env::temp_dir().join(format!(
+            "plan1445-open-default-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("中文 空格 '引号'.txt");
+        std::fs::write(&file, b"hello").unwrap();
+
+        assert_eq!(open_default_file(""), 1);
+        assert_eq!(open_default_file("bad\0path"), 1);
+        assert_eq!(open_default_file(&base.join("missing.txt").to_string_lossy()), 1);
+        assert_eq!(open_default_file(&base.to_string_lossy()), 1);
+
+        #[cfg(target_os = "linux")]
+        {
+            let link = base.join("sym.txt");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(open_default_file(&link.to_string_lossy()), 1);
+
+            // Helper runs only when tests mutate process env serially inside this single test.
+            let orig_display = std::env::var_os("DISPLAY");
+            let orig_wayland = std::env::var_os("WAYLAND_DISPLAY");
+            let orig_path = std::env::var_os("PATH");
+
+            // Unset displays -> code 3.
+            std::env::remove_var("DISPLAY");
+            std::env::remove_var("WAYLAND_DISPLAY");
+            assert_eq!(open_default_file(&file.to_string_lossy()), 3);
+
+            // Missing xdg-open in isolated PATH -> code 2.
+            std::env::set_var("DISPLAY", ":999");
+            let empty_bin = base.join("empty-bin");
+            std::fs::create_dir_all(&empty_bin).unwrap();
+            std::env::set_var("PATH", &empty_bin);
+            assert_eq!(open_default_file(&file.to_string_lossy()), 2);
+
+            // Fake xdg-open receives exact path as single verbatim argument -> code 0.
+            let fake_bin = base.join("fake-bin");
+            let log = base.join("received.bin");
+            std::fs::create_dir_all(&fake_bin).unwrap();
+            let opener = fake_bin.join("xdg-open");
+            std::fs::write(
+                &opener,
+                format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", log.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::env::set_var("PATH", &fake_bin);
+            assert_eq!(open_default_file(&file.to_string_lossy()), 0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !log.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(
+                std::fs::read_to_string(&log).unwrap(),
+                std::fs::canonicalize(&file).unwrap().to_string_lossy()
+            );
+
+            match orig_display {
+                Some(v) => std::env::set_var("DISPLAY", v),
+                None => std::env::remove_var("DISPLAY"),
+            }
+            match orig_wayland {
+                Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
+                None => std::env::remove_var("WAYLAND_DISPLAY"),
+            }
+            match orig_path {
+                Some(v) => std::env::set_var("PATH", v),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

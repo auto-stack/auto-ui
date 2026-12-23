@@ -753,10 +753,15 @@ where
             }
         };
 
-        let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
-            crate::ui::iced::renderer::INTER_FONT,
-            iced::Pixels(16.0),
-        ));
+        // Reuse persistent tiny_skia renderer (same as drive_and_draw) to avoid
+        // cold font/layout engine initialization on every input event.
+        if self.renderer.is_none() {
+            self.renderer = Some(iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+                crate::ui::iced::renderer::INTER_FONT,
+                iced::Pixels(16.0),
+            )));
+        }
+        let mut renderer = self.renderer.take().expect("常驻记录器初始化失败");
 
         let cache = std::mem::take(&mut self.cache);
         let mut ui = UserInterface::build(
@@ -800,6 +805,7 @@ where
             // IME），照收会误发 Disable 下行。drive_and_draw 独占截获。
         }
         self.cache = ui.into_cache();
+        self.renderer = Some(renderer);
         // 事件消息回灌（drive_and_draw 同律——组件状态变更即刻生效，
         // 下一帧 view() 反映；INPUT_TEXT 通道同线程纪律：闭包写入 →
         // on() 读面在同一 update 调用内闭合）。返回值保留原消息集

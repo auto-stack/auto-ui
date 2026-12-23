@@ -129,7 +129,33 @@ fn open_associated_document(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), target_os = "linux"))]
+fn open_associated_document(path: &Path) -> io::Result<()> {
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if !has_display {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no desktop display (DISPLAY/WAYLAND_DISPLAY unset)",
+        ));
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular non-symlink file",
+        ));
+    }
+    // Single verbatim path argument; never shell-interpolated.
+    let mut child = std::process::Command::new("xdg-open").arg(path).spawn()?;
+    // Reap detached opener helper asynchronously so we leave no zombie child.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 fn open_associated_document(_: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "file association is unavailable"))
 }

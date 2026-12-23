@@ -392,6 +392,9 @@ pub struct ClientPump<S: FrameSource> {
     /// PLAN-062 T-04：被背压推迟的帧（槽用尽时不丢帧——credit 归还后补发，
     /// 输入/资源依赖与 revision 前进一起保留）。
     frame_pending: bool,
+    /// PLAN-1445: one or more input messages were dispatched in the current
+    /// drain batch and still need a single post-drain frame/bus/control flush.
+    input_dirty: bool,
     // At most one lowered frame and its upload batch. While it waits for
     // bitmap credits we still handle input, ticks, close, and acknowledgments.
     bitmap_batch: std::collections::VecDeque<super::endpoint::BitmapUpload>,
@@ -426,6 +429,7 @@ impl<S: FrameSource> ClientPump<S> {
             v2: false,
             glyphrun_optin: true,
             frame_pending: false,
+            input_dirty: false,
             bitmap_batch: Default::default(),
             waiting_frame: None,
         };
@@ -515,23 +519,39 @@ impl<S: FrameSource> ClientPump<S> {
         if self.endpoint.is_none() {
             return self.try_reconnect();
         }
+        let mut pending_move: Option<ProtocolMsg> = None;
         loop {
             match self.app_end.try_recv() {
                 Some(Ok(msg)) => {
+                    if matches!(msg, ProtocolMsg::Input(InputMsg::PointerMoved { .. })) {
+                        pending_move = Some(msg);
+                        continue;
+                    }
+                    if let Some(mv) = pending_move.take() {
+                        if let Some(done) = self.dispatch(mv) {
+                            return Some(done);
+                        }
+                    }
                     if let Some(done) = self.dispatch(msg) {
                         return Some(done);
                     }
                 }
-                Some(Err(e)) => {
+                Some(Err(_e)) => {
                     return self.on_disconnect();
                 }
                 None => {
                     if self.app_end.is_eof() {
                         return self.on_disconnect();
                     }
+                    if let Some(mv) = pending_move.take() {
+                        if let Some(done) = self.dispatch(mv) {
+                            return Some(done);
+                        }
+                    }
+                    let flushed_frame = self.flush_dirty_frame();
                     // 空拍：周期拍机会（Plan 020 T-04——native tick 源；
                     // 解释态缺省空实现零变化）。
-                    self.poll_session_tick();
+                    self.poll_session_tick(!flushed_frame);
                     return None;
                 }
             }
@@ -583,9 +603,35 @@ impl<S: FrameSource> ClientPump<S> {
         }
     }
 
+    /// PLAN-1445: flush deferred input/backpressure frame once per drained batch.
+    /// Returns true if a frame flush was attempted (avoids redundant immediate
+    /// retry inside `poll_session_tick` when backpressure keeps `frame_pending`).
+    fn flush_dirty_frame(&mut self) -> bool {
+        let active = self
+            .endpoint
+            .as_ref()
+            .map(|a| a.state == AppState::Active)
+            .unwrap_or(false);
+        if !active || (!self.input_dirty && !self.frame_pending) {
+            return false;
+        }
+        self.input_dirty = false;
+        // PLAN-034（D3）：输入驱动的内容变化先排水位图再产帧。
+        self.drain_bitmap_uploads();
+        self.push_frame();
+        // PLAN-033 T-03③（D3）：输入可能写命令（按钮 handler）——
+        // 读走 + 上行。
+        self.drain_desktop_bus();
+        // PLAN-690：产帧内截获的 IME/光标下行同点读走。
+        self.drain_window_controls();
+        // PLAN-062（AC-03）：资源释放同批排水。
+        self.drain_resource_releases();
+        true
+    }
+
     /// 周期拍对账（Plan 020 T-04）：`FrameSource::poll_tick` 每轮一调；
     /// revision 前进 = 状态变化 → 产帧同步宿主（Active 才可）。
-    fn poll_session_tick(&mut self) {
+    fn poll_session_tick(&mut self, allow_pending_retry: bool) {
         let Some(app) = self.endpoint.as_mut() else {
             return;
         };
@@ -598,7 +644,7 @@ impl<S: FrameSource> ClientPump<S> {
         // PLAN-034（D3）：位图上传排水在产帧前（管道 FIFO——宿主先
         // BitmapReady 入缓存，后合成引用帧）。
         self.drain_bitmap_uploads();
-        if advanced || self.frame_pending {
+        if advanced || (allow_pending_retry && self.frame_pending) {
             self.push_frame();
         }
         // PLAN-033 T-03③（D3）：timer 拍的 handler 可能写 `__desktop_cmd`
@@ -753,17 +799,10 @@ impl<S: FrameSource> ClientPump<S> {
                 if app.on_message(msg).is_err() {
                     return self.on_disconnect();
                 }
-                let active = app.state == AppState::Active;
-                // PLAN-034（D3）：输入驱动的内容变化先排水位图再产帧。
-                self.drain_bitmap_uploads();
-                if active {
-                    self.push_frame();
-                }
-                // PLAN-033 T-03③（D3）：输入可能写命令（按钮 handler）——
-                // 读走 + 上行。
-                self.drain_desktop_bus();
-                // PLAN-690：产帧内截获的 IME/光标下行同点读走。
-                self.drain_window_controls();
+                // PLAN-1445: coalesce input events within a drained batch and
+                // render/flush once in `step()` so double-clicks and Enter
+                // are not stalled behind per-event synchronous tiny-skia renders.
+                self.input_dirty = true;
                 None
             }
             ProtocolMsg::Frame(FrameMsg::BufferAlloc {
@@ -808,6 +847,7 @@ impl<S: FrameSource> ClientPump<S> {
                     return self.on_disconnect();
                 }
                 if app.state == AppState::Active {
+                    self.input_dirty = false;
                     self.push_frame();
                 }
                 None
@@ -829,6 +869,7 @@ impl<S: FrameSource> ClientPump<S> {
                 }
                 // 快照已应用：状态跳变 → 产帧同步宿主。
                 if app.state == AppState::Active {
+                    self.input_dirty = false;
                     self.push_frame();
                 }
                 None
@@ -862,6 +903,7 @@ impl<S: FrameSource> ClientPump<S> {
                             .map(|a| a.state == AppState::Active)
                             .unwrap_or(false);
                         if active {
+                            self.input_dirty = false;
                             self.push_frame();
                         }
                         let readback = {
@@ -905,6 +947,8 @@ impl<S: FrameSource> ClientPump<S> {
                 if bitmap_ack && !self.bitmap_batch.is_empty() {
                     self.flush_bitmap_batch();
                 }
+                // PLAN-1445: `FrameAck` credit return leaves `self.frame_pending`
+                // intact; `step()` flushes it once after draining all queued msgs.
                 None
             }
         }
@@ -993,6 +1037,8 @@ impl<S: FrameSource> ClientPump<S> {
         self.bm_shm = None;
         self.waiting_frame = None;
         self.bitmap_batch.clear();
+        self.frame_pending = false;
+        self.input_dirty = false;
         if self.disconnected_at.is_none() {
             self.disconnected_at = Some(std::time::Instant::now());
         }
@@ -1093,5 +1139,358 @@ pub(crate) mod tests {
             }
         }
         out
+    }
+
+    use std::collections::VecDeque;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
+    use crate::ui::desktop_protocol::codec::CodecError;
+    use crate::ui::desktop_protocol::message::{DisplayList, FrameMode, HandshakeMsg, Rgba8};
+
+    #[derive(Clone, Default)]
+    struct TestPipe {
+        rx: Arc<Mutex<VecDeque<ProtocolMsg>>>,
+        tx: Arc<Mutex<VecDeque<ProtocolMsg>>>,
+        eof: Arc<AtomicBool>,
+    }
+
+    impl TestPipe {
+        fn pair() -> (Self, Self) {
+            let a_to_b = Arc::new(Mutex::new(VecDeque::new()));
+            let b_to_a = Arc::new(Mutex::new(VecDeque::new()));
+            let eof = Arc::new(AtomicBool::new(false));
+            (
+                Self {
+                    rx: Arc::clone(&b_to_a),
+                    tx: Arc::clone(&a_to_b),
+                    eof: Arc::clone(&eof),
+                },
+                Self {
+                    rx: a_to_b,
+                    tx: b_to_a,
+                    eof,
+                },
+            )
+        }
+
+        fn push(&self, msg: ProtocolMsg) {
+            self.tx.lock().unwrap().push_back(msg);
+        }
+
+        fn pop(&self) -> Option<ProtocolMsg> {
+            self.rx.lock().unwrap().pop_front()
+        }
+
+        fn drain_all(&self) -> Vec<ProtocolMsg> {
+            self.rx.lock().unwrap().drain(..).collect()
+        }
+
+        fn close(&self) {
+            self.eof.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Transport for TestPipe {
+        fn send(&mut self, msg: &ProtocolMsg) -> Result<(), transport::TransportError> {
+            if self.eof.load(Ordering::SeqCst) {
+                return Err(transport::TransportError::Eof);
+            }
+            self.tx.lock().unwrap().push_back(msg.clone());
+            Ok(())
+        }
+
+        fn try_recv(&mut self) -> Option<Result<ProtocolMsg, CodecError>> {
+            self.rx.lock().unwrap().pop_front().map(Ok)
+        }
+
+        fn pending(&self) -> usize {
+            self.rx.lock().unwrap().len()
+        }
+
+        fn is_eof(&self) -> bool {
+            self.eof.load(Ordering::SeqCst)
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingSource {
+        rev: u64,
+        moves: Vec<(f32, f32)>,
+        inputs: Vec<InputMsg>,
+        renders: u64,
+    }
+
+    impl FrameSource for CountingSource {
+        fn revision(&self) -> u64 {
+            self.rev
+        }
+
+        fn render_frame(&mut self) -> DrawList {
+            self.renders += 1;
+            DrawList {
+                clear: Some(Rgba8::new(0, 0, 0, 255)),
+                ops: Vec::new(),
+            }
+        }
+
+        fn render_frame_v2(&mut self) -> DisplayList {
+            self.renders += 1;
+            DisplayList {
+                clear: Some(Rgba8::new(0, 0, 0, 255)),
+                ops: Vec::new(),
+            }
+        }
+
+        fn on_input(&mut self, input: &InputMsg) {
+            if let InputMsg::PointerMoved { x, y, .. } = input {
+                self.moves.push((*x, *y));
+            }
+            self.inputs.push(input.clone());
+            self.rev += 1;
+        }
+
+        fn on_control(&mut self, _control: &ControlMsg) {}
+    }
+
+    fn activate_pump<S: FrameSource>(
+        source: S,
+        tag: &str,
+    ) -> (ClientPump<S>, TestPipe, SharedFrameBuffer) {
+        let shm_name = format!("plan1445-pump-{}-{tag}", std::process::id());
+        let shm = SharedFrameBuffer::create(&shm_name, 2, 16384).expect("create test shm");
+        let (app_end, host_end) = TestPipe::pair();
+        let mut pump = ClientPump::new(
+            Box::new(app_end),
+            source,
+            ClientConfig {
+                app_name: tag.into(),
+                title: tag.into(),
+                width: 320.0,
+                height: 200.0,
+            },
+            None,
+        );
+        pump.set_v2(true);
+        // Drain Hello emitted by attach().
+        assert!(matches!(host_end.pop(), Some(ProtocolMsg::Handshake(HandshakeMsg::Hello { .. }))));
+        host_end.push(ProtocolMsg::Handshake(HandshakeMsg::Welcome {
+            app_id: 1,
+            wid: 1,
+            surface: 1,
+            rect: WRect {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 200.0,
+            },
+            frame_mode: FrameMode::Commands,
+            extra_surfaces: Vec::new(),
+        }));
+        host_end.push(ProtocolMsg::Frame(FrameMsg::BufferAlloc {
+            surface: 1,
+            slots: 2,
+            width: 320.0,
+            height: 200.0,
+            shm: Some(shm_name),
+            bm: None,
+        }));
+        assert!(pump.step().is_none());
+        let frames = host_end.drain_all();
+        assert_eq!(frames.len(), 1, "expected exactly 1 initial frame");
+        (pump, host_end, shm)
+    }
+
+    #[test]
+    fn batched_pointer_moves_and_double_click_render_once() {
+        let (mut pump, host, _shm) = activate_pump(CountingSource::default(), "batch-dbl");
+        // Acknowledge initial frame so both slots are free.
+        host.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 1,
+            frame_id: 1,
+            slot: 0,
+        }));
+        // Queue a burst of moves followed by a double-click sequence.
+        for x in [10.0, 20.0, 30.0, 40.0, 50.0] {
+            host.push(ProtocolMsg::Input(InputMsg::PointerMoved {
+                wid: 1,
+                x,
+                y: 25.0,
+            }));
+        }
+        for _ in 0..2 {
+            host.push(ProtocolMsg::Input(InputMsg::PointerPressed {
+                wid: 1,
+                button: MouseButton::Left,
+                x: 50.0,
+                y: 25.0,
+                modifiers: 0,
+            }));
+            host.push(ProtocolMsg::Input(InputMsg::PointerReleased {
+                wid: 1,
+                button: MouseButton::Left,
+                x: 50.0,
+                y: 25.0,
+                modifiers: 0,
+            }));
+        }
+        assert!(pump.step().is_none());
+        let src = &pump.endpoint.as_ref().unwrap().session;
+        assert_eq!(src.moves, vec![(50.0, 25.0)], "consecutive PointerMoved must coalesce");
+        assert_eq!(src.inputs.len(), 5, "1 coalesced move + 4 click events");
+        assert_eq!(src.renders, 2, "initial frame + exactly 1 batched frame");
+        let sent = host.drain_all();
+        assert_eq!(sent.len(), 1, "host must receive exactly 1 FrameReady for the batch");
+    }
+
+    #[test]
+    fn headless_double_click_and_enter_trigger_on_first_step() {
+        use crate::ui::desktop_protocol::headless::HeadlessFrameSource;
+        use crate::ui::view::View;
+        use crate::ui::Component;
+
+        #[derive(Debug, Default)]
+        struct DblEnterApp {
+            dbl_count: u32,
+            enter_count: u32,
+        }
+        #[derive(Clone, Debug)]
+        enum Msg {
+            Dbl,
+            Enter,
+        }
+        impl Component for DblEnterApp {
+            type Msg = Msg;
+            fn on(&mut self, msg: Msg) {
+                match msg {
+                    Msg::Dbl => self.dbl_count += 1,
+                    Msg::Enter => self.enter_count += 1,
+                }
+            }
+            fn view(&self) -> View<Msg> {
+                View::MouseArea {
+                    content: Box::new(View::text(format!("{}:{}", self.dbl_count, self.enter_count))),
+                    on_enter: None,
+                    on_exit: None,
+                    on_double_click: Some(Msg::Dbl),
+                    on_click: None,
+                    on_context_menu: None,
+                    on_release: None,
+                    on_move: None,
+                    logical_extent: None,
+                    style: None,
+                }
+            }
+            fn key_message(&self, name: &str) -> Option<Msg> {
+                (name == "Enter").then_some(Msg::Enter)
+            }
+        }
+
+        let source = HeadlessFrameSource::new(DblEnterApp::default(), 320.0, 200.0);
+        let (mut pump, host, _shm) = activate_pump(source, "headless-dbl-enter");
+        // Send move burst + double-click + first Enter in one step.
+        for x in [12.0, 14.0, 16.0] {
+            host.push(ProtocolMsg::Input(InputMsg::PointerMoved {
+                wid: 1,
+                x,
+                y: 12.0,
+            }));
+        }
+        for _ in 0..2 {
+            host.push(ProtocolMsg::Input(InputMsg::PointerPressed {
+                wid: 1,
+                button: MouseButton::Left,
+                x: 16.0,
+                y: 12.0,
+                modifiers: 0,
+            }));
+            host.push(ProtocolMsg::Input(InputMsg::PointerReleased {
+                wid: 1,
+                button: MouseButton::Left,
+                x: 16.0,
+                y: 12.0,
+                modifiers: 0,
+            }));
+        }
+        assert!(pump.step().is_none());
+        let app = pump.endpoint.as_ref().unwrap().session.component();
+        assert_eq!(app.dbl_count, 1, "first double-click must trigger immediately");
+        assert_eq!(host.drain_all().len(), 1, "double-click batch produces 1 frame");
+
+        host.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 1,
+            frame_id: 1,
+            slot: 0,
+        }));
+        host.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 1,
+            frame_id: 2,
+            slot: 1,
+        }));
+        host.push(ProtocolMsg::Input(InputMsg::KeyPressed {
+            wid: 1,
+            key: 13,
+            modifiers: 0,
+        }));
+        assert!(pump.step().is_none());
+        let app = pump.endpoint.as_ref().unwrap().session.component();
+        assert_eq!(app.enter_count, 1, "first Enter must trigger immediately");
+        assert_eq!(host.drain_all().len(), 1, "first Enter produces 1 frame");
+    }
+
+    #[test]
+    fn frame_ack_flushes_pending_frame_without_extra_input() {
+        let (mut pump, host, _shm) = activate_pump(CountingSource::default(), "ack-flush");
+        // Initial frame consumed slot 0 (frame_id 1). Send one input to consume slot 1 (frame_id 2).
+        host.push(ProtocolMsg::Input(InputMsg::KeyPressed {
+            wid: 1,
+            key: 65,
+            modifiers: 0,
+        }));
+        assert!(pump.step().is_none());
+        assert_eq!(host.drain_all().len(), 1);
+        assert_eq!(pump.frames_in_flight(), 2);
+
+        // Next input hits backpressure -> frame_pending = true.
+        host.push(ProtocolMsg::Input(InputMsg::KeyPressed {
+            wid: 1,
+            key: 66,
+            modifiers: 0,
+        }));
+        assert!(pump.step().is_none());
+        assert!(host.drain_all().is_empty());
+        assert!(pump.is_frame_pending());
+
+        // Returning one slot via FrameAck must flush immediately with NO extra input.
+        host.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 1,
+            frame_id: 1,
+            slot: 0,
+        }));
+        assert!(pump.step().is_none());
+        assert!(!pump.is_frame_pending());
+        assert_eq!(host.drain_all().len(), 1, "FrameAck must flush deferred frame immediately");
+    }
+
+    #[test]
+    fn eof_does_not_replay_pending_input_or_frame() {
+        let (mut pump, host, _shm) = activate_pump(CountingSource::default(), "eof-no-replay");
+        // Queue input + EOF together; EOF closes transport before flush.
+        host.push(ProtocolMsg::Input(InputMsg::KeyPressed {
+            wid: 1,
+            key: 67,
+            modifiers: 0,
+        }));
+        host.close();
+        let done = pump.step();
+        let Some((exit, src)) = done else {
+            panic!("expected HostLost on EOF");
+        };
+        assert_eq!(exit, ClientExit::HostLost);
+        assert!(!pump.is_frame_pending());
+        assert!(!pump.input_dirty);
+        assert_eq!(src.renders, 1, "must not render after EOF");
+        assert!(host.drain_all().is_empty(), "must not send frames after EOF");
     }
 }
