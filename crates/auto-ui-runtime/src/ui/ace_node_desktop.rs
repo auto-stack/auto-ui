@@ -10027,6 +10027,46 @@ fn run_node_desktop_window(
     result.and(close).and(watcher_res)
 }
 
+/// A window shortcut name → the handler bound to it.
+///
+/// The keyboard subscription names Ctrl-letter keys in upper case
+/// (`component_shortcut_key`: "Ctrl+E", PLAN-1118) while the table keeps the
+/// authored, normalized form (`ace_shortcuts`: "Ctrl+e"). Exact match first
+/// (bind names such as "ArrowUp" are case-sensitive), then the normalized form.
+pub(crate) fn lookup_shortcut<'a>(
+    shortcuts: &'a std::collections::BTreeMap<String, String>,
+    key: &str,
+) -> Option<&'a String> {
+    shortcuts
+        .get(key)
+        .or_else(|| shortcuts.get(&super::ace_actions::normalize_shortcut(key)))
+}
+
+#[cfg(test)]
+mod shortcut_lookup_tests {
+    use super::lookup_shortcut;
+    use std::collections::BTreeMap;
+
+    /// PLAN-043: a real Ctrl+E key press arrives as "Ctrl+E"; the action
+    /// table (normalized) holds "Ctrl+e". Both spellings name one handler.
+    #[test]
+    fn plan043_ctrl_letter_shortcut_matches_the_normalized_table_entry() {
+        let table: BTreeMap<String, String> = [
+            ("Ctrl+e".to_string(), "ActSrcMode".to_string()),
+            ("Ctrl+Alt+n".to_string(), "ActDaily".to_string()),
+            ("ArrowUp".to_string(), "Inc".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(lookup_shortcut(&table, "Ctrl+E").map(String::as_str), Some("ActSrcMode"));
+        assert_eq!(lookup_shortcut(&table, "Ctrl+e").map(String::as_str), Some("ActSrcMode"));
+        assert_eq!(lookup_shortcut(&table, "Ctrl+Alt+N").map(String::as_str), Some("ActDaily"));
+        assert_eq!(lookup_shortcut(&table, "ArrowUp").map(String::as_str), Some("Inc"));
+        assert_eq!(lookup_shortcut(&table, "Arrowup"), None, "named keys stay case-sensitive");
+        assert_eq!(lookup_shortcut(&table, "Ctrl+Q"), None);
+    }
+}
+
 #[cfg(test)]
 mod style_blank_tests {
     use super::blank_style_surface;
