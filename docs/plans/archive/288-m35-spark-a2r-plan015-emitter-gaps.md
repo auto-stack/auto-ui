@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-288
-status: reviewed
+status: archived
 feature_name: "M3.5 Spark A2R rust-ui 发射器 PLAN-015 缺口修复"
 author: [Antigravity]
 created_at: 2026-12-23
@@ -10,7 +10,7 @@ supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler]
-current_step: 3
+current_step: 4
 total_steps: 4
 ---
 
@@ -91,11 +91,12 @@ Spark Linux/aarch64，Rust（`RUSTC_WRAPPER=""`），`auto-ui-compiler`、`auto-
 - [x] T-01 · work · 在 `rust.rs` 实现大对象 `Map`、数组局部/状态 `Value` 解包与空数组 `Value::Array(Vec::new())`，并更新 SD-01。AC-01/03。
 - [x] T-02 · work · 添加快速单测并跑通 `auto-ui-compiler`/`auto-ui-tools` 受影响测试与工具重建。V-01/02，AC-02。
 - [x] T-03 · work · 完成 `auto-explorer@02d8886` ARM64 ELF64 离线构建、`notes`/`config`/`launcher`/`term` 零回归与 `checked-a2r` 负控。V-03，AC-01/02。
-- [ ] T-04 · review/merge · 独立复审与合入归档（本轮交接至 `execution_done`）。AC-04。
+- [x] T-04 · review/merge · 独立复审 r2 `PASS` 与快进合入归档。AC-04。
 
 ## 9. 复审记录
 
 2026-12-23 · stage: new · PLAN-288 r1 · outcome: pass · next: work（用户授权执行）。基线 `auto-ui/master@4875b804`、`auto-explorer@02d8886b3f`。
 2026-12-23 · stage: work · PLAN-288 r1 · outcome: pass · next: review · 提交 `plan-288-dev@347d74ad24ea9e8fcfe62188d46f9bb5daa987b1`（工作树 `/home/zpm/autostack/.wt/ui-288/auto-ui`，已更新 SD-01）。T-01..T-03 全部通过：`explorer-synced@02d8886` 0 错误并落盘 ARM64 ELF64（`ccdade80...`），`notes`/`config`/`launcher`/`term@80aabc1` 全 0 错误，`checked-a2r` 负控 `rc=1`。保留 `.wt/ui-288/` 与 `verify-r3` 供独立 `/auto-plan:review`。
-2026-12-23 · stage: review · PLAN-288 r1 · outcome: needs_fix · next: work · 审查提交 `347d74ad`，阻断项 `B-01`（大对象裸块无法嵌套进 `json!` 且丢失 `StrKey`/`BoolKey`）、`B-02`（`Op::Asn` 局部 `array_locals` 缺少 `!value_locals` 破坏 PLAN-052）、`B-03`（`stmts_mutate_var`/`collect_pushed_locals` 漏 `Stmt::Is`/`Expr::If`/`Expr::Block`），详见 [plan-288.md](../reviews/plan-288.md)。
-2026-12-23 · stage: review · PLAN-288 r2 · outcome: pass · next: merge · 复审绑定 `f041006ab4c1d456c0d39eabbb6dbc347fb03c47`（变基等价 `deec23e3da9e5d4fdcadfa9355bf8f1f76da04cb`），`B-01..B-03`、注释整理与 SD-01 全部关闭；落盘 `verify-r4` ARM64 ELF64（`052c4eea...`）与 `checked-a2r` 负控复核通过，AC-01..AC-04 全 PASS，详见 [plan-288.md](../reviews/plan-288.md)。
+2026-12-23 · stage: review · PLAN-288 r1 · outcome: needs_fix · next: work · 审查提交 `347d74ad`，阻断项 `B-01`（大对象裸块无法嵌套进 `json!` 且丢失 `StrKey`/`BoolKey`）、`B-02`（`Op::Asn` 局部 `array_locals` 缺少 `!value_locals` 破坏 PLAN-052）、`B-03`（`stmts_mutate_var`/`collect_pushed_locals` 漏 `Stmt::Is`/`Expr::If`/`Expr::Block`），详见 [plan-288.md](../../reviews/plan-288.md)。
+2026-12-23 · stage: review · PLAN-288 r2 · outcome: pass · next: merge · 复审绑定 `f041006ab4c1d456c0d39eabbb6dbc347fb03c47`（变基等价 `deec23e3da9e5d4fdcadfa9355bf8f1f76da04cb`），`B-01..B-03`、注释整理与 SD-01 全部关闭；落盘 `verify-r4` ARM64 ELF64（`052c4eea...`）与 `checked-a2r` 负控复核通过，AC-01..AC-04 全 PASS，详见 [plan-288.md](../../reviews/plan-288.md)。
+2026-12-23 · stage: merge · PLAN-288 r1 · checkpoints: prepared, landed, canonical_verified, archived · 合入提交 `master@72a6bcac3c6c08925a6016de9bba52cfeb30da2b`（快进合入；`git range-diff` 等价 `347d74ad=198d2d0b`、`f041006a=deec23e3`）；SD-01 SHA-256 `be1c628667b306bd494a25f632c2e5ca4fc1d29bcba07c3043edabd727579f94`（`specs.json` 未触动）；变基后门禁单测：`auto-ui-compiler --lib` 1,221/0（`1.52s`，wall `12.86s`）、`auto-ui-tools --lib` 4/0（`0.03s`，wall `27.03s`）、`plan285_native_api` 5/0（`0.20s`，wall `16.39s`）。报告见 [plan-288.md](../../reports/plan-288.md)。
