@@ -1125,7 +1125,7 @@ impl DesktopHostState {
             match cmd {
                 DesktopBusCmd::Activate(id) => {
                     let (status, detail) = self.launch_or_activate(&id);
-                    self.launcher_receipt(&id, status, &detail);
+                    self.launcher_receipt(&id, status, &detail, None);
                 }
                 DesktopBusCmd::FocusWid(wid) => {
                     self.raise_slot(wid);
@@ -1454,16 +1454,16 @@ impl DesktopHostState {
         ("ok", format!("pid {pid}"))
     }
 
-    /// LAUNCHER-005: report how a launch intent from the launcher ended, so the
-    /// launcher records history only for `ok` and `focus`.
-    fn launcher_receipt(&self, id: &str, status: &str, detail: &str) {
+    /// LAUNCHER-005 / PLAN-006: report how a launch intent from the launcher
+    /// ended, so the launcher records history only for `ok` and `focus`.
+    fn launcher_receipt(&self, id: &str, status: &str, detail: &str, seq: Option<u64>) {
         if let Some(surface) = self
             .spawned
             .iter()
             .find(|s| s.record.app == surface_io::LAUNCHER_ID)
             .and_then(|s| s.surface.as_ref())
         {
-            surface.receipt(id, status, detail);
+            surface.receipt(id, status, detail, seq);
         }
     }
 
@@ -1532,8 +1532,8 @@ impl DesktopHostState {
                 idx += 1;
             }
             if let Some(surface) = item.surface.as_mut() {
-                if let Some(id) = surface.poll(&self.registry) {
-                    launches.push(id);
+                if let Some(req) = surface.poll(&self.registry) {
+                    launches.push(req);
                 }
             }
             still_running.push(item);
@@ -1544,9 +1544,9 @@ impl DesktopHostState {
             self.capture = None;
             self.notify_focus(true);
         }
-        for id in launches {
+        for (id, seq) in launches {
             let (status, detail) = self.launch_or_activate(&id);
-            self.launcher_receipt(&id, status, &detail);
+            self.launcher_receipt(&id, status, &detail, seq);
             changed = true;
         }
         if changed {

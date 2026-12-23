@@ -2157,13 +2157,24 @@ impl<C: Component + 'static> Debug for WrapperMsg<C> {
 pub struct DevToolsWrapper<C: Component + 'static> {
     inner: C,
     dt: DevToolsState,
+    surface: Option<crate::ui::desktop_surface_client::DesktopSurfaceClient>,
 }
 
 impl<C: Component + Default> Default for DevToolsWrapper<C> {
     fn default() -> Self {
+        let inner = C::default();
+        let surface = if inner.uses_generic_surface_client()
+            && crate::ui::desktop_surface_client::enabled()
+        {
+            crate::ui::desktop_surface_client::ensure_stdin_reader();
+            crate::ui::desktop_surface_client::DesktopSurfaceClient::connect()
+        } else {
+            None
+        };
         DevToolsWrapper {
-            inner: C::default(),
+            inner,
             dt: DevToolsState::default(),
+            surface,
         }
     }
 }
@@ -2374,9 +2385,18 @@ impl<C: Component + 'static> DevToolsWrapper<C> {
     /// Construct from a pre-built inner component (Plan 311 P2-A: async-init
     /// path, where `C` is created by a boot closure rather than `Default`).
     fn from_inner(inner: C) -> Self {
+        let surface = if inner.uses_generic_surface_client()
+            && crate::ui::desktop_surface_client::enabled()
+        {
+            crate::ui::desktop_surface_client::ensure_stdin_reader();
+            crate::ui::desktop_surface_client::DesktopSurfaceClient::connect()
+        } else {
+            None
+        };
         DevToolsWrapper {
             inner,
             dt: DevToolsState::default(),
+            surface,
         }
     }
 
@@ -2490,6 +2510,31 @@ fn devtools_view<C: Component + 'static>(
 /// PLAN-811 R3: the notify sweep runs at EVERY exit of the inner handler
 /// (early returns included) — subscription wakes and MCP actions must not
 /// skip registration/unsubscription.
+fn pump_devtools_surface<C: Component + 'static>(
+    w: &mut DevToolsWrapper<C>,
+) -> iced::Task<WrapperMsg<C>>
+where
+    C::Msg: Clone + Debug + Send + 'static,
+{
+    let Some(surface) = w.surface.as_mut() else {
+        return iced::Task::none();
+    };
+    if let Some(body) = surface.receive() {
+        let _ = w.inner.dispatch_named("HostSnapshot", Some(&body));
+    }
+    while let Some(payload) = surface.receive_receipt() {
+        let _ = w.inner.dispatch_named("LaunchResult", Some(&payload));
+    }
+    let snap = w.inner.state_snapshot();
+    surface.publish_from_snapshot(&snap);
+    if crate::ui::desktop_surface_client::stdin_closed()
+        || host_exit_generation() > current_host_exit_since()
+    {
+        return iced::exit();
+    }
+    iced::Task::none()
+}
+
 fn devtools_update<C: Component + 'static>(
     w: &mut DevToolsWrapper<C>,
     msg: WrapperMsg<C>,
@@ -2499,7 +2544,8 @@ where
 {
     let task = devtools_update_inner(w, msg);
     typed_media_notify_sweep(&mut w.inner);
-    task
+    let surface_task = pump_devtools_surface(w);
+    iced::Task::batch([task, surface_task])
 }
 
 fn devtools_update_inner<C: Component + 'static>(
@@ -2533,6 +2579,7 @@ where
                 }
             }
         }
+        WrapperMsg::Debug(ref s) if s == "__surface_poll__" => {}
         WrapperMsg::Debug(ref s) if s == "__tick__" => {
             // Plan 407: tick event — dispatch Tick to inner component.
             if let Some(msg) = w.inner.tick_msg() {
@@ -2850,6 +2897,17 @@ fn tick_subscription<C: Component + 'static>(
     })
 }
 
+/// PLAN-006: periodic desktop surface channel poll for A2R independent windows.
+fn surface_poll_subscription<C: Component + 'static>() -> iced::Subscription<WrapperMsg<C>> {
+    iced::Subscription::run_with(25u64, |ms| {
+        let interval = std::time::Duration::from_millis(*ms);
+        futures::stream::unfold((), move |_| async move {
+            tokio::time::sleep(interval).await;
+            Some((WrapperMsg::<C>::Debug("__surface_poll__".to_string()), ()))
+        })
+    })
+}
+
 /// Run a rust-mode Component with the F12 DevTools layer (Plan 311).
 ///
 /// Mirrors [`run_app`] but instantiates `DevToolsWrapper::<C>` so F12 opens the
@@ -2904,6 +2962,9 @@ where
             subs.push(tick_subscription::<C>(std::time::Duration::from_millis(
                 ms as u64,
             )));
+        }
+        if w.surface.is_some() {
+            subs.push(surface_poll_subscription::<C>());
         }
         // PLAN-811 R3/R4: 媒体独立唤醒（同步入口装配；与 with-task 入口
         // 共用 media_wake_subscription——门控/节拍/空闲零消息语义一致）。

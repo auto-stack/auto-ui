@@ -1535,6 +1535,7 @@ pub struct HeadlessFrameSource<C: Component> {
     rev: u64,
     tick_last: Option<std::time::Instant>,
     observations: Vec<String>,
+    desktop_surface: Option<crate::ui::desktop_surface_client::DesktopSurfaceClient>,
 }
 
 impl<C: Component> HeadlessFrameSource<C>
@@ -1542,11 +1543,42 @@ where
     C::Msg: Clone + std::fmt::Debug + 'static,
 {
     pub fn new(component: C, width: f32, height: f32) -> Self {
+        let desktop_surface = if component.uses_generic_surface_client()
+            && crate::ui::desktop_surface_client::enabled()
+        {
+            crate::ui::desktop_surface_client::ensure_stdin_reader();
+            crate::ui::desktop_surface_client::DesktopSurfaceClient::connect()
+        } else {
+            None
+        };
         Self {
             surface: HeadlessSurface::new(component, width, height),
             rev: 0,
             tick_last: None,
             observations: Vec::new(),
+            desktop_surface,
+        }
+    }
+
+    fn pump_desktop_surface(&mut self) {
+        let Some(surface) = self.desktop_surface.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(body) = surface.receive() {
+            if self.surface.component.dispatch_named("HostSnapshot", Some(&body)) {
+                changed = true;
+            }
+        }
+        while let Some(payload) = surface.receive_receipt() {
+            if self.surface.component.dispatch_named("LaunchResult", Some(&payload)) {
+                changed = true;
+            }
+        }
+        let snap = self.surface.component.state_snapshot();
+        surface.publish_from_snapshot(&snap);
+        if changed {
+            self.rev += 1;
         }
     }
 
@@ -1738,6 +1770,7 @@ where
         {
             self.rev += 1;
         }
+        self.pump_desktop_surface();
     }
 
     fn on_control(&mut self, control: &crate::ui::desktop_protocol::message::ControlMsg) {
@@ -1768,6 +1801,7 @@ where
     }
 
     fn poll_tick(&mut self) {
+        self.pump_desktop_surface();
         // 双 tick 源（RqProjector 同构）：timesources 到期派发 + 单通道
         // interval tick。
         if self.surface.component.fire_due_timers() {

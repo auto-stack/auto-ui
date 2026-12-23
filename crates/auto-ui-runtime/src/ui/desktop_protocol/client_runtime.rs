@@ -506,6 +506,11 @@ impl<S: FrameSource> ClientPump<S> {
         if self.spent {
             return None;
         }
+        if crate::ui::desktop_surface_client::enabled()
+            && crate::ui::desktop_surface_client::stdin_closed()
+        {
+            return self.finish(ClientExit::Closed);
+        }
         // 断连现场：先走重连，无端点可泵。
         if self.endpoint.is_none() {
             return self.try_reconnect();

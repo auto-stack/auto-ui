@@ -132,6 +132,10 @@ impl<C: Component> Component for NativeThemeCarrier<C> {
         self.inner.dispatch_named(name, arg)
     }
 
+    fn uses_generic_surface_client(&self) -> bool {
+        self.inner.uses_generic_surface_client()
+    }
+
     fn view(&self) -> View<Self::Msg> {
         // 首帧翻转：运行时泵在 on_theme_policy 后 push_frame（render_frame
         // → view()）再读回状态——置 applied 时新全局已进帧（"帧后 applied"）。

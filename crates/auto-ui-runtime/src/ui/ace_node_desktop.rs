@@ -5702,9 +5702,8 @@ impl NodeDesktopBridge {
         if let Some(body) = self.surface.as_ref().and_then(|s| s.receive()) {
             self.dispatch_typed(0, "HostSnapshot", &[AceStateValue::Str(body)]);
         }
-        // LAUNCHER-005: `id\tstatus\tdetail` -> `LaunchResult("id|status|detail")`.
+        // LAUNCHER-005 / PLAN-006: `id\tstatus\tdetail[\tseq]` -> `LaunchResult("id|status|detail[|seq]")`.
         while let Some(payload) = self.surface.as_ref().and_then(|s| s.receive_receipt()) {
-            let payload = payload.replace('\t', "|");
             self.dispatch_typed(0, "LaunchResult", &[AceStateValue::Str(payload)]);
         }
         let outcome = self.step_inner();
@@ -8615,6 +8614,10 @@ impl Component for AceNodeDesktopWindow {
         self.dispatch_named("FilesHoveredLeft", None)
     }
 
+    fn uses_generic_surface_client(&self) -> bool {
+        false
+    }
+
     fn take_focus_request(&mut self) -> Option<crate::ui::component::FocusRequest> {
         let page = with_bridge(|bridge| {
             bridge
@@ -10933,6 +10936,7 @@ store CounterStore {
 }
 
 mod surface_client;
+pub use surface_client::accept_surface_caps;
 pub use surface_client::accept_surface_receipt;
 pub use surface_client::accept_surface_snapshot;
 

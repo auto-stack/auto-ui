@@ -100,6 +100,14 @@ pub trait Component: Sized + Debug {
         false
     }
 
+    /// PLAN-006: whether generic desktop runners (`DevToolsWrapper` /
+    /// `HeadlessFrameSource`) should drive `DesktopSurfaceClient` on this
+    /// component. `AceNodeDesktopWindow` overrides to `false` because
+    /// `NodeDesktopBridge::step` already owns the surface client.
+    fn uses_generic_surface_client(&self) -> bool {
+        true
+    }
+
     fn supports_mcp_fixture(&self) -> bool {
         false
     }

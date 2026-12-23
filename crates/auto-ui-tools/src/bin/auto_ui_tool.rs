@@ -444,7 +444,12 @@ fn run_internal_vm_session_ace(entry: &str) -> i32 {
                     auto_ui_runtime::ui::ace_node_desktop::accept_surface_snapshot(&line);
                     continue;
                 }
-                // LAUNCHER-005: the desktop's answer to an `autoos.launch` intent.
+                #[cfg(feature = "ace-vue")]
+                if line.starts_with("autoos.surface.caps\t") {
+                    auto_ui_runtime::ui::ace_node_desktop::accept_surface_caps(&line);
+                    continue;
+                }
+                // LAUNCHER-005 / PLAN-006: the desktop's answer to an `autoos.launch` intent.
                 if line.starts_with("autoos.launch.result\t") {
                     auto_ui_runtime::ui::ace_node_desktop::accept_surface_receipt(&line);
                     continue;
@@ -453,6 +458,12 @@ fn run_internal_vm_session_ace(entry: &str) -> i32 {
                 if trimmed == "q" || trimmed == "quit" || trimmed == "exit" {
                     auto_ui_runtime::ui::iced::renderer::request_host_exit();
                 }
+            }
+            if auto_ui_runtime::ui::desktop_surface_client::enabled()
+                && std::env::var_os("AUTO_UI_EVIDENCE_PATH").is_none()
+            {
+                auto_ui_runtime::ui::desktop_surface_client::mark_stdin_closed();
+                auto_ui_runtime::ui::iced::renderer::request_host_exit();
             }
         })
         .expect("spawn vm stdin watcher");

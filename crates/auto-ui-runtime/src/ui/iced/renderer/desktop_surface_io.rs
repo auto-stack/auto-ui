@@ -32,7 +32,7 @@ pub(super) enum Downstream {
 pub(super) enum Surface {
     Launcher {
         tx: SyncSender<Downstream>,
-        rx: Receiver<String>,
+        rx: Receiver<(String, Option<u64>)>,
     },
     Viewer {
         tx: SyncSender<String>,
@@ -41,14 +41,31 @@ pub(super) enum Surface {
     },
 }
 
-/// LAUNCHER-005: the launcher's answer line to a launch intent. Tabs and
-/// newlines never cross, so the child's line reader sees exactly one record.
+/// LAUNCHER-005 / PLAN-006: the launcher's answer line to a launch intent.
+/// Tabs and newlines never cross, so the child's line reader sees exactly one
+/// record. Optional `seq` correlates receipts to a specific in-flight request.
 pub(super) fn receipt_line(id: &str, status: &str, detail: &str) -> String {
-    format!(
-        "autoos.launch.result\t{}\t{status}\t{}",
-        cell(id),
-        cell(detail)
-    )
+    receipt_line_with_seq(id, status, detail, None)
+}
+
+pub(super) fn receipt_line_with_seq(
+    id: &str,
+    status: &str,
+    detail: &str,
+    seq: Option<u64>,
+) -> String {
+    match seq {
+        Some(seq) => format!(
+            "autoos.launch.result\t{}\t{status}\t{}\t{seq}",
+            cell(id),
+            cell(detail)
+        ),
+        None => format!(
+            "autoos.launch.result\t{}\t{status}\t{}",
+            cell(id),
+            cell(detail)
+        ),
+    }
 }
 
 fn cell(s: &str) -> String {
@@ -59,9 +76,24 @@ fn allowed(registry: &[AppRegistryEntry], id: &str) -> bool {
     registry.iter().any(|e| e.desktop_visible && e.id == id)
 }
 
+fn launch_request(line: &str) -> Option<(&str, Option<u64>)> {
+    let rest = line.strip_prefix("autoos.launch\t")?;
+    if let Some((id, seq_raw)) = rest.split_once('\t') {
+        if id.is_empty() || id.contains(char::is_control) {
+            return None;
+        }
+        if seq_raw.is_empty() || !seq_raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let seq = seq_raw.parse::<u64>().ok().filter(|&n| n > 0)?;
+        return Some((id, Some(seq)));
+    }
+    (!rest.is_empty() && !rest.contains(char::is_control)).then_some((rest, None))
+}
+
+#[cfg(test)]
 fn launch_id(line: &str) -> Option<&str> {
-    let id = line.strip_prefix("autoos.launch\t")?;
-    (!id.is_empty() && !id.contains(char::is_control)).then_some(id)
+    launch_request(line).map(|(id, _)| id)
 }
 
 fn snapshot() -> String {
@@ -97,7 +129,7 @@ impl Surface {
             return None;
         }
         let mut input = child.stdin.take()?;
-        let (tx, rx) = mpsc::sync_channel::<Downstream>(1);
+        let (tx, rx) = mpsc::sync_channel::<Downstream>(8);
         std::thread::spawn(move || {
             for body in rx {
                 let line = match body {
@@ -141,12 +173,16 @@ impl Surface {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        tx.send(Downstream::Line(
+            "autoos.surface.caps\tlaunch_seq=1".to_string(),
+        ))
+        .ok()?;
         tx.send(Downstream::Snapshot(catalog)).ok()?;
         let (commands, rx) = mpsc::sync_channel(8);
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if let Some(id) = launch_id(&line) {
-                    if commands.send(id.to_owned()).is_err() {
+                if let Some((id, seq)) = launch_request(&line) {
+                    if commands.send((id.to_owned(), seq)).is_err() {
                         break;
                     }
                 }
@@ -155,28 +191,30 @@ impl Surface {
         Some(Self::Launcher { tx, rx })
     }
 
-    /// LAUNCHER-005: write a launch receipt to the launcher's stdin.
+    /// LAUNCHER-005 / PLAN-006: write a launch receipt to the launcher's stdin.
     /// `status` is `ok` (new process), `focus` (existing window raised) or `fail`.
-    pub(super) fn receipt(&self, id: &str, status: &str, detail: &str) {
+    pub(super) fn receipt(&self, id: &str, status: &str, detail: &str, seq: Option<u64>) {
         let Self::Launcher { tx, .. } = self else {
             return;
         };
-        let _ = tx.try_send(Downstream::Line(receipt_line(id, status, detail)));
+        let _ = tx.try_send(Downstream::Line(receipt_line_with_seq(
+            id, status, detail, seq,
+        )));
     }
 
-    pub(super) fn poll(&mut self, registry: &[AppRegistryEntry]) -> Option<String> {
+    pub(super) fn poll(&mut self, registry: &[AppRegistryEntry]) -> Option<(String, Option<u64>)> {
         match self {
             Self::Launcher { rx, .. } => {
-                let id = rx.try_recv().ok()?;
+                let (id, seq) = rx.try_recv().ok()?;
                 if allowed(registry, &id) {
-                    return Some(id);
+                    return Some((id, seq));
                 }
                 syslog::push(
                     syslog::SyslogLevel::Warn,
                     "launcher",
                     "Unknown application".into(),
                 );
-                self.receipt(&id, "fail", "unknown application");
+                self.receipt(&id, "fail", "unknown application", seq);
             }
             Self::Viewer { tx, last, at } => {
                 let now = Instant::now();
@@ -213,5 +251,19 @@ mod tests {
         }
         assert!(!allowed(&[], "011-calculator"));
         assert_eq!(cell("窗\t口\r\n"), "窗 口  ");
+        assert_eq!(
+            launch_request("autoos.launch\t011-calculator\t7"),
+            Some(("011-calculator", Some(7)))
+        );
+        assert_eq!(launch_request("autoos.launch\t011-calculator\t0"), None);
+        assert_eq!(launch_request("autoos.launch\t011-calculator\t1\t2"), None);
+        assert_eq!(
+            receipt_line("011-calculator", "ok", "pid 42"),
+            "autoos.launch.result\t011-calculator\tok\tpid 42"
+        );
+        assert_eq!(
+            receipt_line_with_seq("011-calculator", "focus", "window 0x1", Some(7)),
+            "autoos.launch.result\t011-calculator\tfocus\twindow 0x1\t7"
+        );
     }
 }
