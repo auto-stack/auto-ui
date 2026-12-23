@@ -4135,12 +4135,6 @@ fn collect_local_elems(
         }
     }
 
-    /// PLAN-288: Collect local identifiers on which `.push(...)` is invoked so
-    /// untyped `var xs = []` locals that are pushed as `Vec<Value>` (and later
-    /// reassigned from a `Value` index like `xs = pk_res[1]`) stay out of the
-    /// `value_locals` union (keeping `let mut xs = vec![];` instead of
-    /// `serde_json::Value::Null`). Non-pushed `var m = []` locals keep PLAN-052
-    /// Value-union behavior.
     /// PLAN-288: Return true when `stmts` mutate `var` (field/index/direct
     /// assignment or mutating collection method), so `Stmt::For` only emits
     /// `.iter_mut()` when required (read-only loops over immutable `let`
@@ -4184,6 +4178,19 @@ fn collect_local_elems(
                         Arg::Name(_) => false,
                     })
                 }
+                Expr::If(if_expr) => {
+                    for b in &if_expr.branches {
+                        if expr_mutates(&b.cond, var)
+                            || RustGenerator::stmts_mutate_var(&b.body.stmts, var)
+                        {
+                            return true;
+                        }
+                    }
+                    if_expr
+                        .else_
+                        .as_ref()
+                        .map_or(false, |e| RustGenerator::stmts_mutate_var(&e.stmts, var))
+                }
                 Expr::Block(b) => RustGenerator::stmts_mutate_var(&b.stmts, var),
                 _ => false,
             }
@@ -4220,8 +4227,38 @@ fn collect_local_elems(
                     }
                 }
                 Stmt::For(f) => {
-                    if expr_mutates(&f.range, var) || Self::stmts_mutate_var(&f.body.stmts, var) {
+                    if expr_mutates(&f.range, var) {
                         return true;
+                    }
+                    let shadows = match &f.iter {
+                        auto_ui_dialect::ir::Iter::Named(n)
+                        | auto_ui_dialect::ir::Iter::Indexed(_, n) => n.as_str() == var,
+                        _ => false,
+                    };
+                    if !shadows && Self::stmts_mutate_var(&f.body.stmts, var) {
+                        return true;
+                    }
+                }
+                Stmt::Is(is_stmt) => {
+                    if expr_mutates(&is_stmt.target, var) {
+                        return true;
+                    }
+                    for br in &is_stmt.branches {
+                        let hit = match br {
+                            auto_ui_dialect::ir::IsBranch::EqBranch(es, body) => {
+                                es.iter().any(|e| expr_mutates(e, var))
+                                    || Self::stmts_mutate_var(&body.stmts, var)
+                            }
+                            auto_ui_dialect::ir::IsBranch::IfBranch(e, body) => {
+                                expr_mutates(e, var) || Self::stmts_mutate_var(&body.stmts, var)
+                            }
+                            auto_ui_dialect::ir::IsBranch::ElseBranch(body) => {
+                                Self::stmts_mutate_var(&body.stmts, var)
+                            }
+                        };
+                        if hit {
+                            return true;
+                        }
                     }
                 }
                 Stmt::Block(b) => {
@@ -4245,31 +4282,50 @@ fn collect_local_elems(
         false
     }
 
+    /// PLAN-288: Collect local identifiers on which `.push(...)` is invoked so
+    /// untyped `var xs = []` locals that are pushed as `Vec<Value>` (and later
+    /// reassigned from a `Value` index like `xs = pk_res[1]`) stay out of the
+    /// `value_locals` union (keeping `let mut xs = vec![];` instead of
+    /// `serde_json::Value::Null`). Non-pushed `var m = []` locals keep PLAN-052
+    /// Value-union behavior.
     fn collect_pushed_locals(
         stmts: &[auto_ui_dialect::ir::Stmt],
         out: &mut std::collections::HashSet<String>,
     ) {
         use auto_ui_dialect::ir::{Expr, Stmt};
         fn visit_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
-            if let Expr::Call(call) = e {
-                if let Expr::Dot(obj, m) = call.name.as_ref() {
-                    if m.as_str() == "push" {
-                        if let Expr::Ident(n) = obj.as_ref() {
-                            let s = n.as_str();
-                            if !s.starts_with('.') {
-                                out.insert(s.to_string());
+            match e {
+                Expr::Call(call) => {
+                    if let Expr::Dot(obj, m) = call.name.as_ref() {
+                        if m.as_str() == "push" {
+                            if let Expr::Ident(n) = obj.as_ref() {
+                                let s = n.as_str();
+                                if !s.starts_with('.') {
+                                    out.insert(s.to_string());
+                                }
                             }
                         }
+                        visit_expr(obj, out);
                     }
-                    visit_expr(obj, out);
-                }
-                for arg in &call.args.args {
-                    match arg {
-                        auto_ui_dialect::ir::Arg::Pos(ae)
-                        | auto_ui_dialect::ir::Arg::Pair(_, ae) => visit_expr(ae, out),
-                        auto_ui_dialect::ir::Arg::Name(_) => {}
+                    for arg in &call.args.args {
+                        match arg {
+                            auto_ui_dialect::ir::Arg::Pos(ae)
+                            | auto_ui_dialect::ir::Arg::Pair(_, ae) => visit_expr(ae, out),
+                            auto_ui_dialect::ir::Arg::Name(_) => {}
+                        }
                     }
                 }
+                Expr::If(if_expr) => {
+                    for b in &if_expr.branches {
+                        visit_expr(&b.cond, out);
+                        RustGenerator::collect_pushed_locals(&b.body.stmts, out);
+                    }
+                    if let Some(el) = &if_expr.else_ {
+                        RustGenerator::collect_pushed_locals(&el.stmts, out);
+                    }
+                }
+                Expr::Block(b) => RustGenerator::collect_pushed_locals(&b.stmts, out),
+                _ => {}
             }
         }
         for stmt in stmts {
@@ -4284,6 +4340,17 @@ fn collect_local_elems(
                     }
                 }
                 Stmt::For(f) => Self::collect_pushed_locals(&f.body.stmts, out),
+                Stmt::Is(is_stmt) => {
+                    for br in &is_stmt.branches {
+                        match br {
+                            auto_ui_dialect::ir::IsBranch::EqBranch(_, body)
+                            | auto_ui_dialect::ir::IsBranch::IfBranch(_, body)
+                            | auto_ui_dialect::ir::IsBranch::ElseBranch(body) => {
+                                Self::collect_pushed_locals(&body.stmts, out);
+                            }
+                        }
+                    }
+                }
                 Stmt::Block(b) => Self::collect_pushed_locals(&b.stmts, out),
                 Stmt::Try(t) => {
                     Self::collect_pushed_locals(&t.body.stmts, out);
@@ -14966,7 +15033,10 @@ fn collect_local_elems(
                                         ),
                                         _ => {
                                             let raw = self.ast_expr_to_rust_no_to_string(el);
-                                            if raw.trim_start().starts_with("serde_json::json!(") {
+                                            let trimmed = raw.trim_start();
+                                            if trimmed.starts_with("serde_json::json!(")
+                                                || trimmed.starts_with("serde_json::Value::")
+                                            {
                                                 raw
                                             } else {
                                                 format!("serde_json::json!({raw})")
@@ -18062,10 +18132,17 @@ fn collect_local_elems(
                                                 "serde_json::json!({})",
                                                 self.ast_expr_to_json_value(e)
                                             ),
-                                            _ => format!(
-                                                "serde_json::json!({})",
-                                                self.ast_expr_to_rust_no_to_string(e)
-                                            ),
+                                            _ => {
+                                                let raw = self.ast_expr_to_rust_no_to_string(e);
+                                                let trimmed = raw.trim_start();
+                                                if trimmed.starts_with("serde_json::json!(")
+                                                    || trimmed.starts_with("serde_json::Value::")
+                                                {
+                                                    raw
+                                                } else {
+                                                    format!("serde_json::json!({raw})")
+                                                }
+                                            }
                                         })
                                         .collect();
                                     value = format!("vec![{}]", items.join(", "));
@@ -18076,6 +18153,7 @@ fn collect_local_elems(
                             if !ln.starts_with('.')
                                 && !self.state_types.contains_key(ln)
                                 && self.array_locals.contains(ln)
+                                && !self.value_locals.contains(ln)
                                 && !self.active_str_list_locals.borrow().contains(ln)
                                 && self.declared_locals.get(ln).map(String::as_str)
                                     != Some("str_list")
@@ -18937,7 +19015,7 @@ fn collect_local_elems(
                     }
                 }
             }
-            Expr::Object(pairs) => self.emit_json_object_expr(pairs, true),
+            Expr::Object(pairs) => self.emit_json_object_expr(pairs),
             Expr::Array(elems) => {
                 let elems_str: Vec<String> = elems
                     .iter()
@@ -19167,15 +19245,11 @@ fn collect_local_elems(
         }
     }
 
-    /// Generate a json!()-compatible value expression (strings without .to_string())
     /// Emit a JSON object literal. Objects with `>16` entries use a
-    /// `serde_json::Map` block so macro recursion depth stays O(1) and never
-    /// hits rustc's default `#![recursion_limit = "128"]`.
-    fn emit_json_object_expr(
-        &self,
-        pairs: &[auto_ui_dialect::ir::Pair],
-        include_all_key_kinds: bool,
-    ) -> String {
+    /// `serde_json::Value::Object({ ... })` block so macro recursion depth
+    /// stays O(1) (never hitting rustc's default `#![recursion_limit = "128"]`)
+    /// and remains valid when nested inside `serde_json::json!(...)`.
+    fn emit_json_object_expr(&self, pairs: &[auto_ui_dialect::ir::Pair]) -> String {
         if pairs.len() > 16 {
             let mut stmts = Vec::with_capacity(pairs.len() + 2);
             stmts.push(format!(
@@ -19188,19 +19262,22 @@ fn collect_local_elems(
                         format!("{:?}.to_string()", name.as_str())
                     }
                     auto_ui_dialect::ir::Key::IntKey(i) => format!("\"{}\".to_string()", i),
-                    auto_ui_dialect::ir::Key::BoolKey(b) if include_all_key_kinds => {
-                        format!("\"{}\".to_string()", b)
-                    }
-                    auto_ui_dialect::ir::Key::StrKey(s) if include_all_key_kinds => {
-                        format!("{:?}.to_string()", s)
-                    }
-                    _ => "String::new()".to_string(),
+                    auto_ui_dialect::ir::Key::BoolKey(b) => format!("\"{}\".to_string()", b),
+                    auto_ui_dialect::ir::Key::StrKey(s) => format!("{:?}.to_string()", s),
                 };
                 let value = self.ast_expr_to_json_value(&p.value);
-                stmts.push(format!("__m.insert({}, serde_json::json!({}));", key_expr, value));
+                let trimmed = value.trim_start();
+                let val_expr = if trimmed.starts_with("serde_json::Value::")
+                    || trimmed.starts_with("serde_json::json!(")
+                {
+                    value
+                } else {
+                    format!("serde_json::json!({})", value)
+                };
+                stmts.push(format!("__m.insert({}, {});", key_expr, val_expr));
             }
-            stmts.push("serde_json::Value::Object(__m)".to_string());
-            return format!("{{ {} }}", stmts.join(" "));
+            stmts.push("__m".to_string());
+            return format!("serde_json::Value::Object({{ {} }})", stmts.join(" "));
         }
         let fields: Vec<String> = pairs
             .iter()
@@ -19210,13 +19287,8 @@ fn collect_local_elems(
                         format!("\"{}\"", name.as_str())
                     }
                     auto_ui_dialect::ir::Key::IntKey(i) => i.to_string(),
-                    auto_ui_dialect::ir::Key::BoolKey(b) if include_all_key_kinds => {
-                        b.to_string()
-                    }
-                    auto_ui_dialect::ir::Key::StrKey(s) if include_all_key_kinds => {
-                        format!("\"{}\"", s)
-                    }
-                    _ => String::new(),
+                    auto_ui_dialect::ir::Key::BoolKey(b) => b.to_string(),
+                    auto_ui_dialect::ir::Key::StrKey(s) => format!("{:?}", s),
                 };
                 let value = self.ast_expr_to_json_value(&p.value);
                 format!("{}: {}", key_str, value)
@@ -19225,6 +19297,7 @@ fn collect_local_elems(
         format!("serde_json::json!({{{}}})", fields.join(", "))
     }
 
+    /// Generate a json!()-compatible value expression (strings without .to_string())
     fn ast_expr_to_json_value(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
         use auto_ui_dialect::ir::Expr;
         match expr {
@@ -19266,7 +19339,7 @@ fn collect_local_elems(
                     }
                 }
             }
-            Expr::Object(pairs) => self.emit_json_object_expr(pairs, false),
+            Expr::Object(pairs) => self.emit_json_object_expr(pairs),
             // PLAN-681 T-05（N2 配套）：json! 体内的数组值 → `[...]` 体形
             // 而非 `vec![...]`——空数组 `vec![]` 的元素型不可推（to_value
             // 序列化 E0282,tree_nodes 初始式 `children: []` 株）；json!
@@ -25478,7 +25551,7 @@ widget ArmIsolation {
 
     #[test]
     fn plan288_large_object_literal_uses_serde_json_map() {
-        let pairs_20 = (0..20)
+        let pairs_19 = (0..19)
             .map(|i| format!("k{i}: .out"))
             .collect::<Vec<_>>()
             .join(", ");
@@ -25489,11 +25562,15 @@ widget LargeJsonObj {{
         var out str = ""
         var small_s str = ""
         var large_s str = ""
+        var nested_s str = ""
+        var nested_big_s str = ""
     }}
     on {{
         .Run -> {{
             .small_s = json.stringify({{ a: .out, b: "x" }})
-            .large_s = json.stringify({{ {pairs_20} }})
+            .large_s = json.stringify({{ {pairs_19}, "content-type": .out }})
+            .nested_s = json.stringify({{ outer: {{ {pairs_19}, "content-type": .out }} }})
+            .nested_big_s = json.stringify({{ {pairs_19}, sub: {{ {pairs_19}, "x-k": .out }} }})
         }}
     }}
     msg {{ Run }}
@@ -25504,16 +25581,27 @@ widget LargeJsonObj {{
         let code = gen_first_widget(&src);
         assert!(
             code.contains("serde_json::json!({\"a\": self.out, \"b\": \"x\"})"),
-            "small objects (<=16 keys) must stay on serde_json::json!: \n{code}"
+            "small objects (<=16 keys) must stay on serde_json::json!:\n{code}"
         );
         assert!(
-            code.contains("serde_json::Map::with_capacity(20)")
-                && code.contains("serde_json::Value::Object(__m)"),
-            "large objects (>16 keys) must lower via serde_json::Map to avoid recursion limit:\n{code}"
+            code.contains("serde_json::Value::Object({ let mut __m = serde_json::Map::with_capacity(20);"),
+            "large objects (>16 keys) must emit serde_json::Value::Object({{ ... }}):\n{code}"
+        );
+        assert!(
+            code.contains("\"content-type\".to_string()"),
+            "nested >16-key object must preserve StrKey keys:\n{code}"
+        );
+        assert!(
+            code.contains("\"x-k\".to_string()"),
+            "double-nested >16-key object must preserve StrKey keys:\n{code}"
         );
         assert!(
             !code.contains("serde_json::json!({\"k0\""),
             "large object must not emit serde_json::json!({{...}}):\n{code}"
+        );
+        assert!(
+            !code.contains("serde_json::json!({ let mut __m"),
+            "must never emit bare block inside serde_json::json!():\n{code}"
         );
     }
 
@@ -25531,6 +25619,8 @@ widget ArrayAsn {
             var sorted_idxs = []
             sorted_idxs.push(1)
             sorted_idxs = .pk_res[1]
+            var m = []
+            m = .pk_res[1]
             .sorted_state = .pk_res[1]
             let cs = build_crumbs("a")
             .sorted_state = cs
@@ -25549,6 +25639,11 @@ widget ArrayAsn {
         assert!(
             code.contains("sorted_idxs = (__at_idx(&(self.pk_res), (1) as i64)).as_array().cloned().unwrap_or_default()"),
             "array_locals assigned a Value index must unwrap .as_array():\n{code}"
+        );
+        assert!(
+            code.contains("let mut m = serde_json::Value::Null;")
+                && code.contains("m = __at_idx(&(self.pk_res), (1) as i64);"),
+            "PLAN-052 non-pushed var m = [] Value-union must stay Value::Null without .as_array():\n{code}"
         );
         assert!(
             code.contains("self.sorted_state = (__at_idx(&(self.pk_res), (1) as i64)).as_array().cloned().unwrap_or_default()"),
@@ -25608,6 +25703,11 @@ widget IterMutCheck {
             for todo in .pk_res {
                 todo.done = true
             }
+            for item in .pk_res {
+                is .out {
+                    "a" -> { item.done = true }
+                }
+            }
         }
     }
     msg { Run }
@@ -25626,6 +25726,10 @@ widget IterMutCheck {
         assert!(
             code.contains("for mut todo in self.pk_res.iter_mut()"),
             "mutating Value loop must keep .iter_mut():\n{code}"
+        );
+        assert!(
+            code.contains("for mut item in self.pk_res.iter_mut()"),
+            "Value loop mutating inside `is` branch must keep .iter_mut():\n{code}"
         );
     }
 }
