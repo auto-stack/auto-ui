@@ -17673,6 +17673,15 @@ fn collect_local_elems(
             }
             Expr::Dot(obj, field) => {
                 let field_str = field.as_str();
+                if let Expr::Ident(base) = obj.as_ref() {
+                    if (base.as_str() == "." || base.as_str() == "self")
+                        && (self.computed_names.contains(field_str)
+                            || STORE_COMPUTED_NAMES
+                                .with(|sn| sn.borrow().contains(field_str)))
+                    {
+                        return format!("self.{}()", field_str);
+                    }
+                }
                 if field_str == "page" {
                     let base = self.ast_expr_to_rust(obj);
                     if base.starts_with("auto_host_runtime::a2r_std::json::parse(") {
