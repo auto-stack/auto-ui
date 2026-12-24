@@ -17324,6 +17324,11 @@ fn collect_local_elems(
                 if s == "store" || s == ".store" {
                     return "self.store".to_string();
                 }
+                if self.computed_names.contains(s) {
+                    // Auto desugars the bare `.rows` spelling to an Ident("rows")
+                    // in handlers; widget computed properties are Rust methods.
+                    return format!("self.{}()", s);
+                }
                 if s.starts_with(".store.") {
                     // PLAN-039 T-12（批次 E）：`.store.<field>.<sub>` 多级链
                     // ——中间级为 Value 型 store 字段（记录字面量株，如
@@ -26131,7 +26136,6 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
 
 
 
