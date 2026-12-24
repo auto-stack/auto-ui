@@ -16417,7 +16417,7 @@ fn collect_local_elems(
                         "auto_host_runtime::a2r_std::json::get_array_or_with(&({subject}), &[{keys_str}], || ({d}))"
                     ),
                     _ => format!(
-                        "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                        "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || (({d}).clone()))"
                     ),
                 }
             }

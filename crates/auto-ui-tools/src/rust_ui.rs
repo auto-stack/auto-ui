@@ -10417,6 +10417,11 @@ impl __AtStrValue for str {
         self.to_string()
     }
 }
+impl<T: __AtStrValue + ?Sized> __AtStrValue for &T {
+    fn __at_str_value(&self) -> String {
+        (**self).__at_str_value()
+    }
+}
 #[allow(dead_code)]
 fn __at_str<T: __AtStrValue + ?Sized>(v: &T) -> String {
     v.__at_str_value()
