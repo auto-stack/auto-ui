@@ -200,6 +200,8 @@ element autodown {
         { name: "table_col_widths", type: "state_ref", description: "Table column widths state: Map<tableKey str, List<px float>> keyed 't{blockHash}' (VM arm consumed since PLAN-045 — header-edge drag lands per-table key, persists across re-renders; vue arm ignores — no engine consumer)" }
         { name: "dark_mode", type: "union:bool,state_ref", default: "false", description: "Theme declaration entry (PLAN-051): palette档 for the document face (vue arm darkMode → .is-dark; VM consumes the same-named STATE via the Plan 370 D-GAP global sync, prop itself inert on the VM arm)" }
         { name: "accent", type: "union:string,state_ref", default: "indigo", description: "Accent palette name (PLAN-051): indigo|coral|ocean|sage|amber (vue arm data-accent; VM document-accent consumption is a registered PARITY exemption)" }
+        { name: "format", type: "union:string,state_ref", default: "ad", description: "Document format (auto-jade PLAN-046): ad = [[Target]] are wiki links; md = Markdown keeps [[..]] literal (library extensions are never implicit). vue arm prop `format`; VM arm inert until the AV document face routes link clicks" }
+        { name: "doc_links", type: "union:bool,state_ref", default: "false", description: "Route clicks on relative standard links to the host via the `open-doc-link` event (raw href: path, query and anchor untouched; external URLs keep the plain anchor) (auto-jade PLAN-046). vue arm prop `docLinks`" }
         { name: "class", type: "union:string,class_binding", description: "CSS class(es)" }
     ]
     allows_children: false

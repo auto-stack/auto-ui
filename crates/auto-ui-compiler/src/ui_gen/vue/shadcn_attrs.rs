@@ -867,6 +867,25 @@ impl VueGenerator {
                     },
                     _ => {}
                 }
+                // auto-jade PLAN-046: document format (string/state → :format)
+                // and relative-link routing (doc_links → :docLinks). The
+                // `open-doc-link` event itself is attached by the generic
+                // event loop at the end of this fn.
+                match props.get("format") {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(v))) => {
+                        attrs.push(format!("format=\"{}\"", v));
+                    }
+                    Some(AuraPropValue::Expr(expr)) => match self.expr_to_vue_bound_value(expr) {
+                        Ok(js_expr) => attrs.push(format!(":format=\"{}\"", js_expr)),
+                        Err(e) => self.warn(
+                            "R013",
+                            crate::ui_gen::validators::Severity::Warning,
+                            format!("autodown `format`: {}; prop not emitted", e),
+                        ),
+                    },
+                    _ => {}
+                }
+                attrs.push(self.bool_prop_binding(props, "doc_links", "docLinks", false));
                 // style/class (wrapper sizing).
                 self.push_style_class(&mut attrs, props);
             }
