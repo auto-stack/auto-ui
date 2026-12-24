@@ -26176,6 +26176,25 @@ use crate::ui_gen::checked_events::{
     CheckedSend, CheckedSession, CheckedStep, ExpectedRequest,
 };
 
+/// PLAN-291: `true` when `s` is exactly one string literal. The producer
+/// also accepts compound `str` expressions such as `"a" + "b"`, which start
+/// and end with a quote but cannot be emitted as a literal.
+fn is_single_str_literal(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
+        return false;
+    }
+    let mut i = 1;
+    while i < bytes.len() - 1 {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return false,
+            _ => i += 1,
+        }
+    }
+    i == bytes.len() - 1
+}
+
 /// PLAN-291: evaluation-probe tag base for conditional branches. An argument
 /// at position `i` probes `i + 1`; its `then`/`else` branches probe
 /// `BRANCH_PROBE_BASE * (i + 1) + 1` / `+ 2`.
@@ -26540,9 +26559,7 @@ impl RustGenerator {
         };
         if bindings.is_empty() {
             return match (rust, slice) {
-                ("String", s) if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 => {
-                    Ok(format!("{s}.to_string()"))
-                }
+                ("String", s) if is_single_str_literal(s) => Ok(format!("{s}.to_string()")),
                 ("i32", s) => s
                     .parse::<i32>()
                     .map(|n| n.to_string())

@@ -842,6 +842,54 @@ fn v03_reject_unknown_message() {
 }
 
 #[test]
+fn v03_reject_compound_string_argument() {
+    let Some((env, scratch)) = setup("v03_reject_compound_string_argument") else {
+        return;
+    };
+    // Review F-01: the producer accepts a compound `str` expression. The UI
+    // can only emit a single literal, so the send must be refused at its
+    // author range instead of emitting text that fails to compile later.
+    let started = Instant::now();
+    let source = CALENDAR_SRC.replace(".Direct(\"x\", 1)", ".Direct(\"a\" + \"b\", 1)");
+    let published = scratch.path().join("out.rs");
+    std::fs::write(&published, "PREVIOUS GOOD OUTPUT\n").unwrap();
+    let result = generate(&env, &source, WIDGET, false);
+    let err = result
+        .as_ref()
+        .err()
+        .expect("a compound string argument must be refused");
+    let arg = at(&source, "\"a\" + \"b\"");
+    assert!(err.contains("m4.event/unrepresentable"), "{err}");
+    assert!(
+        err.contains(&format!("at bytes {}..{}", arg.0, arg.1)),
+        "{err}"
+    );
+    assert!(!publish(&published, &result));
+    assert_eq!(
+        std::fs::read_to_string(&published).unwrap(),
+        "PREVIOUS GOOD OUTPUT\n"
+    );
+    // The producer itself accepted the source: the refusal is the UI's.
+    assert_eq!(env.client.commands().len(), 1);
+    assert_eq!(
+        env.client.commands()[0].exit_code,
+        0,
+        "{:?}",
+        env.client.commands()
+    );
+    eprintln!(
+        "compound-str: producer {} ms, total {} ms",
+        env.client.commands()[0].elapsed_ms,
+        started.elapsed().as_millis()
+    );
+    assert!(
+        started.elapsed().as_secs_f64() <= 10.0,
+        "case exceeded 10 s: {:.3?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn v03_reject_view_loop_variable_with_author_range() {
     let Some((env, scratch)) = setup("v03_reject_view_loop_variable_with_author_range") else {
         return;
