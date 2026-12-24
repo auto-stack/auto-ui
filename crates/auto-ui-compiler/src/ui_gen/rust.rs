@@ -11403,7 +11403,8 @@ fn collect_local_elems(
             if !Self::child_callback_prop(child, name) {
                 continue;
             }
-            let target = if event.params.is_empty()
+            let single_event = event.params.len() == 1 && event.params[0] == "$event";
+            let target = if (event.params.is_empty() || single_event)
                 && result.get(name).is_none_or(|previous| previous == &event.handler)
             {
                 event.handler.clone()
