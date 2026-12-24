@@ -5004,6 +5004,18 @@ fn collect_local_elems(
                                     }
                                 }
                             }
+                            if let auto_ui_dialect::ir::Expr::NullCoalesce(_, fallback) =
+                                &store.expr
+                            {
+                                if matches!(
+                                    fallback.as_ref(),
+                                    auto_ui_dialect::ir::Expr::Array(_)
+                                ) {
+                                    // `var all = v.rows ?? []` emits get_array_or;
+                                    // its loop/element consumers need Value accessors.
+                                    self.array_locals.insert(name.to_string());
+                                }
+                            }
                             // PLAN-710 G-A：无类型 Dot-on-Value 初始 + 本地是
                             // coalesce 接收者（`var c = v.counts` + `c.same ?? 0`
                             // 族）→ Value 格收格（对象型成员不落标量投影）。
