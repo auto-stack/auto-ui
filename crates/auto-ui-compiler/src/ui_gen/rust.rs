@@ -16898,6 +16898,59 @@ fn collect_local_elems(
                 "{ auto_host_runtime::host_runtime::ui_console::ui_console_clear(); true }".to_string(),
             ),
             "file_basename" => Some(format!("auto_host_runtime::a2r_std::fs::basename(&({}))", arg(0)?)),
+            "code_editor_search" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::search_ops::execute(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_draft" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::draft(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_document_open" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_open(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_document_close" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_close(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_document_state" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_state(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_document_load" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_load(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_document_save" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_save(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_apply_edits" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::apply_edits(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_disk_stamp" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::disk_stamp(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_ape_outline" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_outline(&({a0})).unwrap_or_else(|| \"[]\".to_string())",
+                a0 = arg(0)?
+            )),
+            "code_editor_ape_state" => Some(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_state()".to_string(),
+            ),
+            "code_editor_ape_action" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_action(&({a0}))",
+                a0 = arg(0)?
+            )),
             "code_editor_select_all" | "code_editor_undo" | "code_editor_redo" => Some(format!(
                 "auto_ui_runtime::ui::code_editor::{}(&({}))",
                 fn_name,
@@ -26072,7 +26125,6 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
 
 
 
