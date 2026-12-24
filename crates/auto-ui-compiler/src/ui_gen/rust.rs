@@ -12600,6 +12600,19 @@ fn collect_local_elems(
         // AST 的 nil 臂——blog `.store.me != nil` 族）。
         output = self.fix_condition_nil(&output);
 
+        // view conditions arrive as pre-rendered strings; their `.computed`
+        // references were lowered to `self.name` without a getter call.
+        let mut computed: Vec<String> = self.computed_names.iter().cloned().collect();
+        STORE_COMPUTED_NAMES.with(|sn| computed.extend(sn.borrow().iter().cloned()));
+        for name in computed {
+            for sep in [" ", ",", ")"] {
+                output = output.replace(
+                    &format!("self.{}{}", name, sep),
+                    &format!("self.{}(){}", name, sep),
+                );
+            }
+        }
+
         output
     }
 
