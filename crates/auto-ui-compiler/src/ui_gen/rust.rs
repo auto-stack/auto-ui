@@ -16639,7 +16639,9 @@ fn collect_local_elems(
                 let name = name.to_string();
                 if !name.contains('.')
                     && !name.contains('(')
-                    && self.computed_names.contains(&name)
+                    && (self.computed_names.contains(&name)
+                        || STORE_COMPUTED_NAMES
+                            .with(|sn| sn.borrow().contains(&name)))
                 {
                     *side = format!("self.{}()", name);
                     changed = true;
@@ -17671,6 +17673,14 @@ fn collect_local_elems(
             }
             Expr::Dot(obj, field) => {
                 let field_str = field.as_str();
+                if field_str == "page" {
+                    let base = self.ast_expr_to_rust(obj);
+                    if base.starts_with("auto_host_runtime::a2r_std::json::parse(") {
+                        return format!(
+                            "(auto_host_runtime::a2r_std::json::get_int_or(&({base}), &[\"page\"], 0) as i32)"
+                        );
+                    }
+                }
                 // Plan 374 Task 2: store.field → self.store.field
                 // EDGE-01/a2r fix: if field is a computed property, use method-call
                 // syntax () — computed generates as fn, not a struct field.
