@@ -58,3 +58,9 @@ UI-289 完成显式 AACE 工程诊断在真实 `auto-lsp` 中的接入。显式�
 - 默认 15s 检查预算覆盖共享主机负载余量；真实工具自身 30s 上限。`SnapCleanup` 非 `NotFound` 清理失败会报告并拒绝发布，不重试（可选加固）。
 - `didClose` 在关闭写门后取消在途请求；已发布前完成的读门结果按门顺序先完成，未观察到误发布/误清空（并发边界说明）。
 - 原仓库 `rustfmt --check` 在基线即非全绿；本次未做无关风格清理。Windows 专属原测试与默认 Linux 失败保持记录，不改写归属。
+
+## Landing, Roadmap & Cleanup
+
+- 冻结实现 `b59daa2b`（`e235efc3` Round 2 复审通过）随 `auto-ui/master@e3cf2777` 快进合入（base `494d9777`）；SD-01、复审、本报告、计划簿及 UI 路线 §9 同步落位，归档移至 `docs/plans/archive/289-m4-aace-lsp-project-diagnostics.md`。
+- 语言仓采用与适用范围已回填至 `docs/design/strategy/v06-m4-delivery-roadmap.md` §4A/实施顺序与 `docs/roadmap-v0.6.md`（commit `164128296d`），保留联合冻结的独立签收；Windows/Aunix/IDE 与 post-1432 event samples 未验项明确列出。
+- 清理：已删 `plan-289-dev` 专树、孪生只读工作树（auto-lang `68a8f25d8`、auto-parser `c72274c`、auto-web `f5ea253`、auto-down `c4c9e89`）、`plan-artifacts/ui-plan-289`（39 files / 13,646,181 bytes）及遗留临时目录；`PLAN-289` 清理记录已登记 retention policy。所有耐久证据折叠在归档 Plan §9、复审与本报告中；无孤儿进程或私有快照残留。
