@@ -136,6 +136,10 @@ Removed duplicate interpretation applies only when checked events are enabled; t
 
 Pending: T-05 independent review (AC-04), T-06 merge gate, SD-01 publication, roadmap backfill, archive and cleanup. Not signed here: real iced window rendering (the harness stands in for the runtime surface), view-level loop variables, closure-slot `$event`, handler-body statements, Windows/Aunix, and M4 joint sign-off (1454). next: review.
 
+2026-12-24 · stage: review · PLAN-291 r2 · outcome: needs_fix · worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui` (`plan-291-dev`) base `808a8d9b`, reviewed_commit `89529c66`, receipt `519d0d7c`; Review: `docs/reviews/plan-291.md` (`fcba2ad7`)。独立 reviewer 子代理（独立上下文，未参与实现）复跑：opt-in 9/9，逐例单独计时 <= 5.829s；默认路径 8 例跳过 + 对照例；回归 1228/2、89、5/5、2/2；来源绑定在其自拟的位移、CRLF、非 ASCII、多 widget、嵌套/条件视图反例下逐字节成立；算术、非字面量索引、比较条件、非输入 `$event`、`onmousemove` 守卫均拒绝；SD-01 逐条核对。F-01（Medium，AC-01/02）：生产方接受复合 `str` 表达式 `"a" + "b"`，无绑定的 `String` 分支把它当单个字面量，发射 `"a" + "b".to_string()`，生成组件 rustc E0369，而不是带原文区间的拒绝。next: work 修复 F-01。
+
+2026-12-24 · stage: work · PLAN-291 r2 repair r1 · outcome: execution_done · 修复提交 `787351bc`（直接后继于复审 `fcba2ad7`）。F-01：`checked_leaf` 的无绑定 `String` 分支改为 `is_single_str_literal`（恰为一个字符串字面量，转义引号计入），其余拒绝 `m4.event/unrepresentable` 并带实参作者区间。永久用例 `v03_reject_compound_string_argument`：修复前红灯（生成返回 Ok，`repair-1-red.log`），修复后通过；生产方本身退出 0，拒绝来自 UI。冻结 `787351bc`（clean）：opt-in 10/10（test 9.56s，wall 20.06s），新例单独 5.518～5.573s（3 次），`v02` 5.799s、`v01` 5.726s；默认 10 通过、8 例报告跳过；`auto-ui-compiler --lib` 1228/2 ignored、`plan284` 5/5、`auto-ui-dialect --lib` 89/89、`auto-ui-tools --lib m4_checked_events` 2/2。改动限于 `rust.rs` 该分支与测试文件；此前复审绑定的 `89529c66` 对受影响代码失效。非阻塞观察（`payload-type` 守卫无判别用例、缓存命中跳过身份复核、处理器形参转发被拒绝、每检状态目录删除使跨代过期不触发）留作记录，不在本轮修改。next: 对 `787351bc` 聚焦复审，通过后 T-06。
+
 ## 10. 待澄清事项
 
 UI-291 负责人核对实参顺序、绑定、类型、原文位置与多载荷、条件样本，分开记录事件检查和 Gen1 发布结果。若入口无法消费，保留原始输入与拒绝原因，交对应维护方修复后复验。
