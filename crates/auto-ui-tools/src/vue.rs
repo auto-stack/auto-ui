@@ -3519,6 +3519,7 @@ fn ensure_natives_layer(output_dir: &Path) {
         "console_log",
         "console_lines",
         "console_clear",
+        "clipboard_set_text",
     ];
     // PLAN-677 T-05: B 层——code_editor_* 内建经 editorBridge 按 DSL
     // editor key 寻址（vm 按键寻址同构臂），不再抛错。
@@ -3604,7 +3605,7 @@ fn ensure_natives_layer(output_dir: &Path) {
         );
     }
     stub.push_str(
-        "// PLAN-677 T-04: R tier - real JS builds (semantics mirror vm impls).\n// PLAN-682 F3: first-write-wins guards (same contract as S tier); join emits a real newline.\n{\n  const g = globalThis as unknown as Record<string, unknown>\n  // file_basename: final path segment, '/' and backslash both separators\n  // (vm native.rs shim_file_basename rsplit semantics).\n  if (!('file_basename' in g)) {\n  g['file_basename'] = (p: unknown) => {\n    const s2 = String(p ?? '')\n    const parts = s2.split(/[/\\\\]/)\n    return parts[parts.length - 1] ?? ''\n  }\n  }\n  // console_*: in-memory buffer - one entry per log call, cap 500,\n  // lines(n=200) newest-first joined with a newline (vm ui_console.rs).\n  const buf: string[] = []\n  if (!('console_log' in g)) {\n  g['console_log'] = (line: unknown) => {\n    buf.push(String(line ?? ''))\n    if (buf.length > 500) buf.shift()\n  }\n  }\n  if (!('console_lines' in g)) {\n  g['console_lines'] = (n?: number) => {\n    const take = Math.min(n ?? 200, buf.length)\n    const out: string[] = []\n    for (let i = buf.length - 1; i >= buf.length - take; i--) out.push(buf[i])\n    return out.join('\\n')\n  }\n  }\n  if (!('console_clear' in g)) {\n  g['console_clear'] = () => {\n    buf.length = 0\n  }\n  }\n}\n"
+        "// PLAN-677 T-04: R tier - real JS builds (semantics mirror vm impls).\n// PLAN-682 F3: first-write-wins guards (same contract as S tier); join emits a real newline.\n{\n  const g = globalThis as unknown as Record<string, unknown>\n  // file_basename: final path segment, '/' and backslash both separators\n  // (vm native.rs shim_file_basename rsplit semantics).\n  if (!('file_basename' in g)) {\n  g['file_basename'] = (p: unknown) => {\n    const s2 = String(p ?? '')\n    const parts = s2.split(/[/\\\\]/)\n    return parts[parts.length - 1] ?? ''\n  }\n  }\n  // console_*: in-memory buffer - one entry per log call, cap 500,\n  // lines(n=200) newest-first joined with a newline (vm ui_console.rs).\n  const buf: string[] = []\n  if (!('console_log' in g)) {\n  g['console_log'] = (line: unknown) => {\n    buf.push(String(line ?? ''))\n    if (buf.length > 500) buf.shift()\n  }\n  }\n  if (!('console_lines' in g)) {\n  g['console_lines'] = (n?: number) => {\n    const take = Math.min(n ?? 200, buf.length)\n    const out: string[] = []\n    for (let i = buf.length - 1; i >= buf.length - take; i--) out.push(buf[i])\n    return out.join('\\n')\n  }\n  }\n  if (!('console_clear' in g)) {\n  g['console_clear'] = () => {\n    buf.length = 0\n  }\n  }\n  // clipboard_set_text: browser navigator.clipboard.writeText (1 MiB cap matching a2x_widget_clipboard_set_text).\n  if (!('clipboard_set_text' in g)) {\n  g['clipboard_set_text'] = (text: unknown) => {\n    const s2 = String(text ?? '')\n    if (new TextEncoder().encode(s2).length > 1048576) return false\n    const cb = (globalThis as { navigator?: { clipboard?: { writeText?: (t: string) => Promise<unknown> } } }).navigator?.clipboard\n    if (cb && typeof cb.writeText === 'function') {\n      void Promise.resolve(cb.writeText(s2)).catch(() => {})\n      return true\n    }\n    return false\n  }\n  }\n}\n"
     );
     if !b_names.is_empty() {
         stub.push_str(
@@ -15021,6 +15022,7 @@ const b = file_basename(ws + '/' + id)
 console_log('open: ' + b)
 const willOpen = dialog_open()\nconst ed = code_editor_set_text('tab-1', '')\nconst ls = console_lines()
 console_clear()
+const clipOk = clipboard_set_text('hello')
 </script>
 ",
         )
@@ -15042,6 +15044,7 @@ console_clear()
             "console_log",
             "console_lines",
             "console_clear",
+            "clipboard_set_text",
         ] {
             assert!(
                 !stub.contains(&format!(
@@ -15072,6 +15075,8 @@ console_clear()
         assert!(stub.contains("g['console_log']"), "{stub}");
         assert!(stub.contains("g['console_lines']"), "{stub}");
         assert!(stub.contains("g['console_clear']"), "{stub}");
+        assert!(stub.contains("g['clipboard_set_text']"), "{stub}");
+        assert!(stub.contains("writeText"), "{stub}");
         // d.ts 对全部用面名声明（含 R 层）。
         let dts = std::fs::read_to_string(src.join("natives.d.ts")).unwrap();
         assert!(dts.contains("declare function file_basename("), "{dts}");
