@@ -16165,9 +16165,49 @@ fn collect_local_elems(
             }
             other => {
                 let d = self.ast_expr_to_rust(other);
-                format!(
-                    "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || ({d}))"
-                )
+                let fallback_kind = self
+                    .resolve_expr_name(other)
+                    .and_then(|name| {
+                        if let Some(ty) = self.state_types.get(&name) {
+                            return match ty.as_str() {
+                                "i32" | "i64" | "u32" | "u64" => Some("int"),
+                                "bool" => Some("bool"),
+                                t if t.starts_with("Vec<") => Some("list"),
+                                _ => None,
+                            };
+                        }
+                        self.declared_locals.get(&name).and_then(|kind| match kind.as_str() {
+                            "int" => Some("int"),
+                            "bool" => Some("bool"),
+                            "str_list" | "list" => Some("list"),
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| {
+                        if d.contains("get_int_or") {
+                            Some("int")
+                        } else if d.contains("get_bool_or") {
+                            Some("bool")
+                        } else if d.contains("get_array_or") {
+                            Some("list")
+                        } else {
+                            None
+                        }
+                    });
+                match fallback_kind {
+                    Some("int") => format!(
+                        "(auto_host_runtime::a2r_std::json::get_int_or_with(&({subject}), &[{keys_str}], || ({d} as i64)) as i32)"
+                    ),
+                    Some("bool") => format!(
+                        "auto_host_runtime::a2r_std::json::get_bool_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                    ),
+                    Some("list") => format!(
+                        "auto_host_runtime::a2r_std::json::get_array_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                    ),
+                    _ => format!(
+                        "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                    ),
+                }
             }
         }
     }
