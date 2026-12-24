@@ -16478,7 +16478,20 @@ fn collect_local_elems(
                     self.cond_expr_rust(r)
                 )
             }
-            _ => self.ast_expr_to_rust(expr),
+            _ => {
+                let mut s = self.ast_expr_to_rust(expr);
+                let mut computed: Vec<String> = self.computed_names.iter().cloned().collect();
+                STORE_COMPUTED_NAMES.with(|sn| computed.extend(sn.borrow().iter().cloned()));
+                for name in computed {
+                    for sep in [" ", ",", ")"] {
+                        s = s.replace(
+                            &format!("self.{}{}", name, sep),
+                            &format!("self.{}(){}", name, sep),
+                        );
+                    }
+                }
+                s
+            }
         }
     }
 
