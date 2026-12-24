@@ -4981,6 +4981,28 @@ use auto_ui_runtime::ui::{{Component, View}};
 type List = Vec<serde_json::Value>;
 type list = Vec<serde_json::Value>;
 
+// PLAN-006/auto-pacs: AutoEdit's checked backend still uses the VM's static
+// Regex facade. Project it onto the same regex functions the Rust host uses.
+pub struct Regex;
+impl Regex {{
+    pub fn test<T: AsRef<str>, P: AsRef<str>>(text: T, pattern: P) -> bool {{
+        auto_host_runtime::a2r_std::re::test(text.as_ref(), pattern.as_ref())
+    }}
+    pub fn replace<T: AsRef<str>, P: AsRef<str>, R: AsRef<str>, F: AsRef<str>>(
+        text: T,
+        pattern: P,
+        replacement: R,
+        flags: F,
+    ) -> String {{
+        auto_host_runtime::a2r_std::re::replace(
+            text.as_ref(),
+            pattern.as_ref(),
+            replacement.as_ref(),
+            flags.as_ref(),
+        )
+    }}
+}}
+
 // 014 内存哨兵:记账分配器(存活字节 + 大块分配点回溯;超限冻结时
 // 自动落盘分配报告到 %TEMP%/auto-term-mem-report.txt)。
 #[global_allocator]
