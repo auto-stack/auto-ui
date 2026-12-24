@@ -3803,14 +3803,14 @@ fn generate_merged_api_client(
                 continue;
             }
             code.push_str(&format!(
-                "pub mod {} {{\n#![allow(unused)]\n{}\n}}\n\n",
+                "pub mod {} {{\n#![allow(unused)]\n{}\nuse super::*;\n}}\n\n",
                 name, src
             ));
         }
         if let Some((_, db_src)) = a.modules.iter().find(|(n, _)| n == "db") {
             code.push_str("pub mod db {\n#![allow(unused)]\n");
             code.push_str(db_src);
-            code.push_str("\n}\n\n");
+            code.push_str("\nuse super::*;\n}\n\n");
         }
     } else {
         code.push_str(api_type_structs);
@@ -3845,7 +3845,7 @@ fn generate_merged_api_client(
         );
         for (name, src) in &ra.companions {
             code.push_str(&format!(
-                "pub mod {} {{\n#![allow(unused)]\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str {{ v.as_str().unwrap_or(\"\") }}\n{}\n}}\n\n",
+                "pub mod {} {{\n#![allow(unused)]\nuse super::*;\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str {{ v.as_str().unwrap_or(\"\") }}\n{}\n}}\n\n",
                 name, src
             ));
         }
@@ -5405,7 +5405,7 @@ fn resolve_bps_dependencies(
                     segs.join(".")
                 ));
                 fn_code.push_str(&format!(
-                    "mod {} {{\n#![allow(unused)]\n{}\n}}\nuse {}::*;\n",
+                    "mod {} {{\n#![allow(unused)]\n{}\nuse super::*;\n}}\nuse {}::*;\n",
                     mod_name, rs, mod_name
                 ));
             }
