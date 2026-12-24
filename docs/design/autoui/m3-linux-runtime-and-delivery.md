@@ -117,7 +117,7 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 | IME、剪贴板、拖放、字体/DPI、对话框、系统托盘及通知 | 按功能端提供真实输入和平台事件，分别记录不适用项 | 按实现职责实测，普通兼容性分别交 W3a/b。Win32 接口由 Windows 主办，Wayland 协议与 NixOS 集成由 Aunix 承接 |
 | 包、安装与恢复 | Spark 验 ARM64 开发包及交叉制备 | 按 X 和 OS 原清单在 x86-64 验装载与恢复。Windows 安装另验 |
 
-从 M3 到 M13，普通案完成 Spark 本机验证、反控和可重建交接即可独立复审归档，无需逐案交叉构建、来宾 SSH 或 Windows 同步。M3.5 的 [W3a](../../plans/archive/278-m35-windows-ui-desktop-acceptance.md) 与 [W3b](../../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 本机与 Aunix x64。M4 起分别并入 Mx-W 和 Mx-A。已知回归和平台专属实现由原责任方解决。
+从 M3 到 M13，普通案完成 Spark 本机验证、反控和可重建交接即可独立复审归档，无需逐案交叉构建、来宾 SSH 或 Windows 同步。M3.5 的 [W3a](../../plans/archive/278-m35-windows-ui-desktop-acceptance.md) 与 [W3b](../../../../auto-os/docs/plans/archive/102-m35-aunix-wayland-acceptance.md) 分别核 Windows 本机与 Aunix x64。M4～M8 在 Spark 独立签收，AACE 平台验证统一放到 M8.5。M9～M13 仍分别并入 Mx-W 和 Mx-A。已知回归和平台专属实现由原责任方解决。
 
 <a id="local-wayland"></a>
 
@@ -125,7 +125,7 @@ UI-272 负责宿主，UI-271 负责目标表示与验包，UI-265 负责交叉�
 
 - [UI-279 · L1](../../plans/archive/279-m35-spark-nested-weston.md) 已在 Spark 解锁的 X11 会话验证[嵌套 Weston](../../guides/spark-weston.md)。仅合成器使用上层 X11，客户端移除 DISPLAY，连接本轮 Wayland socket。AV 独立窗和 RQHost 已核表面、协议输入、业务、错误连接和恢复。只签 Pixman + tiny-skia 软件路径。
 - [OS-103 · L2](../../../../auto-os/docs/plans/archive/103-m35-aunix-arm64-kvm-feasibility.md) 已在 Spark 验证 ARM64 KVM 来宾的 COSMIC 原生 Wayland。原 Counter 需要进程级补充 Wayland 和 libxkbcommon 库路径，实测 llvmpipe 软件渲染。见[复现指南](../../../../auto-os/docs/guides/aunix-arm64-kvm.md)。
-- L2 只覆盖单应用诊断，未验硬件加速。UI-277 的 X11 四格不因 L1 重跑。冻结时由 Spark 按完整目标清单制备，Mx-A 在 Windows VMware 的 x64 来宾集中核 ELF、加载、输入、安装和恢复。
+- L2 只覆盖单应用诊断，未验硬件加速。UI-277 的 X11 四格不因 L1 重跑。AACE 迁移时按 M8.5-B 使用独立的 Aunix ARM64 KVM 验证，M8.5-D 在 Windows VMware 的 x64 来宾集中核 ELF、加载、输入、安装和恢复。
 
 首个试点固定 [002-counter](../../../examples/ui/002-counter/src/front/app.at) 的主题、明暗、计数和重置。对照同一变体的真实输入、业务值、可见标签、主题选择与重新布局；不同字体和 DPI 不要求整窗像素相同。无头结果、Rust 示例、单次开窗和截图都不能独立证明业务进入受检 Auto。没有桌面时保留待验项，C 开发通道可传包和回收结果，GUI 必须绑定已授权的真实会话。按组件记录最后可用命令和版本，回退只影响未通过的路径。
 
@@ -143,14 +143,16 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 ## 9. 联合 M4～M13 的 UI 工作
 
-按[联合里程碑分工](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#stage)接续 §8。此处 M4 指 v0.6 前端统一。AGE 历史 M4 融合已按其原分期处理。以下均为后续验证安排，UI 只验实际消费的能力。 表中两端的集中验证与产品切换分开，首个高风险样本可提前抽验。
+**2026-12-24 · [联合里程碑分工](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#stage)。** 以下 M4 指 v0.6 前端统一，AGE 历史分期与 M3.5 交付不变。M4～M8 只在 Spark Linux ARM64 开发、验证和签收。用本机 X11 和适用的嵌套 Wayland 覆盖真实窗口，不依赖来宾、Windows、逐计划 Git 回签或 x64 包。Windows 产品保持 Rust ACE，UI 的 AACE 接入用显式选择，保留原入口。计划号由 Spark 主检出分配。
 
-| 接手点 | Spark 实施 | AMD64 验证 |
+| 接手点 | Spark 实施及本机验收 | 后续交付 |
 |---|---|---|
-| M4、M5 | 用普通组件与 AGE 事件重放同一表达式。核绑定、错误位置、热更新后旧事件拒绝。将会话改接稳定接口，分开编译工具与目标运行库 | Windows 核真实输入和本机宿主。触及公共窗口或服务时在 Aunix 验 Wayland。可取 [UI-167](../../plans/167-rust-component-programmatic-scroll.md) 做滚动回报样本，保留 AutoPub 的原始复现 |
-| M6 | 验 Rust 宿主调用、ARM64 回调、撤销后迟到和最后一次释放 | Win64 与 SysV AMD64 分别重放，首次高风险样本可早验，最终核真实宿主 |
-| M7、M8 | 在新编译器上重建同源组件，隔离旧前端，核 AV 开发、A2R 发布、RQHost 与 ARM64 开发包 | Windows 核本机安装与恢复。Aunix 核 AMD64 发行包、输入法、服务失联、重启与业务数据。按实际后端清单取证 |
+| M4 · 编辑器先行 | [1440](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 已交工程检查。给 LSP 诊断显式选择生成版，保留声明与测试发现。核跨文件未保存编辑、URI、UTF-16、CRLF、迟到拒收、失败保旧和修复清空 | 交真实进程输入、响应和生成包身份，Windows 专属 `lsp_cli_roundtrip_971` 与 IDE 操作归 M8.5-C |
+| M4 · 事件与组件 | 1430 合入、1432 同源复验并交可调用的受检产物后，分别接 AGE 的 `send_args*`、`update_module_checked` 和组件编译的 `rewrite_if_event_arg` 上游。重放 Counter、错类型无效果、热更新保旧、旧事件拒收和原始位置 | [语言仓交付顺序](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)。对照不算实际采用，缺接口先回语言仓补齐。保留 UI-167 滚动样本和 AutoPub 原始复现 |
+| M5～M6 | 将编译会话接稳定接口，区分编译器实现、执行路径和前端配置。切换时拒绝错代句柄、缓存和工具包，核 AAPCS64 双向调用、异步取消、迟到与最后释放 | SDK 离线复建，实测本机服务，Win64 与 SysV AMD64 记录适用样本 |
+| M7～M8 | 在脱离旧前端的候选中重建组件和应用，验证 AAC、AAV、AA2R、RQHost、IDE、SDK 及 ARM64 开发包，核安装与恢复 | 交 AACE 独立构建及恢复清单，产品默认继续用 RACE |
+| [M8.5](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#m85) | A 在 Spark 做双轨比较，B 在 [KVM ARM64 来宾](../../../../auto-os/docs/design/strategy/aace-m85-delivery.md) 核 COSMIC Wayland、服务与恢复。两站通过后统一交 Windows | C 核 Windows 本机 IDE、MSVC、原生窗口、输入和安装回滚。D 在 VMware Aunix x64 复验系统包、输入法、服务、重启和用户数据。E 联签后切默认，复验回退再退役旧桥与日常 RACE 依赖 |
 | M9、M10 | 用带约束组件和受控生成验证诊断与失效。生成代码仍走共享检查 | 在两个 AMD64 系统各核运行时选用的目标资源，检查未误用 ARM64 缓存 |
 | M11、M12、M13 | 依次重放挂起后关窗、工作线程通知 UI、宿主失联及重连。核对象释放和资源回收 | Windows 核本机消息与线程亲和，Aunix 核 Wayland 事件与进程恢复。原 RQ 协议按实际接入范围复验 |
 
-共享逻辑沿用同一份实施树，Windows 专属适配另由本机主办。用同版应用输入和行为预期，按实际渲染后端单列截图、输入和成本。X11 成功不能关闭 Wayland 或 Windows 的实窗项。
+共享逻辑由同一实施树交付，Windows 的 AACE 专属适配从 M8.5-C 开始。用同版应用输入和行为预期，按实际渲染后端单列截图、输入和成本。X11 成功不能关闭 Wayland 或 Windows 的实窗项。
