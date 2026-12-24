@@ -2494,16 +2494,3 @@ fn x() {}
         );
     }
 }
-
-#[cfg(all(test, feature = "autodown"))]
-mod zz_probe046 {
-    #[test]
-    fn probe() {
-        let root = autodown_core::markdown_parser::parse_blocks("a [[A]] b [[sub/B.ad#sec]] c \\[\\[E\\]\\] `[[C]]` [L](./x.md)\n", true);
-        for b in &root.children {
-            for s in &b.inlines {
-                eprintln!("SPAN {:?} {:?} {:?}", s.text, s.marks, s.attrs.iter().map(|a| (a.key.clone(), std::mem::discriminant(&a.value))).collect::<Vec<_>>());
-            }
-        }
-    }
-}
