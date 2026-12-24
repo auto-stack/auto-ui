@@ -12613,6 +12613,38 @@ fn collect_local_elems(
             }
         }
 
+        // A JSON Value loop element compared with a String state field is
+        // valid in Auto's dynamic semantics; project the Value element to its
+        // scalar string form so `root != self.homePath` type-checks.
+        let value_vars: Vec<String> = self.value_loop_vars.iter().cloned().collect();
+        for var in value_vars {
+            for op in ["==", "!="] {
+                let prefix = format!("{} {} self.", var, op);
+                let replacement = format!("__at_str(&({}))", var);
+                let mut search = 0usize;
+                while let Some(rel) = output[search..].find(&prefix) {
+                    let start = search + rel;
+                    let field_start = start + prefix.len();
+                    let field_len: usize = output[field_start..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .map(char::len_utf8)
+                        .sum();
+                    let field = output[field_start..field_start + field_len].to_string();
+                    if self
+                        .state_types
+                        .get(&field)
+                        .is_some_and(|ty| ty == "String")
+                    {
+                        output.replace_range(start..start + var.len(), &replacement);
+                        search = start + replacement.len();
+                    } else {
+                        search = field_start + field_len;
+                    }
+                }
+            }
+        }
+
         output
     }
 
