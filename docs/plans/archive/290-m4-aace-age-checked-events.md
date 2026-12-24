@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-290
-status: reviewed
+status: archived
 feature_name: "M4 · AGE 会话接入 AACE 受检事件"
 author: [Codex]
 created_at: 2026-12-24
@@ -11,15 +11,15 @@ supersedes_spec_components: []
 new_spec_components: [docs/specs/runtime/age-checked-events.md]
 touched_goals: []
 affects: [auto-ui/age-ace-session]
-current_step: 4
-total_steps: 4
+current_step: 6
+total_steps: 6
 ---
 
 # PLAN-290 · M4 · AGE 会话接入 AACE 受检事件
 
 ## 0. 变更摘要
 
-**UI-290 · T-01 执行中，待正式采用。** 用同版受检事件驱动真实的 AgeSession，在成功发送、坏编辑、恢复和旧事件迟到时检查实例状态。1432 负责验证生产方与参考结果，本案负责 UI 会话的实际采用。
+**UI-290 · 已交付（`auto-ui/master@9e8b5db7`）。** 用同版受检事件驱动真实的 AgeSession，在成功发送、坏编辑、恢复和旧事件迟到时检查实例状态。1432 负责验证生产方与参考结果，本案负责 UI 会话的实际采用。
 
 ## 1. 目标
 
@@ -29,9 +29,9 @@ total_steps: 4
 
 按会话显式选择事件来源。对打开和更新的模块取得 AACE 受检结果，将其与可运行的包及正文代次共同保存。所有带参发送先按本次受检结果验证，再交 AGE 执行。沿用现有调度与观察机制，记录实际执行后端。保留独立的 RACE 对照。
 
-**开工条件（全部满足）。** ① [语言仓 1430](../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md) 已合入 `aace-dev`。② [1432](../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 已按同版完成重放、差异核对、宿主对照和交接。③ [1450](../../../auto-lang/docs/plans/archive/1450-m4-aace-checked-event-export.md) 已交工程外入口。UI 须在测试工程外按指南用本案样本复现输入身份、代际、受检结果或带原文位置的错误。核对通过即可开始 T-01。
+**开工条件（全部满足）。** ① [语言仓 1430](../../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md) 已合入 `aace-dev`。② [1432](../../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 已按同版完成重放、差异核对、宿主对照和交接。③ [1450](../../../../auto-lang/docs/plans/archive/1450-m4-aace-checked-event-export.md) 已交工程外入口。UI 须在测试工程外按指南用本案样本复现输入身份、代际、受检结果或带原文位置的错误。核对通过即可开始 T-01。
 
-**次序。** [UI-289](archive/289-m4-aace-lsp-project-diagnostics.md) 已归档。条件具备后，本案与 [UI-291](291-m4-aace-component-event-arguments.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
+**次序。** [UI-289](289-m4-aace-lsp-project-diagnostics.md) 已归档。条件具备后，本案与 [UI-291](../291-m4-aace-component-event-arguments.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
 
 ## 3. 技术栈
 
@@ -41,7 +41,7 @@ Rust、`age-ace-session`、AGE 模块编译与实例调度、1432 交接指明�
 
 ## 4. 需求分析与背景调查
 
-依据 [UI 联合路线 §9](../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
+依据 [UI 联合路线 §9](../../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
 
 `auto-ui/master@25742e0e` 的 `crates/age-ace-session/src/age_session_core.rs` 中，`AgeSession::open*` 和 `compile_modules` 使用 `compile_age_package_with_scenario`。`send_args` 经 `send_args_to` 调度，另有组件定向入口。`update_module_checked` 在候选编译及检查通过后替换。现有 1297 与 `s3` 可观察行为，仍需证明本次 AACE 结果确实参与发送与换代。
 
@@ -93,14 +93,14 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session
 - [x] T-02 · work · 依赖 T-01。在 `AgeSession::open*` 与 `send_args*` 接入受检输入，新增 `m4_aace_checked_events.rs` 验两字段和目标隔离，V-01、02，AC-01、02。
 - [x] T-03 · work · 依赖 T-02。在 `update_module_checked` 核候选提交和正文代次，复验 `s3`、拒绝与迟到，V-03、AC-02。
 - [x] T-04 · work · 依赖 T-03。对同版执行完整会话包和参考路径对照，列明保留的执行职责与差额，V-01～04、AC-01～03。
-- [ ] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
-- [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
+- [x] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
+- [x] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
 
 ## 9. 复审记录
 
 2026-12-24 · stage: new · PLAN-290 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 
-2026-12-24 · 开工复核。`plan-290-dev` 从 `auto-ui/master@808a8d9b` 建树，配对 `auto-lang@80670887db`、`auto-parser@c72274ca`。按 [1449](../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。首次制备缺少 `ace-aac-bridge` 产物，单独构建后重试通过。`age-290-g1` 的检查与发布均为 `ok`，`Add(7)` 和 `Add(5)` 得 `(7,7) → (12,5)`。接下来核 1297 基准、反例与真实 `AgeSession`。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
+2026-12-24 · 开工复核。`plan-290-dev` 从 `auto-ui/master@808a8d9b` 建树，配对 `auto-lang@80670887db`、`auto-parser@c72274ca`。按 [1449](../../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。首次制备缺少 `ace-aac-bridge` 产物，单独构建后重试通过。`age-290-g1` 的检查与发布均为 `ok`，`Add(7)` 和 `Add(5)` 得 `(7,7) → (12,5)`。接下来核 1297 基准、反例与真实 `AgeSession`。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
 
 2026-12-24 · stage: review · PLAN-290 r1 · review_scope: final · outcome: pass · reviewed_commit 921c38cc · worktree `/home/zpm/.codex/worktrees/ui-290/auto-ui` (`plan-290-dev`, base `808a8d9b`) · Review: docs/reviews/plan-290.md · 独立复核 AC-01～04 全过（10 新用例实测 ≤6.318s、回归 15+3+14、整包 71、默认路径与失败即报探针、3 个复审反例探针全过），无阻塞发现，R-01～R-05 为非阻塞记录，AC-05 待 merge。
 
@@ -128,4 +128,5 @@ UI-290 负责人核对两次发送、身份和代际，复核 `(7,7) → (12,5)`
 
 首轮记录（保留）：`t02-run-1` 8/10（两处用例设计：坏编辑先被进程内编译拒绝、断言串写错）、`t02-run-2` 9/10（更新后状态期望算错，实际 (19,2) 正确）、`t02-run-3`～`5` 与 `t04` 10/10；`bad_edit` 初版 8.058s，配平后 ≤6.43s。并行默认线程下 `t04` 最慢 6.365s；一次默认未启用运行在他人编译占用下报 8.40s，空闲复跑 0.00s。
 - **保留的执行职责与差额**：执行仍是会话原有 ACE AV 调度（编译、原子提交、观察）；AACE 只做检查。无参发送、`tick*`、异步完成消息与 `stage_modules` 不做受检前置检查；`float/double` 载荷生产方不支持；组件发射属 UI-291；Windows/Aunix 未验。待 review（T-05，AC-04）与 merge（T-06，AC-05、路线回填、归档、清理）。
+2026-12-24 · stage: merge · PLAN-290 r1 · outcome: landed → archived · next: 清理回执。worktree `/home/zpm/.codex/worktrees/ui-290/auto-ui` (`plan-290-dev`) 变基到 `auto-ui/master@c1dac758`（仅文档差异，`git range-diff` 实现提交 `921c38cc` = `9e8b5db7`，证据复用），`git push . plan-290-dev:master` 快进 `c1dac758..0bc3794b`。落地提交：实现 `9e8b5db7`、SD-01 `5981f6ea`、工作记录 `ad8123af`、复审 `0bc3794b`。AC-05：SD-01、UI 路线 §9、计划簿与语言仓 M4 路线均指向上述提交；未代签其他平台或整个 M4。[报告](../../reports/plan-290.md)。
 
