@@ -1016,8 +1016,10 @@ fn open_default_canonical(canonical: &Path) -> i32 {
 #[cfg(windows)]
 fn open_default_canonical(canonical: &Path) -> i32 {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let mut path_str = canonical.to_string_lossy().into_owned();
     if let Some(unc) = path_str.strip_prefix(r"\\?\UNC\") {
@@ -1032,18 +1034,17 @@ fn open_default_canonical(canonical: &Path) -> i32 {
         return 1;
     }
     wide.push(0);
-    let verb: Vec<u16> = "open\0".encode_utf16().collect();
     let result = unsafe {
         ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            wide.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
+            HWND::default(),
+            w!("open"),
+            PCWSTR::from_raw(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
             SW_SHOWNORMAL,
         )
     };
-    if result as isize > 32 { 0 } else { 2 }
+    if result.0 as isize > 32 { 0 } else { 2 }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
