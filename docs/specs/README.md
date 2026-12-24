@@ -11,6 +11,8 @@ language repository's `docs/specs/auto-ui/project.md`.
 - [VM route-page loading](runtime/vm-route-page-loading.md) — page imports,
   named diagnostics, store calls and lifecycle behavior for native multi-page apps.
 
+- [LSP explicit AACE project diagnostics](runtime/aace-lsp-diagnostics.md) — opt-in `m4-project-check` backend, snapshot/identity/UTF-16 publication rules, cancellation/cleanup and verified Spark Linux ARM64 scope (PLAN-289).
+
 - [ACE route-page loading](runtime/ace-route-page-loading.md) — page modules,
   navigation parameters, history and outlet lifetime for AV and A2Vue.
 

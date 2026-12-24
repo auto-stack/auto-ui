@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::*;
 use tower_lsp_server::{Client, LanguageServer};
@@ -11,6 +11,10 @@ use tower_lsp_server::{Client, LanguageServer};
 use crate::completion;
 use crate::goto_def;
 use crate::hover_info;
+use crate::m4_project::{
+    self, CancelFlag, M4Admission, M4Config, M4Error, M4Request, M4Run, M4Selection,
+    ProjectSnapshot,
+};
 use crate::signature_help;
 use crate::workspace;
 
@@ -23,6 +27,9 @@ struct DocumentState {
     /// content update. A diagnostics result may only be published while the
     /// generations it was computed from are still current.
     generation: u64,
+    /// PLAN-289: per-document open epoch, bumped only by didOpen (including a
+    /// same-name/same-version reopen) and carried into the M4 request.
+    open_epoch: u64,
 }
 
 /// Build the V-08 generation list (sorted by URI) of the current documents.
@@ -51,6 +58,36 @@ pub struct Backend {
     /// PLAN-971 V-08: monotonic counter backing the per-document content
     /// generations.
     generation_counter: Arc<AtomicU64>,
+    /// PLAN-289: per-URI open epoch high-water marks (kept across close so a
+    /// same-version reopen always advances that document's epoch).
+    open_epochs: Arc<RwLock<HashMap<String, u64>>>,
+    /// PLAN-289: explicit M4 project-check selection from startup env.
+    m4_selection: Arc<M4Selection>,
+    /// PLAN-289: single-flight scheduler state (one child process at a time).
+    m4_sched: Arc<std::sync::Mutex<M4SchedState>>,
+    /// Signalled whenever the M4 worker goes idle (for shutdown).
+    m4_idle: Arc<Notify>,
+    /// PLAN-289: monotonic request sequence.
+    m4_seq: Arc<AtomicU64>,
+    /// PLAN-289: gates document mutations against final snapshot validation +
+    /// publication, so a check result is never published across a newer edit.
+    m4_gate: Arc<RwLock<()>>,
+}
+
+#[derive(Debug, Clone)]
+struct M4Job {
+    seq: u64,
+    entry_uri: String,
+    request_id: String,
+    snapshot: ProjectSnapshot,
+}
+
+#[derive(Default)]
+struct M4SchedState {
+    pending: Option<M4Job>,
+    active_cancel: Option<Arc<CancelFlag>>,
+    running: bool,
+    shutdown: bool,
 }
 
 /// Clone implementation for debounced tasks
@@ -63,6 +100,12 @@ impl Clone for Backend {
             workspace_root: self.workspace_root.clone(),
             resolver: self.resolver.clone(),
             generation_counter: self.generation_counter.clone(),
+            open_epochs: self.open_epochs.clone(),
+            m4_selection: self.m4_selection.clone(),
+            m4_sched: self.m4_sched.clone(),
+            m4_idle: self.m4_idle.clone(),
+            m4_seq: self.m4_seq.clone(),
+            m4_gate: self.m4_gate.clone(),
         }
     }
 }
@@ -77,6 +120,12 @@ impl Backend {
             workspace_root: Arc::new(RwLock::new(None)),
             resolver: Arc::new(RwLock::new(None)),
             generation_counter: Arc::new(AtomicU64::new(0)),
+            open_epochs: Arc::new(RwLock::new(HashMap::new())),
+            m4_selection: Arc::new(M4Selection::from_env()),
+            m4_sched: Arc::new(std::sync::Mutex::new(M4SchedState::default())),
+            m4_idle: Arc::new(Notify::new()),
+            m4_seq: Arc::new(AtomicU64::new(0)),
+            m4_gate: Arc::new(RwLock::new(())),
         }
     }
 
@@ -90,6 +139,18 @@ impl Backend {
     /// `didOpen` is authoritative regardless of the versions seen before, so
     /// it always applies and bumps the content generation.
     async fn open_document(&self, uri: String, content: String, version: i32) {
+        let _gate = self.m4_gate.write().await;
+        let open_epoch = {
+            let mut epochs = self.open_epochs.write().await;
+            let next = epochs
+                .get(&uri)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1)
+                .max(1);
+            epochs.insert(uri.clone(), next);
+            next
+        };
         let generation = self.generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
         let mut docs = self.documents.write().await;
         docs.insert(
@@ -98,6 +159,7 @@ impl Backend {
                 content,
                 version,
                 generation,
+                open_epoch,
             },
         );
     }
@@ -106,12 +168,24 @@ impl Backend {
     /// when the update was applied; an out-of-order (older-version) update is
     /// dropped so a reordered notification can never resurrect old text.
     async fn update_document(&self, uri: String, content: String, version: i32) -> bool {
+        let _gate = self.m4_gate.write().await;
         let mut docs = self.documents.write().await;
-        if let Some(existing) = docs.get(&uri) {
+        let open_epoch = if let Some(existing) = docs.get(&uri) {
             if version < existing.version {
                 return false;
             }
-        }
+            existing.open_epoch
+        } else {
+            let mut epochs = self.open_epochs.write().await;
+            let next = epochs
+                .get(&uri)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1)
+                .max(1);
+            epochs.insert(uri.clone(), next);
+            next
+        };
         let generation = self.generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
         docs.insert(
             uri,
@@ -119,6 +193,7 @@ impl Backend {
                 content,
                 version,
                 generation,
+                open_epoch,
             },
         );
         true
@@ -134,6 +209,7 @@ impl Backend {
                 uri: uri.clone(),
                 version: state.version,
                 generation: state.generation,
+                open_epoch: state.open_epoch,
                 content: state.content.clone(),
             })
             .collect();
@@ -143,6 +219,7 @@ impl Backend {
 
     /// Remove document from cache
     async fn close_document(&self, uri: String) {
+        let _gate = self.m4_gate.write().await;
         // Cancel any pending parse task for this URI
         let mut handles = self.debounce_handles.write().await;
         if let Some(handle) = handles.remove(&uri) {
@@ -285,6 +362,15 @@ impl LanguageServer for Backend {
                 format!("AutoLang LSP v{} initialized!", env!("CARGO_PKG_VERSION")),
             )
             .await;
+        match &*self.m4_selection {
+            M4Selection::Disabled => {}
+            M4Selection::Invalid(err) => self.report_m4_error(err).await,
+            M4Selection::Enabled(config) => {
+                if let Err(err) = config.validate_runtime() {
+                    self.report_m4_error(&err).await;
+                }
+            }
+        }
     }
 
     /// Handle shutdown request
@@ -295,6 +381,9 @@ impl LanguageServer for Backend {
                 format!("AutoLang LSP v{} shutting down", env!("CARGO_PKG_VERSION")),
             )
             .await;
+        if !self.m4_selection.is_disabled() {
+            self.shutdown_m4().await;
+        }
         Ok(())
     }
 
@@ -310,9 +399,9 @@ impl LanguageServer for Backend {
 
         self.open_document(uri.clone(), content, version).await;
 
-        // PLAN-971 T-08: the first open is the binding root of a project
-        // check; publish the producer's per-document diagnostics.
-        self.publish_diagnostics_for_uri(&uri).await;
+        // PLAN-971 T-08 default path publishes immediately; PLAN-289 explicit
+        // M4 selection runs through the single-flight scheduler.
+        self.trigger_diagnostics(&uri).await;
     }
 
     /// Handle document change
@@ -371,26 +460,30 @@ impl LanguageServer for Backend {
             }
         }
 
-        // Clone necessary data for the spawned task
-        let uri_clone = uri.clone();
-        let backend = self.clone(); // Clone backend to use in spawned task
+        if self.m4_selection.is_disabled() {
+            // Clone necessary data for the spawned task
+            let uri_clone = uri.clone();
+            let backend = self.clone(); // Clone backend to use in spawned task
 
-        // Spawn a new debounced parse task
-        let handle = tokio::spawn(async move {
-            // Wait for debounce delay (150ms)
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            // Spawn a new debounced parse task
+            let handle = tokio::spawn(async move {
+                // Wait for debounce delay (150ms)
+                tokio::time::sleep(Duration::from_millis(150)).await;
 
-            // Parse and publish diagnostics
-            backend.publish_diagnostics_for_uri(&uri_clone).await;
+                // Parse and publish diagnostics
+                backend.publish_diagnostics_for_uri(&uri_clone).await;
 
-            // Remove handle from map after completion
-            let mut handles = backend.debounce_handles.write().await;
-            handles.remove(&uri_clone);
-        });
+                // Remove handle from map after completion
+                let mut handles = backend.debounce_handles.write().await;
+                handles.remove(&uri_clone);
+            });
 
-        // Store the handle
-        let mut handles = self.debounce_handles.write().await;
-        handles.insert(uri, handle);
+            // Store the handle
+            let mut handles = self.debounce_handles.write().await;
+            handles.insert(uri, handle);
+        } else {
+            self.trigger_diagnostics(&uri).await;
+        }
     }
 
     /// Handle document close
@@ -402,6 +495,9 @@ impl LanguageServer for Backend {
             .await;
 
         self.close_document(uri).await;
+        if !self.m4_selection.is_disabled() {
+            self.m4_cancel_pending();
+        }
     }
 
     /// Provide code completion
@@ -895,6 +991,421 @@ impl LanguageServer for Backend {
 }
 
 impl Backend {
+    async fn trigger_diagnostics(&self, uri: &str) {
+        match &*self.m4_selection {
+            M4Selection::Disabled => self.publish_diagnostics_for_uri(uri).await,
+            M4Selection::Invalid(err) => {
+                self.m4_cancel_pending();
+                self.report_m4_error(err).await;
+            }
+            M4Selection::Enabled(config) => {
+                self.schedule_m4_check(config.clone(), uri.to_string())
+                    .await
+            }
+        }
+    }
+
+    async fn report_m4_error(&self, err: &M4Error) {
+        let message = if err.message.is_empty() {
+            format!("m4-project-check: {}", err.code)
+        } else {
+            format!("m4-project-check: {}: {}", err.code, err.message)
+        };
+        self.client
+            .log_message(MessageType::ERROR, message.clone())
+            .await;
+        self.client.show_message(MessageType::ERROR, message).await;
+    }
+
+    fn m4_cancel_pending(&self) {
+        let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
+        state.pending = None;
+        if let Some(active) = &state.active_cancel {
+            active.cancel();
+        }
+    }
+
+    fn m4_clear_active(&self, cancel: &Arc<CancelFlag>) {
+        let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
+        if state
+            .active_cancel
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, cancel))
+        {
+            state.active_cancel = None;
+        }
+    }
+
+    async fn shutdown_m4(&self) {
+        {
+            let _gate = self.m4_gate.write().await;
+            let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
+            state.shutdown = true;
+            state.pending = None;
+            if let Some(active) = &state.active_cancel {
+                active.cancel();
+            }
+        }
+        loop {
+            let notified = self.m4_idle.notified();
+            let running = self.m4_sched.lock().expect("m4 scheduler lock").running;
+            if !running {
+                break;
+            }
+            notified.await;
+        }
+    }
+
+    async fn schedule_m4_check(&self, config: Arc<M4Config>, entry_uri: String) {
+        if let Err(err) = config.validate_runtime() {
+            self.m4_cancel_pending();
+            self.report_m4_error(&err).await;
+            return;
+        }
+        let docs = self.snapshot_documents().await;
+        let root = self.workspace_root.read().await.clone();
+        let snapshot = match ProjectSnapshot::from_documents(
+            &docs,
+            root.as_deref(),
+            &entry_uri,
+            &config.config,
+            &config.expected_identity,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                self.m4_cancel_pending();
+                self.report_m4_error(&err).await;
+                return;
+            }
+        };
+        let seq = self.m4_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let job = M4Job {
+            seq,
+            entry_uri,
+            request_id: format!("lsp-{}-{seq}", std::process::id()),
+            snapshot,
+        };
+        let spawn_worker = {
+            let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
+            if state.shutdown {
+                return;
+            }
+            if let Some(active) = &state.active_cancel {
+                active.cancel();
+            }
+            if state
+                .pending
+                .as_ref()
+                .map_or(true, |pending| seq >= pending.seq)
+            {
+                state.pending = Some(job);
+            }
+            if !state.running {
+                state.running = true;
+                true
+            } else {
+                false
+            }
+        };
+        if spawn_worker {
+            tokio::spawn(self.clone().m4_worker());
+        }
+    }
+
+    async fn m4_worker(self) {
+        loop {
+            let job = {
+                let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
+                if state.shutdown {
+                    state.pending = None;
+                    state.active_cancel = None;
+                    state.running = false;
+                    self.m4_idle.notify_one();
+                    return;
+                }
+                match state.pending.take() {
+                    Some(job) => job,
+                    None => {
+                        state.running = false;
+                        self.m4_idle.notify_one();
+                        return;
+                    }
+                }
+            };
+            let cancel = Arc::new(CancelFlag::new());
+            let skip_old = {
+                let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
+                if state.shutdown {
+                    state.pending = None;
+                    state.active_cancel = None;
+                    state.running = false;
+                    self.m4_idle.notify_one();
+                    return;
+                }
+                if state.pending.is_some() {
+                    true
+                } else {
+                    state.active_cancel = Some(cancel.clone());
+                    false
+                }
+            };
+            if skip_old {
+                continue;
+            }
+            let config = match &*self.m4_selection {
+                M4Selection::Enabled(config) => config.clone(),
+                _ => {
+                    self.m4_clear_active(&cancel);
+                    continue;
+                }
+            };
+            if let Err(err) = config.validate_runtime() {
+                self.m4_clear_active(&cancel);
+                self.report_m4_error(&err).await;
+                continue;
+            }
+            let request = match M4Request::encode(job.request_id.clone(), job.snapshot.clone()) {
+                Ok(request) => request,
+                Err(err) => {
+                    self.m4_clear_active(&cancel);
+                    self.report_m4_error(&err).await;
+                    continue;
+                }
+            };
+
+            let live_docs = self.snapshot_documents().await;
+            let live_root = self.workspace_root.read().await.clone();
+            let live_snapshot = ProjectSnapshot::from_documents(
+                &live_docs,
+                live_root.as_deref(),
+                &job.entry_uri,
+                &config.config,
+                &config.expected_identity,
+            );
+            let still_current = matches!(&live_snapshot, Ok(current) if current == &job.snapshot);
+            if !still_current || cancel.is_cancelled() {
+                self.m4_clear_active(&cancel);
+                continue;
+            }
+
+            let run = m4_project::execute_tool(&config, &request, cancel.clone()).await;
+            match run {
+                M4Run::Cancelled => {
+                    self.client
+                        .log_message(
+                            MessageType::LOG,
+                            "m4-project-check: request cancelled; previous diagnostics kept",
+                        )
+                        .await;
+                }
+                M4Run::Timeout => {
+                    self.report_m4_error(&M4Error::new(
+                        "m4.tool/timeout",
+                        format!(
+                            "the project check exceeded {:.0}s",
+                            m4_project::CHECK_TIMEOUT.as_secs_f64()
+                        ),
+                    ))
+                    .await;
+                }
+                M4Run::ConfigInvalid(err) => self.report_m4_error(&err).await,
+                M4Run::SpawnFailed(detail) => {
+                    self.report_m4_error(&M4Error::new("m4.tool/spawn-failed", detail))
+                        .await;
+                }
+                M4Run::IoFailed(detail) => {
+                    self.report_m4_error(&M4Error::new("m4.tool/io-failed", detail))
+                        .await;
+                }
+                M4Run::CleanupFailed(detail) => {
+                    self.report_m4_error(&M4Error::new("m4.snapshot/cleanup-failed", detail))
+                        .await;
+                }
+                M4Run::Finished {
+                    stdout,
+                    stderr,
+                    exit,
+                    elapsed,
+                } => {
+                    self.deliver_m4_result(
+                        &config,
+                        &request,
+                        &job.entry_uri,
+                        &stdout,
+                        exit,
+                        elapsed,
+                        &cancel,
+                        &stderr,
+                    )
+                    .await;
+                }
+            }
+            self.m4_clear_active(&cancel);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_m4_result(
+        &self,
+        config: &M4Config,
+        request: &M4Request,
+        entry_uri: &str,
+        stdout: &[u8],
+        exit: Option<i32>,
+        elapsed: Duration,
+        cancel: &Arc<CancelFlag>,
+        stderr: &str,
+    ) {
+        // Keep the read gate through final validation and all publications:
+        // a document mutation waits for it, so no result can cross a newer
+        // edit or a close.
+        let _gate = self.m4_gate.read().await;
+        let current_docs = self.snapshot_documents().await;
+        let current_root = self.workspace_root.read().await.clone();
+        let current_snapshot = ProjectSnapshot::from_documents(
+            &current_docs,
+            current_root.as_deref(),
+            entry_uri,
+            &config.config,
+            &config.expected_identity,
+        );
+        let actual_identity = config.actual_frontend_identity().ok();
+        let admission = m4_project::admit_delivery(
+            request,
+            stdout,
+            exit,
+            cancel.is_cancelled(),
+            current_snapshot.as_ref().map_err(|err| err),
+            actual_identity.as_deref(),
+        );
+
+        match admission {
+            M4Admission::Applied(applied) => {
+                if cancel.is_cancelled() {
+                    self.client
+                        .log_message(
+                            MessageType::LOG,
+                            "m4-project-check: delivery cancelled; previous diagnostics kept",
+                        )
+                        .await;
+                    return;
+                }
+                let mut parsed = Vec::with_capacity(applied.publications.len());
+                for publication in applied.publications {
+                    match publication.uri.parse::<Uri>() {
+                        Ok(uri) => parsed.push((uri, publication)),
+                        Err(err) => {
+                            self.report_m4_error(&M4Error::new(
+                                "m4.payload/invalid-uri",
+                                format!("{}: {err}", publication.uri),
+                            ))
+                            .await;
+                            return;
+                        }
+                    }
+                }
+                for unlocated in &applied.unlocated {
+                    self.client
+                        .log_message(
+                            MessageType::ERROR,
+                            format!(
+                                "m4-project-check: unlocated diagnostic {} ({}) in {}: {}",
+                                unlocated.code, unlocated.stage, unlocated.file, unlocated.reason
+                            ),
+                        )
+                        .await;
+                }
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        format!(
+                            "m4-project-check: applied `{}` for {} publication(s), {} unlocated, {:.1}ms (host elapsed {:.1}ms)",
+                            applied.outcome,
+                            parsed.len(),
+                            applied.unlocated.len(),
+                            elapsed.as_secs_f64() * 1000.0,
+                            applied.elapsed_ms.unwrap_or(0) as f64
+                        ),
+                    )
+                    .await;
+                for (uri, publication) in parsed {
+                    self.client
+                        .publish_diagnostics(
+                            uri,
+                            publication.diagnostics,
+                            Some(publication.version),
+                        )
+                        .await;
+                }
+            }
+            M4Admission::Cancelled => {
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        "m4-project-check: cancelled before publication; previous diagnostics kept",
+                    )
+                    .await;
+            }
+            M4Admission::StaleEntry => {
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        "m4-project-check: stale entry document; result discarded",
+                    )
+                    .await;
+            }
+            M4Admission::DocumentsChanged => {
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        "m4-project-check: open document set/content changed; result discarded",
+                    )
+                    .await;
+            }
+            M4Admission::PackageChanged => {
+                self.report_m4_error(&M4Error::new(
+                    "m4.admission/package-changed",
+                    "the result belongs to a different project package",
+                ))
+                .await;
+            }
+            M4Admission::ConfigChanged => {
+                self.report_m4_error(&M4Error::new(
+                    "m4.admission/config-changed",
+                    "the result belongs to a different check configuration",
+                ))
+                .await;
+            }
+            M4Admission::FrontendChanged => {
+                self.report_m4_error(&M4Error::new(
+                    "m4.admission/frontend-changed",
+                    "the result belongs to a different generated package",
+                ))
+                .await;
+            }
+            M4Admission::ToolFailed { status, code } => {
+                let detail = if stderr.trim().is_empty() {
+                    code
+                } else {
+                    format!("{code}; stderr: {}", stderr.trim())
+                };
+                self.report_m4_error(&M4Error::new(format!("m4.tool/{}", status.name()), detail))
+                    .await;
+            }
+            M4Admission::Transport(transport) => {
+                self.report_m4_error(&M4Error::new(
+                    "m4.transport",
+                    format!("{} ({})", transport.code(), stderr.trim()),
+                ))
+                .await;
+            }
+            M4Admission::Invalid(detail) => {
+                self.report_m4_error(&M4Error::new("m4.payload/invalid", detail))
+                    .await;
+            }
+        }
+    }
+
     /// Publish diagnostics for a document with timeout protection.
     ///
     /// PLAN-971 T-08: the diagnostics backend is the ACE producer's
@@ -1021,8 +1532,8 @@ impl Backend {
 
 /// Extract document symbols from source code using the compiler's Indexer + Database
 fn extract_document_symbols(content: &str) -> Vec<DocumentSymbol> {
-    use crate::index::{Database, FragKind};
     use crate::index::Indexer;
+    use crate::index::{Database, FragKind};
     use auto_val::AutoStr;
 
     let mut symbols = Vec::new();

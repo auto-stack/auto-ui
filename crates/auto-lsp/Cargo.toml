@@ -22,6 +22,7 @@ auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-lang-ace-host = { path = "../../../auto-lang/crates/auto-lang-ace-host" }
 auto-ui-compiler = { path = "../auto-ui-compiler" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
+blake3 = "1.5"
 env_logger = "0.11"
 url = "2.5"
 

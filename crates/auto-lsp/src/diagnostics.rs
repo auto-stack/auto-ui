@@ -60,6 +60,11 @@ pub struct DocumentSnapshot {
     pub version: i32,
     /// Backend content generation (bumped on every applied content update).
     pub generation: u64,
+    /// Per-document open epoch (bumped on every didOpen, including a
+    /// same-name/same-version reopen). Carried to the M4 project-check
+    /// protocol's `epoch` field; the default RACE path keeps using
+    /// `generation` as its V-08 witness.
+    pub open_epoch: u64,
     pub content: String,
 }
 
@@ -517,6 +522,7 @@ mod tests {
             uri: uri.to_string(),
             version: generation as i32,
             generation,
+            open_epoch: 1,
             content: content.to_string(),
         }
     }
