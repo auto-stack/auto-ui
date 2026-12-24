@@ -6519,6 +6519,32 @@ impl NodeDesktopBridge {
         }
     }
 
+    /// auto-jade PLAN-045：把宿主窗口关闭请求作为根会话的 `CloseRequest`
+    /// 派发（与流路由 `route.message` 同口：根身份 + 无载荷消息）；已派发
+    /// 则发布状态让确认层立即可见。`false` = 无在途会话或根会话未声明
+    /// 该消息（不吞掉关窗）。
+    fn deliver_close_request(&mut self) -> bool {
+        if self.session.is_none() {
+            return false;
+        }
+        let dispatched = {
+            let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+                return false;
+            };
+            let identity = &self.identities[0];
+            engine.dispatch(identity, "CloseRequest")
+        };
+        match dispatched {
+            Ok(DispatchOutcome::Delivered(states)) => {
+                self.publish_package_frame(0, "CloseRequest", states);
+                true
+            }
+            // 过渡在途/被节流：消息未被拒收，窗口保持——用户可再次关闭。
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    }
+
     fn publish_package_frame(
         &mut self,
         instance: usize,
@@ -8498,6 +8524,14 @@ pub fn install_bridge(bridge: NodeDesktopBridge) {
         err.into_inner()
     });
     *guard = Some(bridge);
+}
+
+/// auto-jade PLAN-045：宿主窗口关闭请求交给在途根会话的 `CloseRequest`。
+/// 真实关窗（窗口管理器关闭钮 / `WM_DELETE_WINDOW`）不再直接结束进程：
+/// 应用可以先提示未保存、被取消，或稍后自行退出。返回 `false` = 没有声明
+/// 该处理器的在途根会话（调用方照旧关闭窗口）。
+pub fn window_close_request() -> bool {
+    with_bridge(NodeDesktopBridge::deliver_close_request).unwrap_or(false)
 }
 
 pub fn with_bridge<R>(f: impl FnOnce(&mut NodeDesktopBridge) -> R) -> Option<R> {

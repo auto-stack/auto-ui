@@ -801,6 +801,11 @@ where
                         size.height,
                     ))
                 }
+                // auto-jade PLAN-045: a real window close is an event for the
+                // application first (see `TickWrapMsg::WindowCloseRequested`).
+                iced::Event::Window(iced::window::Event::CloseRequested) => {
+                    Some(TickWrapMsg::WindowCloseRequested)
+                }
                 _ => None,
             });
             // A titled, event-only app has no timer to drain its opt-in MCP queue.
@@ -820,6 +825,10 @@ where
             transparent: startup_window_transparent(),
             #[cfg(windows)]
             visible: !C::native_accessibility_enabled(),
+            // auto-jade PLAN-045: closing the window is offered to the live
+            // application (`CloseRequest`) instead of ending the process;
+            // an application without that handler still closes as before.
+            exit_on_close_request: false,
             ..Default::default()
         })
         // Plan 411 P1-C: 内嵌 Inter 三字重 + 默认 family(中文字形回退系统)。
@@ -876,6 +885,11 @@ where
             iced::Event::Window(iced::window::Event::Resized(size)) => Some(
                 TickWrapMsg::<C::Msg>::WindowResized(size.width, size.height),
             ),
+            // auto-jade PLAN-045: a real window close is an event for the
+            // application first (see `TickWrapMsg::WindowCloseRequested`).
+            iced::Event::Window(iced::window::Event::CloseRequested) => {
+                Some(TickWrapMsg::WindowCloseRequested)
+            }
             _ => None,
         });
         iced::Subscription::batch(vec![
@@ -894,6 +908,10 @@ where
         transparent: startup_window_transparent(),
         #[cfg(windows)]
         visible: !C::native_accessibility_enabled(),
+        // auto-jade PLAN-045: closing the window is offered to the live
+        // application (`CloseRequest`) instead of ending the process; an
+        // application without that handler still closes as before.
+        exit_on_close_request: false,
         ..Default::default()
     })
     .font(INTER_FONT_REGULAR)
@@ -973,6 +991,10 @@ enum TickWrapMsg<M: Clone + Debug> {
     /// 假值 → 分屏矩形投影 px 类几何全错(021 T-07 右面板错位蓝屏的定界
     /// 根因,evidence/022/t00-decision.md §3)。
     WindowResized(f32, f32),
+    /// auto-jade PLAN-045：真实窗口关闭请求（窗口管理器的关闭钮 /
+    /// `WM_DELETE_WINDOW`）。窗口不再随请求直接销毁——先交给在途根会话的
+    /// `CloseRequest`；应用未声明该处理器时照旧关闭。
+    WindowCloseRequested,
     /// PLAN-1134（D-1134-07）：后端完成唤醒——在途请求/包车道 owner 落地时
     /// 由工作线程发出，空闲宿主据此立刻走一拍并重绘，不必等计时器。
     BackendWake,
@@ -1599,6 +1621,17 @@ where
                 if w >= 1.0 && h >= 1.0 {
                     crate::ui::style::theme::set_window_width(w);
                     crate::ui::style::theme::set_window_height(h);
+                }
+            }
+            TickWrapMsg::WindowCloseRequested => {
+                // auto-jade PLAN-045：延迟退出——关窗先交应用决定（可提示未
+                // 保存、取消或稍后自行退出）；没有接管者的窗口照旧关闭。
+                #[cfg(feature = "ace-bridge")]
+                let handled = crate::ui::ace_node_desktop::window_close_request();
+                #[cfg(not(feature = "ace-bridge"))]
+                let handled = false;
+                if !handled {
+                    extra_tasks.push(iced::exit());
                 }
             }
         }
