@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-289
-status: reviewed
+status: executing
 feature_name: "M4 · LSP 接入 AACE 工程诊断"
 author: [Codex]
 created_at: 2026-12-24
@@ -11,7 +11,7 @@ supersedes_spec_components: []
 new_spec_components: [docs/specs/runtime/aace-lsp-diagnostics.md]
 touched_goals: []
 affects: [auto-ui/lsp]
-current_step: 5
+current_step: 4
 total_steps: 6
 ---
 
@@ -97,7 +97,7 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-lsp
 - [x] T-02 · work · 依赖 T-01。新增 `m4_project.rs`，接 `diagnostics.rs` 显式选择、组帧、解码、取消及失败分流，记录配置和复现命令，V-01、03，AC-01、03。
 - [x] T-03 · work · 依赖 T-02。接 `backend.rs` 快照与发布，新增 `m4_aace_diagnostics.rs` 跑真实通知、UTF-16 和迟到场景，V-02、03，AC-02、03。
 - [x] T-04 · work · 依赖 T-03。复验 971 与完整 auto-lsp 包，核无孤儿进程及错误回退，记录适用性和 M4 交件，V-01～04、AC-01～03。
-- [x] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
+- [ ] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
 - [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
 
 ## 9. 复审记录
@@ -105,6 +105,7 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-lsp
 2026-12-24 · stage: new · PLAN-289 r1 · outcome: pass · next: work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1440 一期协议为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 2026-12-24 · stage: work · PLAN-289 r1 · outcome: execution_done · worktree `/home/zpm/.codex/worktrees/ui-289/auto-ui` (`plan-289-dev`) base `494d9777`, commit `07206412`; sibling dependencies read-only: auto-lang detached `68a8f25d8` (1440 delivery), auto-parser `c72274c`, auto-web `f5ea253`, auto-down `c4c9e89`; tool `/home/zpm/.codex/worktrees/ui-289/auto-lang/target/debug/examples/m4-project-check` (offline build 45.89s), frontend `/home/zpm/autostack/plan-artifacts/ui-plan-289/frontend` identity `265a267636d6e39b32530e4b8870ba56e8d0f60aa6ad5497ee6cd58572185107` (IDENTITY sha256 `5d994988…`, MANIFEST `6b4b242f…`, units.bin `9de68224…`); Cargo.lock updated for `blake3` plus pinned a2r-std manifest (`chrono` removed). T-01..T-04, AC-01..03: real `m4-project-check` + real `auto-lsp` process 10/10 passed (plan command `M4_AACE_LSP=1 M4PC_TOOL=… M4PC_FRONTEND=… M4PC_IDENTITY=… M4PC_CONFIG=rules-v1 cargo test --offline --locked -j 4 -p auto-lsp --test m4_aace_diagnostics` = 9.03s; per-case with `--test-threads=4 --nocapture`: unsaved dependency+repair 8.72s/8.82s, same-version reopen+epoch 8.53s, UTF-16 CRLF/emoji 4.21s, EOF 1.92s, injected failures 4.13s, close/shutdown cancel+cleanup 0.20s, timeout 5.01s, invalid config 0.32s, pure unloc/late 0.00s; all <10s), unit `m4_project::tests` 11/11 passed 0.51s; V-01 `bind.unresolved` on `util.at` `nosuch`, `source=aace`, disk unchanged, private snap roots empty, no orphan processes. V-04 default selection disabled: `cargo test --offline --locked -j 4 -p auto-lsp` (env unset) = lib 23/25 with two pre-existing Windows-path assumptions (`diagnostics::tests`), integration_test 4/4, lsp_protocol_test 4/4, lsp_cli_roundtrip_971 1/2 (`p971_lsp_cli_real_binary_roundtrip` default `ace.host/unavailable`, Windows-host-only), lsp_ace_diagnostics_971 0 tests (`cfg(windows)`), m4_aace_diagnostics 10/10 skip-guarded in 5.01s; no fallback from invalid explicit config; SD-01 prepared in `docs/specs/runtime/aace-lsp-diagnostics.md` + `docs/specs/README.md`. Pending: T-05 independent review, T-06 merge/roadmap/archive/cleanup; Windows/Aunix/IDE and post-1432 event samples remain M8.5-C/M4 freeze follow-ups. next: review.
 2026-12-24 · stage: review · PLAN-289 r1 · review_scope: final · outcome: pass（AC-04 PASS；AC-01..AC-03 复核通过，AC-05 待 merge） · worktree `/home/zpm/.codex/worktrees/ui-289/auto-ui` (`plan-289-dev`) base `494d9777`, reviewed_commit `07206412`, work receipt `9ce2e0af`; Review: `docs/reviews/plan-289.md`。独立 reviewer 子代理（独立会话，非第二人工/Spark 审阅）复跑：`m4_project::tests` 11/11（0.51s）、真实 `m4_aace_diagnostics` 10/10（9.26s，逐例 <10s）、默认 env-unset 全套仅既有 Windows 路径/ACE 宿主失败；SD-01 与行为一致，无新增警告、静默回退、孤儿进程或私有快照残留。合并期注意 5s 预算在共享重载下会超时报告（首跑两例超时、独跑复绿），并复跑冻结 §6 集合。Pending: T-06 merge 冻结测试、SD-01/README 落位、路线/auto-lang §4A 回填、归档与清理。next: merge（T-06）。
+2026-12-24 · stage: work · PLAN-289 r1 repair r1 · outcome: execution_done · worktree `/home/zpm/.codex/worktrees/ui-289/auto-ui` (`plan-289-dev`) implementation repair commit `b59daa2b` on top of reviewed `07206412`; merge gate first run under sibling `lang-1443/1444` load reproduced the reviewer note: 3 real cases hit the 5s `m4.tool/timeout` (7/10 passed) while the timeout itself reported and published/cleared nothing. Repair: default check budget 15s (`AUTO_LSP_M4_PROJECT_CHECK_TIMEOUT_MS` optional 1..=30000ms; e.g. 500ms negative test), SD-01 updated, and snapshot sequence reserved before capture to avoid concurrent-handler stale-seq overwrite. Re-verified with fresh prepared frontend `/home/zpm/autostack/plan-artifacts/ui-plan-289/merge-frontend` identity `265a267636d6e39b32530e4b8870ba56e8d0f60aa6ad5497ee6cd58572185107`: unit `m4_project::tests` 11/11 (0.51s); real `m4_aace_diagnostics` with default 15s 10/10 (8.93s; timeout negative case 0.51s using 500ms override, unsaved+repair 8.61s, reopen 8.46s, UTF-16 4.28s, EOF 1.91s, injected 4.24s, close/shutdown 0.20s, invalid config 0.31s), no orphan or snapshot residue. Prior final review bound to `07206412` is superseded for changed code/spec; next: focused re-review of `b59daa2b`, then T-06 merge gate on frozen revision.
 
 ## 10. 待澄清事项
 
