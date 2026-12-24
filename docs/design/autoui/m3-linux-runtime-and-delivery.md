@@ -147,12 +147,21 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 | 接手点 | Spark 实施及本机验收 | 后续交付 |
 |---|---|---|
-| M4 · 编辑器先行 | [1440](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 已交工程检查。给 LSP 诊断显式选择生成版，保留声明与测试发现。核跨文件未保存编辑、URI、UTF-16、CRLF、迟到拒收、失败保旧和修复清空 | 交真实进程输入、响应和生成包身份，Windows 专属 `lsp_cli_roundtrip_971` 与 IDE 操作归 M8.5-C |
-| M4 · 事件与组件 | 1430 合入、1432 同源复验并交可调用的受检产物后，分别接 AGE 的 `send_args*`、`update_module_checked` 和组件编译的 `rewrite_if_event_arg` 上游。重放 Counter、错类型无效果、热更新保旧、旧事件拒收和原始位置 | [语言仓交付顺序](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)。对照不算实际采用，缺接口先回语言仓补齐。保留 UI-167 滚动样本和 AutoPub 原始复现 |
+| M4 · 先行 [UI-289 · LSP](../../plans/289-m4-aace-lsp-project-diagnostics.md) | [1440 一期](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 已交，立即可从 T-01 开始。显式选择生成版，保留声明和测试发现。用真实 LSP 进程验未保存的依赖、URI、UTF-16、CRLF、迟到拒收、失败保旧和修复清空 | 交工具、生成包身份与发布结果。1432 后在 M4 冻结补适用事件样本。Windows 专属 `lsp_cli_roundtrip_971` 与 IDE 实机操作归 M8.5-C |
+| M4 · 并行 [UI-290 · AGE 会话](../../plans/290-m4-aace-age-checked-events.md) | 等事件交付。连接 `AgeSession::send_args*` 和 `update_module_checked`。实测 Counter 连续发送、组件实例隔离、坏编辑保旧和修复后拒收旧事件 | 交同版受检来源、两字段状态变化、错误及换代记录。区分正文版本和派发计数 |
+| M4 · 并行 [UI-291 · 组件编译](../../plans/291-m4-aace-component-event-arguments.md) | 等事件交付。从组件原文把受检实参传至 Rust 发射，逐项清退 `rewrite_if_event_arg` 等重复解释，保留领域规则 | 编译运行真实组件，核多载荷、条件求值一次、错类型无效果与原文位置。保留 UI-167 滚动样本和 AutoPub 原始复现 |
 | M5～M6 | 将编译会话接稳定接口，区分编译器实现、执行路径和前端配置。切换时拒绝错代句柄、缓存和工具包，核 AAPCS64 双向调用、异步取消、迟到与最后释放 | SDK 离线复建，实测本机服务，Win64 与 SysV AMD64 记录适用样本 |
 | M7～M8 | 在脱离旧前端的候选中重建组件和应用，验证 AAC、AAV、AA2R、RQHost、IDE、SDK 及 ARM64 开发包，核安装与恢复 | 交 AACE 独立构建及恢复清单，产品默认继续用 RACE |
 | [M8.5](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#m85) | A 在 Spark 做双轨比较，B 在 [KVM ARM64 来宾](../../../../auto-os/docs/design/strategy/aace-m85-delivery.md) 核 COSMIC Wayland、服务与恢复。两站通过后统一交 Windows | C 核 Windows 本机 IDE、MSVC、原生窗口、输入和安装回滚。D 在 VMware Aunix x64 复验系统包、输入法、服务、重启和用户数据。E 联签后切默认，复验回退再退役旧桥与日常 RACE 依赖 |
 | M9、M10 | 用带约束组件和受控生成验证诊断与失效。生成代码仍走共享检查 | 在两个 AMD64 系统各核运行时选用的目标资源，检查未误用 ARM64 缓存 |
 | M11、M12、M13 | 依次重放挂起后关窗、工作线程通知 UI、宿主失联及重连。核对象释放和资源回收 | Windows 核本机消息与线程亲和，Aunix 核 Wayland 事件与进程恢复。原 RQ 协议按实际接入范围复验 |
+
+### M4 三案的开工与交付
+
+2026-12-24 · Spark 已在 `auto-ui/master` [登记三案](../../plans/README.md#m4-ui)，均为草案。UI-289 只依赖已交付的 1440 一期，可与事件和 Gen1 并行，不等整仓批次遗留项。三案各自从含本案的 UI 主线开专树、复审并合回 UI 主线。语言仓研发产物取自 `aace-dev`，不切换产品默认。
+
+**事件交付条件。** [语言仓 1430](../../../../auto-lang/docs/plans/1430-m4-aace-checked-events.md) 复审合入 → [1432](../../../../auto-lang/docs/plans/1432-m4-aace-consumer-replay.md) 在同版完成重放、对照和交接并合入 → 核对测试外可调用的受检事件入口、来源身份、代际和错误位置。若仅有测试对照，先由 Spark 在语言仓另立导出与调用案补齐。UI-290 核会话输入，UI-291 核实参绑定及类型。各自条件满足即可并行，无需等待 UI-289 或对方合入。单人时建议按 289 → 290 → 291 排班。
+
+**联合签收。** 三案分别交采用提交、同源输入和失败反例，按[语言仓 M4 §4A](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure) 在最终组合复验，1432 的参考对照不能代签 UI 接入。M4 只签 Spark 适用项。
 
 共享逻辑由同一实施树交付，Windows 的 AACE 专属适配从 M8.5-C 开始。用同版应用输入和行为预期，按实际渲染后端单列截图、输入和成本。X11 成功不能关闭 Wayland 或 Windows 的实窗项。

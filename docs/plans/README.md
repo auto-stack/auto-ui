@@ -1,5 +1,19 @@
 # auto-ui 计划管理
 
+<a id="m4-ui"></a>
+
+## 联合 M4 · AACE 接入
+
+2026-12-24 · Spark 在 `auto-ui/master` 取号。见 [UI 路线 §9](../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui) 与 [语言仓交接条件](../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)。M4～M8 只在 Spark Linux ARM64 验收。
+
+| 计划 | 立案状态 | 开工条件与顺序 |
+|---|---|---|
+| [UI-289 · LSP 工程诊断](289-m4-aace-lsp-project-diagnostics.md) | drafting · 0/6 | 1440 一期已交。先行，T-01 可开工 |
+| [UI-290 · AGE 会话受检事件](290-m4-aace-age-checked-events.md) | drafting · 0/6 | 等 1430 → 1432 复审合入并提供可调用的会话事件结果。与 291 并行 |
+| [UI-291 · 组件编译受检实参](291-m4-aace-component-event-arguments.md) | drafting · 0/6 | 等 1430 → 1432 复审合入并提供可消费的绑定、类型和原文位置。与 290 并行 |
+
+三案互无前置。仅有语言仓测试对照时先补语言仓接口。三案实接后在 M4 同版复验，Windows 和 Aunix 迁移验证归 M8.5。
+
 ## 并行 M3.5（Spark 原生开发）
 
 [UI-263 · X11 开发与 Wayland 发行配置](archive/263-m35-spark-x11-and-wayland-profiles.md) · [设计](../design/autoui/m3-linux-runtime-and-delivery.md#m35-ui) · [联合排期](../../../auto-lang/docs/design/strategy/v06-m35-delivery-roadmap.md#s2a)。已归档，Spark X11 与 Aunix Wayland 分别实测，UI-261 的独立路由问题单列。B06 的原 Aunix 验收不变。

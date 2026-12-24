@@ -1,0 +1,105 @@
+---
+plan_id: PLAN-290
+status: drafting
+feature_name: "M4 · AGE 会话接入 AACE 受检事件"
+author: [Codex]
+created_at: 2026-12-24
+updated_at: 2026-12-24
+plan_revision: 1
+depends_on: [auto-lang/PLAN-1430, auto-lang/PLAN-1432]
+supersedes_spec_components: []
+new_spec_components: [docs/specs/runtime/age-checked-events.md]
+touched_goals: []
+affects: [auto-ui/age-ace-session]
+current_step: 0
+total_steps: 6
+---
+
+# PLAN-290 · M4 · AGE 会话接入 AACE 受检事件
+
+## 0. 变更摘要
+
+**UI-290 · 等待事件交付。** 用同版受检事件驱动真实的 AgeSession，在成功发送、坏编辑、恢复和旧事件迟到时检查实例状态。1432 负责验证生产方与参考结果，本案负责 UI 会话的实际采用。
+
+## 1. 目标
+
+让调用方看到事件发给了哪个组件实例、哪些状态发生变化、拒绝时保留了什么。错误必须能追溯到本次输入。范围限事件与热更新，通用会话协议和后端整体迁移留给后续里程碑。
+
+## 2. 架构方案
+
+按会话显式选择事件来源。对打开和更新的模块取得 AACE 受检结果，将其与可运行的包及正文代次共同保存。所有带参发送先按本次受检结果验证，再交 AGE 执行。沿用现有调度与观察机制，记录实际执行后端。保留独立的 RACE 对照。
+
+**开工条件（全部满足）。** ① [语言仓 1430](../../../auto-lang/docs/plans/1430-m4-aace-checked-events.md) 复审合入 `aace-dev`。② [1432](../../../auto-lang/docs/plans/1432-m4-aace-consumer-replay.md) 在含 1430 的同版完成重放、差异核对、宿主对照和交接，复审合入。③ UI 可在测试工程外按交接说明调用受检事件入口，用本案样本取得输入身份、代际、受检结果或带原文位置的错误。只有测试夹具或 Rust 对照时，先由 Spark 在语言仓另立导出与调用案，待交付后再开工。
+
+**次序。** [UI-289](289-m4-aace-lsp-project-diagnostics.md) 先行。条件具备后，本案与 [UI-291](291-m4-aace-component-event-arguments.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
+
+## 3. 技术栈
+
+Rust、`age-ace-session`、AGE 模块编译与实例调度、1432 交接指明的受检事件入口。只在 UI 会话内适配交付契约，不复制语言仓测试模块或自定义跨仓协议。
+
+从已登记本案的 `auto-ui/master` 建独立分支 `plan-290-dev`，目录 `~/.codex/worktrees/ui-290/auto-ui`。固定 Cargo 所需的同级只读仓及锁，独立记录 AACE 生产方提交、工具和生成包身份。若两者需要不同的语言仓版本，分组构建后显式传入产物。禁止软链接和改动其他在途树。材料只放 `~/autostack/plan-artifacts/ui-plan-290/`，记入本案并在合入时折叠摘要、清理。
+
+## 4. 需求分析与背景调查
+
+依据 [UI 联合路线 §9](../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
+
+`auto-ui/master@25742e0e` 的 `crates/age-ace-session/src/age_session_core.rs` 中，`AgeSession::open*` 和 `compile_modules` 使用 `compile_age_package_with_scenario`。`send_args` 经 `send_args_to` 调度，另有组件定向入口。`update_module_checked` 在候选编译及检查通过后替换。现有 1297 与 `s3` 可观察行为，仍需证明本次 AACE 结果确实参与发送与换代。
+
+1432 T-00 在 `auto-ui@5245b313` 上遇到 `--locked` 退出 101，未运行用例。该提交属于另一条工作线。以干净版本组合重新核对，失败保留首因并交依赖负责人，禁止去锁绕过。
+
+## 5. 详细设计
+
+1. 记录会话、模块清单与原文、配置、生成包、目标组件和正文代次。打开时确认受检结果与可运行包属于同一份输入。换错生成包、用另一个会话的同名事件或缺少身份时在执行前拒绝。
+2. 在 `send_args`、`send_args_to` 和 `send_args_to_component` 的共同调度边界核事件名、目标实例、可见范围、参数数量、顺序与类型。依据受检签名和绑定生成执行输入，拒绝路径不入队、不触发处理器、不改变状态或推进派发计数。记录源文件、错误码和原文字节范围，宿主输入无源码位置时保留来源信息。
+3. 在 `update_module_checked` 准备候选，确认受检输入、编译、原有检查回调及场景重放均成功后再整体替换。任何一步失败保留旧正文、身份、状态和可用事件。修复成功后旧结果和迟到请求不得写入新实例。
+4. 区分每次派发递增的 `generation()` 和正文更新的 `body_generation`。同一正文内连续合法派发均生效。停止、关闭或重开后旧会话的请求不得复用。列明仍沿用的执行器及后续迁移边界。
+
+### 规范增量
+
+| delta_id | add/modify/retire | target | before/after | rationale | acceptance IDs |
+|---|---|---|---|---|---|
+| SD-01 | add | `docs/specs/runtime/age-checked-events.md` | 原会话按现有包派发。新增显式受检事件的来源绑定、发送和候选切换规则 | 保证拒绝无副作用和坏编辑可恢复 | AC-01、AC-02、AC-03 |
+
+合入时在目标规范记录已验证行为并补 UI 规范入口。另回填 UI 路线 §9 与语言仓 M4 §4A 的采用提交、适用范围和未验项，保留联合冻结的独立签收。
+
+## 6. 测试设计
+
+以下均待执行。真实 AACE 接入测试由 Spark 显式启用，启用后缺少生产方须报告失败。默认产品测试不要求安装研发工具。在干净的 Spark 专树记录提交、锁、命令、退出码、实跑及跳过项。work 负责 V-01～04，review 独立复现关键正反例，merge 核冻结版本的受影响全集，输入与提交一致时可复用已核实的结果。
+
+- V-01 · 在真实入口重放 1432 的同源输入及错误样本。核对源文件、版本、生成包与诊断。以同名不同签名、替换受检产物、禁用生产方验证确有消费。单跑 Rust 参考只能作对照。
+- V-02 · 以 `crates/age-ace-session/tests/legacy_ui_events_and_lifecycle_1297.rs` 中 `p1297_ev_send_args_updates_multiple_fields` 的 Counter 为基准。先发 `Add(7)`，观察两字段为 `(7, 7)`，再发 `Add(5)` 得 `(12, 5)`。多实例与组件定向只改变目标。错类型、错参数数目、越界及不可见目标均核调用前后状态和代次。
+- V-03 · 复用 `s3.rs::s3_bad_edit_keeps_the_old_generation_then_recovers` 和 `legacy_ui_reload_and_diagnostics_1297.rs`。依次注入坏源码、检查回调失败、旧版合法发送、修复更新、旧代迟到、跨会话重放、停止后发送。分别证明旧版可用、新版可用、错误请求无效果。
+- V-04 · 对同一份输入分别运行显式 AACE 与默认 RACE，列明执行后端和可解释的差异。核对原有生命周期、事件与重载回归，未覆盖的场景单列。
+
+T-01 记录生产方复现命令与输入路径。新增 `crates/age-ace-session/tests/m4_aace_checked_events.rs`。在 UI 专树执行以下检查。
+
+```bash
+RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session --test m4_aace_checked_events
+RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session --test legacy_ui_events_and_lifecycle_1297 --test s3 --test legacy_ui_reload_and_diagnostics_1297
+RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session
+```
+
+## 7. 验收标准
+
+- AC-01 · work · V-01、02 证明真实受检输入决定发送，Counter 和多实例效果符合期望，能识别错产物。
+- AC-02 · work · V-02、03 拒绝可定位且无副作用，同代连续发送有效，更新失败可继续使用旧版，成功后拒收旧事件。
+- AC-03 · work · V-04 适用回归通过，明确 AACE 检查与实际执行的职责，默认路径不变。
+- AC-04 · review · 独立复核 AC-01～03、来源身份、故障反例、默认路径与改动边界。无未处理警告、静默回退或未说明的跳过项。
+- AC-05 · merge · 冻结版本通过 §6 适用集合。SD-01、双仓路线状态及归档记录可追溯到实际提交，未代签其他平台或整个 M4。
+
+## 8. 执行步骤
+
+- [ ] T-01 · work · 依赖 §2 三项交付。核 `age_session_core.rs` 和生产方入口，固定可调用的正反样本与清单，复现 1297 基准，V-01、AC-01。
+- [ ] T-02 · work · 依赖 T-01。在 `AgeSession::open*` 与 `send_args*` 接入受检输入，新增 `m4_aace_checked_events.rs` 验两字段和目标隔离，V-01、02，AC-01、02。
+- [ ] T-03 · work · 依赖 T-02。在 `update_module_checked` 核候选提交和正文代次，复验 `s3`、拒绝与迟到，V-03、AC-02。
+- [ ] T-04 · work · 依赖 T-03。对同版执行完整会话包和参考路径对照，列明保留的执行职责与差额，V-01～04、AC-01～03。
+- [ ] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
+- [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
+
+## 9. 复审记录
+
+2026-12-24 · stage: new · PLAN-290 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
+
+## 10. 待澄清事项
+
+语言仓 1432 负责人交出同源重放记录、可用入口或缺口清单。UI-290 负责人核 Counter 发参、身份与代际能否直接消费。若有缺口，待语言仓补案交付并重放后解除阻塞，不等待 UI-291。
