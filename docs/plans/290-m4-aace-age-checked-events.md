@@ -11,8 +11,8 @@ supersedes_spec_components: []
 new_spec_components: [docs/specs/runtime/age-checked-events.md]
 touched_goals: []
 affects: [auto-ui/age-ace-session]
-current_step: 0
-total_steps: 6
+current_step: 4
+total_steps: 4
 ---
 
 # PLAN-290 · M4 · AGE 会话接入 AACE 受检事件
@@ -71,7 +71,7 @@ Rust、`age-ace-session`、AGE 模块编译与实例调度、1432 交接指明�
 - V-03 · 复用 `s3.rs::s3_bad_edit_keeps_the_old_generation_then_recovers` 和 `legacy_ui_reload_and_diagnostics_1297.rs`。依次注入坏源码、检查回调失败、旧版合法发送、修复更新、旧代迟到、跨会话重放、停止后发送。分别证明旧版可用、新版可用、错误请求无效果。
 - V-04 · 对同一份输入分别运行显式 AACE 与默认 RACE，列明执行后端和可解释的差异。核对原有生命周期、事件与重载回归，未覆盖的场景单列。
 
-T-01 记录生产方复现命令与输入路径。新增 `crates/age-ace-session/tests/m4_aace_checked_events.rs`。在 UI 专树执行以下检查。
+T-01 记录生产方复现命令与输入路径。新增 `crates/age-ace-session/tests/m4_aace_checked_events.rs`。真实接入由 `AUTO_UI_M4_AACE=1` 显式启用，另需 `M4CE_TOOL`（`m4-checked-events`）、`M4CE_GEN1_DIR`（本案制备目录）、`M4CE_IDENTITY`（`prepare --out`）、`M4CE_AGE_SAMPLE`（语言仓 `samples/age-counter/main.at`，须在测试工程之外）；启用后缺任一项即失败，未启用时用例返回并注明。首条命令带 `export AUTO_UI_M4_AACE=1` 与上述四项。在 UI 专树执行以下检查。
 
 ```bash
 RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session --test m4_aace_checked_events
@@ -89,10 +89,10 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session
 
 ## 8. 执行步骤
 
-- [ ] T-01 · work · 依赖 §2 三项交付。核 `age_session_core.rs` 和生产方入口，固定可调用的正反样本与清单，复现 1297 基准，V-01、AC-01。
-- [ ] T-02 · work · 依赖 T-01。在 `AgeSession::open*` 与 `send_args*` 接入受检输入，新增 `m4_aace_checked_events.rs` 验两字段和目标隔离，V-01、02，AC-01、02。
-- [ ] T-03 · work · 依赖 T-02。在 `update_module_checked` 核候选提交和正文代次，复验 `s3`、拒绝与迟到，V-03、AC-02。
-- [ ] T-04 · work · 依赖 T-03。对同版执行完整会话包和参考路径对照，列明保留的执行职责与差额，V-01～04、AC-01～03。
+- [x] T-01 · work · 依赖 §2 三项交付。核 `age_session_core.rs` 和生产方入口，固定可调用的正反样本与清单，复现 1297 基准，V-01、AC-01。
+- [x] T-02 · work · 依赖 T-01。在 `AgeSession::open*` 与 `send_args*` 接入受检输入，新增 `m4_aace_checked_events.rs` 验两字段和目标隔离，V-01、02，AC-01、02。
+- [x] T-03 · work · 依赖 T-02。在 `update_module_checked` 核候选提交和正文代次，复验 `s3`、拒绝与迟到，V-03、AC-02。
+- [x] T-04 · work · 依赖 T-03。对同版执行完整会话包和参考路径对照，列明保留的执行职责与差额，V-01～04、AC-01～03。
 - [ ] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
 - [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
 
@@ -105,3 +105,25 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session
 ## 10. 待澄清事项
 
 UI-290 负责人核对两次发送、身份和代际，复核 `(7,7) → (12,5)` 对应的实际会话输入。若入口无法消费，保留原始输入与拒绝原因，交对应维护方修复后复验。
+2026-12-24 · stage: work · PLAN-290 r1 · outcome: execution_done · next: review / T-05。worktree `/home/zpm/.codex/worktrees/ui-290/auto-ui` (`plan-290-dev`) base `808a8d9b`（`auto-ui/master`），implementation commit `921c38cc`，docs commit `7e986e9d`。同级只读依赖（分离树，无软链接）：auto-lang `aace-dev@80670887db`（含 1450 `3282820921`、1452、1453）、auto-parser `c72274c`、auto-web `f5ea253`、auto-down `c4c9e89`。`Cargo.lock` 仅把 `serde_json` 记为 `age-ace-session` 的直接依赖（+1 行）；`--locked` 在补齐同级树后通过，未去锁（1432 T-00 的首因是同级依赖树缺失，本次复现退出 101 后以固定树消除）。
+
+- **生产方复现（T-01）**：`plan-artifacts/ui-plan-290/prepare-gen1.sh`、`prepare-gen1b.sh`（`ACE_PREPARE_GEN1_COMPILE_ONLY=1`，runtime-dev 2s、工具 44s+3s、release 制备器 62s、`prepare-gen1` 23s、工具 10s）→ `gen1-1`；`m4-checked-events prepare` 退出 0（0.106s），身份 compiler `f3ab8b1571c0…`、package `7582693d8cb3…`、checker `m4ce-event/1`；`m4-checked-events-consumer replay`（AGE 样本）退出 0（1.726s），`states: [[7,7],[12,5]]`、Add handler row 71。原制备目录 `compile.manifest`/`aac1053-compile.exe` sha256 在用例前后一致。
+- **实现（T-02、T-03）**：`age_session_core.rs` 新增无外部依赖的 `CheckedEventSource`/`CheckedScope`/`CheckedComponent`/`CheckedMessage`/`CheckedSlot`/`AgeDispatchTicket`，`open_checked`、`open_modules_checked`、`attach_checked`、`checked_events`、`event_backend`、`dispatch_ticket`、`send_args_with_ticket`；`send_args*` 在调度前检查；`update_module_checked`、`commit_modules`、`restart` 把受检结果绑到新正文代。`checked_events.rs`（新）是 `M4CE/1` 命令客户端。`docs/specs/runtime/age-checked-events.md`（新，SD-01）与 `docs/specs/README.md` 入口。
+- **实跑（`7e986e9d`，Spark Linux ARM64，`rustc 1.100.1`，dev/test 档，起跑前负载 3.05，占用检查 1 轮无等待）**：`cargo test --offline --locked -j 4 -p age-ace-session --test m4_aace_checked_events`（启用）10 passed / 0 failed / 0 skipped，墙钟 33.067s（含重编约 26s，测试 6.37s）；`--test legacy_ui_events_and_lifecycle_1297 --test s3 --test legacy_ui_reload_and_diagnostics_1297` 15+3+14 passed，墙钟 2.768s；整包 71 passed（15/14/15/10/4/3/10），墙钟 11.823s。默认未启用整包 71 passed、新用例 10 条返回并注明未执行（0.00s），墙钟 0.901s。
+
+| 新用例 | 行为与断言 | 档 | 实测秒（串行单测运行） | 结果 / ≤10s |
+|---|---|---|---:|---|
+| `ui290_v01_disabled_producer_fails_loudly` | 缺制备目录 → `checked-producer-missing` | dev/test | 0.059 | pass |
+| `ui290_v01_open_binds_checked_result_to_the_running_package` | 打开即绑 `(Counter, 0)`；默认会话仍 `race/ace-av` | dev/test | 1.690 | pass |
+| `ui290_v01_wrong_producer_identity_or_tampered_package_is_refused` | 身份对调、改写包指纹 → `checked-rejected` stage identity | dev/test | 0.248 | pass |
+| `ui290_v02_counter_two_checked_sends_reach_7_7_then_12_5` | `Add(7)`→(7,7)、`Add(5)`→(12,5)，`(generation, body)`=(2,0) | dev/test | 1.727 | pass |
+| `ui290_v02_rejections_are_located_and_leave_state_untouched` | 类型/数量/未知名/越界带声明范围拒绝，状态与代次不变 | dev/test | 1.704 | pass |
+| `ui290_v02_multi_instance_and_component_target_change_only_the_target` | 多实例与组件定向只改目标；无处理器消息拒绝 | dev/test | 3.292 | pass |
+| `ui290_v03_bad_edit_callback_failure_and_recovery_keep_the_old_body_usable` | 进程内放行的 `Add(text)` 被 AACE 拒于 `app.main[180..183]`；修复后旧代/跨会话票拒绝 | dev/test | 6.323 | pass |
+| `ui290_v03_disabled_producer_refuses_the_update_and_keeps_the_old_body` | 打开后禁用、篡改制备件 → 更新拒绝，旧正文可用 | dev/test | 1.913 | pass |
+| `ui290_v03_stopped_session_refuses_sends_and_restart_drops_old_requests` | 回调失败不换代；停止拒绝；重开后旧票作废 | dev/test | 5.240 | pass |
+| `ui290_v04_same_input_agrees_between_checked_aace_and_default_race` | 同输入两路径逐步同态；差异只在拒绝的定位 | dev/test | 1.842 | pass |
+
+首轮记录（保留）：`t02-run-1` 8/10（两处用例设计：坏编辑先被进程内编译拒绝、断言串写错）、`t02-run-2` 9/10（更新后状态期望算错，实际 (19,2) 正确）、`t02-run-3`～`5` 与 `t04` 10/10；`bad_edit` 初版 8.058s，配平后 ≤6.43s。并行默认线程下 `t04` 最慢 6.365s；一次默认未启用运行在他人编译占用下报 8.40s，空闲复跑 0.00s。
+- **保留的执行职责与差额**：执行仍是会话原有 ACE AV 调度（编译、原子提交、观察）；AACE 只做检查。无参发送、`tick*`、异步完成消息与 `stage_modules` 不做受检前置检查；`float/double` 载荷生产方不支持；组件发射属 UI-291；Windows/Aunix 未验。待 review（T-05，AC-04）与 merge（T-06，AC-05、路线回填、归档、清理）。
+
