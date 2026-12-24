@@ -19381,6 +19381,33 @@ fn collect_local_elems(
                 }
                 format!("{{ {} }}", parts.join("; "))
             }
+            Expr::To { expr: inner, target_type } => {
+                let value = self.ast_expr_to_rust(inner);
+                match target_type {
+                    auto_ui_dialect::ir::Type::StrOwned
+                    | auto_ui_dialect::ir::Type::StrFixed(_)
+                    | auto_ui_dialect::ir::Type::StrSlice => {
+                        format!("({}).to_string()", value)
+                    }
+                    auto_ui_dialect::ir::Type::Int => format!(
+                        "({}).to_string().trim().parse::<i32>().unwrap_or(0)",
+                        value
+                    ),
+                    auto_ui_dialect::ir::Type::I64 => format!(
+                        "({}).to_string().trim().parse::<i64>().unwrap_or(0)",
+                        value
+                    ),
+                    auto_ui_dialect::ir::Type::Uint => format!(
+                        "({}).to_string().trim().parse::<u32>().unwrap_or(0)",
+                        value
+                    ),
+                    auto_ui_dialect::ir::Type::U64 => format!(
+                        "({}).to_string().trim().parse::<u64>().unwrap_or(0)",
+                        value
+                    ),
+                    _ => value,
+                }
+            }
             Expr::NullCoalesce(left, right) => self.null_coalesce_rust(left, right),
             _ => format!("/* expr */"),
         }
