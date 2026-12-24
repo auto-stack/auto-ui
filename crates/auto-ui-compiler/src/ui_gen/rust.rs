@@ -5094,6 +5094,7 @@ fn collect_local_elems(
                                         // Vec<Value> 专属（typed Vec 元素是 typed）。
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.computed_value_rets.contains(coll)
                                     {
                                         self.value_locals.insert(name.to_string());
                                     }
@@ -5136,6 +5137,7 @@ fn collect_local_elems(
                                         .get(field.as_str())
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.computed_value_rets.contains(field.as_str())
                                         || self.value_loop_vars.contains(obase.as_str())
                                         || self.value_prop_names.contains(obase.as_str())
                                         || self.value_locals.contains(obase.as_str())
@@ -5154,6 +5156,7 @@ fn collect_local_elems(
                                     .get(coll)
                                     .map(|ty| ty == "Vec<serde_json::Value>")
                                     .unwrap_or(false)
+                                    || self.computed_value_rets.contains(coll)
                                 {
                                     self.value_loop_vars.insert(name.as_str().to_string());
                                 }
@@ -26141,6 +26144,5 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
 
 
