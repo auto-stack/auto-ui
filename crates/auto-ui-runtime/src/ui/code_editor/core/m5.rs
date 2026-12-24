@@ -445,6 +445,35 @@ fn detect_eol_bytes(bytes: &[u8]) -> (&'static str, bool) {
     (eol, trailing)
 }
 
+/// Smallest file size for which a megabyte-long first line forces the
+/// file-backed arm (smaller files shape within a handler's wall budget).
+const LONG_LINE_PAGED_MIN: u64 = 16 * 1024 * 1024;
+const LONG_LINE_LIMIT: usize = 1024 * 1024;
+
+/// `true` when the file holds more than [`LONG_LINE_LIMIT`] bytes before its
+/// first line break (after an optional BOM). Read errors count as `false`.
+fn starts_with_huge_line(path: &Path, bom: bool) -> bool {
+    use std::io::Read as _;
+    let Ok(mut file) = fs::File::open(path) else { return false };
+    if bom {
+        let mut skip = [0u8; 3];
+        if file.read_exact(&mut skip).is_err() {
+            return false;
+        }
+    }
+    let mut buf = vec![0u8; LONG_LINE_LIMIT + 1];
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    filled > LONG_LINE_LIMIT && !buf[..filled].contains(&b'\n')
+}
+
 fn detect_eol_file(path: &Path, skip: u64) -> std::io::Result<(&'static str, bool)> {
     let mut file = fs::File::open(path)?;
     use std::io::Seek as _;
@@ -563,13 +592,22 @@ pub fn document_load(key: &str, request_json: &str) -> String {
     }
     let len = meta_meta.len();
     let stamp = DiskStamp::read(dest);
-    let paged = len > super::PAGED_LOAD_THRESHOLD;
+    // Inclusive, like the application's "big document" rule (>= 50 MiB): a
+    // file of exactly the threshold must take the file-backed arm. Shaping a
+    // 50 MiB single-line buffer never finishes inside a handler's wall budget,
+    // and the load would be retried forever (PLAN-036 V-10).
+    let mut paged = len >= super::PAGED_LOAD_THRESHOLD;
     let bom = match has_utf8_bom(dest) {
         Ok(b) => b,
         Err(e) => {
             return reply("io_error", "read_failed", &e.to_string(), request_id).to_string();
         }
     };
+    if !paged && len > LONG_LINE_PAGED_MIN && starts_with_huge_line(dest, bom) {
+        // A large file whose first line alone is megabytes shapes no faster
+        // than a threshold-size one: load it file-backed as well.
+        paged = true;
+    }
     let eol_info = if paged {
         detect_eol_file(dest, if bom { 3 } else { 0 })
     } else {
