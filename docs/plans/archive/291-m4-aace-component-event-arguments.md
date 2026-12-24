@@ -1,17 +1,18 @@
 ---
 plan_id: PLAN-291
-status: executing
+status: archived
 feature_name: "M4 · AutoUI 组件编译接入 AACE 受检事件实参"
 author: [Codex]
 created_at: 2026-12-24
-updated_at: 2026-12-24
+updated_at: 2026-12-25
+completion_kind: delivered
 plan_revision: 2
 depends_on: [auto-lang/PLAN-1430, auto-lang/PLAN-1432, auto-lang/PLAN-1450]
 supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler]
-current_step: 4
+current_step: 6
 total_steps: 6
 ---
 
@@ -31,11 +32,11 @@ r2 记录开工核对、实际路径与命令（§2、§4、§6、§9）。验�
 
 组件提取时保留事件与各实参的原文身份和作用域 → 获取或匹配 AACE 的受检结果 → 按已经绑定的表达式、参数位置和载荷类型生成 Rust → 编译运行组件并观察消息与状态。直接消息与闭包共用同一份受检信息。
 
-**开工条件（全部满足）。** ① [语言仓 1430](../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md) 已合入 `aace-dev`。② [1432](../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 已按同版完成重放、差异核对、宿主对照和交接。③ [1450](../../../auto-lang/docs/plans/archive/1450-m4-aace-checked-event-export.md) 已交工程外入口。UI 须在测试工程外按指南用本案样本复现输入身份、代际、受检结果或带原文位置的错误。核对通过即可开始 T-01。
+**开工条件（全部满足）。** ① [语言仓 1430](../../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md) 已合入 `aace-dev`。② [1432](../../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 已按同版完成重放、差异核对、宿主对照和交接。③ [1450](../../../../auto-lang/docs/plans/archive/1450-m4-aace-checked-event-export.md) 已交工程外入口。UI 须在测试工程外按指南用本案样本复现输入身份、代际、受检结果或带原文位置的错误。核对通过即可开始 T-01。
 
 **开工核对（r2，2026-12-24，通过）。** ①～③ 的交付在语言研发线 `aace-dev@80670887db` 可得（含 1450 `3282820921`）。按指南在本案材料目录独立制备 Gen1 与 `m4-checked-events`，`prepare` 退出 0，语言样本 `component-selectday` 重放退出 0（5.067s，`status=ok`，7 个发送带类型、区间与绑定）。另以 AutoUI 自身的 `widget` 语法原文直接送检：`status=ok`，区间即同一文件字节坐标，仅含视图事件的样本 `publication=ok`，含处理器直消息的样本 `publication=failed`（由本案发射）。
 
-**次序。** [UI-289](archive/289-m4-aace-lsp-project-diagnostics.md) 已归档。条件具备后，本案与 [UI-290](290-m4-aace-age-checked-events.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
+**次序。** [UI-289](289-m4-aace-lsp-project-diagnostics.md) 已归档。条件具备后，本案与 [UI-290](290-m4-aace-age-checked-events.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
 
 ## 3. 技术栈
 
@@ -45,7 +46,7 @@ Rust、`auto-ui-compiler` 的 AURA 提取和 `RustGenerator`、`auto-ui-tools` �
 
 ## 4. 需求分析与背景调查
 
-依据 [UI 联合路线 §9](../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
+依据 [UI 联合路线 §9](../../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
 
 `auto-ui/master@25742e0e` 的 `crates/auto-ui-compiler/src/aura/extract.rs::extract_event_handler` 提取事件。`src/ui_gen/rust.rs` 中 `handler_to_rust_closure_with_params`、`handler_to_rust_direct_msg` 经 `convert_param_value_access` 处理参数，`rewrite_if_event_arg` 重新拆解条件表达式。现有多载荷位置、循环变量和条件修复说明字符串解释易丢失绑定与类型。UI-167 的滚动样本与 AutoPub 原始复现仍归原案，不随本案关闭。
 
@@ -113,14 +114,14 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features 
 - [x] T-02 · work · 依赖 T-01。在 `extract_event_handler` 及后续结构保留来源和实参绑定，拒绝错版与缺失结果，V-01、03，AC-01、02。
 - [x] T-03 · work · 依赖 T-02。接 `RustGenerator` 两类事件发射和新增的 `m4_aace_component_event_arguments.rs`，编译运行真实组件，V-02、03，AC-01、02。
 - [x] T-04 · work · 依赖 T-03。清点 `rewrite_if_event_arg` 等调用点，核默认路径与受影响消费者，提交行为对照，V-01～04、AC-01～03。
-- [ ] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
-- [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
+- [x] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
+- [x] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
 
 ## 9. 复审记录
 
 2026-12-24 · stage: new · PLAN-291 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 
-2026-12-24 · 开工复核。`plan-291-dev` 从 `auto-ui/master@808a8d9b` 建树，AACE 工具来自 `auto-lang@80670887db`，Parser 为 `c72274ca`。按 [1449](../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。`component-291-g1` 返回 `M4CE/1`、`status=ok` 并含 `SelectDay`，HIR/ABC 发布单列为拒绝 `[376,-30]`。UI 构建首轮缺同级 Parser 清单，补齐后 `auto-parser-core` 所需的 `auto_ape::parse_editor_parser_manifest` 等导入在该研发提交不可用（E0432）。现按 §3 分开取用 UI 构建依赖 `auto-lang@86254dedd7` 和独立生产工具 `80670887db`，待复验组件发射与运行。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
+2026-12-24 · 开工复核。`plan-291-dev` 从 `auto-ui/master@808a8d9b` 建树，AACE 工具来自 `auto-lang@80670887db`，Parser 为 `c72274ca`。按 [1449](../../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。`component-291-g1` 返回 `M4CE/1`、`status=ok` 并含 `SelectDay`，HIR/ABC 发布单列为拒绝 `[376,-30]`。UI 构建首轮缺同级 Parser 清单，补齐后 `auto-parser-core` 所需的 `auto_ape::parse_editor_parser_manifest` 等导入在该研发提交不可用（E0432）。现按 §3 分开取用 UI 构建依赖 `auto-lang@86254dedd7` 和独立生产工具 `80670887db`，待复验组件发射与运行。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
 
 2026-12-24 · stage: work · PLAN-291 r2 · outcome: execution_done · worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui` (`plan-291-dev`) base `808a8d9b`, implementation commit `89529c66`; sibling read-only dependencies: auto-lang detached `86254dedd7` (mainline `auto_ape` required by auto-parser), auto-parser `c72274ca6`, auto-web `f5ea2536d`, auto-down `c4c9e89ca`; producer tree `/home/zpm/.codex/worktrees/ui-291-producer/auto-lang` detached `aace-dev@80670887db` (contains 1450 `3282820921`), tool `target/debug/examples/m4-checked-events` (offline build 45.00s + 12.03s), Gen1 `prepare-gen1` 1m48.608s at `/home/zpm/autostack/plan-artifacts/ui-plan-291/gen1`, identity compiler `7a07eaf493d7883854101c3d192385d116b4ba43c62df9136d75676114950dd5`, package `7582693d8cb3b79ad25e729b2ee04e3ca9d611ced9e9a150f3bc70bfdf364764`, checker `m4ce-event/1`. Changes: `auto-ui-dialect` `ViewEvent.src` (author byte offset, `#[serde(default)]`); `auto-ui-compiler` `AuraEvent.src`, `ui_gen::checked_events` (source splitting, `M4CE/1` identity binding, send binding), `RustGenerator::enable_checked_events` and the checked emission behind both event funnels with a fail-closed guard in `convert_param_value_access`; `auto-ui-tools` `m4_checked_events` process client, `m4_aace_component_event_arguments` test, headless harness and `scripts/m4_prepare_event_harness.sh`; `Cargo.lock` +2 edges; SD-01 section in `docs/specs/runtime/native-codegen-semantics.md`.
 
@@ -139,6 +140,8 @@ Pending: T-05 independent review (AC-04), T-06 merge gate, SD-01 publication, ro
 2026-12-24 · stage: review · PLAN-291 r2 · outcome: needs_fix · worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui` (`plan-291-dev`) base `808a8d9b`, reviewed_commit `89529c66`, receipt `519d0d7c`; Review: `docs/reviews/plan-291.md` (`fcba2ad7`)。独立 reviewer 子代理（独立上下文，未参与实现）复跑：opt-in 9/9，逐例单独计时 <= 5.829s；默认路径 8 例跳过 + 对照例；回归 1228/2、89、5/5、2/2；来源绑定在其自拟的位移、CRLF、非 ASCII、多 widget、嵌套/条件视图反例下逐字节成立；算术、非字面量索引、比较条件、非输入 `$event`、`onmousemove` 守卫均拒绝；SD-01 逐条核对。F-01（Medium，AC-01/02）：生产方接受复合 `str` 表达式 `"a" + "b"`，无绑定的 `String` 分支把它当单个字面量，发射 `"a" + "b".to_string()`，生成组件 rustc E0369，而不是带原文区间的拒绝。next: work 修复 F-01。
 
 2026-12-24 · stage: work · PLAN-291 r2 repair r1 · outcome: execution_done · 修复提交 `787351bc`（直接后继于复审 `fcba2ad7`）。F-01：`checked_leaf` 的无绑定 `String` 分支改为 `is_single_str_literal`（恰为一个字符串字面量，转义引号计入），其余拒绝 `m4.event/unrepresentable` 并带实参作者区间。永久用例 `v03_reject_compound_string_argument`：修复前红灯（生成返回 Ok，`repair-1-red.log`），修复后通过；生产方本身退出 0，拒绝来自 UI。冻结 `787351bc`（clean）：opt-in 10/10（test 9.56s，wall 20.06s），新例单独 5.518～5.573s（3 次），`v02` 5.799s、`v01` 5.726s；默认 10 通过、8 例报告跳过；`auto-ui-compiler --lib` 1228/2 ignored、`plan284` 5/5、`auto-ui-dialect --lib` 89/89、`auto-ui-tools --lib m4_checked_events` 2/2。改动限于 `rust.rs` 该分支与测试文件；此前复审绑定的 `89529c66` 对受影响代码失效。非阻塞观察（`payload-type` 守卫无判别用例、缓存命中跳过身份复核、处理器形参转发被拒绝、每检状态目录删除使跨代过期不触发）留作记录，不在本轮修改。next: 对 `787351bc` 聚焦复审，通过后 T-06。
+
+2026-12-24 · stage: review · PLAN-291 r2 · outcome: pass · worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui` (`plan-291-dev`) reviewed_commit `787351bc`, base `808a8d9b`, receipt `cc16b877`；聚焦复审见 [复审](../../reviews/plan-291.md) Round 2 Addendum（`65a38889`），同一独立 reviewer 子代理（独立上下文，非第二人工）。F-01 关闭：无绑定 `String` 实参只接受恰一个字符串字面量，其余以 `m4.event/unrepresentable` 带实参作者区间拒绝。复审自备输入复现：`"a" + "b"` 拒于 bytes 209..218、三连拒于 209..224（生产方退出 0、不发布、旧产物不变），字面量兄弟照常发射；转义引号、内含 `+`/括号逗号、空串、非 ASCII、尾随转义反斜杠均正确发射并实跑取值；括号复合由解析器拒绝，方法调用与相邻字面量由生产方带区间拒绝。测得：新例单独 5.565s，`v02` 5.762s，`v01` 5.795s；opt-in 10/10（9.54s），默认 10 通过（9 例报告跳过），`auto-ui-compiler --lib` 1228/2 ignored，`plan284` 5/5，dialect 89/89，tools m4 单测 2/2；改动行无警告。AC-01～04 PASS，AC-05 待 merge。非阻塞观察 5 项见复审，作为限制记录。next: merge（T-06）。
 
 ## 10. 待澄清事项
 

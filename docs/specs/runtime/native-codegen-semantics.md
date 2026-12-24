@@ -131,7 +131,7 @@ character-offset compatibility adapter is retired with the updated SDK.
 
 ### 原生组件事件的 AACE 受检实参（UI-291，SD-01）
 
-依据 [PLAN-291](../../plans/291-m4-aace-component-event-arguments.md) 与语言仓 PLAN-1450 的 `M4CE/1` 协议。适用于 `auto-ui-compiler` 的 `RustGenerator` 显式启用受检事件时的原生组件事件实参；默认产品路径不变（Windows 产品保持 RACE）。
+依据 [PLAN-291](../../plans/archive/291-m4-aace-component-event-arguments.md) 与语言仓 PLAN-1450 的 `M4CE/1` 协议。适用于 `auto-ui-compiler` 的 `RustGenerator` 显式启用受检事件时的原生组件事件实参；默认产品路径不变（Windows 产品保持 RACE）。
 
 - **显式启用与默认路径**：仅当调用方经 `RustGenerator::enable_checked_events` 提供组件原文、文件名/版本/代次、预期生产方身份 `(compiler, package, checker)` 与一个 `CheckedEventSource` 时进入受检路径。未启用时发射与此前逐字一致：`convert_param_value_access` / `rewrite_if_event_arg` 继续按参数字符串推断 `Value` 字段、索引、条件分支与载荷转换（UI-284 规则原样保留）。
 - **来源身份**：`auto-ui-dialect` 的 `ViewEvent.src` 记录事件处理器值在组件原文中的字节偏移（合成事件为 `None`），提取时原样进入 `AuraEvent.src`；处理器体内的 `self.Msg(…)` 发送以 `Call.pos`（闭括号偏移）定位。`ui_gen::checked_events` 据此切出发送与各实参的作者字节区间，并要求与生产方 `sends[].range/slice` 及 `args[].range/slice` 逐字节一致；区间不符、文本不符、实参数不符、该区间无受检发送或多义时拒绝（`m4.event/source-identity`），不从字符串补齐。
