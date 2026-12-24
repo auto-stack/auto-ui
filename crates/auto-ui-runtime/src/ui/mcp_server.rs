@@ -1619,6 +1619,42 @@ fn tool_definitions() -> Vec<serde_json::Value> {
                 "openWorldHint": false
             }
         }),
+        json!({
+            "name": "autoui_host_diag",
+            "title": "Host Event Pipeline Diagnostics (Test Fixture)",
+            "description": "Test-fixture-only read-only diagnostics: MCP action delivery counters plus ACE host session stale_rejected/late_dropped/package queue lengths and shortcut table.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "autoui_code_editor_input",
+            "title": "CodeEditor Direct Input & Probe (Test Fixture)",
+            "description": "Test-fixture-only (requires AUTOUI_TEST_FIXTURES=1). Drives code_editor core.handle_input with a confirmed OS-clipboard bridge and returns live core state (text<=64KB, line/col/sel, revision, preedit, caret_rect, config). Distinguish from OS SendInput evidence.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["key"],
+                "properties": {
+                    "key": { "type": "string", "description": "Editor DSL key (active_key / t.key)" },
+                    "op": { "type": "string", "enum": ["probe", "key", "type_text", "mouse_down", "mouse_up", "mouse_move", "wheel", "ime_preedit", "ime_commit", "ime_cancelled", "ime_closed", "focus_gained", "focus_lost", "rescale"], "default": "probe" },
+                    "code": { "type": "string", "description": "Key name (a/x/v/z/Tab/Escape/Backspace/Delete/Enter/Left/Right/Up/Down/Home/End/PageUp/PageDown...)" },
+                    "text": { "type": "string" },
+                    "modifiers": { "type": "array", "items": { "type": "string" } },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "dx": { "type": "number" },
+                    "dy": { "type": "number" },
+                    "button": { "type": "string" },
+                    "scale": { "type": "number" },
+                    "focus": { "type": "boolean", "default": true },
+                    "include_text": { "type": "boolean", "default": true }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
+        }),
         // Plan 505 C: acceptance-channel desktop-surface injection.
         json!({
             "name": "autoui_desktop",
@@ -1772,6 +1808,61 @@ fn dispatch_tool_static(
         "autoui_exists" => tool_exists(shared, args),
         "autoui_press_sequence" => tool_press_sequence(shared, args),
         "autoui_editor_state" => tool_editor_state(shared, args),
+        "autoui_code_editor_input" => tool_code_editor_input(args),
+        "autoui_bridge_pointer" => {
+            if std::env::var("AUTOUI_TEST_FIXTURES").as_deref() != Ok("1") {
+                error_result("autoui_bridge_pointer requires AUTOUI_TEST_FIXTURES=1")
+            } else {
+                #[cfg(feature = "ace-bridge")]
+                {
+                    let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("paths");
+                    if op == "paths" {
+                        let paths = crate::ui::ace_node_desktop::test_bridge_pointer_paths();
+                        text_result(serde_json::json!({ "paths": paths }).to_string())
+                    } else if op == "actions" {
+                        text_result(serde_json::json!({ "actions": crate::ui::ace_node_desktop::test_bridge_action_list() }).to_string())
+                    } else if op == "target" {
+                        let target = args.get("target").and_then(|v| v.as_u64()).unwrap_or(usize::MAX as u64) as usize;
+                        match crate::ui::ace_node_desktop::test_bridge_target_push(target) {
+                            Some(t) => text_result(serde_json::json!({ "ok": true, "target": t }).to_string()),
+                            None => error_result(format!("bridge target {target} not accepted")),
+                        }
+                    } else {
+                        let path: Vec<usize> = args.get("path").and_then(|v| v.as_array())
+                            .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect())
+                            .unwrap_or_default();
+                        let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                        let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                        match crate::ui::ace_node_desktop::test_bridge_pointer_push(&path, op, x, y) {
+                            Some(t) => text_result(serde_json::json!({ "ok": true, "target": t }).to_string()),
+                            None => error_result(format!("bridge pointer target unavailable for op={op}")),
+                        }
+                    }
+                }
+                #[cfg(not(feature = "ace-bridge"))]
+                {
+                    error_result("ace-bridge feature disabled")
+                }
+            }
+        },
+        "autoui_host_diag" => {
+            if std::env::var("AUTOUI_TEST_FIXTURES").as_deref() != Ok("1") {
+                error_result("autoui_host_diag requires AUTOUI_TEST_FIXTURES=1")
+            } else {
+                let (sent, delivered) = shared.lock().map(|sh| sh.delivery_snapshot()).unwrap_or((0, 0));
+                let stale = shared.lock().map(|sh| sh.injection_stale()).unwrap_or(false);
+                #[cfg(feature = "ace-bridge")]
+                let host_diag = crate::ui::ace_node_desktop::debug_event_diag();
+                #[cfg(not(feature = "ace-bridge"))]
+                let host_diag = serde_json::json!(null);
+                text_result(serde_json::json!({
+                    "action_sent": sent,
+                    "action_delivered": delivered,
+                    "injection_stale": stale,
+                    "host": host_diag,
+                }).to_string())
+            }
+        },
         #[cfg(feature = "code-editor")]
         "autoui_ape_state" if std::env::var_os("AUTO_APE_ROOT").is_some()
             && std::env::var("AUTOUI_TEST_FIXTURES").as_deref() == Ok("1") => {
@@ -1818,6 +1909,230 @@ fn dispatch_tool_static(
 /// 观测面——.at state 零改动（不占声明位，ghost_* 先例的声明面绕开）。
 /// 线程安全：core 各字段 Mutex 守护，MCP 线程读与渲染线程写互斥安全；
 /// 探针轮询至读数稳定（vm-smoke 口径）。
+fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
+    if std::env::var("AUTOUI_TEST_FIXTURES").as_deref() != Ok("1") {
+        return error_result("autoui_code_editor_input requires AUTOUI_TEST_FIXTURES=1");
+    }
+    #[cfg(feature = "code-editor")]
+    {
+        use crate::ui::code_editor::core::{
+            code_editor_with, with_font_system, EditorButton,
+            EditorClipboard, EditorInput, EditorKey, EditorModifiers,
+        };
+
+        struct BridgeClipboard;
+        impl EditorClipboard for BridgeClipboard {
+            fn read(&mut self) -> Option<String> {
+                crate::ui::clipboard::clipboard_get()
+            }
+            fn write(&mut self, text: &str) {
+                let _ = crate::ui::clipboard::clipboard_set_confirmed(text);
+            }
+            fn write_confirmed(&mut self, text: &str) -> bool {
+                crate::ui::clipboard::clipboard_set_confirmed(text)
+            }
+        }
+
+        fn parse_mods(args: &serde_json::Value) -> EditorModifiers {
+            let mut m = EditorModifiers::none();
+            if let Some(arr) = args.get("modifiers").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        match s.to_ascii_lowercase().as_str() {
+                            "ctrl" | "control" => m.control = true,
+                            "shift" => m.shift = true,
+                            "alt" => m.alt = true,
+                            "meta" | "logo" | "super" => m.logo = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            m
+        }
+
+        fn map_key(code: &str) -> EditorKey {
+            match code {
+                "Left" | "ArrowLeft" => EditorKey::Left,
+                "Right" | "ArrowRight" => EditorKey::Right,
+                "Up" | "ArrowUp" => EditorKey::Up,
+                "Down" | "ArrowDown" => EditorKey::Down,
+                "Home" => EditorKey::Home,
+                "End" => EditorKey::End,
+                "PageUp" => EditorKey::PageUp,
+                "PageDown" => EditorKey::PageDown,
+                "Enter" => EditorKey::Enter,
+                "Backspace" => EditorKey::Backspace,
+                "Delete" => EditorKey::Delete,
+                "Escape" => EditorKey::Escape,
+                "Tab" => EditorKey::Tab,
+                _ => {
+                    let mut it = code.chars();
+                    match (it.next(), it.next()) {
+                        (Some(c), None) => EditorKey::Char(c),
+                        _ => EditorKey::Other(code.to_string()),
+                    }
+                }
+            }
+        }
+
+        let Some(key) = args.get("key").and_then(|v| v.as_str()) else {
+            return error_result("autoui_code_editor_input missing key");
+        };
+        let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("probe");
+        let text_arg = args.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let code_arg = args.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let dx = args.get("dx").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let dy = args.get("dy").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        let do_focus = args.get("focus").and_then(|v| v.as_bool()).unwrap_or(true);
+        let include_text = args.get("include_text").and_then(|v| v.as_bool()).unwrap_or(true);
+        let mods = parse_mods(&args);
+        let button = match args.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
+            "right" => EditorButton::Right,
+            "middle" => EditorButton::Middle,
+            _ => EditorButton::Left,
+        };
+
+        let result = code_editor_with(key, |core| {
+            let mut clip = BridgeClipboard;
+            let mut last_out = crate::ui::code_editor::core::CoreOutput::default();
+            with_font_system(|fs| {
+                if do_focus && !matches!(op, "probe" | "focus_lost") {
+                    core.handle_input(fs, EditorInput::FocusGained, &mut clip);
+                }
+                match op {
+                    "probe" => {}
+                    "key" => {
+                        let k = map_key(&code_arg);
+                        let text_val = if !text_arg.is_empty() {
+                            Some(text_arg.clone())
+                        } else {
+                            match &k {
+                                EditorKey::Char(c) if !mods.control && !mods.alt => Some(c.to_string()),
+                                _ => None,
+                            }
+                        };
+                        last_out = core.handle_input(
+                            fs,
+                            EditorInput::KeyPressed { key: k, text: text_val, modifiers: mods },
+                            &mut clip,
+                        );
+                    }
+                    "type_text" => {
+                        for ch in text_arg.chars() {
+                            last_out = core.handle_input(
+                                fs,
+                                EditorInput::KeyPressed {
+                                    key: EditorKey::Char(ch),
+                                    text: Some(ch.to_string()),
+                                    modifiers: EditorModifiers::none(),
+                                },
+                                &mut clip,
+                            );
+                        }
+                    }
+                    "mouse_down" => {
+                        if mods != EditorModifiers::none() {
+                            core.handle_input(fs, EditorInput::ModifiersChanged(mods), &mut clip);
+                        }
+                        last_out = core.handle_input(fs, EditorInput::MousePressed { button, x, y }, &mut clip);
+                    }
+                    "mouse_up" => {
+                        last_out = core.handle_input(fs, EditorInput::MouseReleased { button }, &mut clip);
+                    }
+                    "mouse_move" => {
+                        last_out = core.handle_input(fs, EditorInput::MouseMoved { x, y }, &mut clip);
+                    }
+                    "wheel" => {
+                        let shift = args.get("shift").and_then(|v| v.as_bool()).unwrap_or(false);
+                        last_out = core.handle_input(fs, EditorInput::WheelScrolled { dx, dy, shift }, &mut clip);
+                    }
+                    "ime_preedit" => {
+                        last_out = core.handle_input(fs, EditorInput::ImePreedit(text_arg.clone()), &mut clip);
+                    }
+                    "ime_commit" => {
+                        last_out = core.handle_input(fs, EditorInput::ImeCommit(text_arg.clone()), &mut clip);
+                    }
+                    "ime_cancelled" | "ime_closed" => {
+                        last_out = core.handle_input(fs, EditorInput::ImeClosed, &mut clip);
+                    }
+                    "focus_gained" => {
+                        last_out = core.handle_input(fs, EditorInput::FocusGained, &mut clip);
+                    }
+                    "focus_lost" => {
+                        last_out = core.handle_input(fs, EditorInput::FocusLost, &mut clip);
+                    }
+                    "rescale" => {
+                        last_out = core.handle_input(fs, EditorInput::Rescaled(scale), &mut clip);
+                    }
+                    _ => {}
+                }
+            });
+            let text_changed = last_out.text_changed;
+            let cursor_changed = last_out.cursor_changed;
+            if text_changed || cursor_changed {
+                core.mark_external_dirty();
+            }
+            let (line, col, sel_bytes) = core.cursor_info();
+            let sel_text = core.selection_text_exact_str();
+            let (sel_chars, sel_preview) = match sel_text {
+                Some(s) => (s.chars().count(), serde_json::Value::String(s)),
+                None => (0, serde_json::Value::Null),
+            };
+            let bytes_len = core.doc_snapshot().len_bytes();
+            let full_text = if include_text && bytes_len <= 65536 {
+                serde_json::Value::String(core.text())
+            } else {
+                serde_json::Value::Null
+            };
+            let cfg = core.config();
+            let preedit = core.preedit();
+            let caret = core.caret_rect().map(|r| serde_json::json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h}));
+            let ime_area = crate::ui::code_editor::core::last_ime_area().map(|r| serde_json::json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h}));
+            serde_json::json!({
+                "found": true,
+                "key": key,
+                "text": full_text,
+                "text_len_bytes": bytes_len,
+                "line": line + 1,
+                "col": col + 1,
+                "sel_bytes": sel_bytes,
+                "sel_chars": sel_chars,
+                "sel_text": sel_preview,
+                "revision": core.revision(),
+                "focused": core.is_focused(),
+                "preedit": preedit,
+                "caret": caret,
+                "ime_area": ime_area,
+                "text_changed": text_changed,
+                "cursor_changed": cursor_changed,
+                "context_menu": last_out.context_menu.map(|(x, y)| serde_json::json!([x, y])),
+                "config": {
+                    "lang": cfg.lang,
+                    "line_numbers": cfg.line_numbers,
+                    "wrap": cfg.wrap,
+                    "readonly": cfg.readonly,
+                    "tab_width": cfg.tab_width,
+                    "font_size": cfg.font_size,
+                    "insert_spaces": cfg.insert_spaces,
+                    "show_whitespace": cfg.show_whitespace
+                }
+            })
+        });
+        match result {
+            Some(v) => text_result(v.to_string()),
+            None => error_result(format!("code editor key not found: {key}")),
+        }
+    }
+    #[cfg(not(feature = "code-editor"))]
+    {
+        error_result("code-editor feature disabled")
+    }
+}
+
 fn tool_editor_state(
     shared_handle: &SharedStateHandle,
     args: serde_json::Value,
@@ -3901,6 +4216,7 @@ fn tool_keyboard(shared_handle: &SharedStateHandle, args: serde_json::Value) -> 
         // 断链的 MCP 通道侧修复；.prevent 语义=声明优先于全局绑定）。
         let has_ctrl = _modifiers.iter().any(|m| m.eq_ignore_ascii_case("ctrl"));
         let has_alt = _modifiers.iter().any(|m| m.eq_ignore_ascii_case("alt"));
+        let has_shift = _modifiers.iter().any(|m| m.eq_ignore_ascii_case("shift"));
         let key_str = if has_ctrl || has_alt {
             let mut prefix = String::new();
             if has_ctrl {
@@ -3909,9 +4225,16 @@ fn tool_keyboard(shared_handle: &SharedStateHandle, args: serde_json::Value) -> 
             if has_alt {
                 prefix.push_str("Alt+");
             }
-            // For ctrl+r, key is "r"; first char lowercased.
-            let c = key.chars().next().unwrap_or(' ').to_ascii_lowercase();
-            format!("{}{}", prefix, c)
+            if has_shift {
+                prefix.push_str("Shift+");
+            }
+            // Single character keys normalize to lowercase (lookup_shortcut matches table).
+            if key.chars().count() == 1 {
+                let c = key.chars().next().unwrap_or(' ').to_ascii_lowercase();
+                format!("{}{}", prefix, c)
+            } else {
+                format!("{}{}", prefix, key)
+            }
         } else {
             key.to_string()
         };

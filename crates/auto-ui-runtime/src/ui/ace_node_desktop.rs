@@ -937,6 +937,82 @@ fn count_taken_event(id: Option<i32>) {
     }
 }
 
+pub(crate) fn test_bridge_action_list() -> Vec<serde_json::Value> {
+    let Ok(h) = host().read() else { return Vec::new() };
+    let Some(sid) = current_session_id_of(&h) else { return Vec::new() };
+    let Some(session) = h.sessions.iter().find(|s| s.id == sid && !s.closed) else { return Vec::new() };
+    let Some(frame) = session.package_frame(0) else { return Vec::new() };
+    frame.actions().iter().enumerate().map(|(i, a)| {
+        serde_json::json!({
+            "index": i,
+            "key": a.key(),
+            "message": a.message(),
+            "enabled": frame.enabled_action(i).is_some(),
+        })
+    }).collect()
+}
+
+pub(crate) fn test_bridge_target_push(target: usize) -> Option<usize> {
+    let (sid, revision) = {
+        let h = host().read().ok()?;
+        let sid = current_session_id_of(&h)?;
+        let session = h.sessions.iter().find(|s| s.id == sid && !s.closed)?;
+        let frame = session.package_frame(0)?;
+        (sid, frame.revision)
+    };
+    queue_checked_package_event(sid, 0, Some((revision, target)), None, PackageEventInput::Activation, PackageEventOrigin::Live)
+        .then_some(target)
+}
+
+pub(crate) fn test_bridge_pointer_paths() -> Vec<Vec<usize>> {
+    let Ok(h) = host().read() else { return Vec::new() };
+    let Some(sid) = current_session_id_of(&h) else { return Vec::new() };
+    let Some(session) = h.sessions.iter().find(|s| s.id == sid && !s.closed) else { return Vec::new() };
+    let Some(frame) = session.package_frame(0) else { return Vec::new() };
+    frame.pointer_paths()
+}
+
+pub(crate) fn test_bridge_pointer_push(path: &[usize], kind: &str, x: f32, y: f32) -> Option<usize> {
+    if kind == "context_menu" {
+        let (sid, target, revision) = {
+            let h = host().read().ok()?;
+            let sid = current_session_id_of(&h)?;
+            let session = h.sessions.iter().find(|s| s.id == sid && !s.closed)?;
+            let frame = session.package_frame(0)?;
+            let t = frame.actions().iter().position(|a| {
+                a.key().eq_ignore_ascii_case("oncontextmenu") && a.args_empty_for_ctx()
+            })?;
+            (sid, t, frame.revision)
+        };
+        return queue_checked_package_event(
+            sid, 0, Some((revision, target)), None,
+            PackageEventInput::ContextMenu { x, y }, PackageEventOrigin::Live,
+        ).then_some(target);
+    }
+    let (sid, target, revision) = {
+        let h = host().read().ok()?;
+        let sid = current_session_id_of(&h)?;
+        let session = h.sessions.iter().find(|s| s.id == sid && !s.closed)?;
+        let frame = session.package_frame(0)?;
+        let ptr = frame.pointer(path)?;
+        let t = match kind {
+            "press" => ptr.press,
+            "release" => ptr.release,
+            "enter" => ptr.enter,
+            "move" => ptr.motion,
+            _ => None,
+        }?;
+        (sid, t, frame.revision)
+    };
+    let input = if kind == "move" {
+        PackageEventInput::Pointer { x, y }
+    } else {
+        PackageEventInput::Activation
+    };
+    queue_checked_package_event(sid, 0, Some((revision, target)), None, input, PackageEventOrigin::Live)
+        .then_some(target)
+}
+
 fn push_package_event(
     id: i32,
     instance: usize,
@@ -977,6 +1053,28 @@ fn allows_revision_revalidation(action_key: &str, rq_session: bool) -> bool {
         || (rq_session && action_key == "onclick")
 }
 
+fn target_for_ctx(current: Option<(u64, usize)>) -> usize {
+    current.map(|(_, t)| t).unwrap_or(usize::MAX)
+}
+
+fn resolve_package_event_target(
+    frame: &PackageFrame,
+    current: Option<(u64, usize)>,
+    terminal: Option<&PackageQueuedAction>,
+    input: &PackageEventInput,
+    origin: PackageEventOrigin,
+) -> Option<usize> {
+    let target = match terminal {
+        Some(binding) => frame.queued_action_target(binding)?,
+        None => match current {
+            Some((revision, target)) if frame.revision == revision => target,
+            Some((_, target)) if matches!(origin, PackageEventOrigin::Live) => target,
+            _ => return None,
+        },
+    };
+    frame.accepts_target(target, input).then_some(target)
+}
+
 fn queue_checked_package_event(
     id: i32,
     instance: usize,
@@ -989,46 +1087,49 @@ fn queue_checked_package_event(
     if let Some(session) = host.get(id) {
         if session.closed {
             session.late_dropped += 1;
-        } else if let Some((frame, target)) = session.package_frame(instance).and_then(|frame| {
-            let target = match terminal {
-                Some(binding) => frame.queued_action_target(binding)?,
-                None => {
-                    let (revision, target) = current?;
-                    if frame.revision == revision {
-                        target
-                    } else {
-                        // A background Tick or focus handler may advance the frame
-                        // revision while FocusTarget/MouseArea/RqProjector still
-                        // carries a recent revision's target. Revalidate only checked
-                        // ondblclick / onkeydown.* (and onclick in RQ mode).
-                        let prev = session
-                            .recent_package_frames
-                            .get(instance)
-                            .and_then(|frames| frames.iter().rev().find(|prev| prev.revision == revision))?;
-                        let action_key = prev.actions().get(target)?.source.key.to_ascii_lowercase();
-                        if !allows_revision_revalidation(&action_key, is_rq_session()) {
-                            return None;
-                        }
-                        let queued = prev.queued_action(target)?;
-                        frame.queued_action_target(&queued)?
-                    }
-                }
+        } else if let Some((frame, target, resolved_input)) = session.package_frame(instance).and_then(|frame| {
+            let input = if matches!(input, PackageEventInput::Activation)
+                && frame.actions().get(target_for_ctx(current)).map(|a| a.key().eq_ignore_ascii_case("oncontextmenu")).unwrap_or(false)
+            {
+                let (x, y) = crate::ui::code_editor::core::last_context_menu_pos();
+                PackageEventInput::ContextMenu { x, y }
+            } else {
+                input
             };
-            frame.accepts_target(target, &input).then_some((frame, target))
+            let revalidated = terminal.is_none().then_some(current).flatten().and_then(|(revision, orig_target)| {
+                if frame.revision == revision {
+                    return None;
+                }
+                // A background Tick or focus handler may advance the frame
+                // revision while FocusTarget/MouseArea/RqProjector still
+                // carries a recent revision's target. Revalidate checked
+                // ondblclick / onkeydown.* (and onclick in RQ mode) first.
+                let prev = session
+                    .recent_package_frames
+                    .get(instance)
+                    .and_then(|frames| frames.iter().rev().find(|prev| prev.revision == revision))?;
+                let action_key = prev.actions().get(orig_target)?.source.key.to_ascii_lowercase();
+                if !allows_revision_revalidation(&action_key, is_rq_session()) {
+                    return None;
+                }
+                let queued = prev.queued_action(orig_target)?;
+                let target = frame.queued_action_target(&queued)?;
+                frame.accepts_target(target, &input).then_some(target)
+            });
+            let target = match revalidated {
+                Some(t) => t,
+                None => resolve_package_event_target(frame, current, terminal, &input, origin)?,
+            };
+            Some((frame, target, input))
         }) {
+            let input = resolved_input;
             let revision = frame.revision;
             // RQ batches may contain several clicks before the worker wakes.
-            // Carry only a checked action, revalidated by queued_action_target
-            // after a revision change. Local pre-worker clicks stay frame-only.
-            let action = frame.queued_action(target).filter(|_| {
-                origin == PackageEventOrigin::AwaitedScript
-                    || session.package_workers_pending[instance]
-                    || is_rq_session()
-                    || !frame.actions()[target]
-                        .source
-                        .key
-                        .eq_ignore_ascii_case("onclick")
-            });
+            // Revalidate across revision changes by stable action descriptor.
+            // Live `onclick` clicks also close menubars and can coincide with a
+            // view rebuild before drain; keeping the descriptor prevents a
+            // revision bump from silently dropping them (`stale_rejected`).
+            let action = frame.queued_action(target);
             session.package_events.push_back(QueuedPackageEvent {
                 instance,
                 revision,
@@ -1523,6 +1624,41 @@ pub fn host_session_stats(id: i32) -> Option<HostSessionStats> {
             late_dropped: s.late_dropped,
             stale_rejected: s.stale_rejected,
         })
+}
+
+#[cfg(feature = "code-editor")]
+pub(crate) fn debug_event_diag() -> serde_json::Value {
+    let bridge_diag = with_bridge(|bridge| {
+        serde_json::json!({
+            "bridge_session": bridge.session,
+            "shortcuts": bridge.shortcuts,
+            "pending_shortcuts": bridge.pending_shortcuts,
+            "bridge_errors": bridge.errors.iter().rev().take(5).cloned().collect::<Vec<_>>(),
+            "dispatch_log_tail": bridge.dispatch_log.iter().rev().take(8).map(|(i, m, _)| format!("{i}:{m}")).collect::<Vec<_>>(),
+            "has_a2r_overlay": bridge.a2r_overlay.is_some(),
+            "workers_pending": host().read().map(|h| h.sessions.iter().map(|s| s.package_workers_pending.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+        })
+    });
+    let h = host().read().unwrap();
+    let mut sessions = Vec::new();
+    for s in &h.sessions {
+        let f0 = s.package_frame(0);
+        sessions.push(serde_json::json!({
+            "id": s.id,
+            "closed": s.closed,
+            "polled": s.polled,
+            "late_dropped": s.late_dropped,
+            "stale_rejected": s.stale_rejected,
+            "package_events_len": s.package_events.len(),
+            "frame0_revision": f0.map(|f| f.revision),
+        }));
+    }
+    serde_json::json!({
+        "bridge": bridge_diag,
+        "host_current": h.current,
+        "sessions": sessions,
+        "node_desktop_frames": NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed),
+    })
 }
 
 /// 读取指定 session 的显示模型（texts+states；窗口渲染同源数据）。
@@ -6279,8 +6415,19 @@ impl NodeDesktopBridge {
                                     && frame.structure() == event.structure)
                             {
                                 event.target
+                            } else if let Some(action) = event.action.as_ref() {
+                                match frame.queued_action_target(action) {
+                                    Some(t) => t,
+                                    None if event.origin == PackageEventOrigin::Live
+                                        && frame.accepts_target(event.target, &event.input) => event.target,
+                                    None => return None,
+                                }
+                            } else if event.origin == PackageEventOrigin::Live
+                                && frame.accepts_target(event.target, &event.input)
+                            {
+                                event.target
                             } else {
-                                frame.queued_action_target(event.action.as_ref()?)?
+                                return None;
                             };
                             Some(Taken::Frame {
                                 target,
@@ -8710,9 +8857,7 @@ impl Component for AceNodeDesktopWindow {
 
     fn key_bindings(&self) -> std::collections::HashMap<String, String> {
         let mut bindings = with_bridge(|bridge| {
-            bridge
-                .shortcuts
-                .clone()
+            super::ace_shortcuts::with_os_keymap_overrides(&bridge.shortcuts, &bridge.actions)
                 .into_iter()
                 .collect::<std::collections::HashMap<_, _>>()
         })
@@ -8740,7 +8885,8 @@ impl Component for AceNodeDesktopWindow {
         .or_else(|| {
             with_bridge(|bridge| {
                 let session = bridge.session?;
-                let message = lookup_shortcut(&bridge.shortcuts, key)?.clone();
+                let eff = super::ace_shortcuts::with_os_keymap_overrides(&bridge.shortcuts, &bridge.actions);
+                let message = lookup_shortcut(&eff, key)?.clone();
                 // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
                 bridge
                     .action_enabled(&message)
@@ -10086,6 +10232,58 @@ pub(crate) fn lookup_shortcut<'a>(
     shortcuts
         .get(key)
         .or_else(|| shortcuts.get(&super::ace_actions::normalize_shortcut(key)))
+}
+
+#[cfg(test)]
+mod m6_live_pointer_tests {
+    #[test]
+    fn m6_daily_live_pointer_target_rebinds_after_state_revision_bump() {
+        use super::{BridgeEngine, NodeDesktopBridge, PackageEventInput, PackageEventOrigin, PackageModuleInput};
+        let src = r#"
+node CounterBox {
+    model { var count int = 0 }
+    msg { Inc }
+    view {
+        col {
+            button "+" { onclick: .Inc }
+        }
+    }
+    on {
+        .Inc -> { .count = .count + 1 }
+    }
+}
+"#;
+        let units = vec![PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: src.into(),
+            provider: None,
+        }];
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+            .expect("counter package");
+        bridge.open().expect("mount");
+        let (new_rev, target, frame2) = {
+            let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() else {
+                panic!("expected package engine");
+            };
+            let f2 = engine.package_frame(&bridge.identities[0]).expect("frame2");
+            let t = f2.actions().iter().position(|a| a.key().eq_ignore_ascii_case("onclick")).expect("onclick target");
+            (f2.revision, t, std::sync::Arc::new(f2))
+        };
+        let old_rev = new_rev.wrapping_add(1);
+        bridge.close_session().expect("close");
+        assert_ne!(old_rev, new_rev);
+        assert_eq!(super::resolve_package_event_target(
+            &frame2, Some((old_rev, target)), None, &PackageEventInput::Activation, PackageEventOrigin::Live
+        ), Some(target));
+        assert_eq!(super::resolve_package_event_target(
+            &frame2, Some((old_rev, target)), None, &PackageEventInput::Activation, PackageEventOrigin::Script
+        ), None);
+        assert_eq!(super::resolve_package_event_target(
+            &frame2, Some((new_rev, 9999)), None, &PackageEventInput::Activation, PackageEventOrigin::Live
+        ), None);
+    }
 }
 
 #[cfg(test)]

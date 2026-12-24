@@ -68,6 +68,8 @@ pub fn render(
     }
 
     let overlay = core.ape_frame(&config.lang);
+    let (dark_now, accent_now) = crate::ui::code_editor::theme::theme_source();
+    let lang_attrs = core.syntax_attrs_cache(dark_now, &accent_now);
     let range_highlight = core.range_highlight();
     let base_line = core.paged.lock().unwrap().as_ref().map_or(0, |window| window.base_line);
     let mut editor = core.editor_lock();
@@ -204,7 +206,11 @@ pub fn render(
             let ape_attrs = overlay.as_ref().map(|overlay| {
                 overlay.attrs(run.line_i, run.text.len(), theme)
             });
-            let attrs = ape_attrs.as_ref().or_else(|| b.lines.get(run.line_i).map(|l| l.attrs_list()));
+            let attrs: Option<&AttrsList> = if let Some(la) = &lang_attrs {
+                ape_attrs.as_ref().or_else(|| la.get(run.line_i))
+            } else {
+                ape_attrs.as_ref().or_else(|| b.lines.get(run.line_i).map(|l| l.attrs_list()))
+            };
             push_run_pieces(
                 &run,
                 attrs,
@@ -215,6 +221,31 @@ pub fn render(
                 theme.foreground,
                 &mut text_runs,
             );
+            if config.show_whitespace {
+                let ws_color = dimmed(theme.foreground, 0.35);
+                for g in run.glyphs.iter() {
+                    let Some(slice) = run.text.get(g.start..g.end) else {
+                        continue;
+                    };
+                    let marker = if slice == " " {
+                        "·"
+                    } else if slice.starts_with('\t') {
+                        "→"
+                    } else {
+                        ""
+                    };
+                    if !marker.is_empty() {
+                        text_runs.push(TextRun {
+                            text: marker.to_owned(),
+                            x: text_rect.x + g.x,
+                            y: proj_top,
+                            size: config.font_size,
+                            line_height: config.line_height(),
+                            color: ws_color,
+                        });
+                    }
+                }
+            }
         }
         if let Some((x, y)) = pending_marker.take() {
             push_fold_marker(&mut text_runs, x, y, &config, dimmed(theme.foreground, 0.6));

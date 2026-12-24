@@ -3676,7 +3676,7 @@ impl CodeEditorCore {
             "cursor_line": cursor_line,
             "cursor_col": cursor_col,
             "revision": self.revision(),
-            "selected": self.editor_lock().copy_selection().map_or(0, |text| text.chars().count()),
+            "selected": Self::selection_text_exact(&*self.editor_lock()).map(|t| t.chars().count()).unwrap_or(0),
             "selected_bytes": selected_bytes,
             "text": if self.doc_snapshot().len_bytes() <= 4096 { Some(self.text()) } else { None },
             "tokens": visible.map(|value| &value.tokens),

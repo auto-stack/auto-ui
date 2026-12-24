@@ -371,13 +371,14 @@ impl UiActionConfig {
 pub fn normalize_shortcut(s: &str) -> String {
     let mut ctrl = false;
     let mut alt = false;
+    let mut shift = false;
     let mut key = String::new();
     for part in s.split('+') {
         let raw = part.trim();
         match raw.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => ctrl = true,
             "alt" => alt = true,
-            "shift" => {} // Shift is expressed by the shifted character itself
+            "shift" => shift = true,
             "" => {}
             _ => key = raw.to_string(),
         }
@@ -385,7 +386,7 @@ pub fn normalize_shortcut(s: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
-    if key.len() == 1 {
+    if key.chars().count() == 1 {
         key = key.to_lowercase();
     }
     let mut out = String::new();
@@ -394,6 +395,9 @@ pub fn normalize_shortcut(s: &str) -> String {
     }
     if alt {
         out.push_str("Alt+");
+    }
+    if shift {
+        out.push_str("Shift+");
     }
     out.push_str(&key);
     out
@@ -778,6 +782,21 @@ fn parse_keymap_overrides(doc: &str) -> Result<HashMap<String, String>, String> 
     Ok(out)
 }
 
+/// Read the OS user keymap override document without mutating global state.
+/// Returns `{}` when no app id, no file, or invalid document.
+pub fn load_os_keymap_overrides() -> std::collections::HashMap<String, String> {
+    let Some(app_id) = resolve_app_id() else {
+        return std::collections::HashMap::new();
+    };
+    let Some(path) = os_keymap_path(app_id.as_str()) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(doc) = std::fs::read_to_string(&path) else {
+        return std::collections::HashMap::new();
+    };
+    parse_keymap_overrides(&doc).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,7 +832,7 @@ auto-edit {
         assert_eq!(normalize_shortcut("Ctrl+N"), "Ctrl+n");
         assert_eq!(normalize_shortcut("ctrl+s"), "Ctrl+s");
         assert_eq!(normalize_shortcut("Alt+F4"), "Alt+F4");
-        assert_eq!(normalize_shortcut("Ctrl+Shift+Z"), "Ctrl+z");
+        assert_eq!(normalize_shortcut("Ctrl+Shift+Z"), "Ctrl+Shift+z");
         assert_eq!(normalize_shortcut("Enter"), "Enter");
         assert_eq!(normalize_shortcut("Ctrl"), "");
     }

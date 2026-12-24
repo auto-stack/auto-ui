@@ -62,6 +62,7 @@ pub(crate) enum PackageEventInput {
     EditorLink { target: String, anchor: String },
     Text(String),
     Pointer { x: f32, y: f32 },
+    ContextMenu { x: f32, y: f32 },
     /// PLAN-118：canvas 笔事件（onpenstart/move/end，携带逻辑坐标）。
     Pen { x: f32, y: f32, phase: PenPhase },
     /// PLAN-118：canvas tap 命中（onhit；载荷 = 命中元素 id）。
@@ -113,6 +114,9 @@ impl PackageEventInput {
         let pen_key = action.source.key.to_ascii_lowercase();
         Ok(match self {
             Self::Pointer { x, y } if motion && x.is_finite() && y.is_finite() => {
+                vec![AceStateValue::F32(x), AceStateValue::F32(y)]
+            }
+            Self::ContextMenu { x, y } if action.source.key.eq_ignore_ascii_case("oncontextmenu") && x.is_finite() && y.is_finite() => {
                 vec![AceStateValue::F32(x), AceStateValue::F32(y)]
             }
             Self::Pen { x, y, .. } if pen_key.starts_with("onpen") && x.is_finite() && y.is_finite() => {

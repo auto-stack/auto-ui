@@ -2903,6 +2903,8 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
             readonly,
             tab_width,
             font_size,
+            insert_spaces,
+            show_whitespace,
             on_change,
             on_cursor: _, // R-1：显式降级弃置（见上注/P674-D4），非静默
             on_context_menu,
@@ -2921,6 +2923,8 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
                 readonly: *readonly,
                 tab_width: *tab_width as u16,
                 font_size: *font_size,
+                insert_spaces: *insert_spaces,
+                show_whitespace: *show_whitespace,
             };
             let sk = ce::storage_key(key);
             let core = ce::code_editor(&sk, &config);

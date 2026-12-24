@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use cosmic_text::{
-    Action, Attrs, Buffer, BufferRef, Cursor, Edit, Family, FontSystem, Metrics, Motion, Selection,
+    Action, Attrs, AttrsList, Buffer, BufferRef, Cursor, Edit, Family, FontSystem, Metrics, Motion, Selection,
     Shaping, SyntaxEditor, ViEditor, Wrap,
 };
 
@@ -43,6 +43,24 @@ pub use super::draw::EditorDrawList;
 
 /// Multi-click window (ms) for double/triple click detection.
 const CLICK_TIMING: Duration = Duration::from_millis(400);
+
+/// Last IME input-area rect requested by the native widget (window px), exposed
+/// for fixture verification of candidate-window anchor tracking.
+pub static LAST_IME_AREA: std::sync::OnceLock<Mutex<Option<Rect>>> = std::sync::OnceLock::new();
+
+pub fn last_ime_area() -> Option<Rect> {
+    LAST_IME_AREA.get_or_init(|| Mutex::new(None)).lock().unwrap().clone()
+}
+
+static LAST_CTX_MENU_POS: std::sync::OnceLock<Mutex<(f32, f32)>> = std::sync::OnceLock::new();
+
+pub fn note_context_menu_pos(x: f32, y: f32) {
+    *LAST_CTX_MENU_POS.get_or_init(|| Mutex::new((0.0, 0.0))).lock().unwrap() = (x, y);
+}
+
+pub fn last_context_menu_pos() -> (f32, f32) {
+    *LAST_CTX_MENU_POS.get_or_init(|| Mutex::new((0.0, 0.0))).lock().unwrap()
+}
 /// Scrollbar thumb thickness (logical px).
 pub const SCROLLBAR_THICKNESS: f32 = 8.0;
 
@@ -179,6 +197,12 @@ impl CoreOutput {
 pub trait EditorClipboard {
     fn read(&mut self) -> Option<String>;
     fn write(&mut self, text: &str);
+    /// Write with an explicit confirmation result. Legacy mocks/bridges that
+    /// complete synchronously in `write` inherit the optimistic default.
+    fn write_confirmed(&mut self, text: &str) -> bool {
+        self.write(text);
+        true
+    }
 }
 
 /// A clipboard with nothing behind it (headless / tests).
@@ -209,6 +233,10 @@ pub struct CodeEditorConfig {
     pub readonly: bool,
     pub tab_width: u16,
     pub font_size: f32,
+    /// PLAN-036: true inserts spaces on Tab (width = tab_width); false inserts '\t'.
+    pub insert_spaces: bool,
+    /// PLAN-036: draw-layer-only whitespace markers (never alters text).
+    pub show_whitespace: bool,
 }
 
 impl Default for CodeEditorConfig {
@@ -222,6 +250,8 @@ impl Default for CodeEditorConfig {
             readonly: false,
             tab_width: 4,
             font_size: 15.0,
+            insert_spaces: true,
+            show_whitespace: false,
         }
     }
 }
@@ -421,6 +451,8 @@ pub struct CodeEditorCore {
     /// on_change/on_cursor. Without it, model bindings (e.g. 041's
     /// `.src_main`) go stale and a subsequent Save persists pre-edit text.
     external_dirty: std::sync::atomic::AtomicBool,
+    /// 0 = LF, 1 = CRLF, 2 = CR: the last sampled line ending.
+    last_ending: std::sync::atomic::AtomicU8,
     /// LRU stamp for registry sweeping (§5.4 auto-dispose).
     last_used: AtomicU64,
     /// Cached gutter width for `digits` columns.
@@ -448,6 +480,7 @@ pub struct CodeEditorCore {
     fold_map: Mutex<Arc<fold::FoldMap>>,
     /// PLAN-629 T-03: pending follow-scroll target (content-space y), set
     /// by the widget on keyboard/IME caret moves; drained by dispatch_app.
+    lang_hl_cache: Mutex<Option<(u64, String, bool, String, std::sync::Arc<Vec<AttrsList>>)>>,
     caret_follow: Mutex<Option<f32>>,
     /// PLAN-728: file-backed paged state (see `PagedWindowState`). Cleared
     /// by any wholesale buffer rewrite (`rewrite`) — those paths rebuild
@@ -663,6 +696,7 @@ impl CodeEditorCore {
             doc: Mutex::new(rope::Rope::new()),
             paged: Mutex::new(None),
             external_dirty: std::sync::atomic::AtomicBool::new(false),
+            last_ending: std::sync::atomic::AtomicU8::new(0),
             last_used: AtomicU64::new(0),
             gutter_width_cache: Mutex::new((0, 0.0)),
             folds: Mutex::new(BTreeSet::new()),
@@ -670,6 +704,7 @@ impl CodeEditorCore {
             ape_fold_regions: Mutex::new(None),
             ape_decorations: Mutex::new(None),
             fold_map: Mutex::new(Arc::new(fold::FoldMap::default())),
+            lang_hl_cache: Mutex::new(None),
             caret_follow: Mutex::new(None),
         };
         this.apply_config_locked(&config, font_system);
@@ -682,6 +717,69 @@ impl CodeEditorCore {
 
     pub fn config(&self) -> CodeEditorConfig {
         self.config.lock().unwrap().clone()
+    }
+
+    /// Cached syntect per-line highlight attrs for non-APE `lang` (None when
+    /// APE plugin overlay owns coloring). Plain/unknown returns empty span
+    /// lists so previous language colors are never reused after switching.
+    pub(crate) fn syntax_attrs_cache(&self, dark: bool, accent: &str) -> Option<std::sync::Arc<Vec<AttrsList>>> {
+        let lang = self.config().lang;
+        if lang.starts_with("ape:") || self.is_paged() {
+            return None;
+        }
+        let rev = self.revision();
+        if let Some(guard) = self.lang_hl_cache.lock().unwrap().as_ref() {
+            if guard.0 == rev && guard.1 == lang && guard.2 == dark && guard.3 == accent {
+                return Some(guard.4.clone());
+            }
+        }
+        let base_attrs = Attrs::new().family(mono_family());
+        let lines: Vec<AttrsList> = if highlight::lang_to_extension(&lang).is_none() {
+            // Plain text: still cover every line so old attrs are not consulted.
+            let n = self.editor_lock().with_buffer(|b| b.lines.len()).max(1);
+            (0..n).map(|_| AttrsList::new(&base_attrs)).collect()
+        } else {
+            let text = self.text();
+            let segs = highlight::highlight_segments(&lang, &text, dark, accent);
+            let mut out_lines: Vec<AttrsList> = vec![AttrsList::new(&base_attrs)];
+            let mut byte_in_line = 0usize;
+            for (seg, color) in segs {
+                let mut rem = seg.as_str();
+                loop {
+                    if let Some(nl) = rem.find('\n') {
+                        let part = &rem[..nl];
+                        if let Some((r, g, b)) = color {
+                            if !part.is_empty() {
+                                let last_i = out_lines.len() - 1;
+                                out_lines[last_i].add_span(
+                                    byte_in_line..byte_in_line + part.len(),
+                                    &Attrs::new().color(cosmic_text::Color::rgb(r, g, b)),
+                                );
+                            }
+                        }
+                        out_lines.push(AttrsList::new(&base_attrs));
+                        byte_in_line = 0;
+                        rem = &rem[nl + 1..];
+                    } else {
+                        if let Some((r, g, b)) = color {
+                            if !rem.is_empty() {
+                                let last_i = out_lines.len() - 1;
+                                out_lines[last_i].add_span(
+                                    byte_in_line..byte_in_line + rem.len(),
+                                    &Attrs::new().color(cosmic_text::Color::rgb(r, g, b)),
+                                );
+                            }
+                        }
+                        byte_in_line += rem.len();
+                        break;
+                    }
+                }
+            }
+            out_lines
+        };
+        let arc = std::sync::Arc::new(lines);
+        *self.lang_hl_cache.lock().unwrap() = Some((rev, lang, dark, accent.to_string(), arc.clone()));
+        Some(arc)
     }
 
     /// PLAN-089(musk T-09): readonly gate — user-reachable mutation surfaces
@@ -705,32 +803,20 @@ impl CodeEditorCore {
             let wrap_changed = current.wrap != new_config.wrap;
             let vi_changed = current.vi != new_config.vi;
             let tab_changed = current.tab_width != new_config.tab_width;
+            let line_numbers_changed = current.line_numbers != new_config.line_numbers;
             let font_changed = current.font_size != new_config.font_size;
             *current = new_config.clone();
 
             let mut editor = self.editor.lock().unwrap();
             if lang_changed {
+                // Switch language/highlight without rebuilding ViEditor so undo
+                // history, selection, caret, folds and search survive intact.
+                // Non-APE syntect colors are supplied per line via
+                // `syntax_attrs_cache` in render; APE overlay keys off `lang`.
                 *self.ape.lock().unwrap() = ape::EditorHighlight::default();
-                // ViEditor does not expose a syntax setter — rebuild the
-                // editor around the same buffer (text/cursor preserved;
-                // undo history resets on language switch).
-                if let BufferRef::Arc(arc) = editor.engine.buffer_ref().clone() {
-                    let system = highlight::syntax_system();
-                    let mut syntax_editor = SyntaxEditor::new(arc, system, "base16-eighties.dark")
-                        .expect("bootstrap syntax theme must exist");
-                    if let Some(ext) = highlight::lang_to_extension(&new_config.lang) {
-                        syntax_editor.syntax_by_extension(ext);
-                    }
-                    let cursor = editor.engine.cursor();
-                    let passthrough = !new_config.vi;
-                    let mut vi = ViEditor::new(syntax_editor);
-                    vi.set_passthrough(passthrough);
-                    vi.set_auto_indent(true);
-                    vi.set_tab_width(font_system, new_config.tab_width.max(1));
-                    vi.set_cursor(cursor);
-                    *editor = SendEditor::new(vi);
-                    *self.applied_theme.lock().unwrap() = None; // force theme re-sync
-                }
+                self.lang_hl_cache.lock().unwrap().take();
+                editor.engine.with_buffer_mut(|b| b.set_redraw(true));
+                highlight::warm_language(&new_config.lang);
             }
             if wrap_changed {
                 let wrap = if new_config.wrap {
@@ -747,6 +833,9 @@ impl CodeEditorCore {
                 editor
                     .engine
                     .set_tab_width(font_system, new_config.tab_width.max(1));
+            }
+            if line_numbers_changed {
+                editor.engine.with_buffer_mut(|b| b.set_redraw(true));
             }
             let _ = font_changed; // metrics applied in render() each frame
         }
@@ -1006,6 +1095,22 @@ impl CodeEditorCore {
         self.set_buffer_window(text, font_system);
         *self.doc.lock().unwrap() = rope::Rope::from_str(text);
         *self.paged.lock().unwrap() = None;
+        self.note_text_ending(text);
+    }
+
+    /// Remember the document's first line ending so a paste into an emptied
+    /// document (cut-all) keeps it.
+    fn note_text_ending(&self, text: &str) {
+        let code = if text.contains("\r\n") {
+            1
+        } else if text.contains('\r') {
+            2
+        } else if text.contains('\n') {
+            0
+        } else {
+            return;
+        };
+        self.last_ending.store(code, Ordering::Relaxed);
     }
 
     /// PLAN-728: doc byte range of the head window starting at
@@ -1197,32 +1302,29 @@ impl CodeEditorCore {
 
     /// (line_0based, char_col, selection_bytes)
     pub fn cursor_info(&self) -> (usize, usize, usize) {
-        let editor = self.editor_lock();
-        let cursor = editor.cursor();
-        let col = editor.with_buffer(|b| {
-            b.lines
-                .get(cursor.line)
-                .map(|l| {
-                    l.text()
-                        .get(..cursor.index)
-                        .map(|s| s.chars().count())
-                        .unwrap_or(0)
-                })
-                .unwrap_or(0)
-        });
-        let sel = editor
-            .selection_bounds()
-            .map(|(start, end)| {
-                editor.with_buffer(|b| {
-                    let mut bytes = end.index.saturating_sub(start.index);
-                    for line in start.line..end.line {
-                        bytes += b.lines.get(line).map(|l| l.text().len()).unwrap_or(0);
-                    }
-                    bytes
-                })
-            })
+        let (line, col) = {
+            let editor = self.editor_lock();
+            let cursor = editor.cursor();
+            let col = editor.with_buffer(|b| {
+                b.lines
+                    .get(cursor.line)
+                    .map(|l| {
+                        let t = l.text();
+                        let upto = cursor.index.min(t.len());
+                        match t.get(..upto) {
+                            Some(slice) => slice.chars().count(),
+                            None => t.char_indices().take_while(|(i, _)| *i < upto).count(),
+                        }
+                    })
+                    .unwrap_or(0)
+            });
+            (cursor.line, col)
+        };
+        // Byte length of the real selected span including true line endings.
+        let sel = Self::selection_text_exact(&*self.editor_lock())
+            .map(|s| s.len())
             .unwrap_or(0);
-        (cursor.line, col, sel)
+        (line, col, sel)
     }
 
     fn selection_range(&self) -> Option<EditorRange> {
@@ -1318,6 +1420,10 @@ impl CodeEditorCore {
 
     pub fn is_focused(&self) -> bool {
         self.focused.load(Ordering::Relaxed)
+    }
+
+    pub fn is_buffer_dragging(&self) -> bool {
+        matches!(*self.drag.lock().unwrap(), Drag::Buffer)
     }
 
     pub fn set_focused(&self, focused: bool) {
@@ -1854,13 +1960,38 @@ impl CodeEditorCore {
 
     /// PLAN-043: the line ending a new line inherits — the current line's
     /// own ending; on the last line (no ending) the previous line's; with no
-    /// sample at all LF.
+    /// sample at all LF. An emptied document (cut-all) keeps the ending it
+    /// last had, so cut -> paste restores the same bytes (PLAN-036 V-11).
     fn adjacent_ending(&self) -> String {
         let editor = self.editor_lock();
-        Self::adjacent_ending_of(&*editor)
+        match Self::adjacent_ending_of(&*editor) {
+            Some(e) => {
+                self.last_ending.store(Self::ending_code(e), Ordering::Relaxed);
+                e.as_str().to_owned()
+            }
+            None => self.remembered_ending(),
+        }
     }
 
-    fn adjacent_ending_of(editor: &ViEditor<'static, 'static>) -> String {
+    /// The last line ending this document sampled (LF before any).
+    fn remembered_ending(&self) -> String {
+        match self.last_ending.load(Ordering::Relaxed) {
+            1 => "\r\n".to_owned(),
+            2 => "\r".to_owned(),
+            _ => "\n".to_owned(),
+        }
+    }
+
+    fn ending_code(e: cosmic_text::LineEnding) -> u8 {
+        match e {
+            cosmic_text::LineEnding::CrLf => 1,
+            cosmic_text::LineEnding::Cr => 2,
+            _ => 0,
+        }
+    }
+
+    /// `None` while the buffer holds no line ending to sample.
+    fn adjacent_ending_of(editor: &ViEditor<'static, 'static>) -> Option<cosmic_text::LineEnding> {
         let line_i = editor.cursor().line;
         editor.with_buffer(|b| {
             let ending = |i: usize| {
@@ -1871,15 +2002,15 @@ impl CodeEditorCore {
             };
             let own = ending(line_i);
             if own != cosmic_text::LineEnding::None {
-                return own.as_str().to_owned();
+                return Some(own);
             }
             if line_i > 0 {
                 let previous = ending(line_i - 1);
                 if previous != cosmic_text::LineEnding::None {
-                    return previous.as_str().to_owned();
+                    return Some(previous);
                 }
             }
-            "\n".to_owned()
+            None
         })
     }
 
@@ -1900,7 +2031,9 @@ impl CodeEditorCore {
                 .take_while(|c| c.is_whitespace())
                 .collect::<String>()
         });
-        let mut inserted = Self::adjacent_ending_of(&*editor);
+        let mut inserted = Self::adjacent_ending_of(&*editor)
+            .map(|e| e.as_str().to_owned())
+            .unwrap_or_else(|| self.remembered_ending());
         inserted.push_str(&indent);
         let at = editor.cursor();
         let cursor = editor.insert_at(at, &inserted, None);
@@ -1925,6 +2058,11 @@ impl CodeEditorCore {
 
     /// PLAN-043: the selection with each line's real ending (cosmic-text's
     /// `copy_selection` joins a multi-line selection with "\n").
+    /// Lock-owning wrapper for callers already inside `code_editor_with`.
+    pub fn selection_text_exact_str(&self) -> Option<String> {
+        Self::selection_text_exact(&*self.editor_lock())
+    }
+
     fn selection_text_exact(editor: &ViEditor<'static, 'static>) -> Option<String> {
         let (start, end) = editor.selection_bounds()?;
         editor.with_buffer(|b| {
@@ -1969,38 +2107,34 @@ impl CodeEditorCore {
             if let EditorKey::Char(c) = &key {
                 let out = match c {
                     'c' | 'C' => {
-                        if let Some(selection) = Self::selection_text_exact(&*self.editor_lock()) {
+                        if let Some(selection) = Self::selection_text_exact(&*self.editor_lock()).filter(|s| !s.is_empty()) {
                             clipboard.write(&selection);
                         }
                         CoreOutput::default()
                     }
                     'x' | 'X' => {
-                        let mut editor = self.editor_lock();
-                        if let Some(selection) = Self::selection_text_exact(&*editor) {
-                            clipboard.write(&selection);
-                            editor.action(font_system, Action::Backspace);
-                            drop(editor);
-                            self.bump_after_edit();
-                            CoreOutput {
-                                text_changed: true,
-                                cursor_changed: true,
-                                ..CoreOutput::default()
+                        let sel = Self::selection_text_exact(&*self.editor_lock()).filter(|s| !s.is_empty());
+                        if let Some(selection) = sel {
+                            if clipboard.write_confirmed(&selection) {
+                                let mut editor = self.editor_lock();
+                                editor.action(font_system, Action::Backspace);
+                                drop(editor);
+                                self.bump_after_edit();
+                                CoreOutput {
+                                    text_changed: true,
+                                    cursor_changed: true,
+                                    ..CoreOutput::default()
+                                }
+                            } else {
+                                CoreOutput::default()
                             }
                         } else {
                             CoreOutput::default()
                         }
                     }
                     'v' | 'V' => {
-                        if let Some(contents) = clipboard.read() {
-                            let contents = self.normalize_pasted(&contents);
-                            // PLAN-043: one change group, so one undo reverts
-                            // the paste (the bare insert_string left it off the
-                            // history stack).
-                            let mut editor = self.editor_lock();
-                            editor.start_change();
-                            editor.insert_string(&contents, None);
-                            let _ = editor.finish_change();
-                            drop(editor);
+                        if let Some(contents) = clipboard.read().filter(|s| !s.is_empty()) {
+                            self.insert_paste_contents(&contents);
                             self.bump_after_edit();
                             CoreOutput {
                                 text_changed: true,
@@ -2087,6 +2221,18 @@ impl CodeEditorCore {
             EditorKey::Tab => {
                 if modifiers.control() || modifiers.alt() {
                     return CoreOutput::default();
+                }
+                if !self.config().insert_spaces {
+                    let changed = self.tab_indent_chars(font_system, !modifiers.shift);
+                    if changed {
+                        self.bump_after_edit();
+                    }
+                    return CoreOutput {
+                        text_changed: changed,
+                        cursor_changed: true,
+                        ..CoreOutput::default()
+                    }
+                    .captured();
                 }
                 if modifiers.shift {
                     Action::Unindent
@@ -2262,6 +2408,45 @@ impl CodeEditorCore {
 
         match button {
             EditorButton::Right => {
+                let (scroll_x, scroll_y) = {
+                    let editor = self.editor_lock();
+                    editor.with_buffer(|b| {
+                        let s = b.scroll();
+                        (s.horizontal, s.vertical)
+                    })
+                };
+                let by_view = (y - info.text.y).max(0.0);
+                let by_orig_view = if info.fold_bands.is_empty() {
+                    by_view
+                } else {
+                    self.fold_map_snapshot()
+                        .unfold_y(by_view, &info.fold_bands)
+                        .unwrap_or(by_view)
+                };
+                let bx = (x - info.text.x + scroll_x).max(0.0) as i32;
+                let by = (by_orig_view + scroll_y).max(0.0) as i32;
+                {
+                    let mut editor = self.editor_lock();
+                    let before_sel = editor.selection_bounds();
+                    let saved_cursor = editor.cursor();
+                    let saved_selection = editor.selection();
+                    editor.action(font_system, Action::Click { x: bx, y: by });
+                    let hit = editor.cursor();
+                    let mut inside = false;
+                    if let Some((s, e)) = before_sel {
+                        let hp = (hit.line, hit.index);
+                        let sp = (s.line, s.index);
+                        let ep = (e.line, e.index);
+                        inside = hp >= sp && hp < ep;
+                    }
+                    if inside {
+                        editor.set_cursor(saved_cursor);
+                        editor.set_selection(saved_selection);
+                    } else {
+                        out.cursor_changed = true;
+                    }
+                }
+                *self.drag.lock().unwrap() = Drag::None;
                 out.context_menu = Some((x, y));
                 return out.captured();
             }
@@ -2687,6 +2872,61 @@ impl CodeEditorCore {
         }
     }
 
+    /// Tab insertion for `insert_spaces == false` (and Shift+Tab unindent
+    /// removing one leading `\t` or up to tab_width spaces per line).
+    fn tab_indent_chars(&self, font_system: &mut FontSystem, indent: bool) -> bool {
+        let _ = font_system;
+        let tab_width = self.config().tab_width.max(1) as usize;
+        let mut editor = self.editor_lock();
+        let lines_to_edit: Vec<usize> = match editor.selection_bounds() {
+            Some((start, end)) => (start.line..=end.line).collect(),
+            None => vec![editor.cursor().line],
+        };
+        let original_cursor = editor.cursor();
+        let _ = editor.finish_change();
+        editor.start_change();
+        let mut changed_any = false;
+        for &ln in lines_to_edit.iter().rev() {
+            let old = editor.with_buffer(|b| b.lines.get(ln).map(|l| l.text()).unwrap_or("").to_string());
+            let new_text = if indent {
+                format!("\t{old}")
+            } else {
+                let mut remove_bytes = 0usize;
+                if old.starts_with('\t') {
+                    remove_bytes = 1;
+                } else {
+                    for (idx, ch) in old.char_indices() {
+                        if ch == ' ' && idx < tab_width {
+                            remove_bytes = idx + 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                old[remove_bytes.min(old.len())..].to_string()
+            };
+            if new_text == old {
+                continue;
+            }
+            changed_any = true;
+            editor.set_selection(Selection::None);
+            editor.set_cursor(Cursor::new(ln, old.len()));
+            editor.set_selection(Selection::Normal(Cursor::new(ln, 0)));
+            editor.insert_string(&new_text, None);
+        }
+        if !changed_any {
+            let _ = editor.finish_change();
+            editor.set_cursor(original_cursor);
+            return false;
+        }
+        editor.set_selection(Selection::None);
+        let target_line = original_cursor.line;
+        let target_col = original_cursor.index.min(editor.with_buffer(|b| b.lines.get(target_line).map(|l| l.text().len()).unwrap_or(0)));
+        editor.set_cursor(Cursor::new(target_line, target_col));
+        let _ = editor.finish_change();
+        changed_any
+    }
+
     fn do_select_all(&self) {
         let mut editor = self.editor_lock();
         let end = editor.with_buffer(|b| {
@@ -2699,31 +2939,53 @@ impl CodeEditorCore {
         editor.set_selection(Selection::Normal(end));
     }
 
-    fn do_copy(&self) {
-        if let Some(selection) = Self::selection_text_exact(&*self.editor_lock()) {
-            crate::ui::clipboard::clipboard_set(&selection);
-        }
-    }
-
-    fn do_cut(&self, font_system: &mut FontSystem) {
-        let old = self.edit_baseline();
+    /// Shared single-undo-group paste insertion (used by both Ctrl+V and the
+    /// menu/toolbar `do_paste` native so they normalize and group identically).
+    fn insert_paste_contents(&self, contents: &str) {
+        let contents = self.normalize_pasted(contents);
         let mut editor = self.editor_lock();
-        if let Some(selection) = Self::selection_text_exact(&*editor) {
-            crate::ui::clipboard::clipboard_set(&selection);
-            editor.action(font_system, Action::Backspace);
-            drop(editor);
-            self.bump_after_edit();
-            self.push_delta_from_texts(&old, &self.buffer_text());
-        }
+        let _ = editor.finish_change();
+        editor.start_change();
+        editor.insert_string(&contents, None);
+        let _ = editor.finish_change();
     }
 
-    fn do_paste(&self) {
-        if let Some(contents) = crate::ui::clipboard::clipboard_get() {
-            let old = self.edit_baseline();
-            self.editor_lock().insert_string(&contents, None);
-            self.bump_after_edit();
-            self.push_delta_from_texts(&old, &self.buffer_text());
+    fn do_copy(&self) -> bool {
+        let Some(selection) = Self::selection_text_exact(&*self.editor_lock()).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        crate::ui::clipboard::clipboard_set_confirmed(&selection)
+    }
+
+    fn do_cut(&self, font_system: &mut FontSystem) -> bool {
+        let Some(selection) = Self::selection_text_exact(&*self.editor_lock()).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        // Delete ONLY after the platform write has been confirmed; an
+        // unconfirmed write (including a queued proxy write) keeps body and
+        // selection intact.
+        if !crate::ui::clipboard::clipboard_set_confirmed(&selection) {
+            return false;
         }
+        let old = self.edit_baseline();
+        {
+            let mut editor = self.editor_lock();
+            editor.action(font_system, Action::Backspace);
+        }
+        self.bump_after_edit();
+        self.push_delta_from_texts(&old, &self.buffer_text());
+        true
+    }
+
+    fn do_paste(&self) -> bool {
+        let Some(contents) = crate::ui::clipboard::clipboard_get().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let old = self.edit_baseline();
+        self.insert_paste_contents(&contents);
+        self.bump_after_edit();
+        self.push_delta_from_texts(&old, &self.buffer_text());
+        true
     }
 }
 
@@ -3077,6 +3339,11 @@ pub fn code_editor_cursor(key: &str) -> Option<(usize, usize, usize)> {
     let key = normalize_payload_key(key);
     let map = CODE_EDITORS.lock().unwrap();
     map.get(&key).map(|core| core.cursor_info())
+}
+
+/// Exact selected text with real line endings (None when no selection/collapsed).
+pub fn code_editor_selection_text(key: &str) -> Option<String> {
+    code_editor_with(key, |core| core.selection_text_exact_str()).flatten()
 }
 
 /// Read the bounds of the real selection, independent of drag direction.
@@ -3638,17 +3905,16 @@ pub fn code_editor_clipboard_op(key: &str, op: ClipboardOp) -> bool {
         if core.is_readonly() && !matches!(op, ClipboardOp::Copy) {
             return false;
         }
-        match op {
-            // Cut/Paste change the text → resync model bindings via the
-            // external-dirty flag; Copy only touches the OS clipboard.
+        // Returns true only when body text actually changed; Copy never marks.
+        let changed = match op {
             ClipboardOp::Cut => with_font_system(|fs| core.do_cut(fs)),
             ClipboardOp::Copy => core.do_copy(),
             ClipboardOp::Paste => core.do_paste(),
-        }
-        if !matches!(op, ClipboardOp::Copy) {
+        };
+        if changed && !matches!(op, ClipboardOp::Copy) {
             core.mark_external_dirty();
         }
-        true
+        changed
     } else {
         false
     }
@@ -4016,6 +4282,209 @@ mod tests {
         let mut clip = Plan043Clipboard(Some("two".to_owned()));
         core.handle_input(&mut fs, plan043_press(EditorKey::Char('v'), None, ctrl_mods()), &mut clip);
         assert_eq!(core.text(), "one\r\ntwo\r\nthree\r\n", "paste back restores the bytes");
+    }
+
+    struct RejectCutClipboard(Option<String>, bool);
+
+    impl EditorClipboard for RejectCutClipboard {
+        fn read(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+        fn write(&mut self, text: &str) {
+            self.0 = Some(text.to_owned());
+        }
+        fn write_confirmed(&mut self, text: &str) -> bool {
+            if self.1 {
+                false
+            } else {
+                self.0 = Some(text.to_owned());
+                true
+            }
+        }
+    }
+
+    #[test]
+    fn m6_daily_keyboard_cut_requires_confirmed_write() {
+        let mut fs = FontSystem::new();
+        let core = CodeEditorCore::new("m6-key-cut-confirm", CodeEditorConfig::default(), &mut fs);
+        core.set_text("alpha 中文\nbeta\n", &mut fs);
+        core.set_focused(true);
+        let mut clip = RejectCutClipboard(None, false);
+        core.set_cursor_position(0, 0);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('a'), None, ctrl_mods()), &mut clip);
+        let sel_before = core.cursor_info().2;
+        assert_eq!(sel_before, core.text().len(), "select-all byte length matches full text");
+        let rev_before = core.revision();
+
+        clip.1 = true;
+        let out = core.handle_input(&mut fs, plan043_press(EditorKey::Char('x'), None, ctrl_mods()), &mut clip);
+        assert!(!out.text_changed, "failed cut reports no text change");
+        assert_eq!(core.text(), "alpha 中文\nbeta\n");
+        assert_eq!(core.cursor_info().2, sel_before, "selection preserved on failed cut");
+        assert_eq!(core.revision(), rev_before, "revision unchanged on failed cut");
+        assert_eq!(clip.read().as_deref(), None, "unconfirmed write did not replace cache in mock");
+
+        clip.1 = false;
+        let out2 = core.handle_input(&mut fs, plan043_press(EditorKey::Char('x'), None, ctrl_mods()), &mut clip);
+        assert!(out2.text_changed);
+        assert_eq!(core.text(), "");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "alpha 中文\nbeta\n", "one undo restores confirmed cut");
+    }
+
+    #[test]
+    fn m6_daily_failed_menu_cut_and_paste_leave_no_dirty_no_history() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _flock = crate::ui::clipboard::tests::FAULT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_font_system_call(test_font_system);
+
+        struct EnvReset {
+            prior_fixtures: Option<String>,
+        }
+        impl Drop for EnvReset {
+            fn drop(&mut self) {
+                std::env::remove_var("AUTO_EDIT_CLIPBOARD_FAULT");
+                std::env::remove_var("AUTO_EDIT_CLIPBOARD_FAULT_FILE");
+                match &self.prior_fixtures {
+                    Some(v) => std::env::set_var("AUTOUI_TEST_FIXTURES", v),
+                    None => std::env::remove_var("AUTOUI_TEST_FIXTURES"),
+                }
+            }
+        }
+        let _reset = EnvReset { prior_fixtures: std::env::var("AUTOUI_TEST_FIXTURES").ok() };
+        std::env::set_var("AUTOUI_TEST_FIXTURES", "1");
+        std::env::set_var("AUTO_EDIT_CLIPBOARD_FAULT", "off");
+
+        let sk = storage_key("m6-menu-clip-fault");
+        code_editor_dispose(&sk);
+        let core = code_editor(&sk, &CodeEditorConfig::default());
+        with_font_system(|fs| core.set_text("line one\nline two\n", fs));
+        core.set_focused(true);
+        let base_rev = core.revision();
+        core.take_external_dirty();
+
+        assert!(!code_editor_clipboard_op(&sk, ClipboardOp::Cut));
+        assert!(!core.take_external_dirty());
+
+        code_editor_select_all(&sk);
+        let sel_bytes = code_editor_cursor(&sk).map(|t| t.2).unwrap_or(0);
+        assert_eq!(sel_bytes, "line one
+line two
+".len(), "select-all byte length: {sel_bytes}");
+        let rev_sel = core.revision();
+
+        std::env::set_var("AUTO_EDIT_CLIPBOARD_FAULT", "write");
+        assert!(!code_editor_clipboard_op(&sk, ClipboardOp::Cut));
+        assert!(!core.take_external_dirty());
+        assert_eq!(core.text(), "line one\nline two\n");
+        assert_eq!(core.revision(), rev_sel, "failed cut must not bump revision");
+        assert_eq!(code_editor_cursor(&sk).map(|t| t.2), Some(sel_bytes), "selection preserved");
+
+        std::env::set_var("AUTO_EDIT_CLIPBOARD_FAULT", "read");
+        assert!(!code_editor_clipboard_op(&sk, ClipboardOp::Paste));
+        assert!(!core.take_external_dirty());
+        assert_eq!(core.text(), "line one\nline two\n");
+        assert_eq!(core.revision(), rev_sel, "failed paste must not bump revision");
+
+        std::env::set_var("AUTO_EDIT_CLIPBOARD_FAULT", "off");
+        with_font_system(|fs| {
+            let mut c = RejectCutClipboard(None, false);
+            core.handle_input(fs, EditorInput::ModifiersChanged(none_mods()), &mut c);
+            core.set_cursor_position(0, 0);
+            core.handle_input(fs, EditorInput::KeyPressed { key: EditorKey::Char('X'), text: Some("X".into()), modifiers: none_mods() }, &mut c);
+        });
+        assert!(core.text().starts_with('X'));
+        std::env::set_var("AUTO_EDIT_CLIPBOARD_FAULT", "write");
+        assert!(!code_editor_clipboard_op(&sk, ClipboardOp::Cut));
+        with_font_system(|fs| {
+            let mut c = RejectCutClipboard(None, false);
+            core.handle_input(fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut c);
+        });
+        assert_eq!(core.text(), "line one\nline two\n", "one undo after failed cut reverts only the earlier real edit");
+        assert!(core.revision() >= base_rev);
+        code_editor_dispose(&sk);
+    }
+
+    #[test]
+    fn m6_daily_language_switch_keeps_undo_and_selection() {
+        let mut fs = FontSystem::new();
+        let cfg = CodeEditorConfig { lang: "python".into(), ..CodeEditorConfig::default() };
+        let core = CodeEditorCore::new("m6-lang-switch-hist", cfg.clone(), &mut fs);
+        core.set_text("alpha beta\ngamma\n", &mut fs);
+        core.set_focused(true);
+        let mut clip = RejectCutClipboard(None, false);
+        core.set_cursor_position(0, 0);
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('Z'), Some("Z"), none_mods()), &mut clip);
+        assert!(core.text().starts_with('Z'));
+        // Select full text via select_all (no layout required).
+        core.set_cursor_position(0, 0);
+        set_font_system_call(test_font_system);
+        let out = core.handle_input(&mut fs, plan043_press(EditorKey::Char('a'), None, ctrl_mods()), &mut clip);
+        assert!(out.cursor_changed);
+        let sel_before = core.selection_text_exact_str();
+        assert_eq!(sel_before.as_deref(), Some("Zalpha beta\ngamma\n"));
+        let cfg2 = CodeEditorConfig { lang: "rust".into(), ..cfg };
+        core.apply_config(&cfg2, &mut fs);
+        assert_eq!(core.config().lang, "rust");
+        assert_eq!(core.selection_text_exact_str(), sel_before, "selection survives language switch");
+        // Undo once must revert the typed 'Z' edit, proving undo history survived.
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "alpha beta\ngamma\n", "undo history intact across language switch");
+    }
+
+    #[test]
+    fn m6_daily_tab_chars_and_whitespace_config() {
+        let mut fs = FontSystem::new();
+        let cfg = CodeEditorConfig { insert_spaces: false, tab_width: 2, ..CodeEditorConfig::default() };
+        let core = CodeEditorCore::new("m6-tab-chars", cfg, &mut fs);
+        core.set_text("abc\n", &mut fs);
+        core.set_focused(true);
+        let mut clip = RejectCutClipboard(None, false);
+        core.set_cursor_position(0, 0);
+        let out_tab = core.handle_input(&mut fs, plan043_press(EditorKey::Tab, None, none_mods()), &mut clip);
+        assert!(out_tab.text_changed);
+        assert_eq!(core.text(), "\tabc\n", "tabs mode inserts tab character");
+        assert_eq!(core.config().tab_width, 2);
+        let out_un = core.handle_input(&mut fs, plan043_press(EditorKey::Tab, None, shift_mods()), &mut clip);
+        assert!(out_un.text_changed);
+        assert_eq!(core.text(), "abc\n", "Shift+Tab removes leading tab");
+        core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+        assert_eq!(core.text(), "\tabc\n", "one undo after Shift+Tab restores tab");
+        // Outdent at column 0 without leading whitespace is a pure no-op.
+        let mut fs3 = FontSystem::new();
+        let core2 = CodeEditorCore::new("m6-tab-noop", CodeEditorConfig { insert_spaces: false, ..CodeEditorConfig::default() }, &mut fs3);
+        core2.set_text("abc\n", &mut fs3);
+        core2.set_focused(true);
+        core2.set_cursor_position(0, 0);
+        let r2 = core2.revision();
+        let out_no = core2.handle_input(&mut fs3, plan043_press(EditorKey::Tab, None, shift_mods()), &mut clip);
+        assert!(!out_no.text_changed);
+        assert_eq!(core2.revision(), r2);
+        assert_eq!(core2.text(), "abc\n");
+    }
+
+    #[test]
+    fn m6_daily_right_click_keeps_selection_inside_and_moves_outside() {
+        let mut fs = FontSystem::new();
+        let cfg = CodeEditorConfig::default();
+        let core = CodeEditorCore::new("m6-right-click", cfg, &mut fs);
+        core.set_text("alpha beta\ngamma delta\n", &mut fs);
+        core.set_focused(true);
+        core.set_cursor_position(0, 0);
+        // Establish full selection via Ctrl+A (does not need layout) then render for layout_info.
+        set_font_system_call(test_font_system);
+        {
+            let mut clip = NullClipboard;
+            core.handle_input(&mut fs, plan043_press(EditorKey::Char('a'), None, ctrl_mods()), &mut clip);
+            let _ = super::render::render(&core, &mut fs, 800.0, 600.0, None);
+            let before_text = core.selection_text_exact_str();
+            assert!(before_text.is_some());
+            let mut clip2 = NullClipboard;
+            let out1 = core.handle_input(&mut fs, EditorInput::MousePressed { button: EditorButton::Right, x: 20.0, y: 5.0 }, &mut clip2);
+            assert!(out1.context_menu.is_some(), "context menu callback emitted");
+            assert_eq!(core.selection_text_exact_str(), before_text, "right click inside selection keeps selection");
+            assert!(!core.is_buffer_dragging());
+        }
     }
 
     struct Plan043Clipboard(Option<String>);
@@ -4406,13 +4875,12 @@ fn add(a int, b int) int {
         assert!(core.take_external_dirty());
         assert!(!core.take_external_dirty(), "consume-once semantics");
 
-        // Copy must NOT mark (clipboard-only op); cut/paste mark even when
-        // the buffer ends up unchanged — the widget republishes
-        // unconditionally, which is harmless (model reads current text).
+        // Copy is clipboard-only; a no-op cut (empty selection on an empty
+        // buffer) must NOT mark external dirty (PLAN-036 V-11 contract).
         code_editor_clipboard_op(&key, ClipboardOp::Copy);
         assert!(!core.take_external_dirty(), "copy is not a text change");
-        code_editor_clipboard_op(&key, ClipboardOp::Cut);
-        assert!(core.take_external_dirty(), "cut marks");
+        assert!(!code_editor_clipboard_op(&key, ClipboardOp::Cut), "no-selection cut is refused");
+        assert!(!core.take_external_dirty(), "no-op cut never marks external dirty");
         code_editor_dispose(&key);
     }
 

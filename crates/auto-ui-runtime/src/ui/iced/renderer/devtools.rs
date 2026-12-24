@@ -360,6 +360,8 @@ pub(super) fn build_code_editor_generic<M: Clone + Debug + 'static>(
     readonly: bool,
     tab_width: usize,
     font_size: f32,
+    insert_spaces: bool,
+    show_whitespace: bool,
     search: &str,
     on_change: Option<M>,
     on_cursor: Option<M>,
@@ -376,6 +378,8 @@ pub(super) fn build_code_editor_generic<M: Clone + Debug + 'static>(
         readonly,
         tab_width: tab_width as u16,
         font_size,
+        insert_spaces,
+        show_whitespace,
     };
     let storage_key = ce::storage_key(key);
     // Single-direction data flow: only rewrite on an external diff.
@@ -390,7 +394,12 @@ pub(super) fn build_code_editor_generic<M: Clone + Debug + 'static>(
         widget = widget.on_cursor(move || msg.clone());
     }
     if let Some(msg) = on_context_menu {
-        widget = widget.on_context_menu(move |_| msg.clone());
+        widget = widget.on_context_menu(move |pos| {
+            if let Some((x, y)) = pos {
+                crate::ui::code_editor::core::note_context_menu_pos(x, y);
+            }
+            msg.clone()
+        });
     }
 
     // PLAN-629 T-03: 寄宿公共 scroller（M 无关契约——draw 每帧偏移同步 +
@@ -1154,6 +1163,7 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Ctrl+Shift+F"
             | "Ctrl+O"
             | "Ctrl+S"
+            | "Ctrl+Shift+S"
             | "Ctrl+R"
             | "Ctrl+Shift+R"
             | "Ctrl+P"
@@ -1314,6 +1324,21 @@ fn p122_component_subscription_preserves_ctrl_space() {
     assert!(!is_global_shortcut_when_captured("Tab"));
 }
 
+#[test]
+fn m6_daily_component_shortcut_key_preserves_shift_and_named_keys() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let ctrl = Modifiers::CTRL;
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    assert_eq!(component_shortcut_key(Key::Character("s".into()), ctrl), Some("Ctrl+S".into()));
+    assert_eq!(component_shortcut_key(Key::Character("S".into()), ctrl_shift), Some("Ctrl+Shift+S".into()));
+    assert_eq!(component_shortcut_key(Key::Named(Named::Tab), ctrl), Some("Ctrl+Tab".into()));
+    assert_eq!(component_shortcut_key(Key::Named(Named::Tab), ctrl_shift), Some("Ctrl+Shift+Tab".into()));
+    assert_eq!(component_shortcut_key(Key::Named(Named::F3), Modifiers::SHIFT), Some("Shift+F3".into()));
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+S"));
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+T"));
+    assert!(is_global_shortcut_when_captured("Ctrl+W"));
+}
+
 impl<C: Component + 'static> TickWrap<C>
 where
     C::Msg: Clone + Debug + Send + 'static,
@@ -1348,11 +1373,14 @@ where
             return iced::Subscription::none();
         }
         iced::event::listen_with(|event, status, _window_id| {
-            let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) =
+            let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, repeat, .. }) =
                 event
             else {
                 return None;
             };
+            if repeat {
+                return None;
+            }
             let shortcut = component_shortcut_key(key, modifiers)?;
             if status == iced::event::Status::Captured && !is_global_shortcut_when_captured(&shortcut) {
                 return None;

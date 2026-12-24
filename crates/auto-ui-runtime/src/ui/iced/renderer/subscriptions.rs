@@ -342,15 +342,16 @@ pub(super) fn keyboard_event_message(
             let key_str = match &key {
                 // Named keys
                 iced::keyboard::Key::Named(named) => {
-                    let name = match named {
+                    let base = match named {
                         iced::keyboard::key::Named::Enter => "Enter",
                         iced::keyboard::key::Named::Escape => "Escape",
                         iced::keyboard::key::Named::Backspace => "Backspace",
                         iced::keyboard::key::Named::Tab => "Tab",
                         iced::keyboard::key::Named::Space if modifiers.control() && modifiers.alt() => "Ctrl+Alt+ ",
-                        iced::keyboard::key::Named::Space if modifiers.control() => "Ctrl+ ",
+                        iced::keyboard::key::Named::Space if modifiers.control() && !modifiers.shift() => "Ctrl+ ",
                         iced::keyboard::key::Named::Space if modifiers.alt() => "Alt+ ",
-                        iced::keyboard::key::Named::Space => " ",
+                        iced::keyboard::key::Named::Space if !modifiers.shift() => " ",
+                        iced::keyboard::key::Named::Space => "Space",
                         iced::keyboard::key::Named::ArrowUp => "ArrowUp",
                         iced::keyboard::key::Named::ArrowDown => "ArrowDown",
                         iced::keyboard::key::Named::ArrowLeft => "ArrowLeft",
@@ -360,13 +361,9 @@ pub(super) fn keyboard_event_message(
                         iced::keyboard::key::Named::End => "End",
                         _ => return None,
                     };
-                    name.to_string()
-                }
-                // Character keys — raw character from OS, no case normalization.
-                // "s" and "S" are different keys. "S" = Shift+s. "Ctrl+S" = Ctrl+Shift+s.
-                // With Ctrl/Alt held, prepend modifier prefix to the raw character.
-                iced::keyboard::Key::Character(c) => {
-                    if modifiers.control() || modifiers.alt() {
+                    if base.starts_with("Ctrl+") || base.starts_with("Alt+") || (base == " " && !modifiers.shift()) {
+                        base.to_string()
+                    } else {
                         let mut prefix = String::new();
                         if modifiers.control() {
                             prefix.push_str("Ctrl+");
@@ -374,7 +371,32 @@ pub(super) fn keyboard_event_message(
                         if modifiers.alt() {
                             prefix.push_str("Alt+");
                         }
-                        format!("{}{}", prefix, c)
+                        if modifiers.shift() {
+                            prefix.push_str("Shift+");
+                        }
+                        format!("{}{}", prefix, base)
+                    }
+                }
+                // Character keys — normalized to base lowercase char with explicit
+                // Ctrl+/Alt+/Shift+ prefixes so Shift+F3 and Ctrl+Shift+S stay distinct.
+                iced::keyboard::Key::Character(c) => {
+                    if modifiers.control() || modifiers.alt() || modifiers.shift() {
+                        let mut prefix = String::new();
+                        if modifiers.control() {
+                            prefix.push_str("Ctrl+");
+                        }
+                        if modifiers.alt() {
+                            prefix.push_str("Alt+");
+                        }
+                        if modifiers.shift() {
+                            prefix.push_str("Shift+");
+                        }
+                        let norm = if c.chars().count() == 1 {
+                            c.to_lowercase()
+                        } else {
+                            c.to_string()
+                        };
+                        format!("{}{}", prefix, norm)
                     } else {
                         c.to_string()
                     }
@@ -434,7 +456,7 @@ pub(super) fn keyboard_event_message(
                     event: "__select_esc".to_string(),
                     input_value: None,
                 })
-            } else if key_str == "Tab" {
+            } else if key_str == "Tab" || key_str == "Shift+Tab" {
                 // Plan 491（057 语义收窄为「无 input 聚焦时」）：事件到达
                 // 这里 = 未被任何聚焦件捕获（iced text_input 无 Tab 臂；
                 // prompt 编辑器持焦时其 Tab 补全为 Captured，不会到达此

@@ -81,6 +81,7 @@ pub(crate) fn with_move_handler<Message: Clone + 'static>(
     let mut area = PointerArea::new(content);
     area.sample_button_positions = handler.sample_button_positions;
     area.on_escape = handler.escape.as_ref().map(|cancel| cancel());
+    area.on_release = handler.release.as_ref().map(|rel| rel());
     if let Some((width, height)) = logical_extent {
         area = if contain {
             area.contained_extent(width, height)
@@ -100,6 +101,7 @@ where
     contain: bool,
     sample_button_positions: bool,
     on_escape: Option<Message>,
+    on_release: Option<Message>,
     on_move: Option<Arc<dyn Fn(f32, f32) -> Message + Send + Sync>>,
 }
 
@@ -114,6 +116,7 @@ where
             contain: false,
             sample_button_positions: false,
             on_escape: None,
+            on_release: None,
             on_move: None,
         }
     }
@@ -229,6 +232,11 @@ where
                 shell.publish(cancel.clone());
                 shell.capture_event();
                 return;
+            }
+        }
+        if let Some(release) = &self.on_release {
+            if matches!(event, Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))) {
+                shell.publish(release.clone());
             }
         }
         if let Some(on_move) = self.on_move.as_ref().filter(|_| movement || button_endpoint) {
@@ -407,5 +415,107 @@ mod tests {
         let bounds = Rectangle::new(Point::new(0.0, 0.0), Size::new(0.0, 0.0));
         let (x, y) = to_logical(Point::new(5.0, 7.0), &bounds, Some((560.0, 300.0)));
         assert_eq!((x, y), (5.0, 7.0));
+    }
+}
+
+#[cfg(test)]
+mod m6_pointer_tests {
+    use super::*;
+    use crate::ui::component::Component;
+    use crate::ui::style::Style;
+    use crate::ui::view::View;
+    use crate::ui::desktop_protocol::headless::HeadlessSurface;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum DragMsg {
+        Press,
+        Move(f32, f32),
+        Release,
+    }
+
+    #[derive(Debug)]
+    struct TwoTabs {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Component for TwoTabs {
+        type Msg = DragMsg;
+        fn on(&mut self, msg: DragMsg) {
+            match msg {
+                DragMsg::Press => self.events.lock().unwrap().push("press".into()),
+                DragMsg::Move(x, y) => self.events.lock().unwrap().push(format!("move:{x:.1},{y:.1}")),
+                DragMsg::Release => self.events.lock().unwrap().push("release".into()),
+            }
+        }
+        fn view(&self) -> View<DragMsg> {
+            View::row()
+                .child(View::MouseArea {
+                    content: Box::new(View::row().child(View::text("≡")).child(View::Button {
+                        keyboard: None,
+                        label: "tab0".into(),
+                        onclick: DragMsg::Move(-1.0, -1.0),
+                        style: None,
+                        on_right_click: None,
+                        content: None,
+                        disabled: false,
+                    }).build()),
+                    on_click: Some(DragMsg::Press),
+                    on_enter: None,
+                    on_exit: None,
+                    on_double_click: None,
+                    on_context_menu: None,
+                    on_release: None,
+                    on_move: Some(PointerMoveHandler::new(|x, y| DragMsg::Move(x, y)).with_release(DragMsg::Release)),
+                    logical_extent: None,
+                    style: Style::parse("w-44 h-8").ok(),
+                })
+                .child(View::Button {
+                    keyboard: None,
+                    label: "tab1".into(),
+                    onclick: DragMsg::Move(-2.0, -2.0),
+                    style: Style::parse("w-32 h-8").ok(),
+                    on_right_click: None,
+                    content: None,
+                    disabled: false,
+                })
+                .build()
+        }
+    }
+
+    #[test]
+    fn m6_daily_pointer_area_release_survives_button_and_outside_bounds() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let comp = TwoTabs { events: Arc::clone(&events) };
+        let mut surface = HeadlessSurface::new(comp, 600.0, 200.0);
+        let _ = surface.render_frame_v2();
+
+        surface.point_at(Some(iced::Point::new(8.0, 12.0)));
+        let ev1 = vec![
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: iced::Point::new(8.0, 12.0) }),
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        ];
+        surface.update(&ev1);
+        assert!(events.lock().unwrap().contains(&"press".to_string()), "press reached MouseArea on_click: {:?}", events.lock().unwrap());
+
+        surface.point_at(Some(iced::Point::new(90.0, 16.0)));
+        let ev2 = vec![
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: iced::Point::new(90.0, 16.0) }),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+        ];
+        surface.update(&ev2);
+        assert_eq!(events.lock().unwrap().iter().filter(|e| *e == "release").count(), 1,
+                   "release published once even over child button: {:?}", events.lock().unwrap());
+
+        surface.point_at(Some(iced::Point::new(8.0, 12.0)));
+        surface.update(&ev1);
+        surface.point_at(Some(iced::Point::new(450.0, 100.0)));
+        let ev3 = vec![
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: iced::Point::new(450.0, 100.0) }),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+        ];
+        surface.update(&ev3);
+        assert_eq!(events.lock().unwrap().iter().filter(|e| *e == "release").count(), 2,
+                   "release published once on outside-bounds release: {:?}", events.lock().unwrap());
     }
 }

@@ -788,16 +788,21 @@ impl FrameView<'_> {
             let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
             return View::MouseArea {
                 content: Box::new(View::col().children(children).build()),
-                on_click: click,
+                on_click: pointer.press.map(|target| self.action(target)).or(click),
                 on_enter: pointer.enter.map(|target| self.action(target)),
                 on_exit: pointer.leave.map(|target| self.action(target)),
                 on_double_click: double_click,
                 on_context_menu: context_menu,
-                on_release: None,
+                on_release: if pointer.motion.is_some() { None } else { pointer.release.map(|target| self.action(target)) },
                 on_move: pointer.motion.map(|target| {
-                    PointerMoveHandler::new(move |x, y| NodeDesktopMsg::PackagePointer {
+                    let h = PointerMoveHandler::new(move |x, y| NodeDesktopMsg::PackagePointer {
                         session, instance, revision, target, x, y,
-                    })
+                    });
+                    if let Some(rel_target) = pointer.release {
+                        h.with_release(self.action(rel_target))
+                    } else {
+                        h
+                    }
                 }),
                 logical_extent,
                 style,
@@ -1421,9 +1426,24 @@ impl FrameView<'_> {
         // 建/种子都幂等：`code_editor` 对已存在键只跑 apply_config，
         // `code_editor_set_text` 按 `last_external` 去重、不覆盖用户编辑。
         let sk = crate::ui::code_editor::storage_key(&key);
+        let wrap = prop(element, "wrap") == Some("true");
+        let line_numbers = prop(element, "line_numbers").map(|v| v != "false").unwrap_or(true);
+        let tab_width = prop(element, "tab_width")
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .unwrap_or(4)
+            .max(1);
+        let insert_spaces = prop(element, "insert_spaces").map(|v| v != "false").unwrap_or(true);
+        let show_whitespace = prop(element, "show_whitespace")
+            .or_else(|| prop(element, "whitespace"))
+            == Some("true");
         let config = crate::ui::code_editor::CodeEditorConfig {
             lang: lang.clone(),
+            line_numbers,
+            wrap,
             readonly,
+            tab_width,
+            insert_spaces,
+            show_whitespace,
             ..crate::ui::code_editor::CodeEditorConfig::default()
         };
         if !value.is_empty() {
@@ -1439,7 +1459,12 @@ impl FrameView<'_> {
         let mut editor = View::code_editor(key.clone())
             .value(value)
             .lang(lang)
-            .readonly(readonly);
+            .readonly(readonly)
+            .line_numbers(line_numbers)
+            .wrap(wrap)
+            .tab_width(tab_width as usize)
+            .insert_spaces(insert_spaces)
+            .show_whitespace(show_whitespace);
         if let Some(style) = style {
             editor = editor.with_style(style);
         }
@@ -1463,6 +1488,9 @@ impl FrameView<'_> {
                 revision,
                 target,
             });
+        }
+        if let Some(target) = control.and_then(|control| control.context_menu) {
+            editor = editor.on_context_menu(self.action(target));
         }
         self.focusable(editor.build(), path, None)
     }

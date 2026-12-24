@@ -100,6 +100,7 @@ pub struct PointerMoveHandler<M> {
     callback: Arc<dyn Fn(f32, f32) -> M + Send + Sync>,
     pub(crate) sample_button_positions: bool,
     pub(crate) escape: Option<Arc<dyn Fn() -> M + Send + Sync>>,
+    pub(crate) release: Option<Arc<dyn Fn() -> M + Send + Sync>>,
     /// PLAN-088 T-05：事件基座消息（Typed/TypedInst——实例身份与 handler
     /// 名的提取源；MCP 合成动作按它解析组件作用域派发）。None = 旧构造。
     /// 类型擦除存储（避免 M: Send+Sync 传染；提取点按 DynamicMessage 下转）。
@@ -112,6 +113,7 @@ impl<M: Clone> Clone for PointerMoveHandler<M> {
             callback: Arc::clone(&self.callback),
             sample_button_positions: self.sample_button_positions,
             escape: self.escape.clone(),
+            release: self.release.clone(),
             base: self.base.clone(),
         }
     }
@@ -132,6 +134,7 @@ impl<M> PointerMoveHandler<M> {
             callback: Arc::new(f),
             sample_button_positions: false,
             escape: None,
+            release: None,
             base: None,
         }
     }
@@ -146,6 +149,7 @@ impl<M> PointerMoveHandler<M> {
             callback: Arc::new(f),
             sample_button_positions: false,
             escape: None,
+            release: None,
             base: Some(Arc::new(base)),
         }
     }
@@ -163,6 +167,14 @@ impl<M> PointerMoveHandler<M> {
         self
     }
 
+    pub(crate) fn with_release(mut self, message: M) -> Self
+    where
+        M: Clone + Send + Sync + 'static,
+    {
+        self.release = Some(Arc::new(move || message.clone()));
+        self
+    }
+
     pub(crate) fn map<N>(
         self,
         f: impl Fn(M) -> N + Send + Sync + 'static,
@@ -176,10 +188,15 @@ impl<M> PointerMoveHandler<M> {
             let f = Arc::clone(&f);
             Arc::new(move || f(on_escape())) as Arc<dyn Fn() -> N + Send + Sync>
         });
+        let release = self.release.map(|on_release| {
+            let f = Arc::clone(&f);
+            Arc::new(move || f(on_release())) as Arc<dyn Fn() -> N + Send + Sync>
+        });
         PointerMoveHandler {
             callback: Arc::new(move |x, y| f(callback(x, y))),
             sample_button_positions: self.sample_button_positions,
             escape,
+            release,
             base: None,
         }
     }
@@ -973,6 +990,8 @@ pub enum View<M: Clone + Debug> {
         readonly: bool,
         tab_width: usize,
         font_size: f32,
+        insert_spaces: bool,
+        show_whitespace: bool,
         on_change: Option<M>,
         on_cursor: Option<M>,
         on_context_menu: Option<M>,
@@ -2433,6 +2452,8 @@ impl<M: Clone + Debug> View<M> {
             readonly: false,
             tab_width: 4,
             font_size: 15.0,
+            insert_spaces: true,
+            show_whitespace: false,
             on_change: None,
             on_cursor: None,
             on_context_menu: None,
@@ -3056,6 +3077,8 @@ impl<M: Clone + Debug> View<M> {
                 readonly,
                 tab_width,
                 font_size,
+                insert_spaces,
+                show_whitespace,
                 on_change,
                 on_cursor,
                 on_context_menu,
@@ -3072,6 +3095,8 @@ impl<M: Clone + Debug> View<M> {
                 readonly,
                 tab_width,
                 font_size,
+                insert_spaces,
+                show_whitespace,
                 on_change: on_change.map(|m| f(m)),
                 on_cursor: on_cursor.map(|m| f(m)),
                 on_context_menu: on_context_menu.map(|m| f(m)),
@@ -3983,6 +4008,8 @@ pub struct ViewCodeEditorBuilder<M: Clone + Debug> {
     readonly: bool,
     tab_width: usize,
     font_size: f32,
+    insert_spaces: bool,
+    show_whitespace: bool,
     on_change: Option<M>,
     on_cursor: Option<M>,
     on_context_menu: Option<M>,
@@ -4037,6 +4064,16 @@ impl<M: Clone + Debug> ViewCodeEditorBuilder<M> {
         self
     }
 
+    pub fn insert_spaces(mut self, on: bool) -> Self {
+        self.insert_spaces = on;
+        self
+    }
+
+    pub fn show_whitespace(mut self, on: bool) -> Self {
+        self.show_whitespace = on;
+        self
+    }
+
     pub fn on_change(mut self, msg: M) -> Self {
         self.on_change = Some(msg);
         self
@@ -4088,6 +4125,8 @@ impl<M: Clone + Debug> ViewCodeEditorBuilder<M> {
             readonly: self.readonly,
             tab_width: self.tab_width,
             font_size: self.font_size,
+            insert_spaces: self.insert_spaces,
+            show_whitespace: self.show_whitespace,
             on_change: self.on_change,
             on_cursor: self.on_cursor,
             on_context_menu: self.on_context_menu,

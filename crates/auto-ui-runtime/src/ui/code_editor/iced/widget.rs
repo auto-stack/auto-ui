@@ -57,6 +57,10 @@ impl EditorClipboard for IcedClipboard<'_> {
         self.inner
             .write(iced::advanced::clipboard::Kind::Standard, text.to_owned());
     }
+
+    fn write_confirmed(&mut self, text: &str) -> bool {
+        crate::ui::clipboard::clipboard_set_confirmed(text)
+    }
 }
 
 /// Editable code editor widget (syntax highlighting, line numbers, soft
@@ -192,19 +196,32 @@ impl<'a, M: Clone> CodeEditor<'a, M> {
         }
     }
 
-    fn ime_request(&self, bounds: Rectangle) -> input_method::InputMethod<&'static str> {
+    fn ime_request(&self, bounds: Rectangle, viewport: &Rectangle) -> input_method::InputMethod<&'static str> {
         if !self.core.is_focused() {
+            *crate::ui::code_editor::core::LAST_IME_AREA.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = None;
             return input_method::InputMethod::Disabled;
         }
         let caret = self
             .core
             .caret_rect()
             .unwrap_or(draw::Rect::new(0.0, 0.0, 1.0, 20.0));
+        let hosted_offset = if self.hosted {
+            (viewport.y - bounds.y).max(0.0)
+        } else {
+            0.0
+        };
+        // caret_rect is widget-viewport local; recover unshifted widget window origin.
+        let origin_x = bounds.x;
+        let origin_y = bounds.y + hosted_offset;
+        let rect = Rectangle::new(
+            Point::new(origin_x + caret.x, origin_y + caret.y),
+            Size::new(caret.w.max(1.0), caret.h),
+        );
+        if let Some(slot) = crate::ui::code_editor::core::LAST_IME_AREA.get_or_init(|| std::sync::Mutex::new(None)).lock().ok().as_mut() {
+            **slot = Some(draw::Rect::new(rect.x, rect.y, rect.width, rect.height));
+        }
         input_method::InputMethod::Enabled {
-            cursor: Rectangle::new(
-                Point::new(bounds.x + caret.x, bounds.y + caret.y),
-                Size::new(caret.w.max(1.0), caret.h),
-            ),
+            cursor: rect,
             purpose: input_method::Purpose::Normal,
             preedit: None,
         }
@@ -337,7 +354,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
                 })
             }
             Event::Mouse(mouse::Event::ButtonReleased(button)) => {
-                if !cursor.is_over(bounds) {
+                if !cursor.is_over(bounds) && !self.core.is_buffer_dragging() {
                     return;
                 }
                 let button = match button {
@@ -349,7 +366,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
                 Some(EditorInput::MouseReleased { button })
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                if !cursor.is_over(bounds) {
+                if !cursor.is_over(bounds) && !self.core.is_buffer_dragging() {
                     return;
                 }
                 let (x, y) = local(*position);
@@ -397,7 +414,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
             Event::Window(iced::window::Event::RedrawRequested(_)) => {
                 // Refresh the IME input area every frame (cheap when the
                 // rect is unchanged).
-                shell.request_input_method(&self.ime_request(bounds));
+                shell.request_input_method(&self.ime_request(bounds, &viewport));
                 if let Some(interval) = self.core.ape_redraw_interval() {
                     shell.request_redraw_at(std::time::Instant::now() + interval);
                 }
@@ -423,11 +440,14 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
         // Context-menu anchors live in VIEWPORT space (root-view popover) —
         // hosted mode subtracts the content offset.
         let publish_origin = if self.hosted {
-            Point::new(bounds.x, bounds.y - hosted_offset)
+            Point::new(bounds.x, bounds.y + hosted_offset)
         } else {
             bounds.position()
         };
         self.publish(&out, shell, publish_origin);
+        if (out.text_changed || out.cursor_changed) && self.core.is_focused() {
+            shell.request_input_method(&self.ime_request(bounds, &viewport));
+        }
 
         if self.hosted {
             // 光标跟随: keyboard/IME caret moves off-viewport queue a

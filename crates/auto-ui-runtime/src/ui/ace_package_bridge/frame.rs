@@ -224,6 +224,8 @@ pub(crate) struct PointerEvents {
     pub(crate) enter: Option<usize>,
     pub(crate) leave: Option<usize>,
     pub(crate) motion: Option<usize>,
+    pub(crate) press: Option<usize>,
+    pub(crate) release: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -243,6 +245,10 @@ impl PackageAction {
 
     pub fn key(&self) -> &str {
         &self.source.key
+    }
+
+    pub(crate) fn args_empty_for_ctx(&self) -> bool {
+        self.source.args.is_empty()
     }
 }
 
@@ -324,6 +330,10 @@ impl PackageFrame {
 
     pub(crate) fn pointer(&self, path: &[usize]) -> Option<&PointerEvents> {
         self.pointers.get(path)
+    }
+
+    pub(crate) fn pointer_paths(&self) -> Vec<Vec<usize>> {
+        self.pointers.keys().cloned().collect()
     }
 
     pub(crate) fn image_surface(&self, path: &[usize]) -> Option<&ImageSurfaceEvents> {
@@ -421,6 +431,9 @@ impl PackageFrame {
                     PackageEventInput::Hit(_) => {
                         action.source.key.eq_ignore_ascii_case("onhit")
                     }
+                    PackageEventInput::ContextMenu { .. } => {
+                        action.source.key.eq_ignore_ascii_case("oncontextmenu")
+                    }
                     PackageEventInput::EditorLink { .. } => {
                         let key = action.source.key.to_ascii_lowercase();
                         key == "on:open-wiki-link" || key == "onopenwikilink"
@@ -434,7 +447,7 @@ impl PackageFrame {
         }) || (matches!(input, PackageEventInput::Activation) && self.navigation_target(target).is_some())
     }
 
-    pub(super) fn enabled_action(&self, target: usize) -> Option<&PackageAction> {
+    pub(crate) fn enabled_action(&self, target: usize) -> Option<&PackageAction> {
         self.actions.get(target).filter(|action| !action.disabled)
     }
 
@@ -884,6 +897,8 @@ impl ViewBindings<'_> {
                     "onmouseenter" => &mut pointer.enter,
                     "onmouseleave" => &mut pointer.leave,
                     "onmousemove" => &mut pointer.motion,
+                    "onmousedown" => &mut pointer.press,
+                    "onmouseup" => &mut pointer.release,
                     _ => continue,
                 };
                 if slot.is_some() {
