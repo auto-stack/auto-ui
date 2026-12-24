@@ -11373,6 +11373,10 @@ fn collect_local_elems(
             if Self::child_callback_prop(child, name) {
                 let target = match value {
                     Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
+                    Expr::Call(call) => match call.name.as_ref() {
+                        Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
+                        _ => "<invalid callback reference>".to_string(),
+                    },
                     _ => "<invalid callback reference>".to_string(),
                 };
                 result.insert(name.clone(), target);
