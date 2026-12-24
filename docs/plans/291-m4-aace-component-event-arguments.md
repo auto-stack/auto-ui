@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-12-24
 updated_at: 2026-12-24
 plan_revision: 1
-depends_on: [auto-lang/PLAN-1430, auto-lang/PLAN-1432]
+depends_on: [auto-lang/PLAN-1430, auto-lang/PLAN-1432, auto-lang/PLAN-1450]
 supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
@@ -19,7 +19,7 @@ total_steps: 6
 
 ## 0. 变更摘要
 
-**UI-291 · 等待事件交付。** 把组件事件中的普通表达式绑定、类型与诊断交给 AACE，移除生成版路径对表达式字符串的重复解释。用编译后组件的实际派发验证效果。
+**UI-291 · 语言侧已交，待本案核入口。** 把组件事件中的普通表达式绑定、类型与诊断交给 AACE，移除生成版路径对表达式字符串的重复解释。用编译后组件的实际派发验证效果。
 
 ## 1. 目标
 
@@ -29,9 +29,9 @@ total_steps: 6
 
 组件提取时保留事件与各实参的原文身份和作用域 → 获取或匹配 AACE 的受检结果 → 按已经绑定的表达式、参数位置和载荷类型生成 Rust → 编译运行组件并观察消息与状态。直接消息与闭包共用同一份受检信息。
 
-**开工条件（全部满足）。** ① [语言仓 1430](../../../auto-lang/docs/plans/1430-m4-aace-checked-events.md) 复审合入 `aace-dev`。② [1432](../../../auto-lang/docs/plans/1432-m4-aace-consumer-replay.md) 在含 1430 的同版完成重放、差异核对、宿主对照和交接，复审合入。③ UI 可在测试工程外按交接说明调用受检事件入口，用本案样本取得输入身份、代际、受检结果或带原文位置的错误。只有测试夹具或 Rust 对照时，先由 Spark 在语言仓另立导出与调用案，待交付后再开工。
+**开工条件（全部满足）。** ① [语言仓 1430](../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md) 已合入 `aace-dev`。② [1432](../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 已按同版完成重放、差异核对、宿主对照和交接。③ [1450](../../../auto-lang/docs/plans/archive/1450-m4-aace-checked-event-export.md) 已交工程外入口。UI 须在测试工程外按指南用本案样本复现输入身份、代际、受检结果或带原文位置的错误。核对通过即可开始 T-01。
 
-**次序。** [UI-289](289-m4-aace-lsp-project-diagnostics.md) 先行。条件具备后，本案与 [UI-290](290-m4-aace-age-checked-events.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
+**次序。** [UI-289](archive/289-m4-aace-lsp-project-diagnostics.md) 已归档。条件具备后，本案与 [UI-290](290-m4-aace-age-checked-events.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
 
 ## 3. 技术栈
 
@@ -100,6 +100,8 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features 
 
 2026-12-24 · stage: new · PLAN-291 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 
+2026-12-24 · 排期更新。第③项的语言仓交付已落实为 1450。按 [1450 报告](../../../auto-lang/docs/reports/plan-1450.md) 和 `aace-dev@3282820921` 的 `docs/guides/m4-checked-events.md`，独立制备工具并重放 `SelectDay`。当前 `drafting` 0/6，尚无本案的 UI 样本重放或真实采用记录。无需等待 1449 或另一 UI 案。通过后独立实施，交语言仓 1454 同版复验。
+
 ## 10. 待澄清事项
 
-语言仓交出带实参顺序、绑定、类型和原文位置的可消费结果。UI-291 负责人用多载荷与条件样本验证可用性。若 1432 只交对照，等语言仓补案交付后解除阻塞，不等待 UI-290。
+UI-291 负责人核对实参顺序、绑定、类型、原文位置与多载荷、条件样本，分开记录事件检查和 Gen1 发布结果。若入口无法消费，保留原始输入与拒绝原因，交对应维护方修复后复验。
