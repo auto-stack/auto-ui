@@ -225,14 +225,17 @@ fn corpus() -> Vec<Case> {
                 crate::ui::view::RichSpanView {
                     content: "富文本".to_string(),
                     style: Style::parse("font-bold").ok(),
+                    link: None,
                 },
                 crate::ui::view::RichSpanView {
                     content: " inline 混排".to_string(),
                     style: None,
+                    link: None,
                 },
             ],
             style: Style::parse("text-base").ok(),
             on_selection: None,
+            on_link: None,
         },
         note: "ready",
     });

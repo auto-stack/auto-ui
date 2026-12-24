@@ -144,7 +144,10 @@ pub(crate) struct PackageControl {
     /// 键入——只有它接受 `EditorChange`。
     pub editor_change: bool,
     /// PLAN-041: `on "open-wiki-link"` event target for `autodown_editor`.
+    /// PLAN-046 (auto-jade): also the read-only `autodown` element.
     pub link: Option<usize>,
+    /// PLAN-046 (auto-jade): `on "open-doc-link"` event target for `autodown`.
+    pub doc_link: Option<usize>,
     editor_focus: Option<String>,
     pub submit: Option<usize>,
     pub on_focus: bool,
@@ -424,6 +427,10 @@ impl PackageFrame {
                     PackageEventInput::EditorLink { .. } => {
                         let key = action.source.key.to_ascii_lowercase();
                         key == "on:open-wiki-link" || key == "onopenwikilink"
+                    }
+                    PackageEventInput::DocLink { .. } => {
+                        let key = action.source.key.to_ascii_lowercase();
+                        key == "on:open-doc-link" || key == "onopendoclink"
                     }
                     PackageEventInput::Activation => {
                         let key = action.source.key.to_ascii_lowercase();
@@ -1022,9 +1029,16 @@ impl ViewBindings<'_> {
                     control.double_click = Some(target);
                 }
                 Some("on:open-wiki-link") | Some("onopenwikilink")
-                    if matches!(element.tag.as_str(), "autodown_editor" | "autodown-editor") =>
+                    if matches!(
+                        element.tag.as_str(),
+                        "autodown_editor" | "autodown-editor" | "autodown"
+                    ) =>
                 {
                     control.link = Some(self.action(event, false)?);
+                }
+                // PLAN-046 (auto-jade): read-only `autodown` relative links.
+                Some("on:open-doc-link") | Some("onopendoclink") if element.tag == "autodown" => {
+                    control.doc_link = Some(self.action(event, false)?);
                 }
                 Some("onmenu") if element.tag == "terminal" => {
                     control.terminal_menu = Some(self.action(event, false)?);

@@ -2123,12 +2123,17 @@ fn convert_view_messages(view: AbstractView<DynamicMessage>) -> AbstractView<Ice
         // 「into_iced Rich 臂零命中」的真因：Rich 在本函数上游臂就被吞，
         // 永远到不了 into_iced）。RichSpanView 仅 content+style，无消息
         // 载荷需要转换，原样透传即可。
-        AbstractView::Rich { spans, style, on_selection } => AbstractView::Rich {
+        AbstractView::Rich { spans, style, on_selection, on_link } => AbstractView::Rich {
             spans,
             style,
             on_selection: on_selection.map(|cb| {
                 crate::ui::view::RichSelectionCallback::new(move |a, b| {
                     cb.call(a, b).map(|message| IcedMessage::from_dynamic(&message))
+                })
+            }),
+            on_link: on_link.map(|cb| {
+                crate::ui::view::RichLinkCallback::new(move |metrics| {
+                    IcedMessage::from_dynamic(&cb.call(metrics))
                 })
             }),
         },
@@ -3491,6 +3496,7 @@ mod plan080_uat_cjk_bubble_tests {
                 .map(|(c, _)| crate::ui::view::RichSpanView {
                     content: c.to_string(),
                     style: None,
+                    link: None,
                 })
                 .collect();
             let el = AbstractView::<IcedMessage>::Column {
@@ -3498,6 +3504,7 @@ mod plan080_uat_cjk_bubble_tests {
                     spans: rich_spans,
                     style: None,
                     on_selection: None,
+                    on_link: None,
                 }],
                 spacing: 0,
                 padding: 0,

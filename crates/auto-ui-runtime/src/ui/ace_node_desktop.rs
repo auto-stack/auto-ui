@@ -1308,6 +1308,21 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
                 PackageEventInput::EditorLink { target: target_name, anchor },
             );
         }
+        NodeDesktopMsg::PackageDocLink {
+            session,
+            instance,
+            revision,
+            target,
+            href,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::DocLink { href },
+            );
+        }
         NodeDesktopMsg::PackagePointer {
             session,
             instance,
@@ -8572,6 +8587,14 @@ pub enum NodeDesktopMsg {
         target_name: String,
         anchor: String,
     },
+    /// PLAN-046 (auto-jade): `autodown` `on "open-doc-link"` activation.
+    PackageDocLink {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+        href: String,
+    },
     /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
     MenubarAction {
         session: i32,
@@ -8858,6 +8881,7 @@ impl Component for AceNodeDesktopWindow {
             | NodeDesktopMsg::PackageEditorText { .. }
             | NodeDesktopMsg::PackageSourceText { .. }
             | NodeDesktopMsg::PackageEditorLink { .. }
+            | NodeDesktopMsg::PackageDocLink { .. }
             | NodeDesktopMsg::PackagePointer { .. }
             | NodeDesktopMsg::PackageHit { .. }
             | NodeDesktopMsg::PackagePen { .. }

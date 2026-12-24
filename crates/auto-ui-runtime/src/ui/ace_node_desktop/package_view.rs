@@ -1232,7 +1232,9 @@ impl FrameView<'_> {
         path: &[usize],
         style: Option<Style>,
     ) -> View<NodeDesktopMsg> {
-        use crate::ui::autodown_render::{render_book_document, render_document};
+        use crate::ui::autodown_render::{
+            render_book_document, render_document, render_document_with_links,
+        };
         use autodown_core::book_reading::BookSelection;
 
         let content = prop(element, "content").unwrap_or_default();
@@ -1264,6 +1266,48 @@ impl FrameView<'_> {
                 format!("ace-book-{session}-{instance}-{path:?}").into(),
                 is_final,
                 on_selection,
+            )
+        } else if self.frame.control(path).is_some_and(|c| c.link.is_some() || c.doc_link.is_some()) {
+            // PLAN-046 (auto-jade): links route to the host — `[[..]]` of an
+            // AutoDown document to `on "open-wiki-link"` (target, anchor), a
+            // relative standard link to `on "open-doc-link"` (href) when
+            // `doc_links` is on. A kind without a handler stays plain text.
+            let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+            let control = self.frame.control(path).expect("checked above");
+            let wiki = control.link;
+            let doc = control.doc_link.filter(|_| prop(element, "doc_links") == Some("true"));
+            let is_wiki_format = prop(element, "format").is_none_or(|f| f.eq_ignore_ascii_case("ad"));
+            let on_link = crate::ui::view::RichLinkCallback::new(move |link| match link.kind {
+                crate::ui::view::RichLinkKind::Wiki => match wiki {
+                    Some(target) => NodeDesktopMsg::PackageEditorLink {
+                        session,
+                        instance,
+                        revision,
+                        target,
+                        target_name: link.target,
+                        anchor: link.anchor,
+                    },
+                    None => NodeDesktopMsg::BridgeTick,
+                },
+                crate::ui::view::RichLinkKind::Doc => match doc {
+                    Some(target) => NodeDesktopMsg::PackageDocLink {
+                        session,
+                        instance,
+                        revision,
+                        target,
+                        href: link.target,
+                    },
+                    None => NodeDesktopMsg::BridgeTick,
+                },
+            });
+            render_document_with_links(
+                content,
+                is_final,
+                crate::ui::autodown_render::LinkKinds {
+                    wiki: wiki.is_some() && is_wiki_format,
+                    doc: doc.is_some(),
+                },
+                Some(on_link),
             )
         } else {
             render_document(content, is_final)

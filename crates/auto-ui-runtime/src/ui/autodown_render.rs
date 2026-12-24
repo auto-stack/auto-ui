@@ -144,10 +144,12 @@ pub(crate) fn render_book_document<M: Clone + std::fmt::Debug + 'static>(
                     let spans = parsed.inlines.iter().map(|span| RichSpanView {
                         content: span.text.clone(),
                         style: Style::parse(&span_class(span)).ok(),
+                        link: None,
                     }).collect();
                     view = View::Rich {
                         spans,
                         style: None,
+                        on_link: None,
                         on_selection: Some(RichSelectionCallback::new(move |start, end| {
                             locateBookSelection(
                                 &chapter, (*projection).clone(), block.clone(),
@@ -453,6 +455,129 @@ fn span_class(span: &InlineSpan) -> String {
     cls
 }
 
+/// PLAN-046 auto-jade：带 Link mark 且有 href 的 span 是一个标准链接
+///（目标 = 原始 href；外部与否由宿主判定）。其余 span 不是链接。
+fn link_of(span: &InlineSpan) -> Option<crate::ui::view::RichLink> {
+    if !span.marks.contains(&Mark::Link) {
+        return None;
+    }
+    let href = span.attrs.iter().find(|a| a.key == "href")?;
+    let Value::Str(target) = &href.value else { return None };
+    let target = target.clone();
+    if target.is_empty() || is_external_href(&target) {
+        return None;
+    }
+    if !DOC_LINKS.get() {
+        return None;
+    }
+    Some(crate::ui::view::RichLink {
+        kind: crate::ui::view::RichLinkKind::Doc,
+        target,
+        anchor: String::new(),
+    })
+}
+
+/// PLAN-046 auto-jade：本次渲染里哪几种链接是可点的（只读文档在
+/// [`render_document_with_links`] 里设置；流式/书籍路径两者皆关，渲染
+/// 结果与此前一致）。
+thread_local! {
+    static WIKI_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DOC_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// PLAN-046 auto-jade：只读文档里哪几种链接可点（由宿主是否接了对应
+/// 处理器、文档是否 AutoDown 格式决定；没接的种类保持原样）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkKinds {
+    /// AutoDown 文档的 `[[..]]`。
+    pub wiki: bool,
+    /// 相对标准链接（外部地址永不在此列）。
+    pub doc: bool,
+}
+
+/// PLAN-046 auto-jade：外部地址——`//` 开头，或带协议（与
+/// @autodown/engine `isExternalHref` 同口径）。外部地址不交给宿主。
+pub fn is_external_href(href: &str) -> bool {
+    if href.starts_with("//") {
+        return true;
+    }
+    match href.find(':') {
+        Some(i) => {
+            let scheme = &href[..i];
+            let mut chars = scheme.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+        }
+        None => false,
+    }
+}
+
+/// PLAN-046 auto-jade：AutoDown 文档的 `[[目标#锚]]` 双链。解析器把它出成
+/// 带 `wikilink` 属性的 span（文本 = 目标；转义形式不出此属性，行内代码
+/// 带 Code 标记）——这里只在 `WIKI_LINKS` 打开时升格为链接段。
+fn wiki_link_of(span: &InlineSpan) -> Option<crate::ui::view::RichLink> {
+    if !WIKI_LINKS.get() || !span.attrs.iter().any(|a| a.key == "wikilink") {
+        return None;
+    }
+    let target = span.attrs.iter().find(|a| a.key == "wikilink").map_or(span.text.as_str(), |a| match &a.value {
+        Value::Str(v) => v.as_str(),
+        _ => span.text.as_str(),
+    });
+    let (target, anchor) = match target.find('#') {
+        Some(i) => (&target[..i], target[i + 1..].trim()),
+        None => (target, ""),
+    };
+    Some(crate::ui::view::RichLink {
+        kind: crate::ui::view::RichLinkKind::Wiki,
+        target: target.trim().to_string(),
+        anchor: anchor.to_string(),
+    })
+}
+
+/// 双链段的显示样式（链接色，与标准链接同族）。
+const WIKI_LINK_STYLE: &str = "text-[15.2px] leading-[1.6] text-primary underline";
+
+/// PLAN-046 auto-jade：给只读文档里的链接段接上激活回调。没有链接段的
+/// 段落不挂回调（投影与此前完全一致）。
+fn attach_links<M: Clone + std::fmt::Debug + 'static>(
+    view: &mut View<M>,
+    on_link: Option<&crate::ui::view::RichLinkCallback<M>>,
+) {
+    let walk = |v: &mut View<M>| attach_links(v, on_link);
+    match view {
+        View::Rich { spans, on_link: slot, .. } => {
+            *slot = if spans.iter().any(|s| s.link.is_some()) { on_link.cloned() } else { None };
+        }
+        View::Row { children, .. } | View::Column { children, .. } => children.iter_mut().for_each(walk),
+        View::Container { child, .. }
+        | View::Scrollable { child, .. }
+        | View::AnchorSlot { child, .. }
+        | View::VirtualMark { child, .. } => walk(child),
+        _ => {}
+    }
+}
+
+/// PLAN-046 auto-jade：只读文档 + 链接激活。`kinds` 说哪几种链接是
+/// 可点的（`[[..]]` 只属于 AutoDown 文档）；其余保持纯文本，渲染结果与
+/// [`render_document`] 一致。`on_link` 为 None 时链接段只着色，不可点。
+pub fn render_document_with_links<M: Clone + std::fmt::Debug + 'static>(
+    src: &str,
+    is_final: bool,
+    kinds: LinkKinds,
+    on_link: Option<crate::ui::view::RichLinkCallback<M>>,
+) -> View<M> {
+    let mut view = WIKI_LINKS.with(|flag| {
+        let prev_wiki = flag.replace(kinds.wiki);
+        let prev_doc = DOC_LINKS.with(|doc| doc.replace(kinds.doc));
+        let view = render_document(src, is_final);
+        DOC_LINKS.with(|doc| doc.set(prev_doc));
+        flag.set(prev_wiki);
+        view
+    });
+    attach_links(&mut view, on_link.as_ref());
+    view
+}
+
 /// 行内渲染：hardbreak（"\n" span）分行；行内多 span 横排（跨 span 换行
 /// 不折叠——单 span 行保持原生换行能力）。
 fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M> {
@@ -473,14 +598,23 @@ fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M>
             let rich_spans: Vec<crate::ui::view::RichSpanView> = spans
                 .iter()
                 .filter(|s| !s.text.is_empty())
-                .map(|s| crate::ui::view::RichSpanView {
+                .map(|s| {
                     // PLAN-084 T-01b: math_inline span 内容 LaTeX→Unicode（真渲染）
-                    content: if s.attrs.iter().any(|a| a.key == "math_inline") {
+                    let content = if s.attrs.iter().any(|a| a.key == "math_inline") {
                         crate::ui::autodown_math::latex_to_unicode(&s.text)
                     } else {
                         s.text.clone()
-                    },
-                    style: Style::parse(&span_class(s)).ok(),
+                    };
+                    // PLAN-046 auto-jade: [[..]] of an AutoDown document (only when
+                    // the host listens), else a relative standard link.
+                    let wiki = wiki_link_of(s);
+                    let style = if wiki.is_some() {
+                        Style::parse(WIKI_LINK_STYLE).ok()
+                    } else {
+                        Style::parse(&span_class(s)).ok()
+                    };
+                    let link = wiki.or_else(|| link_of(s));
+                    crate::ui::view::RichSpanView { content, style, link }
                 })
                 .collect();
             if rich_spans.is_empty() {
@@ -494,6 +628,7 @@ fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M>
                     spans: rich_spans,
                     style: None,
                     on_selection: None,
+                    on_link: None,
                 }
             }
         })
@@ -1767,6 +1902,183 @@ mod tests {
         assert_eq!(text_of(&body[0]), "Hidden body.");
     }
 
+    // — PLAN-046 (auto-jade): links in the read-only document —
+
+    /// 段落里的链接段：(文本, 链接种类, 目标, 锚)。
+    fn links_of(doc: &View<()>, out: &mut Vec<(String, Option<crate::ui::view::RichLink>)>) {
+        fn walk(v: &View<()>, out: &mut Vec<(String, Option<crate::ui::view::RichLink>)>) {
+            match v {
+                View::Rich { spans, .. } => {
+                    for s in spans {
+                        out.push((s.content.clone(), s.link.clone()));
+                    }
+                }
+                View::Row { children, .. } | View::Column { children, .. } => {
+                    for c in children {
+                        walk(c, out);
+                    }
+                }
+                View::Container { child, .. }
+                | View::Scrollable { child, .. }
+                | View::AnchorSlot { child, .. }
+                | View::VirtualMark { child, .. }
+                | View::ScrollAnchorMark { child, .. } => walk(child, out),
+                View::FocusTarget { child, .. } => walk(child, out),
+                _ => {}
+            }
+        }
+        walk(doc, out);
+    }
+
+    fn both() -> LinkKinds {
+        LinkKinds { wiki: true, doc: true }
+    }
+
+    /// (显示文本, 链接)
+    type Shown = Vec<(String, Option<(crate::ui::view::RichLinkKind, String, String)>)>;
+
+    fn shown(doc: &View<()>) -> Shown {
+        let mut raw = Vec::new();
+        links_of(doc, &mut raw);
+        raw.iter()
+            .map(|(t, l)| (t.clone(), l.as_ref().map(|l| (l.kind, l.target.clone(), l.anchor.clone()))))
+            .collect()
+    }
+
+    #[test]
+    fn plan046_wiki_links_of_an_ad_document() {
+        use crate::ui::view::RichLinkKind::Wiki;
+        let doc = render_document_with_links::<()>(
+            "见 [[A]] 与 [[sub/B.ad#sec]] 还有 [[Shared#x y]]\n",
+            true,
+            both(),
+            None,
+        );
+        assert_eq!(
+            shown(&doc),
+            vec![
+                ("见 ".into(), None),
+                ("A".into(), Some((Wiki, "A".into(), "".into()))),
+                (" 与 ".into(), None),
+                ("sub/B.ad#sec".into(), Some((Wiki, "sub/B.ad".into(), "sec".into()))),
+                (" 还有 ".into(), None),
+                ("Shared#x y".into(), Some((Wiki, "Shared".into(), "x y".into()))),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan046_wiki_link_escaped_and_code_stay_plain() {
+        // the parser emits the escaped form as literal text and code with a
+        // Code mark: neither becomes a link, even for an AutoDown document
+        let doc = render_document_with_links::<()>("c \\[\\[E\\]\\] `[[C]]` 字面\n", true, both(), None);
+        let got = shown(&doc);
+        assert!(got.iter().all(|(_, l)| l.is_none()), "{got:?}");
+        let text: String = got.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(text.contains("[[E]]") && text.contains("[[C]]"), "{text}");
+    }
+
+    #[test]
+    fn plan046_wiki_links_off_renders_exactly_as_before() {
+        use crate::ui::view::RichLinkKind::{Doc, Wiki};
+        let src = "文字 [[A]] 尾\n";
+        let plain = render_document_with_links::<()>(src, true, LinkKinds { wiki: false, doc: false }, None);
+        assert!(shown(&plain).iter().all(|(_, l)| l.is_none()));
+        // the whole tree (styles included) is what render_document produces
+        assert_eq!(format!("{plain:?}"), format!("{:?}", render_document::<()>(src, true)));
+        let _ = (Doc, Wiki);
+    }
+
+    #[test]
+    fn plan046_standard_links_relative_yes_external_no() {
+        use crate::ui::view::RichLinkKind::Doc;
+        // a Markdown document: no wiki links, only the relative standard link
+        let doc = render_document_with_links::<()>(
+            "[相对](./b.md#sec) [外](https://example.com/x) [协](mailto:a@b.c) [根](//host/p) 字面 [[A]]\n",
+            true,
+            LinkKinds { wiki: false, doc: true },
+            None,
+        );
+        let got = shown(&doc);
+        assert_eq!(got[0], ("相对".into(), Some((Doc, "./b.md#sec".into(), "".into()))));
+        assert!(got[1..4].iter().all(|(_, l)| l.is_none()), "external addresses are not host links: {got:?}");
+        assert!(got[4..].iter().all(|(_, l)| l.is_none()), "a Markdown document has no wiki links: {got:?}");
+    }
+
+    #[test]
+    fn plan046_external_href_rule() {
+        for external in ["https://example.com/x", "mailto:a@b.c", "//host/p", "HTTP://h", "git+ssh://h/r"] {
+            assert!(is_external_href(external), "{external}");
+        }
+        for internal in ["./b.md#sec", "../top.ad", "missing.md", "a/b:c.md", "#sec", ""] {
+            assert!(!is_external_href(internal), "{internal}");
+        }
+    }
+
+    #[test]
+    fn plan046_doc_links_off_keeps_standard_links_plain() {
+        let src = "[相对](./b.md)\n";
+        let mut got = Vec::new();
+        links_of(
+            &render_document_with_links::<()>(src, true, LinkKinds { wiki: false, doc: false }, None),
+            &mut got,
+        );
+        assert!(got.iter().all(|(_, l)| l.is_none()));
+    }
+
+    #[test]
+    fn plan046_on_link_reaches_every_paragraph_with_a_link() {
+        use crate::ui::view::{RichLink, RichLinkKind};
+        type Record = Arc<std::sync::Mutex<Vec<RichLink>>>;
+        let src = "- 项 [[One]]\n\n> 引 [[Two#x]]\n\n无链接段\n";
+        // the callback returns the shared record itself, so a click is observable
+        let shared: Record = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let on_link = crate::ui::view::RichLinkCallback::new({
+            let shared = Arc::clone(&shared);
+            move |l| {
+                shared.lock().unwrap().push(l);
+                Arc::clone(&shared)
+            }
+        });
+        let doc = render_document_with_links::<Record>(src, true, both(), Some(on_link));
+        let mut clicked = 0usize;
+        let mut plain_paragraphs_with_callback = 0usize;
+        fn click_all(v: &View<Record>, clicked: &mut usize, plain: &mut usize) {
+            match v {
+                View::Rich { on_link, spans, .. } => {
+                    let linked = spans.iter().filter(|s| s.link.is_some()).count();
+                    if linked == 0 && on_link.is_some() {
+                        *plain += 1;
+                    }
+                    if let Some(cb) = on_link {
+                        for s in spans.iter().filter(|s| s.link.is_some()) {
+                            let _record: Record = cb.call(s.link.clone().unwrap());
+                            *clicked += 1;
+                        }
+                    }
+                }
+                View::Row { children, .. } | View::Column { children, .. } => {
+                    children.iter().for_each(|c| click_all(c, clicked, plain))
+                }
+                View::Container { child, .. }
+                | View::Scrollable { child, .. }
+                | View::AnchorSlot { child, .. }
+                | View::VirtualMark { child, .. }
+                | View::ScrollAnchorMark { child, .. }
+                | View::FocusTarget { child, .. } => click_all(child, clicked, plain),
+                _ => {}
+            }
+        }
+        click_all(&doc, &mut clicked, &mut plain_paragraphs_with_callback);
+        assert_eq!(clicked, 2, "one click per link span, including list item and quote");
+        assert_eq!(plain_paragraphs_with_callback, 0, "paragraphs without links get no callback");
+        let recorded = shared.lock().unwrap().clone();
+        assert_eq!(
+            recorded.iter().map(|l| (l.kind, l.target.as_str(), l.anchor.as_str())).collect::<Vec<_>>(),
+            vec![(RichLinkKind::Wiki, "One", ""), (RichLinkKind::Wiki, "Two", "x")]
+        );
+    }
+
     /// PLAN-041 T6：WikilinkBlock——链接色文本（family body_text 单源），
     /// 点击留宿主。parser 现不出产此 kind（engine ops 可达），直构节点测。
     #[test]
@@ -2180,5 +2492,18 @@ fn x() {}
             blocks,
             matches!(view, View::Column { .. })
         );
+    }
+}
+
+#[cfg(all(test, feature = "autodown"))]
+mod zz_probe046 {
+    #[test]
+    fn probe() {
+        let root = autodown_core::markdown_parser::parse_blocks("a [[A]] b [[sub/B.ad#sec]] c \\[\\[E\\]\\] `[[C]]` [L](./x.md)\n", true);
+        for b in &root.children {
+            for s in &b.inlines {
+                eprintln!("SPAN {:?} {:?} {:?}", s.text, s.marks, s.attrs.iter().map(|a| (a.key.clone(), std::mem::discriminant(&a.value))).collect::<Vec<_>>());
+            }
+        }
     }
 }

@@ -400,16 +400,25 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
 
             // PLAN-080 UAT F-UAT-2: Rich 段落——单段落跨 span 连续折行
             // （markdown 行内序列唯一正确承载；Row 摆多 Text 不回流）。
-            AbstractView::Rich { spans, style, on_selection } => project_widget(|| {
+            AbstractView::Rich { spans, style, on_selection, on_link } => project_widget(|| {
                 // F-UAT-2 勘误②：span 颜色仅在显式声明时设置（mark 类如
                 // text-primary/foreground），否则**不设色走 iced 祖先继承**
                 // ——与普通 Text 同链。曾加 OnBackground 强制回退，实测该
                 // 语义解析疑落深色 → 深底深字整段不可见（用户"一度解决又
                 // 乱回去"的分界=本回退层引入），移除后恢复 b3ab1520 的
                 // 用户验证态。
-                let mut spans_vec: Vec<iced::widget::text::Span<'static, ()>> = Vec::new();
-                for sp in spans {
+                let mut spans_vec: Vec<iced::widget::text::Span<'static, String>> = Vec::new();
+                // PLAN-046 auto-jade: link spans carry their index as the iced
+                // link id (a string); the click hands that index back.
+                let link_targets: Vec<Option<crate::ui::view::RichLink>> = spans
+                    .iter()
+                    .map(|sp| sp.link.clone())
+                    .collect();
+                for (idx, sp) in spans.iter().enumerate() {
                     let mut span = iced::widget::text::Span::new(sp.content.clone());
+                    if on_link.is_some() && sp.link.is_some() {
+                        span = span.link(idx.to_string());
+                    }
                     if let Some(ref st) = sp.style {
                         let is = IcedStyle::from_style(st);
                         if let Some(color) = is.text_color {
@@ -448,7 +457,20 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 let text = on_selection.as_ref().map(|_| {
                     spans_vec.iter().map(|span| span.text.as_ref()).collect::<String>()
                 });
-                let mut rich = iced::widget::text::Rich::<(), M>::with_spans(spans_vec);
+                let mut rich = iced::widget::text::Rich::<String, M>::with_spans(spans_vec);
+                if let Some(on_link) = on_link {
+                    rich = rich.on_link_click(move |id: String| {
+                        let metrics = link_targets
+                            .get(id.parse::<usize>().unwrap_or(usize::MAX))
+                            .and_then(|link| link.clone())
+                            .unwrap_or(crate::ui::view::RichLink {
+                                kind: crate::ui::view::RichLinkKind::Doc,
+                                target: String::new(),
+                                anchor: String::new(),
+                            });
+                        on_link.call(metrics)
+                    });
+                }
                 if let (Some(on_selection), Some(text)) = (on_selection, text) {
                     use crate::ui::iced::{selectable_text, selection::Selection};
                     let line_starts = Arc::new(selectable_text::line_starts(&text));
@@ -4069,13 +4091,16 @@ fn plan087_rich_drag_emits_utf16_selection() {
             crate::ui::view::RichSpanView {
                 content: "Hello ".into(),
                 style: None,
+                link: None,
             },
             crate::ui::view::RichSpanView {
                 content: "world".into(),
                 style: Style::parse("font-bold").ok(),
+                link: None,
             },
         ],
         style: Style::parse("text-base").ok(),
+        on_link: None,
         on_selection: Some(crate::ui::view::RichSelectionCallback::new(|start, end| {
             Some((start, end))
         })),

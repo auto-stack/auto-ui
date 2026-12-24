@@ -748,6 +748,64 @@ impl<M> ColResizeCallback<M> {
 pub struct RichSpanView {
     pub content: String,
     pub style: Option<Style>,
+    /// 这一段是一个链接（PLAN-046 auto-jade：原生只读文档的双链与标准
+    /// 链接）。只是数据：是否可点由 [`View::Rich::on_link`] 决定。
+    pub link: Option<RichLink>,
+}
+
+impl RichSpanView {
+    pub fn new(content: impl Into<String>, style: Option<Style>) -> Self {
+        Self { content: content.into(), style, link: None }
+    }
+}
+
+/// PLAN-046 auto-jade：富文本段落里的一个链接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RichLink {
+    pub kind: RichLinkKind,
+    /// 双链 = 目标页名；标准链接 = 原始 href。
+    pub target: String,
+    /// 双链的锚（无锚 = 空串）。
+    pub anchor: String,
+}
+
+/// PLAN-046 auto-jade：富文本段落里链接的种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RichLinkKind {
+    /// AutoDown 文档里的 `[[目标#锚]]`。
+    Wiki,
+    /// Markdown 文档里的相对标准链接（href 原样）。
+    Doc,
+}
+
+/// PLAN-046 auto-jade：富文本段落链接激活读出
+///（[`View::Rich::on_link`] 载荷）= 被点击那一段的 [`RichLink`]。
+pub type RichLinkMetrics = RichLink;
+
+/// PLAN-046 auto-jade：富文本段落链接激活回调（[`LinkCallback`] 同款
+/// newtype 形态）。
+#[derive(Clone)]
+pub struct RichLinkCallback<M> {
+    callback: Arc<dyn Fn(RichLinkMetrics) -> M + Send + Sync>,
+}
+
+impl<M> std::fmt::Debug for RichLinkCallback<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RichLinkCallback").finish()
+    }
+}
+
+impl<M> RichLinkCallback<M> {
+    pub fn new<F>(f: F) -> Self
+    where
+        F: Fn(RichLinkMetrics) -> M + Send + Sync + 'static,
+    {
+        Self { callback: Arc::new(f) }
+    }
+
+    pub fn call(&self, metrics: RichLinkMetrics) -> M {
+        (self.callback)(metrics)
+    }
 }
 
 
@@ -860,6 +918,9 @@ pub enum View<M: Clone + Debug> {
         spans: Vec<RichSpanView>,
         style: Option<Style>,
         on_selection: Option<RichSelectionCallback<M>>,
+        /// PLAN-046 auto-jade：带 [`RichSpanView::link`] 的段被点击时回调
+        ///（缺省 None = 链接段只着色，不可点）。
+        on_link: Option<RichLinkCallback<M>>,
     },
 
     /// Button with label, click handler, and optional styling
@@ -2775,13 +2836,18 @@ impl<M: Clone + Debug> View<M> {
                 end,
                 child: Box::new(child.map_msg_with_arc(f)),
             },
-            View::Rich { spans, style, on_selection } => {
+            View::Rich { spans, style, on_selection, on_link } => {
                 let f = Arc::clone(f);
+                let f_sel = Arc::clone(&f);
                 View::Rich {
                     spans,
                     style,
                     on_selection: on_selection.map(|cb| {
-                        RichSelectionCallback::new(move |a, b| cb.call(a, b).map(|msg| f(msg)))
+                        RichSelectionCallback::new(move |a, b| cb.call(a, b).map(|msg| Arc::clone(&f_sel)(msg)))
+                    }),
+                    on_link: on_link.map(|cb| {
+                        let f = Arc::clone(&f);
+                        RichLinkCallback::new(move |metrics| f(cb.call(metrics)))
                     }),
                 }
             }
@@ -4954,6 +5020,32 @@ mod tests {
             }
             _ => panic!("Expected View::AutodownEditor with on_focus"),
         }
+    }
+
+    /// PLAN-046 (auto-jade) X 组：Rich on_link 读出回调（RichLinkCallback
+    /// newtype）+ View map 不丢，span 的链接数据随 span 原样保留。
+    #[test]
+    fn test_rich_on_link_callback_and_map() {
+        let link = |kind: RichLinkKind, target: &str| RichLink {
+            kind,
+            target: target.to_string(),
+            anchor: String::new(),
+        };
+        let view = View::<u8>::Rich {
+            spans: vec![
+                RichSpanView { content: "a ".into(), style: None, link: None },
+                RichSpanView { content: "B".into(), style: None, link: Some(link(RichLinkKind::Wiki, "B")) },
+            ],
+            style: None,
+            on_selection: None,
+            on_link: Some(RichLinkCallback::new(|_| 7u8)),
+        };
+        let View::Rich { on_link: Some(cb), .. } = &view else { panic!("on_link") };
+        assert_eq!(cb.call(link(RichLinkKind::Doc, "x.md")), 7);
+        let mapped = view.map_msg(|m| format!("got {m}"));
+        let View::Rich { spans, on_link: Some(cb), .. } = mapped else { panic!("mapped on_link") };
+        assert_eq!(spans[1].link, Some(link(RichLinkKind::Wiki, "B")));
+        assert_eq!(cb.call(link(RichLinkKind::Doc, "x.md")), "got 7");
     }
 
     /// PLAN-732 X 组：on_link 读出回调（LinkCallback newtype）+ View map

@@ -60,6 +60,9 @@ pub(crate) enum PackageEventInput {
     EditorText(String),
     /// PLAN-041: `on "open-wiki-link"` from `autodown_editor` (target, anchor).
     EditorLink { target: String, anchor: String },
+    /// PLAN-046 (auto-jade): `on "open-doc-link"` from the read-only
+    /// `autodown` element (the raw href of a relative standard link).
+    DocLink { href: String },
     Text(String),
     Pointer { x: f32, y: f32 },
     /// PLAN-118：canvas 笔事件（onpenstart/move/end，携带逻辑坐标）。
@@ -157,6 +160,7 @@ impl PackageEventInput {
             Self::EditorLink { target, anchor } => {
                 vec![AceStateValue::Str(target), AceStateValue::Str(anchor)]
             }
+            Self::DocLink { href } => vec![AceStateValue::Str(href)],
             Self::ImageSurface(ImageSurfaceCarry::Wheel { delta_y, .. }) if delta_y.is_finite() => {
                 vec![AceStateValue::F32(delta_y)]
             }
