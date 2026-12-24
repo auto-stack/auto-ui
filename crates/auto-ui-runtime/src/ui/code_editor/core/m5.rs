@@ -31,6 +31,12 @@ lazy_static::lazy_static! {
     /// unmanaged LRU sweep.
     static ref DOC_META: std::sync::Mutex<HashMap<String, DocMeta>> =
         std::sync::Mutex::new(HashMap::new());
+    /// PLAN-036: `(doc_id, gen, revision)` right after each successful
+    /// load, per editor key. A repeated load of the same document generation
+    /// whose revision moved on was edited by the user in between and keeps
+    /// its text.
+    static ref LOADED_REV: std::sync::Mutex<HashMap<String, (i64, i64, u64)>> =
+        std::sync::Mutex::new(HashMap::new());
 }
 
 pub(crate) struct DocMeta {
@@ -522,6 +528,20 @@ pub fn document_load(key: &str, request_json: &str) -> String {
     if path.is_empty() {
         return reply_rejected("invalid_request", "empty path", request_id).to_string();
     }
+    // A late repeated load (second activation of a lazily loaded tab) must
+    // not replace text typed after the first load completed.
+    let edited_since_load = match LOADED_REV.lock().unwrap().get(&normalized) {
+        Some((d, g, rev)) => *d == doc_id && *g == gen && core.revision() != *rev,
+        None => false,
+    };
+    if edited_since_load {
+        let mut obj = reply("kept", "edited_since_load", "document was edited after its load; reload refused", request_id);
+        obj["doc_id"] = json!(doc_id);
+        obj["gen"] = json!(gen);
+        obj["path"] = json!(path);
+        obj["revision"] = json!(core.revision());
+        return obj.to_string();
+    }
     let dest = Path::new(path);
     let meta_meta = match fs::metadata(dest) {
         Ok(m) => m,
@@ -602,6 +622,7 @@ pub fn document_load(key: &str, request_json: &str) -> String {
                         meta.loaded = true;
                         meta.paged = false;
                         metas.insert(normalized.clone(), meta);
+                        LOADED_REV.lock().unwrap().insert(normalized.clone(), (doc_id, gen, core.revision()));
                         return obj.to_string();
                     }
                     Err(_) => return invalid_utf8_reply(request_id, doc_id, gen),
@@ -675,8 +696,9 @@ pub fn document_load(key: &str, request_json: &str) -> String {
         meta.eol = EolMode::parse(eol).unwrap_or(EolMode::Lf);
         meta.loaded = true;
         meta.paged = true;
-        metas.insert(normalized, meta);
+        metas.insert(normalized.clone(), meta);
     }
+    LOADED_REV.lock().unwrap().insert(normalized, (doc_id, gen, core.revision()));
     obj["message"] = json!("");
     obj.to_string()
 }
