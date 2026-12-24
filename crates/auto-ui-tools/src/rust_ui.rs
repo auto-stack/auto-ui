@@ -4985,10 +4985,11 @@ type list = Vec<serde_json::Value>;
 // Regex facade. Project it onto the same regex functions the Rust host uses.
 pub struct Regex;
 impl Regex {{
-    pub fn test<T: AsRef<str>, P: AsRef<str>>(text: T, pattern: P) -> bool {{
+    pub fn test<T: AsRef<str>, P: AsRef<str>>(&self, text: T, pattern: P) -> bool {{
         auto_host_runtime::a2r_std::re::test(text.as_ref(), pattern.as_ref())
     }}
     pub fn replace<T: AsRef<str>, P: AsRef<str>, R: AsRef<str>, F: AsRef<str>>(
+        &self,
         text: T,
         pattern: P,
         replacement: R,
