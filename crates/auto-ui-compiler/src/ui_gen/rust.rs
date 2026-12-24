@@ -17648,6 +17648,11 @@ fn collect_local_elems(
                         }
                     }
                 }
+                if is_computed && (obj_str == "self" || obj_str == "self.store") {
+                    // `.rows`/`.rows_count` are computed widget accessors; their
+                    // Rust UI form is a method on self, not a struct field.
+                    return format!("{}.{}()", obj_str, field_str);
+                }
                 format!("{}.{}", obj_str, field_str)
             }
             Expr::Bina(left, op, right) => {
@@ -26136,7 +26141,6 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
 
 
 
