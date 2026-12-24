@@ -5,13 +5,13 @@ feature_name: "M4 · AutoUI 组件编译接入 AACE 受检事件实参"
 author: [Codex]
 created_at: 2026-12-24
 updated_at: 2026-12-24
-plan_revision: 1
+plan_revision: 2
 depends_on: [auto-lang/PLAN-1430, auto-lang/PLAN-1432, auto-lang/PLAN-1450]
 supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler]
-current_step: 0
+current_step: 4
 total_steps: 6
 ---
 
@@ -19,7 +19,9 @@ total_steps: 6
 
 ## 0. 变更摘要
 
-**UI-291 · T-01 执行中，待正式采用。** 把组件事件中的普通表达式绑定、类型与诊断交给 AACE，移除生成版路径对表达式字符串的重复解释。用编译后组件的实际派发验证效果。
+**UI-291 · 实施完成，待独立复审。** 把组件事件中的普通表达式绑定、类型与诊断交给 AACE，生成版路径不再对表达式字符串重复解释。用编译后组件的实际派发验证效果。
+
+r2 记录开工核对、实际路径与命令（§2、§4、§6、§9）。验收标准与任务边界不变。
 
 ## 1. 目标
 
@@ -30,6 +32,8 @@ total_steps: 6
 组件提取时保留事件与各实参的原文身份和作用域 → 获取或匹配 AACE 的受检结果 → 按已经绑定的表达式、参数位置和载荷类型生成 Rust → 编译运行组件并观察消息与状态。直接消息与闭包共用同一份受检信息。
 
 **开工条件（全部满足）。** ① [语言仓 1430](../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md) 已合入 `aace-dev`。② [1432](../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 已按同版完成重放、差异核对、宿主对照和交接。③ [1450](../../../auto-lang/docs/plans/archive/1450-m4-aace-checked-event-export.md) 已交工程外入口。UI 须在测试工程外按指南用本案样本复现输入身份、代际、受检结果或带原文位置的错误。核对通过即可开始 T-01。
+
+**开工核对（r2，2026-12-24，通过）。** ①～③ 的交付在语言研发线 `aace-dev@80670887db` 可得（含 1450 `3282820921`）。按指南在本案材料目录独立制备 Gen1 与 `m4-checked-events`，`prepare` 退出 0，语言样本 `component-selectday` 重放退出 0（5.067s，`status=ok`，7 个发送带类型、区间与绑定）。另以 AutoUI 自身的 `widget` 语法原文直接送检：`status=ok`，区间即同一文件字节坐标，仅含视图事件的样本 `publication=ok`，含处理器直消息的样本 `publication=failed`（由本案发射）。
 
 **次序。** [UI-289](archive/289-m4-aace-lsp-project-diagnostics.md) 已归档。条件具备后，本案与 [UI-290](290-m4-aace-age-checked-events.md) 可并行。三案互不依赖。人手有限时先 AGE 后组件。开工前可只读核对版本、准备样本。
 
@@ -46,6 +50,10 @@ Rust、`auto-ui-compiler` 的 AURA 提取和 `RustGenerator`、`auto-ui-tools` �
 `auto-ui/master@25742e0e` 的 `crates/auto-ui-compiler/src/aura/extract.rs::extract_event_handler` 提取事件。`src/ui_gen/rust.rs` 中 `handler_to_rust_closure_with_params`、`handler_to_rust_direct_msg` 经 `convert_param_value_access` 处理参数，`rewrite_if_event_arg` 重新拆解条件表达式。现有多载荷位置、循环变量和条件修复说明字符串解释易丢失绑定与类型。UI-167 的滚动样本与 AutoPub 原始复现仍归原案，不随本案关闭。
 
 1432 T-00 在 `auto-ui@5245b313` 上遇到 `--locked` 退出 101，未运行用例。该提交属于另一条工作线。以干净版本组合重新核对，失败保留首因并交依赖负责人，禁止去锁绕过。
+
+**实施核对（r2）。** 事件处理器串并非在 `extract_event_handler` 产生：它只服务对象树路径。真实视图路径是解析器在 `grammar/view.rs::parse_event_value` 把处理器值铸成 `ViewEvent { handler, params }` 字符串，`extract_view_node` 原样复制进 `AuraEvent`；处理器体内的 `.Msg(…)` 是 `Stmt::Expr(Expr::Call)`，`Call.pos` 为闭括号字节偏移。生产方可直接检查 `widget` 原文。已知边界：视图层 `for` 循环变量在生产方报 `bind.unresolved`（仅处理器体内的循环变量可绑定）；处理器体语句（如 `let cell = Cell(…)`）仍归原生成器，不在本案范围。
+
+UI 主线的 `Cargo.lock` 与同级检出差两条锁边：首次 `--locked` 退出 101（首因保留）。离线解析只新增 `a2r-std → chrono` 与一条 `sha2 0.10.9` 依赖边、零版本变化，随后仍以 `--locked` 构建。`auto-parser@c72274c` 需要 `auto-lang` 主线的 `auto_ape`，故 UI 构建的同级 `auto-lang` 取主线 `86254dedd7`，生产方另行建在 `ui-291-producer/auto-lang`（`aace-dev`），产物以绝对路径显式传入。
 
 ## 5. 详细设计
 
@@ -73,6 +81,18 @@ Rust、`auto-ui-compiler` 的 AURA 提取和 `RustGenerator`、`auto-ui-tools` �
 
 在 UI 专树用 T-01 固定的真实生产方运行。新测试须包含生成物的构建和运行，记录子进程命令与退出码，单看生成字符串不能签收。若变更触及共享结构，补跑相应消费者并在 §9 列明。
 
+**实际命令（r2）。** 显式启用需 `M4_AACE_EVENTS=1`、`M4CE_TOOL`、`M4CE_GEN1`、`M4CE_IDENTITY`（见 `auto-ui-tools/src/m4_checked_events.rs`）与 `M4_EVENTS_HARNESS`。未启用时 9 例中 8 例报告跳过、默认路径 1 例照跑；启用后缺生产方、缺 rlib 或配置错误均判失败，不回退。
+
+```bash
+# 预测试制备（测试体内不构建）
+scripts/m4_prepare_event_harness.sh "$P/harness"   # 生成 libauto_ui_runtime.rlib，0.08s
+M4_EVENTS_HARNESS="$P/harness" RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features linux-x11 --test m4_aace_component_event_arguments
+RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-compiler --lib
+RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features linux-x11 --test plan284_native_bindings
+```
+
+运行时观察经无头替身 `tests/m4_aace_component_event_arguments/harness`：生成组件以 `rustc` 真实编译并运行，替身只提供 `auto_ui_runtime::ui` 的构建面并记录控件持有的消息。两条契约与 iced 运行时一致——`on_click` 取 `Fn(()) -> Msg` 并在视图构建时调用、点击派发所存消息（闭包实参在每次构建视图时各求值一次）；输入变更先写当前文本再派发 `on_change` 所挂消息。求值次数由 `CheckedEventInput::eval_probe` 计数探针观测。
+
 ```bash
 RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features linux-x11 --test m4_aace_component_event_arguments
 RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-compiler --lib
@@ -89,10 +109,10 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features 
 
 ## 8. 执行步骤
 
-- [ ] T-01 · work · 依赖 §2 三项交付。在 `extract.rs`、`rust.rs` 和 `plan284_native_bindings.rs` 核完整路径，固定同源生产方与故障样本，V-01、AC-01。
-- [ ] T-02 · work · 依赖 T-01。在 `extract_event_handler` 及后续结构保留来源和实参绑定，拒绝错版与缺失结果，V-01、03，AC-01、02。
-- [ ] T-03 · work · 依赖 T-02。接 `RustGenerator` 两类事件发射和新增的 `m4_aace_component_event_arguments.rs`，编译运行真实组件，V-02、03，AC-01、02。
-- [ ] T-04 · work · 依赖 T-03。清点 `rewrite_if_event_arg` 等调用点，核默认路径与受影响消费者，提交行为对照，V-01～04、AC-01～03。
+- [x] T-01 · work · 依赖 §2 三项交付。在 `extract.rs`、`rust.rs` 和 `plan284_native_bindings.rs` 核完整路径，固定同源生产方与故障样本，V-01、AC-01。
+- [x] T-02 · work · 依赖 T-01。在 `extract_event_handler` 及后续结构保留来源和实参绑定，拒绝错版与缺失结果，V-01、03，AC-01、02。
+- [x] T-03 · work · 依赖 T-02。接 `RustGenerator` 两类事件发射和新增的 `m4_aace_component_event_arguments.rs`，编译运行真实组件，V-02、03，AC-01、02。
+- [x] T-04 · work · 依赖 T-03。清点 `rewrite_if_event_arg` 等调用点，核默认路径与受影响消费者，提交行为对照，V-01～04、AC-01～03。
 - [ ] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
 - [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
 
@@ -102,6 +122,22 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features 
 
 2026-12-24 · 开工复核。`plan-291-dev` 从 `auto-ui/master@808a8d9b` 建树，AACE 工具来自 `auto-lang@80670887db`，Parser 为 `c72274ca`。按 [1449](../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。`component-291-g1` 返回 `M4CE/1`、`status=ok` 并含 `SelectDay`，HIR/ABC 发布单列为拒绝 `[376,-30]`。UI 构建首轮缺同级 Parser 清单，补齐后 `auto-parser-core` 所需的 `auto_ape::parse_editor_parser_manifest` 等导入在该研发提交不可用（E0432）。现按 §3 分开取用 UI 构建依赖 `auto-lang@86254dedd7` 和独立生产工具 `80670887db`，待复验组件发射与运行。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
 
+2026-12-24 · stage: work · PLAN-291 r2 · outcome: execution_done · worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui` (`plan-291-dev`) base `808a8d9b`, implementation commit `89529c66`; sibling read-only dependencies: auto-lang detached `86254dedd7` (mainline `auto_ape` required by auto-parser), auto-parser `c72274ca6`, auto-web `f5ea2536d`, auto-down `c4c9e89ca`; producer tree `/home/zpm/.codex/worktrees/ui-291-producer/auto-lang` detached `aace-dev@80670887db` (contains 1450 `3282820921`), tool `target/debug/examples/m4-checked-events` (offline build 45.00s + 12.03s), Gen1 `prepare-gen1` 1m48.608s at `/home/zpm/autostack/plan-artifacts/ui-plan-291/gen1`, identity compiler `7a07eaf493d7883854101c3d192385d116b4ba43c62df9136d75676114950dd5`, package `7582693d8cb3b79ad25e729b2ee04e3ca9d611ced9e9a150f3bc70bfdf364764`, checker `m4ce-event/1`. Changes: `auto-ui-dialect` `ViewEvent.src` (author byte offset, `#[serde(default)]`); `auto-ui-compiler` `AuraEvent.src`, `ui_gen::checked_events` (source splitting, `M4CE/1` identity binding, send binding), `RustGenerator::enable_checked_events` and the checked emission behind both event funnels with a fail-closed guard in `convert_param_value_access`; `auto-ui-tools` `m4_checked_events` process client, `m4_aace_component_event_arguments` test, headless harness and `scripts/m4_prepare_event_harness.sh`; `Cargo.lock` +2 edges; SD-01 section in `docs/specs/runtime/native-codegen-semantics.md`.
+
+T-01..T-04, AC-01..AC-03 on frozen `89529c66` (clean tree, Spark Linux ARM64, machine idle at start):
+- `m4_aace_component_event_arguments` opt-in, real producer (plan command + `--nocapture --test-threads=4`): 9/9 passed, test 8.75s, wall 25.47s incl. rebuild. New cases, isolated `--exact` timing: `v02_checked_arguments_compile_and_run` 5.816s (producer 5407ms, rustc 193ms), `v01_source_identity_binds_every_send` 5.834s, `v03_reject_swapped_argument_types` 3.954s, `v03_reject_wrong_argument_count` 3.784s, `v03_reject_unknown_name` 2.699s, `v03_reject_unknown_message` 2.687s, `v03_reject_view_loop_variable_with_author_range` 1.036s, `default_path_without_opt_in_keeps_the_legacy_emission` 0.087s, `v03_missing_or_refusing_producer_fails_without_fallback` 0.007s; all <= 10s. Default (env unset): 9 passed, 8 reported skips, 0.08s.
+- V-02: 7 argument-carrying sends (5 view closures incl. `event-binding`/`child-event`, 2 handler direct messages) all emitted from the checked result; receipts equal the producer's kind/msg/range/arg types. The generated component compiled (rustc exit 0) and ran (exit 0): `SelectDay("no", 7)` then `SelectDay("yes", 7)` by branch, named input carried `2024-02-02`, final state `selected=local` (shadowing local), `idx=5` (last loop `cell`), `hits=6`. Probes: one view build reads position 1 four times and position 2 three times; conditional reports only its selected branch (`1002=1` with `flag=false`, `1001=1` with `flag=true`); a click or change evaluates nothing; the handler sends read each position 1+2 times (one index send, two loop iterations).
+- V-01: producer report replayed without the process emits identical code; each receipt matches the producer send at the same author range. Counterexamples refused: parsed text differs from the checked source (`m4.event/` refusal, no publish, previous output bytes unchanged); a removed binding -> `m4.event/unrepresentable`; swapped argument text -> `m4.event/source-identity`. Unit `checked_events` 6/6: foreign `request_id`/component/generation/file name, version, bytes/compiler/package/checker, missing result, `failed`, `stale` all refused; rejection keeps code, stage, range.
+- V-03: producer rejections end the generation with the producer's code, stage and author range and exit 2: swapped types `source.type-mismatch` (typecheck, `.idx`), wrong count `source.age.component-event` (domain, `.selected`), unknown dotted name `type.member` (typecheck, `.nosuch`), unknown message `type.member` (`.NoSuch`), view loop variable `bind.unresolved` (`cell`). Each publishes nothing and leaves an existing output byte-identical. Missing tool and a refusing source fail with no producer process and no fallback.
+- V-04: `auto-ui-compiler --lib` 1228 passed / 2 pre-existing ignored (1.03s), including `test_inline_lambda_event_rust_codegen`, `test_codegen_rejects_unknown_prop_and_event`, `p060_named_input_dispatch_stages_text_for_input_handler`; `plan284_native_bindings` 5/5 (0.05s); `auto-ui-dialect --lib` 89/89; `auto-ui-tools --lib m4_checked_events` 2/2. Shared-structure consumer `auto-ui-tools --features linux-x11 --lib`: 270 passed / 14 failed / 4 ignored (11.10s) against baseline 268 / 14 / 4 on `808a8d9b`; 13 failures are identical on both (delivery, path-closure and code-editor cases, not touched here); `vue::tests::test_incremental_parse_failure_semantics` and `rust_ui::tests::native_backend_build_publishes_its_image_and_rejects_stale_success` each fail only in one of the two full parallel runs and pass 3/3 in isolation on `89529c66`. No new warnings in changed files.
+- Retired on the checked path: `convert_param_value_access` string inference for event arguments and `rewrite_if_event_arg` (its only caller). Kept as UI-domain rules: control/event legality, named-input value injection, message routing, ownership and target types. `convert_param_value_access` has one other caller (`mouse-area` `onmousemove` with explicit arguments); in a checked generation that send is refused as unchecked rather than emitted from strings. No production caller enables checked events.
+
+Removed duplicate interpretation applies only when checked events are enabled; the default path is byte-for-byte the previous behavior (asserted by `default_path_without_opt_in_keeps_the_legacy_emission`).
+
+Pending: T-05 independent review (AC-04), T-06 merge gate, SD-01 publication, roadmap backfill, archive and cleanup. Not signed here: real iced window rendering (the harness stands in for the runtime surface), view-level loop variables, closure-slot `$event`, handler-body statements, Windows/Aunix, and M4 joint sign-off (1454). next: review.
+
 ## 10. 待澄清事项
 
 UI-291 负责人核对实参顺序、绑定、类型、原文位置与多载荷、条件样本，分开记录事件检查和 Gen1 发布结果。若入口无法消费，保留原始输入与拒绝原因，交对应维护方修复后复验。
+
+交语言仓（不阻塞本案）：视图层 `for` 循环变量在生产方不受检（`bind.unresolved`，样本见 `v03_reject_view_loop_variable_with_author_range`）；含处理器直消息的组件 Gen1 受检发布为 `failed`（`publication` 与事件检查分列）。
