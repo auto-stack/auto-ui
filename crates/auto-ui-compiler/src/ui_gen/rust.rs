@@ -16016,8 +16016,7 @@ fn collect_local_elems(
         // (Fix 2 / __a push), and #[api] Vec<String> arguments are rewritten by
         // the update_tags special-case in postprocess. Keeping this branch as
         // String avoids breaking those rewrites.
-        if field.ends_with("_id")
-            || field == "idx"
+        if field == "idx"
             || field == "count"
             || field == "x"
             || field == "y"
