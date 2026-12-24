@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-291
-status: drafting
+status: executing
 feature_name: "M4 · AutoUI 组件编译接入 AACE 受检事件实参"
 author: [Codex]
 created_at: 2026-12-24
@@ -19,7 +19,7 @@ total_steps: 6
 
 ## 0. 变更摘要
 
-**UI-291 · 语言侧已交，待本案核入口。** 把组件事件中的普通表达式绑定、类型与诊断交给 AACE，移除生成版路径对表达式字符串的重复解释。用编译后组件的实际派发验证效果。
+**UI-291 · T-01 执行中，待正式采用。** 把组件事件中的普通表达式绑定、类型与诊断交给 AACE，移除生成版路径对表达式字符串的重复解释。用编译后组件的实际派发验证效果。
 
 ## 1. 目标
 
@@ -37,7 +37,7 @@ total_steps: 6
 
 Rust、`auto-ui-compiler` 的 AURA 提取和 `RustGenerator`、`auto-ui-tools` 原生发射用例、语言仓交付的受检事件接口。使用实际源文件与原文位置，禁止拼造只有本仓测试能读的语义结果。
 
-从已登记本案的 `auto-ui/master` 建独立分支 `plan-291-dev`，目录 `~/.codex/worktrees/ui-291/auto-ui`。固定 Cargo 所需的同级只读仓及锁，独立记录 AACE 生产方提交、工具和生成包身份。若两者需要不同的语言仓版本，分组构建后显式传入产物。禁止软链接和改动其他在途树。材料只放 `~/autostack/plan-artifacts/ui-plan-291/`，记入本案并在合入时折叠摘要、清理。
+沿用已从 `auto-ui/master@808a8d9b` 建立的独立分支 `plan-291-dev`，目录 `~/.codex/worktrees/ui-291/auto-ui`。固定 Cargo 所需的同级只读仓及锁，独立记录 AACE 生产方提交、工具和生成包身份。若两者需要不同的语言仓版本，分组构建后显式传入产物。禁止软链接和改动其他在途树。材料只放 `~/autostack/plan-artifacts/ui-plan-291/`，记入本案并在合入时折叠摘要、清理。
 
 ## 4. 需求分析与背景调查
 
@@ -100,7 +100,7 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-ui-tools --features 
 
 2026-12-24 · stage: new · PLAN-291 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 
-2026-12-24 · 排期更新。第③项的语言仓交付已落实为 1450。按 [1450 报告](../../../auto-lang/docs/reports/plan-1450.md) 和 `aace-dev@3282820921` 的 `docs/guides/m4-checked-events.md`，独立制备工具并重放 `SelectDay`。当前 `drafting` 0/6，尚无本案的 UI 样本重放或真实采用记录。无需等待 1449 或另一 UI 案。通过后独立实施，交语言仓 1454 同版复验。
+2026-12-24 · 开工复核。`plan-291-dev` 从 `auto-ui/master@808a8d9b` 建树，AACE 工具来自 `auto-lang@80670887db`，Parser 为 `c72274ca`。按 [1449](../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。`component-291-g1` 返回 `M4CE/1`、`status=ok` 并含 `SelectDay`，HIR/ABC 发布单列为拒绝 `[376,-30]`。UI 构建首轮缺同级 Parser 清单，补齐后 `auto-parser-core` 所需的 `auto_ape::parse_editor_parser_manifest` 等导入在该研发提交不可用（E0432）。现按 §3 分开取用 UI 构建依赖 `auto-lang@86254dedd7` 和独立生产工具 `80670887db`，待复验组件发射与运行。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
 
 ## 10. 待澄清事项
 

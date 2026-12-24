@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-290
-status: drafting
+status: executing
 feature_name: "M4 · AGE 会话接入 AACE 受检事件"
 author: [Codex]
 created_at: 2026-12-24
@@ -19,7 +19,7 @@ total_steps: 6
 
 ## 0. 变更摘要
 
-**UI-290 · 语言侧已交，待本案核入口。** 用同版受检事件驱动真实的 AgeSession，在成功发送、坏编辑、恢复和旧事件迟到时检查实例状态。1432 负责验证生产方与参考结果，本案负责 UI 会话的实际采用。
+**UI-290 · T-01 执行中，待正式采用。** 用同版受检事件驱动真实的 AgeSession，在成功发送、坏编辑、恢复和旧事件迟到时检查实例状态。1432 负责验证生产方与参考结果，本案负责 UI 会话的实际采用。
 
 ## 1. 目标
 
@@ -37,7 +37,7 @@ total_steps: 6
 
 Rust、`age-ace-session`、AGE 模块编译与实例调度、1432 交接指明的受检事件入口。只在 UI 会话内适配交付契约，不复制语言仓测试模块或自定义跨仓协议。
 
-从已登记本案的 `auto-ui/master` 建独立分支 `plan-290-dev`，目录 `~/.codex/worktrees/ui-290/auto-ui`。固定 Cargo 所需的同级只读仓及锁，独立记录 AACE 生产方提交、工具和生成包身份。若两者需要不同的语言仓版本，分组构建后显式传入产物。禁止软链接和改动其他在途树。材料只放 `~/autostack/plan-artifacts/ui-plan-290/`，记入本案并在合入时折叠摘要、清理。
+沿用已从 `auto-ui/master@808a8d9b` 建立的独立分支 `plan-290-dev`，目录 `~/.codex/worktrees/ui-290/auto-ui`。固定 Cargo 所需的同级只读仓及锁，独立记录 AACE 生产方提交、工具和生成包身份。若两者需要不同的语言仓版本，分组构建后显式传入产物。禁止软链接和改动其他在途树。材料只放 `~/autostack/plan-artifacts/ui-plan-290/`，记入本案并在合入时折叠摘要、清理。
 
 ## 4. 需求分析与背景调查
 
@@ -100,7 +100,7 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session
 
 2026-12-24 · stage: new · PLAN-290 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 
-2026-12-24 · 排期更新。第③项的语言仓交付已落实为 1450。按 [1450 报告](../../../auto-lang/docs/reports/plan-1450.md) 和 `aace-dev@3282820921` 的 `docs/guides/m4-checked-events.md`，独立制备工具并重放 AGE Counter。当前 `drafting` 0/6，尚无本案的 UI 样本重放或真实采用记录。无需等待 1449 或另一 UI 案。通过后独立实施，交语言仓 1454 同版复验。
+2026-12-24 · 开工复核。`plan-290-dev` 从 `auto-ui/master@808a8d9b` 建树，配对 `auto-lang@80670887db`、`auto-parser@c72274ca`。按 [1449](../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。首次制备缺少 `ace-aac-bridge` 产物，单独构建后重试通过。`age-290-g1` 的检查与发布均为 `ok`，`Add(7)` 和 `Add(5)` 得 `(7,7) → (12,5)`。接下来核 1297 基准、反例与真实 `AgeSession`。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
 
 ## 10. 待澄清事项
 

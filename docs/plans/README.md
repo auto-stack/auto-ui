@@ -9,10 +9,10 @@
 | 计划 | 立案状态 | 开工条件与顺序 |
 |---|---|---|
 | [UI-289 · LSP 工程诊断](archive/289-m4-aace-lsp-project-diagnostics.md) | archived · 6/6 | 已交付（实现 `b59daa2b`，复审 `docs/reviews/plan-289.md`）：显式 AACE 工程诊断接入真实 `auto-lsp` 进程，Spark Linux ARM64 适用；见[交付报告](../reports/plan-289.md) |
-| [UI-290 · AGE 会话受检事件](290-m4-aace-age-checked-events.md) | drafting · 0/6 | 1450 已交。先在工程外重放 AGE Counter，核身份和代次，通过后接真实会话。与 291 并行 |
-| [UI-291 · 组件编译受检实参](291-m4-aace-component-event-arguments.md) | drafting · 0/6 | 1450 已交。先在工程外重放 `SelectDay`，核绑定、类型和原文位置，通过后接组件发射。与 290 并行 |
+| [UI-290 · AGE 会话受检事件](290-m4-aace-age-checked-events.md) | executing · 0/6 | 工程外 AGE Counter 两次派发得到 `(7,7) → (12,5)`。待验真实会话、热更新及旧代拒绝 |
+| [UI-291 · 组件编译受检实参](291-m4-aace-component-event-arguments.md) | executing · 0/6 | `SelectDay` 受检事件返回 `ok`，单独记录 HIR/ABC 发布拒绝。核 UI 构建依赖后验组件发射与运行 |
 
-**当前 1/3 已归档。** [1450](../../../auto-lang/docs/reports/plan-1450.md) 在语言仓 `aace-dev@3282820921` 交付外部入口与两份样本。UI-290、291 各自核对，不等 1449 或对方合入。人手有限时先 AGE 后组件。三案实际采用提交交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 同版复验，补验 UI-289 事件诊断。Windows 与 Aunix 迁移验证归 M8.5。
+**当前 1/3 已归档。** UI-290、291 已各自从 `auto-ui/master@808a8d9b` 建树，AACE 工具来自 `auto-lang@80670887db`，Parser 为 `c72274ca`。UI-291 的 UI 构建依赖另取 `auto-lang@86254dedd7`。语言仓 1449～1453 已归档，两案已分别重放 [1450 的交付样本](../../../auto-lang/docs/reports/plan-1450.md)，正在并行推进，尚未完成 UI 实际采用。三案实际采用提交交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 同版复验，补验 UI-289 事件诊断。Windows 与 Aunix 迁移验证归 M8.5。
 
 ## 并行 M3.5（Spark 原生开发）
 

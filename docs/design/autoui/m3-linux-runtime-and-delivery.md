@@ -158,11 +158,11 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 ### M4 三案的开工与交付
 
-2026-12-24 · Spark [UI 计划簿](../../plans/README.md#m4-ui)中 1/3 已归档。UI-290、291 均为 `drafting` 0/6。两案各自从 `auto-ui/master` 建专树、复审并合回 UI 主线。M4 语言工具取自已核的 `aace-dev` 提交，保持生产默认 RACE。
+2026-12-24 · Spark [UI 计划簿](../../plans/README.md#m4-ui)中 1/3 已归档。UI-290、291 已分别从 `auto-ui/master@808a8d9b` 建树并重放工程外样本，均为 `executing` 0/6。实际接入独立验证，复审后合回 UI 主线，保持生产默认 RACE。
 
 **UI-289 已交付（2026-12-24）。** 实现 `b59daa2b`，复审 [plan-289](../../reviews/plan-289.md)，交付报告 [plan-289](../../reports/plan-289.md)，归档 [PLAN-289](../../plans/archive/289-m4-aace-lsp-project-diagnostics.md)。显式四环境配置把 `m4-project-check` 接到真实 `auto-lsp`，生成版输入取 1440 一期 `aace-dev@68a8f25d8` 的准备包（身份 `265a267636d6e39b32530e4b8870ba56e8d0f60aa6ad5497ee6cd58572185107`）；Spark Linux ARM64 真实进程通过未保存依赖编辑、UTF-16/CRLF/emoji/EOF、修复清空、失败保旧、迟到拒收、超时/取消/关服回收与快照清理，声明索引、补全与默认 RACE 路径保留。未验：Windows/Aunix 原生接入、真实 IDE、1432 后的受检事件样本，交 M8.5-C 与 M4 冻结后续，不代签联合里程碑。
 
-**事件交接。** [语言仓 1430](../../../../auto-lang/docs/plans/archive/1430-m4-aace-checked-events.md)、[1432](../../../../auto-lang/docs/plans/archive/1432-m4-aace-consumer-replay.md) 和 [1450](../../../../auto-lang/docs/reports/plan-1450.md) 均已归档。使用 `aace-dev@3282820921` 的 `docs/guides/m4-checked-events.md`，分别在测试工程外核来源身份、代际、受检结果及错误位置。UI-290 核 AGE 会话输入，UI-291 核组件实参。可并行核验，各自通过即可实施。无需等待 1449 或对方合入。单人时先 290 后 291。
+**事件交接。** 语言仓 1449～1453 已归档。两案 AACE 工具取自 `auto-lang@80670887db`，Parser 为 `c72274ca`。UI-291 的 UI 构建另用 `auto-lang@86254dedd7`，分别记录两侧身份。按 [1449](../../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../../auto-lang/docs/reports/plan-1450.md) 的交付说明独立制备工具，在测试工程外复现来源身份、代际、受检结果与错误位置。UI-290 已观察到 Counter 状态变化，UI-291 已取得 `SelectDay` 的受检结果。两案 T-01 并行，待验真实会话和编译后组件。
 
 **联合签收。** 三案分别交实际采用提交、同源输入和失败反例，由语言仓 [1454](../../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 在最终组合重验三类宿主，包含 UI-289 的事件诊断。1450 的外部样本不能代签真实会话或组件发射。M4 只签 Spark 适用项，签收后 [1455](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#mainline) 单独验收语言仓主线合流。
 
