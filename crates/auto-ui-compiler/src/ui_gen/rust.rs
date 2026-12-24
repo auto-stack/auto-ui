@@ -15928,6 +15928,10 @@ fn collect_local_elems(
                 )),
                 _ => None,
             },
+            "len_bytes" if kind == "string" => Some(format!(
+                "(({}).as_bytes().len() as i32)",
+                self.ast_expr_to_rust(obj)
+            )),
             "slice" => {
                 let (a, b) = self.two_i32_args(call)?;
                 match kind {
@@ -16199,6 +16203,7 @@ fn collect_local_elems(
         // the update_tags special-case in postprocess. Keeping this branch as
         // String avoids breaking those rewrites.
         if field == "idx"
+            || field == "line"
             || field == "count"
             || field == "x"
             || field == "y"
@@ -16629,6 +16634,18 @@ fn collect_local_elems(
         let mut l = left_str.to_string();
         let mut r = right_str.to_string();
         let mut changed = false;
+        for side in [&mut l, &mut r] {
+            if let Some(name) = side.strip_prefix("self.") {
+                let name = name.to_string();
+                if !name.contains('.')
+                    && !name.contains('(')
+                    && self.computed_names.contains(&name)
+                {
+                    *side = format!("self.{}()", name);
+                    changed = true;
+                }
+            }
+        }
         // PLAN-285: if left side is already `__at_str(&(...))` (Value loop var) and right side is
         // a heuristic int-projected strish field like `g["id"]`, keep right side as String.
         if l.contains("__at_str(")
