@@ -546,6 +546,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     };
     let mut at_files = collect_front_entry_files(&front_dir)?;
     at_files.extend(bps_widget_files);
+    add_package_import_at_files(&mut at_files);
     crate::util::validate_ui_files(&at_files)?;
     if at_files.is_empty() {
         // PLAN-910: an empty input set for a member that already carries a
@@ -5461,6 +5462,61 @@ fn collect_front_entry_files(dir: &Path) -> AutoResult<Vec<PathBuf>> {
         .into_iter()
         .filter(|path| !is_secondary_app_file(path, &primary_app))
         .collect())
+}
+
+/// PLAN-006/auto-pacs: `use { package: name from "dir" }` widget packages are
+/// part of the Auto UI input graph. Vue lowers them via package plugins, but
+/// the Rust generator used only front/*.at + BPS widgets, leaving imported
+/// components (`FileDialog`) with references and no definitions. Scan all
+/// already-collected sources, add each imported package directory's .at
+/// files (recursively for transitive packages like pagination), and dedupe by
+/// canonical path. In-tree `./components` imports already collected by
+/// collect_front_entry_files are no-ops.
+fn add_package_import_at_files(at_files: &mut Vec<PathBuf>) {
+    let mut seen: std::collections::HashSet<PathBuf> = at_files
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
+    let mut i = 0usize;
+    while i < at_files.len() {
+        let file = at_files[i].clone();
+        i += 1;
+        let Ok(src) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Some(parent) = file.parent() else {
+            continue;
+        };
+        for line in src.lines() {
+            let t = line.trim();
+            if !t.starts_with("use") || !t.contains("package:") || !t.contains(" from ") {
+                continue;
+            }
+            let Some(from_pos) = t.find(" from ") else {
+                continue;
+            };
+            let rest = t[from_pos + " from ".len()..].trim();
+            let Some(start) = rest.find('"') else {
+                continue;
+            };
+            let Some(end_rel) = rest[start + 1..].find('"') else {
+                continue;
+            };
+            let rel = &rest[start + 1..start + 1 + end_rel];
+            let package_dir = parent.join(rel);
+            let Ok(package_files) = collect_at_files(&package_dir) else {
+                continue;
+            };
+            for f in package_files {
+                let Ok(canon) = f.canonicalize() else {
+                    continue;
+                };
+                if seen.insert(canon) {
+                    at_files.push(f);
+                }
+            }
+        }
+    }
 }
 
 /// PLAN-287: When a project has `src/front/app.at`, exclude standalone probe
