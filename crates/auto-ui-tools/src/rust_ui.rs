@@ -5006,6 +5006,18 @@ impl Regex {{
     }}
 }}
 
+// Auto's `field != nil` on optional JSON strings is commonly lowered by the
+// Rust UI accessor to `field.as_str().unwrap_or_default().to_string().is_null()`.
+// Empty and null string projections both denote the absent value here.
+pub trait __AutoStringIsNull {{
+    fn is_null(&self) -> bool;
+}}
+impl __AutoStringIsNull for String {{
+    fn is_null(&self) -> bool {{
+        self.is_empty()
+    }}
+}}
+
 // 014 内存哨兵:记账分配器(存活字节 + 大块分配点回溯;超限冻结时
 // 自动落盘分配报告到 %TEMP%/auto-term-mem-report.txt)。
 #[global_allocator]

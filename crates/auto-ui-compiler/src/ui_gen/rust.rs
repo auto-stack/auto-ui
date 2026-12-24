@@ -15621,6 +15621,15 @@ fn collect_local_elems(
             return None;
         }
         match base {
+            "ui" => match method {
+                "focus" => {
+                    return Some(format!(
+                        "auto_host_runtime::host_runtime::ui_focus::request_ui_focus(format!(\"{{}}\", {}))",
+                        one_str(0)?
+                    ));
+                }
+                _ => {}
+            },
             "fs" => match method {
                 "canonical" | "read_dir" | "parent" | "is_dir" | "remove_dir" | "remove_dir_all" => {
                     return Some(format!(
@@ -16161,6 +16170,8 @@ fn collect_local_elems(
             || field == "flagged"
             || field == "focused"
             || field == "disabled"
+            || field == "canAccept"
+            || field == "showHidden"
         {
             format!("{}[\"{}\"].as_bool().unwrap_or(false)", obj_expr, field)
         } else {
