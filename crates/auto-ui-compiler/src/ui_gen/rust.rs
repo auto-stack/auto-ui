@@ -13100,6 +13100,11 @@ fn collect_local_elems(
                     // 惯用）——a2r 编译轨无 diff/reconcile 面，认知且双轨
                     // 同弃（onmouseenter 先例同款 parity 锚），非拒绝面。
                     "key" => builder.to_string(),
+                    // DOM input ids are browser-targeted hints; the native
+                    // Iced ViewInputBuilder has no DOM id surface. AutoEdit's
+                    // three ids are not referenced by app logic. Recognized
+                    // and intentionally discarded like key/ARIA above.
+                    "id" => builder.to_string(),
                     // PLAN-039 T-06（发现臂同款）：`aria-label`/ARIA 族 =
                     // a11y 提示词（tetris app.at 惯用）——a2r 编译轨无
                     // ARIA 面，认知且双轨同弃（key/onmouseenter parity）。
