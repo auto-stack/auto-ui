@@ -4975,6 +4975,12 @@ fn wrap_example(
 
 use auto_ui_runtime::ui::{{Component, View}};
 
+// PLAN-006/auto-pacs: legacy Auto sources use these bare aliases. They used
+// to arrive via auto_lang::a2r_std's prelude; emit them once at the assembled
+// main.rs root (child modules inherit them via `use super::*`).
+type List = Vec<serde_json::Value>;
+type list = Vec<serde_json::Value>;
+
 // 014 内存哨兵:记账分配器(存活字节 + 大块分配点回溯;超限冻结时
 // 自动落盘分配报告到 %TEMP%/auto-term-mem-report.txt)。
 #[global_allocator]
