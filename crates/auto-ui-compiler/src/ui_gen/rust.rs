@@ -3892,6 +3892,92 @@ fn collect_local_elems(
         code
     }
 
+    /// Scalar type of a computed expression, used when the old String default
+    /// would mis-type arithmetic/boolean getters (PaginationControl.current /
+    /// can_prev / can_next). Recursive through value-position If branches.
+    fn computed_scalar_kind(&self, expr: &auto_ui_dialect::ir::Expr) -> Option<&'static str> {
+        use auto_ui_dialect::ir::Expr;
+        match expr {
+            Expr::Bool(_) => Some("bool"),
+            Expr::Int(_) | Expr::Uint(_) | Expr::I64(_) | Expr::U64(_) => Some("i32"),
+            Expr::Float(_, _) | Expr::Double(_, _) => Some("f64"),
+            Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => Some("String"),
+            Expr::Unary(op, inner) => match op {
+                auto_val::Op::Not => Some("bool"),
+                _ => self.computed_scalar_kind(inner),
+            },
+            Expr::Bina(left, op, right) => match op {
+                auto_val::Op::Eq
+                | auto_val::Op::Neq
+                | auto_val::Op::Lt
+                | auto_val::Op::Le
+                | auto_val::Op::Gt
+                | auto_val::Op::Ge
+                | auto_val::Op::And
+                | auto_val::Op::Or => Some("bool"),
+                auto_val::Op::Add => {
+                    if self.computed_scalar_kind(left) == Some("String")
+                        || self.computed_scalar_kind(right) == Some("String")
+                    {
+                        Some("String")
+                    } else {
+                        Some("i32")
+                    }
+                }
+                auto_val::Op::Sub | auto_val::Op::Mul | auto_val::Op::Div | auto_val::Op::Mod => {
+                    Some("i32")
+                }
+                _ => None,
+            },
+            Expr::If(if_expr) => {
+                let first = if_expr.branches.first()?;
+                let first_kind = self.body_last_scalar_kind(&first.body)?;
+                let else_kind = self.body_last_scalar_kind(if_expr.else_.as_ref()?)?;
+                if first_kind == else_kind {
+                    Some(first_kind)
+                } else {
+                    None
+                }
+            }
+            Expr::Ident(name) => self.scalar_name_kind(name.as_str().trim_start_matches('.')),
+            Expr::Dot(obj, field) => {
+                if let Expr::Ident(base) = obj.as_ref() {
+                    if base.as_str() == "." || base.as_str() == "self" {
+                        return self.scalar_name_kind(field.as_str());
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn body_last_scalar_kind(
+        &self,
+        body: &auto_ui_dialect::ir::Body,
+    ) -> Option<&'static str> {
+        use auto_ui_dialect::ir::Stmt;
+        match body.stmts.last()? {
+            Stmt::Expr(expr) => self.computed_scalar_kind(expr),
+            Stmt::Return(expr) => self.computed_scalar_kind(expr.as_ref()),
+            _ => None,
+        }
+    }
+
+    fn scalar_name_kind(&self, name: &str) -> Option<&'static str> {
+        let ty = self
+            .state_types
+            .get(name)
+            .or_else(|| self.prop_types.get(name))?;
+        match ty.as_str() {
+            "bool" => Some("bool"),
+            "i32" | "i64" | "u32" | "u64" => Some("i32"),
+            "f32" | "f64" => Some("f64"),
+            "String" => Some("String"),
+            _ => None,
+        }
+    }
+
     /// Generate computed properties impl block
     fn generate_computed_impl(&self, widget: &AuraWidget) -> String {
         let widget_name = &widget.name;
@@ -3980,6 +4066,8 @@ fn collect_local_elems(
                 (sig.ret_rust_type.as_str(), expr_rust.clone())
             } else if is_string_expr {
                 ("String", expr_rust.clone())
+            } else if let Some(kind) = self.computed_scalar_kind(&computed_prop.expr) {
+                (kind, expr_rust.clone())
             } else {
                 // Default: String for scalar computed (int/bool/str).
                 ("String", expr_rust.clone())
