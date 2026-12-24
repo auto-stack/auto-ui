@@ -1042,9 +1042,13 @@ pub const CAP_ACK_FENCE_SPLIT: &str = "ack/fence-split/1";
 /// 协商标记（PLAN-062 T-04）：App 在 Hello 里声明它，宿主才在 Welcome 之后
 /// 追加 `HostCaps` 消息；未声明的旧端永远收不到这条消息。
 pub const CAP_WELCOME_CAPS: &str = "welcome-caps/1";
+/// PLAN-289：窗口可见性下行控制（最小化/切工作区/全遮挡 → 暂停外部表面）。
+pub const CAP_WINDOW_VISIBILITY: &str = "window/visibility/1";
+/// PLAN-289：窗口 DPI/缩放比下行控制（HiDPI 外部表面物理像素对齐）。
+pub const CAP_WINDOW_SCALE: &str = "window/scale/1";
 
-/// 冻结的八个能力 ID（声明序稳定）。
-pub const ALL_FIDELITY_CAPS: [&str; 9] = [
+/// 冻结的能力 ID（声明序稳定）。
+pub const ALL_FIDELITY_CAPS: [&str; 11] = [
     CAP_PATH_FILL,
     CAP_GLYPH_RUN,
     CAP_SVG_RASTER,
@@ -1054,6 +1058,8 @@ pub const ALL_FIDELITY_CAPS: [&str; 9] = [
     CAP_RESOURCE_RELEASE,
     CAP_BACKPRESSURE,
     CAP_ACK_FENCE_SPLIT,
+    CAP_WINDOW_VISIBILITY,
+    CAP_WINDOW_SCALE,
 ];
 
 /// 能力声明集合。线词汇：`required:<cap>` / `optional:<cap>`；裸串按
@@ -2612,6 +2618,10 @@ pub enum ControlMsg {
     ClipboardWrite { wid: u64, text: String },
     /// host->app (PLAN-261, append-only tag 20): synchronize OS host clipboard text into client cache.
     ClipboardSync { wid: u64, text: String },
+    /// host->app (PLAN-289, append-only tag 21): virtual window visibility changed (minimized / occluded / workspace).
+    Visibility { wid: u64, visible: bool },
+    /// host->app (PLAN-289, append-only tag 22): host OS DPI scale factor changed.
+    ScaleChanged { wid: u64, scale: f32 },
 }
 
 /// `ControlMsg::ImeRequest` 的 Enabled 载荷（PLAN-690 T-02）。
@@ -2642,7 +2652,9 @@ impl ControlMsg {
             | Self::ImeRequest { wid, .. }
             | Self::SetCursor { wid, .. }
             | Self::ClipboardWrite { wid, .. }
-            | Self::ClipboardSync { wid, .. } => *wid,
+            | Self::ClipboardSync { wid, .. }
+            | Self::Visibility { wid, .. }
+            | Self::ScaleChanged { wid, .. } => *wid,
             // v1.11 壳投影族 + PLAN-053 主题策略族：连接级寻址（非窗口）
             // ——0 哨兵。
             Self::ShellProjectionPush { .. }
@@ -2671,7 +2683,9 @@ impl ControlMsg {
             | Self::ImeRequest { wid: w, .. }
             | Self::SetCursor { wid: w, .. }
             | Self::ClipboardWrite { wid: w, .. }
-            | Self::ClipboardSync { wid: w, .. } => *w = wid,
+            | Self::ClipboardSync { wid: w, .. }
+            | Self::Visibility { wid: w, .. }
+            | Self::ScaleChanged { wid: w, .. } => *w = wid,
             Self::ShellProjectionPush { .. }
             | Self::ShellClockTick { .. }
             | Self::ShellCursorMove { .. }
@@ -2795,6 +2809,16 @@ impl ControlMsg {
                 put_u64(out, *wid);
                 put_string(out, text);
             }
+            Self::Visibility { wid, visible } => {
+                put_u8(out, 21);
+                put_u64(out, *wid);
+                put_bool(out, *visible);
+            }
+            Self::ScaleChanged { wid, scale } => {
+                put_u8(out, 22);
+                put_u64(out, *wid);
+                put_f32(out, *scale);
+            }
         }
     }
 
@@ -2886,6 +2910,14 @@ impl ControlMsg {
             20 => Self::ClipboardSync {
                 wid: r.u64()?,
                 text: r.string()?,
+            },
+            21 => Self::Visibility {
+                wid: r.u64()?,
+                visible: r.bool()?,
+            },
+            22 => Self::ScaleChanged {
+                wid: r.u64()?,
+                scale: r.f32()?,
             },
             tag => return Err(CodecError::UnknownTag(tag)),
         })
@@ -3766,6 +3798,14 @@ mod tests {
             ControlMsg::ClipboardSync {
                 wid: 3,
                 text: "剪贴板同步".into(),
+            },
+            ControlMsg::Visibility {
+                wid: 3,
+                visible: false,
+            },
+            ControlMsg::ScaleChanged {
+                wid: 3,
+                scale: 2.25,
             },
         ];
         for m in msgs {

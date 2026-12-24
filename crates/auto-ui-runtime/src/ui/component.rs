@@ -203,6 +203,38 @@ pub trait Component: Sized + Debug {
         false
     }
 
+    /// PLAN-289：虚拟桌面可见性变更通知（最小化 / 切工作区 / 全遮挡）。
+    /// 返回 true = 状态改变需重绘。
+    fn on_desktop_visibility(&mut self, _visible: bool) -> bool {
+        false
+    }
+
+    /// PLAN-289：虚拟桌面宿主 OS DPI/缩放比变更通知。
+    /// 返回 true = 状态改变需重绘。
+    fn on_desktop_scale(&mut self, _scale: f32) -> bool {
+        false
+    }
+
+    /// PLAN-289：虚拟桌面逻辑视口尺寸变更通知。
+    /// 返回 true = 状态改变需重绘。
+    fn on_desktop_viewport_size(&mut self, _width: f32, _height: f32) -> bool {
+        false
+    }
+
+    /// PLAN-289：虚拟桌面原始输入拦截钩子（用于把指针/键盘/滚轮/IME 转发到
+    /// 外部表面如离屏 WebView2）。返回 true = 已消费，跳过默认 Iced 事件派发。
+    fn on_desktop_raw_input(
+        &mut self,
+        _input: &crate::ui::desktop_protocol::message::InputMsg,
+    ) -> bool {
+        false
+    }
+
+    /// PLAN-289：外部表面当前的 IME 请求（无 Iced text_input 聚焦时回落至此）。
+    fn desktop_ime_request(&self) -> Option<crate::ui::desktop_protocol::message::ImeReq> {
+        None
+    }
+
     /// Snapshot of this component's scalar state fields, keyed by field name.
     ///
     /// Used by the rust-mode MCP `autoui_state` tool (Plan 371 Task 21): in

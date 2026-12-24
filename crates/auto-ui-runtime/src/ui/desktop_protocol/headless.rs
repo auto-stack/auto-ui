@@ -175,6 +175,8 @@ pub struct HeadlessSurface<C: Component> {
     pending_bitmaps: Vec<super::endpoint::BitmapUpload>,
     /// PLAN-690 T-02：上次下行的 IME 请求（去重基线——iced 每帧
     /// RedrawRequested 重发 `InputMethod::Enabled`，变化才下行）。
+    /// PLAN-690：上一帧观测到的 Iced 原生 `text_input` IME 请求（用于与外部表面 IME 合成仲裁）。
+    last_iced_ime: Option<ImeReq>,
     last_ime: Option<ImeReq>,
     /// PLAN-690 T-05：上次下行的光标形状（0 default / 1 pointer / 2 text）。
     last_cursor_kind: u8,
@@ -251,6 +253,9 @@ pub struct ResourceCache {
     /// PLAN-073 T-02：媒体类（media_poster 在册帧）上传独立计量——观测面，
     /// 不参与 8 MiB/s 内容预算闸（用户裁定 2026-11-08）。
     pub media_uploaded_bytes: u64,
+    /// PLAN-289：`live:` 前缀流式外部表面已上传代次（原位复用固定 slot id，
+    /// 避免高频帧触发 LRU 抖动与重复上传）。
+    live_uploaded_gen: std::collections::HashMap<String, u64>,
     /// PLAN-062（AC-03）：被驱逐（最后 owner 归零）的资源 src 队列——供
     /// `FrameSource::drain_resource_releases` 取出并通知宿主释放。
     released: Vec<String>,
@@ -306,6 +311,7 @@ impl Default for ResourceCache {
             over_budget: false,
             budget_deferrals: 0,
             media_uploaded_bytes: 0,
+            live_uploaded_gen: std::collections::HashMap::new(),
             released: Vec::new(),
         }
     }
@@ -445,6 +451,40 @@ impl ResourceCache {
         rgba: &[u8],
         bitmaps: &mut Vec<super::endpoint::BitmapUpload>,
     ) -> Option<String> {
+        // PLAN-289: streaming external surfaces (`live:*` keys) reuse one stable
+        // bitmap id per surface so rapid screencast updates overwrite in place
+        // instead of churning the static LRU cache.
+        if let Some((live_key, gen)) = crate::ui::media_poster::live_key_for_frame(w, h, rgba) {
+            if live_key.starts_with("live:") {
+                let sanitized: String = live_key
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let local = format!("live-{sanitized}");
+                if self.live_uploaded_gen.get(&live_key) == Some(&gen) {
+                    self.hits += 1;
+                    return Some(super::endpoint::bitmap_src(&local));
+                }
+                self.live_uploaded_gen.insert(live_key, gen);
+                self.uploads += 1;
+                self.media_uploaded_bytes =
+                    self.media_uploaded_bytes.saturating_add(rgba.len() as u64);
+                bitmaps.push(super::endpoint::BitmapUpload {
+                    id: super::endpoint::bitmap_local_id(&local),
+                    w,
+                    h,
+                    stride: w * 4,
+                    rgba: rgba.to_vec(),
+                });
+                return Some(super::endpoint::bitmap_src(&local));
+            }
+        }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&w.to_le_bytes());
         hasher.update(&h.to_le_bytes());
@@ -511,6 +551,7 @@ where
             cache: Cache::default(),
             observations: Vec::new(),
             pending_bitmaps: Vec::new(),
+            last_iced_ime: None,
             last_ime: None,
             last_cursor_kind: 0,
             pending_controls: Vec::new(),
@@ -862,13 +903,17 @@ where
                 })
             }
         };
-        if ime != self.last_ime {
-            self.last_ime = ime.clone();
+        self.last_iced_ime = ime.clone();
+        let effective_ime = ime.or_else(|| self.component.desktop_ime_request());
+        if effective_ime != self.last_ime {
+            self.last_ime = effective_ime.clone();
             // wid = 0 哨兵（连接级寻址——headless 装配期不知真实 wid，
             // rqhost 客户端单 wid 连接按 client 记录路由，壳投影族同型）。
             let wid = 0;
-            self.pending_controls
-                .push(ControlMsg::ImeRequest { wid, enabled: ime });
+            self.pending_controls.push(ControlMsg::ImeRequest {
+                wid,
+                enabled: effective_ime,
+            });
         }
         let kind = cursor_kind_u8(mouse_interaction);
         if kind != self.last_cursor_kind {
@@ -892,6 +937,17 @@ where
     /// PLAN-690：App 派生窗口控制下行批读走（ImeRequest/SetCursor/ClipboardWrite——
     /// 泵在产帧后消费并上行 `ProtocolMsg::Control`）。
     pub fn drain_window_controls(&mut self) -> Vec<ControlMsg> {
+        let effective_ime = self
+            .last_iced_ime
+            .clone()
+            .or_else(|| self.component.desktop_ime_request());
+        if effective_ime != self.last_ime {
+            self.last_ime = effective_ime.clone();
+            self.pending_controls.push(ControlMsg::ImeRequest {
+                wid: 0,
+                enabled: effective_ime,
+            });
+        }
         let mut out = std::mem::take(&mut self.pending_controls);
         for text in std::mem::take(&mut self.pending_clipboard_writes) {
             out.push(ControlMsg::ClipboardWrite { wid: 0, text });
@@ -1759,6 +1815,11 @@ where
             }
             _ => {}
         }
+        if self.surface.component.on_desktop_raw_input(input) {
+            self.rev += 1;
+            self.pump_desktop_surface();
+            return;
+        }
         let events = input_to_iced_events(input);
         if events.is_empty() {
             return;
@@ -1781,7 +1842,24 @@ where
 
     fn on_control(&mut self, control: &crate::ui::desktop_protocol::message::ControlMsg) {
         if let ControlMsg::Resize { width, height, .. } = control {
-            if self.surface.resize(*width, *height) {
+            let resized = self.surface.resize(*width, *height);
+            let notified = self
+                .surface
+                .component
+                .on_desktop_viewport_size(*width, *height);
+            if resized || notified {
+                self.rev += 1;
+            }
+        }
+        if let ControlMsg::Visibility { visible, .. } = control {
+            if self.surface.component.on_desktop_visibility(*visible) {
+                self.rev += 1;
+            }
+        }
+        if let ControlMsg::ScaleChanged { scale, .. } = control {
+            if scale.is_finite() && *scale > 0.0 {
+                self.surface.set_viewport_scale(*scale);
+                let _ = self.surface.component.on_desktop_scale(*scale);
                 self.rev += 1;
             }
         }
@@ -3259,6 +3337,117 @@ mod tests {
         assert!(source.render_frame().ops.iter().any(|op| matches!(
             op, DrawOp::Text { text, .. } | DrawOp::TextStyled { text, .. } if text == "after"
         )));
+    }
+
+    #[test]
+    fn p289_headless_desktop_hooks_and_live_surface_slot() {
+        use crate::ui::desktop_protocol::{endpoint::FrameSource, message::InputMsg};
+        use crate::ui::media_poster;
+        use crate::ui::view::View;
+
+        #[derive(Debug, Default)]
+        struct HookProbe {
+            visible: Option<bool>,
+            scale: Option<f32>,
+            viewport: Option<(f32, f32)>,
+            raw_inputs: usize,
+            ime: Option<ImeReq>,
+        }
+        impl Component for HookProbe {
+            type Msg = ();
+            fn on(&mut self, _: ()) {}
+            fn view(&self) -> View<()> {
+                View::text("probe")
+            }
+            fn on_desktop_visibility(&mut self, visible: bool) -> bool {
+                self.visible = Some(visible);
+                true
+            }
+            fn on_desktop_scale(&mut self, scale: f32) -> bool {
+                self.scale = Some(scale);
+                true
+            }
+            fn on_desktop_viewport_size(&mut self, width: f32, height: f32) -> bool {
+                self.viewport = Some((width, height));
+                true
+            }
+            fn on_desktop_raw_input(&mut self, _input: &InputMsg) -> bool {
+                self.raw_inputs += 1;
+                self.ime = Some(ImeReq {
+                    cursor: WRect::new(10.0, 20.0, 2.0, 18.0),
+                    purpose: 0,
+                });
+                true
+            }
+            fn desktop_ime_request(&self) -> Option<ImeReq> {
+                self.ime.clone()
+            }
+        }
+
+        let mut source = HeadlessFrameSource::new(HookProbe::default(), 320.0, 200.0);
+        let r0 = source.revision();
+        source.on_control(&ControlMsg::Visibility {
+            wid: 1,
+            visible: false,
+        });
+        assert_eq!(source.surface.component.visible, Some(false));
+        assert!(source.revision() > r0);
+
+        let r1 = source.revision();
+        source.on_control(&ControlMsg::ScaleChanged {
+            wid: 1,
+            scale: 2.0,
+        });
+        assert_eq!(source.surface.component.scale, Some(2.0));
+        assert_eq!(source.surface.viewport_scale, 2.0);
+        assert!(source.revision() > r1);
+
+        let r2 = source.revision();
+        source.on_control(&ControlMsg::Resize {
+            wid: 1,
+            width: 640.0,
+            height: 480.0,
+        });
+        assert_eq!(source.surface.component.viewport, Some((640.0, 480.0)));
+        assert!(source.revision() > r2);
+
+        source.on_input(&InputMsg::PointerPressed {
+            wid: 1,
+            x: 15.0,
+            y: 25.0,
+            button: crate::ui::desktop_protocol::message::MouseButton::Left,
+            modifiers: 0,
+        });
+        assert_eq!(source.surface.component.raw_inputs, 1);
+        let controls = source.drain_window_controls();
+        assert!(controls.iter().any(|c| matches!(
+            c,
+            ControlMsg::ImeRequest {
+                enabled: Some(req), ..
+            } if (req.cursor.x - 10.0).abs() < 0.01 && (req.cursor.y - 20.0).abs() < 0.01
+        )));
+
+        // Stable in-place bitmap slot for `live:` keys.
+        let key = "live:tab-99";
+        media_poster::clear(key);
+        let frame1 = vec![1u8; 2 * 2 * 4];
+        assert!(media_poster::publish(key, 2, 2, frame1.clone()));
+        let mut cache = ResourceCache::default();
+        let mut uploads = Vec::new();
+        let src1 = cache.intern(2, 2, &frame1, &mut uploads).unwrap();
+        let src1_dup = cache.intern(2, 2, &frame1, &mut uploads).unwrap();
+        assert_eq!(src1, src1_dup);
+        assert_eq!(uploads.len(), 1);
+        assert!(src1.contains("live-live_tab-99"), "src={src1}");
+        assert_eq!(cache.hits, 1);
+
+        let frame2 = vec![2u8; 2 * 2 * 4];
+        assert!(media_poster::publish(key, 2, 2, frame2.clone()));
+        let src2 = cache.intern(2, 2, &frame2, &mut uploads).unwrap();
+        assert_eq!(src2, src1, "live surface must overwrite same bitmap slot");
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(cache.resident_bytes(), 0, "live surface bypasses static LRU");
+        media_poster::clear(key);
     }
 
 }

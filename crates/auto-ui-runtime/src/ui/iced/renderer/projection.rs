@@ -3466,6 +3466,34 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
             }),
 
             AbstractView::Image { src, style } => project_widget(|| {
+                // PLAN-289: `live-surface://<key>` renders streaming RGBA frames
+                // published via `media_poster::publish` / `publish_encoded`.
+                if let Some(surface_key) = src.strip_prefix("live-surface://") {
+                    let is = style.as_ref().map(IcedStyle::from_style);
+                    let w = is
+                        .as_ref()
+                        .and_then(|s| s.width.as_ref().map(iced_length))
+                        .unwrap_or(iced::Length::Fill);
+                    let h = is
+                        .as_ref()
+                        .and_then(|s| s.height.as_ref().map(iced_length))
+                        .unwrap_or(iced::Length::Fill);
+                    if let Some(frame) = crate::ui::media_poster::frame(surface_key) {
+                        return iced::widget::image(iced::widget::image::Handle::from_rgba(
+                            frame.w,
+                            frame.h,
+                            frame.rgba,
+                        ))
+                        .width(w)
+                        .height(h)
+                        .content_fit(iced::ContentFit::Fill)
+                        .into();
+                    }
+                    return iced::widget::container(iced::widget::Space::new().width(w).height(h))
+                        .width(w)
+                        .height(h)
+                        .into();
+                }
                 // PLAN-018：iconfile:<stem> = 双主题位图（回退链首位）。
                 // Plan 515 D1：hicon:<slot> = native 真图标 raster
                 //（window_thumbnail 的 fallback_icon / image 直挂两消费面）。

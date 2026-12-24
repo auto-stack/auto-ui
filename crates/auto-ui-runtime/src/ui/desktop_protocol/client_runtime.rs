@@ -812,22 +812,24 @@ impl<S: FrameSource> ClientPump<S> {
                 None
             }
             ProtocolMsg::Frame(FrameMsg::BufferAlloc {
-                shm: Some(ref name),
+                shm: ref shm_opt,
                 bm: ref bm_decl,
                 ..
             }) => {
-                let shm_name = name.clone();
+                let shm_name = shm_opt.clone();
                 let bm_decl = bm_decl.clone();
                 let app = self.endpoint.as_mut()?;
                 if app.on_message(msg).is_err() {
                     return self.on_disconnect();
                 }
-                match SharedFrameBuffer::open(&shm_name, 2, 16384) {
-                    Ok(segment) => self.shm = Some(segment),
-                    Err(_) => return self.on_disconnect(),
+                if let Some(name) = shm_name {
+                    match SharedFrameBuffer::open(&name, 2, 16384) {
+                        Ok(segment) => self.shm = Some(segment),
+                        Err(_) => return self.on_disconnect(),
+                    }
                 }
-                // PLAN-034（D3）：位图段开段——wire 三元组定档（缺省/
-                // 失败 = 通道缺席降级，非致命——帧照常）。
+                // PLAN-034（D3）+ PLAN-289：位图段开段/动态扩容重开——
+                // shm=None 且 bm=Some(_) 表示仅重分配位图段，不触主帧段。
                 if let Some(bm) = bm_decl {
                     match SharedFrameBuffer::open(&bm.shm, bm.slots, bm.slot_size) {
                         Ok(segment) => self.bm_shm = Some(segment),
@@ -837,6 +839,17 @@ impl<S: FrameSource> ClientPump<S> {
                 // Active 首帧：让宿主握手后立刻有内容可合成。
                 if app.state == AppState::Active {
                     app.clear_v2_dedup();
+                    self.push_frame();
+                }
+                None
+            }
+            ProtocolMsg::Control(ControlMsg::Visibility { .. } | ControlMsg::ScaleChanged { .. }) => {
+                let app = self.endpoint.as_mut()?;
+                let prev_rev = app.session.revision();
+                if app.on_message(msg).is_err() {
+                    return self.on_disconnect();
+                }
+                if app.state == AppState::Active && app.session.revision() != prev_rev {
                     self.push_frame();
                 }
                 None

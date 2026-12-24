@@ -417,6 +417,11 @@ impl<S: FrameSource> AppEndpoint<S> {
                 caps.push(format!("optional:{}", super::message::CAP_GLYPH_RUN));
                 // 声明“我会读宿主的能力声明”，宿主才会在 Welcome 之后补发。
                 caps.push(format!("optional:{}", super::message::CAP_WELCOME_CAPS));
+                caps.push(format!(
+                    "optional:{}",
+                    super::message::CAP_WINDOW_VISIBILITY
+                ));
+                caps.push(format!("optional:{}", super::message::CAP_WINDOW_SCALE));
                 caps.extend(self.session.required_capabilities().iter().map(|cap| format!("required:{cap}")));
                 caps
             },
@@ -807,8 +812,14 @@ impl<S: FrameSource> AppEndpoint<S> {
                 Ok(vec![])
             }
             // 握手尾随的缓冲分配 / 宿主侧 resize 重协商：登记即接受。
-            (Active, ProtocolMsg::Frame(super::message::FrameMsg::BufferAlloc { slots, .. })) => {
+            (Active, ProtocolMsg::Frame(super::message::FrameMsg::BufferAlloc { slots, bm, .. })) => {
                 self.slot_count = slots;
+                if let Some(bm_decl) = bm {
+                    self.bm_last_slot = 0;
+                    self.bm_in_flight.clear();
+                    self.bm_used_slots.clear();
+                    self.bm_free_slots = (0..bm_decl.slots).rev().collect();
+                }
                 Ok(vec![])
             }
             (
@@ -1502,6 +1513,8 @@ fn msg_name(msg: &ProtocolMsg) -> &'static str {
             ControlMsg::ThemePolicyResult { .. } => "Control::ThemePolicyResult",
             ControlMsg::ClipboardWrite { .. } => "Control::ClipboardWrite",
             ControlMsg::ClipboardSync { .. } => "Control::ClipboardSync",
+            ControlMsg::Visibility { .. } => "Control::Visibility",
+            ControlMsg::ScaleChanged { .. } => "Control::ScaleChanged",
         },
         ProtocolMsg::Observe(m) => match m {
             ObserveMsg::Attach { .. } => "Observe::Attach",

@@ -358,6 +358,7 @@ pub(crate) struct DesktopHostState {
     capture: Option<Capture>,
     scale: f32,
     modifiers: u8,
+    last_ime_applied: Option<crate::ui::desktop_protocol::message::ImeReq>,
     config: DesktopConfig,
     apps_dir: PathBuf,
     manifest_root: PathBuf,
@@ -479,6 +480,7 @@ impl DesktopHostState {
             capture: None,
             scale: 1.,
             modifiers: 0,
+            last_ime_applied: None,
             config,
             apps_dir,
             manifest_root,
@@ -558,7 +560,7 @@ impl DesktopHostState {
                         || (self.viewport.height - h).abs() > 0.5;
                     self.viewport = Size::new(w, h);
                     for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
-                        window.fit(self.viewport);
+                        window.fit_with_scale(self.viewport, self.scale);
                     }
                     if changed {
                         self.resize_shell();
@@ -574,6 +576,9 @@ impl DesktopHostState {
             DesktopHostMsg::Scale(scale) => {
                 eprintln!("[session] window scale factor {scale}");
                 self.scale = scale;
+                for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
+                    window.send_scale(scale);
+                }
             }
             DesktopHostMsg::Modifiers(modifiers) => self.modifiers = modifiers,
             DesktopHostMsg::Focus(active) => {
@@ -582,6 +587,7 @@ impl DesktopHostState {
                     self.modifiers = 0;
                 }
                 self.notify_focus(active);
+                return self.sync_focused_ime();
             }
             DesktopHostMsg::Live(input) => self.live(&input),
             DesktopHostMsg::PointerMoved(x, y) => {
@@ -597,7 +603,7 @@ impl DesktopHostState {
             }
             DesktopHostMsg::PointerPressed(button) => {
                 if self.pointer(Some((button, true))) {
-                    return Task::none();
+                    return self.sync_focused_ime();
                 }
                 if matches!(button, MouseButton::Left) {
                     if let Some(id) = self.dashboard_card_at(self.cursor.0, self.cursor.1) {
@@ -686,6 +692,7 @@ impl DesktopHostState {
                 }
                 // Advance application surfaces even while hidden to return frame credits.
                 let changed = self.poll_ace_children();
+                self.drain_ime_uplinks();
 
                 // 5. Pump attached outproc shell frames + DesktopBus commands.
                 let (should_shutdown, shell_changed) = self.pump_shell();
@@ -700,9 +707,69 @@ impl DesktopHostState {
                 let _redraw = self.visible_changes() || shell_changed || changed;
                 #[cfg(feature = "desktop-rq-present")]
                 iced_wgpu::window::compositor::desktop_redraw(_redraw);
+                return self.sync_focused_ime();
             }
         }
         Task::none()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sync_focused_ime(&mut self) -> Task<DesktopHostMsg> {
+        use crate::ui::desktop_protocol::win_ime;
+        let desired = self.focus_slot().and_then(|slot| {
+            let app = self.spawned.iter().find(|s| s.record.slot == Some(slot))?;
+            let win = app.window.as_ref()?;
+            let mut req = win.client.as_ref()?.ime_applied.clone()?;
+            let (ox, oy) = win.content_origin();
+            req.cursor.x += ox;
+            req.cursor.y += oy;
+            Some(req)
+        });
+        if desired == self.last_ime_applied {
+            return Task::none();
+        }
+        self.last_ime_applied = desired.clone();
+        let Some(win_id) = self.window_id else {
+            return Task::none();
+        };
+        let scale = self.scale as f64;
+        match desired {
+            Some(req) => iced::window::run(win_id, move |w| {
+                win_ime::enable(w, &req, scale, " desktop", win_id);
+            })
+            .map(|_| DesktopHostMsg::Tick),
+            None => iced::window::run(win_id, move |w| {
+                win_ime::disable(w, " desktop");
+            })
+            .map(|_| DesktopHostMsg::Tick),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_focused_ime(&mut self) -> Task<DesktopHostMsg> {
+        Task::none()
+    }
+
+    fn drain_ime_uplinks(&mut self) {
+        #[cfg(not(target_os = "linux"))]
+        {
+            for ev in crate::ui::desktop_protocol::win_ime::drain_uplinks() {
+                if Some(ev.window) != self.window_id {
+                    continue;
+                }
+                let input = match (ev.commit, ev.preedit) {
+                    (Some(text), _) => Some(rqhost::LiveInput::ImeCommit { text }),
+                    (None, Some((text, pos))) => {
+                        let selection = (pos >= 0).then(|| (pos as usize, pos as usize));
+                        Some(rqhost::LiveInput::ImePreedit { text, selection })
+                    }
+                    (None, None) => None,
+                };
+                if let Some(input) = input {
+                    self.live(&input);
+                }
+            }
+        }
     }
 
     /// Where a pointer event goes, front face first. The bar face covers the
@@ -1485,7 +1552,8 @@ impl DesktopHostState {
             if !proc_exited {
                 if let Some(window) = item.window.as_mut() {
                     if window.poll(&mut item.record, &mut item.child) {
-                        window.fit(self.viewport);
+                        window.fit_with_scale(self.viewport, self.scale);
+                        window.send_scale(self.scale);
                         if let Some(c) = &mut window.client {
                             c.forward_focus(item.record.slot == old_focus);
                         }

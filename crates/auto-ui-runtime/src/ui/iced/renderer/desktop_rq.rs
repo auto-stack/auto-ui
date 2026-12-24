@@ -19,6 +19,9 @@ pub(super) struct VirtualWindow {
     ids: RqIds,
     replay: std::cell::RefCell<Option<Replay>>,
     group: cache::Group,
+    last_visible_sent: Option<bool>,
+    last_scale_sent: Option<f32>,
+    bm_realloc_gen: u32,
 }
 
 fn workspace(view: Size) -> Rectangle {
@@ -75,6 +78,9 @@ impl VirtualWindow {
             ids: RqIds::for_slot(slot),
             replay: Default::default(),
             group: cache::Group::unique(),
+            last_visible_sent: None,
+            last_scale_sent: None,
+            bm_realloc_gen: 0,
         };
         win.fit(view);
         win
@@ -110,6 +116,14 @@ impl VirtualWindow {
     }
 
     pub(super) fn fit(&mut self, view: Size) {
+        self.fit_with_scale(view, self.last_scale_sent.unwrap_or(1.0));
+    }
+
+    pub(super) fn content_origin(&self) -> (f32, f32) {
+        (self.rect.x, self.rect.y + BAR)
+    }
+
+    pub(super) fn fit_with_scale(&mut self, view: Size, scale: f32) {
         let area = workspace(view);
         let r = &mut self.rect;
         if self.restore.is_some() {
@@ -119,8 +133,11 @@ impl VirtualWindow {
         r.height = r.height.round().max(BAR + 200.).min(area.height);
         r.x = r.x.round().clamp(0., area.width - r.width);
         r.y = r.y.round().clamp(0., area.height - r.height);
+        let (width, height) = (r.width, r.height - BAR);
+        if self.client.is_some() {
+            self.sync_bm_shm_for_size(width, height, scale);
+        }
         if let Some(c) = &mut self.client {
-            let (width, height) = (r.width, r.height - BAR);
             if (width, height) != (c.width, c.height) {
                 if let Some(surface) = c.inner.endpoint.surface {
                     let _ = c.inner.end.send(&ProtocolMsg::Frame(FrameMsg::Resize {
@@ -132,6 +149,123 @@ impl VirtualWindow {
                     c.height = height;
                 }
             }
+        }
+    }
+
+    /// PLAN-289: compute required bitmap shm slot bytes for a physical surface.
+    /// Capped at 64 MiB per slot to avoid unbounded allocations.
+    pub(super) fn required_bm_slot_size(width: f32, height: f32, scale: f32) -> u32 {
+        const MAX_SLOT_BYTES: u32 = 64 * 1024 * 1024;
+        let s = if scale.is_finite() && scale > 1.0 {
+            scale
+        } else {
+            1.0
+        };
+        let pw = (width * s).ceil().max(1.0) as u32;
+        let ph = (height * s).ceil().max(1.0) as u32;
+        pw.saturating_mul(ph)
+            .saturating_mul(4)
+            .saturating_add(4)
+            .min(MAX_SLOT_BYTES)
+    }
+
+    pub(super) fn sync_bm_shm_for_size(&mut self, width: f32, height: f32, scale: f32) {
+        let required = Self::required_bm_slot_size(width, height, scale);
+        let Some(c) = &mut self.client else {
+            return;
+        };
+        let Some(surface) = c.inner.endpoint.surface else {
+            return;
+        };
+        let current = c
+            .inner
+            .bm_shm
+            .get(&surface)
+            .map(crate::ui::desktop_protocol::shm::SharedFrameBuffer::slot_size)
+            .unwrap_or(0);
+        if current >= required {
+            return;
+        }
+        self.bm_realloc_gen = self.bm_realloc_gen.wrapping_add(1);
+        let alloc_size = required
+            .saturating_mul(2)
+            .min(64 * 1024 * 1024)
+            .max(required);
+        let bm_name = format!(
+            "autodesk-shm-{}-{surface}-bm-r{}",
+            std::process::id(),
+            self.bm_realloc_gen
+        );
+        let Ok(seg) =
+            crate::ui::desktop_protocol::shm::SharedFrameBuffer::create(&bm_name, 2, alloc_size)
+        else {
+            return;
+        };
+        c.inner.bm_shm.insert(surface, seg);
+        let _ = c.inner.end.send(&ProtocolMsg::Frame(FrameMsg::BufferAlloc {
+            surface,
+            slots: 2,
+            width,
+            height,
+            shm: None,
+            bm: Some(crate::ui::desktop_protocol::message::BitmapBuffer {
+                shm: bm_name,
+                slots: 2,
+                slot_size: alloc_size,
+            }),
+        }));
+    }
+
+    pub(super) fn send_visibility(&mut self, visible: bool) {
+        if self.last_visible_sent == Some(visible) {
+            return;
+        }
+        let Some(c) = &mut self.client else {
+            return;
+        };
+        if !c
+            .inner
+            .endpoint
+            .app_caps
+            .supports(crate::ui::desktop_protocol::message::CAP_WINDOW_VISIBILITY)
+        {
+            return;
+        }
+        if let Some(wid) = c.inner.wid {
+            let _ = c.inner.end.send(&ProtocolMsg::Control(
+                ControlMsg::Visibility {
+                    wid: wid.0,
+                    visible,
+                },
+            ));
+            self.last_visible_sent = Some(visible);
+        }
+    }
+
+    pub(super) fn send_scale(&mut self, scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 || self.last_scale_sent == Some(scale) {
+            return;
+        }
+        let (width, height) = (self.rect.width, self.rect.height - BAR);
+        if self.client.is_some() {
+            self.sync_bm_shm_for_size(width, height, scale);
+        }
+        let Some(c) = &mut self.client else {
+            return;
+        };
+        if !c
+            .inner
+            .endpoint
+            .app_caps
+            .supports(crate::ui::desktop_protocol::message::CAP_WINDOW_SCALE)
+        {
+            return;
+        }
+        if let Some(wid) = c.inner.wid {
+            let _ = c.inner.end.send(&ProtocolMsg::Control(
+                ControlMsg::ScaleChanged { wid: wid.0, scale },
+            ));
+            self.last_scale_sent = Some(scale);
         }
     }
 
@@ -319,6 +453,9 @@ impl DesktopHostState {
             w.minimized = false;
         }
         self.spawned.push(app);
+        if let Some(w) = self.win(slot) {
+            w.send_visibility(true);
+        }
         self.notify_focus(true);
         self.sync_shell_projection(true);
     }
@@ -327,6 +464,7 @@ impl DesktopHostState {
         if let Some(c) = &mut w.client {
             c.forward_focus(false);
         }
+        w.send_visibility(false);
         w.minimized = true;
         self.notify_focus(true);
         self.sync_shell_projection(true);
@@ -665,10 +803,12 @@ impl DesktopHostState {
         let mut covers = Vec::new();
         let mut revisions = Vec::new();
         let mut dynamic = false;
+        let mut vis_updates = Vec::new();
         for item in self.spawned.iter().rev() {
             let Some(w) = &item.window else { continue };
             if !item.visible() {
                 w.replay.borrow_mut().take();
+                vis_updates.push((w.slot, false));
                 continue;
             }
             let body = Rectangle {
@@ -678,6 +818,7 @@ impl DesktopHostState {
             };
             let exposed = !visible_parts(body, covers.iter().copied()).is_empty();
             covers.push(opaque_panel(w.rect));
+            vis_updates.push((w.slot, exposed));
             if !exposed {
                 w.replay.borrow_mut().take();
                 continue;
@@ -685,6 +826,11 @@ impl DesktopHostState {
             let client = w.client.as_ref();
             revisions.push((w.slot, client.map_or(0, |c| c.visual_revision)));
             dynamic |= client.and_then(rqhost::composed_v2).is_some_and(continuous);
+        }
+        for (slot, exposed) in vis_updates {
+            if let Some(w) = self.win(slot) {
+                w.send_visibility(exposed);
+            }
         }
         let dirty = revisions != self.visible_revisions;
         self.visible_revisions = revisions;
@@ -876,5 +1022,15 @@ mod tests {
         assert_eq!(win.rect.x + win.rect.width, view.width);
         assert_eq!(win.rect.y, 0.);
         assert!(win.rect.height <= view.height - SHELL_BAND_H);
+    }
+
+    #[test]
+    fn required_bm_slot_size_scales_and_caps() {
+        let s1 = VirtualWindow::required_bm_slot_size(100., 50., 1.0);
+        assert_eq!(s1, 100 * 50 * 4 + 4);
+        let s2 = VirtualWindow::required_bm_slot_size(100., 50., 2.0);
+        assert_eq!(s2, 200 * 100 * 4 + 4);
+        let capped = VirtualWindow::required_bm_slot_size(10000., 10000., 2.0);
+        assert_eq!(capped, 64 * 1024 * 1024);
     }
 }

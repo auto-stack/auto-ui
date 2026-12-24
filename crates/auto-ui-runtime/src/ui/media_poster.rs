@@ -72,6 +72,25 @@ pub fn publish(key: &str, w: u32, h: u32, rgba: Vec<u8>) -> bool {
     true
 }
 
+/// 解码 PNG/JPEG/WEBP 等编码图像字节并发布到进程级静态/流式帧注册表（PLAN-289）。
+/// 返回解码后的 `(width, height)`；空键或解码失败返回 `None`。
+pub fn publish_encoded(key: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    if key.is_empty() || bytes.is_empty() {
+        return None;
+    }
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    publish(key, w, h, rgba.into_raw()).then_some((w, h))
+}
+
+/// 若 `(w, h, rgba)` 匹配在册帧，返回 `(key, generation)`（PLAN-289）。
+pub fn live_key_for_frame(w: u32, h: u32, rgba: &[u8]) -> Option<(String, u64)> {
+    let reg = registry().lock().unwrap();
+    reg.iter()
+        .find(|(_, f)| f.w == w && f.h == h && f.rgba.as_slice() == rgba)
+        .map(|(key, f)| (key.clone(), f.generation))
+}
+
 /// 读当前帧（拷贝）。未发布 = None。
 pub fn frame(key: &str) -> Option<PosterFrame> {
     registry().lock().unwrap().get(key).cloned()
@@ -133,5 +152,28 @@ mod tests {
         clear("probe://poster");
         assert!(frame("probe://poster").is_none());
         assert_eq!(generation("probe://poster"), 0);
+    }
+
+    #[test]
+    fn publish_encoded_and_live_key_lookup() {
+        let key = "live:test-surface";
+        clear(key);
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([12, 34, 56, 255]));
+        let mut encoded = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        assert_eq!(publish_encoded(key, &encoded), Some((2, 2)));
+        let f = frame(key).expect("decoded frame stored");
+        assert_eq!((f.w, f.h, f.generation), (2, 2, 1));
+        assert_eq!(
+            live_key_for_frame(f.w, f.h, &f.rgba),
+            Some((key.to_string(), 1))
+        );
+        assert!(live_key_for_frame(2, 2, &[0u8; 16]).is_none());
+        assert!(publish_encoded(key, b"not-an-image").is_none());
+        clear(key);
     }
 }
