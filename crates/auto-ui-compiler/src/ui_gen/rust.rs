@@ -17562,6 +17562,7 @@ fn collect_local_elems(
                         let is_vec_value = self.state_types.get(resolved_coll)
                             .map(|ty| ty == "Vec<serde_json::Value>")
                             .unwrap_or(false)
+                            || self.computed_value_rets.contains(resolved_coll)
                             // Also check store fields and compound paths
                             || resolved_coll.contains("notes")
                             // PLAN-039 T-12（批次 E）：无类型集合局部
@@ -26144,5 +26145,4 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
 
