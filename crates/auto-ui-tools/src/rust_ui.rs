@@ -835,6 +835,7 @@ pub(crate) fn compile_rust_ui_app(
     };
     let mut at_files = collect_front_entry_files(&front_dir)?;
     at_files.extend(bps_widget_files);
+    add_package_import_at_files(&mut at_files);
     crate::util::validate_ui_files(&at_files)?;
     if at_files.is_empty() {
         println!(
