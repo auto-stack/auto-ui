@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-290
-status: executing
+status: reviewed
 feature_name: "M4 · AGE 会话接入 AACE 受检事件"
 author: [Codex]
 created_at: 2026-12-24
@@ -101,6 +101,8 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p age-ace-session
 2026-12-24 · stage: new · PLAN-290 r1 · outcome: blocked · next: 核齐 §2 后进入 work / T-01。以 `auto-ui/master@25742e0e`、§4 所引路线及 1430、1432 的交付边界为立案依据。仅核文档、入口和依赖，未实施，未运行 §6。
 
 2026-12-24 · 开工复核。`plan-290-dev` 从 `auto-ui/master@808a8d9b` 建树，配对 `auto-lang@80670887db`、`auto-parser@c72274ca`。按 [1449](../../../auto-lang/docs/reports/plan-1449.md) 和 [1450](../../../auto-lang/docs/reports/plan-1450.md) 的交付入口，以 Spark Gen1 `debug` 独立重放工程外样本。首次制备缺少 `ace-aac-bridge` 产物，单独构建后重试通过。`age-290-g1` 的检查与发布均为 `ok`，`Add(7)` 和 `Add(5)` 得 `(7,7) → (12,5)`。接下来核 1297 基准、反例与真实 `AgeSession`。当前 `executing` 0/6，尚无真实采用提交。保留原测试与复审要求，交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 联合复验。
+
+2026-12-24 · stage: review · PLAN-290 r1 · review_scope: final · outcome: pass · reviewed_commit 921c38cc · worktree `/home/zpm/.codex/worktrees/ui-290/auto-ui` (`plan-290-dev`, base `808a8d9b`) · Review: docs/reviews/plan-290.md · 独立复核 AC-01～04 全过（10 新用例实测 ≤6.318s、回归 15+3+14、整包 71、默认路径与失败即报探针、3 个复审反例探针全过），无阻塞发现，R-01～R-05 为非阻塞记录，AC-05 待 merge。
 
 ## 10. 待澄清事项
 
