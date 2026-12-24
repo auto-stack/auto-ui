@@ -75,7 +75,7 @@ widget FileDialog (open: bool = false, title: str = "选择文件", initialDirec
                         text "本地磁盘" { style: "text-xs text-muted-foreground px-2 mt-2" }
                         col (style: "gap-1 max-h-64 overflow-y-auto w-full") {
                             for root in .roots {
-                                if root != .homePath {
+                                if root != json.to_value(json.stringify(.homePath)) {
                                     button (onclick: .Root(root), style: "w-full h-8 px-2 text-xs rounded-md text-foreground hover:bg-muted") {
                                         row (style: "w-full gap-2 items-center justify-start") {
                                             icon (name: "hard-drive", size: 14) {}

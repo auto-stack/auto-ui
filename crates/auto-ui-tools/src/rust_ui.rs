@@ -10396,12 +10396,30 @@ fn __at_slice_v(v: &serde_json::Value, a: i32, b: i32) -> String {
 fn __at_slice(s: &str, a: i32, b: i32) -> String {
     s.chars().skip(a.max(0) as usize).take((b - a).max(0) as usize).collect()
 }
-#[allow(dead_code)]
-fn __at_str(v: &serde_json::Value) -> String {
-    match v.as_str() {
-        Some(s) => s.to_string(),
-        None => v.to_string(),
+trait __AtStrValue {
+    fn __at_str_value(&self) -> String;
+}
+impl __AtStrValue for serde_json::Value {
+    fn __at_str_value(&self) -> String {
+        match self.as_str() {
+            Some(s) => s.to_string(),
+            None => self.to_string(),
+        }
     }
+}
+impl __AtStrValue for String {
+    fn __at_str_value(&self) -> String {
+        self.clone()
+    }
+}
+impl __AtStrValue for str {
+    fn __at_str_value(&self) -> String {
+        self.to_string()
+    }
+}
+#[allow(dead_code)]
+fn __at_str<T: __AtStrValue + ?Sized>(v: &T) -> String {
+    v.__at_str_value()
 }
 #[allow(dead_code)]
 fn __at_lower(v: &serde_json::Value) -> String {
