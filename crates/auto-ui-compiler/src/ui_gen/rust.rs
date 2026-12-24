@@ -17575,7 +17575,11 @@ fn collect_local_elems(
                             // Indexing into Vec<Value> produces Value — use bracket access
                             let idx_str = self.ast_expr_to_rust(_idx);
                             let target_str = if is_self_prefixed {
-                                format!("self.{}", coll_name)
+                                if self.computed_names.contains(coll_name.as_str()) {
+                                    format!("self.{}()", coll_name)
+                                } else {
+                                    format!("self.{}", coll_name)
+                                }
                             } else {
                                 coll_name.clone()
                             };
@@ -26145,4 +26149,3 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
