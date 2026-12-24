@@ -1422,17 +1422,18 @@ async fn m4_lsp_timeout_reports_and_never_publishes() {
         pid_file.display()
     );
     let (tool, frontend, identity) = write_fake_environment(&workspace, &script);
-    let mut cli = LspCli::spawn(fake_command(&tool, &frontend, &identity, &snap_base))
-        .expect("spawn auto-lsp");
+    let mut command = fake_command(&tool, &frontend, &identity, &snap_base);
+    // Negative test uses an explicit short deadline; production defaults to
+    // 15 s for the real ~4.1 s check.
+    command.env("AUTO_LSP_M4_PROJECT_CHECK_TIMEOUT_MS", "500");
+    let mut cli = LspCli::spawn(command).expect("spawn auto-lsp");
     cli.initialize(Some(root_uri)).await.expect("initialize");
     let mark = cli.seen.len();
     cli.notify("textDocument/didOpen", open_params(&main_uri, 1, MAIN_GOOD))
         .await
         .expect("open before timeout");
     let pid = wait_for_pid(&pid_file, None, Duration::from_secs(2)).await;
-    // The host keeps the existing 5s diagnostics budget; allow extra client
-    // read time for the kill/reap/cleanup and error report.
-    cli.wait_for_show_message(mark, "m4.tool/timeout", Duration::from_secs(7))
+    cli.wait_for_show_message(mark, "m4.tool/timeout", Duration::from_secs(3))
         .await
         .expect("timeout must be reported by name");
     assert!(

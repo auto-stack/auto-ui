@@ -19,7 +19,9 @@
 //! - `AUTO_LSP_M4_PROJECT_CHECK_CONFIG`: config key echoed into the request
 //! - optional `AUTO_LSP_M4_PROJECT_CHECK_SNAP_ROOT`: base directory under
 //!   which the adapter creates (and always removes) a private per-request
-//!   snapshot root passed to the tool via `--snap-root`.
+//!   snapshot root passed to the tool via `--snap-root`
+//! - optional `AUTO_LSP_M4_PROJECT_CHECK_TIMEOUT_MS`: check deadline in
+//!   1..=30000 ms (default 15000 ms).
 //!
 //! Giving none of the four leaves the server on the existing diagnostics path.
 //! Giving only some, or invalid values, selects the M4 backend in an invalid
@@ -44,6 +46,7 @@ pub const ENV_FRONTEND: &str = "AUTO_LSP_M4_PROJECT_CHECK_FRONTEND";
 pub const ENV_IDENTITY: &str = "AUTO_LSP_M4_PROJECT_CHECK_IDENTITY";
 pub const ENV_CONFIG: &str = "AUTO_LSP_M4_PROJECT_CHECK_CONFIG";
 pub const ENV_SNAP_ROOT: &str = "AUTO_LSP_M4_PROJECT_CHECK_SNAP_ROOT";
+pub const ENV_TIMEOUT_MS: &str = "AUTO_LSP_M4_PROJECT_CHECK_TIMEOUT_MS";
 
 pub const ENV_NAMES: [&str; 4] = [ENV_TOOL, ENV_FRONTEND, ENV_IDENTITY, ENV_CONFIG];
 
@@ -55,7 +58,11 @@ pub const MAX_FILE_BYTES: usize = 524_288;
 pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_NAME_BYTES: usize = 128;
 pub const MAX_TOKEN_BYTES: usize = 64;
-pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default check budget: the real generated check measures ~4.1 s on Spark,
+/// so 15 s leaves headroom under shared-host load while staying below the
+/// tool's own 30 s wall limit. Override with `ENV_TIMEOUT_MS` (1..=30000 ms).
+pub const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+pub const MAX_CHECK_TIMEOUT_MS: u64 = 30_000;
 
 const DIAGNOSTIC_SOURCE: &str = "aace";
 
@@ -120,6 +127,7 @@ pub struct M4Config {
     pub expected_identity: String,
     pub config: String,
     pub snap_root: Option<PathBuf>,
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +211,37 @@ fn parse_env_selection() -> Result<Option<M4Config>, M4Error> {
         None => None,
     };
 
+    let timeout = match read_env(ENV_TIMEOUT_MS)? {
+        Some(value) if value.is_empty() => {
+            return Err(M4Error::new(
+                "m4.config/invalid-timeout",
+                format!("{ENV_TIMEOUT_MS} is set but empty"),
+            ))
+        }
+        Some(value) => {
+            if value.len() > 6 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(M4Error::new(
+                    "m4.config/invalid-timeout",
+                    format!("{ENV_TIMEOUT_MS} must be an integer number of milliseconds"),
+                ));
+            }
+            let ms = value.parse::<u64>().map_err(|_| {
+                M4Error::new(
+                    "m4.config/invalid-timeout",
+                    format!("{ENV_TIMEOUT_MS} must be an integer number of milliseconds"),
+                )
+            })?;
+            if ms == 0 || ms > MAX_CHECK_TIMEOUT_MS {
+                return Err(M4Error::new(
+                    "m4.config/invalid-timeout",
+                    format!("{ENV_TIMEOUT_MS} must be in 1..={MAX_CHECK_TIMEOUT_MS} ms"),
+                ));
+            }
+            Duration::from_millis(ms)
+        }
+        None => DEFAULT_CHECK_TIMEOUT,
+    };
+
     let tool = PathBuf::from(tool.unwrap_or_default());
     if !tool.is_absolute() {
         return Err(M4Error::new(
@@ -246,6 +285,7 @@ fn parse_env_selection() -> Result<Option<M4Config>, M4Error> {
         expected_identity,
         config,
         snap_root,
+        timeout,
     }))
 }
 
@@ -829,11 +869,11 @@ pub async fn execute_tool(
     request: &M4Request,
     cancel: Arc<CancelFlag>,
 ) -> M4Run {
-    execute_tool_with_timeout(config, request, cancel, CHECK_TIMEOUT).await
+    execute_tool_with_timeout(config, request, cancel, config.timeout).await
 }
 
 /// Same as [`execute_tool`] with an explicit deadline (production uses
-/// [`CHECK_TIMEOUT`]; negative tests inject a short deadline).
+/// `config.timeout`; negative tests inject a short deadline).
 pub async fn execute_tool_with_timeout(
     config: &M4Config,
     request: &M4Request,
@@ -2193,6 +2233,7 @@ mod tests {
             expected_identity: identity_a.clone(),
             config: "rules-v1".to_string(),
             snap_root: Some(base.clone()),
+            timeout: DEFAULT_CHECK_TIMEOUT,
         };
         assert_eq!(
             config.validate_runtime().unwrap_err().code,
@@ -2917,6 +2958,7 @@ mod tests {
             expected_identity: identity_a.clone(),
             config: "rules-v1".to_string(),
             snap_root: Some(base.clone()),
+            timeout: DEFAULT_CHECK_TIMEOUT,
         };
         let root = temp.path().join("ws");
         fs::create_dir_all(&root).unwrap();

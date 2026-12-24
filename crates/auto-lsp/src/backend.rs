@@ -1062,6 +1062,10 @@ impl Backend {
             self.report_m4_error(&err).await;
             return;
         }
+        // Reserve the sequence before taking the snapshot: concurrent handlers
+        // cannot let an older snapshot acquire a newer sequence and overwrite
+        // a pending newer job.
+        let seq = self.m4_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let docs = self.snapshot_documents().await;
         let root = self.workspace_root.read().await.clone();
         let snapshot = match ProjectSnapshot::from_documents(
@@ -1078,7 +1082,6 @@ impl Backend {
                 return;
             }
         };
-        let seq = self.m4_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let job = M4Job {
             seq,
             entry_uri,
@@ -1203,7 +1206,7 @@ impl Backend {
                         "m4.tool/timeout",
                         format!(
                             "the project check exceeded {:.0}s",
-                            m4_project::CHECK_TIMEOUT.as_secs_f64()
+                            config.timeout.as_secs_f64()
                         ),
                     ))
                     .await;
