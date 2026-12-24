@@ -522,6 +522,39 @@ impl PackageFrame {
             .then_some(target)
     }
 
+    /// The authored identity of a checked event that has no queued control
+    /// (an editor change, a context menu): enough to find it again in a later
+    /// frame that re-indexed its events.
+    pub(crate) fn action_identity(&self, target: usize) -> Option<PackageFocusNotice> {
+        let action = self.enabled_action(target)?;
+        Some(PackageFocusNotice {
+            target: String::new(),
+            gained: false,
+            source: action.source.clone(),
+            node: action.node,
+            message: action.message.clone(),
+        })
+    }
+
+    /// The single enabled event with this authored identity in this frame.
+    pub(crate) fn identity_target(&self, notice: &PackageFocusNotice) -> Option<usize> {
+        let mut found = None;
+        for (index, action) in self.actions.iter().enumerate() {
+            if action.disabled
+                || action.node != notice.node
+                || action.message != notice.message
+                || action.source != notice.source
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+        found
+    }
+
     pub(crate) fn queued_action(&self, target: usize) -> Option<PackageQueuedAction> {
         let action = self.enabled_action(target)?;
         Some(PackageQueuedAction {

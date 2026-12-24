@@ -477,6 +477,8 @@ struct QueuedPackageEvent {
     revision: u64,
     target: usize,
     action: Option<PackageQueuedAction>,
+    /// Set when `action` is None: the authored identity to follow across revisions.
+    identity: Option<PackageFocusNotice>,
     input: PackageEventInput,
     typed: Option<(String, Vec<AceStateValue>)>,
     media: Option<QueuedMedia>,
@@ -860,6 +862,7 @@ fn push_script_package_event(id: i32, instance: usize, message: String, args: Ve
             revision,
             target,
             action: None,
+            identity: None,
             input: PackageEventInput::Activation,
             typed: None,
             media: Some(QueuedMedia {
@@ -878,6 +881,7 @@ fn push_script_package_event(id: i32, instance: usize, message: String, args: Ve
         revision,
         target: 0,
         action: None,
+        identity: None,
         input: PackageEventInput::Activation,
         typed: Some((message, args)),
         media: None,
@@ -915,6 +919,7 @@ fn push_package_media(
                 revision,
                 target,
                 action: None,
+                identity: None,
                 input: PackageEventInput::Activation,
                 typed: None,
                 media: Some(media),
@@ -973,15 +978,26 @@ pub(crate) fn test_bridge_pointer_paths() -> Vec<Vec<usize>> {
 }
 
 pub(crate) fn test_bridge_pointer_push(path: &[usize], kind: &str, x: f32, y: f32) -> Option<usize> {
-    if kind == "context_menu" {
+    // `context_menu_target` addresses one declared `oncontextmenu` action by
+    // frame action index (`path[0]`), so a parameterised handler (a tab's
+    // `TabCtxMenu(i)`) can be opened like a real right-click on that tab.
+    if kind == "context_menu" || kind == "context_menu_target" {
         let (sid, target, revision) = {
             let h = host().read().ok()?;
             let sid = current_session_id_of(&h)?;
             let session = h.sessions.iter().find(|s| s.id == sid && !s.closed)?;
             let frame = session.package_frame(0)?;
-            let t = frame.actions().iter().position(|a| {
-                a.key().eq_ignore_ascii_case("oncontextmenu") && a.args_empty_for_ctx()
-            })?;
+            let t = if kind == "context_menu_target" {
+                let t = path.first().copied()?;
+                if !frame.actions()[t].key().eq_ignore_ascii_case("oncontextmenu") {
+                    return None;
+                }
+                t
+            } else {
+                frame.actions().iter().position(|a| {
+                    a.key().eq_ignore_ascii_case("oncontextmenu") && a.args_empty_for_ctx()
+                })?
+            };
             (sid, t, frame.revision)
         };
         return queue_checked_package_event(
@@ -1134,6 +1150,7 @@ fn queue_checked_package_event(
                 instance,
                 revision,
                 target,
+                identity: action.as_ref().is_none().then(|| frame.action_identity(target)).flatten(),
                 action,
                 input,
                 typed: None,
@@ -6422,10 +6439,15 @@ impl NodeDesktopBridge {
                                         && frame.accepts_target(event.target, &event.input) => event.target,
                                     None => return None,
                                 }
-                            } else if event.origin == PackageEventOrigin::Live
-                                && frame.accepts_target(event.target, &event.input)
-                            {
-                                event.target
+                            } else if event.origin == PackageEventOrigin::Live {
+                                // The frame moved on and may have re-indexed its
+                                // events: follow the authored identity, never the
+                                // stale index (which could name another handler).
+                                let target = match &event.identity {
+                                    Some(notice) => frame.identity_target(notice)?,
+                                    None => event.target,
+                                };
+                                frame.accepts_target(target, &event.input).then_some(target)?
                             } else {
                                 return None;
                             };

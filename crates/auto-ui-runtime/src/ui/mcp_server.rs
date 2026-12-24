@@ -1827,6 +1827,12 @@ fn dispatch_tool_static(
                             Some(t) => text_result(serde_json::json!({ "ok": true, "target": t }).to_string()),
                             None => error_result(format!("bridge target {target} not accepted")),
                         }
+                    } else if op == "context_menu_target" {
+                        let target = args.get("target").and_then(|v| v.as_u64()).unwrap_or(usize::MAX as u64) as usize;
+                        match crate::ui::ace_node_desktop::test_bridge_pointer_push(&[target], "context_menu_target", 0.0, 0.0) {
+                            Some(t) => text_result(serde_json::json!({ "ok": true, "target": t }).to_string()),
+                            None => error_result(format!("context-menu target {target} not accepted")),
+                        }
                     } else {
                         let path: Vec<usize> = args.get("path").and_then(|v| v.as_array())
                             .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect())
@@ -2073,8 +2079,10 @@ fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
             });
             let text_changed = last_out.text_changed;
             let cursor_changed = last_out.cursor_changed;
-            if text_changed || cursor_changed {
+            if text_changed {
                 core.mark_external_dirty();
+            } else if cursor_changed {
+                core.mark_external_cursor();
             }
             let (line, col, sel_bytes) = core.cursor_info();
             let sel_text = core.selection_text_exact_str();

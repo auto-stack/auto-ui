@@ -116,6 +116,14 @@ impl PackageEventInput {
             Self::Pointer { x, y } if motion && x.is_finite() && y.is_finite() => {
                 vec![AceStateValue::F32(x), AceStateValue::F32(y)]
             }
+            // A right-click delivers the pointer position to a handler that
+            // declares it (`.EditorCtx(x, y)` has no captured args). A handler
+            // that captures view scope (a tab's `.TabCtxMenu(i)`) keeps its
+            // authored call args, exactly like its click binding.
+            Self::ContextMenu { .. } if !action.source.args.is_empty()
+                && action.source.key.eq_ignore_ascii_case("oncontextmenu") => {
+                action.source.args.iter().map(AceStateValue::from).collect()
+            }
             Self::ContextMenu { x, y } if action.source.key.eq_ignore_ascii_case("oncontextmenu") && x.is_finite() && y.is_finite() => {
                 vec![AceStateValue::F32(x), AceStateValue::F32(y)]
             }
