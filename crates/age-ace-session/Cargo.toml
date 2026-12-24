@@ -11,3 +11,5 @@ description = "PLAN-981 B-SESSION-I: AGE session typed-host bridge over ACE (AV 
 [dependencies]
 ace-core = { path = "../../../auto-lang/crates/core" }
 ace-av = { path = "../../../auto-lang/crates/av" }
+# PLAN-290：M4CE/1 受检事件请求/响应（与 ace-core 同一锁定版本）。
+serde_json = "1"

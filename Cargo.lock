@@ -425,6 +425,7 @@ version = "0.1.0"
 dependencies = [
  "ace-av",
  "ace-core",
+ "serde_json",
 ]
 
 [[package]]
