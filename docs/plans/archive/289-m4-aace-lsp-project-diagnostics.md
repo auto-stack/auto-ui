@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-289
-status: reviewed
+status: archived
 feature_name: "M4 · LSP 接入 AACE 工程诊断"
 author: [Codex]
 created_at: 2026-12-24
@@ -11,7 +11,7 @@ supersedes_spec_components: []
 new_spec_components: [docs/specs/runtime/aace-lsp-diagnostics.md]
 touched_goals: []
 affects: [auto-ui/lsp]
-current_step: 5
+current_step: 6
 total_steps: 6
 ---
 
@@ -29,9 +29,9 @@ total_steps: 6
 
 `didOpen/didChange/didClose` → 捕获工程内存快照 → 按配置选择诊断后端 → 每请求启动一次 `m4-project-check` → 核对完整响应帧、当前快照和受影响文件 → `textDocument/publishDiagnostics`。进程隔离与版本判断归宿主，语义和原文区间归语言仓。
 
-**开工条件已满足。** [语言仓 1440 一期](../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 已在 `aace-dev@68a8f25d8` 交付命令和协议。无需等待 1440 的整仓批次遗留项、1430、1432、Gen1 提速、M5 会话或 UI 事件两案。
+**开工条件已满足。** [语言仓 1440 一期](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 已在 `aace-dev@68a8f25d8` 交付命令和协议。无需等待 1440 的整仓批次遗留项、1430、1432、Gen1 提速、M5 会话或 UI 事件两案。
 
-**交接。** [UI-290](290-m4-aace-age-checked-events.md) 与 [UI-291](291-m4-aace-component-event-arguments.md) 另接事件。1432 交付后由 M4 联合验收负责人补测适用事件诊断，记录能力差额。
+**交接。** [UI-290](../290-m4-aace-age-checked-events.md) 与 [UI-291](../291-m4-aace-component-event-arguments.md) 另接事件。1432 交付后由 M4 联合验收负责人补测适用事件诊断，记录能力差额。
 
 ## 3. 技术栈
 
@@ -41,7 +41,7 @@ Rust、Tokio、tower-lsp-server、stdio JSON-RPC、`M4PC/1`。协议以 1440 提
 
 ## 4. 需求分析与背景调查
 
-依据 [UI 联合路线 §9](../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
+依据 [UI 联合路线 §9](../../design/autoui/m3-linux-runtime-and-delivery.md#joint-m4-m13-ui)、[M4 宿主分工 §4A](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#closure)、[Design 78](../../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#ace-impl) 与 [UI 规范](../../specs/README.md)。用户已同意 Spark 取号及三案分工，本轮只立案。实施限 UI 仓本案入口与测试，语言仓仅消费其交付。M4～M8 仅在 Spark Linux ARM64 验收。Windows 产品保持 Rust ACE（RACE），Aunix 与 Windows 的切换验证统一归 M8.5。
 
 `auto-ui/master@25742e0e` 的 `crates/auto-lsp/src/diagnostics.rs::check_project` 调用 `check_ace_project(AceEngineChoice::AceAV, …)`，有 `DocumentSnapshot` 和 `GenerationSnapshot`。`backend.rs` 负责收集文档、调度和发布。1440 已证明独立命令能检查工程，尚缺从真实 LSP 通知到版本化发布的验证。原有 `lsp_ace_diagnostics_971` 保留作默认路径对照。
 
@@ -49,7 +49,7 @@ Rust、Tokio、tower-lsp-server、stdio JSON-RPC、`M4PC/1`。协议以 1440 提
 
 1. 在 `crates/auto-lsp/src/` 增加独立适配模块（拟为 `m4_project.rs`）。以显式启动配置传入工具绝对路径、准备好的生成包目录、外部记录的预期身份及配置键。未选择时保持原行为。缺件、错误配置或工具失败须报告并保留有效诊断，禁止悄悄改用 RACE。
 2. 用完整内存原文组成同一工程的请求，保存请求号、包、入口、文件名与 URI 的一一映射、版本、打开代、内容、配置和前端身份。遵守转义、纯文件名、64 份文档、单文件 512 KiB、总量 4 MiB、请求体 8 MiB 限额。同名冲突、跨工程混入或不支持的路径明确拒绝，不覆盖磁盘或混淆 URI。
-3. 异步启动、限流，合并过期请求。核 `backend.rs` 现有 5 秒超时、取消、关文档与关服路径，终止并回收子进程，清理专用快照。验证字节长、摘要、结束行、无尾随数据、帧与退出码相符，核对请求和生成包身份。禁止解析显示文本或把异常转换为空列表。
+3. 异步启动、限流，合并过期请求。核 `backend.rs` 现有超时、取消、关文档与关服路径（显式 M4 默认 15 秒检查预算，可由启动配置覆盖），终止并回收子进程，清理专用快照。验证字节长、摘要、结束行、无尾随数据、帧与退出码相符，核对请求和生成包身份。禁止解析显示文本或把异常转换为空列表。
 4. 发布前再核当前工程的全部文档、内容与打开代、配置、前端和取消状态，核对完整 `affect` 集。只接纳退出 0 的有效 `ok`。按原文把半开字节区间转换为 UTF-16，支持 CRLF、非 BMP 字符与 EOF。保留 `unloc` 原因，禁止虚构位置。逐 URI 对有定位项发布，对确认无诊断的受影响文档清空。`rejected/2`、`failed/3`、损坏、超时、取消和迟到均不得发布或清空。
 
 ### 规范增量
@@ -98,7 +98,7 @@ RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-lsp
 - [x] T-03 · work · 依赖 T-02。接 `backend.rs` 快照与发布，新增 `m4_aace_diagnostics.rs` 跑真实通知、UTF-16 和迟到场景，V-02、03，AC-02、03。
 - [x] T-04 · work · 依赖 T-03。复验 971 与完整 auto-lsp 包，核无孤儿进程及错误回退，记录适用性和 M4 交件，V-01～04、AC-01～03。
 - [x] T-05 · review · 依赖 T-04。独立复核实现差异与 §6 正反例，核对 SD-01、遗漏和风险，记录 AC-04 结论。
-- [ ] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
+- [x] T-06 · merge · 依赖 T-05 通过。核冻结版本、V-01～04 与 AC-05，合入 `auto-ui/master`、沉淀规范、回填路线、归档并按守卫清理专树和材料。
 
 ## 9. 复审记录
 

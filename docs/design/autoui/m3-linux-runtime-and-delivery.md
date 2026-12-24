@@ -147,7 +147,7 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 | 接手点 | Spark 实施及本机验收 | 后续交付 |
 |---|---|---|
-| M4 · 先行 [UI-289 · LSP](../../plans/289-m4-aace-lsp-project-diagnostics.md) | [1440 一期](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 已交，立即可从 T-01 开始。显式选择生成版，保留声明和测试发现。用真实 LSP 进程验未保存的依赖、URI、UTF-16、CRLF、迟到拒收、失败保旧和修复清空 | 交工具、生成包身份与发布结果。1432 后在 M4 冻结补适用事件样本。Windows 专属 `lsp_cli_roundtrip_971` 与 IDE 实机操作归 M8.5-C |
+| M4 · 已交付 [UI-289 · LSP](../../plans/archive/289-m4-aace-lsp-project-diagnostics.md) | 显式环境配置接入 [1440 一期](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 的 `m4-project-check`（实现 `b59daa2b`，生成包身份 `265a2676…85107`）。真实 `auto-lsp` 进程验未保存的跨文件编辑、URI、UTF-16/CRLF/emoji/EOF、修复清空、失败保旧、迟到拒收、取消/回收与私有快照清理；默认 RACE 路径保持，配置错误不静默回退 | 交工具、生成包身份与发布结果，见[报告](../../reports/plan-289.md) · [复审](../../reviews/plan-289.md)。1432 交付后补适用事件样本；Windows 专属 `lsp_ace_diagnostics_971`/`lsp_cli_roundtrip_971` 与 IDE 实机操作归 M8.5-C，未验 |
 | M4 · 并行 [UI-290 · AGE 会话](../../plans/290-m4-aace-age-checked-events.md) | 等事件交付。连接 `AgeSession::send_args*` 和 `update_module_checked`。实测 Counter 连续发送、组件实例隔离、坏编辑保旧和修复后拒收旧事件 | 交同版受检来源、两字段状态变化、错误及换代记录。区分正文版本和派发计数 |
 | M4 · 并行 [UI-291 · 组件编译](../../plans/291-m4-aace-component-event-arguments.md) | 等事件交付。从组件原文把受检实参传至 Rust 发射，逐项清退 `rewrite_if_event_arg` 等重复解释，保留领域规则 | 编译运行真实组件，核多载荷、条件求值一次、错类型无效果与原文位置。保留 UI-167 滚动样本和 AutoPub 原始复现 |
 | M5～M6 | 将编译会话接稳定接口，区分编译器实现、执行路径和前端配置。切换时拒绝错代句柄、缓存和工具包，核 AAPCS64 双向调用、异步取消、迟到与最后释放 | SDK 离线复建，实测本机服务，Win64 与 SysV AMD64 记录适用样本 |
@@ -158,7 +158,9 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 ### M4 三案的开工与交付
 
-2026-12-24 · Spark 已在 `auto-ui/master` [登记三案](../../plans/README.md#m4-ui)，均为草案。UI-289 只依赖已交付的 1440 一期，可与事件和 Gen1 并行，不等整仓批次遗留项。三案各自从含本案的 UI 主线开专树、复审并合回 UI 主线。语言仓研发产物取自 `aace-dev`，不切换产品默认。
+2026-12-24 · Spark 已在 `auto-ui/master` [登记三案](../../plans/README.md#m4-ui)，UI-289～291 原为草案。UI-289 只依赖已交付的 1440 一期，可与事件和 Gen1 并行，不等整仓批次遗留项。三案各自从含本案的 UI 主线开专树、复审并合回 UI 主线。语言仓研发产物取自 `aace-dev`，不切换产品默认。
+
+**UI-289 已交付（2026-12-24）。** 实现 `b59daa2b`，复审 [plan-289](../../reviews/plan-289.md)，交付报告 [plan-289](../../reports/plan-289.md)，归档 [PLAN-289](../../plans/archive/289-m4-aace-lsp-project-diagnostics.md)。显式四环境配置把 `m4-project-check` 接到真实 `auto-lsp`，生成版输入取 1440 一期 `aace-dev@68a8f25d8` 的准备包（身份 `265a267636d6e39b32530e4b8870ba56e8d0f60aa6ad5497ee6cd58572185107`）；Spark Linux ARM64 真实进程通过未保存依赖编辑、UTF-16/CRLF/emoji/EOF、修复清空、失败保旧、迟到拒收、超时/取消/关服回收与快照清理，声明索引、补全与默认 RACE 路径保留。未验：Windows/Aunix 原生接入、真实 IDE、1432 后的受检事件样本，交 M8.5-C 与 M4 冻结后续，不代签联合里程碑。
 
 **事件交付条件。** [语言仓 1430](../../../../auto-lang/docs/plans/1430-m4-aace-checked-events.md) 复审合入 → [1432](../../../../auto-lang/docs/plans/1432-m4-aace-consumer-replay.md) 在同版完成重放、对照和交接并合入 → 核对测试外可调用的受检事件入口、来源身份、代际和错误位置。若仅有测试对照，先由 Spark 在语言仓另立导出与调用案补齐。UI-290 核会话输入，UI-291 核实参绑定及类型。各自条件满足即可并行，无需等待 UI-289 或对方合入。单人时建议按 289 → 290 → 291 排班。
 

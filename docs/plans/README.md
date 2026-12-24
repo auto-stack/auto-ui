@@ -8,7 +8,7 @@
 
 | 计划 | 立案状态 | 开工条件与顺序 |
 |---|---|---|
-| [UI-289 · LSP 工程诊断](289-m4-aace-lsp-project-diagnostics.md) | drafting · 0/6 | 1440 一期已交。先行，T-01 可开工 |
+| [UI-289 · LSP 工程诊断](archive/289-m4-aace-lsp-project-diagnostics.md) | archived · 6/6 | 已交付（实现 `b59daa2b`，复审 `docs/reviews/plan-289.md`）：显式 AACE 工程诊断接入真实 `auto-lsp` 进程，Spark Linux ARM64 适用；见[交付报告](../reports/plan-289.md) |
 | [UI-290 · AGE 会话受检事件](290-m4-aace-age-checked-events.md) | drafting · 0/6 | 等 1430 → 1432 复审合入并提供可调用的会话事件结果。与 291 并行 |
 | [UI-291 · 组件编译受检实参](291-m4-aace-component-event-arguments.md) | drafting · 0/6 | 等 1430 → 1432 复审合入并提供可消费的绑定、类型和原文位置。与 290 并行 |
 

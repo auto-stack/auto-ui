@@ -1,6 +1,6 @@
 # LSP 的显式 AACE 工程诊断
 
-适用范围为 `auto-lsp` 的显式 M4 诊断后端。依据 [PLAN-289](../../plans/289-m4-aace-lsp-project-diagnostics.md)、语言仓 PLAN-1440 的 `M4PC/1` 协议与交付提交 `aace-dev@68a8f25d8`。默认 RACE 诊断、声明索引、补全和其他 LSP 能力保持原入口。
+适用范围为 `auto-lsp` 的显式 M4 诊断后端。依据 [PLAN-289](../../plans/archive/289-m4-aace-lsp-project-diagnostics.md)、语言仓 PLAN-1440 的 `M4PC/1` 协议与交付提交 `aace-dev@68a8f25d8`。默认 RACE 诊断、声明索引、补全和其他 LSP 能力保持原入口。
 
 ## 显式选择与配置
 
