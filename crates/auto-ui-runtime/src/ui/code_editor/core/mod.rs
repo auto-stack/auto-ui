@@ -15,6 +15,7 @@ pub mod fold;
 pub mod ape;
 pub(crate) mod ape_parser;
 pub mod m5;
+pub mod search;
 pub mod highlight;
 pub mod render;
 // Plan 673 T-04: self-implemented lightweight rope (document source of
@@ -377,6 +378,8 @@ pub struct CodeEditorCore {
     applied_theme: Mutex<Option<String>>,
     /// Regex search state: (pattern source, compiled). Empty pattern = off.
     search: Mutex<SearchState>,
+    /// PLAN-035 (M6) single-file search session (sole owner for ACE apps).
+    pub(crate) search_session: Mutex<Option<search::SearchSession>>,
     /// A consumer-owned marker, valid only for the document revision it marks.
     range_highlight: Mutex<Option<(u64, EditorRange)>>,
     /// Monotonic revision — bumped on every text change; adapters key
@@ -647,6 +650,7 @@ impl CodeEditorCore {
             layout_info: Mutex::new(LayoutInfo::default()),
             applied_theme: Mutex::new(None),
             search: Mutex::new(SearchState::default()),
+            search_session: Mutex::new(None),
             range_highlight: Mutex::new(None),
             revision: AtomicU64::new(0),
             ape: Mutex::new(ape::EditorHighlight::default()),
@@ -1485,6 +1489,24 @@ impl CodeEditorCore {
         self.search.lock().unwrap().regex.clone()
     }
 
+    pub(crate) fn clear_search_session(&self) {
+        *self.search_session.lock().unwrap() = None;
+    }
+
+    pub(crate) fn search_highlights_for_render(&self) -> Option<search::RenderHighlights> {
+        let rev = self.revision();
+        let guard = self.search_session.lock().unwrap();
+        let session = guard.as_ref()?;
+        if !session.is_valid_for(rev) || session.matches.is_empty() {
+            return None;
+        }
+        Some(search::RenderHighlights {
+            matches: session.matches.clone(),
+            active_index: session.active_index,
+            window_base: session.window_base,
+        })
+    }
+
     // ── Plan 428 P1: code folding ────────────────────────────────────────
 
     /// Toggle the fold at `line_0` (0-based). Returns `true` when the region
@@ -2051,7 +2073,15 @@ impl CodeEditorCore {
         }
 
         let action = match key {
-            EditorKey::Escape => Action::Escape,
+            EditorKey::Escape => {
+                // PLAN-035: in passthrough mode (vi off) with no active IME
+                // preedit, let Escape bubble to the app layer so it closes
+                // the topmost overlay (Goto / Find / Diff).
+                if !self.config().vi && self.preedit.lock().unwrap().is_none() {
+                    return CoreOutput::default();
+                }
+                Action::Escape
+            }
             EditorKey::Tab => {
                 if modifiers.control() || modifiers.alt() {
                     return CoreOutput::default();

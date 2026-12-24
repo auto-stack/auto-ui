@@ -29,16 +29,17 @@ pub(crate) struct Registry {
 }
 
 /// 与旧 VM 的 `action_config::normalize_shortcut` 同一规则：修饰键按
-/// `Ctrl`/`Alt` 顺序前置，单字母小写。两端的键事件都按这个拼写匹配。
+/// `Ctrl`/`Alt`/`Shift` 顺序前置，单字母小写。保留 `Shift` 以区分
+/// `F3`/`Shift+F3`、`F7`/`Shift+F7`、`Ctrl+F`/`Ctrl+Shift+F`（PLAN-035）。
 pub(crate) fn normalize_shortcut(shortcut: &str) -> String {
-    let (mut ctrl, mut alt, mut key) = (false, false, String::new());
+    let (mut ctrl, mut alt, mut shift, mut key) = (false, false, false, String::new());
     for part in shortcut.split('+') {
         let raw = part.trim();
         match raw.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => ctrl = true,
             "alt" => alt = true,
-            // Shift 由键本身的大小写表达。
-            "shift" | "" => {}
+            "shift" => shift = true,
+            "" => {}
             _ => key = raw.to_string(),
         }
     }
@@ -54,6 +55,9 @@ pub(crate) fn normalize_shortcut(shortcut: &str) -> String {
     }
     if alt {
         out.push_str("Alt+");
+    }
+    if shift {
+        out.push_str("Shift+");
     }
     out.push_str(&key);
     out
@@ -249,7 +253,9 @@ mod tests {
     fn p120_shortcuts_normalize_like_the_legacy_action_config() {
         assert_eq!(normalize_shortcut("Ctrl+n"), "Ctrl+n");
         assert_eq!(normalize_shortcut("alt+F4"), "Alt+F4");
-        assert_eq!(normalize_shortcut("Ctrl+Shift+Z"), "Ctrl+z");
+        assert_eq!(normalize_shortcut("Ctrl+Shift+Z"), "Ctrl+Shift+z");
+        assert_eq!(normalize_shortcut("Shift+F3"), "Shift+F3");
+        assert_eq!(normalize_shortcut("Ctrl+Shift+F"), "Ctrl+Shift+f");
         assert_eq!(normalize_shortcut("Ctrl+J"), "Ctrl+j");
         assert_eq!(normalize_shortcut("Ctrl+"), "");
     }

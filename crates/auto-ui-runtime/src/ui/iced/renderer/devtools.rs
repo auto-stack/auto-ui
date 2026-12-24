@@ -1118,10 +1118,12 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
         shortcut,
         "F1" | "F2"
             | "F3"
+            | "Shift+F3"
             | "F4"
             | "F5"
             | "F6"
             | "F7"
+            | "Shift+F7"
             | "F8"
             | "F9"
             | "F10"
@@ -1144,10 +1146,14 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Ctrl+N"
             | "Ctrl+Shift+N"
             | "Ctrl+L"
+            | "Ctrl+G"
             | "Ctrl+H"
             | "Ctrl+J"
             | "Ctrl+D"
             | "Ctrl+F"
+            | "Ctrl+Shift+F"
+            | "Ctrl+O"
+            | "Ctrl+S"
             | "Ctrl+R"
             | "Ctrl+Shift+R"
             | "Ctrl+P"
@@ -1192,6 +1198,22 @@ fn p122_component_subscription_preserves_ctrl_space() {
     assert_eq!(
         component_shortcut_key(Key::Character("d".into()), Modifiers::CTRL).as_deref(),
         Some("Ctrl+D"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("f".into()), Modifiers::CTRL | Modifiers::SHIFT).as_deref(),
+        Some("Ctrl+Shift+F"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F3), Modifiers::empty()).as_deref(),
+        Some("F3"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::F3), Modifiers::SHIFT).as_deref(),
+        Some("Shift+F3"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("g".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+G"),
     );
     assert_eq!(
         component_shortcut_key(Key::Named(Named::Tab), Modifiers::CTRL).as_deref(),
@@ -1281,6 +1303,10 @@ fn p122_component_subscription_preserves_ctrl_space() {
     assert!(is_global_shortcut_when_captured("Ctrl+Shift+A"));
     assert!(is_global_shortcut_when_captured("Ctrl+Shift+Tab"));
     assert!(is_global_shortcut_when_captured("Ctrl+F4"));
+    assert!(is_global_shortcut_when_captured("F3"));
+    assert!(is_global_shortcut_when_captured("Shift+F3"));
+    assert!(is_global_shortcut_when_captured("Ctrl+G"));
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+F"));
     assert!(is_global_shortcut_when_captured("F5"));
     assert!(!is_global_shortcut_when_captured("Ctrl+C"));
     assert!(!is_global_shortcut_when_captured("Ctrl+V"));

@@ -322,8 +322,51 @@ pub fn render(
         });
     }
 
-    // ── regex search highlights ───────────────────────────────────────────
-    if let Some(regex) = core.search_regex() {
+    // ── search highlights (PLAN-035 session takes precedence over legacy regex) ──
+    if let Some(hl) = core.search_highlights_for_render() {
+        let snap = core.doc_snapshot();
+        editor.with_buffer(|b| {
+            for run in b.layout_runs() {
+                if fold_map.is_hidden(run.line_i) {
+                    continue;
+                }
+                let doc_line = base_line + run.line_i;
+                if doc_line >= snap.line_count() {
+                    continue;
+                }
+                let line_start_doc = snap.line_start_byte(doc_line);
+                let line_text = b.lines.get(run.line_i).map(|l| l.text()).unwrap_or("");
+                let line_len = line_text.len();
+                let line_start_rel = line_start_doc.saturating_sub(hl.window_base);
+                let line_end_rel = line_start_rel + line_len;
+                let first = hl.matches.partition_point(|m| m.end < line_start_rel);
+                for (offset_i, m) in hl.matches[first..].iter().enumerate() {
+                    if m.start > line_end_rel {
+                        break;
+                    }
+                    let lo = m.start.saturating_sub(line_start_rel).min(line_len);
+                    let hi = m.end.saturating_sub(line_start_rel).min(line_len);
+                    let is_active = hl.active_index == Some(first + offset_i);
+                    let color = if is_active {
+                        dimmed(theme.selection, 0.85)
+                    } else {
+                        theme.search_match
+                    };
+                    if let Some((x0, x1)) = run_highlight_x(&run, lo, hi) {
+                        list.search_matches.push((
+                            Rect::new(
+                                text_rect.x + x0.min(x1),
+                                proj(run.line_i, run.line_top),
+                                (x1 - x0).abs().max(2.0),
+                                run.line_height,
+                            ),
+                            color,
+                        ));
+                    }
+                }
+            }
+        });
+    } else if let Some(regex) = core.search_regex() {
         editor.with_buffer(|b| {
             for run in b.layout_runs() {
                 if fold_map.is_hidden(run.line_i) {

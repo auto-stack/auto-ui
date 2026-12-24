@@ -1420,16 +1420,21 @@ impl FrameView<'_> {
         // 渲染回写时同步，而 041 的保存（`code_editor_text`）可能早于那次回写。
         // 建/种子都幂等：`code_editor` 对已存在键只跑 apply_config，
         // `code_editor_set_text` 按 `last_external` 去重、不覆盖用户编辑。
+        let sk = crate::ui::code_editor::storage_key(&key);
+        let config = crate::ui::code_editor::CodeEditorConfig {
+            lang: lang.clone(),
+            readonly,
+            ..crate::ui::code_editor::CodeEditorConfig::default()
+        };
         if !value.is_empty() {
-            let sk = crate::ui::code_editor::storage_key(&key);
             crate::ui::code_editor::ensure_font_system_call();
-            let config = crate::ui::code_editor::CodeEditorConfig {
-                lang: lang.clone(),
-                readonly,
-                ..crate::ui::code_editor::CodeEditorConfig::default()
-            };
             crate::ui::code_editor::code_editor(&sk, &config);
             crate::ui::code_editor::code_editor_set_text(&sk, &value);
+        } else {
+            crate::ui::code_editor::code_editor_with(&sk, |core| {
+                crate::ui::code_editor::ensure_font_system_call();
+                crate::ui::code_editor::with_font_system(|fs| core.apply_config(&config, fs));
+            });
         }
         let mut editor = View::code_editor(key.clone())
             .value(value)

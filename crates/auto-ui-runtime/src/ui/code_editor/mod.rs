@@ -31,6 +31,7 @@ pub use core::{
     code_editor_set_text, code_editor_text, code_editor_undo,
     code_editor_with, editor_scroll_handle, ensure_font_system_call, set_font_system_call,
     m5 as m5_ops,
+    search as search_ops,
     storage_key, with_font_system, CodeEditorConfig, CodeEditorCore, CoreOutput, EditorButton,
     EditorClipboard, EditorInput, EditorKey, EditorModifiers, EditorPosition, EditorRange,
     NullClipboard, TextDelta,

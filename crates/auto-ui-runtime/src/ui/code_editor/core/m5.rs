@@ -88,6 +88,15 @@ pub(crate) fn clear_meta(normalized_key: &str) {
     DOC_META.lock().unwrap().remove(normalized_key);
 }
 
+/// Read-only `(doc_id, gen, loaded)` lookup for managed documents (PLAN-035).
+pub(crate) fn meta_identity(normalized_key: &str) -> Option<(i64, i64, bool)> {
+    DOC_META
+        .lock()
+        .unwrap()
+        .get(normalized_key)
+        .map(|m| (m.doc_id, m.gen, m.loaded))
+}
+
 fn ensure_core(key: &str) -> Arc<CodeEditorCore> {
     let normalized = normalize_payload_key(key);
     if let Some(core) = CODE_EDITORS.lock().unwrap().get(&normalized).cloned() {
@@ -274,6 +283,7 @@ pub fn document_open(key: &str, meta_json: &str) -> bool {
         });
         core.bump_after_edit();
         let _ = core.take_deltas();
+        core.clear_search_session();
         *core.last_external.lock().unwrap() = Some(String::new());
         let mut meta = DocMeta::new(doc_id, gen, path.clone());
         meta.loaded = path.is_empty();
@@ -311,6 +321,7 @@ pub fn document_close(key: &str) -> bool {
     if let Some(core) = CODE_EDITORS.lock().unwrap().remove(&normalized) {
         removed = true;
         *core.ape.lock().unwrap() = super::ape::EditorHighlight::default();
+        core.clear_search_session();
         core.set_range_highlight(None);
     }
     removed
