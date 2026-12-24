@@ -3,9 +3,10 @@ plan_id: PLAN-289
 plan_revision: 1
 review_scope: final
 verdict: PASS
-reviewed_commit: 072064126a5958df97a7f817c8b43b1da8f73e35
+reviewed_commit: b59daa2bd37d64f615492969863636bf66f384a8
+prior_reviewed_commit: 072064126a5958df97a7f817c8b43b1da8f73e35
 base_commit: 494d9777cae0aa989fa260c859669b4678dd9b6b
-work_receipt_commit: 9ce2e0af85bdde609f141c21fa4355c15718366e
+work_receipt_commit: fa2e1b8e0ced72ab461abdca6f759ab6238c3819
 branch: plan-289-dev
 worktree: /home/zpm/.codex/worktrees/ui-289/auto-ui
 date: 2026-12-24
@@ -13,6 +14,11 @@ reviewer: PLAN-289 independent final reviewer subagent (separate session; read-o
 ---
 
 # PLAN-289 Review · M4 · LSP 接入 AACE 工程诊断
+
+## Review History
+
+- **Round 1 (`072064126a5958df97a7f817c8b43b1da8f73e35`, work receipt `9ce2e0af`, base `494d9777`) → `PASS`**: round-1 implementation audit, SD-01 check and independent reruns recorded below. Round-1 note: 5 s check budget left narrow headroom under shared-host load (two real cases timed out in the first loaded run; standalone rerun passed).
+- **Round 2 (`b59daa2bd37d64f615492969863636bf66f384a8`, work receipt `fa2e1b8e`, direct descendant of `07206412`) → `PASS` (focused final re-review)**: repair addressed the timeout headroom and a concurrent-handler snapshot-sequence race; focused checks and SD-01 re-audit are in the Round 2 Addendum at the end of this document. Repair diff from `07206412` is 4 files (+59/−12); base remains `494d9777`.
 
 ## Verdict: PASS
 
@@ -81,3 +87,35 @@ Limits: Spark Linux ARM64 only; Windows/Aunix native selection, real IDE extensi
 
 - Apply frozen SD-01 + README link to `auto-ui/master`; update UI roadmap §9 and auto-lang M4 §4A adoption/scope/unverified notes; archive PLAN-289; clean worktree and `plan-artifacts/ui-plan-289` (and optional stale `/tmp/ui-289-pure-unloc-*` empty dirs).
 - Re-run the frozen-version §6 applicable set (unit `m4_project::tests`, real `m4_aace_diagnostics` with fresh/exact prepared inputs, env-unset auto-lsp suite documented exclusions) without concurrent heavy load; verify AC-05 and commit/landing record. Windows/Aunix/IDE and post-1432 event samples remain M8.5-C/M4 freeze follow-ups and must not be claimed as verified.
+
+## Round 2 Addendum · Focused Final Re-Review (Repair `b59daa2b`)
+
+**Verdict: PASS** (`review_scope: final`, focused re-review). Bound to repair commit `b59daa2bd37d64f615492969863636bf66f384a8` (direct descendant of reviewed `07206412`; work receipt `fa2e1b8e0ced72ab461abdca6f759ab6238c3819`; base `494d9777cae0aa989fa260c859669b4678dd9b6b`; branch `plan-289-dev`). Reviewer remains the separately assigned final-reviewer subagent session (not a second human/Spark reviewer); implementation and spec were read-only during this review, and review docs/Plan receipt are committed separately docs-only.
+
+### Repair Scope Audited (`07206412..b59daa2b`; docs `e0482268..fa2e1b8e`)
+
+- `crates/auto-lsp/src/m4_project.rs` (+50/−4 net): default check budget changed from 5 s to `DEFAULT_CHECK_TIMEOUT = 15s`; added optional `AUTO_LSP_M4_PROJECT_CHECK_TIMEOUT_MS` (`1..=30000`, default `15000`; empty/non-digit/0/>30000/non-UTF-8 become named `m4.config/invalid-*`, never a fallback). `M4Config.timeout` is parsed in `parse_env_selection` and used by `execute_tool`; `execute_tool_with_timeout` remains explicit for negative tests. SD-01 and module docs updated; `backend.rs` timeout error uses `config.timeout` instead of the removed `CHECK_TIMEOUT`; default RACE path still uses its original 5 s budget.
+- `crates/auto-lsp/src/backend.rs` (+5/−2): `schedule_m4_check` reserves `m4_seq` before `snapshot_documents`/`world_root`/`ProjectSnapshot::from_documents`, so a concurrently scheduled handler cannot give an older snapshot a newer sequence and overwrite a newer pending job; worker pre-spawn and delivery snapshot checks remain intact. Request ids remain in-process monotonic unique.
+- `crates/auto-lsp/tests/m4_aace_diagnostics.rs` (+7/−4): timeout negative case sets `AUTO_LSP_M4_PROJECT_CHECK_TIMEOUT_MS=500` and waits up to 3 s for `m4.tool/timeout`; real positive cases run with the default 15 s (env unset). Test case elapsed gates remain `<10s`.
+- `docs/specs/runtime/aace-lsp-diagnostics.md` (+3/−1): env table adds optional timeout row (`1..=30000`, default `15000`); lifecycle paragraph replaces "existing 5 s budget" with default 15 s rationale (real Spark check ≈4.1 s, shared-host headroom), override bounds, and short-budget negative test. `docs/specs/README.md` link unchanged.
+
+### Focused Checks at `b59daa2b` (HEAD `fa2e1b8e` is docs-only)
+
+- `RUSTC_WRAPPER="" cargo test --offline --locked -j 4 -p auto-lsp --lib m4_project::tests -- --nocapture` → **11 passed, 0 failed**, test body `0.51s`, wall `0.82s`; no new warnings in new/changed files (pre-existing `auto-lsp` warnings only).
+- Real suite with fresh prepared frontend `/home/zpm/autostack/plan-artifacts/ui-plan-289/merge-frontend` (identity `265a267636d6e39b32530e4b8870ba56e8d0f60aa6ad5497ee6cd58572185107`; `IDENTITY`/`MANIFEST`/`units.bin` sha256 `5d994988…`/`6b4b242f…`/`9de68224…`, identical to `frontend`), same tool sha256 `7ac7e324…`, `M4PC_CONFIG=rules-v1`, default timeout env unset, `--test-threads=4 --nocapture` → **10 passed, 0 failed**, suite `9.03s`, wall `9.31s`. Per-case: timeout negative `515ms` (500 ms override), close/shutdown `197ms`, invalid config `311ms`, EOF `1937ms`, injected failures `4192ms`, UTF-16 CRLF/emoji `4286ms`, same-version reopen `8548ms`, unsaved dependency+repair `8718ms`; pure unloc/late `~0`. All <10 s. No orphan `m4-project-check`/`auto-lsp` processes; `snap/` empty; no `/tmp/auto-lsp-m4-*` or `m4pc-*` residue; workspace disk unchanged by the real cases. This run completed while a sibling `lang-1442` nextest job was active (load ≈5.3 on 20 cores), with no 5 s timeout under the new 15 s budget.
+- Targeted env-bound probe with the built `target/debug/auto-lsp` initialize handshake (valid tool/frontend/identity/config): `TIMEOUT_MS=0` and `30001` each produce `window/showMessage` `m4.config/invalid-timeout: ... must be in 1..=30000 ms` (no publish/fallback); `30000` is accepted with no config error.
+- `git diff --check 07206412..b59daa2b` exit 0; worktree clean before review edits; Plan remains at `docs/plans/289-m4-aace-lsp-project-diagnostics.md`.
+
+### Round 2 Findings / Residual Notes
+
+**无阻塞性发现。** The repair resolves the round-1 load-headroom note and closes the stale-sequence overwrite window without weakening cancel/stale/failure non-publication or cleanup.
+
+Non-blocking notes:
+1. Timeout error text formats `config.timeout.as_secs_f64()` as `{:.0}s`; sub-second overrides (e.g. 500 ms) report `exceeded 0s` while the stable code is `m4.tool/timeout` (default 15 s reports `15s`). Cosmetic log wording; optional follow-up to format milliseconds/fractional seconds.
+2. Plan §5 item 3 still says "核 `backend.rs` 现有 5 秒超时"; SD-01 and the §9 repair receipt record the superseding 15 s default/override. Merge/plan owner should reconcile that sentence's wording in the closeout record; it does not change AC-01–AC-04 behavior.
+3. No dedicated unit test exercises invalid `TIMEOUT_MS` values; bounds were verified by code audit plus the targeted real-server initialize probe above. Real cases still assert `<10s` wall gates; extreme shared-host contention can exceed those test harness gates even though the 15 s check budget no longer times out — merge gate should avoid concurrent heavy groups or record the environment.
+4. Round-1 non-blocking observations (snapshot cleanup no retry on removal failure, snapshot umask, close-gate publication ordering) are unchanged and not affected by this repair.
+
+### Round 2 SD-01 & Delta
+
+SD-01 at `b59daa2b` matches actual behavior: optional timeout key `1..=30000` default `15000`; lifecycle default 15 s rationale and short-budget negative test; no other contract clause changed. Frozen delta for merge remains `docs/specs/runtime/aace-lsp-diagnostics.md` + `docs/specs/README.md` link at `b59daa2b` (superseding the round-1 5 s wording). AC-01–AC-03 remain PASS (unchanged behavior revalidated), AC-04 PASS for this focused round, AC-05 pending T-06 merge. Pending merge gates are unchanged from the Round 1 list, plus merging `b59daa2b` as the frozen repaired revision and re-running the §6 set on it.
