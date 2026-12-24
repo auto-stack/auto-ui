@@ -8435,7 +8435,7 @@ fn collect_local_elems(
                         Some(AuraPropValue::Expr(e)) => format!(
                             // clone 形——&self 态字段（self.store.diff_scroll）
                             // 直移出借位 E0507（scroll-pane 绑定株）。
-                            ".controller(auto_ui_runtime::ui::view::ScrollControllerBinding(std::sync::Arc::from(({}).clone())))",
+                            ".controller(auto_ui_runtime::ui::view::ScrollControllerBinding::new(std::sync::Arc::from(({}).clone())))",
                             self.ast_expr_to_rust(e)
                         ),
                         _ => String::new(),
@@ -11634,6 +11634,37 @@ fn collect_local_elems(
             })
             .collect();
         self.sort_prop_keys_by_decl_order(&mut keys, widget_name);
+        if let Some(order) = WIDGET_PROP_ORDERS.with(|po| po.borrow().get(widget_name).cloned()) {
+            let mut rendered: Vec<String> = Vec::new();
+            for k in &order {
+                if Self::child_callback_prop(widget_name, k) {
+                    continue;
+                }
+                if k == "class" || (k == "style" && !keep_style) || (k == "key" && !keep_key) {
+                    continue;
+                }
+                if let Some(crate::aura::AuraPropValue::Expr(expr)) = props.get(k) {
+                    let raw = self.arg_to_rust(expr);
+                    rendered.push(self.coerce_value_to_typed_prop(widget_name, k, &raw));
+                } else {
+                    // Child constructors receive every declared non-callback
+                    // prop in declaration order. Missing props keep the
+                    // Auto default, whose Rust shape is Default::default()
+                    // for TreeView's list/string/bool defaults.
+                    rendered.push("Default::default()".to_string());
+                }
+            }
+            for k in &keys {
+                if order.iter().any(|p| p.as_str() == k.as_str()) {
+                    continue;
+                }
+                if let crate::aura::AuraPropValue::Expr(expr) = &props[*k] {
+                    let raw = self.arg_to_rust(expr);
+                    rendered.push(self.coerce_value_to_typed_prop(widget_name, k, &raw));
+                }
+            }
+            return rendered.join(", ");
+        }
         keys.iter()
             .filter_map(|k| {
                 if let crate::aura::AuraPropValue::Expr(expr) = &props[*k] {
