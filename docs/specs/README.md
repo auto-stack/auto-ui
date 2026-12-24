@@ -13,6 +13,8 @@ language repository's `docs/specs/auto-ui/project.md`.
 
 - [LSP explicit AACE project diagnostics](runtime/aace-lsp-diagnostics.md) — opt-in `m4-project-check` backend, snapshot/identity/UTF-16 publication rules, cancellation/cleanup and verified Spark Linux ARM64 scope (PLAN-289).
 
+- [AGE session explicit AACE checked events](runtime/age-checked-events.md) — opt-in `m4-checked-events` source for `AgeSession`, request/response identity binding, pre-schedule checks for argumented sends, candidate switch and body-generation rules, retained executor duties and verified Spark Linux ARM64 scope (PLAN-290, SD-01).
+
 - [ACE route-page loading](runtime/ace-route-page-loading.md) — page modules,
   navigation parameters, history and outlet lifetime for AV and A2Vue.
 
