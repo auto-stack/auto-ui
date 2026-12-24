@@ -17364,6 +17364,12 @@ fn collect_local_elems(
                             );
                         }
                     }
+                    if !path.contains('.') && self.computed_names.contains(path) {
+                        // Auto source spells a widget computed access as `.rows`;
+                        // the Rust UI impl emits computed properties as methods,
+                        // never struct fields (the old a2r path omitted `()` here).
+                        return format!("self.{}()", path);
+                    }
                     format!("self.{}", path)
                 } else if self.state_types.contains_key(s) || self.prop_names.contains(s) {
                     format!("self.{}", s)
@@ -26125,7 +26131,6 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
         }
     }
 }
-
 
 
 
