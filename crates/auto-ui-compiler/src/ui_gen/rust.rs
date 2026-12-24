@@ -1680,7 +1680,24 @@ fn collect_local_elems(
 
     /// Get the Rust type for a prop
     fn prop_rust_type(&self, prop: &crate::aura::AuraProp) -> String {
-        self.auto_type_to_rust(&prop.type_info)
+        let base = self.auto_type_to_rust(&prop.type_info);
+        if base == "Vec<serde_json::Value>" {
+            if let Some(auto_ui_dialect::ir::Expr::Array(elems)) = &prop.default {
+                use auto_ui_dialect::ir::Expr;
+                let kind = |e: &Expr| match e {
+                    Expr::Int(_) | Expr::Uint(_) | Expr::I64(_) | Expr::U64(_) => Some("i32"),
+                    Expr::Bool(_) => Some("bool"),
+                    Expr::Float(_, _) | Expr::Double(_, _) => Some("f64"),
+                    Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => Some("String"),
+                    _ => None,
+                };
+                let first = elems.first().and_then(kind);
+                if first.is_some() && elems.iter().all(|e| kind(e) == first) {
+                    return format!("Vec<{}>", first.unwrap());
+                }
+            }
+        }
+        base
     }
 
     /// Check if a name is a loop variable
@@ -15048,9 +15065,35 @@ fn collect_local_elems(
                 let pushed_ref_var: Option<String> = match &for_stmt.iter {
                     auto_ui_dialect::ir::Iter::Named(name)
                     | auto_ui_dialect::ir::Iter::Indexed(_, name) => {
-                        let vn = name.as_str().to_string();
-                        self.active_ref_loop_vars.borrow_mut().push(vn.clone());
-                        Some(vn)
+                        let copy_scalar_iter = matches!(&for_stmt.iter, auto_ui_dialect::ir::Iter::Named(_))
+                            && match &for_stmt.range {
+                                auto_ui_dialect::ir::Expr::Dot(_, field) => self
+                                    .prop_types
+                                    .get(field.as_str())
+                                    .or_else(|| self.state_types.get(field.as_str()))
+                                    .is_some_and(|ty| {
+                                        matches!(
+                                            ty.as_str(),
+                                            "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<bool>"
+                                        )
+                                    }),
+                                auto_ui_dialect::ir::Expr::Ident(id) => {
+                                    self.state_types.get(id.as_str()).is_some_and(|ty| {
+                                        matches!(
+                                            ty.as_str(),
+                                            "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<bool>"
+                                        )
+                                    })
+                                }
+                                _ => false,
+                            };
+                        if copy_scalar_iter {
+                            None
+                        } else {
+                            let vn = name.as_str().to_string();
+                            self.active_ref_loop_vars.borrow_mut().push(vn.clone());
+                            Some(vn)
+                        }
                     }
                     _ => None,
                 };
@@ -15119,9 +15162,20 @@ fn collect_local_elems(
                                 && Self::stmts_mutate_var(&for_stmt.body.stmts, iter_name);
                             let iter_method = if needs_mut { "iter_mut" } else { "iter" };
                             let mut_prefix = if needs_mut { "mut " } else { "" };
+                            let copy_scalar_iter = matches!(&for_stmt.range,
+                                auto_ui_dialect::ir::Expr::Dot(_, field)
+                                    if self.prop_types.get(field.as_str())
+                                        .or_else(|| self.state_types.get(field.as_str()))
+                                        .is_some_and(|ty| matches!(ty.as_str(), "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<bool>"))
+                            );
+                            let iter_tail = if copy_scalar_iter {
+                                ".iter().copied()".to_string()
+                            } else {
+                                format!(".{}()", iter_method)
+                            };
                             format!(
-                                "for {}{} in {}.{}() {{ {} }}",
-                                mut_prefix, iter_name, collection, iter_method, body_str
+                                "for {}{} in {}{} {{ {} }}",
+                                mut_prefix, iter_name, collection, iter_tail, body_str
                             )
                         }
                     }
