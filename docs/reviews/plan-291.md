@@ -2,21 +2,83 @@
 plan_id: PLAN-291
 plan_revision: 2
 review_scope: final
-verdict: NEEDS_FIX
-reviewed_commit: 89529c6679cce316f5cccc53a113536328a3c1f7
+verdict: PASS
+reviewed_commit: 787351bc82c92d586e6e1836ade4c3e7308d8761
+prior_reviewed_commit: 89529c6679cce316f5cccc53a113536328a3c1f7
 base_commit: 808a8d9b567470bd0d69d35457dfec4553ac6667
-work_receipt_commit: 519d0d7ca275ee37833e0487612853ea2fc41c3c
+work_receipt_commit: cc16b87786b1c564ef18954333320045a5346f1d
 branch: plan-291-dev
 worktree: /home/zpm/.codex/worktrees/ui-291/auto-ui
 date: 2026-12-24
-reviewer: PLAN-291 independent final reviewer subagent (separate fresh context; read-only implementation audit with independent reruns and own counterexample probes)
+reviewer: PLAN-291 independent final reviewer subagent (separate fresh context; read-only implementation audit with independent reruns and own counterexample probes; Round 2 is a focused re-review of the F-01 repair)
 ---
 
 # PLAN-291 Review · M4 · AutoUI 组件编译接入 AACE 受检事件实参
 
-## Verdict: NEEDS_FIX
+## Verdict: PASS (Round 2, focused re-review of the F-01 repair)
 
-Bound to implementation commit `89529c6679cce316f5cccc53a113536328a3c1f7` on `plan-291-dev` (worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui`, base `808a8d9b567470bd0d69d35457dfec4553ac6667` on `auto-ui/master`; work receipt `519d0d7ca275ee37833e0487612853ea2fc41c3c`, docs-only; clean worktree before and after review; probe files created for review were removed). One reproducible finding (F-01, Medium, AC-01/AC-02) blocks final pass; everything else in the acceptance contract verified, including all new-case timing gates, the fail-closed machinery, the default path, identity binding, and the SD-01 document. Repair returns to work on the same tree; the finding is narrow and the fix is local (see F-01 follow-up).
+Round 1 (`89529c66`, receipt `519d0d7c`) → `NEEDS_FIX` with one finding (F-01, Medium, AC-01/AC-02); all other contract areas verified — see the Round 1 body below. Round 2 binds to repair commit `787351bc82c92d586e6e1836ade4c3e7308d8761` (direct descendant of review commit `fcba2ad7`; work receipt `cc16b877`, docs-only §9) and closes F-01 with independent replays and new blind-spot counterexamples; no other contract area changed. Round 1 note: the finding was narrow and the fix local, exactly as anticipated.
+
+## Round 2 Addendum · Focused Re-Review (Repair `787351bc`)
+
+**Verdict: PASS** (`review_scope: final`, focused). Reviewer identity unchanged (separate subagent context, not a second human); implementation read-only; probe test target created for the re-review was removed afterwards; tree clean before and after. Machine idle at entry (occupancy checked); debug builds, `RUSTC_WRAPPER=""`, `--offline --locked` throughout.
+
+### Repair Scope Audited (`fcba2ad7..787351bc`; receipt `787351bc..cc16b877` docs-only)
+
+- `crates/auto-ui-compiler/src/ui_gen/rust.rs` (+23/−3 net): new `is_single_str_literal(s)` — len ≥ 2, starts/ends with `"`, scans the interior with escape-aware skipping (`\` skips 2 bytes) and rejects any inner unescaped `"`. The no-bindings `String` branch now reads `("String", s) if is_single_str_literal(s) => Ok(format!("{s}.to_string()"))`; everything else falls to the existing `_ => unrepresentable("not a literal of the payload type")` arm, which carries the argument's author range. Traced by hand: `"a\"b"` (escaped quote) true, `"a\\"` (escaped backslash) true, `""` true, `"a" + "b"` false at the inner quote, `"a\"` (unterminated) false via the exact end-position equality.
+- `crates/auto-ui-tools/tests/m4_aace_component_event_arguments.rs` (+48): permanent `v03_reject_compound_string_argument` — mutates `.Direct("x", 1)` into `.Direct("a" + "b", 1)`, asserts the generation is refused with `m4.event/unrepresentable` at the argument's exact author bytes, nothing published, previous output untouched, producer exit **0** (refusal is the UI's), ≤10 s gate. This is the pre-fix red control for F-01 (the work receipt records the red run).
+- No other files; SD-01 needs no edit (its 失败即拒绝 bullet already covers 复合表达式; the repaired behavior now matches it exactly).
+
+### F-01 Closure (independent replay of the reviewer's own inputs)
+
+| Input (from Round 1 scratch `plan-artifacts/ui-plan-291/review/f01/`) | Result at `787351bc` |
+|---|---|
+| `widget-str-concat.at` (`.Touch("a" + "b")`) | Refused `[emit/m4.event/unrepresentable] at bytes 209..218` ("not a literal of the payload type"); producer exit 0; nothing published; previous output untouched |
+| `widget-str-concat-3chain.at` (`.Touch("a" + "b" + "c")`) | Refused at bytes 209..224, same code/stage; producer exit 0 |
+| Literal sibling (`.Pick("d", 1)`) | Still emits `CalendarMsg::Pick("d".to_string(), 1)` |
+
+### New Blind-Spot Counterexamples (this round's own probes; temporary target, deleted)
+
+| Input | Expected | Observed |
+|---|---|---|
+| Escaped-quote literal `"a\"b"` | Emit a correct single literal | Emitted `"a\"b".to_string()`; compiled and ran; state received `a"b` |
+| Literal containing `+` (`"a+b"`), parens/commas (`"a(b,c)"`) | Emit | Both emitted as literals; run received `a+b`, `a(b,c)` |
+| Empty string `""` | Emit | `"".to_string()`; state received empty |
+| Non-ASCII literal `"你好"` | Emit | Emitted; state received `你好` |
+| Trailing escaped backslash `"a\\"` | Emit | Emitted; state received `a\` (one backslash) |
+| Parenthesized compound `("a" + "b")` | Refusal, never uncompilable text | `parse_ui` refuses the argument form itself (pre-existing parser gate; never reaches producer or emitter) |
+| Method call on a literal `"abc".trimmed()` | Refusal | Producer `typecheck/type.unresolved` at bytes 162..177 (exit 2) |
+| Adjacent literals `"a" "b"` | Refusal | Producer `domain/source.age.component-event` at bytes 162..169 ("declares 1 payload slot(s), got 2") |
+
+Every class either emits a correct single literal (verified by real compile+run, exit 0, exact values) or is refused with a source range (UI or producer) — no text that fails to compile reached any output. Six producer checks in the probe run; all under the same pinned tool/Gen1/identity.
+
+### Measured Checks (Round 2)
+
+Preparation: reused the Round 2 harness rlib (same scratch dir); occupancy checks idle. Timings (isolated `--exact --test-threads=1`, full wall incl. setup/cleanup):
+
+| Case | Wall | Result |
+|---|---|---|
+| `v03_reject_compound_string_argument` (new) | 5.565 s | PASS (≤10 s gate; corroborates the receipt's 5.518–5.573 s ×3) |
+| `v02_checked_arguments_compile_and_run` | 5.762 s | PASS |
+| `v01_source_identity_binds_every_send` | 5.795 s | PASS |
+
+Suites at `787351bc`: opt-in `m4_aace_component_event_arguments` **10 passed / 0 failed** (9.54 s wall); env-unset **10 passed in 0.08 s** with exactly **9 SKIP lines** + the default-path control; `auto-ui-compiler --lib` **1228 passed / 2 ignored** (1.04 s); `plan284_native_bindings` **5/5** (0.05 s); `auto-ui-dialect --lib` **89/89**; `auto-ui-tools --lib m4_checked_events` **2/2**. Warnings: no warning located in the repair's changed lines of `rust.rs` (line-range method as in Round 1; `is_single_str_literal` is warning-free).
+
+### F-01 Closure Row
+
+| Finding | Violated invariant | Applicable paths | Fix and permanent case | Current result / remaining gap |
+|---|---|---|---|---|
+| F-01 (Medium, AC-01/02) | Unrepresentable arg must be refused with author range; output must compile | Checked-path no-bindings `String` leaf (view closures and handler sends share it) | `is_single_str_literal` gate + `v03_reject_compound_string_argument` | Closed at `787351bc`: compound refused at author range (2-chain, 3-chain, paren/method/adjacent forms), literals incl. escapes/empty/non-ASCII emit and run; gap none |
+
+Non-blocking Round 1 observations 1–5 (payload-type oracle, cache-hit identity re-check, handler-parameter forwarding boundary, per-check state dir removal, `publication=failed` semantics) are unchanged by this repair and remain recorded as limits/observations, not defects.
+
+### Round 2 Verdict Basis
+
+AC-01 PASS, AC-02 PASS (F-01 closed), AC-03 PASS (re-run: compiler lib, plan284, env-unset control), AC-04 PASS (this focused re-review: repair diff audited, own replays and blind-spot probes, timings, warnings), AC-05 PENDING (T-06 merge on frozen `787351bc`: §6 set, SD-01 publication, roadmap backfill, archive, cleanup). The §6 re-run set named for merge: opt-in 10-case suite, env-unset default, `auto-ui-compiler --lib`, `plan284_native_bindings` — all re-run green here on the frozen commit.
+
+## Round 1 (history, bound to `89529c66`)
+
+**Verdict at Round 1: NEEDS_FIX.** Bound to implementation commit `89529c6679cce316f5cccc53a113536328a3c1f7` on `plan-291-dev` (worktree `/home/zpm/.codex/worktrees/ui-291/auto-ui`, base `808a8d9b567470bd0d69d35457dfec4553ac6667` on `auto-ui/master`; work receipt `519d0d7ca275ee37833e0487612853ea2fc41c3c`, docs-only; clean worktree before and after review; probe files created for review were removed). One reproducible finding (F-01, Medium, AC-01/AC-02) blocked final pass; everything else in the acceptance contract verified, including all new-case timing gates, the fail-closed machinery, the default path, identity binding, and the SD-01 document.
 
 ## Reviewer Identity & Limits
 
@@ -130,7 +192,7 @@ Frozen delta for merge: the SD-01 section as committed at `89529c66` (optionally
 - Windows/Aunix not covered; M4 joint sign-off (1454) pending; no `--release`/nextest run; debug/test profile only.
 - Unverified by fresh execution: baseline-side warnings build and baseline-side tools-lib failure diff (methods stated above; receipt's baseline comparison reused as labeled evidence).
 
-## Pending Closeout Gates (T-06 merge, after the F-01 repair)
+## Round 1 Pending Closeout Gates (superseded — see the Round 2 gate list in the Addendum)
 
-- Repair F-01 on `plan-291-dev` (work stage), re-run the affected cases (`v02`, F-01 replay, new permanent compound-str case) and the §6 set on the frozen repaired commit; record the closure row in §9 with the prior replay linked.
-- Then: apply frozen SD-01 (+README is unchanged this time — the spec file already exists on master's set) to `auto-ui/master`; update UI roadmap §9 and auto-lang M4 §4A adoption/scope/unverified notes; archive PLAN-291; clean worktree and `plan-artifacts/ui-plan-291`; verify AC-05 and commit the landing record. Windows/Aunix and M4 joint-freeze items must not be claimed as verified.
+- ~~Repair F-01 on `plan-291-dev` (work stage), re-run the affected cases (`v02`, F-01 replay, new permanent compound-str case) and the §6 set on the frozen repaired commit; record the closure row in §9 with the prior replay linked.~~ Done in `787351bc` / `cc16b877`; closed by the Round 2 Addendum above.
+- Remaining (T-06 merge on frozen `787351bc`): apply frozen SD-01 (the spec file already exists on master's set; README unchanged this round) to `auto-ui/master`; update UI roadmap §9 and auto-lang M4 §4A adoption/scope/unverified notes; archive PLAN-291; clean worktree and `plan-artifacts/ui-plan-291`; verify AC-05 and commit the landing record. Windows/Aunix and M4 joint-freeze items must not be claimed as verified.
