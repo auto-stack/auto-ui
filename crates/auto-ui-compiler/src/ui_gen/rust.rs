@@ -5095,6 +5095,8 @@ fn collect_local_elems(
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
                                         || self.computed_value_rets.contains(coll)
+                                        || self.array_locals.contains(coll)
+                                        || self.value_locals.contains(coll)
                                     {
                                         self.value_locals.insert(name.to_string());
                                     }
@@ -5141,6 +5143,7 @@ fn collect_local_elems(
                                         || self.value_loop_vars.contains(obase.as_str())
                                         || self.value_prop_names.contains(obase.as_str())
                                         || self.value_locals.contains(obase.as_str())
+                                        || self.array_locals.contains(obase.as_str())
                                     {
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
@@ -5157,6 +5160,8 @@ fn collect_local_elems(
                                     .map(|ty| ty == "Vec<serde_json::Value>")
                                     .unwrap_or(false)
                                     || self.computed_value_rets.contains(coll)
+                                    || self.array_locals.contains(coll)
+                                    || self.value_locals.contains(coll)
                                 {
                                     self.value_loop_vars.insert(name.as_str().to_string());
                                 }
@@ -5170,9 +5175,11 @@ fn collect_local_elems(
                                         .get(field.as_str())
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.computed_value_rets.contains(field.as_str())
                                         || self.value_loop_vars.contains(obase.as_str())
                                         || self.value_prop_names.contains(obase.as_str())
                                         || self.value_locals.contains(obase.as_str())
+                                        || self.array_locals.contains(obase.as_str())
                                     {
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
@@ -5186,6 +5193,9 @@ fn collect_local_elems(
                                     .get(coll)
                                     .map(|ty| ty == "Vec<serde_json::Value>")
                                     .unwrap_or(false)
+                                    || self.computed_value_rets.contains(coll)
+                                    || self.array_locals.contains(coll)
+                                    || self.value_locals.contains(coll)
                                 {
                                     self.value_loop_vars.insert(name.as_str().to_string());
                                 }
