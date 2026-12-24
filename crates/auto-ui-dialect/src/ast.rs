@@ -804,6 +804,11 @@ pub struct ViewEvent {
     /// (`__evt_<event>_<n>`) and injects these statements as the matching
     /// on-handler, so simple callbacks skip the msg/on round trip entirely.
     pub inline: Option<Vec<Stmt>>,
+
+    /// PLAN-291: byte offset of the handler value's first token in the
+    /// widget source (the `.` of `.Msg(args)`). `None` for synthesized events.
+    #[serde(default)]
+    pub src: Option<usize>,
 }
 
 /// View text content
@@ -954,6 +959,7 @@ impl ViewNode {
                 handler: handler.into(),
                 params: Vec::new(),
                 inline: None,
+                src: None,
             });
         }
         self

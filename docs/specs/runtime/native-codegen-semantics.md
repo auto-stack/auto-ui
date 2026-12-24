@@ -128,3 +128,15 @@ character-offset compatibility adapter is retired with the updated SDK.
 - **`Stmt::For` 按需 `.iter_mut()`**：对 `Value` 集合循环，仅当 `stmts_mutate_var`（遍历 `Stmt::If`/`Stmt::For`（跳过同名遮蔽内层循环）/`Stmt::Is`/`Stmt::Block`/`Stmt::Try` 及 `Expr::If`/`Expr::Block`）在循环体内检测到对循环变量的赋值（直接/字段/索引）或集合变异方法（`push`/`pop`/`clear`/`remove`/`insert`/`sort`）时发射 `.iter_mut()`；只读循环发射 `.iter()`，避免对不可变 `let` 集合（如 `let dl List = p15_split(...)`）触发 `E0596`。
 
 
+
+### 原生组件事件的 AACE 受检实参（UI-291，SD-01）
+
+依据 [PLAN-291](../../plans/291-m4-aace-component-event-arguments.md) 与语言仓 PLAN-1450 的 `M4CE/1` 协议。适用于 `auto-ui-compiler` 的 `RustGenerator` 显式启用受检事件时的原生组件事件实参；默认产品路径不变（Windows 产品保持 RACE）。
+
+- **显式启用与默认路径**：仅当调用方经 `RustGenerator::enable_checked_events` 提供组件原文、文件名/版本/代次、预期生产方身份 `(compiler, package, checker)` 与一个 `CheckedEventSource` 时进入受检路径。未启用时发射与此前逐字一致：`convert_param_value_access` / `rewrite_if_event_arg` 继续按参数字符串推断 `Value` 字段、索引、条件分支与载荷转换（UI-284 规则原样保留）。
+- **来源身份**：`auto-ui-dialect` 的 `ViewEvent.src` 记录事件处理器值在组件原文中的字节偏移（合成事件为 `None`），提取时原样进入 `AuraEvent.src`；处理器体内的 `self.Msg(…)` 发送以 `Call.pos`（闭括号偏移）定位。`ui_gen::checked_events` 据此切出发送与各实参的作者字节区间，并要求与生产方 `sends[].range/slice` 及 `args[].range/slice` 逐字节一致；区间不符、文本不符、实参数不符、该区间无受检发送或多义时拒绝（`m4.event/source-identity`），不从字符串补齐。
+- **结果绑定**：`CheckedReport::from_response` 只接纳 `status=ok` 且 `request_id`、组件、代次、文件集（名称/版本/代次/字节数）与生产方身份全部回显一致的响应；`rejected` 透传生产方 `code`、`stage` 与作者区间，`failed`/`stale`、缺字段与异己响应一律拒绝。`auto-ui-tools` 的 `M4CheckedEvents` 另以发送字节重算 blake3 快照摘要并与响应 `snapshot` 比对。
+- **按位发射**：闭包槽与直消息槽共用同一份受检实参。每个实参按生产方给出的绑定、成员/索引步骤、条件分支与槽类型发射：`global-var` → `self.<字段>`，`local-let` → 局部名（同名遮蔽模型字段时取局部），`field`/`index` 步骤按作者顺序追加；`str` 槽取所有权（字面量 `.to_string()`，其余 `.clone()`），数值槽的按引用循环变量解引用。载荷类型与 Rust 枚举声明不一致时拒绝（`m4.event/payload-type`）。
+- **条件与求值**：条件实参发射为 Rust `if`，条件须为单个已绑定名，仅选中分支求值；实参按位置从左到右各求值一次（Rust 语义）。可用 `CheckedEventInput::eval_probe` 注入计数探针以观测求值次数，产品路径不设。
+- **具名输入 `$event`**：`$event` 仅在输入/文本域事件上成立，其实值由运行时注入（变更先写当前输入文本再派发 `on_change` 所挂消息，处理器臂以 `last_input_text()` 读取），受检路径按声明的槽类型发射类型一致的占位常量，不再固定为空串；其他事件槽上的 `$event` 拒绝（`m4.event/unrepresentable`）。
+- **失败即拒绝**：受检生成中任何带实参的发送未绑定受检结果（`m4.event/unchecked-send`）、无法表示（运算、调用、非字面量索引、非 `bool` 条件、未支持的类型或绑定种类）或生产方拒绝时，`generate_rust` 返回错误并携带代码、阶段与作者区间，不返回部分代码，调用方不得写出或覆盖上次有效产物，也不回退到字符串路径。视图层 `for` 循环变量在事件实参中由生产方报 `bind.unresolved` 拒绝，属已知边界。

@@ -657,12 +657,13 @@ fn parse_element_head(cx: &mut dyn DomainParseContext) -> AutoResult<ViewNode> {
                     let key = parse_event_modifiers(cx, key)?;
                     cx.expect(TokenKind::Colon)?;
                     // Parse handler with optional parameters: .Inc or .Delete(todo.id)
-                    let (handler, params, inline) = parse_event_value(cx)?;
+                    let (handler, params, inline, src) = parse_event_value(cx)?;
                     events.push(ViewEvent {
                         name: key,
                         handler,
                         params,
                         inline,
+                        src: Some(src),
                     });
                 } else {
                     cx.expect(TokenKind::Colon)?;
@@ -811,12 +812,13 @@ fn parse_element_property(cx: &mut dyn DomainParseContext, node: &mut ViewNode) 
 
                 // Check if it's an event (onclick, etc.)
                 if key.starts_with("on") {
-                    let (handler, params, inline) = parse_event_value(cx)?;
+                    let (handler, params, inline, src) = parse_event_value(cx)?;
                     events.push(ViewEvent {
                         name: key,
                         handler,
                         params,
                         inline,
+                        src: Some(src),
                     });
                 } else if (key == "style" || key == "style_obj") && cx.is_kind(TokenKind::LBrace) {
                     let binding = parse_style_binding(cx)?;
@@ -1528,7 +1530,10 @@ pub(crate) fn parse_event_modifiers(
 /// anonymous event name and injects the matching on-handler.
 pub(crate) fn parse_event_value(
     cx: &mut dyn DomainParseContext,
-) -> AutoResult<(String, Vec<String>, Option<Vec<Stmt>>)> {
+) -> AutoResult<(String, Vec<String>, Option<Vec<Stmt>>, usize)> {
+    // PLAN-291: author byte offset of the handler value, kept so the
+    // checked-event path can bind this send to its source text.
+    let src = cx.cur_pos().pos;
     if cx.is_kind(TokenKind::LParen) {
         let closure = cx.parse_closure()?;
         if let Expr::Closure(c) = &closure {
@@ -1542,7 +1547,7 @@ pub(crate) fn parse_event_value(
                 // Expression body: keep it as an expression statement.
                 other => vec![Stmt::Expr(other.clone())],
             };
-            return Ok((String::new(), params, Some(body_stmts)));
+            return Ok((String::new(), params, Some(body_stmts), src));
         }
         return Err(SyntaxError::Generic {
             message: "expected a closure after `(` in event handler".to_string(),
@@ -1551,7 +1556,7 @@ pub(crate) fn parse_event_value(
         .into());
     }
     let (handler, params) = parse_event_handler(cx)?;
-    Ok((handler, params, None))
+    Ok((handler, params, None, src))
 }
 
 pub(crate) fn parse_event_handler(

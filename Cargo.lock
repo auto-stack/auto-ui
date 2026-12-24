@@ -6,6 +6,7 @@ version = 4
 name = "a2r-std"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures",
  "getrandom 0.2.17",
  "redis",
@@ -1201,6 +1202,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",

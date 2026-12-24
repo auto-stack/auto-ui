@@ -209,6 +209,7 @@ fn import_component_body(
                     AuraEvent {
                         handler: action.name.clone(),
                         params: action.context.iter().map(|c| c.name.clone()).collect(),
+                        src: None,
                     },
                 );
                 // Create stub handler

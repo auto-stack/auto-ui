@@ -371,11 +371,13 @@ fn extract_event_handler(expr: &Expr) -> ExtractResult<AuraEvent> {
                 Ok(AuraEvent {
                     handler: format!("Msg::{}", &name_str[1..]),
                     params: Vec::new(),
+                    src: None,
                 })
             } else {
                 Ok(AuraEvent {
                     handler: name_str.to_string(),
                     params: Vec::new(),
+                    src: None,
                 })
             }
         }
@@ -389,6 +391,7 @@ fn extract_event_handler(expr: &Expr) -> ExtractResult<AuraEvent> {
             Ok(AuraEvent {
                 handler: format!("{}::{}", obj_name, field_name),
                 params: Vec::new(),
+                src: None,
             })
         }
         // Call expression: could be .Delete(todo.id)
@@ -416,7 +419,11 @@ fn extract_event_handler(expr: &Expr) -> ExtractResult<AuraEvent> {
                     }
                 })
                 .collect();
-            Ok(AuraEvent { handler, params })
+            Ok(AuraEvent {
+                handler,
+                params,
+                src: None,
+            })
         }
         _ => Err(ExtractError::UnsupportedExpr(format!(
             "Cannot extract event handler from: {:?}",
@@ -1161,6 +1168,7 @@ fn extract_view_node(node: &ViewNode) -> ExtractResult<AuraNode> {
                     let event = AuraEvent {
                         handler: e.handler.clone(),
                         params: e.params.clone(),
+                        src: e.src,
                     };
                     // Keep the full key (including modifiers); consumers use
                     // base-aware lookup (crate::aura::aura_events_get_base).
@@ -1295,6 +1303,7 @@ fn extract_view_node(node: &ViewNode) -> ExtractResult<AuraNode> {
                     let event = AuraEvent {
                         handler: e.handler.clone(),
                         params: e.params.clone(),
+                        src: e.src,
                     };
                     // Keep the full key (including modifiers); consumers use
                     // base-aware lookup (crate::aura::aura_events_get_base).

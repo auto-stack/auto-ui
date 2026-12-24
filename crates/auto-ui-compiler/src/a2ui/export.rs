@@ -521,6 +521,7 @@ mod tests {
                             AuraEvent {
                                 handler: ".Inc".to_string(),
                                 params: vec![],
+                                src: None,
                             },
                         );
                         m

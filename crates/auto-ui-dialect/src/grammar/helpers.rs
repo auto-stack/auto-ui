@@ -209,6 +209,7 @@ pub(crate) fn wire_modal_close_recursive(node: &mut ViewNode, close_variant: &st
                     handler: format!(".{close_variant}"),
                     params: Vec::new(),
                     inline: None,
+                    src: None,
                 });
             }
             for c in children.iter_mut() {

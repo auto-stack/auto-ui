@@ -1,0 +1,368 @@
+//! PLAN-291: process client for the AACE checked-event producer (`M4CE/1`).
+//!
+//! One isolated `m4-checked-events check` process per component source. The
+//! response is bound to the request that produced it (fresh `request_id`,
+//! component, generation, file set, producer identity and the snapshot
+//! digest recomputed from the very bytes that were sent) before any fact is
+//! handed to the Rust generator. A rejection keeps the producer's code,
+//! stage and author range; a failed or stale check is never turned into an
+//! empty or default result.
+//!
+//! The default product path never constructs this client.
+//!
+//! Environment (all three required together):
+//! - `M4CE_TOOL`: absolute path to the `m4-checked-events` example binary
+//! - `M4CE_GEN1`: absolute path to the prepared Gen1 compile entry directory
+//! - `M4CE_IDENTITY`: absolute path to the identity file written by
+//!   `m4-checked-events prepare`
+//! - optional `M4CE_STATE_ROOT`: base directory for per-check request and
+//!   state files (default: a `m4-checked-events` directory under the
+//!   process temporary directory)
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use auto_ui_compiler::ui_gen::checked_events::{
+    CheckedEventError, CheckedEventSource, CheckedReport, ExpectedRequest,
+};
+
+pub const ENV_TOOL: &str = "M4CE_TOOL";
+pub const ENV_GEN1: &str = "M4CE_GEN1";
+pub const ENV_IDENTITY: &str = "M4CE_IDENTITY";
+pub const ENV_STATE_ROOT: &str = "M4CE_STATE_ROOT";
+pub const ENV_NAMES: [&str; 3] = [ENV_TOOL, ENV_GEN1, ENV_IDENTITY];
+
+pub const PROTOCOL: &str = "M4CE/1";
+pub const PACKAGE: &str = "app";
+pub const ENTRY: &str = "main";
+pub const FILE_NAME: &str = "main.at";
+pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// The producer's own deadline for one check (the tool kills and reaps it).
+pub const CHECK_TIMEOUT_MS: u64 = 20_000;
+
+/// One executed `check` command, for evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCommand {
+    pub argv: Vec<String>,
+    pub exit_code: i32,
+    pub elapsed_ms: u128,
+}
+
+pub struct M4CheckedEvents {
+    tool: PathBuf,
+    gen1: PathBuf,
+    identity: (String, String, String),
+    state_root: PathBuf,
+    /// `(component, source)` → bound result. Identical input is not re-checked.
+    cache: Mutex<HashMap<(String, String), CheckedReport>>,
+    commands: Mutex<Vec<CheckCommand>>,
+    /// Raw `M4CE/1` responses by `request_id`, for evidence.
+    responses: Mutex<HashMap<String, serde_json::Value>>,
+}
+
+impl M4CheckedEvents {
+    /// Build the client from the environment. Returns the configuration error
+    /// (missing variable, non-absolute path, unreadable identity) instead of a
+    /// half-configured client.
+    pub fn from_env() -> Result<Self, String> {
+        let get = |name: &str| -> Result<PathBuf, String> {
+            std::env::var(name)
+                .map_err(|_| format!("`{name}` is not set"))
+                .and_then(|v| {
+                    let p = PathBuf::from(v);
+                    if !p.is_absolute() {
+                        Err(format!("`{name}` must be an absolute path"))
+                    } else {
+                        Ok(p)
+                    }
+                })
+        };
+        let tool = get(ENV_TOOL)?;
+        let gen1 = get(ENV_GEN1)?;
+        let identity = get(ENV_IDENTITY)?;
+        let state_root = match std::env::var(ENV_STATE_ROOT) {
+            Ok(v) if !v.is_empty() => {
+                let p = PathBuf::from(v);
+                if !p.is_absolute() {
+                    return Err(format!("`{ENV_STATE_ROOT}` must be an absolute path"));
+                }
+                p
+            }
+            _ => std::env::temp_dir().join("auto-ui-m4-checked-events"),
+        };
+        Self::new(&tool, &gen1, &identity, &state_root)
+    }
+
+    pub fn new(
+        tool: &Path,
+        gen1: &Path,
+        identity_path: &Path,
+        state_root: &Path,
+    ) -> Result<Self, String> {
+        if !tool.is_file() {
+            return Err(format!(
+                "checked-event tool `{}` is missing",
+                tool.display()
+            ));
+        }
+        if !gen1.join("compile.manifest").is_file() {
+            return Err(format!(
+                "Gen1 directory `{}` has no compile.manifest",
+                gen1.display()
+            ));
+        }
+        let text = std::fs::read_to_string(identity_path)
+            .map_err(|e| format!("cannot read identity `{}`: {e}", identity_path.display()))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("identity `{}` is not JSON: {e}", identity_path.display()))?;
+        let identity = value.get("identity").ok_or_else(|| {
+            format!(
+                "identity `{}` has no `identity` object",
+                identity_path.display()
+            )
+        })?;
+        let read = |key: &str| -> Result<String, String> {
+            identity
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| format!("identity `{}` lacks `{key}`", identity_path.display()))
+        };
+        let identity = (read("compiler")?, read("package")?, read("checker")?);
+        if identity.2 != "m4ce-event/1" {
+            return Err(format!(
+                "identity checker is `{}` but `m4ce-event/1` is required",
+                identity.2
+            ));
+        }
+        Ok(Self {
+            tool: tool.to_path_buf(),
+            gen1: gen1.to_path_buf(),
+            identity,
+            state_root: state_root.to_path_buf(),
+            cache: Mutex::new(HashMap::new()),
+            commands: Mutex::new(Vec::new()),
+            responses: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// The `check` commands executed so far.
+    pub fn commands(&self) -> Vec<CheckCommand> {
+        self.commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The raw `(request_id, response)` pairs received so far.
+    pub fn responses(&self) -> Vec<(String, serde_json::Value)> {
+        self.responses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect()
+    }
+
+    fn run_check(
+        &self,
+        expected: &ExpectedRequest,
+        source: &str,
+    ) -> Result<serde_json::Value, CheckedEventError> {
+        let dir = self.state_root.join(&expected.request_id);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| transport(format!("cannot create state directory: {e}")))?;
+        let cleanup_dir = dir.clone();
+        let _cleanup = scopeguard(&cleanup_dir);
+        let request_path = dir.join("request.json");
+        let request = serde_json::json!({
+            "protocol": PROTOCOL,
+            "request_id": expected.request_id,
+            "package": PACKAGE,
+            "entry": ENTRY,
+            "component": expected.component,
+            "instance": format!("{}-1", expected.component),
+            "module_generation": expected.module_generation,
+            "files": expected.files.iter().map(|(name, version, epoch, _)| serde_json::json!({
+                "name": name, "version": version, "epoch": epoch, "content": source,
+            })).collect::<Vec<_>>(),
+            "expected": {
+                "compiler": expected.identity.0,
+                "package": expected.identity.1,
+                "checker": expected.identity.2,
+            },
+        });
+        std::fs::write(
+            &request_path,
+            serde_json::to_vec(&request)
+                .map_err(|e| transport(format!("cannot encode request: {e}")))?,
+        )
+        .map_err(|e| transport(format!("cannot write request: {e}")))?;
+        let argv = vec![
+            self.tool.to_string_lossy().into_owned(),
+            "check".to_string(),
+            "--gen1".to_string(),
+            self.gen1.to_string_lossy().into_owned(),
+            "--request".to_string(),
+            request_path.to_string_lossy().into_owned(),
+            "--state".to_string(),
+            dir.join("state").to_string_lossy().into_owned(),
+            "--timeout-ms".to_string(),
+            CHECK_TIMEOUT_MS.to_string(),
+        ];
+        let started = std::time::Instant::now();
+        let output = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| transport(format!("cannot run checked-event tool: {e}")))?;
+        self.commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(CheckCommand {
+                argv: argv.clone(),
+                exit_code: output.status.code().unwrap_or(-1),
+                elapsed_ms: started.elapsed().as_millis(),
+            });
+        if output.stdout.len() > MAX_RESPONSE_BYTES {
+            return Err(transport("response exceeds the size bound"));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let response: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|e| transport(format!("response is not JSON: {e}")))?;
+        self.responses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(expected.request_id.clone(), response.clone());
+        Ok(response)
+    }
+}
+
+impl CheckedEventSource for M4CheckedEvents {
+    fn check(
+        &self,
+        component: &str,
+        source: &str,
+        expected: &ExpectedRequest,
+    ) -> Result<CheckedReport, CheckedEventError> {
+        let key = (component.to_string(), source.to_string());
+        if let Some(report) = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return Ok(report.clone());
+        }
+        // The generator must expect exactly the prepared producer identity.
+        if expected.identity != self.identity {
+            return Err(CheckedEventError {
+                code: "m4.event/identity".into(),
+                stage: "identity".into(),
+                message: "the generator expects a different compiler/package/checker identity than the prepared producer".into(),
+                range: None,
+            });
+        }
+        let response = self.run_check(expected, source)?;
+        let report = CheckedReport::from_response(&response, expected)?;
+        // The response's snapshot must be the digest of the bytes just sent.
+        let snapshot = response
+            .get("snapshot")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| transport("ok response has no snapshot"))?;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"m4ce-snapshot/1\n");
+        for (name, version, epoch, _) in &expected.files {
+            hasher.update(name.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(version.to_string().as_bytes());
+            hasher.update(&[0]);
+            hasher.update(epoch.to_string().as_bytes());
+            hasher.update(&[0]);
+            hasher.update(source.as_bytes());
+            hasher.update(&[0]);
+        }
+        if hasher.finalize().to_hex().as_str() != snapshot {
+            return Err(CheckedEventError {
+                code: "m4.event/snapshot".into(),
+                stage: "identity".into(),
+                message: "response snapshot differs from the digest of the sent source".into(),
+                range: None,
+            });
+        }
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, report.clone());
+        Ok(report)
+    }
+}
+
+fn transport(message: impl Into<String>) -> CheckedEventError {
+    CheckedEventError {
+        code: "m4.event/transport".into(),
+        stage: "transport".into(),
+        message: message.into(),
+        range: None,
+    }
+}
+
+/// Removes the per-check directory when the guard drops.
+fn scopeguard(dir: &Path) -> impl Drop + '_ {
+    struct Guard<'a>(&'a Path);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    Guard(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_tool_is_a_configuration_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = dir.path().join("identity.json");
+        std::fs::write(
+            &identity,
+            r#"{"identity":{"compiler":"a","package":"b","checker":"m4ce-event/1"}}"#,
+        )
+        .unwrap();
+        let client = M4CheckedEvents::new(
+            &dir.path().join("no-such-tool"),
+            &dir.path(),
+            &identity,
+            &dir.path().join("state"),
+        );
+        let Err(err) = client else {
+            panic!("a missing producer must be a configuration error");
+        };
+        assert!(err.contains("is missing"), "{err}");
+    }
+
+    #[test]
+    fn wrong_checker_identity_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("compile.manifest"), "x").unwrap();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, "x").unwrap();
+        let identity = dir.path().join("identity.json");
+        std::fs::write(
+            &identity,
+            r#"{"identity":{"compiler":"a","package":"b","checker":"m4ce-event/2"}}"#,
+        )
+        .unwrap();
+        let Err(err) =
+            M4CheckedEvents::new(&tool, dir.path(), &identity, &dir.path().join("state"))
+        else {
+            panic!("a foreign checker identity must be refused");
+        };
+        assert!(err.contains("`m4ce-event/1` is required"), "{err}");
+    }
+}

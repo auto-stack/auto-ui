@@ -220,6 +220,10 @@ pub struct RustGenerator {
     /// PLAN-287: True while emitting a standalone module `fn` whose return type
     /// is `Vec<serde_json::Value>`, so returned array literals wrap elements in `serde_json::json!(...)`.
     current_fn_returns_value_vec: std::cell::Cell<bool>,
+    /// PLAN-291: checked-event input; `None` keeps the default string path.
+    checked_input: Option<CheckedEventInput>,
+    /// PLAN-291: per-generation checked state (source, bound report, errors).
+    checked_session: std::cell::RefCell<Option<crate::ui_gen::checked_events::CheckedSession>>,
     /// PLAN-052：值返回 handler 表（变体名 → 返回型）——表达式位自
     /// 消息发送（calendar `.FmtDate(...)` 株）经 `__call_X` 型化辅助
     /// 方法供给真值；on() 臂同委托。形参名/型在发射点惰性解析
@@ -529,6 +533,8 @@ impl RustGenerator {
             active_str_list_locals: std::cell::RefCell::new(std::collections::HashSet::new()),
             active_value_locals: std::cell::RefCell::new(std::collections::HashSet::new()),
             current_fn_returns_value_vec: std::cell::Cell::new(false),
+            checked_input: None,
+            checked_session: std::cell::RefCell::new(None),
             value_returning: std::collections::HashMap::new(),
             handler_int_list_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
             rust_typed_bindings: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -1750,6 +1756,9 @@ fn collect_local_elems(
     /// Generate complete Rust code from AuraWidget
     pub fn generate_rust(&mut self, widget: &AuraWidget) -> GenResult<String> {
         self.current_widget = Some(widget.name.clone());
+        // PLAN-291: a checked generation binds this widget to the producer's
+        // result before any event is emitted.
+        self.checked_begin(widget.name.as_str())?;
         // PLAN-627: 限定名 api.X() 改写门数据（reset 不清——widget 级装载）。
         self.api_imports = widget.api_imports.clone();
         self.reset();
@@ -2145,6 +2154,9 @@ fn collect_local_elems(
         // NOTE: API function stubs are generated at the file level in rust_ui.rs,
         // not per-widget, to avoid duplicate definitions.
 
+        // PLAN-291: a send that fell outside the checked result fails the
+        // whole generation; no partial code escapes.
+        self.checked_finish()?;
         Ok(code)
     }
 
@@ -6131,7 +6143,7 @@ fn collect_local_elems(
                         .get("onclick")
                         .or_else(|| crate::aura::aura_events_get_base(ievents, "onclick"))
                         .map(|ev| {
-                            self.handler_to_rust_closure_with_params(&ev.handler, &ev.params)
+                            self.handler_to_rust_closure_with_params(&ev.handler, &ev.params, ev.src)
                         });
                     let enabled_off = matches!(
                         iprops.get("enabled"),
@@ -6193,7 +6205,7 @@ fn collect_local_elems(
                         .get("onclick")
                         .or_else(|| crate::aura::aura_events_get_base(ievents, "onclick"))
                         .map(|ev| {
-                            self.handler_to_rust_closure_with_params(&ev.handler, &ev.params)
+                            self.handler_to_rust_closure_with_params(&ev.handler, &ev.params, ev.src)
                         });
                     let enabled_off = matches!(
                         iprops.get("enabled"),
@@ -6320,7 +6332,7 @@ fn collect_local_elems(
                             events.clear();
                         }
                         let display = self.generate_view_tree(&display_node);
-                        let message = self.handler_to_rust_direct_msg(&click.handler, &click.params);
+                        let message = self.handler_to_rust_direct_msg(&click.handler, &click.params, click.src);
                         return format!(
                             "View::MouseArea {{ content: Box::new({display}), on_enter: None, on_exit: None, \
                              on_double_click: None, on_click: Some({message}), on_context_menu: None, \
@@ -6678,7 +6690,7 @@ fn collect_local_elems(
                                 .iter()
                                 .find_map(|k| events.get(*k))
                                 .map(|h| {
-                                    self.handler_to_rust_closure_with_params(&h.handler, &h.params)
+                                    self.handler_to_rust_closure_with_params(&h.handler, &h.params, h.src)
                                 });
                             return match onclick {
                                 Some(cl) => format!(
@@ -6755,7 +6767,7 @@ fn collect_local_elems(
                             .map(|(_, h)| {
                                 format!(
                                     "Some({})",
-                                    self.handler_to_rust_direct_msg(&h.handler, &h.params)
+                                    self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src)
                                 )
                             })
                     };
@@ -7079,7 +7091,7 @@ fn collect_local_elems(
                         .iter()
                         .find_map(|k| events.get(*k))
                         .map(|h| {
-                            let mut msg = self.handler_to_rust_direct_msg(&h.handler, &h.params);
+                            let mut msg = self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src);
                             if h.params.is_empty() && self.message_variants.iter().any(|v| {
                                 v.name == self.extract_variant_name(&h.handler)
                                     && v.payload.len() == 1
@@ -7101,7 +7113,7 @@ fn collect_local_elems(
                         .map(|h| {
                             format!(
                                 "Some({})",
-                                self.handler_to_rust_direct_msg(&h.handler, &h.params)
+                                self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src)
                             )
                         })
                         .unwrap_or_else(|| "None".to_string());
@@ -7144,7 +7156,7 @@ fn collect_local_elems(
                                 .join(".")
                                 .to_lowercase();
                             if !norm.is_empty() {
-                                let msg = self.handler_to_rust_direct_msg(&h.handler, &h.params);
+                                let msg = self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src);
                                 shortcut_pairs.push(format!("(\"{norm}\".to_string(), {msg})"));
                             }
                         }
@@ -7359,7 +7371,7 @@ fn collect_local_elems(
                                         })
                                         .collect();
                                     let msg_expr = self
-                                        .handler_to_rust_direct_msg(&handler.handler, &mapped);
+                                        .handler_to_rust_direct_msg(&handler.handler, &mapped, handler.src);
                                     builder = format!("{}.on_change({})", builder, msg_expr);
                                 } else if has_string_payload {
                                     builder = format!(
@@ -7383,6 +7395,7 @@ fn collect_local_elems(
                                 let msg_expr = self.handler_to_rust_direct_msg(
                                     &handler.handler,
                                     &handler.params,
+                                    handler.src,
                                 );
                                 builder = format!("{}.on_submit({})", builder, msg_expr);
                             }
@@ -7503,7 +7516,7 @@ fn collect_local_elems(
                                         })
                                         .collect();
                                     let msg_expr = self
-                                        .handler_to_rust_direct_msg(&handler.handler, &mapped);
+                                        .handler_to_rust_direct_msg(&handler.handler, &mapped, handler.src);
                                     builder = format!("{}.on_change({})", builder, msg_expr);
                                 } else if has_string_payload {
                                     builder = format!(
@@ -7944,7 +7957,7 @@ fn collect_local_elems(
                             .map(|(_, event)| {
                                 format!(
                                     "Some({})",
-                                    self.handler_to_rust_direct_msg(&event.handler, &event.params)
+                                    self.handler_to_rust_direct_msg(&event.handler, &event.params, event.src)
                                 )
                             })
                             .unwrap_or_else(|| "None".to_string())
@@ -8676,7 +8689,7 @@ fn collect_local_elems(
                             )
                         })
                         .map(|(_, handler)| {
-                            self.handler_to_rust_direct_msg(&handler.handler, &handler.params)
+                            self.handler_to_rust_direct_msg(&handler.handler, &handler.params, handler.src)
                         });
 
                     let result = match on_toggle {
@@ -9565,7 +9578,7 @@ fn collect_local_elems(
                         .iter()
                         .filter_map(|(ev, h)| {
                             Self::normalize_col_keydown_key(ev).map(|norm| {
-                                let msg = self.handler_to_rust_direct_msg(&h.handler, &h.params);
+                                let msg = self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src);
                                 (norm, msg)
                             })
                         })
@@ -9576,7 +9589,7 @@ fn collect_local_elems(
                 let col_on_focus: Option<String> = if matches!(tag.as_str(), "col" | "div") {
                     events_sorted.iter().find_map(|(ev, h)| {
                         if matches!(ev.as_str(), "onfocus" | "onFocus" | "on_focus") {
-                            Some(self.handler_to_rust_direct_msg(&h.handler, &h.params))
+                            Some(self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src))
                         } else {
                             None
                         }
@@ -10290,7 +10303,7 @@ fn collect_local_elems(
                     .map(|h| {
                         format!(
                             "Some({})",
-                            self.handler_to_rust_direct_msg(&h.handler, &h.params)
+                            self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src)
                         )
                     })
                     .unwrap_or_else(|| "None".to_string());
@@ -10300,7 +10313,7 @@ fn collect_local_elems(
                     .map(|h| {
                         format!(
                             "Some({})",
-                            self.handler_to_rust_direct_msg(&h.handler, &h.params)
+                            self.handler_to_rust_direct_msg(&h.handler, &h.params, h.src)
                         )
                     })
                     .unwrap_or_else(|| "None".to_string());
@@ -10438,7 +10451,7 @@ fn collect_local_elems(
                 let trigger_onclick = ["onclick", "onClick", "on_click"]
                     .iter()
                     .find_map(|k| t_events.get(*k))
-                    .map(|h| self.handler_to_rust_closure_with_params(&h.handler, &h.params))
+                    .map(|h| self.handler_to_rust_closure_with_params(&h.handler, &h.params, h.src))
                     .unwrap_or_else(|| "|_| ()".to_string());
                 if t_children.len() == 1 {
                     if let AuraNode::Text(AuraTextContent::Literal(s)) = &t_children[0] {
@@ -10657,7 +10670,7 @@ fn collect_local_elems(
             .map(|(_, ev)| {
                 format!(
                     "Some({})",
-                    self.handler_to_rust_direct_msg(&ev.handler, &ev.params)
+                    self.handler_to_rust_direct_msg(&ev.handler, &ev.params, ev.src)
                 )
             })
             .unwrap_or_else(|| "None".to_string());
@@ -10826,7 +10839,7 @@ fn collect_local_elems(
             .iter()
             .find_map(|k| events.get(*k))
             .map(|handler| {
-                self.handler_to_rust_closure_with_params(&handler.handler, &handler.params)
+                self.handler_to_rust_closure_with_params(&handler.handler, &handler.params, handler.src)
             })
             .unwrap_or_else(|| "|_| ()".to_string());
         format!(
@@ -13226,7 +13239,7 @@ fn collect_local_elems(
         match dbl {
             None => built,
             Some(ev) => {
-                let direct = self.handler_to_rust_direct_msg(&ev.handler, &ev.params);
+                let direct = self.handler_to_rust_direct_msg(&ev.handler, &ev.params, ev.src);
                 format!(
                     "View::MouseArea {{ content: Box::new({built}), on_enter: None, on_exit: None, \
                      on_double_click: Some({direct}), on_click: None, on_context_menu: None, \
@@ -13502,7 +13515,7 @@ fn collect_local_elems(
         aura_event: &AuraEvent,
     ) -> String {
         let handler_fn =
-            self.handler_to_rust_closure_with_params(&aura_event.handler, &aura_event.params);
+            self.handler_to_rust_closure_with_params(&aura_event.handler, &aura_event.params, aura_event.src);
         match event {
             "onclick" | "onClick" | "on_click" => {
                 format!("{}.on_click({})", builder, handler_fn)
@@ -13557,6 +13570,7 @@ fn collect_local_elems(
                             let direct = self.handler_to_rust_direct_msg(
                                 &aura_event.handler,
                                 &aura_event.params,
+                                aura_event.src,
                             );
                             format!("{}.{}({})", builder, method, direct)
                         }
@@ -13583,41 +13597,65 @@ fn collect_local_elems(
     }
 
     /// Convert handler pattern to Rust closure with parameters
-    fn handler_to_rust_closure_with_params(&self, handler: &str, params: &[String]) -> String {
+    fn handler_to_rust_closure_with_params(
+        &self,
+        handler: &str,
+        params: &[String],
+        src: Option<usize>,
+    ) -> String {
         let variant = self.extract_variant_name(handler);
         let msg_name = self.current_msg_name();
         if params.is_empty() {
             format!("|_| {}::{}", msg_name, variant)
         } else {
-            // Convert dot access on Value-type vars to index access
-            let converted_params: Vec<String> = params
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.convert_param_value_access(p, &variant, i))
-                .collect();
             format!(
                 "|_| {}::{}({})",
                 msg_name,
                 variant,
-                converted_params.join(", ")
+                self.event_args_text(handler, params, src)
             )
         }
     }
 
     /// Convert handler pattern to a direct Rust message expression (no closure wrapper).
     /// Used for fields like Checkbox.on_toggle which is Option<M>, not Option<impl Fn() -> M>.
-    fn handler_to_rust_direct_msg(&self, handler: &str, params: &[String]) -> String {
+    fn handler_to_rust_direct_msg(
+        &self,
+        handler: &str,
+        params: &[String],
+        src: Option<usize>,
+    ) -> String {
         let variant = self.extract_variant_name(handler);
         let msg_name = self.current_msg_name();
         if params.is_empty() {
             format!("{}::{}", msg_name, variant)
         } else {
-            let converted_params: Vec<String> = params
+            format!(
+                "{}::{}({})",
+                msg_name,
+                variant,
+                self.event_args_text(handler, params, src)
+            )
+        }
+    }
+
+    /// PLAN-291: argument text of an event send. A checked generation renders
+    /// it from the producer's result; the default path keeps the string
+    /// rewriting in `convert_param_value_access`.
+    fn event_args_text(&self, handler: &str, params: &[String], src: Option<usize>) -> String {
+        let variant = self.extract_variant_name(handler);
+        match self.checked_event_params(handler, params, src) {
+            Some(Ok(checked)) => checked,
+            Some(Err(e)) => {
+                self.checked_record(e);
+                "__m4_unchecked_send".to_string()
+            }
+            None => params
                 .iter()
                 .enumerate()
                 .map(|(i, p)| self.convert_param_value_access(p, &variant, i))
-                .collect();
-            format!("{}::{}({})", msg_name, variant, converted_params.join(", "))
+                .collect::<Vec<_>>()
+                .join(", "),
         }
     }
 
@@ -13630,6 +13668,20 @@ fn collect_local_elems(
         // PLAN-052：提取期 ArkTS 面向 this. 前缀回译为 self.（calendar
         // 事件实参株；convert_condition 同款）。
         let param = param.replace("this.", "self.");
+        // PLAN-291: in a checked generation no argument may be rewritten from
+        // its minted string. Reaching here with arguments means the send never
+        // bound to the producer's result; fail the generation instead.
+        if self.checked_session.borrow().is_some() {
+            self.checked_record(CheckedEventError {
+                code: "m4.event/unchecked-send".into(),
+                stage: "emit".into(),
+                message: format!(
+                    "send `.{variant_name}` argument `{param}` was not emitted from the checked result"
+                ),
+                range: None,
+            });
+            return "__m4_unchecked_send".to_string();
+        }
         if param.trim() == "$event" {
             return "\"\".to_string()".to_string();
         }
@@ -18706,6 +18758,16 @@ fn collect_local_elems(
                             })
                             .collect();
                         let args_str = args_vec.join(", ");
+                        // PLAN-291: a checked generation renders this send from
+                        // the producer's result (bound by its closing paren).
+                        let args_str = match self.checked_direct_args(call, method.as_str()) {
+                            Some(Ok(checked)) => checked,
+                            Some(Err(e)) => {
+                                self.checked_record(e);
+                                "__m4_unchecked_send".to_string()
+                            }
+                            None => args_str,
+                        };
                         // PLAN-052：值返回 handler 的表达式位调用直发
                         // __call_X（calendar `.FmtDate(...)` 株；self.on 恒 ()).
                         // 参数先提升临时变量——嵌套 __call_ 实参的 &mut self
@@ -22703,6 +22765,7 @@ widget LoginForm {
                     AuraEvent {
                         handler: ".SourceChanged".into(),
                         params: vec![],
+                        src: None,
                     },
                 );
             }
@@ -22848,6 +22911,7 @@ widget LoginForm {
                     AuraEvent {
                         handler: ".SourceChanged".into(),
                         params: vec![],
+                        src: None,
                     },
                 );
                 events.insert(
@@ -22855,6 +22919,7 @@ widget LoginForm {
                     AuraEvent {
                         handler: ".CursorMoved".into(),
                         params: vec![],
+                        src: None,
                     },
                 );
             }
@@ -26079,3 +26144,512 @@ pub(crate) fn fix_cast_generic_ambiguity_for_ui(content: &mut String) {
 
 
 
+
+/// PLAN-291: input of one checked generation.
+#[derive(Clone)]
+pub struct CheckedEventInput {
+    /// The widget's whole author text (the file sent to the producer).
+    pub source: std::rc::Rc<str>,
+    /// Module file name as sent to the producer (`*.at`).
+    pub file_name: String,
+    pub file_version: i64,
+    pub module_generation: i64,
+    /// `(compiler, package, checker)` the producer must report.
+    pub identity: (String, String, String),
+    pub provider: std::rc::Rc<dyn crate::ui_gen::checked_events::CheckedEventSource>,
+    /// Test-only evaluation probe (a crate-level `fn(i64)`); `None` in product use.
+    pub eval_probe: Option<String>,
+}
+
+/// PLAN-291: one send that reached the Rust output from the checked result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedSendReceipt {
+    pub kind: String,
+    pub msg: String,
+    pub range: (usize, usize),
+    /// `(producer type, argument text)` per position.
+    pub args: Vec<(String, String)>,
+}
+
+use crate::ui_gen::checked_events::{
+    split_send_at_close, split_send_at_start, CheckedArg, CheckedBinding, CheckedEventError,
+    CheckedSend, CheckedSession, CheckedStep, ExpectedRequest,
+};
+
+/// PLAN-291: evaluation-probe tag base for conditional branches. An argument
+/// at position `i` probes `i + 1`; its `then`/`else` branches probe
+/// `BRANCH_PROBE_BASE * (i + 1) + 1` / `+ 2`.
+pub const BRANCH_PROBE_BASE: i64 = 1000;
+
+/// PLAN-291: Rust type of a producer payload type.
+fn checked_rust_type(ty: &str) -> Option<&'static str> {
+    match ty {
+        "str" => Some("String"),
+        "int" => Some("i32"),
+        "bool" => Some("bool"),
+        "float" => Some("f64"),
+        _ => None,
+    }
+}
+
+impl RustGenerator {
+    /// PLAN-291: render event arguments from the AACE checked result.
+    ///
+    /// With input set, every send that carries arguments must bind to the
+    /// producer's result by author range; a refused, missing or
+    /// unrepresentable result fails `generate_rust` and nothing is returned.
+    pub fn enable_checked_events(&mut self, input: CheckedEventInput) {
+        self.checked_input = Some(input);
+    }
+
+    /// PLAN-291: sends of the last generation emitted from the checked result.
+    pub fn checked_event_receipts(&self) -> Vec<CheckedSendReceipt> {
+        self.checked_session
+            .borrow()
+            .as_ref()
+            .map(|s| s.receipts.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    fn checked_begin(&self, component: &str) -> GenResult<()> {
+        let mut session = self.checked_session.borrow_mut();
+        *session = None;
+        let Some(input) = &self.checked_input else {
+            return Ok(());
+        };
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let expected = ExpectedRequest {
+            request_id: format!("ui291-{component}-{}-{seq}", std::process::id()),
+            component: component.to_string(),
+            module_generation: input.module_generation,
+            files: vec![(
+                input.file_name.clone(),
+                input.file_version,
+                input.module_generation,
+                input.source.len(),
+            )],
+            identity: input.identity.clone(),
+        };
+        match input.provider.check(component, &input.source, &expected) {
+            Ok(report) => {
+                *session = Some(CheckedSession {
+                    source: input.source.clone(),
+                    report,
+                    errors: std::cell::RefCell::new(Vec::new()),
+                    probe: input.eval_probe.clone(),
+                    receipts: std::cell::RefCell::new(Vec::new()),
+                });
+                Ok(())
+            }
+            Err(e) => Err(GenError::UnsupportedStmt(format!(
+                "checked events for `{component}` in `{}`: {}",
+                input.file_name,
+                e.render()
+            ))),
+        }
+    }
+
+    fn checked_finish(&self) -> GenResult<()> {
+        let session = self.checked_session.borrow();
+        let Some(s) = session.as_ref() else {
+            return Ok(());
+        };
+        if s.errors.borrow().is_empty() {
+            return Ok(());
+        }
+        Err(GenError::UnsupportedStmt(format!(
+            "checked events: {} send(s) were not emitted from the checked result: {}",
+            s.errors.borrow().len(),
+            s.errors
+                .borrow()
+                .iter()
+                .map(CheckedEventError::render)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )))
+    }
+
+    fn checked_record(&self, error: CheckedEventError) {
+        if let Some(s) = self.checked_session.borrow().as_ref() {
+            s.errors.borrow_mut().push(error);
+        }
+    }
+
+    /// PLAN-291: bind a view event send to its checked result and render it.
+    /// `None` when nothing is to be checked (no arguments, or default path).
+    fn checked_event_params(
+        &self,
+        handler: &str,
+        params: &[String],
+        src: Option<usize>,
+    ) -> Option<Result<String, CheckedEventError>> {
+        if params.is_empty() {
+            return None;
+        }
+        let session = self.checked_session.borrow();
+        let s = session.as_ref()?;
+        let variant = self.extract_variant_name(handler);
+        Some(
+            (|| {
+                let anchor = src.ok_or_else(|| CheckedEventError {
+                    code: "m4.event/no-source".into(),
+                    stage: "emit".into(),
+                    message: format!(
+                        "send `.{variant}` carries arguments but has no author source identity"
+                    ),
+                    range: None,
+                })?;
+                let span = split_send_at_start(&s.source, anchor).ok_or_else(|| CheckedEventError {
+                    code: "m4.event/no-source".into(),
+                    stage: "emit".into(),
+                    message: format!("send `.{variant}` is not a `.Msg(…)` at its author offset {anchor}"),
+                    range: None,
+                })?;
+                let send = s.report.bind(&span, &s.source)?;
+                if send.msg != variant {
+                    return Err(CheckedEventError {
+                        code: "m4.event/source-identity".into(),
+                        stage: "bind".into(),
+                        message: format!(
+                            "send at bytes {}..{} is `.{}` but the event targets `.{variant}`",
+                            span.start, span.end, send.msg
+                        ),
+                        range: Some((span.start, span.end)),
+                    });
+                }
+                let args = self.checked_render_args(s, send)?;
+                s.receipts.borrow_mut().push(CheckedSendReceipt {
+                    kind: send.kind.clone(),
+                    msg: send.msg.clone(),
+                    range: send.range,
+                    args: send
+                        .args
+                        .iter()
+                        .map(|a| (a.ty.clone(), a.slice.clone()))
+                        .collect(),
+                });
+                Ok(args.join(", "))
+            })(),
+        )
+    }
+
+    /// PLAN-291: bind a handler-body `self.on(Msg(…))` send by its closing paren.
+    fn checked_direct_args(
+        &self,
+        call: &auto_ui_dialect::ir::Call,
+        method: &str,
+    ) -> Option<Result<String, CheckedEventError>> {
+        if call.args.args.is_empty() {
+            return None;
+        }
+        let session = self.checked_session.borrow();
+        let s = session.as_ref()?;
+        let close = call.pos.as_ref().map(|p| p.pos);
+        Some((|| {
+            let close = close.ok_or_else(|| CheckedEventError {
+                code: "m4.event/no-source".into(),
+                stage: "emit".into(),
+                message: format!("send `.{method}` has no author source identity"),
+                range: None,
+            })?;
+            let span =
+                split_send_at_close(&s.source, close).ok_or_else(|| CheckedEventError {
+                    code: "m4.event/no-source".into(),
+                    stage: "emit".into(),
+                    message: format!(
+                        "send `.{method}` is not a `.Msg(…)` ending at author offset {close}"
+                    ),
+                    range: None,
+                })?;
+            let send = s.report.bind(&span, &s.source)?;
+            if send.msg != method {
+                return Err(CheckedEventError {
+                    code: "m4.event/source-identity".into(),
+                    stage: "bind".into(),
+                    message: format!(
+                        "send at bytes {}..{} is `.{}` but the statement sends `.{method}`",
+                        span.start, span.end, send.msg
+                    ),
+                    range: Some((span.start, span.end)),
+                });
+            }
+            let args = self.checked_render_args(s, send)?;
+            s.receipts.borrow_mut().push(CheckedSendReceipt {
+                kind: send.kind.clone(),
+                msg: send.msg.clone(),
+                range: send.range,
+                args: send
+                    .args
+                    .iter()
+                    .map(|a| (a.ty.clone(), a.slice.clone()))
+                    .collect(),
+            });
+            Ok(args.join(", "))
+        })())
+    }
+
+    /// Render every argument of a bound send. Evaluation order and count are
+    /// Rust's: left to right, once, and a conditional runs its selected branch only.
+    fn checked_render_args(
+        &self,
+        s: &CheckedSession,
+        send: &CheckedSend,
+    ) -> Result<Vec<String>, CheckedEventError> {
+        let mut out = Vec::with_capacity(send.args.len());
+        for (i, arg) in send.args.iter().enumerate() {
+            // The Rust enum and the producer must agree on each slot.
+            let declared = self
+                .message_variants
+                .iter()
+                .find(|v| v.name == send.msg)
+                .and_then(|v| v.payload.get(i));
+            if let (Some(declared), Some(rust)) = (declared, checked_rust_type(&arg.ty)) {
+                let declared = self.auto_type_to_rust(declared);
+                if declared != rust {
+                    return Err(CheckedEventError {
+                        code: "m4.event/payload-type".into(),
+                        stage: "emit".into(),
+                        message: format!(
+                            "argument {i} of `.{}` is checked `{}` (`{rust}`) but the message declares `{declared}`",
+                            send.msg, arg.ty
+                        ),
+                        range: Some(arg.range),
+                    });
+                }
+            }
+            out.push(self.checked_render_arg(s, send, i, arg)?);
+        }
+        Ok(out)
+    }
+
+    fn checked_render_arg(
+        &self,
+        s: &CheckedSession,
+        send: &CheckedSend,
+        index: usize,
+        arg: &CheckedArg,
+    ) -> Result<String, CheckedEventError> {
+        let unrepresentable = |what: &str| CheckedEventError {
+            code: "m4.event/unrepresentable".into(),
+            stage: "emit".into(),
+            message: format!(
+                "argument {index} of `.{}` (`{}`) cannot be rendered from the checked result: {what}",
+                send.msg, arg.slice
+            ),
+            range: Some(arg.range),
+        };
+        let probe = s.probe.as_deref();
+        let wrap = |tag: i64, expr: String| match probe {
+            None => expr,
+            Some(name) => format!(
+                "{{ let __m4_v = {expr}; crate::{name}({tag}); __m4_v }}"
+            ),
+        };
+        match arg.kind.as_str() {
+            // `$event`: the value is injected by the runtime's named-input
+            // path, which overrides the payload in the handler arm. Only the
+            // input/textarea variants have that path; elsewhere the value
+            // would be lost, so the send is refused instead of guessed.
+            "placeholder" => {
+                let (_, ty) = arg
+                    .placeholder
+                    .as_ref()
+                    .ok_or_else(|| unrepresentable("no declared event value"))?;
+                let _ = s;
+                if !self.input_variants.contains(&send.msg) {
+                    return Err(unrepresentable(
+                        "`$event` is only carried by input and textarea events",
+                    ));
+                }
+                let expr = match checked_rust_type(ty) {
+                    Some("String") => "String::new()",
+                    Some("i32") => "0",
+                    Some("bool") => "false",
+                    Some("f64") => "0.0",
+                    _ => return Err(unrepresentable("unsupported event value type")),
+                };
+                Ok(wrap(index as i64 + 1, expr.to_string()))
+            }
+            "conditional" => {
+                let branch = |which: &str| {
+                    arg.branches
+                        .iter()
+                        .find(|b| b.0 == which)
+                        .ok_or_else(|| unrepresentable(&format!("no `{which}` branch")))
+                };
+                let (_, cond_range, cond_slice, cond_ty) = branch("condition")?;
+                let cond = self
+                    .checked_binding_for(arg, *cond_range, cond_slice)
+                    .ok_or_else(|| {
+                        unrepresentable("the condition is not a single bound name")
+                    })?;
+                if cond_ty != "bool" {
+                    return Err(unrepresentable("the condition is not `bool`"));
+                }
+                let rendered = |which: &str, tag: i64| -> Result<String, CheckedEventError> {
+                    let (_, range, slice, ty) = branch(which)?;
+                    Ok(wrap(tag, self.checked_leaf(arg, *range, slice, ty)?))
+                };
+                // Branch probes are counted apart from argument probes.
+                let then = rendered("then", BRANCH_PROBE_BASE * (index as i64 + 1) + 1)?;
+                let else_ = rendered("else", BRANCH_PROBE_BASE * (index as i64 + 1) + 2)?;
+                Ok(format!(
+                    "if {} {{ {then} }} else {{ {else_} }}",
+                    self.checked_binding_expr(&cond)?
+                ))
+            }
+            "expression" => {
+                let expr = self.checked_leaf(arg, arg.range, &arg.slice, &arg.ty)?;
+                Ok(wrap(index as i64 + 1, expr))
+            }
+            _ => Err(unrepresentable("unsupported argument kind")),
+        }
+    }
+
+    /// A literal, a bound name, or a bound path (fields and indexes) with the
+    /// UI-side representation rules applied.
+    fn checked_leaf(
+        &self,
+        arg: &CheckedArg,
+        range: (usize, usize),
+        slice: &str,
+        ty: &str,
+    ) -> Result<String, CheckedEventError> {
+        let rust = checked_rust_type(ty).ok_or_else(|| CheckedEventError {
+            code: "m4.event/unrepresentable".into(),
+            stage: "emit".into(),
+            message: format!("payload type `{ty}` of `{slice}` has no Rust representation"),
+            range: Some(range),
+        })?;
+        let unrepresentable = |what: &str| CheckedEventError {
+            code: "m4.event/unrepresentable".into(),
+            stage: "emit".into(),
+            message: format!("`{slice}` cannot be rendered from the checked result: {what}"),
+            range: Some(range),
+        };
+        // A leaf of a conditional has no bindings of its own; they live on the argument.
+        let bindings: Vec<CheckedBinding> = if range == arg.range {
+            arg.bindings.clone()
+        } else {
+            arg.bindings
+                .iter()
+                .filter(|b| b.range.0 >= range.0 && b.range.1 <= range.1)
+                .cloned()
+                .collect()
+        };
+        if bindings.is_empty() {
+            return match (rust, slice) {
+                ("String", s) if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 => {
+                    Ok(format!("{s}.to_string()"))
+                }
+                ("i32", s) => s
+                    .parse::<i32>()
+                    .map(|n| n.to_string())
+                    .map_err(|_| unrepresentable("not an integer literal")),
+                ("bool", s) if s == "true" || s == "false" => Ok(s.to_string()),
+                ("f64", s) => s
+                    .parse::<f64>()
+                    .map(|_| format!("({s}) as f64"))
+                    .map_err(|_| unrepresentable("not a float literal")),
+                _ => Err(unrepresentable("not a literal of the payload type")),
+            };
+        }
+        let (base, rest) = bindings.split_first().unwrap();
+        let base_range = base.range;
+        // Every later binding is a field step that follows the bound name.
+        if rest
+            .iter()
+            .any(|b| b.target_kind != "field" || b.range.0 < base_range.1)
+        {
+            return Err(unrepresentable("the path is not a field chain"));
+        }
+        let mut expr = self.checked_binding_expr(base)?;
+        let mut field_steps = 0usize;
+        for (start, step) in &arg.steps {
+            if *start < base_range.1 {
+                return Err(unrepresentable("a step precedes the bound name"));
+            }
+            match step {
+                CheckedStep::Field(name, _, _) => {
+                    if !rest.iter().any(|b| &b.name == name) {
+                        return Err(unrepresentable("a member step is not bound"));
+                    }
+                    expr.push('.');
+                    expr.push_str(name);
+                    field_steps += 1;
+                }
+                CheckedStep::Index(idx, idx_ty) => {
+                    if idx_ty != "int" {
+                        return Err(unrepresentable("a non-integer index"));
+                    }
+                    let n = idx
+                        .parse::<usize>()
+                        .map_err(|_| unrepresentable("a non-literal index"))?;
+                    expr.push_str(&format!("[{n}]"));
+                }
+            }
+        }
+        if field_steps != rest.len() {
+            return Err(unrepresentable("the bound fields and the member steps differ"));
+        }
+        let bare_name = rest.is_empty() && arg.steps.is_empty();
+        Ok(match rust {
+            "String" => format!("{expr}.clone()"),
+            // A loop variable bound by reference (view loops in `ref_loop_vars`,
+            // handler-body loops in `active_ref_loop_vars`) needs a deref for a
+            // scalar payload.
+            _ if bare_name && self.checked_by_reference(&base.name) => format!("*{expr}"),
+            _ => expr,
+        })
+    }
+
+    /// The one binding that covers exactly `slice` at `range`.
+    fn checked_binding_for(
+        &self,
+        arg: &CheckedArg,
+        range: (usize, usize),
+        slice: &str,
+    ) -> Option<CheckedBinding> {
+        let dotted = slice.strip_prefix('.');
+        let name = slice;
+        let hits: Vec<&CheckedBinding> = arg
+            .bindings
+            .iter()
+            .filter(|b| {
+                (b.name == name && b.range == range)
+                    || (dotted == Some(b.name.as_str())
+                        && b.range == (range.0 + 1, range.1))
+            })
+            .collect();
+        match hits.as_slice() {
+            [b] => Some((*b).clone()),
+            _ => None,
+        }
+    }
+
+    fn checked_by_reference(&self, name: &str) -> bool {
+        self.ref_loop_vars.contains(name)
+            || self
+                .active_ref_loop_vars
+                .borrow()
+                .iter()
+                .any(|active| active == name)
+    }
+
+    fn checked_binding_expr(&self, b: &CheckedBinding) -> Result<String, CheckedEventError> {
+        match b.target_kind.as_str() {
+            "global-var" => Ok(format!("self.{}", b.name)),
+            "local-let" => Ok(b.name.clone()),
+            other => Err(CheckedEventError {
+                code: "m4.event/unrepresentable".into(),
+                stage: "emit".into(),
+                message: format!(
+                    "`{}` binds to `{other}`, which has no handler-scope Rust representation",
+                    b.name
+                ),
+                range: Some(b.range),
+            }),
+        }
+    }
+}

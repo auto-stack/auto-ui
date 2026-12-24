@@ -840,6 +840,11 @@ pub struct AuraEvent {
 
     /// Optional parameters (e.g., ["todo.id"] for .Delete(todo.id))
     pub params: Vec<String>,
+
+    /// PLAN-291: byte offset of the handler value in the widget source, kept
+    /// from the parser so the checked-event path can bind this send to its
+    /// author text. `None` for synthesized or AST-free events.
+    pub src: Option<usize>,
 }
 
 /// Split an event key into (base, modifiers), quote-aware.
@@ -1107,6 +1112,7 @@ impl AuraNode {
                 AuraEvent {
                     handler: handler.into(),
                     params: Vec::new(),
+                    src: None,
                 },
             );
         }
@@ -1463,6 +1469,7 @@ mod tests {
         let mk = |handler: &str| AuraEvent {
             handler: handler.to_string(),
             params: Vec::new(),
+            src: None,
         };
         let mut events: HashMap<String, AuraEvent> = HashMap::new();
         events.insert("oncontextmenu.prevent".to_string(), mk(".Flag"));

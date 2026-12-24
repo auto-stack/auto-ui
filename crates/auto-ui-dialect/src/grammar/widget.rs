@@ -523,6 +523,7 @@ pub(crate) fn mint_bare_input_sync(
                         handler: pattern.clone(),
                         params: Vec::new(),
                         inline: None,
+                        src: None,
                     });
                     minted.push((pattern, Vec::new()));
                 }
@@ -640,6 +641,7 @@ pub(crate) fn mint_modal_dialog_toggle_inner(
                                         handler: format!(".{enter}"),
                                         params: Vec::new(),
                                         inline: None,
+                                        src: None,
                                     });
                                 }
                                 if !cev.iter().any(|e| {
@@ -650,6 +652,7 @@ pub(crate) fn mint_modal_dialog_toggle_inner(
                                         handler: format!(".{leave}"),
                                         params: Vec::new(),
                                         inline: None,
+                                        src: None,
                                     });
                                 }
                             }
@@ -725,6 +728,7 @@ pub(crate) fn mint_modal_dialog_toggle_inner(
                                         handler: format!(".{toggle}"),
                                         params: Vec::new(),
                                         inline: None,
+                                        src: None,
                                     });
                                 }
                             }

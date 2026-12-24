@@ -46,6 +46,7 @@ pub mod gallery_assets;
 pub mod gallery_cache;
 pub mod image_viewer;
 pub mod jet;
+pub mod m4_checked_events;
 pub mod pkg;
 #[cfg(test)]
 mod plan075_bp_tests;
