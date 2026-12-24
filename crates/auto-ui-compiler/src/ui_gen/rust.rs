@@ -16032,6 +16032,8 @@ fn collect_local_elems(
             || field == "mine"
             || field == "revealed"
             || field == "flagged"
+            || field == "focused"
+            || field == "disabled"
         {
             format!("{}[\"{}\"].as_bool().unwrap_or(false)", obj_expr, field)
         } else {
