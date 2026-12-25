@@ -869,6 +869,8 @@ pub struct AutodownEditorCore {
     /// 启用后停用 `emit_document` 全量重建回写，直接基于 PLAN-042 `SrcPatch` 修改原文。
     lossless_mode: AtomicBool,
     lossless_session: Mutex<Option<super::lossless::LosslessRichSession>>,
+    /// PLAN-053：显式只读阅读模式（允许选择、复制与链接点击，严格拦截一切改写与 IME）。
+    read_only: AtomicBool,
 }
 
 impl AutodownEditorCore {
@@ -906,6 +908,7 @@ impl AutodownEditorCore {
             slash_geom: Mutex::new(None),
             lossless_mode: AtomicBool::new(false),
             lossless_session: Mutex::new(None),
+            read_only: AtomicBool::new(false),
         }
     }
 
@@ -1018,11 +1021,23 @@ impl AutodownEditorCore {
     }
 
     /// PLAN-041 T4：是否只读视图实例（view_fence_* 键）。readonly 门控的
-    /// 单一事实源——输入不路由（不建 undo、无光标状态）、渲染不发射
-    /// chrome（只读臂 View 树自家族装配外壳）。
+    /// 单一事实源——只读视图允许选择复制与链接，严禁一切正文改写与 chrome。
     pub fn is_view_instance(&self) -> bool {
         self.key
             .starts_with(&format!("__autodown_editor_{}", VIEW_FENCE_PREFIX))
+    }
+
+    /// PLAN-053：设置/查询只读阅读模式（view_fence_* 视图实例恒为只读）。
+    pub fn set_read_only(&self, ro: bool) {
+        self.read_only.store(ro, Ordering::Release);
+        if ro {
+            *self.preedit.lock().unwrap() = None;
+            *self.slash.lock().unwrap() = None;
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.is_view_instance() || self.read_only.load(Ordering::Acquire)
     }
 
     pub fn focused_block(&self) -> Option<usize> {
@@ -1343,10 +1358,12 @@ impl AutodownEditorCore {
         input: DocInput,
         clipboard: &mut dyn EditorClipboard,
     ) -> DocOutput {
-        // PLAN-041 T4 readonly 门控：只读视图实例不路由任何输入——键盘/
-        // IME/鼠标全放行（不捕获、不建 undo、无光标状态；编辑机器零活动）。
-        if self.is_view_instance() {
-            return DocOutput::default();
+        // PLAN-053: 只读视图实例（view_fence_* 与显式 read_only 阅读模式）允许
+        // 指针拖选、键盘方向/Shift 扩选、Ctrl+A 全选、Ctrl+C 复制及链接点击，
+        // 同时严格阻断一切正文改写（输入字符、Enter、Backspace、Delete、粘贴、
+        // 剪切、撤销/重做、IME 组合/提交），保证零写、零修订变化。
+        if self.is_read_only() {
+            return self.handle_readonly_input(font_system, input, clipboard);
         }
         // PLAN-066 T3: 流式只读门（stream→edit v1 对齐 TS 裁定：流式中编辑
         // 面只读，final 自动解锁）。全输入面早退——不捕获、不建 undo、无
@@ -1490,6 +1507,183 @@ impl AutodownEditorCore {
                     ..Default::default()
                 }
                 .captured()
+            }
+        }
+    }
+
+    /// PLAN-053：只读视图/阅读模式专用输入路由——仅放行非改写的选择、导航、
+    /// Ctrl+A、Ctrl+C 复制及链接点击；一切编辑键与 IME 严格拒绝（零修改、零修订变化）。
+    fn handle_readonly_input(
+        &self,
+        font_system: &mut FontSystem,
+        input: DocInput,
+        clipboard: &mut dyn EditorClipboard,
+    ) -> DocOutput {
+        match input {
+            DocInput::FocusGained => DocOutput {
+                request_redraw: true,
+                ..Default::default()
+            },
+            DocInput::FocusLost => {
+                *self.preedit.lock().unwrap() = None;
+                *self.drag.lock().unwrap() = Drag::None;
+                *self.drag_anchor.lock().unwrap() = None;
+                *self.link_pending.lock().unwrap() = None;
+                *self.slash.lock().unwrap() = None;
+                DocOutput {
+                    request_redraw: true,
+                    ..Default::default()
+                }
+            }
+            DocInput::ModifiersChanged(m) => {
+                let mut anchor = self.shift_anchor.lock().unwrap();
+                if m.shift && anchor.is_none() {
+                    let cur = self.focus_locked_cursor();
+                    *anchor = cur.map(|c| (self.focused_block().unwrap_or(0), c));
+                } else if !m.shift {
+                    *anchor = None;
+                }
+                *self.modifiers.lock().unwrap() = m;
+                DocOutput::default()
+            }
+            DocInput::MousePressed { button, x, y } => {
+                self.handle_mouse_press(font_system, button, x, y)
+            }
+            DocInput::MouseDragged { x, y } => self.handle_mouse_drag(font_system, x, y),
+            DocInput::MouseReleased { button, x, y } => {
+                *self.drag.lock().unwrap() = Drag::None;
+                *self.drag_anchor.lock().unwrap() = None;
+                *self.col_drag.lock().unwrap() = None;
+                let mut out = DocOutput::default();
+                if button == EditorButton::Left {
+                    if let Some(pl) = self.link_pending.lock().unwrap().take() {
+                        if pl.single && pl.plain {
+                            let same = self.layout.lock().unwrap().links.iter().any(|r| {
+                                r.block == pl.block
+                                    && r.lo == pl.lo
+                                    && r.hi == pl.hi
+                                    && r.target == pl.target
+                                    && r.rect.contains(Pt::new(x, y))
+                            });
+                            if same {
+                                out.link_activated = Some(split_wikilink_target(&pl.target));
+                            }
+                        }
+                    }
+                } else {
+                    *self.link_pending.lock().unwrap() = None;
+                }
+                if matches!(button, EditorButton::Left | EditorButton::Right) {
+                    out.captured()
+                } else {
+                    out
+                }
+            }
+            DocInput::KeyPressed {
+                key,
+                text: _,
+                modifiers,
+            } => {
+                *self.modifiers.lock().unwrap() = modifiers;
+                let ctrl = modifiers.control || modifiers.logo;
+                let plain_char =
+                    |c: char| matches!(key, EditorKey::Char(k) if k.to_ascii_lowercase() == c);
+                let mut out = DocOutput::default();
+                if ctrl && plain_char('a') {
+                    let segs = self.segs.lock().unwrap();
+                    let mut order = Vec::new();
+                    dfs_leaf_order(&segs, &mut order);
+                    drop(segs);
+                    if let (Some(&first), Some(&last)) = (order.first(), order.last()) {
+                        let len = self.live_text(last).len();
+                        self.set_doc_selection(
+                            SelAnchor {
+                                block: first,
+                                offset: 0,
+                            },
+                            SelAnchor {
+                                block: last,
+                                offset: len,
+                            },
+                        );
+                        let mut blocks = self.blocks.lock().unwrap();
+                        for b in blocks.iter_mut() {
+                            b.editor.ed_mut().set_selection(Selection::None);
+                        }
+                        out.cursor_changed = true;
+                        out.request_redraw = true;
+                    }
+                    return out.captured();
+                }
+                if ctrl && plain_char('c') {
+                    let copied = if self.doc_selection().is_some() {
+                        self.doc_copy()
+                    } else if let Some(bi) = self.focused_block() {
+                        self.edit_copy(font_system, bi)
+                    } else {
+                        None
+                    };
+                    if let Some(Some(s)) = copied {
+                        clipboard.write(&s);
+                    }
+                    return out.captured();
+                }
+                let Some(bi) = self.focused_block() else {
+                    return DocOutput::default();
+                };
+                if matches!(key, EditorKey::Up | EditorKey::Down) {
+                    return self.navigate_vertical(
+                        font_system,
+                        bi,
+                        key == EditorKey::Up,
+                        modifiers.shift,
+                    );
+                }
+                let motion = match key {
+                    EditorKey::Left => Some(Motion::Left),
+                    EditorKey::Right => Some(Motion::Right),
+                    EditorKey::Home => Some(Motion::Home),
+                    EditorKey::End => Some(Motion::End),
+                    _ => None,
+                };
+                if let Some(motion) = motion {
+                    if modifiers.shift {
+                        let mut anchor = self.shift_anchor.lock().unwrap();
+                        if anchor.is_none() {
+                            let cur = self.focus_locked_cursor();
+                            *anchor = cur.map(|c| (bi, c));
+                        }
+                        if let Some((origin, cursor)) = *anchor {
+                            if origin == bi && self.doc_selection().is_none() {
+                                let mut blocks = self.blocks.lock().unwrap();
+                                if let Some(block) = blocks.get_mut(bi) {
+                                    let ed = block.editor.ed_mut();
+                                    if matches!(ed.selection(), Selection::None) {
+                                        ed.set_selection(Selection::Normal(cursor));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.clear_doc_selection();
+                        let mut blocks = self.blocks.lock().unwrap();
+                        if let Some(block) = blocks.get_mut(bi) {
+                            block.editor.ed_mut().set_selection(Selection::None);
+                        }
+                    }
+                    *self.nav_goal_x.lock().unwrap() = None;
+                    self.block_motion(font_system, bi, motion);
+                    out.cursor_changed = true;
+                    out.request_redraw = true;
+                    return out;
+                }
+                // All mutating inputs (typing, Enter, Backspace, Delete, Ctrl+V,
+                // Ctrl+X, Ctrl+Z, Ctrl+Y, etc.) are strictly blocked with zero mutation.
+                DocOutput::default()
+            }
+            // Block all IME preedit/commit in read-only mode.
+            DocInput::ImePreedit(_) | DocInput::ImeCommit(_) | DocInput::ImeClosed => {
+                DocOutput::default()
             }
         }
     }
@@ -1969,25 +2163,27 @@ impl AutodownEditorCore {
             *self.link_pending.lock().unwrap() = None;
             return DocOutput::default();
         }
-        // PLAN-069 T2：弹层命中优先（项点击执行；层外点击关闭且不落文档
-        // ——web 点击外部关闭同语义）。None = 弹层未开，走文档命中链。
-        if let Some(out) = self.slash_mouse_press(font_system, x, y) {
-            return out;
-        }
-        // PLAN-055 T6：列宽拖拽命中（先于 caret/焦点——列边界 ±命中带
-        // 优先；命中即捕获，不建焦点不改 caret）。
-        if let Some((key, col)) = self.table_boundary_hit(x, y) {
-            *self.col_drag.lock().unwrap() = Some((key, col));
-            return DocOutput {
-                request_redraw: true,
-                captured: true,
-                ..Default::default()
-            };
-        }
-        // PLAN-651 T-02 R5：details 摘要条命中 → 折叠翻转（先于文本命中
-        // ——摘要行非编辑面；web marker 翻转同语义）。
-        if let Some(idx) = self.details_summary_hit(x, y) {
-            return self.toggle_details(idx);
+        if !self.is_read_only() {
+            // PLAN-069 T2：弹层命中优先（项点击执行；层外点击关闭且不落文档
+            // ——web 点击外部关闭同语义）。None = 弹层未开，走文档命中链。
+            if let Some(out) = self.slash_mouse_press(font_system, x, y) {
+                return out;
+            }
+            // PLAN-055 T6：列宽拖拽命中（先于 caret/焦点——列边界 ±命中带
+            // 优先；命中即捕获，不建焦点不改 caret）。
+            if let Some((key, col)) = self.table_boundary_hit(x, y) {
+                *self.col_drag.lock().unwrap() = Some((key, col));
+                return DocOutput {
+                    request_redraw: true,
+                    captured: true,
+                    ..Default::default()
+                };
+            }
+            // PLAN-651 T-02 R5：details 摘要条命中 → 折叠翻转（先于文本命中
+            // ——摘要行非编辑面；web marker 翻转同语义）。
+            if let Some(idx) = self.details_summary_hit(x, y) {
+                return self.toggle_details(idx);
+            }
         }
         let layout = self.layout.lock().unwrap().clone();
         // PLAN-603 T-1：点击改严格口径——块矩形外（真空白/gap）无效果，
@@ -10430,5 +10626,267 @@ $details(summary: \"收起项\") {
             None,
             "旧 pending 不冒领"
         );
+    }
+
+    // ── PLAN-053: Read-only view selection, copy & zero-write enforcement ─────
+
+    #[derive(Default)]
+    struct Plan053MemClipboard {
+        text: Option<String>,
+    }
+
+    impl EditorClipboard for Plan053MemClipboard {
+        fn read(&mut self) -> Option<String> {
+            self.text.clone()
+        }
+        fn write(&mut self, text: &str) -> bool {
+            self.text = Some(text.to_string());
+            true
+        }
+    }
+
+    #[test]
+    fn plan053_readonly_view_allows_selection_and_copy() {
+        let v = core_for("view_fence_p053_copy", "Alpha Beta Gamma\n\nSecond Paragraph");
+        assert!(v.is_view_instance());
+        assert!(v.is_read_only());
+        let rev0 = v.revision();
+        let before = v.emit_document();
+        let _ = run_fs(|fs| v.render_frame(fs, 500.0, WHITE, None));
+
+        // Click into block 0, extend selection with Shift+Right x5, then Ctrl+C
+        let b0 = v.block_rects()[0];
+        let mut cb = Plan053MemClipboard::default();
+        let press_out = run_fs(|fs| {
+            v.handle_input(
+                fs,
+                DocInput::MousePressed {
+                    button: EditorButton::Left,
+                    x: b0.x + 1.0,
+                    y: b0.y + 4.0,
+                },
+                &mut cb,
+            )
+        });
+        assert!(press_out.captured, "read-only view click captures for selection");
+        assert_eq!(v.focused_block(), Some(0));
+        let _ = run_fs(|fs| {
+            v.handle_input(
+                fs,
+                DocInput::MouseReleased {
+                    button: EditorButton::Left,
+                    x: b0.x + 1.0,
+                    y: b0.y + 4.0,
+                },
+                &mut cb,
+            )
+        });
+
+        let shift_mods = EditorModifiers {
+            shift: true,
+            ..EditorModifiers::none()
+        };
+        for _ in 0..5 {
+            let _ = run_fs(|fs| {
+                v.handle_input(
+                    fs,
+                    DocInput::KeyPressed {
+                        key: EditorKey::Right,
+                        text: None,
+                        modifiers: shift_mods,
+                    },
+                    &mut cb,
+                )
+            });
+        }
+        let ctrl_mods = EditorModifiers {
+            control: true,
+            ..EditorModifiers::none()
+        };
+        let copy_out = run_fs(|fs| {
+            v.handle_input(
+                fs,
+                DocInput::KeyPressed {
+                    key: EditorKey::Char('c'),
+                    text: None,
+                    modifiers: ctrl_mods,
+                },
+                &mut cb,
+            )
+        });
+        assert!(copy_out.captured, "Ctrl+C captured in read-only view");
+        assert!(!copy_out.text_changed, "Ctrl+C never mutates text");
+        assert_eq!(cb.text.as_deref(), Some("Alpha"), "Ctrl+C copied exact selected text");
+        assert_eq!(v.emit_document(), before, "document content unchanged");
+        assert_eq!(v.revision(), rev0, "revision unchanged");
+    }
+
+    #[test]
+    fn plan053_readonly_view_blocks_all_mutations_and_ime() {
+        let v = core_for("view_fence_p053_block", "# Heading\n\nProtected Body");
+        assert!(v.is_view_instance());
+        let rev0 = v.revision();
+        let before = v.emit_document();
+        let _ = run_fs(|fs| v.render_frame(fs, 500.0, WHITE, None));
+        let b1 = v.block_rects()[1];
+        let mut cb = Plan053MemClipboard {
+            text: Some("INJECTED_PASTE".into()),
+        };
+        let _ = run_fs(|fs| {
+            v.handle_input(
+                fs,
+                DocInput::MousePressed {
+                    button: EditorButton::Left,
+                    x: b1.x + 4.0,
+                    y: b1.y + 4.0,
+                },
+                &mut cb,
+            )
+        });
+        let ctrl = EditorModifiers {
+            control: true,
+            ..EditorModifiers::none()
+        };
+        let mutating_inputs = vec![
+            DocInput::KeyPressed {
+                key: EditorKey::Char('X'),
+                text: Some("X".into()),
+                modifiers: EditorModifiers::none(),
+            },
+            DocInput::KeyPressed {
+                key: EditorKey::Backspace,
+                text: None,
+                modifiers: EditorModifiers::none(),
+            },
+            DocInput::KeyPressed {
+                key: EditorKey::Delete,
+                text: None,
+                modifiers: EditorModifiers::none(),
+            },
+            DocInput::KeyPressed {
+                key: EditorKey::Enter,
+                text: None,
+                modifiers: EditorModifiers::none(),
+            },
+            DocInput::KeyPressed {
+                key: EditorKey::Char('v'),
+                text: None,
+                modifiers: ctrl,
+            },
+            DocInput::KeyPressed {
+                key: EditorKey::Char('x'),
+                text: None,
+                modifiers: ctrl,
+            },
+            DocInput::KeyPressed {
+                key: EditorKey::Char('z'),
+                text: None,
+                modifiers: ctrl,
+            },
+            DocInput::ImePreedit("中文组合".into()),
+            DocInput::ImeCommit("恶意提交".into()),
+        ];
+        for inp in mutating_inputs {
+            let out = run_fs(|fs| v.handle_input(fs, inp, &mut cb));
+            assert!(!out.text_changed, "mutating input must not change text in read-only view");
+            assert!(!out.captured, "mutating input must be rejected in read-only view");
+        }
+        assert_eq!(v.emit_document(), before, "read-only view text untouched after all mutation attempts");
+        assert_eq!(v.revision(), rev0, "read-only view revision untouched");
+    }
+
+    #[test]
+    fn plan053_readonly_mode_cross_block_drag_and_ctrl_a_copy() {
+        let c = core_for("p053_ro_mode", "# 第一节\n\n段落一内容\n\n段落二内容");
+        c.set_read_only(true);
+        assert!(c.is_read_only());
+        let rev0 = c.revision();
+        let before = c.emit_document();
+        let _ = run_fs(|fs| c.render_frame(fs, 500.0, WHITE, None));
+        let mut cb = Plan053MemClipboard::default();
+
+        // Pointer drag from block 0 to block 2 -> cross-block selection + Ctrl+C
+        let r0 = c.block_rects()[0];
+        let r2 = c.block_rects()[2];
+        let _ = run_fs(|fs| {
+            c.handle_input(
+                fs,
+                DocInput::MousePressed {
+                    button: EditorButton::Left,
+                    x: r0.x + 2.0,
+                    y: r0.y + 4.0,
+                },
+                &mut cb,
+            )
+        });
+        let _ = run_fs(|fs| {
+            c.handle_input(
+                fs,
+                DocInput::MouseDragged {
+                    x: r2.x + r2.w.min(120.0),
+                    y: r2.y + 4.0,
+                },
+                &mut cb,
+            )
+        });
+        let _ = run_fs(|fs| {
+            c.handle_input(
+                fs,
+                DocInput::MouseReleased {
+                    button: EditorButton::Left,
+                    x: r2.x + r2.w.min(120.0),
+                    y: r2.y + 4.0,
+                },
+                &mut cb,
+            )
+        });
+        assert!(c.doc_selection().is_some(), "cross-block drag selection created in read-only mode");
+
+        let ctrl = EditorModifiers {
+            control: true,
+            ..EditorModifiers::none()
+        };
+        let _ = run_fs(|fs| {
+            c.handle_input(
+                fs,
+                DocInput::KeyPressed {
+                    key: EditorKey::Char('c'),
+                    text: None,
+                    modifiers: ctrl,
+                },
+                &mut cb,
+            )
+        });
+        let copied = cb.text.clone().unwrap_or_default();
+        assert!(copied.contains("段落一内容"), "copied cross-block selection: {copied:?}");
+
+        // Ctrl+A + Ctrl+C copies entire document
+        cb.text = None;
+        let _ = run_fs(|fs| {
+            c.handle_input(
+                fs,
+                DocInput::KeyPressed {
+                    key: EditorKey::Char('a'),
+                    text: None,
+                    modifiers: ctrl,
+                },
+                &mut cb,
+            )
+        });
+        let _ = run_fs(|fs| {
+            c.handle_input(
+                fs,
+                DocInput::KeyPressed {
+                    key: EditorKey::Char('c'),
+                    text: None,
+                    modifiers: ctrl,
+                },
+                &mut cb,
+            )
+        });
+        let all = cb.text.clone().unwrap_or_default();
+        assert!(all.contains("第一节") && all.contains("段落二内容"), "Ctrl+A+C copied full doc: {all:?}");
+        assert_eq!(c.emit_document(), before, "read-only mode zero text mutation");
+        assert_eq!(c.revision(), rev0, "read-only mode zero revision bump");
     }
 }

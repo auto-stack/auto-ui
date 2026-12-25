@@ -2112,22 +2112,32 @@ export function codeEditorViewRestore(
     }, 0)
   }
 
-  // Re-apply once on next animation frame in case layout settled asynchronously,
+  // Re-apply on animation frame(s) in case layout settled asynchronously
+  // (e.g. returning from Read Mode where CodeMirror v-show just flipped visible),
   // unless the user scrolled, typed, or the instance was replaced.
-  meta.pendingRestoreRaf = requestAnimationFrame(() => {
-    meta.pendingRestoreRaf = null
-    if (metas.get(key) !== meta || !v.dom.isConnected) return
-    if (meta.instanceGen !== startGen) return
-    if (meta.userScrollEpoch !== startScrollEpoch || meta.userInputEpoch !== startInputEpoch) return
-    meta.programmaticScrollDepth += 1
-    try {
-      applyScroll()
-    } finally {
-      setTimeout(() => {
-        meta.programmaticScrollDepth = Math.max(0, meta.programmaticScrollDepth - 1)
-      }, 0)
-    }
-  })
+  let rafRetries = 0
+  const reapplyOnFrame = () => {
+    meta.pendingRestoreRaf = requestAnimationFrame(() => {
+      meta.pendingRestoreRaf = null
+      if (metas.get(key) !== meta || !v.dom.isConnected) return
+      if (meta.instanceGen !== startGen) return
+      if (meta.userScrollEpoch !== startScrollEpoch || meta.userInputEpoch !== startInputEpoch) return
+      if (v.scrollDOM.clientHeight === 0 && rafRetries < 6) {
+        rafRetries += 1
+        reapplyOnFrame()
+        return
+      }
+      meta.programmaticScrollDepth += 1
+      try {
+        applyScroll()
+      } finally {
+        setTimeout(() => {
+          meta.programmaticScrollDepth = Math.max(0, meta.programmaticScrollDepth - 1)
+        }, 0)
+      }
+    })
+  }
+  reapplyOnFrame()
 
   const vp = readViewportMetrics(v)
   return JSON.stringify({
@@ -2185,6 +2195,466 @@ export function codeEditorScheduleRestore(
   })
 }
 
+// ---- PLAN-053: Revision-bound outline extraction, anchor resolution,
+// read-mode viewport reveal, and read-mode selection/copy helpers. -----------
+
+interface BridgeOutlineHeading {
+  id: string
+  index: number
+  level: number
+  text: string
+  rawText: string
+  line: number
+  byteStart: number
+  byteEnd: number
+  unitStart: number
+  unitEnd: number
+  explicitAnchor: string
+  parentIndex: number
+  parentTitle: string
+  duplicateIndex: number
+  duplicateTotal: number
+}
+
+interface BridgeOutlineBlockAnchor {
+  id: string
+  anchor: string
+  line: number
+  byteStart: number
+  byteEnd: number
+  unitStart: number
+  unitEnd: number
+  preview: string
+  sectionTitle: string
+}
+
+interface BridgeDocumentOutline {
+  revision: number
+  version: string
+  format: 'ad' | 'md'
+  locatable: boolean
+  errors: string[]
+  headings: BridgeOutlineHeading[]
+  blockAnchors: BridgeOutlineBlockAnchor[]
+}
+
+function fallbackUtf8Len(s: string): number {
+  return new TextEncoder().encode(s).length
+}
+
+function fallbackExtractOutline(source: string, format: 'ad' | 'md', revision: number): BridgeDocumentOutline {
+  const src = String(source ?? '')
+  const lines = src.split('\n')
+  const headings: BridgeOutlineHeading[] = []
+  const blockAnchors: BridgeOutlineBlockAnchor[] = []
+  let byteCursor = 0
+  let unitCursor = 0
+  let inFrontmatter = false
+  let frontmatterChecked = false
+  let fenceChar = ''
+  let fenceLen = 0
+  let inMath = false
+  const stack: Array<{ index: number; level: number; text: string }> = []
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]
+    const lineNoCR = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const lineByteStart = byteCursor
+    const lineByteEnd = lineByteStart + fallbackUtf8Len(lineNoCR)
+    const lineUnitStart = unitCursor
+    const lineUnitEnd = unitCursor + lineNoCR.length
+    byteCursor += fallbackUtf8Len(rawLine) + (i < lines.length - 1 ? 1 : 0)
+    unitCursor += rawLine.length + (i < lines.length - 1 ? 1 : 0)
+
+    const matchLine = i === 0 && lineNoCR.startsWith('\uFEFF') ? lineNoCR.slice(1) : lineNoCR
+    const trimmed = matchLine.trim()
+    const lineNum = i + 1
+
+    if (!frontmatterChecked) {
+      frontmatterChecked = true
+      if (trimmed === '---') {
+        inFrontmatter = true
+        continue
+      }
+    } else if (inFrontmatter) {
+      if (trimmed === '---' || trimmed === '...') inFrontmatter = false
+      continue
+    }
+
+    if (fenceChar) {
+      const closeRe = fenceChar === '`' ? /^[ ]{0,3}(`{3,})[ \t]*$/ : /^[ ]{0,3}(~{3,})[ \t]*$/
+      const cm = matchLine.match(closeRe)
+      if (cm && cm[1].length >= fenceLen) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+    const openFence = matchLine.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/)
+    if (openFence && !(openFence[1][0] === '`' && openFence[2].includes('`'))) {
+      fenceChar = openFence[1][0]
+      fenceLen = openFence[1].length
+      continue
+    }
+    if (inMath) {
+      if (/^[ ]{0,3}\$\$[ \t]*$/.test(matchLine)) inMath = false
+      continue
+    }
+    if (/^[ ]{0,3}\$\$[ \t]*$/.test(matchLine)) {
+      inMath = true
+      continue
+    }
+    if (matchLine.startsWith('\t') || matchLine.startsWith('    ')) continue
+
+    const hm = matchLine.match(/^[ ]{0,3}(#{1,6})(?:[ \t]+(.*))?$/)
+    if (hm) {
+      const level = hm[1].length
+      const rawInner = (hm[2] ?? '').trim()
+      let working = rawInner.replace(/[ \t]+$/, '')
+      const closeHash = working.match(/^(.*?)[ \t]+#+$/)
+      if (closeHash && !closeHash[1].endsWith('\\')) working = closeHash[1].trimEnd()
+      let explicitAnchor = ''
+      const bm = working.match(/^(.*?)(?:[ \t]*)\{#([^\s{}#]+)\}[ \t]*$/)
+      if (bm) {
+        explicitAnchor = bm[2].trim()
+        working = bm[1].trim()
+      } else {
+        const cm2 = working.match(/^(.*?)[ \t]+\^([^\s^#]+)[ \t]*$/)
+        if (cm2) {
+          explicitAnchor = cm2[2].trim()
+          working = cm2[1].trim()
+        }
+      }
+      const displayText = working || rawInner || `标题 (第 ${lineNum} 行)`
+      while (stack.length > 0 && stack[stack.length - 1].level >= level) stack.pop()
+      const parent = stack.length > 0 ? stack[stack.length - 1] : null
+      const index = headings.length
+      headings.push({
+        id: `h-${index}-L${lineNum}`,
+        index,
+        level,
+        text: displayText,
+        rawText: rawInner,
+        line: lineNum,
+        byteStart: lineByteStart,
+        byteEnd: lineByteEnd,
+        unitStart: lineUnitStart,
+        unitEnd: lineUnitEnd,
+        explicitAnchor,
+        parentIndex: parent ? parent.index : -1,
+        parentTitle: parent ? parent.text : '',
+        duplicateIndex: 0,
+        duplicateTotal: 1,
+      })
+      stack.push({ index, level, text: displayText })
+      continue
+    }
+
+    const bam = matchLine.match(/^(.*?)(?:^|[ \t]+)\^([A-Za-z0-9_\-\u4e00-\u9fff]+)[ \t]*$/)
+    if (bam) {
+      const anchor = bam[2].trim()
+      const preview = bam[1].trim()
+      const bIndex = blockAnchors.length
+      blockAnchors.push({
+        id: `b-${bIndex}-L${lineNum}`,
+        anchor,
+        line: lineNum,
+        byteStart: lineByteStart,
+        byteEnd: lineByteEnd,
+        unitStart: lineUnitStart,
+        unitEnd: lineUnitEnd,
+        preview: preview || `^${anchor}`,
+        sectionTitle: stack.length > 0 ? stack[stack.length - 1].text : '',
+      })
+    }
+  }
+
+  const counts = new Map<string, number>()
+  for (const h of headings) {
+    const k = h.text.trim().replace(/\s+/g, ' ').toLowerCase()
+    counts.set(k, (counts.get(k) ?? 0) + 1)
+  }
+  const seen = new Map<string, number>()
+  for (const h of headings) {
+    const k = h.text.trim().replace(/\s+/g, ' ').toLowerCase()
+    const total = counts.get(k) ?? 1
+    h.duplicateTotal = total
+    if (total > 1) {
+      const idx = (seen.get(k) ?? 0) + 1
+      seen.set(k, idx)
+      h.duplicateIndex = idx
+    }
+  }
+
+  return {
+    revision,
+    version: `${src.length}`,
+    format,
+    locatable: true,
+    errors: [],
+    headings,
+    blockAnchors,
+  }
+}
+
+function getOutlineEngine(): {
+  extractDocumentOutline: (source: string, format?: 'ad' | 'md', revision?: number) => BridgeDocumentOutline
+  resolveAnchorTargets: (outline: BridgeDocumentOutline, anchorQuery: string) => any
+} {
+  const g = (globalThis as any).__autoDownOutlineEngine
+  if (g && typeof g.extractDocumentOutline === 'function' && typeof g.resolveAnchorTargets === 'function') {
+    return g
+  }
+  return {
+    extractDocumentOutline: (s, f = 'ad', r = 0) => fallbackExtractOutline(s, f, r),
+    resolveAnchorTargets: (outline, anchorQuery) => {
+      let decoded = String(anchorQuery ?? '').trim()
+      if (decoded.startsWith('#')) decoded = decoded.slice(1).trim()
+      try { decoded = decodeURIComponent(decoded) } catch {}
+      const norm = (v: string) => v.trim().replace(/\s+/g, ' ').toLowerCase()
+      const q = norm(decoded)
+      if (!q) return { status: 'missing', query: decoded, normalizedQuery: '', matchKind: 'none', target: null, candidates: [] }
+      const stripCaret = norm(decoded.startsWith('^') ? decoded.slice(1) : decoded)
+      const explicit: any[] = []
+      for (const h of outline.headings) {
+        if (h.explicitAnchor && norm(h.explicitAnchor) === stripCaret) {
+          explicit.push({ kind: 'heading', id: h.id, label: h.text, anchor: h.explicitAnchor, line: h.line, level: h.level, byteStart: h.byteStart, byteEnd: h.byteEnd, unitStart: h.unitStart, unitEnd: h.unitEnd, context: h.parentTitle })
+        }
+      }
+      for (const b of outline.blockAnchors) {
+        if (b.anchor && norm(b.anchor) === stripCaret) {
+          explicit.push({ kind: 'block', id: b.id, label: b.preview, anchor: b.anchor, line: b.line, level: 0, byteStart: b.byteStart, byteEnd: b.byteEnd, unitStart: b.unitStart, unitEnd: b.unitEnd, context: b.sectionTitle })
+        }
+      }
+      if (explicit.length === 1) return { status: 'unique', query: decoded, normalizedQuery: q, matchKind: 'explicit', target: explicit[0], candidates: explicit }
+      if (explicit.length > 1) return { status: 'ambiguous', query: decoded, normalizedQuery: q, matchKind: 'explicit', target: null, candidates: explicit }
+      const hits: any[] = []
+      for (const h of outline.headings) {
+        if (norm(h.text) === q) {
+          hits.push({ kind: 'heading', id: h.id, label: h.text, anchor: h.explicitAnchor, line: h.line, level: h.level, byteStart: h.byteStart, byteEnd: h.byteEnd, unitStart: h.unitStart, unitEnd: h.unitEnd, context: h.parentTitle })
+        }
+      }
+      if (hits.length === 1) return { status: 'unique', query: decoded, normalizedQuery: q, matchKind: 'heading', target: hits[0], candidates: hits }
+      if (hits.length > 1) return { status: 'ambiguous', query: decoded, normalizedQuery: q, matchKind: 'heading', target: null, candidates: hits }
+      return { status: 'missing', query: decoded, normalizedQuery: q, matchKind: 'none', target: null, candidates: [] }
+    },
+  }
+}
+
+export function codeEditorExtractOutline(source: string, format = 'ad', revision = 0): string {
+  try {
+    const fmt: 'ad' | 'md' = format === 'md' ? 'md' : 'ad'
+    const res = getOutlineEngine().extractDocumentOutline(String(source ?? ''), fmt, Number(revision) || 0)
+    return JSON.stringify({ ok: true, error: '', ...res })
+  } catch (err: any) {
+    return JSON.stringify({
+      ok: false,
+      error: String(err?.message ?? err ?? 'outline parse error'),
+      revision: Number(revision) || 0,
+      version: '',
+      format: format === 'md' ? 'md' : 'ad',
+      locatable: false,
+      errors: [String(err?.message ?? err ?? 'outline parse error')],
+      headings: [],
+      blockAnchors: [],
+    })
+  }
+}
+
+export function codeEditorResolveAnchor(
+  source: string,
+  format = 'ad',
+  revision = 0,
+  anchorQuery = '',
+): string {
+  try {
+    const fmt: 'ad' | 'md' = format === 'md' ? 'md' : 'ad'
+    const eng = getOutlineEngine()
+    const outline = eng.extractDocumentOutline(String(source ?? ''), fmt, Number(revision) || 0)
+    const res = eng.resolveAnchorTargets(outline, String(anchorQuery ?? ''))
+    return JSON.stringify({ ok: true, ...res })
+  } catch (err: any) {
+    return JSON.stringify({
+      ok: false,
+      status: 'missing',
+      query: String(anchorQuery ?? ''),
+      normalizedQuery: '',
+      matchKind: 'none',
+      target: null,
+      candidates: [],
+      error: String(err?.message ?? err ?? 'anchor resolve error'),
+    })
+  }
+}
+
+export function codeEditorRevealReadAnchor(
+  line: number,
+  anchor = '',
+  outlineId = '',
+  _unitStart = 0,
+  _unitEnd = 0,
+): string {
+  if (typeof document === 'undefined') {
+    return JSON.stringify({ status: 'unmounted', applied: false, scrollTop: 0, line: 0, text: '' })
+  }
+  const scroller =
+    (document.querySelector('.jade-read-scroller') as HTMLElement | null) ||
+    (document.querySelector('.streaming-document')?.parentElement as HTMLElement | null)
+  const root =
+    (document.querySelector('.jade-read-scroller .streaming-document') as HTMLElement | null) ||
+    (document.querySelector('.streaming-document') as HTMLElement | null)
+  if (!scroller || !root || !root.isConnected) {
+    return JSON.stringify({ status: 'unmounted', applied: false, scrollTop: 0, line: 0, text: '' })
+  }
+  let target: HTMLElement | null = null
+  if (outlineId) {
+    target = root.querySelector(`[data-outline-id="${CSS.escape(outlineId)}"]`) as HTMLElement | null
+  }
+  if (!target && line > 0) {
+    target =
+      (root.querySelector(`[data-heading-line="${line}"]`) as HTMLElement | null) ||
+      (root.querySelector(`[data-anchor-line="${line}"]`) as HTMLElement | null)
+  }
+  if (!target && anchor) {
+    const clean = anchor.startsWith('^') ? anchor.slice(1) : anchor
+    target =
+      (root.querySelector(`[data-explicit-anchor="${CSS.escape(clean)}"]`) as HTMLElement | null) ||
+      (root.querySelector(`[data-anchor="${CSS.escape(clean)}"]`) as HTMLElement | null)
+  }
+  if (!target && anchor) {
+    const want = anchor.trim().toLowerCase()
+    const heads = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6')) as HTMLElement[]
+    target = heads.find((el) => (el.textContent ?? '').trim().toLowerCase() === want) ?? null
+  }
+  if (!target) {
+    return JSON.stringify({ status: 'missing', applied: false, scrollTop: scroller.scrollTop || 0, line: 0, text: '' })
+  }
+  root.querySelectorAll('.jade-active-heading-target').forEach((el) => el.classList.remove('jade-active-heading-target'))
+  target.classList.add('jade-active-heading-target')
+  const sRect = scroller.getBoundingClientRect()
+  const tRect = target.getBoundingClientRect()
+  const relTop = tRect.top - sRect.top + (scroller.scrollTop || 0)
+  const targetTop = Math.max(0, Math.round(relTop - 28))
+  scroller.scrollTop = targetTop
+  try {
+    target.scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior })
+  } catch {
+    // ignore fallback
+  }
+  return JSON.stringify({
+    status: 'applied',
+    applied: true,
+    scrollTop: Math.round(scroller.scrollTop || 0),
+    line: Number(target.getAttribute('data-heading-line') || target.getAttribute('data-anchor-line') || line || 0),
+    text: (target.textContent ?? '').trim(),
+  })
+}
+
+let activeAnchorRevealSeq = 0
+let activeAnchorRevealRaf: number | null = null
+let activeAnchorRevealTimer: ReturnType<typeof setTimeout> | null = null
+
+export function codeEditorCancelAnchorReveal(): void {
+  activeAnchorRevealSeq += 1
+  if (activeAnchorRevealRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(activeAnchorRevealRaf)
+    activeAnchorRevealRaf = null
+  }
+  if (activeAnchorRevealTimer !== null) {
+    clearTimeout(activeAnchorRevealTimer)
+    activeAnchorRevealTimer = null
+  }
+}
+
+export function codeEditorScheduleAnchorReveal(
+  navSeq: number,
+  key: string,
+  mode: string,
+  line: number,
+  anchor: string,
+  outlineId: string,
+  unitStart: number,
+  unitEnd: number,
+  expectedUid: number,
+  expectedGen: number,
+  label: string,
+): string {
+  codeEditorCancelAnchorReveal()
+  const seq = Number(navSeq) || 0
+  activeAnchorRevealSeq = seq
+  const isRead = mode === 'read' || mode === 'preview'
+
+  const isStillValid = (): boolean => {
+    if (activeAnchorRevealSeq !== seq) return false
+    const st = (globalThis as any).__autoJadeStore
+    if (!st) return true
+    const curUid = st.active_uid?.value ?? st.active_uid
+    const curGen = st.sel_gen?.value ?? st.sel_gen
+    if (expectedUid > 0 && curUid !== expectedUid) return false
+    if (expectedGen > 0 && curGen !== expectedGen) return false
+    return true
+  }
+
+  const attempt = (triesLeft: number): string => {
+    if (!isStillValid()) {
+      return JSON.stringify({ status: 'cancelled_stale', applied: false })
+    }
+    const raw = isRead
+      ? codeEditorRevealReadAnchor(line, anchor || label, outlineId, unitStart, unitEnd)
+      : codeEditorRevealRange(key, unitStart, unitEnd, true)
+    let parsed: any = {}
+    try { parsed = JSON.parse(raw) } catch {}
+    if (parsed.applied) {
+      const st = (globalThis as any).__autoJadeStore
+      st?.AnchorRevealDone?.(seq, expectedUid, expectedGen, 'revealed', line, label, outlineId)
+      return raw
+    }
+    if (triesLeft > 0) {
+      activeAnchorRevealTimer = setTimeout(() => {
+        activeAnchorRevealTimer = null
+        attempt(triesLeft - 1)
+      }, 24)
+      return JSON.stringify({ status: 'pending', applied: false })
+    }
+    return raw
+  }
+
+  return attempt(15)
+}
+
+export function codeEditorParseJson(raw: unknown): any {
+  if (typeof raw !== 'string') return raw
+  return JSON.parse(raw)
+}
+
+export function codeEditorReadModeCopy(): boolean {
+  if (typeof window === 'undefined') return false
+  const text = window.getSelection?.()?.toString() ?? ''
+  if (!text) return false
+  ;(globalThis as any).__autoJadeLastCopied = text
+  const cb = navigator?.clipboard
+  if (cb && typeof cb.writeText === 'function') {
+    void Promise.resolve(cb.writeText(text)).catch(() => {})
+    return true
+  }
+  return false
+}
+
+export function codeEditorReadModeSelectAll(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false
+  const root =
+    (document.querySelector('.jade-read-scroller .streaming-document') as HTMLElement | null) ||
+    (document.querySelector('.streaming-document') as HTMLElement | null)
+  if (!root) return false
+  const sel = window.getSelection?.()
+  if (!sel) return false
+  const range = document.createRange()
+  range.selectNodeContents(root)
+  sel.removeAllRanges()
+  sel.addRange(range)
+  return true
+}
+
 ;(globalThis as any).__autoEditorBridge = {
   focus: codeEditorFocus,
   setFindHighlights: codeEditorSetFindHighlights,
@@ -2196,6 +2666,14 @@ export function codeEditorScheduleRestore(
   viewSnapshot: codeEditorViewSnapshot,
   viewRestore: codeEditorViewRestore,
   scheduleRestore: codeEditorScheduleRestore,
+  extractOutline: codeEditorExtractOutline,
+  resolveAnchor: codeEditorResolveAnchor,
+  revealReadAnchor: codeEditorRevealReadAnchor,
+  scheduleAnchorReveal: codeEditorScheduleAnchorReveal,
+  cancelAnchorReveal: codeEditorCancelAnchorReveal,
+  readModeCopy: codeEditorReadModeCopy,
+  readModeSelectAll: codeEditorReadModeSelectAll,
+  parseJson: codeEditorParseJson,
 }
 // PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
 // 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
@@ -4442,7 +4920,7 @@ fn ensure_natives_layer(output_dir: &Path) {
             .iter()
             .copied()
             .collect();
-    // PLAN-049: Vue editorBridge B-tier helpers callable directly from .at
+    // PLAN-049 + PLAN-053: Vue editorBridge B-tier helpers callable directly from .at
     const PLAN049_B_TIER: &[&str] = &[
         "code_editor_focus",
         "code_editor_set_find_highlights",
@@ -4453,6 +4931,14 @@ fn ensure_natives_layer(output_dir: &Path) {
         "code_editor_replace_batch",
         "code_editor_view_snapshot",
         "code_editor_view_restore",
+        "code_editor_extract_outline",
+        "code_editor_resolve_anchor",
+        "code_editor_reveal_read_anchor",
+        "code_editor_schedule_anchor_reveal",
+        "code_editor_cancel_anchor_reveal",
+        "code_editor_read_mode_copy",
+        "code_editor_read_mode_select_all",
+        "code_editor_parse_json",
     ];
     for name in PLAN049_B_TIER {
         reg_set.insert(name);
@@ -4628,6 +5114,14 @@ fn ensure_natives_layer(output_dir: &Path) {
         "code_editor_replace_batch",
         "code_editor_view_snapshot",
         "code_editor_view_restore",
+        "code_editor_extract_outline",
+        "code_editor_resolve_anchor",
+        "code_editor_reveal_read_anchor",
+        "code_editor_schedule_anchor_reveal",
+        "code_editor_cancel_anchor_reveal",
+        "code_editor_read_mode_copy",
+        "code_editor_read_mode_select_all",
+        "code_editor_parse_json",
     ];
     let b_names: Vec<&&str> = used.iter().filter(|n| B_TIER.contains(n)).collect();
     let stub_names: Vec<&&str> = used
@@ -4667,6 +5161,14 @@ fn ensure_natives_layer(output_dir: &Path) {
                 "code_editor_replace_batch" => "codeEditorReplaceBatch",
                 "code_editor_view_snapshot" => "codeEditorViewSnapshot",
                 "code_editor_view_restore" => "codeEditorViewRestore",
+                "code_editor_extract_outline" => "codeEditorExtractOutline",
+                "code_editor_resolve_anchor" => "codeEditorResolveAnchor",
+                "code_editor_reveal_read_anchor" => "codeEditorRevealReadAnchor",
+                "code_editor_schedule_anchor_reveal" => "codeEditorScheduleAnchorReveal",
+                "code_editor_cancel_anchor_reveal" => "codeEditorCancelAnchorReveal",
+                "code_editor_read_mode_copy" => "codeEditorReadModeCopy",
+                "code_editor_read_mode_select_all" => "codeEditorReadModeSelectAll",
+                "code_editor_parse_json" => "codeEditorParseJson",
                 other => unreachable!("unmapped B-tier native {}", other),
             })
             .collect();
@@ -4735,6 +5237,14 @@ fn ensure_natives_layer(output_dir: &Path) {
                 "code_editor_replace_batch" => "  g['code_editor_replace_batch'] = (k: unknown, j: unknown) => codeEditorReplaceBatch(String(k ?? ''), String(j ?? '[]'))\n",
                 "code_editor_view_snapshot" => "  g['code_editor_view_snapshot'] = (k: unknown) => codeEditorViewSnapshot(String(k ?? ''))\n",
                 "code_editor_view_restore" => "  g['code_editor_view_restore'] = (k: unknown, s: unknown, g2?: unknown) => codeEditorViewRestore(String(k ?? ''), String(s ?? ''), Number(g2) || 0)\n",
+                "code_editor_extract_outline" => "  g['code_editor_extract_outline'] = (s: unknown, f?: unknown, r?: unknown) => codeEditorExtractOutline(String(s ?? ''), String(f ?? 'ad'), Number(r) || 0)\n",
+                "code_editor_resolve_anchor" => "  g['code_editor_resolve_anchor'] = (s: unknown, f?: unknown, r?: unknown, q?: unknown) => codeEditorResolveAnchor(String(s ?? ''), String(f ?? 'ad'), Number(r) || 0, String(q ?? ''))\n",
+                "code_editor_reveal_read_anchor" => "  g['code_editor_reveal_read_anchor'] = (ln: unknown, anc?: unknown, oid?: unknown, us?: unknown, ue?: unknown) => codeEditorRevealReadAnchor(Number(ln) || 0, String(anc ?? ''), String(oid ?? ''), Number(us) || 0, Number(ue) || 0)\n",
+                "code_editor_schedule_anchor_reveal" => "  g['code_editor_schedule_anchor_reveal'] = (seq: unknown, k: unknown, m: unknown, ln: unknown, anc: unknown, oid: unknown, us: unknown, ue: unknown, uid: unknown, gen: unknown, lbl: unknown) => codeEditorScheduleAnchorReveal(Number(seq) || 0, String(k ?? ''), String(m ?? 'source'), Number(ln) || 0, String(anc ?? ''), String(oid ?? ''), Number(us) || 0, Number(ue) || 0, Number(uid) || 0, Number(gen) || 0, String(lbl ?? ''))\n",
+                "code_editor_cancel_anchor_reveal" => "  g['code_editor_cancel_anchor_reveal'] = () => codeEditorCancelAnchorReveal()\n",
+                "code_editor_read_mode_copy" => "  g['code_editor_read_mode_copy'] = () => codeEditorReadModeCopy()\n",
+                "code_editor_read_mode_select_all" => "  g['code_editor_read_mode_select_all'] = () => codeEditorReadModeSelectAll()\n",
+                "code_editor_parse_json" => "  g['code_editor_parse_json'] = (raw: unknown) => codeEditorParseJson(raw)\n",
                 other => unreachable!("unmapped B-tier native {}", other),
             };
             stub.push_str(line);
