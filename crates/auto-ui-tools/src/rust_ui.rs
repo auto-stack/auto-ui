@@ -10374,8 +10374,47 @@ fn generate_type_struct(type_decl: &auto_ui_dialect::ir::TypeDecl) -> String {
 /// （start/end 容差钳制）；str 数值降串不带引号（as_str 直通，其余走
 /// Value Display）；lower/upper/trim 走 as_str 缺省空串。
 const AT_BUILTIN_METHOD_SHIMS: &str = r#"#[allow(dead_code)]
-fn __at_num(v: &serde_json::Value) -> i32 {
-    v.as_i64().unwrap_or(0) as i32
+trait __AtNumValue {
+    fn __at_num_value(&self) -> i32;
+}
+impl __AtNumValue for serde_json::Value {
+    fn __at_num_value(&self) -> i32 {
+        self.as_i64().unwrap_or(0) as i32
+    }
+}
+impl __AtNumValue for i32 {
+    fn __at_num_value(&self) -> i32 { *self }
+}
+impl __AtNumValue for i64 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for u32 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for u64 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for f32 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for f64 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for bool {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for str {
+    fn __at_num_value(&self) -> i32 { self.parse().unwrap_or(0) }
+}
+impl __AtNumValue for String {
+    fn __at_num_value(&self) -> i32 { self.parse().unwrap_or(0) }
+}
+impl<T: __AtNumValue + ?Sized> __AtNumValue for &T {
+    fn __at_num_value(&self) -> i32 { (**self).__at_num_value() }
+}
+#[allow(dead_code)]
+fn __at_num<T: __AtNumValue + ?Sized>(v: &T) -> i32 {
+    v.__at_num_value()
 }
 #[allow(dead_code)]
 fn __at_len(v: &serde_json::Value) -> i32 {
@@ -10685,6 +10724,14 @@ fn type_to_rust_str(ty: &auto_ui_dialect::ir::Type) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn at_num_shim_accepts_typed_array_elements_and_json_values() {
+        let shim = super::AT_BUILTIN_METHOD_SHIMS;
+        assert!(shim.contains("impl __AtNumValue for i32"), "{shim}");
+        assert!(shim.contains("impl __AtNumValue for serde_json::Value"), "{shim}");
+        assert!(shim.contains("fn __at_num<T: __AtNumValue + ?Sized>"), "{shim}");
+    }
+
     /// PLAN-980 RUST：交付投影剥 dev-only 跨仓依赖（DIALECT 批 ace-core
     /// dev-dep 越根致交付生成具名拒的回归面）。原形剥除、投影形幂等。
     #[test]

@@ -14685,6 +14685,22 @@ fn collect_local_elems(
                                         name, value
                                     );
                                 }
+                                if matches!(
+                                    store.ty,
+                                    auto_ui_dialect::ir::Type::List(_)
+                                        | auto_ui_dialect::ir::Type::Array(_)
+                                        | auto_ui_dialect::ir::Type::RuntimeArray(_)
+                                ) && !value.contains(".as_array()")
+                                    && (matches!(
+                                        &store.expr,
+                                        auto_ui_dialect::ir::Expr::Index(..)
+                                    ) || value.contains("json::parse("))
+                                {
+                                    return format!(
+                                        "let mut {} = ({value}).as_array().cloned().unwrap_or_default()",
+                                        name
+                                    );
+                                }
                                 return format!("let mut {} = {}.clone()", name, value);
                             }
                         }
@@ -14726,7 +14742,9 @@ fn collect_local_elems(
                             auto_ui_dialect::ir::Type::List(_)
                                 | auto_ui_dialect::ir::Type::Array(_)
                                 | auto_ui_dialect::ir::Type::RuntimeArray(_)
-                        ) && value.contains("json::parse(")
+                        ) && (value.contains("json::parse(")
+                            || matches!(&store.expr, auto_ui_dialect::ir::Expr::Index(..))
+                            || self.expr_is_value_typed(&store.expr))
                             && !value.contains(".as_array()")
                         {
                             value = format!("({value}).as_array().cloned().unwrap_or_default()");
@@ -24617,6 +24635,32 @@ mod plan039_a2r_gap_codegen_tests {
         }
         assert!(!code.is_empty(), "no widget generated");
         code
+    }
+
+    #[test]
+    fn indexed_dynamic_list_local_gets_value_list_cast() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Tap }
+    model { var groups = [] }
+    view { col { text "t" } }
+    on {
+        .Tap -> {
+            let rows List = .groups
+            let row List = rows[0]
+            let n int = row.len()
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains(
+                "let mut row = (__at_idx(&(rows), (0) as i64)).as_array().cloned().unwrap_or_default()"
+            ),
+            "an indexed Value assigned to a declared List must be coerced once:\n{code}"
+        );
     }
 
     #[test]
