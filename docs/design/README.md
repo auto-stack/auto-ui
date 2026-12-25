@@ -38,6 +38,10 @@
 
 简短交接格式为 `日期 · 任务编号 · 状态｜结论与依据｜验证及限制｜下一步`。下次会话先读对应路线图和最近一条交接。
 
+## AutoUI 显示文字选择与复制（2026-12-25）
+
+[框架设计](autoui/display-text-selection-design.md) · [实施路线](autoui/display-text-selection-roadmap.md) · [UI-293](../plans/293-default-display-text-selection.md)。普通文字默认可选，优先修复选区刷新和坐标命中。已立项，尚未实施。
+
 ## AutoUI Charting 与数据可视化（2026-12-13）
 
 **Charting 成为 AutoUI 独立技术路线，从 v0.7 开始深入设计与实现。** 首个候选场景是 AutoMonitor 实时趋势与 AutoCharts 制图导出共用绘图计算。当前未立项，后续阶段按验证结果排期。

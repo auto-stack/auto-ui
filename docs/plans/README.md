@@ -1,5 +1,9 @@
 # auto-ui 计划管理
 
+## 显示文字选择与复制
+
+[UI-293 · 普通显示文字默认可选](293-default-display-text-selection.md) · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，优先处理旧选区内容替换、非原点命中与默认选择。执行进度见计划。
+
 <a id="m5-ui"></a>
 
 ## 联合 M5 · 第三批

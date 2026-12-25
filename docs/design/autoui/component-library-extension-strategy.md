@@ -6,6 +6,8 @@
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
+**跨组件基础交互 · 2026-12-25。** 普通 Text、Label、标题、说明、静态单元格和单段代码统一采用[显示文字选择设计](display-text-selection-design.md)。[框架路线](display-text-selection-roadmap.md)由 UI-293 先做默认选择与复制，后续再做跨块及冲突控件取字。原有行选择、开关与图表数据选择保持独立。
+
 ## 1. 当前基线和文档分工
 
 2026-11-13静态盘点中，schema 有 437 个 element 声明，包含组件族的子元素，不能解释成 437 个完整可用组件。`packages/` 当前正式资产有 `themes`、`file-dialog` 和086交付的 `pagination`。已有 Button、Input、Dialog、AlertDialog、Progress、Table/DataTable、Command、Calendar、ImageSurface、示例内ImageViewport、CodeEditor 等基础；登记、Vue 映射、原生转换、键盘交互和实际消费者必须分别核验。
