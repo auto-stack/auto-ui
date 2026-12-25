@@ -2963,8 +2963,7 @@ pub(crate) fn run_ape_doc_event_with_store(
     };
     let rev = core.revision();
     let lang = core.config().lang;
-    let text = core.text();
-    crate::ui::frame_bench::m6_note_ape_text_read();
+    let text_bytes = core.byte_len();
     let (uri, suf, _) = editor_doc_uri(file_path, key, &lang);
     let outcome = doc_events.lock().unwrap().dispatch(
         catalog,
@@ -2974,25 +2973,51 @@ pub(crate) fn run_ape_doc_event_with_store(
             language: lang.clone(),
             suffix: suf,
             revision: rev,
-            text_bytes: text.len(),
+            text_bytes,
         },
     );
     let mut lsp_notified = false;
     let mut tier_a_synced = false;
+    // PLAN-037 T-07: materialize `core.text()` lazily and at most once, only
+    // when an active Tier-A parser or LSP consumer actually needs the body.
+    let mut lazy_text: Option<String> = None;
+    fn read_lazy_text<'a>(slot: &'a mut Option<String>, core: &CodeEditorCore) -> &'a str {
+        slot.get_or_insert_with(|| {
+            crate::ui::frame_bench::m6_note_ape_text_read();
+            core.text()
+        })
+        .as_str()
+    }
     if !outcome.stale_skipped && !outcome.debounced {
         if let Some(st) = store {
-            tier_a_synced = super::ape_parser::tier_a_on_doc_event(
-                st,
-                catalog,
-                key,
-                &core.ape_parser_meta,
-                kind,
-                &uri,
-                workspace_root,
-                &lang,
-                rev,
-                &text,
-            );
+            if super::ape_parser::needs_tier_a_text(st, catalog, &lang, text_bytes, kind) {
+                let text = read_lazy_text(&mut lazy_text, core);
+                tier_a_synced = super::ape_parser::tier_a_on_doc_event(
+                    st,
+                    catalog,
+                    key,
+                    &core.ape_parser_meta,
+                    kind,
+                    &uri,
+                    workspace_root,
+                    &lang,
+                    rev,
+                    text,
+                );
+            } else if kind == auto_ape::DocumentEventKind::DidClose {
+                tier_a_synced = super::ape_parser::tier_a_on_doc_event(
+                    st,
+                    catalog,
+                    key,
+                    &core.ape_parser_meta,
+                    kind,
+                    &uri,
+                    workspace_root,
+                    &lang,
+                    rev,
+                    "",
+                );
+            }
         }
         if let Some((pkg, _, _)) =
             select_editor_view_package(catalog, auto_ape::LANG_LSP_POINT, &lang)
@@ -3001,12 +3026,14 @@ pub(crate) fn run_ape_doc_event_with_store(
             let mut mgr = lsp_sessions.lock().unwrap();
             match kind {
                 auto_ape::DocumentEventKind::DidOpen | auto_ape::DocumentEventKind::DidChange => {
-                    if mgr.sync_document(&sk, &uri, &lang, rev as i64, &text).is_ok() {
+                    let text = read_lazy_text(&mut lazy_text, core);
+                    if mgr.sync_document(&sk, &uri, &lang, rev as i64, text).is_ok() {
                         lsp_notified = true;
                     }
                 }
                 auto_ape::DocumentEventKind::DidSave => {
-                    if mgr.notify_save(&sk, &uri, Some(&text)).unwrap_or(false) {
+                    let text = read_lazy_text(&mut lazy_text, core);
+                    if mgr.notify_save(&sk, &uri, Some(text)).unwrap_or(false) {
                         lsp_notified = true;
                     }
                 }
@@ -3018,10 +3045,11 @@ pub(crate) fn run_ape_doc_event_with_store(
             }
         }
     }
+    let ape_text_reads = u64::from(lazy_text.is_some());
     if crate::ui::frame_bench::segments_gate() {
         let (doc_id, gen) = core.m5_identity();
-        let reads = crate::ui::frame_bench::m6_take_ape_text_reads();
-        let extra = format!(",\"ape_text_reads\":{reads}");
+        let _ = crate::ui::frame_bench::m6_take_ape_text_reads();
+        let extra = format!(",\"ape_text_reads\":{ape_text_reads}");
         crate::ui::frame_bench::emit_m6_perf_event(
             "ape_dispatch", "main", doc_id, gen, 0, rev, 0, &extra,
         );
@@ -7355,5 +7383,43 @@ while True:
             0,
             "all WorkspaceSymbolIndex entries must be evicted after uninstalling Wave VIII packs"
         );
+    }
+
+    #[test]
+    fn m6_perf_ape_doc_event_skips_full_text_when_debounced_or_unsubscribed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = auto_ape::Catalog::default();
+        let store = auto_ape::PackageStore::new(dir.path().join("store"));
+        let doc_events = std::sync::Mutex::new(auto_ape::DocumentEventDispatcher::with_debounce(
+            std::time::Duration::from_millis(500),
+        ));
+        let lsp_sessions = std::sync::Mutex::new(auto_ape::LspSessionManager::new());
+        let mut fs = cosmic_text::FontSystem::new();
+        let core = crate::ui::code_editor::core::CodeEditorCore::new(
+            "m6-ape-lazy",
+            crate::ui::code_editor::core::CodeEditorConfig {
+                lang: "plain".into(),
+                ..Default::default()
+            },
+            &mut fs,
+        );
+        core.set_text(&"hello world\n".repeat(4000), &mut fs);
+        let _ = crate::ui::frame_bench::m6_take_ape_text_reads();
+        let raw = super::run_ape_doc_event_with_store(
+            Some(&store),
+            &cat,
+            &lsp_sessions,
+            &doc_events,
+            &core,
+            "m6-ape-lazy",
+            "did_change",
+            "C:\\tmp\\plain.txt",
+            dir.path(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["tier_a_synced"], false);
+        assert_eq!(v["lsp_notified"], false);
+        assert_eq!(crate::ui::frame_bench::m6_take_ape_text_reads(), 0);
     }
 }

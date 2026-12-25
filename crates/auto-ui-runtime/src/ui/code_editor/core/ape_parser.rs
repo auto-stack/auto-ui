@@ -545,6 +545,30 @@ pub(crate) fn tier_a_navigate(
     Some((lsp_locs, hover))
 }
 
+/// PLAN-037 T-07: cheap check whether `tier_a_on_doc_event` actually needs
+/// the full document text materialized for this `(lang, text_bytes, kind)`.
+pub(crate) fn needs_tier_a_text(
+    store: &PackageStore,
+    catalog: &Catalog,
+    lang: &str,
+    text_bytes: usize,
+    kind: DocumentEventKind,
+) -> bool {
+    if !matches!(
+        kind,
+        DocumentEventKind::DidOpen | DocumentEventKind::DidChange | DocumentEventKind::DidSave
+    ) {
+        return false;
+    }
+    if text_bytes > MAX_APG_INCREMENTAL_BYTES {
+        return false;
+    }
+    let Some((_, _, bundle)) = load_or_get_apg_bundle(store, catalog, lang) else {
+        return false;
+    };
+    bundle.symbols.is_some()
+}
+
 /// Update `WorkspaceSymbolIndex` in response to document lifecycle events (`DidOpen`/`DidChange`/`DidSave`/`DidClose`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tier_a_on_doc_event(

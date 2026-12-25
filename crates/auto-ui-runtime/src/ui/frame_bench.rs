@@ -70,6 +70,13 @@ pub fn m6_note_copied_bytes(bytes: usize) {
     }
 }
 
+/// PLAN-037 T-06：记录一次局部行切片复制字节数，不计入全文读取次数（门关零开销）。
+pub fn m6_note_slice_copied_bytes(bytes: usize) {
+    if bench_enabled() {
+        M6_COPIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
 /// PLAN-037 T-03：取出并清零当前输入的复制字节数与全文读取次数。
 pub fn m6_take_edit_counters() -> (u64, u64) {
     let copied = M6_COPIED_BYTES.swap(0, Ordering::Relaxed);

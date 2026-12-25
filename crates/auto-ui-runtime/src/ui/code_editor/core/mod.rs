@@ -711,6 +711,11 @@ impl CodeEditorCore {
         this
     }
 
+    /// PLAN-037 T-07: O(1) document byte length without materializing text.
+    pub fn byte_len(&self) -> usize {
+        self.doc.lock().unwrap().len_bytes()
+    }
+
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -1274,6 +1279,95 @@ impl CodeEditorCore {
                 .replace_bytes(d.start, d.end, &d.replacement);
             self.push_delta(d);
         }
+    }
+
+    /// PLAN-037 T-06: read only `b.lines[lo_line..hi_line]` from the cosmic
+    /// buffer (including each line's own ending) to avoid copying the entire
+    /// document on localized keystrokes and IME commits.
+    fn buffer_line_slice(&self, lo_line: usize, hi_line: usize) -> String {
+        let out = self.editor_lock().with_buffer(|b| {
+            let mut out = String::new();
+            let lo = lo_line.min(b.lines.len());
+            let hi = hi_line.min(b.lines.len());
+            for l in &b.lines[lo..hi] {
+                out.push_str(l.text());
+                out.push_str(l.ending().as_str());
+            }
+            out
+        });
+        crate::ui::frame_bench::m6_note_slice_copied_bytes(out.len());
+        out
+    }
+
+    /// PLAN-037 T-06: capture a bounded line-window around the cursor and
+    /// active selection prior to a localized edit. Returns `None` on paged
+    /// cores, Vi mode, large selections (>256 lines), or if the rope/buffer
+    /// byte range guard does not match (safe automatic fallback to full diff).
+    fn try_capture_localized_pre_edit(&self) -> Option<(usize, usize, usize, usize, String)> {
+        if self.is_paged() || self.config().vi {
+            return None;
+        }
+        let (lo_line, hi_line, pre_line_count) = {
+            let editor = self.editor_lock();
+            let cursor = editor.cursor();
+            let (s_line, e_line) = match editor.selection_bounds() {
+                Some((s, e)) => (s.line.min(cursor.line), e.line.max(cursor.line)),
+                None => (cursor.line, cursor.line),
+            };
+            let line_count = editor.with_buffer(|b| b.lines.len());
+            if line_count == 0 {
+                return None;
+            }
+            let lo = s_line.saturating_sub(1).min(line_count);
+            let hi = (e_line + 2).min(line_count);
+            if hi.saturating_sub(lo) > 256 {
+                return None;
+            }
+            (lo, hi, line_count)
+        };
+        let (start_byte, end_byte) = {
+            let doc = self.doc.lock().unwrap();
+            if doc.line_count() != pre_line_count {
+                return None;
+            }
+            let start = doc.line_start_byte(lo_line);
+            let end = if hi_line < pre_line_count {
+                doc.line_start_byte(hi_line)
+            } else {
+                doc.len_bytes()
+            };
+            (start, end)
+        };
+        let pre_slice = self.buffer_line_slice(lo_line, hi_line);
+        if start_byte + pre_slice.len() != end_byte {
+            return None;
+        }
+        Some((lo_line, hi_line, pre_line_count, start_byte, pre_slice))
+    }
+
+    /// PLAN-037 T-06: diff the updated bounded line-window against the
+    /// captured pre-edit slice, apply the exact rope edit, and emit one delta.
+    fn commit_localized_edit(&self, cap: (usize, usize, usize, usize, String)) {
+        let (lo_line, hi_line, pre_line_count, start_byte, pre_slice) = cap;
+        let post_line_count = self.editor_lock().with_buffer(|b| b.lines.len());
+        let delta_lines = post_line_count as isize - pre_line_count as isize;
+        let post_hi_line = (hi_line as isize + delta_lines)
+            .clamp(lo_line as isize, post_line_count as isize) as usize;
+        let post_slice = self.buffer_line_slice(lo_line, post_hi_line);
+        let Some(d) = Self::derive_interval(&pre_slice, &post_slice) else {
+            return;
+        };
+        let doc_start = start_byte + d.start;
+        let doc_end = start_byte + d.end;
+        self.doc
+            .lock()
+            .unwrap()
+            .replace_bytes(doc_start, doc_end, &d.replacement);
+        self.push_delta(TextDelta {
+            start: doc_start,
+            end: doc_end,
+            replacement: d.replacement,
+        });
     }
 
     /// PLAN-728: the pre-edit baseline for the commit funnels — the FULL
@@ -1901,7 +1995,12 @@ impl CodeEditorCore {
                     }
                     .captured();
                 }
-                let old = self.edit_baseline();
+                let local_cap = self.try_capture_localized_pre_edit();
+                let old = if local_cap.is_none() {
+                    Some(self.edit_baseline())
+                } else {
+                    None
+                };
                 let mut editor = self.editor_lock();
                 let caret = editor.cursor();
                 let selection = editor.selection();
@@ -1921,7 +2020,11 @@ impl CodeEditorCore {
                     },
                 );
                 drop(editor);
-                self.push_delta_from_texts(&old, &self.buffer_text());
+                if let Some(cap) = local_cap {
+                    self.commit_localized_edit(cap);
+                } else if let Some(old) = old {
+                    self.push_delta_from_texts(&old, &self.buffer_text());
+                }
                 CoreOutput {
                     text_changed: true,
                     cursor_changed: true,
@@ -1963,10 +2066,23 @@ impl CodeEditorCore {
         if !Self::key_may_mutate(&key, text.as_deref(), modifiers) {
             return self.handle_key_inner(font_system, key, text, modifiers, clipboard);
         }
-        let old = self.edit_baseline();
-        let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
-        self.push_delta_from_texts(&old, &self.buffer_text());
-        out
+        let is_history_chord = modifiers.control()
+            && matches!(key, EditorKey::Char('z' | 'Z' | 'y' | 'Y'));
+        let local_cap = if is_history_chord {
+            None
+        } else {
+            self.try_capture_localized_pre_edit()
+        };
+        if let Some(cap) = local_cap {
+            let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
+            self.commit_localized_edit(cap);
+            out
+        } else {
+            let old = self.edit_baseline();
+            let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
+            self.push_delta_from_texts(&old, &self.buffer_text());
+            out
+        }
     }
 
     /// Whether a key event can mutate the buffer text — motions, selection
@@ -2857,6 +2973,17 @@ impl CodeEditorCore {
     /// Line height from the active config (hosted follow-scroll math).
     pub fn config_line_height(&self) -> f32 {
         self.config.lock().unwrap().line_height()
+    }
+
+    /// PLAN-037 V-06: current internal vertical scroll `(first_line, scroll_y_px)` from cosmic buffer.
+    pub fn m6_scroll_state(&self) -> (i64, i64) {
+        let lh = self.config_line_height().max(1.0);
+        let (line, vertical) = self.editor_lock().with_buffer(|b| {
+            let s = b.scroll();
+            (s.line as i64, s.vertical)
+        });
+        let scroll_y = ((line as f32) * lh + vertical).round() as i64;
+        (line, scroll_y)
     }
 
     pub fn caret_offset_y(&self) -> Option<f32> {
@@ -6464,5 +6591,48 @@ line two",
         core.set_text(&body, &mut fs);
         let base = core.edit_baseline();
         assert_eq!(base.len(), body.len());
+    }
+
+    #[test]
+    fn m6_perf_localized_keystroke_avoids_full_text_copy_and_matches_replay() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        for (label, body) in [
+            ("lf", "row payload alpha beta gamma 0123456789\n".repeat(1650)),
+            ("crlf", "row payload alpha beta gamma 0123456789\r\n".repeat(1600)),
+            ("bom_cjk_emoji", format!("\u{feff}{}", "中文测试😀 alpha beta gamma\n".repeat(1600))),
+            ("no_trailing_lf", format!("{}END", "row payload alpha beta 0123456789\n".repeat(1650))),
+        ] {
+            let core = CodeEditorCore::new(&format!("m6-local-{label}"), CodeEditorConfig::default(), &mut fs);
+            core.set_text(&body, &mut fs);
+            let _ = core.take_deltas();
+            let mut replay = core.text();
+            assert_eq!(replay, core.buffer_text(), "{label} initial");
+            assert!(replay.len() >= 50_000, "{label} size={}", replay.len());
+
+            // Verify localized capture is tiny (< 1024 bytes) on a >=50KB buffer
+            core.handle_input(&mut fs, EditorInput::FocusGained, &mut clip);
+            let cap = core.try_capture_localized_pre_edit().expect("localized capture");
+            assert!(cap.4.len() < 1024, "{label} slice too big: {}", cap.4.len());
+
+            let steps = [
+                EditorInput::KeyPressed { key: EditorKey::Char('X'), text: Some("X".into()), modifiers: none_mods() },
+                EditorInput::KeyPressed { key: EditorKey::Enter, text: None, modifiers: none_mods() },
+                EditorInput::KeyPressed { key: EditorKey::Char('Y'), text: Some("Y".into()), modifiers: none_mods() },
+                EditorInput::KeyPressed { key: EditorKey::Backspace, text: None, modifiers: none_mods() },
+                EditorInput::KeyPressed { key: EditorKey::Backspace, text: None, modifiers: none_mods() },
+                EditorInput::KeyPressed { key: EditorKey::Delete, text: None, modifiers: none_mods() },
+                EditorInput::ImeCommit("你好🚀".into()),
+            ];
+            for (si, inp) in steps.into_iter().enumerate() {
+                core.handle_input(&mut fs, inp, &mut clip);
+                let (_, deltas) = core.take_deltas();
+                for d in deltas {
+                    replay.replace_range(d.start..d.end, &d.replacement);
+                }
+                assert_eq!(core.text(), core.buffer_text(), "{label} step {si} rope==buffer");
+                assert_eq!(replay, core.text(), "{label} step {si} replay==rope");
+            }
+        }
     }
 }

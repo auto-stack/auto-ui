@@ -667,9 +667,16 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
             let (doc_id, gen) = self.core.m5_identity();
             let fid = crate::ui::frame_bench::m6_next_frame_id();
             let lh = self.core.config_line_height().max(1.0);
-            let scroll_y = hosted_offset.round() as i64;
-            let first_vis = (hosted_offset / lh).floor() as i64;
-            let last_vis = ((hosted_offset + visible_h) / lh).ceil() as i64;
+            let (first_vis, last_vis, scroll_y) = if self.hosted {
+                let sy = hosted_offset.round() as i64;
+                let fv = (hosted_offset / lh).floor() as i64;
+                let lv = ((hosted_offset + visible_h) / lh).ceil() as i64;
+                (fv, lv, sy)
+            } else {
+                let (fv, sy) = self.core.m6_scroll_state();
+                let lv = fv + (visible_h / lh).ceil() as i64;
+                (fv, lv, sy)
+            };
             let extra = format!(
                 ",\"layout_lines\":{},\"first_visible_line\":{},\"last_visible_line\":{},\"scroll_offset_y\":{}",
                 list.text_runs.len(),
