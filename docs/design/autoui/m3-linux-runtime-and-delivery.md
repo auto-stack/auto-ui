@@ -150,7 +150,7 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 | M4 · 已交付 [UI-289 · LSP](../../plans/archive/289-m4-aace-lsp-project-diagnostics.md) | 显式环境配置接入 [1440 一期](../../../../auto-lang/docs/plans/archive/1440-m4-aace-project-check.md) 的 `m4-project-check`（实现 `b59daa2b`，生成包身份 `265a2676…85107`）。真实 `auto-lsp` 进程验未保存的跨文件编辑、URI、UTF-16/CRLF/emoji/EOF、修复清空、失败保旧、迟到拒收、取消/回收与私有快照清理；默认 RACE 路径保持，配置错误不静默回退 | 交工具、生成包身份与发布结果，见[报告](../../reports/plan-289.md) · [复审](../../reviews/plan-289.md)。1454 C4 已补事件样本；Windows 专属 `lsp_ace_diagnostics_971`/`lsp_cli_roundtrip_971` 与 IDE 实机操作归 M8.5-C，未验 |
 | M4 · 已交付 [UI-290 · AGE 会话](../../plans/archive/290-m4-aace-age-checked-events.md) | 实现 `9e8b5db7`（`auto-ui/master`），AACE 工具 `auto-lang@80670887db`。Spark Linux ARM64 实测 Counter `(7,7) → (12,5)`、多实例与组件定向隔离、坏编辑保旧和修复后拒收旧事件；默认 RACE 路径不变 | [报告](../../reports/plan-290.md)、[复审](../../reviews/plan-290.md)、SD-01 [`age-checked-events.md`](../../specs/runtime/age-checked-events.md)。未验：无参发送前置检查、Windows/Aunix。1454 已复验 Spark 适用项 |
 | M4 · 已交付 [UI-291 · 组件编译](../../plans/archive/291-m4-aace-component-event-arguments.md) | 实现 `e5e897d2`（修复 `5edaca1e`，`auto-ui/master`），AACE 工具 `auto-lang@80670887db`，UI 构建依赖 `auto-lang@86254dedd7`。生产方直接检查 `widget` 原文；显式启用后 `RustGenerator` 按作者区间绑定 1450 受检实参并发射，闭包与直消息共用同一份事实。Spark Linux ARM64 上生成组件真实编译运行，核 `SelectDay(str, int)` 顺序、条件分支、具名输入、索引与循环变量、求值一次；错类型、实参数、未知名、未知消息、复合字符串与错源均带原文区间拒绝且不发布；默认路径逐字不变 | [报告](../../reports/plan-291.md)、[复审](../../reviews/plan-291.md)、SD-01 [`native-codegen-semantics.md`](../../specs/runtime/native-codegen-semantics.md)。未验：真实窗口渲染（无头替身）、视图层 `for` 循环变量（生产方 `bind.unresolved`）、闭包槽 `$event`、Windows/Aunix。1454 已复验 Spark 适用项 |
-| [M5 第三批 · UI-292](#m5-lsp) | 把 C4 真实 LSP 组件诊断纳入常驻专测，可独立启动 | 1455 生效后按差额重建，交 1462 的会话联验 |
+| [M5 第三批 · UI-292](#m5-lsp) | 把 C4 真实 LSP 组件诊断纳入常驻专测，可独立启动 | 按已生效主线重建工具，交 1462 的会话联验 |
 | M5～M6 | 将编译会话接稳定接口，区分编译器实现、执行路径和前端配置。切换时拒绝错代句柄、缓存和工具包，核 AAPCS64 双向调用、异步取消、迟到与最后释放 | SDK 离线复建，实测本机服务，Win64 与 SysV AMD64 记录适用样本 |
 | M7～M8 | 在脱离旧前端的候选中重建组件和应用，验证 AAC、AAV、AA2R、RQHost、IDE、SDK 及 ARM64 开发包，核安装与恢复 | 交 AACE 独立构建及恢复清单，产品默认继续用 RACE |
 | [M8.5](../../../../auto-lang/docs/design/strategy/v06-m4-m13-platforms.md#m85) | A 在 Spark 做双轨比较，B 在 [KVM ARM64 来宾](../../../../auto-os/docs/design/strategy/aace-m85-delivery.md) 核 COSMIC Wayland、服务与恢复。两站通过后统一交 Windows | C 核 Windows 本机 IDE、MSVC、原生窗口、输入和安装回滚。D 在 VMware Aunix x64 复验系统包、输入法、服务、重启和用户数据。E 联签后切默认，复验回退再退役旧桥与日常 RACE 依赖 |
@@ -167,7 +167,7 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 **UI-291 已交付（2026-12-25）。** 实现 `e5e897d2`，修复 `5edaca1e`，复审 [plan-291](../../reviews/plan-291.md)，交付报告 [plan-291](../../reports/plan-291.md)，归档 [PLAN-291](../../plans/archive/291-m4-aace-component-event-arguments.md)。生产方可直接检查 `widget` 原文；显式启用后带实参的事件发送按作者字节区间绑定 1450 受检结果再发射，未绑定、错源或无法表示时整次生成失败并带代码、阶段与区间，不回退字符串路径。真实生产方下 10 例通过，新例单独最长 5.8s；默认路径无生产调用方启用，逐字不变。未验：真实窗口渲染、视图层 `for` 循环变量、闭包槽 `$event`、处理器体语句、Windows/Aunix，交 1454 与 M8.5，不代签联合里程碑。
 
-**联合签收。** 语言仓 [1454 r3](../../../../auto-lang/docs/reports/plan-1454.md) 已在 C4 复验三类宿主，包含 UI-289 的事件诊断。UI 实际采用提交 `5edaca1e`。保留各案报告中的历史限制。语言仓 [1455](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#mainline) 单独验收主线合流。
+**联合签收。** 语言仓 [1454 r3](../../../../auto-lang/docs/reports/plan-1454.md) 已在 C4 复验三类宿主，包含 UI-289 的事件诊断。UI 实际采用提交 `5edaca1e`。保留各案报告中的历史限制。语言仓 [1455](../../../../auto-lang/docs/design/strategy/v06-m4-delivery-roadmap.md#mainline) 已完成主线合流，`master@67eb8bdc2d` 已生效。M4 已归档 25/25。
 
 <a id="m5-lsp"></a>
 
@@ -177,6 +177,6 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 1. **并行起点。** 在 UI `master` 独立建树。按 C4 分开记录 UI 构建用语言仓 `86254dedd7`、工具源 `a62544e3e8` 和 Parser `c72274ca`。只读冻结输入，在各自干净目录重建 `rules-v1` 和 `rules-age-component-v1`。不得替换 1455 的 UI 提交、包、锁或测试。与 1457～1459、1463～1464、Parser-028 无写入交集。
 2. **可观察结果。** 真实 stdio `auto-lsp` → `M4PC/1` → `m4-project-check`。按锁定语法的 `SelectDay(str, int)` 原样本核普通十例及组件专测。未保存错序的两处零基 UTF-16 区间分别是 `(3,42)–(3,44)` 和 `(3,46)–(3,48)`。修复只清当前版本。错包、错配置及错身份拒绝，失败保旧，无回退、改盘和残留快照。单列未启用项，保留默认 RACE 与无工具路径。
-3. **交接。** 可提前在 UI 独立复审合入。1455 生效后，仍在途则本案换用已验主线工具复建，已归档则由 [1462](../../../../auto-lang/docs/plans/1462-m5-aace-host-session-integration.md) 接收时按差额重放并对照 C4。合流失败或撤销时停止采用新工具。1460、1461 各验实现选择和方言，本案不改会话协议、AGE 或组件发射，不覆盖 1462 的持有会话与三类宿主。
+3. **当前顺序。** [1458](../../../../auto-lang/docs/reports/plan-1458.md) 已于 `8267d6e1f1` 交付工程会话。UI-292 可立即开工，以当前已验主线工具复建并与 C4 对照，独立复审后合回 UI 主线。[1462](../../../../auto-lang/docs/plans/1462-m5-aace-host-session-integration.md) 可并行接入 `M5PS/1` 持有会话，本案交付后再以实际采用版本复验 `M4PC/1` 单次 LSP。若合流撤销，停止采用新工具。本案不改会话协议、AGE 或组件发射，不代签三类宿主验收。
 
 共享逻辑由同一实施树交付，Windows 的 AACE 专属适配从 M8.5-C 开始。用同版应用输入和行为预期，按实际渲染后端单列截图、输入和成本。X11 成功不能关闭 Wayland 或 Windows 的实窗项。
