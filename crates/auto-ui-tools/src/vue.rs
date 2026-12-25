@@ -1804,6 +1804,15 @@ export function codeEditorFocus(key: string): boolean {
   return withView(key, (v) => {
     if (!v.dom.isConnected) return false
     v.focus()
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (!v.dom.isConnected) return
+        const ae = typeof document !== 'undefined' ? document.activeElement : null
+        if (!ae || !v.dom.contains(ae)) {
+          v.focus()
+        }
+      })
+    }
     return true
   }, false)
 }

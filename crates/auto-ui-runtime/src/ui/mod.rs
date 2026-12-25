@@ -116,6 +116,8 @@ pub use auto_ui_compiler::action_config;
 pub mod view;
 // PLAN-063 T-04d-2: 右栏块锚定坐标槽（iced 布局期记录 + 同步目标消费）。
 pub mod anchor_slot;
+// PLAN-056: Responsive 3-column workspace layout clamping, narrow drawer & focus return.
+pub mod workspace_layout;
 pub mod app;
 pub mod debug;
 pub mod node_converter;

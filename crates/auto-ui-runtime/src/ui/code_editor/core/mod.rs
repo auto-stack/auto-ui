@@ -6387,6 +6387,43 @@ line two",
     }
 
     #[test]
+    fn plan056_focus_return_and_resize_preserve_selection_and_zero_rev_bump() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let key = &storage_key("plan056-focus-resize");
+        code_editor_dispose(key);
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let original = "# 第一章：架构与写作流\r\n\r\n段落保留选区与修订不漂移。\r\n第二段内容。";
+        with_font_system(|fs| core.set_text(original, fs));
+
+        let anchor = EditorPosition { line: 2, byte: 18 };
+        let focus = EditorPosition { line: 2, byte: 6 };
+        assert!(code_editor_set_selection(key, anchor, focus));
+        let rev_before = core.revision();
+        let text_before = core.text();
+
+        // Simulate real viewport renders across 1440x900 -> 1100x750 -> 640x480 -> 1440x900
+        for (w, h) in [(1440.0_f32, 900.0_f32), (1100.0, 750.0), (640.0, 480.0), (1440.0, 900.0)] {
+            with_font_system(|fs| {
+                render::render(&core, fs, w, h, None);
+            });
+        }
+        // Simulate focus leaving to sidebar/drawer and returning to active editor
+        core.set_focused(false);
+        assert!(!core.is_focused());
+        core.set_focused(true);
+        assert!(core.is_focused());
+
+        assert_eq!(core.revision(), rev_before, "resize and focus return must never bump revision");
+        assert_eq!(core.text(), text_before, "resize and focus return must never mutate text");
+        let dir = code_editor_directional_selection(key).expect("selection intact after resize/focus return");
+        assert_eq!(dir.anchor, anchor);
+        assert_eq!(dir.focus, focus);
+
+        code_editor_dispose(key);
+    }
+
+    #[test]
     fn plan049_reveal_range_reports_actual_viewport_and_rejects_unmounted() {
         let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
         ensure_font_system_call();
