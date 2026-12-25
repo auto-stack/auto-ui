@@ -480,9 +480,190 @@ fn link_of(span: &InlineSpan) -> Option<crate::ui::view::RichLink> {
 /// PLAN-046 auto-jade：本次渲染里哪几种链接是可点的（只读文档在
 /// [`render_document_with_links`] 里设置；流式/书籍路径两者皆关，渲染
 /// 结果与此前一致）。
+/// PLAN-054 auto-jade：相对图片资源解析上下文（文档目录、允许访问根、
+/// 是否允许远程联网及会话标识）。
+#[derive(Debug, Clone)]
+pub struct ImageRenderContext {
+    pub doc_dir: std::path::PathBuf,
+    pub scope_root: std::path::PathBuf,
+    pub allow_remote: bool,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRelativeAsset {
+    pub canonical_path: std::path::PathBuf,
+    pub media_uri: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelativeAssetError {
+    RemoteBlocked(String),
+    EmptyPath,
+    OutOfScope(String),
+    Missing(String),
+    PermissionDenied(String),
+    Corrupt(String),
+    UnsupportedFormat(String),
+}
+
+impl RelativeAssetError {
+    pub fn reason_zh(&self) -> String {
+        match self {
+            Self::RemoteBlocked(_) => "远程图片未获授权，仅显示地址（不自动联网）".to_string(),
+            Self::EmptyPath => "图片地址为空，原文与替代文本已保留".to_string(),
+            Self::OutOfScope(_) => "路径超出允许访问范围，原文与替代文本已保留".to_string(),
+            Self::Missing(_) => "文件不存在，原文与替代文本已保留".to_string(),
+            Self::PermissionDenied(_) => "无权限读取资源，原文与替代文本已保留".to_string(),
+            Self::Corrupt(_) => "图片已损坏或无法解码，原文与替代文本已保留".to_string(),
+            Self::UnsupportedFormat(_) => "不支持的图片格式，原文与替代文本已保留".to_string(),
+        }
+    }
+}
+
+/// PLAN-054: Decode markdown relative destination (`<...>` wrapper & `\ ` escapes).
+fn clean_relative_href(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let inner = if trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.len() >= 2 {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            } else {
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// PLAN-054: Resolve a relative image asset against `doc_dir`, strictly enforcing
+/// `scope_root` containment, blocking remote URLs unless `allow_remote`, verifying
+/// PNG/JPEG metadata via `image_pipeline::inspect_image_metadata`, and queueing
+/// the verified file into `image_pipeline::queue_media_path`.
+pub fn resolve_relative_asset(
+    doc_dir: &std::path::Path,
+    scope_root: &std::path::Path,
+    href: &str,
+    allow_remote: bool,
+) -> Result<ResolvedRelativeAsset, RelativeAssetError> {
+    let cleaned = clean_relative_href(href);
+    if cleaned.is_empty() || cleaned.contains('\0') {
+        return Err(RelativeAssetError::EmptyPath);
+    }
+    if is_external_href(&cleaned) {
+        if !allow_remote {
+            return Err(RelativeAssetError::RemoteBlocked(cleaned));
+        }
+        return Err(RelativeAssetError::UnsupportedFormat(cleaned));
+    }
+    let scope_canon = std::fs::canonicalize(scope_root)
+        .map_err(|_| RelativeAssetError::OutOfScope(cleaned.clone()))?;
+    let rel_path = std::path::Path::new(&cleaned);
+    let candidate = if rel_path.is_absolute() {
+        rel_path.to_path_buf()
+    } else {
+        doc_dir.join(rel_path)
+    };
+    // Reject lexical escapes before hitting the filesystem when the target is missing,
+    // so out-of-scope missing paths are reported as OutOfScope rather than Missing.
+    let mut normalized = std::path::PathBuf::new();
+    for comp in candidate.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(RelativeAssetError::OutOfScope(cleaned));
+                }
+            }
+            std::path::Component::CurDir => {}
+            other => normalized.push(other),
+        }
+    }
+    let meta = match std::fs::symlink_metadata(&normalized) {
+        Ok(m) => m,
+        Err(e) => {
+            if !normalized.starts_with(&scope_canon) && !normalized.starts_with(scope_root) {
+                return Err(RelativeAssetError::OutOfScope(cleaned));
+            }
+            return match e.kind() {
+                std::io::ErrorKind::NotFound => Err(RelativeAssetError::Missing(cleaned)),
+                std::io::ErrorKind::PermissionDenied => {
+                    Err(RelativeAssetError::PermissionDenied(cleaned))
+                }
+                _ => Err(RelativeAssetError::Missing(cleaned)),
+            };
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(RelativeAssetError::OutOfScope(cleaned));
+    }
+    let canon = std::fs::canonicalize(&normalized)
+        .map_err(|_| RelativeAssetError::Missing(cleaned.clone()))?;
+    if !canon.starts_with(&scope_canon) {
+        return Err(RelativeAssetError::OutOfScope(cleaned));
+    }
+    let bytes = std::fs::read(&canon).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            RelativeAssetError::PermissionDenied(cleaned.clone())
+        }
+        std::io::ErrorKind::NotFound => RelativeAssetError::Missing(cleaned.clone()),
+        _ => RelativeAssetError::Corrupt(e.to_string()),
+    })?;
+    let info = crate::ui::image_pipeline::inspect_image_metadata(&bytes).map_err(|err| {
+        match err {
+            crate::ui::image_pipeline::MediaAssetError::UnsupportedFormat => {
+                let lower = cleaned.to_ascii_lowercase();
+                if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                    RelativeAssetError::Corrupt(cleaned.clone())
+                } else {
+                    RelativeAssetError::UnsupportedFormat(cleaned.clone())
+                }
+            }
+            other => RelativeAssetError::Corrupt(other.to_string()),
+        }
+    })?;
+    let ticket = crate::ui::image_pipeline::queue_media_path(
+        &canon,
+        crate::ui::image_pipeline::MediaPriority::Current,
+    );
+    let media_uri = format!("/api/__auto/media/{}/{}", ticket.id, ticket.revision);
+    Ok(ResolvedRelativeAsset {
+        canonical_path: canon,
+        media_uri,
+        mime_type: info.mime_type.to_string(),
+        width: info.width,
+        height: info.height,
+    })
+}
+
+/// PLAN-054: Open a media pipeline session for a document's asset root.
+pub fn open_document_image_session(asset_root: &std::path::Path) -> String {
+    crate::ui::image_pipeline::open_media_session(asset_root)
+}
+
+/// PLAN-054: Release media pipeline session resources on tab switch or window close.
+pub fn release_document_image_session(session_id: &str) -> bool {
+    if session_id.is_empty() {
+        return false;
+    }
+    crate::ui::image_pipeline::close_media_session(session_id)
+}
+
 thread_local! {
     static WIKI_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DOC_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static IMAGE_CTX: std::cell::RefCell<Option<ImageRenderContext>> = const { std::cell::RefCell::new(None) };
 }
 
 /// PLAN-046 auto-jade：只读文档里哪几种链接可点（由宿主是否接了对应
@@ -566,10 +747,25 @@ pub fn render_document_with_links<M: Clone + std::fmt::Debug + 'static>(
     kinds: LinkKinds,
     on_link: Option<crate::ui::view::RichLinkCallback<M>>,
 ) -> View<M> {
+    render_document_with_assets(src, is_final, kinds, on_link, None)
+}
+
+/// PLAN-054 auto-jade：只读文档 + 链接激活 + 相对图片资源解析上下文。
+pub fn render_document_with_assets<M: Clone + std::fmt::Debug + 'static>(
+    src: &str,
+    is_final: bool,
+    kinds: LinkKinds,
+    on_link: Option<crate::ui::view::RichLinkCallback<M>>,
+    asset_ctx: Option<ImageRenderContext>,
+) -> View<M> {
     let mut view = WIKI_LINKS.with(|flag| {
         let prev_wiki = flag.replace(kinds.wiki);
         let prev_doc = DOC_LINKS.with(|doc| doc.replace(kinds.doc));
+        let prev_img = IMAGE_CTX.with(|ctx| std::mem::replace(&mut *ctx.borrow_mut(), asset_ctx));
         let view = render_document(src, is_final);
+        IMAGE_CTX.with(|ctx| {
+            *ctx.borrow_mut() = prev_img;
+        });
         DOC_LINKS.with(|doc| doc.set(prev_doc));
         flag.set(prev_wiki);
         view
@@ -578,8 +774,66 @@ pub fn render_document_with_links<M: Clone + std::fmt::Debug + 'static>(
     view
 }
 
-/// 行内渲染：hardbreak（"\n" span）分行；行内多 span 横排（跨 span 换行
-/// 不折叠——单 span 行保持原生换行能力）。
+fn image_placeholder_view<M: Clone + std::fmt::Debug>(
+    alt: &str,
+    src: &str,
+    title: &str,
+    reason: &str,
+    is_remote: bool,
+) -> View<M> {
+    let mut rows: Vec<View<M>> = Vec::new();
+    if !alt.is_empty() {
+        rows.push(styled_text(
+            format!("alt: {alt}"),
+            "text-xs text-muted-foreground",
+        ));
+    }
+    rows.push(styled_text(
+        src.to_string(),
+        "font-mono text-xs text-foreground",
+    ));
+    rows.push(styled_text(
+        reason.to_string(),
+        if is_remote {
+            "text-xs text-muted-foreground"
+        } else {
+            "text-xs text-destructive"
+        },
+    ));
+    if !title.is_empty() {
+        rows.push(styled_text(
+            title.to_string(),
+            "text-xs text-muted-foreground",
+        ));
+    }
+    let box_style = if is_remote {
+        "border border-border rounded p-3 bg-muted"
+    } else {
+        "border border-destructive rounded p-3 bg-muted"
+    };
+    View::Container {
+        child: Box::new(View::Column {
+            children: rows,
+            spacing: 4,
+            padding: 0,
+            style: None,
+            onclick: None,
+            on_right_click: None,
+        }),
+        padding: 8,
+        width: None,
+        height: None,
+        center_x: false,
+        center_y: false,
+        style: Style::parse(box_style).ok(),
+        onclick: None,
+        on_right_click: None,
+    }
+}
+
+/// 行内渲染：hardbreak（"\n" span）分行；行内图片升级为 `View::Image`（经
+/// `ImageRenderContext` + `image_pipeline` 核验范围与格式，失败/远程阻止时
+/// 退化为保留 alt、路径与原因的占位卡片）；其余文本段保持 `View::Rich`。
 fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M> {
     let mut lines: Vec<Vec<&InlineSpan>> = vec![vec![]];
     for s in inlines {
@@ -589,24 +843,67 @@ fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M>
             lines.last_mut().unwrap().push(s);
         }
     }
+    let flush_rich = |buf: &mut Vec<crate::ui::view::RichSpanView>, out: &mut Vec<View<M>>| {
+        if !buf.is_empty() {
+            let spans = std::mem::take(buf);
+            out.push(View::Rich {
+                spans,
+                style: None,
+                on_selection: None,
+                on_link: None,
+            });
+        }
+    };
     let line_views: Vec<View<M>> = lines
         .iter()
         .map(|spans| {
-            // PLAN-080 UAT F-UAT-2: 段落行 = View::Rich 单段落（跨 span 连续
-            // 折行）——用户真机确认 Rich 版段落排版正常（2026-09-21："一度
-            // 解决了"），Row 形态的散架才是缺陷面。空行保留空 Text 占位。
-            let rich_spans: Vec<crate::ui::view::RichSpanView> = spans
-                .iter()
-                .filter(|s| !s.text.is_empty())
-                .map(|s| {
-                    // PLAN-084 T-01b: math_inline span 内容 LaTeX→Unicode（真渲染）
+            let has_image = spans.iter().any(|s| s.marks.contains(&Mark::Image));
+            if !has_image {
+                let rich_spans: Vec<crate::ui::view::RichSpanView> = spans
+                    .iter()
+                    .filter(|s| !s.text.is_empty())
+                    .map(|s| {
+                        let content = if s.attrs.iter().any(|a| a.key == "math_inline") {
+                            crate::ui::autodown_math::latex_to_unicode(&s.text)
+                        } else {
+                            s.text.clone()
+                        };
+                        let wiki = wiki_link_of(s);
+                        let style = if wiki.is_some() {
+                            Style::parse(WIKI_LINK_STYLE).ok()
+                        } else {
+                            Style::parse(&span_class(s)).ok()
+                        };
+                        let link = wiki.or_else(|| link_of(s));
+                        crate::ui::view::RichSpanView { content, style, link }
+                    })
+                    .collect();
+                if rich_spans.is_empty() {
+                    return View::Text {
+                        content: String::new(),
+                        style: None,
+                        selectable: false,
+                    };
+                }
+                return View::Rich {
+                    spans: rich_spans,
+                    style: None,
+                    on_selection: None,
+                    on_link: None,
+                };
+            }
+            let mut parts: Vec<View<M>> = Vec::new();
+            let mut rich_buf: Vec<crate::ui::view::RichSpanView> = Vec::new();
+            for s in spans {
+                if s.marks.contains(&Mark::Image) {
+                    flush_rich(&mut rich_buf, &mut parts);
+                    parts.push(inline_span_view(s));
+                } else if !s.text.is_empty() {
                     let content = if s.attrs.iter().any(|a| a.key == "math_inline") {
                         crate::ui::autodown_math::latex_to_unicode(&s.text)
                     } else {
                         s.text.clone()
                     };
-                    // PLAN-046 auto-jade: [[..]] of an AutoDown document (only when
-                    // the host listens), else a relative standard link.
                     let wiki = wiki_link_of(s);
                     let style = if wiki.is_some() {
                         Style::parse(WIKI_LINK_STYLE).ok()
@@ -614,21 +911,26 @@ fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M>
                         Style::parse(&span_class(s)).ok()
                     };
                     let link = wiki.or_else(|| link_of(s));
-                    crate::ui::view::RichSpanView { content, style, link }
-                })
-                .collect();
-            if rich_spans.is_empty() {
+                    rich_buf.push(crate::ui::view::RichSpanView { content, style, link });
+                }
+            }
+            flush_rich(&mut rich_buf, &mut parts);
+            if parts.is_empty() {
                 View::Text {
                     content: String::new(),
                     style: None,
                     selectable: false,
                 }
+            } else if parts.len() == 1 {
+                parts.into_iter().next().unwrap()
             } else {
-                View::Rich {
-                    spans: rich_spans,
+                View::Column {
+                    children: parts,
+                    spacing: 4,
+                    padding: 0,
                     style: None,
-                    on_selection: None,
-                    on_link: None,
+                    onclick: None,
+                    on_right_click: None,
                 }
             }
         })
@@ -646,8 +948,9 @@ fn render_inlines<M: Clone + std::fmt::Debug>(inlines: &[InlineSpan]) -> View<M>
     }
 }
 
-/// 行内 span → View。PLAN-041 T6：带 Image mark 且携 src attr 的 span
-/// 升级 `View::Image`（src 现成）；其余维持文本+mark 类名。
+/// 行内 span → View。PLAN-054：带 Image mark 且携 src attr 的 span 在有
+/// `ImageRenderContext` 时走 `resolve_relative_asset` + `image_pipeline`
+/// 生成 `View::Image`（带 title 注释行），失败或远程未授权时退化为占位卡片。
 fn inline_span_view<M: Clone + std::fmt::Debug>(s: &InlineSpan) -> View<M> {
     if s.marks.contains(&Mark::Image) {
         let src = s
@@ -659,8 +962,71 @@ fn inline_span_view<M: Clone + std::fmt::Debug>(s: &InlineSpan) -> View<M> {
                 _ => None,
             })
             .unwrap_or_default();
+        let title = s
+            .attrs
+            .iter()
+            .find(|a| a.key == "title")
+            .and_then(|a| match &a.value {
+                Value::Str(u) => Some(u.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let alt = s.text.as_str();
+        let ctx_opt = IMAGE_CTX.with(|ctx| ctx.borrow().clone());
+        if let Some(ctx) = ctx_opt {
+            return match resolve_relative_asset(&ctx.doc_dir, &ctx.scope_root, &src, ctx.allow_remote) {
+                Ok(resolved) => {
+                    let img_view = View::Image {
+                        src: resolved.canonical_path.to_string_lossy().into_owned(),
+                        style: None,
+                    };
+                    if title.is_empty() {
+                        img_view
+                    } else {
+                        View::Column {
+                            children: vec![
+                                img_view,
+                                styled_text(title, "text-xs text-muted-foreground"),
+                            ],
+                            spacing: 4,
+                            padding: 0,
+                            style: None,
+                            onclick: None,
+                            on_right_click: None,
+                        }
+                    }
+                }
+                Err(err) => {
+                    let is_remote = matches!(err, RelativeAssetError::RemoteBlocked(_));
+                    image_placeholder_view(alt, &src, &title, &err.reason_zh(), is_remote)
+                }
+            };
+        }
+        if is_external_href(&src) {
+            return image_placeholder_view(
+                alt,
+                &src,
+                &title,
+                &RelativeAssetError::RemoteBlocked(src.clone()).reason_zh(),
+                true,
+            );
+        }
         if !src.is_empty() {
-            return View::Image { src, style: None };
+            let img_view = View::Image { src, style: None };
+            if title.is_empty() {
+                return img_view;
+            }
+            return View::Column {
+                children: vec![
+                    img_view,
+                    styled_text(title, "text-xs text-muted-foreground"),
+                ],
+                spacing: 4,
+                padding: 0,
+                style: None,
+                onclick: None,
+                on_right_click: None,
+            };
         }
     }
     View::Text {
@@ -2492,5 +2858,216 @@ fn x() {}
             blocks,
             matches!(view, View::Column { .. })
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // PLAN-054: Relative image resolution, title preservation, remote block,
+    // missing/corrupt placeholders & media session release.
+    // -----------------------------------------------------------------------
+
+    fn plan054_png_with_color(rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(2, 2, image::Rgb(rgb));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    }
+
+    fn plan054_collect_images<M: Clone + std::fmt::Debug>(v: &View<M>, out: &mut Vec<String>) {
+        match v {
+            View::Image { src, .. } => out.push(src.clone()),
+            View::Column { children, .. } | View::Row { children, .. } => {
+                for c in children {
+                    plan054_collect_images(c, out);
+                }
+            }
+            View::Container { child, .. }
+            | View::Scrollable { child, .. }
+            | View::AnchorSlot { child, .. }
+            | View::VirtualMark { child, .. } => plan054_collect_images(child, out),
+            _ => {}
+        }
+    }
+
+    fn plan054_collect_texts<M: Clone + std::fmt::Debug>(v: &View<M>, out: &mut Vec<String>) {
+        match v {
+            View::Text { content, .. } => out.push(content.clone()),
+            View::Rich { spans, .. } => {
+                for s in spans {
+                    out.push(s.content.clone());
+                }
+            }
+            View::Column { children, .. } | View::Row { children, .. } => {
+                for c in children {
+                    plan054_collect_texts(c, out);
+                }
+            }
+            View::Container { child, .. }
+            | View::Scrollable { child, .. }
+            | View::AnchorSlot { child, .. }
+            | View::VirtualMark { child, .. } => plan054_collect_texts(child, out),
+            _ => {}
+        }
+    }
+
+    fn plan054_temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("plan054_ui_{label}_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn plan054_relative_image_same_name_two_dirs_and_title_preserved() {
+        let root = plan054_temp_dir("same_name");
+        let dir_a = root.join("dir_a");
+        let dir_b = root.join("dir_b");
+        std::fs::create_dir_all(dir_a.join("assets")).unwrap();
+        std::fs::create_dir_all(dir_b.join("assets")).unwrap();
+        let red_png = plan054_png_with_color([220, 20, 20]);
+        let blue_png = plan054_png_with_color([20, 80, 230]);
+        assert_ne!(red_png, blue_png);
+        std::fs::write(dir_a.join("assets/diagram.png"), &red_png).unwrap();
+        std::fs::write(dir_b.join("assets/diagram.png"), &blue_png).unwrap();
+
+        let md = "![系统架构](./assets/diagram.png \"图 1：系统架构示意\")\n";
+        let view_a = render_document_with_assets::<()>(
+            md,
+            true,
+            LinkKinds { wiki: false, doc: true },
+            None,
+            Some(ImageRenderContext {
+                doc_dir: dir_a.clone(),
+                scope_root: root.clone(),
+                allow_remote: false,
+                session_id: None,
+            }),
+        );
+        let view_b = render_document_with_assets::<()>(
+            md,
+            true,
+            LinkKinds { wiki: false, doc: true },
+            None,
+            Some(ImageRenderContext {
+                doc_dir: dir_b.clone(),
+                scope_root: root.clone(),
+                allow_remote: false,
+                session_id: None,
+            }),
+        );
+
+        let mut imgs_a = Vec::new();
+        let mut imgs_b = Vec::new();
+        plan054_collect_images(&view_a, &mut imgs_a);
+        plan054_collect_images(&view_b, &mut imgs_b);
+        assert_eq!(imgs_a.len(), 1);
+        assert_eq!(imgs_b.len(), 1);
+        assert_ne!(imgs_a[0], imgs_b[0], "two dirs with same filename must resolve to distinct paths");
+        assert!(imgs_a[0].ends_with("dir_a/assets/diagram.png"), "got {}", imgs_a[0]);
+        assert!(imgs_b[0].ends_with("dir_b/assets/diagram.png"), "got {}", imgs_b[0]);
+        assert_eq!(std::fs::read(&imgs_a[0]).unwrap(), red_png);
+        assert_eq!(std::fs::read(&imgs_b[0]).unwrap(), blue_png);
+
+        let mut texts_a = Vec::new();
+        plan054_collect_texts(&view_a, &mut texts_a);
+        assert!(
+            texts_a.iter().any(|t| t == "图 1：系统架构示意"),
+            "image title must be preserved as caption, got {texts_a:?}"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn plan054_cjk_spaces_parens_angle_brackets_resolved() {
+        let root = plan054_temp_dir("cjk");
+        let doc_dir = root.join("wiki");
+        let assets = doc_dir.join("中文 附件");
+        std::fs::create_dir_all(&assets).unwrap();
+        let png = plan054_png_with_color([10, 180, 90]);
+        std::fs::write(assets.join("架构 图 (1).png"), &png).unwrap();
+
+        let md = "![中文说明](<./中文 附件/架构 图 (1).png> \"中文图题 (v1)\")\n";
+        let view = render_document_with_assets::<()>(
+            md,
+            true,
+            LinkKinds { wiki: false, doc: true },
+            None,
+            Some(ImageRenderContext {
+                doc_dir,
+                scope_root: root.clone(),
+                allow_remote: false,
+                session_id: None,
+            }),
+        );
+        let mut imgs = Vec::new();
+        plan054_collect_images(&view, &mut imgs);
+        assert_eq!(imgs.len(), 1, "CJK/space/parens image must resolve to View::Image");
+        assert!(imgs[0].ends_with("架构 图 (1).png"), "got {}", imgs[0]);
+        let mut texts = Vec::new();
+        plan054_collect_texts(&view, &mut texts);
+        assert!(texts.iter().any(|t| t == "中文图题 (v1)"), "{texts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn plan054_remote_missing_corrupt_and_out_of_scope_placeholders_preserve_alt() {
+        let root = plan054_temp_dir("errors");
+        let doc_dir = root.join("wiki");
+        std::fs::create_dir_all(doc_dir.join("assets")).unwrap();
+        let outside = root.parent().unwrap().join("plan054_outside_secret.png");
+        std::fs::write(&outside, plan054_png_with_color([255, 0, 255])).unwrap();
+        std::fs::write(doc_dir.join("assets/corrupt.png"), b"\x89PNG\r\n\x1a\nBAD").unwrap();
+
+        let md = concat!(
+            "![远程图](https://example.invalid/pic.png \"远程\")\n\n",
+            "![流程图](./assets/missing.png \"缺失\")\n\n",
+            "![损坏图](./assets/corrupt.png \"损坏\")\n\n",
+            "![越界图](../../plan054_outside_secret.png \"越界\")\n",
+        );
+        let view = render_document_with_assets::<()>(
+            md,
+            true,
+            LinkKinds { wiki: false, doc: true },
+            None,
+            Some(ImageRenderContext {
+                doc_dir,
+                scope_root: root.clone(),
+                allow_remote: false,
+                session_id: None,
+            }),
+        );
+        let mut imgs = Vec::new();
+        plan054_collect_images(&view, &mut imgs);
+        assert!(imgs.is_empty(), "remote/missing/corrupt/out-of-scope must NEVER emit View::Image: {imgs:?}");
+
+        let mut texts = Vec::new();
+        plan054_collect_texts(&view, &mut texts);
+        assert!(texts.iter().any(|t| t == "alt: 远程图"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "https://example.invalid/pic.png"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("不自动联网")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "alt: 流程图"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("文件不存在")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "alt: 损坏图"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("损坏")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "alt: 越界图"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("超出允许访问范围")), "{texts:?}");
+
+        std::fs::remove_file(&outside).ok();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn plan054_session_release_on_close_or_switch() {
+        let root = plan054_temp_dir("session");
+        std::fs::write(root.join("pic.png"), plan054_png_with_color([1, 2, 3])).unwrap();
+        let sid = open_document_image_session(&root);
+        assert!(!sid.is_empty());
+        assert!(release_document_image_session(&sid), "first release returns true");
+        assert!(!release_document_image_session(&sid), "second release is idempotent false");
+        std::fs::remove_dir_all(&root).ok();
     }
 }
