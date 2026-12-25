@@ -4,9 +4,9 @@
 
 ## 联合 M5 · 第三批
 
-2026-12-25 · [UI-292 · LSP 组件事件诊断常驻回归](292-m5-aace-lsp-component-diagnostics.md) · **P1 · drafting 0/6，现可独立开工**。[设计与顺序](../design/autoui/m3-linux-runtime-and-delivery.md#m5-lsp) · [三仓排期](../../../auto-lang/docs/design/strategy/v06-m5-delivery-roadmap.md#third)。
+2026-12-25 · [UI-292 · LSP 组件事件诊断常驻回归](archive/292-m5-aace-lsp-component-diagnostics.md) · **P1 · 已归档 6/6**（实现 `a7d27487`，[复审](../reviews/plan-292.md)，[报告](../reports/plan-292.md)）。[设计与顺序](../design/autoui/m3-linux-runtime-and-delivery.md#m5-lsp) · [三仓排期](../../../auto-lang/docs/design/strategy/v06-m5-delivery-roadmap.md#third)。
 
-[1455 主线合流](../../../auto-lang/docs/reports/plan-1455.md) 已于 `67eb8bdc2d` 生效，1458 已交付工程会话。UI-292 从 UI `master` 建专树，按语言仓已验主线重建工具并对照 C4，实测 LSP 组件错序、修复和配置拒绝。与 [Parser-028](../../../auto-parser/docs/plans/028-m5-auto-overlay-source-reader.md) 独立。可与 [1462](../../../auto-lang/docs/plans/1462-m5-aace-host-session-integration.md) 并行，交付后由 1462 补单次 LSP 对照，持有会话和三类宿主仍需另验。
+已完成真实 `auto-lsp`（`M4PC/1`）组件事件诊断 7/7 常驻回归及 `m4_aace_diagnostics` 10/10 保持验证，以主线 `auto-lang@7f98e9c2a6` 两度独立复建前端包身份与 C4 逐字节一致，无 SD 项与默认 RACE 零改动。已合回 UI `master`，交 [1462](../../../auto-lang/docs/plans/1462-m5-aace-host-session-integration.md) 补单次 LSP 对照；`M5PS/1` 持有会话与三类宿主仍归 1462。
 
 <a id="m4-ui"></a>
 

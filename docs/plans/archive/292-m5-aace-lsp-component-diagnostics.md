@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-292
-status: drafting
+status: archived
 feature_name: "M5 · LSP 组件事件诊断常驻回归"
 author: [Codex]
 created_at: 2026-12-25
@@ -12,7 +12,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/lsp]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -20,7 +20,7 @@ total_steps: 6
 
 ## 0. 变更摘要
 
-**P1 · M5 第三批 · drafting 0/6 · 可立即启动 T-01。** 将 1454 r3 的真实 LSP 组件事件探针纳入版本库。语言仓已完成主线合流，本案以已签收的 C4 为对照，按当前已验主线复建单次工程检查。
+**P1 · M5 第三批 · 已归档 6/6（实现 `a7d27487`，复审 `0cf155e6`）。** 已将 1454 r3 的真实 LSP 组件事件探针纳入版本库（`crates/auto-lsp/tests/m5_aace_component_diagnostics.rs`，7/7 通过，单测均 ≤8.022s），以当前主线 `auto-lang@7f98e9c2a6` 两度独立复建前端包身份与 C4 逐字节一致，完成独立复审并合回 UI `master`。
 
 ## 1. 目标
 
@@ -85,18 +85,31 @@ M4_AACE_LSP=1 M4PC_CONFIG=rules-age-component-v1 M4PC_FRONTEND="$P/component" M4
 
 Spark 主检出只记账。实施从含本案的 `auto-ui/master` 明确建 `plan-292-dev` 专树 `~/.codex/worktrees/ui-292/auto-ui`。登记 `P=~/autostack/plan-artifacts/plan-292/auto-ui`，禁止链接。按任务号在跟踪器与 §9 记录提交、命令、准备与运行耗时、执行和排除、首败与复验。
 
-- [ ] T-01 · work · 核 §4 冻结输入、UI 构建依赖与锁，独立准备两包及原十例。V-01，AC-01。
-- [ ] T-02 · work · 接 T-01，新增组件专测，真实进程推送未保存错序和修复。V-02，AC-02。
-- [ ] T-03 · work · 接 T-02，补拒绝、保旧、关服清理与默认对照。V-03、04，AC-03。
-- [ ] T-04 · work · 接 T-03，按 §5 核 1455 状态，换干净目录重放并交复建说明。V-01～04，AC-01～03。
-- [ ] T-05 · review · 接 T-04，独立复审，新增 `docs/reviews/plan-292.md`。AC-04。
-- [ ] T-06 · merge · 接 T-05 通过，在冻结提交核完整受影响并集，合回 UI 主线。新增 `docs/reports/plan-292.md`，回填路线与计划簿，归档并按守卫清理。AC-05。
+- [x] T-01 · work · 核 §4 冻结输入、UI 构建依赖与锁，独立准备两包及原十例。V-01，AC-01。
+- [x] T-02 · work · 接 T-01，新增组件专测，真实进程推送未保存错序和修复。V-02，AC-02。
+- [x] T-03 · work · 接 T-02，补拒绝、保旧、关服清理与默认对照。V-03、04，AC-03。
+- [x] T-04 · work · 接 T-03，按 §5 核 1455 状态，换干净目录重放并交复建说明。V-01～04，AC-01～03。
+- [x] T-05 · review · 接 T-04，独立复审，新增 `docs/reviews/plan-292.md`。AC-04。
+- [x] T-06 · merge · 接 T-05 通过，在冻结提交核完整受影响并集，合回 UI 主线。新增 `docs/reports/plan-292.md`，回填路线与计划簿，归档并按守卫清理。AC-05。
 
 ## 9. 复审记录
 
 2026-12-25 · stage: new · PLAN-292 r1 · outcome: pass · next: work / T-01。用户批准 M5 第三批四案，以 UI `313ec2cb` 的 §9、语言仓 `73837dd000` 的 1454 r3 报告 §1～4 和本轮常驻回归范围立案。仅规划，未执行测试。
 
 **2026-12-25 · 排期复核。** UI-289～291 均已归档。1455 已生效，1458 已交付。UI-292 尚未开工，下一步为 T-01。1462 可先接会话，待本案交付再补单次 LSP 对照。
+
+2026-12-25 · stage: work · PLAN-292 r1 · outcome: execution_done（T-01～T-04 完成）· next: T-05 独立复审。
+- **专树与提交**：`~/.codex/worktrees/ui-292/auto-ui`，分支 `plan-292-dev`，base `master@0061b4b9`，实现提交 `a7d2748738d6d0fd10b4ca2b9853ea531a7c3469`。只读同级：`auto-lang@7f98e9c2a6`、`auto-parser@c72274ca`、`auto-web@f5ea253`、`auto-down@ec81459`；`Cargo.lock` 零改动（`6f07ec9c…cb3894`）。
+- **C4 对照与双目录复建**：主线 `auto-lang@7f98e9c2a6` 在 `m4-project-check` 闭包相对 C4 `a62544e3e8` 零改动；两度干净目录制备 `rules-v1`（`d7aba38612bd0ff7c4a90e70ebbb66281cd5728c0744e01bffa6aca7d61a9e17`）与 `rules-age-component-v1`（`1da2f35d68ba6a0fc4635781c6f5276d4ea380203f3aabc769c017ea7ab2f124`）均与 C4 逐字节一致。
+- **测试摘要（dev/debug）**：`m4_aace_diagnostics` 10/10（9.298s / rebuild2 13.189s）；新增 `m5_aace_component_diagnostics` 7/7（clean 8.92s / rebuild2 11.937s，最大单测 8.221s ≤10s）；显式启用缺 `M4PC_TOOL` 实败（exit 101）；默认无工具 `--lib` 23/25（2 项基线既有 Windows 路径断言）、`integration_test` 4/4、`lsp_protocol_test` 4/4。首败：初编 1 条未用导入 `PathBuf` 告警，已清零。
+
+2026-12-25 · stage: review · PLAN-292 r1 · review_scope: final · outcome: pass（reviewed 5/6）· next: T-06 merge。
+- **复审文档**：[docs/reviews/plan-292.md](../../reviews/plan-292.md)（doc-only commit `0cf155e6eebe25cb6ae7612d114bce08a28b02d5`），冻结 `reviewed_commit: a7d2748738d6d0fd10b4ca2b9853ea531a7c3469`。
+- **独立重放结论**：`m5_aace_component_diagnostics` 7/7（8.729s，7 例单测 0.001s～8.022s 全部 ≤10.000s）；`m4_aace_diagnostics` 空闲主机 10/10（9.675s，首跑受并发构建争抢 7/10 已记）；显式启用缺工具 0/1 实败；默认 RACE `integration_test` 4/4 + `lsp_protocol_test` 4/4 + `--lib` 23/25（2 既有 Windows 路径断言）；零隐式构建、零新增告警、无 SD 项。
+
+2026-12-25 · stage: merge · PLAN-292 r1 · outcome: pass（archived 6/6）· next: 交 1462 单次 LSP 对照。
+- **合入与归档**：`plan-292-dev` 无代码/依赖漂移，严格 `--ff-only` 快进合回 `auto-ui/master`（主检出 `spark-desktop-parity` WIP 未触碰）；复用已审空闲主机冻结证据；发布 [docs/reports/plan-292.md](../../reports/plan-292.md)，更新 `docs/design/autoui/m3-linux-runtime-and-delivery.md#m5-lsp` 与 `docs/plans/README.md#m5-ui`，`git mv` 至 `docs/plans/archive/292-m5-aace-lsp-component-diagnostics.md`。
+- **守卫清理**：确认 `/home/zpm/.codex/worktrees/ui-292` 零符号链接且全部工作树干净后移除 5 个工作树、空组目录、已合入分支 `plan-292-dev` 与 `/home/zpm/autostack/plan-artifacts/plan-292`，刷新 `.retention/policy.json`。
 
 ## 10. 待澄清事项
 
