@@ -139,6 +139,15 @@ pub trait Component: Sized + Debug {
         None
     }
 
+    /// Additional periodic messages for generated Rust/Iced components.
+    /// Each entry is `(interval milliseconds, message)`. The primary
+    /// [`Component::tick_interval_ms`] / [`Component::tick_msg`] channel keeps
+    /// its historical single-timer contract; timers declared alongside a main
+    /// `Tick` use this list so both can run independently.
+    fn extra_timers(&self) -> Vec<(u32, Self::Msg)> {
+        Vec::new()
+    }
+
     /// PLAN-033 T-03②（D2=B）：多 timer 声明驱动的组件（VM 轨）周期泵——
     /// 到期条目逐条派发（`when` 门控在组件内求值，与 renderer 订阅轨的
     /// fire_timer 同门）。返回 true = 本拍有派发（消费端据此前进

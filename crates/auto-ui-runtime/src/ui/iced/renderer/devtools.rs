@@ -2923,6 +2923,51 @@ fn tick_subscription<C: Component + 'static>(
     })
 }
 
+/// Periodic message subscription used by generated components' declared
+/// `extra_timers()` (timers that coexist with the primary `Tick` channel).
+struct ExtraTimerData<M> {
+    key: (u64, u32),
+    interval_ms: u32,
+    message: M,
+}
+
+impl<M> std::hash::Hash for ExtraTimerData<M> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.key, state);
+        std::hash::Hash::hash(&self.interval_ms, state);
+    }
+}
+
+fn extra_timer_stream<M: Clone + Send + 'static>(
+    data: &ExtraTimerData<M>,
+) -> impl futures::Stream<Item = M> + 'static {
+    let interval = std::time::Duration::from_millis(data.interval_ms as u64);
+    let message = data.message.clone();
+    futures::stream::unfold(message, move |message| {
+        let message = message.clone();
+        async move {
+            tokio::time::sleep(interval).await;
+            Some((message.clone(), message))
+        }
+    })
+}
+
+fn extra_timer_subscription<M: Clone + Send + 'static>(
+    key: (u64, u32),
+    interval: std::time::Duration,
+    message: M,
+) -> iced::Subscription<M> {
+    let interval_ms = u32::try_from(interval.as_millis()).unwrap_or(u32::MAX);
+    iced::Subscription::run_with(
+        ExtraTimerData {
+            key,
+            interval_ms,
+            message,
+        },
+        extra_timer_stream::<M>,
+    )
+}
+
 /// PLAN-006: periodic desktop surface channel poll for A2R independent windows.
 fn surface_poll_subscription<C: Component + 'static>() -> iced::Subscription<WrapperMsg<C>> {
     iced::Subscription::run_with(25u64, |ms| {
@@ -2988,6 +3033,18 @@ where
             subs.push(tick_subscription::<C>(std::time::Duration::from_millis(
                 ms as u64,
             )));
+        }
+        for (index, (ms, message)) in w.inner.extra_timers().into_iter().enumerate() {
+            if ms > 0 {
+                subs.push(
+                    extra_timer_subscription::<C::Msg>(
+                        (index as u64, ms),
+                        std::time::Duration::from_millis(ms as u64),
+                        message,
+                    )
+                    .map(WrapperMsg::<C>::Inner),
+                );
+            }
         }
         if w.surface.is_some() {
             subs.push(surface_poll_subscription::<C>());
@@ -3396,6 +3453,18 @@ where
                 subs.push(tick_subscription::<C>(std::time::Duration::from_millis(
                     ms as u64,
                 )));
+            }
+        }
+        for (index, (ms, message)) in w.inner.extra_timers().into_iter().enumerate() {
+            if ms > 0 {
+                subs.push(
+                    extra_timer_subscription::<C::Msg>(
+                        (index as u64, ms),
+                        std::time::Duration::from_millis(ms as u64),
+                        message,
+                    )
+                    .map(WrapperMsg::<C>::Inner),
+                );
             }
         }
         iced::Subscription::batch(subs)

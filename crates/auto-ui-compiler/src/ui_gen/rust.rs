@@ -2922,12 +2922,20 @@ fn collect_local_elems(
         // through that hook. Desktop/VM mode supports all entries via its
         // dynamic timer registry; this keeps the Rust path useful for the
         // common single-settle-timer case without changing Component's API.
-        let periodic_timer = widget.timers.first().map(|timer| {
-            let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
-            (interval, timer.event.as_str())
-        });
+        // A declared `var interval` is the primary Tick channel. `timer { }`
+        // entries ride the extra_timers hook below while that primary exists;
+        // keeping the historical first-timer fallback when it does not.
+        let has_widget_tick = widget.tick_interval.is_some();
+        let periodic_timer = if has_widget_tick {
+            None
+        } else {
+            widget.timers.first().map(|timer| {
+                let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
+                (interval, timer.event.as_str())
+            })
+        };
         if let Some((interval, event)) =
-            periodic_timer.or_else(|| widget.tick_interval.map(|interval| (interval, "Tick")))
+            widget.tick_interval.map(|interval| (interval, "Tick")).or(periodic_timer)
         {
             let msg_name = self.current_msg_name();
             code.push_str(&format!(
@@ -2938,6 +2946,26 @@ fn collect_local_elems(
                 "    fn tick_msg(&self) -> Option<{}> {{ Some({}::{}) }}\n",
                 msg_name, msg_name, event
             ));
+            if has_widget_tick {
+                let extra: Vec<_> = widget
+                    .timers
+                    .iter()
+                    .filter(|timer| timer.event != "Tick")
+                    .collect();
+                if !extra.is_empty() {
+                    code.push_str(&format!(
+                        "    fn extra_timers(&self) -> Vec<(u32, {msg_name})> {{\n        vec![\n"
+                    ));
+                    for timer in extra {
+                        let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
+                        code.push_str(&format!(
+                            "            ({}u32, {}::{}),\n",
+                            interval, msg_name, timer.event
+                        ));
+                    }
+                    code.push_str("        ]\n    }\n");
+                }
+            }
         } else {
             // The native runner polls the root Component. A routed page's
             // existing single timer must therefore travel through its root
@@ -21614,6 +21642,42 @@ widget App {
             !code.contains("AppMsg::Tick"),
             "timer entry must retain its message name"
         );
+    }
+
+    #[test]
+    fn timer_block_coexists_with_primary_tick_interval() {
+        let src = r#"
+widget App {
+    msg { Tick, SearchStep }
+    model {
+        var interval int = 250
+        var running bool = true
+    }
+    timer { SearchStep (every_ms: 80, when: .running) }
+    view { text "t" }
+    on {
+        .Tick -> { .running = true }
+        .SearchStep -> { .running = false }
+    }
+}
+"#;
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
+        let ast = crate::parse_ui(src).expect("parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                _ => None,
+            })
+            .expect("widget decl");
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+        let code = RustGenerator::new().generate(&widget).expect("generate");
+
+        assert!(code.contains("fn tick_interval_ms(&self) -> Option<u32> { Some(250) }"), "{code}");
+        assert!(code.contains("tick_msg(&self) -> Option<AppMsg> { Some(AppMsg::Tick) }"), "{code}");
+        assert!(code.contains("fn extra_timers(&self) -> Vec<(u32, AppMsg)>"), "{code}");
+        assert!(code.contains("(80u32, AppMsg::SearchStep)"), "{code}");
     }
 
     /// Plan 436 T1(决策 1-A):带 setup 前导槽的 widget 在 Rust 目标显式
