@@ -2521,7 +2521,7 @@ mod tests {
             assert_eq!(loaded["bom"], true, "size={size}");
             assert_eq!(loaded["eol"], "crlf", "size={size}");
             assert_eq!(loaded["bytes"], size as u64, "size={size}");
-            assert_eq!(loaded["paged"], size > threshold, "size={size}");
+            assert_eq!(loaded["paged"], size >= threshold, "size={size}");
             let body_len = size - 3;
             assert!(crate::ui::code_editor::code_editor_edit(&key, 0, 4, "HEAD"));
             assert!(crate::ui::code_editor::code_editor_edit(
@@ -2609,7 +2609,7 @@ mod tests {
                 of.read_exact(&mut ohead).unwrap();
                 assert_eq!(&ohead, b"\xef\xbb\xbfHEAD 000", "size={size} original stays");
             }
-            if size > threshold {
+            if size >= threshold {
                 // Mutating the paged source refuses the next save to the new
                 // target without touching it.
                 let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
