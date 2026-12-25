@@ -4801,13 +4801,26 @@ fn add(a int, b int) int {
         assert!(core.take_external_dirty());
         assert!(!core.take_external_dirty(), "consume-once semantics");
 
-        // Copy must NOT mark (clipboard-only op); cut/paste mark even when
-        // the buffer ends up unchanged — the widget republishes
-        // unconditionally, which is harmless (model reads current text).
+        // Copy must NOT mark (clipboard-only op).
         code_editor_clipboard_op(&key, ClipboardOp::Copy);
         assert!(!core.take_external_dirty(), "copy is not a text change");
-        code_editor_clipboard_op(&key, ClipboardOp::Cut);
-        assert!(core.take_external_dirty(), "cut marks");
+        // PLAN-048 safe-cut contract: Cut with no selection (or failing OS clipboard)
+        // returns false and must NOT mutate or spuriously mark external_dirty.
+        let empty_cut_ok = code_editor_clipboard_op(&key, ClipboardOp::Cut);
+        assert!(!empty_cut_ok, "cut on empty buffer returns false");
+        assert!(!core.take_external_dirty(), "no-op cut must not mark dirty");
+        // Redo marks external_dirty unconditionally.
+        code_editor_redo(&key);
+        assert!(core.take_external_dirty(), "redo marks external_dirty");
+        // With text + selection, Cut marks external_dirty iff clipboard write succeeded.
+        with_font_system(|fs| core.set_text("hello", fs));
+        core.do_select_all();
+        let cut_ok = code_editor_clipboard_op(&key, ClipboardOp::Cut);
+        assert_eq!(
+            core.take_external_dirty(),
+            cut_ok,
+            "cut marks external_dirty iff cut succeeded"
+        );
         code_editor_dispose(&key);
     }
 

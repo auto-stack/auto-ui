@@ -2515,24 +2515,31 @@ mod tests {
         assert_eq!(marker_of(&items[2]).0, "\u{2022} ", "普通项维持圆点");
     }
 
-    /// PLAN-041 T6：行内图片——Image mark span → View::Image（src 现成）。
+    /// PLAN-041 T6 + PLAN-054 安全门：行内远程图片在无显式授权时不自动联网，
+    /// 保留前后行内 Rich 片段并把远程图片渲染为显式受阻占位卡片。
     #[test]
     fn renders_inline_image() {
-        // PLAN-082 T-02 跟 F-UAT-2 形态：段落=Rich 单段落。已知退化登记：
-        // Image mark span 的 View::Image 升级链（inline_span_view）随
-        // render_inlines→Rich 改版断开（RichSpanView 仅 content+style），
-        // 行内图片暂以原文文本形态承载——恢复升级链归后续计划。
         let doc = render_document::<()>("前 ![图](https://e.com/a.png) 后\n", true);
         let children = doc_children(doc);
-        let View::Rich { spans, .. } = &children[0] else {
-            panic!("inline rich, got {:?}", &children[0])
+        let View::Column { children: parts, .. } = &children[0] else {
+            panic!("inline image paragraph split into Column, got {:?}", &children[0])
         };
-        assert_eq!(spans.len(), 3, "文本/图/文本 三段");
-        assert_eq!(text_of(&children[0]), "前 图 后");
-        // Image mark 的 span 样式链仍生效（span_class：与 Link 同色弱化）；
-        // View::Image 升级链断开已登记（见上注）。
-        let img_cls = Style::parse("text-[15.2px] leading-[1.6] text-primary underline").unwrap();
-        assert_eq!(spans[1].style.as_ref().unwrap().classes, img_cls.classes);
+        assert_eq!(parts.len(), 3, "前文本 / 远程图占位 / 后文本 三段");
+        assert_eq!(text_of(&parts[0]), "前 ");
+        let View::Container { child, .. } = &parts[1] else {
+            panic!("expected blocked remote image Container, got {:?}", &parts[1])
+        };
+        let View::Column { children: card_lines, .. } = child.as_ref() else {
+            panic!("expected Column inside image placeholder, got {:?}", child)
+        };
+        let img_text = card_lines.iter().map(text_of).collect::<Vec<_>>().join(" | ");
+        assert!(img_text.contains("alt: 图"), "placeholder carries alt text: {img_text}");
+        assert!(img_text.contains("https://e.com/a.png"), "placeholder carries remote URL: {img_text}");
+        assert!(
+            img_text.contains("远程图片未获授权"),
+            "placeholder explains remote zero-fetch block: {img_text}"
+        );
+        assert_eq!(text_of(&parts[2]), " 后");
     }
 
     /// PLAN-041 T7 降级臂①：Mermaid——fence chrome + 「mermaid · web-only」
