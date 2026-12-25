@@ -1549,6 +1549,31 @@ export function codeEditorCursorCol(key: string): number {
     0,
   )
 }
+export function codeEditorCursorPos(key: string): { line: number; col: number } {
+  return withView(
+    key,
+    (v) => {
+      const h = v.state.selection.main.head
+      const ln = v.state.doc.lineAt(h)
+      return { line: ln.number, col: h - ln.from + 1 }
+    },
+    { line: 1, col: 1 },
+  )
+}
+type CursorListener = (key: string, line: number, col: number) => void
+const cursorListeners = new Set<CursorListener>()
+export function onCursorChange(fn: CursorListener): () => void {
+  cursorListeners.add(fn)
+  return () => { cursorListeners.delete(fn) }
+}
+export function notifyCursorChange(key: string, line: number, col: number): void {
+  for (const fn of cursorListeners) {
+    try { fn(key, line, col) } catch {}
+  }
+  try {
+    ;(globalThis as any).__autoJadeOnCursorChange?.(key, line, col)
+  } catch {}
+}
 export function codeEditorSelectionLen(key: string): number {
   return withView(
     key,
@@ -2683,6 +2708,8 @@ export function codeEditorReadModeSelectAll(): boolean {
   readModeCopy: codeEditorReadModeCopy,
   readModeSelectAll: codeEditorReadModeSelectAll,
   parseJson: codeEditorParseJson,
+  cursorPos: codeEditorCursorPos,
+  onCursorChange,
 }
 // PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
 // 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
@@ -2997,7 +3024,7 @@ import { python } from '@codemirror/lang-python'
 import { javascript } from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
 import { json } from '@codemirror/lang-json'
-import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister, findHighlightExtensions } from '../lib/editorBridge'
+import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister, findHighlightExtensions, notifyCursorChange } from '../lib/editorBridge'
 import { SourceText, newlineCommand, markdownNewlineCommand } from '../lib/sourceEol'
 
 const props = defineProps({
@@ -3127,20 +3154,21 @@ const lookExtensions = (): Extension => {
       '& .cm-activeLineGutter': { backgroundColor: 'transparent' },
     }))
   }
-  // Plan 421 P1: font_size → 主题 facet。
+  // Plan 421 P1 + PLAN-058: font_size → 主题 facet（允许 --jade-editor-font-size 覆盖排版偏好）。
   if (props.fontSize && props.fontSize > 0) {
-    ext.push(EditorView.theme({ '&': { fontSize: `${props.fontSize}px` } }))
+    ext.push(EditorView.theme({ '&': { fontSize: `var(--jade-editor-font-size, ${props.fontSize}px)` } }))
   }
   ext.push(EditorState.tabSize.of(Math.max(1, props.tabSize || 4)))
   return ext
 }
 
-// PLAN-677 T-02: 主题走工程 shadcn CSS 变量(html.dark 级联)——
+// PLAN-677 T-02 + PLAN-058: 主题走工程 shadcn CSS 变量(html.dark 级联)与排版偏好变量——
 // gutter/编辑区/当前行与页面同一令牌源,行号不再是浅色主题的孤立块;
 // 浅色工程消费同一变量自动跟随,不硬编码第二套调色板。
 const shellTheme = EditorView.theme({
-  '&': { height: '100%', backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' },
-  '& .cm-scroller': { overflow: 'auto', height: '100%' },
+  '&': { height: '100%', backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))', fontFamily: 'var(--jade-editor-font-family, inherit)' },
+  '& .cm-scroller': { overflow: 'auto', height: '100%', fontFamily: 'var(--jade-editor-font-family, inherit)' },
+  '& .cm-content': { lineHeight: 'var(--jade-editor-line-height, 1.75)', fontFamily: 'var(--jade-editor-font-family, inherit)' },
   '& .cm-gutters': { backgroundColor: 'hsl(var(--muted))', color: 'hsl(var(--muted-foreground))', border: 'none', borderRight: '1px solid hsl(var(--border))' },
   '& .cm-activeLine': { backgroundColor: 'hsl(var(--accent))' },
   '& .cm-activeLineGutter': { backgroundColor: 'hsl(var(--accent))', color: 'hsl(var(--foreground))' },
@@ -3175,7 +3203,7 @@ const indentFolding = foldService.of((state, start, end) => {
   return last > start ? { from: start, to: last } : null
 })
 
-// Plan 421 P2: oncursor — updateListener selectionSet 触发,rAF 节流。
+// Plan 421 P2 + PLAN-058: oncursor — updateListener selectionSet/docChanged 触发,rAF 节流。
 let cursorRaf = 0
 const emitCursor = (v: EditorView) => {
   if (cursorRaf) return
@@ -3183,8 +3211,12 @@ const emitCursor = (v: EditorView) => {
     cursorRaf = 0
     const head = v.state.selection.main.head
     const line = v.state.doc.lineAt(head)
+    const col = head - line.from + 1
     // 1-based line/column(CodeMirror line.number)。
-    emit('cursor', { line: line.number, column: head - line.from + 1 })
+    emit('cursor', { line: line.number, column: col })
+    if (resolvedEditorKey.value) {
+      notifyCursorChange(resolvedEditorKey.value, line.number, col)
+    }
   })
 }
 
@@ -3252,7 +3284,7 @@ const stateExtensions = (): Extension[] => [
     } else if (pendingCompositionFlush && !composing && !update.view.composing) {
       flushComposition()
     }
-    if (update.selectionSet) emitCursor(update.view)
+    if (update.selectionSet || update.docChanged) emitCursor(update.view)
   }),
 ]
 

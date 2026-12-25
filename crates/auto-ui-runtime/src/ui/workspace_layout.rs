@@ -12,6 +12,15 @@ pub const DEFAULT_RIGHT_WIDTH: i32 = 260;
 pub const MIN_CENTER_EDITOR_WIDTH: i32 = 320;
 pub const WIDE_BREAKPOINT: i32 = 1200;
 pub const NARROW_BREAKPOINT: i32 = 900;
+pub const RIBBON_WIDTH: i32 = 40;
+pub const READABLE_LINE_MAX_WIDTH: i32 = 720;
+pub const DEFAULT_READABLE_WIDTH: bool = true;
+pub const DEFAULT_FONT_SIZE: i32 = 16;
+pub const MIN_FONT_SIZE: i32 = 14;
+pub const MAX_FONT_SIZE: i32 = 20;
+pub const DEFAULT_LINE_HEIGHT_X100: i32 = 175;
+pub const MIN_LINE_HEIGHT_X100: i32 = 150;
+pub const MAX_LINE_HEIGHT_X100: i32 = 190;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,6 +55,14 @@ pub enum NarrowDrawerSide {
     Right,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypographyFontFamily {
+    Sans,
+    Serif,
+    Mono,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceLayoutPrefs {
     pub left_open: bool,
@@ -55,6 +72,27 @@ pub struct WorkspaceLayoutPrefs {
     pub right_tab: RightDocTab,
     pub right_width: i32,
     pub focus_mode: bool,
+    #[serde(default = "default_readable_width")]
+    pub readable_width: bool,
+    #[serde(default = "default_font_size")]
+    pub font_size: i32,
+    #[serde(default = "default_line_height_x100")]
+    pub line_height_x100: i32,
+    #[serde(default = "default_font_family")]
+    pub font_family: TypographyFontFamily,
+}
+
+fn default_readable_width() -> bool {
+    DEFAULT_READABLE_WIDTH
+}
+fn default_font_size() -> i32 {
+    DEFAULT_FONT_SIZE
+}
+fn default_line_height_x100() -> i32 {
+    DEFAULT_LINE_HEIGHT_X100
+}
+fn default_font_family() -> TypographyFontFamily {
+    TypographyFontFamily::Sans
 }
 
 impl Default for WorkspaceLayoutPrefs {
@@ -67,6 +105,10 @@ impl Default for WorkspaceLayoutPrefs {
             right_tab: RightDocTab::Outline,
             right_width: DEFAULT_RIGHT_WIDTH,
             focus_mode: false,
+            readable_width: DEFAULT_READABLE_WIDTH,
+            font_size: DEFAULT_FONT_SIZE,
+            line_height_x100: DEFAULT_LINE_HEIGHT_X100,
+            font_family: TypographyFontFamily::Sans,
         }
     }
 }
@@ -106,6 +148,42 @@ fn clamp_pref_width(raw: i32, default_w: i32, clamped: &mut bool) -> i32 {
         *clamped = true;
     }
     c
+}
+
+pub fn clamp_font_size(raw: i32, clamped: &mut bool) -> i32 {
+    if raw < 10 || raw > 36 {
+        *clamped = true;
+        return DEFAULT_FONT_SIZE;
+    }
+    let c = raw.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    if c != raw {
+        *clamped = true;
+    }
+    c
+}
+
+pub fn clamp_line_height_x100(raw_x100: i32, clamped: &mut bool) -> i32 {
+    if raw_x100 < 100 || raw_x100 > 300 {
+        *clamped = true;
+        return DEFAULT_LINE_HEIGHT_X100;
+    }
+    let c = raw_x100.clamp(MIN_LINE_HEIGHT_X100, MAX_LINE_HEIGHT_X100);
+    if c != raw_x100 {
+        *clamped = true;
+    }
+    c
+}
+
+pub fn resolve_ribbon_visible(breakpoint: LayoutBreakpoint, focus_mode: bool) -> bool {
+    !focus_mode && breakpoint != LayoutBreakpoint::Narrow
+}
+
+pub fn resolve_readable_content_width(center_width: i32, readable_width: bool) -> i32 {
+    if readable_width {
+        center_width.min(READABLE_LINE_MAX_WIDTH).max(0)
+    } else {
+        center_width.max(0)
+    }
 }
 
 /// Parse and sanitize persisted `layout-prefs.json` without ever panicking or
@@ -224,9 +302,69 @@ pub fn parse_and_sanitize_layout_prefs(raw_json: &str) -> SanitizedPrefsResult {
             }
         }
     }
+    if let Some(v) = obj.get("readable_width") {
+        match v.as_bool() {
+            Some(b) => prefs.readable_width = b,
+            None => {
+                prefs.readable_width = DEFAULT_READABLE_WIDTH;
+                clamped = true;
+            }
+        }
+    }
+    if let Some(v) = obj.get("font_size") {
+        match v.as_i64() {
+            Some(n) => {
+                let raw = n.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                prefs.font_size = clamp_font_size(raw, &mut clamped);
+            }
+            None => {
+                prefs.font_size = DEFAULT_FONT_SIZE;
+                clamped = true;
+            }
+        }
+    }
+    if let Some(v) = obj.get("line_height") {
+        match v.as_f64() {
+            Some(f) if f.is_finite() => {
+                let x100 = (f * 100.0).round();
+                let raw = if x100 < (i32::MIN as f64) || x100 > (i32::MAX as f64) {
+                    -1
+                } else {
+                    x100 as i32
+                };
+                prefs.line_height_x100 = clamp_line_height_x100(raw, &mut clamped);
+            }
+            _ => {
+                prefs.line_height_x100 = DEFAULT_LINE_HEIGHT_X100;
+                clamped = true;
+            }
+        }
+    } else if let Some(v) = obj.get("line_height_x100") {
+        match v.as_i64() {
+            Some(n) => {
+                let raw = n.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                prefs.line_height_x100 = clamp_line_height_x100(raw, &mut clamped);
+            }
+            None => {
+                prefs.line_height_x100 = DEFAULT_LINE_HEIGHT_X100;
+                clamped = true;
+            }
+        }
+    }
+    if let Some(v) = obj.get("font_family") {
+        match v.as_str() {
+            Some("sans") => prefs.font_family = TypographyFontFamily::Sans,
+            Some("serif") => prefs.font_family = TypographyFontFamily::Serif,
+            Some("mono") => prefs.font_family = TypographyFontFamily::Mono,
+            _ => {
+                prefs.font_family = TypographyFontFamily::Sans;
+                clamped = true;
+            }
+        }
+    }
 
     let diagnostic = if clamped {
-        "布局栏宽或标签超出范围，已自动夹取到安全默认值".to_string()
+        "布局栏宽、标签或排版参数超出范围，已自动夹取到安全默认值".to_string()
     } else {
         String::new()
     };
@@ -405,6 +543,7 @@ mod tests {
             right_tab: RightDocTab::Outline,
             right_width: 300,
             focus_mode: false,
+            ..WorkspaceLayoutPrefs::default()
         };
 
         // 1440x900 @ 100%: full 3-column
@@ -492,5 +631,54 @@ mod tests {
         assert!(geom.danger_banners_visible);
         assert!(!geom.show_left_inline && !geom.show_right_inline);
         assert_eq!(geom.active_drawer, NarrowDrawerSide::None);
+    }
+
+    #[test]
+    fn plan058_typography_prefs_defaults_and_valid_roundtrip() {
+        let def = WorkspaceLayoutPrefs::default();
+        assert!(def.readable_width);
+        assert_eq!(def.font_size, 16);
+        assert_eq!(def.line_height_x100, 175);
+        assert_eq!(def.font_family, TypographyFontFamily::Sans);
+
+        let parsed = parse_and_sanitize_layout_prefs(
+            r#"{"version":1,"left_open":true,"left_tab":"files","left_width":240,"right_open":false,"right_tab":"outline","right_width":260,"focus_mode":false,"readable_width":false,"font_size":18,"line_height":1.9,"font_family":"serif"}"#,
+        );
+        assert!(!parsed.corrupt_recovered);
+        assert!(!parsed.clamped);
+        assert_eq!(parsed.prefs.readable_width, false);
+        assert_eq!(parsed.prefs.font_size, 18);
+        assert_eq!(parsed.prefs.line_height_x100, 190);
+        assert_eq!(parsed.prefs.font_family, TypographyFontFamily::Serif);
+    }
+
+    #[test]
+    fn plan058_typography_prefs_corrupt_and_out_of_range_fallback() {
+        let out_of_range = parse_and_sanitize_layout_prefs(
+            r#"{"version":1,"left_open":true,"left_width":240,"readable_width":"invalid","font_size":999,"line_height":-3,"font_family":"comic-sans"}"#,
+        );
+        assert!(!out_of_range.corrupt_recovered);
+        assert!(out_of_range.clamped);
+        assert!(out_of_range.prefs.readable_width);
+        assert_eq!(out_of_range.prefs.font_size, 16);
+        assert_eq!(out_of_range.prefs.line_height_x100, 175);
+        assert_eq!(out_of_range.prefs.font_family, TypographyFontFamily::Sans);
+        assert!(!out_of_range.diagnostic.is_empty());
+
+        let corrupt = parse_and_sanitize_layout_prefs("{not-json");
+        assert!(corrupt.corrupt_recovered);
+        assert_eq!(corrupt.prefs, WorkspaceLayoutPrefs::default());
+    }
+
+    #[test]
+    fn plan058_readable_width_and_ribbon_geometry() {
+        assert!(resolve_ribbon_visible(LayoutBreakpoint::Wide, false));
+        assert!(resolve_ribbon_visible(LayoutBreakpoint::Compact, false));
+        assert!(!resolve_ribbon_visible(LayoutBreakpoint::Narrow, false));
+        assert!(!resolve_ribbon_visible(LayoutBreakpoint::Wide, true));
+
+        assert_eq!(resolve_readable_content_width(1160, true), 720);
+        assert_eq!(resolve_readable_content_width(1160, false), 1160);
+        assert_eq!(resolve_readable_content_width(600, true), 600);
     }
 }
