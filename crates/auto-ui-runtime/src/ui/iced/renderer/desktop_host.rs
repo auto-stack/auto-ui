@@ -78,6 +78,9 @@ pub(super) enum DesktopHostMsg {
     PointerMoved(f32, f32),
     PointerPressed(MouseButton),
     PointerReleased(MouseButton),
+    FileHovered(std::path::PathBuf),
+    FileDropped(std::path::PathBuf),
+    FilesHoveredLeft,
     CloseRequested,
 }
 
@@ -638,6 +641,23 @@ impl DesktopHostState {
                     self.cursor.0,
                     self.cursor.1,
                 );
+            }
+            DesktopHostMsg::FileHovered(path) => {
+                let value = path.to_string_lossy().into_owned();
+                self.forward_file_dnd(|wid| InputMsg::FileHovered {
+                    wid,
+                    path: value.clone(),
+                });
+            }
+            DesktopHostMsg::FileDropped(path) => {
+                let value = path.to_string_lossy().into_owned();
+                self.forward_file_dnd(|wid| InputMsg::FileDropped {
+                    wid,
+                    path: value.clone(),
+                });
+            }
+            DesktopHostMsg::FilesHoveredLeft => {
+                self.forward_file_dnd(|wid| InputMsg::FilesHoveredLeft { wid });
             }
             DesktopHostMsg::CloseRequested => {
                 self.shutting_down = true;
@@ -1959,6 +1979,7 @@ fn desktop_subscription(_state: &DesktopHostState) -> iced::Subscription<Desktop
         }
         Event::Window(iced::window::Event::Focused) => Some(DesktopHostMsg::Focus(true)),
         Event::Window(iced::window::Event::Unfocused) => Some(DesktopHostMsg::Focus(false)),
+        Event::Window(win_ev) => map_window_dnd_event(win_ev),
         Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => {
             Some(DesktopHostMsg::Modifiers(rqhost::wire_modifiers(&m)))
         }
@@ -1994,6 +2015,15 @@ fn desktop_subscription(_state: &DesktopHostState) -> iced::Subscription<Desktop
         _ => None,
     });
     iced::Subscription::batch([tick, events])
+}
+
+fn map_window_dnd_event(event: iced::window::Event) -> Option<DesktopHostMsg> {
+    match event {
+        iced::window::Event::FileHovered(path) => Some(DesktopHostMsg::FileHovered(path)),
+        iced::window::Event::FileDropped(path) => Some(DesktopHostMsg::FileDropped(path)),
+        iced::window::Event::FilesHoveredLeft => Some(DesktopHostMsg::FilesHoveredLeft),
+        _ => None,
+    }
 }
 
 fn title_fn(t: String) -> impl Fn(&DesktopHostState) -> String {
@@ -2350,5 +2380,23 @@ mod tests {
     fn daemon_env_key_formats_upper_snake() {
         assert_eq!(daemon_env_key("ace-hello"), "ACE_HELLO_DAEMON");
         assert_eq!(daemon_env_key("auto_kanban"), "AUTO_KANBAN_DAEMON");
+    }
+
+    #[test]
+    fn map_window_dnd_event_forwards_hover_drop_and_cancel() {
+        let p = std::path::PathBuf::from("/tmp/中文 甲.md");
+        assert!(matches!(
+            map_window_dnd_event(iced::window::Event::FileHovered(p.clone())),
+            Some(DesktopHostMsg::FileHovered(got)) if got == p
+        ));
+        assert!(matches!(
+            map_window_dnd_event(iced::window::Event::FileDropped(p.clone())),
+            Some(DesktopHostMsg::FileDropped(got)) if got == p
+        ));
+        assert!(matches!(
+            map_window_dnd_event(iced::window::Event::FilesHoveredLeft),
+            Some(DesktopHostMsg::FilesHoveredLeft)
+        ));
+        assert!(map_window_dnd_event(iced::window::Event::Focused).is_none());
     }
 }

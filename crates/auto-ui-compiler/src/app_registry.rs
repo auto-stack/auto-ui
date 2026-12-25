@@ -90,11 +90,20 @@ pub struct AppRegistryEntry {
     pub back_entry: Option<PathBuf>,
 }
 
-/// PLAN-016 T-07：pac `opens:` 值规范化——逗号分隔扩展名，剥空白与点
-/// 前缀统一为小写带点形态（".TXT,.md" → [".txt", ".md"]）。
+/// PLAN-016 T-07 / PLAN-050：pac `opens:` 值规范化——支持逗号分隔串
+/// （`".TXT,.md"`）与方括号列表（`[".md", ".ad"]`），剥空白、引号与点
+/// 前缀统一为小写带点形态（`[".txt", ".md"]`）。
 fn normalize_opens(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(|e| e.trim().to_lowercase())
+    raw.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|e| {
+            e.trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim()
+                .to_lowercase()
+        })
         .filter(|e| !e.is_empty())
         .map(|e| {
             if e.starts_with('.') {
@@ -2607,5 +2616,31 @@ desktop_exe: \"target/release/native-app.exe\"
             .expect_err("strict_identity 缺 bin 必须拒绝");
         assert!(err.contains("bin"), "{err}");
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    // ---- PLAN-050：auto-jade pac.at opens 规范化与扫描 ----
+
+    #[test]
+    fn normalize_opens_accepts_csv_and_bracket_list_for_auto_jade() {
+        assert_eq!(normalize_opens(".md,.ad"), vec![".md", ".ad"]);
+        assert_eq!(normalize_opens("MD, .Ad "), vec![".md", ".ad"]);
+        assert_eq!(normalize_opens(r#"[".md", ".ad"]"#), vec![".md", ".ad"]);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("auto-jade");
+        std::fs::create_dir_all(app.join("src/front")).unwrap();
+        std::fs::write(
+            app.join("pac.at"),
+            "name: \"auto-jade\"\ntitle: \"AutoJade\"\ntitle_zh: \"玉简编辑\"\nopens: \".md,.ad\"\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("src/front/app.at"), "widget App {}\n").unwrap();
+
+        let entry = scan_app_root(&app, "jade-edit", &ScanOptions::default())
+            .expect("auto-jade entry discovered");
+        assert_eq!(entry.opens, vec![".md", ".ad"]);
+        assert_eq!(entry.name.as_deref(), Some("auto-jade"));
+        assert_eq!(entry.title, "AutoJade");
+        assert_eq!(entry.title_zh.as_deref(), Some("玉简编辑"));
     }
 }

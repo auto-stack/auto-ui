@@ -517,6 +517,19 @@ impl DesktopHostState {
             }
         }
     }
+    /// PLAN-050: forward Iced window file drag-and-drop events to the app
+    /// window under the cursor (falling back to the focused app window).
+    pub(super) fn forward_file_dnd(&mut self, make_msg: impl Fn(u64) -> InputMsg) {
+        let slot = self.hit_window().or_else(|| self.focus_slot());
+        if let Some(c) = slot
+            .and_then(|s| self.win(s))
+            .and_then(|w| w.client.as_mut())
+        {
+            if let Some(wid) = c.inner.wid {
+                let _ = c.inner.end.send(&ProtocolMsg::Input(make_msg(wid.0)));
+            }
+        }
+    }
     pub(super) fn pointer(&mut self, event: Option<(MouseButton, bool)>) -> bool {
         let (px, py) = self.cursor;
         let view = self.viewport;
