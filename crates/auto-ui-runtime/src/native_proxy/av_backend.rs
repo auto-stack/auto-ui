@@ -169,6 +169,14 @@ fn handle_external_bridge_request(
     }
 }
 
+fn backend_limits() -> ExecLimits {
+    ExecLimits {
+        max_steps: 60_000_000,
+        wall: TIMEOUT,
+        ..ExecLimits::default()
+    }
+}
+
 struct Backend {
     routes: Vec<EndpointContract>,
     session: WidgetSession,
@@ -260,7 +268,7 @@ impl Backend {
         )
         .map_err(|diagnostics| format!("ACE/AV backend {}: {diagnostics:?}", api.display()))?;
         let program = WidgetProgram::prepare(&compiled, ENTRY)?;
-        let limits = ExecLimits::default();
+        let limits = backend_limits();
         let host = host::Host::default();
         let startup = Arc::new(Mutex::new(host.for_request()));
         let session = program.open_with_http_worker_and_host(
@@ -780,4 +788,16 @@ fn bind_request(
         };
     }
     Ok(Value::Object(args))
+}
+
+#[cfg(test)]
+mod m6_daily_tests {
+    use super::*;
+
+    #[test]
+    fn m6_daily_av_backend_limits_match_workspace_search() {
+        let limits = backend_limits();
+        assert!(limits.max_steps >= 60_000_000);
+        assert_eq!(limits.wall, TIMEOUT);
+    }
 }

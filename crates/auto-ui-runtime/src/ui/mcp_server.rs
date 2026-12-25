@@ -1915,6 +1915,48 @@ fn dispatch_tool_static(
 /// 观测面——.at state 零改动（不占声明位，ghost_* 先例的声明面绕开）。
 /// 线程安全：core 各字段 Mutex 守护，MCP 线程读与渲染线程写互斥安全；
 /// 探针轮询至读数稳定（vm-smoke 口径）。
+#[cfg(feature = "code-editor")]
+fn code_editor_type_text_input(ch: char) -> Option<crate::ui::code_editor::core::EditorInput> {
+    use crate::ui::code_editor::core::{EditorInput, EditorKey, EditorModifiers};
+    match ch {
+        '\r' => None,
+        '\n' => Some(EditorInput::KeyPressed {
+            key: EditorKey::Enter,
+            text: None,
+            modifiers: EditorModifiers::none(),
+        }),
+        '\t' => Some(EditorInput::KeyPressed {
+            key: EditorKey::Tab,
+            text: None,
+            modifiers: EditorModifiers::none(),
+        }),
+        c => Some(EditorInput::KeyPressed {
+            key: EditorKey::Char(c),
+            text: Some(c.to_string()),
+            modifiers: EditorModifiers::none(),
+        }),
+    }
+}
+
+#[cfg(feature = "code-editor")]
+fn apply_code_editor_type_text(
+    core: &crate::ui::code_editor::core::CodeEditorCore,
+    fs: &mut cosmic_text::FontSystem,
+    text: &str,
+    clip: &mut dyn crate::ui::code_editor::core::EditorClipboard,
+) -> (bool, bool) {
+    let mut any_text_changed = false;
+    let mut any_cursor_changed = false;
+    for ch in text.chars() {
+        if let Some(input) = code_editor_type_text_input(ch) {
+            let out = core.handle_input(fs, input, clip);
+            any_text_changed |= out.text_changed;
+            any_cursor_changed |= out.cursor_changed;
+        }
+    }
+    (any_text_changed, any_cursor_changed)
+}
+
 fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
     if std::env::var("AUTOUI_TEST_FIXTURES").as_deref() != Ok("1") {
         return error_result("autoui_code_editor_input requires AUTOUI_TEST_FIXTURES=1");
@@ -2005,6 +2047,8 @@ fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
         let result = code_editor_with(key, |core| {
             let mut clip = BridgeClipboard;
             let mut last_out = crate::ui::code_editor::core::CoreOutput::default();
+            let mut any_text_changed = false;
+            let mut any_cursor_changed = false;
             with_font_system(|fs| {
                 if do_focus && !matches!(op, "probe" | "focus_lost") {
                     core.handle_input(fs, EditorInput::FocusGained, &mut clip);
@@ -2026,59 +2070,73 @@ fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
                             EditorInput::KeyPressed { key: k, text: text_val, modifiers: mods },
                             &mut clip,
                         );
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "type_text" => {
-                        for ch in text_arg.chars() {
-                            last_out = core.handle_input(
-                                fs,
-                                EditorInput::KeyPressed {
-                                    key: EditorKey::Char(ch),
-                                    text: Some(ch.to_string()),
-                                    modifiers: EditorModifiers::none(),
-                                },
-                                &mut clip,
-                            );
-                        }
+                        let (tc, cc) = apply_code_editor_type_text(core, fs, &text_arg, &mut clip);
+                        any_text_changed |= tc;
+                        any_cursor_changed |= cc;
                     }
                     "mouse_down" => {
                         if mods != EditorModifiers::none() {
                             core.handle_input(fs, EditorInput::ModifiersChanged(mods), &mut clip);
                         }
                         last_out = core.handle_input(fs, EditorInput::MousePressed { button, x, y }, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "mouse_up" => {
                         last_out = core.handle_input(fs, EditorInput::MouseReleased { button }, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "mouse_move" => {
                         last_out = core.handle_input(fs, EditorInput::MouseMoved { x, y }, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "wheel" => {
                         let shift = args.get("shift").and_then(|v| v.as_bool()).unwrap_or(false);
                         last_out = core.handle_input(fs, EditorInput::WheelScrolled { dx, dy, shift }, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "ime_preedit" => {
                         last_out = core.handle_input(fs, EditorInput::ImePreedit(text_arg.clone()), &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "ime_commit" => {
                         last_out = core.handle_input(fs, EditorInput::ImeCommit(text_arg.clone()), &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "ime_cancelled" | "ime_closed" => {
                         last_out = core.handle_input(fs, EditorInput::ImeClosed, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "focus_gained" => {
                         last_out = core.handle_input(fs, EditorInput::FocusGained, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "focus_lost" => {
                         last_out = core.handle_input(fs, EditorInput::FocusLost, &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     "rescale" => {
                         last_out = core.handle_input(fs, EditorInput::Rescaled(scale), &mut clip);
+                        any_text_changed |= last_out.text_changed;
+                        any_cursor_changed |= last_out.cursor_changed;
                     }
                     _ => {}
                 }
             });
-            let text_changed = last_out.text_changed;
-            let cursor_changed = last_out.cursor_changed;
+            let text_changed = any_text_changed;
+            let cursor_changed = any_cursor_changed;
             if text_changed {
                 core.mark_external_dirty();
             } else if cursor_changed {
@@ -8289,5 +8347,36 @@ mod plan082_modal_tests {
         assert!(
             matches!(rx.try_recv().unwrap().target, ActionTarget::Event { event, .. } if event=="Save")
         );
+    }
+
+    #[cfg(feature = "code-editor")]
+    #[test]
+    fn m6_daily_type_text_trailing_newline_marks_dirty() {
+        use crate::ui::code_editor::core::{
+            CodeEditorConfig, CodeEditorCore, EditorClipboard, EditorInput,
+        };
+        struct NoopClip;
+        impl EditorClipboard for NoopClip {
+            fn read(&mut self) -> Option<String> {
+                None
+            }
+            fn write(&mut self, _text: &str) {}
+            fn write_confirmed(&mut self, _text: &str) -> bool {
+                false
+            }
+        }
+        let mut fs = cosmic_text::FontSystem::new();
+        let core = CodeEditorCore::new("m6_daily_type_text", CodeEditorConfig::default(), &mut fs);
+        let mut clip = NoopClip;
+        core.handle_input(&mut fs, EditorInput::FocusGained, &mut clip);
+        let (text_changed, cursor_changed) =
+            apply_code_editor_type_text(&core, &mut fs, "draft C needs save\n", &mut clip);
+        assert!(text_changed, "trailing newline must keep text_changed=true");
+        assert!(cursor_changed, "trailing newline must keep cursor_changed=true");
+        assert_eq!(core.text(), "draft C needs save\n");
+        if text_changed {
+            core.mark_external_dirty();
+        }
+        assert!(core.take_external_dirty(), "external dirty flag must be armed");
     }
 }
