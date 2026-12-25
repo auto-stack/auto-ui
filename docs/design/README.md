@@ -1,5 +1,9 @@
 # auto-ui设计索引
 
+## M5 第三批 · Spark（2026-12-25）
+
+[LSP 组件事件诊断设计和迁移](autoui/m3-linux-runtime-and-delivery.md#m5-lsp) · [UI-292 与实施顺序](../plans/README.md#m5-ui)
+
 ## AGE 3D 资产与数字人（2026-12-17）
 
 [统一资产与 Human 2.0 设计](autographics/age-human-2-design.md) · [里程碑、验收和下一步](autographics/age-human-2-roadmap.md) · [八人多视角拟合实测](../research/age-human-m1-multiview.md) · [修订 02 灰模](../research/age-human-m1-revision.md) · [M1 首轮](../research/age-human-m1-results.md) · [现有资产工具](../../crates/autographics-prototype/examples/asset3d/README.md)

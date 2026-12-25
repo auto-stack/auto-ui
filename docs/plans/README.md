@@ -1,5 +1,13 @@
 # auto-ui 计划管理
 
+<a id="m5-ui"></a>
+
+## 联合 M5 · 第三批
+
+2026-12-25 · [UI-292 · LSP 组件事件诊断常驻回归](292-m5-aace-lsp-component-diagnostics.md) · **P1 · drafting 0/6，现可独立开工**。[设计与顺序](../design/autoui/m3-linux-runtime-and-delivery.md#m5-lsp) · [三仓排期](../../../auto-lang/docs/design/strategy/v06-m5-delivery-roadmap.md#third)。
+
+从 UI `master` 建专树，按 1454 C4 重建单次检查工具，把真实 LSP 的错序、修复和错配拒绝纳入专测。与语言仓 1455、1457～1459、1463～1464 及 [Parser-028](../../../auto-parser/docs/plans/028-m5-auto-overlay-source-reader.md) 独立。可先在 UI 复审归档。1455 生效后由在途 UI-292 或已接收的语言仓 1462 负责人按实际主线复验。1462 的多次请求和三类宿主仍需另验。
+
 <a id="m4-ui"></a>
 
 ## 联合 M4 · AACE 接入
@@ -12,7 +20,7 @@
 | [UI-290 · AGE 会话受检事件](archive/290-m4-aace-age-checked-events.md) | archived · 6/6 | 已交付（实现 `9e8b5db7`，复审 `docs/reviews/plan-290.md`）：`AgeSession` 显式接入 1450 受检事件，带参发送入队前检查、候选更新与重开绑定正文代，Spark Linux ARM64 适用；见[交付报告](../reports/plan-290.md) |
 | [UI-291 · 组件编译受检实参](archive/291-m4-aace-component-event-arguments.md) | archived · 6/6 | 已交付（实现 `e5e897d2`、修复 `5edaca1e`，复审 `docs/reviews/plan-291.md`）：`RustGenerator` 显式启用后按作者区间取 1450 受检实参发射，生成组件真实编译运行；默认路径不变；见[交付报告](../reports/plan-291.md) |
 
-**当前 3/3 已归档。** UI-290 已交付真实会话采用（`auto-ui/master@9e8b5db7`，AACE 工具取自 `auto-lang@80670887db`，Parser `c72274ca`）。UI-291 已交付组件发射采用（`auto-ui/master`，实现 `e5e897d2`），AACE 工具取自 `auto-lang@80670887db`，UI 构建依赖 `auto-lang@86254dedd7`。三案实际采用提交交 [1454](../../../auto-lang/docs/plans/1454-m4-aace-joint-signoff.md) 同版复验，补验 UI-289 事件诊断。Windows 与 Aunix 迁移验证归 M8.5。
+**当前 3/3 已归档。** UI-290 已交付真实会话采用（`auto-ui/master@9e8b5db7`，AACE 工具取自 `auto-lang@80670887db`，Parser `c72274ca`）。UI-291 已交付组件发射采用（`auto-ui/master`，实现 `e5e897d2`），AACE 工具取自 `auto-lang@80670887db`，UI 构建依赖 `auto-lang@86254dedd7`。[1454 C4](../../../auto-lang/docs/reports/plan-1454.md) 已用 `5edaca1e` 同版复验三案，包含 UI-289 事件诊断。Windows 与 Aunix 迁移验证归 M8.5。
 
 ## 并行 M3.5（Spark 原生开发）
 
@@ -442,6 +450,9 @@ OS055现已归档11/11，真实系统事件及载体闭环完成，OS061已execu
 未立项的候选功能与债见 [debts.md](debts.md)（当前：DEBT-001 autoui MCP 批量动作）。
 
 ## 管理规则
+
+- M5 第三批在 Spark 主检出按本仓 `master` 的取号簿独占取号，计数器与合同同交。按 [UI-292](#m5-ui) 在 Spark Linux ARM64 的独立分支、专树和材料目录工作。只读 C4，单独复建，禁止换入 1455 冻结依赖、借用其他树或更改默认 RACE。重构建与合流错峰。
+- UI 仅合回本仓 `master`。语言仓合流须以落地复核和登记为准，失败或回退时保留 C4 证据，暂停新工具采用。两仓各记实际版本与未验项。M5～M8 的 Windows/Aunix 验收及切换归 M8.5。
 
 - 2026-10-31新规：新计划不写attachments（含md）；临时材料统一plan-artifacts/plan-NNN/<repo>/，merge前将必要摘要折入Plan并清理自有scope/构建中间物；仅具名未解决问题持有，旧specs.json只读。
 - 本仓主检出`docs/plans/`持唯一活动合同、进度、复审和归档；归档目录以已交付001/002的实际约定为`archived/`（取号兼扫历史`archive/`，避免遗漏）。
