@@ -2017,6 +2017,81 @@ export function codeEditorRevealRange(
   })
 }
 
+export function codeEditorCompleteRange(
+  key: string,
+  fromRaw: number,
+  toRaw: number,
+  replacement: string,
+  focusAfter = true,
+): boolean {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return false
+  const v = meta.view
+  if (v.state.readOnly) return false
+  const cmFrom = clampCmBoundary(v.state.doc, meta.rawToDoc(fromRaw))
+  const cmTo = clampCmBoundary(v.state.doc, meta.rawToDoc(toRaw))
+  if (cmTo < cmFrom) return false
+  const normalized = String(replacement ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  v.dispatch({
+    changes: { from: cmFrom, to: cmTo, insert: normalized },
+    selection: { anchor: cmFrom + normalized.length },
+    annotations: isolateHistory.of('full'),
+    scrollIntoView: focusAfter,
+    userEvent: 'input.complete',
+  })
+  if (focusAfter) v.focus()
+  return true
+}
+
+export function codeEditorCaretContext(key: string): {
+  ok: boolean
+  key: string
+  line: number
+  col: number
+  head: number
+  headRaw: number
+  lineFromRaw: number
+  lineText: string
+  prefix: string
+  after: string
+  rect: { left: number; top: number; bottom: number } | null
+} | null {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return null
+  const v = meta.view
+  if (v.state.readOnly) return null
+  const sel = v.state.selection.main
+  if (!sel.empty) return null
+  const head = sel.head
+  const lineObj = v.state.doc.lineAt(head)
+  const colOff = head - lineObj.from
+  const prefix = lineObj.text.slice(0, colOff)
+  const after = lineObj.text.slice(colOff, colOff + 4)
+  const coords = v.coordsAtPos(head)
+  const domRect = v.dom.getBoundingClientRect()
+  return {
+    ok: true,
+    key,
+    line: lineObj.number,
+    col: colOff + 1,
+    head,
+    headRaw: meta.docToRaw(head),
+    lineFromRaw: meta.docToRaw(lineObj.from),
+    lineText: lineObj.text,
+    prefix,
+    after,
+    rect: coords
+      ? { left: coords.left, top: coords.top, bottom: coords.bottom }
+      : { left: domRect.left + 24, top: domRect.top + 24, bottom: domRect.top + 44 },
+  }
+}
+
+export function codeEditorScrollElement(key: string): HTMLElement | null {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return null
+  return meta.view.scrollDOM
+}
+
 export function codeEditorReplaceRange(
   key: string,
   fromRaw: number,
@@ -2697,6 +2772,9 @@ export function codeEditorReadModeSelectAll(): boolean {
   revealRange: codeEditorRevealRange,
   replaceRange: codeEditorReplaceRange,
   replaceBatch: codeEditorReplaceBatch,
+  completeRange: codeEditorCompleteRange,
+  caretContext: codeEditorCaretContext,
+  getScrollElement: codeEditorScrollElement,
   viewSnapshot: codeEditorViewSnapshot,
   viewRestore: codeEditorViewRestore,
   scheduleRestore: codeEditorScheduleRestore,
@@ -16634,6 +16712,18 @@ export default {{ }}
         assert!(bridge.contains("worker.terminate()"));
         assert!(bridge.contains("setApeDecorations"));
         assert!(bridge.contains("apeDecorationsField"));
+    }
+
+    /// PLAN-060: editorBridge.ts exposes caretContext, isolated completeRange, and scrollDOM lookup.
+    #[test]
+    fn plan060_editor_bridge_emits_caret_context_and_complete_range() {
+        let bridge = generate_editor_bridge();
+        assert!(bridge.contains("export function codeEditorCompleteRange"));
+        assert!(bridge.contains("export function codeEditorCaretContext"));
+        assert!(bridge.contains("export function codeEditorScrollElement"));
+        assert!(bridge.contains("isolateHistory.of('full')"));
+        assert!(bridge.contains("completeRange: codeEditorCompleteRange"));
+        assert!(bridge.contains("caretContext: codeEditorCaretContext"));
     }
 
     /// PLAN-677 T-05: CodeEditor 模板消费 editorKey prop 并注册桥。
