@@ -475,6 +475,8 @@ pub(crate) struct LayoutInfo {
     /// Plan 428 P3: the gutter's fold-tool column (chevron click zone),
     /// present only when line numbers are on.
     pub(crate) fold_column: Option<Rect>,
+    /// PLAN-058: monotonic paint counter incremented on every rendered frame.
+    pub(crate) paint_seq: u64,
 }
 
 /// MutexGuard that derefs to the ViEditor (hides the Send wrapper).
@@ -3057,6 +3059,17 @@ pub fn code_editor_caret_offset_y(key: &str) -> Option<f32> {
 /// PLAN-629 T-03: drain pending follow-scroll requests from ALL editors —
 /// (key, content-space target offset) pairs; the session funnel turns them
 /// into `operation::scroll_to` tasks targeting `editor-scroll-<key>`.
+pub fn drain_caret_follows() -> Vec<(String, f32)> {
+    let map = CODE_EDITORS.lock().unwrap();
+    let mut out = Vec::new();
+    for (storage_k, core) in map.iter() {
+        if let Some(y) = core.take_caret_follow() {
+            let raw_key = storage_k.strip_prefix("__code_editor_").unwrap_or(storage_k);
+            out.push((editor_scroll_handle(raw_key), y));
+        }
+    }
+    out
+}
 
 /// Read the cursor position of an editor: (line 0-based, char column,
 /// selection length in bytes).
@@ -3075,6 +3088,317 @@ pub fn code_editor_selection(key: &str) -> Option<EditorRange> {
 /// A text revision invalidates the marker. Passing `None` clears it explicitly.
 pub fn code_editor_set_range_highlight(key: &str, range: Option<EditorRange>) -> bool {
     code_editor_with(key, |core| core.set_range_highlight(range)).unwrap_or(false)
+}
+
+fn byte_offset_to_line_col(text: &str, byte_offset: usize) -> Option<(usize, usize)> {
+    if byte_offset > text.len() || !text.is_char_boundary(byte_offset) {
+        return None;
+    }
+    let mut line = 0usize;
+    let mut line_start = 0usize;
+    for (i, b) in text.bytes().enumerate() {
+        if i == byte_offset {
+            break;
+        }
+        if b == b'\n' {
+            line += 1;
+            line_start = i + 1;
+        }
+    }
+    let col = byte_offset - line_start;
+    let line_bytes = &text.as_bytes()[line_start..];
+    let content_len = line_bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(line_bytes.len());
+    let content = &text[line_start..line_start + content_len];
+    let trimmed_len = content.trim_end_matches('\r').len();
+    if col > trimmed_len || !content.is_char_boundary(col) {
+        return None;
+    }
+    Some((line, col))
+}
+
+fn line_col_to_byte_offset(text: &str, target_line: usize, target_col: usize) -> Option<usize> {
+    let mut line = 0usize;
+    let mut line_start = 0usize;
+    let bytes = text.as_bytes();
+    while line < target_line {
+        let pos = bytes[line_start..].iter().position(|&b| b == b'\n')?;
+        line_start += pos + 1;
+        line += 1;
+    }
+    let content_len = bytes[line_start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len() - line_start);
+    let content = &text[line_start..line_start + content_len];
+    let trimmed_len = content.trim_end_matches('\r').len();
+    if target_col > trimmed_len || !content.is_char_boundary(target_col) {
+        return None;
+    }
+    Some(line_start + target_col)
+}
+
+fn range_visibility_snapshot(
+    core: &CodeEditorCore,
+    start_line: usize,
+    end_line: usize,
+) -> (bool, u64, f32, f32, f32, f32) {
+    let layout = core.layout_info.lock().unwrap().clone();
+    let lh = core.config_line_height().max(1.0);
+    let target_top = layout
+        .fold_bands
+        .iter()
+        .find(|(li, _, _)| *li == start_line)
+        .map(|(_, proj_top, _)| *proj_top)
+        .unwrap_or(-1.0);
+    let target_bottom = layout
+        .fold_bands
+        .iter()
+        .find(|(li, _, _)| *li == end_line)
+        .map(|(_, proj_top, _)| *proj_top + lh)
+        .unwrap_or(-1.0);
+    let start_visible = layout
+        .fold_bands
+        .iter()
+        .any(|(li, proj_top, _)| *li == start_line && *proj_top >= -1.0 && *proj_top + lh <= layout.viewport_h + 1.0);
+    let end_visible = layout
+        .fold_bands
+        .iter()
+        .any(|(li, proj_top, _)| *li == end_line && *proj_top >= -1.0 && *proj_top + lh <= layout.viewport_h + 1.0);
+    let visible = layout.paint_seq > 0 && layout.viewport_h > 1.0 && start_visible && end_visible;
+    let scroll_y = core.editor_lock().with_buffer(|b| {
+        let s = b.scroll();
+        s.line as f32 * lh + s.vertical
+    });
+    (
+        visible,
+        layout.paint_seq,
+        scroll_y,
+        layout.viewport_h,
+        target_top,
+        target_bottom,
+    )
+}
+
+/// PLAN-058: Strictly read-only reveal + painted viewport visibility readback.
+/// Never modifies document bytes, dirty state, or undo history.
+pub fn code_editor_reveal_range(key: &str, request_json: &str) -> String {
+    use serde_json::{json, Value};
+
+    let req: Value = match serde_json::from_str(request_json) {
+        Ok(v) => v,
+        Err(_) => {
+            return json!({ "ok": false, "visible": false, "reason": "invalid_request" })
+                .to_string()
+        }
+    };
+    let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let sk = normalize_payload_key(key);
+    let core = {
+        let map = CODE_EDITORS.lock().unwrap();
+        map.get(&sk).cloned()
+    };
+    let Some(core) = core else {
+        return json!({ "ok": false, "visible": false, "reason": "not_mounted" }).to_string();
+    };
+
+    if action == "clear" {
+        core.set_range_highlight(None);
+        core.editor_lock().with_buffer_mut(|b| b.set_redraw(true));
+        return json!({ "ok": true }).to_string();
+    }
+
+    let start_byte = match req.get("start_byte").and_then(|v| v.as_u64()) {
+        Some(n) => n as usize,
+        None => {
+            return json!({ "ok": false, "visible": false, "reason": "invalid_request" })
+                .to_string()
+        }
+    };
+    let end_byte = match req.get("end_byte").and_then(|v| v.as_u64()) {
+        Some(n) => n as usize,
+        None => {
+            return json!({ "ok": false, "visible": false, "reason": "invalid_request" })
+                .to_string()
+        }
+    };
+    let expected_slice = match req.get("expected_slice").and_then(|v| v.as_str()) {
+        Some(s) => s,
+        None => {
+            return json!({ "ok": false, "visible": false, "reason": "invalid_request" })
+                .to_string()
+        }
+    };
+    let expected_revision = req.get("expected_revision").and_then(|v| v.as_u64());
+
+    let rev = core.revision();
+    if let Some(er) = expected_revision {
+        if er != rev {
+            return json!({
+                "ok": false,
+                "visible": false,
+                "reason": "stale",
+                "revision": rev
+            })
+            .to_string();
+        }
+    }
+
+    let full_text = core.text();
+    if start_byte >= end_byte
+        || end_byte > full_text.len()
+        || !full_text.is_char_boundary(start_byte)
+        || !full_text.is_char_boundary(end_byte)
+        || &full_text[start_byte..end_byte] != expected_slice
+    {
+        return json!({
+            "ok": false,
+            "visible": false,
+            "reason": "text_mismatch",
+            "revision": rev
+        })
+        .to_string();
+    }
+
+    let (Some((start_line, start_col)), Some((end_line, end_col))) = (
+        byte_offset_to_line_col(&full_text, start_byte),
+        byte_offset_to_line_col(&full_text, end_byte),
+    ) else {
+        return json!({
+            "ok": false,
+            "visible": false,
+            "reason": "invalid_range",
+            "revision": rev
+        })
+        .to_string();
+    };
+
+    let target_range = EditorRange {
+        start: EditorPosition {
+            line: start_line,
+            byte: start_col,
+        },
+        end: EditorPosition {
+            line: end_line,
+            byte: end_col,
+        },
+    };
+
+    match action {
+        "reveal" => {
+            core.unfold_line(start_line);
+            if end_line != start_line {
+                core.unfold_line(end_line);
+            }
+            let lh = core.config_line_height().max(1.0);
+            let vp_h = core.layout_info.lock().unwrap().viewport_h;
+            let visible_rows = if vp_h > lh {
+                (vp_h / lh).floor().max(1.0) as usize
+            } else {
+                20
+            };
+            {
+                let mut editor = core.editor_lock();
+                editor.set_cursor(Cursor::new(end_line, end_col));
+                editor.set_selection(Selection::Normal(Cursor::new(start_line, start_col)));
+                editor.with_buffer_mut(|b| {
+                    let mut scroll = b.scroll();
+                    let need_scroll = vp_h <= 1.0
+                        || start_line < scroll.line
+                        || end_line >= scroll.line.saturating_add(visible_rows);
+                    if need_scroll {
+                        let center = (start_line + end_line) / 2;
+                        scroll.line = center.saturating_sub(visible_rows / 2);
+                        scroll.vertical = 0.0;
+                        b.set_scroll(scroll);
+                    }
+                    b.set_redraw(true);
+                });
+            }
+            let _ = core.set_range_highlight(Some(target_range));
+            ensure_font_system_call();
+            with_font_system(|fs| {
+                let mut editor = core.editor_lock();
+                editor.with_buffer_mut(|b| {
+                    b.shape_until_scroll(fs, false);
+                    b.set_redraw(true);
+                });
+            });
+            let (visible, paint_seq, scroll_y, viewport_h, target_top, target_bottom) =
+                range_visibility_snapshot(&core, start_line, end_line);
+            if !visible {
+                let pad = (vp_h * 0.4).max(2.0 * lh);
+                let target_y = if let Some(y) = core.caret_offset_y() {
+                    (y - pad).max(0.0)
+                } else {
+                    (start_line as f32 * lh - pad).max(0.0)
+                };
+                core.request_caret_follow(target_y);
+            }
+            json!({
+                "ok": true,
+                "visible": visible,
+                "revision": rev,
+                "paint_seq": paint_seq,
+                "start_line": start_line,
+                "end_line": end_line,
+                "start_byte": start_byte,
+                "end_byte": end_byte,
+                "scroll_y": scroll_y,
+                "viewport_h": viewport_h,
+                "target_top": target_top,
+                "target_bottom": target_bottom
+            })
+            .to_string()
+        }
+        "readback" => {
+            let sel = core.selection_range();
+            let hl = core.range_highlight();
+            let sel_bytes = sel.and_then(|r| {
+                let s = line_col_to_byte_offset(&full_text, r.start.line, r.start.byte)?;
+                let e = line_col_to_byte_offset(&full_text, r.end.line, r.end.byte)?;
+                if s < e && e <= full_text.len() {
+                    Some((s, e, full_text[s..e].to_string()))
+                } else {
+                    None
+                }
+            });
+            let selected_matches = sel_bytes
+                .as_ref()
+                .is_some_and(|(s, e, txt)| *s == start_byte && *e == end_byte && txt == expected_slice);
+            let highlight_matches = hl == Some(target_range);
+            let (in_viewport, paint_seq, scroll_y, viewport_h, target_top, target_bottom) =
+                range_visibility_snapshot(&core, start_line, end_line);
+            let visible = in_viewport && selected_matches && highlight_matches;
+            let reason = if !selected_matches || !highlight_matches {
+                "selection_mismatch"
+            } else if !in_viewport {
+                "not_visible"
+            } else {
+                "ok"
+            };
+            json!({
+                "ok": true,
+                "visible": visible,
+                "reason": reason,
+                "revision": rev,
+                "paint_seq": paint_seq,
+                "start_line": start_line,
+                "end_line": end_line,
+                "start_byte": sel_bytes.as_ref().map(|x| x.0).unwrap_or(0),
+                "end_byte": sel_bytes.as_ref().map(|x| x.1).unwrap_or(0),
+                "selected_text": sel_bytes.as_ref().map(|x| x.2.as_str()).unwrap_or(""),
+                "scroll_y": scroll_y,
+                "viewport_h": viewport_h,
+                "target_top": target_top,
+                "target_bottom": target_bottom
+            })
+            .to_string()
+        }
+        _ => json!({ "ok": false, "visible": false, "reason": "invalid_request" }).to_string(),
+    }
 }
 
 /// Programmatic set-text by key (MCP automation / app code). Returns true
@@ -3422,6 +3746,121 @@ mod tests {
         assert_eq!(code_editor_selection(key), None);
         code_editor_dispose(key);
         assert!(!code_editor_set_range_highlight(key, None));
+    }
+
+    #[test]
+    fn plan058_reveal_range_is_readonly_validates_bytes_and_reports_viewport() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        let key = "plan-058-reveal";
+        ensure_font_system_call();
+        let mut fs = FontSystem::new();
+        let core = code_editor(&storage_key(key), &CodeEditorConfig::default());
+        let mut source = String::from("\u{FEFF}---\r\ntitle: 测试\r\n---\r\n第 1 行 😀 深度导航\r\n");
+        for i in 2..=100 {
+            source.push_str(&format!("line {i:03} padding content\r\n"));
+        }
+        source.push_str("末行目标 深度导航\r\n");
+        core.set_text(&source, &mut fs);
+        let rev0 = core.revision();
+
+        // Missing editor fails closed.
+        let missing: serde_json::Value = serde_json::from_str(&code_editor_reveal_range(
+            "nonexistent-058",
+            r#"{"action":"reveal","start_byte":0,"end_byte":1,"expected_slice":"x"}"#,
+        ))
+        .unwrap();
+        assert_eq!(missing["ok"], false);
+        assert_eq!(missing["reason"], "not_mounted");
+
+        // Mismatch leaves text, revision, and selection untouched.
+        let target = "深度导航";
+        let off_start = source.rfind(target).unwrap();
+        let off_end = off_start + target.len();
+        let bad: serde_json::Value = serde_json::from_str(&code_editor_reveal_range(
+            key,
+            &serde_json::json!({
+                "action": "reveal",
+                "start_byte": off_start,
+                "end_byte": off_end,
+                "expected_slice": "错误"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["reason"], "text_mismatch");
+        assert_eq!(core.revision(), rev0);
+        assert_eq!(core.text(), source);
+
+        // Reveal off-viewport target (BOM + YAML + CRLF + non-BMP before it).
+        let rv: serde_json::Value = serde_json::from_str(&code_editor_reveal_range(
+            key,
+            &serde_json::json!({
+                "action": "reveal",
+                "start_byte": off_start,
+                "end_byte": off_end,
+                "expected_slice": target
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(rv["ok"], true);
+        assert_eq!(rv["revision"], rev0);
+        assert_eq!(core.revision(), rev0, "reveal must not bump text revision");
+        assert_eq!(core.text(), source, "reveal must not mutate text");
+
+        // Before a paint pass, readback must NOT claim visible.
+        let rb_unpainted: serde_json::Value = serde_json::from_str(&code_editor_reveal_range(
+            key,
+            &serde_json::json!({
+                "action": "readback",
+                "start_byte": off_start,
+                "end_byte": off_end,
+                "expected_slice": target,
+                "expected_revision": rev0
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(rb_unpainted["visible"], false);
+
+        // After a real render pass, target is scrolled into viewport and readback confirms visible.
+        let _draw = render::render(&core, &mut fs, 640.0, 320.0, None);
+        let rb: serde_json::Value = serde_json::from_str(&code_editor_reveal_range(
+            key,
+            &serde_json::json!({
+                "action": "readback",
+                "start_byte": off_start,
+                "end_byte": off_end,
+                "expected_slice": target,
+                "expected_revision": rev0
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(rb["ok"], true);
+        assert_eq!(rb["visible"], true, "rb={rb}");
+        assert_eq!(rb["selected_text"], target);
+        assert_eq!(rb["start_byte"], off_start);
+        assert_eq!(rb["end_byte"], off_end);
+
+        // Text edit invalidates expected_revision readback.
+        core.set_text("changed", &mut fs);
+        let rb_stale: serde_json::Value = serde_json::from_str(&code_editor_reveal_range(
+            key,
+            &serde_json::json!({
+                "action": "readback",
+                "start_byte": off_start,
+                "end_byte": off_end,
+                "expected_slice": target,
+                "expected_revision": rev0
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(rb_stale["ok"], false);
+        assert_eq!(rb_stale["reason"], "stale");
+        code_editor_dispose(key);
     }
 
     // ── PLAN-043 (jade): source editing keeps every byte it did not touch ──

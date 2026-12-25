@@ -489,6 +489,7 @@ pub fn render(
     }
 
     // ── record layout for hit testing ─────────────────────────────────────
+    let next_paint_seq = core.layout_info.lock().unwrap().paint_seq.wrapping_add(1);
     core.record_layout(LayoutInfo {
         viewport_w,
         viewport_h,
@@ -501,6 +502,7 @@ pub fn render(
         fold_bands,
         fold_column: (config.line_numbers)
             .then(|| Rect::new(gutter_total - FOLD_GUTTER_W, 0.0, FOLD_GUTTER_W, viewport_h)),
+        paint_seq: next_paint_seq,
     });
 
     // Clear the redraw flag after a successful paint pass.

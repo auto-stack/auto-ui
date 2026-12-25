@@ -17111,6 +17111,11 @@ fn collect_local_elems(
                 a1 = arg(1)?,
                 a2 = arg(2)?
             )),
+            "code_editor_reveal_range" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_reveal_range(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
             // PLAN-716 组B: 帧时间戳观测（供②——直调纪律，实现体单源
             // ui::frame_bench；AUTO_FRAME_BENCH 门控在通道层）。
             "frame_begin_ms" => Some(

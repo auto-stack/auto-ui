@@ -1213,13 +1213,28 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
     const key = properties.get('key') ?? '';
     const content = String(properties.get('content') ?? '');
+    const show = properties.get('show');
+    const isHidden = show === 'false' || show === false;
+    const roProp = properties.get('readonly');
+    const isReadonly = roProp === 'true' || roProp === true;
+    const editorInputListeners = listeners.get('onInput') ?? [];
+    const editorSelectListeners = listeners.get('onSelect') ?? [];
+    const divProps = { ...props };
+    delete divProps.onInput;
+    delete divProps.onSelect;
     // PLAN-120（T-06）：EditorView 的实例存活在 DOM 节点上（`el.__a2xEditor`）。
     // 渲染期闭包每次渲染都是新的，不能把实例存在闭包里，否则更新/卸载钩子
     // 拿到的是 null（内容同步丢失、CM 泄漏、editorBridge 残留）。
     const emit = (property, view) => {
-      for (const callback of listeners.get(property) ?? []) {
+      const value = editorHost.sourceTextOf ? editorHost.sourceTextOf(key, view) : view.state.doc.toString();
+      const targetListeners = property === 'onInput'
+        ? editorInputListeners
+        : property === 'onSelect'
+          ? editorSelectListeners
+          : (listeners.get(property) ?? []);
+      for (const callback of targetListeners) {
         callback({
-          currentTarget: { value: view.state.doc.toString() },
+          currentTarget: { value },
           target: null,
           preventDefault() {},
           stopPropagation() {},
@@ -1228,17 +1243,38 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     };
     const syncContent = (el, text) => {
       const view = el.__a2xEditor;
-      if (view === undefined || view.state.doc.toString() === text) return;
+      if (view === undefined) return;
+      const doc = editorHost.externalSourceDoc
+        ? editorHost.externalSourceDoc(key, text)
+        : (view.state.doc.toString() === text ? null : text);
+      if (doc === null) return;
       el.__a2xEditorSyncing = true;
       try {
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: doc },
+          ...(editorHost.Transaction ? { annotations: editorHost.Transaction.addToHistory.of(false) } : {}),
+        });
       } finally {
         el.__a2xEditorSyncing = false;
       }
     };
+    const makeReadonlyExts = ro => {
+      if (!ro || !editorHost.EditorState) return [];
+      return [
+        editorHost.EditorView.editable.of(false),
+        editorHost.EditorState.readOnly.of(true),
+      ];
+    };
+    const nextStyle = isHidden
+      ? (typeof props.style === 'string'
+          ? `${props.style}; display: none`
+          : { ...(props.style && typeof props.style === 'object' ? props.style : {}), display: 'none' })
+      : props.style;
     return h('div', {
-      ...props,
-      class: [...(props.class ?? []), 'w-full min-h-0 overflow-hidden'].filter(Boolean),
+      ...divProps,
+      key: key || undefined,
+      style: nextStyle,
+      class: [...(divProps.class ?? []), 'w-full h-full min-h-0 overflow-hidden'].filter(Boolean),
       onVnodeMounted: ({ el }) => {
         const apeExts = editorHost.apeExtensions
           ? editorHost.apeExtensions(key, {
@@ -1246,18 +1282,32 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
               path: properties.get('path') ?? '',
             })
           : [];
+        const revealExts = editorHost.revealExtensions ? editorHost.revealExtensions(key) : [];
+        const roComp = editorHost.Compartment ? new editorHost.Compartment() : null;
+        el.__a2xEditorRoComp = roComp;
+        el.__a2xEditorRoVal = isReadonly;
+        const initialDoc = editorHost.registerSourceText
+          ? editorHost.registerSourceText(key, content)
+          : content;
         const view = new editorHost.EditorView({
           parent: el,
           state: editorHost.EditorState.create({
-            doc: content,
+            doc: initialDoc,
             extensions: [
               editorHost.history(),
               editorHost.keymap.of(editorHost.defaultKeymap),
               editorHost.EditorView.lineWrapping,
+              ...(roComp ? [roComp.of(makeReadonlyExts(isReadonly))] : makeReadonlyExts(isReadonly)),
               ...apeExts,
+              ...revealExts,
               editorHost.EditorView.updateListener.of(update => {
-                if (update.docChanged && el.__a2xEditorSyncing !== true) emit('onInput', update.view);
-                if (update.docChanged) editorHost.apeOnDocChange?.(key, update.view);
+                if (update.docChanged) {
+                  if (el.__a2xEditorSyncing !== true) {
+                    editorHost.applySourceChanges?.(key, update.changes, update.startState.doc);
+                    emit('onInput', update.view);
+                  }
+                  editorHost.apeOnDocChange?.(key, update.view);
+                }
                 if (update.selectionSet) emit('onSelect', update.view);
               }),
             ],
@@ -1267,6 +1317,13 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
         editorHost.registerEditor(key, view);
       },
       onVnodeUpdated: ({ el }) => {
+        const view = el.__a2xEditor;
+        const nextRoRaw = element.properties.get('readonly');
+        const nextRo = nextRoRaw === 'true' || nextRoRaw === true;
+        if (view && el.__a2xEditorRoComp && el.__a2xEditorRoVal !== nextRo) {
+          el.__a2xEditorRoVal = nextRo;
+          view.dispatch({ effects: el.__a2xEditorRoComp.reconfigure(makeReadonlyExts(nextRo)) });
+        }
         syncContent(el, String(element.properties.get('content') ?? ''));
         editorHost.apeUpdateTarget?.(key, {
           lang: element.properties.get('lang') ?? '',
@@ -1276,6 +1333,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       onVnodeBeforeUnmount: ({ el }) => {
         const view = el.__a2xEditor;
         editorHost.apeUnregister?.(key);
+        editorHost.unregisterSourceText?.(key);
         editorHost.unregisterEditor(key, view);
         view?.destroy();
         delete el.__a2xEditor;
@@ -2014,7 +2072,7 @@ function render(items, owner, parentPath, suppliedSlot) {
           // PLAN-118（T-06）：onhit 的命中 id 由渲染层注入（native 侧同款：
           // PackageEventInput::Hit），视图协议里不含显式实参——按 input 位校验。
           const acceptsInputValue = event.types.length === 0 && (kind === 'onhit' ||
-            (kind === 'oninput' && ['input', 'textarea'].includes(element.tag)) ||
+            (kind === 'oninput' && ['input', 'textarea', 'code_editor', 'code-editor'].includes(element.tag)) ||
             (element.tag === 'input' && (kind === 'onchange' || kind === 'onenter')));
           const pointerMove = element.tag === 'mouse-area' && kind === 'onmousemove' && event.types.length === 0;
           const action = checkedWidgetAction(owner, event, acceptsInputValue,

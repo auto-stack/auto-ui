@@ -557,12 +557,312 @@ fn generate_editor_bridge() -> String {
 // the vm builds: cursor line/col are 0-based, fold line numbers are
 // 1-based, fold_hidden_count is the number of lines hidden by folds.
 import { EditorView, keymap, Decoration, DecorationSet } from '@codemirror/view'
-import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, StateEffect, StateField, RangeSetBuilder, Transaction } from '@codemirror/state'
 import { history, defaultKeymap } from '@codemirror/commands'
 import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language'
 import { undo, redo, selectAll } from '@codemirror/commands'
 
 const views = new Map<string, EditorView>()
+
+// ---- PLAN-058: Read-only range reveal + raw CRLF/BOM tracking ---------------
+interface RevealMarkRange { from: number; to: number }
+const setRevealHighlight = StateEffect.define<RevealMarkRange | null>()
+const revealHighlightField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decorations, tr) {
+    let next = tr.docChanged ? Decoration.none : decorations
+    for (const effect of tr.effects) {
+      if (effect.is(setRevealHighlight)) {
+        if (effect.value === null) {
+          next = Decoration.none
+        } else {
+          const b = new RangeSetBuilder<Decoration>()
+          b.add(effect.value.from, effect.value.to, Decoration.mark({ class: 'auto-reveal-highlight' }))
+          next = b.finish()
+        }
+      }
+    }
+    return next
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
+const revealTheme = EditorView.baseTheme({
+  '&': {
+    height: '100%',
+  },
+  '.cm-scroller': {
+    overflow: 'auto',
+  },
+  '.auto-reveal-highlight': {
+    backgroundColor: 'rgba(250, 204, 21, 0.35)',
+    outline: '1px solid rgba(250, 204, 21, 0.85)',
+    borderRadius: '2px',
+  },
+})
+
+interface RawSourceState {
+  rawText: string
+  lastExternal: string
+  lastEmitted: string | null
+  rev: number
+  lastReveal: { from: number; to: number; rev: number } | null
+}
+const rawSources = new Map<string, RawSourceState>()
+
+function normalizeToCm6(text: string): string {
+  return text.replace(/\r\n/g, '\n')
+}
+function registerSourceText(key: string, text: string): string {
+  rawSources.set(key, {
+    rawText: text,
+    lastExternal: text,
+    lastEmitted: null,
+    rev: 0,
+    lastReveal: null,
+  })
+  return normalizeToCm6(text)
+}
+function unregisterSourceText(key: string): void {
+  rawSources.delete(key)
+}
+function externalSourceDoc(key: string, text: string): string | null {
+  const st = rawSources.get(key)
+  if (!st) return normalizeToCm6(text)
+  if (text === st.lastExternal || text === st.lastEmitted) return null
+  st.rawText = text
+  st.lastExternal = text
+  st.lastEmitted = null
+  st.rev += 1
+  st.lastReveal = null
+  return normalizeToCm6(text)
+}
+function applySourceChanges(key: string, changes: any, startDoc: any): void {
+  const st = rawSources.get(key)
+  if (!st) return
+  const nextRaw = rebuildRawText(st.rawText, changes, startDoc)
+  st.rawText = nextRaw
+  st.lastEmitted = nextRaw
+  st.rev += 1
+  st.lastReveal = null
+}
+function sourceTextOf(key: string, view: EditorView): string {
+  return rawSources.get(key)?.rawText ?? view.state.doc.toString()
+}
+function rebuildRawText(prevRaw: string, changes: any, startDoc: any): string {
+  // Build raw offsets corresponding to CM6 positions (CRLF = 2 raw units, 1 CM6 unit).
+  const mapPos = (cmPos: number): number => {
+    let rawIdx = 0
+    let curCm = 0
+    while (curCm < cmPos && rawIdx < prevRaw.length) {
+      if (prevRaw.charCodeAt(rawIdx) === 0x0d && prevRaw.charCodeAt(rawIdx + 1) === 0x0a) {
+        rawIdx += 2
+        curCm += 1
+      } else {
+        rawIdx += 1
+        curCm += 1
+      }
+    }
+    return rawIdx
+  }
+  const hasCrlf = prevRaw.includes('\r\n')
+  const parts: string[] = []
+  let cursor = 0
+  changes.iterChanges((fromA: number, toA: number, _fromB: number, _toB: number, inserted: any) => {
+    const rFrom = mapPos(fromA)
+    const rTo = mapPos(toA)
+    parts.push(prevRaw.slice(cursor, rFrom))
+    let ins = inserted.toString()
+    if (hasCrlf && !ins.includes('\r\n')) ins = ins.replace(/\n/g, '\r\n')
+    parts.push(ins)
+    cursor = rTo
+  })
+  parts.push(prevRaw.slice(cursor))
+  void startDoc
+  return parts.join('')
+}
+function revealExtensions(_key: string) {
+  return [revealHighlightField, revealTheme]
+}
+
+function utf8RangeToCm6(
+  rawText: string,
+  startByte: number,
+  endByte: number,
+): { from: number; to: number; slice: string } | null {
+  if (startByte < 0 || endByte <= startByte) return null
+  let utf8 = 0
+  let cmPos = 0
+  let rawStart = -1
+  let rawEnd = -1
+  let from = -1
+  let to = -1
+  for (let i = 0; i <= rawText.length; ) {
+    if (utf8 === startByte && rawStart === -1) {
+      rawStart = i
+      from = cmPos
+    }
+    if (utf8 === endByte && rawEnd === -1) {
+      rawEnd = i
+      to = cmPos
+      break
+    }
+    if (i === rawText.length) break
+    if (rawText.charCodeAt(i) === 0x0d && rawText.charCodeAt(i + 1) === 0x0a) {
+      utf8 += 2
+      cmPos += 1
+      i += 2
+      continue
+    }
+    const cp = rawText.codePointAt(i)!
+    const unitLen = cp > 0xffff ? 2 : 1
+    utf8 += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+    cmPos += unitLen
+    i += unitLen
+  }
+  if (rawStart < 0 || rawEnd < 0 || from < 0 || to <= from) return null
+  return { from, to, slice: rawText.slice(rawStart, rawEnd) }
+}
+
+function cm6SliceToRaw(rawText: string, fromCm: number, toCm: number): { startByte: number; endByte: number; slice: string } | null {
+  let utf8 = 0
+  let cmPos = 0
+  let startByte = -1
+  let endByte = -1
+  let rawStart = -1
+  let rawEnd = -1
+  for (let i = 0; i <= rawText.length; ) {
+    if (cmPos === fromCm && rawStart === -1) {
+      rawStart = i
+      startByte = utf8
+    }
+    if (cmPos === toCm && rawEnd === -1) {
+      rawEnd = i
+      endByte = utf8
+      break
+    }
+    if (i === rawText.length) break
+    if (rawText.charCodeAt(i) === 0x0d && rawText.charCodeAt(i + 1) === 0x0a) {
+      utf8 += 2
+      cmPos += 1
+      i += 2
+      continue
+    }
+    const cp = rawText.codePointAt(i)!
+    const unitLen = cp > 0xffff ? 2 : 1
+    utf8 += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+    cmPos += unitLen
+    i += unitLen
+  }
+  if (rawStart < 0 || rawEnd < 0 || startByte < 0 || endByte < startByte) return null
+  return { startByte, endByte, slice: rawText.slice(rawStart, rawEnd) }
+}
+
+export function codeEditorRevealRange(key: string, requestJson: string): string {
+  let req: any
+  try {
+    req = JSON.parse(requestJson)
+  } catch {
+    return JSON.stringify({ ok: false, visible: false, reason: 'invalid_request' })
+  }
+  const view = views.get(key)
+  if (!view) {
+    return JSON.stringify({ ok: false, visible: false, reason: 'not_mounted' })
+  }
+  const action = String(req?.action ?? '')
+  const st = rawSources.get(key)
+  const rawText = st ? st.rawText : view.state.doc.toString()
+  const rev = st ? st.rev : 0
+  if (action === 'clear') {
+    if (st) st.lastReveal = null
+    if (view.state.field(revealHighlightField, false) !== undefined) {
+      view.dispatch({
+        effects: setRevealHighlight.of(null),
+        annotations: Transaction.addToHistory.of(false),
+      })
+    }
+    return JSON.stringify({ ok: true })
+  }
+  const expectedRevision = typeof req?.expected_revision === 'number' ? req.expected_revision : null
+  if (expectedRevision !== null && expectedRevision !== rev) {
+    return JSON.stringify({ ok: false, visible: false, reason: 'stale', revision: rev })
+  }
+  const startByte = Number(req?.start_byte)
+  const endByte = Number(req?.end_byte)
+  const expectedSlice = typeof req?.expected_slice === 'string' ? req.expected_slice : null
+  if (!Number.isInteger(startByte) || !Number.isInteger(endByte) || expectedSlice === null) {
+    return JSON.stringify({ ok: false, visible: false, reason: 'invalid_request' })
+  }
+  const mapped = utf8RangeToCm6(rawText, startByte, endByte)
+  if (!mapped || mapped.slice !== expectedSlice) {
+    return JSON.stringify({ ok: false, visible: false, reason: 'text_mismatch', revision: rev })
+  }
+  if (action === 'reveal') {
+    const sel = EditorSelection.range(mapped.from, mapped.to)
+    const effects: any[] = [EditorView.scrollIntoView(sel, { y: 'center' })]
+    if (view.state.field(revealHighlightField, false) !== undefined) {
+      effects.push(setRevealHighlight.of({ from: mapped.from, to: mapped.to }))
+    }
+    view.dispatch({
+      selection: sel,
+      effects,
+      annotations: Transaction.addToHistory.of(false),
+    })
+    if (st) st.lastReveal = { from: mapped.from, to: mapped.to, rev }
+    return JSON.stringify({
+      ok: true,
+      visible: false,
+      revision: rev,
+      start_byte: startByte,
+      end_byte: endByte,
+      from: mapped.from,
+      to: mapped.to,
+    })
+  }
+  if (action === 'readback') {
+    const main = view.state.selection.main
+    const actual = cm6SliceToRaw(rawText, main.from, main.to)
+    const selectedMatches =
+      actual !== null &&
+      main.from === mapped.from &&
+      main.to === mapped.to &&
+      actual.startByte === startByte &&
+      actual.endByte === endByte &&
+      actual.slice === expectedSlice
+    const scroller = view.scrollDOM
+    const sRect = scroller.getBoundingClientRect()
+    const cStart = view.coordsAtPos(mapped.from)
+    const cEnd = view.coordsAtPos(Math.max(mapped.from, mapped.to - 1))
+    const hasBox = sRect.width > 0 && sRect.height > 0 && scroller.clientHeight > 0
+    const inViewport =
+      hasBox &&
+      cStart !== null &&
+      cEnd !== null &&
+      cStart.top >= sRect.top - 2 &&
+      cEnd.bottom <= sRect.bottom + 2
+    const visible = selectedMatches && inViewport
+    const reason = !selectedMatches
+      ? 'selection_mismatch'
+      : !inViewport
+        ? 'not_visible'
+        : 'ok'
+    return JSON.stringify({
+      ok: true,
+      visible,
+      reason,
+      revision: rev,
+      start_byte: actual?.startByte ?? 0,
+      end_byte: actual?.endByte ?? 0,
+      selected_text: actual?.slice ?? '',
+      scroll_top: scroller.scrollTop,
+      viewport_h: scroller.clientHeight,
+      target_top: cStart ? cStart.top - sRect.top : -1,
+      target_bottom: cEnd ? cEnd.bottom - sRect.top : -1,
+    })
+  }
+  return JSON.stringify({ ok: false, visible: false, reason: 'invalid_request' })
+}
 
 // ---- PLAN-1201: Browser APE Resource Host (editor.syntax/v1) ----------------
 const APE_MAX_RULE_BYTES = 8192
@@ -1449,14 +1749,25 @@ export function codeEditorFoldHiddenCount(key: string): number {
 }
 // PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
 // 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
+;(globalThis as any).code_editor_reveal_range = codeEditorRevealRange
 ;(globalThis as any).__a2xEditorHost = {
   EditorView,
   EditorState,
+  EditorSelection,
+  Transaction,
+  Compartment,
   keymap,
   history,
   defaultKeymap,
   registerEditor,
   unregisterEditor,
+  revealExtensions,
+  registerSourceText,
+  unregisterSourceText,
+  externalSourceDoc,
+  applySourceChanges,
+  sourceTextOf,
+  codeEditorRevealRange,
   apeExtensions,
   apeOnDocChange,
   apeUpdateTarget,
@@ -3537,6 +3848,7 @@ fn ensure_natives_layer(output_dir: &Path) {
         "code_editor_cut",
         "code_editor_copy",
         "code_editor_paste",
+        "code_editor_reveal_range",
     ];
     let b_names: Vec<&&str> = used.iter().filter(|n| B_TIER.contains(n)).collect();
     let stub_names: Vec<&&str> = used
@@ -3567,6 +3879,7 @@ fn ensure_natives_layer(output_dir: &Path) {
                 "code_editor_cut" => "codeEditorCut",
                 "code_editor_copy" => "codeEditorCopy",
                 "code_editor_paste" => "codeEditorPaste",
+                "code_editor_reveal_range" => "codeEditorRevealRange",
                 other => unreachable!("unmapped B-tier native {}", other),
             })
             .collect();
@@ -3609,7 +3922,7 @@ fn ensure_natives_layer(output_dir: &Path) {
     );
     if !b_names.is_empty() {
         stub.push_str(
-            "// PLAN-677 T-05: B tier - code_editor_* routed by DSL editor key.\n{\n  const g = globalThis as unknown as Record<string, unknown>\n  g['code_editor_set_text'] = (k: unknown, t: unknown) => codeEditorSetText(String(k ?? ''), String(t ?? ''))\n  g['code_editor_text'] = (k: unknown) => codeEditorText(String(k ?? ''))\n  g['code_editor_cursor_line'] = (k: unknown) => codeEditorCursorLine(String(k ?? ''))\n  g['code_editor_cursor_col'] = (k: unknown) => codeEditorCursorCol(String(k ?? ''))\n  g['code_editor_selection_len'] = (k: unknown) => codeEditorSelectionLen(String(k ?? ''))\n  g['code_editor_undo'] = (k: unknown) => codeEditorUndo(String(k ?? ''))\n  g['code_editor_redo'] = (k: unknown) => codeEditorRedo(String(k ?? ''))\n  g['code_editor_select_all'] = (k: unknown) => codeEditorSelectAll(String(k ?? ''))\n  g['code_editor_cut'] = (k: unknown) => codeEditorCut(String(k ?? ''))\n  g['code_editor_copy'] = (k: unknown) => codeEditorCopy(String(k ?? ''))\n  g['code_editor_paste'] = (k: unknown) => codeEditorPaste(String(k ?? ''))\n  g['code_editor_fold_toggle'] = (k: unknown, line: unknown) => codeEditorFoldToggle(String(k ?? ''), Number(line) || 0)\n  g['code_editor_fold_hidden_count'] = (k: unknown) => codeEditorFoldHiddenCount(String(k ?? ''))\n}\n"
+            "// PLAN-677 T-05: B tier - code_editor_* routed by DSL editor key.\n{\n  const g = globalThis as unknown as Record<string, unknown>\n  g['code_editor_set_text'] = (k: unknown, t: unknown) => codeEditorSetText(String(k ?? ''), String(t ?? ''))\n  g['code_editor_text'] = (k: unknown) => codeEditorText(String(k ?? ''))\n  g['code_editor_cursor_line'] = (k: unknown) => codeEditorCursorLine(String(k ?? ''))\n  g['code_editor_cursor_col'] = (k: unknown) => codeEditorCursorCol(String(k ?? ''))\n  g['code_editor_selection_len'] = (k: unknown) => codeEditorSelectionLen(String(k ?? ''))\n  g['code_editor_undo'] = (k: unknown) => codeEditorUndo(String(k ?? ''))\n  g['code_editor_redo'] = (k: unknown) => codeEditorRedo(String(k ?? ''))\n  g['code_editor_select_all'] = (k: unknown) => codeEditorSelectAll(String(k ?? ''))\n  g['code_editor_cut'] = (k: unknown) => codeEditorCut(String(k ?? ''))\n  g['code_editor_copy'] = (k: unknown) => codeEditorCopy(String(k ?? ''))\n  g['code_editor_paste'] = (k: unknown) => codeEditorPaste(String(k ?? ''))\n  g['code_editor_fold_toggle'] = (k: unknown, line: unknown) => codeEditorFoldToggle(String(k ?? ''), Number(line) || 0)\n  g['code_editor_fold_hidden_count'] = (k: unknown) => codeEditorFoldHiddenCount(String(k ?? ''))\n  g['code_editor_reveal_range'] = (k: unknown, r: unknown) => codeEditorRevealRange(String(k ?? ''), String(r ?? ''))\n}\n"
         );
     }
     stub.push_str("export {}\n");
@@ -3626,8 +3939,23 @@ fn ensure_natives_layer(output_dir: &Path) {
         }
     }
     if let Ok(main) = fs::read_to_string(&main_path) {
-        if !main.contains("import './lib/natives'") {
-            if let Err(e) = fs::write(&main_path, format!("import './lib/natives'\n{}", main)) {
+        let mut updated = main.clone();
+        if !updated.contains("import './lib/natives'") {
+            updated = format!("import './lib/natives'\n{}", updated);
+        }
+        if lib.join("editorBridge.ts").exists() && !updated.contains("import './lib/editorBridge'") {
+            if let Some(pos) = updated.find("import './lib/natives'") {
+                let line_end = updated[pos..]
+                    .find('\n')
+                    .map(|i| pos + i + 1)
+                    .unwrap_or(updated.len());
+                updated.insert_str(line_end, "import './lib/editorBridge'\n");
+            } else {
+                updated = format!("import './lib/editorBridge'\n{}", updated);
+            }
+        }
+        if updated != main {
+            if let Err(e) = fs::write(&main_path, updated) {
                 println!(
                     "{}",
                     format!("⚠ main.ts natives import failed: {}", e).yellow()

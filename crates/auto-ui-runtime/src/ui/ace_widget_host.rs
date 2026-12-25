@@ -560,6 +560,19 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         }
     }
 
+    fn editor_reveal_range(&mut self, key: &str, request_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_reveal_range(&sk, request_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, request_json);
+            Err(HostError::Io("code_editor_reveal_range: the `code-editor` feature is disabled".into()))
+        }
+    }
+
     fn editor_set_cursor(&mut self, key: &str, line: i32, col: i32) -> Result<bool, HostError> {
         #[cfg(feature = "code-editor")]
         {
