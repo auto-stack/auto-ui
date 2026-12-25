@@ -28,6 +28,9 @@
 #[cfg(feature = "autodown")]
 pub mod core;
 
+#[cfg(feature = "autodown")]
+pub mod lossless;
+
 // iced 下沉（autodown 隐含 ui-iced；code-editor 提供 cosmic-text 栈）。
 #[cfg(feature = "autodown")]
 pub mod widget;
@@ -39,4 +42,10 @@ pub use core::{
     AutodownEditorCore, BlockDrawCtx, DocDrawList, DocFrame, DocInput, DocLayout, DocOutput,
     DocRun, LinkActivation, LinkRegion, SelAnchor, SlashItemDraw, SlashMenuDraw, SlashState,
     VIEW_FENCE_PREFIX,
+};
+
+#[cfg(feature = "autodown")]
+pub use lossless::{
+    LosslessEditOutcome, LosslessEditableSpan, LosslessFallback, LosslessProtectedSpan,
+    LosslessRichSession,
 };

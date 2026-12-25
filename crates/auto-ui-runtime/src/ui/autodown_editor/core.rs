@@ -865,6 +865,10 @@ pub struct AutodownEditorCore {
     /// PLAN-069：弹层几何快照（render_frame 写、命中测试读）——
     /// (整层 rect, [(manifest 下标, 项 rect)])。
     slash_geom: Mutex<Option<(Rect, Vec<(usize, Rect)>)>>,
+    /// PLAN-052：受限保真富文本模式开关与原文字节局部补丁会话。
+    /// 启用后停用 `emit_document` 全量重建回写，直接基于 PLAN-042 `SrcPatch` 修改原文。
+    lossless_mode: AtomicBool,
+    lossless_session: Mutex<Option<super::lossless::LosslessRichSession>>,
 }
 
 impl AutodownEditorCore {
@@ -900,7 +904,113 @@ impl AutodownEditorCore {
             streaming: AtomicBool::new(false),
             slash: Mutex::new(None),
             slash_geom: Mutex::new(None),
+            lossless_mode: AtomicBool::new(false),
+            lossless_session: Mutex::new(None),
         }
+    }
+
+    /// PLAN-052: Enable lossless source-range rich editing mode over exact UTF-8 source bytes.
+    /// Disables `emit_document` full-text re-serialization; edits go through versioned `SrcPatch`.
+    pub fn enable_lossless_mode(&self, source: &str, format: &str) {
+        *self.lossless_session.lock().unwrap() =
+            Some(super::lossless::LosslessRichSession::new(source, format));
+        self.lossless_mode.store(true, Ordering::Release);
+    }
+
+    pub fn disable_lossless_mode(&self) {
+        self.lossless_mode.store(false, Ordering::Release);
+        *self.lossless_session.lock().unwrap() = None;
+    }
+
+    pub fn is_lossless_mode(&self) -> bool {
+        self.lossless_mode.load(Ordering::Acquire)
+    }
+
+    pub fn lossless_session_mut(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<super::lossless::LosslessRichSession>> {
+        self.lossless_session.lock().unwrap()
+    }
+
+    pub fn apply_lossless_span_edit(
+        &self,
+        base_version: &str,
+        span_id: &str,
+        local_start: usize,
+        local_end: usize,
+        insert_text: &str,
+    ) -> super::lossless::LosslessEditOutcome {
+        let mut guard = self.lossless_session.lock().unwrap();
+        let Some(sess) = guard.as_mut() else {
+            return super::lossless::LosslessEditOutcome {
+                ok: false,
+                reason: "lossless_not_enabled".to_string(),
+                message: "未启用受限保真模式".to_string(),
+                version: String::new(),
+                patch: None,
+                inverse: None,
+                fallback: None,
+            };
+        };
+        let out = sess.apply_span_edit(base_version, span_id, local_start, local_end, insert_text);
+        if out.ok {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        out
+    }
+
+    pub fn lossless_ime_commit(
+        &self,
+        base_version: &str,
+        span_id: &str,
+        local_start: usize,
+        local_end: usize,
+        text: &str,
+    ) -> super::lossless::LosslessEditOutcome {
+        let mut guard = self.lossless_session.lock().unwrap();
+        let Some(sess) = guard.as_mut() else {
+            return super::lossless::LosslessEditOutcome {
+                ok: false,
+                reason: "lossless_not_enabled".to_string(),
+                message: "未启用受限保真模式".to_string(),
+                version: String::new(),
+                patch: None,
+                inverse: None,
+                fallback: None,
+            };
+        };
+        let out = sess.ime_commit(base_version, span_id, local_start, local_end, text);
+        if out.ok {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        out
+    }
+
+    pub fn lossless_undo(&self) -> bool {
+        let mut guard = self.lossless_session.lock().unwrap();
+        let ok = guard.as_mut().map(|s| s.undo()).unwrap_or(false);
+        if ok {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    pub fn lossless_redo(&self) -> bool {
+        let mut guard = self.lossless_session.lock().unwrap();
+        let ok = guard.as_mut().map(|s| s.redo()).unwrap_or(false);
+        if ok {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    pub fn lossless_is_dirty(&self) -> bool {
+        self.lossless_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.is_dirty())
+            .unwrap_or(false)
     }
 
     pub fn key(&self) -> &str {
@@ -1192,7 +1302,13 @@ impl AutodownEditorCore {
     }
 
     /// 全文回读（native payload 与 on_change 回环共用口）。
+    /// PLAN-052：受限保真模式启停用全量重建，直接返回经局部补丁维护的精确原文。
     pub fn emit_document(&self) -> String {
+        if self.lossless_mode.load(Ordering::Acquire) {
+            if let Some(sess) = self.lossless_session.lock().unwrap().as_ref() {
+                return sess.source().to_string();
+            }
+        }
         let segs = self.segs.lock().unwrap();
         let blocks = self.blocks.lock().unwrap();
         let mut out = String::new();

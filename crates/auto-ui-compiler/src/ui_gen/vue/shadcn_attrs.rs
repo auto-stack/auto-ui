@@ -719,6 +719,33 @@ impl VueGenerator {
                 // show_actions → :showActions (bool). Defaults to true.
                 attrs.push(self.bool_prop_binding(props, "show_actions", "showActions", true));
 
+                // PLAN-052: lossless source-range rich editing props.
+                if props.contains_key("lossless_mode") {
+                    attrs.push(self.bool_prop_binding(props, "lossless_mode", "losslessMode", false));
+                }
+                match props.get("format") {
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
+                        attrs.push(format!("format=\"{}\"", s));
+                    }
+                    Some(AuraPropValue::Expr(expr)) => {
+                        if let Ok(js_expr) = self.expr_to_vue_bound_value(expr) {
+                            attrs.push(format!(":format=\"{}\"", js_expr));
+                        }
+                    }
+                    _ => {}
+                }
+                for (dsl_name, vue_name) in [
+                    ("doc_uid", "docUid"),
+                    ("doc_key", "docKey"),
+                    ("doc_rev", "docRev"),
+                ] {
+                    if let Some(AuraPropValue::Expr(expr)) = props.get(dsl_name) {
+                        if let Ok(js_expr) = self.expr_to_vue_bound_value(expr) {
+                            attrs.push(format!(":{}=\"{}\"", vue_name, js_expr));
+                        }
+                    }
+                }
+
                 // PLAN-051 T5: theme declaration entry — dark_mode → :dark-mode
                 // (bound .dark_mode state flips the editor pane's .is-dark);
                 // accent → :accent (string/state → data-accent). Defaults

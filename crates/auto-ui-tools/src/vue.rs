@@ -558,7 +558,7 @@ fn generate_editor_bridge() -> String {
 // 1-based, fold_hidden_count is the number of lines hidden by folds.
 import { EditorView, keymap, Decoration, DecorationSet } from '@codemirror/view'
 import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state'
-import { history, defaultKeymap } from '@codemirror/commands'
+import { history, defaultKeymap, isolateHistory } from '@codemirror/commands'
 import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language'
 import { undo, redo, selectAll } from '@codemirror/commands'
 
@@ -1521,6 +1521,118 @@ export function codeEditorFoldHiddenCount(key: string): number {
     0,
   )
 }
+// PLAN-052: Lossless rich-edit bridge — applies validated local source patches
+// into CodeMirror as single isolated undoable transactions (preserving unified
+// single history across Rich Mode and Source Mode), and supports safe source
+// fallback reveal & single-apply pending insertion by exact UTF-8 byte offset.
+function rawUnitToCmOffset(rawText: string, unitOffset: number): number {
+  const limit = Math.max(0, Math.min(unitOffset, rawText.length))
+  let crlf = 0
+  for (let i = 0; i < limit; i++) {
+    if (rawText.charCodeAt(i) === 13 && rawText.charCodeAt(i + 1) === 10) {
+      crlf++
+      i++
+    }
+  }
+  return limit - crlf
+}
+
+function utf8ByteToRawUnit(rawText: string, byteOffset: number): number {
+  if (byteOffset <= 0) return 0
+  let bp = 0
+  let u = 0
+  for (const ch of rawText) {
+    if (bp >= byteOffset) return u
+    const cp = ch.codePointAt(0) ?? 0
+    bp += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+    u += ch.length
+  }
+  return u
+}
+
+export function codeEditorApplyRichPatch(
+  key: string,
+  rawText: string,
+  unitStart: number,
+  unitEnd: number,
+  insertText: string,
+): boolean {
+  return withView(
+    key,
+    (v) => {
+      const from = Math.max(0, Math.min(rawUnitToCmOffset(rawText, unitStart), v.state.doc.length))
+      const to = Math.max(from, Math.min(rawUnitToCmOffset(rawText, unitEnd), v.state.doc.length))
+      const normalized = insertText.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      v.dispatch({
+        changes: { from, to, insert: normalized },
+        annotations: isolateHistory.of('full'),
+        userEvent: 'input.rich-patch',
+      })
+      return true
+    },
+    false,
+  )
+}
+
+export function codeEditorRevealByteRange(
+  key: string,
+  rawText: string,
+  byteStart: number,
+  byteEnd: number,
+): boolean {
+  return withView(
+    key,
+    (v) => {
+      const uStart = utf8ByteToRawUnit(rawText, byteStart)
+      const uEnd = utf8ByteToRawUnit(rawText, byteEnd)
+      const from = Math.max(0, Math.min(rawUnitToCmOffset(rawText, uStart), v.state.doc.length))
+      const to = Math.max(from, Math.min(rawUnitToCmOffset(rawText, uEnd), v.state.doc.length))
+      v.dispatch({
+        selection: { anchor: from, head: to },
+        scrollIntoView: true,
+      })
+      v.focus()
+      return true
+    },
+    false,
+  )
+}
+
+export function codeEditorInsertAtByteRange(
+  key: string,
+  rawText: string,
+  byteStart: number,
+  byteEnd: number,
+  insertText: string,
+): boolean {
+  return withView(
+    key,
+    (v) => {
+      const uStart = utf8ByteToRawUnit(rawText, byteStart)
+      const uEnd = utf8ByteToRawUnit(rawText, byteEnd)
+      const from = Math.max(0, Math.min(rawUnitToCmOffset(rawText, uStart), v.state.doc.length))
+      const to = Math.max(from, Math.min(rawUnitToCmOffset(rawText, uEnd), v.state.doc.length))
+      const normalized = insertText.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      v.dispatch({
+        changes: { from, to, insert: normalized },
+        selection: { anchor: from + normalized.length },
+        scrollIntoView: true,
+        annotations: isolateHistory.of('full'),
+        userEvent: 'input.rich-fallback-apply',
+      })
+      v.focus()
+      return true
+    },
+    false,
+  )
+}
+
+;(globalThis as any).__autoJadeRichBridge = {
+  applyPatch: codeEditorApplyRichPatch,
+  revealByteRange: codeEditorRevealByteRange,
+  insertAtByteRange: codeEditorInsertAtByteRange,
+}
+
 // PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
 // 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
 ;(globalThis as any).__a2xEditorHost = {
