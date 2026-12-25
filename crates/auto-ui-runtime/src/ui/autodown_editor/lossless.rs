@@ -1170,6 +1170,1310 @@ impl LosslessRichSession {
     }
 }
 
+// ---------------------------------------------------------------------------
+// PLAN-059: Native Rust Block-Level Lossless Patch Parity Helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LosslessBlockInfo {
+    pub id: String,
+    pub kind: String, // "heading" | "paragraph" | "task_list" | "list" | "callout" | "blockquote" | "code_block" | "table" | "hr" | "protected"
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub line: usize,
+    pub protected_kind: Option<String>,
+    pub protected_label: Option<String>,
+    pub is_yaml_frontmatter: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LosslessTaskItemInfo {
+    pub id: String,
+    pub block_id: String,
+    pub line: usize,
+    pub checked: bool,
+    pub checkbox_byte_start: usize,
+    pub checkbox_byte_end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LosslessBlockPatchResult {
+    pub ok: bool,
+    pub reason: String,
+    pub message: String,
+    pub text: String,
+    pub version: String,
+    pub patch: Option<SrcPatch>,
+    pub inverse: Option<SrcPatch>,
+    pub fallback: Option<LosslessFallback>,
+}
+
+fn detect_document_eol(source: &str) -> &'static str {
+    if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+fn is_yaml_frontmatter_raw(raw: &str) -> bool {
+    let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    clean.starts_with("---")
+}
+
+fn is_raw_html_block_line(line: &str) -> bool {
+    let clean = line.strip_prefix('\u{FEFF}').unwrap_or(line);
+    let mut sp = 0usize;
+    let mut i = 0usize;
+    for b in clean.bytes() {
+        if b == b' ' && sp < 3 {
+            i += 1;
+            sp += 1;
+        } else {
+            break;
+        }
+    }
+    let rest = &clean[i..];
+    if rest.starts_with("<!--") {
+        return true;
+    }
+    let Some(after_lt) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let tag_part = after_lt.strip_prefix('/').unwrap_or(after_lt);
+    let tag_len = tag_part
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    if tag_len == 0 {
+        return false;
+    }
+    let tag = tag_part[..tag_len].to_ascii_lowercase();
+    let next_ok = tag_part
+        .as_bytes()
+        .get(tag_len)
+        .map(|&b| b == b' ' || b == b'\t' || b == b'>' || b == b'/')
+        .unwrap_or(true);
+    if !next_ok {
+        return false;
+    }
+    matches!(
+        tag.as_str(),
+        "address"
+            | "article"
+            | "aside"
+            | "base"
+            | "blockquote"
+            | "body"
+            | "caption"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "header"
+            | "hr"
+            | "html"
+            | "iframe"
+            | "legend"
+            | "li"
+            | "link"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "option"
+            | "p"
+            | "pre"
+            | "script"
+            | "section"
+            | "style"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "title"
+            | "tr"
+            | "ul"
+    )
+}
+
+fn eol_len_at(source: &str, offset: usize) -> usize {
+    let bytes = source.as_bytes();
+    if offset >= bytes.len() {
+        return 0;
+    }
+    if offset + 1 < bytes.len() && bytes[offset] == b'\r' && bytes[offset + 1] == b'\n' {
+        return 2;
+    }
+    if bytes[offset] == b'\n' {
+        return 1;
+    }
+    0
+}
+
+fn parse_task_checkbox_on_line(line_text: &str, line_start: usize) -> Option<(usize, usize, bool)> {
+    let bytes = line_text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    if matches!(bytes[i], b'-' | b'*' | b'+') {
+        i += 1;
+    } else {
+        let d_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == d_start || i >= bytes.len() || !matches!(bytes[i], b'.' | b')') {
+            return None;
+        }
+        i += 1;
+    }
+    let sp_start = i;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i == sp_start || i + 3 > bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'[' && matches!(bytes[i + 1], b' ' | b'x' | b'X') && bytes[i + 2] == b']' {
+        let after = i + 3;
+        if after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\t') {
+            let cb_start = line_start + i + 1;
+            let checked = bytes[i + 1] != b' ';
+            return Some((cb_start, cb_start + 1, checked));
+        }
+    }
+    None
+}
+
+fn strip_list_prefix(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i < bytes.len() && matches!(bytes[i], b'-' | b'*' | b'+') {
+        i += 1;
+    } else {
+        let d0 = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > d0 && i < bytes.len() && matches!(bytes[i], b'.' | b')') {
+            i += 1;
+        } else {
+            return line;
+        }
+    }
+    let sp0 = i;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i == sp0 {
+        return line;
+    }
+    if i + 3 <= bytes.len()
+        && bytes[i] == b'['
+        && matches!(bytes[i + 1], b' ' | b'x' | b'X')
+        && bytes[i + 2] == b']'
+    {
+        let mut j = i + 3;
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+            j += 1;
+        }
+        if j > i + 3 {
+            return &line[j..];
+        }
+    }
+    &line[i..]
+}
+
+fn strip_quote_prefix(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'>' {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        return &line[i..];
+    }
+    line
+}
+
+pub fn parse_lossless_blocks(
+    source: &str,
+    format: &str,
+) -> (SrcDoc, Vec<LosslessBlockInfo>, Vec<LosslessTaskItemInfo>) {
+    let doc = parseSourceMap(source, format);
+    let mut blocks = Vec::new();
+    let mut task_items = Vec::new();
+    if !doc.locatable || doc.byteLength == 0 {
+        return (doc, blocks, task_items);
+    }
+
+    let bom = doc.bomBytes.max(0) as usize;
+    let lines = compute_line_spans(source);
+    let detached: Vec<&SrcSegment> = doc.segments.iter().filter(|s| s.block == -1).collect();
+    let mut emitted_detached = vec![false; detached.len()];
+    let mut all_segs: Vec<&SrcSegment> = doc.segments.iter().collect();
+    all_segs.sort_by_key(|s| (s.start, s.end));
+
+    let emit_detached_before = |limit: usize,
+                                emitted: &mut [bool],
+                                out_blocks: &mut Vec<LosslessBlockInfo>| {
+        for (idx, seg) in detached.iter().enumerate() {
+            if emitted[idx] {
+                continue;
+            }
+            let s = seg.start.max(0) as usize;
+            let e = seg.end.max(0) as usize;
+            if s < limit {
+                emitted[idx] = true;
+                let raw = &source[s..e];
+                let is_yaml = is_yaml_frontmatter_raw(raw);
+                out_blocks.push(LosslessBlockInfo {
+                    id: format!("prot-{}", out_blocks.len()),
+                    kind: "protected".to_string(),
+                    byte_start: s,
+                    byte_end: e,
+                    line: line_number_at_byte(source, s),
+                    protected_kind: Some(seg.kind.clone()),
+                    protected_label: Some(protected_label_of(&seg.kind, raw)),
+                    is_yaml_frontmatter: is_yaml,
+                });
+            }
+        }
+    };
+
+    for (bi, blk) in doc.blocks.iter().enumerate() {
+        let b_start = blk.start.max(0) as usize;
+        let b_end = blk.end.max(0) as usize;
+        emit_detached_before(b_start, &mut emitted_detached, &mut blocks);
+
+        let inside_detached = detached.iter().any(|seg| {
+            let ss = seg.start.max(0) as usize;
+            let se = seg.end.max(0) as usize;
+            is_covering(ss, se, b_start, b_end) || (b_start >= ss && b_start < se)
+        });
+        if inside_detached {
+            continue;
+        }
+
+        let blk_line = line_number_at_byte(source, b_start);
+        let blk_id = format!("blk-{bi}");
+        let eff_start = b_start.max(bom);
+
+        if blk.kind == "code_block" {
+            blocks.push(LosslessBlockInfo {
+                id: blk_id,
+                kind: "code_block".to_string(),
+                byte_start: b_start,
+                byte_end: b_end,
+                line: blk_line,
+                protected_kind: None,
+                protected_label: None,
+                is_yaml_frontmatter: false,
+            });
+            continue;
+        }
+        if blk.kind == "thematic_break" {
+            blocks.push(LosslessBlockInfo {
+                id: blk_id,
+                kind: "hr".to_string(),
+                byte_start: b_start,
+                byte_end: b_end,
+                line: blk_line,
+                protected_kind: None,
+                protected_label: None,
+                is_yaml_frontmatter: false,
+            });
+            continue;
+        }
+
+        let covering = all_segs.iter().find(|s| {
+            (s.kind == "code" || s.kind == "unknown")
+                && is_covering(
+                    s.start.max(0) as usize,
+                    s.end.max(0) as usize,
+                    b_start,
+                    b_end,
+                )
+        });
+        if let Some(cov) = covering {
+            let raw = &source[b_start..b_end];
+            blocks.push(LosslessBlockInfo {
+                id: blk_id,
+                kind: "protected".to_string(),
+                byte_start: b_start,
+                byte_end: b_end,
+                line: blk_line,
+                protected_kind: Some(cov.kind.clone()),
+                protected_label: Some(protected_label_of(&cov.kind, raw)),
+                is_yaml_frontmatter: false,
+            });
+            continue;
+        }
+
+        if blk.kind == "list" {
+            let mut item_idx = 0usize;
+            let mut found_task = false;
+            for ln in &lines {
+                if ln.content_end < b_start {
+                    continue;
+                }
+                if ln.byte_start > b_end {
+                    break;
+                }
+                let ls = ln.byte_start.max(b_start).max(bom);
+                let le = ln.content_end.min(b_end);
+                if le <= ls {
+                    continue;
+                }
+                let lt = &source[ls..le];
+                if lt.trim().is_empty() {
+                    continue;
+                }
+                if let Some((cb_s, cb_e, checked)) = parse_task_checkbox_on_line(lt, ls) {
+                    found_task = true;
+                    task_items.push(LosslessTaskItemInfo {
+                        id: format!("b{bi}:item{item_idx}"),
+                        block_id: blk_id.clone(),
+                        line: ln.index + 1,
+                        checked,
+                        checkbox_byte_start: cb_s,
+                        checkbox_byte_end: cb_e,
+                    });
+                }
+                item_idx += 1;
+            }
+            blocks.push(LosslessBlockInfo {
+                id: blk_id,
+                kind: if found_task { "task_list" } else { "list" }.to_string(),
+                byte_start: b_start,
+                byte_end: b_end,
+                line: blk_line,
+                protected_kind: None,
+                protected_label: None,
+                is_yaml_frontmatter: false,
+            });
+            continue;
+        }
+
+        if blk.kind == "blockquote" {
+            let first_line = source[eff_start..b_end].lines().next().unwrap_or("");
+            let stripped = strip_quote_prefix(first_line);
+            let is_callout = stripped.starts_with("[!") && stripped.contains(']');
+            blocks.push(LosslessBlockInfo {
+                id: blk_id,
+                kind: if is_callout { "callout" } else { "blockquote" }.to_string(),
+                byte_start: b_start,
+                byte_end: b_end,
+                line: blk_line,
+                protected_kind: None,
+                protected_label: None,
+                is_yaml_frontmatter: false,
+            });
+            continue;
+        }
+
+        if blk.kind == "table" || blk.kind == "heading" {
+            blocks.push(LosslessBlockInfo {
+                id: blk_id,
+                kind: blk.kind.clone(),
+                byte_start: b_start,
+                byte_end: b_end,
+                line: blk_line,
+                protected_kind: None,
+                protected_label: None,
+                is_yaml_frontmatter: false,
+            });
+            continue;
+        }
+
+        if blk.kind == "paragraph" {
+            let first_line = source[eff_start..b_end].lines().next().unwrap_or("");
+            if is_raw_html_block_line(first_line) {
+                blocks.push(LosslessBlockInfo {
+                    id: blk_id,
+                    kind: "protected".to_string(),
+                    byte_start: b_start,
+                    byte_end: b_end,
+                    line: blk_line,
+                    protected_kind: Some("raw_html".to_string()),
+                    protected_label: Some("原始 HTML".to_string()),
+                    is_yaml_frontmatter: false,
+                });
+            } else {
+                blocks.push(LosslessBlockInfo {
+                    id: blk_id,
+                    kind: "paragraph".to_string(),
+                    byte_start: b_start,
+                    byte_end: b_end,
+                    line: blk_line,
+                    protected_kind: None,
+                    protected_label: None,
+                    is_yaml_frontmatter: false,
+                });
+            }
+            continue;
+        }
+
+        let raw = &source[b_start..b_end];
+        blocks.push(LosslessBlockInfo {
+            id: blk_id,
+            kind: "protected".to_string(),
+            byte_start: b_start,
+            byte_end: b_end,
+            line: blk_line,
+            protected_kind: Some(blk.kind.clone()),
+            protected_label: Some(protected_label_of(&blk.kind, raw)),
+            is_yaml_frontmatter: false,
+        });
+    }
+
+    emit_detached_before(
+        doc.byteLength.max(0) as usize + 1,
+        &mut emitted_detached,
+        &mut blocks,
+    );
+    blocks.sort_by_key(|b| (b.byte_start, b.byte_end));
+    (doc, blocks, task_items)
+}
+
+fn block_patch_refusal(
+    source: &str,
+    version: &str,
+    reason: &str,
+    byte_start: usize,
+    byte_end: usize,
+    pending_text: &str,
+    label: Option<&str>,
+) -> LosslessBlockPatchResult {
+    let total = source.len();
+    let safe_start = byte_start.min(total);
+    let safe_end = byte_end.max(safe_start).min(total);
+    let message = reason_message_of(reason, label);
+    LosslessBlockPatchResult {
+        ok: false,
+        reason: reason.to_string(),
+        message: message.clone(),
+        text: source.to_string(),
+        version: version.to_string(),
+        patch: None,
+        inverse: None,
+        fallback: Some(LosslessFallback {
+            reason: reason.to_string(),
+            message,
+            line: line_number_at_byte(source, safe_start),
+            byte_start: safe_start,
+            byte_end: safe_end,
+            pending_text: pending_text.to_string(),
+        }),
+    }
+}
+
+fn commit_atomic_block_patch(
+    source: &str,
+    format: &str,
+    expected_version: &str,
+    byte_start: usize,
+    byte_end: usize,
+    replacement: &str,
+) -> LosslessBlockPatchResult {
+    let prev_doc = parseSourceMap(source, format);
+    if expected_version != prev_doc.version {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "stale_version",
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+    if !prev_doc.locatable {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "unlocatable",
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+    let total = byteLengthOf(source).max(0) as usize;
+    if byte_start > byte_end || byte_end > total {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "out_of_range",
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+    let bom = prev_doc.bomBytes.max(0) as usize;
+    if bom > 0 && byte_start < bom {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "bom_range",
+            0,
+            bom,
+            replacement,
+            Some("UTF-8 BOM"),
+        );
+    }
+    if !isByteBoundary(source, byte_start as i64) || !isByteBoundary(source, byte_end as i64) {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "cut_codepoint",
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+
+    let patch = SrcPatch {
+        start: byte_start as i64,
+        end: byte_end as i64,
+        text: replacement.to_string(),
+    };
+    let applied = applySourcePatches(source, expected_version, vec![patch.clone()]);
+    if !applied.ok {
+        let r = if applied.reason.is_empty() {
+            "patch_rejected"
+        } else {
+            &applied.reason
+        };
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            r,
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+
+    let inv = invertPatches(applied.applied);
+    let rt = applySourcePatches(&applied.text, &applied.version, inv.clone());
+    if !rt.ok || rt.text != source {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "invert_mismatch",
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+
+    let next_doc = parseSourceMap(&applied.text, format);
+    if !next_doc.locatable {
+        return block_patch_refusal(
+            source,
+            &prev_doc.version,
+            "syntax_boundary:unlocatable_after_patch",
+            byte_start,
+            byte_end,
+            replacement,
+            None,
+        );
+    }
+
+    LosslessBlockPatchResult {
+        ok: true,
+        reason: String::new(),
+        message: String::new(),
+        text: applied.text,
+        version: applied.version,
+        patch: Some(patch),
+        inverse: inv.into_iter().next(),
+        fallback: None,
+    }
+}
+
+/// PLAN-059: Toggle a single task item checkbox (`[ ]` <-> `[x]`) via an exact 1-byte `SrcPatch`.
+pub fn toggle_task_item_patch(
+    source: &str,
+    format: &str,
+    expected_version: &str,
+    item_id: &str,
+) -> LosslessBlockPatchResult {
+    let (doc, _, items) = parse_lossless_blocks(source, format);
+    if expected_version != doc.version {
+        return block_patch_refusal(source, &doc.version, "stale_version", 0, 0, "", None);
+    }
+    if !doc.locatable {
+        return block_patch_refusal(source, &doc.version, "unlocatable", 0, 0, "", None);
+    }
+    let Some(item) = items.into_iter().find(|it| it.id == item_id) else {
+        return block_patch_refusal(source, &doc.version, "invalid_task_item", 0, 0, "", None);
+    };
+    let next = if item.checked { " " } else { "x" };
+    commit_atomic_block_patch(
+        source,
+        format,
+        expected_version,
+        item.checkbox_byte_start,
+        item.checkbox_byte_end,
+        next,
+    )
+}
+
+/// PLAN-059: Move `source_block_id` before/after `target_block_id` as one minimal atomic `SrcPatch`.
+pub fn move_block_patch(
+    source: &str,
+    format: &str,
+    expected_version: &str,
+    source_block_id: &str,
+    target_block_id: &str,
+    position: &str,
+) -> LosslessBlockPatchResult {
+    let (doc, blocks, _) = parse_lossless_blocks(source, format);
+    if expected_version != doc.version {
+        return block_patch_refusal(source, &doc.version, "stale_version", 0, 0, "", None);
+    }
+    if !doc.locatable {
+        return block_patch_refusal(source, &doc.version, "unlocatable", 0, 0, "", None);
+    }
+    if position != "before" && position != "after" {
+        return block_patch_refusal(source, &doc.version, "invalid_position", 0, 0, "", None);
+    }
+
+    let Some(s_idx) = blocks.iter().position(|b| b.id == source_block_id) else {
+        return block_patch_refusal(source, &doc.version, "invalid_block", 0, 0, "", None);
+    };
+    let Some(t_idx) = blocks.iter().position(|b| b.id == target_block_id) else {
+        return block_patch_refusal(source, &doc.version, "invalid_block", 0, 0, "", None);
+    };
+
+    let s_blk = &blocks[s_idx];
+    let t_blk = &blocks[t_idx];
+    if s_blk.kind == "protected" {
+        let pk = s_blk.protected_kind.as_deref().unwrap_or("protected");
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            &format!("protected_syntax:{pk}"),
+            s_blk.byte_start,
+            s_blk.byte_end,
+            "",
+            s_blk.protected_label.as_deref(),
+        );
+    }
+    if t_blk.kind == "protected" {
+        let pk = t_blk.protected_kind.as_deref().unwrap_or("protected");
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            &format!("protected_syntax:{pk}"),
+            t_blk.byte_start,
+            t_blk.byte_end,
+            "",
+            t_blk.protected_label.as_deref(),
+        );
+    }
+    if s_idx == t_idx
+        || (position == "before" && s_idx + 1 == t_idx)
+        || (position == "after" && t_idx + 1 == s_idx)
+    {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "noop_move",
+            s_blk.byte_start,
+            s_blk.byte_end,
+            "",
+            None,
+        );
+    }
+
+    let lo = s_idx.min(t_idx);
+    let hi = s_idx.max(t_idx);
+    let bom = doc.bomBytes.max(0) as usize;
+    for b in &blocks[lo..=hi] {
+        if b.is_yaml_frontmatter {
+            return block_patch_refusal(
+                source,
+                &doc.version,
+                "protected_syntax:unknown",
+                b.byte_start,
+                b.byte_end,
+                "",
+                Some("YAML 元数据"),
+            );
+        }
+    }
+
+    let min_start = blocks[lo].byte_start.max(bom);
+    let max_end = blocks[hi].byte_end;
+    let eol = detect_document_eol(source);
+
+    let mut raw_slices: Vec<&str> = Vec::with_capacity(hi - lo + 1);
+    let mut gaps: Vec<String> = Vec::with_capacity(hi - lo);
+    for i in lo..=hi {
+        let b = &blocks[i];
+        raw_slices.push(&source[b.byte_start.max(bom)..b.byte_end]);
+        if i < hi {
+            let next = &blocks[i + 1];
+            let g = &source[b.byte_end..next.byte_start.max(bom)];
+            if g.is_empty() {
+                gaps.push(format!("{eol}{eol}"));
+            } else {
+                gaps.push(g.to_string());
+            }
+        }
+    }
+
+    let mut order: Vec<usize> = (0..=(hi - lo)).collect();
+    let rel_s = s_idx - lo;
+    let rel_t = t_idx - lo;
+    let pos_s = order.iter().position(|&x| x == rel_s).unwrap();
+    order.remove(pos_s);
+    let pos_t = order.iter().position(|&x| x == rel_t).unwrap();
+    let ins_at = if position == "before" { pos_t } else { pos_t + 1 };
+    order.insert(ins_at, rel_s);
+
+    let mut replacement = String::new();
+    for (idx, &orig) in order.iter().enumerate() {
+        replacement.push_str(raw_slices[orig]);
+        if idx + 1 < order.len() {
+            replacement.push_str(&gaps[idx]);
+        }
+    }
+
+    commit_atomic_block_patch(
+        source,
+        format,
+        expected_version,
+        min_start,
+        max_end,
+        &replacement,
+    )
+}
+
+/// PLAN-059: Delete a non-protected block cleanly along with its separating newline.
+pub fn delete_block_patch(
+    source: &str,
+    format: &str,
+    expected_version: &str,
+    block_id: &str,
+) -> LosslessBlockPatchResult {
+    let (doc, blocks, _) = parse_lossless_blocks(source, format);
+    if expected_version != doc.version {
+        return block_patch_refusal(source, &doc.version, "stale_version", 0, 0, "", None);
+    }
+    if !doc.locatable {
+        return block_patch_refusal(source, &doc.version, "unlocatable", 0, 0, "", None);
+    }
+    let Some(idx) = blocks.iter().position(|b| b.id == block_id) else {
+        return block_patch_refusal(source, &doc.version, "invalid_block", 0, 0, "", None);
+    };
+    let blk = &blocks[idx];
+    if blk.kind == "protected" {
+        let pk = blk.protected_kind.as_deref().unwrap_or("protected");
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            &format!("protected_syntax:{pk}"),
+            blk.byte_start,
+            blk.byte_end,
+            "",
+            blk.protected_label.as_deref(),
+        );
+    }
+
+    let bom = doc.bomBytes.max(0) as usize;
+    let total = source.len();
+    let mut del_start = blk.byte_start.max(bom);
+    let mut del_end = blk.byte_end;
+
+    let e1 = eol_len_at(source, del_end);
+    if e1 > 0 {
+        del_end += e1;
+        let e2 = eol_len_at(source, del_end);
+        if e2 > 0 {
+            del_end += e2;
+        }
+    }
+
+    if del_end >= total && idx > 0 {
+        let prev = &blocks[idx - 1];
+        let floor = prev.byte_end.max(bom);
+        let gap = &source[floor..del_start];
+        if gap.starts_with("\r\n\r\n") {
+            del_start = floor + 2;
+        } else if gap.starts_with("\n\n") {
+            del_start = floor + 1;
+        } else if prev.is_yaml_frontmatter && source[prev.byte_start..prev.byte_end].ends_with('\n')
+        {
+            del_start = floor;
+        }
+    }
+
+    commit_atomic_block_patch(source, format, expected_version, del_start, del_end, "")
+}
+
+/// PLAN-059: Convert a non-protected block's type by patching ONLY `[block.byte_start, block.byte_end)`.
+pub fn convert_block_type_patch(
+    source: &str,
+    format: &str,
+    expected_version: &str,
+    block_id: &str,
+    target_kind: &str,
+) -> LosslessBlockPatchResult {
+    let (doc, blocks, _) = parse_lossless_blocks(source, format);
+    if expected_version != doc.version {
+        return block_patch_refusal(source, &doc.version, "stale_version", 0, 0, "", None);
+    }
+    if !doc.locatable {
+        return block_patch_refusal(source, &doc.version, "unlocatable", 0, 0, "", None);
+    }
+    let Some(blk) = blocks.iter().find(|b| b.id == block_id) else {
+        return block_patch_refusal(source, &doc.version, "invalid_block", 0, 0, "", None);
+    };
+    if blk.kind == "protected" {
+        let pk = blk.protected_kind.as_deref().unwrap_or("protected");
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            &format!("protected_syntax:{pk}"),
+            blk.byte_start,
+            blk.byte_end,
+            "",
+            blk.protected_label.as_deref(),
+        );
+    }
+
+    let bom = doc.bomBytes.max(0) as usize;
+    let start = blk.byte_start.max(bom);
+    let raw = &source[start..blk.byte_end];
+    let raw_lines: Vec<&str> = raw
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+
+    let extracted: Vec<String> = match blk.kind.as_str() {
+        "heading" => {
+            let line = raw_lines.first().copied().unwrap_or("");
+            if let Some((_, pref)) = heading_prefix_info(line) {
+                vec![trim_trailing_closing_hashes(&line[pref..]).to_string()]
+            } else {
+                vec![line.to_string()]
+            }
+        }
+        "paragraph" => raw_lines.iter().map(|l| (*l).to_string()).collect(),
+        "task_list" | "list" => raw_lines
+            .iter()
+            .map(|l| strip_list_prefix(l).to_string())
+            .collect(),
+        "callout" => raw_lines
+            .iter()
+            .skip(1)
+            .map(|l| strip_quote_prefix(l).to_string())
+            .collect(),
+        "blockquote" => raw_lines
+            .iter()
+            .map(|l| strip_quote_prefix(l).to_string())
+            .collect(),
+        "code_block" => {
+            if raw_lines.len() >= 2 {
+                raw_lines[1..raw_lines.len() - 1]
+                    .iter()
+                    .map(|l| (*l).to_string())
+                    .collect()
+            } else {
+                vec![String::new()]
+            }
+        }
+        _ => {
+            return block_patch_refusal(
+                source,
+                &doc.version,
+                "unsupported_conversion",
+                blk.byte_start,
+                blk.byte_end,
+                "",
+                None,
+            );
+        }
+    };
+
+    let eol = detect_document_eol(source);
+    let content_lines = if extracted.is_empty() {
+        vec![String::new()]
+    } else {
+        extracted
+    };
+    let single_line = {
+        let joined = content_lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if joined.is_empty() {
+            "标题".to_string()
+        } else {
+            joined
+        }
+    };
+
+    let replacement = match target_kind {
+        "paragraph" => {
+            let j = content_lines.join(eol);
+            if j.trim().is_empty() {
+                "新段落".to_string()
+            } else {
+                j
+            }
+        }
+        "h1" => format!("# {single_line}"),
+        "h2" => format!("## {single_line}"),
+        "h3" => format!("### {single_line}"),
+        "task" => content_lines
+            .iter()
+            .map(|l| format!("- [ ] {l}"))
+            .collect::<Vec<_>>()
+            .join(eol),
+        "bullet" => content_lines
+            .iter()
+            .map(|l| format!("- {l}"))
+            .collect::<Vec<_>>()
+            .join(eol),
+        "ordered" => content_lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("{}. {l}", i + 1))
+            .collect::<Vec<_>>()
+            .join(eol),
+        "quote" => content_lines
+            .iter()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join(eol),
+        "callout" => format!(
+            "> [!NOTE]{eol}{}",
+            content_lines
+                .iter()
+                .map(|l| format!("> {l}"))
+                .collect::<Vec<_>>()
+                .join(eol)
+        ),
+        "code" => format!("```text{eol}{}{eol}```", content_lines.join(eol)),
+        _ => {
+            return block_patch_refusal(
+                source,
+                &doc.version,
+                "unsupported_conversion",
+                blk.byte_start,
+                blk.byte_end,
+                "",
+                None,
+            );
+        }
+    };
+
+    commit_atomic_block_patch(
+        source,
+        format,
+        expected_version,
+        start,
+        blk.byte_end,
+        &replacement,
+    )
+}
+
+/// PLAN-059: Wrap or unwrap an inline formatting mark strictly within `span`'s UTF-8 byte range.
+#[allow(clippy::too_many_arguments)]
+pub fn toggle_inline_mark_patch(
+    source: &str,
+    format: &str,
+    expected_version: &str,
+    span: &LosslessEditableSpan,
+    sel_byte_start: usize,
+    sel_byte_end: usize,
+    mark: &str,
+    link_href: Option<&str>,
+) -> LosslessBlockPatchResult {
+    let doc = parseSourceMap(source, format);
+    if expected_version != doc.version {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "stale_version",
+            sel_byte_start,
+            sel_byte_end,
+            "",
+            None,
+        );
+    }
+    if !doc.locatable {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "unlocatable",
+            sel_byte_start,
+            sel_byte_end,
+            "",
+            None,
+        );
+    }
+    if sel_byte_start < span.byte_start
+        || sel_byte_end > span.byte_end
+        || sel_byte_start > sel_byte_end
+    {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "out_of_range",
+            sel_byte_start,
+            sel_byte_end,
+            "",
+            None,
+        );
+    }
+    if sel_byte_start == sel_byte_end {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "empty_selection",
+            sel_byte_start,
+            sel_byte_end,
+            "",
+            None,
+        );
+    }
+    if !isByteBoundary(source, sel_byte_start as i64)
+        || !isByteBoundary(source, sel_byte_end as i64)
+    {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "cut_codepoint",
+            sel_byte_start,
+            sel_byte_end,
+            "",
+            None,
+        );
+    }
+
+    let selected = &source[sel_byte_start..sel_byte_end];
+    if selected.contains('\n') || selected.contains('\r') {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "syntax_boundary:newline",
+            sel_byte_start,
+            sel_byte_end,
+            selected,
+            None,
+        );
+    }
+    if selected.contains("[[") || selected.contains("]]") {
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "syntax_boundary:wikilink",
+            sel_byte_start,
+            sel_byte_end,
+            selected,
+            None,
+        );
+    }
+
+    if mark == "link" {
+        if let Some(rest) = selected.strip_prefix('[') {
+            if let Some(mid) = rest.find("](") {
+                if selected.ends_with(')') {
+                    let inner = &rest[..mid];
+                    return commit_atomic_block_patch(
+                        source,
+                        format,
+                        expected_version,
+                        sel_byte_start,
+                        sel_byte_end,
+                        inner,
+                    );
+                }
+            }
+        }
+        let href = link_href.unwrap_or("https://example.com").trim();
+        let href = if href.is_empty() {
+            "https://example.com"
+        } else {
+            href
+        };
+        if href.contains('\n')
+            || href.contains('\r')
+            || href.contains('(')
+            || href.contains(')')
+        {
+            return block_patch_refusal(
+                source,
+                &doc.version,
+                "syntax_boundary:link_href",
+                sel_byte_start,
+                sel_byte_end,
+                href,
+                None,
+            );
+        }
+        if selected.contains('[') || selected.contains(']') {
+            return block_patch_refusal(
+                source,
+                &doc.version,
+                "syntax_boundary:bracket",
+                sel_byte_start,
+                sel_byte_end,
+                selected,
+                None,
+            );
+        }
+        let wrapped = format!("[{selected}]({href})");
+        return commit_atomic_block_patch(
+            source,
+            format,
+            expected_version,
+            sel_byte_start,
+            sel_byte_end,
+            &wrapped,
+        );
+    }
+
+    let delim = match mark {
+        "bold" => "**",
+        "italic" => "*",
+        "strike" => "~~",
+        "code" => "`",
+        "highlight" => "==",
+        _ => {
+            return block_patch_refusal(
+                source,
+                &doc.version,
+                "invalid_mark",
+                sel_byte_start,
+                sel_byte_end,
+                selected,
+                None,
+            );
+        }
+    };
+
+    if mark == "code" && selected.contains('`') {
+        if let Some(inner) = selected.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
+            if !inner.is_empty() && !inner.contains('`') {
+                return commit_atomic_block_patch(
+                    source,
+                    format,
+                    expected_version,
+                    sel_byte_start,
+                    sel_byte_end,
+                    inner,
+                );
+            }
+        }
+        return block_patch_refusal(
+            source,
+            &doc.version,
+            "syntax_boundary:code",
+            sel_byte_start,
+            sel_byte_end,
+            selected,
+            None,
+        );
+    }
+
+    let self_wrapped = selected.len() > delim.len() * 2
+        && selected.starts_with(delim)
+        && selected.ends_with(delim)
+        && !(mark == "italic" && selected.starts_with("**") && selected.ends_with("**"));
+    if self_wrapped {
+        let inner = &selected[delim.len()..selected.len() - delim.len()];
+        return commit_atomic_block_patch(
+            source,
+            format,
+            expected_version,
+            sel_byte_start,
+            sel_byte_end,
+            inner,
+        );
+    }
+
+    let dlen = delim.len();
+    if sel_byte_start >= span.byte_start + dlen
+        && sel_byte_end + dlen <= span.byte_end
+        && source.is_char_boundary(sel_byte_start - dlen)
+        && source.is_char_boundary(sel_byte_end + dlen)
+    {
+        let before = &source[sel_byte_start - dlen..sel_byte_start];
+        let after = &source[sel_byte_end..sel_byte_end + dlen];
+        let double_star_guard = mark == "italic"
+            && sel_byte_start >= span.byte_start + 2
+            && sel_byte_end + 2 <= span.byte_end
+            && source.is_char_boundary(sel_byte_start - 2)
+            && source.is_char_boundary(sel_byte_end + 2)
+            && &source[sel_byte_start - 2..sel_byte_start] == "**"
+            && &source[sel_byte_end..sel_byte_end + 2] == "**";
+        if before == delim && after == delim && !double_star_guard {
+            return commit_atomic_block_patch(
+                source,
+                format,
+                expected_version,
+                sel_byte_start - dlen,
+                sel_byte_end + dlen,
+                selected,
+            );
+        }
+    }
+
+    let wrapped = format!("{delim}{selected}{delim}");
+    commit_atomic_block_patch(
+        source,
+        format,
+        expected_version,
+        sel_byte_start,
+        sel_byte_end,
+        &wrapped,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1445,5 +2749,264 @@ mod tests {
             assert_eq!(sess.source(), src);
             assert_eq!(r.fallback.unwrap().pending_text, bad);
         }
+    }
+
+    const PLAN059_DOC_CRLF: &str = "\u{FEFF}---\r\ntitle: PLAN-059 原生校验\r\n---\r\n\r\n# 标题\r\n\r\n这里有重要文本与 [[欢迎]] 结束。\r\n\r\n- [ ] 待办一 [[双链]]\r\n- [x] 待办二\r\n\r\n> [!NOTE]\r\n> 提示正文\r\n\r\n<div class=\"raw\">受保护 HTML</div>\r\n\r\n$CustomExt(a=1)\r\n";
+
+    #[test]
+    fn plan059_toggle_task_item_patch_exact_one_byte_and_roundtrip() {
+        for fmt in ["ad", "md"] {
+            let (doc, _, items) = parse_lossless_blocks(PLAN059_DOC_CRLF, fmt);
+            assert_eq!(items.len(), 2);
+            assert!(!items[0].checked);
+            assert!(items[1].checked);
+
+            let r1 = toggle_task_item_patch(PLAN059_DOC_CRLF, fmt, &doc.version, &items[0].id);
+            assert!(r1.ok, "{fmt}: {}", r1.reason);
+            let p1 = r1.patch.as_ref().unwrap();
+            assert_eq!(p1.end - p1.start, 1, "must mutate exactly 1 byte");
+            assert_eq!(p1.text, "x");
+            assert!(r1.text.contains("- [x] 待办一 [[双链]]\r\n"));
+            assert!(r1.text.starts_with("\u{FEFF}---\r\ntitle: PLAN-059 原生校验\r\n---\r\n"));
+            assert!(r1.text.ends_with("<div class=\"raw\">受保护 HTML</div>\r\n\r\n$CustomExt(a=1)\r\n"));
+
+            let inv = r1.inverse.unwrap();
+            let undone = applySourcePatches(&r1.text, &r1.version, vec![inv]);
+            assert!(undone.ok);
+            assert_eq!(undone.text, PLAN059_DOC_CRLF);
+        }
+    }
+
+    #[test]
+    fn plan059_move_block_patch_minimal_range_preserves_untouched_bytes() {
+        let (doc, blocks, _) = parse_lossless_blocks(PLAN059_DOC_CRLF, "ad");
+        let para = blocks.iter().find(|b| b.kind == "paragraph").unwrap();
+        let tasks = blocks.iter().find(|b| b.kind == "task_list").unwrap();
+
+        let mv = move_block_patch(
+            PLAN059_DOC_CRLF,
+            "ad",
+            &doc.version,
+            &tasks.id,
+            &para.id,
+            "before",
+        );
+        assert!(mv.ok, "{}", mv.reason);
+        let p = mv.patch.as_ref().unwrap();
+        assert_eq!(p.start as usize, para.byte_start);
+        assert_eq!(p.end as usize, tasks.byte_end);
+        assert!(mv.text.find("- [ ] 待办一").unwrap() < mv.text.find("这里有重要文本").unwrap());
+        assert!(mv.text.starts_with("\u{FEFF}---\r\ntitle: PLAN-059 原生校验\r\n---\r\n\r\n# 标题\r\n\r\n"));
+        assert!(mv.text.ends_with("<div class=\"raw\">受保护 HTML</div>\r\n\r\n$CustomExt(a=1)\r\n"));
+
+        let undone = applySourcePatches(&mv.text, &mv.version, vec![mv.inverse.unwrap()]);
+        assert!(undone.ok);
+        assert_eq!(undone.text, PLAN059_DOC_CRLF);
+    }
+
+    #[test]
+    fn plan059_delete_block_patch_clean_separator_and_protects_yaml_html() {
+        let (doc, blocks, _) = parse_lossless_blocks(PLAN059_DOC_CRLF, "ad");
+        let callout = blocks.iter().find(|b| b.kind == "callout").unwrap();
+        let del = delete_block_patch(PLAN059_DOC_CRLF, "ad", &doc.version, &callout.id);
+        assert!(del.ok, "{}", del.reason);
+        assert!(!del.text.contains("> [!NOTE]"));
+        assert!(del.text.starts_with("\u{FEFF}---\r\ntitle: PLAN-059 原生校验\r\n---\r\n"));
+        assert!(del.text.ends_with("<div class=\"raw\">受保护 HTML</div>\r\n\r\n$CustomExt(a=1)\r\n"));
+
+        let undone = applySourcePatches(&del.text, &del.version, vec![del.inverse.unwrap()]);
+        assert!(undone.ok);
+        assert_eq!(undone.text, PLAN059_DOC_CRLF);
+
+        // Protected YAML & raw HTML must refuse deletion with zero mutation
+        let yaml = blocks.iter().find(|b| b.is_yaml_frontmatter).unwrap();
+        let html = blocks
+            .iter()
+            .find(|b| b.protected_kind.as_deref() == Some("raw_html"))
+            .unwrap();
+        for prot in [yaml, html] {
+            let r = delete_block_patch(PLAN059_DOC_CRLF, "ad", &doc.version, &prot.id);
+            assert!(!r.ok);
+            assert!(r.reason.starts_with("protected_syntax:"));
+            assert_eq!(r.text, PLAN059_DOC_CRLF);
+        }
+    }
+
+    #[test]
+    fn plan059_convert_block_type_patch_all_targets_and_utf8_safety() {
+        let (doc, blocks, _) = parse_lossless_blocks(PLAN059_DOC_CRLF, "ad");
+        let para = blocks.iter().find(|b| b.kind == "paragraph").unwrap();
+
+        for (target, expected_prefix) in [
+            ("h1", "# 这里有重要文本"),
+            ("h2", "## 这里有重要文本"),
+            ("h3", "### 这里有重要文本"),
+            ("task", "- [ ] 这里有重要文本"),
+            ("bullet", "- 这里有重要文本"),
+            ("ordered", "1. 这里有重要文本"),
+            ("quote", "> 这里有重要文本"),
+            ("callout", "> [!NOTE]\r\n> 这里有重要文本"),
+            ("code", "```text\r\n这里有重要文本"),
+        ] {
+            let r = convert_block_type_patch(PLAN059_DOC_CRLF, "ad", &doc.version, &para.id, target);
+            assert!(r.ok, "convert -> {target}: {}", r.reason);
+            let p = r.patch.as_ref().unwrap();
+            assert_eq!(p.start as usize, para.byte_start);
+            assert_eq!(p.end as usize, para.byte_end);
+            assert!(p.text.starts_with(expected_prefix), "target {target}: {}", p.text);
+            assert!(r.text.contains("[[欢迎]]"));
+
+            let undone = applySourcePatches(&r.text, &r.version, vec![r.inverse.unwrap()]);
+            assert!(undone.ok);
+            assert_eq!(undone.text, PLAN059_DOC_CRLF);
+        }
+    }
+
+    #[test]
+    fn plan059_toggle_inline_mark_patch_wrap_unwrap_and_utf8_boundary_guards() {
+        let sess = LosslessRichSession::new(PLAN059_DOC_CRLF, "ad");
+        let ver = sess.version().to_string();
+        let p_span = sess
+            .spans()
+            .iter()
+            .find(|s| s.block_kind == "paragraph" && s.text.contains("重要文本"))
+            .unwrap()
+            .clone();
+        let sel_start = p_span.byte_start + "这里有".len();
+        let sel_end = sel_start + "重要文本".len();
+        assert_eq!(&PLAN059_DOC_CRLF[sel_start..sel_end], "重要文本");
+
+        // Bold wrap + smart unwrap
+        let b1 = toggle_inline_mark_patch(
+            PLAN059_DOC_CRLF,
+            "ad",
+            &ver,
+            &p_span,
+            sel_start,
+            sel_end,
+            "bold",
+            None,
+        );
+        assert!(b1.ok, "{}", b1.reason);
+        assert!(b1.text.contains("这里有**重要文本**与 [[欢迎]] 结束。"));
+
+        let sess2 = LosslessRichSession::new(&b1.text, "ad");
+        let p2 = sess2
+            .spans()
+            .iter()
+            .find(|s| s.block_kind == "paragraph" && s.text.contains("**重要文本**"))
+            .unwrap()
+            .clone();
+        let inner_start = p2.byte_start + "这里有**".len();
+        let inner_end = inner_start + "重要文本".len();
+        let b2 = toggle_inline_mark_patch(
+            &b1.text,
+            "ad",
+            sess2.version(),
+            &p2,
+            inner_start,
+            inner_end,
+            "bold",
+            None,
+        );
+        assert!(b2.ok, "{}", b2.reason);
+        assert_eq!(b2.text, PLAN059_DOC_CRLF);
+
+        // Link wrap
+        let lk = toggle_inline_mark_patch(
+            PLAN059_DOC_CRLF,
+            "ad",
+            &ver,
+            &p_span,
+            sel_start,
+            sel_end,
+            "link",
+            Some("https://autojade.dev"),
+        );
+        assert!(lk.ok && lk.text.contains("[重要文本](https://autojade.dev)"));
+
+        // Mid-UTF-8 CJK codepoint boundary rejected
+        let cut = toggle_inline_mark_patch(
+            PLAN059_DOC_CRLF,
+            "ad",
+            &ver,
+            &p_span,
+            sel_start + 1,
+            sel_end,
+            "bold",
+            None,
+        );
+        assert!(!cut.ok);
+        assert_eq!(cut.reason, "cut_codepoint");
+
+        // Out-of-bounds rejected
+        let oob = toggle_inline_mark_patch(
+            PLAN059_DOC_CRLF,
+            "ad",
+            &ver,
+            &p_span,
+            p_span.byte_start.saturating_sub(1),
+            sel_end,
+            "bold",
+            None,
+        );
+        assert!(!oob.ok);
+        assert_eq!(oob.reason, "out_of_range");
+    }
+
+    #[test]
+    fn plan059_rejects_stale_version_and_protected_blocks_with_zero_mutation() {
+        let (doc, blocks, items) = parse_lossless_blocks(PLAN059_DOC_CRLF, "ad");
+        let para = blocks.iter().find(|b| b.kind == "paragraph").unwrap();
+        let tasks = blocks.iter().find(|b| b.kind == "task_list").unwrap();
+        let html = blocks
+            .iter()
+            .find(|b| b.protected_kind.as_deref() == Some("raw_html"))
+            .unwrap();
+        let sess = LosslessRichSession::new(PLAN059_DOC_CRLF, "ad");
+        let p_span = sess.spans().iter().find(|s| s.block_kind == "paragraph").unwrap();
+
+        // Stale version across all 5 helpers
+        assert_eq!(
+            toggle_task_item_patch(PLAN059_DOC_CRLF, "ad", "stale:0:0", &items[0].id).reason,
+            "stale_version"
+        );
+        assert_eq!(
+            move_block_patch(PLAN059_DOC_CRLF, "ad", "stale:0:0", &tasks.id, &para.id, "before").reason,
+            "stale_version"
+        );
+        assert_eq!(
+            delete_block_patch(PLAN059_DOC_CRLF, "ad", "stale:0:0", &para.id).reason,
+            "stale_version"
+        );
+        assert_eq!(
+            convert_block_type_patch(PLAN059_DOC_CRLF, "ad", "stale:0:0", &para.id, "h2").reason,
+            "stale_version"
+        );
+        assert_eq!(
+            toggle_inline_mark_patch(
+                PLAN059_DOC_CRLF,
+                "ad",
+                "stale:0:0",
+                p_span,
+                p_span.byte_start,
+                p_span.byte_end,
+                "bold",
+                None
+            )
+            .reason,
+            "stale_version"
+        );
+
+        // Protected raw HTML refuses move & convert
+        let mv_prot = move_block_patch(PLAN059_DOC_CRLF, "ad", &doc.version, &html.id, &para.id, "before");
+        assert!(!mv_prot.ok);
+        assert_eq!(mv_prot.reason, "protected_syntax:raw_html");
+        assert_eq!(mv_prot.text, PLAN059_DOC_CRLF);
+
+        let cv_prot = convert_block_type_patch(PLAN059_DOC_CRLF, "ad", &doc.version, &html.id, "paragraph");
+        assert!(!cv_prot.ok);
+        assert_eq!(cv_prot.reason, "protected_syntax:raw_html");
+        assert_eq!(cv_prot.text, PLAN059_DOC_CRLF);
     }
 }
