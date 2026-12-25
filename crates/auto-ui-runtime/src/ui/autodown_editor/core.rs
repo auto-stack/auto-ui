@@ -1338,18 +1338,32 @@ impl AutodownEditorCore {
             DocInput::ImeCommit(content) => {
                 *self.preedit.lock().unwrap() = None;
                 *self.slash.lock().unwrap() = None;
+                if content.is_empty() {
+                    return DocOutput {
+                        request_redraw: true,
+                        ..Default::default()
+                    }
+                    .captured();
+                }
                 let mut out = DocOutput::default();
+                let had_doc_sel = self.delete_doc_selection(font_system);
                 let bi = self.focused_block();
                 if let Some(bi) = bi {
                     let mut blocks = self.blocks.lock().unwrap();
                     if let Some(b) = blocks.get_mut(bi) {
-                        b.editor
-                            .ed_mut()
-                            .insert_string(&content.replace("\r\n", "\n"), None);
+                        let ed = b.editor.ed_mut();
+                        let _ = ed.finish_change();
+                        ed.start_change();
+                        ed.insert_string(&content.replace("\r\n", "\n"), None);
+                        let _ = ed.finish_change();
                         out.text_changed = true;
                         out.cursor_changed = true;
                         out.captured = true;
                     }
+                } else if had_doc_sel {
+                    out.text_changed = true;
+                    out.cursor_changed = true;
+                    out.captured = true;
                 }
                 out
             }
@@ -1469,9 +1483,9 @@ impl AutodownEditorCore {
             } else {
                 self.edit_copy(font_system, bi)
             };
-            if let Some(s) = copied {
-                if let Some(t) = s {
-                    clipboard.write(&t);
+            if let Some(Some(t)) = copied {
+                if !clipboard.write(&t) {
+                    return out.captured();
                 }
                 if self.delete_doc_selection(font_system) {
                     out.text_changed = true;
@@ -1490,9 +1504,11 @@ impl AutodownEditorCore {
                 let bi = self.focused_block().unwrap_or(bi);
                 let mut blocks = self.blocks.lock().unwrap();
                 if let Some(b) = blocks.get_mut(bi) {
-                    b.editor
-                        .ed_mut()
-                        .insert_string(&t.replace("\r\n", "\n"), None);
+                    let ed = b.editor.ed_mut();
+                    let _ = ed.finish_change();
+                    ed.start_change();
+                    ed.insert_string(&t.replace("\r\n", "\n"), None);
+                    let _ = ed.finish_change();
                 }
                 drop(blocks);
                 out.text_changed = true;
@@ -8178,9 +8194,120 @@ fn main() { let s = \"hi\"; }
         fn read(&mut self) -> Option<String> {
             self.0.borrow().clone()
         }
-        fn write(&mut self, text: &str) {
+        fn write(&mut self, text: &str) -> bool {
             *self.0.borrow_mut() = Some(text.to_owned());
+            true
         }
+    }
+
+    struct FailingClipboard;
+    impl EditorClipboard for FailingClipboard {
+        fn read(&mut self) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _text: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn plan048_autodown_ime_commit_single_step_undo_and_redo() {
+        let c = core_for("plan048-ime-undo", "原文内容。\n");
+        *c.focus.lock().unwrap() = Some(0);
+        run_fs(|fs| {
+            c.block_motion(fs, 0, Motion::End);
+            // Preedit does not mutate source text.
+            let pre = c.handle_input(fs, DocInput::ImePreedit("zhongwen".into()), &mut NullClipboard);
+            assert!(!pre.text_changed, "preedit must not mutate document");
+            assert_eq!(c.emit_document(), "原文内容。");
+
+            // Commit inserts "中文" as a single change group.
+            let commit = c.handle_input(fs, DocInput::ImeCommit("中文".into()), &mut NullClipboard);
+            assert!(commit.text_changed && commit.captured);
+            assert_eq!(c.emit_document(), "原文内容。中文");
+
+            // One Ctrl+Z restores exact original text.
+            let ctrl = EditorModifiers { control: true, ..EditorModifiers::none() };
+            let _ = c.handle_input(
+                fs,
+                DocInput::KeyPressed { key: EditorKey::Char('z'), text: None, modifiers: ctrl },
+                &mut NullClipboard,
+            );
+            assert_eq!(c.emit_document(), "原文内容。", "one Ctrl+Z restores original");
+
+            // Ctrl+Y redoes the full commit.
+            let _ = c.handle_input(
+                fs,
+                DocInput::KeyPressed { key: EditorKey::Char('y'), text: None, modifiers: ctrl },
+                &mut NullClipboard,
+            );
+            assert_eq!(c.emit_document(), "原文内容。中文", "Ctrl+Y redoes full commit");
+        });
+    }
+
+    #[test]
+    fn plan048_autodown_ime_cancel_and_focus_lost_zero_write() {
+        let c = core_for("plan048-ime-cancel", "保持不变。\n");
+        *c.focus.lock().unwrap() = Some(0);
+        run_fs(|fs| {
+            let p1 = c.handle_input(fs, DocInput::ImePreedit("ni".into()), &mut NullClipboard);
+            assert!(!p1.text_changed);
+            let cancel = c.handle_input(fs, DocInput::ImeClosed, &mut NullClipboard);
+            assert!(!cancel.text_changed);
+            assert!(c.preedit.lock().unwrap().is_none());
+
+            let p2 = c.handle_input(fs, DocInput::ImePreedit("hao".into()), &mut NullClipboard);
+            assert!(!p2.text_changed);
+            let blur = c.handle_input(fs, DocInput::FocusLost, &mut NullClipboard);
+            assert!(!blur.text_changed);
+            assert!(c.preedit.lock().unwrap().is_none());
+
+            let empty = c.handle_input(fs, DocInput::ImeCommit(String::new()), &mut NullClipboard);
+            assert!(!empty.text_changed);
+        });
+        assert_eq!(c.emit_document(), "保持不变。");
+    }
+
+    #[test]
+    fn plan048_autodown_ime_commit_replaces_doc_selection() {
+        let c = core_for("plan048-ime-docsel", "第一段\n\n第二段\n");
+        *c.focus.lock().unwrap() = Some(0);
+        run_fs(|fs| {
+            let ctrl = EditorModifiers { control: true, ..EditorModifiers::none() };
+            let _ = c.handle_input(
+                fs,
+                DocInput::KeyPressed { key: EditorKey::Char('a'), text: None, modifiers: ctrl },
+                &mut NullClipboard,
+            );
+            assert!(c.doc_selection().is_some(), "Ctrl+A selects across paragraphs");
+            let out = c.handle_input(fs, DocInput::ImeCommit("中文替换".into()), &mut NullClipboard);
+            assert!(out.text_changed);
+        });
+        assert_eq!(c.emit_document(), "中文替换");
+    }
+
+    #[test]
+    fn plan048_autodown_cut_with_failing_clipboard_preserves_text() {
+        let c = core_for("plan048-cut-fail", "第一段内容\n\n第二段内容\n");
+        *c.focus.lock().unwrap() = Some(0);
+        let before = c.emit_document();
+        run_fs(|fs| {
+            let ctrl = EditorModifiers { control: true, ..EditorModifiers::none() };
+            let _ = c.handle_input(
+                fs,
+                DocInput::KeyPressed { key: EditorKey::Char('a'), text: None, modifiers: ctrl },
+                &mut NullClipboard,
+            );
+            assert!(c.doc_selection().is_some());
+            let mut fail_clip = FailingClipboard;
+            let out = c.handle_input(
+                fs,
+                DocInput::KeyPressed { key: EditorKey::Char('x'), text: None, modifiers: ctrl },
+                &mut fail_clip,
+            );
+            assert!(!out.text_changed, "failed clipboard write must not mutate document");
+        });
+        assert_eq!(c.emit_document(), before, "original text preserved when cut clipboard write fails");
     }
 
     fn press_key(core: &AutodownEditorCore, key: EditorKey, mods: EditorModifiers) -> DocOutput {

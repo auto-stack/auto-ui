@@ -2037,6 +2037,8 @@ if ((window as any).__AUTO_UI_THEME__ === 'light' || (window as any).__AUTO_UI_T
             };
             script.push_str(&format!(
                 "{fn_sig}\n\
+                 \x20 // Already handled by an inner widget (e.g. CodeEditor).\n\
+                 \x20 if (e.defaultPrevented) return\n\
                  \x20 // IME composition (LAUNCHER-001 R-02 / 452 spike): Enter/Esc go to the IME first.\n\
                  \x20 if (e.isComposing || e.keyCode === 229) return\n\
                  \x20 const hasModifier = e.ctrlKey || e.altKey || e.metaKey\n\
@@ -2046,8 +2048,8 @@ if ((window as any).__AUTO_UI_THEME__ === 'light' || (window as any).__AUTO_UI_T
                  \x20 }}\n\
                  \x20 let key = e.key\n\
                  \x20 if (key.length === 1) key = key.toLowerCase()\n\
-                 \x20 const combo = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + key\n\
-                 \x20 const fn = __autoActionsKeymap[combo]\n\
+                 \x20 const combo = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + key\n\
+                 \x20 const fn = __autoActionsKeymap[combo] || (!hasModifier && e.shiftKey ? __autoActionsKeymap[e.key] : undefined)\n\
                  \x20 if (fn) {{\n\
                  \x20   e.preventDefault()\n\
                  \x20   fn()\n\
@@ -2087,6 +2089,7 @@ if ((window as any).__AUTO_UI_THEME__ === 'light' || (window as any).__AUTO_UI_T
             };
             script.push_str(&format!(
                 "{fn_sig}\n\
+                 \x20 if (e.defaultPrevented) return\n\
                  \x20 // IME composition (LAUNCHER-001 R-02 / 452 spike): Enter/Esc go to the IME first.\n\
                  \x20 if (e.isComposing || e.keyCode === 229) return\n\
                  \x20 const hasModifier = e.ctrlKey || e.altKey || e.metaKey\n\
@@ -2096,8 +2099,8 @@ if ((window as any).__AUTO_UI_THEME__ === 'light' || (window as any).__AUTO_UI_T
                  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) && (key.length === 1 || key === 'Backspace')) return\n\
                  \x20 }}\n\
                  \x20 if (key.length === 1) key = key.toLowerCase()\n\
-                 \x20 const combo = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + key\n\
-                 \x20 const fn = __autoBindKeymap[combo]\n\
+                 \x20 const combo = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + key\n\
+                 \x20 const fn = __autoBindKeymap[combo] || (!hasModifier && e.shiftKey ? __autoBindKeymap[e.key] : undefined)\n\
                  \x20 if (fn) {{\n\
                  \x20   e.preventDefault()\n\
                  \x20   fn()\n\

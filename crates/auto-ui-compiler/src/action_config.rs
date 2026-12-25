@@ -371,13 +371,14 @@ impl UiActionConfig {
 pub fn normalize_shortcut(s: &str) -> String {
     let mut ctrl = false;
     let mut alt = false;
+    let mut shift = false;
     let mut key = String::new();
     for part in s.split('+') {
         let raw = part.trim();
         match raw.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => ctrl = true,
             "alt" => alt = true,
-            "shift" => {} // Shift is expressed by the shifted character itself
+            "shift" => shift = true,
             "" => {}
             _ => key = raw.to_string(),
         }
@@ -385,7 +386,7 @@ pub fn normalize_shortcut(s: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
-    if key.len() == 1 {
+    if key.chars().count() == 1 {
         key = key.to_lowercase();
     }
     let mut out = String::new();
@@ -394,6 +395,9 @@ pub fn normalize_shortcut(s: &str) -> String {
     }
     if alt {
         out.push_str("Alt+");
+    }
+    if shift {
+        out.push_str("Shift+");
     }
     out.push_str(&key);
     out
@@ -813,9 +817,27 @@ auto-edit {
         assert_eq!(normalize_shortcut("Ctrl+N"), "Ctrl+n");
         assert_eq!(normalize_shortcut("ctrl+s"), "Ctrl+s");
         assert_eq!(normalize_shortcut("Alt+F4"), "Alt+F4");
-        assert_eq!(normalize_shortcut("Ctrl+Shift+Z"), "Ctrl+z");
+        assert_eq!(normalize_shortcut("Ctrl+Shift+Z"), "Ctrl+Shift+z");
         assert_eq!(normalize_shortcut("Enter"), "Enter");
         assert_eq!(normalize_shortcut("Ctrl"), "");
+    }
+
+    #[test]
+    fn plan048_normalize_shortcut_preserves_shift_combos() {
+        assert_eq!(normalize_shortcut("Ctrl+Shift+O"), "Ctrl+Shift+o");
+        assert_ne!(normalize_shortcut("Ctrl+Shift+O"), normalize_shortcut("Ctrl+O"));
+        assert_eq!(normalize_shortcut("Ctrl+Shift+F"), "Ctrl+Shift+f");
+        assert_ne!(normalize_shortcut("Ctrl+Shift+F"), normalize_shortcut("Ctrl+F"));
+        assert_eq!(normalize_shortcut("Ctrl+Shift+S"), "Ctrl+Shift+s");
+        assert_ne!(normalize_shortcut("Ctrl+Shift+S"), normalize_shortcut("Ctrl+S"));
+        assert_eq!(normalize_shortcut("Ctrl+Shift+D"), "Ctrl+Shift+d");
+        assert_ne!(normalize_shortcut("Ctrl+Shift+D"), normalize_shortcut("Ctrl+D"));
+        assert_eq!(normalize_shortcut("Ctrl+Shift+M"), "Ctrl+Shift+m");
+        assert_eq!(normalize_shortcut("Ctrl+Shift+R"), "Ctrl+Shift+r");
+        assert_eq!(normalize_shortcut("Ctrl+Shift+T"), "Ctrl+Shift+t");
+        assert_ne!(normalize_shortcut("Ctrl+Shift+T"), normalize_shortcut("Ctrl+T"));
+        assert_eq!(normalize_shortcut("Shift+Delete"), "Shift+Delete");
+        assert_ne!(normalize_shortcut("Shift+Delete"), normalize_shortcut("Delete"));
     }
 
     /// Plan 451 P3: 热重载提取——widget 块优先，顶层 `actions {}` 声明兜底。
@@ -897,7 +919,8 @@ k {
         let warnings = cfg.rebuild_shortcut_bindings();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(cfg.handler_for_key("Ctrl+n"), None);
-        assert_eq!(cfg.handler_for_key("Ctrl+`"), Some(".ActNew"));
+        assert_eq!(cfg.handler_for_key("Ctrl+`"), None);
+        assert_eq!(cfg.handler_for_key("Ctrl+Shift+`"), Some(".ActNew"));
 
         assert!(parse_keymap_overrides("not a node").is_err());
     }

@@ -53,9 +53,10 @@ impl EditorClipboard for IcedClipboard<'_> {
     fn read(&mut self) -> Option<String> {
         self.inner.read(iced::advanced::clipboard::Kind::Standard)
     }
-    fn write(&mut self, text: &str) {
+    fn write(&mut self, text: &str) -> bool {
         self.inner
             .write(iced::advanced::clipboard::Kind::Standard, text.to_owned());
+        true
     }
 }
 

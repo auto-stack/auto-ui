@@ -563,6 +563,7 @@ import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/la
 import { undo, redo, selectAll } from '@codemirror/commands'
 
 const views = new Map<string, EditorView>()
+const sliceGetters = new Map<string, (from: number, to: number) => string>()
 
 // ---- PLAN-1201: Browser APE Resource Host (editor.syntax/v1) ----------------
 const APE_MAX_RULE_BYTES = 8192
@@ -1346,11 +1347,20 @@ export const ape = {
   },
 }
 
-export function registerEditor(key: string, view: EditorView): void {
+export function registerEditor(
+  key: string,
+  view: EditorView,
+  sliceGetter?: (from: number, to: number) => string,
+): void {
   views.set(key, view)
+  if (sliceGetter) sliceGetters.set(key, sliceGetter)
+  else sliceGetters.delete(key)
 }
 export function unregisterEditor(key: string, view: EditorView): void {
-  if (views.get(key) === view) views.delete(key)
+  if (views.get(key) === view) {
+    views.delete(key)
+    sliceGetters.delete(key)
+  }
 }
 function withView<T>(key: string, fn: (v: EditorView) => T, fallback: T): T {
   const v = views.get(key)
@@ -1385,41 +1395,105 @@ export function codeEditorSelectionLen(key: string): number {
     0,
   )
 }
-export function codeEditorUndo(key: string): void {
-  withView(key, (v) => {
-    undo(v)
-  }, undefined)
-}
-export function codeEditorRedo(key: string): void {
-  withView(key, (v) => {
-    redo(v)
-  }, undefined)
-}
-export function codeEditorSelectAll(key: string): void {
-  withView(key, (v) => {
-    selectAll(v)
-  }, undefined)
-}
-// Cut/copy/paste are best-effort: browsers gate programmatic clipboard
-// access outside user gestures; a denied call is a silent no-op
-// (registered limitation, PLAN-677 S5).
-export function codeEditorCut(key: string): void {
-  withView(key, (v) => {
+export function codeEditorUndo(key: string): boolean {
+  return withView(key, (v) => {
+    if (v.state.readOnly) return false
     v.focus()
-    document.execCommand('cut')
-  }, undefined)
+    return undo(v)
+  }, false)
 }
-export function codeEditorCopy(key: string): void {
-  withView(key, (v) => {
+export function codeEditorRedo(key: string): boolean {
+  return withView(key, (v) => {
+    if (v.state.readOnly) return false
     v.focus()
-    document.execCommand('copy')
-  }, undefined)
+    return redo(v)
+  }, false)
 }
-export function codeEditorPaste(key: string): void {
-  withView(key, (v) => {
+export function codeEditorSelectAll(key: string): boolean {
+  return withView(key, (v) => {
     v.focus()
-    document.execCommand('paste')
-  }, undefined)
+    return selectAll(v)
+  }, false)
+}
+function selectedExactText(key: string, v: EditorView, from: number, to: number): string {
+  const getter = sliceGetters.get(key)
+  if (getter) return getter(from, to)
+  return v.state.sliceDoc(from, to)
+}
+// PLAN-048: Cut MUST NOT delete the selection when clipboard write fails or is
+// denied. Copy/Paste use the Async Clipboard API so menu-driven commands work
+// reliably in modern browsers without deleting text on permission failure.
+export function codeEditorCut(key: string): boolean {
+  return withView(key, (v) => {
+    if (v.state.readOnly) return false
+    const { from, to } = v.state.selection.main
+    if (from === to) return false
+    const selected = selectedExactText(key, v, from, to)
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+    if (!clip || typeof clip.writeText !== 'function') {
+      return false
+    }
+    void clip.writeText(selected).then(
+      () => {
+        if (v.state.readOnly) return
+        const cur = v.state.selection.main
+        if (cur.from !== from || cur.to !== to) return
+        if (selectedExactText(key, v, cur.from, cur.to) !== selected) return
+        v.dispatch({
+          changes: { from, to, insert: '' },
+          selection: { anchor: from },
+          scrollIntoView: true,
+          userEvent: 'delete.cut',
+        })
+        v.focus()
+      },
+      () => {
+        // Clipboard write rejected/denied: preserve exact original selection.
+      },
+    )
+    return true
+  }, false)
+}
+export function codeEditorCopy(key: string): boolean {
+  return withView(key, (v) => {
+    const { from, to } = v.state.selection.main
+    if (from === to) return false
+    const selected = selectedExactText(key, v, from, to)
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+    if (clip && typeof clip.writeText === 'function') {
+      void clip.writeText(selected).catch(() => {})
+      return true
+    }
+    v.focus()
+    return document.execCommand('copy')
+  }, false)
+}
+export function codeEditorPaste(key: string): boolean {
+  return withView(key, (v) => {
+    if (v.state.readOnly) return false
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+    if (!clip || typeof clip.readText !== 'function') {
+      return false
+    }
+    void clip.readText().then(
+      (text) => {
+        if (!text || v.state.readOnly) return
+        const { from, to } = v.state.selection.main
+        const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+        v.dispatch({
+          changes: { from, to, insert: normalized },
+          selection: { anchor: from + normalized.length },
+          scrollIntoView: true,
+          userEvent: 'input.paste',
+        })
+        v.focus()
+      },
+      () => {
+        // Clipboard read rejected/denied: no-op.
+      },
+    )
+    return true
+  }, false)
 }
 export function codeEditorFoldToggle(key: string, line: number): void {
   withView(key, (v) => {
@@ -1749,10 +1823,11 @@ fn generate_code_editor_component() -> String {
 // lines inherit the adjacent one, and a re-pushed unchanged value is a no-op.
 import { computed, onBeforeUnmount, onMounted, shallowRef, useAttrs, watch } from 'vue'
 import { EditorView, keymap } from '@codemirror/view'
+import { redo } from '@codemirror/commands'
 import { StreamLanguage, foldGutter, foldKeymap, foldService } from '@codemirror/language'
 import { basicSetup } from 'codemirror'
 import { SearchQuery, setSearchQuery, search as searchPanel } from '@codemirror/search'
-import { Compartment, EditorState, Transaction } from '@codemirror/state'
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { rust } from '@codemirror/lang-rust'
 import { python } from '@codemirror/lang-python'
@@ -1760,7 +1835,7 @@ import { javascript } from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
 import { json } from '@codemirror/lang-json'
 import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister } from '../lib/editorBridge'
-import { SourceText, newlineCommand } from '../lib/sourceEol'
+import { SourceText, newlineCommand, markdownNewlineCommand } from '../lib/sourceEol'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -1820,6 +1895,30 @@ const view = shallowRef<EditorView | null>(null)
 let source = new SourceText(props.modelValue)
 // True while this shell applies a host value itself (nothing is emitted for it).
 let applyingExternal = false
+// PLAN-048: track IME composition so preedit never mutates host dirty/revs,
+// cancel/blur clears composition with zero writes, and commit emits once.
+let composing = false
+let pendingCompositionFlush = false
+let compositionFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+const isMarkdownLang = (): boolean => {
+  const l = props.lang.toLowerCase()
+  return l === 'markdown' || l === 'md' || l === 'autodown' || l === 'ad'
+}
+
+const flushComposition = () => {
+  if (compositionFlushTimer !== null) {
+    clearTimeout(compositionFlushTimer)
+    compositionFlushTimer = null
+  }
+  const editor = view.value
+  if (composing || editor?.composing) return
+  pendingCompositionFlush = false
+  const committed = source.flush()
+  if (committed !== null && !applyingExternal && !props.readonly) {
+    emit('update:modelValue', committed)
+  }
+}
 
 const languageExtension = (): Extension => {
   const langs: Record<string, () => Extension> = {
@@ -1831,8 +1930,8 @@ const languageExtension = (): Extension => {
     js: javascript,
     typescript: javascript,
     ts: javascript,
-    markdown: markdown,
-    md: markdown,
+    markdown: () => markdown({ addKeymap: false }),
+    md: () => markdown({ addKeymap: false }),
     json: json,
     // Plan 421 P3: AutoLang 自身高亮映射。
     auto: () => autoLang,
@@ -1925,12 +2024,42 @@ const emitCursor = (v: EditorView) => {
   })
 }
 
-// Enter: the shell's own command (see ../lib/sourceEol `newlineCommand`).
-// A keymap earlier in the list wins over basicSetup's Enter.
-const enterKey = keymap.of([{ key: 'Enter', run: newlineCommand }])
+// Enter: the shell's own command (see ../lib/sourceEol `newlineCommand` /
+// `markdownNewlineCommand`). A keymap earlier in the list wins over basicSetup.
+// PLAN-048: bind Mod-y and Mod-Shift-z explicitly to redo on all platforms.
+const enterKey = Prec.high(keymap.of([
+  {
+    key: 'Enter',
+    run: (target) => (isMarkdownLang() ? markdownNewlineCommand(target) : newlineCommand(target)),
+  },
+  { key: 'Mod-y', run: redo },
+  { key: 'Mod-Shift-z', run: redo },
+]))
+
+const imeHandlers = EditorView.domEventHandlers({
+  compositionstart() {
+    composing = true
+    pendingCompositionFlush = false
+  },
+  compositionend() {
+    composing = false
+    pendingCompositionFlush = true
+    if (compositionFlushTimer !== null) clearTimeout(compositionFlushTimer)
+    compositionFlushTimer = setTimeout(flushComposition, 0)
+  },
+  blur() {
+    if (composing) {
+      composing = false
+      pendingCompositionFlush = true
+      if (compositionFlushTimer !== null) clearTimeout(compositionFlushTimer)
+      compositionFlushTimer = setTimeout(flushComposition, 0)
+    }
+  },
+})
 
 const stateExtensions = (): Extension[] => [
   enterKey,
+  imeHandlers,
   basicSetup,
   language.of(languageExtension()),
   look.of(lookExtensions()),
@@ -1944,11 +2073,19 @@ const stateExtensions = (): Extension[] => [
   searchPanel({ top: true }),
   EditorView.updateListener.of((update) => {
     if (update.docChanged) {
-      const text = source.apply(update.changes, update.startState.doc)
-      if (!applyingExternal) {
-        if (!props.readonly) emit('update:modelValue', text)
+      const inIme = composing || update.view.composing
+      const text = source.apply(update.changes, update.startState.doc, inIme)
+      if (!applyingExternal && !inIme) {
+        pendingCompositionFlush = false
+        if (compositionFlushTimer !== null) {
+          clearTimeout(compositionFlushTimer)
+          compositionFlushTimer = null
+        }
+        if (text !== null && !props.readonly) emit('update:modelValue', text)
       }
       if (resolvedEditorKey.value) apeOnDocChange(resolvedEditorKey.value, update.view)
+    } else if (pendingCompositionFlush && !composing && !update.view.composing) {
+      flushComposition()
     }
     if (update.selectionSet) emitCursor(update.view)
   }),
@@ -1965,7 +2102,11 @@ onMounted(() => {
   const state = EditorState.create({ doc: source.doc, extensions })
   const editor = new EditorView({ state, parent })
   view.value = editor
-  if (resolvedEditorKey.value) registerEditor(resolvedEditorKey.value, editor)
+  if (resolvedEditorKey.value) {
+    registerEditor(resolvedEditorKey.value, editor, (from, to) =>
+      source.slice(from, to, editor.state.doc),
+    )
+  }
   // 初始光标位置(状态栏类 UI 直接可用)。
   emitCursor(editor)
   if (props.search) applySearch(props.search)
@@ -2014,6 +2155,12 @@ const on_contextmenu = (e: MouseEvent) => {
 }
 
 onBeforeUnmount(() => {
+  if (compositionFlushTimer !== null) {
+    clearTimeout(compositionFlushTimer)
+    compositionFlushTimer = null
+  }
+  composing = false
+  pendingCompositionFlush = false
   if (resolvedEditorKey.value) apeUnregister(resolvedEditorKey.value)
   if (resolvedEditorKey.value && view.value) unregisterEditor(resolvedEditorKey.value, view.value)
   if (cursorRaf) {
@@ -2160,6 +2307,7 @@ export function applyChanges(lines: RawLine[], changes: ChangeSet, oldDoc: Text)
 export class SourceText {
   private lines: RawLine[]
   private lastEmitted: string | null = null
+  private lastCommitted: string
   private lastExternal: string
   /** An edit was emitted and the host has not pushed that text back yet. */
   private unacknowledged = false
@@ -2167,6 +2315,7 @@ export class SourceText {
   constructor(text: string) {
     this.lines = splitRaw(text)
     this.lastExternal = text
+    this.lastCommitted = text
   }
 
   /** The exact text (every line with its own ending). */
@@ -2179,12 +2328,48 @@ export class SourceText {
     return lfDoc(this.lines)
   }
 
-  /** Record a transaction that changed the document; returns the exact text. */
-  apply(changes: ChangeSet, oldDoc: Text): string {
+  /** Exact text of a CodeMirror range `[from, to]` preserving each line's own ending. */
+  slice(from: number, to: number, doc: Text): string {
+    if (from >= to) return ''
+    const first = doc.lineAt(from)
+    const last = doc.lineAt(to)
+    const a = first.number - 1
+    const b = last.number - 1
+    if (a === b) {
+      return this.lines[a].text.slice(from - first.from, to - first.from)
+    }
+    let out = this.lines[a].text.slice(from - first.from) + this.lines[a].eol
+    for (let i = a + 1; i < b; i++) {
+      out += this.lines[i].text + this.lines[i].eol
+    }
+    out += this.lines[b].text.slice(0, to - last.from)
+    return out
+  }
+
+  /**
+   * Record a transaction that changed the document. When `deferEmit` is true
+   * (active IME composition), updates the line table without advancing the
+   * committed/emitted snapshot and returns `null`.
+   */
+  apply(changes: ChangeSet, oldDoc: Text, deferEmit = false): string | null {
     this.lines = applyChanges(this.lines, changes, oldDoc)
-    this.lastEmitted = joinRaw(this.lines)
+    const next = joinRaw(this.lines)
+    if (deferEmit) return null
+    if (next === this.lastCommitted) return null
+    this.lastCommitted = next
+    this.lastEmitted = next
     this.unacknowledged = true
-    return this.lastEmitted
+    return next
+  }
+
+  /** Flush any deferred IME commit; returns the exact text once if changed, else null. */
+  flush(): string | null {
+    const next = joinRaw(this.lines)
+    if (next === this.lastCommitted) return null
+    this.lastCommitted = next
+    this.lastEmitted = next
+    this.unacknowledged = true
+    return next
   }
 
   /** A value the host pushed (see the class comment). */
@@ -2198,8 +2383,100 @@ export class SourceText {
     }
     if (value === this.text) return null
     this.lines = splitRaw(value)
+    this.lastCommitted = value
     return this.doc
   }
+}
+
+export interface MarkdownEnterEdit {
+  replaceFromCol: number
+  replaceToCol: number
+  insert: string
+}
+
+/**
+ * PLAN-048: raw-source Markdown/AutoDown list & blockquote Enter rules.
+ * Mirrors `@autodown/engine`'s `computeSourceEnter` and Rust `code_editor`.
+ */
+export function computeMarkdownEnter(
+  linesBefore: string[],
+  currentLine: string,
+  col: number,
+  lineBreak: string,
+): MarkdownEnterEdit | null {
+  const parseFence = (line: string): { ch: string; len: number; rest: string } | null => {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (!m) return null
+    return { ch: m[1][0], len: m[1].length, rest: m[2] }
+  }
+  let fence: { ch: string; len: number } | null = null
+  for (const prev of linesBefore) {
+    const f = parseFence(prev)
+    if (fence) {
+      if (f && f.ch === fence.ch && f.len >= fence.len && /^[ \t]*$/.test(f.rest)) {
+        fence = null
+      }
+    } else if (f && (f.ch === '~' || !f.rest.includes('`'))) {
+      fence = { ch: f.ch, len: f.len }
+    }
+  }
+  if (fence !== null || parseFence(currentLine) !== null) return null
+
+  // Thematic break (`---`, `***`, `- - -`) is never a list item.
+  if (/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(currentLine)) return null
+
+  // 1. Blockquote (`> `, `> > `)
+  const qm = /^([ \t]*(?:>[ \t]?)+)(.*)$/.exec(currentLine)
+  if (qm) {
+    const prefix = qm[1]
+    const content = qm[2]
+    if (col < prefix.length) return null
+    if (content.trim() === '') {
+      return { replaceFromCol: 0, replaceToCol: currentLine.length, insert: '' }
+    }
+    const nextPrefix = /[ \t]$/.test(prefix) ? prefix : `${prefix} `
+    return { replaceFromCol: col, replaceToCol: col, insert: lineBreak + nextPrefix }
+  }
+
+  // 2. Task list (`- [ ] `, `- [x] `)
+  const tm = /^([ \t]*)([-*+])([ \t]+)\[([ xX])\]([ \t]+|$)(.*)$/.exec(currentLine)
+  if (tm) {
+    const [, indent, bullet, sp1, , sp2, content] = tm
+    const prefixLen = indent.length + bullet.length + sp1.length + 3 + sp2.length
+    if (col < prefixLen) return null
+    if (content.trim() === '') {
+      return { replaceFromCol: 0, replaceToCol: currentLine.length, insert: '' }
+    }
+    const nextPrefix = `${indent}${bullet}${sp1}[ ]${sp2 || ' '}`
+    return { replaceFromCol: col, replaceToCol: col, insert: lineBreak + nextPrefix }
+  }
+
+  // 3. Unordered list (`- `, `* `, `+ `)
+  const um = /^([ \t]*)([-*+])([ \t]+)(.*)$/.exec(currentLine)
+  if (um) {
+    const [, indent, bullet, sp, content] = um
+    const prefixLen = indent.length + bullet.length + sp.length
+    if (col < prefixLen) return null
+    if (content.trim() === '') {
+      return { replaceFromCol: 0, replaceToCol: currentLine.length, insert: '' }
+    }
+    return { replaceFromCol: col, replaceToCol: col, insert: lineBreak + `${indent}${bullet}${sp}` }
+  }
+
+  // 4. Ordered list (`1. `, `1) `)
+  const om = /^([ \t]*)(\d+)([.)])([ \t]+)(.*)$/.exec(currentLine)
+  if (om) {
+    const [, indent, numStr, delim, sp, content] = om
+    const prefixLen = indent.length + numStr.length + delim.length + sp.length
+    if (col < prefixLen) return null
+    if (content.trim() === '') {
+      return { replaceFromCol: 0, replaceToCol: currentLine.length, insert: '' }
+    }
+    const nextNum = String(Number(numStr) + 1)
+    return { replaceFromCol: col, replaceToCol: col, insert: lineBreak + `${indent}${nextNum}${delim}${sp}` }
+  }
+
+  return null
 }
 
 /**
@@ -2219,6 +2496,34 @@ export function newlineCommand(target: { state: EditorState; dispatch: (tr: Tran
     changes: { from: sel.from, to: sel.to, insert },
     selection: { anchor: sel.from + insert.length },
     scrollIntoView: true,
+    userEvent: 'input.enter',
+  }))
+  return true
+}
+
+/**
+ * PLAN-048: Markdown/AutoDown Enter command — continues unordered/ordered/task
+ * lists and blockquotes, exits empty items, skips fenced code blocks, and
+ * falls back to `newlineCommand`. Dispatches a single transaction for 1-step undo.
+ */
+export function markdownNewlineCommand(target: { state: EditorState; dispatch: (tr: Transaction) => void }): boolean {
+  const { state } = target
+  const sel = state.selection.main
+  if (!sel.empty) return newlineCommand(target)
+  const line = state.doc.lineAt(sel.head)
+  const linesBefore: string[] = []
+  for (let n = 1; n < line.number; n++) {
+    linesBefore.push(state.doc.line(n).text)
+  }
+  const edit = computeMarkdownEnter(linesBefore, line.text, sel.head - line.from, state.lineBreak)
+  if (!edit) return newlineCommand(target)
+  const from = line.from + edit.replaceFromCol
+  const to = line.from + edit.replaceToCol
+  target.dispatch(state.update({
+    changes: { from, to, insert: edit.insert },
+    selection: { anchor: from + edit.insert.length },
+    scrollIntoView: true,
+    userEvent: 'input.enter',
   }))
   return true
 }
@@ -3609,8 +3914,28 @@ fn ensure_natives_layer(output_dir: &Path) {
     );
     if !b_names.is_empty() {
         stub.push_str(
-            "// PLAN-677 T-05: B tier - code_editor_* routed by DSL editor key.\n{\n  const g = globalThis as unknown as Record<string, unknown>\n  g['code_editor_set_text'] = (k: unknown, t: unknown) => codeEditorSetText(String(k ?? ''), String(t ?? ''))\n  g['code_editor_text'] = (k: unknown) => codeEditorText(String(k ?? ''))\n  g['code_editor_cursor_line'] = (k: unknown) => codeEditorCursorLine(String(k ?? ''))\n  g['code_editor_cursor_col'] = (k: unknown) => codeEditorCursorCol(String(k ?? ''))\n  g['code_editor_selection_len'] = (k: unknown) => codeEditorSelectionLen(String(k ?? ''))\n  g['code_editor_undo'] = (k: unknown) => codeEditorUndo(String(k ?? ''))\n  g['code_editor_redo'] = (k: unknown) => codeEditorRedo(String(k ?? ''))\n  g['code_editor_select_all'] = (k: unknown) => codeEditorSelectAll(String(k ?? ''))\n  g['code_editor_cut'] = (k: unknown) => codeEditorCut(String(k ?? ''))\n  g['code_editor_copy'] = (k: unknown) => codeEditorCopy(String(k ?? ''))\n  g['code_editor_paste'] = (k: unknown) => codeEditorPaste(String(k ?? ''))\n  g['code_editor_fold_toggle'] = (k: unknown, line: unknown) => codeEditorFoldToggle(String(k ?? ''), Number(line) || 0)\n  g['code_editor_fold_hidden_count'] = (k: unknown) => codeEditorFoldHiddenCount(String(k ?? ''))\n}\n"
+            "// PLAN-677 T-05 / PLAN-048: B tier - code_editor_* routed by DSL editor key.\n{\n  const g = globalThis as unknown as Record<string, unknown>\n",
         );
+        for name in &b_names {
+            let line = match **name {
+                "code_editor_set_text" => "  g['code_editor_set_text'] = (k: unknown, t: unknown) => codeEditorSetText(String(k ?? ''), String(t ?? ''))\n",
+                "code_editor_text" => "  g['code_editor_text'] = (k: unknown) => codeEditorText(String(k ?? ''))\n",
+                "code_editor_cursor_line" => "  g['code_editor_cursor_line'] = (k: unknown) => codeEditorCursorLine(String(k ?? ''))\n",
+                "code_editor_cursor_col" => "  g['code_editor_cursor_col'] = (k: unknown) => codeEditorCursorCol(String(k ?? ''))\n",
+                "code_editor_selection_len" => "  g['code_editor_selection_len'] = (k: unknown) => codeEditorSelectionLen(String(k ?? ''))\n",
+                "code_editor_undo" => "  g['code_editor_undo'] = (k: unknown) => codeEditorUndo(String(k ?? ''))\n",
+                "code_editor_redo" => "  g['code_editor_redo'] = (k: unknown) => codeEditorRedo(String(k ?? ''))\n",
+                "code_editor_select_all" => "  g['code_editor_select_all'] = (k: unknown) => codeEditorSelectAll(String(k ?? ''))\n",
+                "code_editor_cut" => "  g['code_editor_cut'] = (k: unknown) => codeEditorCut(String(k ?? ''))\n",
+                "code_editor_copy" => "  g['code_editor_copy'] = (k: unknown) => codeEditorCopy(String(k ?? ''))\n",
+                "code_editor_paste" => "  g['code_editor_paste'] = (k: unknown) => codeEditorPaste(String(k ?? ''))\n",
+                "code_editor_fold_toggle" => "  g['code_editor_fold_toggle'] = (k: unknown, line: unknown) => codeEditorFoldToggle(String(k ?? ''), Number(line) || 0)\n",
+                "code_editor_fold_hidden_count" => "  g['code_editor_fold_hidden_count'] = (k: unknown) => codeEditorFoldHiddenCount(String(k ?? ''))\n",
+                other => unreachable!("unmapped B-tier native {}", other),
+            };
+            stub.push_str(line);
+        }
+        stub.push_str("}\n");
     }
     stub.push_str("export {}\n");
     for (path, content) in [(&dts_path, dts), (&stub_path, stub)] {

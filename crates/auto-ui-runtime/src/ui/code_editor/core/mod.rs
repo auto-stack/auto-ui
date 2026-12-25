@@ -178,7 +178,9 @@ impl CoreOutput {
 /// Backend-neutral clipboard for copy/cut/paste.
 pub trait EditorClipboard {
     fn read(&mut self) -> Option<String>;
-    fn write(&mut self, text: &str);
+    /// Write text to the clipboard. Returns `false` if the write failed or was
+    /// denied; callers such as Cut MUST preserve the selection on `false`.
+    fn write(&mut self, text: &str) -> bool;
 }
 
 /// A clipboard with nothing behind it (headless / tests).
@@ -188,7 +190,9 @@ impl EditorClipboard for NullClipboard {
     fn read(&mut self) -> Option<String> {
         None
     }
-    fn write(&mut self, _text: &str) {}
+    fn write(&mut self, _text: &str) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1881,26 +1885,262 @@ impl CodeEditorCore {
         })
     }
 
-    /// PLAN-043: split the line at the caret with [`Self::adjacent_ending`]
-    /// and keep cosmic-text's auto-indent prefix (the current line's leading
-    /// whitespace). The selection delete and the insert are one change
-    /// group, so one undo restores the bytes.
+    /// PLAN-048: raw-source Markdown/AutoDown list & blockquote Enter rules.
+    /// Returns `Some((replace_from_col, replace_to_col, inserted))` when a
+    /// list/task/quote prefix should be continued or exited on Enter, or `None`
+    /// when inside a fenced code block or on a regular line.
+    fn compute_markdown_source_enter(
+        lines_before: &[&str],
+        current_line: &str,
+        col: usize,
+        line_break: &str,
+    ) -> Option<(usize, usize, String)> {
+        // 1. Check whether `lines_before` leaves an unclosed fenced code block.
+        let mut fence_char: Option<u8> = None;
+        let mut fence_len: usize = 0;
+        fn parse_fence(line: &str) -> Option<(u8, usize, &str)> {
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return None;
+            }
+            let ch = bytes[i];
+            if ch != b'`' && ch != b'~' {
+                return None;
+            }
+            let start = i;
+            while i < bytes.len() && bytes[i] == ch {
+                i += 1;
+            }
+            let count = i - start;
+            if count < 3 {
+                return None;
+            }
+            Some((ch, count, &line[i..]))
+        }
+        for &prev in lines_before {
+            if let Some(fc) = fence_char {
+                if let Some((ch, count, rest)) = parse_fence(prev) {
+                    if ch == fc && count >= fence_len && rest.bytes().all(|b| b == b' ' || b == b'\t') {
+                        fence_char = None;
+                        fence_len = 0;
+                    }
+                }
+            } else if let Some((ch, count, rest)) = parse_fence(prev) {
+                if ch == b'~' || !rest.contains('`') {
+                    fence_char = Some(ch);
+                    fence_len = count;
+                }
+            }
+        }
+        if fence_char.is_some() || parse_fence(current_line).is_some() {
+            return None;
+        }
+
+        // Thematic break (---, ***, - - -, etc.) is never a list item.
+        let trimmed = current_line.trim();
+        if trimmed.len() >= 3 {
+            let mut chars = trimmed.chars().filter(|c| !c.is_whitespace());
+            if let Some(first) = chars.next() {
+                if matches!(first, '-' | '*' | '_') {
+                    let count = 1 + chars.clone().take_while(|&c| c == first).count();
+                    let all_same = chars.all(|c| c == first);
+                    if all_same && count >= 3 {
+                        return None;
+                    }
+                }
+            }
+        }
+
+        let bytes = current_line.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+        while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        let indent = &current_line[..i];
+
+        // 2. Blockquote: one or more `>` markers (e.g. `> `, `> > `).
+        if i < len && bytes[i] == b'>' {
+            let mut p = i;
+            while p < len {
+                let mut q = p;
+                while q < len && (bytes[q] == b' ' || bytes[q] == b'\t') {
+                    q += 1;
+                }
+                if q < len && bytes[q] == b'>' {
+                    p = q + 1;
+                    if p < len && (bytes[p] == b' ' || bytes[p] == b'\t') {
+                        p += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if col < p {
+                return None;
+            }
+            let content = &current_line[p..];
+            if content.trim().is_empty() {
+                return Some((0, len, String::new()));
+            }
+            let raw_prefix = &current_line[..p];
+            let next_prefix = if raw_prefix.ends_with(' ') || raw_prefix.ends_with('\t') {
+                raw_prefix.to_owned()
+            } else {
+                format!("{raw_prefix} ")
+            };
+            return Some((col, col, format!("{line_break}{next_prefix}")));
+        }
+
+        // 3. Task list & Unordered list: `- `, `* `, `+ ` (and `- [ ] ` / `- [x] `).
+        if i < len && matches!(bytes[i], b'-' | b'*' | b'+') {
+            let bullet = bytes[i] as char;
+            let mut sp1_end = i + 1;
+            while sp1_end < len && (bytes[sp1_end] == b' ' || bytes[sp1_end] == b'\t') {
+                sp1_end += 1;
+            }
+            if sp1_end > i + 1 {
+                let sp1 = &current_line[i + 1..sp1_end];
+                // Task list: `[ ]` / `[x]` / `[X]`
+                if sp1_end + 3 <= len
+                    && bytes[sp1_end] == b'['
+                    && matches!(bytes[sp1_end + 1], b' ' | b'x' | b'X')
+                    && bytes[sp1_end + 2] == b']'
+                {
+                    let after_box = sp1_end + 3;
+                    let mut sp2_end = after_box;
+                    while sp2_end < len && (bytes[sp2_end] == b' ' || bytes[sp2_end] == b'\t') {
+                        sp2_end += 1;
+                    }
+                    // Valid task item if followed by space/tab or at end of line.
+                    if sp2_end > after_box || after_box == len {
+                        if col < sp2_end {
+                            return None;
+                        }
+                        let content = &current_line[sp2_end..];
+                        if content.trim().is_empty() {
+                            return Some((0, len, String::new()));
+                        }
+                        let sp2 = if sp2_end > after_box {
+                            &current_line[after_box..sp2_end]
+                        } else {
+                            " "
+                        };
+                        return Some((
+                            col,
+                            col,
+                            format!("{line_break}{indent}{bullet}{sp1}[ ]{sp2}"),
+                        ));
+                    }
+                }
+
+                // Plain unordered list item.
+                if col < sp1_end {
+                    return None;
+                }
+                let content = &current_line[sp1_end..];
+                if content.trim().is_empty() {
+                    return Some((0, len, String::new()));
+                }
+                return Some((col, col, format!("{line_break}{indent}{bullet}{sp1}")));
+            }
+        }
+
+        // 4. Ordered list: `1. ` / `1) `.
+        if i < len && bytes[i].is_ascii_digit() {
+            let num_start = i;
+            let mut num_end = i;
+            while num_end < len && bytes[num_end].is_ascii_digit() {
+                num_end += 1;
+            }
+            if num_end < len && matches!(bytes[num_end], b'.' | b')') {
+                let delim = bytes[num_end] as char;
+                let mut sp_end = num_end + 1;
+                while sp_end < len && (bytes[sp_end] == b' ' || bytes[sp_end] == b'\t') {
+                    sp_end += 1;
+                }
+                if sp_end > num_end + 1 {
+                    if col < sp_end {
+                        return None;
+                    }
+                    let content = &current_line[sp_end..];
+                    if content.trim().is_empty() {
+                        return Some((0, len, String::new()));
+                    }
+                    if let Ok(n) = current_line[num_start..num_end].parse::<u64>() {
+                        let sp = &current_line[num_end + 1..sp_end];
+                        let next_n = n.saturating_add(1);
+                        return Some((
+                            col,
+                            col,
+                            format!("{line_break}{indent}{next_n}{delim}{sp}"),
+                        ));
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    /// PLAN-043 / PLAN-048: split the line at the caret with
+    /// [`Self::adjacent_ending`] and apply Markdown/AutoDown list & blockquote
+    /// continuation when editing Markdown/AutoDown source (falling back to
+    /// leading space/tab indentation). The whole edit is one change group so
+    /// one undo restores the exact prior bytes.
     fn insert_newline(&self) {
+        let is_md = matches!(
+            self.config().lang.to_ascii_lowercase().as_str(),
+            "markdown" | "md" | "autodown" | "ad"
+        );
         let mut editor = self.editor_lock();
+        let had_selection = editor.selection_bounds().is_some();
+        let _ = editor.finish_change();
         editor.start_change();
-        editor.delete_selection();
+        if had_selection {
+            editor.delete_selection();
+        }
+        let line_break = Self::adjacent_ending_of(&*editor);
+        let at = editor.cursor();
+
+        if is_md && !had_selection {
+            let md_edit = editor.with_buffer(|b| {
+                let current_line = b.lines.get(at.line).map(|l| l.text())?;
+                let before: Vec<&str> = b.lines[..at.line].iter().map(|l| l.text()).collect();
+                Self::compute_markdown_source_enter(&before, current_line, at.index, &line_break)
+            });
+            if let Some((from_col, to_col, inserted)) = md_edit {
+                if from_col != to_col {
+                    editor.set_cursor(Cursor::new(at.line, from_col));
+                    editor.set_selection(Selection::Normal(Cursor::new(at.line, to_col)));
+                    editor.delete_selection();
+                }
+                let cursor = if inserted.is_empty() {
+                    Cursor::new(at.line, from_col)
+                } else {
+                    editor.insert_at(Cursor::new(at.line, from_col), &inserted, None)
+                };
+                editor.set_cursor(cursor);
+                let _ = editor.finish_change();
+                return;
+            }
+        }
+
         let indent = editor.with_buffer(|b| {
             b.lines
                 .get(editor.cursor().line)
                 .map(|l| l.text())
                 .unwrap_or("")
                 .chars()
-                .take_while(|c| c.is_whitespace())
+                .take_while(|c| matches!(c, ' ' | '\t'))
                 .collect::<String>()
         });
-        let mut inserted = Self::adjacent_ending_of(&*editor);
+        let mut inserted = line_break;
         inserted.push_str(&indent);
-        let at = editor.cursor();
         let cursor = editor.insert_at(at, &inserted, None);
         editor.set_cursor(cursor);
         let _ = editor.finish_change();
@@ -1975,7 +2215,9 @@ impl CodeEditorCore {
                     'x' | 'X' => {
                         let mut editor = self.editor_lock();
                         if let Some(selection) = Self::selection_text_exact(&*editor) {
-                            clipboard.write(&selection);
+                            if !clipboard.write(&selection) {
+                                return CoreOutput::default().captured();
+                            }
                             editor.action(font_system, Action::Backspace);
                             drop(editor);
                             self.bump_after_edit();
@@ -1991,10 +2233,10 @@ impl CodeEditorCore {
                     'v' | 'V' => {
                         if let Some(contents) = clipboard.read() {
                             let contents = self.normalize_pasted(&contents);
-                            // PLAN-043: one change group, so one undo reverts
-                            // the paste (the bare insert_string left it off the
-                            // history stack).
+                            // PLAN-043 / PLAN-048: flush prior group and wrap
+                            // paste in one change group so one undo reverts it.
                             let mut editor = self.editor_lock();
+                            let _ = editor.finish_change();
                             editor.start_change();
                             editor.insert_string(&contents, None);
                             let _ = editor.finish_change();
@@ -2697,30 +2939,67 @@ impl CodeEditorCore {
         editor.set_selection(Selection::Normal(end));
     }
 
-    fn do_copy(&self) {
+    fn do_copy(&self) -> bool {
         if let Some(selection) = Self::selection_text_exact(&*self.editor_lock()) {
-            crate::ui::clipboard::clipboard_set(&selection);
+            crate::ui::clipboard::clipboard_set(&selection)
+        } else {
+            false
         }
     }
 
-    fn do_cut(&self, font_system: &mut FontSystem) {
+    fn do_cut(&self, font_system: &mut FontSystem) -> bool {
+        struct OsClipboard;
+        impl EditorClipboard for OsClipboard {
+            fn read(&mut self) -> Option<String> {
+                crate::ui::clipboard::clipboard_get()
+            }
+            fn write(&mut self, text: &str) -> bool {
+                crate::ui::clipboard::clipboard_set(text)
+            }
+        }
+        let mut clip = OsClipboard;
+        self.do_cut_with_clipboard(font_system, &mut clip)
+    }
+
+    fn do_cut_with_clipboard(
+        &self,
+        font_system: &mut FontSystem,
+        clipboard: &mut dyn EditorClipboard,
+    ) -> bool {
         let old = self.edit_baseline();
         let mut editor = self.editor_lock();
         if let Some(selection) = Self::selection_text_exact(&*editor) {
-            crate::ui::clipboard::clipboard_set(&selection);
+            if !clipboard.write(&selection) {
+                return false;
+            }
+            let _ = editor.finish_change();
+            editor.start_change();
             editor.action(font_system, Action::Backspace);
+            let _ = editor.finish_change();
             drop(editor);
             self.bump_after_edit();
             self.push_delta_from_texts(&old, &self.buffer_text());
+            true
+        } else {
+            false
         }
     }
 
-    fn do_paste(&self) {
+    fn do_paste(&self) -> bool {
         if let Some(contents) = crate::ui::clipboard::clipboard_get() {
+            let contents = self.normalize_pasted(&contents);
             let old = self.edit_baseline();
-            self.editor_lock().insert_string(&contents, None);
+            let mut editor = self.editor_lock();
+            let _ = editor.finish_change();
+            editor.start_change();
+            editor.insert_string(&contents, None);
+            let _ = editor.finish_change();
+            drop(editor);
             self.bump_after_edit();
             self.push_delta_from_texts(&old, &self.buffer_text());
+            true
+        } else {
+            false
         }
     }
 }
@@ -3314,17 +3593,17 @@ pub fn code_editor_clipboard_op(key: &str, op: ClipboardOp) -> bool {
         if core.is_readonly() && !matches!(op, ClipboardOp::Copy) {
             return false;
         }
-        match op {
+        let ok = match op {
             // Cut/Paste change the text → resync model bindings via the
             // external-dirty flag; Copy only touches the OS clipboard.
             ClipboardOp::Cut => with_font_system(|fs| core.do_cut(fs)),
             ClipboardOp::Copy => core.do_copy(),
             ClipboardOp::Paste => core.do_paste(),
-        }
-        if !matches!(op, ClipboardOp::Copy) {
+        };
+        if ok && !matches!(op, ClipboardOp::Copy) {
             core.mark_external_dirty();
         }
-        true
+        ok
     } else {
         false
     }
@@ -3585,9 +3864,189 @@ mod tests {
         fn read(&mut self) -> Option<String> {
             self.0.clone()
         }
-        fn write(&mut self, text: &str) {
+        fn write(&mut self, text: &str) -> bool {
             self.0 = Some(text.to_owned());
+            true
         }
+    }
+
+    struct Plan048FailingClipboard;
+
+    impl EditorClipboard for Plan048FailingClipboard {
+        fn read(&mut self) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _text: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn plan048_failing_clipboard_cut_preserves_selection() {
+        let mut fs = FontSystem::new();
+        let orig = "第一段中文 📝\n第二段中文内容\n第三段\n";
+        let core = plan043_core("test-plan048-cut-fail", orig, &mut fs);
+        core.do_select_all();
+
+        let mut fail_clip = Plan048FailingClipboard;
+        let out = core.handle_input(
+            &mut fs,
+            plan043_press(EditorKey::Char('x'), None, ctrl_mods()),
+            &mut fail_clip,
+        );
+        assert!(!out.text_changed, "Ctrl+X with failing clipboard must not change text");
+        assert_eq!(core.text(), orig, "Ctrl+X preserves exact original text on failure");
+
+        assert!(
+            !core.do_cut_with_clipboard(&mut fs, &mut fail_clip),
+            "menu do_cut returns false when clipboard write fails"
+        );
+        assert_eq!(core.text(), orig, "menu do_cut preserves exact original text on failure");
+    }
+
+    #[test]
+    fn plan048_paste_is_single_undo_step() {
+        let mut fs = FontSystem::new();
+        let mut clip = Plan043Clipboard(Some("粘贴中文📝".to_owned()));
+        let core = plan043_core("test-plan048-paste-undo", "前", &mut fs);
+        core.set_cursor_position(0, 1);
+        core.handle_input(
+            &mut fs,
+            plan043_press(EditorKey::Char('X'), Some("X"), none_mods()),
+            &mut clip,
+        );
+        assert_eq!(core.text(), "前X");
+        core.handle_input(
+            &mut fs,
+            plan043_press(EditorKey::Char('v'), None, ctrl_mods()),
+            &mut clip,
+        );
+        assert_eq!(core.text(), "前X粘贴中文📝");
+        core.handle_input(
+            &mut fs,
+            plan043_press(EditorKey::Char('z'), None, ctrl_mods()),
+            &mut clip,
+        );
+        assert_eq!(core.text(), "前X", "one Ctrl+Z undoes only the paste");
+        core.handle_input(
+            &mut fs,
+            plan043_press(EditorKey::Char('y'), None, ctrl_mods()),
+            &mut clip,
+        );
+        assert_eq!(core.text(), "前X粘贴中文📝", "Ctrl+Y redoes the paste");
+    }
+
+    #[test]
+    fn plan048_ime_preedit_cancel_focus_lost_zero_write() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        let core = plan043_core("test-plan048-ime-zero", "原文", &mut fs);
+        let rev0 = core.revision();
+
+        let p1 = core.handle_input(&mut fs, EditorInput::ImePreedit("zhong".into()), &mut clip);
+        assert!(!p1.text_changed);
+        let c1 = core.handle_input(&mut fs, EditorInput::ImeClosed, &mut clip);
+        assert!(!c1.text_changed);
+
+        let p2 = core.handle_input(&mut fs, EditorInput::ImePreedit("wen".into()), &mut clip);
+        assert!(!p2.text_changed);
+        let blur = core.handle_input(&mut fs, EditorInput::FocusLost, &mut clip);
+        assert!(!blur.text_changed);
+        assert!(core.preedit.lock().unwrap().is_none());
+
+        assert_eq!(core.text(), "原文");
+        assert_eq!(core.revision(), rev0, "preedit/cancel/focus-lost must not advance revision");
+    }
+
+    #[test]
+    fn plan048_markdown_enter_list_quote_and_fence_rules() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        let mut run_enter = |id: &str, initial: &str, line: usize, col_chars: usize| -> (String, String) {
+            let cfg = CodeEditorConfig {
+                lang: "markdown".into(),
+                ..CodeEditorConfig::default()
+            };
+            let core = CodeEditorCore::new(id, cfg, &mut fs);
+            core.set_text(initial, &mut fs);
+            core.handle_input(&mut fs, EditorInput::FocusGained, &mut clip);
+            core.set_cursor_position(line, col_chars);
+            core.handle_input(&mut fs, plan043_press(EditorKey::Enter, None, none_mods()), &mut clip);
+            let after_enter = core.text();
+            core.handle_input(&mut fs, plan043_press(EditorKey::Char('z'), None, ctrl_mods()), &mut clip);
+            let after_undo = core.text();
+            (after_enter, after_undo)
+        };
+
+        // Unordered list `- `, `* `, `+ `
+        let (a, u) = run_enter("ul-dash", "- 条目一", 0, 5);
+        assert_eq!(a, "- 条目一\n- ");
+        assert_eq!(u, "- 条目一");
+
+        let (a, u) = run_enter("ul-star", "  * 缩进项", 0, 7);
+        assert_eq!(a, "  * 缩进项\n  * ");
+        assert_eq!(u, "  * 缩进项");
+
+        let (a, u) = run_enter("ul-plus", "+ 加号项", 0, 5);
+        assert_eq!(a, "+ 加号项\n+ ");
+        assert_eq!(u, "+ 加号项");
+
+        // Ordered list `1. ` -> `2. `, `9) ` -> `10) `
+        let (a, u) = run_enter("ol-dot", "1. 第一项", 0, 6);
+        assert_eq!(a, "1. 第一项\n2. ");
+        assert_eq!(u, "1. 第一项");
+
+        let (a, u) = run_enter("ol-paren", "  9) 第九项", 0, 8);
+        assert_eq!(a, "  9) 第九项\n  10) ");
+        assert_eq!(u, "  9) 第九项");
+
+        // Task list `- [ ] ` and `- [x] ` -> `- [ ] `
+        let (a, u) = run_enter("task-unchecked", "- [ ] 待办", 0, 8);
+        assert_eq!(a, "- [ ] 待办\n- [ ] ");
+        assert_eq!(u, "- [ ] 待办");
+
+        let (a, u) = run_enter("task-checked", "  - [x] 已完成", 0, 11);
+        assert_eq!(a, "  - [x] 已完成\n  - [ ] ");
+        assert_eq!(u, "  - [x] 已完成");
+
+        // Blockquote `> ` and nested `> > `
+        let (a, u) = run_enter("quote", "> 引用内容", 0, 6);
+        assert_eq!(a, "> 引用内容\n> ");
+        assert_eq!(u, "> 引用内容");
+
+        let (a, u) = run_enter("quote-nested", "> > 嵌套引用", 0, 8);
+        assert_eq!(a, "> > 嵌套引用\n> > ");
+        assert_eq!(u, "> > 嵌套引用");
+
+        // Empty items exit list/quote cleanly and undo in one step
+        for empty_case in ["- ", "2. ", "- [ ] ", "- [x] ", "> "] {
+            let (a, u) = run_enter("empty-exit", empty_case, 0, empty_case.chars().count());
+            assert_eq!(a, "", "empty marker {empty_case:?} exits on Enter");
+            assert_eq!(u, empty_case, "one Ctrl+Z restores exited marker {empty_case:?}");
+        }
+
+        // Fenced code block: MUST NOT continue `- ` or `> `
+        let fence_doc = "```md\n- 代码内列表";
+        let (a, u) = run_enter("fence-ul", fence_doc, 1, 7);
+        assert_eq!(a, "```md\n- 代码内列表\n");
+        assert_eq!(u, fence_doc);
+
+        let fence_quote = "~~~\n> 代码内引用";
+        let (a, u) = run_enter("fence-quote", fence_quote, 1, 7);
+        assert_eq!(a, "~~~\n> 代码内引用\n");
+        assert_eq!(u, fence_quote);
+
+        // After closing fence, continuation works again
+        let after_fence = "```\n- inside\n```\n- outside";
+        let (a, u) = run_enter("after-fence", after_fence, 3, 9);
+        assert_eq!(a, "```\n- inside\n```\n- outside\n- ");
+        assert_eq!(u, after_fence);
+
+        // CRLF line endings preserved on continuation
+        let crlf_list = "- 第一行\r\n- 第二行";
+        let (a, u) = run_enter("crlf-list", crlf_list, 1, 5);
+        assert_eq!(a, "- 第一行\r\n- 第二行\r\n- ");
+        assert_eq!(u, crlf_list);
     }
 
     #[test]
