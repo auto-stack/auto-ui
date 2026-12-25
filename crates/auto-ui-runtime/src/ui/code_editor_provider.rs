@@ -87,11 +87,26 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
     }
 
     fn scroll_to(&self, key: &str, x: f64, y: f64) -> bool {
-        // 701 供②b：写=intent 队列（双轴 ScrollTo、X 先 Y 后、Programmatic；
-        // 未绑定 handle 由 renderer drain 的 unprimed 规则静默丢弃——恒
-        // true=已入队，迁移前 shim 语义）。
+        // PLAN-049: never return unconditional `true` for missing/unmounted/disposed
+        // editors. Only succeed when the editor is mounted OR its scroll controller
+        // handle is actually bound to a widget.
         use crate::ui::scroll::{enqueue_intent, Axis, ScrollIntent, ScrollSource};
         let handle = crate::ui::code_editor::editor_scroll_handle(key);
+        let editor_mounted = crate::ui::code_editor::code_editor_with(key, |core| core.is_mounted())
+            .unwrap_or(false);
+        let handle_bound = !crate::ui::scroll::controller::controller_snapshot(&handle)
+            .widget_id
+            .is_empty();
+        if !editor_mounted && !handle_bound {
+            return false;
+        }
+        if editor_mounted {
+            let _ = crate::ui::code_editor::code_editor_with(key, |core| {
+                crate::ui::code_editor::with_font_system(|fs| {
+                    core.sync_external_scroll(fs, y as f32);
+                });
+            });
+        }
         enqueue_intent(
             &handle,
             ScrollIntent::ScrollTo {

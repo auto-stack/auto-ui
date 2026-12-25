@@ -557,13 +557,122 @@ fn generate_editor_bridge() -> String {
 // the vm builds: cursor line/col are 0-based, fold line numbers are
 // 1-based, fold_hidden_count is the number of lines hidden by folds.
 import { EditorView, keymap, Decoration, DecorationSet } from '@codemirror/view'
-import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state'
+import { EditorSelection, EditorState, StateEffect, StateField, RangeSetBuilder, Transaction } from '@codemirror/state'
 import { history, defaultKeymap, isolateHistory } from '@codemirror/commands'
 import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language'
 import { undo, redo, selectAll } from '@codemirror/commands'
 
 const views = new Map<string, EditorView>()
 const sliceGetters = new Map<string, (from: number, to: number) => string>()
+
+// ---- PLAN-049: In-doc find highlights + per-instance view state / reveal ----
+const setFindDecorations = StateEffect.define<DecorationSet>()
+const findDecorationsField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decorations, tr) {
+    let next = decorations.map(tr.changes)
+    for (const effect of tr.effects) {
+      if (effect.is(setFindDecorations)) {
+        next = effect.value
+      }
+    }
+    return next
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
+const findHighlightTheme = EditorView.baseTheme({
+  '.cm-jade-find-match': {
+    backgroundColor: 'rgba(245, 158, 11, 0.28)',
+    borderRadius: '2px',
+  },
+  '.cm-jade-find-match-active': {
+    backgroundColor: 'rgba(245, 158, 11, 0.88)',
+    color: '#111827',
+    borderRadius: '2px',
+    fontWeight: '600',
+  },
+})
+export function findHighlightExtensions() {
+  return [findDecorationsField, findHighlightTheme]
+}
+
+interface EditorBridgeOpts {
+  rawToDoc?: (rawOffset: number) => number
+  docToRaw?: (docOffset: number) => number
+  getRawText?: () => string
+}
+interface EditorBridgeMeta {
+  view: EditorView
+  instanceGen: number
+  userScrollEpoch: number
+  userInputEpoch: number
+  programmaticScrollDepth: number
+  pendingRestoreRaf: number | null
+  pendingRestoreTimer: ReturnType<typeof setTimeout> | null
+  pendingRestoreCancel: ((reason: string) => void) | null
+  rawToDoc: (rawOffset: number) => number
+  docToRaw: (docOffset: number) => number
+  getRawText: () => string
+  cleanup: () => void
+}
+const metas = new Map<string, EditorBridgeMeta>()
+let nextInstanceGen = 1
+
+function clampCmBoundary(doc: EditorState['doc'], pos: number): number {
+  const len = doc.length
+  let p = Number.isFinite(pos) ? Math.trunc(pos) : 0
+  if (p <= 0) return 0
+  if (p >= len) return len
+  const line = doc.lineAt(p)
+  const rel = p - line.from
+  if (rel > 0 && rel < line.text.length) {
+    const code = line.text.charCodeAt(rel)
+    const prev = line.text.charCodeAt(rel - 1)
+    if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+      p -= 1
+    }
+  }
+  return p
+}
+
+function cancelPendingRestore(meta: EditorBridgeMeta, reason = 'cancelled_by_user_scroll'): void {
+  if (meta.pendingRestoreRaf !== null) {
+    cancelAnimationFrame(meta.pendingRestoreRaf)
+    meta.pendingRestoreRaf = null
+  }
+  if (meta.pendingRestoreTimer !== null) {
+    clearTimeout(meta.pendingRestoreTimer)
+    meta.pendingRestoreTimer = null
+  }
+  if (meta.pendingRestoreCancel) {
+    const fn = meta.pendingRestoreCancel
+    meta.pendingRestoreCancel = null
+    fn(reason)
+  }
+}
+
+function readViewportMetrics(v: EditorView): {
+  scrollTop: number
+  firstVisibleLine: number
+  visibleStartLine: number
+  visibleEndLine: number
+} {
+  const scrollTop = Math.max(0, Math.round(v.scrollDOM.scrollTop || 0))
+  let firstVisibleLine = 0
+  let visibleEndLine = v.state.doc.lines - 1
+  try {
+    const topBlock = v.lineBlockAtHeight(scrollTop + 2)
+    firstVisibleLine = Math.max(0, v.state.doc.lineAt(topBlock.from).number - 1)
+    const vh = v.scrollDOM.clientHeight || 300
+    const botBlock = v.lineBlockAtHeight(scrollTop + Math.max(16, vh - 4))
+    visibleEndLine = Math.max(firstVisibleLine, v.state.doc.lineAt(botBlock.to).number - 1)
+  } catch {
+    firstVisibleLine = 0
+  }
+  return { scrollTop, firstVisibleLine, visibleStartLine: firstVisibleLine, visibleEndLine }
+}
 
 // ---- PLAN-1201: Browser APE Resource Host (editor.syntax/v1) ----------------
 const APE_MAX_RULE_BYTES = 8192
@@ -1351,12 +1460,67 @@ export function registerEditor(
   key: string,
   view: EditorView,
   sliceGetter?: (from: number, to: number) => string,
-): void {
+  opts?: EditorBridgeOpts,
+): number {
+  const prev = metas.get(key)
+  if (prev) {
+    cancelPendingRestore(prev)
+    prev.cleanup()
+  }
   views.set(key, view)
   if (sliceGetter) sliceGetters.set(key, sliceGetter)
   else sliceGetters.delete(key)
+
+  const instanceGen = nextInstanceGen++
+  const meta: EditorBridgeMeta = {
+    view,
+    instanceGen,
+    userScrollEpoch: 0,
+    userInputEpoch: 0,
+    programmaticScrollDepth: 0,
+    pendingRestoreRaf: null,
+    pendingRestoreTimer: null,
+    pendingRestoreCancel: null,
+    rawToDoc: opts?.rawToDoc ?? ((o) => o),
+    docToRaw: opts?.docToRaw ?? ((o) => o),
+    getRawText: opts?.getRawText ?? (() => view.state.doc.toString()),
+    cleanup: () => {},
+  }
+  const onUserScroll = () => {
+    if (meta.programmaticScrollDepth > 0) return
+    meta.userScrollEpoch += 1
+    cancelPendingRestore(meta)
+  }
+  const onUserInput = () => {
+    meta.userInputEpoch += 1
+    cancelPendingRestore(meta)
+  }
+  const sdom = view.scrollDOM
+  const cdom = view.contentDOM
+  sdom.addEventListener('wheel', onUserScroll, { passive: true })
+  sdom.addEventListener('pointerdown', onUserScroll, { passive: true })
+  sdom.addEventListener('touchstart', onUserScroll, { passive: true })
+  sdom.addEventListener('scroll', onUserScroll, { passive: true })
+  cdom.addEventListener('beforeinput', onUserInput)
+  cdom.addEventListener('keydown', onUserInput)
+  meta.cleanup = () => {
+    sdom.removeEventListener('wheel', onUserScroll)
+    sdom.removeEventListener('pointerdown', onUserScroll)
+    sdom.removeEventListener('touchstart', onUserScroll)
+    sdom.removeEventListener('scroll', onUserScroll)
+    cdom.removeEventListener('beforeinput', onUserInput)
+    cdom.removeEventListener('keydown', onUserInput)
+  }
+  metas.set(key, meta)
+  return instanceGen
 }
 export function unregisterEditor(key: string, view: EditorView): void {
+  const meta = metas.get(key)
+  if (meta && meta.view === view) {
+    cancelPendingRestore(meta, 'unmounted')
+    meta.cleanup()
+    metas.delete(key)
+  }
   if (views.get(key) === view) {
     views.delete(key)
     sliceGetters.delete(key)
@@ -1633,6 +1797,406 @@ export function codeEditorInsertAtByteRange(
   insertAtByteRange: codeEditorInsertAtByteRange,
 }
 
+// ---- PLAN-049: In-doc find highlights, directional selection, real reveal,
+// revision-bound single/batch replace, and per-tab view state restore. --------
+
+export function codeEditorFocus(key: string): boolean {
+  return withView(key, (v) => {
+    if (!v.dom.isConnected) return false
+    v.focus()
+    return true
+  }, false)
+}
+
+export function codeEditorSetFindHighlights(
+  key: string,
+  matchesJson: string,
+  activeIndex: number,
+): boolean {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return false
+  const v = meta.view
+  const docLen = v.state.doc.length
+  let parsed: Array<{ from?: number; to?: number; start?: number; end?: number }> = []
+  if (matchesJson && matchesJson !== '[]') {
+    try {
+      const raw = JSON.parse(matchesJson)
+      if (Array.isArray(raw)) parsed = raw
+    } catch {
+      parsed = []
+    }
+  }
+  const ranges: Array<{ from: number; to: number; active: boolean }> = []
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i]
+    const rawFrom = typeof item?.from === 'number' ? item.from : Number(item?.start ?? -1)
+    const rawTo = typeof item?.to === 'number' ? item.to : Number(item?.end ?? -1)
+    if (!Number.isFinite(rawFrom) || !Number.isFinite(rawTo) || rawTo <= rawFrom) continue
+    const cmFrom = clampCmBoundary(v.state.doc, meta.rawToDoc(rawFrom))
+    const cmTo = clampCmBoundary(v.state.doc, meta.rawToDoc(rawTo))
+    if (cmTo > cmFrom && cmFrom >= 0 && cmTo <= docLen) {
+      ranges.push({ from: cmFrom, to: cmTo, active: i === activeIndex })
+    }
+  }
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to)
+  const builder = new RangeSetBuilder<Decoration>()
+  for (const r of ranges) {
+    builder.add(
+      r.from,
+      r.to,
+      Decoration.mark({
+        class: r.active ? 'cm-jade-find-match-active' : 'cm-jade-find-match',
+      }),
+    )
+  }
+  v.dispatch({
+    effects: setFindDecorations.of(builder.finish()),
+    annotations: Transaction.addToHistory.of(false),
+  })
+  return true
+}
+
+export function codeEditorGetSelection(key: string): string {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) {
+    return JSON.stringify({
+      status: 'unmounted',
+      anchor: 0,
+      head: 0,
+      from: 0,
+      to: 0,
+      line: 0,
+      col: 0,
+      scrollTop: 0,
+      firstVisibleLine: 0,
+      docLen: 0,
+      instanceGen: 0,
+    })
+  }
+  const v = meta.view
+  const sel = v.state.selection.main
+  const anchor = meta.docToRaw(sel.anchor)
+  const head = meta.docToRaw(sel.head)
+  const from = Math.min(anchor, head)
+  const to = Math.max(anchor, head)
+  const lineInfo = v.state.doc.lineAt(sel.head)
+  const vp = readViewportMetrics(v)
+  return JSON.stringify({
+    status: 'ok',
+    anchor,
+    head,
+    from,
+    to,
+    line: lineInfo.number - 1,
+    col: sel.head - lineInfo.from,
+    scrollTop: vp.scrollTop,
+    firstVisibleLine: vp.firstVisibleLine,
+    docLen: meta.getRawText().length,
+    instanceGen: meta.instanceGen,
+  })
+}
+
+export function codeEditorSetSelection(
+  key: string,
+  anchorRaw: number,
+  headRaw: number,
+  reveal = false,
+): boolean {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return false
+  const v = meta.view
+  const cmAnchor = clampCmBoundary(v.state.doc, meta.rawToDoc(anchorRaw))
+  const cmHead = clampCmBoundary(v.state.doc, meta.rawToDoc(headRaw))
+  const effects = reveal ? [EditorView.scrollIntoView(EditorSelection.range(cmAnchor, cmHead), { y: 'center' })] : []
+  meta.programmaticScrollDepth += 1
+  try {
+    v.dispatch({
+      selection: EditorSelection.create([EditorSelection.range(cmAnchor, cmHead)]),
+      effects,
+      annotations: Transaction.addToHistory.of(false),
+    })
+  } finally {
+    meta.programmaticScrollDepth = Math.max(0, meta.programmaticScrollDepth - 1)
+  }
+  return true
+}
+
+export function codeEditorRevealRange(
+  key: string,
+  fromRaw: number,
+  toRaw: number,
+  selectMatch = true,
+): string {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) {
+    return JSON.stringify({
+      status: 'unmounted',
+      applied: false,
+      firstVisibleLine: 0,
+      scrollTop: 0,
+      visibleStartLine: 0,
+      visibleEndLine: 0,
+      instanceGen: 0,
+    })
+  }
+  const v = meta.view
+  const cmFrom = clampCmBoundary(v.state.doc, meta.rawToDoc(fromRaw))
+  const cmTo = clampCmBoundary(v.state.doc, meta.rawToDoc(toRaw))
+  meta.programmaticScrollDepth += 1
+  try {
+    const trSpec: Record<string, unknown> = {
+      effects: [EditorView.scrollIntoView(EditorSelection.range(cmFrom, cmTo), { y: 'center' })],
+      annotations: Transaction.addToHistory.of(false),
+    }
+    if (selectMatch) {
+      trSpec.selection = EditorSelection.create([EditorSelection.range(cmFrom, cmTo)])
+    }
+    v.dispatch(trSpec as any)
+    // Deterministic synchronous viewport scroll so even offscreen / headless
+    // frames reflect the true visible line immediately.
+    try {
+      const block = v.lineBlockAt(cmFrom)
+      const vh = v.scrollDOM.clientHeight || 300
+      const curTop = v.scrollDOM.scrollTop || 0
+      const inView = block.top >= curTop + 4 && block.bottom <= curTop + vh - 4
+      if (!inView) {
+        const targetTop = Math.max(0, Math.round(block.top - Math.max(24, vh * 0.35)))
+        v.scrollDOM.scrollTop = targetTop
+      }
+    } catch {
+      // ignore layout fallback errors
+    }
+  } finally {
+    setTimeout(() => {
+      meta.programmaticScrollDepth = Math.max(0, meta.programmaticScrollDepth - 1)
+    }, 0)
+  }
+  const vp = readViewportMetrics(v)
+  return JSON.stringify({
+    status: 'applied',
+    applied: true,
+    firstVisibleLine: vp.firstVisibleLine,
+    scrollTop: vp.scrollTop,
+    visibleStartLine: vp.visibleStartLine,
+    visibleEndLine: vp.visibleEndLine,
+    instanceGen: meta.instanceGen,
+  })
+}
+
+export function codeEditorReplaceRange(
+  key: string,
+  fromRaw: number,
+  toRaw: number,
+  replacement: string,
+): boolean {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return false
+  const v = meta.view
+  if (v.state.readOnly) return false
+  const cmFrom = clampCmBoundary(v.state.doc, meta.rawToDoc(fromRaw))
+  const cmTo = clampCmBoundary(v.state.doc, meta.rawToDoc(toRaw))
+  if (cmTo < cmFrom) return false
+  const normalized = String(replacement ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  v.dispatch({
+    changes: { from: cmFrom, to: cmTo, insert: normalized },
+    selection: { anchor: cmFrom + normalized.length },
+    scrollIntoView: true,
+    userEvent: 'input.replace',
+  })
+  return true
+}
+
+export function codeEditorReplaceBatch(key: string, patchesJson: string): boolean {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return false
+  const v = meta.view
+  if (v.state.readOnly) return false
+  let parsed: Array<{ from: number; to: number; insert: string }> = []
+  try {
+    const raw = JSON.parse(patchesJson)
+    if (Array.isArray(raw)) parsed = raw
+  } catch {
+    return false
+  }
+  if (parsed.length === 0) return false
+  // Convert raw UTF-16 ranges -> CM6 LF ranges, sort ascending, verify non-overlapping.
+  const changes = parsed
+    .map((p) => {
+      const from = clampCmBoundary(v.state.doc, meta.rawToDoc(Number(p.from)))
+      const to = clampCmBoundary(v.state.doc, meta.rawToDoc(Number(p.to)))
+      const insert = String(p.insert ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      return { from, to, insert }
+    })
+    .sort((a, b) => a.from - b.from || a.to - b.to)
+  for (let i = 0; i < changes.length; i++) {
+    if (changes[i].from > changes[i].to) return false
+    if (i > 0 && changes[i].from < changes[i - 1].to) return false
+  }
+  // Apply ALL changes in ONE atomic CodeMirror transaction -> single Ctrl+Z undo!
+  v.dispatch({
+    changes,
+    userEvent: 'input.replace.all',
+  })
+  return true
+}
+
+export function codeEditorViewSnapshot(key: string): string {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) return ''
+  const v = meta.view
+  const sel = v.state.selection.main
+  const vp = readViewportMetrics(v)
+  return JSON.stringify({
+    anchor: meta.docToRaw(sel.anchor),
+    head: meta.docToRaw(sel.head),
+    scrollTop: vp.scrollTop,
+    firstVisibleLine: vp.firstVisibleLine,
+    docLen: meta.getRawText().length,
+    instanceGen: meta.instanceGen,
+  })
+}
+
+export function codeEditorViewRestore(
+  key: string,
+  snapshotJson: string,
+  expectedGen = 0,
+): string {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) {
+    return JSON.stringify({ status: 'unmounted' })
+  }
+  if (expectedGen > 0 && expectedGen !== meta.instanceGen) {
+    return JSON.stringify({ status: 'stale', instanceGen: meta.instanceGen })
+  }
+  let snap: { anchor?: number; head?: number; scrollTop?: number; firstVisibleLine?: number }
+  try {
+    snap = JSON.parse(snapshotJson)
+  } catch {
+    return JSON.stringify({ status: 'invalid' })
+  }
+  const v = meta.view
+  const cmAnchor = clampCmBoundary(v.state.doc, meta.rawToDoc(Number(snap.anchor ?? 0)))
+  const cmHead = clampCmBoundary(v.state.doc, meta.rawToDoc(Number(snap.head ?? cmAnchor)))
+  const startScrollEpoch = meta.userScrollEpoch
+  const startInputEpoch = meta.userInputEpoch
+  const startGen = meta.instanceGen
+
+  cancelPendingRestore(meta)
+
+  const applyScroll = () => {
+    const maxScroll = Math.max(0, v.scrollDOM.scrollHeight - v.scrollDOM.clientHeight)
+    let targetTop = Math.max(0, Number(snap.scrollTop ?? 0))
+    if (targetTop === 0 && typeof snap.firstVisibleLine === 'number' && snap.firstVisibleLine > 0) {
+      const targetLineNum = Math.min(v.state.doc.lines, Math.max(1, Math.trunc(snap.firstVisibleLine) + 1))
+      const lineFrom = v.state.doc.line(targetLineNum).from
+      try {
+        targetTop = v.lineBlockAt(lineFrom).top
+      } catch {
+        targetTop = 0
+      }
+    }
+    v.scrollDOM.scrollTop = Math.min(targetTop, maxScroll)
+  }
+
+  meta.programmaticScrollDepth += 1
+  try {
+    // Selection-only transaction (NEVER mutates document text or dirty state).
+    v.dispatch({
+      selection: EditorSelection.create([EditorSelection.range(cmAnchor, cmHead)]),
+      annotations: Transaction.addToHistory.of(false),
+    })
+    applyScroll()
+  } finally {
+    setTimeout(() => {
+      meta.programmaticScrollDepth = Math.max(0, meta.programmaticScrollDepth - 1)
+    }, 0)
+  }
+
+  // Re-apply once on next animation frame in case layout settled asynchronously,
+  // unless the user scrolled, typed, or the instance was replaced.
+  meta.pendingRestoreRaf = requestAnimationFrame(() => {
+    meta.pendingRestoreRaf = null
+    if (metas.get(key) !== meta || !v.dom.isConnected) return
+    if (meta.instanceGen !== startGen) return
+    if (meta.userScrollEpoch !== startScrollEpoch || meta.userInputEpoch !== startInputEpoch) return
+    meta.programmaticScrollDepth += 1
+    try {
+      applyScroll()
+    } finally {
+      setTimeout(() => {
+        meta.programmaticScrollDepth = Math.max(0, meta.programmaticScrollDepth - 1)
+      }, 0)
+    }
+  })
+
+  const vp = readViewportMetrics(v)
+  return JSON.stringify({
+    status: 'applied',
+    firstVisibleLine: vp.firstVisibleLine,
+    scrollTop: vp.scrollTop,
+    anchor: meta.docToRaw(cmAnchor),
+    head: meta.docToRaw(cmHead),
+    instanceGen: meta.instanceGen,
+  })
+}
+
+export function codeEditorScheduleRestore(
+  key: string,
+  snapshotJson: string,
+  delayMs: number,
+  expectedGen = 0,
+): Promise<string> {
+  const meta = metas.get(key)
+  if (!meta || !meta.view.dom.isConnected) {
+    return Promise.resolve(JSON.stringify({ status: 'unmounted' }))
+  }
+  const capturedGen = expectedGen > 0 ? expectedGen : meta.instanceGen
+  const capturedScrollEpoch = meta.userScrollEpoch
+  const capturedInputEpoch = meta.userInputEpoch
+  cancelPendingRestore(meta)
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (payload: string) => {
+      if (settled) return
+      settled = true
+      meta.pendingRestoreCancel = null
+      meta.pendingRestoreTimer = null
+      resolve(payload)
+    }
+    meta.pendingRestoreCancel = (reason: string) => {
+      finish(JSON.stringify({ status: reason }))
+    }
+    meta.pendingRestoreTimer = setTimeout(() => {
+      const cur = metas.get(key)
+      if (!cur || cur !== meta || !cur.view.dom.isConnected) {
+        finish(JSON.stringify({ status: 'unmounted' }))
+        return
+      }
+      if (cur.instanceGen !== capturedGen) {
+        finish(JSON.stringify({ status: 'stale', instanceGen: cur.instanceGen }))
+        return
+      }
+      if (cur.userScrollEpoch !== capturedScrollEpoch || cur.userInputEpoch !== capturedInputEpoch) {
+        finish(JSON.stringify({ status: 'cancelled_by_user_scroll' }))
+        return
+      }
+      finish(codeEditorViewRestore(key, snapshotJson, capturedGen))
+    }, Math.max(0, Math.trunc(delayMs)))
+  })
+}
+
+;(globalThis as any).__autoEditorBridge = {
+  focus: codeEditorFocus,
+  setFindHighlights: codeEditorSetFindHighlights,
+  getSelection: codeEditorGetSelection,
+  setSelection: codeEditorSetSelection,
+  revealRange: codeEditorRevealRange,
+  replaceRange: codeEditorReplaceRange,
+  replaceBatch: codeEditorReplaceBatch,
+  viewSnapshot: codeEditorViewSnapshot,
+  viewRestore: codeEditorViewRestore,
+  scheduleRestore: codeEditorScheduleRestore,
+}
 // PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
 // 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
 ;(globalThis as any).__a2xEditorHost = {
@@ -1946,7 +2510,7 @@ import { python } from '@codemirror/lang-python'
 import { javascript } from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
 import { json } from '@codemirror/lang-json'
-import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister } from '../lib/editorBridge'
+import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister, findHighlightExtensions } from '../lib/editorBridge'
 import { SourceText, newlineCommand, markdownNewlineCommand } from '../lib/sourceEol'
 
 const props = defineProps({
@@ -2088,7 +2652,8 @@ const lookExtensions = (): Extension => {
 // gutter/编辑区/当前行与页面同一令牌源,行号不再是浅色主题的孤立块;
 // 浅色工程消费同一变量自动跟随,不硬编码第二套调色板。
 const shellTheme = EditorView.theme({
-  '&': { backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' },
+  '&': { height: '100%', backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' },
+  '& .cm-scroller': { overflow: 'auto', height: '100%' },
   '& .cm-gutters': { backgroundColor: 'hsl(var(--muted))', color: 'hsl(var(--muted-foreground))', border: 'none', borderRight: '1px solid hsl(var(--border))' },
   '& .cm-activeLine': { backgroundColor: 'hsl(var(--accent))' },
   '& .cm-activeLineGutter': { backgroundColor: 'hsl(var(--accent))', color: 'hsl(var(--foreground))' },
@@ -2183,6 +2748,7 @@ const stateExtensions = (): Extension[] => [
   // Ctrl+F 打开面板,查询词来自 search prop(见下方 watch → setSearchQuery,
   // 正则、全量 live-highlight,对齐 iced 端 search 语义)。
   searchPanel({ top: true }),
+  ...findHighlightExtensions(),
   EditorView.updateListener.of((update) => {
     if (update.docChanged) {
       const inIme = composing || update.view.composing
@@ -2215,9 +2781,17 @@ onMounted(() => {
   const editor = new EditorView({ state, parent })
   view.value = editor
   if (resolvedEditorKey.value) {
-    registerEditor(resolvedEditorKey.value, editor, (from, to) =>
-      source.slice(from, to, editor.state.doc),
+    const gen = registerEditor(
+      resolvedEditorKey.value,
+      editor,
+      (from, to) => source.slice(from, to, editor.state.doc),
+      {
+        rawToDoc: (o) => source.rawToDocOffset(o),
+        docToRaw: (o) => source.docToRawOffset(o),
+        getRawText: () => source.text,
+      },
     )
+    ;(globalThis as any).__autoJadeOnEditorMounted?.(resolvedEditorKey.value, gen)
   }
   // 初始光标位置(状态栏类 UI 直接可用)。
   emitCursor(editor)
@@ -2287,7 +2861,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="container"
-    class="code-editor-shell w-full h-full min-h-16 rounded-md border overflow-hidden"
+    class="code-editor-shell w-full h-full min-h-0 rounded-md border overflow-hidden"
     @contextmenu="on_contextmenu"
   ></div>
 </template>
@@ -2376,30 +2950,60 @@ export function inheritedEnding(lines: RawLine[], a: number): string {
  */
 export function applyChanges(lines: RawLine[], changes: ChangeSet, oldDoc: Text): RawLine[] {
   const out: RawLine[] = []
-  let next = 0
+  let curLine = 0
+  let curCol = 0
+  let pendingText = ''
+  let pendingStarted = false
+  let pendingInherit = ''
+
   changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
     const first = oldDoc.lineAt(fromA)
     const last = oldDoc.lineAt(toA)
     const a = first.number - 1
     const b = last.number - 1
-    const prefix = lines[a].text.slice(0, fromA - first.from)
-    const suffix = lines[b].text.slice(toA - last.from)
-    while (next < a) out.push(lines[next++])
-    const parts = inserted.toString().split('\n')
-    const inherit = inheritedEnding(lines, a)
-    for (let j = 0; j < parts.length; j++) {
-      let text = parts[j]
-      let eol = inherit
-      if (j === 0) text = prefix + text
-      if (j === parts.length - 1) {
-        text += suffix
-        eol = lines[b].eol
-      }
-      out.push({ text, eol })
+    const aCol = fromA - first.from
+    const bCol = toA - last.from
+
+    if (pendingStarted && a > curLine) {
+      out.push({ text: pendingText + lines[curLine].text.slice(curCol), eol: lines[curLine].eol })
+      curLine += 1
+      curCol = 0
+      pendingText = ''
+      pendingStarted = false
     }
-    next = b + 1
+    while (curLine < a) {
+      out.push(lines[curLine++])
+      curCol = 0
+    }
+    const prefix = pendingStarted
+      ? pendingText + lines[a].text.slice(curCol, aCol)
+      : lines[a].text.slice(0, aCol)
+    const inherit = pendingStarted ? pendingInherit : inheritedEnding(lines, a)
+    const parts = inserted.toString().split('\n')
+    if (parts.length === 1) {
+      pendingText = prefix + parts[0]
+      pendingStarted = true
+      pendingInherit = inherit
+      curLine = b
+      curCol = bCol
+    } else {
+      out.push({ text: prefix + parts[0], eol: inherit })
+      for (let j = 1; j < parts.length - 1; j++) {
+        out.push({ text: parts[j], eol: inherit })
+      }
+      pendingText = parts[parts.length - 1]
+      pendingStarted = true
+      pendingInherit = inheritedEnding(lines, b)
+      curLine = b
+      curCol = bCol
+    }
   })
-  while (next < lines.length) out.push(lines[next++])
+
+  if (pendingStarted) {
+    out.push({ text: pendingText + lines[curLine].text.slice(curCol), eol: lines[curLine].eol })
+    curLine += 1
+  }
+  while (curLine < lines.length) out.push(lines[curLine++])
   return out
 }
 
@@ -2456,6 +3060,52 @@ export class SourceText {
     }
     out += this.lines[b].text.slice(0, to - last.from)
     return out
+  }
+
+  /** PLAN-049: map a raw source UTF-16 offset (with CRLF/CR/LF) to CodeMirror LF doc offset. */
+  rawToDocOffset(rawOffset: number): number {
+    if (!Number.isFinite(rawOffset) || rawOffset <= 0) return 0
+    let rawPos = 0
+    let docPos = 0
+    const lastIdx = this.lines.length - 1
+    for (let i = 0; i < this.lines.length; i++) {
+      const line = this.lines[i]
+      const textLen = line.text.length
+      if (rawOffset <= rawPos + textLen) {
+        return docPos + (rawOffset - rawPos)
+      }
+      const eolLen = line.eol.length
+      const docEolLen = i < lastIdx ? 1 : 0
+      if (rawOffset <= rawPos + textLen + eolLen) {
+        return docPos + textLen + (rawOffset >= rawPos + textLen + eolLen ? docEolLen : 0)
+      }
+      rawPos += textLen + eolLen
+      docPos += textLen + docEolLen
+    }
+    return docPos
+  }
+
+  /** PLAN-049: map a CodeMirror LF doc offset to raw source UTF-16 offset (preserving CRLF). */
+  docToRawOffset(docOffset: number): number {
+    if (!Number.isFinite(docOffset) || docOffset <= 0) return 0
+    let rawPos = 0
+    let docPos = 0
+    const lastIdx = this.lines.length - 1
+    for (let i = 0; i < this.lines.length; i++) {
+      const line = this.lines[i]
+      const textLen = line.text.length
+      if (docOffset <= docPos + textLen) {
+        return rawPos + (docOffset - docPos)
+      }
+      const eolLen = line.eol.length
+      const docEolLen = i < lastIdx ? 1 : 0
+      if (docOffset <= docPos + textLen + docEolLen) {
+        return rawPos + textLen + eolLen
+      }
+      rawPos += textLen + eolLen
+      docPos += textLen + docEolLen
+    }
+    return rawPos
   }
 
   /**
@@ -3787,11 +4437,26 @@ fn ensure_vue_type_stubs(output_dir: &Path) {
 fn ensure_natives_layer(output_dir: &Path) {
     let src = output_dir.join("src");
     let lib = src.join("lib");
-    let reg_set: std::collections::HashSet<&str> =
+    let mut reg_set: std::collections::HashSet<&str> =
         auto_host_runtime::host_runtime::native_intrinsics::BARE_NATIVE_INTRINSIC_NAMES
             .iter()
             .copied()
             .collect();
+    // PLAN-049: Vue editorBridge B-tier helpers callable directly from .at
+    const PLAN049_B_TIER: &[&str] = &[
+        "code_editor_focus",
+        "code_editor_set_find_highlights",
+        "code_editor_get_selection",
+        "code_editor_set_selection",
+        "code_editor_reveal_range",
+        "code_editor_replace_range",
+        "code_editor_replace_batch",
+        "code_editor_view_snapshot",
+        "code_editor_view_restore",
+    ];
+    for name in PLAN049_B_TIER {
+        reg_set.insert(name);
+    }
 
     // 1. 裸用面扫描：src/**/*.{ts,vue} 的标识符 token ∩ 注册表。
     let mut used: std::collections::BTreeSet<&str> = Default::default();
@@ -3954,6 +4619,15 @@ fn ensure_natives_layer(output_dir: &Path) {
         "code_editor_cut",
         "code_editor_copy",
         "code_editor_paste",
+        "code_editor_focus",
+        "code_editor_set_find_highlights",
+        "code_editor_get_selection",
+        "code_editor_set_selection",
+        "code_editor_reveal_range",
+        "code_editor_replace_range",
+        "code_editor_replace_batch",
+        "code_editor_view_snapshot",
+        "code_editor_view_restore",
     ];
     let b_names: Vec<&&str> = used.iter().filter(|n| B_TIER.contains(n)).collect();
     let stub_names: Vec<&&str> = used
@@ -3984,6 +4658,15 @@ fn ensure_natives_layer(output_dir: &Path) {
                 "code_editor_cut" => "codeEditorCut",
                 "code_editor_copy" => "codeEditorCopy",
                 "code_editor_paste" => "codeEditorPaste",
+                "code_editor_focus" => "codeEditorFocus",
+                "code_editor_set_find_highlights" => "codeEditorSetFindHighlights",
+                "code_editor_get_selection" => "codeEditorGetSelection",
+                "code_editor_set_selection" => "codeEditorSetSelection",
+                "code_editor_reveal_range" => "codeEditorRevealRange",
+                "code_editor_replace_range" => "codeEditorReplaceRange",
+                "code_editor_replace_batch" => "codeEditorReplaceBatch",
+                "code_editor_view_snapshot" => "codeEditorViewSnapshot",
+                "code_editor_view_restore" => "codeEditorViewRestore",
                 other => unreachable!("unmapped B-tier native {}", other),
             })
             .collect();
@@ -4043,6 +4726,15 @@ fn ensure_natives_layer(output_dir: &Path) {
                 "code_editor_paste" => "  g['code_editor_paste'] = (k: unknown) => codeEditorPaste(String(k ?? ''))\n",
                 "code_editor_fold_toggle" => "  g['code_editor_fold_toggle'] = (k: unknown, line: unknown) => codeEditorFoldToggle(String(k ?? ''), Number(line) || 0)\n",
                 "code_editor_fold_hidden_count" => "  g['code_editor_fold_hidden_count'] = (k: unknown) => codeEditorFoldHiddenCount(String(k ?? ''))\n",
+                "code_editor_focus" => "  g['code_editor_focus'] = (k: unknown) => codeEditorFocus(String(k ?? ''))\n",
+                "code_editor_set_find_highlights" => "  g['code_editor_set_find_highlights'] = (k: unknown, j: unknown, idx: unknown) => codeEditorSetFindHighlights(String(k ?? ''), String(j ?? '[]'), Number(idx) || 0)\n",
+                "code_editor_get_selection" => "  g['code_editor_get_selection'] = (k: unknown) => codeEditorGetSelection(String(k ?? ''))\n",
+                "code_editor_set_selection" => "  g['code_editor_set_selection'] = (k: unknown, a: unknown, h: unknown, rev?: unknown) => codeEditorSetSelection(String(k ?? ''), Number(a) || 0, Number(h) || 0, Boolean(rev))\n",
+                "code_editor_reveal_range" => "  g['code_editor_reveal_range'] = (k: unknown, f: unknown, t: unknown, sel?: unknown) => codeEditorRevealRange(String(k ?? ''), Number(f) || 0, Number(t) || 0, sel === undefined ? true : Boolean(sel))\n",
+                "code_editor_replace_range" => "  g['code_editor_replace_range'] = (k: unknown, f: unknown, t: unknown, r: unknown) => codeEditorReplaceRange(String(k ?? ''), Number(f) || 0, Number(t) || 0, String(r ?? ''))\n",
+                "code_editor_replace_batch" => "  g['code_editor_replace_batch'] = (k: unknown, j: unknown) => codeEditorReplaceBatch(String(k ?? ''), String(j ?? '[]'))\n",
+                "code_editor_view_snapshot" => "  g['code_editor_view_snapshot'] = (k: unknown) => codeEditorViewSnapshot(String(k ?? ''))\n",
+                "code_editor_view_restore" => "  g['code_editor_view_restore'] = (k: unknown, s: unknown, g2?: unknown) => codeEditorViewRestore(String(k ?? ''), String(s ?? ''), Number(g2) || 0)\n",
                 other => unreachable!("unmapped B-tier native {}", other),
             };
             stub.push_str(line);

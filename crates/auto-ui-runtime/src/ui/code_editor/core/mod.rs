@@ -350,6 +350,44 @@ pub struct EditorRange {
     pub end: EditorPosition,
 }
 
+/// PLAN-049: directional selection (`anchor` may be > `focus` for backward selection).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectionalSelection {
+    pub anchor: EditorPosition,
+    pub focus: EditorPosition,
+}
+
+/// PLAN-049: truthful outcome for viewport reveal / restore requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RevealStatus {
+    Applied,
+    Unmounted,
+    Disposed,
+    Stale,
+    CancelledByUserScroll,
+}
+
+/// PLAN-049: observable viewport state returned by reveal/query APIs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportReport {
+    pub status: RevealStatus,
+    pub first_visible_line: usize,
+    pub scroll_y: f32,
+    pub visible_lines: usize,
+    pub revision: u64,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingReveal {
+    range: EditorRange,
+    expected_revision: u64,
+    expected_gen: u64,
+    user_scroll_epoch: u64,
+}
+
+static NEXT_INSTANCE_GEN: AtomicU64 = AtomicU64::new(1);
+
 /// The editor state machine. Shared through the global registry as
 /// `&'static CodeEditorCore` (interior mutability via Mutex/atomics — iced
 /// is single-threaded on the UI thread, and MCP automation may call the
@@ -457,6 +495,12 @@ pub struct CodeEditorCore {
     /// by any wholesale buffer rewrite (`rewrite`) — those paths rebuild
     /// the doc as an in-memory rope.
     paged: Mutex<Option<PagedWindowState>>,
+    /// PLAN-049: monotonic per-instance generation, disposal flag, manual
+    /// scroll epoch, and pending deferred reveal state.
+    instance_gen: u64,
+    disposed: std::sync::atomic::AtomicBool,
+    user_scroll_epoch: AtomicU64,
+    pending_reveal: Mutex<Option<PendingReveal>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -673,6 +717,10 @@ impl CodeEditorCore {
             ape_decorations: Mutex::new(None),
             fold_map: Mutex::new(Arc::new(fold::FoldMap::default())),
             caret_follow: Mutex::new(None),
+            instance_gen: NEXT_INSTANCE_GEN.fetch_add(1, Ordering::Relaxed),
+            disposed: std::sync::atomic::AtomicBool::new(false),
+            user_scroll_epoch: AtomicU64::new(0),
+            pending_reveal: Mutex::new(None),
         };
         this.apply_config_locked(&config, font_system);
         this
@@ -1316,6 +1364,265 @@ impl CodeEditorCore {
 
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Relaxed)
+    }
+
+    /// PLAN-049: unique monotonic generation for this core instance.
+    pub fn instance_gen(&self) -> u64 {
+        self.instance_gen
+    }
+
+    /// PLAN-049: whether this editor instance has been disposed.
+    pub fn is_disposed(&self) -> bool {
+        self.disposed.load(Ordering::Acquire)
+    }
+
+    /// PLAN-049: mark this core disposed and drop any pending reveal requests.
+    pub fn mark_disposed(&self) {
+        self.disposed.store(true, Ordering::Release);
+        *self.pending_reveal.lock().unwrap() = None;
+        *self.caret_follow.lock().unwrap() = None;
+    }
+
+    /// PLAN-049: true once a non-zero viewport has been measured and the
+    /// instance has not been disposed.
+    pub fn is_mounted(&self) -> bool {
+        !self.is_disposed() && self.layout_info.lock().unwrap().viewport_h > 0.0
+    }
+
+    /// PLAN-049: record a manual user scroll, cancelling any pending deferred
+    /// reveal so late programmatic scrolling never fights the user.
+    pub fn notify_user_scroll(&self) {
+        self.user_scroll_epoch.fetch_add(1, Ordering::AcqRel);
+        *self.pending_reveal.lock().unwrap() = None;
+        *self.caret_follow.lock().unwrap() = None;
+    }
+
+    pub fn user_scroll_epoch(&self) -> u64 {
+        self.user_scroll_epoch.load(Ordering::Acquire)
+    }
+
+    /// Clamp an `EditorPosition` (0-based line, UTF-8 byte offset within line)
+    /// to a valid UTF-8 char boundary inside the current buffer.
+    fn clamp_position_in_buffer(b: &Buffer, pos: EditorPosition) -> Cursor {
+        if b.lines.is_empty() {
+            return Cursor::new(0, 0);
+        }
+        let line = pos.line.min(b.lines.len() - 1);
+        let text = b.lines.get(line).map(|l| l.text()).unwrap_or("");
+        let mut byte = pos.byte.min(text.len());
+        while byte > 0 && !text.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        Cursor::new(line, byte)
+    }
+
+    /// PLAN-049: set directional selection `(anchor, focus)`, preserving
+    /// backward direction (`anchor > focus`) and safely clamping when the
+    /// document has shrunk. Returns `false` if disposed.
+    pub fn set_selection_directional(&self, anchor: EditorPosition, focus: EditorPosition) -> bool {
+        if self.is_disposed() {
+            return false;
+        }
+        let base = self.paged.lock().unwrap().as_ref().map_or(0, |w| w.base_line);
+        let rel_anchor = EditorPosition {
+            line: anchor.line.saturating_sub(base),
+            byte: anchor.byte,
+        };
+        let rel_focus = EditorPosition {
+            line: focus.line.saturating_sub(base),
+            byte: focus.byte,
+        };
+        let mut editor = self.editor_lock();
+        let (anchor_c, focus_c) = editor.with_buffer(|b| {
+            (
+                Self::clamp_position_in_buffer(b, rel_anchor),
+                Self::clamp_position_in_buffer(b, rel_focus),
+            )
+        });
+        editor.set_cursor(focus_c);
+        if anchor_c.line == focus_c.line && anchor_c.index == focus_c.index {
+            editor.set_selection(Selection::None);
+        } else {
+            editor.set_selection(Selection::Normal(anchor_c));
+        }
+        true
+    }
+
+    /// PLAN-049: read directional selection (`anchor` and `focus`), preserving
+    /// backward direction (`anchor > focus`). Returns `None` if disposed.
+    pub fn directional_selection(&self) -> Option<DirectionalSelection> {
+        if self.is_disposed() {
+            return None;
+        }
+        let base = self.paged.lock().unwrap().as_ref().map_or(0, |w| w.base_line);
+        let editor = self.editor_lock();
+        let focus = editor.cursor();
+        let anchor = match editor.selection() {
+            Selection::Normal(a) | Selection::Line(a) | Selection::Word(a) => a,
+            Selection::None => focus,
+        };
+        Some(DirectionalSelection {
+            anchor: EditorPosition {
+                line: base + anchor.line,
+                byte: anchor.index,
+            },
+            focus: EditorPosition {
+                line: base + focus.line,
+                byte: focus.index,
+            },
+        })
+    }
+
+    fn actual_viewport_report(&self, status: RevealStatus) -> ViewportReport {
+        let info = self.layout_info.lock().unwrap().clone();
+        let lh = self.config.lock().unwrap().line_height().max(1.0);
+        let visible_lines = if info.visible_lines > 0 {
+            info.visible_lines
+        } else if info.viewport_h > 0.0 {
+            (info.viewport_h / lh).floor().max(1.0) as usize
+        } else {
+            0
+        };
+        let (first_visible_line, scroll_y) = self.editor_lock().with_buffer(|b| {
+            let s = b.scroll();
+            (s.line, s.line as f32 * lh + s.vertical)
+        });
+        ViewportReport {
+            status,
+            first_visible_line,
+            scroll_y,
+            visible_lines,
+            revision: self.revision(),
+            generation: self.instance_gen,
+        }
+    }
+
+    /// PLAN-049: report the actual viewport state (`Disposed` / `Unmounted` / `Applied`).
+    pub fn viewport_state(&self) -> ViewportReport {
+        if self.is_disposed() {
+            return self.actual_viewport_report(RevealStatus::Disposed);
+        }
+        if !self.is_mounted() {
+            return self.actual_viewport_report(RevealStatus::Unmounted);
+        }
+        self.actual_viewport_report(RevealStatus::Applied)
+    }
+
+    /// PLAN-049: reveal `range` into the visible viewport and return the ACTUAL
+    /// viewport state. Rejects disposed, stale (revision/generation mismatch),
+    /// or unmounted instances without mutating scroll position.
+    pub fn reveal_range(
+        &self,
+        range: EditorRange,
+        expected_revision: Option<u64>,
+        expected_gen: Option<u64>,
+        font_system: &mut FontSystem,
+    ) -> ViewportReport {
+        if self.is_disposed() {
+            return self.actual_viewport_report(RevealStatus::Disposed);
+        }
+        if expected_gen.is_some_and(|g| g != self.instance_gen)
+            || expected_revision.is_some_and(|r| r != self.revision())
+        {
+            return self.actual_viewport_report(RevealStatus::Stale);
+        }
+        if !self.is_mounted() {
+            return self.actual_viewport_report(RevealStatus::Unmounted);
+        }
+        let total_lines = self.doc.lock().unwrap().line_count().max(1);
+        let target_line = range.start.line.min(total_lines - 1);
+        self.unfold_line(target_line);
+
+        let info = self.layout_info.lock().unwrap().clone();
+        let lh = self.config.lock().unwrap().line_height().max(1.0);
+        let visible_lines = if info.visible_lines > 0 {
+            info.visible_lines
+        } else {
+            (info.viewport_h / lh).floor().max(1.0) as usize
+        };
+
+        let target_scroll_y = {
+            let mut editor = self.editor_lock();
+            editor.with_buffer_mut(|b| {
+                let mut scroll = b.scroll();
+                let max_first = b.lines.len().saturating_sub(1);
+                let in_view = target_line >= scroll.line
+                    && target_line < scroll.line.saturating_add(visible_lines.max(1));
+                if !in_view {
+                    let context_margin = (visible_lines / 3).min(4);
+                    scroll.line = target_line.saturating_sub(context_margin).min(max_first);
+                    scroll.vertical = 0.0;
+                    b.set_scroll(scroll);
+                    b.shape_until_scroll(font_system, false);
+                    b.set_redraw(true);
+                }
+                let actual = b.scroll();
+                actual.line as f32 * lh + actual.vertical
+            })
+        };
+        self.request_caret_follow(target_scroll_y);
+        self.actual_viewport_report(RevealStatus::Applied)
+    }
+
+    /// PLAN-049: queue a deferred reveal bound to revision, generation, and
+    /// current `user_scroll_epoch`. A manual user scroll cancels it before apply.
+    pub fn schedule_reveal(
+        &self,
+        range: EditorRange,
+        expected_revision: u64,
+        expected_gen: u64,
+    ) -> RevealStatus {
+        if self.is_disposed() {
+            return RevealStatus::Disposed;
+        }
+        if expected_gen != self.instance_gen || expected_revision != self.revision() {
+            return RevealStatus::Stale;
+        }
+        let epoch = self.user_scroll_epoch();
+        *self.pending_reveal.lock().unwrap() = Some(PendingReveal {
+            range,
+            expected_revision,
+            expected_gen,
+            user_scroll_epoch: epoch,
+        });
+        if self.is_mounted() {
+            RevealStatus::Applied
+        } else {
+            RevealStatus::Unmounted
+        }
+    }
+
+    /// PLAN-049: apply a previously scheduled reveal if it has not been
+    /// invalidated by disposal, user scroll, or revision/generation change.
+    pub fn apply_pending_reveal(&self, font_system: &mut FontSystem) -> ViewportReport {
+        if self.is_disposed() {
+            *self.pending_reveal.lock().unwrap() = None;
+            return self.actual_viewport_report(RevealStatus::Disposed);
+        }
+        let pending = match *self.pending_reveal.lock().unwrap() {
+            Some(p) => p,
+            None => return self.actual_viewport_report(RevealStatus::CancelledByUserScroll),
+        };
+        if pending.user_scroll_epoch != self.user_scroll_epoch() {
+            *self.pending_reveal.lock().unwrap() = None;
+            return self.actual_viewport_report(RevealStatus::CancelledByUserScroll);
+        }
+        if pending.expected_gen != self.instance_gen
+            || pending.expected_revision != self.revision()
+        {
+            *self.pending_reveal.lock().unwrap() = None;
+            return self.actual_viewport_report(RevealStatus::Stale);
+        }
+        if !self.is_mounted() {
+            return self.actual_viewport_report(RevealStatus::Unmounted);
+        }
+        *self.pending_reveal.lock().unwrap() = None;
+        self.reveal_range(
+            pending.range,
+            Some(pending.expected_revision),
+            Some(pending.expected_gen),
+            font_system,
+        )
     }
 
     pub fn is_focused(&self) -> bool {
@@ -2690,6 +2997,7 @@ impl CodeEditorCore {
 
     /// Map a vertical scrollbar drag to a buffer scroll line.
     fn drag_scrollbar_v(&self, font_system: &mut FontSystem, y: f32) {
+        self.notify_user_scroll();
         let info = self.layout_info.lock().unwrap().clone();
         let grab = match *self.drag.lock().unwrap() {
             Drag::ScrollbarV { grab_offset } => grab_offset,
@@ -2726,6 +3034,7 @@ impl CodeEditorCore {
 
     /// Map a horizontal scrollbar drag to a horizontal pixel scroll.
     fn drag_scrollbar_h(&self, _font_system: &mut FontSystem, x: f32) {
+        self.notify_user_scroll();
         let info = self.layout_info.lock().unwrap().clone();
         let grab = match *self.drag.lock().unwrap() {
             Drag::ScrollbarH { grab_offset } => grab_offset,
@@ -2750,6 +3059,7 @@ impl CodeEditorCore {
         dy: f32,
         shift: bool,
     ) -> CoreOutput {
+        self.notify_user_scroll();
         let config = self.config.lock().unwrap().clone();
         let mut editor = self.editor_lock();
         let before = editor.with_buffer(|b| b.scroll());
@@ -3071,6 +3381,7 @@ pub fn code_editor(key: &str, config: &CodeEditorConfig) -> Arc<CodeEditorCore> 
         let excess = unmanaged_len + 1 - CODE_EDITOR_LRU_CAP;
         for (_, k) in stamped.into_iter().take(excess) {
             if let Some(core) = map.remove(&k) {
+                core.mark_disposed();
                 *core.ape.lock().unwrap() = ape::EditorHighlight::default();
                 core.set_range_highlight(None);
             }
@@ -3091,6 +3402,7 @@ pub fn code_editor_dispose(key: &str) {
     // Dropping the map entry releases the registry slot; the last Arc drops
     // the core once no view/snapshot still holds it.
     if let Some(core) = map.remove(&key) {
+        core.mark_disposed();
         *core.ape.lock().unwrap() = ape::EditorHighlight::default();
         core.set_range_highlight(None);
     }
@@ -3348,6 +3660,69 @@ pub fn code_editor_cursor(key: &str) -> Option<(usize, usize, usize)> {
 /// Read the bounds of the real selection, independent of drag direction.
 pub fn code_editor_selection(key: &str) -> Option<EditorRange> {
     code_editor_with(key, CodeEditorCore::selection_range).flatten()
+}
+
+/// PLAN-049: set directional selection (`anchor`, `focus`), preserving backward
+/// selection (`anchor > focus`) and safely clamping when text has shrunk.
+pub fn code_editor_set_selection(
+    key: &str,
+    anchor: EditorPosition,
+    focus: EditorPosition,
+) -> bool {
+    code_editor_with(key, |core| core.set_selection_directional(anchor, focus)).unwrap_or(false)
+}
+
+/// PLAN-049: read directional selection (`anchor`, `focus`), preserving backward
+/// selection (`anchor > focus`).
+pub fn code_editor_directional_selection(key: &str) -> Option<DirectionalSelection> {
+    code_editor_with(key, CodeEditorCore::directional_selection).flatten()
+}
+
+/// PLAN-049: reveal `range` into the visible viewport and report actual
+/// viewport coordinates (`Applied` / `Unmounted` / `Disposed` / `Stale`).
+pub fn code_editor_reveal_range(
+    key: &str,
+    range: EditorRange,
+    expected_revision: Option<u64>,
+    expected_gen: Option<u64>,
+) -> ViewportReport {
+    let key = normalize_payload_key(key);
+    let core = CODE_EDITORS.lock().unwrap().get(&key).cloned();
+    match core {
+        Some(core) => with_font_system(|fs| {
+            core.reveal_range(range, expected_revision, expected_gen, fs)
+        }),
+        None => ViewportReport {
+            status: RevealStatus::Disposed,
+            first_visible_line: 0,
+            scroll_y: 0.0,
+            visible_lines: 0,
+            revision: 0,
+            generation: 0,
+        },
+    }
+}
+
+/// PLAN-049: report actual viewport metrics for the editor registered under `key`.
+pub fn code_editor_viewport_state(key: &str) -> ViewportReport {
+    code_editor_with(key, CodeEditorCore::viewport_state).unwrap_or(ViewportReport {
+        status: RevealStatus::Disposed,
+        first_visible_line: 0,
+        scroll_y: 0.0,
+        visible_lines: 0,
+        revision: 0,
+        generation: 0,
+    })
+}
+
+/// PLAN-049: notify the editor that the user manually scrolled, cancelling any
+/// pending deferred reveal.
+pub fn code_editor_notify_user_scroll(key: &str) -> bool {
+    code_editor_with(key, |core| {
+        core.notify_user_scroll();
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Show a verified range independently of the caret, selection and search.
@@ -5956,5 +6331,214 @@ line two",
             },
             &mut clip,
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // PLAN-049: directional selection, text-shrink clamping, real viewport
+    // reveal, disposed/stale rejection, and user-scroll reveal cancellation.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn plan049_directional_selection_preserves_backward_and_clamps_on_shrink() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let key = &storage_key("plan049-sel-dir");
+        code_editor_dispose(key);
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let long_text = (0..30)
+            .map(|i| format!("第{i}行 原文范围🚀 sample"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        with_font_system(|fs| core.set_text(&long_text, fs));
+
+        // Backward multi-line selection: anchor (line 20, byte 12) -> focus (line 5, byte 3)
+        let anchor = EditorPosition { line: 20, byte: 12 };
+        let focus = EditorPosition { line: 5, byte: 3 };
+        assert!(code_editor_set_selection(key, anchor, focus));
+        let dir = code_editor_directional_selection(key).expect("directional selection");
+        assert_eq!(dir.anchor.line, 20);
+        assert_eq!(dir.focus.line, 5);
+        assert!(dir.anchor > dir.focus, "backward direction (anchor > focus) must be preserved");
+        // Ordered range still returns start <= end
+        let ordered = code_editor_selection(key).expect("ordered range");
+        assert_eq!(ordered.start, dir.focus);
+        assert_eq!(ordered.end, dir.anchor);
+
+        // Shrink text dramatically and restore stale out-of-bounds + mid-UTF-8 byte offsets
+        with_font_system(|fs| core.set_text("短行\n中🚀", fs));
+        assert!(code_editor_set_selection(
+            key,
+            EditorPosition { line: 99, byte: 99 },
+            EditorPosition { line: 1, byte: 2 }, // byte 2 is mid-'中' (3 bytes)
+        ));
+        let clamped = code_editor_directional_selection(key).expect("clamped selection");
+        assert_eq!(clamped.anchor.line, 1);
+        assert_eq!(clamped.anchor.byte, "中🚀".len());
+        assert_eq!(clamped.focus.line, 1);
+        assert_eq!(clamped.focus.byte, 0, "mid-UTF-8 byte offset clamps safely to char boundary");
+        assert!(clamped.anchor > clamped.focus);
+
+        code_editor_dispose(key);
+        assert!(
+            !code_editor_set_selection(key, anchor, focus),
+            "disposed editor rejects set_selection"
+        );
+        assert_eq!(code_editor_directional_selection(key), None);
+    }
+
+    #[test]
+    fn plan049_reveal_range_reports_actual_viewport_and_rejects_unmounted() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let key = &storage_key("plan049-reveal-real");
+        code_editor_dispose(key);
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let text = (0..120)
+            .map(|i| format!("Line {i:03}: 原文匹配行"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        with_font_system(|fs| core.set_text(&text, fs));
+
+        // Before first render (unmounted): MUST report Unmounted, NOT unconditional Applied/true!
+        let target = EditorRange {
+            start: EditorPosition { line: 80, byte: 0 },
+            end: EditorPosition { line: 80, byte: 8 },
+        };
+        let unmounted = code_editor_reveal_range(key, target, None, None);
+        assert_eq!(unmounted.status, RevealStatus::Unmounted);
+        assert_eq!(unmounted.first_visible_line, 0);
+
+        // Mount with real 600x240 viewport
+        with_font_system(|fs| {
+            render::render(&core, fs, 600.0, 240.0, None);
+        });
+        let applied = code_editor_reveal_range(key, target, Some(core.revision()), Some(core.instance_gen()));
+        assert_eq!(applied.status, RevealStatus::Applied);
+        assert!(applied.visible_lines > 0);
+        assert!(
+            applied.first_visible_line <= 80 && 80 < applied.first_visible_line + applied.visible_lines,
+            "target line 80 must be inside actual visible viewport [{}, {})",
+            applied.first_visible_line,
+            applied.first_visible_line + applied.visible_lines
+        );
+        assert!(applied.scroll_y > 0.0, "actual scroll_y moved past top");
+
+        // viewport_state reflects the actual moved viewport
+        let state = code_editor_viewport_state(key);
+        assert_eq!(state.status, RevealStatus::Applied);
+        assert_eq!(state.first_visible_line, applied.first_visible_line);
+        assert_eq!(state.scroll_y, applied.scroll_y);
+
+        code_editor_dispose(key);
+    }
+
+    #[test]
+    fn plan049_reveal_range_rejects_disposed_and_stale_revision() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let key = &storage_key("plan049-reveal-stale");
+        code_editor_dispose(key);
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let text = (0..100).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\n");
+        with_font_system(|fs| {
+            core.set_text(&text, fs);
+            render::render(&core, fs, 600.0, 220.0, None);
+        });
+        let rev0 = core.revision();
+        let gen0 = core.instance_gen();
+        let target = EditorRange {
+            start: EditorPosition { line: 70, byte: 0 },
+            end: EditorPosition { line: 70, byte: 5 },
+        };
+
+        // Stale revision rejected with zero scroll movement
+        let stale_rev = code_editor_reveal_range(key, target, Some(rev0 + 99), Some(gen0));
+        assert_eq!(stale_rev.status, RevealStatus::Stale);
+        assert_eq!(stale_rev.first_visible_line, 0);
+
+        // Stale generation rejected with zero scroll movement
+        let stale_gen = code_editor_reveal_range(key, target, Some(rev0), Some(gen0 + 1));
+        assert_eq!(stale_gen.status, RevealStatus::Stale);
+        assert_eq!(stale_gen.first_visible_line, 0);
+
+        // Disposed instance (both via registry key AND via held Arc) rejected
+        code_editor_dispose(key);
+        assert_eq!(
+            code_editor_reveal_range(key, target, Some(rev0), Some(gen0)).status,
+            RevealStatus::Disposed
+        );
+        let direct_disposed = with_font_system(|fs| core.reveal_range(target, Some(rev0), Some(gen0), fs));
+        assert_eq!(direct_disposed.status, RevealStatus::Disposed);
+    }
+
+    #[test]
+    fn plan049_user_scroll_cancels_pending_reveal() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let key = &storage_key("plan049-user-scroll-cancel");
+        code_editor_dispose(key);
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let text = (0..120).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        with_font_system(|fs| {
+            core.set_text(&text, fs);
+            render::render(&core, fs, 600.0, 220.0, None);
+        });
+
+        let target = EditorRange {
+            start: EditorPosition { line: 90, byte: 0 },
+            end: EditorPosition { line: 90, byte: 5 },
+        };
+        let sched = core.schedule_reveal(target, core.revision(), core.instance_gen());
+        assert_eq!(sched, RevealStatus::Applied);
+
+        // User scrolls manually with wheel before deferred reveal executes
+        let mut clip = NullClipboard;
+        with_font_system(|fs| {
+            core.handle_input(
+                fs,
+                EditorInput::WheelScrolled {
+                    dx: 0.0,
+                    dy: -3.0,
+                    shift: false,
+                },
+                &mut clip,
+            );
+        });
+        let user_line = core.viewport_state().first_visible_line;
+        let report = with_font_system(|fs| core.apply_pending_reveal(fs));
+        assert_eq!(report.status, RevealStatus::CancelledByUserScroll);
+        assert_eq!(
+            report.first_visible_line, user_line,
+            "cancelled reveal must not overwrite user's manual scroll position"
+        );
+
+        code_editor_dispose(key);
+    }
+
+    #[test]
+    fn plan049_provider_scroll_to_rejects_unmounted_or_disposed() {
+        use auto_host_runtime::host_runtime::host_capabilities::CodeEditorHostProvider;
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let provider = crate::ui::code_editor_provider::CodeEditorRegistryProvider;
+        let key = &storage_key("plan049-provider-scroll");
+        code_editor_dispose(key);
+
+        // Non-existent / disposed editor -> MUST return false (not unconditional true)
+        assert!(!provider.scroll_to(key, 0.0, 200.0));
+
+        // Registered but unmounted editor -> MUST return false
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let text = (0..60).map(|i| format!("p {i}")).collect::<Vec<_>>().join("\n");
+        with_font_system(|fs| core.set_text(&text, fs));
+        assert!(!provider.scroll_to(key, 0.0, 200.0));
+
+        // Mounted editor -> succeeds and moves actual scroll
+        with_font_system(|fs| render::render(&core, fs, 600.0, 220.0, None));
+        assert!(provider.scroll_to(key, 0.0, 200.0));
+        assert!(core.viewport_state().scroll_y > 0.0);
+
+        code_editor_dispose(key);
+        assert!(!provider.scroll_to(key, 0.0, 100.0));
     }
 }
