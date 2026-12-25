@@ -715,6 +715,13 @@ impl CodeEditorCore {
         &self.key
     }
 
+    /// PLAN-037 T-03: `(doc_id, gen)` for managed M5 documents, `(0, 0)` otherwise.
+    pub fn m5_identity(&self) -> (i64, i64) {
+        m5::meta_identity(&self.key)
+            .map(|(doc_id, gen, _)| (doc_id, gen))
+            .unwrap_or((0, 0))
+    }
+
     pub fn config(&self) -> CodeEditorConfig {
         self.config.lock().unwrap().clone()
     }
@@ -875,14 +882,16 @@ impl CodeEditorCore {
     /// the interval derivation diffs against the pre-edit rope snapshot.
     /// Everyone else goes through `text()` (rope).
     fn buffer_text(&self) -> String {
-        self.editor_lock().with_buffer(|b| {
+        let out = self.editor_lock().with_buffer(|b| {
             let mut out = String::new();
             for l in b.lines.iter() {
                 out.push_str(l.text());
                 out.push_str(l.ending().as_str());
             }
             out
-        })
+        });
+        crate::ui::frame_bench::m6_note_copied_bytes(out.len());
+        out
     }
 
     /// Programmatic set (external value diff). Only rewrites when the text
@@ -1275,7 +1284,9 @@ impl CodeEditorCore {
         if self.is_paged() {
             self.buffer_text()
         } else {
-            self.text()
+            let s = self.text();
+            crate::ui::frame_bench::m6_note_copied_bytes(s.len());
+            s
         }
     }
 
@@ -1820,10 +1831,31 @@ impl CodeEditorCore {
                 if !self.focused.load(Ordering::Relaxed) {
                     return CoreOutput::default();
                 }
+                let perf_seq = if crate::ui::frame_bench::segments_gate() {
+                    let (doc_id, gen) = self.m5_identity();
+                    let seq = crate::ui::frame_bench::m6_next_input_seq();
+                    let _ = crate::ui::frame_bench::m6_take_edit_counters();
+                    crate::ui::frame_bench::emit_m6_perf_event(
+                        "input_recv", "main", doc_id, gen, seq, self.revision(), 0, "",
+                    );
+                    Some((seq, doc_id, gen))
+                } else {
+                    None
+                };
                 let mut out = self.handle_key(font_system, key, text, modifiers, clipboard);
                 // Plan 428 P4: arrow/edit motion may walk the caret into a
                 // folded body — reveal it before the frame paints.
                 self.auto_unfold_at_cursor(&mut out);
+                if let Some((seq, doc_id, gen)) = perf_seq {
+                    if out.text_changed {
+                        let _ = crate::ui::frame_bench::m6_inject_delay_ms("edit_commit");
+                        let (copied, reads) = crate::ui::frame_bench::m6_take_edit_counters();
+                        let extra = format!(",\"copied_bytes\":{copied},\"full_text_reads\":{reads}");
+                        crate::ui::frame_bench::emit_m6_perf_event(
+                            "edit_commit", "main", doc_id, gen, seq, self.revision(), 0, &extra,
+                        );
+                    }
+                }
                 out
             }
 
@@ -6420,5 +6452,17 @@ line two",
             },
             &mut clip,
         );
+    }
+
+    #[test]
+    fn m6_perf_edit_baseline_copies_full_text_in_memory_core() {
+        let mut fs = FontSystem::new();
+        let core = CodeEditorCore::new("m6-perf-baseline", CodeEditorConfig::default(), &mut fs);
+        assert_eq!(core.m5_identity(), (0, 0));
+        let body = "line payload alpha beta gamma 0123456789\n".repeat(1600);
+        assert!(body.len() >= 64_000);
+        core.set_text(&body, &mut fs);
+        let base = core.edit_baseline();
+        assert_eq!(base.len(), body.len());
     }
 }

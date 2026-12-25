@@ -15,7 +15,7 @@
 // - **只读可达**：VM 内建 9918/9919（auto.frame.begin_ms/present_ms）+
 //   a2r 臂同源（a2r_std::frame::{begin_ms,present_ms}——701 time 族先例）。
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// 进程起点（模块首次触及时定格——捕获与读侧同一坐标系）。
@@ -39,6 +39,121 @@ pub fn segments_gate() -> bool {
 /// PLAN-725 T-00：进程起点起算毫秒（frame_segments 同坐标系读数）。
 pub fn process_elapsed_ms() -> i64 {
     elapsed_ms()
+}
+
+/// PLAN-037 T-03：进程起点起算纳秒（M6-PERF 事件单调时钟）。
+pub fn process_elapsed_ns() -> u64 {
+    process_start().elapsed().as_nanos() as u64
+}
+
+static M6_INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
+static M6_FRAME_ID: AtomicU64 = AtomicU64::new(0);
+static M6_COPIED_BYTES: AtomicU64 = AtomicU64::new(0);
+static M6_FULL_TEXT_READS: AtomicU64 = AtomicU64::new(0);
+static M6_APE_TEXT_READS: AtomicU64 = AtomicU64::new(0);
+
+/// PLAN-037 T-03：递增输入序号（仅门开时调用）。
+pub fn m6_next_input_seq() -> u64 {
+    M6_INPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// PLAN-037 T-03：递增绘制帧编号（仅门开时调用）。
+pub fn m6_next_frame_id() -> u64 {
+    M6_FRAME_ID.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// PLAN-037 T-03：记录一次全文复制字节数与读取次数（门关零开销）。
+pub fn m6_note_copied_bytes(bytes: usize) {
+    if bench_enabled() {
+        M6_COPIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+        M6_FULL_TEXT_READS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// PLAN-037 T-03：取出并清零当前输入的复制字节数与全文读取次数。
+pub fn m6_take_edit_counters() -> (u64, u64) {
+    let copied = M6_COPIED_BYTES.swap(0, Ordering::Relaxed);
+    let reads = M6_FULL_TEXT_READS.swap(0, Ordering::Relaxed);
+    (copied, reads)
+}
+
+/// PLAN-037 T-03：记录一次 APE 文档事件正文读取（门关零开销）。
+pub fn m6_note_ape_text_read() {
+    if bench_enabled() {
+        M6_APE_TEXT_READS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// PLAN-037 T-03：取出并清零 APE 文档事件正文读取次数。
+pub fn m6_take_ape_text_reads() -> u64 {
+    M6_APE_TEXT_READS.swap(0, Ordering::Relaxed)
+}
+
+/// PLAN-037 V-03：仅在 `AUTO_FRAME_BENCH=1` 且 `AUTOUI_TEST_FIXTURES=1` 下，
+/// 按阶段注入受控延时，验证探针仅使对应阶段时延上升。
+pub fn m6_inject_delay_ms(stage: &str) -> u64 {
+    if !bench_enabled() {
+        return 0;
+    }
+    static FIXTURES_ON: OnceLock<bool> = OnceLock::new();
+    let on = *FIXTURES_ON
+        .get_or_init(|| std::env::var("AUTOUI_TEST_FIXTURES").ok().as_deref() == Some("1"));
+    if !on {
+        return 0;
+    }
+    let ms = match stage {
+        "edit_commit" => {
+            static D: OnceLock<u64> = OnceLock::new();
+            *D.get_or_init(|| {
+                std::env::var("AUTO_M6_PERF_INJECT_COMMIT_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            })
+        }
+        "draw_end" => {
+            static D: OnceLock<u64> = OnceLock::new();
+            *D.get_or_init(|| {
+                std::env::var("AUTO_M6_PERF_INJECT_DRAW_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            })
+        }
+        _ => 0,
+    };
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    ms
+}
+
+/// PLAN-037 T-03：向 stderr 输出单行 `[M6-PERF] {json}` 事件（门关零开销）。
+pub fn emit_m6_perf_event(
+    stage: &str,
+    window_id: &str,
+    doc_id: i64,
+    gen: i64,
+    input_seq: u64,
+    revision: u64,
+    frame_id: u64,
+    extra_fields: &str,
+) {
+    if bench_enabled() {
+        eprintln!(
+            "[M6-PERF] {{\"pid\":{},\"window_id\":\"{}\",\"doc_id\":{},\"gen\":{},\"input_seq\":{},\"revision\":{},\"frame_id\":{},\"mono_ns\":{},\"stage\":\"{}\"{}}}",
+            std::process::id(),
+            window_id,
+            doc_id,
+            gen,
+            input_seq,
+            revision,
+            frame_id,
+            process_elapsed_ns(),
+            stage,
+            extra_fields
+        );
+    }
 }
 
 static FRAME_BEGIN_MS: AtomicI64 = AtomicI64::new(0);
@@ -122,5 +237,20 @@ mod tests {
         assert!(a >= 0 && p >= 0);
         // 未捕获态双零；捕获态 present ≥ begin——两种形态都合法。
         assert!(p == 0 || p >= a || a == 0);
+    }
+
+    #[test]
+    fn m6_perf_gate_off_zero_events_and_zero_counters() {
+        if std::env::var("AUTO_FRAME_BENCH").is_ok() {
+            return;
+        }
+        let _ = m6_take_edit_counters();
+        let _ = m6_take_ape_text_reads();
+        m6_note_copied_bytes(12345);
+        m6_note_ape_text_read();
+        assert_eq!(m6_inject_delay_ms("edit_commit"), 0);
+        emit_m6_perf_event("input_recv", "main", 1, 1, 1, 0, 0, "");
+        assert_eq!(m6_take_edit_counters(), (0, 0));
+        assert_eq!(m6_take_ape_text_reads(), 0);
     }
 }

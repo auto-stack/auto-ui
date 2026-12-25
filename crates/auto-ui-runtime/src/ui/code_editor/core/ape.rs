@@ -2581,6 +2581,7 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
     let rev = core.revision();
     let lang = core.config().lang;
     let text = core.text();
+    crate::ui::frame_bench::m6_note_ape_text_read();
     let (uri, suf, lang_id) = editor_doc_uri(file_path, key, &lang);
 
     if let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
@@ -2744,6 +2745,7 @@ pub(crate) fn run_ape_lsp_navigate_with_core(
     let rev = core.revision();
     let lang = core.config().lang;
     let text = core.text();
+    crate::ui::frame_bench::m6_note_ape_text_read();
     let (uri, _, _) = editor_doc_uri(file_path, key, &lang);
     if mode != "hover" {
         if let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
@@ -2849,6 +2851,7 @@ pub(crate) fn run_ape_lsp_format_with_core(
     let rev = core.revision();
     let lang = core.config().lang;
     let text = core.text();
+    crate::ui::frame_bench::m6_note_ape_text_read();
     let (uri, _, _) = editor_doc_uri(file_path, key, &lang);
     let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
         store,
@@ -2961,6 +2964,7 @@ pub(crate) fn run_ape_doc_event_with_store(
     let rev = core.revision();
     let lang = core.config().lang;
     let text = core.text();
+    crate::ui::frame_bench::m6_note_ape_text_read();
     let (uri, suf, _) = editor_doc_uri(file_path, key, &lang);
     let outcome = doc_events.lock().unwrap().dispatch(
         catalog,
@@ -3013,6 +3017,14 @@ pub(crate) fn run_ape_doc_event_with_store(
                 }
             }
         }
+    }
+    if crate::ui::frame_bench::segments_gate() {
+        let (doc_id, gen) = core.m5_identity();
+        let reads = crate::ui::frame_bench::m6_take_ape_text_reads();
+        let extra = format!(",\"ape_text_reads\":{reads}");
+        crate::ui::frame_bench::emit_m6_perf_event(
+            "ape_dispatch", "main", doc_id, gen, 0, rev, 0, &extra,
+        );
     }
     serde_json::json!({
         "ok": true,

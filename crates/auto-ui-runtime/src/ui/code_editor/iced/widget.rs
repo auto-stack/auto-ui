@@ -235,6 +235,8 @@ struct WidgetState {
     /// PLAN-629 T-02: last synced content height (hosted mode) — layout
     /// invalidation fires when the fold projection changes it.
     last_content_height: std::cell::Cell<f32>,
+    /// PLAN-037 T-03: last drawn scroll viewport `(first_vis, last_vis, scroll_y)`.
+    last_scroll_vp: std::cell::Cell<(i64, i64, i64)>,
 }
 
 impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
@@ -246,6 +248,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
         iced::advanced::widget::tree::State::new(WidgetState {
             gutter: RefCell::new(GutterCache::default()),
             last_content_height: std::cell::Cell::new(0.0),
+            last_scroll_vp: std::cell::Cell::new((-1, -1, -1)),
         })
     }
 
@@ -657,6 +660,37 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
             }
             if let Some(sb) = &list.scrollbar_h {
                 fill_quad_rounded(renderer, to_rect(bounds, sb.thumb), to_color(sb.color), 3.0);
+            }
+        }
+        if crate::ui::frame_bench::segments_gate() {
+            let _ = crate::ui::frame_bench::m6_inject_delay_ms("draw_end");
+            let (doc_id, gen) = self.core.m5_identity();
+            let fid = crate::ui::frame_bench::m6_next_frame_id();
+            let lh = self.core.config_line_height().max(1.0);
+            let scroll_y = hosted_offset.round() as i64;
+            let first_vis = (hosted_offset / lh).floor() as i64;
+            let last_vis = ((hosted_offset + visible_h) / lh).ceil() as i64;
+            let extra = format!(
+                ",\"layout_lines\":{},\"first_visible_line\":{},\"last_visible_line\":{},\"scroll_offset_y\":{}",
+                list.text_runs.len(),
+                first_vis,
+                last_vis,
+                scroll_y
+            );
+            crate::ui::frame_bench::note_frame_draw_end();
+            crate::ui::frame_bench::emit_m6_perf_event(
+                "draw_end", "main", doc_id, gen, 0, list.revision, fid, &extra,
+            );
+            let vp = (first_vis, last_vis, scroll_y);
+            if state.last_scroll_vp.get() != vp {
+                state.last_scroll_vp.set(vp);
+                let vp_extra = format!(
+                    ",\"first_visible_line\":{},\"last_visible_line\":{},\"scroll_offset_y\":{}",
+                    first_vis, last_vis, scroll_y
+                );
+                crate::ui::frame_bench::emit_m6_perf_event(
+                    "scroll_viewport", "main", doc_id, gen, 0, list.revision, fid, &vp_extra,
+                );
             }
         }
     }

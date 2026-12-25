@@ -1520,6 +1520,7 @@ where
     }
 
     fn update(&mut self, msg: TickWrapMsg<C::Msg>) -> iced::Task<TickWrapMsg<C::Msg>> {
+        crate::ui::frame_bench::note_frame_begin();
         let mut mcp_task = iced::Task::none();
         let mut extra_tasks: Vec<iced::Task<TickWrapMsg<C::Msg>>> = Vec::new();
         match msg {
@@ -1799,7 +1800,12 @@ where
     C: Component,
     C::Msg: Clone + Debug + 'static,
 {
-    component.view_iced()
+    let elem = component.view_iced();
+    if crate::ui::frame_bench::segments_gate() {
+        crate::ui::iced::frame_probe::FrameProbe::new(elem).into()
+    } else {
+        elem
+    }
 }
 
 // =====================================================================
