@@ -1415,6 +1415,14 @@ pub(crate) fn parse_condition_expr(cx: &mut dyn DomainParseContext) -> AutoResul
         } else if cx.is_kind(TokenKind::RParen) {
             cx.advance();
             parts.push(")".to_string());
+        } else if cx.is_kind(TokenKind::LSquare) {
+            // Preserve indexed state reads in view conditions. The lowering
+            // accepts the canonical space-separated form produced here.
+            cx.advance();
+            parts.push("[".to_string());
+        } else if cx.is_kind(TokenKind::RSquare) {
+            cx.advance();
+            parts.push("]".to_string());
         } else if cx.is_kind(TokenKind::Range) || cx.is_kind(TokenKind::RangeEq) {
             let op = cx.cur_text().to_string();
             cx.advance();
