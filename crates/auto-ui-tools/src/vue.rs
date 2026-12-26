@@ -10487,7 +10487,7 @@ fn ace_vue_sfcs(
             .collect();
         if !carried_detail.is_empty() {
             eprintln!(
-                "ace.vue-lane-carried: {} 的 Http 效应/契约调用 handler 由受检旧道体承载：{}",
+                "ace.vue-lane-carried: {} 的 Http 效应/契约调用/回调契约 handler 由受检旧道体承载：{}",
                 at_path.display(),
                 carried_detail.join(", ")
             );

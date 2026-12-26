@@ -1287,11 +1287,42 @@ fn generate_widget_with_lane_stores(
     // handler 的 ops/区间自然落空=缺席）。
     // PLAN-108：lane 编译整体失败须与逐 handler 缺席区分——失败时携带
     // 标记，承载判定的覆盖面随之收紧（见下）。
-    let ((bodies, absent), compile_failed) =
+    let ((mut bodies, absent), compile_failed) =
         match lane_handler_bodies_spec_at(src, path, &specs, node_index, &channel_ctx) {
             Ok(v) => (v, false),
             Err(_) => ((Vec::new(), patterns.clone()), true),
         };
+    // Callback-contract props (`on_<snake>: msg`): pure forwarding handlers
+    // declared on reusable FeaturePack / embeddable widgets (e.g.
+    // `on_create: msg` + `.Create -> { }`) emit `<Pascal>` events via the
+    // checked VueGenerator body rather than mutating local state. Only
+    // call-clean handler bodies may be carried this way (foreign calls stay
+    // hard-absent).
+    let callback_contract_variants: Vec<String> = widget
+        .props
+        .iter()
+        .filter(|p| p.name.starts_with("on_"))
+        .filter(|p| {
+            matches!(
+                &p.type_info,
+                auto_ui_dialect::ir::Type::User(decl) if decl.name.as_str() == "msg"
+            )
+        })
+        .map(|p| channel_pascal(&p.name))
+        .collect();
+    for b in &mut bodies {
+        let base = b.pattern.trim_start_matches('.');
+        if callback_contract_variants.iter().any(|v| v == base) {
+            let needle = format!("emit('{base}'");
+            if !b.lines.iter().any(|l| l.contains(&needle)) {
+                if b.params.is_empty() {
+                    b.lines.push(format!("emit('{base}');"));
+                } else {
+                    b.lines.push(format!("emit('{base}', {});", b.params.join(", ")));
+                }
+            }
+        }
+    }
     // PLAN-108 具名承载：缺席 handler 满足下列条件时由旧道受检体承载并
     // 记入 carried——工具键门逐名放行并打印诊断行（不静默回落）：
     // - 逐 handler 缺席（编译成功）：体含 Http 效应族调用（闭合 VM 原生
@@ -1329,14 +1360,15 @@ fn generate_widget_with_lane_stores(
         // 已由外层 filter 保证）。无 Http 效应的 widget 的派生缺席保持
         // 硬拒（失败另有原因，不得掩盖）。
         let _ = compile_failed;
-        widget.handlers.values().any(|payload| {
-            matches!(
-                payload,
-                auto_ui_compiler::aura::LogicPayload::AstStmts(stmts)
-                    if stmts.iter().any(stmt_contains_http_effect)
-                        || stmts.iter().any(|st| stmt_contains_contract_call(st, &api_names))
-            )
-        })
+        callback_contract_variants.iter().any(|v| v == base)
+            || widget.handlers.values().any(|payload| {
+                matches!(
+                    payload,
+                    auto_ui_compiler::aura::LogicPayload::AstStmts(stmts)
+                        if stmts.iter().any(stmt_contains_http_effect)
+                            || stmts.iter().any(|st| stmt_contains_contract_call(st, &api_names))
+                )
+            })
     });
     let spliced = if bodies.is_empty() {
         sfc
