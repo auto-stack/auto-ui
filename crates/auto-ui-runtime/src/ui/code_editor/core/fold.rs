@@ -113,6 +113,20 @@ impl FoldMap {
         self.regions.iter().find(|r| r.opener == opener)
     }
 
+    /// All discovered foldable regions in source order.
+    pub fn regions(&self) -> &[FoldRegion] {
+        &self.regions
+    }
+
+    /// The innermost foldable region containing `line` (opener..=end).
+    /// Prefers the largest opener, breaking ties by smallest end.
+    pub fn innermost_region_containing(&self, line: usize) -> Option<&FoldRegion> {
+        self.regions
+            .iter()
+            .filter(|r| r.opener <= line && line <= r.end)
+            .max_by_key(|r| (r.opener, std::cmp::Reverse(r.end)))
+    }
+
     /// Whether `line` is hidden inside a folded body.
     pub fn is_hidden(&self, line: usize) -> bool {
         self.hidden.iter().any(|&(a, b)| a <= line && line <= b)

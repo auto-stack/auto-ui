@@ -261,12 +261,12 @@ fn expand_replacement(parts: &[ReplPart], caps: Option<&Captures<'_>>) -> String
 // Line index & cursor conversion
 // ---------------------------------------------------------------------------
 
-struct LineIndex {
+pub(super) struct LineIndex {
     starts: Vec<usize>,
 }
 
 impl LineIndex {
-    fn build(text: &str) -> Self {
+    pub(super) fn build(text: &str) -> Self {
         let mut starts = vec![0usize];
         for (i, &b) in text.as_bytes().iter().enumerate() {
             if b == b'\n' {
@@ -276,11 +276,11 @@ impl LineIndex {
         Self { starts }
     }
 
-    fn line_start(&self, line: usize) -> usize {
+    pub(super) fn line_start(&self, line: usize) -> usize {
         self.starts.get(line).copied().unwrap_or(0)
     }
 
-    fn line_end(&self, text: &str, line: usize) -> usize {
+    pub(super) fn line_end(&self, text: &str, line: usize) -> usize {
         self.starts
             .get(line + 1)
             .map(|s| s.saturating_sub(1))
@@ -288,7 +288,7 @@ impl LineIndex {
     }
 
     /// Line text excluding trailing `\r\n` / `\n` / `\r`.
-    fn line_content<'a>(&self, text: &'a str, line: usize) -> &'a str {
+    pub(super) fn line_content<'a>(&self, text: &'a str, line: usize) -> &'a str {
         let s = self.line_start(line).min(text.len());
         let e = self.line_end(text, line).min(text.len());
         if s >= e {
@@ -299,7 +299,7 @@ impl LineIndex {
 
     /// Convert a byte offset in `text` to `(line, byte_col)` clamped to a
     /// char boundary before any trailing `\r`/`\n`.
-    fn byte_to_line_col(&self, text: &str, byte: usize) -> (usize, usize) {
+    pub(super) fn byte_to_line_col(&self, text: &str, byte: usize) -> (usize, usize) {
         let clamped = floor_char_boundary(text, byte.min(text.len()));
         let line = self
             .starts
@@ -311,7 +311,7 @@ impl LineIndex {
         (line, floor_char_boundary(content, col))
     }
 
-    fn cursor_to_byte(&self, text: &str, line: usize, byte_col: usize) -> usize {
+    pub(super) fn cursor_to_byte(&self, text: &str, line: usize, byte_col: usize) -> usize {
         if line >= self.starts.len() {
             return text.len();
         }
@@ -322,7 +322,7 @@ impl LineIndex {
     }
 }
 
-fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+pub(super) fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     if idx >= s.len() {
         return s.len();
     }
@@ -332,7 +332,7 @@ fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-fn clamp_buf_cursor(b: &cosmic_text::Buffer, line: usize, col_bytes: usize) -> Cursor {
+pub(super) fn clamp_buf_cursor(b: &cosmic_text::Buffer, line: usize, col_bytes: usize) -> Cursor {
     if b.lines.is_empty() {
         return Cursor::new(0, 0);
     }
@@ -583,7 +583,7 @@ fn snapshot_text(core: &CodeEditorCore) -> (String, usize, usize, usize, bool) {
     }
 }
 
-fn apply_span_edit(
+pub(super) fn apply_span_edit(
     core: &CodeEditorCore,
     text: &str,
     line_index: &LineIndex,
@@ -656,11 +656,11 @@ fn json_u64(v: Option<&Value>) -> Option<u64> {
     }
 }
 
-fn json_str<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn json_str<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
     v.get(name).and_then(|x| x.as_str())
 }
 
-fn json_bool(v: &Value, name: &str, default: bool) -> bool {
+pub(super) fn json_bool(v: &Value, name: &str, default: bool) -> bool {
     v.get(name).and_then(|x| x.as_bool()).unwrap_or(default)
 }
 
@@ -672,7 +672,7 @@ fn json_req_id(v: &Value) -> String {
     }
 }
 
-fn base_reply(status: &str, code: &str, message: &str, req_id: &str, doc_id: i64, gen: i64, query_gen: u64, revision: u64) -> Value {
+pub(super) fn base_reply(status: &str, code: &str, message: &str, req_id: &str, doc_id: i64, gen: i64, query_gen: u64, revision: u64) -> Value {
     json!({
         "v": 1,
         "status": status,
@@ -1227,6 +1227,15 @@ pub fn execute(key: &str, request_json: &str) -> String {
         }
         "navigate_to" => {
             super::symbols::execute_navigate_to(&core, &req, &req_id, doc_id, gen, query_gen, rev)
+        }
+        "line_edit" => {
+            super::structure::execute_line_edit(&core, &req, &req_id, doc_id, gen, query_gen, rev)
+        }
+        "bracket_match" => {
+            super::structure::execute_bracket_match(&core, &req, &req_id, doc_id, gen, query_gen, rev)
+        }
+        "fold_at_cursor" => {
+            super::structure::execute_fold_at_cursor(&core, &req, &req_id, doc_id, gen, query_gen, rev)
         }
         "replace_current" | "replace_all" => {
             if core.is_readonly() {

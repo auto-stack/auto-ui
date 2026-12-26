@@ -16,6 +16,7 @@ pub mod ape;
 pub(crate) mod ape_parser;
 pub mod m5;
 pub mod search;
+pub mod structure;
 pub mod symbols;
 pub mod highlight;
 pub mod render;
@@ -2347,6 +2348,19 @@ impl CodeEditorCore {
                 };
                 return out.captured();
             }
+        }
+
+        // PLAN-040: let Alt+Arrow* bubble cleanly to app-level line-move and
+        // navigation-history shortcuts without shifting the editor caret first.
+        if modifiers.alt()
+            && !modifiers.control()
+            && !modifiers.logo
+            && matches!(
+                key,
+                EditorKey::Up | EditorKey::Down | EditorKey::Left | EditorKey::Right
+            )
+        {
+            return CoreOutput::default();
         }
 
         let motion = match key {
@@ -6636,5 +6650,35 @@ line two",
                 assert_eq!(replay, core.text(), "{label} step {si} replay==rope");
             }
         }
+    }
+
+    #[test]
+    fn m7_line_edit_alt_arrows_bubble_without_moving_caret() {
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        let core = CodeEditorCore::new("m7-alt-arrow-bubble", CodeEditorConfig::default(), &mut fs);
+        core.set_text("line1\nline2\nline3\n", &mut fs);
+        core.set_focused(true);
+        core.set_cursor_position(1, 2);
+        let alt = EditorModifiers { alt: true, ..EditorModifiers::none() };
+        let alt_shift = EditorModifiers { alt: true, shift: true, ..EditorModifiers::none() };
+        for (key, mods) in [
+            (EditorKey::Up, alt),
+            (EditorKey::Down, alt),
+            (EditorKey::Left, alt),
+            (EditorKey::Right, alt),
+            (EditorKey::Down, alt_shift),
+        ] {
+            let out = core.handle_input(
+                &mut fs,
+                EditorInput::KeyPressed { key, text: None, modifiers: mods },
+                &mut clip,
+            );
+            assert!(!out.captured, "Alt+Arrow must bubble uncaptured");
+            assert!(!out.cursor_changed, "Alt+Arrow must not move caret");
+            assert!(!out.text_changed, "Alt+Arrow must not edit text");
+        }
+        let (line, col, _) = core.cursor_info();
+        assert_eq!((line, col), (1, 2));
     }
 }

@@ -1097,12 +1097,14 @@ pub(crate) fn component_shortcut_key(
                 prefix.push(first);
                 return Some(prefix);
             }
-            let base = match first {
-                '=' | '+' => '=',
-                '-' | '_' => '-',
-                ',' => ',',
-                '\\' => '\\',
-                '/' => '/',
+            let (base, keep_shift) = match first {
+                '=' | '+' => ('=', false),
+                '-' | '_' => ('-', false),
+                ',' => (',', false),
+                '[' | '{' => ('[', true),
+                ']' | '}' => (']', true),
+                '\\' | '|' => ('\\', true),
+                '/' => ('/', false),
                 _ => return None,
             };
             let mut mod_prefix = String::new();
@@ -1111,6 +1113,9 @@ pub(crate) fn component_shortcut_key(
             }
             if alt {
                 mod_prefix.push_str("Alt+");
+            }
+            if shift && keep_shift {
+                mod_prefix.push_str("Shift+");
             }
             mod_prefix.push(base);
             Some(mod_prefix)
@@ -1147,6 +1152,9 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Ctrl+Shift+PageDown"
             | "Alt+ArrowLeft"
             | "Alt+ArrowRight"
+            | "Alt+ArrowUp"
+            | "Alt+ArrowDown"
+            | "Alt+Shift+ArrowDown"
             | "Alt+Home"
             | "Alt+D"
             | "Ctrl+T"
@@ -1169,6 +1177,12 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Ctrl+P"
             | "Ctrl+Shift+P"
             | "Ctrl+Shift+O"
+            | "Ctrl+/"
+            | "Ctrl+["
+            | "Ctrl+]"
+            | "Ctrl+Shift+\\"
+            | "Ctrl+Shift+["
+            | "Ctrl+Shift+]"
             | "Ctrl+K"
             | "Ctrl+Shift+A"
             | "Ctrl+,"
@@ -1347,6 +1361,31 @@ fn m7_symbols_ctrl_shift_o_and_alt_arrows_global_shortcuts() {
     assert!(is_global_shortcut_when_captured("Ctrl+Shift+O"));
     assert!(is_global_shortcut_when_captured("Alt+ArrowLeft"));
     assert!(is_global_shortcut_when_captured("Alt+ArrowRight"));
+}
+
+#[test]
+fn m7_line_edit_shortcuts_and_shifted_punctuation() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let ctrl = Modifiers::CTRL;
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    assert_eq!(component_shortcut_key(Key::Character("/".into()), ctrl).as_deref(), Some("Ctrl+/"));
+    assert_eq!(component_shortcut_key(Key::Character("[".into()), ctrl).as_deref(), Some("Ctrl+["));
+    assert_eq!(component_shortcut_key(Key::Character("]".into()), ctrl).as_deref(), Some("Ctrl+]"));
+    assert_eq!(component_shortcut_key(Key::Character("{".into()), ctrl_shift).as_deref(), Some("Ctrl+Shift+["));
+    assert_eq!(component_shortcut_key(Key::Character("[".into()), ctrl_shift).as_deref(), Some("Ctrl+Shift+["));
+    assert_eq!(component_shortcut_key(Key::Character("}".into()), ctrl_shift).as_deref(), Some("Ctrl+Shift+]"));
+    assert_eq!(component_shortcut_key(Key::Character("]".into()), ctrl_shift).as_deref(), Some("Ctrl+Shift+]"));
+    assert_eq!(component_shortcut_key(Key::Character("|".into()), ctrl_shift).as_deref(), Some("Ctrl+Shift+\\"));
+    assert_eq!(component_shortcut_key(Key::Character("\\".into()), ctrl_shift).as_deref(), Some("Ctrl+Shift+\\"));
+    assert_eq!(component_shortcut_key(Key::Character("+".into()), ctrl_shift).as_deref(), Some("Ctrl+="));
+    assert_eq!(component_shortcut_key(Key::Named(Named::ArrowUp), Modifiers::ALT).as_deref(), Some("Alt+ArrowUp"));
+    assert_eq!(component_shortcut_key(Key::Named(Named::ArrowDown), Modifiers::ALT | Modifiers::SHIFT).as_deref(), Some("Alt+Shift+ArrowDown"));
+    for sc in [
+        "Ctrl+/", "Ctrl+[", "Ctrl+]", "Alt+ArrowUp", "Alt+ArrowDown",
+        "Alt+Shift+ArrowDown", "Ctrl+Shift+\\", "Ctrl+Shift+[", "Ctrl+Shift+]",
+    ] {
+        assert!(is_global_shortcut_when_captured(sc), "missing global shortcut: {sc}");
+    }
 }
 
 #[test]
