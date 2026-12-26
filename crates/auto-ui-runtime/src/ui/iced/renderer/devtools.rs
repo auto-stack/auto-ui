@@ -1448,6 +1448,44 @@ where
                         }
                     }
                     crate::ui::mcp_server::ActionTarget::Event { widget, event } => {
+                        if event == "__focused_button_key" {
+                            if let Ok(req) = serde_json::from_str::<
+                                crate::ui::mcp_server::ScopedKeyRequest,
+                            >(&value_str)
+                            {
+                                let view = self.inner.view();
+                                let msg = extract_scoped_input_key_from_view(&view, &req.key);
+                                if let Some(m) = msg {
+                                    self.inner.on(m);
+                                    if let Some(tick) = self.inner.tick_msg() {
+                                        self.inner.on(tick);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if event == "__activate_focused_control" {
+                            let view = self.inner.view();
+                            if let Some(m) = extract_scoped_input_key_from_view(&view, "enter") {
+                                self.inner.on(m);
+                                if let Some(tick) = self.inner.tick_msg() {
+                                    self.inner.on(tick);
+                                }
+                            }
+                            continue;
+                        }
+                        if event == "__modal_escape" {
+                            let view = self.inner.view();
+                            let msg = extract_modal_dismiss_from_view(&view)
+                                .or_else(|| self.inner.key_message("Escape"));
+                            if let Some(m) = msg {
+                                self.inner.on(m);
+                                if let Some(tick) = self.inner.tick_msg() {
+                                    self.inner.on(tick);
+                                }
+                            }
+                            continue;
+                        }
                         let widget_event = format!("{widget}.{event}");
                         if widget_event.contains(".key_") {
                             if !value_str.is_empty() {
@@ -2798,6 +2836,90 @@ pub fn find_view_by_path_generic<'a, M: Clone + Debug>(
     Some(current)
 }
 
+fn extract_scoped_input_key_from_view<M: Clone + Debug>(
+    view: &AbstractView<M>,
+    key: &str,
+) -> Option<M> {
+    fn find<M: Clone + Debug>(view: &AbstractView<M>, key: &str) -> Option<M> {
+        match view {
+            AbstractView::Input {
+                on_submit,
+                navigation,
+                disabled: false,
+                ..
+            } => {
+                if key == "enter" {
+                    if let Some(m) = on_submit {
+                        return Some(m.clone());
+                    }
+                }
+                if let Some((_, m)) = navigation.iter().find(|(k, _)| k == key) {
+                    return Some(m.clone());
+                }
+            }
+            AbstractView::FocusTarget { keys, .. } => {
+                if let Some((_, m)) = keys.iter().find(|(k, _)| k == key) {
+                    return Some(m.clone());
+                }
+            }
+            AbstractView::Button {
+                keyboard: Some(scope),
+                disabled: false,
+                ..
+            } => {
+                if let Some((_, m)) = scope.bindings.iter().find(|(k, _)| k == key) {
+                    return Some(m.clone());
+                }
+            }
+            _ => {}
+        }
+        for child in crate::ui::vnode_converter::extract_children_ref(view) {
+            if let Some(m) = find(child, key) {
+                return Some(m);
+            }
+        }
+        None
+    }
+    let active = crate::ui::modal::active_content_path(view)
+        .and_then(|path| crate::ui::modal::at_path(view, &path))
+        .unwrap_or(view);
+    find(active, key)
+}
+
+fn extract_modal_dismiss_from_view<M: Clone + Debug>(view: &AbstractView<M>) -> Option<M> {
+    fn visit<M: Clone + Debug>(view: &AbstractView<M>, found: &mut Option<M>) {
+        if let AbstractView::AnchorSlot { child, .. }
+        | AbstractView::ScrollAnchorMark { child, .. }
+        | AbstractView::FocusTarget { child, .. } = view
+        {
+            visit(child, found);
+            return;
+        }
+        if let AbstractView::Popover {
+            placement,
+            open: true,
+            on_dismiss,
+            content,
+            ..
+        } = view
+        {
+            if placement.is_modal_chrome() {
+                if let Some(m) = on_dismiss {
+                    *found = Some(m.clone());
+                }
+                visit(content, found);
+                return;
+            }
+        }
+        for child in crate::ui::vnode_converter::extract_children_ref(view) {
+            visit(child, found);
+        }
+    }
+    let mut found = None;
+    visit(view, &mut found);
+    found
+}
+
 /// Plan 371 Task 19: extract the typed handler `M` from a View node, selected
 /// by `action_str` (press/type_text/toggle/clear/...). Mirrors the widget->field
 /// mapping the renderer uses when building iced widgets:
@@ -4096,5 +4218,27 @@ mod extract_handler_tests {
             .build();
         assert_eq!(extract_handler_from_view(&enabled, "press", ""), Some("clicked"));
         assert_eq!(extract_handler_from_view(&enabled, "click", ""), Some("clicked"));
+    }
+
+    #[test]
+    fn m7_palette_scoped_input_key_and_modal_dismiss_dispatch() {
+        let input = View::input("Search")
+            .on_submit("submit")
+            .navigation(vec![
+                ("up".to_string(), "move_up"),
+                ("down".to_string(), "move_down"),
+            ])
+            .build();
+        let modal = View::Popover {
+            anchor: crate::ui::view::PopoverAnchor::Point { x: 0.0, y: 0.0 },
+            content: Box::new(input),
+            placement: crate::ui::view::PopoverPlacement::Modal,
+            open: true,
+            on_dismiss: Some("dismiss"),
+        };
+        assert_eq!(super::extract_scoped_input_key_from_view(&modal, "up"), Some("move_up"));
+        assert_eq!(super::extract_scoped_input_key_from_view(&modal, "down"), Some("move_down"));
+        assert_eq!(super::extract_scoped_input_key_from_view(&modal, "enter"), Some("submit"));
+        assert_eq!(super::extract_modal_dismiss_from_view(&modal), Some("dismiss"));
     }
 }

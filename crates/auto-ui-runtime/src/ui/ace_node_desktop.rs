@@ -6375,7 +6375,14 @@ impl NodeDesktopBridge {
             if replay.replayed > 0 && result.is_ok() {
                 return match replay.states {
                     Some(states) => self.publish_package_frame(instance, &message, states),
-                    None => StepOutcome::Idle,
+                    None => {
+                        let frame = engine.package_frame(&self.identities[instance]);
+                        if let Some(frame) = frame {
+                            self.replace_package_frame(instance, frame);
+                        }
+                        self.set_package_worker_pending(instance, true);
+                        StepOutcome::Idle
+                    }
                 };
             }
             return match result {
