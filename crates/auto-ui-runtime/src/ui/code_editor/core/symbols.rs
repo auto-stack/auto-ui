@@ -1194,4 +1194,29 @@ mod tests {
         assert_eq!(r["count"], 0);
         assert_eq!(r["symbols"].as_array().unwrap().len(), 0);
     }
+
+    #[test]
+    fn m7_symbols_enter_key_bumps_revision() {
+        use crate::ui::code_editor::core::{EditorInput, EditorKey, EditorModifiers, NullClipboard};
+        let key = "m7-sym-enter-rev";
+        let core = make_editor(key, "rust", "fn a() {}\n");
+        core.set_focused(true);
+        let rev0 = core.revision();
+        let mut clip = NullClipboard;
+        with_font_system(|fs| {
+            core.set_cursor_position(0, 0);
+            let out = core.handle_input(
+                fs,
+                EditorInput::KeyPressed {
+                    key: EditorKey::Enter,
+                    text: None,
+                    modifiers: EditorModifiers::none(),
+                },
+                &mut clip,
+            );
+            assert!(out.text_changed, "Enter must report text_changed");
+        });
+        assert!(core.revision() > rev0, "Enter must bump document revision");
+        assert!(core.text().starts_with('\n') || core.text().starts_with("\r\n"), "Enter must insert newline");
+    }
 }

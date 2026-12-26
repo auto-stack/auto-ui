@@ -2427,6 +2427,7 @@ impl CodeEditorCore {
             // (a CRLF file stays CRLF) instead of cosmic-text's "\n".
             EditorKey::Enter => {
                 self.insert_newline();
+                self.bump_after_edit();
                 return CoreOutput {
                     text_changed: true,
                     cursor_changed: true,
