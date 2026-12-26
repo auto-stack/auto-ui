@@ -1168,6 +1168,7 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Ctrl+Shift+R"
             | "Ctrl+P"
             | "Ctrl+Shift+P"
+            | "Ctrl+Shift+O"
             | "Ctrl+K"
             | "Ctrl+Shift+A"
             | "Ctrl+,"
@@ -1339,6 +1340,13 @@ fn m7_palette_ctrl_shift_p_and_ctrl_p_global_shortcuts() {
         component_shortcut_key(Key::Character("p".into()), Modifiers::CTRL).as_deref(),
         Some("Ctrl+P"),
     );
+}
+
+#[test]
+fn m7_symbols_ctrl_shift_o_and_alt_arrows_global_shortcuts() {
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+O"));
+    assert!(is_global_shortcut_when_captured("Alt+ArrowLeft"));
+    assert!(is_global_shortcut_when_captured("Alt+ArrowRight"));
 }
 
 #[test]

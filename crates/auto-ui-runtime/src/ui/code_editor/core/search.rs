@@ -1208,11 +1208,25 @@ pub fn execute(key: &str, request_json: &str) -> String {
                 core.request_caret_follow((y - 2.0 * line_h).max(0.0));
             }
             let (l0, c0, sel) = core.cursor_info();
+            let (byte_offset, scroll_line, scroll_y, anchor_text) =
+                super::symbols::location_metadata(&core, l0, c0);
             let mut obj = base_reply("ok", "", "", &req_id, doc_id, gen, query_gen, rev);
             obj["cursor_line"] = json!((l0 + 1) as u64);
             obj["cursor_col"] = json!((c0 + 1) as u64);
             obj["sel_len"] = json!(sel as u64);
+            obj["byte_offset"] = json!(byte_offset as u64);
+            obj["scroll_line"] = json!(scroll_line as u64);
+            obj["scroll_y"] = json!(scroll_y);
+            obj["anchor_text"] = json!(anchor_text);
+            obj["units"] = json!(super::symbols::COORD_UNITS);
             obj.to_string()
+        }
+        "symbols" => super::symbols::execute_symbols(&core, &req, &req_id, doc_id, gen, query_gen, rev),
+        "capture_location" => {
+            super::symbols::execute_capture_location(&core, &req_id, doc_id, gen, query_gen, rev)
+        }
+        "navigate_to" => {
+            super::symbols::execute_navigate_to(&core, &req, &req_id, doc_id, gen, query_gen, rev)
         }
         "replace_current" | "replace_all" => {
             if core.is_readonly() {

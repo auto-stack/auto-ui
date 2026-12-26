@@ -16,6 +16,7 @@ pub mod ape;
 pub(crate) mod ape_parser;
 pub mod m5;
 pub mod search;
+pub mod symbols;
 pub mod highlight;
 pub mod render;
 // Plan 673 T-04: self-implemented lightweight rope (document source of
