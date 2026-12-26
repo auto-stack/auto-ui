@@ -6,14 +6,14 @@
 
 <a id="m6-ui"></a>
 
-## 联合 M6 · B6（1/3 已归档）
+## 联合 M6 · B6（2/3 已归档）
 
-2026-12-26 · [UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m6-ui) · [语言仓依赖与顺序](../../../auto-lang/docs/design/strategy/v06-m6-delivery-roadmap.md#services)。Spark Linux ARM64，按 UI `master` 推进。UI-294 已独立复审归档并合入 UI `master`，UI-295/296 按序在各自专树实施。
+2026-12-26 · [UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m6-ui) · [语言仓依赖与顺序](../../../auto-lang/docs/design/strategy/v06-m6-delivery-roadmap.md#services)。Spark Linux ARM64，按 UI `master` 推进。UI-294 与 UI-295 已独立复审归档并合入 UI `master`，UI-296 在独立专树实施中。
 
 | 计划 | 前置交付 | 实际验收 |
 |---|---|---|
 | [UI-294 · LSP 长驻诊断](archive/294-m6-aace-lsp-session.md)（archived · 6/6） | UI-289/292、语言仓 1470/1475（`auto-lang@1675ec11f6`） | 已交付（实现 `b3eedafd`/`086609e8`，[复审](../reviews/plan-294.md)，[报告](../reports/plan-294.md)，SD-01）：`m6_aace_lsp_session` 8/8（`<=8.43s`）、`M4PC/1` 10/10+7/7 与默认 RACE 全绿，30 轮零残留与进程树回收实证，交语言仓 SVC-14/C2/C3 |
-| [UI-295 · AGE 已发布 ABC](295-m6-aace-age-session.md) | UI-290、语言仓 1475/1478/1476 | 同源执行、实例隔离、换代与撤权 |
+| [UI-295 · AGE 已发布 ABC](archive/295-m6-aace-age-session.md)（archived · 6/6） | UI-290、语言仓 1475/1478/1476（`auto-lang@1675ec11f6`） | 已交付（实现 `f72ba22f`，[复审](../reviews/plan-295.md)，[报告](../reports/plan-295.md)，SD-01）：`m6_aace_age_session` 8/8（`<=6.40s`）、`M4CE/1` 10/10 与全包 79/79 全绿，双实例隔离/零子进程派发/原子换代与零残留实证，交语言仓 SVC-14/C2/C3 |
 | [UI-296 · 组件跨代生成](296-m6-aace-component-session.md) | UI-291、语言仓 1475/1478 | 实参绑定、缓存重验、坏版保旧与修复运行 |
 
 <a id="m5-ui"></a>
