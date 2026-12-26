@@ -7,6 +7,10 @@ use crate::graphics::{self, Shell, Viewport};
 use crate::settings::{self, Settings};
 use crate::{Engine, Renderer};
 
+#[cfg(target_os = "linux")]
+#[path = "desktop_output.rs"]
+mod desktop_output;
+
 /// A window graphics backend for iced powered by `wgpu`.
 pub struct Compositor {
     instance: wgpu::Instance,
@@ -206,6 +210,18 @@ impl Compositor {
                             "[WGPU-DEGRADE] uncaptured wgpu error (degraded, no panic): {error}"
                         );
                     }));
+                    #[cfg(target_os = "linux")]
+                    if crate::desktop::active() {
+                        // wgpu-core reports device loss via this callback, outside
+                        // error scopes, including loss during surface configuration.
+                        let failed = desktop_output::failure_flag();
+                        device.set_device_lost_callback(move |reason, message| {
+                            if reason == wgpu::DeviceLostReason::Unknown {
+                                eprintln!("[desktop-rq] output device lost: {message}");
+                                failed.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                        });
+                    }
                     if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
                         eprintln!("[desktop-rq] device ready pid={} max_texture_2d={} profile_index={} adapter={:?}",
                             std::process::id(), device.limits().max_texture_dimension_2d,
@@ -237,6 +253,63 @@ impl Compositor {
 
         Err(Error::RequestDeviceFailed(errors))
     }
+
+    fn surface_config(&self, width: u32, height: u32) -> wgpu::SurfaceConfiguration {
+        wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: self.format,
+            present_mode: self.settings.present_mode,
+            width,
+            height,
+            alpha_mode: self.alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 1,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn configure_desktop(
+        &self,
+        surface: &wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), desktop_output::Failure> {
+        use desktop_output::Failure;
+        use futures::FutureExt;
+        use wgpu::wgc::present::ConfigureSurfaceError;
+
+        // wgpu 27's Surface::configure returns () even after validation fails.
+        // Its API-side configuration cache cannot prove the swapchain exists.
+        let device = &self.engine.device;
+        let filters = [
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::Internal,
+            wgpu::ErrorFilter::OutOfMemory,
+        ];
+        for filter in filters {
+            device.push_error_scope(filter);
+        }
+        surface.configure(device, &self.surface_config(width, height));
+
+        // Native wgpu-core resolves pops synchronously. Pop all three even on
+        // failure and never block the event loop waiting for a future backend.
+        for result in filters.map(|_| device.pop_error_scope().now_or_never()) {
+            let Some(error) = result.ok_or_else(|| {
+                Failure::Fatal("Surface::configure error scope still pending".into())
+            })? else {
+                continue;
+            };
+            if let wgpu::Error::Validation { source, .. } = &error
+                && let Some(ConfigureSurfaceError::InvalidSurface) = source
+                    .source()
+                    .and_then(|cause| cause.downcast_ref::<ConfigureSurfaceError>())
+            {
+                return Err(Failure::InvalidSurface(error.to_string()));
+            }
+            return Err(Failure::Fatal(error.to_string()));
+        }
+        Ok(())
+    }
 }
 
 /// Creates a [`Compositor`] with the given [`Settings`] and window.
@@ -262,7 +335,15 @@ pub fn desktop_redraw(changed: bool) {
 
 pub fn desktop_end() {
     DESKTOP_REDRAW.set(None);
+    #[cfg(target_os = "linux")]
+    desktop_output::end_session();
     crate::desktop::end_session();
+}
+
+/// A failed output requires the desktop host to close its children and exit.
+#[cfg(target_os = "linux")]
+pub fn desktop_output_failed() -> bool {
+    desktop_output::failed()
 }
 
 fn take_redraw() -> bool {
@@ -340,6 +421,9 @@ pub fn present(
 
 impl graphics::Compositor for Compositor {
     type Renderer = Renderer;
+    #[cfg(target_os = "linux")]
+    type Surface = desktop_output::Output<wgpu::Surface<'static>>;
+    #[cfg(not(target_os = "linux"))]
     type Surface = wgpu::Surface<'static>;
 
     async fn with_backend(
@@ -383,7 +467,7 @@ impl graphics::Compositor for Compositor {
         )
     }
 
-    fn create_surface<W: compositor::Window>(
+    fn create_surface<W: compositor::Window + Clone>(
         &mut self,
         window: W,
         width: u32,
@@ -392,10 +476,23 @@ impl graphics::Compositor for Compositor {
         if std::env::var_os("AUTO_OS_RQ_TRACE").is_some() {
             eprintln!("[desktop-rq] creating output {width}x{height}");
         }
-        let mut surface = self
+        #[cfg(target_os = "linux")]
+        if crate::desktop::active() {
+            DESKTOP_REDRAW.set(None);
+            return desktop_output::Output::create(
+                (width, height),
+                || self.instance.create_surface(window.clone()).map_err(|e| e.to_string()),
+                |raw| self.configure_desktop(raw, width, height),
+            );
+        }
+
+        let surface = self
             .instance
             .create_surface(window)
             .expect("Create surface");
+        #[cfg(target_os = "linux")]
+        let surface = desktop_output::Output::Ready(surface);
+        let mut surface = surface;
 
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
@@ -411,19 +508,16 @@ impl graphics::Compositor for Compositor {
         height: u32,
     ) {
         DESKTOP_REDRAW.with(|hint| hint.set(None));
-        surface.configure(
-            &self.engine.device,
-            &wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format: self.format,
-                present_mode: self.settings.present_mode,
-                width,
-                height,
-                alpha_mode: self.alpha_mode,
-                view_formats: vec![],
-                desired_maximum_frame_latency: 1,
-            },
-        );
+        #[cfg(target_os = "linux")]
+        if crate::desktop::active() {
+            surface.resize((width, height), |raw| self.configure_desktop(raw, width, height));
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let Some(surface) = surface.ready() else {
+            return;
+        };
+        surface.configure(&self.engine.device, &self.surface_config(width, height));
     }
 
     fn information(&self) -> compositor::Information {
@@ -443,6 +537,12 @@ impl graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
+        #[cfg(target_os = "linux")]
+        let Some(surface) = surface.ready() else {
+            // Returning Lost, Outdated or Other makes iced_winit request another
+            // redraw indefinitely. Wait for resize or the host's shutdown task.
+            return Ok(());
+        };
         present(
             renderer,
             surface,
