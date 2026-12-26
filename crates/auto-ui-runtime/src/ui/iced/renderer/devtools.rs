@@ -1167,6 +1167,7 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Ctrl+R"
             | "Ctrl+Shift+R"
             | "Ctrl+P"
+            | "Ctrl+Shift+P"
             | "Ctrl+K"
             | "Ctrl+Shift+A"
             | "Ctrl+,"
@@ -1322,6 +1323,22 @@ fn p122_component_subscription_preserves_ctrl_space() {
     assert!(!is_global_shortcut_when_captured("Ctrl+V"));
     assert!(!is_global_shortcut_when_captured("Escape"));
     assert!(!is_global_shortcut_when_captured("Tab"));
+}
+
+#[test]
+fn m7_palette_ctrl_shift_p_and_ctrl_p_global_shortcuts() {
+    use iced::keyboard::{Key, Modifiers};
+    assert!(is_global_shortcut_when_captured("Ctrl+P"));
+    assert!(is_global_shortcut_when_captured("Ctrl+Shift+P"));
+    assert_eq!(
+        component_shortcut_key(Key::Character("p".into()), Modifiers::CTRL | Modifiers::SHIFT)
+            .as_deref(),
+        Some("Ctrl+Shift+P"),
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Character("p".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+P"),
+    );
 }
 
 #[test]
