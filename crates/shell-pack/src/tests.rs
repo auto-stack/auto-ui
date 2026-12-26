@@ -357,6 +357,54 @@ mod desktop_interactions {
     }
 
     #[test]
+    fn running_icons_stay_next_to_workspace_controls_without_overlap() {
+        use auto_ui_runtime::ui::desktop_protocol::codec::Reader;
+
+        let mut faces = desktop_faces();
+        let window = |id: &str, app: &str, icon: &str| ShellWin {
+            wid: id.into(),
+            title: app.into(),
+            focused: id == "17",
+            workspace: Some(1),
+            native: false,
+            app: app.into(),
+            icon: icon.into(),
+            pager: true,
+            pinned: false,
+            dup_app: false,
+        };
+        let proj = ShellProjection {
+            workspaces: vec![workspace(1)],
+            wins: vec![
+                window("93", "auto-notes", "iconfile:notes"),
+                window("17", "auto-calc", "iconfile:calculator"),
+            ],
+            focused_app: "auto-calc".into(),
+            ..Default::default()
+        };
+        let mut frame = Vec::new();
+        project_bar(&mut faces, &proj).encode(&mut frame);
+        let bar = DrawList::decode(&mut Reader::new(&frame)).unwrap();
+        let (add, _) = point(&bar, "＋").unwrap();
+        let (first, _) = point(&bar, &proj.wins[0].icon).unwrap();
+        let (second, _) = point(&bar, &proj.wins[1].icon).unwrap();
+        // h-11 w-11 图标槽。首枚紧跟启动区，不应随剩余行宽居中漂移。
+        let slot = 44.0;
+        assert!(
+            (slot / 2.0..=slot * 2.0).contains(&(first - add)),
+            "启动区末端 {add} 与首图标 {first} 脱节"
+        );
+        assert!(
+            second - first >= slot,
+            "图标中心 {first}、{second} 间距不足 {slot}px"
+        );
+        for win in &proj.wins {
+            press(&mut faces, SHELL, &bar, &win.icon, MouseButton::Left);
+            assert_eq!(faces.drain_commands(SHELL), [format!("focus\t{}", win.wid)]);
+        }
+    }
+
+    #[test]
     fn move_menu_uses_window_slot_for_both_pinned_and_running_icons() {
         for pinned in [true, false] {
             let mut faces = desktop_faces();
