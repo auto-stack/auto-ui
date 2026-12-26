@@ -20,14 +20,15 @@
 ## 当前证据与限制
 
 - **已交付（Spark Linux ARM64）**：`auto-ui/PLAN-293` 已完成非原点与滚动 `Scrollable` 命中、内容/实例修订失效、跨控件单活动所有者、四类消费者默认可选与显式 `false`/按钮/`MouseArea`/`<label for>` 隔离，并通过 1230 项编译器测试、9 项 V-01～V-07 集成测试、36 项选区核心与游标测试、63 项 `layout_tests` 与 7 项 Chromium 147 CDP 真实键鼠互粘测试。
-- **待目标平台实机签收**：Windows AMD64 独立原生窗（含 Windows-only `tests/ace_native_window.rs` 运行期）与 Aunix 纯 Wayland 跨进程系统剪贴板粘贴仍需在对应宿主实测签收，不以 Spark Linux 单端结果替代跨平台签收。
+- **已交付（Windows AMD64 签收，`2f2d440fa`）**：原生右键菜单（`SelectableText` + `Rich`）、`SelectionScope`/`VirtualMark`/ACE 根 `instance_id` 透传、可点击 `Row`/`Column`/`Container` 禁选、`clipboard_set_detailed` 严格跨进程 OS 粘贴（`PLAN293_REQUIRE_OS_CLIPBOARD=1`，`"Display Scale"` 与 `"Hello 世界\t café 😀\nLine 2"` `Committed`，13/13 通过）、`ace_native_window`、`plan261`、`plan112`、`tools` 与 `auto-os-config` VM 启动/点击探针均已验证通过。
+- **仍待实机签收**：Aunix 纯 Wayland 跨进程系统剪贴板粘贴，以及 `auto-os-config/auto/src/front/config_editor.at#L196` 窗口内人工拖选复制目视核验；不以单端结果替代跨平台签收。
 - AutoOS 应用组合联验与后续 `ACS-20B` 跨块选字按原路线接续。
 
 <a id="extended"></a>
 
 ## ACS-20B · 跨块与交互控件取字
 
-目标已纳入路线，另案立项。依赖 20A 的文字块身份、命中和窗口焦点，不阻塞 20A。
+[auto-ui/PLAN-297](../../plans/297-cross-block-and-pickup-text-selection.md) · **执行中 r1**（[设计](cross-block-and-pickup-selection-design.md)）。依赖 20A 的文字块身份、命中和窗口焦点，不阻塞 20A。
 
 | 方向 | 负责人及交付条件 |
 |---|---|
