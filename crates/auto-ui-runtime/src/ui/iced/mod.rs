@@ -79,6 +79,8 @@ pub mod remote_frame_registry;
 pub mod selection;
 // Plan 481: 可选文本 widget（text 的选择/复制变体，advanced Widget）。
 pub mod selectable_text;
+// ACS-20B (PLAN-297): 跨块选区与取字模式的纯数据与算法层（全平台单测，无 iced 依赖）。
+pub mod text_surface;
 // PLAN-655: items-stretch 行两阶段等高布局（CSS align-items:stretch 原语）。
 pub mod stretch_line;
 // PLAN-656 T-06: synthetic managed scroll content iced widget（logical
