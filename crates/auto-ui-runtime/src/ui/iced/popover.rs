@@ -956,7 +956,34 @@ where
                         modifiers,
                         ..
                     }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo());
-                if self.modal && matches!(event, Event::Keyboard(_)) && !allow_tab {
+                // PLAN-297 (F-02): allow unhandled ACS-20B cross-block / pickup shortcuts
+                // to bubble out of modal Popover dialogs so CrossBlockSelectionScope and
+                // TextPickupOverlay can act on the active modal layer.
+                let allow_selection_shortcut = matches!(
+                    event,
+                    Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                        if modifiers.command()
+                            && !modifiers.alt()
+                            && ((modifiers.shift()
+                                && matches!(
+                                    key.as_ref(),
+                                    keyboard::Key::Character("a")
+                                        | keyboard::Key::Character("A")
+                                        | keyboard::Key::Character("x")
+                                        | keyboard::Key::Character("X")
+                                ))
+                                || (!modifiers.shift()
+                                    && matches!(
+                                        key.as_ref(),
+                                        keyboard::Key::Character("c")
+                                            | keyboard::Key::Character("C")
+                                    )))
+                );
+                if self.modal
+                    && matches!(event, Event::Keyboard(_))
+                    && !allow_tab
+                    && !allow_selection_shortcut
+                {
                     shell.capture_event();
                 }
             }
@@ -1043,12 +1070,25 @@ where
         // 内部节点(tooltip 的 overlay 没实现 operate,所以不可见 —— 我们
         // 要可见,Plan 422 §3 P1 的定位断言依赖它)。
         operation.container(None, layout.bounds());
+        let (mut enter, mut exit) = if self.modal {
+            (
+                super::cross_block_scope::SurfaceDirective::EnterModalLayer,
+                super::cross_block_scope::SurfaceDirective::ExitModalLayer,
+            )
+        } else {
+            (
+                super::cross_block_scope::SurfaceDirective::EnterPopover,
+                super::cross_block_scope::SurfaceDirective::ExitPopover,
+            )
+        };
+        operation.custom(None, layout.bounds(), &mut enter);
         operation.traverse(&mut |operation| {
             let content_layout = layout.children().next().expect("panel has content child");
             self.content
                 .as_widget_mut()
                 .operate(self.tree, content_layout, renderer, operation);
         });
+        operation.custom(None, layout.bounds(), &mut exit);
     }
 
     /// PLAN-698 T-03a spike：嵌套 overlay 收集——iced 0.14 的官方嵌套协议

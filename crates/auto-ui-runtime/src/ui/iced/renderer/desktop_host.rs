@@ -2099,10 +2099,11 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         }
     }
 
-    Stack::with_children(layers)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    crate::ui::iced::text_pickup_overlay::wrap_display_text_root(
+        Stack::with_children(layers)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
 }
 
 /// Entry point for [`crate::ui::iced::renderer::run_desktop_with_options`]:

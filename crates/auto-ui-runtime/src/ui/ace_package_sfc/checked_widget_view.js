@@ -1072,6 +1072,7 @@ function isInteractiveElement(el) {
   const tag = String(el?.tagName || '').toUpperCase();
   if (tag === 'BUTTON') return true;
   if (tag === 'A' && el.hasAttribute?.('href')) return true;
+  if (el?.getAttribute?.('data-auto-interactive') === 'true') return true;
   const role = el?.getAttribute?.('role');
   return role === 'button' || role === 'menuitem';
 }
@@ -1133,29 +1134,36 @@ function installCheckedDisplayTextSelection(doc) {
   doc.__a2xDisplayTextSelectionInstalled = true;
   let activeBlock = null;
   let activeCrossBlockText = '';
+  let activeCrossBlockSnapshot = '';
   let pickupMode = false;
   let pickupSelectedText = '';
+  let pickupTargetEl = null;
 
   const exitPickup = () => {
     pickupMode = false;
     pickupSelectedText = '';
+    pickupTargetEl = null;
     doc.documentElement?.removeAttribute?.('data-auto-text-pickup');
   };
 
   const clearCrossBlock = () => {
     activeCrossBlockText = '';
+    activeCrossBlockSnapshot = '';
     doc.__a2xCrossBlockText = '';
+    doc.documentElement?.removeAttribute?.('data-auto-cross-block');
   };
 
   const interceptPickupPointer = event => {
     if (!pickupMode) return;
     const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
-    if (event.type === 'mousedown' || event.type === 'click') {
+    if (event.type === 'mousedown' || event.type === 'click' || event.type === 'pointerdown' || event.type === 'touchstart') {
       const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement ?? null;
       const scope = activeModalScope(doc);
       if (target && (!scope?.contains || scope.contains(target)) && !isProtectedOrHiddenElement(target, win)) {
+        pickupTargetEl = target;
         pickupSelectedText = collectCheckedVisibleText(target, true, win);
       } else {
+        pickupTargetEl = null;
         pickupSelectedText = '';
       }
     }
@@ -1164,6 +1172,7 @@ function installCheckedDisplayTextSelection(doc) {
   };
 
   doc.addEventListener('pointerdown', interceptPickupPointer, true);
+  doc.addEventListener('pointerup', interceptPickupPointer, true);
   doc.addEventListener('mousedown', event => {
     if (pickupMode) {
       interceptPickupPointer(event);
@@ -1183,6 +1192,12 @@ function installCheckedDisplayTextSelection(doc) {
   }, true);
   doc.addEventListener('mouseup', interceptPickupPointer, true);
   doc.addEventListener('click', interceptPickupPointer, true);
+  doc.addEventListener('dblclick', interceptPickupPointer, true);
+  doc.addEventListener('contextmenu', interceptPickupPointer, true);
+  doc.addEventListener('auxclick', interceptPickupPointer, true);
+  doc.addEventListener('touchstart', interceptPickupPointer, true);
+  doc.addEventListener('touchmove', interceptPickupPointer, true);
+  doc.addEventListener('touchend', interceptPickupPointer, true);
   doc.addEventListener('focusin', event => {
     if (isEditableDomTarget(event.target)) {
       activeBlock = null;
@@ -1204,6 +1219,7 @@ function installCheckedDisplayTextSelection(doc) {
         clearCrossBlock();
         pickupMode = true;
         pickupSelectedText = '';
+        pickupTargetEl = null;
         doc.documentElement?.setAttribute?.('data-auto-text-pickup', 'active');
       }
       event.preventDefault();
@@ -1233,13 +1249,19 @@ function installCheckedDisplayTextSelection(doc) {
     }
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey && lowerKey === 'a') {
-      const text = collectCheckedVisibleText(activeModalScope(doc), pickupMode, win);
+      const scope = activeModalScope(doc);
+      const text = collectCheckedVisibleText(scope, pickupMode, win);
       if (text) {
         if (pickupMode) {
+          pickupTargetEl = scope;
           pickupSelectedText = text;
         } else {
+          // Clear any existing single-block DOM range so cross-block Ctrl+C never copies stale text.
+          sel?.removeAllRanges?.();
           activeCrossBlockText = text;
+          activeCrossBlockSnapshot = text;
           doc.__a2xCrossBlockText = text;
+          doc.documentElement?.setAttribute?.('data-auto-cross-block', 'active');
         }
         event.preventDefault();
       }
@@ -1248,7 +1270,9 @@ function installCheckedDisplayTextSelection(doc) {
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lowerKey === 'a') {
       if (pickupMode) {
-        pickupSelectedText = collectCheckedVisibleText(activeModalScope(doc), true, win);
+        const scope = activeModalScope(doc);
+        pickupTargetEl = scope;
+        pickupSelectedText = collectCheckedVisibleText(scope, true, win);
         event.preventDefault();
         return;
       }
@@ -1268,25 +1292,41 @@ function installCheckedDisplayTextSelection(doc) {
       return;
     }
 
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && lowerKey === 'c') {
+    // Reserve Ctrl/Cmd+Shift+C (DevTools / terminal copy).
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lowerKey === 'c') {
       const hasNativeRange = !!(sel && !sel.isCollapsed && sel.toString().length > 0);
       if (pickupMode) {
-        if (pickupSelectedText) {
-          const text = pickupSelectedText;
-          win?.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
-          doc.__a2xLastCopiedText = text;
-          doc.__a2xCopyCount = (doc.__a2xCopyCount ?? 0) + 1;
-          exitPickup();
+        if (pickupSelectedText && pickupTargetEl) {
+          const scope = activeModalScope(doc);
+          const stillInScope = !scope?.contains || scope.contains(pickupTargetEl);
+          const fresh = stillInScope && !isProtectedOrHiddenElement(pickupTargetEl, win)
+            ? collectCheckedVisibleText(pickupTargetEl, true, win)
+            : '';
+          if (fresh && fresh === pickupSelectedText) {
+            win?.navigator?.clipboard?.writeText?.(fresh)?.catch?.(() => {});
+            doc.__a2xLastCopiedText = fresh;
+            doc.__a2xCopyCount = (doc.__a2xCopyCount ?? 0) + 1;
+            exitPickup();
+          } else {
+            pickupTargetEl = null;
+            pickupSelectedText = '';
+          }
         }
         event.preventDefault();
+        event.stopImmediatePropagation();
         return;
       }
       if (activeCrossBlockText && !hasNativeRange) {
-        const text = activeCrossBlockText;
-        win?.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
-        doc.__a2xLastCopiedText = text;
-        doc.__a2xCopyCount = (doc.__a2xCopyCount ?? 0) + 1;
+        const fresh = collectCheckedVisibleText(activeModalScope(doc), false, win);
+        if (fresh && fresh === activeCrossBlockSnapshot) {
+          win?.navigator?.clipboard?.writeText?.(fresh)?.catch?.(() => {});
+          doc.__a2xLastCopiedText = fresh;
+          doc.__a2xCopyCount = (doc.__a2xCopyCount ?? 0) + 1;
+        } else {
+          clearCrossBlock();
+        }
         event.preventDefault();
+        event.stopImmediatePropagation();
       }
     }
   }, true);
@@ -1402,6 +1442,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     || ((tag === 'mouse-area' || tag === 'row') && click !== null);
   if (explicitSelectable === false) {
     props.style = { ...props.style, userSelect: 'none' };
+    props['data-auto-selectable'] = 'false';
   } else if (explicitSelectable === true || (CHECKED_DISPLAY_TEXT_TAGS.has(tag) && !inButton && !inUnselectable && !isInteractiveBtn && click === null)) {
     props.style = { ...props.style, userSelect: 'text' };
     props['data-auto-selectable'] = 'text';
@@ -1412,6 +1453,10 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     };
   } else if (isInteractiveBtn) {
     props.style = { ...props.style, userSelect: 'none' };
+    props['data-auto-interactive'] = 'true';
+  }
+  if (tag === 'input' && (properties.get('type') === 'password' || flagged('password'))) {
+    props['data-auto-protected'] = 'true';
   }
   if (tag === 'grid') {
     const cols = Number(properties.get('cols') ?? properties.get('columns'));

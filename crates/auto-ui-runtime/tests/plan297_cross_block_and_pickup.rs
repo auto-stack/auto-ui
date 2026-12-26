@@ -5,7 +5,7 @@
 
 use auto_ui_runtime::ui::iced::cross_block_scope::{CrossBlockSelectionScope, SurfaceTag};
 use auto_ui_runtime::ui::iced::selectable_text::SelectableText;
-use auto_ui_runtime::ui::iced::text_pickup_overlay::TextPickupOverlay;
+use auto_ui_runtime::ui::iced::text_pickup_overlay::{wrap_display_text_root, TextPickupOverlay};
 use auto_ui_runtime::ui::iced::IntoIcedElement;
 use auto_ui_runtime::ui::style::Style;
 use auto_ui_runtime::ui::view::{
@@ -639,4 +639,309 @@ fn p297_v05_dedicated_engine_and_input_focus_isolation() {
         msgs.is_empty(),
         "cross-block copy must NOT forge Rich::on_selection annotation callbacks: {msgs:?}"
     );
+}
+
+#[test]
+fn p297_f01_f02_f03_f04_n02_review_fixes_end_to_end() {
+    clear_active_display_text_selection();
+    let mut renderer = headless_renderer();
+    let bounds = Size::new(500.0, 260.0);
+
+    // 1. F-01 + F-02: wrap_display_text_root with open interactive Popover button during pickup mode.
+    let popover_view: View<TestMsg> = View::Popover {
+        anchor: PopoverAnchor::Widget(Box::new(View::text("OpenAnchor"))),
+        content: Box::new(
+            View::button("MenuAction")
+                .on_click(|_| TestMsg::ButtonClicked)
+                .build(),
+        ),
+        placement: PopoverPlacement::Bottom,
+        open: true,
+        on_dismiss: None,
+    };
+    let root: Element<'_, TestMsg> = wrap_display_text_root(popover_view.into_iced());
+    let mut ui = UserInterface::build(root, bounds, Cache::default(), &mut renderer);
+    let mut clip = CountingClipboard::with_sentinel("POP_PICKUP");
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[key_press("x", ctrl_shift())],
+        mouse::Cursor::Unavailable,
+        &mut clip,
+    );
+    // Click inside open Popover menu area -> MUST NOT trigger ButtonClicked!
+    let (_, msgs_in_pickup) = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(Point::new(30.0, 38.0)),
+        &mut clip,
+    );
+    assert!(
+        msgs_in_pickup.is_empty(),
+        "open Popover button must NOT fire during pickup mode: {msgs_in_pickup:?}"
+    );
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[key_press("a", keyboard::Modifiers::COMMAND)],
+        mouse::Cursor::Unavailable,
+        &mut clip,
+    );
+    // Ctrl+Shift+C MUST NOT be hijacked (reserved for Terminal/DevTools).
+    let (shift_c_status, _) = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[key_press("c", ctrl_shift())],
+        mouse::Cursor::Unavailable,
+        &mut clip,
+    );
+    assert_eq!(shift_c_status[0], Status::Ignored);
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[key_press("c", keyboard::Modifiers::COMMAND)],
+        mouse::Cursor::Unavailable,
+        &mut clip,
+    );
+    assert_eq!(clip.writes, 1);
+    assert!(
+        clip.content.contains("MenuAction"),
+        "expected MenuAction in {:?}",
+        clip.content
+    );
+
+    // 2. F-02: Modal Popover (ModalExplicit) isolates background text AND accepts Ctrl+Shift+A!
+    let modal_popover: View<TestMsg> = View::Popover {
+        anchor: PopoverAnchor::Widget(Box::new(View::text("BehindDialog"))),
+        content: Box::new(View::text("ModalDialogText")),
+        placement: PopoverPlacement::ModalExplicit,
+        open: true,
+        on_dismiss: None,
+    };
+    let modal_root: Element<'_, TestMsg> = wrap_display_text_root(modal_popover.into_iced());
+    let mut modal_ui = UserInterface::build(modal_root, bounds, Cache::default(), &mut renderer);
+    let mut modal_clip = CountingClipboard::with_sentinel("MODAL_POP");
+    let _ = dispatch_events(
+        &mut modal_ui,
+        &mut renderer,
+        &[
+            key_press("a", ctrl_shift()),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut modal_clip,
+    );
+    assert_eq!(modal_clip.writes, 1);
+    assert_eq!(modal_clip.content, "ModalDialogText");
+
+    // 3. F-03: Scrollable clipping excludes scrolled-off-top and clipped-below-bounds items!
+    let scroll_root: Element<'_, TestMsg> = wrap_display_text_root(
+        iced::widget::scrollable(
+            column![
+                SelectableText::new("Row1").size(20.0).instance_id(101),
+                SelectableText::new("Row2").size(20.0).instance_id(102),
+                SelectableText::new("Row3").size(20.0).instance_id(103),
+                SelectableText::new("Row4").size(20.0).instance_id(104),
+                SelectableText::new("Row5").size(20.0).instance_id(105),
+                SelectableText::new("Row6").size(20.0).instance_id(106),
+            ]
+            .spacing(10),
+        )
+        .height(Length::Fixed(65.0)),
+    );
+    let mut scroll_ui = UserInterface::build(scroll_root, bounds, Cache::default(), &mut renderer);
+    let mut scroll_clip = CountingClipboard::with_sentinel("SCROLL_TOP");
+    let _ = dispatch_events(
+        &mut scroll_ui,
+        &mut renderer,
+        &[
+            key_press("a", ctrl_shift()),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut scroll_clip,
+    );
+    assert_eq!(scroll_clip.writes, 1);
+    assert!(
+        scroll_clip.content.contains("Row1") && scroll_clip.content.contains("Row2"),
+        "expected top visible rows in {:?}",
+        scroll_clip.content
+    );
+    assert!(
+        !scroll_clip.content.contains("Row6"),
+        "clipped-below-bounds Row6 must NOT leak: {:?}",
+        scroll_clip.content
+    );
+
+    // 4. F-03: Out-of-bounds CanvasLabel is clipped out by CanvasTextSurface!
+    let clipped_canvas: View<TestMsg> = View::Canvas {
+        scene: CanvasScene {
+            strokes: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            labels: vec![
+                CanvasLabel {
+                    x: 10.0,
+                    y: 10.0,
+                    text: "InsideCanvas".to_string(),
+                    color: "#111111".to_string(),
+                    size: 14.0,
+                },
+                CanvasLabel {
+                    x: 900.0,
+                    y: 900.0,
+                    text: "OutsideCanvas".to_string(),
+                    color: "#111111".to_string(),
+                    size: 14.0,
+                },
+            ],
+        },
+        logical_extent: Some((200.0, 100.0)),
+        clear: None,
+        on_pen_start: None,
+        on_pen_move: None,
+        on_pen_end: None,
+        on_hit: None,
+        style: Style::parse("w-48 h-24").ok(),
+    };
+    let canvas_root: Element<'_, TestMsg> = wrap_display_text_root(clipped_canvas.into_iced());
+    let mut canvas_ui = UserInterface::build(canvas_root, bounds, Cache::default(), &mut renderer);
+    let mut canvas_clip = CountingClipboard::with_sentinel("CANVAS_CLIP");
+    let _ = dispatch_events(
+        &mut canvas_ui,
+        &mut renderer,
+        &[
+            key_press("a", ctrl_shift()),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut canvas_clip,
+    );
+    assert_eq!(canvas_clip.writes, 1);
+    assert_eq!(canvas_clip.content, "InsideCanvas");
+
+    // 5. F-04: External clear_active_display_text_selection() exits active pickup mode immediately!
+    let pickup_root: Element<'_, TestMsg> =
+        wrap_display_text_root(button(text("RestoredBtn")).on_press(TestMsg::ButtonClicked));
+    let mut pickup_ui = UserInterface::build(pickup_root, bounds, Cache::default(), &mut renderer);
+    let mut pclip = CountingClipboard::with_sentinel("PICKUP_EXT");
+    let _ = dispatch_events(
+        &mut pickup_ui,
+        &mut renderer,
+        &[key_press("x", ctrl_shift())],
+        mouse::Cursor::Unavailable,
+        &mut pclip,
+    );
+    clear_active_display_text_selection();
+    let (_, after_clear_msgs) = dispatch_events(
+        &mut pickup_ui,
+        &mut renderer,
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(Point::new(25.0, 14.0)),
+        &mut pclip,
+    );
+    assert_eq!(
+        after_clear_msgs,
+        vec![TestMsg::ButtonClicked],
+        "external owner clear must exit pickup mode so button click fires"
+    );
+
+    // 6. F-04: Focused TextInput ignores Ctrl+Shift+A and Ctrl+Shift+X!
+    let input_view: View<TestMsg> = View::col()
+        .padding(16)
+        .spacing(10)
+        .child(View::text("AboveInput"))
+        .child(View::input("Editable").value("Hello").build())
+        .build();
+    let input_root: Element<'_, TestMsg> = wrap_display_text_root(input_view.into_iced());
+    let mut input_ui = UserInterface::build(input_root, bounds, Cache::default(), &mut renderer);
+    let mut iclip = CountingClipboard::with_sentinel("INPUT_FOCUS");
+    let _ = dispatch_events(
+        &mut input_ui,
+        &mut renderer,
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(Point::new(40.0, 56.0)),
+        &mut iclip,
+    );
+    let _ = dispatch_events(
+        &mut input_ui,
+        &mut renderer,
+        &[
+            key_press("a", ctrl_shift()),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut iclip,
+    );
+    assert!(
+        !iclip.content.contains("AboveInput"),
+        "focused TextInput must prevent cross-block Ctrl+Shift+A from capturing display text"
+    );
+
+    // 7. N-02: Mutating an intermediate node in a cross-block selection invalidates Ctrl+C (0 writes)!
+    let v1: Element<'_, TestMsg> = wrap_display_text_root(
+        column![
+            SelectableText::new("First").size(16.0).instance_id(201),
+            SelectableText::new("MiddleV1").size(16.0).instance_id(202),
+            SelectableText::new("Last").size(16.0).instance_id(203),
+        ]
+        .spacing(12)
+        .padding(16),
+    );
+    let mut mut_ui = UserInterface::build(v1, bounds, Cache::default(), &mut renderer);
+    let mut mclip = CountingClipboard::with_sentinel("MUT_SENTINEL");
+    let _ = dispatch_events(
+        &mut mut_ui,
+        &mut renderer,
+        &[Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))],
+        mouse::Cursor::Available(Point::new(24.0, 24.0)),
+        &mut mclip,
+    );
+    let _ = dispatch_events(
+        &mut mut_ui,
+        &mut renderer,
+        &[Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(24.0, 82.0),
+        })],
+        mouse::Cursor::Available(Point::new(24.0, 82.0)),
+        &mut mclip,
+    );
+    let _ = dispatch_events(
+        &mut mut_ui,
+        &mut renderer,
+        &[Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))],
+        mouse::Cursor::Available(Point::new(24.0, 82.0)),
+        &mut mclip,
+    );
+    let cache = mut_ui.into_cache();
+    let v2: Element<'_, TestMsg> = wrap_display_text_root(
+        column![
+            SelectableText::new("First").size(16.0).instance_id(201),
+            SelectableText::new("MiddleV2").size(16.0).instance_id(202),
+            SelectableText::new("Last").size(16.0).instance_id(203),
+        ]
+        .spacing(12)
+        .padding(16),
+    );
+    let mut mut_ui2 = UserInterface::build(v2, bounds, cache, &mut renderer);
+    let mut mclip2 = CountingClipboard::with_sentinel("STALE_GUARD");
+    let _ = dispatch_events(
+        &mut mut_ui2,
+        &mut renderer,
+        &[key_press("c", keyboard::Modifiers::COMMAND)],
+        mouse::Cursor::Unavailable,
+        &mut mclip2,
+    );
+    assert_eq!(mclip2.writes, 0, "mutated intermediate node must invalidate drag copy");
+    assert_eq!(mclip2.content, "STALE_GUARD");
 }

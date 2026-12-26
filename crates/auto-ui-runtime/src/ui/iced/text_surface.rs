@@ -311,9 +311,10 @@ fn separator_between(prev: &TextSurfaceNode, curr: &TextSurfaceNode, y_tolerance
         6.0
     };
     let same_table_row = match (prev.kind, curr.kind) {
-        (SurfaceKind::TableCell { row: r1, .. }, SurfaceKind::TableCell { row: r2, .. }) => {
-            r1 == r2 || (prev.bounds.y - curr.bounds.y).abs() <= tol
-        }
+        (
+            SurfaceKind::TableCell { row: r1, col: c1 },
+            SurfaceKind::TableCell { row: r2, col: c2 },
+        ) => r1 == r2 && c1 != c2 && (prev.bounds.y - curr.bounds.y).abs() <= tol,
         _ => false,
     };
     if same_table_row {
@@ -695,5 +696,22 @@ mod tests {
         assert_eq!(hit_surface_at(&ordered, 30.0, 20.0, vp).map(|n| n.id), Some(1));
         assert_eq!(hit_surface_at(&ordered, 60.0, 20.0, vp), None);
         assert_eq!(hit_surface_at(&ordered, f32::NAN, 20.0, vp), None);
+    }
+
+    #[test]
+    fn stacked_tables_and_same_cell_vertical_lines_use_newlines() {
+        // Two stacked tables both starting at row: 0, plus two stacked lines inside (0, 0).
+        let nodes = vec![
+            node(1, "T1-A", 0.0, 0.0, 80.0, 20.0, SurfaceKind::TableCell { row: 0, col: 0 }),
+            node(2, "T1-A2", 0.0, 24.0, 80.0, 20.0, SurfaceKind::TableCell { row: 0, col: 0 }),
+            node(3, "T1-B", 90.0, 0.0, 80.0, 20.0, SurfaceKind::TableCell { row: 0, col: 1 }),
+            node(4, "T2-A", 0.0, 80.0, 80.0, 20.0, SurfaceKind::TableCell { row: 0, col: 0 }),
+            node(5, "T2-B", 90.0, 80.0, 80.0, 20.0, SurfaceKind::TableCell { row: 0, col: 1 }),
+        ];
+        let ordered = filter_accessible_surfaces(&nodes, &FilterOptions::default());
+        assert_eq!(
+            extract_visible_all_text(&ordered, 6.0).as_deref(),
+            Some("T1-A\tT1-B\nT1-A2\nT2-A\tT2-B")
+        );
     }
 }

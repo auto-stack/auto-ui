@@ -212,7 +212,7 @@ impl<M: Clone + 'static> iced::advanced::Widget<M, iced::Theme, iced::Renderer>
             .operate(&mut tree.children[0], layout, renderer, operation);
         let bounds = layout.bounds();
         let (sx, sy) = match self.extent {
-            Some((w, h)) if bounds.width > 0.0 && bounds.height > 0.0 => {
+            Some((w, h)) if w > 0.0 && h > 0.0 && bounds.width > 0.0 && bounds.height > 0.0 => {
                 (bounds.width / w, bounds.height / h)
             }
             _ => (1.0, 1.0),
@@ -225,10 +225,16 @@ impl<M: Clone + 'static> iced::advanced::Widget<M, iced::Theme, iced::Renderer>
                 iced::Point::new(bounds.x + label.x * sx, bounds.y + label.y * sy),
                 iced::Size::new(label_w, label_h),
             );
+            let Some(clipped) = rect.intersection(&bounds) else {
+                continue;
+            };
+            if clipped.width <= 0.0 || clipped.height <= 0.0 {
+                continue;
+            }
             let mut directive = crate::ui::iced::cross_block_scope::SurfaceDirective::CanvasLabel {
                 text: label.text.clone(),
             };
-            operation.custom(None, rect, &mut directive);
+            operation.custom(None, clipped, &mut directive);
         }
     }
 
@@ -2041,11 +2047,12 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 } else {
                     el
                 };
-                if password {
+                let el: iced::Element<'static, M> = if password {
                     crate::ui::iced::cross_block_scope::SurfaceTag::protected(el).into()
                 } else {
                     el
-                }
+                };
+                crate::ui::iced::cross_block_scope::SurfaceTag::editable(el).into()
             }),
 
             AbstractView::Textarea {
@@ -2170,12 +2177,13 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     } else {
                         editor.into()
                     };
-                    if let Some(ref s) = style {
+                    let el: iced::Element<'static, M> = if let Some(ref s) = style {
                         let is = IcedStyle::from_style(&s);
                         wrap_with_margin(el, &is)
                     } else {
                         el
-                    }
+                    };
+                    crate::ui::iced::cross_block_scope::SurfaceTag::editable(el).into()
                 }
             }),
 

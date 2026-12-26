@@ -401,8 +401,14 @@ where
     ) {
         let state = tree.state.downcast_mut::<State<Message>>();
         if self.activation.is_some() || state.focused || self.programmatic {
+            let mut enter =
+                super::cross_block_scope::SurfaceDirective::EnterNonEditableFocus;
+            let mut exit =
+                super::cross_block_scope::SurfaceDirective::ExitNonEditableFocus;
+            operation.custom(None, layout.bounds(), &mut enter);
             operation.focusable(Some(&self.id), layout.bounds(), state);
             operation.custom(Some(&self.id), layout.bounds(), state);
+            operation.custom(None, layout.bounds(), &mut exit);
         }
         let focus_requested = std::mem::take(&mut state.focus_requested);
         let content = self.content.as_widget_mut();

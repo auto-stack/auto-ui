@@ -53,23 +53,25 @@ Status: current contract, auto-ui/PLAN-293 (ACS-20A) + auto-ui/PLAN-297 (ACS-20B
   - `filter_accessible_surfaces` 执行：仅保留当前 `active_modal_layer`（严格隔离模态外背景）、排除隐藏/空文本/非有限几何/`clip` 与 `viewport` 裁剪外节点、无条件排除 `protected == true`（即使 `include_interactive == true`）、普通跨块模式排除 `interactive == true` 与 `!selectable`、按 `id` 及 ≥ 80% 面积重合且同文本规则去重，并按 `y_tolerance = 6.0px` 行带分桶排阅读顺序。
   - `extract_cross_block_text` / `extract_visible_all_text` 严格校验 `content_rev` 与 UTF-8 `char` 边界（过期、越界或非法边界返回 `None`，零 panic），同行 `TableCell` 以 `\t` 分隔，跨行或非表格块以 `\n` 分隔，空切片不产生悬挂分隔符。
 - **跨块选区作用域（`ui::iced::cross_block_scope::CrossBlockSelectionScope`）**：
-  - 通过按需 `Widget::operate` 遍历（`SurfaceCollector`）采集文本表面，空闲帧零树拷贝、零字符串分配；不在 `Operation::scrollable` 中压未配对的 clip 栈。
-  - 普通 `Ctrl/Cmd+A`（无 Shift）永不拦截，完全保留 ACS-20A 单块全选语义。
-  - `Ctrl/Cmd+Shift+A` 选中当前活动模态层内的全部可见可达非保护文本；跨两块显示文字拖动 ≥ 6px 自动升级为跨块连续选区（支持正反向）。
-  - `Ctrl/Cmd+C` 复检修订号后单次写入剪贴板；首个 `Escape` 清除跨块选区并捕获事件；失焦或单窗口所有者被其他控件抢占时立即清空。
+  - 生产原生宿主统一通过 `ui::iced::text_pickup_overlay::wrap_display_text_root`（`TextPickupOverlay(CrossBlockSelectionScope(...))`）包裹根视图（`devtools.rs` 的 `view_wrapped`/`DevToolsWrapper::view`/`native_pixels_view` 与 `desktop_host.rs` 的 `view_desktop`）。
+  - 通过按需 `Widget::operate` 遍历（`SurfaceCollector`）采集文本表面，空闲帧零树拷贝、零字符串分配；在 `Operation::scrollable` + `traverse` 中维护 `(clip_rect, cumulative_translation)` 栈，自动剔除滚动视口外条目并将视口内条目平移至窗口屏幕坐标。
+  - 普通 `Ctrl/Cmd+A`（无 Shift）永不拦截，完全保留 ACS-20A 单块全选语义；`Ctrl/Cmd+C` 严格要求 `!modifiers.shift()` 以保留终端/DevTools 的 `Ctrl+Shift+C`。
+  - `Ctrl/Cmd+Shift+A` 选中当前活动模态层（按非空可见非保护文本计算，空模态不屏蔽底层）内的全部可见可达非保护文本；跨两块显示文字拖动 ≥ 6px 自动升级为跨块连续选区（支持正反向，并对 `lo..=hi` 全部节点校验 `content_rev`）。
+  - `Ctrl/Cmd+C` 复检全部选定节点修订号后单次写入剪贴板；首个 `Escape` 清除跨块选区并捕获事件；失焦或单窗口所有者被其他控件抢占时立即清空。
 - **交互与复合表面零误触取字模式（`ui::iced::text_pickup_overlay::TextPickupOverlay`）**：
-  - `Ctrl/Cmd+Shift+X` 切换取字模式（默认 `auto_exit_on_copy = true`）。
-  - 激活期间拦截并消费全部 `Event::Mouse` 与 `Event::Touch`（永不转发底层控件），确保按钮、菜单、排序表头、窗口标题与 Canvas 零误触；允许选取交互标签文字，但仍绝对排除 `protected` 与模态外背景。
-  - `Escape`、再次 `Ctrl/Cmd+Shift+X`、失焦或默认复制完成后退出并完整恢复底层交互。
+  - `Ctrl/Cmd+Shift+X` 切换取字模式（进入时若聚焦 `TextInput`/`TextEditor`/`Terminal` 则让位；默认 `auto_exit_on_copy = true`）。
+  - 激活期间拦截并消费全部 `Event::Mouse` 与 `Event::Touch`（并通过 `PickupOverlayGuard` 包裹打开的 `Popover`/`ContextMenu` overlay 阻断直接点击与误关闭，高亮置顶绘制）；非指针系统事件（如 `Window::Resized`、`KeyReleased`）继续透传避免卡键或尺寸失步。
+  - 允许选取交互标签文字，但仍绝对排除 `protected` 与模态外背景；按 `Escape`、再次 `Ctrl/Cmd+Shift+X`、失焦、外部 `clear_active_display_text_selection()` 或默认复制完成后退出并完整恢复底层交互。
 - **复合表面与语义标记**：
   - `SelectableText::operate` 发出 `SurfaceDirective::SelectableText`（携带 `owner_id`/`instance_id`/`content_rev`/`protected`）并去重后续 `operation.text`。
-  - `TableResize::operate` 按 `(row, col)` 成对发出 `EnterTableCell`/`ExitTableCell`。
-  - `projection.rs` 接入 `CanvasTextSurface`（按 `CanvasPainter::draw` 同源 `(sx, sy)` 缩放发出 `CanvasLabel`）、`SurfaceTag::interactive`（`Button` 及可点击 `MouseArea`）、`SurfaceTag::non_selectable`（显式 `selectable: false`）、`SurfaceTag::modal_layer`（非穿透 `Overlay`）、`SurfaceTag::protected`（密码 `Input`）。
-  - `collect_surfaces` 在主树遍历后额外对活动 overlay（如已打开 `Popover`）调用 `ov.as_overlay_mut().layout` 与 `operate`。
+  - `TableResize::operate` 按 `(row, col)` 成对发出 `EnterTableCell`/`ExitTableCell`；`separator_between` 仅在同一表格行、不同列且 `y` 差值在 `y_tolerance` 内时使用 `\t`，避免堆叠表格或同格多行误用制表符。
+  - `projection.rs` 接入 `CanvasTextSurface`（按 `CanvasPainter::draw` 同源 `(sx, sy)` 缩放并守卫正幅面、裁剪至 canvas `bounds` 后发出 `CanvasLabel`）、`SurfaceTag::interactive`（`Button` 及可点击 `MouseArea`）、`SurfaceTag::non_selectable`（显式 `selectable: false`）、`SurfaceTag::modal_layer`（非穿透 `Overlay`）、`SurfaceTag::protected`（密码 `Input`）与 `SurfaceTag::editable`（`Input`/`Textarea`）；`FocusTarget::operate` 标记 `EnterNonEditableFocus`/`ExitNonEditableFocus` 避免误判为可编辑控件。
+  - `Panel::operate` 对模态 `Popover`（`self.modal == true`）发出 `EnterModalLayer`/`ExitModalLayer`，否则发出 `EnterPopover`/`ExitPopover`；`Panel::update` 放行未消费的 `Ctrl/Cmd+Shift+A/X` 与无 Shift 的 `Ctrl/Cmd+C`；`collect_surfaces` 递归遍历嵌套 overlay。
 - **专用引擎隔离**：
-  - 聚焦 `TextInput` / `TextEditor` / `Terminal` 立即清空跨块与取字选区，IME 与原生快捷键优先级不变。
+  - 聚焦 `TextInput` / `TextEditor` / `Terminal` 时跨块与取字快捷键自动让位；抢占单窗口所有者立即清空跨块与取字选区，IME 与 `Ctrl+Shift+C` 等原生快捷键优先级不变。
   - 跨块复制 `View::Rich` 原文时不触发 `Rich::on_selection` 回调，不伪造 Reader/AutoDown 批注定位。
 - **Web 受检渲染器对等（`checked_widget_view.js`）**：
-  - 在 `installCheckedDisplayTextSelection(doc)` 的既有幂等守卫内新增 `Ctrl/Cmd+Shift+A`（活动模态/容器内可见非保护非交互文本 `\t`/`\n` 序列化）、`Ctrl/Cmd+Shift+X` 取字覆盖层（捕获阶段拦截指针与点击实现零误触，`Escape`/复制后恢复，排除 `data-auto-protected`、密码框、隐藏及模态外元素）。
+  - `nativeWidgetNode` 显式输出 `data-auto-selectable="false"`、`data-auto-interactive="true"`（含可点击 `row`/`mouse-area`）与密码框 `data-auto-protected="true"`。
+  - 在 `installCheckedDisplayTextSelection(doc)` 的既有幂等守卫内新增 `Ctrl/Cmd+Shift+A`（先清除旧原生选区再选中活动模态/容器内可见非保护非交互文本 `\t`/`\n` 序列化）、`Ctrl/Cmd+Shift+X` 取字覆盖层（捕获阶段拦截 `pointerdown/pointerup/mousedown/mouseup/click/dblclick/contextmenu/auxclick/touch*` 实现零误触，`Escape`/复制后恢复），以及 `Ctrl/Cmd+C`（要求 `!shiftKey`）实时 DOM 复检（变动或新增保护立即失效零写入）。
 - **ACS-20B 平台验证边界**：
-  - Windows AMD64 已完成 `text_surface` 单测、`plan297_cross_block_and_pickup` 集成测试、`checked_widget_view.js` Node DOM 对等校验与既有 `plan293`/`plan261`/`plan112` 回归；Spark Linux ARM64 与 Aunix 纯 Wayland 仍待对应宿主实机签收。
+  - Windows AMD64 已完成 `text_surface` 单测、`plan297_cross_block_and_pickup` 集成测试、`plan297_web_checked_parity`（Node 执行真实 `checked_widget_view.js`）与既有 `plan293`/`plan261`/`plan112` 回归；Spark Linux ARM64 与 Aunix 纯 Wayland 仍待对应宿主实机签收。

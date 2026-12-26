@@ -962,7 +962,9 @@ where
         let now_ms = crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis() as u64;
         let _ = crate::ui::mcp_server::frame_heartbeat_tick(now_ms);
     }
-    let view = inner_view.into_iced().map(TickWrapMsg::Inner);
+    let view = crate::ui::iced::text_pickup_overlay::wrap_display_text_root(
+        inner_view.into_iced().map(TickWrapMsg::Inner),
+    );
     #[cfg(all(windows, feature = "ace-bridge"))]
     if crate::ui::iced::native_pointer_time::enabled() {
         return iced::widget::mouse_area(view)
@@ -2499,7 +2501,8 @@ impl<C: Component + 'static> DevToolsWrapper<C> {
         }
 
         rewrite_viewport_units(&mut app_view);
-        let app_el: iced::Element<'static, WrapperMsg<C>> = app_view.into_iced();
+        let app_el: iced::Element<'static, WrapperMsg<C>> =
+            crate::ui::iced::text_pickup_overlay::wrap_display_text_root(app_view.into_iced());
 
         let app_el = if startup_window_fit() {
             container(
@@ -3226,7 +3229,8 @@ where
 {
     let mut view = state.inner.view();
     rewrite_viewport_units(&mut view);
-    view.into_iced().map(NativePixelsMsg::App)
+    crate::ui::iced::text_pickup_overlay::wrap_display_text_root(view.into_iced())
+        .map(NativePixelsMsg::App)
 }
 
 /// 协议入站轮询（pixels 协议订阅同型——该订阅 Output 钉死
