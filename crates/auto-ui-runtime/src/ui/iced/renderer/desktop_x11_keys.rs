@@ -33,15 +33,15 @@ pub(super) fn released(interrupted: &[(Physical, u64)], keys: Option<[u8; 32]>) 
         // An uncertain snapshot cannot prove release. A real up still rearms.
         return BTreeSet::new();
     };
-    let pressed: BTreeSet<_> = (8..=255)
+    // Never retain unrelated keys or return their identities to the host.
+    let pressed = (8..=255)
         .filter(|&code| keys[code / 8] & (1 << (code % 8)) != 0)
         .map(|code| {
             let key = PhysicalKey::from_scancode((code - 8) as u32);
             iced_winit::conversion::physical_key(key)
-        })
-        .collect();
+        });
     interrupted
         .iter()
-        .filter_map(|(key, seq)| (!pressed.contains(key)).then_some(*seq))
+        .filter_map(|(key, seq)| (!pressed.clone().any(|k| k == *key)).then_some(*seq))
         .collect()
 }

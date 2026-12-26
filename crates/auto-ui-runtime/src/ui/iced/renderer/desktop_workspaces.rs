@@ -57,6 +57,8 @@ pub(super) struct Workspaces {
     key_seq: u64,
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     focus_generation: u64,
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    last_away_check: Option<std::time::Instant>,
     pending_releases: u8,
     // A composition is for one client only, even if the platform commits
     // after focus moved, or returns to that client before delivering it.
@@ -78,6 +80,8 @@ impl Default for Workspaces {
             key_seq: 0,
             #[cfg(all(target_os = "linux", feature = "linux-x11"))]
             focus_generation: 0,
+            #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+            last_away_check: None,
             pending_releases: 0,
             composing: false,
             cancelled: false,
@@ -117,20 +121,48 @@ impl Workspaces {
             self.held.clear();
         }
         #[cfg(all(target_os = "linux", feature = "linux-x11"))]
-        if active && !self.held.is_empty() {
-            // Keep cancelled presses suppressed while the query is in flight.
-            // winit can report the first real repeat as repeat=false on X11.
+        {
             self.focus_generation += 1;
-            let generation = self.focus_generation;
-            if let Some(id) = _window {
-                let interrupted = self.interrupted_keys();
-                return iced::window::run(id, move |window| {
-                    let released = x11_keys::released(&interrupted, x11_keys::keymap(window));
-                    DesktopHostMsg::KeysReleasedAway(generation, released)
-                });
+            self.last_away_check = None;
+            if active && !self.held.is_empty() {
+                if let Some(id) = _window {
+                    return self.query_interrupted(id);
+                }
             }
         }
         Task::none()
+    }
+
+    // A key released outside may already be down *again* by FocusIn. Retire
+    // interrupted sequences as soon as we can establish release. Use the
+    // existing desktop tick only while cancelled presses remain outstanding.
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    pub(super) fn check_away_release(
+        &mut self,
+        id: Option<iced::window::Id>,
+    ) -> Option<Task<DesktopHostMsg>> {
+        if self.active || self.held.is_empty() {
+            return None;
+        }
+        let id = id?;
+        if self
+            .last_away_check
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(50))
+        {
+            return None;
+        }
+        self.last_away_check = Some(std::time::Instant::now());
+        Some(self.query_interrupted(id))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    fn query_interrupted(&self, id: iced::window::Id) -> Task<DesktopHostMsg> {
+        let generation = self.focus_generation;
+        let interrupted = self.interrupted_keys();
+        iced::window::run(id, move |window| {
+            let released = x11_keys::released(&interrupted, x11_keys::keymap(window));
+            DesktopHostMsg::KeysReleasedAway(generation, released)
+        })
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
@@ -145,7 +177,7 @@ impl Workspaces {
     pub(super) fn keys_released_away(&mut self, generation: u64, released: &BTreeSet<u64>) {
         // A late response cannot retire a new press of the same physical key
         // or a still-held key seen during a later focus round trip.
-        if self.active && generation == self.focus_generation {
+        if generation == self.focus_generation {
             self.held.retain(|_, held| !released.contains(&held.seq));
         }
     }
@@ -786,6 +818,32 @@ mod tests {
         ));
         assert_eq!(route(&mut ws, &seven).target, KeyTarget::Drop);
         assert_eq!(route(&mut ws, &up).seq, Some(1));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    #[test]
+    fn x11_release_away_allows_immediate_repress_before_focus_reply() {
+        let mut ws = Workspaces::default();
+        let id = Some(iced::window::Id::unique());
+        let none = Modifiers::empty();
+        let [down, _, up] = key_cycle(Code::F6, Named::F6.into(), none, none);
+        let route = |ws: &mut Workspaces, event| ws.route_key(event, Some(1), false, true).unwrap();
+        let old = route(&mut ws, &down);
+        assert!(ws.check_away_release(id).is_none());
+        let _ = ws.set_host_focus(false, id);
+        assert!(ws.check_away_release(id).is_some());
+        apply_keymap(&mut ws, &[72]); // F6 still down
+        assert_eq!(ws.held.len(), 1);
+        apply_keymap(&mut ws, &[]); // released during the excursion
+        assert!(ws.check_away_release(id).is_none());
+        let _ = ws.set_host_focus(true, id);
+        let fresh = route(&mut ws, &down);
+        assert_ne!(fresh.seq, old.seq);
+        assert!(matches!(
+            fresh.target,
+            KeyTarget::App(1, LiveInput::KeyPressed { .. })
+        ));
+        assert!(matches!(route(&mut ws, &up).target, KeyTarget::App(1, _)));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
