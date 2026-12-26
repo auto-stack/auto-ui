@@ -2,7 +2,7 @@
 
 ## 显示文字选择与复制
 
-[UI-293 · 普通显示文字默认可选](293-default-display-text-selection.md) · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，优先处理旧选区内容替换、非原点命中与默认选择。执行进度见计划。
+[UI-293 · 普通显示文字默认可选](archive/293-default-display-text-selection.md) · **已归档 9/9**（实现 `f23e505f`，[规范](../specs/ui/text-selection.md)，[复审](../reviews/plan-293.md)，[报告](../reports/plan-293.md)） · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，已完成 Spark Linux ARM64 原生/受检包/A2R/Vue/Chromium 147 CDP 全量验证与 SD-01～SD-03 落盘；Windows AMD64 独立原生窗与 Aunix 纯 Wayland 实机粘贴待对应宿主签收。
 
 <a id="m6-ui"></a>
 

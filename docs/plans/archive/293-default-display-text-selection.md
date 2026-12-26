@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-293
-status: execution_done
+status: completed
 feature_name: default-display-text-selection
 author: [codex]
 created_at: 2026-12-25
 updated_at: 2026-12-26
 plan_revision: 1
-current_step: 7
+current_step: 9
 total_steps: 9
 depends_on: []
 affects: [auto-ui/compiler, auto-ui/runtime, auto-ui/tools]
@@ -121,8 +121,8 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge --test ace_native_w
 - [x] T-05 · work · 接 T-04。覆盖普通 Vue 生成、包模板与受检渲染，核对 `ui_gen/vue/script.rs` 快捷键，更新 A2Vue 011 并补禁选父级和关联 Label。V-01、04、05，AC-01、03、04。
 - [x] T-06 · work · 接 T-05。拟新增 `tests/display-text-selection/` 样例和双端驱动，执行真实应用互粘、共享桌面、权限失败与性能对照，固化验证入口。V-01～07，AC-01～05。
 - [x] T-07 · work · 接 T-06。整理实测矩阵、未通过项与复现记录，提交候选并交接。必验项有缺口时保留 executing。AC-01～05。
-- [ ] T-08 · review · 接 T-07。在同一树独立核验，复查 V-01～07 与 SD-01～03，记录可重放结论。AC-06。
-- [ ] T-09 · merge · 接 T-08 通过。复核受影响组与 SD-01～03，更新框架路线、AutoOS 指针和实际交付证据。按本仓约定归档，核对任务计数及受保护清理。AC-07。
+- [x] T-08 · review · 接 T-07。在同一树独立核验，复查 V-01～07 与 SD-01～03，记录可重放结论。AC-06。
+- [x] T-09 · merge · 接 T-08 通过。复核受影响组与 SD-01～03，更新框架路线、AutoOS 指针和实际交付证据。按本仓约定归档，核对任务计数及受保护清理。AC-07。
 
 ## 9. 复审记录
 
@@ -144,6 +144,10 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge --test ace_native_w
   - `cargo test --offline -p auto-ui-runtime --features ace-bridge --test plan261_desktop_input_and_file_services -- v01_ime_preedit_commit_cancel_and_focus_switch_isolation v02_shortcuts_and_clipboard_copy_paste_across_rqhost_windows --test-threads=1` → **2 passed; 0 failed**（0.61s）。
   - `bun tests/display-text-selection/verify-web-chromium.mjs`（真实无头 Chromium 147.0.7727.0 CDP 鼠标拖选 + `Ctrl+A` + `Ctrl+C`/`Ctrl+V` 互粘 + `select-none` 父级 + 显式 `false` + `<label for>` 短按/拖选互斥 + 按钮点击隔离 + 输入框切焦 + 首/次 `Escape`）→ **7/7 checks PASSED**。
 - **平台边界（如实登记）**：Windows AMD64 独立原生窗（含 Windows-only `tests/ace_native_window.rs` 运行期）与 Aunix 纯 Wayland 跨进程系统剪贴板实机粘贴待目标平台实测签收；本轮不以单端结果替代跨平台签收。
+
+2026-12-26 · stage: review · auto-ui/PLAN-293 r1 · outcome: pass · bound_commit: `f23e505f`。首轮（`d171961f`）发现 3 项 P1（交互式 `MouseArea` 抢占点击、`Scrollable` 内 `CursorMoved` 坐标平移、`SelectableText::update` 缺少 `request_redraw`）与 4 项 P2，经 `44dbb36d` 全量修复；二轮发现 `Cursor::Levitating` 视口外裁切文本抢占外部按钮回归，经 `f23e505f` 修复并锁定回归测试后终审通过。详录见 [plan-293.md](../../reviews/plan-293.md)。
+
+2026-12-26 · stage: merge · auto-ui/PLAN-293 r1 · outcome: completed · 9/9。快进合入 `auto-ui/master`（`d171961f` → `44dbb36d` → `f23e505f`），落盘 SD-01～SD-03、独立复审 [plan-293.md](../../reviews/plan-293.md) 与交付报告 [plan-293.md](../../reports/plan-293.md)，归档计划并同步路线与 AutoOS 指针，无符号链接、无 `Cargo.lock` 漂移。
 
 ## 10. 待澄清事项
 

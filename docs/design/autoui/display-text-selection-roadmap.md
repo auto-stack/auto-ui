@@ -8,7 +8,7 @@
 
 ## ACS-20A · 默认可选
 
-[auto-ui/PLAN-293](../../plans/293-default-display-text-selection.md) · drafting r1 · 已立项，未实施。以下是同一计划内的交付顺序，实际任务与验收记录见计划。
+[auto-ui/PLAN-293](../../plans/archive/293-default-display-text-selection.md) · **已归档 9/9**（实现 `f23e505f`，[规范](../../specs/ui/text-selection.md)，[复审](../../reviews/plan-293.md)，[报告](../../reports/plan-293.md)）。以下是同一计划内的交付范围与验收口径：
 
 | 次序 | 交付范围 | 退出条件 |
 |---|---|---|
@@ -19,9 +19,9 @@
 
 ## 当前证据与限制
 
-- 原生 Iced 的两个诊断探针和 Vue 011 样本暴露了局部故障。现有测试通过不能覆盖非原点和等长更新，需新增常驻回归。
-- 29 个 ACE 应用入口的扫描未发现显式 `selectable: true`。静态计数只说明默认行为影响范围，不能据此判断每个控件运行结果。
-- 立项时本机 AutoUI `a9fd21a31` 与远端 master 有并行演进。开工先核对最终基线的编译器、包投影、快捷键和剪贴板。保留在途编辑器的写入确认、焦点和 IME 规则。由同一实施树依次执行、复审。
+- **已交付（Spark Linux ARM64）**：`auto-ui/PLAN-293` 已完成非原点与滚动 `Scrollable` 命中、内容/实例修订失效、跨控件单活动所有者、四类消费者默认可选与显式 `false`/按钮/`MouseArea`/`<label for>` 隔离，并通过 1230 项编译器测试、9 项 V-01～V-07 集成测试、36 项选区核心与游标测试、63 项 `layout_tests` 与 7 项 Chromium 147 CDP 真实键鼠互粘测试。
+- **待目标平台实机签收**：Windows AMD64 独立原生窗（含 Windows-only `tests/ace_native_window.rs` 运行期）与 Aunix 纯 Wayland 跨进程系统剪贴板粘贴仍需在对应宿主实测签收，不以 Spark Linux 单端结果替代跨平台签收。
+- AutoOS 应用组合联验与后续 `ACS-20B` 跨块选字按原路线接续。
 
 <a id="extended"></a>
 
