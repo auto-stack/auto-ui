@@ -6,6 +6,7 @@ pub mod hover_info;
 pub mod index;
 pub mod inlay_hints;
 pub mod m4_project;
+pub mod m5_session;
 pub mod position;
 pub mod semantic_tokens;
 pub mod signature_help;

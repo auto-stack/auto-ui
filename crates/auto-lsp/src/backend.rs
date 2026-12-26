@@ -12,8 +12,11 @@ use crate::completion;
 use crate::goto_def;
 use crate::hover_info;
 use crate::m4_project::{
-    self, CancelFlag, M4Admission, M4Config, M4Error, M4Request, M4Run, M4Selection,
-    ProjectSnapshot,
+    self, CancelFlag, M4Admission, M4Config, M4Error, M4Request, M4Run, ProjectSnapshot,
+};
+use crate::m5_session::{
+    self, CompletedCheck, ConnectionKey, DiagnosticsSelection, M5Admission, M5Config, M5Error,
+    M5SessionCallError, M5SessionManager,
 };
 use crate::signature_help;
 use crate::workspace;
@@ -61,17 +64,26 @@ pub struct Backend {
     /// PLAN-289: per-URI open epoch high-water marks (kept across close so a
     /// same-version reopen always advances that document's epoch).
     open_epochs: Arc<RwLock<HashMap<String, u64>>>,
-    /// PLAN-289: explicit M4 project-check selection from startup env.
-    m4_selection: Arc<M4Selection>,
+    /// PLAN-289 / PLAN-294: unified explicit diagnostics backend selection
+    /// (Default RACE vs M4 single-shot vs M5 persistent session, with mutual exclusion).
+    diag_selection: Arc<DiagnosticsSelection>,
     /// PLAN-289: single-flight scheduler state (one child process at a time).
     m4_sched: Arc<std::sync::Mutex<M4SchedState>>,
     /// Signalled whenever the M4 worker goes idle (for shutdown).
     m4_idle: Arc<Notify>,
     /// PLAN-289: monotonic request sequence.
     m4_seq: Arc<AtomicU64>,
-    /// PLAN-289: gates document mutations against final snapshot validation +
-    /// publication, so a check result is never published across a newer edit.
-    m4_gate: Arc<RwLock<()>>,
+    /// PLAN-294: single-flight scheduler state for persistent M5PS/1 sessions.
+    m5_sched: Arc<std::sync::Mutex<M5SchedState>>,
+    /// Signalled whenever the M5 worker goes idle (for shutdown).
+    m5_idle: Arc<Notify>,
+    /// PLAN-294: monotonic request sequence for M5PS/1 sessions.
+    m5_seq: Arc<AtomicU64>,
+    /// PLAN-294: persistent M5PS/1 session manager (accessed only off async locks).
+    m5_manager: Arc<std::sync::Mutex<M5SessionManager>>,
+    /// PLAN-289 / PLAN-294: gates document mutations against final snapshot
+    /// validation + publication, so a check result is never published across a newer edit.
+    diag_gate: Arc<RwLock<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +102,23 @@ struct M4SchedState {
     shutdown: bool,
 }
 
+#[derive(Debug, Clone)]
+struct M5Job {
+    local_seq: u64,
+    workspace_root: PathBuf,
+    entry_uri: String,
+    request_id: String,
+    snapshot: ProjectSnapshot,
+}
+
+#[derive(Default)]
+struct M5SchedState {
+    pending: Option<M5Job>,
+    active_cancel: Option<Arc<CancelFlag>>,
+    running: bool,
+    shutdown: bool,
+}
+
 /// Clone implementation for debounced tasks
 impl Clone for Backend {
     fn clone(&self) -> Self {
@@ -101,11 +130,15 @@ impl Clone for Backend {
             resolver: self.resolver.clone(),
             generation_counter: self.generation_counter.clone(),
             open_epochs: self.open_epochs.clone(),
-            m4_selection: self.m4_selection.clone(),
+            diag_selection: self.diag_selection.clone(),
             m4_sched: self.m4_sched.clone(),
             m4_idle: self.m4_idle.clone(),
             m4_seq: self.m4_seq.clone(),
-            m4_gate: self.m4_gate.clone(),
+            m5_sched: self.m5_sched.clone(),
+            m5_idle: self.m5_idle.clone(),
+            m5_seq: self.m5_seq.clone(),
+            m5_manager: self.m5_manager.clone(),
+            diag_gate: self.diag_gate.clone(),
         }
     }
 }
@@ -121,11 +154,15 @@ impl Backend {
             resolver: Arc::new(RwLock::new(None)),
             generation_counter: Arc::new(AtomicU64::new(0)),
             open_epochs: Arc::new(RwLock::new(HashMap::new())),
-            m4_selection: Arc::new(M4Selection::from_env()),
+            diag_selection: Arc::new(DiagnosticsSelection::from_env()),
             m4_sched: Arc::new(std::sync::Mutex::new(M4SchedState::default())),
             m4_idle: Arc::new(Notify::new()),
             m4_seq: Arc::new(AtomicU64::new(0)),
-            m4_gate: Arc::new(RwLock::new(())),
+            m5_sched: Arc::new(std::sync::Mutex::new(M5SchedState::default())),
+            m5_idle: Arc::new(Notify::new()),
+            m5_seq: Arc::new(AtomicU64::new(0)),
+            m5_manager: Arc::new(std::sync::Mutex::new(M5SessionManager::new())),
+            diag_gate: Arc::new(RwLock::new(())),
         }
     }
 
@@ -139,7 +176,7 @@ impl Backend {
     /// `didOpen` is authoritative regardless of the versions seen before, so
     /// it always applies and bumps the content generation.
     async fn open_document(&self, uri: String, content: String, version: i32) {
-        let _gate = self.m4_gate.write().await;
+        let _gate = self.diag_gate.write().await;
         let open_epoch = {
             let mut epochs = self.open_epochs.write().await;
             let next = epochs
@@ -168,7 +205,7 @@ impl Backend {
     /// when the update was applied; an out-of-order (older-version) update is
     /// dropped so a reordered notification can never resurrect old text.
     async fn update_document(&self, uri: String, content: String, version: i32) -> bool {
-        let _gate = self.m4_gate.write().await;
+        let _gate = self.diag_gate.write().await;
         let mut docs = self.documents.write().await;
         let open_epoch = if let Some(existing) = docs.get(&uri) {
             if version < existing.version {
@@ -219,7 +256,7 @@ impl Backend {
 
     /// Remove document from cache
     async fn close_document(&self, uri: String) {
-        let _gate = self.m4_gate.write().await;
+        let _gate = self.diag_gate.write().await;
         // Cancel any pending parse task for this URI
         let mut handles = self.debounce_handles.write().await;
         if let Some(handle) = handles.remove(&uri) {
@@ -287,8 +324,16 @@ impl LanguageServer for Backend {
 
         // Detect workspace root and create resolver.
         // `root_uri` is deprecated in favor of `workspace_folders`, but many
-        // LSP clients still populate it, so we keep it as a fallback.
-        if let Some(root_uri) = params.root_uri {
+        // LSP clients still populate it, so we check `root_uri` first and fall
+        // back to the first `workspace_folders` entry when `root_uri` is absent.
+        let resolved_root_uri = params.root_uri.or_else(|| {
+            params
+                .workspace_folders
+                .as_ref()
+                .and_then(|folders| folders.first())
+                .map(|folder| folder.uri.clone())
+        });
+        if let Some(root_uri) = resolved_root_uri {
             if let Some(root_path) = root_uri.to_file_path() {
                 let root_path = root_path.into_owned();
                 let mut workspace_root = self.workspace_root.write().await;
@@ -362,12 +407,20 @@ impl LanguageServer for Backend {
                 format!("AutoLang LSP v{} initialized!", env!("CARGO_PKG_VERSION")),
             )
             .await;
-        match &*self.m4_selection {
-            M4Selection::Disabled => {}
-            M4Selection::Invalid(err) => self.report_m4_error(err).await,
-            M4Selection::Enabled(config) => {
+        match &*self.diag_selection {
+            DiagnosticsSelection::DefaultRace => {}
+            DiagnosticsSelection::M4Invalid(err) => self.report_m4_error(err).await,
+            DiagnosticsSelection::M4Enabled(config) => {
                 if let Err(err) = config.validate_runtime() {
                     self.report_m4_error(&err).await;
+                }
+            }
+            DiagnosticsSelection::M5Invalid(err) | DiagnosticsSelection::Conflict(err) => {
+                self.report_m5_error(err).await;
+            }
+            DiagnosticsSelection::M5Enabled(config) => {
+                if let Err(err) = config.validate_runtime() {
+                    self.report_m5_error(&err).await;
                 }
             }
         }
@@ -381,8 +434,11 @@ impl LanguageServer for Backend {
                 format!("AutoLang LSP v{} shutting down", env!("CARGO_PKG_VERSION")),
             )
             .await;
-        if !self.m4_selection.is_disabled() {
+        if self.diag_selection.is_m4() {
             self.shutdown_m4().await;
+        }
+        if self.diag_selection.is_m5_or_conflict() {
+            self.shutdown_m5().await;
         }
         Ok(())
     }
@@ -460,7 +516,7 @@ impl LanguageServer for Backend {
             }
         }
 
-        if self.m4_selection.is_disabled() {
+        if self.diag_selection.is_default_race() {
             // Clone necessary data for the spawned task
             let uri_clone = uri.clone();
             let backend = self.clone(); // Clone backend to use in spawned task
@@ -495,8 +551,11 @@ impl LanguageServer for Backend {
             .await;
 
         self.close_document(uri).await;
-        if !self.m4_selection.is_disabled() {
+        if self.diag_selection.is_m4() {
             self.m4_cancel_pending();
+        }
+        if self.diag_selection.is_m5_or_conflict() {
+            self.m5_cancel_pending();
         }
     }
 
@@ -992,14 +1051,22 @@ impl LanguageServer for Backend {
 
 impl Backend {
     async fn trigger_diagnostics(&self, uri: &str) {
-        match &*self.m4_selection {
-            M4Selection::Disabled => self.publish_diagnostics_for_uri(uri).await,
-            M4Selection::Invalid(err) => {
+        match &*self.diag_selection {
+            DiagnosticsSelection::DefaultRace => self.publish_diagnostics_for_uri(uri).await,
+            DiagnosticsSelection::M4Invalid(err) => {
                 self.m4_cancel_pending();
                 self.report_m4_error(err).await;
             }
-            M4Selection::Enabled(config) => {
+            DiagnosticsSelection::M4Enabled(config) => {
                 self.schedule_m4_check(config.clone(), uri.to_string())
+                    .await
+            }
+            DiagnosticsSelection::M5Invalid(err) | DiagnosticsSelection::Conflict(err) => {
+                self.m5_cancel_pending();
+                self.report_m5_error(err).await;
+            }
+            DiagnosticsSelection::M5Enabled(config) => {
+                self.schedule_m5_check(config.clone(), uri.to_string())
                     .await
             }
         }
@@ -1038,7 +1105,7 @@ impl Backend {
 
     async fn shutdown_m4(&self) {
         {
-            let _gate = self.m4_gate.write().await;
+            let _gate = self.diag_gate.write().await;
             let mut state = self.m4_sched.lock().expect("m4 scheduler lock");
             state.shutdown = true;
             state.pending = None;
@@ -1155,8 +1222,8 @@ impl Backend {
             if skip_old {
                 continue;
             }
-            let config = match &*self.m4_selection {
-                M4Selection::Enabled(config) => config.clone(),
+            let config = match &*self.diag_selection {
+                DiagnosticsSelection::M4Enabled(config) => config.clone(),
                 _ => {
                     self.m4_clear_active(&cancel);
                     continue;
@@ -1262,7 +1329,7 @@ impl Backend {
         // Keep the read gate through final validation and all publications:
         // a document mutation waits for it, so no result can cross a newer
         // edit or a close.
-        let _gate = self.m4_gate.read().await;
+        let _gate = self.diag_gate.read().await;
         let current_docs = self.snapshot_documents().await;
         let current_root = self.workspace_root.read().await.clone();
         let current_snapshot = ProjectSnapshot::from_documents(
@@ -1405,6 +1472,572 @@ impl Backend {
             M4Admission::Invalid(detail) => {
                 self.report_m4_error(&M4Error::new("m4.payload/invalid", detail))
                     .await;
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // PLAN-294: persistent M5PS/1 project-check session scheduling & delivery
+    // -----------------------------------------------------------------------
+
+    async fn report_m5_error(&self, err: &M5Error) {
+        let message = if err.message.is_empty() {
+            format!("m5-project-session: {}", err.code)
+        } else {
+            format!("m5-project-session: {}: {}", err.code, err.message)
+        };
+        self.client
+            .log_message(MessageType::ERROR, message.clone())
+            .await;
+        self.client.show_message(MessageType::ERROR, message).await;
+    }
+
+    async fn report_m5_call_error(&self, err: &M5SessionCallError) {
+        self.report_m5_error(&err.to_m5_error()).await;
+    }
+
+    fn m5_cancel_pending(&self) {
+        let mut state = self.m5_sched.lock().expect("m5 scheduler lock");
+        state.pending = None;
+        if let Some(active) = &state.active_cancel {
+            active.cancel();
+        }
+    }
+
+    fn m5_clear_active(&self, cancel: &Arc<CancelFlag>) {
+        let mut state = self.m5_sched.lock().expect("m5 scheduler lock");
+        if state
+            .active_cancel
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, cancel))
+        {
+            state.active_cancel = None;
+        }
+    }
+
+    async fn shutdown_m5(&self) {
+        {
+            let _gate = self.diag_gate.write().await;
+            let mut state = self.m5_sched.lock().expect("m5 scheduler lock");
+            state.shutdown = true;
+            state.pending = None;
+            if let Some(active) = &state.active_cancel {
+                active.cancel();
+            }
+        }
+        loop {
+            let notified = self.m5_idle.notified();
+            let running = self.m5_sched.lock().expect("m5 scheduler lock").running;
+            if !running {
+                break;
+            }
+            notified.await;
+        }
+        let manager = self.m5_manager.clone();
+        let summaries = tokio::task::spawn_blocking(move || {
+            manager.lock().expect("m5 manager lock").shutdown_all()
+        })
+        .await
+        .unwrap_or_default();
+        for summary in summaries {
+            let stats_str = match summary.final_stats {
+                Some(s) => format!(
+                    "sessions={} results={} holds={} refs={} rows={} bytes={}",
+                    s.sessions, s.results, s.holds, s.refs, s.rows, s.bytes
+                ),
+                None => "unavailable".to_string(),
+            };
+            self.client
+                .log_message(
+                    MessageType::LOG,
+                    format!(
+                        "m5-project-session: shutdown conn_gen={} responsive={} final_stats=({stats_str}) exit_code={:?} reaped={} confirmed_releases={} confirmed_closes={} unreachable_releases={} unreachable_closes={} remote_ops={} remote_checks={} snap_removed={}",
+                        summary.drop_report.connection_gen,
+                        summary.had_responsive_health,
+                        summary.drop_report.exit_code,
+                        summary.drop_report.reaped_process_tree,
+                        summary.drop_report.confirmed_remote_releases,
+                        summary.drop_report.confirmed_remote_closes,
+                        summary.drop_report.unreachable_remote_releases,
+                        summary.drop_report.unreachable_remote_closes,
+                        summary.drop_report.remote_ops_sent,
+                        summary.drop_report.remote_checks_executed,
+                        summary.snap_dir_removed,
+                    ),
+                )
+                .await;
+        }
+    }
+
+    async fn schedule_m5_check(&self, config: Arc<M5Config>, entry_uri: String) {
+        if let Err(err) = config.validate_runtime() {
+            self.m5_cancel_pending();
+            self.report_m5_error(&err).await;
+            return;
+        }
+        let local_seq = self.m5_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let docs = self.snapshot_documents().await;
+        let root = self.workspace_root.read().await.clone();
+        let snapshot = match m5_session::snapshot_from_documents(
+            &docs,
+            root.as_deref(),
+            &entry_uri,
+            &config.config,
+            &config.expected_identity,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                self.m5_cancel_pending();
+                self.report_m5_error(&err).await;
+                return;
+            }
+        };
+        let Some(workspace_root) = root else {
+            self.m5_cancel_pending();
+            self.report_m5_error(&M5Error::new(
+                "m5.request/no-workspace-root",
+                "the workspace root has not been announced",
+            ))
+            .await;
+            return;
+        };
+        let job = M5Job {
+            local_seq,
+            workspace_root,
+            entry_uri,
+            request_id: format!("lsp-m5-{}-{local_seq}", std::process::id()),
+            snapshot,
+        };
+        let spawn_worker = {
+            let mut state = self.m5_sched.lock().expect("m5 scheduler lock");
+            if state.shutdown {
+                return;
+            }
+            if let Some(active) = &state.active_cancel {
+                active.cancel();
+            }
+            if state
+                .pending
+                .as_ref()
+                .map_or(true, |pending| local_seq >= pending.local_seq)
+            {
+                state.pending = Some(job);
+            }
+            if !state.running {
+                state.running = true;
+                true
+            } else {
+                false
+            }
+        };
+        if spawn_worker {
+            tokio::spawn(self.clone().m5_worker());
+        }
+    }
+
+    async fn m5_worker(self) {
+        loop {
+            let job = {
+                let mut state = self.m5_sched.lock().expect("m5 scheduler lock");
+                if state.shutdown {
+                    state.pending = None;
+                    state.active_cancel = None;
+                    state.running = false;
+                    self.m5_idle.notify_one();
+                    return;
+                }
+                match state.pending.take() {
+                    Some(job) => job,
+                    None => {
+                        state.running = false;
+                        self.m5_idle.notify_one();
+                        return;
+                    }
+                }
+            };
+            let cancel = Arc::new(CancelFlag::new());
+            let skip_old = {
+                let mut state = self.m5_sched.lock().expect("m5 scheduler lock");
+                if state.shutdown {
+                    state.pending = None;
+                    state.active_cancel = None;
+                    state.running = false;
+                    self.m5_idle.notify_one();
+                    return;
+                }
+                if state.pending.is_some() {
+                    true
+                } else {
+                    state.active_cancel = Some(cancel.clone());
+                    false
+                }
+            };
+            if skip_old {
+                continue;
+            }
+
+            let config = match &*self.diag_selection {
+                DiagnosticsSelection::M5Enabled(config) => config.clone(),
+                _ => {
+                    self.m5_clear_active(&cancel);
+                    continue;
+                }
+            };
+            let prepared = match config.validate_runtime() {
+                Ok(p) => p,
+                Err(err) => {
+                    self.m5_clear_active(&cancel);
+                    self.report_m5_error(&err).await;
+                    continue;
+                }
+            };
+
+            let live_docs = self.snapshot_documents().await;
+            let live_root = self.workspace_root.read().await.clone();
+            let live_snapshot = m5_session::snapshot_from_documents(
+                &live_docs,
+                live_root.as_deref(),
+                &job.entry_uri,
+                &config.config,
+                &config.expected_identity,
+            );
+            let still_current = matches!(&live_snapshot, Ok(current) if current == &job.snapshot);
+            if !still_current || cancel.is_cancelled() {
+                self.m5_clear_active(&cancel);
+                continue;
+            }
+
+            let key = ConnectionKey::new(job.workspace_root.clone(), &config);
+
+            // Phase 1: connect/reconnect & submit (off document locks).
+            let submit_res = {
+                let manager = self.m5_manager.clone();
+                let key_c = key.clone();
+                let cfg_c = config.clone();
+                let prep_c = prepared.clone();
+                let req_id = job.request_id.clone();
+                let snap_c = job.snapshot.clone();
+                tokio::task::spawn_blocking(move || {
+                    manager
+                        .lock()
+                        .expect("m5 manager lock")
+                        .submit_check(&key_c, &cfg_c, &prep_c, &req_id, &snap_c)
+                })
+                .await
+            };
+            let mut submitted = match submit_res {
+                Ok(Ok(sub)) => sub,
+                Ok(Err(call_err)) => {
+                    self.report_m5_call_error(&call_err).await;
+                    self.m5_clear_active(&cancel);
+                    continue;
+                }
+                Err(join_err) => {
+                    self.report_m5_error(&M5Error::new(
+                        "m5.worker/join-failed",
+                        format!("submit task failed: {join_err}"),
+                    ))
+                    .await;
+                    self.m5_clear_active(&cancel);
+                    continue;
+                }
+            };
+
+            if let Some(old_gen) = submitted.reconnected_from {
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        format!(
+                            "m5-project-session: reconnected conn_gen={old_gen}->{} session_token={} owner={}",
+                            submitted.connection_gen, submitted.session_token, submitted.owner
+                        ),
+                    )
+                    .await;
+            }
+
+            // Re-check liveness before Phase 2 (`complete`): if superseded,
+            // closed, or shutting down, revoke & cancel cleanly without running
+            // `project_check`.
+            let pre_complete_cancelled =
+                cancel.is_cancelled() || self.m5_sched.lock().expect("m5 scheduler lock").shutdown;
+            let pre_complete_stale = if pre_complete_cancelled {
+                true
+            } else {
+                let docs_now = self.snapshot_documents().await;
+                let root_now = self.workspace_root.read().await.clone();
+                let snap_now = m5_session::snapshot_from_documents(
+                    &docs_now,
+                    root_now.as_deref(),
+                    &job.entry_uri,
+                    &config.config,
+                    &config.expected_identity,
+                );
+                !matches!(&snap_now, Ok(cur) if cur == &job.snapshot)
+            };
+            if pre_complete_cancelled || pre_complete_stale {
+                let conn_gen = submitted.connection_gen;
+                let sess_tok = submitted.session_token;
+                let seq = submitted.seq;
+                let req_id = submitted.request_id.clone();
+                let manager = self.m5_manager.clone();
+                let key_c = key.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    manager
+                        .lock()
+                        .expect("m5 manager lock")
+                        .cancel_submitted(&key_c, &mut submitted)
+                })
+                .await;
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        format!(
+                            "m5-project-session: cancelled before complete conn_gen={conn_gen} session_token={sess_tok} seq={seq} request_id={req_id}; previous diagnostics kept"
+                        ),
+                    )
+                    .await;
+                self.m5_clear_active(&cancel);
+                continue;
+            }
+
+            // Phase 2: complete + hold + release previous hold (off document locks).
+            let complete_res = {
+                let manager = self.m5_manager.clone();
+                let key_c = key.clone();
+                let snap_c = job.snapshot.clone();
+                tokio::task::spawn_blocking(move || {
+                    manager
+                        .lock()
+                        .expect("m5 manager lock")
+                        .complete_and_hold(&key_c, submitted, &snap_c, None, false)
+                })
+                .await
+            };
+            match complete_res {
+                Ok(Ok(completed)) => {
+                    self.deliver_m5_result(&config, &job, completed, &cancel)
+                        .await;
+                }
+                Ok(Err(call_err)) => {
+                    self.report_m5_call_error(&call_err).await;
+                }
+                Err(join_err) => {
+                    self.report_m5_error(&M5Error::new(
+                        "m5.worker/join-failed",
+                        format!("complete task failed: {join_err}"),
+                    ))
+                    .await;
+                }
+            }
+            self.m5_clear_active(&cancel);
+        }
+    }
+
+    async fn deliver_m5_result(
+        &self,
+        config: &M5Config,
+        job: &M5Job,
+        completed: CompletedCheck,
+        cancel: &Arc<CancelFlag>,
+    ) {
+        // Hold read gate across final live snapshot verification and atomic
+        // per-file LSP publication batch so no edit/close can cross a publish.
+        let _gate = self.diag_gate.read().await;
+        match completed.outcome {
+            auto_host_runtime::service_session::CheckOutcome::Refused(refusal) => {
+                self.client
+                    .log_message(
+                        MessageType::LOG,
+                        format!(
+                            "m5-project-session: refused op={} rc={} status={} code={} terminal={:?} conn_gen={} session_token={} executed={}; previous diagnostics kept",
+                            refusal.op,
+                            refusal.rc,
+                            refusal.frame_status,
+                            refusal.frame_code,
+                            refusal.terminal,
+                            completed.connection_gen,
+                            completed.session_token,
+                            refusal.executed_total,
+                        ),
+                    )
+                    .await;
+                if matches!(
+                    refusal.terminal,
+                    auto_host_runtime::service_diagnostic::ServiceTerminalKind::AuthorizationDenied
+                        | auto_host_runtime::service_diagnostic::ServiceTerminalKind::ResourceDenied
+                        | auto_host_runtime::service_diagnostic::ServiceTerminalKind::TransportFailure
+                ) {
+                    self.report_m5_error(&M5Error::new(
+                        format!("m5.tool/{}", refusal.frame_status),
+                        format!(
+                            "op={} rc={} code={}",
+                            refusal.op, refusal.rc, refusal.frame_code
+                        ),
+                    ))
+                    .await;
+                }
+            }
+            auto_host_runtime::service_session::CheckOutcome::Published(published) => {
+                let current_docs = self.snapshot_documents().await;
+                let current_root = self.workspace_root.read().await.clone();
+                let current_snapshot = m5_session::snapshot_from_documents(
+                    &current_docs,
+                    current_root.as_deref(),
+                    &job.entry_uri,
+                    &config.config,
+                    &config.expected_identity,
+                );
+                let actual_identity = config.actual_frontend_identity().ok();
+                let is_shutdown = self.m5_sched.lock().expect("m5 scheduler lock").shutdown;
+                let admission = m5_session::admit_m5_publication(
+                    completed.connection_gen,
+                    &completed.invalidation,
+                    completed.session_token,
+                    &job.request_id,
+                    &job.snapshot,
+                    &published,
+                    cancel.is_cancelled() || is_shutdown,
+                    current_snapshot.as_ref(),
+                    actual_identity.as_deref(),
+                );
+                match admission {
+                    M5Admission::Applied(applied) => {
+                        if cancel.is_cancelled() {
+                            self.client
+                                .log_message(
+                                    MessageType::LOG,
+                                    "m5-project-session: delivery cancelled; previous diagnostics kept",
+                                )
+                                .await;
+                            return;
+                        }
+                        let mut parsed = Vec::with_capacity(applied.publications.len());
+                        for publication in applied.publications {
+                            match publication.uri.parse::<Uri>() {
+                                Ok(uri) => parsed.push((uri, publication)),
+                                Err(err) => {
+                                    self.report_m5_error(&M5Error::new(
+                                        "m5.payload/invalid-uri",
+                                        format!("{}: {err}", publication.uri),
+                                    ))
+                                    .await;
+                                    return;
+                                }
+                            }
+                        }
+                        let stats_str = match completed.stats {
+                            Some(s) => format!(
+                                "sessions={} results={} holds={} refs={} rows={} bytes={}",
+                                s.sessions, s.results, s.holds, s.refs, s.rows, s.bytes
+                            ),
+                            None => "-".to_string(),
+                        };
+                        self.client
+                            .log_message(
+                                MessageType::LOG,
+                                format!(
+                                    "m5-project-session: applied conn_gen={} session_token={} owner={} seq={} request_id={} intent={:?} publications={} hold={:?} result={:?} executed={} stats=({stats_str})",
+                                    applied.connection_gen,
+                                    applied.session_token,
+                                    completed.owner,
+                                    applied.seq,
+                                    applied.request_id,
+                                    applied.publish_intent,
+                                    parsed.len(),
+                                    completed.active_hold_token,
+                                    completed.active_result_ref.map(|r| r.snapshot_ref()),
+                                    applied.executed_total,
+                                ),
+                            )
+                            .await;
+                        for (uri, publication) in parsed {
+                            self.client
+                                .publish_diagnostics(
+                                    uri,
+                                    publication.diagnostics,
+                                    Some(publication.version),
+                                )
+                                .await;
+                        }
+                    }
+                    M5Admission::Cancelled => {
+                        self.client
+                            .log_message(
+                                MessageType::LOG,
+                                "m5-project-session: cancelled before publication; previous diagnostics kept",
+                            )
+                            .await;
+                    }
+                    M5Admission::StaleEntry => {
+                        self.client
+                            .log_message(
+                                MessageType::LOG,
+                                "m5-project-session: stale entry document; result discarded",
+                            )
+                            .await;
+                    }
+                    M5Admission::DocumentsChanged => {
+                        self.client
+                            .log_message(
+                                MessageType::LOG,
+                                "m5-project-session: open document set/content changed; result discarded",
+                            )
+                            .await;
+                    }
+                    M5Admission::InvalidatedConnection(reason) => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.admission/connection-invalidated",
+                            reason,
+                        ))
+                        .await;
+                    }
+                    M5Admission::ConnectionMismatch => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.admission/connection-mismatch",
+                            "result connection generation does not match active connection",
+                        ))
+                        .await;
+                    }
+                    M5Admission::SessionMismatch => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.admission/session-mismatch",
+                            "result session token or seq does not match active session",
+                        ))
+                        .await;
+                    }
+                    M5Admission::PackageChanged => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.admission/package-changed",
+                            "result belongs to a different project package",
+                        ))
+                        .await;
+                    }
+                    M5Admission::ConfigChanged => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.admission/config-changed",
+                            "result belongs to a different check configuration",
+                        ))
+                        .await;
+                    }
+                    M5Admission::FrontendChanged => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.admission/frontend-changed",
+                            "result belongs to a different prepared frontend",
+                        ))
+                        .await;
+                    }
+                    M5Admission::Refused(refusal) => {
+                        self.report_m5_error(&M5Error::new(
+                            format!("m5.tool/{}", refusal.frame_status),
+                            format!("op={} rc={}", refusal.op, refusal.rc),
+                        ))
+                        .await;
+                    }
+                    M5Admission::Invalid(detail) => {
+                        self.report_m5_error(&M5Error::new("m5.payload/invalid", detail))
+                            .await;
+                    }
+                }
             }
         }
     }
