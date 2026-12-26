@@ -148,6 +148,7 @@ pub struct ShellProjection {
     pub settings_open: bool,
     pub showdesk: bool,
     pub dashboard_visible: bool,
+    pub calendar_visible: bool,
     /// free | grid | master-stack。
     pub layout: String,
     /// 指纹（协议 v1 §2.3 段式）——门控判定留在宿主 apply 侧。
@@ -523,6 +524,7 @@ pub mod wire {
             put_bool(out, self.settings_open);
             put_bool(out, self.showdesk);
             put_bool(out, self.dashboard_visible);
+            put_bool(out, self.calendar_visible);
             put_string(out, &self.layout);
             put_string(out, &self.fp);
         }
@@ -555,6 +557,7 @@ pub mod wire {
             let settings_open = r.bool()?;
             let showdesk = r.bool()?;
             let dashboard_visible = r.bool()?;
+            let calendar_visible = r.bool()?;
             let layout = r.string()?;
             let fp = r.string()?;
             Ok(Self {
@@ -573,6 +576,7 @@ pub mod wire {
                 settings_open,
                 showdesk,
                 dashboard_visible,
+                calendar_visible,
                 layout,
                 fp,
             })
@@ -1014,6 +1018,10 @@ impl ShellProjection {
             ShellWrite::Scalar(
                 "__wm_dashboard",
                 s(if self.dashboard_visible { "1" } else { "" }),
+            ),
+            ShellWrite::Scalar(
+                "__wm_calendar_visible",
+                s(if self.calendar_visible { "1" } else { "" }),
             ),
             ShellWrite::Scalar("__wm_layout", s(self.layout.clone())),
             ShellWrite::Scalar("__wm_fp", s(self.fp.clone())),
@@ -1479,6 +1487,7 @@ mod tests {
                 "__wm_settings_open",
                 "__wm_showdesk",
                 "__wm_dashboard",
+                "__wm_calendar_visible",
                 "__wm_layout",
                 "__wm_fp",
             ]
@@ -1489,13 +1498,14 @@ mod tests {
             settings_open: false,
             showdesk: true,
             dashboard_visible: false,
+            calendar_visible: true,
             ..Default::default()
         };
         for w in proj2.interpreted_writes() {
             if let ShellWrite::Scalar(k, v) = w {
                 let expect = |name: &str| -> &str {
                     match name {
-                        "__wm_notes_visible" | "__wm_showdesk" => "1",
+                        "__wm_notes_visible" | "__wm_showdesk" | "__wm_calendar_visible" => "1",
                         "__wm_settings_open" | "__wm_dashboard" => "",
                         _ => "",
                     }
@@ -1506,6 +1516,7 @@ mod tests {
                         | "__wm_showdesk"
                         | "__wm_settings_open"
                         | "__wm_dashboard"
+                        | "__wm_calendar_visible"
                 ) {
                     assert!(
                         matches!(&v, auto_val::Value::Str(sv) if sv.as_str() == expect(k)),
@@ -1786,6 +1797,7 @@ mod tests {
             settings_open: false,
             showdesk: true,
             dashboard_visible: false,
+            calendar_visible: true,
             layout: "master-stack".into(),
             fp: "3:1,|grid\t3|".into(),
         };

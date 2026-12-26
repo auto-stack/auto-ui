@@ -82,3 +82,37 @@ fn materialize_renderer(output_dir: &Path) -> AutoResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wm_assets_include_taskbar_clock_and_calendar_flyout() {
+        let files = bundled_files();
+        assert!(
+            files.iter().any(|f| f == "CalendarFlyout.vue"),
+            "CalendarFlyout.vue must be embedded in wm assets: {files:?}"
+        );
+        let taskbar = String::from_utf8(
+            WmAssets::get("Taskbar.vue")
+                .expect("Taskbar.vue embedded")
+                .data
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(taskbar.contains("taskbar-clock"));
+        assert!(taskbar.contains("emit('calendar')"));
+
+        let flyout = String::from_utf8(
+            WmAssets::get("CalendarFlyout.vue")
+                .expect("CalendarFlyout.vue embedded")
+                .data
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(flyout.contains("calendar-flyout"));
+        assert!(flyout.contains("打开日历"));
+        assert!(flyout.contains("/apps/016-calendar/api/v1/events"));
+    }
+}

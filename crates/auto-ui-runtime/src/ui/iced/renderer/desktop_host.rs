@@ -37,6 +37,10 @@ use crate::ui::desktop_protocol::message::{
 };
 use crate::ui::desktop_protocol::transport::{self, Transport};
 use crate::ui::iced::broker_surface::drawlist_element;
+use crate::ui::iced::renderer::calendar_flyout::{
+    flyout_rect as calendar_flyout_rect, format_taskbar_date, view_calendar_flyout,
+    CalendarFlyoutMsg, CalendarFlyoutState,
+};
 use crate::ui::iced::renderer::{
     current_host_exit_since, host_exit_generation, host_exit_window_begin, host_exit_window_end,
     shadcn_theme, startup_window_size, DesktopOptions, INTER_FONT, INTER_FONT_MEDIUM,
@@ -78,6 +82,7 @@ pub(super) enum DesktopHostMsg {
     PointerMoved(f32, f32),
     PointerPressed(MouseButton),
     PointerReleased(MouseButton),
+    Calendar(CalendarFlyoutMsg),
     CloseRequested,
 }
 
@@ -93,6 +98,7 @@ pub(crate) enum DesktopBusCmd {
     /// The dashboard's own close control (`dashboard_close`).
     DashboardClose,
     NotesToggle,
+    CalendarToggle,
     Shutdown,
     /// The shell changed the desktop icon list or layout and asks for a re-push.
     RefreshDesktopIcons,
@@ -130,6 +136,7 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         (Some("dashboard_toggle"), _) => DesktopBusCmd::DashboardToggle,
         (Some("dashboard_close"), _) => DesktopBusCmd::DashboardClose,
         (Some("notes_toggle"), _) => DesktopBusCmd::NotesToggle,
+        (Some("calendar_toggle"), _) => DesktopBusCmd::CalendarToggle,
         (Some("refresh_desktop_icons"), _) => DesktopBusCmd::RefreshDesktopIcons,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
         (Some("summon"), Some("launcher")) => DesktopBusCmd::SummonLauncher,
@@ -378,6 +385,8 @@ pub(crate) struct DesktopHostState {
     widgets: Vec<DashboardFace>,
     /// Wallpaper image shown under the desktop face (`None` = solid colour).
     wallpaper: Option<String>,
+    /// Taskbar bottom-right calendar & agenda flyout state.
+    calendar_flyout: CalendarFlyoutState,
     // Broker + compiled outproc shell state
     broker_pipe: String,
     broker_stop: Arc<AtomicBool>,
@@ -495,6 +504,7 @@ impl DesktopHostState {
             layout: String::new(),
             widgets,
             wallpaper,
+            calendar_flyout: CalendarFlyoutState::default(),
             broker_pipe,
             broker_stop: stop,
             broker_rx: rx,
@@ -583,9 +593,41 @@ impl DesktopHostState {
                 }
                 self.notify_focus(active);
             }
-            DesktopHostMsg::Live(input) => self.live(&input),
+            DesktopHostMsg::Live(input) => {
+                if self.calendar_flyout.visible {
+                    if let rqhost::LiveInput::KeyPressed { key: 0x1B, .. } = input {
+                        self.calendar_flyout.close();
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        return Task::none();
+                    }
+                    // Keep keyboard typing & scroll inside the flyout from leaking to apps behind.
+                    if !matches!(input, rqhost::LiveInput::Wheel { .. })
+                        || self.point_in_calendar_flyout(self.cursor.0, self.cursor.1)
+                    {
+                        return Task::none();
+                    }
+                }
+                self.live(&input);
+            }
+            DesktopHostMsg::Calendar(cmsg) => {
+                let was_visible = self.calendar_flyout.visible;
+                let open_app = self.calendar_flyout.apply(cmsg);
+                if was_visible != self.calendar_flyout.visible {
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                }
+                if open_app {
+                    self.launch_named(&["016-calendar", "calendar"], "calendar");
+                }
+            }
             DesktopHostMsg::PointerMoved(x, y) => {
                 self.cursor = (x, y);
+                if self.point_in_calendar_flyout(x, y) {
+                    return Task::none();
+                }
                 if self.pointer(None) {
                     return Task::none();
                 }
@@ -596,6 +638,20 @@ impl DesktopHostState {
                 );
             }
             DesktopHostMsg::PointerPressed(button) => {
+                if self.calendar_flyout.visible {
+                    if self.point_in_calendar_flyout(self.cursor.0, self.cursor.1) {
+                        return Task::none();
+                    }
+                    // Clicking above the taskbar outside the flyout dismisses it (scrim behavior);
+                    // clicks on the taskbar pass through so the clock button can toggle cleanly.
+                    if self.cursor.1 < (self.viewport.height - SHELL_BAND_H).max(0.0) {
+                        self.calendar_flyout.close();
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        return Task::none();
+                    }
+                }
                 if self.pointer(Some((button, true))) {
                     return Task::none();
                 }
@@ -618,6 +674,9 @@ impl DesktopHostState {
                 );
             }
             DesktopHostMsg::PointerReleased(button) => {
+                if self.point_in_calendar_flyout(self.cursor.0, self.cursor.1) {
+                    return Task::none();
+                }
                 if self.pointer(Some((button, false))) {
                     return Task::none();
                 }
@@ -696,6 +755,7 @@ impl DesktopHostState {
                 }
 
                 // 6. Push updated shell projection + clock when needed.
+                self.calendar_flyout.poll_live_refresh();
                 self.sync_shell_projection(changed);
                 let _redraw = self.visible_changes() || shell_changed || changed;
                 #[cfg(feature = "desktop-rq-present")]
@@ -841,6 +901,15 @@ impl DesktopHostState {
                 self.shell.as_ref().map_or(0, |c| c.wid_to_surface.len())
             );
         }
+    }
+
+    /// Whether viewport point `(x, y)` lies inside the open taskbar calendar flyout.
+    fn point_in_calendar_flyout(&self, x: f32, y: f32) -> bool {
+        if !self.calendar_flyout.visible {
+            return false;
+        }
+        let r = calendar_flyout_rect(self.viewport, SHELL_BAND_H);
+        x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
     }
 
     /// Start the first registry app whose id is one of `ids` (or ends with
@@ -1157,14 +1226,48 @@ impl DesktopHostState {
                 DesktopBusCmd::NotesToggle => {
                     if let Some(conn) = self.shell.as_mut() {
                         conn.notes_visible = !conn.notes_visible;
+                        if conn.notes_visible {
+                            self.calendar_flyout.close();
+                        }
                     }
                     self.push_notes_surface();
                     if let Some(conn) = self.shell.as_mut() {
                         conn.last_proj_fp = None;
                     }
                 }
+                DesktopBusCmd::CalendarToggle => {
+                    self.calendar_flyout.toggle();
+                    if self.calendar_flyout.visible {
+                        let hide_notes = self
+                            .shell
+                            .as_mut()
+                            .map(|c| {
+                                let was = c.notes_visible;
+                                c.notes_visible = false;
+                                was
+                            })
+                            .unwrap_or(false);
+                        if hide_notes {
+                            self.push_notes_surface();
+                        }
+                    }
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                }
                 DesktopBusCmd::SummonLauncher => {
-                    self.launch_named(&["launcher", "028-launcher"], "launcher");
+                    // Overlay parity with the retired desktop: the launcher
+                    // is summoned into the overlay slot, and a second summon
+                    // closes it. First summon dispatches it.
+                    if self
+                        .spawned
+                        .iter()
+                        .any(|s| s.record.app == surface_io::LAUNCHER_ID && s.window.is_some())
+                    {
+                        self.toggle_launcher();
+                    } else {
+                        self.launch_named(&["launcher", "028-launcher"], "launcher");
+                    }
                 }
                 DesktopBusCmd::LayoutToggle(kind) => {
                     if self.layout != kind {
@@ -1205,7 +1308,7 @@ impl DesktopHostState {
             .spawned
             .iter()
             .rev()
-            .find(|s| s.visible())
+            .find(|s| s.visible() && !s.is_overlay() && s.record.app != surface_io::LAUNCHER_ID)
             .map(|s| s.record.app.clone())
             .unwrap_or_default();
         let dock_pinned_csv = if self.dock_pinned.is_empty() {
@@ -1214,7 +1317,13 @@ impl DesktopHostState {
             format!(",{},", self.dock_pinned.join(","))
         };
         // Raising a window must not rearrange the dock under the pointer.
-        let mut by_launch: Vec<_> = self.spawned.iter().collect();
+        // System overlays (e.g. Launcher) have their own permanent taskbar button
+        // and must not appear again in the open-apps strip.
+        let mut by_launch: Vec<_> = self
+            .spawned
+            .iter()
+            .filter(|s| !s.is_overlay() && s.record.app != surface_io::LAUNCHER_ID)
+            .collect();
         by_launch.sort_by_key(|s| s.record.slot);
         let wins: Vec<ShellWin> = by_launch
             .into_iter()
@@ -1259,20 +1368,25 @@ impl DesktopHostState {
             })
             .collect();
         let fp = format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
             wins.len(),
             running_csv,
             focused_app,
             dock_pinned_csv,
             self.layout,
             conn_dashboard_visible(self),
-            conn_notes_visible(self)
+            conn_notes_visible(self),
+            self.calendar_flyout.visible
         );
 
-        // The bar clock shows local time; it is re-pushed when the minute changes.
+        // The bar clock shows local time + Chinese weekday date; re-pushed on minute roll.
         let now = chrono::Local::now();
-        let (time, date) = (now.format("%H:%M").to_string(), now.format("%m/%d").to_string());
+        let (time, date) = (
+            now.format("%H:%M").to_string(),
+            format_taskbar_date(&now),
+        );
         let min_bucket = (now.timestamp().max(0) / 60) as u64;
+        let calendar_visible = self.calendar_flyout.visible;
 
         let Some(conn) = self.shell.as_mut() else {
             return;
@@ -1304,6 +1418,7 @@ impl DesktopHostState {
                 settings_open: false,
                 showdesk: false,
                 dashboard_visible: conn.dashboard_visible,
+                calendar_visible,
                 layout: if self.layout.is_empty() {
                     "free".to_string()
                 } else {
@@ -1544,10 +1659,14 @@ impl DesktopHostState {
             self.capture = None;
             self.notify_focus(true);
         }
-        for id in launches {
-            let (status, detail) = self.launch_or_activate(&id);
+        for id in &launches {
+            let (status, detail) = self.launch_or_activate(id);
             self.launcher_receipt(&id, status, &detail);
             changed = true;
+        }
+        // The launcher overlay steps aside once it has launched something.
+        if !launches.is_empty() {
+            self.dismiss_launcher();
         }
         if changed {
             self.publish_ledger();
@@ -2000,6 +2119,15 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
             }
         }
     }
+    if state.calendar_flyout.visible {
+        layers.push(view_calendar_flyout(
+            &state.calendar_flyout,
+            state.viewport,
+            SHELL_BAND_H,
+            state.config.dark_theme,
+            DesktopHostMsg::Calendar,
+        ));
+    }
 
     Stack::with_children(layers)
         .width(Length::Fill)
@@ -2270,6 +2398,10 @@ mod tests {
         assert_eq!(
             parse_desktop_bus_cmd("dashboard_close"),
             DesktopBusCmd::DashboardClose
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("calendar_toggle"),
+            DesktopBusCmd::CalendarToggle
         );
     }
 

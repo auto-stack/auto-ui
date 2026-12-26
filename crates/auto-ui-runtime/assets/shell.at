@@ -68,6 +68,7 @@ widget Desktop {
         IconClick(str),
         WorkspaceAdd,
         NotificationToggle,
+        CalendarToggle,
         NativeFocus(str), NativeClose(str),
         OpenSettingsPanel,
         // PLAN-526 T18：分区切换面板开合（触发 icon；热键切换由宿主
@@ -107,6 +108,8 @@ widget Desktop {
         // PLAN-024 v1.8：dashboard 面板可见性投影（"1"/""——dock Dashboard 钮
         // 打开态高亮判据；__wm_notes_visible 同型）。
         var __wm_dashboard str = ""
+        // 任务栏日历与行程弹窗可见性投影（"1"/""——点击右下角时钟日期打开态高亮）。
+        var __wm_calendar_visible str = ""
         var __wm_meta str = ""
         var __wm_fp str = ""
         var __wm_notes = []            // 协议 v1.2 合同面（dock 不直接消费）
@@ -202,6 +205,10 @@ widget Desktop {
                         onclick: .SummonLauncher
                         style: "h-11 w-11 px-0 text-4xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
                     }
+                    // 系统启动器与左侧已打开/固定应用区之间的竖直隔离线
+                    div {
+                        style: "w-[1px] h-7 bg-border/80 mx-1"
+                    }
                     // Plan 503：dock 图标格 48px rounded-xl(stella 签名)。
                     // Plan 518 G3：格常驻透明(hover 才出格,rounded-xl 保留),
                     // 运行指示改贴底宽条(原侧位 4px 圆点可感知性弱,形态实机定)。
@@ -214,7 +221,7 @@ widget Desktop {
                             // 条带 mt-[3px]（用户实测裁定：2px 时视觉贴高亮框，
                             // 下移 1px 留缝；五处条带臂同值——pinned 三态 +
                             // 窗口条目二态）。
-                            style: "h-14 items-center justify-start pt-1.5"
+                            style: "w-11 h-14 items-center justify-start pt-1.5"
                             // PLAN-012 W4：pinned 图标右键菜单（win_menu 态
                             // 复用同一 popover 容器，菜单键 = pinned id）——
                             // 「取消固定」+ 该 app 逐窗「聚焦/关闭」（Win11
@@ -325,7 +332,7 @@ widget Desktop {
                                 col {
                                     // 2026-09-15：同 pinned 列——全高固定，条带
                                     // 不挤动按钮。
-                                    style: "h-14 items-center justify-start pt-1.5"
+                                    style: "w-11 h-14 items-center justify-start pt-1.5"
                                     // PLAN-012 W7：聚焦左竖条退役（实机被感知为
                                     // "分隔符"）——聚焦语义由底条主色 + 底色高亮
                                     // 承接（Win11 形态，与 pinned 图标同款三态）。
@@ -359,6 +366,9 @@ widget Desktop {
                                         // 秒关（菜单项不可达，用户实测）。
                                         popover (open: (.dock_hover == w.wid && .win_menu == "") || .win_menu == w.wid, placement: "top", ondismiss: .WinMenuClose, class: "p-1 border rounded bg-card") {
                                             button (icon: w.icon, variant: "ghost") {
+                                                // The compiled button requires a primary action even when
+                                                // the outer mouse-area handles an open preview.
+                                                onclick: .IconClick(w.wid)
                                                 oncontextmenu.prevent: .WinMenu(w.wid)
                                                 style: if w.focused == "1" {
                                                     "h-11 w-11 px-0 text-4xl rounded-xl bg-white/50 text-foreground hover:bg-white/50"
@@ -591,24 +601,24 @@ widget Desktop {
                     row {
                         style: "items-center gap-0"
                     }
-                    // PLAN-014 W-06'：时钟两行（上行 HH:MM / 下行 M月D日
-                    // 周X——__wm_clock/__wm_date 独立注入独立脏帧；无点击
-                    // 臂——注册表无日历 app，§10-Q3）。
-                    // PLAN-035 T-01：justify-center 退役——适配层对无 width
-                    // 类的 justify-center 列给包装容器 width=Fill（垂直居
-                    // 中实现副作用，renderer.rs apply_column_style），clock
-                    // 列由此成为任务栏行第二个 Fill 元素与 spacer 平分剩余
-                    // 空间，右组图标被夹屏幕中央（实机+headless 双证，
-                    // tmp/p035/attribution.md #1）。行 items-center 已承载
-                    // 垂直居中，列须 shrink 包裹（SD-05 布局合同：任务栏
-                    // 主轴 Fill 元素恰一）。
-                    col {
-                        style: "items-center px-2"
-                        text .__wm_clock {
-                            style: "text-xs text-muted-foreground tabular-nums leading-tight"
-                        }
-                        text .__wm_date {
-                            style: "text-[10px] text-muted-foreground leading-tight"
+                    // 任务栏右下角时钟/日期入口（Windows 11 / macOS 惯例）：
+                    // 上行 HH:MM / 下行 M月D日 周X；点击切换桌面日历与行程弹窗
+                    // （calendar_toggle 动词；打开态 __wm_calendar_visible == "1" 高亮）。
+                    // 遵守 SD-05 / PLAN-035 T-01/T-03 布局合同：不加 justify-center，
+                    // 视觉类落内层 col，保持 shrink 包裹，不抢 spacer 主轴空间。
+                    mouse-area (onclick: .CalendarToggle) {
+                        col {
+                            style: if .__wm_calendar_visible == "1" {
+                                "items-center px-2.5 py-1 rounded-xl bg-primary/25 text-foreground hover:bg-primary/25"
+                            } else {
+                                "items-center px-2.5 py-1 rounded-xl bg-transparent hover:bg-white/15"
+                            }
+                            text .__wm_clock {
+                                style: "text-xs text-foreground font-medium tabular-nums leading-tight"
+                            }
+                            text .__wm_date {
+                                style: "text-[10px] text-foreground leading-tight"
+                            }
                         }
                     }
                     // PLAN-019 v1.7：显示桌面 sliver（任务栏最右缘细条——
@@ -709,6 +719,8 @@ widget Desktop {
         // Plan 479 T4：通知中心开关（协议 v1.2 无参动词；宿主臂落
         // toggle_notification_center 执行体——开面板即未读清零）。
         .NotificationToggle -> { .SendCmd("notes_toggle") }
+        // 任务栏时钟/日期点击：切换桌面日历与行程弹窗（calendar_toggle 无参动词）。
+        .CalendarToggle -> { .SendCmd("calendar_toggle") }
         // PLAN-024 v1.8：dashboard 面板开合（dock Dashboard 钮；协议 v1.8
         // 无参动词，宿主臂 toggle_dashboard 执行体——二态翻转）。W-02
         // SendCmd 单点语义对齐（014 rev2 已在 main 落地）。

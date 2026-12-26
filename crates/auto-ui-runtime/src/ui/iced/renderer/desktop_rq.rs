@@ -13,6 +13,10 @@ pub(super) struct VirtualWindow {
     rect: Rectangle,
     restore: Option<Rectangle>,
     minimized: bool,
+    /// Overlay form (the launcher): the full viewport, no title bar, no
+    /// backplate and never a cover for the windows beneath — the app paints
+    /// its own translucent scrim and centred panel.
+    overlay: bool,
     closing: Option<Instant>,
     incoming: Option<mpsc::Receiver<RqClient>>,
     pub(super) client: Option<RqClient>,
@@ -69,6 +73,7 @@ impl VirtualWindow {
             },
             restore: None,
             minimized: false,
+            overlay: app == surface_io::LAUNCHER_ID,
             closing: None,
             client: None,
             incoming: None,
@@ -105,22 +110,23 @@ impl VirtualWindow {
             .env("AUTO_VM_TITLE", title)
             .env(
                 "AUTO_VM_WINDOW",
-                format!("{}x{}", self.rect.width, self.rect.height - BAR),
+                format!("{}x{}", self.rect.width, self.body_h()),
             );
     }
 
-    pub(super) fn fit(&mut self, view: Size) {
-        let area = workspace(view);
-        let r = &mut self.rect;
-        if self.restore.is_some() {
-            *r = area;
+    /// Height of the app surface inside the window (the title bar is host
+    /// chrome; an overlay has none).
+    fn body_h(&self) -> f32 {
+        if self.overlay {
+            self.rect.height
+        } else {
+            self.rect.height - BAR
         }
-        r.width = r.width.round().max(280.).min(area.width);
-        r.height = r.height.round().max(BAR + 200.).min(area.height);
-        r.x = r.x.round().clamp(0., area.width - r.width);
-        r.y = r.y.round().clamp(0., area.height - r.height);
+    }
+
+    fn resize_client(&mut self) {
+        let (width, height) = (self.rect.width, self.body_h());
         if let Some(c) = &mut self.client {
-            let (width, height) = (r.width, r.height - BAR);
             if (width, height) != (c.width, c.height) {
                 if let Some(surface) = c.inner.endpoint.surface {
                     let _ = c.inner.end.send(&ProtocolMsg::Frame(FrameMsg::Resize {
@@ -133,6 +139,24 @@ impl VirtualWindow {
                 }
             }
         }
+    }
+
+    pub(super) fn fit(&mut self, view: Size) {
+        if self.overlay {
+            self.rect = Rectangle::new(Point::ORIGIN, view);
+            self.resize_client();
+            return;
+        }
+        let area = workspace(view);
+        let r = &mut self.rect;
+        if self.restore.is_some() {
+            *r = area;
+        }
+        r.width = r.width.round().max(280.).min(area.width);
+        r.height = r.height.round().max(BAR + 200.).min(area.height);
+        r.x = r.x.round().clamp(0., area.width - r.width);
+        r.y = r.y.round().clamp(0., area.height - r.height);
+        self.resize_client();
     }
 
     fn accepts_route(&self, slot: u64) -> bool {
@@ -230,6 +254,11 @@ impl VirtualWindow {
 }
 
 impl SpawnedApp {
+    /// The launcher overlay form (full viewport, above every window).
+    pub(super) fn is_overlay(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.overlay)
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.window
             .as_ref()
@@ -275,10 +304,19 @@ impl DesktopHostState {
         });
     }
 
+    /// Stacking order of the spawned apps, back to front: ordinary windows
+    /// in their raise order, then the overlay forms on top.
+    pub(super) fn z_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.spawned.len()).collect();
+        order.sort_by_key(|&i| self.spawned[i].is_overlay());
+        order
+    }
+
     pub(super) fn focus_slot(&self) -> Option<u64> {
-        self.spawned
-            .iter()
+        self.z_order()
+            .into_iter()
             .rev()
+            .map(|i| &self.spawned[i])
             .find(|s| s.visible())
             .and_then(|s| s.record.slot)
     }
@@ -354,15 +392,63 @@ impl DesktopHostState {
         }) {
             return None;
         }
-        self.spawned
-            .iter()
+        // An overlay yields the taskbar band to the bar: its panel sits mid
+        // screen, so the bar's launcher button can toggle it closed.
+        let bar_top = self.viewport.height - SHELL_BAND_H;
+        self.z_order()
+            .into_iter()
             .rev()
+            .map(|i| &self.spawned[i])
             .filter(|s| s.visible())
             .filter_map(|s| s.window.as_ref())
-            .find(|w| w.rect.contains(Point::new(x, y)))
+            .find(|w| w.rect.contains(Point::new(x, y)) && (!w.overlay || y < bar_top))
             .map(|w| w.slot)
     }
+
+    /// The visible launcher overlay, if any (Esc arbitration and summon
+    /// toggling read it).
+    fn launcher_slot(&self) -> Option<u64> {
+        self.spawned
+            .iter()
+            .find(|s| s.is_overlay() && s.visible())
+            .and_then(|s| s.record.slot)
+    }
+
+    /// Summon is a two-state toggle for the launcher (switcher parity): a
+    /// visible overlay closes, a hidden one reopens.
+    pub(super) fn toggle_launcher(&mut self) {
+        let Some(item) = self
+            .spawned
+            .iter()
+            .find(|s| s.record.app == surface_io::LAUNCHER_ID && s.window.is_some())
+        else {
+            return;
+        };
+        let Some(slot) = item.record.slot else { return };
+        if item.visible() {
+            eprintln!("[session] launcher overlay hidden (summon toggle)");
+            self.minimize_slot(slot);
+        } else {
+            eprintln!("[session] launcher overlay shown (summon toggle)");
+            self.raise_slot(slot);
+        }
+    }
+
+    /// Hide the launcher overlay (it has launched something, or Esc).
+    pub(super) fn dismiss_launcher(&mut self) {
+        if let Some(slot) = self.launcher_slot() {
+            self.minimize_slot(slot);
+            self.sync_shell_projection(true);
+        }
+    }
     pub(super) fn live(&mut self, input: &rqhost::LiveInput) {
+        // Esc closes the launcher overlay before the key reaches any app.
+        if let rqhost::LiveInput::KeyPressed { key: 0x1B, .. } = input {
+            if self.launcher_slot().is_some() {
+                self.dismiss_launcher();
+                return;
+            }
+        }
         let slot = if matches!(input, rqhost::LiveInput::Wheel { .. }) {
             self.hit_window()
         } else {
@@ -417,7 +503,7 @@ impl DesktopHostState {
         }
         let Some(w) = self.win(slot) else { return true };
         let r = w.rect;
-        let (x, y) = (px - r.x, py - r.y - BAR);
+        let (x, y) = (px - r.x, py - r.y - if w.overlay { 0. } else { BAR });
         if capture.is_none() && y < 0. {
             if matches!(event, Some((MouseButton::Left, true))) {
                 let right = r.width - x;
@@ -441,6 +527,7 @@ impl DesktopHostState {
             return true;
         }
         if capture.is_none()
+            && !w.overlay
             && w.restore.is_none()
             && r.width - x < 16.
             && r.height - BAR - y < 16.
@@ -480,6 +567,15 @@ impl DesktopHostState {
 // The panel shader anti-aliases its outside edges. At fractional DPI, an
 // edge can cut through a physical pixel. Its background is still required
 // there, as well as under the offset shadow outside the panel.
+/// Title bar height of a window (none for the overlay form).
+fn r_bar(w: &VirtualWindow) -> f32 {
+    if w.overlay {
+        0.
+    } else {
+        BAR
+    }
+}
+
 fn opaque_panel(rect: Rectangle) -> Rectangle {
     Rectangle {
         x: rect.x + 1.,
@@ -567,6 +663,9 @@ struct Body<'a> {
     list: &'a DisplayList,
     parts: Vec<Rectangle>,
     scale: f32,
+    /// Overlay form: skip the list's opaque background clear so the desktop
+    /// shows through the app's translucent scrim.
+    drop_clear: bool,
 }
 impl Widget<DesktopHostMsg, iced::Theme, iced::Renderer> for Body<'_> {
     fn size(&self) -> Size<Length> {
@@ -608,9 +707,42 @@ impl Widget<DesktopHostMsg, iced::Theme, iced::Renderer> for Body<'_> {
                 .map(|r| r.layers)
                 .unwrap_or_default()
                 .into_iter();
+            let stripped;
+            let list = if self.drop_clear {
+                stripped = {
+                    let mut l = self.list.clone();
+                    l.clear = None;
+                    // The client prefixes every frame with an opaque
+                    // full-size backplate (the tiled compositor relies on
+                    // it). An overlay must not paint it, or it hides the
+                    // desktop its scrim is meant to dim.
+                    let full = l.ops.first().is_some_and(|op| {
+                        matches!(
+                            op,
+                            DisplayOp::Quad {
+                                rect,
+                                fill: crate::ui::desktop_protocol::message::Fill::Color(c),
+                                ..
+                            }
+                                if c.a == 255
+                                    && rect.x <= 0.
+                                    && rect.y <= 0.
+                                    && rect.w >= b.size().width
+                                    && rect.h >= b.size().height
+                        )
+                    });
+                    if full {
+                        l.ops.remove(0);
+                    }
+                    l
+                };
+                &stripped
+            } else {
+                self.list
+            };
             let layers = crate::ui::iced::broker_surface::paint_display_list(
                 renderer,
-                self.list,
+                list,
                 b.size(),
                 self.scale,
             )
@@ -665,19 +797,22 @@ impl DesktopHostState {
         let mut covers = Vec::new();
         let mut revisions = Vec::new();
         let mut dynamic = false;
-        for item in self.spawned.iter().rev() {
+        for item in self.z_order().into_iter().rev().map(|i| &self.spawned[i]) {
             let Some(w) = &item.window else { continue };
             if !item.visible() {
                 w.replay.borrow_mut().take();
                 continue;
             }
             let body = Rectangle {
-                y: w.rect.y + BAR,
-                height: w.rect.height - BAR,
+                y: w.rect.y + r_bar(w),
+                height: w.rect.height - r_bar(w),
                 ..w.rect
             };
             let exposed = !visible_parts(body, covers.iter().copied()).is_empty();
-            covers.push(opaque_panel(w.rect));
+            // An overlay is translucent: it never hides what is beneath.
+            if !w.overlay {
+                covers.push(opaque_panel(w.rect));
+            }
             if !exposed {
                 w.replay.borrow_mut().take();
                 continue;
@@ -694,27 +829,73 @@ impl DesktopHostState {
     pub(super) fn window_layers<'a>(&'a self, layers: &mut Vec<Element<'a, DesktopHostMsg>>) {
         use iced::widget::{column, mouse_area, row, text};
         let visible: Vec<_> = self
-            .spawned
-            .iter()
-            .filter(|s| s.visible())
-            .filter_map(|s| Some((&s.record, s.window.as_ref()?)))
+            .z_order()
+            .into_iter()
+            .filter_map(|i| Some((&self.spawned[i].record, self.spawned[i].window.as_ref()?)))
+            .filter(|(record, _)| {
+                self.spawned
+                    .iter()
+                    .find(|s| s.record.slot == record.slot)
+                    .is_some_and(|s| s.visible())
+            })
             .collect();
         for (i, (record, w)) in visible.iter().enumerate() {
             let r = w.rect;
+            let bar = r_bar(w);
             let body = Rectangle {
-                y: r.y + BAR,
-                height: r.height - BAR,
+                y: r.y + bar,
+                height: r.height - bar,
                 ..r
             };
-            let covers = || visible[i + 1..].iter().map(|(_, w)| opaque_panel(w.rect));
+            let covers = || {
+                visible[i + 1..]
+                    .iter()
+                    .filter(|(_, w)| !w.overlay)
+                    .map(|(_, w)| opaque_panel(w.rect))
+            };
             if visible_parts(r, covers()).is_empty() {
                 continue;
             }
             let focused = i + 1 == visible.len();
+            // Overlay form: the app surface alone, at the viewport, without
+            // title bar, backplate or shadow (it paints its own scrim).
+            if w.overlay {
+                if let Some(list) = w.client.as_ref().and_then(rqhost::composed_v2) {
+                    layers.push(
+                        Element::new(Body {
+                            window: w,
+                            revision: w.client.as_ref().unwrap().visual_revision,
+                            list,
+                            parts: vec![body],
+                            scale: self.scale,
+                            drop_clear: true,
+                        })
+                        .into(),
+                    );
+                }
+                continue;
+            }
             let dark = self.config.dark_theme;
-            let title = container(text(record.title.as_str()).size(13))
+            let icon_handle = self
+                .registry
+                .iter()
+                .find(|e| e.id == record.app)
+                .and_then(|e| icon_file::load_sized(&e.icon, true, 18.0));
+            let mut title_row: iced::widget::Row<'a, DesktopHostMsg> =
+                iced::widget::Row::new()
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+            if let Some(handle) = icon_handle {
+                title_row = title_row.push(
+                    iced::widget::image(handle)
+                        .width(Length::Fixed(18.0))
+                        .height(Length::Fixed(18.0)),
+                );
+            }
+            title_row = title_row.push(text(record.title.as_str()).size(13));
+            let title = container(title_row)
                 .width(Length::Fill)
-                .padding(iced::Padding::default().left(12))
+                .padding(iced::Padding::default().left(10))
                 .clip(true);
             let control = |label: &'static str, idx: f32| {
                 let dx = r.x + r.width - self.cursor.0;
@@ -768,6 +949,7 @@ impl DesktopHostState {
                         list,
                         parts: visible_parts(body, covers()),
                         scale: self.scale,
+                        drop_clear: false,
                     })
                 } else {
                     container(text("正在启动…").size(14))

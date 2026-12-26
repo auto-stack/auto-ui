@@ -4,15 +4,41 @@
 // （对拍表见 docs/plans/reports/465-t1-host-blueprint.md §5）。
 // iced 对应实现 = shell.at 经 DesktopBus 注入 __wm_wins/__wm_meta；vue 宿主
 // 同进程直读 WmStore（无字符串总线，T1 蓝图登记差异）。
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { wm, close, focus, setLayout, cycleFocus, type LayoutModeName } from './store'
 import { findApp } from '../apps-registry'
 
-const emit = defineEmits<{ summon: []; settings: []; dashboard: [] }>()
+const emit = defineEmits<{ summon: []; settings: []; dashboard: []; calendar: [] }>()
 
 // PLAN-024：dashboard 面板开合（vm 轨 dock Dashboard 钮对拍面）——
 // 打开态高亮判据由宿主 `dashboardOpen` prop 直读（__wm_dashboard 同型）。
-const props = defineProps<{ dashboardOpen?: boolean }>()
+const props = defineProps<{ dashboardOpen?: boolean; calendarOpen?: boolean }>()
+
+const WEEKDAYS_SHORT = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const now = ref(new Date())
+let clockTimer: number | null = null
+
+const clockText = computed(() => {
+  const d = now.value
+  const hh = d.getHours() < 10 ? `0${d.getHours()}` : String(d.getHours())
+  const mm = d.getMinutes() < 10 ? `0${d.getMinutes()}` : String(d.getMinutes())
+  return `${hh}:${mm}`
+})
+
+const dateText = computed(() => {
+  const d = now.value
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAYS_SHORT[d.getDay()]}`
+})
+
+onMounted(() => {
+  clockTimer = window.setInterval(() => {
+    now.value = new Date()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (clockTimer !== null) window.clearInterval(clockTimer)
+})
 
 // Plan 559 W4: ⚙️ settings entry — vue-track parity of the vm shell's gear
 // (551 T2 semantics: opens the os-config window). Presence-gated on the
@@ -102,6 +128,18 @@ defineExpose({ onAltTab })
       @click="onAltTab"
     >
       ⇄
+    </button>
+    <!-- 任务栏右下角时钟/日期入口（Windows 11 惯例）：点击弹出日历与行程面板 -->
+    <button
+      class="h-10 px-2.5 flex flex-col items-center justify-center rounded-xl transition-colors shrink-0"
+      :class="props.calendarOpen ? 'bg-primary/15 text-primary' : 'hover:bg-primary/10 text-foreground'"
+      title="日历与行程"
+      aria-label="toggle calendar"
+      data-testid="taskbar-clock"
+      @click="emit('calendar')"
+    >
+      <span class="text-xs font-medium tabular-nums leading-tight">{{ clockText }}</span>
+      <span class="text-[10px] text-muted-foreground leading-tight">{{ dateText }}</span>
     </button>
   </footer>
 </template>
