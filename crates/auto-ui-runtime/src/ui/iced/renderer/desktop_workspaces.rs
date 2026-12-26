@@ -5,6 +5,10 @@ use crate::ui::shell_projection::SwitcherSnapshot;
 use iced::keyboard::{key::Physical, Event as KeyEvent};
 use rqhost::LiveInput;
 
+#[cfg(all(target_os = "linux", feature = "linux-x11"))]
+#[path = "desktop_x11_keys.rs"]
+mod x11_keys;
+
 // A slot lives for one child only. Keep no typed text. CharTyped has no
 // matching wire key-up, even if modifiers change while the key is held.
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +55,8 @@ pub(super) struct Workspaces {
     owner: Option<u64>,
     held: BTreeMap<Physical, HeldKey>,
     key_seq: u64,
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    focus_generation: u64,
     pending_releases: u8,
     // A composition is for one client only, even if the platform commits
     // after focus moved, or returns to that client before delivering it.
@@ -70,6 +76,8 @@ impl Default for Workspaces {
             owner: None,
             held: BTreeMap::new(),
             key_seq: 0,
+            #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+            focus_generation: 0,
             pending_releases: 0,
             composing: false,
             cancelled: false,
@@ -93,10 +101,53 @@ impl Workspaces {
         self.cancelled |= std::mem::take(&mut self.composing);
     }
 
-    // Key-ups outside our OS window may never arrive. A fresh key-down on
-    // return must be able to start a new press, and orphan ups cannot route.
-    pub(super) fn cancel_keys(&mut self) {
-        self.held.clear();
+    pub(super) fn set_host_focus(
+        &mut self,
+        active: bool,
+        _window: Option<iced::window::Id>,
+    ) -> Task<DesktopHostMsg> {
+        if self.active == active {
+            return Task::none();
+        }
+        self.active = active;
+        if !active {
+            // A physical press can survive loss of OS focus, its owner cannot.
+            self.cancel_key_owners();
+            #[cfg(not(all(target_os = "linux", feature = "linux-x11")))]
+            self.held.clear();
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+        if active && !self.held.is_empty() {
+            // Keep cancelled presses suppressed while the query is in flight.
+            // winit can report the first real repeat as repeat=false on X11.
+            self.focus_generation += 1;
+            let generation = self.focus_generation;
+            if let Some(id) = _window {
+                let interrupted = self.interrupted_keys();
+                return iced::window::run(id, move |window| {
+                    let released = x11_keys::released(&interrupted, x11_keys::keymap(window));
+                    DesktopHostMsg::KeysReleasedAway(generation, released)
+                });
+            }
+        }
+        Task::none()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    fn interrupted_keys(&self) -> Vec<(Physical, u64)> {
+        self.held
+            .iter()
+            .map(|(&key, held)| (key, held.seq))
+            .collect()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    pub(super) fn keys_released_away(&mut self, generation: u64, released: &BTreeSet<u64>) {
+        // A late response cannot retire a new press of the same physical key
+        // or a still-held key seen during a later focus round trip.
+        if self.active && generation == self.focus_generation {
+            self.held.retain(|_, held| !released.contains(&held.seq));
+        }
     }
 
     // Keep the physical press (including shortcut suppression) until release.
@@ -600,10 +651,9 @@ mod tests {
         );
         assert_eq!(route(&mut ws, &up, false), KeyTarget::Drop);
         assert!(matches!(route(&mut ws, &down, false), KeyTarget::App(1, _)));
-        ws.active = false;
-        ws.cancel_keys();
+        let _ = ws.set_host_focus(false, None);
         assert_eq!(route(&mut ws, &down, false), KeyTarget::Drop);
-        ws.active = true;
+        let _ = ws.set_host_focus(true, None);
         assert_eq!(route(&mut ws, &repeat, false), KeyTarget::Drop);
         assert_eq!(route(&mut ws, &up, false), KeyTarget::Drop);
     }
@@ -639,10 +689,132 @@ mod tests {
                     assert_eq!(end.target, KeyTarget::Drop);
                 }
                 assert_eq!(route(&mut ws, &down).target, expected);
-                ws.cancel_keys(); // user releases the chord outside the host window
+                let _ = ws.set_host_focus(false, None);
+                let _ = ws.set_host_focus(true, None);
+                #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+                apply_keymap(&mut ws, &[]); // chord released outside the host window
                 assert_eq!(route(&mut ws, &down).target, expected);
             }
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    fn apply_keymap(ws: &mut Workspaces, xcodes: &[usize]) {
+        let mut keys = [0; 32];
+        for &code in xcodes {
+            keys[code / 8] |= 1 << (code % 8);
+        }
+        let released = x11_keys::released(&ws.interrupted_keys(), Some(keys));
+        ws.keys_released_away(ws.focus_generation, &released);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    #[test]
+    fn x11_unmarked_repeat_cannot_transfer_text_or_revive_a_shortcut() {
+        let none = Modifiers::empty();
+        let chord = Modifiers::CTRL | Modifiers::ALT;
+        // X keycodes from the physical replay. The first repeat after focus
+        // has the same event shape as a fresh down, including repeat=false.
+        for (physical, key, mods, xcode, target) in [
+            (
+                Code::Digit7,
+                "7",
+                none,
+                16,
+                KeyTarget::App(1, LiveInput::Chars { text: "7".into() }),
+            ),
+            (
+                Code::KeyD,
+                "d",
+                chord,
+                40,
+                KeyTarget::Shell(ShellKey::ToggleDesktop),
+            ),
+            (Code::KeyN, "n", chord, 57, KeyTarget::Shell(ShellKey::Add)),
+        ] {
+            let [down, repeat, up] = key_cycle(physical, Key::Character(key.into()), mods, none);
+            for (workspace, slot) in [(1, 1), (1, 2), (2, 2)] {
+                let mut ws = Workspaces::default();
+                let start = ws.route_key(&down, Some(1), false, true).unwrap();
+                assert_eq!(start.target, target);
+                ws.current = workspace;
+                let _ = ws.set_host_focus(false, None);
+                let _ = ws.set_host_focus(true, None);
+                let route = |ws: &mut Workspaces, event| {
+                    ws.route_key(event, Some(slot), false, true).unwrap()
+                };
+                // The window callback may arrive after the next OS event.
+                assert_eq!(route(&mut ws, &down).target, KeyTarget::Drop);
+                apply_keymap(&mut ws, &[xcode]);
+                for event in [&down, &repeat, &up] {
+                    let cancelled = route(&mut ws, event);
+                    assert_eq!(cancelled.seq, start.seq);
+                    assert_eq!(cancelled.target, KeyTarget::Drop);
+                }
+                let fresh = route(&mut ws, &down);
+                assert_eq!(fresh.seq, Some(2));
+                if mods.is_empty() {
+                    assert_eq!(
+                        fresh.target,
+                        KeyTarget::App(slot, LiveInput::Chars { text: "7".into() })
+                    );
+                } else {
+                    assert_eq!(fresh.target, target);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    #[test]
+    fn x11_external_release_rearms_only_the_released_key() {
+        let none = Modifiers::empty();
+        let [seven, _, up] = key_cycle(Code::Digit7, Key::Character("7".into()), none, none);
+        let [f6, _, _] = key_cycle(Code::F6, Named::F6.into(), none, none);
+        let mut ws = Workspaces::default();
+        let route = |ws: &mut Workspaces, event| ws.route_key(event, Some(1), false, true).unwrap();
+        assert_eq!(route(&mut ws, &seven).seq, Some(1));
+        assert_eq!(route(&mut ws, &f6).seq, Some(2));
+        let _ = ws.set_host_focus(false, None);
+        let _ = ws.set_host_focus(true, None);
+        apply_keymap(&mut ws, &[16]); // F6 went up outside, 7 did not
+        let fresh = route(&mut ws, &f6);
+        assert_eq!(fresh.seq, Some(3));
+        assert!(matches!(
+            fresh.target,
+            KeyTarget::App(1, LiveInput::KeyPressed { key: 117, .. })
+        ));
+        assert_eq!(route(&mut ws, &seven).target, KeyTarget::Drop);
+        assert_eq!(route(&mut ws, &up).seq, Some(1));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    #[test]
+    fn x11_late_or_failed_focus_query_cannot_retire_another_press() {
+        let none = Modifiers::empty();
+        let [down, repeat, up] = key_cycle(Code::F6, Named::F6.into(), none, none);
+        let mut ws = Workspaces::default();
+        let route = |ws: &mut Workspaces, event| ws.route_key(event, Some(1), false, true).unwrap();
+        let refocus = |ws: &mut Workspaces| {
+            let _ = ws.set_host_focus(false, None);
+            let _ = ws.set_host_focus(true, None);
+            ws.focus_generation
+        };
+        let start = route(&mut ws, &down);
+        let first = refocus(&mut ws);
+        let interrupted = ws.interrupted_keys();
+        let released = x11_keys::released(&interrupted, Some([0; 32]));
+        let second = refocus(&mut ws);
+        ws.keys_released_away(first, &released);
+        ws.keys_released_away(second, &x11_keys::released(&interrupted, None));
+        let cancelled = route(&mut ws, &down);
+        assert_eq!(cancelled.seq, start.seq);
+        assert_eq!(cancelled.target, KeyTarget::Drop);
+        assert_eq!(route(&mut ws, &up).target, KeyTarget::Drop);
+        let fresh = route(&mut ws, &down);
+        ws.keys_released_away(second, &released);
+        assert_eq!(route(&mut ws, &repeat).seq, fresh.seq);
+        assert!(matches!(route(&mut ws, &up).target, KeyTarget::App(1, _)));
     }
 
     #[test]

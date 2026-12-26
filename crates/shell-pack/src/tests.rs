@@ -557,8 +557,17 @@ mod desktop_interactions {
         project_bar(&mut faces, &proj).encode(&mut frame);
         let bar = DrawList::decode(&mut Reader::new(&frame)).unwrap();
         let (add, _) = point(&bar, "＋").unwrap();
-        let (first, _) = point(&bar, &proj.wins[0].icon).unwrap();
-        let (second, _) = point(&bar, &proj.wins[1].icon).unwrap();
+        let (first, first_y) = point(&bar, &proj.wins[0].icon).unwrap();
+        let (second, second_y) = point(&bar, &proj.wins[1].icon).unwrap();
+        // The host uses this first painted rectangle for shell/window routing.
+        let plate = match bar.ops.first() {
+            Some(DrawOp::Quad { rect, .. } | DrawOp::QuadR { rect, .. }) => rect,
+            other => panic!("任务栏首条应为底板，实际为 {other:?}"),
+        };
+        for (x, y) in [(first, first_y), (second, second_y)] {
+            assert!((plate.x..plate.x + plate.w).contains(&x));
+            assert!((plate.y..plate.y + plate.h).contains(&y));
+        }
         // h-11 w-11 图标槽。首枚紧跟启动区，不应随剩余行宽居中漂移。
         let slot = 44.0;
         assert!(

@@ -5,9 +5,8 @@
 //! 注册见其 registry 基线）三方操作**同一份文件**（config-plugin-architecture
 //! 单源承诺）。
 //!
-//! 形态：顶层块 + 叶子平铺（`parse_flat_fields` 行读——外壳行无冒号自然
-//! 跳过；行内 `#` 仅引号外剥注释（壁纸 `#hex` 色值安全）；空值行读侧丢弃
-//! = 回退默认，序列化侧仍写出以便通用编辑器展示全字段）：
+//! 形态：顶层 desktop 块。沿用设置面的静态 Atom 语法，兼容旧配置的
+//! `#` 行注释和单引号。读写只处理顶层属性，保留未知字段、子节点与注释。
 //!
 //! ```text
 //! desktop {
@@ -28,6 +27,11 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+
+use auto_val::{AtomSource, Node, Value};
+
+mod source;
+use source::ConfigFile;
 
 /// 旧散布 storage 键（迁移源；迁移后仅存只读回退，下版本退役）。
 pub const LEGACY_STORAGE_KEYS: [&str; 8] = [
@@ -159,9 +163,25 @@ pub fn config_mtime() -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// `parse_pac_fields` 平铺行读 → 逐字段强类型（坏值/缺席回退默认）。
+/// 纯解析接口保留异常回退。磁盘路径直接使用 ConfigFile 以区分异常与缺席。
 pub fn parse_config(src: &str) -> DesktopConfig {
-    let f = parse_flat_fields(src);
+    ConfigFile::from_text(src.to_owned())
+        .map(|file| file.config())
+        .unwrap_or_default()
+}
+
+fn config_from_root(root: &Node) -> DesktopConfig {
+    let f: std::collections::HashMap<_, _> = root
+        .body_props_iter()
+        .filter_map(|(key, value)| {
+            let value = match value {
+                Value::Str(s) => s.to_string(),
+                Value::Int(_) | Value::Bool(_) => value.to_string(),
+                _ => return None,
+            };
+            Some((key.name()?, value))
+        })
+        .collect();
     let mut cfg = DesktopConfig::default();
     if let Some(v) = f.get("dock_position") {
         if v == "bottom" || v == "top" {
@@ -267,121 +287,46 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-/// 仅在引号外剥注释。颜色值里的 # 和路径内的 // 都保留。
-fn config_line(line: &str) -> io::Result<&str> {
-    let mut quote = None;
-    for (i, ch) in line.char_indices() {
-        match quote {
-            Some(q) if ch == q => quote = None,
-            Some(_) => {}
-            None if ch == '"' || ch == '\'' => quote = Some(ch),
-            None if ch == '#' || line[i..].starts_with("//") => return Ok(&line[..i]),
-            None => {}
-        }
+/// 使用设置面同源的字符串转义。空串仍写出，通用编辑器可展示全字段。
+fn config_node(cfg: &DesktopConfig) -> Node {
+    let mut node = Node::new("desktop")
+        .with_prop("dock_position", cfg.dock_position.as_str())
+        .with_prop("dock_enabled", cfg.dock_enabled)
+        .with_prop("dock_pinned", cfg.dock_pinned.join(","))
+        .with_prop("wallpaper_path", cfg.wallpaper_path.as_str())
+        .with_prop("wallpaper_path_dark", cfg.wallpaper_path_dark.as_str())
+        .with_prop("wallpaper_path_light", cfg.wallpaper_path_light.as_str())
+        .with_prop("wallpapers_dir", cfg.wallpapers_dir.as_str())
+        .with_prop("wallpaper_request", cfg.wallpaper_request.as_str())
+        .with_prop("dark_theme", cfg.dark_theme)
+        .with_prop("theme_source", cfg.theme_source.as_str());
+    if let Some(name) = cfg.theme_name.as_deref() {
+        node.set_prop("theme_name", name);
     }
-    if quote.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unclosed config string",
-        ));
+    node.set_prop("transparency", cfg.transparency.as_str());
+    node.set_prop("notes_enabled", cfg.notes_enabled);
+    // PLAN-053：未选择策略时整组不落盘。超出 Atom 整数范围的版本号用十进制串。
+    if let Some(family) = cfg.theme_family.as_deref() {
+        node.set_prop("theme_family", family);
+        node.set_prop(
+            "theme_family_version",
+            cfg.theme_family_version.as_deref().unwrap_or_default(),
+        );
+        node.set_prop(
+            "theme_family_digest",
+            cfg.theme_family_digest.as_deref().unwrap_or_default(),
+        );
+        node.set_prop("theme_mode", cfg.theme_mode.as_deref().unwrap_or_default());
+        let revision = i32::try_from(cfg.theme_rev)
+            .map(Value::Int)
+            .unwrap_or_else(|_| Value::str(cfg.theme_rev.to_string()));
+        node.set_prop("theme_rev", revision);
     }
-    Ok(line)
+    node
 }
 
-fn parse_flat_fields(src: &str) -> std::collections::HashMap<String, String> {
-    let mut out = std::collections::HashMap::new();
-    for line in src.lines() {
-        let code = config_line(line).unwrap_or(line);
-        let Some((key, value)) = code.split_once(':') else {
-            continue;
-        };
-        let key = key.trim().to_string();
-        let mut value = value.trim().to_string();
-        if value.len() >= 2
-            && (value.starts_with('"') && value.ends_with('"')
-                || value.starts_with('\'') && value.ends_with('\''))
-        {
-            value = value[1..value.len() - 1].to_string();
-        }
-        if key.is_empty() || value.is_empty() {
-            continue;
-        }
-        out.insert(key, value);
-    }
-    out
-}
-
-/// 规范序列化（顶层块 + 叶子；空串字段仍写出，通用编辑器展示全字段）。
 pub fn serialize_config(cfg: &DesktopConfig) -> String {
-    let mut out = String::from("desktop {\n");
-    out.push_str(&format!("    dock_position : \"{}\"\n", cfg.dock_position));
-    out.push_str(&format!(
-        "    dock_enabled : {}\n",
-        if cfg.dock_enabled { "true" } else { "false" }
-    ));
-    out.push_str(&format!(
-        "    dock_pinned : \"{}\"\n",
-        cfg.dock_pinned.join(",")
-    ));
-    out.push_str(&format!(
-        "    wallpaper_path : \"{}\"\n",
-        cfg.wallpaper_path
-    ));
-    // PLAN-043 Phase 3：分主题壁纸槽恒落盘（通用编辑器展示全字段约定）。
-    out.push_str(&format!(
-        "    wallpaper_path_dark : \"{}\"\n",
-        cfg.wallpaper_path_dark
-    ));
-    out.push_str(&format!(
-        "    wallpaper_path_light : \"{}\"\n",
-        cfg.wallpaper_path_light
-    ));
-    out.push_str(&format!(
-        "    wallpapers_dir : \"{}\"\n",
-        cfg.wallpapers_dir
-    ));
-    out.push_str(&format!(
-        "    wallpaper_request : \"{}\"\n",
-        cfg.wallpaper_request
-    ));
-    out.push_str(&format!(
-        "    dark_theme : {}\n",
-        if cfg.dark_theme { "true" } else { "false" }
-    ));
-    // PLAN-615 T-06：主题来源恒落盘（通用编辑器展示全字段约定同先例）。
-    out.push_str(&format!("    theme_source : \"{}\"\n", cfg.theme_source));
-    // PLAN-601 T-05：命名主题（None 不落盘——文件面稳定，轨缺省 stella）。
-    if let Some(t) = &cfg.theme_name {
-        out.push_str(&format!("    theme_name : \"{t}\"\n"));
-    }
-    out.push_str(&format!("    transparency : \"{}\"\n", cfg.transparency));
-    out.push_str(&format!(
-        "    notes_enabled : {}\n",
-        if cfg.notes_enabled { "true" } else { "false" }
-    ));
-    // PLAN-053 T-02：family 策略键——链未选（family None）整组不落盘，
-    // 文件面与升级前一致；选定后全组恒写（通用编辑器展示全字段约定）。
-    if cfg.theme_family.is_some() {
-        out.push_str(&format!(
-            "    theme_family : \"{}\"\n",
-            cfg.theme_family.clone().unwrap_or_default()
-        ));
-        out.push_str(&format!(
-            "    theme_family_version : \"{}\"\n",
-            cfg.theme_family_version.clone().unwrap_or_default()
-        ));
-        out.push_str(&format!(
-            "    theme_family_digest : \"{}\"\n",
-            cfg.theme_family_digest.clone().unwrap_or_default()
-        ));
-        out.push_str(&format!(
-            "    theme_mode : \"{}\"\n",
-            cfg.theme_mode.clone().unwrap_or_default()
-        ));
-        out.push_str(&format!("    theme_rev : {}\n", cfg.theme_rev));
-    }
-    out.push_str("}\n");
-    out
+    format!("{}\n", config_node(cfg).to_at_source())
 }
 
 /// 装载纯逻辑：config.at 文本（None = 文件缺席）+ 旧键读取闭包 →
@@ -513,56 +458,6 @@ fn apply_per_theme_wallpaper_slots(cfg: &mut DesktopConfig) {
 fn config_path() -> io::Result<PathBuf> {
     desktop_config_path()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory unavailable"))
-}
-
-/// 盘上应是一份完整的 desktop 块。字段值沿用 parse_config 的宽容规则，
-/// 但不能把断写、不可读或非 UTF-8 文件当成空配置交给迁移或保存。
-struct ConfigFile {
-    text: String,
-    body: std::ops::Range<usize>,
-}
-
-impl ConfigFile {
-    fn from_text(text: String) -> io::Result<Self> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid desktop config");
-        let mut start = None;
-        let mut end = 0;
-        let mut offset = 0;
-        for line in text.split_inclusive('\n') {
-            let code = config_line(line)?.trim_end();
-            if !code.is_empty() {
-                start.get_or_insert(offset);
-                end = offset + code.len();
-            }
-            offset += line.len();
-        }
-        let body = text[start.ok_or_else(invalid)?..end]
-            .trim_start()
-            .strip_prefix("desktop")
-            .and_then(|s| s.trim_start().strip_prefix('{'))
-            .and_then(|s| s.strip_suffix('}'))
-            .ok_or_else(invalid)?;
-        for line in body.lines() {
-            let code = config_line(line)?.trim();
-            if code.is_empty() {
-                continue;
-            }
-            let (key, value) = code.split_once(':').ok_or_else(invalid)?;
-            if key.trim().is_empty() || key.contains(['{', '}']) || value.trim().is_empty() {
-                return Err(invalid());
-            }
-        }
-        let body = end - 1 - body.len()..end - 1;
-        Ok(Self { text, body })
-    }
-
-    fn read(path: &Path) -> io::Result<Self> {
-        Self::from_text(std::fs::read_to_string(path)?)
-    }
-
-    fn config(&self) -> DesktopConfig {
-        parse_config(&self.text[self.body.clone()])
-    }
 }
 
 fn apply_system_theme(cfg: &mut DesktopConfig) {
@@ -758,17 +653,21 @@ pub fn save(cfg: &DesktopConfig) -> io::Result<()> {
     let path = config_path()?;
     with_config_lock(&path, |file| {
         let mut snapshot = LAST_SNAPSHOT.lock().unwrap();
-        let merged = match (file, snapshot.as_ref()) {
-            (Some(file), Some(snap)) => {
-                let mut base = file.config();
-                for field in changed_fields(cfg, snap) {
-                    apply_field(&mut base, field, cfg);
-                }
-                base
+        let merged = if let Some(file) = file {
+            let mut base = file.config();
+            let changed = changed_fields(cfg, snapshot.as_ref().unwrap_or(&base));
+            for &field in &changed {
+                apply_field(&mut base, field, cfg);
             }
-            _ => cfg.clone(),
+            let fields = config_node(&base).props_clone();
+            let edits: Vec<_> = changed.iter().map(|&key| (key, fields.get(key))).collect();
+            let text = file.update(&edits)?;
+            auto_host_runtime::state_file::atomic_write(&path, text.as_bytes())?;
+            base
+        } else {
+            save_to(&path, cfg)?;
+            cfg.clone()
         };
-        save_to(&path, &merged)?;
         *snapshot = Some(merged);
         Ok(())
     })
@@ -777,7 +676,7 @@ pub fn save(cfg: &DesktopConfig) -> io::Result<()> {
 /// SD-05：明确点选只改活跃路径和生效主题槽。热读没有改动保存基线，
 /// 不能把热读后所有字段与启动快照的差异误当成用户本次编辑。
 pub fn save_wallpaper(current: &DesktopConfig, path: &str) -> io::Result<DesktopConfig> {
-    if path.trim().is_empty() || path.contains(['"', '\n', '\r', '\0']) {
+    if path.trim().is_empty() || path.contains(['\n', '\r', '\0']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid wallpaper path",
@@ -798,23 +697,8 @@ pub fn save_wallpaper(current: &DesktopConfig, path: &str) -> io::Result<Desktop
             "wallpaper_path_light"
         };
 
-        // 保留其他字段（包括本版本宿主不认识的字段）、注释及另一主题的空槽。
-        let mut text = file.text[..file.body.start].to_string();
-        for line in file.text[file.body.clone()].split_inclusive('\n') {
-            if let Some((key, _)) = config_line(line)?.split_once(':') {
-                if key.trim() == "wallpaper_path" || key.trim() == slot {
-                    continue;
-                }
-            }
-            text.push_str(line);
-        }
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&format!(
-            "    wallpaper_path : \"{selected}\"\n    {slot} : \"{selected}\"\n"
-        ));
-        text.push_str(&file.text[file.body.end..]);
+        let value = Value::str(selected.as_str());
+        let text = file.update(&[("wallpaper_path", Some(value.clone())), (slot, Some(value))])?;
         auto_host_runtime::state_file::atomic_write(&path, text.as_bytes())?;
         next.wallpaper_path.clone_from(&selected);
         if next.dark_theme {
@@ -873,6 +757,167 @@ pub(crate) mod tests {
     notes_enabled : false
 }
 "#;
+
+    #[test]
+    fn packed_wallpaper_save_preserves_neighbours_comments_and_nested_values() {
+        with_config_file(|path| {
+            let active = r#"wallpaper_path : "old.png""#;
+            let pinned = r#"dock_pinned : "012-clock,014-weather""#;
+            let notes = "notes_enabled : false";
+            for line in [
+                [active, pinned, notes],
+                [pinned, active, notes],
+                [pinned, notes, active],
+            ] {
+                let source = r#"// desktop { wallpaper_path: "do not touch" }
+desktop {
+    theme_source: "manual" dark_theme: true
+    extra: [{wallpaper_path: "nested.png"}, "A\"B // # }"] // custom
+    child { wallpaper_path_dark: "also nested" }
+    wallpaper_path_light: "", "wallpaper_path_dark" /* } */: /* : */ "dark.png"
+    LINE # wallpaper_path : "comment"
+} // trailing
+"#
+                .replace("LINE", &line.join(" "))
+                .replace('\n', "\r\n");
+                std::fs::write(path, &source).unwrap();
+                let before = load();
+                assert_eq!(before.wallpaper_path, "dark.png");
+                assert_eq!(before.dock_pinned, ["012-clock", "014-weather"]);
+                assert!(!before.notes_enabled);
+                let saved = save_wallpaper(&before, "新图.png").unwrap();
+                let expected = source
+                    .replace("old.png", "新图.png")
+                    .replace("dark.png", "新图.png");
+                assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
+                assert_eq!(saved.wallpaper_path, "新图.png");
+                assert_eq!(saved.wallpaper_path_dark, "新图.png");
+                assert!(saved.wallpaper_path_light.is_empty());
+                assert_eq!(saved.dock_pinned, before.dock_pinned);
+                assert!(!saved.notes_enabled);
+                assert_eq!(load(), saved);
+            }
+        });
+    }
+
+    #[test]
+    fn escaped_atom_config_reloads_and_round_trips_a_quoted_selection() {
+        with_config_file(|path| {
+            std::fs::write(path, DARK).unwrap();
+            let before = load();
+            let source = DARK.replace("true", "false").replace(
+                '}',
+                r#"    custom_keep : "A\"B"
+    wallpapers_dir : "a\\b/\"c\" # //"
+}"#,
+            );
+            std::fs::write(path, &source).unwrap();
+            let light = reload(&before).unwrap();
+            assert!(!light.dark_theme);
+            assert_eq!(light.wallpaper_path, "sun.png");
+            assert_eq!(light.wallpapers_dir, r#"a\b/"c" # //"#);
+            assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+            assert_eq!(LAST_SNAPSHOT.lock().unwrap().as_ref(), Some(&before));
+
+            let selected = r#"images/a"b.png"#;
+            let saved = save_wallpaper(&light, selected).unwrap();
+            let disk = std::fs::read_to_string(path).unwrap();
+            let auto_atom::Atom::Node(root) = auto_atom::AtomParser::parse(&disk).unwrap() else {
+                panic!("expected desktop node");
+            };
+            assert_eq!(root.get_prop("custom_keep"), Value::str("A\"B"));
+            assert_eq!(root.get_prop("wallpaper_path"), Value::str(selected));
+            assert_eq!(root.get_prop("wallpaper_path_light"), Value::str(selected));
+            assert_eq!(root.get_prop("wallpaper_path_dark"), Value::str("moon.png"));
+            assert_eq!(parse_config(&serialize_config(&saved)), saved);
+            assert_eq!(load(), saved);
+        });
+    }
+
+    #[test]
+    fn damaged_atom_never_replaces_the_snapshot_or_file_and_can_recover() {
+        with_config_file(|path| {
+            std::fs::write(path, DARK).unwrap();
+            let before = load();
+            let light = DARK.replace("true", "false");
+            for broken in ["[", "[, 1]", "[{a: }]", "[1, 2}", "\"unterminated", "/*"] {
+                let bad = light.replace('}', &format!("    custom_keep : {broken}\n}}"));
+                std::fs::write(path, &bad).unwrap();
+                assert_eq!(
+                    reload(&before).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(load(), before);
+                assert_eq!(
+                    save_wallpaper(&before, "pick.png").unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(
+                    save(&before).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(std::fs::read(path).unwrap(), bad.as_bytes());
+                assert_eq!(LAST_SNAPSHOT.lock().unwrap().as_ref(), Some(&before));
+            }
+            let restored = light.replace('}', "    custom_keep : [1, {a: 2}]\n}");
+            std::fs::write(path, &restored).unwrap();
+            let after = reload(&before).unwrap();
+            assert!(!after.dark_theme);
+            assert_eq!(after.wallpaper_path, "sun.png");
+            let saved = save_wallpaper(&after, "pick.png").unwrap();
+            assert!(std::fs::read_to_string(path)
+                .unwrap()
+                .contains("custom_keep : [1, {a: 2}]"));
+            assert_eq!(load(), saved);
+        });
+    }
+
+    #[test]
+    fn wallpaper_edit_refuses_ambiguous_or_structured_target_without_writing() {
+        with_config_file(|path| {
+            std::fs::write(path, DARK).unwrap();
+            let before = load();
+            for target in [
+                r#"wallpaper_path_dark: "duplicate""#,
+                r#"wallpaper_path: ["nested"]"#,
+            ] {
+                let source = DARK.replace('}', &format!("    {target}\n}}"));
+                std::fs::write(path, &source).unwrap();
+                assert_eq!(
+                    save_wallpaper(&before, "pick.png").unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(std::fs::read(path).unwrap(), source.as_bytes());
+                assert_eq!(LAST_SNAPSHOT.lock().unwrap().as_ref(), Some(&before));
+            }
+        });
+    }
+
+    #[test]
+    fn ordinary_save_preserves_unknown_fields_and_removes_only_the_optional_key() {
+        with_config_file(|path| {
+            let source = r#"desktop { theme_source: 'manual' theme_name/*keep*/:"zinc", notes_enabled:true
+    theme_family:"Auto" theme_rev:18446744073709551615
+    extension { notes_enabled:true } // do not reformat
+    custom_keep: ["A\"B", {x: 2}]
+}"#;
+            std::fs::write(path, source).unwrap();
+            let mut cfg = load();
+            assert_eq!(cfg.theme_rev, u64::MAX);
+            assert_eq!(cfg.theme_name.as_deref(), Some("zinc"));
+            cfg.notes_enabled = false;
+            cfg.theme_name = None;
+            save(&cfg).unwrap();
+            let expected = source
+                .replace(r#"theme_name/*keep*/:"zinc","#, "/*keep*/")
+                .replacen("notes_enabled:true", "notes_enabled:false", 1);
+            assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
+            let restored = load();
+            assert_eq!(restored.theme_name.as_deref(), Some("stella"));
+            assert!(!restored.notes_enabled);
+            assert_eq!(restored.theme_rev, u64::MAX);
+        });
+    }
 
     #[test]
     fn reload_and_save_reject_damaged_config_then_recover() {
@@ -935,11 +980,13 @@ pub(crate) mod tests {
             storage_host_publish(key, "011-calculator".into());
             let result = std::panic::catch_unwind(|| {
                 let bad = b"desktop {\n}\n// bad-utf8 \xff\n";
-                std::fs::write(path, bad).unwrap();
-                let fallback = load();
-                assert!(fallback.dock_pinned.is_empty());
-                assert!(LAST_SNAPSHOT.lock().unwrap().is_none());
-                assert_eq!(std::fs::read(path).unwrap(), bad);
+                for bytes in [bad.as_slice(), b"desktop { custom_keep : [ }"] {
+                    std::fs::write(path, bytes).unwrap();
+                    let fallback = load();
+                    assert!(fallback.dock_pinned.is_empty());
+                    assert!(LAST_SNAPSHOT.lock().unwrap().is_none());
+                    assert_eq!(std::fs::read(path).unwrap(), bytes);
+                }
 
                 std::fs::write(path, DARK).unwrap();
                 let initial = load();
@@ -1159,7 +1206,10 @@ pub(crate) mod tests {
         );
 
         // 空串（损坏态）→ 重新播种
-        auto_host_runtime::host_runtime::storage::storage_host_publish("shell.desktop.icons", String::new());
+        auto_host_runtime::host_runtime::storage::storage_host_publish(
+            "shell.desktop.icons",
+            String::new(),
+        );
         ensure_desktop_icons_seeded();
         assert_eq!(
             storage_host_read("shell.desktop.icons").as_deref(),
@@ -1407,7 +1457,7 @@ pub(crate) mod tests {
             None
         });
         assert!(cfg.dock_pinned.is_empty(), "缺键 = 空");
-        // 显式空串（行读侧剥引号后空值跳过 = 缺键同型）与纯逗号 → 空。
+        // 显式空串（与缺键同型）与纯逗号 → 空。
         let (cfg2, _) = load_from(Some("desktop {\n    dock_pinned : \"\"\n}\n"), &mut |_| {
             None
         });
