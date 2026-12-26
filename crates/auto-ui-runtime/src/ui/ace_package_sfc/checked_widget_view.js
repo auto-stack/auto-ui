@@ -1051,22 +1051,143 @@ function hasActiveDisplayTextSelection(doc) {
   return !!(sel && !sel.isCollapsed && sel.toString().length > 0);
 }
 
+function isProtectedOrHiddenElement(el, win) {
+  let cur = el;
+  while (cur && cur.nodeType === 1) {
+    const tag = String(cur.tagName || '').toUpperCase();
+    if (tag === 'INPUT' && String(cur.getAttribute?.('type') ?? cur.type ?? '').toLowerCase() === 'password') {
+      return true;
+    }
+    if (cur.getAttribute?.('data-auto-protected') === 'true') return true;
+    if (cur.hasAttribute?.('hidden')) return true;
+    if (cur.getAttribute?.('aria-hidden') === 'true') return true;
+    const style = win?.getComputedStyle?.(cur);
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) return true;
+    cur = cur.parentElement ?? null;
+  }
+  return false;
+}
+
+function isInteractiveElement(el) {
+  const tag = String(el?.tagName || '').toUpperCase();
+  if (tag === 'BUTTON') return true;
+  if (tag === 'A' && el.hasAttribute?.('href')) return true;
+  const role = el?.getAttribute?.('role');
+  return role === 'button' || role === 'menuitem';
+}
+
+function activeModalScope(doc) {
+  const modals = doc?.querySelectorAll?.('[role="dialog"], [role="alertdialog"], [data-auto-modal="true"]');
+  if (modals && modals.length > 0) {
+    const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    for (let i = modals.length - 1; i >= 0; i -= 1) {
+      if (!isProtectedOrHiddenElement(modals[i], win)) {
+        return modals[i];
+      }
+    }
+  }
+  return doc?.body ?? doc?.documentElement ?? null;
+}
+
+function collectCheckedVisibleText(root, includeInteractive, win) {
+  if (!root || isProtectedOrHiddenElement(root, win)) return '';
+  const blocks = [];
+  const walk = node => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const value = String(node.nodeValue ?? '').trim();
+      if (value) blocks.push(value);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = String(node.tagName || '').toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE') return;
+    if (isProtectedOrHiddenElement(node, win)) return;
+    if (!includeInteractive) {
+      if (isInteractiveElement(node)) return;
+      const selAttr = node.getAttribute?.('data-auto-selectable');
+      if (selAttr === 'false' || selAttr === 'none') return;
+    }
+    if (tag === 'TR') {
+      const cells = [];
+      for (const child of node.childNodes ?? []) {
+        const ctag = String(child?.tagName || '').toUpperCase();
+        if (ctag === 'TD' || ctag === 'TH') {
+          const cellText = collectCheckedVisibleText(child, includeInteractive, win);
+          if (cellText) cells.push(cellText.replace(/\n+/g, ' '));
+        }
+      }
+      if (cells.length > 0) blocks.push(cells.join('\t'));
+      return;
+    }
+    for (const child of node.childNodes ?? []) {
+      walk(child);
+    }
+  };
+  walk(root);
+  return blocks.join('\n');
+}
+
 function installCheckedDisplayTextSelection(doc) {
   if (!doc || doc.__a2xDisplayTextSelectionInstalled) return;
   doc.__a2xDisplayTextSelectionInstalled = true;
   let activeBlock = null;
+  let activeCrossBlockText = '';
+  let pickupMode = false;
+  let pickupSelectedText = '';
+
+  const exitPickup = () => {
+    pickupMode = false;
+    pickupSelectedText = '';
+    doc.documentElement?.removeAttribute?.('data-auto-text-pickup');
+  };
+
+  const clearCrossBlock = () => {
+    activeCrossBlockText = '';
+    doc.__a2xCrossBlockText = '';
+  };
+
+  const interceptPickupPointer = event => {
+    if (!pickupMode) return;
+    const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    if (event.type === 'mousedown' || event.type === 'click') {
+      const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement ?? null;
+      const scope = activeModalScope(doc);
+      if (target && (!scope?.contains || scope.contains(target)) && !isProtectedOrHiddenElement(target, win)) {
+        pickupSelectedText = collectCheckedVisibleText(target, true, win);
+      } else {
+        pickupSelectedText = '';
+      }
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
+  doc.addEventListener('pointerdown', interceptPickupPointer, true);
   doc.addEventListener('mousedown', event => {
-    const target = event.target instanceof Element ? event.target : event.target?.parentElement ?? null;
-    if (isEditableDomTarget(target)) {
-      activeBlock = null;
+    if (pickupMode) {
+      interceptPickupPointer(event);
       return;
     }
+    const target = typeof Element !== 'undefined' && event.target instanceof Element
+      ? event.target
+      : (event.target?.nodeType === 1 ? event.target : event.target?.parentElement ?? null);
+    if (isEditableDomTarget(target)) {
+      activeBlock = null;
+      clearCrossBlock();
+      return;
+    }
+    clearCrossBlock();
     const block = target?.closest?.('[data-auto-selectable="text"]') ?? null;
     activeBlock = block;
   }, true);
+  doc.addEventListener('mouseup', interceptPickupPointer, true);
+  doc.addEventListener('click', interceptPickupPointer, true);
   doc.addEventListener('focusin', event => {
     if (isEditableDomTarget(event.target)) {
       activeBlock = null;
+      clearCrossBlock();
+      if (pickupMode) exitPickup();
     }
   }, true);
   doc.addEventListener('keydown', event => {
@@ -1074,7 +1195,35 @@ function installCheckedDisplayTextSelection(doc) {
     if (isEditableDomTarget(event.target)) return;
     const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
     const sel = win?.getSelection?.();
+    const lowerKey = String(event.key || '').toLowerCase();
+
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && lowerKey === 'x') {
+      if (pickupMode) {
+        exitPickup();
+      } else {
+        clearCrossBlock();
+        pickupMode = true;
+        pickupSelectedText = '';
+        doc.documentElement?.setAttribute?.('data-auto-text-pickup', 'active');
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+
     if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Escape') {
+      if (pickupMode) {
+        exitPickup();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (activeCrossBlockText) {
+        clearCrossBlock();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (sel && !sel.isCollapsed && sel.toString().length > 0) {
         sel.removeAllRanges();
         event.preventDefault();
@@ -1082,15 +1231,61 @@ function installCheckedDisplayTextSelection(doc) {
       }
       return;
     }
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
-      const target = event.target instanceof Element ? event.target : null;
+
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey && lowerKey === 'a') {
+      const text = collectCheckedVisibleText(activeModalScope(doc), pickupMode, win);
+      if (text) {
+        if (pickupMode) {
+          pickupSelectedText = text;
+        } else {
+          activeCrossBlockText = text;
+          doc.__a2xCrossBlockText = text;
+        }
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lowerKey === 'a') {
+      if (pickupMode) {
+        pickupSelectedText = collectCheckedVisibleText(activeModalScope(doc), true, win);
+        event.preventDefault();
+        return;
+      }
+      const target = typeof Element !== 'undefined' && event.target instanceof Element
+        ? event.target
+        : (event.target?.nodeType === 1 ? event.target : null);
       const block = (activeBlock && doc.contains(activeBlock) ? activeBlock : null)
         ?? target?.closest?.('[data-auto-selectable="text"]') ?? null;
       if (block && sel) {
+        clearCrossBlock();
         const range = doc.createRange();
         range.selectNodeContents(block);
         sel.removeAllRanges();
         sel.addRange(range);
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && lowerKey === 'c') {
+      const hasNativeRange = !!(sel && !sel.isCollapsed && sel.toString().length > 0);
+      if (pickupMode) {
+        if (pickupSelectedText) {
+          const text = pickupSelectedText;
+          win?.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
+          doc.__a2xLastCopiedText = text;
+          doc.__a2xCopyCount = (doc.__a2xCopyCount ?? 0) + 1;
+          exitPickup();
+        }
+        event.preventDefault();
+        return;
+      }
+      if (activeCrossBlockText && !hasNativeRange) {
+        const text = activeCrossBlockText;
+        win?.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
+        doc.__a2xLastCopiedText = text;
+        doc.__a2xCopyCount = (doc.__a2xCopyCount ?? 0) + 1;
         event.preventDefault();
       }
     }

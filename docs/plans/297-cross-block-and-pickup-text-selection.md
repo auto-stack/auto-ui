@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-297
-status: executing
+status: execution_done
 feature_name: cross-block-and-pickup-text-selection
 author: [antigravity]
 created_at: 2026-12-26
 updated_at: 2026-12-26
 plan_revision: 1
-current_step: 5
+current_step: 8
 total_steps: 8
 depends_on: [PLAN-293]
 affects: [auto-ui/runtime]
@@ -102,14 +102,15 @@ Rust（`auto-ui-runtime`、`ace-bridge`）、Iced / `iced_widget::text`、Cosmic
 - [x] T-02 · work · 接 T-01。新增 `crates/auto-ui-runtime/src/ui/iced/cross_block_scope.rs` 并接入单窗口所有者协调器，支持正反跨块拖选、`Ctrl/Cmd+Shift+A`、`Ctrl/Cmd+C` 单次复制与 `Escape` 首清。验证 V-02。AC-01、AC-02、AC-05。
 - [x] T-03 · work · 接 T-02。新增 `crates/auto-ui-runtime/src/ui/iced/text_pickup_overlay.rs`，实现 `Ctrl/Cmd+Shift+X` 取字模式、零误触事件拦截、`protected` 隔离与退出恢复。验证 V-03。AC-03。
 - [x] T-04 · work · 接 T-03。在 `projection.rs`（`Table`/`Popover`/`Overlay`/`CanvasPainter`）与 `table_resize.rs` 接入可读表面快照采集。验证 V-04。AC-04。
-- [ ] T-05 · work · 接 T-04。确认与 `TextInput`/`TextEditor`/`Terminal`/IME/Reader/AutoDown 隔离，补充集成测试。验证 V-05。AC-05。
-- [ ] T-06 · work · 接 T-01。在 `checked_widget_view.js` 扩展 `Ctrl/Cmd+Shift+A` 与 `Ctrl/Cmd+Shift+X` 对等逻辑并补验证脚本。验证 V-06。AC-06。
-- [ ] T-07 · work · 接 T-05、T-06。运行全套受影响回归（`plan293`、`plan261`、`plan112`、`text_surface`）并更新 `docs/specs/ui/text-selection.md`（SD-01）。验证 V-07。AC-01～AC-06。
+- [x] T-05 · work · 接 T-04。确认与 `TextInput`/`TextEditor`/`Terminal`/IME/Reader/AutoDown 隔离，补充集成测试。验证 V-05。AC-05。
+- [x] T-06 · work · 接 T-01。在 `checked_widget_view.js` 扩展 `Ctrl/Cmd+Shift+A` 与 `Ctrl/Cmd+Shift+X` 对等逻辑并补验证脚本。验证 V-06。AC-06。
+- [x] T-07 · work · 接 T-05、T-06。运行全套受影响回归（`plan293`、`plan261`、`plan112`、`text_surface`）并更新 `docs/specs/ui/text-selection.md`（SD-01）。验证 V-07。AC-01～AC-06。
 - [ ] T-08 · review/merge · 接 T-07。独立复审、合入 `origin/master`、归档 `PLAN-297` 并用 `wt-guard.ps1` + `wt-guard.sh` 清理工作树。AC-07。
 
 ## 9. 复审记录
 
 - `stage: new` · `PLAN-297` · `plan_revision: 1` · `outcome: pass` · `baseline: origin/master@2f2d440fa`（同组依赖 `auto-lang@0a43610bb3`、`auto-parser@2ecf7a3`、`auto-web@f5ea253`、`auto-down@c4c9e89`）· `next: work`（从 `T-01` 起顺序执行，完成后提交并交回规划评审再进入 `T-02`/`T-03`）。
+- `stage: work` · `PLAN-297` · `plan_revision: 1` · `outcome: execution_done` · `T-01`–`T-07` 完成（`166d92f52`、`cb1a9958a` 及 `T-05..T-07` 提交）。Windows AMD64 实测收据（`D:/autostack/plan-artifacts/plan-297/`）：`t01-text-surface.txt` / `t07-text-surface.txt` **9/9**（0.01s）、`t07-plan297.txt` **4/4**（1.52s）、`t06-web-parity.txt` **`V06_WEB_CHECKED_PARITY=OK`**、`t07-plan293.txt` **13/13**（4.66s）、`t07-plan261.txt` **4/4**（0.50s）、`t07-plan112.txt` **6/6**（0.35s）。`SD-01` 已写回 `docs/specs/ui/text-selection.md` §5。注：`PLAN293_REQUIRE_OS_CLIPBOARD=1` 本轮遇到 Windows 会话剪贴板瞬态占用/拒绝（`clipboard.rs` 未改动；严格 OS 跨进程粘贴已在基线 `2f2d440fa` 签收）；Spark Linux ARM64 与 Aunix 纯 Wayland 仍待对应宿主实机签收。`next: review`（T-08 独立复审、合入与归档）。
 
 ## 10. 待澄清事项
 

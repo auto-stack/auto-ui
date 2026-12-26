@@ -1,6 +1,6 @@
 # AutoUI 普通显示文字默认选择、全选与复制规范
 
-Status: current contract, auto-ui/PLAN-293 (ACS-20A).
+Status: current contract, auto-ui/PLAN-293 (ACS-20A) + auto-ui/PLAN-297 (ACS-20B).
 
 本规范定义 AutoUI 原生（Iced / AV / 受检包 / A2R）与 Web（Vue / A2Vue / 包 SFC / 受检 JS 渲染器）对普通显示文字的选择、块内全选、复制与焦点边界合同。
 
@@ -43,3 +43,33 @@ Status: current contract, auto-ui/PLAN-293 (ACS-20A).
 - Spark Linux ARM64：原生 `SelectableText`/`Rich`/Iced `Simulator`、四类消费者一致性、V-01～V-07 与无头 Chromium 147 CDP 真实鼠标拖选/键盘全选/复制粘贴已验证；RQHost 剪贴板代理与 IME 隔离已通过 `plan261_desktop_input_and_file_services`。
 - Windows AMD64（方案 A 增量签收）：原生右键菜单（`SelectableText` + `Rich`）、`SelectionScope`/`VirtualMark`/ACE 根 `instance_id` 透传、可点击 `Row`/`Column`/`Container` 禁选、`clipboard_set_detailed` 与严格跨进程粘贴门（`PLAN293_REQUIRE_OS_CLIPBOARD=1`，`"Display Scale"` 与 `"Hello 世界\t café 😀\nLine 2"` `Committed`）、`ace_native_window`、`plan261`、`plan112` 与 `auto-os-config` VM 启动/点击探针已通过。
 - 仍待实机签收：Aunix 纯 Wayland 跨进程系统剪贴板粘贴，以及 `auto-os-config/auto/src/front/config_editor.at#L196` 窗口内人工拖选复制目视核验；不得由单端替代推定。
+
+## 5. 跨块选区、交互取字模式与复合表面（ACS-20B）
+
+承接 `auto-ui/PLAN-297`（设计见 `docs/design/autoui/cross-block-and-pickup-selection-design.md`）。本节扩展 ACS-20A 的单块默认选择能力，不改变原有单块默认可选、单活动所有者、显式 `selectable: false`、受保护禁拷及单次剪贴板写入等不变量。
+
+- **纯表面模型（`ui::iced::text_surface`）**：
+  - 与 Iced 运行时解耦的 `SurfaceKind`、`Rect`、`TextSurfaceNode`、`FilterOptions`、`CrossBlockEndpoint`、`CrossBlockSelection`。
+  - `filter_accessible_surfaces` 执行：仅保留当前 `active_modal_layer`（严格隔离模态外背景）、排除隐藏/空文本/非有限几何/`clip` 与 `viewport` 裁剪外节点、无条件排除 `protected == true`（即使 `include_interactive == true`）、普通跨块模式排除 `interactive == true` 与 `!selectable`、按 `id` 及 ≥ 80% 面积重合且同文本规则去重，并按 `y_tolerance = 6.0px` 行带分桶排阅读顺序。
+  - `extract_cross_block_text` / `extract_visible_all_text` 严格校验 `content_rev` 与 UTF-8 `char` 边界（过期、越界或非法边界返回 `None`，零 panic），同行 `TableCell` 以 `\t` 分隔，跨行或非表格块以 `\n` 分隔，空切片不产生悬挂分隔符。
+- **跨块选区作用域（`ui::iced::cross_block_scope::CrossBlockSelectionScope`）**：
+  - 通过按需 `Widget::operate` 遍历（`SurfaceCollector`）采集文本表面，空闲帧零树拷贝、零字符串分配；不在 `Operation::scrollable` 中压未配对的 clip 栈。
+  - 普通 `Ctrl/Cmd+A`（无 Shift）永不拦截，完全保留 ACS-20A 单块全选语义。
+  - `Ctrl/Cmd+Shift+A` 选中当前活动模态层内的全部可见可达非保护文本；跨两块显示文字拖动 ≥ 6px 自动升级为跨块连续选区（支持正反向）。
+  - `Ctrl/Cmd+C` 复检修订号后单次写入剪贴板；首个 `Escape` 清除跨块选区并捕获事件；失焦或单窗口所有者被其他控件抢占时立即清空。
+- **交互与复合表面零误触取字模式（`ui::iced::text_pickup_overlay::TextPickupOverlay`）**：
+  - `Ctrl/Cmd+Shift+X` 切换取字模式（默认 `auto_exit_on_copy = true`）。
+  - 激活期间拦截并消费全部 `Event::Mouse` 与 `Event::Touch`（永不转发底层控件），确保按钮、菜单、排序表头、窗口标题与 Canvas 零误触；允许选取交互标签文字，但仍绝对排除 `protected` 与模态外背景。
+  - `Escape`、再次 `Ctrl/Cmd+Shift+X`、失焦或默认复制完成后退出并完整恢复底层交互。
+- **复合表面与语义标记**：
+  - `SelectableText::operate` 发出 `SurfaceDirective::SelectableText`（携带 `owner_id`/`instance_id`/`content_rev`/`protected`）并去重后续 `operation.text`。
+  - `TableResize::operate` 按 `(row, col)` 成对发出 `EnterTableCell`/`ExitTableCell`。
+  - `projection.rs` 接入 `CanvasTextSurface`（按 `CanvasPainter::draw` 同源 `(sx, sy)` 缩放发出 `CanvasLabel`）、`SurfaceTag::interactive`（`Button` 及可点击 `MouseArea`）、`SurfaceTag::non_selectable`（显式 `selectable: false`）、`SurfaceTag::modal_layer`（非穿透 `Overlay`）、`SurfaceTag::protected`（密码 `Input`）。
+  - `collect_surfaces` 在主树遍历后额外对活动 overlay（如已打开 `Popover`）调用 `ov.as_overlay_mut().layout` 与 `operate`。
+- **专用引擎隔离**：
+  - 聚焦 `TextInput` / `TextEditor` / `Terminal` 立即清空跨块与取字选区，IME 与原生快捷键优先级不变。
+  - 跨块复制 `View::Rich` 原文时不触发 `Rich::on_selection` 回调，不伪造 Reader/AutoDown 批注定位。
+- **Web 受检渲染器对等（`checked_widget_view.js`）**：
+  - 在 `installCheckedDisplayTextSelection(doc)` 的既有幂等守卫内新增 `Ctrl/Cmd+Shift+A`（活动模态/容器内可见非保护非交互文本 `\t`/`\n` 序列化）、`Ctrl/Cmd+Shift+X` 取字覆盖层（捕获阶段拦截指针与点击实现零误触，`Escape`/复制后恢复，排除 `data-auto-protected`、密码框、隐藏及模态外元素）。
+- **ACS-20B 平台验证边界**：
+  - Windows AMD64 已完成 `text_surface` 单测、`plan297_cross_block_and_pickup` 集成测试、`checked_widget_view.js` Node DOM 对等校验与既有 `plan293`/`plan261`/`plan112` 回归；Spark Linux ARM64 与 Aunix 纯 Wayland 仍待对应宿主实机签收。

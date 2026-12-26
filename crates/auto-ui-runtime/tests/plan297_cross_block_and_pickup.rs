@@ -8,7 +8,10 @@ use auto_ui_runtime::ui::iced::selectable_text::SelectableText;
 use auto_ui_runtime::ui::iced::text_pickup_overlay::TextPickupOverlay;
 use auto_ui_runtime::ui::iced::IntoIcedElement;
 use auto_ui_runtime::ui::style::Style;
-use auto_ui_runtime::ui::view::{CanvasLabel, CanvasScene, OverlayPosition, PopoverAnchor, PopoverPlacement, View};
+use auto_ui_runtime::ui::view::{
+    CanvasLabel, CanvasScene, OverlayPosition, PopoverAnchor, PopoverPlacement,
+    RichSelectionCallback, RichSpanView, View,
+};
 use iced::advanced::renderer::Headless;
 use iced::advanced::Clipboard;
 use iced::event::Status;
@@ -21,6 +24,7 @@ use iced_runtime::UserInterface;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TestMsg {
     ButtonClicked,
+    RichSelected(usize, usize),
 }
 
 struct CountingClipboard {
@@ -527,5 +531,112 @@ fn p297_v04_composite_surfaces_table_popover_overlay_canvas() {
         popover_clip.content.contains("PopoverText"),
         "expected PopoverText in {:?}",
         popover_clip.content
+    );
+}
+
+#[test]
+fn p297_v05_dedicated_engine_and_input_focus_isolation() {
+    clear_active_display_text_selection();
+    let mut renderer = headless_renderer();
+    let bounds = Size::new(420.0, 280.0);
+
+    // 1. Input (normal + password) alongside display text inside TextPickupOverlay(CrossBlockSelectionScope).
+    let view: View<TestMsg> = View::col()
+        .padding(16)
+        .spacing(12)
+        .child(View::text("HeaderNote"))
+        .child(View::input("Normal").value("TypedVal").build())
+        .child(View::input("Pass").value("TopSecretPw").password().build())
+        .build();
+
+    let root: Element<'_, TestMsg> =
+        TextPickupOverlay::new(CrossBlockSelectionScope::new(view.into_iced())).into();
+    let mut ui = UserInterface::build(root, bounds, Cache::default(), &mut renderer);
+
+    // Ctrl+Shift+A + Ctrl+C copies display text only; password value never leaks.
+    let mut clip = CountingClipboard::with_sentinel("SENTINEL");
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[
+            key_press("a", ctrl_shift()),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut clip,
+    );
+    assert_eq!(clip.writes, 1);
+    assert_eq!(clip.content, "HeaderNote");
+    assert!(!clip.content.contains("TopSecretPw"));
+
+    // Clicking/focusing normal TextInput (y ~ 56) clears active cross-block selection.
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(Point::new(40.0, 56.0)),
+        &mut clip,
+    );
+    let mut clip_after_focus = CountingClipboard::with_sentinel("AFTER_FOCUS");
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[key_press("c", keyboard::Modifiers::COMMAND)],
+        mouse::Cursor::Unavailable,
+        &mut clip_after_focus,
+    );
+    assert_eq!(clip_after_focus.writes, 0);
+    assert_eq!(clip_after_focus.content, "AFTER_FOCUS");
+
+    // Entering pickup mode (Ctrl+Shift+X) + Ctrl+A + Ctrl+C still NEVER exposes password value.
+    let mut pickup_clip = CountingClipboard::with_sentinel("PICKUP_SENTINEL");
+    let _ = dispatch_events(
+        &mut ui,
+        &mut renderer,
+        &[
+            key_press("x", ctrl_shift()),
+            key_press("a", keyboard::Modifiers::COMMAND),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut pickup_clip,
+    );
+    assert!(!pickup_clip.content.contains("TopSecretPw"));
+
+    // 2. View::Rich with on_selection (Reader/AutoDown anchor callback):
+    // Cross-block Ctrl+Shift+A + Ctrl+C copies plain text WITHOUT firing Rich::on_selection.
+    let rich_view: View<TestMsg> = View::Rich {
+        spans: vec![
+            RichSpanView::new("Chapter ", None),
+            RichSpanView::new("Paragraph", None),
+        ],
+        style: None,
+        on_selection: Some(RichSelectionCallback::new(|start, end| {
+            Some(TestMsg::RichSelected(start, end))
+        })),
+        on_link: None,
+    };
+    let rich_root: Element<'_, TestMsg> =
+        CrossBlockSelectionScope::new(rich_view.into_iced()).into();
+    let mut rich_ui = UserInterface::build(rich_root, bounds, Cache::default(), &mut renderer);
+    let mut rich_clip = CountingClipboard::with_sentinel("RICH_SENTINEL");
+    let (_, msgs) = dispatch_events(
+        &mut rich_ui,
+        &mut renderer,
+        &[
+            key_press("a", ctrl_shift()),
+            key_press("c", keyboard::Modifiers::COMMAND),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut rich_clip,
+    );
+    assert_eq!(rich_clip.writes, 1);
+    assert_eq!(rich_clip.content, "Chapter Paragraph");
+    assert!(
+        msgs.is_empty(),
+        "cross-block copy must NOT forge Rich::on_selection annotation callbacks: {msgs:?}"
     );
 }
