@@ -8,5 +8,6 @@
 //! 只在本 crate 内适配语言仓交付契约；核心文件不依赖它。
 
 pub mod checked_events;
+pub mod m6_session;
 
 include!("age_session_core.rs");

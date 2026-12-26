@@ -13,3 +13,6 @@ ace-core = { path = "../../../auto-lang/crates/core" }
 ace-av = { path = "../../../auto-lang/crates/av" }
 # PLAN-290：M4CE/1 受检事件请求/响应（与 ace-core 同一锁定版本）。
 serde_json = "1"
+# PLAN-295：M6 中立会话/执行授权/进程内契约与受检 ABC 宿主（只复用语言仓中立服务）。
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+auto-lang-ace-host = { path = "../../../auto-lang/crates/auto-lang-ace-host" }
