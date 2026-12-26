@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-294
-status: drafting
+status: archived
 feature_name: "M6 B6 · LSP 长驻工程会话与诊断持有"
 author: [Codex]
 created_at: 2026-12-26
@@ -12,7 +12,7 @@ supersedes_spec_components: [docs/specs/runtime/aace-lsp-diagnostics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/lsp]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -92,16 +92,19 @@ cargo test --offline --locked -j 4 -p auto-lsp --lib --test integration_test --t
 
 确认后从本仓已验 `master` 建 `$HOME/autostack/.wt/ui-294/auto-ui`（`plan-294-dev`）。同组 `auto-lang` 及所需 `auto-down`、`auto-web`、`auto-parser` 按版本只读，无链接。登记 `$HOME/autostack/plan-artifacts/plan-294/auto-ui`，只在该目录保存临时材料。计划簿记留 UI 主检出。共享锁按 [B6 顺序](README.md#m6-ui) 单写。
 
-- [ ] T-01 work · 核 1475 提交与包身份，冻结普通和组件预期，V-01～04 / AC-01～04。
-- [ ] T-02 work · 新增显式选择和共享客户端，核默认路径与互斥，V-04 / AC-04。
-- [ ] T-03 work · 接工作区、持有和发布，跑连续编辑与错代，V-01/02 / AC-01/02。
-- [ ] T-04 work · 补取消、重连、关服与 30 轮终态，V-03 / AC-03。
-- [ ] T-05 review · 同树独立核真实进程、通知、默认行为、漏测和警告，复验全部 AC。
-- [ ] T-06 merge · 冻结复验，合回、沉淀 SD-01 和报告，交 C2/C3，归档清理。
+- [x] T-01 work · 核 1475 提交与包身份，冻结普通和组件预期，V-01～04 / AC-01～04。
+- [x] T-02 work · 新增显式选择和共享客户端，核默认路径与互斥，V-04 / AC-04。
+- [x] T-03 work · 接工作区、持有和发布，跑连续编辑与错代，V-01/02 / AC-01/02。
+- [x] T-04 work · 补取消、重连、关服与 30 轮终态，V-03 / AC-03。
+- [x] T-05 review · 同树独立核真实进程、通知、默认行为、漏测和警告，复验全部 AC。
+- [x] T-06 merge · 冻结复验，合回、沉淀 SD-01 和报告，交 C2/C3，归档清理。
 
 ## 9. 复审记录
 
-`stage: new` · `PLAN-294 r1` · `outcome: pass`（已备草案）· `next: work`（待确认）。尚未执行、测试或独立复审。确认后记录批准版本与提交。work 逐项记录命令、枚举和实际执行数、正反例、首败、排除、重放、耗时与资源终态。复审复核输入和交付身份，合回仅限本仓 `master`，向语言仓交实际采用提交与未验项。
+- `stage: new` · `PLAN-294 r1` · `outcome: pass`（已备草案）。
+- `stage: review`（R1）· 冻结提交 `30d410da`（`auto-lang@1675ec11f6`）· `outcome: needs_fix`（`88e6faf5`）：阻断项 `F-01`（异步线程每编辑重复哈希 6.26 MB `session-driver` 致 `v03` 超 10s）与 `F-02`（`v01_component` 串行 `M4PC` 对照超 10s）。
+- `stage: review`（R2）· 冻结修复提交 `05733f34` · `outcome: pass`（`3e4d4e8f`，[plan-294.md](../reviews/plan-294.md)）：`F-01`/`F-02` 与非阻断项 #1 闭环，`m6_aace_lsp_session` 8/8 均 `<= 8.43s`，`rustfmt` 零 diff，0 新增警告，0 残留进程。
+- `stage: merge` · 变基 `auto-ui/master@e4b0f97f`（`git range-diff` 4/4 精确 `=`：`b3eedafd`/`2d0b5c50`/`086609e8`/`262efc10`），冻结全量验证（`m4_aace_diagnostics` 10/10、`m5_aace_component_diagnostics` 7/7、`m6_aace_lsp_session` 8/8、默认 RACE 全绿），沉淀 SD-01、[报告](../reports/plan-294.md)、设计/计划簿同步、归档与快进合回 `auto-ui/master` 并清理专树。
 
 ## 10. 待澄清事项
 

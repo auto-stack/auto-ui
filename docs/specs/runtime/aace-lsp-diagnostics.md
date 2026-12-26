@@ -69,3 +69,13 @@
 - 关闭显式选择时默认路径：LSP 协议与增量/符号/语义 token 等既有用例通过；在 Spark Linux 上原有两项 `diagnostics::tests` 的 Windows 路径断言与 `p971_lsp_cli_real_binary_roundtrip` 的默认 ACE 宿主清理断言保持原失败（默认 `ace.host/unavailable`；ACE 宿主为 Windows-only），未把其算作 M4 通过。
 
 未验证：Windows/Aunix 原生接入、真实 IDE 扩展操作、1432 交付后的受检事件诊断样本；这些归 M8.5-C 与 M4 联合冻结后续验收。`auto-lsp` 未新增声明索引或测试发现接口；它们保持原语言仓/服务器职责。
+
+<a id="plan-294-persistent-m5ps-session"></a>
+## 显式长驻工程会话后端（`M5PS/1`，PLAN-294，2026-12-26）
+
+在保留默认 RACE 与既有 `M4PC/1` 单次检查路径完全兼容的前提下，`auto-lsp`（`crates/auto-lsp/src/m5_session.rs` + `backend.rs`）新增基于语言仓 `auto-host-runtime::service_session`（PLAN-1475）与 `service_diagnostic`（PLAN-1470）的显式长驻会话诊断后端：
+
+- **显式选择与互斥**：新增四项必填配置 `AUTO_LSP_M5_PROJECT_SESSION_{TOOL,FRONTEND,IDENTITY,CONFIG}` 与两项可选配置 `AUTO_LSP_M5_PROJECT_SESSION_{SNAP_ROOT,TIMEOUT_MS}`（范围 `1..=30000` ms，默认 `15000` ms）。未配置时保持旧路径；同时配置 M4 与 M5（`m5.config/conflict`）、缺项（`m5.config/incomplete`）、配置键与前端包不符（`m5.config/frontend-config-mismatch`）或身份失配时均进入具名错误态，**零子进程启动、绝不静默回退至 RACE 或 M4**。声明索引、符号查询、补全与悬停不触发会话启动。
+- **连接隔离、非阻塞核验与发布准入**：按 `ConnectionKey { workspace_root, config, frontend_dir, frontend_identity }` 隔离长驻连接；启动预检与每请求校验均在 `tokio::task::spawn_blocking` 中执行（不阻塞 Tokio 异步线程与文档锁），对 `IDENTITY`/`MANIFEST` 逐字节校验并对 `tool`/`session-driver` 核验文件元数据印章（任意变更或重连均触发全量 BLAKE3 重算）。发布前（`admit_m5_publication`）在宿主读写门内逐项核验取消状态、连接代次与失效信号、`impl_choice`、会话令牌、`seq > 0`、`request_id`、全量文档清单/版本/打开代/内容摘要与 `PublishIntent`（仅获准的 `PublishCleanClear`/`PublishDiagnostics` 可发布或清空），并以对应持有快照原文换算 0 基 UTF-16 范围。无执行权，不执行用户程序。
+- **持有替换、异常保旧与进程树回收**：每次发布成功即签发 `ResultHold` 并立即显式释放上一轮旧持有；旧持有可在替换及会话关闭后只读存活至末次本地释放。`didClose`、同名重开、后发编辑覆盖、取消与 `shutdown` 均撤销迟到结果的发布资格。区分 `Responsive`、`Blocked`（超时）与 `Disconnected`（崩溃/退出）三态，故障期间保留上次有效诊断，按 PLAN-1475 回收子进程树并递增 `connection_gen` 重连重检；健康关服后会话、结果、持有、引用与字节计数全部归零，失联路径零残留子进程与临时快照。
+- **Spark Linux ARM64 实测证据**：依托 `auto-lang@1675ec11f6` 制备 `rules-v1` 与 `rules-age-component-v1` 两套 `M5PS/1` 前端包，真实 `auto-lsp` stdio 实测 `m6_aace_lsp_session` **8/8 PASS**（全用例 `<= 8.43s`），覆盖双文件与组件三代连续编辑同 PID/同会话复用、与独立 `M4PC/1` 对照一致、30 轮连续编辑零残留、超时/`SIGKILL`/重连/进程树回收及配置互斥；同步保活 `m4_aace_diagnostics` 10/10、`m5_aace_component_diagnostics` 7/7 及默认 RACE 路径。Windows/Aunix 与真实 IDE 实机仍归 M8.5。
