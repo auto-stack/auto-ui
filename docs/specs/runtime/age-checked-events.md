@@ -79,3 +79,13 @@
 - `float`/`double` 载荷、不支持类型的载荷由生产方拒绝；会话侧的类型映射保留这两个名字但无受检样本。
 - 生产方对 `publication.status = failed` 的组件样本仍给出事件检查结果；组件发射与运行属 UI-291。
 - Windows 产品保持 Rust ACE（RACE）；Aunix 与 Windows 的切换验证归 M8.5。通用会话协议与后端整体迁移不在本案范围。
+
+<a id="plan-295-m6-published-abc-and-permits"></a>
+## 显式 M6 会话、同源已发布 ABC 与执行许可（PLAN-295，2026-12-26）
+
+在保持 `AgeSession::open`（默认 RACE `race/ace-av`）与 `AgeSession::open_checked`（UI-290 单次 `M4CE/1`）完全不变的前提下，`age-ace-session`（`crates/age-ace-session/src/m6_session.rs`）新增显式 `AgeSession::open_m6` / `open_m6_modules`（`AgeM6Session`），接入语言仓 `auto-host-runtime`（PLAN-1470 / 1475 / 1478）与 `auto-lang-ace-host::inprocess_service`（PLAN-1476）：
+
+- **独立双协议同源核验**：按 `rules-age-component-v1` 或 `rules-age-package-v1` 绑定 `M5PS/1` 长驻会话与 `M4CE/1` 发布器，拒绝 `rules-v1` 及跨配置替代。两协议各自从同一份作者模块表（`AgeM6Module`、`author_inventory_blake3`）独立重算 `m4ce-snapshot/1\n` BLAKE3、文件名、版本、打开代、字节、请求号、组件/实例、发布身份与 `publication.status == "ok"`，**绝不跨协议直接比较摘要**；无发布载荷、同长度换字节、错版本/错实例、部分回显或属于别次请求的合法载荷均在准入前拒绝。
+- **真实进程内已发布 ABC 与十轴执行许可**：经 PLAN-1476 `artifact_from_m4ce_publication` → `InProcessServiceHost::admit_artifact` 装载并校验 `published_abc_blake3 == loaded_abc_blake3`，不重建 AV 私有布局、零 `unsafe`、每事件新增外部进程数与本地 RACE 编译数恒为 `0`。检查成功与 `ResultHold` **绝不签发执行许可**；入队前（`PreEnqueue`）核票据、接收方、消息名、参数个数/类型、`i32` 域与受支持无参发送（如 `Reset`），显式拒绝未支持消息（如 `Tick`、`SelectDay(str, int)`），拒绝即 `0` 入队；出队派发前（`InFlight`）经宿主 `HostAuthorityRegistry` 复核 PLAN-1478 `ServiceExecPermit`（拒绝 `CompileTimeEval`、外源注册表、错实例、已撤权及过期代次），`0` 派发、`0` 提交。
+- **原子换代、重连与零残留关停**：候选验证与初始化全部通过后才原子切换当前代；坏编辑发布 `source.type-mismatch` 诊断，旧实例仅在原许可仍有效时继续处理；修复换代改变处理器可见行为并令旧票与未撤旧许可全部失效。积压后撤权、跨代积压与重连（递增 `connection_gen`）均零执行；`close()`/`shutdown()` 阻断迟到到达，外部持有按末次释放精确回收一次，终态 `sessions/results/holds/refs/rows/bytes/live_instances/active_call_leases` 全归零且无残留子进程。
+- **Spark Linux ARM64 实测证据**：依托 `auto-lang@1675ec11f6`，`m6_aace_age_session` **8/8 PASS**（全用例 `<= 6.40s`，覆盖 Panel 双实例 `[7,0,7]`/`[12,0,5]` vs `[0,0,0]`、Counter 零参 `Reset`、全量负控与换代重连），同步保活 `m4_aace_checked_events` 10/10 与 `age-ace-session` 默认全包 79/79。Windows/Aunix 与真实窗口联验仍归 M8.5。

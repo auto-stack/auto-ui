@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-295
-status: drafting
+status: archived
 feature_name: "M6 B6 · AGE 采用已发布 ABC 与实例执行许可"
 author: [Codex]
 created_at: 2026-12-26
@@ -12,7 +12,7 @@ supersedes_spec_components: [docs/specs/runtime/age-checked-events.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/age]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -92,16 +92,18 @@ cargo test --offline --locked -j 4 -p age-ace-session
 
 确认后从本仓已验 `master` 建 `$HOME/autostack/.wt/ui-295/auto-ui`（`plan-295-dev`）。同组 `auto-lang` 及所需 `auto-down`、`auto-web`、`auto-parser` 按版本只读，无链接。登记 `$HOME/autostack/plan-artifacts/plan-295/auto-ui`，只在该目录保存临时材料。计划簿记留 UI 主检出。共享锁按 [B6 顺序](README.md#m6-ui) 单写。
 
-- [ ] T-01 work · 核三项接口与同一输入双协议资格，冻结两类样本、V-01～04 / AC-01～04。
-- [ ] T-02 work · 接显式适配、持有与 ABC 来源核验，V-01/02 / AC-01/02。
-- [ ] T-03 work · 实现真实派发、实例隔离和授权复核，V-01/02 / AC-01/02。
-- [ ] T-04 work · 补换代、迟到、释放、原路径及重开验证，V-03/04 / AC-03/04。
-- [ ] T-05 review · 同树独立追踪载荷至执行，排查本地替代、旧票、漏测和警告，复验全部 AC。
-- [ ] T-06 merge · 冻结复验，合回、沉淀 SD-01 及报告，交 C2/C3，归档清理。
+- [x] T-01 work · 核三项接口与同一输入双协议资格，冻结两类样本、V-01～04 / AC-01～04。
+- [x] T-02 work · 接显式适配、持有与 ABC 来源核验，V-01/02 / AC-01/02。
+- [x] T-03 work · 实现真实派发、实例隔离和授权复核，V-01/02 / AC-01/02。
+- [x] T-04 work · 补换代、迟到、释放、原路径及重开验证，V-03/04 / AC-03/04。
+- [x] T-05 review · 同树独立追踪载荷至执行，排查本地替代、旧票、漏测和警告，复验全部 AC。
+- [x] T-06 merge · 冻结复验，合回、沉淀 SD-01 及报告，交 C2/C3，归档清理。
 
 ## 9. 复审记录
 
-`stage: new` · `PLAN-295 r1` · `outcome: pass`（已备草案）· `next: work`（待确认）。尚未执行、测试或独立复审。确认后记录批准版本与提交。work 逐项记录命令、枚举和实际执行数、正反例、首败、排除、重放、耗时与资源终态。复审复核输入和交付身份，合回仅限本仓 `master`，向语言仓交实际采用提交与未验项。
+- `stage: new` · `PLAN-295 r1` · `outcome: pass`（已备草案）。
+- `stage: review` · 冻结提交 `f72ba22f`（`auto-lang@1675ec11f6`）· `outcome: pass`（`049e7822`，[plan-295.md](../reviews/plan-295.md)）：一次通过，0 阻断项；独立重放 `m6_aace_age_session` 8/8（全用例 `--exact` `3.10s`～`6.34s <= 10.000s`）、`m4_aace_checked_events` 10/10、默认全包 79/79、`rustfmt` 零 diff、0 新增警告、`ZERO_LINGERING_PROCS`。
+- `stage: merge` · 沉淀 SD-01、[报告](../reports/plan-295.md)、设计/计划簿同步、归档与快进合回 `auto-ui/master` 并清理专树。
 
 ## 10. 待澄清事项
 
