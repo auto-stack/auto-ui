@@ -1019,7 +1019,10 @@ impl VueGenerator {
                 // `:class` exprs and conditional ternaries (Batch A gap 20).
                 // Without this the shadcn path silently dropped `class:`.
                 self.push_native_classes(&mut attrs, tag, props);
-                if props.contains_key("for") {
+                if props.contains_key("for")
+                    && !events.contains_key("onclick")
+                    && !events.contains_key("onClick")
+                {
                     attrs.push(
                         "@click=\"if (window.getSelection && !window.getSelection()?.isCollapsed) $event.preventDefault()\""
                             .to_string(),
@@ -4186,7 +4189,11 @@ impl VueGenerator {
                 .trim_start_matches(":style=\"")
                 .trim_end_matches('"')
                 .to_string();
-            attrs[pos] = format!(":style=\"({}) + ';font-family:' + ({})\"", existing, js);
+            if existing.starts_with('{') || existing.starts_with('[') {
+                attrs[pos] = format!(":style=\"[{}, {{ fontFamily: {} }}]\"", existing, js);
+            } else {
+                attrs[pos] = format!(":style=\"({}) + ';font-family:' + ({})\"", existing, js);
+            }
         } else {
             attrs.push(format!(":style=\"'font-family:' + ({})\"", js));
         }

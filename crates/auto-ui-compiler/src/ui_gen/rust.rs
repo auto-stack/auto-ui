@@ -5906,7 +5906,8 @@ fn collect_local_elems(
         for (name, ev) in evs {
             builder = self.add_event_to_builder(&builder, tag, name, ev);
         }
-        format!("{}.build()", builder)
+        let selectable_suffix = self.selectable_suffix(props);
+        format!("{}.build(){}", builder, selectable_suffix)
     }
 
     /// PLAN-052：kit 组件族 a2r 契约发射（badge/table 语义族；语义单源
@@ -6040,7 +6041,8 @@ fn collect_local_elems(
         for (name, ev) in evs {
             builder = self.add_event_to_builder(&builder, tag, name, ev);
         }
-        format!("{}.build()", builder)
+        let selectable_suffix = self.selectable_suffix(props);
+        format!("{}.build(){}", builder, selectable_suffix)
     }
 
     /// PLAN-695 T-06/T-07：menubar 面板子项 a2r 代码发射——item/

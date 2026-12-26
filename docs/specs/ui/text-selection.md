@@ -33,7 +33,7 @@ Status: current contract, auto-ui/PLAN-293 (ACS-20A).
   - 点击或激活普通显示文字后，`Ctrl/Cmd+A` 仅全选当前活动块；`Ctrl/Cmd+C` 与右键复制产出一致的原文并仅写入剪贴板一次；无选区、失效或受保护时零写入。
   - 首个 `Escape` 在存在非空显示文字选区时仅清空选区并捕获事件；选区已空时放行至弹层/对话框/应用快捷键。
   - 聚焦 `TextInput`、`TextEditor` 或 `Terminal` 时立即清空活动显示文字选区，不干扰输入框、编辑器、终端或 IME 组合输入快捷键。
-  - Web 端全局键盘监听（`__autoActionsKeydown` / `__autoBindKeydown` 与受检渲染器 `installCheckedDisplayTextSelection`）遵循相同的首个 `Escape` 清选区与非空选区 `Ctrl/Cmd+C` 放行规则，且每 `Document` 幂等安装一次（重挂不重复注册）。
+  - Web 端全局键盘监听（`__autoActionsKeydown` / `__autoBindKeydown` 与受检渲染器 `installCheckedDisplayTextSelection`）遵循相同的首个 `Escape` 清选区与非空选区 `Ctrl/Cmd+C` 放行规则，且受检渲染器每 `Document` 幂等安装一次（重挂不重复注册）以提供当前显示文本块的块内 `Ctrl/Cmd+A`；独立普通 A2Vue SFC 保持浏览器原生 DOM 选区、`user-select: text`/`none` 样式输出与全局键表首 `Escape`/`Ctrl+C` 守卫，不向独立组件注入文档级监听器。
 - **受保护内容**：`protected(true)` 与密码字段拒绝选区与剪贴板写入，安全限制优先于显式 `selectable: true`。
 
 ## 4. 平台验证边界

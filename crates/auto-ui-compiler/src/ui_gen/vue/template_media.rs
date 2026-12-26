@@ -2172,7 +2172,16 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
             }
             Some(AuraPropValue::Expr(expr)) => {
                 if let Ok(js) = self.expr_to_vue_bound_value(expr) {
-                    attrs.push(format!(":style=\"{{ userSelect: ({js}) ? 'text' : 'none' }}\""));
+                    let binding = format!("{{ userSelect: ({js}) ? 'text' : 'none' }}");
+                    if let Some(pos) = attrs.iter().position(|a| a.starts_with(":style=\"")) {
+                        let existing = attrs[pos]
+                            .trim_start_matches(":style=\"")
+                            .trim_end_matches('"')
+                            .to_string();
+                        attrs[pos] = format!(":style=\"[{existing}, {binding}]\"");
+                    } else {
+                        attrs.push(format!(":style=\"{binding}\""));
+                    }
                 }
             }
             Some(other) => {

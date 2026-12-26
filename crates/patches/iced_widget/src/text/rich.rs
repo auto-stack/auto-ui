@@ -543,7 +543,8 @@ where
                 }
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     if let Some(start) = state.drag_anchor {
-                        let end = hit(*position);
+                        let p = cursor.land().position().unwrap_or(*position);
+                        let end = hit(p);
                         state.selection = start.min(end)..start.max(end);
                         true
                     } else {

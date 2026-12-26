@@ -193,8 +193,11 @@ impl SelectableText {
                 state.last_click = Some((now, p));
                 true
             }
-            // CursorMoved 的事件坐标即新窗口坐标(iced 的 cursor.position() 在
-            // 事件分发时仍为移动前的旧值——单步跳变时选区会恒空)。
+            // CursorMoved inside a scrolled Scrollable: Iced translates `cursor`
+            // into content space while leaving `event` in window coordinates
+            // (matching iced_widget::slider and text_editor). Prefer `cursor_pos`
+            // (from `cursor.land().position()`), falling back to `*position` only
+            // when a synthetic caller omits cursor position.
             mouse::Event::CursorMoved { position } => {
                 if !state.dragging {
                     return false;
@@ -203,7 +206,8 @@ impl SelectableText {
                     state.invalidate_selection(true);
                     return false;
                 }
-                let para = Point::new(position.x - anchor.x, position.y - anchor.y);
+                let p = cursor_pos.unwrap_or(*position);
+                let para = Point::new(p.x - anchor.x, p.y - anchor.y);
                 let g = Self::hit_at(state, para).min(self.content.len());
                 state.selection.extend_to(g);
                 state.selection_rev = state.content_rev;
@@ -437,6 +441,55 @@ impl Default for State {
     }
 }
 
+impl SelectableText {
+    fn dispatch_update<Message>(
+        &self,
+        state: &mut State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let before = (state.active, state.selection, state.dragging);
+        state.sync_content(&self.content, self.instance_id, self.protected);
+
+        let anchor = {
+            let paragraph = state.paragraph.raw();
+            bounds.anchor(
+                paragraph.min_bounds(),
+                paragraph.align_x(),
+                paragraph.align_y(),
+            )
+        };
+
+        let captured = match event {
+            Event::Mouse(mouse_event) => self.handle_mouse(
+                state,
+                mouse_event,
+                cursor.land().position(),
+                anchor,
+                bounds,
+            ),
+            Event::Keyboard(kb_event) => self.handle_keyboard(state, kb_event, clipboard),
+            Event::Window(iced::window::Event::Unfocused) => {
+                if state.active || !state.selection.is_empty() || state.dragging {
+                    state.invalidate_selection(true);
+                }
+                false
+            }
+            _ => false,
+        };
+        let after = (state.active, state.selection, state.dragging);
+        if captured || after != before {
+            shell.request_redraw();
+        }
+        if captured {
+            shell.capture_event();
+        }
+    }
+}
+
 impl<'a, Message> Widget<Message, Theme, iced::Renderer> for SelectableText
 where
     Message: 'a + Clone,
@@ -555,33 +608,7 @@ where
     ) {
         let bounds = layout.bounds();
         let state = tree.state.downcast_mut::<State>();
-        state.sync_content(&self.content, self.instance_id, self.protected);
-
-        let anchor = {
-            let paragraph = state.paragraph.raw();
-            bounds.anchor(
-                paragraph.min_bounds(),
-                paragraph.align_x(),
-                paragraph.align_y(),
-            )
-        };
-
-        let captured = match event {
-            Event::Mouse(mouse_event) => {
-                self.handle_mouse(state, mouse_event, cursor.position(), anchor, bounds)
-            }
-            Event::Keyboard(kb_event) => self.handle_keyboard(state, kb_event, clipboard),
-            Event::Window(iced::window::Event::Unfocused) => {
-                if state.active || !state.selection.is_empty() || state.dragging {
-                    state.invalidate_selection(true);
-                }
-                false
-            }
-            _ => false,
-        };
-        if captured {
-            shell.capture_event();
-        }
+        self.dispatch_update(state, event, bounds, cursor, clipboard, shell);
     }
 
     fn mouse_interaction(
@@ -717,7 +744,22 @@ pub fn selection_rects(
         if hi <= lo {
             continue;
         }
-        if let (Some(x0), Some(x1)) = (index_x(&run, lo), index_x(&run, hi)) {
+        // Restrict to visual runs whose glyph byte span actually intersects [lo, hi]
+        // so unselected soft-wrapped runs on the same logical line emit no sliver rect.
+        if run.glyphs.is_empty() {
+            continue;
+        }
+        let run_start = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+        let run_end = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+        if hi <= run_start || lo >= run_end {
+            continue;
+        }
+        let clipped_lo = lo.max(run_start);
+        let clipped_hi = hi.min(run_end);
+        if clipped_hi <= clipped_lo {
+            continue;
+        }
+        if let (Some(x0), Some(x1)) = (index_x(&run, clipped_lo), index_x(&run, clipped_hi)) {
             out.push(Rectangle::new(
                 Point::new(anchor.x + x0.min(x1), anchor.y + run.line_top),
                 Size::new((x1 - x0).abs().max(2.0), run.line_height),
@@ -1150,11 +1192,15 @@ mod tests {
         );
 
         // 拖选后有选区:Ctrl+C 必须捕获(进剪贴板路径)。
+        // Match iced_winit: update cursor position before dispatching CursorMoved
+        // so Scrollable translation applies cleanly.
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))]);
+        let end = iced::Point::new(60.0, 8.0);
+        sim.point_at(end);
         sim.simulate([
-            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-            iced::Event::Mouse(iced::mouse::Event::CursorMoved {
-                position: iced::Point::new(60.0, 8.0),
-            }),
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: end }),
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                 iced::mouse::Button::Left,
             )),
@@ -1314,16 +1360,18 @@ mod tests {
             .into();
             let mut sim = simulator(ui);
             sim.point_at(Point::new(ox + 10.0, oy + 10.0));
-            let drag = sim.simulate([
-                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-                iced::Event::Mouse(mouse::Event::CursorMoved {
-                    position: Point::new(ox + 68.0, oy + 10.0),
-                }),
+            let press_st = sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))]);
+            let end = Point::new(ox + 68.0, oy + 10.0);
+            sim.point_at(end);
+            let rel_st = sim.simulate([
+                iced::Event::Mouse(mouse::Event::CursorMoved { position: end }),
                 iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             ]);
             assert!(
-                drag.iter().all(|s| matches!(s, iced::event::Status::Captured)),
-                "all drag events must be captured at offset ({ox},{oy}): {drag:?}"
+                press_st.iter().chain(rel_st.iter()).all(|s| matches!(s, iced::event::Status::Captured)),
+                "drag press/release must be captured at offset ({ox},{oy}): press={press_st:?} rel={rel_st:?}"
             );
 
             let copy_status = sim.simulate([iced::Event::Keyboard(kp(
@@ -1479,5 +1527,143 @@ mod tests {
         let writes_before = cb.writes.len();
         assert!(!w_prot.apply_context_copy(&mut st_p, &mut cb));
         assert_eq!(cb.writes.len(), writes_before);
+    }
+
+    #[test]
+    fn p293_p1_scrolled_cursor_translation_used_on_cursor_moved() {
+        let w = SelectableText::new("alpha beta gamma delta");
+        let mut st = shaped_state("alpha beta gamma delta");
+        // Simulate a text widget inside a scrolled Scrollable:
+        // content-space bounds are at y=250 (origin anchor=(0, 250)), while
+        // the Scrollable scrolled down by 200px so window-space event is y=58,
+        // and Scrollable translated `cursor` to content-space y=258.
+        let bounds = Rectangle::new(Point::new(0.0, 250.0), Size::new(260.0, 24.0));
+        let anchor = Point::new(0.0, 250.0);
+
+        assert!(w.handle_mouse(
+            &mut st,
+            &mouse::Event::ButtonPressed(mouse::Button::Left),
+            Some(Point::new(6.0, 258.0)),
+            anchor,
+            bounds,
+        ));
+        // Raw event carries window-space y=58 (untranslated), while cursor_pos carries
+        // Scrollable-translated content-space (110.0, 258.0).
+        assert!(w.handle_mouse(
+            &mut st,
+            &mouse::Event::CursorMoved {
+                position: Point::new(110.0, 58.0),
+            },
+            Some(Point::new(110.0, 258.0)),
+            anchor,
+            bounds,
+        ));
+        assert!(w.handle_mouse(
+            &mut st,
+            &mouse::Event::ButtonReleased(mouse::Button::Left),
+            Some(Point::new(110.0, 258.0)),
+            anchor,
+            bounds,
+        ));
+        let picked = st.selection.selected_text_checked(&w.content).unwrap_or("");
+        assert!(
+            picked.len() >= 4,
+            "scrolled CursorMoved must use Scrollable-translated cursor position; got {picked:?}"
+        );
+    }
+
+    #[test]
+    fn p293_p1_update_requests_redraw_on_selection_and_clear() {
+        let w = SelectableText::new("redraw probe text");
+        let mut st = shaped_state("redraw probe text");
+        let bounds = Rectangle::new(Point::new(0.0, 0.0), Size::new(220.0, 24.0));
+        let mut cb = CountingClipboard::default();
+
+        // 1. Press inside -> captured + NextFrame redraw requested.
+        let mut msgs: Vec<()> = Vec::new();
+        let mut shell = Shell::new(&mut msgs);
+        w.dispatch_update(
+            &mut st,
+            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            mouse::Cursor::Available(Point::new(8.0, 8.0)),
+            &mut cb,
+            &mut shell,
+        );
+        assert!(shell.is_event_captured());
+        assert_eq!(shell.redraw_request(), iced::window::RedrawRequest::NextFrame);
+
+        // 2. Ctrl+A -> captured + NextFrame redraw requested.
+        let mut msgs2: Vec<()> = Vec::new();
+        let mut shell2 = Shell::new(&mut msgs2);
+        w.dispatch_update(
+            &mut st,
+            &Event::Keyboard(kp(Key::Character("a".into()), keyboard::Modifiers::CTRL)),
+            bounds,
+            mouse::Cursor::Available(Point::new(8.0, 8.0)),
+            &mut cb,
+            &mut shell2,
+        );
+        assert!(shell2.is_event_captured());
+        assert_eq!(shell2.redraw_request(), iced::window::RedrawRequest::NextFrame);
+
+        // 3. Click outside -> NOT captured, yet clears selection AND requests NextFrame redraw!
+        let mut msgs3: Vec<()> = Vec::new();
+        let mut shell3 = Shell::new(&mut msgs3);
+        w.dispatch_update(
+            &mut st,
+            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            mouse::Cursor::Available(Point::new(500.0, 500.0)),
+            &mut cb,
+            &mut shell3,
+        );
+        assert!(!shell3.is_event_captured());
+        assert_eq!(shell3.redraw_request(), iced::window::RedrawRequest::NextFrame);
+
+        // 4. Re-select then Window::Unfocused -> NOT captured, clears selection AND requests redraw!
+        assert!(w.apply_context_select_all(&mut st));
+        let mut msgs4: Vec<()> = Vec::new();
+        let mut shell4 = Shell::new(&mut msgs4);
+        w.dispatch_update(
+            &mut st,
+            &Event::Window(iced::window::Event::Unfocused),
+            bounds,
+            mouse::Cursor::Unavailable,
+            &mut cb,
+            &mut shell4,
+        );
+        assert!(!shell4.is_event_captured());
+        assert_eq!(shell4.redraw_request(), iced::window::RedrawRequest::NextFrame);
+    }
+
+    #[test]
+    fn p293_p2_soft_wrapped_unselected_run_draws_zero_sliver_rects() {
+        use iced::advanced::text::Text;
+        let content = "wordone wordtwo wordthree wordfour wordfive wordsix";
+        let plain: Plain<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph> =
+            Plain::new(Text {
+                content: content.to_string(),
+                bounds: Size::new(90.0, 300.0),
+                size: Pixels(16.0),
+                wrapping: Wrapping::Word,
+                ..spike_text_default_str()
+            });
+        let buf = plain.raw().buffer();
+        let run_count = buf.layout_runs().count();
+        assert!(
+            run_count >= 2,
+            "expected soft wrapping into >=2 visual runs, got {run_count}"
+        );
+
+        // Select ONLY "wordone" (bytes 0..7) on the first visual run.
+        let sel = Selection { anchor: 0, head: 7 };
+        let starts = line_starts(content);
+        let rects = selection_rects(buf, &sel, &starts, Point::ORIGIN);
+        assert_eq!(
+            rects.len(),
+            1,
+            "unselected soft-wrapped visual runs must NOT emit spurious 2px sliver rects; got {rects:?}"
+        );
     }
 }

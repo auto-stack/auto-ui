@@ -2416,7 +2416,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
             // px → coords 逻辑幅面)+ ≤30Hz 限频 + 量化去重;不带 on_move
             // 的存量 mouse-area 映射零改动。
             AbstractView::MouseArea {
-                content,
+                mut content,
                 on_enter,
                 on_exit,
                 on_double_click,
@@ -2427,6 +2427,12 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 logical_extent,
                 style,
             } => project_widget(|| {
+                // PLAN-293 (AC-04): interactive MouseArea (clickable text, chart legends,
+                // sortable table headers, clickable rows/links) keeps click ownership so
+                // inner default-selectable text never steals pointer press events.
+                if on_click.is_some() || on_release.is_some() || on_double_click.is_some() {
+                    disable_text_selection(&mut content);
+                }
                 // PLAN-021 T-05 取证(AUTO_MA_DBG=1 门控):构建面接线状态。
                 if std::env::var("AUTO_MA_DBG")
                     .map(|v| v == "1")

@@ -27,6 +27,7 @@ use iced_test::simulator;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TestMsg {
     ButtonClicked,
+    MouseAreaClicked,
     RichSelected(usize, usize),
 }
 
@@ -455,4 +456,163 @@ fn p293_v07_large_readonly_rows_and_long_code_block_performance() {
         total.as_secs_f64() < 5.0,
         "V-07 perf budget exceeded: total={total:?} (limit 5s)"
     );
+}
+
+/// Review P1-1 regression: interactive View::MouseArea (clickable text, chart
+/// legends, sortable table headers, clickable rows/links) keeps click ownership
+/// and default-selectable inner View::Text must not steal pointer press events.
+#[test]
+fn p293_p1_mouse_area_click_not_stolen_by_default_selectable_text() {
+    clear_active_display_text_selection();
+
+    let view: View<TestMsg> = View::col()
+        .padding(16)
+        .spacing(12)
+        .child(View::MouseArea {
+            content: Box::new(View::text("Clickable Row Label")),
+            on_enter: None,
+            on_exit: None,
+            on_double_click: None,
+            on_click: Some(TestMsg::MouseAreaClicked),
+            on_context_menu: None,
+            on_release: None,
+            on_move: None,
+            logical_extent: None,
+            style: None,
+        })
+        .build();
+
+    let mut ui = simulator(view.into_iced());
+    ui.click("Clickable Row Label")
+        .expect("MouseArea inner text clickable");
+    let msgs: Vec<TestMsg> = ui.into_messages().collect();
+    let clicks = msgs
+        .iter()
+        .filter(|m| matches!(m, TestMsg::MouseAreaClicked))
+        .count();
+    assert_eq!(
+        clicks, 1,
+        "Interactive MouseArea must fire on_click exactly once; msgs={msgs:?}"
+    );
+}
+
+/// Review P1-2 regression: dragging inside a scrolled Scrollable (non-zero
+/// vertical scroll offset) selects visible Rich text using Scrollable-translated
+/// cursor coordinates rather than collapsing to offset 0.
+#[test]
+fn p293_p1_scrolled_scrollable_rich_drag_selects_visible_range() {
+    clear_active_display_text_selection();
+
+    let col = View::<TestMsg>::col()
+        .child(View::container(View::empty()).height(200).build())
+        .child(View::Rich {
+            spans: vec![RichSpanView::new("scrolled_rich_target_text", None)],
+            style: None,
+            on_selection: Some(RichSelectionCallback::new(|start, end| {
+                Some(TestMsg::RichSelected(start, end))
+            })),
+            on_link: None,
+        })
+        .build();
+
+    let view = View::scrollable(col).height(80).build();
+    let mut ui = simulator(view.into_iced());
+
+    // Scroll down so the Rich paragraph (at content y=200) enters the 80px viewport
+    // at a non-zero vertical scroll offset (max scroll = 220 - 80 = 140 -> visible y ~ 60).
+    ui.point_at(iced::Point::new(40.0, 40.0));
+    let _ = ui.simulate([Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+    })]);
+
+    let target = ui
+        .find("scrolled_rich_target_text")
+        .expect("scrolled Rich paragraph must be discoverable");
+    let content_bounds = iced_test::selector::Bounded::bounds(&target);
+    let visible = iced_test::selector::Bounded::visible_bounds(&target)
+        .expect("Rich paragraph must be visible after scrolling down");
+    assert!(
+        visible.y < content_bounds.y - 50.0,
+        "expected non-zero scroll translation: visible={visible:?}, content={content_bounds:?}"
+    );
+
+    // Drag across the visible scrolled Rich paragraph in window coordinates.
+    // Match iced_winit: point_at updates cursor before CursorMoved is dispatched so
+    // Scrollable translates cursor into content space while event stays in window space.
+    let y_mid = visible.y + visible.height * 0.5;
+    let drag_start = iced::Point::new(visible.x + 4.0, y_mid);
+    let drag_end = iced::Point::new(visible.x + (visible.width * 0.7).max(60.0), y_mid);
+    ui.point_at(drag_start);
+    let _ = ui.simulate([Event::Mouse(iced::mouse::Event::ButtonPressed(
+        iced::mouse::Button::Left,
+    ))]);
+    ui.point_at(drag_end);
+    let _ = ui.simulate([
+        Event::Mouse(iced::mouse::Event::CursorMoved { position: drag_end }),
+        Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+
+    let msgs: Vec<TestMsg> = ui.into_messages().collect();
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, TestMsg::RichSelected(s, e) if e > s && (*e - *s) >= 4)),
+        "scrolled Rich drag must select a non-empty visible substring (>= 4 bytes); got {msgs:?}"
+    );
+}
+
+/// Review P2-2 & P2-1 regression: A2R kit elements (badge/th/td) preserve
+/// explicit `selectable: false`, and Vue shadcn `<label for>` with explicit
+/// `onclick` or dynamic `selectable` + `fontFamily` never emit duplicate attrs.
+#[test]
+fn p293_p2_kit_selectable_and_vue_no_duplicate_attrs() {
+    let src = r#"
+widget KitAndVueAttrs {
+    model {
+        var can_sel bool = true
+        var family str = "monospace"
+    }
+    msg { LabelTap }
+    view {
+        col {
+            badge "LockedBadge" { selectable: false }
+            th "LockedHeader" { selectable: false }
+            label "TapLabel" { for: "field-1", onclick: .LabelTap }
+            text "DynamicFont" { selectable: .can_sel, fontFamily: .family }
+        }
+    }
+    on { .LabelTap -> {} }
+}
+"#;
+    let ast = auto_ui_compiler::parse_ui(src).expect("kit/vue sample parses");
+    let decl = ast
+        .domain_stmts()
+        .find_map(|s| match s {
+            auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+            _ => None,
+        })
+        .expect("widget decl");
+    let widget = extract_widget_from_decl(decl).expect("extract widget");
+
+    let mut rust_gen = RustGenerator::new();
+    let rust_out = rust_gen.generate_rust(&widget).expect("A2R generates");
+    assert_eq!(
+        rust_out.matches(".with_selectable(false)").count(),
+        2,
+        "badge and th with explicit selectable: false must emit .with_selectable(false):\n{rust_out}"
+    );
+
+    let mut vue_gen = VueGenerator::new();
+    let vue_out = vue_gen.generate_sfc(&widget).expect("Vue generates");
+    for line in vue_out.lines() {
+        assert!(
+            line.matches("@click=").count() <= 1,
+            "must never emit duplicate @click on a single element:\n{line}"
+        );
+        assert!(
+            line.matches(":style=").count() <= 1,
+            "must never emit duplicate :style on a single element:\n{line}"
+        );
+    }
 }

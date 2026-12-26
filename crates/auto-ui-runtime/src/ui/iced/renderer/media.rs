@@ -785,6 +785,9 @@ pub(super) fn disable_text_selection<M: Clone + Debug>(view: &mut AbstractView<M
         | AbstractView::FocusTarget { child, .. } => {
             disable_text_selection(child);
         }
+        AbstractView::MouseArea { content, .. } => {
+            disable_text_selection(content);
+        }
         _ => {}
     }
 }
