@@ -221,10 +221,12 @@ fn boot_latency_metric_row() {
 mod desktop_interactions {
     use super::*;
     use auto_ui_runtime::ui::desktop_protocol::message::{
-        shell_face::{SHELL, SWITCHER},
+        shell_face::{DESKTOP_SURFACE, SHELL, SWITCHER},
         DrawList, DrawOp, InputMsg, MouseButton, Rgba8,
     };
-    use auto_ui_runtime::ui::shell_projection::{DockPin, ShellEvent, ShellWorkspace};
+    use auto_ui_runtime::ui::shell_projection::{
+        DesktopCellEntry, DockPin, ShellEvent, ShellWorkspace,
+    };
 
     fn desktop_faces() -> ShellFaces {
         // 任务栏本身占底部 56px，向上展开的菜单与切窗面共用全视口坐标。
@@ -299,6 +301,175 @@ mod desktop_interactions {
             current: id == 1,
             more: String::new(),
         }
+    }
+
+    const CALC: &str = "iconfile:calculator";
+    const NOTES: &str = "iconfile:notes";
+    const WALLPAPER: &str = "更换壁纸…";
+
+    fn background() -> (ShellFaces, DrawList) {
+        let g = geom();
+        let desktop = mount_face("desktop", g.viewport_w, g.viewport_h).unwrap();
+        let mut faces = ShellFaces::from_faces(g, vec![(DESKTOP_SURFACE, desktop)]);
+        let mut snap = DesktopSurfaceSnapshot::default();
+        for (c, id, icon, label) in [
+            (0, "011-calculator", CALC, "计算器"),
+            (1, "015-notes", NOTES, "便笺"),
+        ] {
+            snap.cells.push(DesktopCellEntry {
+                id: id.into(),
+                icon: icon.into(),
+                label: label.into(),
+                src: "custom".into(),
+                full: true,
+                c,
+                ..Default::default()
+            });
+            snap.cell_ids.push(id.into());
+            snap.cell_cs.push(c.to_string());
+            snap.cell_rs.push("0".into());
+        }
+        let mut bytes = Vec::new();
+        snap.wire_encode(&mut bytes);
+        assert!(faces.apply_projection(DESKTOP_SURFACE, &bytes));
+        let list = faces.render(DESKTOP_SURFACE).unwrap();
+        assert!(point(&list, WALLPAPER).is_none());
+        (faces, list)
+    }
+
+    // 与 ShellPump 一样，按下和释放分别读走命令并刷新实际的命中表。
+    fn background_click(
+        faces: &mut ShellFaces,
+        (x, y): (f32, f32),
+        button: MouseButton,
+    ) -> (Vec<String>, DrawList) {
+        let g = faces.geometry();
+        assert!((0.0..g.viewport_w).contains(&x) && (0.0..g.viewport_h).contains(&y));
+        faces.on_input(
+            DESKTOP_SURFACE,
+            &InputMsg::PointerPressed {
+                wid: 1,
+                button,
+                x,
+                y,
+                modifiers: 0,
+            },
+        );
+        let mut commands = faces.drain_commands(DESKTOP_SURFACE);
+        faces.render(DESKTOP_SURFACE).unwrap();
+        faces.on_input(
+            DESKTOP_SURFACE,
+            &InputMsg::PointerReleased {
+                wid: 1,
+                button,
+                x,
+                y,
+                modifiers: 0,
+            },
+        );
+        commands.extend(faces.drain_commands(DESKTOP_SURFACE));
+        (commands, faces.render(DESKTOP_SURFACE).unwrap())
+    }
+
+    fn select_icon(faces: &mut ShellFaces, at: (f32, f32), id: &str) -> DrawList {
+        let (commands, list) = background_click(faces, at, MouseButton::Left);
+        assert_eq!(
+            commands,
+            [
+                format!("desktop_icon_drag_start\t{id}"),
+                format!("desktop_icon_drop_at\t{id}"),
+            ],
+            "单击须配对释放，不能启动应用"
+        );
+        list
+    }
+
+    #[test]
+    fn desktop_selection_survives_release_moves_and_clears_on_blank() {
+        let (mut faces, initial) = background();
+        let plain = backdrop(&initial, CALC);
+        assert_eq!(backdrop(&initial, NOTES), plain);
+        let first = select_icon(&mut faces, point(&initial, CALC).unwrap(), "011-calculator");
+        let selected = backdrop(&first, CALC);
+        assert_ne!(selected, plain, "抬起后仍应显示选中底色");
+        assert_eq!(backdrop(&first, NOTES), plain);
+        let second = select_icon(&mut faces, point(&first, NOTES).unwrap(), "015-notes");
+        assert_eq!(backdrop(&second, CALC), plain);
+        assert_eq!(backdrop(&second, NOTES), selected);
+        // 远离图标网格，位于根布局的内边距内。
+        let (commands, clear) = background_click(&mut faces, (1.0, 1.0), MouseButton::Left);
+        assert!(commands.is_empty());
+        assert_eq!(backdrop(&clear, CALC), plain);
+        assert_eq!(backdrop(&clear, NOTES), plain);
+    }
+
+    #[test]
+    fn desktop_double_click_activates_the_hit_icon_once() {
+        let (mut faces, initial) = background();
+        let at = point(&initial, NOTES).unwrap();
+        select_icon(&mut faces, at, "015-notes");
+        let (commands, _) = background_click(&mut faces, at, MouseButton::Left);
+        assert_eq!(commands, ["activate\t015-notes"]);
+    }
+
+    fn check_background_menu(blank: bool) {
+        let (mut faces, initial) = background();
+        let notes = point(&initial, NOTES).unwrap();
+        let origin = if blank {
+            (640.0, 240.0)
+        } else {
+            point(&initial, CALC).unwrap()
+        };
+        let open = |faces: &mut ShellFaces| {
+            let (commands, menu) = background_click(faces, origin, MouseButton::Right);
+            assert!(commands.is_empty());
+            assert_eq!(point(&menu, "打开").is_some(), !blank);
+            assert_eq!(point(&menu, "显示设置").is_some(), blank);
+            let item = point(&menu, WALLPAPER).expect("菜单应绘出更换壁纸入口");
+            if blank {
+                assert!(
+                    item.0 >= origin.0 && item.1 >= origin.1,
+                    "空白菜单应跟随右键落点"
+                );
+            }
+            item
+        };
+
+        open(&mut faces);
+        faces.on_input(
+            DESKTOP_SURFACE,
+            &InputMsg::KeyPressed {
+                wid: 1,
+                key: 27,
+                modifiers: 0,
+            },
+        );
+        assert!(faces.drain_commands(DESKTOP_SURFACE).is_empty());
+        assert!(point(&faces.render(DESKTOP_SURFACE).unwrap(), WALLPAPER).is_none());
+
+        // 落在另一图标的首次外点只关菜单，随后同点单击不能拼成双击。
+        open(&mut faces);
+        let (commands, closed) = background_click(&mut faces, notes, MouseButton::Left);
+        assert!(commands.is_empty(), "外点穿透到便笺 {commands:?}");
+        assert!(point(&closed, WALLPAPER).is_none());
+        assert_eq!(backdrop(&closed, NOTES), backdrop(&initial, NOTES));
+        let selected = select_icon(&mut faces, notes, "015-notes");
+        assert_ne!(backdrop(&selected, NOTES), backdrop(&initial, NOTES));
+
+        let item = open(&mut faces);
+        let (commands, closed) = background_click(&mut faces, item, MouseButton::Left);
+        assert_eq!(commands, ["wallpaper_pick"]);
+        assert!(point(&closed, WALLPAPER).is_none());
+    }
+
+    #[test]
+    fn desktop_icon_menu_handles_escape_outside_click_and_wallpaper_pick() {
+        check_background_menu(false);
+    }
+
+    #[test]
+    fn desktop_blank_menu_handles_escape_outside_click_and_wallpaper_pick() {
+        check_background_menu(true);
     }
 
     #[test]
