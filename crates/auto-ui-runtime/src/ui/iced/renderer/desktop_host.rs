@@ -859,6 +859,10 @@ impl DesktopHostState {
                 let _redraw = self.visible_changes() || shell_changed || changed;
                 #[cfg(feature = "desktop-rq-present")]
                 iced_wgpu::window::compositor::desktop_redraw(_redraw);
+                #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+                if let Some(keys) = self.ws.check_away_release(self.window_id) {
+                    return Task::batch([keys, self.sync_focused_ime()]);
+                }
                 return self.sync_focused_ime();
             }
         }
