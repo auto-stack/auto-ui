@@ -912,16 +912,139 @@ fn remove_snap_dir(path: &Path) -> bool {
     std::fs::remove_dir_all(path).is_ok()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    dev: u64,
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ValidatedFrontendCache {
+    frontend_dir: PathBuf,
+    config: String,
+    expected_identity: String,
+    tool_path: PathBuf,
+    tool_stamp: FileStamp,
+    identity_bytes: Vec<u8>,
+    manifest_bytes: Vec<u8>,
+    driver_stamp: FileStamp,
+    prepared: PreparedM5psFrontend,
+}
+
 /// Manages persistent `M5PS/1` connections separated by `(workspace_root,
 /// config, frontend_dir, frontend_identity)`.
 #[derive(Default)]
 pub struct M5SessionManager {
     connections: BTreeMap<ConnectionKey, ManagedConnection>,
+    frontend_cache: Option<ValidatedFrontendCache>,
 }
 
 impl M5SessionManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Validate runtime configuration or reuse a previously verified
+    /// `PreparedM5psFrontend` when `tool`, `IDENTITY`, `MANIFEST`, and
+    /// `session-driver` metadata are unchanged. Any change to `IDENTITY`,
+    /// `MANIFEST`, `tool`, or `session-driver` metadata triggers a full
+    /// `M5Config::validate_runtime()` (including full BLAKE3 hash of
+    /// `session-driver`).
+    pub fn validate_or_reuse_frontend(
+        &mut self,
+        config: &M5Config,
+    ) -> Result<PreparedM5psFrontend, M5Error> {
+        if let Some(cache) = &self.frontend_cache {
+            if cache.frontend_dir == config.frontend
+                && cache.config == config.config
+                && cache.expected_identity == config.expected_identity
+                && cache.tool_path == config.tool
+            {
+                let tool_ok = std::fs::metadata(&config.tool)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| FileStamp::from_metadata(&m))
+                    .is_some_and(|s| s == cache.tool_stamp);
+                let id_ok = std::fs::read(config.frontend.join("IDENTITY"))
+                    .ok()
+                    .is_some_and(|b| b == cache.identity_bytes);
+                let manifest_ok = std::fs::read(config.frontend.join("MANIFEST"))
+                    .ok()
+                    .is_some_and(|b| b == cache.manifest_bytes);
+                let driver_ok = std::fs::metadata(config.frontend.join("session-driver"))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| FileStamp::from_metadata(&m))
+                    .is_some_and(|s| s == cache.driver_stamp);
+                if tool_ok && id_ok && manifest_ok && driver_ok {
+                    return Ok(cache.prepared.clone());
+                }
+            }
+        }
+
+        self.frontend_cache = None;
+        let prepared = config.validate_runtime()?;
+        if let (Ok(tool_meta), Ok(id_bytes), Ok(manifest_bytes), Ok(driver_meta)) = (
+            std::fs::metadata(&config.tool),
+            std::fs::read(config.frontend.join("IDENTITY")),
+            std::fs::read(config.frontend.join("MANIFEST")),
+            std::fs::metadata(config.frontend.join("session-driver")),
+        ) {
+            self.frontend_cache = Some(ValidatedFrontendCache {
+                frontend_dir: config.frontend.clone(),
+                config: config.config.clone(),
+                expected_identity: config.expected_identity.clone(),
+                tool_path: config.tool.clone(),
+                tool_stamp: FileStamp::from_metadata(&tool_meta),
+                identity_bytes: id_bytes,
+                manifest_bytes,
+                driver_stamp: FileStamp::from_metadata(&driver_meta),
+                prepared: prepared.clone(),
+            });
+        }
+        Ok(prepared)
+    }
+
+    /// Validate/reuse frontend and run Phase 1 (`ensure_connected` + `submit`)
+    /// in a single blocking call off async Tokio threads.
+    pub fn validate_and_submit_check(
+        &mut self,
+        key: &ConnectionKey,
+        config: &M5Config,
+        request_id: &str,
+        snapshot: &ProjectSnapshot,
+    ) -> Result<SubmittedCheck, M5SessionCallError> {
+        let needs_reconnect = matches!(
+            self.connections.get(key),
+            Some(conn) if !conn.health.is_responsive() || !conn.client.invalidation().is_valid()
+        );
+        if needs_reconnect {
+            // Force a full validate_runtime() (including session-driver hash) on reconnect.
+            self.frontend_cache = None;
+        }
+        let prepared = self
+            .validate_or_reuse_frontend(config)
+            .map_err(M5SessionCallError::Config)?;
+        self.submit_check(key, config, &prepared, request_id, snapshot)
     }
 
     pub fn connection_count(&self) -> usize {
@@ -989,6 +1112,7 @@ impl M5SessionManager {
         config: &M5Config,
         prepared: &PreparedM5psFrontend,
     ) -> Result<ConnectionSummary, M5SessionCallError> {
+        self.frontend_cache = None;
         let old_gen = self.connections.remove(key).map(|old| {
             let g = old.client.connection_gen();
             let _ = old.shutdown(key.clone());
@@ -1387,6 +1511,13 @@ pub fn admit_m5_publication(
         }
     }
 
+    if completed.per_file_counts.len() != current.docs.len() {
+        return M5Admission::Invalid(format!(
+            "publish batch file count {} does not match open document count {}",
+            completed.per_file_counts.len(),
+            current.docs.len()
+        ));
+    }
     let mut publications = Vec::with_capacity(current.docs.len());
     for doc in &current.docs {
         let Some(&expected_count) = completed.per_file_counts.get(&doc.name) else {
@@ -1684,6 +1815,46 @@ mod tests {
         std::fs::write(fe_dir.join("session-driver"), b"tampered").unwrap();
         assert_eq!(
             good_cfg.validate_runtime().unwrap_err().code,
+            "m5.config/frontend-corrupt"
+        );
+
+        // Cached validate_or_reuse_frontend hits cache when unchanged and
+        // immediately catches mid-session IDENTITY and session-driver tampering.
+        let fe_dir2 = base.join("fe-cache");
+        let prep2 = make_synthetic_frontend(&fe_dir2, CONFIG_ORDINARY);
+        let cache_cfg = M5Config {
+            tool: tool_path,
+            frontend: fe_dir2.clone(),
+            expected_identity: prep2.identity.clone(),
+            config: CONFIG_ORDINARY.into(),
+            snap_root: None,
+            timeout: DEFAULT_CHECK_TIMEOUT,
+        };
+        let mut mgr = M5SessionManager::new();
+        assert_eq!(
+            mgr.validate_or_reuse_frontend(&cache_cfg).unwrap().identity,
+            prep2.identity
+        );
+        // Second call reuses cache cleanly
+        assert_eq!(
+            mgr.validate_or_reuse_frontend(&cache_cfg).unwrap().identity,
+            prep2.identity
+        );
+        // Tamper IDENTITY -> immediately caught
+        std::fs::write(fe_dir2.join("IDENTITY"), format!("{}\n", hex64("bad-id"))).unwrap();
+        assert_eq!(
+            mgr.validate_or_reuse_frontend(&cache_cfg).unwrap_err().code,
+            "m5.config/frontend-corrupt"
+        );
+        // Restore IDENTITY, re-populate cache, then tamper session-driver (different length) -> caught
+        std::fs::write(fe_dir2.join("IDENTITY"), format!("{}\n", prep2.identity)).unwrap();
+        assert_eq!(
+            mgr.validate_or_reuse_frontend(&cache_cfg).unwrap().identity,
+            prep2.identity
+        );
+        std::fs::write(fe_dir2.join("session-driver"), b"tampered-driver").unwrap();
+        assert_eq!(
+            mgr.validate_or_reuse_frontend(&cache_cfg).unwrap_err().code,
             "m5.config/frontend-corrupt"
         );
 
